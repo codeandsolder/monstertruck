@@ -257,7 +257,7 @@ impl SliceGraph {
 /// Pick a ray separated from all endpoints and circular tangencies, then use
 /// the same analytic strict inclusion test as the extrusion-core recognizer.
 /// No perturbed sample point or polygonal approximation is involved.
-fn contains(ring: &[RecoveredProfileCurve], point: [f64; 2]) -> Option<bool> {
+pub(super) fn contains(ring: &[RecoveredProfileCurve], point: [f64; 2]) -> Option<bool> {
     let mut forbidden = Vec::new();
     for curve in ring {
         for vertex in [curve.start_point()?, curve.end_point()?] {
