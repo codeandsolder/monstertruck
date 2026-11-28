@@ -2605,6 +2605,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "spade",
  "thiserror 2.0.21",
  "web-time",
 ]
