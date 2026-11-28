@@ -4,9 +4,7 @@ use super::{
     Transformed, save,
 };
 use crate::step::load::{GeometricCurveSet, GeometricSetSelect};
-use crate::step::save::{
-    ConstStepLength, IndexSliceDisplay, LinearRevolutionFrame, StepDisplay, StepLength,
-};
+use crate::step::save::{ConstStepLength, IndexSliceDisplay, LinearRevolutionFrame, StepLength};
 use monstertruck_geometry::prelude::SquareMatrix;
 
 impl save::StepFormat for SurfaceCurveAssociatedGeometry {
@@ -219,6 +217,7 @@ impl save::StepFormat for GeometricCurveSet {
 #[cfg(test)]
 mod cone_serialization_tests {
     use super::*;
+    use crate::step::save::StepDisplay;
     use monstertruck_geometry::prelude::{InnerSpace, Line, RevolutionSurface, Vector3};
 
     fn cone(p: Point3, direction: Vector3, transform: Matrix4) -> ConicalSurface {
