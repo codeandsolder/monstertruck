@@ -150,7 +150,9 @@ fn assign_shell_sources(
 
 /// The normal and exact-trim shell types share source identity semantics,
 /// but keep their distinct face/trim representations.
-trait SourceIdentifiedShell {
+trait SourceIdentifiedShell: Sized {
+    fn convert(table: &Table, shell: &ShellHolder, space: StepModelSpace) -> ShellConversion<Self>;
+    fn invert_faces(&mut self);
     fn entity_counts(&self) -> (usize, usize, usize);
     fn install_stable_ids(&mut self, ids: ShellStableIds);
 }
@@ -158,11 +160,6 @@ trait SourceIdentifiedShell {
 trait SolidImportTarget: Sized {
     type Shell: SourceIdentifiedShell;
 
-    fn convert_shell(
-        table: &Table,
-        id: u64,
-        space: StepModelSpace,
-    ) -> Result<ShellConversion<Self::Shell>, LoadError>;
     fn from_boundaries(boundaries: Vec<Self::Shell>, allocator: StableIdAllocator) -> Self;
 }
 
@@ -172,6 +169,20 @@ trait SolidImportTarget: Sized {
 macro_rules! impl_solid_import_target {
     ($shell:ty, $solid:ty, $converter:ident, $constructor:ident) => {
         impl SourceIdentifiedShell for $shell {
+            fn convert(
+                table: &Table,
+                shell: &ShellHolder,
+                space: StepModelSpace,
+            ) -> ShellConversion<Self> {
+                table.$converter(shell, space)
+            }
+
+            fn invert_faces(&mut self) {
+                for face in &mut self.faces {
+                    face.orientation = !face.orientation;
+                }
+            }
+
             fn entity_counts(&self) -> (usize, usize, usize) {
                 (self.vertices.len(), self.edges.len(), self.faces.len())
             }
@@ -185,14 +196,6 @@ macro_rules! impl_solid_import_target {
 
         impl SolidImportTarget for $solid {
             type Shell = $shell;
-
-            fn convert_shell(
-                table: &Table,
-                id: u64,
-                space: StepModelSpace,
-            ) -> Result<ShellConversion<Self::Shell>, LoadError> {
-                table.$converter(id, space)
-            }
 
             fn from_boundaries(boundaries: Vec<Self::Shell>, allocator: StableIdAllocator) -> Self {
                 $constructor {
@@ -208,13 +211,13 @@ macro_rules! impl_solid_import_target {
 impl_solid_import_target!(
     StepCompressedShell,
     StepCompressedSolid,
-    shell_conversion_by_id,
+    shell_conversion,
     CompressedSolid
 );
 impl_solid_import_target!(
     StepCompressedTrimmedShell,
     StepCompressedTrimmedSolid,
-    trimmed_shell_conversion_by_id,
+    trimmed_shell_conversion,
     CompressedTrimmedSolid
 );
 
@@ -229,12 +232,12 @@ fn import_solid<S: SolidImportTarget>(
     let PlaceHolder::Ref(Name::Entity(outer_idx)) = &solid.outer else {
         return Err("failed to reference `solid.outer`".into());
     };
-    let mut conversions = vec![S::convert_shell(table, *outer_idx, space)?];
+    let mut conversions = vec![table.shell_conversion_by_id::<S::Shell>(*outer_idx, space)?];
     for inner in &solid.voids {
         let PlaceHolder::Ref(Name::Entity(inner_idx)) = inner else {
             return Err("failed to reference a member of `solid.voids`".into());
         };
-        conversions.push(S::convert_shell(table, *inner_idx, space)?);
+        conversions.push(table.shell_conversion_by_id::<S::Shell>(*inner_idx, space)?);
     }
 
     let mut assigner = StableIdAssigner::default();
@@ -945,46 +948,18 @@ impl Table {
         }
     }
 
-    fn oriented_shell_conversion(
+    fn oriented_shell_conversion<S: SourceIdentifiedShell>(
         &self,
         shell: &OrientedShellHolder,
         space: StepModelSpace,
-    ) -> Result<ShellConversion<StepCompressedShell>, StepConvertingError> {
+    ) -> Result<ShellConversion<S>, StepConvertingError> {
         let PlaceHolder::Ref(Name::Entity(idx)) = &shell.shell_element else {
             return Err("failed to reference shell".into());
         };
-        let Some(step_shell) = self.shell.get(idx) else {
-            return Err("failed to reference shell".into());
-        };
-        let mut conversion = self.shell_conversion(step_shell, space);
+        let step_shell = self.shell.get(idx).ok_or("failed to reference shell")?;
+        let mut conversion = S::convert(self, step_shell, space);
         if !shell.orientation {
-            conversion
-                .shell
-                .faces
-                .iter_mut()
-                .for_each(|face| face.orientation = !face.orientation);
-        }
-        Ok(conversion)
-    }
-
-    fn oriented_trimmed_shell_conversion(
-        &self,
-        shell: &OrientedShellHolder,
-        space: StepModelSpace,
-    ) -> Result<ShellConversion<StepCompressedTrimmedShell>, StepConvertingError> {
-        let PlaceHolder::Ref(Name::Entity(idx)) = &shell.shell_element else {
-            return Err("failed to reference shell".into());
-        };
-        let Some(step_shell) = self.shell.get(idx) else {
-            return Err("failed to reference shell".into());
-        };
-        let mut conversion = self.trimmed_shell_conversion(step_shell, space);
-        if !shell.orientation {
-            conversion
-                .shell
-                .faces
-                .iter_mut()
-                .for_each(|face| face.orientation = !face.orientation);
+            conversion.shell.invert_faces();
         }
         Ok(conversion)
     }
@@ -1111,20 +1086,7 @@ impl Table {
         shells: &ShellBasedSurfaceModelHolder,
         space: StepModelSpace,
     ) -> Result<Vec<CompressedShell<Point3, Curve3D, Surface>>, LoadError> {
-        let mut res = Vec::new();
-        for place_holder in &shells.sbsm_boundary {
-            let PlaceHolder::Ref(Name::Entity(idx)) = place_holder else {
-                return Err("failed to reference an element of `sbsm_boundary`".into());
-            };
-            if let Some(shell) = self.shell.get(idx) {
-                res.push(self.to_compressed_shell(shell, space)?);
-            } else if let Some(oriented_shell) = self.oriented_shell.get(idx) {
-                res.push(self.to_compressed_shell(oriented_shell, space)?);
-            } else {
-                return Err("failed to reference an element of `sbsm_boundary`".into());
-            }
-        }
-        Ok(res)
+        self.convert_shells::<StepCompressedShell>(shells, space)
     }
 
     /// Constructs `CompressedTrimmedShell`s from `ShellBasedSurfaceModel` in STEP file.
@@ -1139,45 +1101,36 @@ impl Table {
         Vec<CompressedTrimmedShell<Point3, Curve3D, Surface, step_geometry::StepParameterCurve>>,
         LoadError,
     > {
-        let mut res = Vec::new();
-        for place_holder in &shells.sbsm_boundary {
-            let PlaceHolder::Ref(Name::Entity(idx)) = place_holder else {
-                return Err("failed to reference an element of `sbsm_boundary`".into());
-            };
-            if let Some(shell) = self.shell.get(idx) {
-                res.push(self.to_compressed_trimmed_shell(shell, space)?);
-            } else if let Some(oriented_shell) = self.oriented_shell.get(idx) {
-                res.push(self.to_compressed_trimmed_shell(oriented_shell, space)?);
-            } else {
-                return Err("failed to reference an element of `sbsm_boundary`".into());
-            }
-        }
-        Ok(res)
+        self.convert_shells::<StepCompressedTrimmedShell>(shells, space)
     }
 
-    fn shell_conversion_by_id(
+    fn convert_shells<S: SourceIdentifiedShell>(
+        &self,
+        shells: &ShellBasedSurfaceModelHolder,
+        space: StepModelSpace,
+    ) -> Result<Vec<S>, LoadError> {
+        shells
+            .sbsm_boundary
+            .iter()
+            .map(|reference| {
+                let PlaceHolder::Ref(Name::Entity(id)) = reference else {
+                    return Err("failed to reference an element of `sbsm_boundary`".into());
+                };
+                self.shell_conversion_by_id::<S>(*id, space)
+                    .map(|converted| converted.shell)
+            })
+            .collect()
+    }
+
+    fn shell_conversion_by_id<S: SourceIdentifiedShell>(
         &self,
         id: u64,
         space: StepModelSpace,
-    ) -> Result<ShellConversion<StepCompressedShell>, LoadError> {
+    ) -> Result<ShellConversion<S>, LoadError> {
         if let Some(shell) = self.shell.get(&id) {
-            Ok(self.shell_conversion(shell, space))
+            Ok(S::convert(self, shell, space))
         } else if let Some(shell) = self.oriented_shell.get(&id) {
             Ok(self.oriented_shell_conversion(shell, space)?)
-        } else {
-            Err(format!("failed to reference shell #{id}").into())
-        }
-    }
-
-    fn trimmed_shell_conversion_by_id(
-        &self,
-        id: u64,
-        space: StepModelSpace,
-    ) -> Result<ShellConversion<StepCompressedTrimmedShell>, LoadError> {
-        if let Some(shell) = self.shell.get(&id) {
-            Ok(self.trimmed_shell_conversion(shell, space))
-        } else if let Some(shell) = self.oriented_shell.get(&id) {
-            Ok(self.oriented_trimmed_shell_conversion(shell, space)?)
         } else {
             Err(format!("failed to reference shell #{id}").into())
         }
@@ -1903,7 +1856,7 @@ impl StepShell for OrientedShellHolder {
             shell,
             report,
             sources: _,
-        } = table.oriented_shell_conversion(self, space)?;
+        } = table.oriented_shell_conversion::<StepCompressedShell>(self, space)?;
         Ok((shell, report))
     }
 
@@ -1922,7 +1875,7 @@ impl StepShell for OrientedShellHolder {
             shell,
             report,
             sources: _,
-        } = table.oriented_trimmed_shell_conversion(self, space)?;
+        } = table.oriented_shell_conversion::<StepCompressedTrimmedShell>(self, space)?;
         Ok((shell, report))
     }
 }

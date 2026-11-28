@@ -1,5 +1,4 @@
 use super::*;
-use monstertruck_io::step::load::StepModelSpace;
 
 mod closed_edges;
 mod closed_faces_cylinders;
