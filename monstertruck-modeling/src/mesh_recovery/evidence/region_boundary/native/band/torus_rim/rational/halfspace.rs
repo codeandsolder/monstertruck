@@ -92,3 +92,34 @@ pub(in super::super::super::super) fn point_inside_halfspace(
     }
     .vertex(point)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_curve_not_just_endpoints_or_control_hull() {
+        let halfspace = Halfspace {
+            center: Point3::new(0.0, 0.0, 0.0),
+            direction: Vector3::new(1.0, 0.0, 0.0),
+            margin: 0.1,
+        };
+        let controls = |middle: f64| Controls {
+            values: [
+                [1.0, 0.0, 0.0, 1.0],
+                [middle, 0.5, 0.0, 1.0],
+                [1.0, 1.0, 0.0, 1.0],
+            ]
+            .map(|p| p.map(Interval::point))
+            .to_vec(),
+            parameter: [0.0, 1.0],
+        };
+        // Negative control coordinate, but the actual quadratic minimum
+        // is 0.4. Subdivision proves the complete span is in the halfspace.
+        let mut work = MAX_PIECES;
+        assert!(halfspace.span(&controls(-0.2), MAX_DEPTH, &mut work));
+        // Both endpoints are positive, but the curve crosses the plane.
+        let mut work = MAX_PIECES;
+        assert!(!halfspace.span(&controls(-3.0), MAX_DEPTH, &mut work));
+    }
+}

@@ -371,22 +371,14 @@ impl RegionAssemblyInput<'_> {
         crossings.into_iter().collect()
     }
 
-    fn assemble(
+    fn chart_carriers(
         &self,
-        trims: &mut [Result<Vec<Edge>, NativeTrimError>],
-    ) -> Result<RegionAssembly, NativeTrimError> {
-        let mut groups = vec![Vec::new(); self.partition.carriers.len()];
-        for (id, &region) in self.partition.region_by_support.iter().enumerate() {
-            groups
-                .get_mut(region)
-                .ok_or(NativeTrimError::InvalidSource)?
-                .push(id);
-        }
-        let revolution_crossings = self.reject_revolution_crossings(trims);
+        trims: &[Result<Vec<Edge>, NativeTrimError>],
+        groups: &[Vec<usize>],
+    ) -> Vec<Option<SurfaceCarrier>> {
         // Select chart axes before modifying any shared trim. Face assembly
         // must use exactly the chart that planned the native seam cuts.
-        let carriers = self
-            .graph
+        self.graph
             .regions
             .iter()
             .map(|region| {
@@ -414,7 +406,22 @@ impl RegionAssemblyInput<'_> {
                     self.options,
                 ))
             })
-            .collect::<Vec<_>>();
+            .collect()
+    }
+
+    fn assemble(
+        &self,
+        trims: &mut [Result<Vec<Edge>, NativeTrimError>],
+    ) -> Result<RegionAssembly, NativeTrimError> {
+        let mut groups = vec![Vec::new(); self.partition.carriers.len()];
+        for (id, &region) in self.partition.region_by_support.iter().enumerate() {
+            groups
+                .get_mut(region)
+                .ok_or(NativeTrimError::InvalidSource)?
+                .push(id);
+        }
+        let revolution_crossings = self.reject_revolution_crossings(trims);
+        let carriers = self.chart_carriers(trims, &groups);
         let plans = self
             .graph
             .regions
