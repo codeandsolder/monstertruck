@@ -506,9 +506,9 @@ impl<'a, K: CadKernel> SourceRecovery<'a, K> {
         kernel: &'a K,
     ) -> Option<Self> {
         let crate::boundary_proof::ReconciledStripBoundary {
-            entities: _,
             diagnostic,
             repairs,
+            ..
         } = crate::boundary_proof::reconcile_strip_face_senses(solid_id, entities, index)?;
         Self::from_evidence(solid_id, entities, index, kernel, diagnostic, repairs)
     }

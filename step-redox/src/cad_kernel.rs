@@ -224,7 +224,6 @@ pub mod monstertruck {
         DEFAULT_NUMERICAL_TOLERANCES, DEFAULT_STEP_RECOVERY_TOLERANCES,
     };
     use monstertruck_fillet::{FilletOptions, FilletProfile, RadiusSpec};
-    use monstertruck_geometry::analytic_curve_incidence::CurveIncidence;
     use monstertruck_io::step::save::{self, CompleteStepDisplay};
     use monstertruck_modeling::{
         BoundedCurve, BsplineCurve, Curve, Edge, EuclideanSpace, InnerSpace, KnotVector, Matrix4,
@@ -404,8 +403,7 @@ pub mod monstertruck {
             .min(tolerance);
         let globally_proven = matches!(guide, Curve::NurbsCurve(_))
             && surfaces.iter().all(|&carrier| {
-                certify_analytic_curve_on_surface(guide, carrier, proof_tolerance)
-                    == CurveIncidence::Proven
+                certify_analytic_curve_on_surface(guide, carrier, proof_tolerance).is_proven()
             });
         if !straight_step_guide(guide) && !globally_proven {
             return None;
@@ -581,8 +579,7 @@ pub mod monstertruck {
             };
             let surface = Surface::Sphere(sphere);
             if face.edge_iter().all(|edge| {
-                certify_analytic_curve_on_surface(&edge.curve(), &surface, tolerance)
-                    == CurveIncidence::Proven
+                certify_analytic_curve_on_surface(&edge.curve(), &surface, tolerance).is_proven()
             }) {
                 face.set_surface(surface);
             }
@@ -2142,7 +2139,6 @@ pub mod monstertruck {
 
         #[test]
         fn step_export_preserves_globally_proven_quadratic_circle_not_its_chord() -> Result<()> {
-            use monstertruck_geometry::analytic_curve_incidence::CurveIncidence;
             use monstertruck_modeling::{Line, Plane, Processor, RevolutionSurface};
             let cylinder = Surface::Revolution(Processor::new(RevolutionSurface::by_revolution(
                 Curve::Line(Line(Point3::new(2.0, 0.0, 0.0), Point3::new(2.0, 0.0, 1.0))),
@@ -2160,9 +2156,8 @@ pub mod monstertruck {
                 ],
             )));
             for surface in [&cylinder, &plane] {
-                assert_eq!(
-                    certify_analytic_curve_on_surface(&original, surface, 1.0e-7),
-                    CurveIncidence::Proven,
+                assert!(
+                    (certify_analytic_curve_on_surface(&original, surface, 1.0e-7)).is_proven()
                 );
             }
             let intersection = Curve::Intersection(SurfaceCurve::with_boundaries(
@@ -3826,8 +3821,7 @@ pub mod monstertruck {
         fn authored_circle_carrier_survives_rounded_neighbor_endpoints() -> Result<()> {
             use monstertruck_geometry::analytic_carrier::AnalyticSupport;
             use monstertruck_geometry::analytic_curve_incidence::{
-                CircularArcFrame, CurveIncidence, certify_circular_arc_coverage,
-                certify_nurbs_curve_on_support,
+                CircularArcFrame, certify_circular_arc_coverage, certify_nurbs_curve_on_support,
             };
             let radius = 0.551_889_220_358_49;
             let center = [1.616_007_509_500_927_4, -5.851_435_633_455_710_5];
@@ -3864,10 +3858,7 @@ pub mod monstertruck {
                     axis: Vector3::unit_z(),
                     radius,
                 };
-                assert_eq!(
-                    certify_nurbs_curve_on_support(&curve, support, 1e-11),
-                    CurveIncidence::Proven
-                );
+                assert!((certify_nurbs_curve_on_support(&curve, support, 1e-11)).is_proven());
                 let frame =
                     CircularArcFrame::new(origin, Vector3::unit_z(), radius, curve.front(), 1e-11)
                         .context("circle frame")?;

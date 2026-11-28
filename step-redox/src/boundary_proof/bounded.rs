@@ -11,11 +11,11 @@ use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
 use monstertruck_geometry::{
     analytic_carrier::AnalyticSupport,
     analytic_curve_incidence::{
-        CircularArcFrame, CurveIncidence, certify_circular_arc_coverage,
-        certify_cylindrical_arc_coverage, certify_nurbs_curve_on_support,
+        CircularArcFrame, certify_circular_arc_coverage, certify_cylindrical_arc_coverage,
+        certify_nurbs_curve_on_support,
     },
-    analytic_line_segment::{SegmentLocus, certify_nurbs_segment_locus},
-    prelude::{BoundedCurve, NurbsCurve, ParametricCurve, Point3, Vector3, Vector4},
+    analytic_line_segment::bound_nurbs_segment_locus,
+    prelude::{BoundedCurve, NurbsCurve, Point3, Vector3, Vector4},
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
@@ -195,8 +195,7 @@ pub(super) fn circle_on_curved_support(
             sphere_or_torus(support)
                 .zip(full_circle(circle))
                 .is_some_and(|(support, curve)| {
-                    certify_nurbs_curve_on_support(&curve, support, tolerance_mm)
-                        == CurveIncidence::Proven
+                    certify_nurbs_curve_on_support(&curve, support, tolerance_mm).is_proven()
                 })
         }
         _ => false,
@@ -205,13 +204,26 @@ pub(super) fn circle_on_curved_support(
 
 fn on_circle(p: [f64; 3], circle: brep::CircleSupport, tolerance_mm: f64) -> bool {
     let delta = sub(p, circle.center_mm);
-    dot(delta, circle.normal).abs() <= tolerance_mm
-        && (norm(delta) - circle.radius_mm).abs() <= tolerance_mm
+    let axial = dot(delta, circle.normal);
+    let radial = norm(sub(delta, mul(circle.normal, axial)));
+    axial.hypot(radial - circle.radius_mm) <= tolerance_mm
 }
 pub(super) fn on_line(p: [f64; 3], line: brep::LineSupport, tolerance_mm: f64) -> bool {
     normalize(line.direction, 0.)
         .is_some_and(|direction| norm(cross(sub(p, line.origin_mm), direction)) <= tolerance_mm)
 }
+/// The trimmed literal line joins the two endpoint projections. Matching
+/// those projections at equal segment fraction bounds the complete locus.
+fn literal_line_fit(edge: &EdgeGeometry, line: brep::LineSupport) -> Option<f64> {
+    let direction = normalize(line.direction, 0.0)?;
+    [edge.start, edge.end]
+        .into_iter()
+        .try_fold(0.0_f64, |bound, p| {
+            let residual = norm(cross(sub(decode(p)?, line.origin_mm), direction));
+            Some(bound.max(residual))
+        })
+}
+
 fn line_incidence(
     edge: &EdgeGeometry,
     line: brep::LineSupport,
@@ -251,6 +263,64 @@ pub(super) enum BoundedEdge {
     Spline(super::spline_strip::ProfilePiece),
 }
 
+/// Compare the curve's actual parameter endpoints to the authored directed
+/// topological edge. Geometric proximity does not determine orientation.
+fn directed_curve_endpoints(
+    edge: &EdgeGeometry,
+    curve: &NurbsCurve<Vector4>,
+    tolerance_mm: f64,
+) -> Option<()> {
+    let mut actual = [curve.front(), curve.back()];
+    if !edge.parameter_forward {
+        actual.reverse();
+    }
+    let vertices = [decode(edge.start)?, decode(edge.end)?];
+    actual
+        .into_iter()
+        .zip(vertices)
+        .all(|(p, q)| distance([p.x, p.y, p.z], q) <= tolerance_mm)
+        .then_some(())
+}
+
+fn signed_angle(a: [f64; 3], b: [f64; 3], normal: [f64; 3]) -> f64 {
+    dot(normal, cross(a, b)).atan2(dot(a, b))
+}
+
+/// Distance of a positive angular interval from the interval determined by
+/// the actual oriented topological endpoints. Register both end angles
+/// together, so proximity cannot exchange a short arc with its complement.
+fn angular_trim_deviation(
+    center: [f64; 3],
+    normal: [f64; 3],
+    radius: f64,
+    actual_start: Point3,
+    sweep: f64,
+    ends: [PointKey; 2],
+) -> Option<f64> {
+    let ray = |p: [f64; 3]| {
+        let v = sub(p, center);
+        normalize(sub(v, mul(normal, dot(v, normal))), 0.0)
+    };
+    let from = ray([actual_start.x, actual_start.y, actual_start.z])?;
+    let first = ray(decode(ends[0])?)?;
+    let last = ray(decode(ends[1])?)?;
+    let expected = if ends[0] == ends[1] {
+        TAU
+    } else {
+        positive_angle(first, last, normal)
+    };
+    if expected <= 0.0 {
+        return None;
+    }
+    let start_shift = signed_angle(from, first, normal);
+    let end_shift = start_shift + expected - sweep;
+    let angle = start_shift
+        .abs()
+        .max(end_shift.abs())
+        .min(std::f64::consts::PI);
+    Some(2.0 * radius * (angle * 0.5).sin())
+}
+
 fn circle_arc(
     edge: &EdgeGeometry,
     circle: brep::CircleSupport,
@@ -278,7 +348,7 @@ fn circle_arc(
     }
     let tol_rad = tolerance_mm / circle.radius_mm;
     let mut ends = [edge.start, edge.end];
-    let sweep = if let Some(spline) = spline {
+    let (sweep, fit_mm) = if let Some(spline) = spline {
         let frame = CircularArcFrame::new(
             point(circle.center_mm),
             vector(normal),
@@ -286,23 +356,29 @@ fn circle_arc(
             point(start),
             tolerance_mm,
         )?;
+        directed_curve_endpoints(edge, spline, tolerance_mm)?;
         let coverage = certify_circular_arc_coverage(spline, frame)?;
-        let near = |a: Point3, b: [f64; 3]| distance([a.x, a.y, a.z], b) <= tolerance_mm;
-        let from = frame.point(coverage.start_rad);
-        let to = frame.point(coverage.start_rad + coverage.sweep_rad);
-        if near(from, start) && near(to, end) {
-            // Already increasing in canonical direction.
-        } else if near(from, end) && near(to, start) {
+        if coverage.forward != edge.parameter_forward {
             ends.reverse();
-        } else {
-            return None;
         }
-        coverage.sweep_rad
+        let from = frame.point(coverage.start_rad);
+        let angular_error = angular_trim_deviation(
+            circle.center_mm,
+            normal,
+            circle.radius_mm,
+            from,
+            coverage.sweep_rad,
+            ends,
+        )?;
+        (
+            coverage.sweep_rad,
+            coverage.max_deviation_mm + angular_error,
+        )
     } else {
         if edge.parameter_forward != (dot(raw_normal, normal) > 0.) {
             ends.reverse();
         }
-        if edge.start == edge.end {
+        let sweep = if edge.start == edge.end {
             if edge.start_vertex != edge.end_vertex {
                 return None;
             }
@@ -313,7 +389,8 @@ fn circle_arc(
                 sub(decode(ends[1])?, circle.center_mm),
                 normal,
             )
-        }
+        };
+        (sweep, 0.0)
     };
     if !sweep.is_finite()
         || sweep <= 0.0
@@ -329,6 +406,7 @@ fn circle_arc(
         radius_mm: cells.scalar(CellKind::Radius, circle.radius_mm)?,
         normal: normal_key,
     };
+    cells.record_circle_fit(&locus, fit_mm)?;
     Some(BoundedEdge::Circle(
         locus,
         Arc {
@@ -416,7 +494,10 @@ impl CylinderSectionChart {
             origin: point(self.plane_origin),
             normal: vector(self.plane_normal),
         };
-        if certify_nurbs_curve_on_support(curve, plane, tolerance_mm) != CurveIncidence::Proven {
+        if certify_nurbs_curve_on_support(curve, plane, tolerance_mm)
+            .deviation_mm()
+            .is_none()
+        {
             return None;
         }
         let start = decode(edge.start)?;
@@ -424,13 +505,7 @@ impl CylinderSectionChart {
         if !self.on_section(start, tolerance_mm) || !self.on_section(end, tolerance_mm) {
             return None;
         }
-        let (lo, hi) = curve.range_tuple();
-        let near = |p: Point3, q: [f64; 3]| distance([p.x, p.y, p.z], q) <= tolerance_mm;
-        let a = curve.evaluate(lo);
-        let b = curve.evaluate(hi);
-        if !((near(a, start) && near(b, end)) || (near(a, end) && near(b, start))) {
-            return None;
-        }
+        directed_curve_endpoints(edge, curve, tolerance_mm)?;
         let projected_start = add(self.origin, self.project(start));
         let projected_end = add(self.origin, self.project(end));
         let frame = CircularArcFrame::new(
@@ -441,15 +516,22 @@ impl CylinderSectionChart {
             tolerance_mm,
         )?;
         let cover = certify_cylindrical_arc_coverage(curve, frame)?;
+        let mut ends = [edge.start, edge.end];
+        if cover.forward != edge.parameter_forward {
+            ends.reverse();
+        }
         let from = frame.point(cover.start_rad);
         let to = frame.point(cover.start_rad + cover.sweep_rad);
-        let ends = if near(from, projected_start) && near(to, projected_end) {
-            [edge.start, edge.end]
-        } else if near(from, projected_end) && near(to, projected_start) {
-            [edge.end, edge.start]
+        let [first, last] = if cover.forward == edge.parameter_forward {
+            [projected_start, projected_end]
         } else {
-            return None;
+            [projected_end, projected_start]
         };
+        if distance([from.x, from.y, from.z], first) > tolerance_mm
+            || distance([to.x, to.y, to.z], last) > tolerance_mm
+        {
+            return None;
+        }
         let tol = tolerance_mm / self.radius;
         let sweep = cover.sweep_rad;
         if !sweep.is_finite()
@@ -499,7 +581,11 @@ pub(super) fn classify(
     }
     match curve {
         CurveSupport::Line(line) => {
-            line_incidence(edge, *line, loci, tolerance_mm).then_some(BoundedEdge::Line)
+            if !line_incidence(edge, *line, loci, tolerance_mm) {
+                return None;
+            }
+            cells.record_line_fit([edge.start, edge.end], literal_line_fit(edge, *line)?)?;
+            Some(BoundedEdge::Line)
         }
         CurveSupport::Circle(circle) => circle_arc(edge, *circle, None, loci, cells),
         CurveSupport::BSpline(spline) => {
@@ -513,12 +599,15 @@ pub(super) fn classify(
             }
             if let Some(line) = bspline_line_support(spline, tolerance_mm)
                 && line_incidence(edge, line, loci, tolerance_mm)
-                && certify_nurbs_segment_locus(
+                && let Some(bound) = bound_nurbs_segment_locus(
                     &rational,
                     point(decode(edge.start)?),
                     point(decode(edge.end)?),
                     tolerance_mm,
-                ) == SegmentLocus::WithinTolerance
+                )
+                && cells
+                    .record_line_fit([edge.start, edge.end], bound)
+                    .is_some()
             {
                 return Some(BoundedEdge::Line);
             }

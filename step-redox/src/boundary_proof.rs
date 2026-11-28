@@ -466,7 +466,7 @@ fn analytic_boundary_signature(
         chains.push(BoundaryChainKey::Spline { supports, curve });
     }
     for (supports, segments) in groups.linear {
-        chains.extend(normalize_linear_chains(&supports, &segments, tolerance_mm)?);
+        chains.extend(normalize_linear_chains(&supports, &segments, cells)?);
     }
     for ((supports, locus), arcs) in groups.circular {
         chains.extend(
@@ -829,8 +829,9 @@ fn prove_all_supports_are_bounded(
 fn normalize_linear_chains(
     supports: &[OrientedSupportKey; 2],
     segments: &[(PointKey, PointKey)],
-    tolerance_mm: f64,
+    cells: &mut BoundaryProofContext,
 ) -> Result<Vec<BoundaryChainKey>, String> {
+    let tolerance_mm = cells.tolerance_mm();
     let mut adjacency = BTreeMap::<PointKey, Vec<usize>>::new();
     for (index, &(start, end)) in segments.iter().enumerate() {
         if start == end {
@@ -853,6 +854,7 @@ fn normalize_linear_chains(
             continue;
         }
         let mut path = vec![start];
+        let mut edge_fit = 0.0_f64;
         let mut current = start;
         let mut index = *seed;
         loop {
@@ -861,6 +863,11 @@ fn normalize_linear_chains(
             }
             visited[index] = true;
             let (first, second) = segments[index];
+            let fit = cells
+                .line_fit([first, second])
+                .or_else(|| (!cells.enabled()).then_some(0.0))
+                .ok_or("missing measured straight-edge evidence")?;
+            edge_fit = edge_fit.max(fit);
             current = if first == current { second } else { first };
             path.push(current);
             let Some(next) = adjacency[&current].iter().copied().find(|&i| i != index) else {
@@ -873,13 +880,15 @@ fn normalize_linear_chains(
         let chord = sub(to, from);
         let direction = normalize(chord, 0.).ok_or("zero-length linear chain")?;
         let mut previous = f64::NEG_INFINITY;
+        let mut chord_fit = 0.0_f64;
         for point in path {
             let offset = sub(
                 dequantize_vector(point, POINT_Q_MM).ok_or("invalid linear vertex")?,
                 from,
             );
             let projection = dot(offset, direction);
-            if projection <= previous || norm(cross(offset, direction)) > tolerance_mm {
+            chord_fit = chord_fit.max(norm(cross(offset, direction)));
+            if projection <= previous || edge_fit + chord_fit > tolerance_mm {
                 return Err("linear chain bends or backtracks".into());
             }
             previous = projection;
@@ -900,6 +909,9 @@ fn normalize_linear_chains(
         spans.push((from, to));
         let mut endpoints_mm = [start, current];
         endpoints_mm.sort_unstable();
+        cells
+            .record_line_fit(endpoints_mm, edge_fit + chord_fit)
+            .ok_or("linear chain exceeds measured fitting budget")?;
         result.push(BoundaryChainKey::Open {
             supports: supports.clone(),
             endpoints_mm,
@@ -1549,11 +1561,12 @@ fn oriented_support_key(
             } else {
                 mul(raw_normal, -1.0)
             };
-            Some(OrientedSupportKey::Plane {
+            let key = OrientedSupportKey::Plane {
                 normal: normal_key,
                 offset_mm: cells.scalar(CellKind::Offset, dot(normal, plane.origin_mm))?,
                 outward_positive: dot(outward, normal) >= 0.0,
-            })
+            };
+            cells.support_with_fit(key, plane.max_residual_mm)
         }
         SurfaceSupport::Cylinder(cylinder) => {
             let raw_axis = normalize(cylinder.axis, 0.0)?;
@@ -1562,12 +1575,13 @@ fn oriented_support_key(
                 cylinder.axis_origin_mm,
                 mul(axis, dot(axis, cylinder.axis_origin_mm)),
             );
-            Some(OrientedSupportKey::Cylinder {
+            let key = OrientedSupportKey::Cylinder {
                 axis: axis_key,
                 closest_mm: cells.point(closest)?,
                 radius_mm: cells.scalar(CellKind::Radius, cylinder.radius_mm)?,
                 radial_outward: forward,
-            })
+            };
+            cells.support_with_fit(key, 0.0)
         }
         SurfaceSupport::Cone(cone) => {
             let raw_axis = normalize(cone.axis, 0.0)?;
@@ -1586,7 +1600,7 @@ fn oriented_support_key(
                 // has no recoverable nappe geometry: refuse ambiguous keys.
                 return None;
             }
-            Some(OrientedSupportKey::Cone {
+            let key = OrientedSupportKey::Cone {
                 apex_mm: cells.point(apex)?,
                 axis: axis_key,
                 slope: slope_key,
@@ -1594,29 +1608,32 @@ fn oriented_support_key(
                 // the nappe; canonicalizing the axis must also update its sign.
                 positive_nappe: dot(axis, raw_axis) >= 0.0,
                 radial_outward: forward,
-            })
+            };
+            cells.support_with_fit(key, 0.0)
         }
         SurfaceSupport::Sphere(sphere) => {
             let radius_mm = cells.scalar(CellKind::Radius, sphere.radius_mm)?;
-            (radius_mm > 0).then_some(OrientedSupportKey::Sphere {
+            let key = OrientedSupportKey::Sphere {
                 center_mm: cells.point(sphere.center_mm)?,
                 radius_mm,
                 radial_outward: forward,
-            })
+            };
+            (radius_mm > 0).then_some(())?;
+            cells.support_with_fit(key, 0.0)
         }
         SurfaceSupport::Torus(torus) => {
             let minor_radius_mm = cells.scalar(CellKind::Radius, torus.minor_radius_mm)?;
             let major_radius_mm = cells.scalar(CellKind::Radius, torus.major_radius_mm)?;
             let (_, axis) = cells.direction(normalize(torus.axis, 0.0)?)?;
-            (minor_radius_mm > 0 && major_radius_mm > minor_radius_mm).then_some(
-                OrientedSupportKey::Torus {
-                    center_mm: cells.point(torus.center_mm)?,
-                    axis,
-                    major_radius_mm,
-                    minor_radius_mm,
-                    radial_outward: forward == torus.chart_outward,
-                },
-            )
+            (minor_radius_mm > 0 && major_radius_mm > minor_radius_mm).then_some(())?;
+            let key = OrientedSupportKey::Torus {
+                center_mm: cells.point(torus.center_mm)?,
+                axis,
+                major_radius_mm,
+                minor_radius_mm,
+                radial_outward: forward == torus.chart_outward,
+            };
+            cells.support_with_fit(key, torus.max_residual_mm)
         }
         SurfaceSupport::SplineExtrusion(surface) => {
             // A nonconstant polynomial cannot parameterize a circular arc.
@@ -1706,12 +1723,14 @@ fn spline_extrusion_cylinder_key(
     let natural_radial_outward = coverage.forward == (dot(axis, raw_axis) > 0.0);
     let closest = sub(center, mul(axis, dot(axis, center)));
     let radius_mm = cells.scalar(CellKind::Radius, radius)?;
-    (radius_mm > 0).then_some(OrientedSupportKey::Cylinder {
+    (radius_mm > 0).then_some(())?;
+    let key = OrientedSupportKey::Cylinder {
         axis: axis_key,
         closest_mm: cells.point(closest)?,
         radius_mm,
         radial_outward: forward == natural_radial_outward,
-    })
+    };
+    cells.support_with_fit(key, surface.max_residual_mm + coverage.max_deviation_mm)
 }
 
 pub(crate) fn bspline_domain(spline: &BSplineSupport) -> Option<(f64, f64)> {
@@ -2329,12 +2348,12 @@ mod tests {
         let one = normalize_linear_chains(
             &supports,
             &[([0, 0, 0], [20, 0, 0])],
-            crate::boundary_proof::TEST_BOUNDARY_TOL_MM,
+            &mut BoundaryProofContext::default(),
         );
         let split = normalize_linear_chains(
             &supports,
             &[([0, 0, 0], [7, 0, 0]), ([7, 0, 0], [20, 0, 0])],
-            crate::boundary_proof::TEST_BOUNDARY_TOL_MM,
+            &mut BoundaryProofContext::default(),
         );
         assert!(one.is_ok());
         assert_eq!(one, split);
@@ -2358,12 +2377,8 @@ mod tests {
             vec![([0, 0, 0], [30, 0, 0]), ([10, 0, 0], [40, 0, 0])],
         ] {
             assert!(
-                normalize_linear_chains(
-                    &supports,
-                    &edges,
-                    crate::boundary_proof::TEST_BOUNDARY_TOL_MM
-                )
-                .is_err()
+                normalize_linear_chains(&supports, &edges, &mut BoundaryProofContext::default())
+                    .is_err()
             );
         }
     }
@@ -2578,7 +2593,7 @@ mod tests {
                 ([10, 0, 0], [20, 0, 0]),
                 ([10, 0, 0], [10, 10, 0]),
             ],
-            crate::boundary_proof::TEST_BOUNDARY_TOL_MM,
+            &mut BoundaryProofContext::default(),
         );
         assert!(result.is_err());
     }

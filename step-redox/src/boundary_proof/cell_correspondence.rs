@@ -67,6 +67,9 @@ pub(super) struct BoundaryProofContext {
     bounds: Option<BoundsByCell>,
     tolerance_mm: f64,
     trim_radius_mm: f64,
+    support_fit_mm: BTreeMap<OrientedSupportKey, f64>,
+    circle_fit_mm: BTreeMap<super::CircleLocusKey, f64>,
+    line_fit_mm: BTreeMap<[PointKey; 2], f64>,
 }
 
 impl BoundaryProofContext {
@@ -75,6 +78,9 @@ impl BoundaryProofContext {
             bounds: None,
             tolerance_mm,
             trim_radius_mm: 0.0,
+            support_fit_mm: BTreeMap::new(),
+            circle_fit_mm: BTreeMap::new(),
+            line_fit_mm: BTreeMap::new(),
         }
     }
 
@@ -83,6 +89,9 @@ impl BoundaryProofContext {
             bounds: Some(BTreeMap::new()),
             tolerance_mm,
             trim_radius_mm: 0.0,
+            support_fit_mm: BTreeMap::new(),
+            circle_fit_mm: BTreeMap::new(),
+            line_fit_mm: BTreeMap::new(),
         }
     }
 
@@ -127,6 +136,61 @@ impl BoundaryProofContext {
         let key = quantize(value, kind.quantum())?;
         self.record(kind, [key, 0, 0], [value, 0., 0.]);
         Some(key)
+    }
+
+    pub(super) fn support_with_fit(
+        &mut self,
+        key: OrientedSupportKey,
+        bound_mm: f64,
+    ) -> Option<OrientedSupportKey> {
+        if !bound_mm.is_finite() || bound_mm < 0.0 || bound_mm > self.tolerance_mm {
+            return None;
+        }
+        if self.enabled() {
+            self.support_fit_mm
+                .entry(key.clone())
+                .and_modify(|previous| *previous = previous.max(bound_mm))
+                .or_insert(bound_mm);
+        }
+        Some(key)
+    }
+
+    pub(super) fn record_line_fit(
+        &mut self,
+        mut endpoints: [PointKey; 2],
+        bound_mm: f64,
+    ) -> Option<()> {
+        if !bound_mm.is_finite() || bound_mm < 0.0 || bound_mm > self.tolerance_mm {
+            return None;
+        }
+        endpoints.sort_unstable();
+        self.line_fit_mm
+            .entry(endpoints)
+            .and_modify(|previous| *previous = previous.max(bound_mm))
+            .or_insert(bound_mm);
+        Some(())
+    }
+
+    pub(super) fn line_fit(&self, mut endpoints: [PointKey; 2]) -> Option<f64> {
+        endpoints.sort_unstable();
+        self.line_fit_mm.get(&endpoints).copied()
+    }
+
+    pub(super) fn record_circle_fit(
+        &mut self,
+        key: &super::CircleLocusKey,
+        bound_mm: f64,
+    ) -> Option<()> {
+        if !bound_mm.is_finite() || bound_mm < 0.0 || bound_mm > self.tolerance_mm {
+            return None;
+        }
+        if self.enabled() {
+            self.circle_fit_mm
+                .entry(key.clone())
+                .and_modify(|previous| *previous = previous.max(bound_mm))
+                .or_insert(bound_mm);
+        }
+        Some(())
     }
 
     /// Enclose the actual authored trim, including all positive-weight
@@ -397,11 +461,22 @@ mod tests {
             );
             cells.point([0.0; 3])?;
             cells.scalar(CellKind::Offset, (20. + delta) * SCALAR_Q_MM)?;
-            cells.point([(30. + delta) * POINT_Q_MM, 0., 0.])?;
+            let end = cells.point([(30. + delta) * POINT_Q_MM, 0., 0.])?;
+            cells.record_line_fit([[0; 3], end], 0.0)?;
             Some(cells)
         };
-        let target = raw(0.49).ok_or_else(|| anyhow::anyhow!("target"))?;
-        let source = raw(0.51).ok_or_else(|| anyhow::anyhow!("source"))?;
+        let mut target = raw(0.49).ok_or_else(|| anyhow::anyhow!("target"))?;
+        let mut source = raw(0.51).ok_or_else(|| anyhow::anyhow!("source"))?;
+        assert!(
+            target
+                .support_with_fit(a.supports[0].clone(), 0.0)
+                .is_some()
+        );
+        assert!(
+            source
+                .support_with_fit(b.supports[0].clone(), 0.0)
+                .is_some()
+        );
         assert_eq!(compare(&a, &b, POINT_Q_MM, &target, &source), Some(true));
         assert_ne!(
             compare(
@@ -457,20 +532,20 @@ mod tests {
                 cells.scalar(CellKind::Offset, offset * SCALAR_Q_MM)?;
             }
             for point in [0., 30., 60.] {
-                cells.point([point * POINT_Q_MM, 0.0, 0.0])?;
+                let end = cells.point([point * POINT_Q_MM, 0.0, 0.0])?;
+                cells.record_line_fit([[0; 3], end], 0.0)?;
             }
             Some(cells)
         };
-        assert_eq!(
-            compare(
-                &a,
-                &b,
-                POINT_Q_MM,
-                &raw(10, 10.49).ok_or_else(|| anyhow::anyhow!("target"))?,
-                &raw(11, 10.51).ok_or_else(|| anyhow::anyhow!("source"))?
-            ),
-            Some(true)
-        );
+        let mut target = raw(10, 10.49).ok_or_else(|| anyhow::anyhow!("target"))?;
+        let mut source = raw(11, 10.51).ok_or_else(|| anyhow::anyhow!("source"))?;
+        for key in &a.supports {
+            assert!(target.support_with_fit(key.clone(), 0.0).is_some());
+        }
+        for key in &b.supports {
+            assert!(source.support_with_fit(key.clone(), 0.0).is_some());
+        }
+        assert_eq!(compare(&a, &b, POINT_Q_MM, &target, &source), Some(true));
         Ok(())
     }
 }

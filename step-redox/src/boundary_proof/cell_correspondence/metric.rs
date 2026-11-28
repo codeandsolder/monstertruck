@@ -2,8 +2,97 @@
 //! comparisons only establish possible identities; they do not give each
 //! parameter an independent physical error allowance.
 use super::{BoundaryProofContext, CellKey, CellKind, map_support, point_cell, structural_match};
-use crate::boundary_proof::{BoundaryChainKey, CircleLocusKey, OrientedSupportKey};
-use crate::math3::norm;
+use crate::boundary_proof::{
+    BoundaryChainKey, CircleLocusKey, OrientedSupportKey, POINT_Q_MM, PointKey, dequantize_vector,
+};
+use crate::math3::{cross, dot, norm, normalize, scale, sub};
+use std::f64::consts::TAU;
+
+/// Representative of the increasing angular interval, with the uncertainty
+/// introduced by the raw carrier witnesses sharing its canonical cells.
+struct ArcFrame {
+    start: [f64; 3],
+    transverse: [f64; 3],
+    sweep: f64,
+    frame_error: f64,
+    sweep_error: f64,
+}
+
+fn representative(context: &BoundaryProofContext, key: CellKey) -> Option<([f64; 3], f64)> {
+    let (lo, hi) = context.bounds.as_ref()?.get(&key)?;
+    let center = std::array::from_fn(|i| lo[i].midpoint(hi[i]));
+    let error = norm(std::array::from_fn(|i| {
+        (center[i] - lo[i]).abs().max((hi[i] - center[i]).abs())
+    }));
+    error.is_finite().then_some((center, error))
+}
+
+impl ArcFrame {
+    fn new(
+        context: &BoundaryProofContext,
+        locus: &CircleLocusKey,
+        ends: [PointKey; 2],
+    ) -> Option<Self> {
+        let (center, center_error) = representative(context, point_cell(locus.center_mm))?;
+        let (axis, axis_error) = representative(
+            context,
+            CellKey {
+                kind: CellKind::Direction,
+                components: locus.normal,
+            },
+        )?;
+        let normal = normalize(axis, 0.0)?;
+        let axis_error = axis_error + norm(sub(axis, normal));
+        let ray = |key| {
+            // The independently proven curve has already been registered
+            // to these decoded trim endpoints, not its raw spline ends.
+            let delta = sub(dequantize_vector(key, POINT_Q_MM)?, center);
+            let projected = sub(delta, scale(normal, dot(delta, normal)));
+            let length = norm(projected);
+            // Difference of orthogonal plane projectors is bounded by
+            // twice the difference of the corresponding unit normals.
+            let error = center_error + 2.0 * norm(delta) * axis_error;
+            if !error.is_finite() || length <= error {
+                return None;
+            }
+            Some((normalize(projected, 0.0)?, (error / length).asin()))
+        };
+        let (start, start_error) = ray(ends[0])?;
+        let (end, end_error) = ray(ends[1])?;
+        let sweep = dot(normal, cross(start, end))
+            .atan2(dot(start, end))
+            .rem_euclid(TAU);
+        let sweep_error = start_error + end_error;
+        // A cell with unresolved winding cannot establish an interval.
+        if sweep <= sweep_error || TAU - sweep <= sweep_error {
+            return None;
+        }
+        let start_chord = 2.0 * (0.5 * start_error).sin();
+        Some(Self {
+            start,
+            transverse: cross(normal, start),
+            sweep,
+            frame_error: start_chord.hypot(axis_error + start_chord),
+            sweep_error,
+        })
+    }
+
+    fn displacement(&self, other: &Self) -> f64 {
+        // Correspond at the same normalized angular fraction. The norm
+        // of a two-column frame difference is bounded by its Frobenius
+        // norm, and unit-circle motion is bounded by angular displacement.
+        let frame =
+            norm(sub(self.start, other.start)).hypot(norm(sub(self.transverse, other.transverse)));
+        let angle = (self.sweep - other.sweep).abs();
+        (frame
+            + self.frame_error
+            + other.frame_error
+            + angle
+            + self.sweep_error
+            + other.sweep_error)
+            .min(2.0)
+    }
+}
 
 pub(super) struct Metric<'a> {
     pub(super) target: &'a BoundaryProofContext,
@@ -13,16 +102,13 @@ pub(super) struct Metric<'a> {
 
 impl Metric<'_> {
     pub(super) fn fits(&self, a: CellKey, b: CellKey) -> bool {
+        if matches!(a.kind, CellKind::Direction | CellKind::Slope) {
+            return self.delta(a, b).is_some();
+        }
         a.possibly_matches(b, self.tolerance_mm)
-            && self.delta(a, b).is_some_and(|delta| {
-                delta
-                    <= a.kind.comparison_limit(self.tolerance_mm)
-                        * if a.kind == CellKind::Direction {
-                            3.0_f64.sqrt()
-                        } else {
-                            1.0
-                        }
-            })
+            && self
+                .delta(a, b)
+                .is_some_and(|delta| delta <= self.tolerance_mm)
     }
 
     fn delta(&self, a: CellKey, b: CellKey) -> Option<f64> {
@@ -203,12 +289,23 @@ impl Metric<'_> {
                     + (self.radius(*ma, *mb)? + self.radius(*ra, *rb)?)
                         * self.axis_delta(*aa, *ab)?,
             ),
-            (Support::SplineStrip { .. }, Support::SplineStrip { .. }) => {
+            (Support::SplineStrip { strip: a, .. }, Support::SplineStrip { strip: b, .. }) => {
                 // With identical normalized rational basis weights, the
                 // corresponding surface is a convex combination of the
-                // pole displacements. The existing typed point checks
-                // bound every pole by the same budget.
-                Some(0.0)
+                // pole displacements. Keep their largest actual distance.
+                let mut first = Vec::new();
+                let mut second = Vec::new();
+                a.clone().map_points(|point| first.push(*point));
+                b.clone().map_points(|point| second.push(*point));
+                if first.len() != second.len() {
+                    return None;
+                }
+                first
+                    .into_iter()
+                    .zip(second)
+                    .try_fold(0.0_f64, |bound, (a, b)| {
+                        Some(bound.max(self.point_delta(a, b)?))
+                    })
             }
             _ => None,
         }
@@ -218,27 +315,76 @@ impl Metric<'_> {
         structural_match(a, b, map_support, &|x, y| self.fits(x, y))
             && self
                 .support_displacement(a, b)
-                .is_some_and(|error| error <= self.tolerance_mm)
+                .zip(
+                    self.target
+                        .support_fit_mm
+                        .get(a)
+                        .zip(self.source.support_fit_mm.get(b)),
+                )
+                .is_some_and(|(error, (first, second))| error + first + second <= self.tolerance_mm)
     }
 
-    fn circle_displacement(&self, a: &CircleLocusKey, b: &CircleLocusKey) -> Option<f64> {
+    fn circle_displacement(
+        &self,
+        a: &CircleLocusKey,
+        b: &CircleLocusKey,
+        ends_a: Option<[PointKey; 2]>,
+        ends_b: Option<[PointKey; 2]>,
+    ) -> Option<f64> {
+        let radius = self.radius(a.radius_mm, b.radius_mm)?;
+        let angular = match (ends_a, ends_b) {
+            (None, None) => self.axis_delta(a.normal, b.normal)?,
+            (Some(first), Some(second)) => ArcFrame::new(self.target, a, first)?
+                .displacement(&ArcFrame::new(self.source, b, second)?),
+            _ => return None,
+        };
         Some(
             self.point_delta(a.center_mm, b.center_mm)?
                 + self.scalar_delta(CellKind::Radius, a.radius_mm, b.radius_mm)?
-                + self.radius(a.radius_mm, b.radius_mm)? * self.axis_delta(a.normal, b.normal)?,
+                + radius * angular
+                + self.target.circle_fit_mm.get(a)?
+                + self.source.circle_fit_mm.get(b)?,
         )
     }
 
     pub(super) fn chain_matches(&self, a: &BoundaryChainKey, b: &BoundaryChainKey) -> bool {
-        // This is a carrier bound, not a proof of trim correspondence:
-        // the complete directed endpoint and chain incidence checks remain
-        // mandatory in the caller.
         match (a, b) {
             (
-                BoundaryChainKey::Circular { locus: a, .. },
-                BoundaryChainKey::Circular { locus: b, .. },
+                BoundaryChainKey::Open {
+                    endpoints_mm: a, ..
+                },
+                BoundaryChainKey::Open {
+                    endpoints_mm: b, ..
+                },
+            ) => {
+                let bound = || {
+                    let endpoint_distance = |x, y| {
+                        Some(norm(sub(
+                            dequantize_vector(x, POINT_Q_MM)?,
+                            dequantize_vector(y, POINT_Q_MM)?,
+                        )))
+                    };
+                    Some(
+                        endpoint_distance(a[0], b[0])?.max(endpoint_distance(a[1], b[1])?)
+                            + self.target.line_fit(*a)?
+                            + self.source.line_fit(*b)?,
+                    )
+                };
+                bound().is_some_and(|error| error <= self.tolerance_mm)
+            }
+            (
+                BoundaryChainKey::Circular {
+                    locus: a,
+                    endpoints_mm: ends_a,
+                    ..
+                },
+                BoundaryChainKey::Circular {
+                    locus: b,
+                    endpoints_mm: ends_b,
+                    ..
+                },
             ) => self
-                .circle_displacement(a, b)
+                .circle_displacement(a, b, *ends_a, *ends_b)
                 .is_some_and(|error| error <= self.tolerance_mm),
             _ => true,
         }
@@ -251,6 +397,57 @@ mod tests {
     use crate::boundary_proof::SCALAR_Q_MM;
 
     #[test]
+    fn circle_fit_and_complementary_arc_use_one_budget() -> anyhow::Result<()> {
+        let tolerance = 0.01;
+        let circle = |x: f64, fit: f64| {
+            let mut cells = BoundaryProofContext::tracked(tolerance);
+            let locus = CircleLocusKey {
+                center_mm: cells.point([x, 0.0, 0.0])?,
+                normal: cells.direction([0.0, 0.0, 1.0])?.1,
+                radius_mm: cells.scalar(CellKind::Radius, 1.0)?,
+            };
+            cells.record_circle_fit(&locus, fit)?;
+            let ends = [
+                cells.point([x + 1.0, 0.0, 0.0])?,
+                cells.point([x + 0.999_998, 0.002, 0.0])?,
+            ];
+            Some((cells, locus, ends))
+        };
+        let (a, first, ends_a) =
+            circle(0.0, 0.003).ok_or_else(|| anyhow::anyhow!("first circle"))?;
+        let (b, second, _) =
+            circle(0.006, 0.003).ok_or_else(|| anyhow::anyhow!("second circle"))?;
+        let metric = Metric {
+            target: &a,
+            source: &b,
+            tolerance_mm: tolerance,
+        };
+        assert!(
+            metric
+                .circle_displacement(&first, &second, None, None)
+                .is_some_and(|d| d > tolerance)
+        );
+        let (b, second, ends_b) =
+            circle(0.002, 0.003).ok_or_else(|| anyhow::anyhow!("third circle"))?;
+        let metric = Metric {
+            target: &a,
+            source: &b,
+            tolerance_mm: tolerance,
+        };
+        assert!(
+            metric
+                .circle_displacement(&first, &second, Some(ends_a), Some(ends_b))
+                .is_some_and(|d| d <= tolerance)
+        );
+        assert!(
+            metric
+                .circle_displacement(&first, &second, Some(ends_a), Some([ends_b[1], ends_b[0]]))
+                .is_some_and(|d| d > tolerance)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn center_and_radius_must_share_one_distance_budget() -> anyhow::Result<()> {
         let tolerance = 0.01;
         let sphere = |x: f64, radius: f64| {
@@ -260,6 +457,7 @@ mod tests {
                 radius_mm: cells.scalar(CellKind::Radius, radius)?,
                 radial_outward: true,
             };
+            cells.support_with_fit(carrier.clone(), 0.0)?;
             Some((cells, carrier))
         };
         let (a, first) = sphere(0.0, 1.0).ok_or_else(|| anyhow::anyhow!("first sphere"))?;

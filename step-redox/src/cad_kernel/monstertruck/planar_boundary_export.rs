@@ -6,9 +6,7 @@ use super::{step_polylines_match, validated_step_parameter_curve};
 use monstertruck_core::tolerance::{
     DEFAULT_NUMERICAL_TOLERANCES, DEFAULT_STEP_RECOVERY_TOLERANCES,
 };
-use monstertruck_geometry::{
-    analytic_curve_incidence::CurveIncidence, prelude::TryIntoHomogeneousBsplineSurface,
-};
+use monstertruck_geometry::prelude::TryIntoHomogeneousBsplineSurface;
 use monstertruck_modeling::{
     BoundedCurve, Curve, Cut, InnerSpace, Invertible, NurbsCurve, NurbsSurface, ParametricCurve,
     Plane, Point3, SearchNearestParameter, SearchParameter, Surface, SurfaceCurve, Vector4, algo,
@@ -87,7 +85,9 @@ fn certified_planar_boundary_isocurve(
                 &Curve::NurbsCurve(curve.clone()),
                 &Surface::Plane(*planar),
                 tolerance,
-            ) != CurveIncidence::Proven
+            )
+            .deviation_mm()
+            .is_none()
             {
                 continue;
             }

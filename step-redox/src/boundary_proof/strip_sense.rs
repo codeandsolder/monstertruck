@@ -22,6 +22,7 @@ pub struct StripFaceSenseRepair {
 }
 
 pub struct ReconciledStripBoundary {
+    #[cfg(test)]
     pub entities: Vec<EntityInstance>,
     pub diagnostic: AnalyticBoundaryDiagnostic,
     pub repairs: Vec<StripFaceSenseRepair>,
@@ -102,6 +103,7 @@ pub fn reconcile_strip_face_senses(
     }
     let diagnostic = analytic_boundary_diagnostic(solid_id, &reconciled, index);
     diagnostic.supported.then_some(ReconciledStripBoundary {
+        #[cfg(test)]
         entities: reconciled,
         diagnostic,
         repairs,

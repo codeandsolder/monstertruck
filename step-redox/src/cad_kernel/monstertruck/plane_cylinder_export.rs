@@ -6,8 +6,7 @@ use monstertruck_core::tolerance::{
     DEFAULT_NUMERICAL_TOLERANCES, DEFAULT_STEP_RECOVERY_TOLERANCES,
 };
 use monstertruck_geometry::{
-    analytic_carrier::AnalyticSupport,
-    analytic_curve_incidence::{CurveIncidence, certify_nurbs_curve_on_support},
+    analytic_carrier::AnalyticSupport, analytic_curve_incidence::certify_nurbs_curve_on_support,
     analytic_cylinder_intersection::certified_circular_cylinder,
     prelude::TryIntoHomogeneousBsplineSurface,
 };
@@ -138,9 +137,7 @@ impl Section {
             },
         ]
         .into_iter()
-        .all(|support| {
-            certify_nurbs_curve_on_support(curve, support, tolerance) == CurveIncidence::Proven
-        })
+        .all(|support| certify_nurbs_curve_on_support(curve, support, tolerance).is_proven())
     }
 }
 

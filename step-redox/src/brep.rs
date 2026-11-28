@@ -57,6 +57,8 @@ pub struct TorusSupport {
     pub minor_radius_mm: f64,
     /// Whether the authored surface chart has outward radial orientation.
     pub chart_outward: bool,
+    /// Authored chart approximation error, zero for literal toroidal surfaces.
+    pub max_residual_mm: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -405,6 +407,7 @@ pub fn surface_support(
                         major_radius_mm,
                         minor_radius_mm,
                         chart_outward: true,
+                        max_residual_mm: 0.0,
                     })
                 })();
                 if let Some(support) = support {

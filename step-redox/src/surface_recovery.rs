@@ -638,6 +638,7 @@ pub fn analyze_toroidal_surface(
         major_radius_mm: chart.major_radius,
         minor_radius_mm: chart.minor_radius,
         chart_outward: chart.outward,
+        max_residual_mm: chart.max_deviation_mm,
     })
 }
 

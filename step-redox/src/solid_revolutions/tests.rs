@@ -981,6 +981,7 @@ fn split_quarter_torus_faces(
         major_radius_mm: torus_major_radius_mm,
         minor_radius_mm: torus_minor_radius_mm,
         chart_outward: true,
+        max_residual_mm: 0.0,
     };
     let cylinder = brep::CylinderSupport {
         axis_origin_mm: [0.0, 0.0, 0.0],

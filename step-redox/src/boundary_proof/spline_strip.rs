@@ -636,10 +636,17 @@ pub(super) fn oriented_key(
         &brep::face_loops(face_id, entities, index)?,
         tolerance_mm,
     )?;
-    Some(OrientedSupportKey::SplineStrip {
-        strip: Box::new(SplineStripKey { profiles }),
-        outward_positive,
-    })
+    let (authored, _) =
+        crate::surface_recovery::boundary_strip_profiles(surface_id, entities, index)?;
+    let extraction = certified_bspline_extraction_error_mm(&authored[0])?
+        .max(certified_bspline_extraction_error_mm(&authored[1])?);
+    cells.support_with_fit(
+        OrientedSupportKey::SplineStrip {
+            strip: Box::new(SplineStripKey { profiles }),
+            outward_positive,
+        },
+        extraction,
+    )
 }
 
 /// Check that an already-authored complete trim traverses an embedded strip

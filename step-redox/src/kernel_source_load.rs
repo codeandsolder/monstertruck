@@ -887,6 +887,7 @@ mod monstertruck_adapter {
                 major_radius_mm: major_radius,
                 minor_radius_mm: minor_radius,
                 chart_outward: certificate.is_some_and(AnalyticCarrier::positive_orientation),
+                max_residual_mm: 0.0,
             }),
             None => {
                 let Some(net) = surface.try_into_homogeneous_bspline_surface() else {
@@ -914,6 +915,7 @@ mod monstertruck_adapter {
                         major_radius_mm: chart.major_radius,
                         minor_radius_mm: chart.minor_radius,
                         chart_outward: chart.outward,
+                        max_residual_mm: chart.max_deviation_mm,
                     });
                 }
                 extrusion.map_or(
