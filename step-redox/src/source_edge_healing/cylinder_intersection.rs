@@ -6,9 +6,10 @@ use super::{
     unique_original_face_edge_use,
 };
 use crate::brep::{self, CurveSupport, SurfaceSupport};
-use crate::source_edge_locus::{StepEdge, source_solid_length_scale_mm};
+use crate::source_edge_locus::StepEdge;
 use crate::step_entities::named_entity_parameters;
 use crate::step_graph::build_index;
+use crate::units::source_solid_length_scale_mm;
 use anyhow::{Context, Result, bail};
 use monstertruck_geometry::analytic_cylinder_intersection::{
     BoundedSourceIntersection, CylinderCarrier, CylinderIntersectionArc,

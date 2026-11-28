@@ -82,7 +82,8 @@ pub use surface_recovery::{
     propose_source_cap_rechart,
 };
 mod surface_replicas;
-mod units;
+/// Source representation length units and dimensional context resolution.
+pub mod units;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputProfile {

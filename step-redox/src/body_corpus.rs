@@ -1,6 +1,6 @@
 use crate::{
     shape_identity,
-    step_document::{StepEntity, StepSection, StepValue},
+    step_document::{StepEntity, StepSection},
     step_entities, step_graph, units,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -263,24 +263,6 @@ fn isolated_product_root(representation_id: u64, first_id: u64) -> Vec<EntityIns
     ]
 }
 
-fn representation_length_scale_mm(context_id: u64, section: &StepSection<'_>) -> Option<f64> {
-    let params = section
-        .entity(context_id)?
-        .record_named("GLOBAL_UNIT_ASSIGNED_CONTEXT")?
-        .value()
-        .list()?;
-    if params.len() != 1 {
-        return None;
-    }
-    let unit_values = params.get(0)?.list()?;
-    let mut scales = unit_values
-        .iter()
-        .filter_map(StepValue::entity_ref)
-        .filter_map(|unit_id| units::length_unit_scale_mm(unit_id, &section.view()));
-    let scale = scales.next()?;
-    scales.next().is_none().then_some(scale)
-}
-
 #[derive(Debug, Clone, Copy)]
 struct BasicSolidStats {
     closure_entities: usize,
@@ -368,7 +350,7 @@ fn scan_exchange(exchange: &Exchange) -> ScanReport {
             solids_without_shape_representation += usize::from(!has_shape_representation);
             let unit_scale_mm = owning.and_then(|(_, context_id)| {
                 *unit_scale_cache.entry(context_id).or_insert_with(|| {
-                    representation_length_scale_mm(context_id, &document_section)
+                    units::representation_length_scale_mm(context_id, &document_section.view()).ok()
                 })
             });
 

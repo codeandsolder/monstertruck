@@ -9,12 +9,13 @@ use crate::{
     brep,
     native_hyperbola_intersection::native_healed_intersection_curve,
     source_edge_healing::{HyperbolaHealingRequest, propose_plane_cone_hyperbola_healing},
-    source_edge_locus::{StepEdge, source_solid_length_scale_mm},
+    source_edge_locus::StepEdge,
     step_entities::{closure_from, named_entity_parameters, simple_parameters_mut},
     step_graph::{
         build_index, entity_id, entity_ref_value, rewrite_entity_refs, visit_entity_refs,
     },
     step_io::write_exchange,
+    units::source_solid_length_scale_mm,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use monstertruck_geometry::prelude::{Matrix4, Transformed};

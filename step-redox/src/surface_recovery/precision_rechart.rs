@@ -487,7 +487,7 @@ pub fn propose_source_cap_rechart(
         audit.strip_faces
     );
     let original_boundary = analytic_boundary_diagnostic(solid_id, source, &index);
-    let scale = crate::source_edge_locus::source_solid_length_scale_mm(solid_id, source)?;
+    let scale = crate::units::source_solid_length_scale_mm(solid_id, source)?;
     let candidates = identify_rechart_cap_candidates(&audit, source, &index, scale)?;
     let (patches, generated) =
         construct_private_cap_curves(source, &index, &candidates, scale, solid_id)?;

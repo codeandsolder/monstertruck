@@ -608,75 +608,6 @@ mod tests {
     }
 }
 
-/// Resolve the source solid's declared STEP coordinate length unit.
-///
-/// The input geometry API consumes the source coordinates as written in STEP.
-/// A bounding tolerance in millimetres is only meaningful after resolving the
-/// unit from the solid's own B-rep shape representation context. A missing or
-/// contradictory representation is an error, not an implicit mm assumption.
-///
-/// # Errors
-/// Returns an error for absent, malformed or inconsistent source length units.
-pub fn source_solid_length_scale_mm(solid_id: u64, entities: &[EntityInstance]) -> Result<f64> {
-    use crate::step_document::StepSectionView;
-    use crate::step_entities::representation_items_and_context;
-    use crate::step_graph::simple_record;
-
-    let index = build_index(entities);
-    let section = StepSectionView::new(entities, &index);
-    let mut scale: Option<f64> = None;
-    for entity in entities {
-        let Some(record) = simple_record(entity) else {
-            continue;
-        };
-        if record.name != "ADVANCED_BREP_SHAPE_REPRESENTATION" {
-            continue;
-        }
-        let Some((items, context_id)) = representation_items_and_context(entity) else {
-            bail!("malformed B-rep shape representation");
-        };
-        if !items.contains(&solid_id) {
-            continue;
-        }
-        let units = section
-            .entity(context_id)
-            .and_then(|entry| entry.record_named("GLOBAL_UNIT_ASSIGNED_CONTEXT"))
-            .and_then(|record| record.value().list())
-            .ok_or_else(|| anyhow!("solid #{solid_id} has no valid unit context"))?;
-        let unit_refs = units
-            .get(0)
-            .and_then(crate::step_document::StepValue::list)
-            .filter(|_| units.len() == 1)
-            .ok_or_else(|| anyhow!("solid #{solid_id} has malformed unit context entries"))?;
-        let mut context_scale = None;
-        for unit in unit_refs.iter() {
-            let unit_id = unit
-                .entity_ref()
-                .ok_or_else(|| anyhow!("solid #{solid_id} has a malformed unit reference"))?;
-            if section
-                .entity(unit_id)
-                .and_then(|entry| entry.record_named("LENGTH_UNIT"))
-                .is_none()
-            {
-                continue;
-            }
-            let value = crate::units::length_unit_scale_mm(unit_id, &section)
-                .ok_or_else(|| anyhow!("solid #{solid_id} has an unresolvable length unit"))?;
-            if context_scale.replace(value).is_some() {
-                bail!("solid #{solid_id} has multiple length units in one context");
-            }
-        }
-        let value = context_scale
-            .ok_or_else(|| anyhow!("solid #{solid_id} has no declared length unit"))?;
-        if let Some(prior) = scale.replace(value)
-            && prior.total_cmp(&value).is_ne()
-        {
-            bail!("solid #{solid_id} has conflicting length unit contexts");
-        }
-    }
-    scale.ok_or_else(|| anyhow!("solid #{solid_id} has no B-rep shape representation"))
-}
-
 /// A whole-domain maximum shortest-distance bracket for a B-spline on
 /// its literal incident carrier, not an estimate of whole-body equivalence.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
@@ -1089,7 +1020,7 @@ END-ISO-10303-21;"
         let bytes = include_bytes!("../validation/fixtures/native_mixed_treatment_4a6356.step");
         let exchange = step_p21::parser::parse(std::str::from_utf8(bytes)?)?;
         let entities = &exchange.data[0].entities;
-        let scale = source_solid_length_scale_mm(171, entities)?;
+        let scale = crate::units::source_solid_length_scale_mm(171, entities)?;
         let audit = audit_source_solid_bspline_incidences(171, entities, 1e-5, 1e-9, scale)?;
         assert_eq!(audit.declared_uncertainty_mm, Some(1e-5));
         for edge_id in [1049, 1063] {
@@ -1226,7 +1157,10 @@ END-ISO-10303-21;"
         let [section] = exchange.data.as_slice() else {
             bail!("expected one DATA section");
         };
-        assert_eq!(source_solid_length_scale_mm(15385, &section.entities)?, 1.0);
+        assert_eq!(
+            crate::units::source_solid_length_scale_mm(15385, &section.entities)?,
+            1.0
+        );
         let centimeter_source =
             source.replacen("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT(.CENTI.,.METRE.)", 1);
         assert_ne!(centimeter_source, source);
@@ -1235,7 +1169,7 @@ END-ISO-10303-21;"
             bail!("expected one DATA section");
         };
         assert_eq!(
-            source_solid_length_scale_mm(15385, &centimeter_section.entities)?,
+            crate::units::source_solid_length_scale_mm(15385, &centimeter_section.entities)?,
             10.0,
         );
 
