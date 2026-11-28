@@ -4,11 +4,13 @@
 //! its endpoint-aligned reference within the existing physical kernel
 //! incidence allowance. No actual edge geometry or source budget changes.
 //! No tensor-circle assumption is made for a general section spline.
+mod cap;
 mod controls;
 mod holes;
 pub(in super::super) use holes::hole_bounds;
 mod interval;
 mod paired;
+mod rim;
 mod simplicity;
 #[cfg(test)]
 mod tests;
@@ -67,7 +69,9 @@ impl Frame {
             height_resolution,
         })
     }
-    const fn periodic_height(self) -> bool { self.major.is_some() }
+    const fn periodic_height(self) -> bool {
+        matches!(self.major, Some(major) if major > crate::KERNEL_EPSILON)
+    }
     const fn tolerance(self, axis: usize) -> f64 {
         if axis == 0 {
             self.resolution
