@@ -162,8 +162,9 @@ mod tests {
         let entities = &original.data[0].entities;
         let index = build_index(entities);
         let mut changed = entities.clone();
-        // Change an interior control of spline #3009, without changing its
-        // surface's controls or endpoints. Reversing a flag cannot heal this.
+        // Change an interior control of spline #3009 substantially beyond
+        // the source accuracy, without changing its surface or endpoints.
+        // Reversing a flag cannot heal a material trim discrepancy.
         let record = simple_record_mut(&mut changed[index[&8140]]).context("cap control")?;
         let Parameter::List(params) = &mut record.parameter else {
             anyhow::bail!("control parameters");
@@ -174,7 +175,7 @@ mod tests {
         let Parameter::Real(x) = &mut coords[0] else {
             anyhow::bail!("control x-coordinate");
         };
-        *x += 1.0e-4;
+        *x += 0.1;
         assert!(reconcile_strip_face_senses(4138, &changed, &index).is_none());
 
         let mut disconnected = entities.clone();
