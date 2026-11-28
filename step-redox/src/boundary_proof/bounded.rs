@@ -801,7 +801,7 @@ pub(super) fn normalize_cylinder_sections(
     .into_iter()
     .map(|chain| {
         cells
-            .record_intersection_fit(
+            .record_chain_fit(
                 BoundaryChainKey::CylinderSection {
                     supports: supports.clone(),
                     endpoints_mm: chain.endpoints_mm,

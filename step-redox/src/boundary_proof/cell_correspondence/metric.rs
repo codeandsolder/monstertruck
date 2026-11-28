@@ -375,9 +375,9 @@ impl Metric<'_> {
     fn intersection_matches(&self, a: &BoundaryChainKey, b: &BoundaryChainKey) -> bool {
         let Some((first, second)) = self
             .target
-            .intersection_fit_mm
+            .chain_fit_mm
             .get(a)
-            .zip(self.source.intersection_fit_mm.get(b))
+            .zip(self.source.chain_fit_mm.get(b))
         else {
             return false;
         };
@@ -395,6 +395,25 @@ impl Metric<'_> {
             _ => None,
         };
         distance.is_some_and(|error| error <= remaining)
+    }
+
+    fn spline_matches(&self, a: &BoundaryChainKey, b: &BoundaryChainKey) -> bool {
+        let (
+            BoundaryChainKey::Spline { curve: first, .. },
+            BoundaryChainKey::Spline { curve: second, .. },
+        ) = (a, b)
+        else {
+            return false;
+        };
+        first
+            .displacement_mm(second)
+            .zip(
+                self.target
+                    .chain_fit_mm
+                    .get(a)
+                    .zip(self.source.chain_fit_mm.get(b)),
+            )
+            .is_some_and(|(error, (first, second))| error + first + second <= self.tolerance_mm)
     }
 
     pub(super) fn chain_matches(
@@ -454,7 +473,10 @@ impl Metric<'_> {
                 BoundaryChainKey::CylinderIntersection { .. },
                 BoundaryChainKey::CylinderIntersection { .. },
             ) => self.intersection_matches(a, b),
-            _ => true,
+            (BoundaryChainKey::Spline { .. }, BoundaryChainKey::Spline { .. }) => {
+                self.spline_matches(a, b)
+            }
+            _ => false,
         }
     }
 }

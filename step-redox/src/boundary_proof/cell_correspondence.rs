@@ -70,7 +70,7 @@ pub(super) struct BoundaryProofContext {
     support_fit_mm: BTreeMap<OrientedSupportKey, f64>,
     circle_fit_mm: BTreeMap<super::CircleLocusKey, f64>,
     line_fit_mm: BTreeMap<[PointKey; 2], f64>,
-    intersection_fit_mm: BTreeMap<BoundaryChainKey, f64>,
+    chain_fit_mm: BTreeMap<BoundaryChainKey, f64>,
 }
 
 impl BoundaryProofContext {
@@ -82,7 +82,7 @@ impl BoundaryProofContext {
             support_fit_mm: BTreeMap::new(),
             circle_fit_mm: BTreeMap::new(),
             line_fit_mm: BTreeMap::new(),
-            intersection_fit_mm: BTreeMap::new(),
+            chain_fit_mm: BTreeMap::new(),
         }
     }
 
@@ -94,7 +94,7 @@ impl BoundaryProofContext {
             support_fit_mm: BTreeMap::new(),
             circle_fit_mm: BTreeMap::new(),
             line_fit_mm: BTreeMap::new(),
-            intersection_fit_mm: BTreeMap::new(),
+            chain_fit_mm: BTreeMap::new(),
         }
     }
 
@@ -179,7 +179,7 @@ impl BoundaryProofContext {
         self.line_fit_mm.get(&endpoints).copied()
     }
 
-    pub(super) fn record_intersection_fit(
+    pub(super) fn record_chain_fit(
         &mut self,
         chain: BoundaryChainKey,
         fit_mm: f64,
@@ -188,7 +188,7 @@ impl BoundaryProofContext {
             return None;
         }
         if self.enabled() {
-            self.intersection_fit_mm
+            self.chain_fit_mm
                 .entry(chain.clone())
                 .and_modify(|previous| *previous = previous.max(fit_mm))
                 .or_insert(fit_mm);

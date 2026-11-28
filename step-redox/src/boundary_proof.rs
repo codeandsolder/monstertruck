@@ -39,7 +39,7 @@ type GroupedCircularSegments =
 
 type GroupedSplineSegments = BTreeMap<
     ([OrientedSupportKey; 2], Box<SplineCurveKey>),
-    Vec<[spline_strip::ProfilePosition; 2]>,
+    Vec<([spline_strip::ProfilePosition; 2], f64)>,
 >;
 
 type GroupedCylinderIntersections =
@@ -461,9 +461,18 @@ fn analytic_boundary_signature(
 
     let mut chains = Vec::new();
     for ((supports, curve), pieces) in groups.splines {
-        spline_strip::complete_profile_cover(&curve, &pieces)
+        let intervals = pieces
+            .iter()
+            .map(|(interval, _)| *interval)
+            .collect::<Vec<_>>();
+        spline_strip::complete_profile_cover(&curve, &intervals)
             .ok_or("incomplete or overlapping spline boundary coverage")?;
-        chains.push(BoundaryChainKey::Spline { supports, curve });
+        let fit_mm = pieces.iter().map(|(_, fit)| *fit).fold(0.0_f64, f64::max);
+        chains.push(
+            cells
+                .record_chain_fit(BoundaryChainKey::Spline { supports, curve }, fit_mm)
+                .ok_or("invalid spline boundary fit")?,
+        );
     }
     for (supports, segments) in groups.linear {
         chains.extend(normalize_linear_chains(&supports, &segments, cells)?);
@@ -769,7 +778,7 @@ fn group_physical_boundaries(
                 .splines
                 .entry((supports, piece.profile))
                 .or_default()
-                .push(piece.interval),
+                .push((piece.interval, piece.fit_mm)),
             None if curve.is_none() => rejected.push(format!("#{edge_id}: unresolved curve")),
             None => {
                 rejected.push(format!(

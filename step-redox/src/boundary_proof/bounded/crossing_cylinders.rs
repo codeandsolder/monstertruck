@@ -224,7 +224,7 @@ pub(in crate::boundary_proof) fn normalize_intersections(
     .into_iter()
     .map(|chain| {
         cells
-            .record_intersection_fit(
+            .record_chain_fit(
                 BoundaryChainKey::CylinderIntersection {
                     supports: supports.clone(),
                     primary_is_second: key.primary_is_second,

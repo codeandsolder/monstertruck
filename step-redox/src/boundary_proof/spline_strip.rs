@@ -49,6 +49,26 @@ impl SplineCurveKey {
         }
     }
 
+    pub(super) fn displacement_mm(&self, other: &Self) -> Option<f64> {
+        if self.spans.len() != other.spans.len() {
+            return None;
+        }
+        self.spans
+            .iter()
+            .zip(&other.spans)
+            .try_fold(0.0_f64, |bound, (a, b)| {
+                if a.weights != b.weights || a.points_mm.len() != b.points_mm.len() {
+                    return None;
+                }
+                a.points_mm
+                    .iter()
+                    .zip(&b.points_mm)
+                    .try_fold(bound, |bound, (&p, &q)| {
+                        Some(bound.max(distance(decode(p)?, decode(q)?)))
+                    })
+            })
+    }
+
     pub(super) fn ends(&self) -> Option<[PointKey; 2]> {
         Some([
             *self.spans.first()?.points_mm.first()?,
@@ -94,10 +114,6 @@ fn weight_ratios(weights: &[f64]) -> Option<Vec<u64>> {
 /// interpolation fraction; two reciprocal minimum relative weights bound
 /// dehomogenization and rational evaluation. Reject rather than claim a
 /// sub-quantum geometric certificate for very ill-conditioned input.
-fn well_conditioned(spline: &BSplineSupport) -> Option<()> {
-    certified_bspline_extraction_error_mm(spline).map(|_| ())
-}
-
 /// The actual (input-dependent) conservative arithmetic margin for the
 /// polynomial/rational B-spline to homogeneous Bernstein conversion.
 /// The strict key proof only needs to know whether this fits a quarter of
@@ -246,10 +262,11 @@ struct CurveEvidence {
     key: SplineCurveKey,
     forward: bool,
     controls: Vec<Vec<Vector4>>,
+    extraction_mm: f64,
 }
 
 fn curve_evidence(spline: &BSplineSupport) -> Option<CurveEvidence> {
-    well_conditioned(spline)?;
+    let extraction_mm = certified_bspline_extraction_error_mm(spline)?;
     let rational = spline.rational_curve()?;
     let mut spans = proof_bezier_spans(rational.non_rationalized())?;
     let start = point_key(*spline.control_points_mm.first()?)?;
@@ -309,6 +326,7 @@ fn curve_evidence(spline: &BSplineSupport) -> Option<CurveEvidence> {
         key,
         forward,
         controls,
+        extraction_mm,
     })
 }
 
@@ -464,6 +482,7 @@ fn curve_matches_edge(
 pub(super) struct ProfilePiece {
     pub profile: Box<SplineCurveKey>,
     pub interval: [ProfilePosition; 2],
+    pub fit_mm: f64,
 }
 
 fn generator_piece(parent: [PointKey; 2], edge: &EdgeGeometry, tolerance_mm: f64) -> Option<()> {
@@ -576,7 +595,7 @@ fn full_trim(
             .iter()
             .enumerate()
             .filter_map(|(i, parent)| {
-                let interval = profile_piece(parent, &key, actual, tolerance_mm)?;
+                let interval = profile_piece(parent, &key, actual, tolerance_mm)?.interval;
                 let mut directed = interval.map(|position| position.point);
                 if !cap_forward[i] {
                     directed.reverse();
@@ -715,9 +734,11 @@ pub(super) fn certified_edge(
                     .profiles
                     .iter()
                     .filter_map(|parent| {
+                        let restriction = profile_piece(parent, &key, actual, tolerance_mm)?;
                         Some(ProfilePiece {
                             profile: Box::new(parent.clone()),
-                            interval: profile_piece(parent, &key, actual, tolerance_mm)?,
+                            interval: restriction.interval,
+                            fit_mm: restriction.fit_mm,
                         })
                     })
                     .collect::<Vec<_>>();
@@ -729,7 +750,11 @@ pub(super) fn certified_edge(
                 }) {
                     return None;
                 }
-                selected = Some(piece.clone());
+                let mut piece = piece.clone();
+                if let Some(other) = &selected {
+                    piece.fit_mm = piece.fit_mm.max(other.fit_mm);
+                }
+                selected = Some(piece);
             }
             SupportLocusKey::Plane { normal, offset_mm } => {
                 let normal = dequantize_vector(*normal, DIRECTION_Q)?;
