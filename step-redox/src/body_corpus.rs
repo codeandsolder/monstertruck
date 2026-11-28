@@ -1,8 +1,4 @@
-use crate::{
-    shape_identity,
-    step_document::{StepEntity, StepSection},
-    step_entities, step_graph, units,
-};
+use crate::{shape_identity, step_document::StepSection, step_entities, step_graph, units};
 use anyhow::{Context, Result, bail, ensure};
 use monstertruck_io::step::load::ParsedStepSource;
 use serde::{Deserialize, Serialize};
@@ -330,19 +326,13 @@ fn scan_exchange(exchange: &Exchange) -> ScanReport {
         let document_section = StepSection::new(data_section, &section.entities, &index);
         let ownership = representation_ownership(&section.entities);
         let mut unit_scale_cache = HashMap::<u64, Option<f64>>::new();
-        for entity in &section.entities {
-            let Some(record) = step_graph::simple_record(entity) else {
-                continue;
-            };
-            if record.name != "MANIFOLD_SOLID_BREP" {
-                continue;
-            }
+        for entity in document_section
+            .iter()
+            .filter(|entity| entity.record_named("MANIFOLD_SOLID_BREP").is_some())
+        {
             manifold_solids += 1;
-            let solid_id = step_graph::entity_id(entity);
-            let Some(source) = document_section.entity(solid_id).map(StepEntity::source) else {
-                skipped_solids += 1;
-                continue;
-            };
+            let source = entity.source();
+            let solid_id = source.id;
             debug_assert_eq!(source.data_section, data_section);
             debug_assert_eq!(Some(source.ordinal), index.get(&solid_id).copied());
             let owning = ownership.get(&solid_id).copied();
