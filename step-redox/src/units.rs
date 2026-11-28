@@ -1,4 +1,8 @@
 use crate::step_document::{StepRecord, StepSectionView, StepValue};
+use crate::step_entities::representation_items_and_context;
+use crate::step_graph::{build_index, simple_record};
+use anyhow::{Context, Result, bail};
+use step_p21::ast::EntityInstance;
 
 const MAX_UNIT_RECURSION: usize = 8;
 
@@ -6,7 +10,7 @@ const MAX_UNIT_RECURSION: usize = 8;
 ///
 /// Supports direct SI length units and `CONVERSION_BASED_UNIT` chains whose
 /// conversion factor is a `LENGTH_MEASURE_WITH_UNIT` / `MEASURE_WITH_UNIT`.
-pub fn length_unit_scale_mm(unit_id: u64, section: &StepSectionView<'_>) -> Option<f64> {
+pub(crate) fn length_unit_scale_mm(unit_id: u64, section: &StepSectionView<'_>) -> Option<f64> {
     length_unit_scale_mm_inner(unit_id, section, 0)
 }
 
@@ -104,16 +108,127 @@ fn si_length_unit_scale_mm(record: StepRecord<'_>) -> Option<f64> {
     Some(metres * 1000.0)
 }
 
+/// Resolve one representation's unique declared length unit. Missing,
+/// invalid and ambiguous unit contexts are errors, never a millimetre default.
+///
+/// # Errors
+/// Returns an error when the context or its length-unit chain is invalid.
+pub(crate) fn representation_length_scale_mm(
+    context_id: u64,
+    section: &StepSectionView<'_>,
+) -> Result<f64> {
+    let params = section
+        .entity(context_id)
+        .and_then(|entry| entry.record_named("GLOBAL_UNIT_ASSIGNED_CONTEXT"))
+        .and_then(|record| record.value().list())
+        .with_context(|| format!("representation context #{context_id} has no unit context"))?;
+    let unit_refs = params
+        .get(0)
+        .and_then(StepValue::list)
+        .filter(|_| params.len() == 1)
+        .with_context(|| {
+            format!("representation context #{context_id} has malformed unit entries")
+        })?;
+    let mut scale = None;
+    for unit in unit_refs.iter() {
+        let unit_id = unit
+            .entity_ref()
+            .context("malformed assigned unit reference")?;
+        let entity = section
+            .entity(unit_id)
+            .context("unresolved assigned unit")?;
+        if entity.record_named("LENGTH_UNIT").is_none() {
+            continue;
+        }
+        let value = length_unit_scale_mm(unit_id, section)
+            .with_context(|| format!("unresolvable length unit #{unit_id}"))?;
+        if scale.replace(value).is_some() {
+            bail!("representation context #{context_id} has multiple length units");
+        }
+    }
+    scale.with_context(|| {
+        format!("representation context #{context_id} has no declared length unit")
+    })
+}
+
+/// Resolve the length scale of a source solid from all direct representation
+/// memberships in its DATA section. Shared geometry cannot silently select
+/// one of several conflicting contexts.
+///
+/// # Errors
+/// Returns an error if no direct representation supplies a valid length
+/// context, or if two direct representations disagree.
+pub fn source_solid_length_scale_mm(solid_id: u64, entities: &[EntityInstance]) -> Result<f64> {
+    let index = build_index(entities);
+    let section = StepSectionView::new(entities, &index);
+    let mut scale: Option<f64> = None;
+    for entity in entities {
+        let Some(record) = simple_record(entity) else {
+            continue;
+        };
+        if record.name != "REPRESENTATION" && !record.name.ends_with("_REPRESENTATION") {
+            continue;
+        }
+        let Some((items, context_id)) = representation_items_and_context(entity) else {
+            continue;
+        };
+        if !items.contains(&solid_id) {
+            continue;
+        }
+        let value = representation_length_scale_mm(context_id, &section)?;
+        if let Some(prior) = scale.replace(value)
+            && prior.total_cmp(&value).is_ne()
+        {
+            bail!("solid #{solid_id} has conflicting length unit contexts");
+        }
+    }
+    scale.with_context(|| format!("solid #{solid_id} has no direct representation length context"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::step_graph::build_index;
 
     fn parse_units(data: &str) -> anyhow::Result<step_p21::ast::Exchange> {
         let text = format!(
             "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('x'),'1');\nFILE_NAME('a','b',(''),(''),'x','y','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n{data}\nENDSEC;\nEND-ISO-10303-21;\n"
         );
         Ok(step_p21::parser::parse(&text)?)
+    }
+
+    #[test]
+    fn resolves_consistent_direct_representation_units_and_rejects_conflicts() -> Result<()> {
+        let data = "#1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));
+\
+                    #2=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.CENTI.,.METRE.));
+\
+                    #3=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));
+\
+                    #4=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#3)) REPRESENTATION_CONTEXT('',''));
+\
+                    #5=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#2,#3)) REPRESENTATION_CONTEXT('',''));
+\
+                    #6=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2,#3)) REPRESENTATION_CONTEXT('',''));
+\
+                    #7=MANIFOLD_SOLID_BREP('',#20);
+\
+                    #8=SHAPE_REPRESENTATION('',(#7),#4);
+\
+                    #9=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#7),#4);";
+        let exchange = parse_units(data)?;
+        let section = exchange.data.first().context("missing DATA section")?;
+        let index = build_index(&section.entities);
+        let view = StepSectionView::new(&section.entities, &index);
+        assert_eq!(representation_length_scale_mm(4, &view)?, 1.0);
+        assert_eq!(representation_length_scale_mm(5, &view)?, 10.0);
+        assert!(representation_length_scale_mm(6, &view).is_err());
+        assert_eq!(source_solid_length_scale_mm(7, &section.entities)?, 1.0);
+        let conflict = parse_units(&format!("{data} #10=SHAPE_REPRESENTATION('',(#7),#5);"))?;
+        assert!(
+            source_solid_length_scale_mm(7, &conflict.data.first().context("DATA")?.entities)
+                .is_err()
+        );
+        Ok(())
     }
 
     #[test]

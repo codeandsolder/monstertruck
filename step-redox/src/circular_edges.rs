@@ -11,8 +11,6 @@ use monstertruck_geometry::{
 };
 use std::f64::consts::TAU;
 
-const GEOM_TOL_MM: f64 = TOL.solid_geometry_mm;
-
 /// Propose a circle; the returned support is not yet a curve certificate.
 pub fn propose_spline_circle(curve: &NurbsCurve<Vector4>, tolerance: f64) -> Option<CircleSupport> {
     let candidate = propose_circle(curve.non_rationalized(), tolerance)?;
@@ -38,12 +36,13 @@ pub fn propose_spline_circle(curve: &NurbsCurve<Vector4>, tolerance: f64) -> Opt
 pub fn normalize_circular_edge(
     edge: &OrientedEdgeUse,
     expected: Option<CircleSupport>,
+    tolerance_mm: f64,
 ) -> Option<OrientedEdgeUse> {
     let CurveSupport::BSpline(spline) = &edge.support else {
         return matches!(edge.support, CurveSupport::Circle(_)).then(|| edge.clone());
     };
     let curve = spline.rational_curve()?;
-    let circle = expected.or_else(|| propose_spline_circle(&curve, GEOM_TOL_MM))?;
+    let circle = expected.or_else(|| propose_spline_circle(&curve, tolerance_mm))?;
     let front = curve.front();
     let back = curve.back();
     let point = |p: Point3| [p.x, p.y, p.z];
@@ -52,8 +51,8 @@ pub fn normalize_circular_edge(
     } else {
         (back, front)
     };
-    if distance(point(start), edge.start_mm) > GEOM_TOL_MM
-        || distance(point(end), edge.end_mm) > GEOM_TOL_MM
+    if distance(point(start), edge.start_mm) > tolerance_mm
+        || distance(point(end), edge.end_mm) > tolerance_mm
     {
         return None;
     }
@@ -62,7 +61,7 @@ pub fn normalize_circular_edge(
         Vector3::from(circle.normal),
         circle.radius_mm,
         front,
-        GEOM_TOL_MM,
+        tolerance_mm,
     )?;
     let coverage = certify_circular_arc_coverage(&curve, frame)?;
     let circle = CircleSupport {
@@ -72,15 +71,19 @@ pub fn normalize_circular_edge(
     let mut normalized = edge.clone();
     normalized.support = CurveSupport::Circle(circle);
     normalized.parameter_forward = coverage.forward == edge.parameter_forward;
-    let sweep = circle_edge_sweep(&normalized, circle)?;
+    let sweep = circle_edge_sweep(&normalized, circle, tolerance_mm)?;
     let angle_tolerance = TOL.source_sweep_angle_rad.max(frame.angle_tolerance());
     ((sweep.abs() - coverage.sweep_rad).abs() <= angle_tolerance).then_some(normalized)
 }
 
-pub fn circle_edge_sweep(edge: &OrientedEdgeUse, circle: CircleSupport) -> Option<f64> {
-    let start = circle_angle_3d(edge.start_mm, circle)?;
-    let end = circle_angle_3d(edge.end_mm, circle)?;
-    let closed = distance(edge.start_mm, edge.end_mm) <= GEOM_TOL_MM;
+pub fn circle_edge_sweep(
+    edge: &OrientedEdgeUse,
+    circle: CircleSupport,
+    tolerance_mm: f64,
+) -> Option<f64> {
+    let start = circle_angle_3d(edge.start_mm, circle, tolerance_mm)?;
+    let end = circle_angle_3d(edge.end_mm, circle, tolerance_mm)?;
+    let closed = edge.start_vertex == edge.end_vertex;
     Some(directional_sweep(
         start,
         end,
@@ -100,17 +103,17 @@ pub fn directional_sweep(start: f64, end: f64, increasing: bool, closed: bool) -
     }
 }
 
-pub fn circle_angle_3d(point: [f64; 3], circle: CircleSupport) -> Option<f64> {
+pub fn circle_angle_3d(point: [f64; 3], circle: CircleSupport, tolerance_mm: f64) -> Option<f64> {
     let y_direction = normalize(
         cross(circle.normal, circle.x_direction),
         TOL.solid_direction,
     )?;
     let relative = sub(point, circle.center_mm);
-    if dot(relative, circle.normal).abs() > GEOM_TOL_MM {
+    if dot(relative, circle.normal).abs() > tolerance_mm {
         return None;
     }
     let radial = norm(relative);
-    if (radial - circle.radius_mm).abs() > GEOM_TOL_MM {
+    if (radial - circle.radius_mm).abs() > tolerance_mm {
         return None;
     }
     Some(dot(relative, y_direction).atan2(dot(relative, circle.x_direction)))

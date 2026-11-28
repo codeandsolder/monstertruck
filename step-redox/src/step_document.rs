@@ -40,7 +40,6 @@ impl<'a> StepSection<'a> {
         })
     }
 
-    #[cfg(feature = "cad-kernel-monstertruck")]
     pub fn iter(&self) -> impl Iterator<Item = StepEntity<'a>> + '_ {
         self.view
             .entities

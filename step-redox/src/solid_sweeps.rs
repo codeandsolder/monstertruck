@@ -19,7 +19,10 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use step_p21::ast::EntityInstance;
 
-const GEOM_TOL_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.solid_geometry_mm;
+const NUMERICAL_GEOMETRY_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm;
+const NORMALIZE_MIN: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.source_brep_direction;
+#[cfg(test)]
+const GEOM_TOL_MM: f64 = monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
 const DIR_TOL: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.sweep_direction;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -135,6 +138,8 @@ fn detect_one_revolved_round_tail(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<RecoveredRevolvedRoundTail> {
+    let tolerance_mm =
+        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index);
     let mut face_ids = brep::solid_face_ids(solid_id, entities, index)?;
     if face_ids.len() < 8 {
         return None;
@@ -146,7 +151,7 @@ fn detect_one_revolved_round_tail(
     let mut spheres = Vec::<SphereEnd>::new();
     for &face_id in &face_ids {
         let surface_id = brep::face_surface(face_id, entities, index)?;
-        match brep::surface_support(surface_id, entities, index) {
+        match brep::surface_support(surface_id, entities, index, tolerance_mm) {
             SurfaceSupport::Cylinder(support) => {
                 let mut run = canonical_cylinder(support)?;
                 if let Some(existing) = cylinders
@@ -170,7 +175,7 @@ fn detect_one_revolved_round_tail(
                 }
             }
             SurfaceSupport::Sphere(support) => {
-                if !support.radius_mm.is_finite() || support.radius_mm <= GEOM_TOL_MM {
+                if !support.radius_mm.is_finite() || support.radius_mm <= 0.0 {
                     return None;
                 }
                 let candidate = SphereEnd {
@@ -179,8 +184,8 @@ fn detect_one_revolved_round_tail(
                     face_ids: vec![face_id],
                 };
                 if let Some(existing) = spheres.iter_mut().find(|existing| {
-                    near(existing.radius_mm, candidate.radius_mm)
-                        && distance(existing.center_mm, candidate.center_mm) <= GEOM_TOL_MM
+                    near(existing.radius_mm, candidate.radius_mm, tolerance_mm)
+                        && distance(existing.center_mm, candidate.center_mm) <= tolerance_mm
                 }) {
                     existing.face_ids.push(face_id);
                 } else {
@@ -202,12 +207,12 @@ fn detect_one_revolved_round_tail(
             .iter()
             .enumerate()
             .filter(|(_, run)| {
-                near(run.radius_mm, radius)
+                near(run.radius_mm, radius, tolerance_mm)
                     && dot(run.direction, bend.axis).abs() <= DIR_TOL
                     && (point_to_unit_line_distance(bend.center_mm, run.origin_mm, run.direction)
                         - bend.major_radius_mm)
                         .abs()
-                        <= GEOM_TOL_MM
+                        <= tolerance_mm
             })
             .map(|(index, _)| index)
             .collect::<Vec<_>>();
@@ -230,6 +235,7 @@ fn detect_one_revolved_round_tail(
                     bend_end_mm,
                     entities,
                     index,
+                    tolerance_mm,
                 ) else {
                     continue;
                 };
@@ -237,21 +243,21 @@ fn detect_one_revolved_round_tail(
                 let bend_exit_tangent = span.tangent_out;
 
                 for sphere in &spheres {
-                    if !near(sphere.radius_mm, radius)
+                    if !near(sphere.radius_mm, radius, tolerance_mm)
                         || point_to_unit_line_distance(
                             sphere.center_mm,
                             outgoing.origin_mm,
                             outgoing.direction,
-                        ) > GEOM_TOL_MM
+                        ) > tolerance_mm
                     {
                         continue;
                     }
                     let translation = sub(sphere.center_mm, bend_end_mm);
                     let translation_len = norm(translation);
-                    if translation_len <= GEOM_TOL_MM {
+                    if translation_len <= 0.0 {
                         continue;
                     }
-                    let translation_dir = normalize(translation, GEOM_TOL_MM)?;
+                    let translation_dir = normalize(translation, NORMALIZE_MIN)?;
                     if dot(translation_dir, bend_exit_tangent)
                         < 1.0 - DEFAULT_STEP_RECOVERY_TOLERANCES.source_sweep_tangent_cosine
                     {
@@ -280,9 +286,14 @@ fn detect_one_revolved_round_tail(
                     else {
                         continue;
                     };
-                    if !near(interface_circle.radius_mm, radius)
-                        || distance(interface_circle.center_mm, interface_mm) > GEOM_TOL_MM
-                        || !circle_is_cylinder_section(&interface_circle, incoming, radius)
+                    if !near(interface_circle.radius_mm, radius, tolerance_mm)
+                        || distance(interface_circle.center_mm, interface_mm) > tolerance_mm
+                        || !circle_is_cylinder_section(
+                            &interface_circle,
+                            incoming,
+                            radius,
+                            tolerance_mm,
+                        )
                     {
                         continue;
                     }
@@ -293,14 +304,15 @@ fn detect_one_revolved_round_tail(
                         radius,
                         entities,
                         index,
+                        tolerance_mm,
                     )?;
-                    prove_hemispherical_end(sphere, outgoing, entities, index)?;
+                    prove_hemispherical_end(sphere, outgoing, entities, index, tolerance_mm)?;
 
                     let path_start_mm = interface_mm;
 
                     let profile_x_axis = bend.axis;
                     let profile_y_axis =
-                        normalize(cross(path_tangent, profile_x_axis), GEOM_TOL_MM)?;
+                        normalize(cross(path_tangent, profile_x_axis), NORMALIZE_MIN)?;
                     if dot(cross(profile_x_axis, profile_y_axis), path_tangent)
                         < 1.0 - DEFAULT_STEP_RECOVERY_TOLERANCES.source_sweep_tangent_cosine
                     {
@@ -319,9 +331,7 @@ fn detect_one_revolved_round_tail(
                                 outgoing.direction,
                             )),
                     );
-                    if max_residual_mm
-                        > DEFAULT_STEP_RECOVERY_TOLERANCES.source_sweep_absolute_residual_mm
-                    {
+                    if max_residual_mm > tolerance_mm {
                         continue;
                     }
                     return Some(RecoveredRevolvedRoundTail {
@@ -354,8 +364,9 @@ fn prove_hemispherical_end(
     run: &CylinderRun,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    tolerance_mm: f64,
 ) -> Option<()> {
-    if !near(sphere.radius_mm, run.radius_mm) {
+    if !near(sphere.radius_mm, run.radius_mm, tolerance_mm) {
         return None;
     }
     let run_edges = run
@@ -376,18 +387,19 @@ fn prove_hemispherical_end(
             brep::face_surface(face_id, entities, index)?,
             entities,
             index,
+            tolerance_mm,
         ) else {
             return None;
         };
-        if !near(support.radius_mm, sphere.radius_mm)
-            || distance(support.center_mm, sphere.center_mm) > GEOM_TOL_MM
+        if !near(support.radius_mm, sphere.radius_mm, tolerance_mm)
+            || distance(support.center_mm, sphere.center_mm) > tolerance_mm
         {
             return None;
         }
         for loop_ in brep::face_loops(face_id, entities, index)? {
             for edge in loop_.edges {
                 for point in [edge.start_mm, edge.end_mm] {
-                    if (distance(point, sphere.center_mm) - sphere.radius_mm).abs() > GEOM_TOL_MM {
+                    if (distance(point, sphere.center_mm) - sphere.radius_mm).abs() > tolerance_mm {
                         return None;
                     }
                 }
@@ -415,11 +427,11 @@ fn prove_hemispherical_end(
             let CurveSupport::Circle(circle) = edge.support else {
                 return false;
             };
-            near(circle.radius_mm, sphere.radius_mm)
-                && distance(circle.center_mm, sphere.center_mm) <= GEOM_TOL_MM
+            near(circle.radius_mm, sphere.radius_mm, tolerance_mm)
+                && distance(circle.center_mm, sphere.center_mm) <= tolerance_mm
                 && 1.0
                     - dot(
-                        normalize(circle.normal, GEOM_TOL_MM).unwrap_or([0.0; 3]),
+                        normalize(circle.normal, NORMALIZE_MIN).unwrap_or([0.0; 3]),
                         run.direction,
                     )
                     .abs()
@@ -488,10 +500,11 @@ fn prove_cylinder_between_points(
     profile_radius_mm: f64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    tolerance_mm: f64,
 ) -> Option<()> {
-    let tangent = normalize(sub(end_mm, start_mm), GEOM_TOL_MM)?;
+    let tangent = normalize(sub(end_mm, start_mm), NORMALIZE_MIN)?;
     let length_mm = distance(start_mm, end_mm);
-    if length_mm <= GEOM_TOL_MM {
+    if length_mm <= 0.0 {
         return None;
     }
 
@@ -504,12 +517,12 @@ fn prove_cylinder_between_points(
                     if (point_to_unit_line_distance(point, run.origin_mm, run.direction)
                         - profile_radius_mm)
                         .abs()
-                        > GEOM_TOL_MM
+                        > tolerance_mm
                     {
                         return None;
                     }
                     let along = dot(sub(point, start_mm), tangent);
-                    if along < -GEOM_TOL_MM || along > length_mm + GEOM_TOL_MM {
+                    if along < -tolerance_mm || along > length_mm + tolerance_mm {
                         return None;
                     }
                     min_along = min_along.min(along);
@@ -517,7 +530,7 @@ fn prove_cylinder_between_points(
                 }
                 match edge.support {
                     CurveSupport::Line(line) => {
-                        let direction = normalize(line.direction, GEOM_TOL_MM)?;
+                        let direction = normalize(line.direction, NORMALIZE_MIN)?;
                         if 1.0 - dot(direction, run.direction).abs() > DIR_TOL
                             || (point_to_unit_line_distance(
                                 line.origin_mm,
@@ -525,23 +538,36 @@ fn prove_cylinder_between_points(
                                 run.direction,
                             ) - profile_radius_mm)
                                 .abs()
-                                > GEOM_TOL_MM
+                                > tolerance_mm
                         {
                             return None;
                         }
                     }
                     CurveSupport::Circle(circle) => {
-                        if !circle_is_cylinder_section(&circle, run, profile_radius_mm) {
+                        if !circle_is_cylinder_section(
+                            &circle,
+                            run,
+                            profile_radius_mm,
+                            tolerance_mm,
+                        ) {
                             return None;
                         }
                     }
                     CurveSupport::BSpline(_) => {
-                        let normalized =
-                            crate::circular_edges::normalize_circular_edge(&edge, None)?;
+                        let normalized = crate::circular_edges::normalize_circular_edge(
+                            &edge,
+                            None,
+                            tolerance_mm,
+                        )?;
                         let CurveSupport::Circle(circle) = normalized.support else {
                             return None;
                         };
-                        if !circle_is_cylinder_section(&circle, run, profile_radius_mm) {
+                        if !circle_is_cylinder_section(
+                            &circle,
+                            run,
+                            profile_radius_mm,
+                            tolerance_mm,
+                        ) {
                             return None;
                         }
                     }
@@ -551,21 +577,22 @@ fn prove_cylinder_between_points(
         }
     }
 
-    (min_along.abs() <= GEOM_TOL_MM && (max_along - length_mm).abs() <= GEOM_TOL_MM).then_some(())
+    (min_along.abs() <= tolerance_mm && (max_along - length_mm).abs() <= tolerance_mm).then_some(())
 }
 
 fn circle_is_cylinder_section(
     circle: &CircleSupport,
     run: &CylinderRun,
     profile_radius_mm: f64,
+    tolerance_mm: f64,
 ) -> bool {
-    let Some(normal) = normalize(circle.normal, GEOM_TOL_MM) else {
+    let Some(normal) = normalize(circle.normal, NORMALIZE_MIN) else {
         return false;
     };
     1.0 - dot(normal, run.direction).abs() <= DIR_TOL
-        && near(circle.radius_mm, profile_radius_mm)
+        && near(circle.radius_mm, profile_radius_mm, tolerance_mm)
         && point_to_unit_line_distance(circle.center_mm, run.origin_mm, run.direction)
-            <= GEOM_TOL_MM
+            <= tolerance_mm
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -577,48 +604,50 @@ enum TorusBoundaryCircle {
 fn classify_torus_boundary_circle(
     circle: &CircleSupport,
     bend: &TorusBend,
+    tolerance_mm: f64,
 ) -> Option<TorusBoundaryCircle> {
     if !circle.radius_mm.is_finite() || circle.radius_mm <= 0.0 {
         return None;
     }
-    let normal = normalize(circle.normal, GEOM_TOL_MM)?;
+    let normal = normalize(circle.normal, NORMALIZE_MIN)?;
     let center_delta = sub(circle.center_mm, bend.center_mm);
     let axial = dot(center_delta, bend.axis);
     let radial_center = sub(center_delta, mul(bend.axis, axial));
     let radial_distance = norm(radial_center);
 
-    if near(circle.radius_mm, bend.minor_radius_mm)
-        && axial.abs() <= GEOM_TOL_MM
-        && (radial_distance - bend.major_radius_mm).abs() <= GEOM_TOL_MM
+    if near(circle.radius_mm, bend.minor_radius_mm, tolerance_mm)
+        && axial.abs() <= tolerance_mm
+        && (radial_distance - bend.major_radius_mm).abs() <= tolerance_mm
     {
-        let radial_direction = normalize(radial_center, GEOM_TOL_MM)?;
-        let tangent_direction = normalize(cross(bend.axis, radial_direction), GEOM_TOL_MM)?;
+        let radial_direction = normalize(radial_center, NORMALIZE_MIN)?;
+        let tangent_direction = normalize(cross(bend.axis, radial_direction), NORMALIZE_MIN)?;
         if 1.0 - dot(normal, tangent_direction).abs() <= DIR_TOL {
             return Some(TorusBoundaryCircle::CrossSection { radial_direction });
         }
     }
 
-    if radial_distance <= GEOM_TOL_MM
+    if radial_distance <= tolerance_mm
         && 1.0 - dot(normal, bend.axis).abs() <= DIR_TOL
         && ((circle.radius_mm - bend.major_radius_mm).hypot(axial) - bend.minor_radius_mm).abs()
-            <= GEOM_TOL_MM
+            <= tolerance_mm
     {
         return Some(TorusBoundaryCircle::MajorTrace);
     }
     None
 }
 
-fn point_on_torus(point: [f64; 3], bend: &TorusBend) -> bool {
+fn point_on_torus(point: [f64; 3], bend: &TorusBend, tolerance_mm: f64) -> bool {
     let delta = sub(point, bend.center_mm);
     let axial = dot(delta, bend.axis);
     let radial = sub(delta, mul(bend.axis, axial));
-    ((norm(radial) - bend.major_radius_mm).hypot(axial) - bend.minor_radius_mm).abs() <= GEOM_TOL_MM
+    ((norm(radial) - bend.major_radius_mm).hypot(axial) - bend.minor_radius_mm).abs()
+        <= tolerance_mm
 }
 
 fn torus_major_direction(point: [f64; 3], bend: &TorusBend) -> Option<[f64; 3]> {
     let delta = sub(point, bend.center_mm);
     let axial = dot(delta, bend.axis);
-    normalize(sub(delta, mul(bend.axis, axial)), GEOM_TOL_MM)
+    normalize(sub(delta, mul(bend.axis, axial)), NORMALIZE_MIN)
 }
 
 fn canonical_cylinder(support: CylinderSupport) -> Option<CylinderRun> {
@@ -655,31 +684,32 @@ fn canonical_torus(support: TorusSupport) -> Option<TorusBend> {
 }
 
 fn same_cylinder(a: &CylinderRun, b: &CylinderRun) -> bool {
-    near(a.radius_mm, b.radius_mm)
+    near(a.radius_mm, b.radius_mm, NUMERICAL_GEOMETRY_MM)
         && 1.0 - dot(a.direction, b.direction).abs() <= DIR_TOL
-        && point_to_unit_line_distance(b.origin_mm, a.origin_mm, a.direction) <= GEOM_TOL_MM
+        && point_to_unit_line_distance(b.origin_mm, a.origin_mm, a.direction)
+            <= NUMERICAL_GEOMETRY_MM
 }
 
 fn same_torus(a: &TorusBend, b: &TorusBend) -> bool {
-    near(a.major_radius_mm, b.major_radius_mm)
-        && near(a.minor_radius_mm, b.minor_radius_mm)
-        && distance(a.center_mm, b.center_mm) <= GEOM_TOL_MM
+    near(a.major_radius_mm, b.major_radius_mm, NUMERICAL_GEOMETRY_MM)
+        && near(a.minor_radius_mm, b.minor_radius_mm, NUMERICAL_GEOMETRY_MM)
+        && distance(a.center_mm, b.center_mm) <= NUMERICAL_GEOMETRY_MM
         && 1.0 - dot(a.axis, b.axis).abs() <= DIR_TOL
 }
 
-fn common_value(values: &[f64]) -> Option<f64> {
+fn common_value(values: &[f64], tolerance_mm: f64) -> Option<f64> {
     let &first = values.first()?;
-    if !first.is_finite() || values.iter().any(|&value| !near(first, value)) {
+    if !first.is_finite()
+        || values
+            .iter()
+            .any(|&value| !near(first, value, tolerance_mm))
+    {
         return None;
     }
     Some(first)
 }
 
-fn near(a: f64, b: f64) -> bool {
-    let scale = a.abs().max(b.abs()).max(1.0);
-    (a - b).abs()
-        <= GEOM_TOL_MM.max(scale * DEFAULT_STEP_RECOVERY_TOLERANCES.source_sweep_relative_compare)
-}
+fn near(a: f64, b: f64, tolerance_mm: f64) -> bool { (a - b).abs() <= tolerance_mm }
 
 fn lex_point(a: [f64; 3], b: [f64; 3]) -> std::cmp::Ordering {
     a[0].total_cmp(&b[0])
@@ -717,7 +747,7 @@ mod tests {
             radius_mm: 0.25,
         };
         let Some(TorusBoundaryCircle::CrossSection { radial_direction }) =
-            classify_torus_boundary_circle(&cross_section, &bend)
+            classify_torus_boundary_circle(&cross_section, &bend, GEOM_TOL_MM)
         else {
             anyhow::bail!("minor torus section was not classified");
         };
@@ -730,7 +760,7 @@ mod tests {
             radius_mm: 2.25,
         };
         assert!(matches!(
-            classify_torus_boundary_circle(&outer_trace, &bend),
+            classify_torus_boundary_circle(&outer_trace, &bend, GEOM_TOL_MM),
             Some(TorusBoundaryCircle::MajorTrace)
         ));
 
@@ -738,7 +768,7 @@ mod tests {
             normal: [1.0, 0.0, 0.0],
             ..cross_section
         };
-        assert!(classify_torus_boundary_circle(&wrong_normal, &bend).is_none());
+        assert!(classify_torus_boundary_circle(&wrong_normal, &bend, GEOM_TOL_MM).is_none());
         Ok(())
     }
 
@@ -811,8 +841,14 @@ mod tests {
                     .ok_or_else(|| anyhow::anyhow!("invalid straight segment"))?,
             );
             evidence.push(
-                round_path::bend_evidence(&tori[next], end, exit, std::f64::consts::FRAC_PI_2)
-                    .ok_or_else(|| anyhow::anyhow!("invalid bend"))?,
+                round_path::bend_evidence(
+                    &tori[next],
+                    end,
+                    exit,
+                    std::f64::consts::FRAC_PI_2,
+                    GEOM_TOL_MM,
+                )
+                .ok_or_else(|| anyhow::anyhow!("invalid bend"))?,
             );
         }
         let Some(sweep) =

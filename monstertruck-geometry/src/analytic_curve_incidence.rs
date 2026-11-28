@@ -15,14 +15,33 @@ use crate::prelude::*;
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
 use num_traits::ToPrimitive;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CurveIncidence {
     /// All points on the entire supplied curve are within the stated tolerance.
-    Proven,
+    Proven {
+        /// Whole-domain geometric deviation upper bound, including the
+        /// documented scale-aware arithmetic-conditioning allowance.
+        max_deviation_mm: f64,
+    },
     /// The coefficient bound does not establish incidence.
     NotProven,
     /// Input is malformed, underconstrained or cannot be handled safely.
     Unsupported,
+}
+
+impl CurveIncidence {
+    /// Whether a whole-domain incidence bound was established.
+    #[must_use = "The proof status determines whether the carrier may be used."]
+    pub const fn is_proven(self) -> bool { matches!(self, Self::Proven { .. }) }
+
+    /// The actual established upper bound, not the requested proof allowance.
+    #[must_use = "Compose this measured bound with other geometric deviations."]
+    pub const fn deviation_mm(self) -> Option<f64> {
+        match self {
+            Self::Proven { max_deviation_mm } => Some(max_deviation_mm),
+            Self::NotProven | Self::Unsupported => None,
+        }
+    }
 }
 
 // Explicit work budget: even a torus quartic at degree 64 has 257 coefficients.
@@ -239,11 +258,11 @@ fn finite_point(p: Point3) -> bool { [p.x, p.y, p.z].iter().all(|x| x.is_finite(
 // geometric departure smaller than the arithmetic error of the implicit
 // polynomial. The Bernstein hull bounds are algebraic; this check supplies
 // a separate arithmetic safety margin before relying on those bounds.
-fn well_conditioned(points: &[[f64; 4]], support: AnalyticSupport, tolerance: f64) -> bool {
+fn arithmetic_margin(points: &[[f64; 4]], support: AnalyticSupport) -> Option<f64> {
     let min_weight = points.iter().map(|p| p[3]).fold(f64::INFINITY, f64::min);
     let max_weight = points.iter().map(|p| p[3]).fold(0.0_f64, f64::max);
     if min_weight <= 0.0 || !min_weight.is_finite() {
-        return false;
+        return None;
     }
     let weight_ratio = max_weight / min_weight;
     let location_scale = points
@@ -275,7 +294,76 @@ fn well_conditioned(points: &[[f64; 4]], support: AnalyticSupport, tolerance: f6
         .unwrap_or(f64::INFINITY);
     let operation_budget = 256.0 * (degree + 1.0).powi(2);
     let resolution_floor = (operation_budget * f64::EPSILON) * scale * weight_ratio;
-    resolution_floor.is_finite() && tolerance > resolution_floor
+    resolution_floor.is_finite().then_some(resolution_floor)
+}
+
+/// Convert a signed homogeneous polynomial residual to a physical length.
+/// For planes the residual is linear. For radial supports the inner
+/// distance tube truncates at zero; a small positive radius is not a
+/// minimum-feature-size rejection. A torus supplies its independently
+/// bounded positive quartic factor as part of the denominator.
+#[derive(Clone, Copy)]
+struct ResidualScale {
+    denominator_min: f64,
+    radial_range: Option<[f64; 2]>,
+}
+
+impl ResidualScale {
+    const fn linear(denominator_min: f64) -> Self {
+        Self {
+            denominator_min,
+            radial_range: None,
+        }
+    }
+
+    fn radial(min_radius: f64, max_radius: f64, denominator_min: f64) -> Option<Self> {
+        (min_radius.is_finite()
+            && min_radius > 0.0
+            && max_radius.is_finite()
+            && max_radius >= min_radius
+            && denominator_min.is_finite()
+            && denominator_min > 0.0)
+            .then_some(Self {
+                denominator_min,
+                radial_range: Some([min_radius, max_radius]),
+            })
+    }
+
+    fn deviation(self, coefficients: &[f64]) -> Option<f64> {
+        if !self.denominator_min.is_finite()
+            || self.denominator_min <= 0.0
+            || coefficients.iter().any(|value| !value.is_finite())
+        {
+            return None;
+        }
+        let lower = -coefficients.iter().copied().fold(0.0, f64::min) / self.denominator_min;
+        let upper = coefficients.iter().copied().fold(0.0, f64::max) / self.denominator_min;
+        if !lower.is_finite() || !upper.is_finite() {
+            return None;
+        }
+        let Some([minimum, maximum]) = self.radial_range else {
+            return Some(lower.max(upper));
+        };
+        // Stable square-root difference: sqrt(r² + q) - r =
+        // q / (sqrt(r² + q) + r). For inward deviations, the maximum
+        // over a varying positive reference radius is attained at the
+        // closest possible radius to sqrt(q), or at the range minimum.
+        let outside_denominator = minimum.hypot(upper.sqrt()) + minimum;
+        let inside = if lower.sqrt() >= minimum {
+            lower.sqrt().min(maximum)
+        } else {
+            let denominator = minimum + minimum.mul_add(minimum, -lower).sqrt();
+            if !denominator.is_finite() || denominator <= 0.0 {
+                return None;
+            }
+            lower / denominator
+        };
+        if !outside_denominator.is_finite() || outside_denominator <= 0.0 {
+            return None;
+        }
+        let bound = inside.max(upper / outside_denominator);
+        bound.is_finite().then_some(bound)
+    }
 }
 
 fn cone_bound(
@@ -284,34 +372,24 @@ fn cone_bound(
     axis: Vector3,
     slope: f64,
     positive_nappe: bool,
-    tolerance: f64,
     min_w: f64,
-) -> Option<(Vec<f64>, f64)> {
+) -> Option<(Vec<f64>, ResidualScale)> {
     if !finite_point(apex) || !valid_axis(axis) || !slope.is_finite() || slope <= 0.0 {
         return None;
     }
     let axial = centered(points, apex, axis)?;
-    let min_axial = axial
-        .iter()
-        .zip(points)
-        .map(|(a, p)| {
-            if positive_nappe {
-                *a / p[3]
-            } else {
-                -*a / p[3]
-            }
-        })
-        .fold(f64::INFINITY, f64::min);
-    let min_r = slope * min_axial;
-    if !min_r.is_finite() || min_r <= tolerance {
-        return None;
+    let mut min_radius = f64::INFINITY;
+    let mut max_radius = f64::NEG_INFINITY;
+    for (a, p) in axial.iter().zip(points) {
+        let radius = slope * (if positive_nappe { *a } else { -*a }) / p[3];
+        if !radius.is_finite() || radius <= 0.0 {
+            return None;
+        }
+        min_radius = min_radius.min(radius);
+        max_radius = max_radius.max(radius);
     }
-    cone(points, apex, axis, slope).map(|p| {
-        (
-            p,
-            tolerance * 2.0_f64.mul_add(min_r, -tolerance) * min_w * min_w,
-        )
-    })
+    let band = ResidualScale::radial(min_radius, max_radius, min_w * min_w)?;
+    Some((cone(points, apex, axis, slope)?, band))
 }
 
 fn torus_bound(
@@ -320,15 +398,14 @@ fn torus_bound(
     axis: Vector3,
     major_radius: f64,
     minor_radius: f64,
-    tolerance: f64,
     min_w: f64,
-) -> Option<(Vec<f64>, f64)> {
+) -> Option<(Vec<f64>, ResidualScale)> {
     if !finite_point(center)
         || !valid_axis(axis)
         || !major_radius.is_finite()
         || !minor_radius.is_finite()
         || major_radius <= 0.0
-        || minor_radius <= tolerance
+        || minor_radius <= 0.0
     {
         return None;
     }
@@ -337,14 +414,16 @@ fn torus_bound(
     // horn/spindle torus, only a locally positive, separated factor admits
     // the positive-radial sheet; the reflected sheet is not interchangeable.
     let (polynomial, factor_lower) = torus(points, center, axis, major_radius, minor_radius)?;
-    let limit =
-        tolerance * 2.0_f64.mul_add(minor_radius, -tolerance) * factor_lower * min_w.powi(4);
-    Some((polynomial, limit))
+    let band = ResidualScale::radial(minor_radius, minor_radius, factor_lower * min_w.powi(4))?;
+    Some((polynomial, band))
 }
 
 fn prove_span(points: &[[f64; 4]], support: AnalyticSupport, tolerance: f64) -> CurveIncidence {
     let min_w = points.iter().map(|p| p[3]).fold(f64::INFINITY, f64::min);
-    if !min_w.is_finite() || min_w <= 0.0 || !well_conditioned(points, support, tolerance) {
+    let Some(margin) = arithmetic_margin(points, support) else {
+        return CurveIncidence::Unsupported;
+    };
+    if !min_w.is_finite() || min_w <= 0.0 || margin >= tolerance {
         return CurveIncidence::Unsupported;
     }
     let result = match support {
@@ -352,67 +431,54 @@ fn prove_span(points: &[[f64; 4]], support: AnalyticSupport, tolerance: f64) -> 
             if !finite_point(origin) || !valid_axis(normal) {
                 return CurveIncidence::Unsupported;
             }
-            centered(points, origin, normal).map(|p| (p, tolerance * min_w))
+            centered(points, origin, normal).map(|p| (p, ResidualScale::linear(min_w)))
         }
         AnalyticSupport::Cylinder {
             origin,
             axis,
             radius,
         } => {
-            if !finite_point(origin)
-                || !valid_axis(axis)
-                || !radius.is_finite()
-                || radius <= tolerance
-            {
+            if !finite_point(origin) || !valid_axis(axis) || !radius.is_finite() || radius <= 0.0 {
                 return CurveIncidence::Unsupported;
             }
-            quadric(points, origin, Some(axis), radius * radius).map(|p| {
-                (
-                    p,
-                    tolerance * (2.0_f64.mul_add(radius, -tolerance)) * min_w * min_w,
-                )
-            })
+            quadric(points, origin, Some(axis), radius * radius).zip(ResidualScale::radial(
+                radius,
+                radius,
+                min_w * min_w,
+            ))
         }
         AnalyticSupport::Sphere { center, radius } => {
-            if !finite_point(center) || !radius.is_finite() || radius <= tolerance {
+            if !finite_point(center) || !radius.is_finite() || radius <= 0.0 {
                 return CurveIncidence::Unsupported;
             }
-            quadric(points, center, None, radius * radius).map(|p| {
-                (
-                    p,
-                    tolerance * (2.0_f64.mul_add(radius, -tolerance)) * min_w * min_w,
-                )
-            })
+            quadric(points, center, None, radius * radius).zip(ResidualScale::radial(
+                radius,
+                radius,
+                min_w * min_w,
+            ))
         }
         AnalyticSupport::Cone {
             apex,
             axis,
             slope,
             positive_nappe,
-        } => cone_bound(points, apex, axis, slope, positive_nappe, tolerance, min_w),
+        } => cone_bound(points, apex, axis, slope, positive_nappe, min_w),
         AnalyticSupport::Torus {
             center,
             axis,
             major_radius,
             minor_radius,
-        } => torus_bound(
-            points,
-            center,
-            axis,
-            major_radius,
-            minor_radius,
-            tolerance,
-            min_w,
-        ),
+        } => torus_bound(points, center, axis, major_radius, minor_radius, min_w),
     };
-    let Some((poly, bound)) = result else {
+    let Some((poly, scale)) = result else {
         return CurveIncidence::Unsupported;
     };
-    if !bound.is_finite() || bound <= 0.0 {
+    let Some(algebraic_bound) = scale.deviation(&poly) else {
         return CurveIncidence::Unsupported;
-    }
-    if poly.iter().all(|x| x.is_finite() && x.abs() <= bound) {
-        CurveIncidence::Proven
+    };
+    let max_deviation_mm = algebraic_bound + margin;
+    if max_deviation_mm <= tolerance {
+        CurveIncidence::Proven { max_deviation_mm }
     } else {
         CurveIncidence::NotProven
     }
@@ -435,13 +501,15 @@ pub fn certify_nurbs_curve_on_support(
     let Some(pieces) = proof_bezier_spans(curve.non_rationalized()) else {
         return CurveIncidence::Unsupported;
     };
+    let mut max_deviation_mm = 0.0_f64;
     for piece in &pieces {
         let result = prove_span(&piece.controls, support, tolerance);
-        if result != CurveIncidence::Proven {
+        let Some(bound) = result.deviation_mm() else {
             return result;
-        }
+        };
+        max_deviation_mm = max_deviation_mm.max(bound);
     }
-    CurveIncidence::Proven
+    CurveIncidence::Proven { max_deviation_mm }
 }
 
 /// Weight-one embedding of a polynomial B-spline; same complete-domain proof.
@@ -487,10 +555,7 @@ mod tests {
                 p(3.0, 0.0, 0.0),
             ],
         );
-        assert_eq!(
-            certify_bspline_curve_on_support(&curve, point_support(), 1.0e-7),
-            CurveIncidence::Proven
-        );
+        assert!((certify_bspline_curve_on_support(&curve, point_support(), 1.0e-7)).is_proven());
         let mut bumped = curve;
         if let Some(second) = bumped.control_points_mut().nth(1) {
             second.z = 0.01;
@@ -517,10 +582,7 @@ mod tests {
             },
         ];
         for s in support {
-            assert_eq!(
-                certify_nurbs_curve_on_support(&curve, s, 1.0e-7),
-                CurveIncidence::Proven
-            );
+            assert!((certify_nurbs_curve_on_support(&curve, s, 1.0e-7)).is_proven());
         }
         let wrong = AnalyticSupport::Cylinder {
             origin: p(0.0, 0.0, 0.0),
@@ -531,6 +593,38 @@ mod tests {
             certify_nurbs_curve_on_support(&curve, wrong, 1.0e-7),
             CurveIncidence::NotProven
         );
+    }
+
+    #[test]
+    fn small_positive_carriers_do_not_disappear_inside_the_distance_budget() {
+        let tolerance = 0.01;
+        for radius in [0.001, 0.009_999_999_999_999_9, 0.01, 0.1] {
+            let curve = rational_circle(radius);
+            let center = p(0.0, 0.0, 0.0);
+            let axis = Vector3::unit_z();
+            let supports = [
+                AnalyticSupport::Cylinder {
+                    origin: center,
+                    axis,
+                    radius,
+                },
+                AnalyticSupport::Sphere { center, radius },
+            ];
+            for support in supports {
+                assert!((certify_nurbs_curve_on_support(&curve, support, tolerance)).is_proven());
+                let far = rational_circle(radius + 2.0 * tolerance);
+                assert!(!(certify_nurbs_curve_on_support(&far, support, tolerance)).is_proven());
+            }
+            let frame = CircularArcFrame::new(center, axis, radius, p(radius, 0.0, 0.0), tolerance)
+                .expect("valid positive circle frame");
+            let coverage =
+                certify_circular_arc_coverage(&curve, frame).expect("whole quarter-circle");
+            assert!(coverage.forward);
+            assert!((coverage.sweep_rad - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+            let proposal = propose_circle(curve.non_rationalized(), tolerance)
+                .expect("noncollinear circle witnesses");
+            assert!((proposal.radius - radius).abs() < 1e-12);
+        }
     }
 
     #[test]
@@ -560,10 +654,7 @@ mod tests {
             slope: 1.0,
             positive_nappe: true,
         };
-        assert_eq!(
-            certify_bspline_curve_on_support(&curve, cone, 1.0e-7),
-            CurveIncidence::Proven
-        );
+        assert!((certify_bspline_curve_on_support(&curve, cone, 1.0e-7)).is_proven());
         let opposite = AnalyticSupport::Cone {
             apex: p(0.0, 0.0, 0.0),
             axis: Vector3::unit_z(),
@@ -585,10 +676,7 @@ mod tests {
             major_radius: 3.0,
             minor_radius: 1.0,
         };
-        assert_eq!(
-            certify_nurbs_curve_on_support(&circle, ring, 1.0e-7),
-            CurveIncidence::Proven
-        );
+        assert!((certify_nurbs_curve_on_support(&circle, ring, 1.0e-7)).is_proven());
         let wrong = AnalyticSupport::Torus {
             center: p(0.0, 0.0, 0.0),
             axis: Vector3::unit_z(),
@@ -611,20 +699,20 @@ mod tests {
                 major_radius: major,
                 minor_radius: minor,
             };
-            assert_eq!(
-                certify_nurbs_curve_on_support(&rational_circle(major + minor), support, 1.0e-7),
-                CurveIncidence::Proven
+            assert!(
+                (certify_nurbs_curve_on_support(&rational_circle(major + minor), support, 1.0e-7))
+                    .is_proven()
             );
             if major < minor {
                 // The reflected spindle sheet satisfies the quartic but
                 // not (rho-R)^2+z^2=r^2.
-                assert_ne!(
-                    certify_nurbs_curve_on_support(
+                assert!(
+                    !(certify_nurbs_curve_on_support(
                         &rational_circle(minor - major),
                         support,
                         1.0e-7
-                    ),
-                    CurveIncidence::Proven
+                    ))
+                    .is_proven()
                 );
             }
         }
@@ -640,10 +728,7 @@ mod tests {
         };
         let near = rational_circle(2.00010001);
         let far = rational_circle(2.0001002);
-        assert_eq!(
-            certify_nurbs_curve_on_support(&near, ring, 1.0e-7),
-            CurveIncidence::Proven
-        );
+        assert!((certify_nurbs_curve_on_support(&near, ring, 1.0e-7)).is_proven());
         assert_eq!(
             certify_nurbs_curve_on_support(&far, ring, 1.0e-7),
             CurveIncidence::NotProven
@@ -668,10 +753,7 @@ mod tests {
             axis: Vector3::unit_z(),
             radius: 1.0,
         };
-        assert_eq!(
-            certify_nurbs_curve_on_support(&spline, circle, 1.0e-7),
-            CurveIncidence::Proven
-        );
+        assert!((certify_nurbs_curve_on_support(&spline, circle, 1.0e-7)).is_proven());
         let mut changed = spline;
         changed
             .control_points_mut()
@@ -719,9 +801,8 @@ mod tests {
             KnotVector::from(vec![0.0, 0.0, 0.5, 0.5 + 1.0e-9, 1.0, 1.0]),
             controls.clone(),
         );
-        assert_eq!(
-            certify_bspline_curve_on_support(&near_distinct, point_support(), 1.0e-7),
-            CurveIncidence::Proven,
+        assert!(
+            (certify_bspline_curve_on_support(&near_distinct, point_support(), 1.0e-7)).is_proven()
         );
         let too_many = BsplineCurve::new_unchecked(
             KnotVector::from(vec![0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0]),
@@ -752,9 +833,6 @@ mod tests {
             CurveIncidence::Unsupported,
         );
         // A range wide enough to resolve at this scale is still allowed.
-        assert_eq!(
-            certify_nurbs_curve_on_support(&curve, sphere, 1.0),
-            CurveIncidence::Proven,
-        );
+        assert!((certify_nurbs_curve_on_support(&curve, sphere, 1.0)).is_proven());
     }
 }

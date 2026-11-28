@@ -1,8 +1,4 @@
-use crate::{
-    shape_identity,
-    step_document::{StepEntity, StepSection, StepValue},
-    step_entities, step_graph, units,
-};
+use crate::{shape_identity, step_document::StepSection, step_entities, step_graph, units};
 use anyhow::{Context, Result, bail, ensure};
 use monstertruck_io::step::load::ParsedStepSource;
 use serde::{Deserialize, Serialize};
@@ -263,24 +259,6 @@ fn isolated_product_root(representation_id: u64, first_id: u64) -> Vec<EntityIns
     ]
 }
 
-fn representation_length_scale_mm(context_id: u64, section: &StepSection<'_>) -> Option<f64> {
-    let params = section
-        .entity(context_id)?
-        .record_named("GLOBAL_UNIT_ASSIGNED_CONTEXT")?
-        .value()
-        .list()?;
-    if params.len() != 1 {
-        return None;
-    }
-    let unit_values = params.get(0)?.list()?;
-    let mut scales = unit_values
-        .iter()
-        .filter_map(StepValue::entity_ref)
-        .filter_map(|unit_id| units::length_unit_scale_mm(unit_id, &section.view()));
-    let scale = scales.next()?;
-    scales.next().is_none().then_some(scale)
-}
-
 #[derive(Debug, Clone, Copy)]
 struct BasicSolidStats {
     closure_entities: usize,
@@ -348,27 +326,25 @@ fn scan_exchange(exchange: &Exchange) -> ScanReport {
         let document_section = StepSection::new(data_section, &section.entities, &index);
         let ownership = representation_ownership(&section.entities);
         let mut unit_scale_cache = HashMap::<u64, Option<f64>>::new();
-        for entity in &section.entities {
-            let Some(record) = step_graph::simple_record(entity) else {
-                continue;
-            };
-            if record.name != "MANIFOLD_SOLID_BREP" {
-                continue;
-            }
+        for entity in document_section
+            .iter()
+            .filter(|entity| entity.record_named("MANIFOLD_SOLID_BREP").is_some())
+        {
             manifold_solids += 1;
-            let solid_id = step_graph::entity_id(entity);
-            let Some(source) = document_section.entity(solid_id).map(StepEntity::source) else {
+            let source = entity.source();
+            let solid_id = source.id;
+            debug_assert_eq!(source.data_section, data_section);
+            if Some(source.ordinal) != index.get(&solid_id).copied() {
+                // A repeated source ID is not a distinct, addressable solid.
                 skipped_solids += 1;
                 continue;
-            };
-            debug_assert_eq!(source.data_section, data_section);
-            debug_assert_eq!(Some(source.ordinal), index.get(&solid_id).copied());
+            }
             let owning = ownership.get(&solid_id).copied();
             let has_shape_representation = owning.is_some();
             solids_without_shape_representation += usize::from(!has_shape_representation);
             let unit_scale_mm = owning.and_then(|(_, context_id)| {
                 *unit_scale_cache.entry(context_id).or_insert_with(|| {
-                    representation_length_scale_mm(context_id, &document_section)
+                    units::representation_length_scale_mm(context_id, &document_section.view()).ok()
                 })
             });
 
