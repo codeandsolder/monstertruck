@@ -62,6 +62,7 @@
 //!     --run-ignored all -E 'test(swept_surface_extent)' --no-capture
 //! ```
 
+use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::{
     EdgeCurveHolder, Table,
     step_geometry::{
@@ -196,7 +197,7 @@ fn boundary_samples(
             else {
                 continue;
             };
-            let Ok(curve) = edge_curve.parse_curve3d() else {
+            let Ok(curve) = edge_curve.parse_curve3d(StepModelSpace::AUTHORED) else {
                 continue;
             };
             sample_curve(&curve, &mut points);

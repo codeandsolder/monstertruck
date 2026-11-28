@@ -17,7 +17,7 @@ use super::{
     OrientedShellHolder, ParametricSurface3D, PlaceHolder, Point2, Point3, PolylineCurve,
     ProductDefinitionHolder, Result, SearchNearestParameter, SearchParameter, ShellAnyHolder,
     ShellBasedSurfaceModelHolder, ShellHolder, ShellLoadReport, SquareMatrix, StepConvertingError,
-    Surface, SurfaceAny, Table, VertexPointHolder, step_geometry, step_p21,
+    StepModelSpace, Surface, SurfaceAny, Table, VertexPointHolder, step_geometry, step_p21,
 };
 use monstertruck_topology::compress::{
     CompressedEdge, CompressedEdgeIndex, CompressedEdgeUse, CompressedFace, CompressedShell,
@@ -158,7 +158,11 @@ trait SourceIdentifiedShell {
 trait SolidImportTarget: Sized {
     type Shell: SourceIdentifiedShell;
 
-    fn convert_shell(table: &Table, id: u64) -> Result<ShellConversion<Self::Shell>, LoadError>;
+    fn convert_shell(
+        table: &Table,
+        id: u64,
+        space: StepModelSpace,
+    ) -> Result<ShellConversion<Self::Shell>, LoadError>;
     fn from_boundaries(boundaries: Vec<Self::Shell>, allocator: StableIdAllocator) -> Self;
 }
 
@@ -185,8 +189,9 @@ macro_rules! impl_solid_import_target {
             fn convert_shell(
                 table: &Table,
                 id: u64,
+                space: StepModelSpace,
             ) -> Result<ShellConversion<Self::Shell>, LoadError> {
-                table.$converter(id)
+                table.$converter(id, space)
             }
 
             fn from_boundaries(boundaries: Vec<Self::Shell>, allocator: StableIdAllocator) -> Self {
@@ -219,16 +224,17 @@ impl_solid_import_target!(
 fn import_solid<S: SolidImportTarget>(
     table: &Table,
     solid: &ManifoldSolidBrepHolder,
+    space: StepModelSpace,
 ) -> Result<StepSolidImport<S>, LoadError> {
     let PlaceHolder::Ref(Name::Entity(outer_idx)) = &solid.outer else {
         return Err("failed to reference `solid.outer`".into());
     };
-    let mut conversions = vec![S::convert_shell(table, *outer_idx)?];
+    let mut conversions = vec![S::convert_shell(table, *outer_idx, space)?];
     for inner in &solid.voids {
         let PlaceHolder::Ref(Name::Entity(inner_idx)) = inner else {
             return Err("failed to reference a member of `solid.voids`".into());
         };
-        conversions.push(S::convert_shell(table, *inner_idx)?);
+        conversions.push(S::convert_shell(table, *inner_idx, space)?);
     }
 
     let mut assigner = StableIdAssigner::default();
@@ -371,6 +377,7 @@ impl Table {
         &self,
         shell: &ShellHolder,
         sink: &LossSink,
+        space: StepModelSpace,
     ) -> (Vec<Point3>, HashMap<u64, usize>, Vec<u64>) {
         use PlaceHolder::Ref;
         let mut vidx_map = HashMap::<u64, usize>::new();
@@ -405,7 +412,7 @@ impl Table {
                     vidx_map.insert(idx, index);
                     source_ids.push(idx);
                     sink.kept(Cat::Vertex, 1);
-                    Some(Point3::from(&vertex.vertex_geometry))
+                    Some(space.point(Point3::from(&vertex.vertex_geometry)))
                 }
                 Err(e) => {
                     sink.lost(
@@ -439,11 +446,12 @@ impl Table {
         shell: &ShellHolder,
         vidx_map: &HashMap<u64, usize>,
         sink: &LossSink,
+        space: StepModelSpace,
     ) -> (Vec<CompressedEdge<Curve3D>>, HashMap<u64, usize>, Vec<u64>) {
         use PlaceHolder::Ref;
         let mut eidx_map = HashMap::<u64, usize>::new();
         let mut source_ids = Vec::<u64>::new();
-        let recovered_missing_edges = self.recover_missing_edge_curves(shell);
+        let recovered_missing_edges = self.recover_missing_edge_curves(shell, space);
         // Same split as `shell_vertices`, for the same reason: a failed edge used
         // to consume an index and shift every later edge's `eidx_map` entry.
         let mut attempted = HashSet::<u64>::new();
@@ -464,7 +472,7 @@ impl Table {
                     return None;
                 }
             };
-            let curve = match edge_curve.parse_curve3d() {
+            let curve = match edge_curve.parse_curve3d(space) {
                 Ok(curve) => curve,
                 Err(e) if edge_curve.edge_geometry.is_none() => {
                     let Some(curve) = recovered_missing_edges.get(&idx).cloned() else {
@@ -752,7 +760,12 @@ impl Table {
     /// typed per-record refusal still reached the caller as `Ok(shell)` minus a
     /// face -- 253 corpus faces, plus every face of a shell whose surface class
     /// the loader refuses.
-    fn face_surface_or_report(&self, face: &FaceSurfaceHolder, sink: &LossSink) -> Option<Surface> {
+    fn face_surface_or_report(
+        &self,
+        face: &FaceSurfaceHolder,
+        sink: &LossSink,
+        space: StepModelSpace,
+    ) -> Option<Surface> {
         let id = Self::ref_id(&face.face_geometry);
         let step_surface: SurfaceAny = match face.face_geometry.clone().into_owned(self) {
             Ok(step_surface) => step_surface,
@@ -762,7 +775,7 @@ impl Table {
             }
         };
         match Surface::try_from(&step_surface) {
-            Ok(surface) => Some(surface),
+            Ok(surface) => Some(space.geometry(surface)),
             Err(e) => {
                 sink.lost(Cat::Face, Why::SurfaceRefused, id, Some(e.to_string()));
                 None
@@ -818,10 +831,11 @@ impl Table {
         shell: &ShellHolder,
         eidx_map: &HashMap<u64, usize>,
         sink: &LossSink,
+        space: StepModelSpace,
     ) -> (Vec<CompressedFace<Surface>>, Vec<StepFaceSource>) {
         self.shell_listed_faces(shell, sink)
             .filter_map(|(source, orientation, face)| {
-                let surface = self.face_surface_or_report(&face, sink)?;
+                let surface = self.face_surface_or_report(&face, sink, space)?;
                 // The stored boundaries and the stored flag are ONE convention,
                 // not two: see `absolute_bound_orientation`.
                 let face_sense = orientation == face.same_sense;
@@ -847,13 +861,14 @@ impl Table {
         edges: &[CompressedEdge<Curve3D>],
         eidx_map: &HashMap<u64, usize>,
         sink: &LossSink,
+        space: StepModelSpace,
     ) -> (
         Vec<CompressedTrimmedFace<Surface, step_geometry::StepParameterCurve>>,
         Vec<StepFaceSource>,
     ) {
         self.shell_listed_faces(shell, sink)
             .filter_map(|(source, orientation, face)| {
-                let surface = self.face_surface_or_report(&face, sink)?;
+                let surface = self.face_surface_or_report(&face, sink, space)?;
                 // The stored boundaries and the stored flag are ONE convention,
                 // not two: see `absolute_bound_orientation`.
                 let face_sense = orientation == face.same_sense;
@@ -875,11 +890,15 @@ impl Table {
             .unzip()
     }
 
-    fn shell_conversion(&self, shell: &ShellHolder) -> ShellConversion<StepCompressedShell> {
+    fn shell_conversion(
+        &self,
+        shell: &ShellHolder,
+        space: StepModelSpace,
+    ) -> ShellConversion<StepCompressedShell> {
         let sink = LossSink::default();
-        let (vertices, vidx_map, vertex_sources) = self.shell_vertices(shell, &sink);
-        let (edges, eidx_map, edge_sources) = self.shell_edges(shell, &vidx_map, &sink);
-        let (faces, face_sources) = self.shell_faces(shell, &eidx_map, &sink);
+        let (vertices, vidx_map, vertex_sources) = self.shell_vertices(shell, &sink, space);
+        let (edges, eidx_map, edge_sources) = self.shell_edges(shell, &vidx_map, &sink, space);
+        let (faces, face_sources) = self.shell_faces(shell, &eidx_map, &sink, space);
         ShellConversion {
             shell: CompressedShell {
                 vertices,
@@ -901,11 +920,13 @@ impl Table {
     fn trimmed_shell_conversion(
         &self,
         shell: &ShellHolder,
+        space: StepModelSpace,
     ) -> ShellConversion<StepCompressedTrimmedShell> {
         let sink = LossSink::default();
-        let (vertices, vidx_map, vertex_sources) = self.shell_vertices(shell, &sink);
-        let (edges, eidx_map, edge_sources) = self.shell_edges(shell, &vidx_map, &sink);
-        let (faces, face_sources) = self.shell_trimmed_faces(shell, &edges, &eidx_map, &sink);
+        let (vertices, vidx_map, vertex_sources) = self.shell_vertices(shell, &sink, space);
+        let (edges, eidx_map, edge_sources) = self.shell_edges(shell, &vidx_map, &sink, space);
+        let (faces, face_sources) =
+            self.shell_trimmed_faces(shell, &edges, &eidx_map, &sink, space);
         ShellConversion {
             shell: CompressedTrimmedShell {
                 vertices,
@@ -927,6 +948,7 @@ impl Table {
     fn oriented_shell_conversion(
         &self,
         shell: &OrientedShellHolder,
+        space: StepModelSpace,
     ) -> Result<ShellConversion<StepCompressedShell>, StepConvertingError> {
         let PlaceHolder::Ref(Name::Entity(idx)) = &shell.shell_element else {
             return Err("failed to reference shell".into());
@@ -934,7 +956,7 @@ impl Table {
         let Some(step_shell) = self.shell.get(idx) else {
             return Err("failed to reference shell".into());
         };
-        let mut conversion = self.shell_conversion(step_shell);
+        let mut conversion = self.shell_conversion(step_shell, space);
         if !shell.orientation {
             conversion
                 .shell
@@ -948,6 +970,7 @@ impl Table {
     fn oriented_trimmed_shell_conversion(
         &self,
         shell: &OrientedShellHolder,
+        space: StepModelSpace,
     ) -> Result<ShellConversion<StepCompressedTrimmedShell>, StepConvertingError> {
         let PlaceHolder::Ref(Name::Entity(idx)) = &shell.shell_element else {
             return Err("failed to reference shell".into());
@@ -955,7 +978,7 @@ impl Table {
         let Some(step_shell) = self.shell.get(idx) else {
             return Err("failed to reference shell".into());
         };
-        let mut conversion = self.trimmed_shell_conversion(step_shell);
+        let mut conversion = self.trimmed_shell_conversion(step_shell, space);
         if !shell.orientation {
             conversion
                 .shell
@@ -984,7 +1007,7 @@ impl Table {
     ///     .values()
     ///     .next()
     ///     .ok_or_else(|| anyhow!("STEP file contains no shell."))?;
-    /// let cshell = table.to_compressed_shell(step_shell)?;
+    /// let cshell = table.to_compressed_shell(step_shell, StepModelSpace::AUTHORED)?;
     /// assert_eq!(cshell.faces.len(), 6);
     /// # Ok(())
     /// # }
@@ -995,8 +1018,9 @@ impl Table {
     pub fn to_compressed_shell(
         &self,
         shell: &impl StepShell,
+        space: StepModelSpace,
     ) -> Result<CompressedShell<Point3, Curve3D, Surface>, LoadError> {
-        Ok(shell.to_compressed_shell(self)?)
+        Ok(shell.to_compressed_shell(self, space)?)
     }
 
     /// [`Self::to_compressed_shell`] plus a truthful answer to "did I get
@@ -1030,7 +1054,7 @@ impl Table {
     ///     .values()
     ///     .next()
     ///     .ok_or_else(|| anyhow!("STEP file contains no shell."))?;
-    /// let (cshell, report) = table.to_compressed_shell_reported(step_shell)?;
+    /// let (cshell, report) = table.to_compressed_shell_reported(step_shell, StepModelSpace::AUTHORED)?;
     /// assert_eq!(cshell.faces.len(), 6);
     /// // The cube has no degenerate loops and no refused surfaces.
     /// assert!(report.is_lossless(), "{report}");
@@ -1044,8 +1068,9 @@ impl Table {
     pub fn to_compressed_shell_reported(
         &self,
         shell: &impl StepShell,
+        space: StepModelSpace,
     ) -> Result<(CompressedShell<Point3, Curve3D, Surface>, ShellLoadReport), LoadError> {
-        Ok(shell.to_compressed_shell_reported(self)?)
+        Ok(shell.to_compressed_shell_reported(self, space)?)
     }
 
     /// Constructs `CompressedTrimmedShell` from `Shell` in STEP file while preserving
@@ -1056,11 +1081,12 @@ impl Table {
     pub fn to_compressed_trimmed_shell(
         &self,
         shell: &impl StepShell,
+        space: StepModelSpace,
     ) -> Result<
         CompressedTrimmedShell<Point3, Curve3D, Surface, step_geometry::StepParameterCurve>,
         LoadError,
     > {
-        Ok(shell.to_compressed_trimmed_shell(self)?)
+        Ok(shell.to_compressed_trimmed_shell(self, space)?)
     }
 
     /// [`Self::to_compressed_trimmed_shell`] plus the loss report. See
@@ -1071,8 +1097,9 @@ impl Table {
     pub fn to_compressed_trimmed_shell_reported(
         &self,
         shell: &impl StepShell,
+        space: StepModelSpace,
     ) -> Result<(StepCompressedTrimmedShell, ShellLoadReport), LoadError> {
-        Ok(shell.to_compressed_trimmed_shell_reported(self)?)
+        Ok(shell.to_compressed_trimmed_shell_reported(self, space)?)
     }
 
     /// Constructs `CompressedShell`s from `ShellBasedSurfaceModel` in STEP file
@@ -1082,6 +1109,7 @@ impl Table {
     pub fn to_compressed_shells(
         &self,
         shells: &ShellBasedSurfaceModelHolder,
+        space: StepModelSpace,
     ) -> Result<Vec<CompressedShell<Point3, Curve3D, Surface>>, LoadError> {
         let mut res = Vec::new();
         for place_holder in &shells.sbsm_boundary {
@@ -1089,9 +1117,9 @@ impl Table {
                 return Err("failed to reference an element of `sbsm_boundary`".into());
             };
             if let Some(shell) = self.shell.get(idx) {
-                res.push(self.to_compressed_shell(shell)?);
+                res.push(self.to_compressed_shell(shell, space)?);
             } else if let Some(oriented_shell) = self.oriented_shell.get(idx) {
-                res.push(self.to_compressed_shell(oriented_shell)?);
+                res.push(self.to_compressed_shell(oriented_shell, space)?);
             } else {
                 return Err("failed to reference an element of `sbsm_boundary`".into());
             }
@@ -1106,6 +1134,7 @@ impl Table {
     pub fn to_compressed_trimmed_shells(
         &self,
         shells: &ShellBasedSurfaceModelHolder,
+        space: StepModelSpace,
     ) -> Result<
         Vec<CompressedTrimmedShell<Point3, Curve3D, Surface, step_geometry::StepParameterCurve>>,
         LoadError,
@@ -1116,9 +1145,9 @@ impl Table {
                 return Err("failed to reference an element of `sbsm_boundary`".into());
             };
             if let Some(shell) = self.shell.get(idx) {
-                res.push(self.to_compressed_trimmed_shell(shell)?);
+                res.push(self.to_compressed_trimmed_shell(shell, space)?);
             } else if let Some(oriented_shell) = self.oriented_shell.get(idx) {
-                res.push(self.to_compressed_trimmed_shell(oriented_shell)?);
+                res.push(self.to_compressed_trimmed_shell(oriented_shell, space)?);
             } else {
                 return Err("failed to reference an element of `sbsm_boundary`".into());
             }
@@ -1129,11 +1158,12 @@ impl Table {
     fn shell_conversion_by_id(
         &self,
         id: u64,
+        space: StepModelSpace,
     ) -> Result<ShellConversion<StepCompressedShell>, LoadError> {
         if let Some(shell) = self.shell.get(&id) {
-            Ok(self.shell_conversion(shell))
+            Ok(self.shell_conversion(shell, space))
         } else if let Some(shell) = self.oriented_shell.get(&id) {
-            Ok(self.oriented_shell_conversion(shell)?)
+            Ok(self.oriented_shell_conversion(shell, space)?)
         } else {
             Err(format!("failed to reference shell #{id}").into())
         }
@@ -1142,11 +1172,12 @@ impl Table {
     fn trimmed_shell_conversion_by_id(
         &self,
         id: u64,
+        space: StepModelSpace,
     ) -> Result<ShellConversion<StepCompressedTrimmedShell>, LoadError> {
         if let Some(shell) = self.shell.get(&id) {
-            Ok(self.trimmed_shell_conversion(shell))
+            Ok(self.trimmed_shell_conversion(shell, space))
         } else if let Some(shell) = self.oriented_shell.get(&id) {
-            Ok(self.oriented_trimmed_shell_conversion(shell)?)
+            Ok(self.oriented_trimmed_shell_conversion(shell, space)?)
         } else {
             Err(format!("failed to reference shell #{id}").into())
         }
@@ -1179,7 +1210,7 @@ impl Table {
     ///     .values()
     ///     .next()
     ///     .ok_or_else(|| anyhow!("STEP file contains no manifold solid B-rep."))?;
-    /// let csolid = table.to_compressed_solid(step_solid)?;
+    /// let csolid = table.to_compressed_solid(step_solid, StepModelSpace::AUTHORED)?;
     /// assert_eq!(csolid.boundaries.len(), 1);
     /// assert_eq!(csolid.boundaries[0].faces.len(), 6);
     /// # Ok(())
@@ -1191,8 +1222,9 @@ impl Table {
     pub fn to_compressed_solid(
         &self,
         solid: &ManifoldSolidBrepHolder,
+        space: StepModelSpace,
     ) -> Result<StepCompressedSolid, LoadError> {
-        self.to_compressed_solid_import(solid)
+        self.to_compressed_solid_import(solid, space)
             .map(|import| import.solid)
     }
 
@@ -1203,8 +1235,9 @@ impl Table {
     pub fn to_compressed_trimmed_solid(
         &self,
         solid: &ManifoldSolidBrepHolder,
+        space: StepModelSpace,
     ) -> Result<StepCompressedTrimmedSolid, LoadError> {
-        self.to_compressed_trimmed_solid_import(solid)
+        self.to_compressed_trimmed_solid_import(solid, space)
             .map(|import| import.solid)
     }
 
@@ -1222,8 +1255,9 @@ impl Table {
     pub fn to_compressed_solid_import(
         &self,
         solid: &ManifoldSolidBrepHolder,
+        space: StepModelSpace,
     ) -> Result<StepSolidImport<StepCompressedSolid>, LoadError> {
-        import_solid(self, solid)
+        import_solid(self, solid, space)
     }
 
     /// Imports one exact-trim STEP solid with kernel-local stable identity and
@@ -1239,8 +1273,9 @@ impl Table {
     pub fn to_compressed_trimmed_solid_import(
         &self,
         solid: &ManifoldSolidBrepHolder,
+        space: StepModelSpace,
     ) -> Result<StepSolidImport<StepCompressedTrimmedSolid>, LoadError> {
-        import_solid(self, solid)
+        import_solid(self, solid, space)
     }
 
     /// [`Self::to_compressed_solid`] plus one [`ShellLoadReport`] per boundary.
@@ -1255,12 +1290,13 @@ impl Table {
     pub fn to_compressed_solid_reported(
         &self,
         solid: &ManifoldSolidBrepHolder,
+        space: StepModelSpace,
     ) -> Result<(StepCompressedSolid, Vec<ShellLoadReport>), LoadError> {
         let StepSolidImport {
             solid,
             shell_reports,
             provenance: _,
-        } = self.to_compressed_solid_import(solid)?;
+        } = self.to_compressed_solid_import(solid, space)?;
         Ok((solid, shell_reports))
     }
 
@@ -1276,12 +1312,13 @@ impl Table {
     pub fn to_compressed_trimmed_solid_reported(
         &self,
         solid: &ManifoldSolidBrepHolder,
+        space: StepModelSpace,
     ) -> Result<(StepCompressedTrimmedSolid, Vec<ShellLoadReport>), LoadError> {
         let StepSolidImport {
             solid,
             shell_reports,
             provenance: _,
-        } = self.to_compressed_trimmed_solid_import(solid)?;
+        } = self.to_compressed_trimmed_solid_import(solid, space)?;
         Ok((solid, shell_reports))
     }
 
@@ -1772,6 +1809,7 @@ pub trait StepShell {
     fn to_compressed_shell_reported(
         &self,
         table: &Table,
+        space: StepModelSpace,
     ) -> Result<(CompressedShell<Point3, Curve3D, Surface>, ShellLoadReport), StepConvertingError>;
 
     /// Convert preserving exact trim curves, and report what was kept and lost.
@@ -1781,6 +1819,7 @@ pub trait StepShell {
     fn to_compressed_trimmed_shell_reported(
         &self,
         table: &Table,
+        space: StepModelSpace,
     ) -> Result<(StepCompressedTrimmedShell, ShellLoadReport), StepConvertingError>;
 
     /// Convert, DISCARDING the loss report.
@@ -1794,8 +1833,9 @@ pub trait StepShell {
     fn to_compressed_shell(
         &self,
         table: &Table,
+        space: StepModelSpace,
     ) -> Result<CompressedShell<Point3, Curve3D, Surface>, StepConvertingError> {
-        self.to_compressed_shell_reported(table)
+        self.to_compressed_shell_reported(table, space)
             .map(|(shell, _)| shell)
     }
 
@@ -1807,11 +1847,12 @@ pub trait StepShell {
     fn to_compressed_trimmed_shell(
         &self,
         table: &Table,
+        space: StepModelSpace,
     ) -> Result<
         CompressedTrimmedShell<Point3, Curve3D, Surface, step_geometry::StepParameterCurve>,
         StepConvertingError,
     > {
-        self.to_compressed_trimmed_shell_reported(table)
+        self.to_compressed_trimmed_shell_reported(table, space)
             .map(|(shell, _)| shell)
     }
 }
@@ -1820,19 +1861,21 @@ impl StepShell for ShellHolder {
     fn to_compressed_shell_reported(
         &self,
         table: &Table,
+        space: StepModelSpace,
     ) -> Result<(CompressedShell<Point3, Curve3D, Surface>, ShellLoadReport), StepConvertingError>
     {
         let ShellConversion {
             shell,
             report,
             sources: _,
-        } = table.shell_conversion(self);
+        } = table.shell_conversion(self, space);
         Ok((shell, report))
     }
 
     fn to_compressed_trimmed_shell_reported(
         &self,
         table: &Table,
+        space: StepModelSpace,
     ) -> Result<
         (
             CompressedTrimmedShell<Point3, Curve3D, Surface, step_geometry::StepParameterCurve>,
@@ -1844,7 +1887,7 @@ impl StepShell for ShellHolder {
             shell,
             report,
             sources: _,
-        } = table.trimmed_shell_conversion(self);
+        } = table.trimmed_shell_conversion(self, space);
         Ok((shell, report))
     }
 }
@@ -1853,19 +1896,21 @@ impl StepShell for OrientedShellHolder {
     fn to_compressed_shell_reported(
         &self,
         table: &Table,
+        space: StepModelSpace,
     ) -> Result<(CompressedShell<Point3, Curve3D, Surface>, ShellLoadReport), StepConvertingError>
     {
         let ShellConversion {
             shell,
             report,
             sources: _,
-        } = table.oriented_shell_conversion(self)?;
+        } = table.oriented_shell_conversion(self, space)?;
         Ok((shell, report))
     }
 
     fn to_compressed_trimmed_shell_reported(
         &self,
         table: &Table,
+        space: StepModelSpace,
     ) -> Result<
         (
             CompressedTrimmedShell<Point3, Curve3D, Surface, step_geometry::StepParameterCurve>,
@@ -1877,7 +1922,7 @@ impl StepShell for OrientedShellHolder {
             shell,
             report,
             sources: _,
-        } = table.oriented_trimmed_shell_conversion(self)?;
+        } = table.oriented_trimmed_shell_conversion(self, space)?;
         Ok((shell, report))
     }
 }
@@ -1886,17 +1931,19 @@ impl StepShell for ShellAnyHolder {
     fn to_compressed_shell_reported(
         &self,
         table: &Table,
+        space: StepModelSpace,
     ) -> Result<(CompressedShell<Point3, Curve3D, Surface>, ShellLoadReport), StepConvertingError>
     {
         match self {
-            Self::OrientedShell(shell) => shell.to_compressed_shell_reported(table),
-            Self::Shell(shell) => shell.to_compressed_shell_reported(table),
+            Self::OrientedShell(shell) => shell.to_compressed_shell_reported(table, space),
+            Self::Shell(shell) => shell.to_compressed_shell_reported(table, space),
         }
     }
 
     fn to_compressed_trimmed_shell_reported(
         &self,
         table: &Table,
+        space: StepModelSpace,
     ) -> Result<
         (
             CompressedTrimmedShell<Point3, Curve3D, Surface, step_geometry::StepParameterCurve>,
@@ -1905,8 +1952,8 @@ impl StepShell for ShellAnyHolder {
         StepConvertingError,
     > {
         match self {
-            Self::OrientedShell(shell) => shell.to_compressed_trimmed_shell_reported(table),
-            Self::Shell(shell) => shell.to_compressed_trimmed_shell_reported(table),
+            Self::OrientedShell(shell) => shell.to_compressed_trimmed_shell_reported(table, space),
+            Self::Shell(shell) => shell.to_compressed_trimmed_shell_reported(table, space),
         }
     }
 }

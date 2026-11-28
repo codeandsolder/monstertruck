@@ -1,4 +1,5 @@
 use super::*;
+use monstertruck_io::step::load::StepModelSpace;
 
 mod closed_edges;
 mod closed_faces_cylinders;
@@ -32,7 +33,9 @@ fn step_import() {
         let step_string = std::fs::read_to_string(path).unwrap();
         let table = Table::from_step(&step_string).unwrap();
         table.shell.values().for_each(|step_shell| {
-            let mut cshell = table.to_compressed_shell(step_shell).unwrap();
+            let mut cshell = table
+                .to_compressed_shell(step_shell, StepModelSpace::AUTHORED)
+                .unwrap();
             cshell.split_closed_edges_and_faces(0.05);
             monstertruck_topology::Shell::extract(cshell).unwrap();
         });

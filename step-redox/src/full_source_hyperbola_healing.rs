@@ -522,6 +522,7 @@ mod tests {
     use super::*;
     use crate::step_entities::vertex_point;
     use monstertruck_geometry::prelude::{InnerSpace, ParametricCurve};
+    use monstertruck_io::step::load::StepModelSpace;
     use monstertruck_io::step::load::{EdgeCurveHolder, Table};
     use step_p21::tables::EntityTable;
 
@@ -655,7 +656,7 @@ mod tests {
                 )?;
                 assert!(!owned.same_sense);
                 let curve = owned
-                    .parse_curve3d()
+                    .parse_curve3d(StepModelSpace::AUTHORED)
                     .map_err(|error| anyhow!("real source repaired native edge: {error}"))?;
                 let source_start_id = reference(&old_edge[1])?;
                 let source_end_id = reference(&old_edge[2])?;
