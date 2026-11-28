@@ -334,7 +334,11 @@ fn scan_exchange(exchange: &Exchange) -> ScanReport {
             let source = entity.source();
             let solid_id = source.id;
             debug_assert_eq!(source.data_section, data_section);
-            debug_assert_eq!(Some(source.ordinal), index.get(&solid_id).copied());
+            if Some(source.ordinal) != index.get(&solid_id).copied() {
+                // A repeated source ID is not a distinct, addressable solid.
+                skipped_solids += 1;
+                continue;
+            }
             let owning = ownership.get(&solid_id).copied();
             let has_shape_representation = owning.is_some();
             solids_without_shape_representation += usize::from(!has_shape_representation);
