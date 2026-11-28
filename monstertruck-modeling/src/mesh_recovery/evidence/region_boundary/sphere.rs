@@ -312,7 +312,34 @@ struct SphereDiscovery<'a> {
     chord_fraction: f64,
 }
 
-impl SphereDiscovery<'_> {
+impl<'a> SphereDiscovery<'a> {
+    fn new(
+        evidence: &'a MeshEvidence,
+        relative_tolerance: f64,
+        absolute_tolerance: f64,
+        chord_fraction: f64,
+    ) -> Self {
+        let samples = (0..evidence.planar_supports.len())
+            .map(|id| {
+                let vertices = support_vertices(evidence, id).unwrap_or_default();
+                let circle = fit_circle_carrier(&evidence.positions, &vertices).filter(|c| {
+                    c.max_plane_residual <= absolute_tolerance
+                        && c.max_radial_residual <= absolute_tolerance
+                });
+                SupportSamples { vertices, circle }
+            })
+            .collect::<Vec<_>>();
+        Self {
+            evidence,
+            seen: vec![Vec::new(); samples.len()],
+            samples,
+            seeds: Vec::new(),
+            relative_tolerance,
+            absolute_tolerance,
+            chord_fraction,
+        }
+    }
+
     fn strict_tolerance(&self, sphere: SphereSeed) -> f64 {
         self.absolute_tolerance.min(self.surface_tolerance(sphere))
     }
@@ -502,25 +529,12 @@ impl<'a> RegionBoundaryIndex<'a> {
         absolute_tolerance: f64,
         chord_fraction: f64,
     ) -> Vec<SurfaceRegionProposal<'a>> {
-        let samples = (0..self.evidence.planar_supports.len())
-            .map(|id| {
-                let vertices = support_vertices(self.evidence, id).unwrap_or_default();
-                let circle = fit_circle_carrier(&self.evidence.positions, &vertices).filter(|c| {
-                    c.max_plane_residual <= absolute_tolerance
-                        && c.max_radial_residual <= absolute_tolerance
-                });
-                SupportSamples { vertices, circle }
-            })
-            .collect::<Vec<_>>();
-        let mut discovery = SphereDiscovery {
-            evidence: self.evidence,
-            seen: vec![Vec::new(); samples.len()],
-            samples,
-            seeds: Vec::new(),
+        let mut discovery = SphereDiscovery::new(
+            self.evidence,
             relative_tolerance,
             absolute_tolerance,
             chord_fraction,
-        };
+        );
         let mut proposals = Vec::new();
         for interface in &self.evidence.support_interfaces {
             let [a, b] = interface.supports;
