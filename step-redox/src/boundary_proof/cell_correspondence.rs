@@ -1,13 +1,16 @@
 //! Canonical cells are a representation, not geometric discontinuities.
 //! Only independently certified signatures may be compared here. A cell
 //! crossing requires unrounded witnesses within the physical recovery
-//! budget, unique correspondence and complete signature equality.
+//! budget and a complete incidence-preserving bijection. Local geometric
+//! ambiguity is resolved by the complete oriented boundary graph.
 use super::{
     AnalyticBoundarySignature, BoundaryChainKey, DIRECTION_Q, OrientedSupportKey, POINT_Q_MM,
     PointKey, SCALAR_Q_MM, canonical_boundary_direction, point_key, quantize,
 };
 use num_traits::ToPrimitive;
 use std::collections::{BTreeMap, BTreeSet};
+
+mod matching;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum CellKind {
@@ -212,6 +215,16 @@ fn map_support(key: &mut OrientedSupportKey, map: &mut dyn FnMut(CellKey) -> Cel
     }
 }
 
+const fn chain_support_keys(chain: &BoundaryChainKey) -> &[OrientedSupportKey; 2] {
+    match chain {
+        BoundaryChainKey::Open { supports, .. }
+        | BoundaryChainKey::Circular { supports, .. }
+        | BoundaryChainKey::CylinderSection { supports, .. }
+        | BoundaryChainKey::CylinderIntersection { supports, .. }
+        | BoundaryChainKey::Spline { supports, .. } => supports,
+    }
+}
+
 const fn chain_supports(chain: &mut BoundaryChainKey) -> &mut [OrientedSupportKey; 2] {
     match chain {
         BoundaryChainKey::Open { supports, .. }
@@ -301,79 +314,12 @@ fn structural_match<T: Clone + Eq>(
     matched && fields.next().is_none() && a == &remapped
 }
 
-fn chain_matches(
-    a: &BoundaryChainKey,
-    b: &BoundaryChainKey,
-    point_map: &BTreeMap<PointKey, PointKey>,
-    fits: &impl Fn(CellKey, CellKey) -> bool,
-) -> bool {
-    let Ok(ends_a) = chain_endpoints(a) else {
-        return false;
-    };
-    let Ok(ends_b) = chain_endpoints(b) else {
-        return false;
-    };
-    let mapped_ends =
-        ends_b.map(|ends| ends.map(|point| point_map.get(&point).copied().unwrap_or(point)));
-    if ends_a == mapped_ends && structural_match(a, b, map_chain_geometry, fits) {
-        return true;
-    }
-    // Linear chains have unordered endpoints; circular and spline chains
-    // retain the directed canonical interval and must not be reversed.
-    let mut reversed = b.clone();
-    if let BoundaryChainKey::Open { endpoints_mm, .. } = &mut reversed {
-        endpoints_mm.reverse();
-        ends_a == mapped_ends.map(|[first, second]| [second, first])
-            && structural_match(a, &reversed, map_chain_geometry, fits)
-    } else {
-        false
-    }
-}
-
 fn counts<T: Ord>(items: &[T]) -> BTreeMap<&T, usize> {
     let mut counts = BTreeMap::new();
     for key in items {
         *counts.entry(key).or_insert(0) += 1;
     }
     counts
-}
-
-/// Fix exact identities, then require a unique bijection of distinct complete
-/// records with unchanged multiplicities. Direction/radius/offset values
-/// themselves need not be unique: two different carriers can share a value.
-fn correspondence<T: Ord + Clone>(
-    a: &[T],
-    b: &[T],
-    fits: impl Fn(&T, &T) -> bool,
-) -> Option<BTreeMap<T, T>> {
-    let counts_a = counts(a);
-    let counts_b = counts(b);
-    let mut missing = BTreeMap::new();
-    for (&key, &count) in &counts_a {
-        match counts_b.get(key) {
-            Some(&other) if count == other => {}
-            Some(_) => return None,
-            None => {
-                missing.insert(key, count);
-            }
-        }
-    }
-    let mut mapping = BTreeMap::new();
-    let mut used = BTreeSet::new();
-    for (&key, &count) in &counts_b {
-        if counts_a.contains_key(key) {
-            continue;
-        }
-        let mut candidates = missing
-            .iter()
-            .filter(|(target, n)| **n == count && fits(target, key));
-        let (&target, _) = candidates.next()?;
-        if candidates.next().is_some() || !used.insert(target) {
-            return None;
-        }
-        mapping.insert(key.clone(), target.clone());
-    }
-    (used.len() == missing.len()).then_some(mapping)
 }
 
 const fn point_cell(components: PointKey) -> CellKey {
@@ -393,23 +339,6 @@ pub(super) fn compare(
     if a.supports.len() != b.supports.len() || a.chains.len() != b.chains.len() {
         return Some(false);
     }
-    let points_a = endpoints(a)?;
-    let points_b = endpoints(b)?;
-    // Cheap negative evidence before re-running geometric proofs. A coarse
-    // ambiguity is not a rejection: raw intervals may disambiguate it.
-    if points_a.len() != points_b.len() {
-        return Some(false);
-    }
-    let missing = points_a.difference(&points_b).copied().collect::<Vec<_>>();
-    if points_b.difference(&points_a).any(|point| {
-        !missing
-            .iter()
-            .any(|target| point_cell(*target).possibly_matches(point_cell(*point), tolerance_mm))
-    }) {
-        return Some(false);
-    }
-    let points_a = points_a.into_iter().collect::<Vec<_>>();
-    let points_b = points_b.into_iter().collect::<Vec<_>>();
     let raw_a = raw_a()?;
     let raw_b = raw_b()?;
     let raw_fits = |target: CellKey, key: CellKey| {
@@ -417,36 +346,7 @@ pub(super) fn compare(
             || (target.possibly_matches(key, tolerance_mm)
                 && raw_a.fits(target, &raw_b, key, tolerance_mm))
     };
-    let point_map = correspondence(&points_a, &points_b, |target, key| {
-        raw_fits(point_cell(*target), point_cell(*key))
-    })?;
-    let support_map = correspondence(&a.supports, &b.supports, |target, key| {
-        structural_match(target, key, map_support, &raw_fits)
-    })?;
-    let mut remapped = b.chains.clone();
-    for chain in &mut remapped {
-        let supports = chain_supports(chain);
-        for key in supports.iter_mut() {
-            if let Some(target) = support_map.get(key) {
-                *key = target.clone();
-            }
-        }
-        let reordered = supports[0] > supports[1];
-        supports.sort();
-        if reordered
-            && let BoundaryChainKey::CylinderIntersection {
-                primary_is_second, ..
-            } = chain
-        {
-            *primary_is_second = !*primary_is_second;
-        }
-    }
-    Some(
-        correspondence(&a.chains, &remapped, |target, key| {
-            chain_matches(target, key, &point_map, &raw_fits)
-        })
-        .is_some(),
-    )
+    matching::compare(a, b, &raw_fits)
 }
 
 #[cfg(test)]
@@ -511,15 +411,6 @@ mod tests {
             ),
             Some(true)
         );
-    }
-
-    #[test]
-    fn ambiguous_and_colliding_cell_matches_are_rejected() {
-        let a = [0_i64, 2];
-        let b = [1_i64, 3];
-        assert!(correspondence(&a, &b, |target, key| target.abs_diff(*key) <= 1).is_none());
-        assert!(correspondence(&a, &b, |target, _| *target == 2).is_none());
-        assert!(correspondence(&a, &b, |target, key| target + 1 == *key).is_some());
     }
 
     #[test]

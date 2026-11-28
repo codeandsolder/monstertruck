@@ -360,7 +360,7 @@ pub const NATIVE_STEP_RECOVERY_MM: f64 = 1.0e-2;
 
 /// Effective native recovery budget. The declared uncertainty must already
 /// be converted to millimetres. Missing/invalid metadata uses the default.
-#[must_use]
+#[must_use = "The effective source-owned physical recovery budget must be used for reconstruction."]
 pub fn native_step_recovery_mm(source_uncertainty_mm: Option<f64>) -> f64 {
     source_uncertainty_mm
         .filter(|value| value.is_finite() && *value > 0.0)
@@ -380,7 +380,7 @@ pub const MESH_RECOVERY_MM: f64 = 1.0e-2;
 /// thresholds; none grants permission to collapse unrelated topology.
 ///
 /// Numerical and representation thresholds remain distinct. All physical
-/// source fitting defaults to NATIVE_STEP_RECOVERY_MM; a valid declared
+/// source fitting defaults to `NATIVE_STEP_RECOVERY_MM`; a valid declared
 /// source uncertainty is a lower bound. The acceptance budget is not
 /// inferred from these arithmetic or indexing parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
