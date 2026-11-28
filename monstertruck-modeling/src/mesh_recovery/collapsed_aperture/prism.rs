@@ -22,7 +22,7 @@ fn clip(poly: &[[f64; 3]], signed: impl Fn([f64; 3]) -> f64) -> Option<Vec<[f64;
                 return None;
             }
             result.push(std::array::from_fn(|i| {
-                previous[i] + t * (point[i] - previous[i])
+                t.mul_add(point[i] - previous[i], previous[i])
             }));
         }
         if current >= 0.0 {

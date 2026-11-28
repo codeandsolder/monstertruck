@@ -25,18 +25,19 @@ fn turns(a: Point, b: Point, c: Point, d: Point) -> [f64; 4] {
 }
 
 pub(super) fn proper_crossing(a: Point, b: Point, c: Point, d: Point) -> bool {
-    let t = turns(a, b, c, d);
-    t.iter().any(|v| !v.is_finite()) || (opposite(t[0], t[1]) && opposite(t[2], t[3]))
+    let orientation = turns(a, b, c, d);
+    orientation.iter().any(|v| !v.is_finite())
+        || (opposite(orientation[0], orientation[1]) && opposite(orientation[2], orientation[3]))
 }
 
 pub(super) fn intersects(a: Point, b: Point, c: Point, d: Point) -> bool {
-    let t = turns(a, b, c, d);
-    t.iter().any(|v| !v.is_finite())
-        || (opposite(t[0], t[1]) && opposite(t[2], t[3]))
-        || (t[0] == 0.0 && in_bounds(a, b, c))
-        || (t[1] == 0.0 && in_bounds(a, b, d))
-        || (t[2] == 0.0 && in_bounds(c, d, a))
-        || (t[3] == 0.0 && in_bounds(c, d, b))
+    let orientation = turns(a, b, c, d);
+    orientation.iter().any(|v| !v.is_finite())
+        || (opposite(orientation[0], orientation[1]) && opposite(orientation[2], orientation[3]))
+        || (orientation[0] == 0.0 && in_bounds(a, b, c))
+        || (orientation[1] == 0.0 && in_bounds(a, b, d))
+        || (orientation[2] == 0.0 && in_bounds(c, d, a))
+        || (orientation[3] == 0.0 && in_bounds(c, d, b))
 }
 
 /// Exact signed orientation at a lexicographic extreme vertex of a simple

@@ -329,7 +329,15 @@ struct Footprint {
     prism_cells: Vec<Vec<usize>>,
 }
 
-impl Footprint {
+struct CavityLevels {
+    depth: f64,
+    contacts: BTreeSet<usize>,
+    top: BTreeSet<usize>,
+    floor: Vec<usize>,
+    wall: Vec<usize>,
+}
+
+impl CavityLevels {
     fn new(
         source: &Source,
         pair: &Contact,
@@ -381,6 +389,30 @@ impl Footprint {
         {
             return None;
         }
+        Some(Self {
+            depth,
+            contacts,
+            top,
+            floor,
+            wall,
+        })
+    }
+}
+
+impl Footprint {
+    fn new(
+        source: &Source,
+        pair: &Contact,
+        coords: &[[f64; 3]],
+        projected: &[[f64; 2]],
+    ) -> Option<Self> {
+        let CavityLevels {
+            depth,
+            contacts,
+            top,
+            floor,
+            wall,
+        } = CavityLevels::new(source, pair, coords, projected)?;
         let loops = planar::boundary(floor.iter().map(|&id| source.polygons[id].as_slice()))?;
         let [ring]: [Vec<usize>; 1] = loops.try_into().ok()?;
         if planar::orientation(projected, &ring) != Some(true) {
@@ -506,7 +538,7 @@ impl Source {
         // Both old and new wall surfaces lie over the unchanged filled
         // floor. Removed cap coverage is at most the floor depth away.
         // Charge the plane/projection/vertex reconciliation allowances too.
-        let deviation = (footprint.depth + 4.0 * KERNEL_EPSILON).next_up();
+        let deviation = 4.0_f64.mul_add(KERNEL_EPSILON, footprint.depth).next_up();
         if deviation >= budget {
             return None;
         }
@@ -550,11 +582,32 @@ impl Source {
         for ((a, b), (c, d)) in planar::edges(&footprint.ring).zip(planar::edges(&mouth)) {
             walls.extend([[b, a, c], [b, c, d]]);
         }
-        let replaced = cap
-            .iter()
-            .chain(&footprint.wall)
-            .copied()
-            .collect::<FxHashSet<_>>();
+        let faces = self.repaired_faces(pair, &cap, &footprint.wall, &cap_triangles, &walls)?;
+        let (mesh, polygon_origins) = assemble(&positions, faces);
+        Some(CollapsedApertureCandidate {
+            mesh,
+            polygon_origins,
+            evidence: CollapsedApertureEvidence {
+                cap_polygons: cap,
+                wall_polygons: footprint.wall,
+                floor_polygons: footprint.floor,
+                contact_edges: pair.edges.clone(),
+                floor_ring: footprint.ring,
+                depth: footprint.depth,
+                deviation_upper_bound: deviation,
+            },
+        })
+    }
+
+    fn repaired_faces(
+        &self,
+        pair: &Contact,
+        cap: &[usize],
+        wall: &[usize],
+        cap_triangles: &[[usize; 3]],
+        walls: &[[usize; 3]],
+    ) -> Option<Vec<(Vec<usize>, AperturePolygonOrigin)>> {
+        let replaced = cap.iter().chain(wall).copied().collect::<FxHashSet<_>>();
         let mut faces = self
             .polygons
             .iter()
@@ -564,12 +617,14 @@ impl Source {
             .collect::<Vec<_>>();
         faces.extend(
             cap_triangles
-                .into_iter()
+                .iter()
+                .copied()
                 .map(|p| (p.to_vec(), AperturePolygonOrigin::ReconstructedCap)),
         );
         faces.extend(
             walls
-                .into_iter()
+                .iter()
+                .copied()
                 .map(|p| (p.to_vec(), AperturePolygonOrigin::ReconstructedWall)),
         );
         // Verify closed directed incidence of the reconstructed pair itself,
@@ -588,20 +643,7 @@ impl Source {
         if !repaired_boundary.is_empty() {
             return None;
         }
-        let (mesh, polygon_origins) = assemble(&positions, faces);
-        Some(CollapsedApertureCandidate {
-            mesh,
-            polygon_origins,
-            evidence: CollapsedApertureEvidence {
-                cap_polygons: cap,
-                wall_polygons: footprint.wall,
-                floor_polygons: footprint.floor,
-                contact_edges: pair.edges.clone(),
-                floor_ring: footprint.ring,
-                depth: footprint.depth,
-                deviation_upper_bound: deviation,
-            },
-        })
+        Some(faces)
     }
 }
 
@@ -643,11 +685,10 @@ fn assemble(
     )
 }
 
-/// Generate explicit aperture-repair hypotheses, one per certified
-/// opposite-oriented contact pair. A candidate is not committed to the
-/// original source. Reserve its deviation before later analytic recovery.
+/// Generate aperture-repair hypotheses for certified opposite-oriented contacts.
 ///
-/// This recognizes a fully observed simple planar floor with two-level
+/// A candidate is not committed to the original source. Reserve its deviation
+/// before later analytic recovery. This recognizes a fully observed simple planar floor with two-level
 /// sidewall evidence and a collapsed mouth, not arbitrary missing patches.
 /// The source chord allowance must be finite and positive.
 ///
