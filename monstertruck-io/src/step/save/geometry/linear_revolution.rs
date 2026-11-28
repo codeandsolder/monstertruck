@@ -160,8 +160,13 @@ impl LinearRevolutionFrame {
         {
             return None;
         }
+        // Represent narrowing cones by reversing the STEP axis. Both chart
+        // coordinates change sign, preserving handedness and the physical
+        // points. Negative STEP semi-angles are not interoperable.
+        let axis_sign = if semi_angle < 0.0 { -1.0 } else { 1.0 };
+        let axial_step = axial_step * axis_sign;
         let axial = Vector3::new(0.0, axial_step, 0.0);
-        let angular = Vector3::new(placement.angular_sign, 0.0, 0.0);
+        let angular = Vector3::new(placement.angular_sign * axis_sign, 0.0, 0.0);
         let offset = Vector3::new(0.0, -meridian.anchor * axial_step, 1.0);
         let (first, second) = if orientation {
             (axial, angular)
@@ -170,10 +175,10 @@ impl LinearRevolutionFrame {
         };
         Some(Self {
             location,
-            axis: placement.axis,
+            axis: placement.axis * axis_sign,
             reference: placement.reference,
             radius,
-            semi_angle,
+            semi_angle: semi_angle.abs(),
             uv: Matrix3::from_cols(first, second, offset),
         })
     }
@@ -245,7 +250,18 @@ mod tests {
                     let step =
                         CompleteStepDisplay::new(StepDisplay::new(&native, 1), Default::default())
                             .to_string();
-                    assert!(step.contains("CONICAL_SURFACE"));
+                    let cone = step
+                        .lines()
+                        .find(|line| line.contains("CONICAL_SURFACE("))
+                        .ok_or_else(|| anyhow::anyhow!("missing elementary cone"))?;
+                    let angle: f64 = cone
+                        .rsplit_once(',')
+                        .ok_or_else(|| anyhow::anyhow!("missing cone angle"))?
+                        .1
+                        .trim()
+                        .trim_end_matches(");")
+                        .parse()?;
+                    assert!(angle > 0.0 && angle < std::f64::consts::FRAC_PI_2);
                     assert!(!step.contains("B_SPLINE_SURFACE"));
                     let table = Table::from_step(&step)?;
                     let owned = EntityTable::<PcurveHolder>::get_owned(&table, 1)?;
