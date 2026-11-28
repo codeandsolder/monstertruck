@@ -273,12 +273,12 @@ fn revolution_surface_includes_curve(
 // If inverse parameter search misses a point near a periodic seam or pole,
 // a global polynomial incidence certificate is stronger than sampling.
 fn complete_analytic_surface_includes(surface: &Surface, curve: &Curve) -> bool {
-    use monstertruck_geometry::analytic_curve_incidence::CurveIncidence;
     super::analytic_curve_incidence::certify_analytic_curve_on_surface(
         curve,
         surface,
         crate::KERNEL_EPSILON,
-    ) == CurveIncidence::Proven
+    )
+    .is_proven()
 }
 
 impl IncludeCurve<Curve> for Surface {

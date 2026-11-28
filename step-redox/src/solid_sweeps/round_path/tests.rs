@@ -15,6 +15,7 @@ fn cycle_order_is_deterministic() -> anyhow::Result<()> {
         radius_mm: 0.1,
     };
     let graph = Graph {
+        tolerance_mm: GEOM_TOL_MM,
         pieces: vec![cylinder; 4],
         interfaces: (0..4)
             .map(|i| Interface {
@@ -77,7 +78,7 @@ fn triangular_spine_with_independent_radii_roundtrips() -> anyhow::Result<()> {
             line_evidence(corners[i].1, *entry).ok_or_else(|| anyhow::anyhow!("line missing"))?,
         );
         segments.push(
-            bend_evidence(bend, *entry, *exit, *turn)
+            bend_evidence(bend, *entry, *exit, *turn, GEOM_TOL_MM)
                 .ok_or_else(|| anyhow::anyhow!("bend missing"))?,
         );
     }
