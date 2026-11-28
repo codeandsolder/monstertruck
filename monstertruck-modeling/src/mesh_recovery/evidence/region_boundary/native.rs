@@ -2425,24 +2425,50 @@ mod tests {
             radial_center: 0.0,
             profile_radius: 1.0,
         };
-        let native = native_for_carrier(&evidence, &supports, carrier, 0.1)?;
-        assert_eq!(native.regions.len(), 4);
-        assert!(
-            native
-                .regions
-                .iter()
-                .all(|r| !r.requires_chart_cut && r.chart_seams == 0)
-        );
-        let mut shell = crate::Shell::new();
-        for region in native.regions {
-            shell.extend(region.faces?);
+        let index = RegionBoundaryIndex::new(&evidence)?;
+        let proposal = index
+            .measure_surface_region(
+                &supports,
+                carrier,
+                SurfaceRegionBudget {
+                    vertex: 1.0e-8,
+                    chord: 0.1,
+                },
+            )
+            .ok_or("carrier proposal")?;
+        let partition = index.select_surface_partition(&[proposal], &evidence, 100)?;
+        let trims = index.assemble_shared_trims(&partition, &evidence.positions, trim_options())?;
+        // The larger allowance exceeds the radius of the largest common
+        // open-hemisphere certificate of these octant vertices. It is an
+        // authorization, not evidence that the actual trims have moved.
+        for displacement in [1.0e-8, 0.8] {
+            let native = index.construct_native_trims(
+                &partition,
+                &trims,
+                &evidence.positions,
+                NativeTrimOptions {
+                    max_vertex_displacement: displacement,
+                    ..native_options()
+                },
+            )?;
+            assert_eq!(native.regions.len(), 4);
+            assert!(
+                native
+                    .regions
+                    .iter()
+                    .all(|r| !r.requires_chart_cut && r.chart_seams == 0)
+            );
+            let mut shell = crate::Shell::new();
+            for region in native.regions {
+                shell.extend(region.faces?);
+            }
+            assert_eq!(shell.len(), 4);
+            assert_eq!(
+                shell.shell_condition(),
+                monstertruck_topology::shell::ShellCondition::Closed
+            );
+            assert!(shell.is_geometric_consistent());
         }
-        assert_eq!(shell.len(), 4);
-        assert_eq!(
-            shell.shell_condition(),
-            monstertruck_topology::shell::ShellCondition::Closed
-        );
-        assert!(shell.is_geometric_consistent());
         Ok(())
     }
 
