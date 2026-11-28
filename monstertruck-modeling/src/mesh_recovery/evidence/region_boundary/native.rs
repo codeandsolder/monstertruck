@@ -2565,4 +2565,94 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn spherical_cap_with_variable_great_circle_rim_uses_shared_native_cuts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // A cap larger than a hemisphere cannot simply rechart into an
+        // open hemisphere. Its meridional boundary varies continuously:
+        // no complete latitude circle is present.
+        let sides = 12_usize;
+        let mut positions = Vec::new();
+        for row in 0..2 {
+            for j in 0..sides {
+                let angle = TAU * crate::usize_to_f64(j) / crate::usize_to_f64(sides);
+                let elevation = if row == 0 {
+                    0.12_f64.mul_add((angle * 3.0).cos(), -0.35)
+                } else {
+                    0.65
+                };
+                let (z, rho) = elevation.sin_cos();
+                let (sin, cos) = angle.sin_cos();
+                positions.push(Point3::new(rho * cos, rho * sin, z));
+            }
+        }
+        let pole = positions.len();
+        positions.push(Point3::new(0.0, 0.0, 1.0));
+        let center = positions.len();
+        positions.push(Point3::new(0.0, 0.0, 0.0));
+        let mut polygons = Vec::new();
+        for j in 0..sides {
+            let next = (j + 1) % sides;
+            polygons.extend([
+                [j, next, next + sides],
+                [j, next + sides, j + sides],
+                [j + sides, next + sides, pole],
+            ]);
+        }
+        let sphere_polygons = polygons.len();
+        polygons.extend((0..sides).map(|j| [center, (j + 1) % sides, j]));
+        for reversed in [false, true] {
+            let faces = polygons.iter().map(|p| {
+                let mut p = *p;
+                if reversed {
+                    p.reverse();
+                }
+                p
+            });
+            let mesh = PolygonMesh::new(
+                StandardAttributes {
+                    positions: positions.clone(),
+                    ..Default::default()
+                },
+                Faces::from_iter(faces),
+            )?;
+            let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
+            let mut supports = evidence.source_planar_support[..sphere_polygons].to_vec();
+            supports.sort_unstable();
+            supports.dedup();
+            let carrier = SurfaceCarrier::CircularRevolution {
+                axial_center: Point3::new(0.0, 0.0, 0.0),
+                axis: Vector3::unit_z(),
+                radial_center: 0.0,
+                profile_radius: 1.0,
+            };
+            let native = native_for_carrier(&evidence, &supports, carrier, 0.5)?;
+            assert!(
+                native.regions.iter().all(|r| !r.requires_chart_cut),
+                "variable sphere cap: {:?}",
+                native
+                    .regions
+                    .iter()
+                    .filter(|r| r.requires_chart_cut)
+                    .map(|r| (&r.region, &r.chart_obstacles))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                native.regions.iter().map(|r| r.chart_seams).sum::<usize>(),
+                2
+            );
+            let mut shell = crate::Shell::new();
+            for region in native.regions {
+                shell.extend(region.faces?);
+            }
+            assert_eq!(
+                shell.shell_condition(),
+                monstertruck_topology::shell::ShellCondition::Closed
+            );
+            assert!(shell.singular_vertices().is_empty());
+            assert!(shell.is_geometric_consistent());
+        }
+        Ok(())
+    }
 }

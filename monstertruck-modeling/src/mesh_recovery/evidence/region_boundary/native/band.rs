@@ -127,7 +127,7 @@ impl BandContext<'_> {
             if boundary.loops.len() > 2 {
                 return self.holed_band(boundary, trims, obstacles);
             }
-            return self.cap(boundary, trims);
+            return self.cap(boundary, trims, obstacles);
         };
         let rings = match (self.ring(first), self.ring(second)) {
             (Some(a), Some(b)) => [a, b],
@@ -400,90 +400,6 @@ impl BandContext<'_> {
             && (previous[1] - origin[1]).abs() <= 32.0 * f64::EPSILON * origin[1].abs().max(TAU)
             && area > 0.0)
             .then_some(area * 0.5)
-    }
-
-    // A cap is the limiting annular chart whose second ring collapses
-    // to a singular point. Both chart seams share one topological tip.
-    fn cap(
-        &self,
-        boundary: &RegionTrimLoops,
-        trims: &mut [Result<Vec<Edge>, NativeTrimError>],
-    ) -> Option<BandPlan> {
-        let [cycle] = boundary.loops.as_slice() else {
-            return None;
-        };
-        let ring = self.ring(cycle)?;
-        if ring.axis != 0 {
-            return None;
-        }
-        let positive = ring.positive == self.outward;
-        let (tip_coordinate, tip) = match self.carrier {
-            SurfaceCarrier::CircularRevolution {
-                axial_center,
-                axis,
-                radial_center,
-                profile_radius,
-            } if radial_center.abs() <= crate::KERNEL_EPSILON => {
-                let direction = if positive { 1.0 } else { -1.0 };
-                (
-                    direction * PI * 0.5,
-                    axial_center + axis * (direction * profile_radius),
-                )
-            }
-            SurfaceCarrier::LinearRevolution {
-                origin,
-                axis,
-                radius_at_origin,
-                slope,
-            } if slope != 0.0 => {
-                let z = -radius_at_origin / slope;
-                let tip = origin + axis * z;
-                // A finite cone with one rim must actually reach its
-                // singular end in the observed source, not extrapolate
-                // across an unobserved portion of the infinite carrier.
-                let witnessed = self.supports.iter().any(|&support| {
-                    self.evidence.planar_supports[support]
-                        .source_face_indices
-                        .iter()
-                        .any(|&polygon| {
-                            self.evidence
-                                .source_polygon_vertices(polygon)
-                                .is_some_and(|ids| {
-                                    ids.iter().any(|&id| {
-                                        (self.positions[id] - tip).magnitude()
-                                            <= self.options.max_vertex_displacement
-                                    })
-                                })
-                        })
-                });
-                if !witnessed || (z > ring.fixed) != positive {
-                    return None;
-                }
-                (z, tip)
-            }
-            _ => return None,
-        };
-        let sweep = tip_coordinate - ring.fixed;
-        if sweep.abs() <= self.coordinate_tolerance(1)
-            || !self.covers_band(1, tip_coordinate.min(ring.fixed), sweep.abs())
-        {
-            return None;
-        }
-        let mut changed = copy_rings(cycle.iter(), trims)?;
-        let endpoints = self.ring_vertices(cycle, ring, [0.0, PI], &mut changed)?;
-        let pole = builder::vertex(tip);
-        let seams = [0.0, PI]
-            .into_iter()
-            .enumerate()
-            .map(|(id, angle)| self.seam(0, angle, ring.fixed, sweep, &endpoints[id], &pole))
-            .collect::<Option<Vec<_>>>()?
-            .try_into()
-            .ok()?;
-        commit_rings(changed, trims);
-        Some(BandPlan::unperforated(
-            [endpoints, [pole.clone(), pole]],
-            seams,
-        ))
     }
 
     fn ring_vertices(
