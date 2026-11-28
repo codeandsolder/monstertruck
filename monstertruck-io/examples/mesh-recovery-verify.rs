@@ -250,7 +250,7 @@ impl RecoveryStats {
         }
     }
 
-    fn observe(&mut self, part: NativeComponentReport<'_>) {
+    fn observe(&mut self, part: &NativeComponentReport<'_>) {
         let Ok(recovery) = part.analytic else {
             self.source_volume = None;
             self.components
@@ -328,7 +328,7 @@ fn recovery_options(args: &Args) -> Result<NativeRecoveryOptions> {
 fn verify(path: &Path, args: &Args) -> Result<Value> {
     let mesh = obj::read(BufReader::new(File::open(path)?)).context("read OBJ")?;
     let mut stats = RecoveryStats::new();
-    let result = recover_native_mesh(&mesh, &recovery_options(args)?, |part| stats.observe(part))?;
+    let result = recover_native_mesh(&mesh, &recovery_options(args)?, |part| stats.observe(&part))?;
     let mut summary = json!({"source":path,"source_polygons":mesh.face_iter().count(),
         "active_polygons":stats.active_polygons,"canceled_sheets":stats.canceled_sheets,
         "source_signed_volume":stats.source_volume,"regions":stats.regions,
