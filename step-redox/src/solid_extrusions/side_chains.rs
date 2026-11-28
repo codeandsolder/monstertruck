@@ -3,11 +3,13 @@
 //! the number of STEP edges representing them.
 
 use super::{
-    ANGLE_TOL_RAD, DIR_TOL, FaceInfo, GEOM_TOL_MM, OrientedEdgeUse, TAU, add, circle_edge_sweep,
-    cross, distance, dot, norm, normalize, raw_loop_is_continuous, side_support_residual, sub,
+    ANGLE_TOL_RAD, DIR_TOL, FaceInfo, GEOM_TOL_MM, OrientedEdgeUse, TAU, add, cross, distance, dot,
+    norm, normalize, raw_loop_is_continuous, side_support_residual, sub,
     translated_profile_edge_residual,
 };
 use crate::brep::{CircleSupport, CurveSupport, CylinderSupport, SurfaceSupport};
+use crate::circular_edges::circle_edge_sweep;
+use crate::line_edges::line_chain;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -168,35 +170,6 @@ fn run_ends(edges: &[&OrientedEdgeUse]) -> Option<[[f64; 3]; 2]> {
     Some([edges.first()?.start_mm, edges.last()?.end_mm])
 }
 
-/// Each straight piece advances along one geometric segment. This is enough
-/// to establish complete coverage of that segment, irrespective of splits.
-fn line_chain(edges: &[&OrientedEdgeUse]) -> Option<f64> {
-    let [start, end] = run_ends(edges)?;
-    let direction = normalize(sub(end, start))?;
-    let mut max_residual = 0.0_f64;
-    for edge in edges {
-        let CurveSupport::Line(line) = &edge.support else {
-            return None;
-        };
-        let support_axis = normalize(line.direction)?;
-        let move_axis = sub(edge.end_mm, edge.start_mm);
-        if dot(move_axis, direction) <= GEOM_TOL_MM
-            || dot(support_axis, direction).abs() < 1.0 - DIR_TOL
-        {
-            return None;
-        }
-        for point in [edge.start_mm, edge.end_mm] {
-            let deviation = norm(cross(sub(point, start), direction))
-                .max(norm(cross(sub(point, line.origin_mm), support_axis)));
-            if deviation > GEOM_TOL_MM {
-                return None;
-            }
-            max_residual = max_residual.max(deviation);
-        }
-    }
-    Some(max_residual)
-}
-
 struct CircleChain {
     support: CircleSupport,
     sweep: f64,
@@ -249,64 +222,24 @@ fn cylindrical_cap_edge(
     edge: &OrientedEdgeUse,
     cylinder: CylinderSupport,
 ) -> Option<OrientedEdgeUse> {
-    use monstertruck_geometry::{
-        analytic_curve_incidence::{CircularArcFrame, certify_circular_arc_coverage},
-        prelude::{BoundedCurve, InnerSpace, ParametricCurve, Point3, Vector3},
-    };
-    let CurveSupport::BSpline(spline) = &edge.support else {
+    if !matches!(edge.support, CurveSupport::BSpline(_)) {
         return matches!(edge.support, CurveSupport::Circle(_)).then(|| edge.clone());
-    };
-    let curve = spline.rational_curve()?;
-    let axis = normalize(cylinder.axis)?;
-    let front = curve.front();
-    let back = curve.back();
-    let point = |p: Point3| [p.x, p.y, p.z];
-    let (start, end) = if edge.parameter_forward {
-        (front, back)
-    } else {
-        (back, front)
-    };
-    if distance(point(start), edge.start_mm) > GEOM_TOL_MM
-        || distance(point(end), edge.end_mm) > GEOM_TOL_MM
-    {
-        return None;
     }
-    let height = dot(sub(point(front), cylinder.axis_origin_mm), axis);
+    let axis = normalize(cylinder.axis)?;
+    let front = if edge.parameter_forward {
+        edge.start_mm
+    } else {
+        edge.end_mm
+    };
+    let height = dot(sub(front, cylinder.axis_origin_mm), axis);
     let center = add(cylinder.axis_origin_mm, crate::math3::mul(axis, height));
-    let center_point = Point3::from(center);
-    let axis_vector = Vector3::from(axis);
-    let frame = CircularArcFrame::new(
-        center_point,
-        axis_vector,
-        cylinder.radius_mm,
-        front,
-        GEOM_TOL_MM,
-    )?;
-    // This proves both the plane and radius polynomial identities and
-    // unambiguous single angular traversal on every positive-weight span.
-    let coverage = certify_circular_arc_coverage(&curve, frame)?;
-    let (lo, hi) = curve.range_tuple();
-    let sign = [0.5, 0.25, 0.75].into_iter().find_map(|fraction| {
-        let parameter = (hi - lo).mul_add(fraction, lo);
-        let tangent = curve.derivative(parameter);
-        let radial = curve.evaluate(parameter) - center_point;
-        let angular = axis_vector.dot(radial.cross(tangent));
-        (angular.is_finite() && angular != 0.0).then_some(angular.is_sign_positive())
-    })?;
     let circle = CircleSupport {
         center_mm: center,
         normal: axis,
         radius_mm: cylinder.radius_mm,
-        x_direction: normalize(sub(point(front), center))?,
+        x_direction: normalize(sub(front, center))?,
     };
-    let mut normalized = edge.clone();
-    normalized.support = CurveSupport::Circle(circle);
-    normalized.parameter_forward = sign == edge.parameter_forward;
-    let sweep = circle_edge_sweep(&normalized, circle)?;
-    if (sweep.abs() - coverage.sweep_rad).abs() > ANGLE_TOL_RAD {
-        return None;
-    }
-    Some(normalized)
+    crate::circular_edges::normalize_circular_edge(edge, Some(circle))
 }
 
 fn cylindrical_chains(

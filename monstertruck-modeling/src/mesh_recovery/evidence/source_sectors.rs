@@ -285,7 +285,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_same_oriented_rays_are_not_arbitrarily_paired()
+    fn duplicate_open_source_chains_are_not_arbitrarily_paired()
     -> Result<(), Box<dyn std::error::Error>> {
         let mesh = PolygonMesh::new(
             StandardAttributes {
@@ -297,10 +297,15 @@ mod tests {
                 ],
                 ..Default::default()
             },
-            Faces::from_iter([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]].repeat(2)),
+            // Unlike uniform repeated *closed* coverage, these two incomplete
+            // chains have no closed oriented quotient. Local equal rays
+            // cannot be assigned by arbitrarily pairing copies.
+            Faces::from_iter([[0, 2, 1], [0, 1, 3], [0, 3, 2]].repeat(2)),
         )?;
         let evidence = analyze_mesh_evidence(&mesh, Default::default())?;
-        assert_eq!(evidence.non_manifold_edge_count, 6);
+        assert_eq!(evidence.non_manifold_edge_count, 3);
+        assert_eq!(evidence.inconsistent_winding_edge_count, 3);
+        assert!(evidence.provenance.multiplicity_resolutions.is_empty());
         assert!(evidence.provenance.sector_pairs.is_empty());
         assert!(evidence.provenance.separated_vertices.is_empty());
         Ok(())
