@@ -10,8 +10,6 @@ use step_p21::ast::{EntityInstance, Parameter};
 const POINT_Q_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.boundary_point_quant_mm;
 const DIRECTION_Q: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.boundary_direction_quant;
 const SCALAR_Q_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.boundary_scalar_quant_mm;
-const BINOMIAL_2: [f64; 3] = [1.0, 2.0, 1.0];
-const BINOMIAL_4: [f64; 5] = [1.0, 4.0, 6.0, 4.0, 1.0];
 pub(crate) const ANALYTIC_BOUNDARY_PROOF_TOL_MM: f64 = NATIVE_STEP_RECOVERY_MM;
 #[cfg(test)]
 const TEST_BOUNDARY_TOL_MM: f64 = 4.0 * SCALAR_Q_MM;
@@ -1178,7 +1176,20 @@ fn bspline_is_circular_section_of_supports(
     let Some((center, axis, radius)) = section else {
         return false;
     };
-    certify_rational_bspline_circle(spline, center, axis, radius, LOCUS_TOLERANCE_MM) == Some(true)
+    use monstertruck_geometry::{
+        analytic_curve_incidence::{CircularArcFrame, certify_circular_arc_coverage},
+        prelude::{BoundedCurve, Point3, Vector3},
+    };
+    spline.rational_curve().is_some_and(|curve| {
+        CircularArcFrame::new(
+            Point3::from(center),
+            Vector3::from(axis),
+            radius,
+            curve.front(),
+            LOCUS_TOLERANCE_MM,
+        )
+        .is_some_and(|frame| certify_circular_arc_coverage(&curve, frame).is_some())
+    })
 }
 
 /// A point on the single physical cone nappe. Checking a quadratic cone
@@ -1630,6 +1641,19 @@ fn oriented_support_key(
             let strip = |cells: &mut BoundaryProofContext| {
                 spline_strip::oriented_key(face_id, surface_id, forward, entities, index, cells)
             };
+            // A proved opposite trim is a material-orientation contradiction,
+            // not a failure to fit the locus. No alternate carrier may hide
+            // it. Keep the explicit flag-reconciliation path reachable.
+            if spline_strip::reversed_face_sense_is_proven(
+                face_id,
+                surface_id,
+                forward,
+                entities,
+                index,
+                tolerance_mm,
+            ) {
+                return None;
+            }
             if polynomial {
                 strip(cells).or_else(|| spline_extrusion_cylinder_key(&surface, forward, cells))
             } else {
@@ -1643,258 +1667,66 @@ fn oriented_support_key(
     }
 }
 
-/// Normalize a spline-extrusion surface only when its profile is structurally
-/// certified as a circular arc.
-///
-/// The three-point construction below only proposes a center/radius. Acceptance
-/// is finite and fail-closed: the rational B-spline is Bézierized and every
-/// homogeneous Bernstein coefficient is checked against the circle and axial
-/// plane polynomial identities. This cannot hide a between-sample bump.
+/// A circular transverse projection of a certified affine extrusion is
+/// cylindrical. Propose the circle from the projected profile and certify
+/// the entire original rational curve on its cylinder, including directed
+/// angular coverage. The remaining distance allowance excludes the already
+/// spent affine-extrusion fit error. The proof does not depend on profile
+/// degree, distinct endpoints, a transverse original profile plane, or
+/// derivative samples.
 fn spline_extrusion_cylinder_key(
     surface: &SplineExtrusionSupport,
     forward: bool,
     cells: &mut BoundaryProofContext,
 ) -> Option<OrientedSupportKey> {
-    let tolerance_mm = cells.tolerance_mm();
-
-    if surface.max_residual_mm > tolerance_mm {
+    use monstertruck_geometry::{
+        analytic_curve_incidence::{
+            CircularArcFrame, certify_cylindrical_arc_coverage, propose_circle,
+        },
+        prelude::{BoundedCurve, Point3, Vector3},
+    };
+    let tolerance_mm = cells.tolerance_mm() - surface.max_residual_mm;
+    if !tolerance_mm.is_finite() || tolerance_mm <= 0.0 || surface.max_residual_mm < 0.0 {
         return None;
     }
     let raw_axis = normalize(surface.extrusion_mm, 0.0)?;
     let (axis, axis_key) = cells.direction(raw_axis)?;
-    let (t0, t1) = bspline_domain(&surface.profile)?;
-    let p0 = evaluate_bspline(&surface.profile, t0)?;
-    let p1 = evaluate_bspline(&surface.profile, t1)?;
-    let pm = evaluate_bspline(&surface.profile, f64::midpoint(t0, t1))?;
-
-    let chord = sub(p1, p0);
-    let chord_in_plane = sub(chord, mul(axis, dot(chord, axis)));
-    let u = normalize(chord_in_plane, POINT_Q_MM)?;
-    let v = normalize(cross(axis, u), 0.0)?;
-    let q1x = dot(sub(p1, p0), u);
-    let q2 = sub(pm, p0);
-    let q2x = dot(q2, u);
-    let q2y = dot(q2, v);
-    if q1x.abs() <= POINT_Q_MM || q2y.abs() <= POINT_Q_MM {
-        return None;
-    }
-    let center_x = q1x * 0.5;
-    let center_y = q1x.mul_add(-q2x, q2x.mul_add(q2x, q2y * q2y)) / (2.0 * q2y);
-    if !center_y.is_finite() {
-        return None;
-    }
-    let center = add(p0, add(mul(u, center_x), mul(v, center_y)));
-    let radius = distance(center, p0);
-    if !radius.is_finite() || radius <= POINT_Q_MM {
-        return None;
-    }
-
-    if !certify_rational_bspline_circle(&surface.profile, center, axis, radius, tolerance_mm)? {
-        return None;
-    }
-
-    let delta_t = (t1 - t0) * DEFAULT_STEP_RECOVERY_TOLERANCES.source_boundary_tangent_fraction;
-    if !delta_t.is_finite() || delta_t.abs() <= f64::EPSILON {
-        return None;
-    }
-    let middle = f64::midpoint(t0, t1);
-    let before = evaluate_bspline(&surface.profile, middle - delta_t)?;
-    let after = evaluate_bspline(&surface.profile, middle + delta_t)?;
-    let tangent = sub(after, before);
-    let natural_normal = normalize(cross(tangent, surface.extrusion_mm), 0.0)?;
-    let radial = normalize(sub(pm, center), 0.0)?;
-    let natural_radial_outward = dot(natural_normal, radial);
-    if natural_radial_outward.abs() < 0.9 {
-        return None;
-    }
-    let radial_outward = if forward {
-        natural_radial_outward > 0.0
-    } else {
-        natural_radial_outward < 0.0
+    let profile = surface.profile.rational_curve()?;
+    let start = profile.front();
+    let origin = [start.x, start.y, start.z];
+    let project = |point| {
+        let local = sub(point, origin);
+        sub(local, mul(axis, dot(local, axis)))
     };
-
+    let mut projected = surface.profile.clone();
+    projected
+        .control_points_mm
+        .iter_mut()
+        .for_each(|p| *p = project(*p));
+    let transverse = projected.rational_curve()?;
+    let proposal = propose_circle(transverse.non_rationalized(), tolerance_mm)?;
+    let center = add(
+        origin,
+        [proposal.center.x, proposal.center.y, proposal.center.z],
+    );
+    let radius = proposal.radius;
+    let frame = CircularArcFrame::new(
+        Point3::from(center),
+        Vector3::from(axis),
+        radius,
+        start,
+        tolerance_mm,
+    )?;
+    let coverage = certify_cylindrical_arc_coverage(&profile, frame)?;
+    let natural_radial_outward = coverage.forward == (dot(axis, raw_axis) > 0.0);
     let closest = sub(center, mul(axis, dot(axis, center)));
-    Some(OrientedSupportKey::Cylinder {
+    let radius_mm = cells.scalar(CellKind::Radius, radius)?;
+    (radius_mm > 0).then_some(OrientedSupportKey::Cylinder {
         axis: axis_key,
         closest_mm: cells.point(closest)?,
-        radius_mm: cells.scalar(CellKind::Radius, radius)?,
-        radial_outward,
+        radius_mm,
+        radial_outward: forward == natural_radial_outward,
     })
-}
-
-/// Prove that a quadratic rational B-spline lies on one circle whose plane is
-/// normal to `axis`.
-///
-/// Each non-empty knot span of a degree-2 homogeneous B-spline is one
-/// quadratic polynomial. Three homogeneous evaluations therefore recover its
-/// complete Bernstein representation, after which both
-/// `dot(P - C W, axis) = 0` and
-/// `|P - C W|^2 - r^2 W^2 = 0` are polynomial identities. Bounding every
-/// Bernstein coefficient is a bound over the whole span, not a sample test.
-fn certify_rational_bspline_circle(
-    spline: &BSplineSupport,
-    center: [f64; 3],
-    axis: [f64; 3],
-    radius: f64,
-    tolerance_mm: f64,
-) -> Option<bool> {
-    if spline.degree != 2
-        || !radius.is_finite()
-        || radius <= tolerance_mm
-        || !tolerance_mm.is_finite()
-        || tolerance_mm <= 0.0
-    {
-        return Some(false);
-    }
-    let (domain_start, domain_end) = bspline_domain(spline)?;
-    let mut span_count = 0usize;
-
-    for knots in spline.knots.windows(2) {
-        let start = knots[0];
-        let end = knots[1];
-        if end <= start || end <= domain_start || start >= domain_end {
-            continue;
-        }
-        if start < domain_start || end > domain_end {
-            return Some(false);
-        }
-
-        let middle = f64::midpoint(start, end);
-        let h0 = evaluate_homogeneous_bspline(spline, start)?;
-        let hm = evaluate_homogeneous_bspline(spline, middle)?;
-        let h2 = evaluate_homogeneous_bspline(spline, end)?;
-        let h1 = std::array::from_fn(|coordinate| {
-            f64::midpoint(h0[coordinate], h2[coordinate]).mul_add(-1.0, 2.0 * hm[coordinate])
-        });
-        let controls = [h0, h1, h2];
-        if controls.iter().flatten().any(|value| !value.is_finite())
-            || controls.iter().any(|control| control[3] <= 0.0)
-        {
-            return Some(false);
-        }
-
-        let min_weight = controls
-            .iter()
-            .map(|control| control[3])
-            .fold(f64::INFINITY, f64::min);
-        let centered = controls.map(|control| {
-            [
-                center[0].mul_add(-control[3], control[0]),
-                center[1].mul_add(-control[3], control[1]),
-                center[2].mul_add(-control[3], control[2]),
-            ]
-        });
-
-        let axial_bound = tolerance_mm * min_weight;
-        if centered
-            .iter()
-            .any(|point| dot(*point, axis).abs() > axial_bound)
-        {
-            return Some(false);
-        }
-
-        let mut circle_coefficients = [0.0_f64; 5];
-        for first in 0..3 {
-            for second in 0..3 {
-                let degree = first + second;
-                let factor = BINOMIAL_2[first] * BINOMIAL_2[second] / BINOMIAL_4[degree];
-                let radial_dot = dot(centered[first], centered[second]);
-                let weight_product = controls[first][3] * controls[second][3];
-                let residual = (radius * radius).mul_add(-weight_product, radial_dot);
-                circle_coefficients[degree] = factor.mul_add(residual, circle_coefficients[degree]);
-            }
-        }
-
-        let radial_bound = tolerance_mm.mul_add(tolerance_mm, 2.0 * radius * tolerance_mm)
-            * min_weight
-            * min_weight;
-        if circle_coefficients
-            .iter()
-            .any(|coefficient| coefficient.abs() > radial_bound)
-        {
-            return Some(false);
-        }
-
-        span_count += 1;
-    }
-
-    Some(span_count != 0)
-}
-
-fn evaluate_homogeneous_bspline(spline: &BSplineSupport, parameter: f64) -> Option<[f64; 4]> {
-    let control_count = spline.control_points_mm.len();
-    let (domain_start, domain_end) = bspline_domain(spline)?;
-    if !parameter.is_finite() || parameter < domain_start || parameter > domain_end {
-        return None;
-    }
-
-    let weights = match &spline.weights {
-        Some(weights) if weights.len() == control_count => weights.clone(),
-        Some(_) => return None,
-        None => vec![1.0; control_count],
-    };
-    if weights
-        .iter()
-        .any(|weight| !weight.is_finite() || *weight <= 0.0)
-    {
-        return None;
-    }
-    if parameter >= domain_end {
-        let point = *spline.control_points_mm.last()?;
-        let weight = *weights.last()?;
-        return Some([
-            point[0] * weight,
-            point[1] * weight,
-            point[2] * weight,
-            weight,
-        ]);
-    }
-
-    let mut basis = vec![0.0; control_count + spline.degree];
-    for (index, basis_value) in basis.iter_mut().enumerate().take(control_count) {
-        if spline.knots[index] <= parameter && parameter < spline.knots[index + 1] {
-            *basis_value = 1.0;
-        }
-    }
-    for degree in 1..=spline.degree {
-        let mut next = vec![0.0; basis.len()];
-        for index in 0..control_count {
-            let left_denominator = spline.knots[index + degree] - spline.knots[index];
-            let left = if left_denominator.abs() > f64::EPSILON {
-                (parameter - spline.knots[index]) / left_denominator * basis[index]
-            } else {
-                0.0
-            };
-            let right_denominator = spline.knots[index + degree + 1] - spline.knots[index + 1];
-            let right = if right_denominator.abs() > f64::EPSILON {
-                (spline.knots[index + degree + 1] - parameter) / right_denominator
-                    * basis[index + 1]
-            } else {
-                0.0
-            };
-            next[index] = left + right;
-        }
-        basis = next;
-    }
-
-    let mut homogeneous = [0.0_f64; 4];
-    for ((point, weight), basis) in spline
-        .control_points_mm
-        .iter()
-        .zip(&weights)
-        .zip(&basis[..control_count])
-    {
-        let coefficient = weight * basis;
-        for coordinate in 0..3 {
-            homogeneous[coordinate] =
-                coefficient.mul_add(point[coordinate], homogeneous[coordinate]);
-        }
-        homogeneous[3] += coefficient;
-    }
-    homogeneous
-        .iter()
-        .all(|value| value.is_finite())
-        .then_some(homogeneous)
 }
 
 pub(crate) fn bspline_domain(spline: &BSplineSupport) -> Option<(f64, f64)> {
@@ -2475,25 +2307,35 @@ mod tests {
     }
 
     #[test]
-    fn rational_quadratic_circle_certificate_rejects_between_span_bump() {
-        let exact = rational_quarter_circle(0.0);
-        assert_eq!(
-            certify_rational_bspline_circle(&exact, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 1.0, 1.0e-7,),
-            Some(true)
-        );
-
-        let mut perturbed = exact;
-        perturbed.control_points_mm[1][0] += 1.0e-3;
-        assert_eq!(
-            certify_rational_bspline_circle(
-                &perturbed,
-                [0.0, 0.0, 0.0],
-                [0.0, 0.0, 1.0],
-                1.0,
-                1.0e-7,
-            ),
-            Some(false)
-        );
+    fn small_oblique_circular_extrusion_preserves_carrier_and_sense() {
+        let radius = 0.01;
+        let mut profile = rational_quarter_circle(0.0);
+        for point in &mut profile.control_points_mm {
+            point[0] *= radius;
+            point[1] *= radius;
+            point[2] = 2.0 * point[0] + point[1];
+        }
+        let mut surface = SplineExtrusionSupport {
+            profile,
+            extrusion_mm: [0.0, 0.0, 2.0],
+            max_residual_mm: 0.0,
+        };
+        let mut context = BoundaryProofContext::new(0.01);
+        let key = spline_extrusion_cylinder_key(&surface, true, &mut context);
+        assert!(matches!(key, Some(OrientedSupportKey::Cylinder {
+            radial_outward: true, radius_mm, ..
+        }) if radius_mm == quantize(radius, SCALAR_Q_MM).unwrap_or_default()));
+        surface.extrusion_mm = [0.0, 0.0, -2.0];
+        let key = spline_extrusion_cylinder_key(&surface, true, &mut context);
+        assert!(matches!(
+            key,
+            Some(OrientedSupportKey::Cylinder {
+                radial_outward: false,
+                ..
+            })
+        ));
+        surface.max_residual_mm = 0.02;
+        assert!(spline_extrusion_cylinder_key(&surface, true, &mut context).is_none());
     }
 
     #[test]

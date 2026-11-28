@@ -278,6 +278,57 @@ fn well_conditioned(points: &[[f64; 4]], support: AnalyticSupport, tolerance: f6
     resolution_floor.is_finite() && tolerance > resolution_floor
 }
 
+/// Bounds on the signed squared-radius residual. The inner side of a
+/// distance tube is truncated at zero: a radius smaller than the physical
+/// allowance is not a degenerate carrier. Angular/topological evidence is
+/// established separately by the bounded curve certificate.
+#[derive(Clone, Copy)]
+struct ResidualBand {
+    lower: f64,
+    upper: f64,
+}
+
+impl ResidualBand {
+    const fn symmetric(limit: f64) -> Self {
+        Self {
+            lower: -limit,
+            upper: limit,
+        }
+    }
+
+    fn radial(
+        min_radius: f64,
+        max_radius: f64,
+        tolerance: f64,
+        denominator_min: f64,
+    ) -> Option<Self> {
+        if !min_radius.is_finite()
+            || min_radius <= 0.0
+            || !max_radius.is_finite()
+            || max_radius < min_radius
+            || !denominator_min.is_finite()
+            || denominator_min <= 0.0
+        {
+            return None;
+        }
+        let upper = tolerance * (2.0 * min_radius + tolerance) * denominator_min;
+        let lower = if max_radius <= tolerance {
+            // Every nonnegative radial distance already satisfies the
+            // inner bound when the entire reference radius is <= tolerance.
+            f64::NEG_INFINITY
+        } else {
+            // For a varying cone radius, the smallest nontrivial inner
+            // threshold occurs at max(min_radius, tolerance).
+            -tolerance * 2.0_f64.mul_add(min_radius.max(tolerance), -tolerance) * denominator_min
+        };
+        (upper.is_finite() && upper > 0.0 && lower < 0.0).then_some(Self { lower, upper })
+    }
+
+    fn contains(self, residual: f64) -> bool {
+        residual.is_finite() && residual >= self.lower && residual <= self.upper
+    }
+}
+
 fn cone_bound(
     points: &[[f64; 4]],
     apex: Point3,
@@ -286,32 +337,23 @@ fn cone_bound(
     positive_nappe: bool,
     tolerance: f64,
     min_w: f64,
-) -> Option<(Vec<f64>, f64)> {
+) -> Option<(Vec<f64>, ResidualBand)> {
     if !finite_point(apex) || !valid_axis(axis) || !slope.is_finite() || slope <= 0.0 {
         return None;
     }
     let axial = centered(points, apex, axis)?;
-    let min_axial = axial
-        .iter()
-        .zip(points)
-        .map(|(a, p)| {
-            if positive_nappe {
-                *a / p[3]
-            } else {
-                -*a / p[3]
-            }
-        })
-        .fold(f64::INFINITY, f64::min);
-    let min_r = slope * min_axial;
-    if !min_r.is_finite() || min_r <= tolerance {
-        return None;
+    let mut min_radius = f64::INFINITY;
+    let mut max_radius = f64::NEG_INFINITY;
+    for (a, p) in axial.iter().zip(points) {
+        let radius = slope * (if positive_nappe { *a } else { -*a }) / p[3];
+        if !radius.is_finite() || radius <= 0.0 {
+            return None;
+        }
+        min_radius = min_radius.min(radius);
+        max_radius = max_radius.max(radius);
     }
-    cone(points, apex, axis, slope).map(|p| {
-        (
-            p,
-            tolerance * 2.0_f64.mul_add(min_r, -tolerance) * min_w * min_w,
-        )
-    })
+    let band = ResidualBand::radial(min_radius, max_radius, tolerance, min_w * min_w)?;
+    Some((cone(points, apex, axis, slope)?, band))
 }
 
 fn torus_bound(
@@ -322,13 +364,13 @@ fn torus_bound(
     minor_radius: f64,
     tolerance: f64,
     min_w: f64,
-) -> Option<(Vec<f64>, f64)> {
+) -> Option<(Vec<f64>, ResidualBand)> {
     if !finite_point(center)
         || !valid_axis(axis)
         || !major_radius.is_finite()
         || !minor_radius.is_finite()
         || major_radius <= 0.0
-        || minor_radius <= tolerance
+        || minor_radius <= 0.0
     {
         return None;
     }
@@ -337,9 +379,13 @@ fn torus_bound(
     // horn/spindle torus, only a locally positive, separated factor admits
     // the positive-radial sheet; the reflected sheet is not interchangeable.
     let (polynomial, factor_lower) = torus(points, center, axis, major_radius, minor_radius)?;
-    let limit =
-        tolerance * 2.0_f64.mul_add(minor_radius, -tolerance) * factor_lower * min_w.powi(4);
-    Some((polynomial, limit))
+    let band = ResidualBand::radial(
+        minor_radius,
+        minor_radius,
+        tolerance,
+        factor_lower * min_w.powi(4),
+    )?;
+    Some((polynomial, band))
 }
 
 fn prove_span(points: &[[f64; 4]], support: AnalyticSupport, tolerance: f64) -> CurveIncidence {
@@ -352,37 +398,34 @@ fn prove_span(points: &[[f64; 4]], support: AnalyticSupport, tolerance: f64) -> 
             if !finite_point(origin) || !valid_axis(normal) {
                 return CurveIncidence::Unsupported;
             }
-            centered(points, origin, normal).map(|p| (p, tolerance * min_w))
+            centered(points, origin, normal)
+                .map(|p| (p, ResidualBand::symmetric(tolerance * min_w)))
         }
         AnalyticSupport::Cylinder {
             origin,
             axis,
             radius,
         } => {
-            if !finite_point(origin)
-                || !valid_axis(axis)
-                || !radius.is_finite()
-                || radius <= tolerance
-            {
+            if !finite_point(origin) || !valid_axis(axis) || !radius.is_finite() || radius <= 0.0 {
                 return CurveIncidence::Unsupported;
             }
-            quadric(points, origin, Some(axis), radius * radius).map(|p| {
-                (
-                    p,
-                    tolerance * (2.0_f64.mul_add(radius, -tolerance)) * min_w * min_w,
-                )
-            })
+            quadric(points, origin, Some(axis), radius * radius).zip(ResidualBand::radial(
+                radius,
+                radius,
+                tolerance,
+                min_w * min_w,
+            ))
         }
         AnalyticSupport::Sphere { center, radius } => {
-            if !finite_point(center) || !radius.is_finite() || radius <= tolerance {
+            if !finite_point(center) || !radius.is_finite() || radius <= 0.0 {
                 return CurveIncidence::Unsupported;
             }
-            quadric(points, center, None, radius * radius).map(|p| {
-                (
-                    p,
-                    tolerance * (2.0_f64.mul_add(radius, -tolerance)) * min_w * min_w,
-                )
-            })
+            quadric(points, center, None, radius * radius).zip(ResidualBand::radial(
+                radius,
+                radius,
+                tolerance,
+                min_w * min_w,
+            ))
         }
         AnalyticSupport::Cone {
             apex,
@@ -408,10 +451,11 @@ fn prove_span(points: &[[f64; 4]], support: AnalyticSupport, tolerance: f64) -> 
     let Some((poly, bound)) = result else {
         return CurveIncidence::Unsupported;
     };
-    if !bound.is_finite() || bound <= 0.0 {
+    if !bound.upper.is_finite() || bound.upper <= 0.0 || bound.lower.is_nan() || bound.lower >= 0.0
+    {
         return CurveIncidence::Unsupported;
     }
-    if poly.iter().all(|x| x.is_finite() && x.abs() <= bound) {
+    if poly.iter().all(|&x| bound.contains(x)) {
         CurveIncidence::Proven
     } else {
         CurveIncidence::NotProven
@@ -531,6 +575,44 @@ mod tests {
             certify_nurbs_curve_on_support(&curve, wrong, 1.0e-7),
             CurveIncidence::NotProven
         );
+    }
+
+    #[test]
+    fn small_positive_carriers_do_not_disappear_inside_the_distance_budget() {
+        let tolerance = 0.01;
+        for radius in [0.001, 0.009_999_999_999_999_9, 0.01, 0.1] {
+            let curve = rational_circle(radius);
+            let center = p(0.0, 0.0, 0.0);
+            let axis = Vector3::unit_z();
+            let supports = [
+                AnalyticSupport::Cylinder {
+                    origin: center,
+                    axis,
+                    radius,
+                },
+                AnalyticSupport::Sphere { center, radius },
+            ];
+            for support in supports {
+                assert_eq!(
+                    certify_nurbs_curve_on_support(&curve, support, tolerance),
+                    CurveIncidence::Proven,
+                );
+                let far = rational_circle(radius + 2.0 * tolerance);
+                assert_ne!(
+                    certify_nurbs_curve_on_support(&far, support, tolerance),
+                    CurveIncidence::Proven,
+                );
+            }
+            let frame = CircularArcFrame::new(center, axis, radius, p(radius, 0.0, 0.0), tolerance)
+                .expect("valid positive circle frame");
+            let coverage =
+                certify_circular_arc_coverage(&curve, frame).expect("whole quarter-circle");
+            assert!(coverage.forward);
+            assert!((coverage.sweep_rad - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+            let proposal = propose_circle(curve.non_rationalized(), tolerance)
+                .expect("noncollinear circle witnesses");
+            assert!((proposal.radius - radius).abs() < 1e-12);
+        }
     }
 
     #[test]

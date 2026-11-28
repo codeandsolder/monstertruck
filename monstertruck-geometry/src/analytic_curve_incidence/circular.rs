@@ -34,7 +34,7 @@ impl CircularArcFrame {
             || !radius.is_finite()
             || !tolerance.is_finite()
             || tolerance <= 0.0
-            || radius <= tolerance
+            || radius <= 0.0
         {
             return None;
         }
@@ -183,7 +183,12 @@ fn angular_coverage(
     frame: CircularArcFrame,
 ) -> Option<CircularArcCoverage> {
     let spans = proof_bezier_spans(rational.non_rationalized())?;
-    let tolerance = frame.angle_tolerance();
+    // Coverage and winding are topological facts, even if the entire
+    // circle fits inside the positional allowance. Do not turn the
+    // physical error budget into permission for angular backtracking.
+    let tolerance = frame
+        .angle_tolerance()
+        .min(monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES.analytic_curve_axis_unit);
     let mut total: f64 = 0.0;
     let mut first = None;
     let mut last = None;
@@ -271,7 +276,7 @@ pub fn propose_circle(curve: &BsplineCurve<Vector4>, tolerance: f64) -> Option<C
         (v.cross(normal) * u.magnitude2() + normal.cross(u) * v.magnitude2()) / denominator;
     let center = first + displacement;
     let radius = displacement.magnitude();
-    (radius.is_finite() && radius > tolerance).then_some(CircleProposal {
+    (radius.is_finite() && radius > 0.0).then_some(CircleProposal {
         center,
         normal: normal.normalize(),
         radius,

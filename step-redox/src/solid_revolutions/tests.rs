@@ -15,6 +15,7 @@
     reason = "test assertions intentionally state emptiness expectations explicitly"
 )]
 use super::*;
+#[cfg(feature = "cad-kernel-monstertruck")]
 use crate::step_graph::entity_ref_value;
 
 fn test_linear_profile_segment(
