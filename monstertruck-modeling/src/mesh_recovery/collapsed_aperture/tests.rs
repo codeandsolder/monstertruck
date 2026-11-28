@@ -1,5 +1,7 @@
 use super::*;
-use crate::mesh_recovery::{AnalyticRecoveryOptions, NativeRecoveryOptions};
+use crate::mesh_recovery::{
+    AnalyticRecoveryOptions, NativeHybridOptions, NativeRecoveryOptions, SurfaceRegionBudget,
+};
 
 fn collapsed_cube(reversed: bool) -> PolygonMesh {
     let points = [
@@ -214,4 +216,65 @@ fn concave_disk_segments_must_not_cross_the_missing_region() {
         [3.5, 3.]
     ));
     assert!(!planar::segment_in_disk(&points, &ring, [1., 4.], [3., 1.]));
+}
+
+#[test]
+fn collapsed_aperture_composes_independent_hybrid_budgets() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mesh = collapsed_cube(false);
+    let candidate = collapsed_aperture_candidates(&mesh, 0.2)?
+        .pop()
+        .ok_or("candidate")?;
+    let repair = candidate.evidence().deviation_upper_bound;
+    let mut options = NativeRecoveryOptions {
+        analytic: AnalyticRecoveryOptions {
+            source_chord_budget: Some(0.2),
+            ..Default::default()
+        },
+        hybrid: Some(NativeHybridOptions {
+            budget: SurfaceRegionBudget {
+                vertex: 0.15,
+                chord: 0.2,
+            },
+            max_released_polygons: 8,
+            max_states_per_component: 128,
+            max_trials_per_component: 4,
+            simplify_planar_fans: true,
+        }),
+    };
+    let remaining = candidate.remaining_recovery_options(&options)?;
+    let hybrid = remaining.hybrid.ok_or("hybrid policy")?;
+    assert!(hybrid.budget.vertex + repair <= 0.15);
+    assert!(hybrid.budget.chord + repair <= 0.2);
+    assert_eq!(
+        hybrid.budget.chord.to_bits(),
+        remaining
+            .analytic
+            .source_chord_budget
+            .ok_or("chord")?
+            .to_bits()
+    );
+    let result = candidate.recover_native(&options, |_| {})?;
+    assert_eq!(result.component_count, 1);
+    assert!(result.shell.is_some());
+    let hybrid = options.hybrid.as_mut().ok_or("hybrid policy")?;
+    hybrid.budget.vertex = repair.next_down();
+    assert!(candidate.remaining_recovery_options(&options).is_err());
+    options
+        .hybrid
+        .as_mut()
+        .ok_or("hybrid policy")?
+        .budget
+        .vertex = repair;
+    assert_eq!(
+        candidate
+            .remaining_recovery_options(&options)?
+            .hybrid
+            .ok_or("hybrid policy")?
+            .budget
+            .vertex
+            .to_bits(),
+        0.0_f64.to_bits()
+    );
+    Ok(())
 }
