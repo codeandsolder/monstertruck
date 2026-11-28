@@ -51,7 +51,7 @@ impl ArcFrame {
             let length = norm(projected);
             // Difference of orthogonal plane projectors is bounded by
             // twice the difference of the corresponding unit normals.
-            let error = center_error + 2.0 * norm(delta) * axis_error;
+            let error = (2.0 * norm(delta)).mul_add(axis_error, center_error);
             if !error.is_finite() || length <= error {
                 return None;
             }
@@ -199,10 +199,10 @@ impl Metric<'_> {
                     offset_mm: db,
                     ..
                 },
-            ) => Some(
-                self.scalar_delta(CellKind::Offset, *da, *db)?
-                    + self.extent() * self.axis_delta(*na, *nb)?,
-            ),
+            ) => Some(self.extent().mul_add(
+                self.axis_delta(*na, *nb)?,
+                self.scalar_delta(CellKind::Offset, *da, *db)?,
+            )),
             (
                 Support::Sphere {
                     center_mm: ca,
@@ -215,6 +215,25 @@ impl Metric<'_> {
                     ..
                 },
             ) => Some(self.point_delta(*ca, *cb)? + self.scalar_delta(CellKind::Radius, *ra, *rb)?),
+            (Support::Cylinder { .. }, Support::Cylinder { .. })
+            | (Support::Cone { .. }, Support::Cone { .. })
+            | (Support::Torus { .. }, Support::Torus { .. }) => {
+                self.radial_support_displacement(a, b)
+            }
+            (Support::SplineStrip { strip: a, .. }, Support::SplineStrip { strip: b, .. }) => {
+                self.strip_displacement(a, b)
+            }
+            _ => None,
+        }
+    }
+
+    fn radial_support_displacement(
+        &self,
+        a: &OrientedSupportKey,
+        b: &OrientedSupportKey,
+    ) -> Option<f64> {
+        use OrientedSupportKey as Support;
+        match (a, b) {
             (
                 Support::Cylinder {
                     closest_mm: ca,
@@ -230,11 +249,10 @@ impl Metric<'_> {
                 },
             ) => {
                 let height = self.extent();
-                Some(
-                    self.point_delta(*ca, *cb)?
-                        + self.scalar_delta(CellKind::Radius, *ra, *rb)?
-                        + height.hypot(self.radius(*ra, *rb)?) * self.axis_delta(*aa, *ab)?,
-                )
+                Some(height.hypot(self.radius(*ra, *rb)?).mul_add(
+                    self.axis_delta(*aa, *ab)?,
+                    self.point_delta(*ca, *cb)? + self.scalar_delta(CellKind::Radius, *ra, *rb)?,
+                ))
             }
             (
                 Support::Cone {
@@ -261,11 +279,13 @@ impl Metric<'_> {
                     },
                 )?;
                 let height = self.extent() + self.magnitude(point_cell(*ca), point_cell(*cb))?;
-                Some(
-                    self.point_delta(*ca, *cb)?
-                        + height * self.scalar_delta(CellKind::Slope, *sa, *sb)?
-                        + height.hypot(height * slope) * self.axis_delta(*aa, *ab)?,
-                )
+                Some(height.hypot(height * slope).mul_add(
+                    self.axis_delta(*aa, *ab)?,
+                    height.mul_add(
+                        self.scalar_delta(CellKind::Slope, *sa, *sb)?,
+                        self.point_delta(*ca, *cb)?,
+                    ),
+                ))
             }
             (
                 Support::Torus {
@@ -282,33 +302,37 @@ impl Metric<'_> {
                     minor_radius_mm: rb,
                     ..
                 },
-            ) => Some(
+            ) => Some((self.radius(*ma, *mb)? + self.radius(*ra, *rb)?).mul_add(
+                self.axis_delta(*aa, *ab)?,
                 self.point_delta(*ca, *cb)?
                     + self.scalar_delta(CellKind::Radius, *ma, *mb)?
-                    + self.scalar_delta(CellKind::Radius, *ra, *rb)?
-                    + (self.radius(*ma, *mb)? + self.radius(*ra, *rb)?)
-                        * self.axis_delta(*aa, *ab)?,
-            ),
-            (Support::SplineStrip { strip: a, .. }, Support::SplineStrip { strip: b, .. }) => {
-                // With identical normalized rational basis weights, the
-                // corresponding surface is a convex combination of the
-                // pole displacements. Keep their largest actual distance.
-                let mut first = Vec::new();
-                let mut second = Vec::new();
-                a.clone().map_points(|point| first.push(*point));
-                b.clone().map_points(|point| second.push(*point));
-                if first.len() != second.len() {
-                    return None;
-                }
-                first
-                    .into_iter()
-                    .zip(second)
-                    .try_fold(0.0_f64, |bound, (a, b)| {
-                        Some(bound.max(self.point_delta(a, b)?))
-                    })
-            }
+                    + self.scalar_delta(CellKind::Radius, *ra, *rb)?,
+            )),
             _ => None,
         }
+    }
+
+    fn strip_displacement(
+        &self,
+        a: &crate::boundary_proof::spline_strip::SplineStripKey,
+        b: &crate::boundary_proof::spline_strip::SplineStripKey,
+    ) -> Option<f64> {
+        // With identical normalized rational basis weights, the
+        // corresponding surface is a convex combination of the
+        // pole displacements. Keep their largest actual distance.
+        let mut first = Vec::new();
+        let mut second = Vec::new();
+        a.clone().map_points(|point| first.push(*point));
+        b.clone().map_points(|point| second.push(*point));
+        if first.len() != second.len() {
+            return None;
+        }
+        first
+            .into_iter()
+            .zip(second)
+            .try_fold(0.0_f64, |bound, (a, b)| {
+                Some(bound.max(self.point_delta(a, b)?))
+            })
     }
 
     pub(super) fn support_matches(&self, a: &OrientedSupportKey, b: &OrientedSupportKey) -> bool {
@@ -339,15 +363,46 @@ impl Metric<'_> {
             _ => return None,
         };
         Some(
-            self.point_delta(a.center_mm, b.center_mm)?
-                + self.scalar_delta(CellKind::Radius, a.radius_mm, b.radius_mm)?
-                + radius * angular
-                + self.target.circle_fit_mm.get(a)?
+            radius.mul_add(
+                angular,
+                self.point_delta(a.center_mm, b.center_mm)?
+                    + self.scalar_delta(CellKind::Radius, a.radius_mm, b.radius_mm)?,
+            ) + self.target.circle_fit_mm.get(a)?
                 + self.source.circle_fit_mm.get(b)?,
         )
     }
 
-    pub(super) fn chain_matches(&self, a: &BoundaryChainKey, b: &BoundaryChainKey) -> bool {
+    fn intersection_matches(&self, a: &BoundaryChainKey, b: &BoundaryChainKey) -> bool {
+        let Some((first, second)) = self
+            .target
+            .intersection_fit_mm
+            .get(a)
+            .zip(self.source.intersection_fit_mm.get(b))
+        else {
+            return false;
+        };
+        let remaining = self.tolerance_mm - first - second;
+        if remaining < 0.0 {
+            return false;
+        }
+        let distance = match a {
+            BoundaryChainKey::CylinderSection { .. } => {
+                crate::boundary_proof::bounded::section_correspondence(a, b)
+            }
+            BoundaryChainKey::CylinderIntersection { .. } => {
+                crate::boundary_proof::bounded::intersection_correspondence(a, b, remaining)
+            }
+            _ => None,
+        };
+        distance.is_some_and(|error| error <= remaining)
+    }
+
+    pub(super) fn chain_matches(
+        &self,
+        a: &BoundaryChainKey,
+        b: &BoundaryChainKey,
+        reverse: bool,
+    ) -> bool {
         match (a, b) {
             (
                 BoundaryChainKey::Open {
@@ -357,6 +412,10 @@ impl Metric<'_> {
                     endpoints_mm: b, ..
                 },
             ) => {
+                let mut ordered = *b;
+                if reverse {
+                    ordered.reverse();
+                }
                 let bound = || {
                     let endpoint_distance = |x, y| {
                         Some(norm(sub(
@@ -365,7 +424,8 @@ impl Metric<'_> {
                         )))
                     };
                     Some(
-                        endpoint_distance(a[0], b[0])?.max(endpoint_distance(a[1], b[1])?)
+                        endpoint_distance(a[0], ordered[0])?
+                            .max(endpoint_distance(a[1], ordered[1])?)
                             + self.target.line_fit(*a)?
                             + self.source.line_fit(*b)?,
                     )
@@ -386,6 +446,14 @@ impl Metric<'_> {
             ) => self
                 .circle_displacement(a, b, *ends_a, *ends_b)
                 .is_some_and(|error| error <= self.tolerance_mm),
+            (
+                BoundaryChainKey::CylinderSection { .. },
+                BoundaryChainKey::CylinderSection { .. },
+            )
+            | (
+                BoundaryChainKey::CylinderIntersection { .. },
+                BoundaryChainKey::CylinderIntersection { .. },
+            ) => self.intersection_matches(a, b),
             _ => true,
         }
     }

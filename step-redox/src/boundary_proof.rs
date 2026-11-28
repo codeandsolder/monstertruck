@@ -476,17 +476,12 @@ fn analytic_boundary_signature(
     }
     for (supports, arcs) in groups.cylinder_sections {
         chains.extend(bounded::normalize_cylinder_sections(
-            &supports,
-            &arcs,
-            tolerance_mm,
+            &supports, &arcs, cells,
         )?);
     }
     for ((supports, key), arcs) in groups.cylinder_intersections {
         chains.extend(bounded::normalize_intersections(
-            &supports,
-            key,
-            &arcs,
-            tolerance_mm,
+            &supports, key, &arcs, cells,
         )?);
     }
     chains.sort();
@@ -1538,6 +1533,43 @@ fn spline_profile_is_polynomial(surface: &SplineExtrusionSupport) -> bool {
     })
 }
 
+fn oriented_spline_support_key(
+    face_id: u64,
+    surface_id: u64,
+    forward: bool,
+    surface: &SplineExtrusionSupport,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+    cells: &mut BoundaryProofContext,
+) -> Option<OrientedSupportKey> {
+    let tolerance_mm = cells.tolerance_mm();
+    // A nonconstant polynomial cannot parameterize a circular arc.
+    // Preserve its authored strip when it explains the complete trim;
+    // only then consider a bounded analytic approximation.
+    let polynomial = spline_profile_is_polynomial(surface);
+    let strip = |cells: &mut BoundaryProofContext| {
+        spline_strip::oriented_key(face_id, surface_id, forward, entities, index, cells)
+    };
+    // A proved opposite trim is a material-orientation contradiction,
+    // not a failure to fit the locus. No alternate carrier may hide
+    // it. Keep the explicit flag-reconciliation path reachable.
+    if spline_strip::reversed_face_sense_is_proven(
+        face_id,
+        surface_id,
+        forward,
+        entities,
+        index,
+        tolerance_mm,
+    ) {
+        return None;
+    }
+    if polynomial {
+        strip(cells).or_else(|| spline_extrusion_cylinder_key(surface, forward, cells))
+    } else {
+        spline_extrusion_cylinder_key(surface, forward, cells).or_else(|| strip(cells))
+    }
+}
+
 fn oriented_support_key(
     face_id: u64,
     entities: &[EntityInstance],
@@ -1635,33 +1667,9 @@ fn oriented_support_key(
             };
             cells.support_with_fit(key, torus.max_residual_mm)
         }
-        SurfaceSupport::SplineExtrusion(surface) => {
-            // A nonconstant polynomial cannot parameterize a circular arc.
-            // Preserve its authored strip when it explains the complete trim;
-            // only then consider a bounded analytic approximation.
-            let polynomial = spline_profile_is_polynomial(&surface);
-            let strip = |cells: &mut BoundaryProofContext| {
-                spline_strip::oriented_key(face_id, surface_id, forward, entities, index, cells)
-            };
-            // A proved opposite trim is a material-orientation contradiction,
-            // not a failure to fit the locus. No alternate carrier may hide
-            // it. Keep the explicit flag-reconciliation path reachable.
-            if spline_strip::reversed_face_sense_is_proven(
-                face_id,
-                surface_id,
-                forward,
-                entities,
-                index,
-                tolerance_mm,
-            ) {
-                return None;
-            }
-            if polynomial {
-                strip(cells).or_else(|| spline_extrusion_cylinder_key(&surface, forward, cells))
-            } else {
-                spline_extrusion_cylinder_key(&surface, forward, cells).or_else(|| strip(cells))
-            }
-        }
+        SurfaceSupport::SplineExtrusion(surface) => oriented_spline_support_key(
+            face_id, surface_id, forward, &surface, entities, index, cells,
+        ),
         SurfaceSupport::Other { .. } => {
             spline_strip::oriented_key(face_id, surface_id, forward, entities, index, cells)
         }

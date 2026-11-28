@@ -126,7 +126,7 @@ fn chain_geometry_matches(
     }
     structural_match(target, &remapped, map_chain_geometry, &|a, b| {
         metric.fits(a, b)
-    }) && metric.chain_matches(target, &remapped)
+    }) && metric.chain_matches(target, source, reverse)
 }
 
 fn local_matches(
@@ -415,7 +415,7 @@ pub(super) fn compare(
             .all(|(a, b)| metric.support_matches(a, b))
         && a.chains.iter().zip(&b.chains).all(|(a, b)| {
             structural_match(a, b, map_chain_geometry, &|x, y| metric.fits(x, y))
-                && metric.chain_matches(a, b)
+                && metric.chain_matches(a, b, false)
         })
     {
         return Some(true);

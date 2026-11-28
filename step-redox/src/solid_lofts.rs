@@ -64,11 +64,11 @@ impl Frame {
         let y = normalize(cross(axis, direction), DIR_TOL)?;
         let x = normalize(cross(y, axis), DIR_TOL)?;
         Some(Self {
+            tolerance_mm,
             origin,
             axis,
             x,
             y,
-            tolerance_mm,
         })
     }
 

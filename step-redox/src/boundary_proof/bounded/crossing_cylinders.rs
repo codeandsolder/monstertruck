@@ -5,17 +5,19 @@
 //! close to that locus over its full domain, not just at endpoint samples.
 
 use super::{
-    Arc, BoundaryChainKey, BoundedEdge, DIRECTION_Q, EdgeGeometry, OrientedSupportKey, POINT_Q_MM,
-    SupportLocusKey, decode, dequantize_scalar, dequantize_vector, normalize_angular_chains, point,
-    support_locus_key, vector,
+    Arc, BoundaryChainKey, BoundaryProofContext, BoundedEdge, DIRECTION_Q, EdgeGeometry,
+    OrientedSupportKey, POINT_Q_MM, PointKey, SupportLocusKey, decode, dequantize_scalar,
+    dequantize_vector, directed_curve_endpoints, normalize_angular_chains, point, positive_angle,
+    stable_radial_direction, support_locus_key, vector,
 };
-use crate::math3::{distance, dot, mul, normalize, sub};
+use crate::math3::{add, dot, mul, normalize, sub};
 use monstertruck_geometry::{
     analytic_cylinder_intersection::{
-        BoundedSourceIntersection, CylinderCarrier, IntersectionBranch,
+        BoundedSourceIntersection, CylinderCarrier, CylinderIntersectionArc, IntersectionBranch,
     },
-    prelude::{NurbsCurve, Point3, Vector4},
+    prelude::{NurbsCurve, Vector4},
 };
+use std::f64::consts::TAU;
 
 /// Chart selection and root are part of the canonical chain identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -88,6 +90,37 @@ impl IntersectionChart {
         })
     }
 
+    fn registered_arc(
+        &self,
+        ends: Option<[PointKey; 2]>,
+        reference_direction: [f64; 3],
+        branch: IntersectionBranch,
+        tolerance_mm: f64,
+    ) -> Option<CylinderIntersectionArc> {
+        let (reference, sweep) = if let Some([start, end]) = ends {
+            let start = decode(start)?;
+            let end = decode(end)?;
+            (
+                start,
+                positive_angle(
+                    self.primary.radial(start),
+                    self.primary.radial(end),
+                    self.primary.axis,
+                ),
+            )
+        } else {
+            (add(self.primary.origin, reference_direction), TAU)
+        };
+        CylinderIntersectionArc::from_angular_origin(
+            self.primary.carrier,
+            self.secondary.carrier,
+            point(reference),
+            sweep,
+            branch,
+            tolerance_mm,
+        )
+    }
+
     fn certify(
         &self,
         edge: &EdgeGeometry,
@@ -107,31 +140,46 @@ impl IntersectionChart {
         if bound.separation_upper > tolerance_mm {
             return None;
         }
-        let arc = bound.proposal.arc;
-        let first = arc.evaluate(0.0)?;
-        let last = arc.evaluate(arc.sweep())?;
-        let start = decode(edge.start)?;
-        let end = decode(edge.end)?;
-        let near = |p: Point3, q: [f64; 3]| distance([p.x, p.y, p.z], q) <= tolerance_mm;
-        let mut ends = if near(first, start) && near(last, end) {
-            [edge.start, edge.end]
-        } else if near(first, end) && near(last, start) {
-            [edge.end, edge.start]
-        } else {
-            return None;
-        };
-        let tolerance = tolerance_mm / self.primary.radius;
+        let mut arc = bound.proposal.arc;
+        directed_curve_endpoints(edge, curve, tolerance_mm)?;
+        let mut ends = [edge.start, edge.end];
+        if (arc.sweep() > 0.0) != edge.parameter_forward {
+            ends.reverse();
+        }
         let sweep = arc.sweep().abs();
-        if sweep <= 0.0
-            || (ends[0] == ends[1] && (sweep - std::f64::consts::TAU).abs() > tolerance)
-            || (ends[0] != ends[1] && sweep >= std::f64::consts::TAU)
-            || (ends[0] == ends[1] && edge.start_vertex != edge.end_vertex)
+        if (ends[0] == ends[1] && edge.start_vertex != edge.end_vertex)
+            || (ends[0] != ends[1] && sweep >= TAU)
         {
             return None;
         }
         if arc.sweep() < 0.0 {
-            ends.reverse();
+            arc = arc.reversed(tolerance_mm)?;
         }
+        let reference = decode(ends[0])?;
+        let expected = if ends[0] == ends[1] {
+            TAU
+        } else {
+            positive_angle(
+                self.primary.radial(reference),
+                self.primary.radial(decode(ends[1])?),
+                self.primary.axis,
+            )
+        };
+        // A registered arc must keep its winding, even when the carrier
+        // radius is small compared with the permitted physical deviation.
+        if (expected - sweep).abs() >= std::f64::consts::PI {
+            return None;
+        }
+        let registered = CylinderIntersectionArc::from_angular_origin(
+            self.primary.carrier,
+            self.secondary.carrier,
+            point(reference),
+            expected,
+            arc.branch(),
+            tolerance_mm,
+        )?;
+        let fit_mm = bound.separation_upper
+            + arc.bound_correspondence(registered, tolerance_mm - bound.separation_upper)?;
         Some(BoundedEdge::CylinderIntersection(
             CylinderIntersectionKey {
                 primary_is_second: self.primary_is_second,
@@ -141,6 +189,7 @@ impl IntersectionChart {
                 start: ends[0],
                 end: ends[1],
                 sweep,
+                fit_mm,
             },
         ))
     }
@@ -159,7 +208,7 @@ pub(in crate::boundary_proof) fn normalize_intersections(
     supports: &[OrientedSupportKey; 2],
     key: CylinderIntersectionKey,
     arcs: &[Arc],
-    tolerance_mm: f64,
+    cells: &mut BoundaryProofContext,
 ) -> Result<Vec<BoundaryChainKey>, String> {
     let chart = IntersectionChart::new(&supports.each_ref().map(support_locus_key))
         .ok_or("invalid cylinder intersection chart")?;
@@ -168,21 +217,68 @@ pub(in crate::boundary_proof) fn normalize_intersections(
     }
     normalize_angular_chains(
         arcs,
-        tolerance_mm / chart.primary.radius,
+        cells.tolerance_mm() / chart.primary.radius,
         chart.primary.axis,
         |p| chart.primary.radial(p),
-    )
-    .map(|chains| {
-        chains
-            .into_iter()
-            .map(|endpoints_mm| BoundaryChainKey::CylinderIntersection {
-                supports: supports.clone(),
-                primary_is_second: key.primary_is_second,
-                positive_branch: key.positive_branch,
-                endpoints_mm,
-            })
-            .collect()
+    )?
+    .into_iter()
+    .map(|chain| {
+        cells
+            .record_intersection_fit(
+                BoundaryChainKey::CylinderIntersection {
+                    supports: supports.clone(),
+                    primary_is_second: key.primary_is_second,
+                    positive_branch: key.positive_branch,
+                    endpoints_mm: chain.endpoints_mm,
+                },
+                chain.fit_mm,
+            )
+            .ok_or_else(|| "invalid intersection fit".into())
     })
+    .collect()
+}
+
+fn chain_chart(
+    key: &BoundaryChainKey,
+) -> Option<(IntersectionChart, Option<[PointKey; 2]>, IntersectionBranch)> {
+    let BoundaryChainKey::CylinderIntersection {
+        supports,
+        primary_is_second,
+        positive_branch,
+        endpoints_mm,
+    } = key
+    else {
+        return None;
+    };
+    let chart = IntersectionChart::new(&supports.each_ref().map(support_locus_key))?;
+    if chart.primary_is_second != *primary_is_second {
+        return None;
+    }
+    let branch = if *positive_branch {
+        IntersectionBranch::Positive
+    } else {
+        IntersectionBranch::Negative
+    };
+    Some((chart, *endpoints_mm, branch))
+}
+
+/// Compare complete registered curves, not just the two cylinder parameters.
+pub(in crate::boundary_proof) fn intersection_correspondence(
+    target: &BoundaryChainKey,
+    source: &BoundaryChainKey,
+    tolerance_mm: f64,
+) -> Option<f64> {
+    if target == source {
+        return Some(0.0);
+    }
+    let (a, ea, ba) = chain_chart(target)?;
+    let (b, eb, bb) = chain_chart(source)?;
+    let reference = stable_radial_direction(a.primary.axis)?;
+    a.registered_arc(ea, reference, ba, tolerance_mm)?
+        .bound_correspondence(
+            b.registered_arc(eb, reference, bb, tolerance_mm)?,
+            tolerance_mm,
+        )
 }
 
 #[cfg(test)]
@@ -191,10 +287,7 @@ mod tests {
     use crate::boundary_proof::point_key;
     use crate::brep::CurveSupport;
     use anyhow::{Context, Result, bail};
-    use monstertruck_geometry::{
-        analytic_cylinder_intersection::CylinderIntersectionArc,
-        prelude::{InnerSpace, Vector3},
-    };
+    use monstertruck_geometry::prelude::{InnerSpace, Point3, Vector3};
     use std::f64::consts::PI;
 
     fn supports() -> [OrientedSupportKey; 2] {
@@ -276,41 +369,27 @@ mod tests {
         assert_eq!(key, key_b);
         assert_eq!(key, key_r);
         assert_eq!(key, key_c);
-        let expected = normalize_intersections(
-            &supports,
-            key,
-            &[arc],
-            crate::boundary_proof::TEST_BOUNDARY_TOL_MM,
-        )
-        .map_err(anyhow::Error::msg)?;
+        let expected =
+            normalize_intersections(&supports, key, &[arc], &mut BoundaryProofContext::default())
+                .map_err(anyhow::Error::msg)?;
         assert_eq!(
             normalize_intersections(
                 &supports,
                 key,
                 &[b, a],
-                crate::boundary_proof::TEST_BOUNDARY_TOL_MM
+                &mut BoundaryProofContext::default()
             )
             .map_err(anyhow::Error::msg)?,
             expected
         );
         assert_eq!(
-            normalize_intersections(
-                &supports,
-                key,
-                &[r],
-                crate::boundary_proof::TEST_BOUNDARY_TOL_MM
-            )
-            .map_err(anyhow::Error::msg)?,
+            normalize_intersections(&supports, key, &[r], &mut BoundaryProofContext::default())
+                .map_err(anyhow::Error::msg)?,
             expected
         );
         assert_ne!(
-            normalize_intersections(
-                &supports,
-                key,
-                &[c],
-                crate::boundary_proof::TEST_BOUNDARY_TOL_MM
-            )
-            .map_err(anyhow::Error::msg)?,
+            normalize_intersections(&supports, key, &[c], &mut BoundaryProofContext::default())
+                .map_err(anyhow::Error::msg)?,
             expected
         );
         assert!(
@@ -318,7 +397,7 @@ mod tests {
                 &supports,
                 key,
                 &[arc, a, b],
-                crate::boundary_proof::TEST_BOUNDARY_TOL_MM
+                &mut BoundaryProofContext::default()
             )
             .is_err()
         );
@@ -335,7 +414,7 @@ mod tests {
                 &supports,
                 negative_key,
                 &[negative_arc],
-                crate::boundary_proof::TEST_BOUNDARY_TOL_MM
+                &mut BoundaryProofContext::default()
             )
             .map_err(anyhow::Error::msg)?,
             expected

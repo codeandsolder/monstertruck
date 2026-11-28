@@ -22,7 +22,9 @@ use std::f64::consts::TAU;
 
 mod crossing_cylinders;
 use crossing_cylinders::certify_crossing_cylinders;
-pub(super) use crossing_cylinders::{CylinderIntersectionKey, normalize_intersections};
+pub(super) use crossing_cylinders::{
+    CylinderIntersectionKey, intersection_correspondence, normalize_intersections,
+};
 
 #[cfg(test)]
 const TOL: f64 = super::TEST_BOUNDARY_TOL_MM;
@@ -248,11 +250,18 @@ fn positive_angle(start: [f64; 3], end: [f64; 3], normal: [f64; 3]) -> f64 {
         .rem_euclid(TAU)
 }
 
+fn stable_radial_direction(axis: [f64; 3]) -> Option<[f64; 3]> {
+    let index = (0..3).min_by(|&a, &b| axis[a].abs().total_cmp(&axis[b].abs()))?;
+    let basis = std::array::from_fn(|i| if i == index { 1.0 } else { 0.0 });
+    normalize(sub(basis, mul(axis, dot(basis, axis))), 0.0)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Arc {
     start: PointKey,
     end: PointKey,
     sweep: f64,
+    fit_mm: f64,
 }
 
 pub(super) enum BoundedEdge {
@@ -314,10 +323,10 @@ fn angular_trim_deviation(
     }
     let start_shift = signed_angle(from, first, normal);
     let end_shift = start_shift + expected - sweep;
-    let angle = start_shift
-        .abs()
-        .max(end_shift.abs())
-        .min(std::f64::consts::PI);
+    let angle = start_shift.abs().max(end_shift.abs());
+    if angle >= std::f64::consts::PI {
+        return None;
+    }
     Some(2.0 * radius * (angle * 0.5).sin())
 }
 
@@ -413,6 +422,7 @@ fn circle_arc(
             start: ends[0],
             end: ends[1],
             sweep,
+            fit_mm,
         },
     ))
 }
@@ -494,12 +504,8 @@ impl CylinderSectionChart {
             origin: point(self.plane_origin),
             normal: vector(self.plane_normal),
         };
-        if certify_nurbs_curve_on_support(curve, plane, tolerance_mm)
-            .deviation_mm()
-            .is_none()
-        {
-            return None;
-        }
+        let plane_error =
+            certify_nurbs_curve_on_support(curve, plane, tolerance_mm).deviation_mm()?;
         let start = decode(edge.start)?;
         let end = decode(edge.end)?;
         if !self.on_section(start, tolerance_mm) || !self.on_section(end, tolerance_mm) {
@@ -543,12 +549,115 @@ impl CylinderSectionChart {
         {
             return None;
         }
+        let axial_cosine = dot(self.plane_normal, self.axis).abs();
+        let radial_error = cover.max_deviation_mm;
+        let axial_error = norm(cross(self.plane_normal, self.axis))
+            .mul_add(radial_error, plane_error)
+            / axial_cosine;
+        let angular_error =
+            angular_trim_deviation(self.origin, self.axis, self.radius, from, sweep, ends)?
+                / axial_cosine;
+        let fit_mm = radial_error.hypot(axial_error) + angular_error;
+        if !fit_mm.is_finite() || fit_mm > tolerance_mm {
+            return None;
+        }
         Some(Arc {
             start: ends[0],
             end: ends[1],
             sweep,
+            fit_mm,
         })
     }
+}
+
+/// The lifted circular chart is an ellipse C + U cos(theta) + V sin(theta).
+/// Compare at a common normalized angular fraction, including the oblique
+/// projection's condition number instead of comparing just the cylinders.
+struct EllipseArc {
+    center: [f64; 3],
+    cosine: [f64; 3],
+    sine: [f64; 3],
+    sweep: f64,
+}
+
+impl CylinderSectionChart {
+    fn registered_ellipse(
+        &self,
+        ends: Option<[PointKey; 2]>,
+        reference: [f64; 3],
+    ) -> Option<EllipseArc> {
+        let (radial, sweep) = if let Some([start, end]) = ends {
+            let start = self.project(decode(start)?);
+            let end = self.project(decode(end)?);
+            (
+                normalize(start, 0.0)?,
+                positive_angle(start, end, self.axis),
+            )
+        } else {
+            (
+                normalize(
+                    sub(reference, mul(self.axis, dot(reference, self.axis))),
+                    0.0,
+                )?,
+                TAU,
+            )
+        };
+        if sweep <= 0.0 {
+            return None;
+        }
+        let cosine = dot(self.plane_normal, self.axis);
+        let lift = |v| {
+            mul(
+                sub(v, mul(self.axis, dot(self.plane_normal, v) / cosine)),
+                self.radius,
+            )
+        };
+        Some(EllipseArc {
+            center: add(
+                self.origin,
+                mul(
+                    self.axis,
+                    dot(self.plane_normal, sub(self.plane_origin, self.origin)) / cosine,
+                ),
+            ),
+            cosine: lift(radial),
+            sine: lift(cross(self.axis, radial)),
+            sweep,
+        })
+    }
+}
+
+fn section_chart(key: &BoundaryChainKey) -> Option<(CylinderSectionChart, Option<[PointKey; 2]>)> {
+    let BoundaryChainKey::CylinderSection {
+        supports,
+        endpoints_mm,
+    } = key
+    else {
+        return None;
+    };
+    Some((
+        CylinderSectionChart::new(&supports.each_ref().map(support_locus_key))?,
+        *endpoints_mm,
+    ))
+}
+
+pub(super) fn section_correspondence(
+    target: &BoundaryChainKey,
+    source: &BoundaryChainKey,
+) -> Option<f64> {
+    if target == source {
+        return Some(0.0);
+    }
+    let (a, ea) = section_chart(target)?;
+    let (b, eb) = section_chart(source)?;
+    let reference = stable_radial_direction(a.axis)?;
+    let a = a.registered_ellipse(ea, reference)?;
+    let b = b.registered_ellipse(eb, reference)?;
+    let frame = norm(sub(a.cosine, b.cosine)).hypot(norm(sub(a.sine, b.sine)));
+    let angle = (a.sweep - b.sweep).abs().min(2.0);
+    let extent = norm(b.cosine).hypot(norm(b.sine));
+    let bound = extent.mul_add(angle, distance(a.center, b.center) + frame);
+    bound.is_finite().then_some(bound)
 }
 
 /// A declared nonsimple curve may still be proved to traverse this
@@ -663,13 +772,17 @@ pub(super) fn normalize_arcs(
         0.,
     )
     .ok_or("invalid circle direction")?;
-    normalize_angular_chains(arcs, tol, normal, |p| sub(p, center)).map(|chains| {
+    normalize_angular_chains(arcs, tol, normal, |p| {
+        let delta = sub(p, center);
+        sub(delta, mul(normal, dot(delta, normal)))
+    })
+    .map(|chains| {
         chains
             .into_iter()
-            .map(|endpoints_mm| BoundaryChainKey::Circular {
+            .map(|chain| BoundaryChainKey::Circular {
                 supports: supports.clone(),
                 locus: locus.clone(),
-                endpoints_mm,
+                endpoints_mm: chain.endpoints_mm,
             })
             .collect()
     })
@@ -678,33 +791,45 @@ pub(super) fn normalize_arcs(
 pub(super) fn normalize_cylinder_sections(
     supports: &[OrientedSupportKey; 2],
     arcs: &[Arc],
-    tolerance_mm: f64,
+    cells: &mut BoundaryProofContext,
 ) -> Result<Vec<BoundaryChainKey>, String> {
     let chart = CylinderSectionChart::new(&supports.each_ref().map(support_locus_key))
         .ok_or("invalid oblique cylinder section")?;
-    normalize_angular_chains(arcs, tolerance_mm / chart.radius, chart.axis, |p| {
+    normalize_angular_chains(arcs, cells.tolerance_mm() / chart.radius, chart.axis, |p| {
         chart.project(p)
+    })?
+    .into_iter()
+    .map(|chain| {
+        cells
+            .record_intersection_fit(
+                BoundaryChainKey::CylinderSection {
+                    supports: supports.clone(),
+                    endpoints_mm: chain.endpoints_mm,
+                },
+                chain.fit_mm,
+            )
+            .ok_or_else(|| "invalid section fit".into())
     })
-    .map(|chains| {
-        chains
-            .into_iter()
-            .map(|endpoints_mm| BoundaryChainKey::CylinderSection {
-                supports: supports.clone(),
-                endpoints_mm,
-            })
-            .collect()
-    })
+    .collect()
 }
 
 /// Chain topology stays in physical 3-D coordinates; only angular coverage
 /// is evaluated in a transverse chart. This preserves actual boundary
 /// vertices and rejects repeated coverage regardless of curve subdivision.
+struct AngularChain {
+    endpoints_mm: Option<[PointKey; 2]>,
+    fit_mm: f64,
+}
+
 fn normalize_angular_chains(
     arcs: &[Arc],
     tol: f64,
     normal: [f64; 3],
     radial: impl Fn([f64; 3]) -> [f64; 3],
-) -> Result<Vec<Option<[PointKey; 2]>>, String> {
+) -> Result<Vec<AngularChain>, String> {
+    let angular_roundoff = arcs
+        .iter()
+        .fold(0.0, |sum, _| sum + 64.0 * f64::EPSILON * TAU);
     let mut outgoing = BTreeMap::new();
     let mut incoming = BTreeSet::new();
     for (i, arc) in arcs.iter().enumerate() {
@@ -729,13 +854,27 @@ fn normalize_angular_chains(
         let start = arcs[seed].start;
         let mut current = seed;
         let mut total = 0.;
+        let mut fit_mm = 0.0_f64;
         let end = loop {
             if !visited.insert(current) {
                 return Err("repeated circular boundary".into());
             }
             let arc = arcs[current];
-            total += arc.sweep;
-            if total > TAU + tol {
+            fit_mm = fit_mm.max(arc.fit_mm);
+            let expected = if arc.start == arc.end {
+                TAU
+            } else {
+                positive_angle(
+                    radial(decode(arc.start).ok_or("invalid arc start")?),
+                    radial(decode(arc.end).ok_or("invalid arc end")?),
+                    normal,
+                )
+            };
+            if expected <= 0.0 || (expected - arc.sweep).abs() > tol.min(std::f64::consts::PI) {
+                return Err("unregistered directed arc".into());
+            }
+            total += expected;
+            if total > TAU + angular_roundoff {
                 return Err("circular boundary winds more than once".into());
             }
             if arc.end == start {
@@ -747,7 +886,7 @@ fn normalize_angular_chains(
             current = next;
         };
         let endpoints_mm = if start == end {
-            if (total - TAU).abs() > tol {
+            if (total - TAU).abs() > angular_roundoff {
                 return Err("incomplete circular cycle".into());
             }
             None
@@ -757,7 +896,7 @@ fn normalize_angular_chains(
                 radial(decode(end).ok_or("invalid arc end")?),
                 normal,
             );
-            if (total - expected).abs() > tol {
+            if (total - expected).abs() > angular_roundoff {
                 return Err("inconsistent directed circular arc coverage".into());
             }
             Some([start, end])
@@ -772,19 +911,25 @@ fn normalize_angular_chains(
                 radial(decode(start).ok_or("invalid arc start")?),
                 normal,
             );
-            if TAU - from <= tol {
+            if TAU - from <= angular_roundoff {
                 from = 0.0;
             }
             let to = from + total;
             intervals.push((from, to.min(TAU)));
-            if to > TAU + tol {
+            if to > TAU + angular_roundoff {
                 intervals.push((0.0, to - TAU));
             }
         }
-        result.push(endpoints_mm);
+        result.push(AngularChain {
+            endpoints_mm,
+            fit_mm,
+        });
     }
     intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
-    if intervals.windows(2).any(|pair| pair[0].1 > pair[1].0 + tol) {
+    if intervals
+        .windows(2)
+        .any(|pair| pair[0].1 > pair[1].0 + angular_roundoff)
+    {
         return Err("overlapping circular boundary coverage".into());
     }
     Ok(result)
@@ -1107,17 +1252,14 @@ mod tests {
         let first = oblique_arc(0., FRAC_PI_2 * 0.5)?;
         let second = oblique_arc(FRAC_PI_2 * 0.5, FRAC_PI_2)?;
         let reversed = oblique_arc(FRAC_PI_2, 0.)?;
-        let signature = normalize_cylinder_sections(
-            &supports,
-            &[whole],
-            crate::boundary_proof::TEST_BOUNDARY_TOL_MM,
-        );
+        let signature =
+            normalize_cylinder_sections(&supports, &[whole], &mut BoundaryProofContext::default());
         assert_eq!(
             signature,
             normalize_cylinder_sections(
                 &supports,
                 &[second, first],
-                crate::boundary_proof::TEST_BOUNDARY_TOL_MM
+                &mut BoundaryProofContext::default()
             )
         );
         assert_eq!(
@@ -1125,7 +1267,7 @@ mod tests {
             normalize_cylinder_sections(
                 &supports,
                 &[reversed],
-                crate::boundary_proof::TEST_BOUNDARY_TOL_MM
+                &mut BoundaryProofContext::default()
             )
         );
         assert!(signature.is_ok());
@@ -1133,7 +1275,7 @@ mod tests {
             normalize_cylinder_sections(
                 &supports,
                 &[whole, first, second],
-                crate::boundary_proof::TEST_BOUNDARY_TOL_MM
+                &mut BoundaryProofContext::default()
             )
             .is_err()
         );
@@ -1153,7 +1295,7 @@ mod tests {
             normalize_cylinder_sections(
                 &supports,
                 &[whole, rest[0], rest[1], rest[2]],
-                crate::boundary_proof::TEST_BOUNDARY_TOL_MM
+                &mut BoundaryProofContext::default()
             )
             .map_err(anyhow::Error::msg)?
             .as_slice(),
