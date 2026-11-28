@@ -207,6 +207,10 @@ pub struct AnalyticBoundaryDiagnostic {
     pub supported: bool,
     pub reason: Option<String>,
     pub signature: Option<AnalyticBoundarySignature>,
+    // Store the original unrounded evidence alongside the signature. It is
+    // immutable and reused for all candidate comparisons, never serialized.
+    #[serde(skip)]
+    witnesses: Option<std::sync::Arc<BoundaryProofContext>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -306,7 +310,7 @@ pub fn compare_analytic_boundaries(
         &build_index(second_entities),
         first.recovery_tolerance_mm,
     );
-    let equivalent = compare_diagnostics(&first, first_entities, &second, second_entities);
+    let equivalent = compare_diagnostics(&first, &second);
     AnalyticBoundaryComparison {
         equivalent,
         first,
@@ -314,39 +318,21 @@ pub fn compare_analytic_boundaries(
     }
 }
 
-/// Compare diagnostics that were independently derived from these exact source
-/// entity sections. Reuse the original diagnostic across candidate replays.
+/// Compare two complete, independently collected boundary diagnostics.
+/// The original unrounded source evidence is reused across candidate replays.
 pub(crate) fn compare_diagnostics(
     first: &AnalyticBoundaryDiagnostic,
-    first_entities: &[EntityInstance],
     second: &AnalyticBoundaryDiagnostic,
-    second_entities: &[EntityInstance],
 ) -> bool {
-    match (&first.signature, &second.signature) {
-        (Some(a), Some(b)) if a == b => true,
-        (Some(a), Some(b))
-            if a.supports.len() == b.supports.len() && a.chains.len() == b.chains.len() =>
-        {
-            let witnesses = |diagnostic: &AnalyticBoundaryDiagnostic,
-                             entities: &[EntityInstance]| {
-                let mut cells = BoundaryProofContext::tracked(diagnostic.recovery_tolerance_mm);
-                let signature = analytic_boundary_signature(
-                    diagnostic.solid_id,
-                    entities,
-                    &build_index(entities),
-                    &mut cells,
-                )
-                .ok()?;
-                (diagnostic.signature.as_ref()? == &signature).then_some(cells)
-            };
-            cell_correspondence::compare(
-                a,
-                b,
-                first.recovery_tolerance_mm,
-                || witnesses(first, first_entities),
-                || witnesses(second, second_entities),
-            )
-            .unwrap_or(false)
+    match (
+        &first.signature,
+        &second.signature,
+        &first.witnesses,
+        &second.witnesses,
+    ) {
+        (Some(a), Some(b), Some(raw_a), Some(raw_b)) => {
+            cell_correspondence::compare(a, b, first.recovery_tolerance_mm, raw_a, raw_b)
+                .unwrap_or(false)
         }
         _ => false,
     }
@@ -371,18 +357,15 @@ pub(crate) fn analytic_boundary_diagnostic_at_accuracy(
     index: &HashMap<u64, usize>,
     recovery_tolerance_mm: f64,
 ) -> AnalyticBoundaryDiagnostic {
-    match analytic_boundary_signature(
-        solid_id,
-        entities,
-        index,
-        &mut BoundaryProofContext::new(recovery_tolerance_mm),
-    ) {
+    let mut witnesses = BoundaryProofContext::tracked(recovery_tolerance_mm);
+    match analytic_boundary_signature(solid_id, entities, index, &mut witnesses) {
         Ok(signature) => AnalyticBoundaryDiagnostic {
             solid_id,
             recovery_tolerance_mm,
             supported: true,
             reason: None,
             signature: Some(signature),
+            witnesses: Some(std::sync::Arc::new(witnesses)),
         },
         Err(reason) => AnalyticBoundaryDiagnostic {
             solid_id,
@@ -390,6 +373,7 @@ pub(crate) fn analytic_boundary_diagnostic_at_accuracy(
             supported: false,
             reason: Some(reason),
             signature: None,
+            witnesses: None,
         },
     }
 }
@@ -597,6 +581,7 @@ fn collect_boundary_graph(
                     curve_id: edge.curve_id,
                     support: edge.support.clone(),
                 };
+                cells.enclose_curve(&geometry.support);
                 validate_or_insert_edge_geometry(edge.edge_id, geometry, &mut edge_geometry)?;
             }
         }
@@ -753,17 +738,17 @@ fn group_physical_boundaries(
             .ok_or_else(|| format!("edge #{edge_id} has no geometry"))?;
         let loci = supports.each_ref().map(support_locus_key);
         let curve = resolve_geometric_curve_support(geometry.curve_id, entities, index);
-        let classified = curve.as_ref().map_or_else(
-            || {
-                // A source exporter can declare an exact elliptical trim
-                // self-intersecting. Keep ordinary recognizers strict; only
-                // accept such geometry through the full angular certificate.
-                let explicit =
-                    brep::curve_geometry_for_incidence_proof(geometry.curve_id, entities, index);
-                bounded::certify_flagged_angular_section(geometry, &explicit, &loci, tolerance_mm)
-            },
-            |curve| bounded::classify(geometry, curve, &loci, cells),
-        );
+        let classified = if let Some(curve) = &curve {
+            cells.enclose_curve(curve);
+            bounded::classify(geometry, curve, &loci, cells)
+        } else {
+            // A source exporter can declare an exact elliptical trim
+            // self-intersecting. Admit it only through the full angular proof.
+            let explicit =
+                brep::curve_geometry_for_incidence_proof(geometry.curve_id, entities, index);
+            cells.enclose_curve(&explicit);
+            bounded::certify_flagged_angular_section(geometry, &explicit, &loci, tolerance_mm)
+        };
         match classified {
             Some(bounded::BoundedEdge::Line) => groups
                 .linear

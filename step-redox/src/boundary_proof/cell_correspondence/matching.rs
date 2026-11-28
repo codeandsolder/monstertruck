@@ -2,9 +2,10 @@
 //! A nearby point or carrier is only a possible match. The chains constrain
 //! both bijections simultaneously, including endpoint order and multiplicity.
 
+use super::metric::Metric;
 use super::{
-    CellKey, chain_endpoints, chain_supports, counts, endpoints, map_chain_geometry, map_support,
-    point_cell, structural_match,
+    chain_endpoints, chain_supports, counts, endpoints, map_chain_geometry, point_cell,
+    structural_match,
 };
 use crate::boundary_proof::{
     AnalyticBoundarySignature, BoundaryChainKey, OrientedSupportKey, PointKey,
@@ -106,7 +107,7 @@ fn chain_geometry_matches(
     source: &BoundaryChainKey,
     swap_supports: bool,
     reverse: bool,
-    fits: &impl Fn(CellKey, CellKey) -> bool,
+    metric: &Metric<'_>,
 ) -> bool {
     let mut remapped = source.clone();
     chain_supports(&mut remapped).clone_from(super::chain_support_keys(target));
@@ -123,7 +124,9 @@ fn chain_geometry_matches(
         };
         endpoints_mm.reverse();
     }
-    structural_match(target, &remapped, map_chain_geometry, fits)
+    structural_match(target, &remapped, map_chain_geometry, &|a, b| {
+        metric.fits(a, b)
+    }) && metric.chain_matches(target, &remapped)
 }
 
 fn local_matches(
@@ -131,7 +134,7 @@ fn local_matches(
     target: &Chain<'_>,
     target_index: usize,
     support_fits: &[Vec<bool>],
-    fits: &impl Fn(CellKey, CellKey) -> bool,
+    metric: &Metric<'_>,
 ) -> Vec<Match> {
     if source.count != target.count
         || std::mem::discriminant(source.key) != std::mem::discriminant(target.key)
@@ -156,7 +159,7 @@ fn local_matches(
             let Ok(endpoints) = endpoint_pairs(source, target, reverse) else {
                 continue;
             };
-            if chain_geometry_matches(target.key, source.key, swap_supports, reverse, fits) {
+            if chain_geometry_matches(target.key, source.key, swap_supports, reverse, metric) {
                 let candidate = Match {
                     target: target_index,
                     supports,
@@ -174,7 +177,7 @@ fn local_matches(
 fn candidates(
     target: &Boundary<'_>,
     source: &Boundary<'_>,
-    fits: &impl Fn(CellKey, CellKey) -> bool,
+    metric: &Metric<'_>,
 ) -> Vec<Vec<Match>> {
     let support_fits = source
         .supports
@@ -183,9 +186,7 @@ fn candidates(
             target
                 .supports
                 .iter()
-                .map(|&(target, other)| {
-                    count == other && structural_match(target, source, map_support, fits)
-                })
+                .map(|&(target, other)| count == other && metric.support_matches(target, source))
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
@@ -197,7 +198,9 @@ fn candidates(
                 .chains
                 .iter()
                 .enumerate()
-                .flat_map(|(index, other)| local_matches(chain, other, index, &support_fits, fits))
+                .flat_map(|(index, other)| {
+                    local_matches(chain, other, index, &support_fits, metric)
+                })
                 .collect::<Vec<_>>();
             // Ordering is only a search heuristic. Neither proximity nor exact
             // cell identity can override the complete incidence constraints.
@@ -403,8 +406,20 @@ fn solve(options: &[Vec<Match>], supports: usize, endpoints: usize) -> Option<bo
 pub(super) fn compare(
     a: &AnalyticBoundarySignature,
     b: &AnalyticBoundarySignature,
-    fits: &impl Fn(CellKey, CellKey) -> bool,
+    metric: &Metric<'_>,
 ) -> Option<bool> {
+    if a == b
+        && a.supports
+            .iter()
+            .zip(&b.supports)
+            .all(|(a, b)| metric.support_matches(a, b))
+        && a.chains.iter().zip(&b.chains).all(|(a, b)| {
+            structural_match(a, b, map_chain_geometry, &|x, y| metric.fits(x, y))
+                && metric.chain_matches(a, b)
+        })
+    {
+        return Some(true);
+    }
     let target = Boundary::new(a)?;
     let source = Boundary::new(b)?;
     if target.supports.len() != source.supports.len()
@@ -414,12 +429,12 @@ pub(super) fn compare(
             !target
                 .points
                 .iter()
-                .any(|&other| fits(point_cell(other), point_cell(point)))
+                .any(|&other| metric.fits(point_cell(other), point_cell(point)))
         })
     {
         return Some(false);
     }
-    let options = candidates(&target, &source, fits);
+    let options = candidates(&target, &source, metric);
     solve(&options, source.supports.len(), source.points.len())
 }
 

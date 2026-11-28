@@ -382,14 +382,13 @@ pub(crate) fn rebuilt_kernel_boundary_matches_source<K: CadKernel>(
         source_entities,
         &build_index(source_entities),
     );
-    rebuilt_kernel_boundary_matches_diagnostic(kernel, evaluated, &source, source_entities)
+    rebuilt_kernel_boundary_matches_diagnostic(kernel, evaluated, &source)
 }
 
 fn rebuilt_kernel_boundary_matches_diagnostic<K: CadKernel>(
     kernel: &K,
     evaluated: &K::Evaluated,
     source: &crate::boundary_proof::AnalyticBoundaryDiagnostic,
-    source_entities: &[EntityInstance],
 ) -> Result<bool> {
     if !source.supported {
         return Ok(false);
@@ -405,9 +404,7 @@ fn rebuilt_kernel_boundary_matches_diagnostic<K: CadKernel>(
     );
     Ok(crate::boundary_proof::compare_diagnostics(
         source,
-        source_entities,
         &diagnostic,
-        &entities,
     ))
 }
 
@@ -482,7 +479,6 @@ pub(crate) struct SourceRecovery<'a, K: CadKernel> {
     index: &'a HashMap<u64, usize>,
     kernel: &'a K,
     boundary: crate::boundary_proof::AnalyticBoundaryDiagnostic,
-    reconciled_entities: Option<Vec<EntityInstance>>,
     strip_face_sense_repairs: Vec<crate::boundary_proof::StripFaceSenseRepair>,
     boundary_vertices: Vec<[f64; 3]>,
     acceptance: Option<&'a CandidateAcceptance<'a, K>>,
@@ -498,15 +494,7 @@ impl<'a, K: CadKernel> SourceRecovery<'a, K> {
     ) -> Option<Self> {
         let boundary =
             crate::boundary_proof::analytic_boundary_diagnostic(solid_id, entities, index);
-        Self::from_evidence(
-            solid_id,
-            entities,
-            index,
-            kernel,
-            boundary,
-            None,
-            Vec::new(),
-        )
+        Self::from_evidence(solid_id, entities, index, kernel, boundary, Vec::new())
     }
 
     /// Use a distinct, metadata-only proof view when the strictly authored
@@ -518,19 +506,11 @@ impl<'a, K: CadKernel> SourceRecovery<'a, K> {
         kernel: &'a K,
     ) -> Option<Self> {
         let crate::boundary_proof::ReconciledStripBoundary {
-            entities: reconciled,
+            entities: _,
             diagnostic,
             repairs,
         } = crate::boundary_proof::reconcile_strip_face_senses(solid_id, entities, index)?;
-        Self::from_evidence(
-            solid_id,
-            entities,
-            index,
-            kernel,
-            diagnostic,
-            Some(reconciled),
-            repairs,
-        )
+        Self::from_evidence(solid_id, entities, index, kernel, diagnostic, repairs)
     }
 
     fn from_evidence(
@@ -539,7 +519,6 @@ impl<'a, K: CadKernel> SourceRecovery<'a, K> {
         index: &'a HashMap<u64, usize>,
         kernel: &'a K,
         boundary: crate::boundary_proof::AnalyticBoundaryDiagnostic,
-        reconciled_entities: Option<Vec<EntityInstance>>,
         strip_face_sense_repairs: Vec<crate::boundary_proof::StripFaceSenseRepair>,
     ) -> Option<Self> {
         let boundary_vertices = boundary.signature.as_ref()?.boundary_vertices();
@@ -549,7 +528,6 @@ impl<'a, K: CadKernel> SourceRecovery<'a, K> {
             index,
             kernel,
             boundary,
-            reconciled_entities,
             strip_face_sense_repairs,
             boundary_vertices,
             acceptance: None,
@@ -607,12 +585,7 @@ impl<'a, K: CadKernel> SourceRecovery<'a, K> {
     /// Compare an already evaluated single-solid candidate without repeating
     /// either its kernel replay or the original boundary analysis.
     pub(crate) fn matches_evaluated_boundary(&self, evaluated: &K::Evaluated) -> Result<bool> {
-        rebuilt_kernel_boundary_matches_diagnostic(
-            self.kernel,
-            evaluated,
-            &self.boundary,
-            self.reconciled_entities.as_deref().unwrap_or(self.entities),
-        )
+        rebuilt_kernel_boundary_matches_diagnostic(self.kernel, evaluated, &self.boundary)
     }
 }
 

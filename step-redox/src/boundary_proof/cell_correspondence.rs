@@ -11,6 +11,7 @@ use num_traits::ToPrimitive;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod matching;
+mod metric;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum CellKind {
@@ -61,9 +62,11 @@ type BoundsByCell = BTreeMap<CellKey, RawBounds>;
 /// Track the actual values used to construct cells, not their decoded centres.
 /// Ordinary equal-signature proofs do not allocate this map; it is collected
 /// only when a complete geometric correspondence could be relevant.
+#[derive(Debug)]
 pub(super) struct BoundaryProofContext {
     bounds: Option<BoundsByCell>,
     tolerance_mm: f64,
+    trim_radius_mm: f64,
 }
 
 impl BoundaryProofContext {
@@ -71,6 +74,7 @@ impl BoundaryProofContext {
         Self {
             bounds: None,
             tolerance_mm,
+            trim_radius_mm: 0.0,
         }
     }
 
@@ -78,6 +82,7 @@ impl BoundaryProofContext {
         Self {
             bounds: Some(BTreeMap::new()),
             tolerance_mm,
+            trim_radius_mm: 0.0,
         }
     }
 
@@ -98,6 +103,7 @@ impl BoundaryProofContext {
     }
 
     pub(super) fn record_point(&mut self, key: PointKey, point: [f64; 3]) {
+        self.trim_radius_mm = self.trim_radius_mm.max(crate::math3::norm(point));
         self.record(CellKind::Point, key, point);
     }
 
@@ -123,19 +129,27 @@ impl BoundaryProofContext {
         Some(key)
     }
 
-    fn fits(&self, a: CellKey, other: &Self, b: CellKey, tolerance_mm: f64) -> bool {
-        let Some((alo, ahi)) = self.bounds.as_ref().and_then(|cells| cells.get(&a)) else {
-            return false;
-        };
-        let Some((blo, bhi)) = other.bounds.as_ref().and_then(|cells| cells.get(&b)) else {
-            return false;
-        };
-        let span: [f64; 3] = std::array::from_fn(|i| ahi[i].max(bhi[i]) - alo[i].min(blo[i]));
-        match a.kind {
-            CellKind::Point => crate::math3::norm(span) <= a.kind.comparison_limit(tolerance_mm),
-            _ => span
-                .iter()
-                .all(|&d| d <= a.kind.comparison_limit(tolerance_mm)),
+    /// Enclose the actual authored trim, including all positive-weight
+    /// control points and the entire carrier circle. Used to scale angular
+    /// differences into spatial distances on bounded faces.
+    pub(super) fn enclose_curve(&mut self, curve: &crate::brep::CurveSupport) {
+        use crate::brep::CurveSupport;
+        use crate::math3::norm;
+        if !self.enabled() {
+            return;
+        }
+        match curve {
+            CurveSupport::Circle(circle) => {
+                self.trim_radius_mm = self
+                    .trim_radius_mm
+                    .max(norm(circle.center_mm) + circle.radius_mm);
+            }
+            CurveSupport::BSpline(spline) => {
+                for &point in &spline.control_points_mm {
+                    self.trim_radius_mm = self.trim_radius_mm.max(norm(point));
+                }
+            }
+            CurveSupport::Line(_) | CurveSupport::Other { .. } => {}
         }
     }
 }
@@ -333,20 +347,18 @@ pub(super) fn compare(
     a: &AnalyticBoundarySignature,
     b: &AnalyticBoundarySignature,
     tolerance_mm: f64,
-    raw_a: impl FnOnce() -> Option<BoundaryProofContext>,
-    raw_b: impl FnOnce() -> Option<BoundaryProofContext>,
+    raw_a: &BoundaryProofContext,
+    raw_b: &BoundaryProofContext,
 ) -> Option<bool> {
     if a.supports.len() != b.supports.len() || a.chains.len() != b.chains.len() {
         return Some(false);
     }
-    let raw_a = raw_a()?;
-    let raw_b = raw_b()?;
-    let raw_fits = |target: CellKey, key: CellKey| {
-        target == key
-            || (target.possibly_matches(key, tolerance_mm)
-                && raw_a.fits(target, &raw_b, key, tolerance_mm))
+    let metric = metric::Metric {
+        target: raw_a,
+        source: raw_b,
+        tolerance_mm,
     };
-    matching::compare(a, b, &raw_fits)
+    matching::compare(a, b, &metric)
 }
 
 #[cfg(test)]
@@ -373,7 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn raw_direction_offset_and_point_cells_match_together() {
+    fn raw_direction_offset_and_point_cells_match_together() -> anyhow::Result<()> {
         let a = plane_signature([10, 1, 0], 20, [30, 0, 0]);
         let b = plane_signature([11, 1, 0], 21, [31, 0, 0]);
         let raw = |delta: f64| {
@@ -383,22 +395,28 @@ mod tests {
                 [quantize((10. + delta) * DIRECTION_Q, DIRECTION_Q)?, 1, 0],
                 [(10. + delta) * DIRECTION_Q, DIRECTION_Q, 0.],
             );
+            cells.point([0.0; 3])?;
             cells.scalar(CellKind::Offset, (20. + delta) * SCALAR_Q_MM)?;
             cells.point([(30. + delta) * POINT_Q_MM, 0., 0.])?;
             Some(cells)
         };
-        assert_eq!(
-            compare(&a, &b, POINT_Q_MM, || raw(0.49), || raw(0.51)),
-            Some(true)
-        );
+        let target = raw(0.49).ok_or_else(|| anyhow::anyhow!("target"))?;
+        let source = raw(0.51).ok_or_else(|| anyhow::anyhow!("source"))?;
+        assert_eq!(compare(&a, &b, POINT_Q_MM, &target, &source), Some(true));
         assert_ne!(
-            compare(&a, &b, POINT_Q_MM, || raw(-0.4), || raw(1.4)),
+            compare(
+                &a,
+                &b,
+                POINT_Q_MM,
+                &raw(-0.4).ok_or_else(|| anyhow::anyhow!("far target"))?,
+                &raw(1.4).ok_or_else(|| anyhow::anyhow!("far source"))?
+            ),
             Some(true)
         );
         let mut changed = b.clone();
         changed.chains.clear();
         assert_eq!(
-            compare(&a, &changed, POINT_Q_MM, || raw(0.49), || raw(0.51)),
+            compare(&a, &changed, POINT_Q_MM, &target, &source),
             Some(false)
         );
         assert_ne!(
@@ -406,15 +424,16 @@ mod tests {
                 &a,
                 &b,
                 POINT_Q_MM,
-                || Some(BoundaryProofContext::tracked(POINT_Q_MM)),
-                || raw(0.51)
+                &BoundaryProofContext::tracked(POINT_Q_MM),
+                &source
             ),
             Some(true)
         );
+        Ok(())
     }
 
     #[test]
-    fn distinct_carriers_may_share_direction_cells() {
+    fn distinct_carriers_may_share_direction_cells() -> anyhow::Result<()> {
         let mut a = plane_signature([10, 1, 0], 20, [30, 0, 0]);
         let mut b = plane_signature([11, 1, 0], 20, [30, 0, 0]);
         let common = plane_signature([11, 1, 0], 50, [60, 0, 0]);
@@ -429,11 +448,29 @@ mod tests {
                 [key, 1, 0],
                 [x * DIRECTION_Q, DIRECTION_Q, 0.],
             );
+            cells.record(
+                CellKind::Direction,
+                [11, 1, 0],
+                [10.51 * DIRECTION_Q, DIRECTION_Q, 0.],
+            );
+            for offset in [20., 50.] {
+                cells.scalar(CellKind::Offset, offset * SCALAR_Q_MM)?;
+            }
+            for point in [0., 30., 60.] {
+                cells.point([point * POINT_Q_MM, 0.0, 0.0])?;
+            }
             Some(cells)
         };
         assert_eq!(
-            compare(&a, &b, POINT_Q_MM, || raw(10, 10.49), || raw(11, 10.51)),
+            compare(
+                &a,
+                &b,
+                POINT_Q_MM,
+                &raw(10, 10.49).ok_or_else(|| anyhow::anyhow!("target"))?,
+                &raw(11, 10.51).ok_or_else(|| anyhow::anyhow!("source"))?
+            ),
             Some(true)
         );
+        Ok(())
     }
 }
