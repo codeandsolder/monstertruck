@@ -1009,7 +1009,7 @@ impl<C, T: One> StepSurface for Processor<RevolutionSurface<C>, T> {
 }
 
 mod linear_revolution;
-pub(crate) use linear_revolution::LinearRevolutionFrame;
+pub use linear_revolution::LinearRevolutionFrame;
 
 fn linear_revolution_frame(
     surface: &Processor<RevolutionSurface<ModelingCurve>, Matrix4>,

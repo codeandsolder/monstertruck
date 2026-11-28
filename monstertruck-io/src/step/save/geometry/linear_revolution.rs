@@ -7,7 +7,7 @@ use super::{ConstStepLength, FloatDisplay, Formatter, Result, StepFormat, Vector
 use monstertruck_geometry::prelude::*;
 
 /// Right-circular STEP placement and native-to-STEP parameter transform.
-pub(crate) struct LinearRevolutionFrame {
+pub struct LinearRevolutionFrame {
     pub(crate) location: Point3,
     pub(crate) axis: Vector3,
     pub(crate) reference: Vector3,
@@ -218,7 +218,7 @@ impl super::StepLength for LinearRevolutionFrame {
 mod tests {
     use super::*;
     use crate::step::load::{PcurveHolder, Table, step_geometry::StepParameterCurve};
-    use crate::step::save::{CompleteStepDisplay, StepDisplay, StepSurface};
+    use crate::step::save::{CompleteStepDisplay, StepDisplay, StepHeaderDescriptor, StepSurface};
     use monstertruck_modeling::{Curve, Curve2D, Surface};
     use step_p21::tables::EntityTable;
 
@@ -247,9 +247,11 @@ mod tests {
                     };
                     let native =
                         ParameterCurve::new(Curve2D::Line(Line(p0, p1)), Box::new(surface.clone()));
-                    let step =
-                        CompleteStepDisplay::new(StepDisplay::new(&native, 1), Default::default())
-                            .to_string();
+                    let step = CompleteStepDisplay::new(
+                        StepDisplay::new(&native, 1),
+                        StepHeaderDescriptor::default(),
+                    )
+                    .to_string();
                     let cone = step
                         .lines()
                         .find(|line| line.contains("CONICAL_SURFACE("))
