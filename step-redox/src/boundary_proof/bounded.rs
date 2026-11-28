@@ -821,6 +821,27 @@ struct AngularChain {
     fit_mm: f64,
 }
 
+fn registered_sweep(
+    arc: Arc,
+    tolerance_rad: f64,
+    normal: [f64; 3],
+    radial: &impl Fn([f64; 3]) -> [f64; 3],
+) -> Result<f64, String> {
+    let expected = if arc.start == arc.end {
+        TAU
+    } else {
+        positive_angle(
+            radial(decode(arc.start).ok_or("invalid arc start")?),
+            radial(decode(arc.end).ok_or("invalid arc end")?),
+            normal,
+        )
+    };
+    if expected <= 0.0 || (expected - arc.sweep).abs() > tolerance_rad.min(std::f64::consts::PI) {
+        return Err("unregistered directed arc".into());
+    }
+    Ok(expected)
+}
+
 fn normalize_angular_chains(
     arcs: &[Arc],
     tol: f64,
@@ -829,7 +850,7 @@ fn normalize_angular_chains(
 ) -> Result<Vec<AngularChain>, String> {
     let angular_roundoff = arcs
         .iter()
-        .fold(0.0, |sum, _| sum + 64.0 * f64::EPSILON * TAU);
+        .fold(0.0, |sum, _| (64.0 * f64::EPSILON).mul_add(TAU, sum));
     let mut outgoing = BTreeMap::new();
     let mut incoming = BTreeSet::new();
     for (i, arc) in arcs.iter().enumerate() {
@@ -861,18 +882,7 @@ fn normalize_angular_chains(
             }
             let arc = arcs[current];
             fit_mm = fit_mm.max(arc.fit_mm);
-            let expected = if arc.start == arc.end {
-                TAU
-            } else {
-                positive_angle(
-                    radial(decode(arc.start).ok_or("invalid arc start")?),
-                    radial(decode(arc.end).ok_or("invalid arc end")?),
-                    normal,
-                )
-            };
-            if expected <= 0.0 || (expected - arc.sweep).abs() > tol.min(std::f64::consts::PI) {
-                return Err("unregistered directed arc".into());
-            }
+            let expected = registered_sweep(arc, tol, normal, &radial)?;
             total += expected;
             if total > TAU + angular_roundoff {
                 return Err("circular boundary winds more than once".into());
