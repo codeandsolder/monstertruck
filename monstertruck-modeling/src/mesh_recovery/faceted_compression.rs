@@ -36,7 +36,7 @@ pub struct FacetedCompression {
     pub deviation_upper_bound: f64,
 }
 
-fn coordinates(p: Point3) -> [f64; 3] { [p.x, p.y, p.z] }
+const fn coordinates(p: Point3) -> [f64; 3] { [p.x, p.y, p.z] }
 
 // Evaluate a plane as a graph over the two retained coordinates.
 // All arithmetic is outward-rounded; the axis component must be
@@ -112,7 +112,7 @@ impl Star {
             let triangle = (b - a).cross(c - a);
             // Admit actual planar triangular domains only, not a nearly
             // planar trim whose carrier is independently displaced.
-            if !(normal.dot(triangle) > 0.0)
+            if normal.dot(triangle).partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
                 || [a, b, c].into_iter().any(|p| {
                     let residual = (p - plane.origin()).dot(normal).abs();
                     !residual.is_finite() || residual > 64.0 * f64::EPSILON * scale
@@ -221,7 +221,7 @@ impl Star {
         }
         let normal = normal / length;
         let component = [normal.x, normal.y, normal.z][axis].abs();
-        if !(component > 0.0) {
+        if component.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
             return None;
         }
         // The reference is any affine height graph. Treat the computed
@@ -336,8 +336,9 @@ fn incidence(shell: &Shell) -> Vec<(Vertex, Vec<usize>)> {
     vertices
 }
 
-/// Compress disjoint complete triangular vertex stars. No retained vertex or
-/// shared boundary edge is moved. Old and new local polygonal domains are
+/// Compress disjoint complete triangular vertex stars.
+///
+/// No retained vertex or shared boundary edge is moved. Old and new local polygonal domains are
 /// bounded in both directions; no global embedding or original spline identity
 /// is inferred. Repeated passes require separately accounted allowances.
 ///
