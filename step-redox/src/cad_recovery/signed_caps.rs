@@ -513,9 +513,11 @@ mod tests {
         assert_eq!(rounds.len(), 2);
         let kernel = MonstertruckKernel::standard_mm(1e-5);
         let source = SourceRecovery::new(171, entities, &index, &kernel);
-        // The unmodified source is known to contain off-carrier edges.
-        // Candidate construction does not promote those defects to equality.
-        assert!(source.is_none());
+        // The two off-carrier edges have independently bounded deviations
+        // below the engineering recovery allowance (see the cylinder-healing
+        // regression). The original source is admissible at that accuracy,
+        // without replacing those edges or claiming exact geometry.
+        assert!(source.is_some());
         let (model, root) = compose(host, &additions, &[cutter], &rounds)?;
         assert_eq!(model.roots, [root]);
         model.validate()?;

@@ -1905,7 +1905,24 @@ mod tests {
             let recovered =
                 recover_auto_proven_extrusion_core_union_fragment(source, 0, solid_id, &kernel)?
                     .ok_or_else(|| {
-                        anyhow::anyhow!("curved source solid #{solid_id} was not admitted")
+                        let exchange = ParsedStepSource::parse(source).ok();
+                        let diagnostic = exchange.as_ref().and_then(|parsed| {
+                            let section = parsed.exchange.data.first()?;
+                            let index = build_index(&section.entities);
+                            let evidence = crate::boundary_proof::analytic_boundary_diagnostic(
+                                solid_id, &section.entities, &index,
+                            );
+                            let proposed = crate::solid_extrusions::detect_extrusion_core_candidates_for_solid_with_index(
+                                solid_id, &section.entities, &index,
+                            );
+                            let pairs = proposed.iter().map(|p| p.cap_face_ids).collect::<Vec<_>>();
+                            let retained = crate::solid_extrusions::discard_boundary_penetrating_extrusion_cores(
+                                solid_id, proposed, &section.entities, &index,
+                            );
+                            let retained = retained.iter().map(|p| p.cap_face_ids).collect::<Vec<_>>();
+                            Some((evidence.reason, pairs, retained))
+                        });
+                        anyhow::anyhow!("curved source solid #{solid_id} was not admitted: {diagnostic:?}")
                     })?;
             match &recovered.source {
                 CadFragmentSource::SolidExtrusion {
