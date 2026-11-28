@@ -72,11 +72,11 @@ struct Match {
     endpoints: Option<[Pair; 2]>,
 }
 
-fn consistent_pair([first, second]: [Pair; 2]) -> bool {
+const fn consistent_pair([first, second]: [Pair; 2]) -> bool {
     (first.0 == second.0) == (first.1 == second.1)
 }
 
-fn paired(source: [usize; 2], target: [usize; 2]) -> [Pair; 2] {
+const fn paired(source: [usize; 2], target: [usize; 2]) -> [Pair; 2] {
     [(source[0], target[0]), (source[1], target[1])]
 }
 
@@ -109,7 +109,7 @@ fn chain_geometry_matches(
     fits: &impl Fn(CellKey, CellKey) -> bool,
 ) -> bool {
     let mut remapped = source.clone();
-    *chain_supports(&mut remapped) = super::chain_support_keys(target).clone();
+    chain_supports(&mut remapped).clone_from(super::chain_support_keys(target));
     if swap_supports
         && let BoundaryChainKey::CylinderIntersection {
             primary_is_second, ..
@@ -264,6 +264,7 @@ impl Bijection {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Applied {
     candidate: Match,
     support_inserted: [bool; 2],

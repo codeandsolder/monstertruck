@@ -697,6 +697,15 @@ fn merge_support_components(
     Ok((union_find, component_support))
 }
 
+const fn curve_description(curve: Option<&CurveSupport>) -> &'static str {
+    match curve {
+        Some(CurveSupport::Line(_)) => "line",
+        Some(CurveSupport::Circle(_)) => "circle",
+        Some(CurveSupport::BSpline(_)) => "spline",
+        Some(CurveSupport::Other { .. }) | None => "other",
+    }
+}
+
 fn group_physical_boundaries(
     graph: &BoundaryGraph,
     union_find: &mut UnionFind,
@@ -787,12 +796,7 @@ fn group_physical_boundaries(
             None => {
                 rejected.push(format!(
                     "#{edge_id}: {} on {loci:?}",
-                    match curve {
-                        Some(CurveSupport::Line(_)) => "line",
-                        Some(CurveSupport::Circle(_)) => "circle",
-                        Some(CurveSupport::BSpline(_)) => "spline",
-                        Some(CurveSupport::Other { .. }) | None => "other",
-                    }
+                    curve_description(curve.as_ref())
                 ));
             }
         }
@@ -1518,6 +1522,14 @@ pub(crate) fn requires_nonplanar_polynomial_carrier(
     })
 }
 
+fn spline_profile_is_polynomial(surface: &SplineExtrusionSupport) -> bool {
+    surface.profile.weights.as_ref().is_none_or(|weights| {
+        weights
+            .windows(2)
+            .all(|pair| pair[0].to_bits() == pair[1].to_bits())
+    })
+}
+
 fn oriented_support_key(
     face_id: u64,
     entities: &[EntityInstance],
@@ -1614,11 +1626,7 @@ fn oriented_support_key(
             // A nonconstant polynomial cannot parameterize a circular arc.
             // Preserve its authored strip when it explains the complete trim;
             // only then consider a bounded analytic approximation.
-            let polynomial = surface.profile.weights.as_ref().is_none_or(|weights| {
-                weights
-                    .windows(2)
-                    .all(|pair| pair[0].to_bits() == pair[1].to_bits())
-            });
+            let polynomial = spline_profile_is_polynomial(&surface);
             let strip = |cells: &mut BoundaryProofContext| {
                 spline_strip::oriented_key(face_id, surface_id, forward, entities, index, cells)
             };

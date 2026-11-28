@@ -21,6 +21,7 @@ use profile_graph::{
 mod meridian;
 use meridian::{MeridianArc, MeridianCurve, MeridianLine, MeridianProfile};
 
+const NUMERICAL_GEOMETRY_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm;
 const GEOM_TOL_MM: f64 = NATIVE_STEP_RECOVERY_MM;
 /// Native source fitting budget, independent of the exporter uncertainty.
 pub(crate) const REVOLUTION_SOURCE_SUPPORT_TOL_MM: f64 = GEOM_TOL_MM;
@@ -647,7 +648,7 @@ pub(crate) fn recover_axisymmetric_subbody_with_circular_cap(
         || point_to_unit_line_distance(interface_circle.center_mm, axis_origin_mm, axis_direction)
             > GEOM_TOL_MM
         || !interface_circle.radius_mm.is_finite()
-        || interface_circle.radius_mm <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm
+        || interface_circle.radius_mm <= NUMERICAL_GEOMETRY_MM
     {
         return None;
     }
@@ -1100,7 +1101,7 @@ fn detect_full_ring_torus(
     };
     if !first.major_radius_mm.is_finite()
         || !first.minor_radius_mm.is_finite()
-        || first.minor_radius_mm <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm
+        || first.minor_radius_mm <= NUMERICAL_GEOMETRY_MM
         || first.major_radius_mm <= first.minor_radius_mm
     {
         return None;
@@ -1206,9 +1207,7 @@ fn detect_spherical_cap(
     }
     let (plane_face, plane) = plane_face?;
     let (_, first_sphere) = *sphere_faces.first()?;
-    if !first_sphere.radius_mm.is_finite()
-        || first_sphere.radius_mm <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm
-    {
+    if !first_sphere.radius_mm.is_finite() || first_sphere.radius_mm <= NUMERICAL_GEOMETRY_MM {
         return None;
     }
 
@@ -1400,9 +1399,9 @@ fn detect_hemispherical_end(
     let (plane_index, plane_face, plane) = plane_face?;
 
     if !first_sphere.radius_mm.is_finite()
-        || first_sphere.radius_mm <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm
+        || first_sphere.radius_mm <= NUMERICAL_GEOMETRY_MM
         || !first_cylinder.radius_mm.is_finite()
-        || first_cylinder.radius_mm <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm
+        || first_cylinder.radius_mm <= NUMERICAL_GEOMETRY_MM
     {
         return None;
     }
@@ -1717,8 +1716,8 @@ fn detect_mixed_curved_revolution_with_synthetic(
     for (face_index, torus) in torus_faces {
         if !torus.major_radius_mm.is_finite()
             || !torus.minor_radius_mm.is_finite()
-            || torus.minor_radius_mm <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm
-            || torus.major_radius_mm <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm
+            || torus.minor_radius_mm <= NUMERICAL_GEOMETRY_MM
+            || torus.major_radius_mm <= NUMERICAL_GEOMETRY_MM
             || !parallel(torus.axis, axis_direction)
             || point_to_unit_line_distance(torus.center_mm, axis_origin_mm, axis_direction)
                 > GEOM_TOL_MM
@@ -1740,7 +1739,7 @@ fn detect_mixed_curved_revolution_with_synthetic(
     let mut sphere_supports = Vec::<brep::SphereSupport>::new();
     for (face_index, sphere) in sphere_faces {
         if !sphere.radius_mm.is_finite()
-            || sphere.radius_mm <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm
+            || sphere.radius_mm <= NUMERICAL_GEOMETRY_MM
             || point_to_unit_line_distance(sphere.center_mm, axis_origin_mm, axis_direction)
                 > GEOM_TOL_MM
         {
@@ -1829,7 +1828,7 @@ fn sphere_profile_arc(
 ) -> Option<(MeridianCurve, f64)> {
     if face_indices.is_empty()
         || !sphere.radius_mm.is_finite()
-        || sphere.radius_mm <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm
+        || sphere.radius_mm <= NUMERICAL_GEOMETRY_MM
         || point_to_unit_line_distance(sphere.center_mm, axis_origin_mm, axis_direction)
             > GEOM_TOL_MM
     {
@@ -1963,9 +1962,7 @@ fn sphere_parallel_boundary_point(
     axis_origin_mm: [f64; 3],
     axis_direction: [f64; 3],
 ) -> Option<([f64; 2], f64)> {
-    if !parallel(circle.normal, axis_direction)
-        || circle.radius_mm <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm
-    {
+    if !parallel(circle.normal, axis_direction) || circle.radius_mm <= NUMERICAL_GEOMETRY_MM {
         return None;
     }
     let axial = axial_coordinate(circle.center_mm, axis_origin_mm, axis_direction);
@@ -2018,8 +2015,8 @@ fn torus_profile_arc(
     edge_faces: &HashMap<u64, Vec<usize>>,
 ) -> Option<(MeridianCurve, f64)> {
     if face_indices.is_empty()
-        || torus.major_radius_mm <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm
-        || torus.minor_radius_mm <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm
+        || torus.major_radius_mm <= NUMERICAL_GEOMETRY_MM
+        || torus.minor_radius_mm <= NUMERICAL_GEOMETRY_MM
     {
         return None;
     }
@@ -2146,9 +2143,7 @@ fn torus_parallel_boundary_point(
     axis_origin_mm: [f64; 3],
     axis_direction: [f64; 3],
 ) -> Option<([f64; 2], f64)> {
-    if !parallel(circle.normal, axis_direction)
-        || circle.radius_mm <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm
-    {
+    if !parallel(circle.normal, axis_direction) || circle.radius_mm <= NUMERICAL_GEOMETRY_MM {
         return None;
     }
     let axial = axial_coordinate(circle.center_mm, axis_origin_mm, axis_direction);
@@ -2293,7 +2288,7 @@ fn cylinder_profile_segment_with_angular_trims(
         || point_to_unit_line_distance(cylinder.axis_origin_mm, axis_origin, axis)
             > source_tolerance_mm
         || !cylinder.radius_mm.is_finite()
-        || cylinder.radius_mm <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm
+        || cylinder.radius_mm <= NUMERICAL_GEOMETRY_MM
     {
         return None;
     }
@@ -2557,7 +2552,7 @@ fn cone_profile_segment_with_angular_trims_inner(
             }
             CurveSupport::Circle(circle) => {
                 if !circle.radius_mm.is_finite()
-                    || circle.radius_mm <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm
+                    || circle.radius_mm <= NUMERICAL_GEOMETRY_MM
                     || !parallel(circle.normal, axis)
                     || point_to_unit_line_distance(circle.center_mm, axis_origin, axis)
                         > GEOM_TOL_MM
@@ -2595,8 +2590,7 @@ fn cone_profile_segment_with_angular_trims_inner(
                                     axis,
                                 ) > GEOM_TOL_MM
                                 || !cylinder.radius_mm.is_finite()
-                                || cylinder.radius_mm
-                                    <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm
+                                || cylinder.radius_mm <= NUMERICAL_GEOMETRY_MM
                             {
                                 return None;
                             }
@@ -3056,8 +3050,7 @@ fn plane_profile_segment_with_angular_trims(
             match &edge.support {
                 CurveSupport::Circle(circle) => {
                     if !circle.radius_mm.is_finite()
-                        || circle.radius_mm
-                            <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm
+                        || circle.radius_mm <= NUMERICAL_GEOMETRY_MM
                         || !parallel(circle.normal, axis)
                         || point_to_unit_line_distance(circle.center_mm, axis_origin, axis)
                             > GEOM_TOL_MM
