@@ -537,6 +537,27 @@ fn export_shell(shell: Option<&Shell>, output: Option<&Path>) -> Result<bool> {
     Ok(true)
 }
 
+fn failed_face_diagnostics(
+    refined: &monstertruck_modeling::mesh_recovery::RefinedHybridRecovery,
+) -> Vec<Value> {
+    use monstertruck_modeling::mesh_recovery::NativeFaceObstacle;
+    refined.recovery.native.regions.iter().filter(|r|r.faces.is_err()).map(|r| {
+        let obstacles=r.face_obstacles.iter().map(|o|match *o {
+            NativeFaceObstacle::PinchedVertex(vertex)=>json!({"pinched_vertex":vertex}),
+            NativeFaceObstacle::SharedEdge{trim,ordinal,endpoints_consistent,on_carrier}=>{
+                let contact=&refined.trims.trims[trim];
+                let edge=refined.recovery.native.trims[trim].as_ref().ok().and_then(|edges|edges.get(ordinal));
+                json!({"trim":trim,"ordinal":ordinal,"endpoints_consistent":endpoints_consistent,"on_carrier":on_carrier,
+                    "source_edges":contact.source_edges.iter().map(|edge|json!({"vertices":edge.vertices,"polygons":[Some(edge.interior_polygon),edge.exterior_polygon]})).collect::<Vec<_>>(),
+                    "geometry":format!("{:?}",contact.geometry),"native_curve":edge.map(|e|format!("{:?}",e.curve()))})
+            }
+        }).collect::<Vec<_>>();
+        json!({"region":r.region,"parent":refined.parent_by_region[r.region],"carrier":format!("{:?}",refined.partition.carriers[r.region]),
+            "supports":refined.partition.region_by_support.iter().enumerate().filter_map(|(id,&owner)|(owner==r.region).then_some(id)).collect::<Vec<_>>(),
+            "error":r.faces.as_ref().err().map(ToString::to_string),"obstacles":obstacles})
+    }).collect()
+}
+
 fn refined_report(
     refined: &monstertruck_modeling::mesh_recovery::RefinedHybridRecovery,
     shell: Option<&Shell>,
@@ -549,7 +570,7 @@ fn refined_report(
             "support":c.support,"parent_region":c.parent_region,"locus":match c.locus { monstertruck_modeling::mesh_recovery::PatchSupportLocus::Chord(edge)=>json!({"edge":edge}),monstertruck_modeling::mesh_recovery::PatchSupportLocus::Vertex(vertex)=>json!({"vertex":vertex}) },"distance_lower_witness":c.distance_lower_witness
         })).collect::<Vec<_>>(),
         "planar_simplification":planar_simplification,"patches":result.patches.len(),"coalesced_cells":result.patches.iter().map(|p|p.coalesced_cells).sum::<usize>(),"lifted_trims":result.lifted_trims.len(),
-        "failed_regions":result.native.regions.iter().filter(|r|r.faces.is_err()).map(|r|json!({"region":r.region,"error":r.faces.as_ref().err().map(ToString::to_string)})).collect::<Vec<_>>(),
+        "failed_regions":failed_face_diagnostics(refined),
         "failed_trims":result.native.trims.iter().filter(|r|r.is_err()).count(),
         "chart_cuts":pending_charts.len(),"pending_charts":pending_charts,
         "approximate_polygons":result.patches.iter().map(|p|p.polygons.len()).sum::<usize>(),

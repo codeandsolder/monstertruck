@@ -996,6 +996,7 @@ impl HybridInput<'_> {
             faces: Ok(faces),
             requires_chart_cut: false,
             chart_obstacles: Vec::new(),
+            face_obstacles: Vec::new(),
             chart_seams: 0,
         }));
         Ok(HybridPatchEvidence {
