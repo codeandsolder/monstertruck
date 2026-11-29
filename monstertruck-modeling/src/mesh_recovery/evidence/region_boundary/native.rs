@@ -602,6 +602,23 @@ impl FaceAssembly<'_> {
         obstacles
     }
 
+    fn check_boundary_pinches(
+        boundary: &super::RegionTrimLoops,
+        obstacles: &mut Vec<NativeFaceObstacle>,
+    ) -> Result<(), NativeTrimError> {
+        if boundary.pinched_vertices.is_empty() {
+            return Ok(());
+        }
+        obstacles.extend(
+            boundary
+                .pinched_vertices
+                .iter()
+                .copied()
+                .map(NativeFaceObstacle::PinchedVertex),
+        );
+        Err(NativeTrimError::InvalidBoundary)
+    }
+
     fn region(
         &self,
         region: &super::RegionTrimBoundary,
@@ -623,16 +640,7 @@ impl FaceAssembly<'_> {
                 .boundary
                 .as_ref()
                 .map_err(|_| NativeTrimError::InvalidBoundary)?;
-            if !boundary.pinched_vertices.is_empty() {
-                face_obstacles.extend(
-                    boundary
-                        .pinched_vertices
-                        .iter()
-                        .copied()
-                        .map(NativeFaceObstacle::PinchedVertex),
-                );
-                return Err(NativeTrimError::InvalidBoundary);
-            }
+            Self::check_boundary_pinches(boundary, &mut face_obstacles)?;
             let supports = self
                 .groups
                 .get(region.region)
