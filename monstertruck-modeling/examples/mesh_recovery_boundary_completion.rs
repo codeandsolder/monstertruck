@@ -13,6 +13,9 @@ use std::{
     path::PathBuf,
 };
 
+#[path = "common/candidate_recovery.rs"]
+mod candidate_recovery;
+
 fn main() -> Result<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     ensure!(
@@ -76,26 +79,14 @@ fn main() -> Result<()> {
             "observed_facet_deviation":e.observed_facet_deviation,"inferred_carrier_deviation":e.inferred_carrier_deviation,
             "remaining_boundary_edges":e.remaining_boundary_edges,"polygon_origins":provenance});
         if args.len() == 4 && e.remaining_boundary_edges == 0 {
-            match candidate.remaining_recovery_options(&options) {
-                Ok(remaining) => {
-                    row["remaining_budget"] = json!(remaining.analytic.source_chord_budget);
-                    match candidate.recover_native(&options, |_| {}) {
-                        Ok(native) => {
-                            row["native_faces"] = json!(native.shell.as_ref().map(|s| s.len()));
-                            if let Some(shell) = native.shell {
-                                let path = out.join(format!("candidate-{i}.shell.json"));
-                                serde_json::to_writer(
-                                    BufWriter::new(File::create_new(&path)?),
-                                    &shell.compress(),
-                                )?;
-                                row["native_shell"] = json!(path);
-                            }
-                        }
-                        Err(error) => row["native_error"] = json!(error.to_string()),
-                    }
-                }
-                Err(error) => row["native_error"] = json!(error.to_string()),
-            }
+            let remaining = candidate.remaining_recovery_options(&options)?;
+            let shell_path = out.join(format!("candidate-{i}.shell.json"));
+            candidate_recovery::recover_candidate(
+                &remaining,
+                |observe| candidate.recover_native(&options, observe),
+                &shell_path,
+                &mut row,
+            )?;
         }
         rows.push(row);
     }
