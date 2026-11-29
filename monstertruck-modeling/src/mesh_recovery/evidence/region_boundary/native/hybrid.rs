@@ -1157,6 +1157,7 @@ mod tests {
                     absolute_tolerance: 1.0e-8,
                     relative_tolerance: 1.0e-4,
                     max_interval_edges: 128,
+                    source_chord_budget: None,
                 },
             )?;
             let baseline =
@@ -1268,6 +1269,7 @@ mod tests {
                 absolute_tolerance: 0.01,
                 relative_tolerance: 1.0e-4,
                 max_interval_edges: 128,
+                source_chord_budget: None,
             },
         )?;
         let baseline =
@@ -1323,6 +1325,7 @@ mod tests {
                 absolute_tolerance: 1.0e-7,
                 relative_tolerance: 1.0e-5,
                 max_interval_edges: 100,
+                source_chord_budget: None,
             },
         )?;
         let strict = NativeTrimOptions {

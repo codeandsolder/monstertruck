@@ -128,7 +128,7 @@ impl RegionBoundaryIndex<'_> {
             trims,
             locations,
             limited_paths,
-        } = Self::shared_trim_table(partition, positions, options)?;
+        } = Self::shared_trim_table(partition, positions, &self.evidence.positions, options)?;
         let mut regions = Vec::new();
         for (region, supports) in groups
             .iter()
@@ -160,6 +160,7 @@ impl RegionBoundaryIndex<'_> {
     fn shared_trim_table(
         partition: &SurfaceRegionPartition,
         positions: &[crate::Point3],
+        source: &[crate::Point3],
         options: SharedTrimOptions,
     ) -> Result<TrimTable, RegionBoundaryError> {
         let mut trims = Vec::new();
@@ -177,7 +178,7 @@ impl RegionBoundaryIndex<'_> {
                         .ok_or(RegionBoundaryError::InvalidPartition)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let segmentation = path.segment_analytic_trims(positions, &sides, options);
+            let segmentation = path.segment_analytic_trims(positions, source, &sides, options);
             let pieces = if let Some(segmentation) = segmentation {
                 limited_paths += usize::from(segmentation.limited);
                 segmentation.pieces
@@ -347,6 +348,7 @@ mod tests {
             absolute_tolerance: 1.0e-8,
             relative_tolerance: 1.0e-4,
             max_interval_edges: 128,
+            source_chord_budget: None,
         }
     }
 

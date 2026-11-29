@@ -1531,6 +1531,7 @@ mod tests {
             absolute_tolerance: 1.0e-8,
             relative_tolerance: 1.0e-4,
             max_interval_edges: 128,
+            source_chord_budget: None,
         }
     }
     fn native_options() -> NativeTrimOptions {
