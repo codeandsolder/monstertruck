@@ -7,10 +7,10 @@
 
 use super::super::patch_lift::{junction_roundoff, lift_native_source_edge};
 use super::{
-    NativeChartObstacle, NativeRegionFace, NativeTrimError, NativeTrimGraph, NativeTrimOptions,
-    RegionAssembly, RegionAssemblyInput, RevolutionCrossing, SectionBranch, SharedTrimGeometry,
-    SharedTrimGraph, SurfaceCarrier, SurfaceRegionPartition, TrimInterval, build_trim,
-    geometry_constraints, junction_candidates, trim_intervals,
+    NativeChartObstacle, NativeRegionFace, NativeSourceLocus, NativeTrimError, NativeTrimGraph,
+    NativeTrimOptions, RegionAssembly, RegionAssemblyInput, RevolutionCrossing, SectionBranch,
+    SharedTrimGeometry, SharedTrimGraph, SurfaceCarrier, SurfaceRegionPartition, TrimInterval,
+    build_trim, geometry_constraints, junction_candidates, trim_intervals,
 };
 use crate::{
     Edge, Face, InnerSpace, Point3, Shell, Vertex, builder,
@@ -774,7 +774,19 @@ impl HybridInput<'_> {
         for (id, trim) in plan.graph.trims.iter().enumerate() {
             match plan.policy[id] {
                 TrimPolicy::Retained => {
-                    trims.push(build_trim(trim, &plan.intervals[id], vertices, self.strict));
+                    trims.push(build_trim(
+                        trim,
+                        &plan.intervals[id],
+                        vertices,
+                        self.strict,
+                        plan.graph
+                            .source_chord_budget
+                            .map(|budget| NativeSourceLocus {
+                                source: &self.evidence.positions,
+                                fitted: self.positions,
+                                budget,
+                            }),
+                    ));
                 }
                 TrimPolicy::Lifted(carrier) => {
                     let mut edges = Vec::with_capacity(trim.source_edges.len());
@@ -1209,6 +1221,7 @@ mod tests {
             .collect::<Vec<_>>();
         let plan = HybridPlan {
             graph: SharedTrimGraph {
+                source_chord_budget: None,
                 trims: vec![crate::mesh_recovery::SharedAnalyticTrim {
                     contact_path: 0,
                     regions: (0, Some(1)),

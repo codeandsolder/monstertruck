@@ -51,6 +51,8 @@ pub struct RegionTrimBoundary {
 /// Topological trim graph before geometric vertex reconciliation and charts.
 #[derive(Clone, Debug)]
 pub struct SharedTrimGraph {
+    /// Original finite source-path deviation allowance, if supplied.
+    pub source_chord_budget: Option<f64>,
     /// Every regular inter-region or open boundary source edge belongs to
     /// exactly one entry, even if analytic fitting was unsuccessful.
     pub trims: Vec<SharedAnalyticTrim>,
@@ -150,6 +152,7 @@ impl RegionBoundaryIndex<'_> {
         }
         validate_uses(&trims, &regions)?;
         Ok(SharedTrimGraph {
+            source_chord_budget: options.source_chord_budget,
             trims,
             regions,
             ambiguous_edges: partition.contacts.ambiguous_edges.clone(),
