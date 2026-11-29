@@ -2,8 +2,8 @@
 use anyhow::{Context, Result, ensure};
 use monstertruck_mesh::obj;
 use monstertruck_modeling::mesh_recovery::{
-    AnalyticRecoveryOptions, AperturePolygonOrigin, NativeRecoveryOptions,
-    collapsed_aperture_candidates,
+    AnalyticRecoveryOptions, AperturePolygonOrigin, NativeHybridOptions, NativeRecoveryOptions,
+    SurfaceRegionBudget, collapsed_aperture_candidates,
 };
 use serde_json::json;
 use std::{
@@ -11,6 +11,19 @@ use std::{
     io::{BufReader, BufWriter},
     path::PathBuf,
 };
+
+#[path = "common/candidate_recovery.rs"]
+mod candidate_recovery;
+
+fn read_positive_usize(arg: Option<std::ffi::OsString>) -> Result<usize> {
+    let value = arg
+        .context("expected positive work limit")?
+        .to_str()
+        .context("non-UTF8 work limit")?
+        .parse::<usize>()?;
+    ensure!(value > 0, "work limits must be positive");
+    Ok(value)
+}
 
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
@@ -22,15 +35,32 @@ fn main() -> Result<()> {
         .map_err(|_| anyhow::anyhow!("invalid budget"))?
         .parse::<f64>()?;
     let out = PathBuf::from(args.next().context("output directory")?);
-    let recover = match args.next() {
-        None => false,
-        Some(flag) if flag == "--recover" => true,
+    let options = match args.next() {
+        None => None,
+        Some(flag) if flag == "--recover" => Some(None),
+        Some(flag) if flag == "--recover-hybrid" => Some(Some(NativeHybridOptions {
+            budget: SurfaceRegionBudget {
+                vertex: budget,
+                chord: budget,
+            },
+            max_released_polygons: read_positive_usize(args.next())?,
+            max_states_per_component: read_positive_usize(args.next())?,
+            max_trials_per_component: read_positive_usize(args.next())?,
+            simplify_planar_fans: true,
+        })),
         Some(_) => anyhow::bail!("unknown option"),
     };
     ensure!(
         args.next().is_none(),
-        "usage: mesh_recovery_aperture_candidates input.obj budget output_directory [--recover]"
+        "usage: mesh_recovery_aperture_candidates input.obj budget output_directory [--recover | --recover-hybrid MAX_POLYGONS MAX_STATES MAX_TRIALS]"
     );
+    let options = options.map(|hybrid| NativeRecoveryOptions {
+        analytic: AnalyticRecoveryOptions {
+            source_chord_budget: Some(budget),
+            ..Default::default()
+        },
+        hybrid,
+    });
     let mesh = obj::read(BufReader::new(File::open(&source)?))?;
     let candidates = collapsed_aperture_candidates(&mesh, budget)?;
     fs::create_dir_all(&out)?;
@@ -51,29 +81,15 @@ fn main() -> Result<()> {
         let mut report = json!({"path":path,"depth":e.depth,"deviation_upper_bound":e.deviation_upper_bound,
             "cap_polygons":e.cap_polygons,"wall_polygons":e.wall_polygons,"floor_polygons":e.floor_polygons,
             "floor_ring":e.floor_ring,"contact_edges":e.contact_edges,"polygon_origins":provenance});
-        if recover {
-            let options = NativeRecoveryOptions {
-                analytic: AnalyticRecoveryOptions {
-                    source_chord_budget: Some(budget),
-                    ..Default::default()
-                },
-                hybrid: None,
-            };
-            let remaining = candidate.remaining_recovery_options(&options)?;
-            report["remaining_chord_budget"] = json!(remaining.analytic.source_chord_budget);
-            let start = std::time::Instant::now();
-            let native = candidate.recover_native(&options, |_| {})?;
-            report["native_seconds"] = json!(start.elapsed().as_secs_f64());
-            report["native_faces"] = json!(native.shell.as_ref().map(|s| s.len()));
-            report["native_components"] = json!(native.component_count);
-            if let Some(shell) = native.shell {
-                let shell_path = out.join(format!("candidate-{i}.shell.json"));
-                serde_json::to_writer(
-                    BufWriter::new(File::create_new(&shell_path)?),
-                    &shell.compress(),
-                )?;
-                report["native_shell"] = json!(shell_path);
-            }
+        if let Some(options) = &options {
+            let shell_path = out.join(format!("candidate-{i}.shell.json"));
+            let remaining = candidate.remaining_recovery_options(options)?;
+            candidate_recovery::recover_candidate(
+                &remaining,
+                |observe| candidate.recover_native(options, observe),
+                &shell_path,
+                &mut report,
+            )?;
         }
         reports.push(report);
     }

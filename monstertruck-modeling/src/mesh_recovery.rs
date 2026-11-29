@@ -37,7 +37,13 @@ impl Default for PlanarRecoveryOptions {
 }
 
 mod analytic;
+mod candidate_mesh;
 mod carrier_identity;
+mod source_boundary_completion;
+pub use source_boundary_completion::{
+    BoundaryCompletionCandidate, BoundaryCompletionEvidence, BoundaryCompletionOptions,
+    BoundaryCompletionReport, BoundaryPolygonOrigin, source_boundary_completion_candidates,
+};
 mod collapsed_aperture;
 pub use collapsed_aperture::{
     AperturePolygonOrigin, CollapsedApertureCandidate, CollapsedApertureEvidence,
@@ -72,8 +78,14 @@ mod through_hole;
 pub use cylinder::{CylinderRecoveryOptions, RecoveredCylinder, recover_cylindrical_solid};
 pub use through_hole::{RecoveredCylindricalThroughHole, recover_cylindrical_through_hole};
 mod evidence;
+mod faceted_compression;
+mod interval;
 mod planar_domain;
 mod planar_predicates;
+mod planar_triangulation;
+pub use faceted_compression::{
+    FacetedCompression, FacetedCompressionOptions, compress_faceted_shell,
+};
 pub use planar_domain::{PlanarDomainCertificate, certify_projected_planar_domain};
 mod planar_fans;
 pub use planar_fans::{PlanarFanOptions, PlanarFanSimplification, simplify_planar_fan_shell};
@@ -92,9 +104,9 @@ pub use evidence::{
     HybridRefinementOptions, HybridRefinementSeed, HybridSupportSearchOptions,
     HybridSupportSearchRecovery, LiftedRegionPatch, LiftedSourceChord, MeridianGraphOptions,
     MeridianStation, MeridianStationGraph, MeridianTransition, MeshEvidence, NativeChartObstacle,
-    NativeRegionFace, NativeTrimError, NativeTrimGraph, NativeTrimOptions, OrientedTrim,
-    ParallelBundle, ParallelPlacement, PatchSupportConflict, PatchSupportLocus, PlanarSupport,
-    PlanarTrimCrossing, ReconciledPartition, ReconciledPlane, ReconciliationOptions,
+    NativeFaceObstacle, NativeRegionFace, NativeTrimError, NativeTrimGraph, NativeTrimOptions,
+    OrientedTrim, ParallelBundle, ParallelPlacement, PatchSupportConflict, PatchSupportLocus,
+    PlanarSupport, PlanarTrimCrossing, ReconciledPartition, ReconciledPlane, ReconciliationOptions,
     RefinedHybridRecovery, RegionBoundary, RegionBoundaryEdge, RegionBoundaryError,
     RegionBoundaryGap, RegionBoundaryIndex, RegionContactGraph, RegionContactPath,
     RegionPatchError, RegionPatchOptions, RegionTrimBoundary, RegionTrimLoops,

@@ -1,5 +1,5 @@
 //! Whole-domain angular coverage of positive-weight rational circular curves.
-use super::{CurveIncidence, certify_nurbs_curve_on_support};
+use super::certify_nurbs_curve_on_support;
 use crate::{
     analytic_bezier_partition::proof_bezier_spans, analytic_carrier::AnalyticSupport, prelude::*,
 };
@@ -34,7 +34,7 @@ impl CircularArcFrame {
             || !radius.is_finite()
             || !tolerance.is_finite()
             || tolerance <= 0.0
-            || radius <= tolerance
+            || radius <= 0.0
         {
             return None;
         }
@@ -43,11 +43,7 @@ impl CircularArcFrame {
         let axial = offset.dot(normal);
         let radial = offset - normal * axial;
         let length = radial.magnitude();
-        if !length.is_finite()
-            || length <= 0.0
-            || axial.abs() > tolerance
-            || (length - radius).abs() > tolerance
-        {
+        if !length.is_finite() || length <= 0.0 || axial.hypot(length - radius) > tolerance {
             return None;
         }
         let x = radial / length;
@@ -130,6 +126,9 @@ pub struct CircularArcCoverage {
     pub sweep_rad: f64,
     /// Whether the authored parameter increases the frame angle.
     pub forward: bool,
+    /// Maximum spatial distance to the associated carrier at the same
+    /// angular coordinate. For a cylinder, axial height is unchanged.
+    pub max_deviation_mm: f64,
 }
 
 /// Prove every rational span lies on the supplied circle and traverses one
@@ -143,16 +142,19 @@ pub fn certify_circular_arc_coverage(
         origin: frame.center,
         normal: frame.normal,
     };
-    let sphere = AnalyticSupport::Sphere {
-        center: frame.center,
+    let cylinder = AnalyticSupport::Cylinder {
+        origin: frame.center,
+        axis: frame.normal,
         radius: frame.radius,
     };
-    if [plane, sphere].into_iter().any(|support| {
-        certify_nurbs_curve_on_support(rational, support, frame.tolerance) != CurveIncidence::Proven
-    }) {
+    let axial = certify_nurbs_curve_on_support(rational, plane, frame.tolerance).deviation_mm()?;
+    let radial =
+        certify_nurbs_curve_on_support(rational, cylinder, frame.tolerance).deviation_mm()?;
+    let max_deviation_mm = axial.hypot(radial);
+    if max_deviation_mm > frame.tolerance {
         return None;
     }
-    angular_coverage(rational, frame)
+    angular_coverage(rational, frame, max_deviation_mm)
 }
 
 /// Prove continuous, single-turn angular coverage on a cylinder.
@@ -171,19 +173,23 @@ pub fn certify_cylindrical_arc_coverage(
         axis: frame.normal,
         radius: frame.radius,
     };
-    if certify_nurbs_curve_on_support(rational, cylinder, frame.tolerance) != CurveIncidence::Proven
-    {
-        return None;
-    }
-    angular_coverage(rational, frame)
+    let max_deviation_mm =
+        certify_nurbs_curve_on_support(rational, cylinder, frame.tolerance).deviation_mm()?;
+    angular_coverage(rational, frame, max_deviation_mm)
 }
 
 fn angular_coverage(
     rational: &NurbsCurve<Vector4>,
     frame: CircularArcFrame,
+    max_deviation_mm: f64,
 ) -> Option<CircularArcCoverage> {
     let spans = proof_bezier_spans(rational.non_rationalized())?;
-    let tolerance = frame.angle_tolerance();
+    // Coverage and winding are topological facts, even if the entire
+    // circle fits inside the positional allowance. Do not turn the
+    // physical error budget into permission for angular backtracking.
+    let tolerance = frame
+        .angle_tolerance()
+        .min(monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES.analytic_curve_axis_unit);
     let mut total: f64 = 0.0;
     let mut first = None;
     let mut last = None;
@@ -217,6 +223,7 @@ fn angular_coverage(
         start_rad: from,
         sweep_rad: total.abs(),
         forward: total > 0.0,
+        max_deviation_mm,
     })
 }
 
@@ -271,7 +278,7 @@ pub fn propose_circle(curve: &BsplineCurve<Vector4>, tolerance: f64) -> Option<C
         (v.cross(normal) * u.magnitude2() + normal.cross(u) * v.magnitude2()) / denominator;
     let center = first + displacement;
     let radius = displacement.magnitude();
-    (radius.is_finite() && radius > tolerance).then_some(CircleProposal {
+    (radius.is_finite() && radius > 0.0).then_some(CircleProposal {
         center,
         normal: normal.normalize(),
         radius,

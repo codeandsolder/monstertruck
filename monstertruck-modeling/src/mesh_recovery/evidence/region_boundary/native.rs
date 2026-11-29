@@ -11,7 +11,7 @@ use super::{
     trim::SectionBranch,
 };
 use crate::{
-    Curve, Edge, Face, InnerSpace, Invertible, Line, Matrix4, ParametricSurface,
+    Curve, Edge, Face, IncludeCurve, InnerSpace, Invertible, Line, Matrix4, ParametricSurface,
     ParametricSurface3D, Plane, Point3, Processor, RevolutionSurface, Sphere, Surface,
     ToSameGeometry, Torus, TrimmedCurve, UnitCircle, Vector3, Vertex, Wire, builder,
 };
@@ -23,6 +23,7 @@ use std::{
 mod band;
 mod hybrid;
 mod planar_repair;
+mod sphere_chart;
 pub use hybrid::{
     HybridConnectorOptions, HybridConnectorRecovery, HybridConnectorRelease, HybridCrossingWitness,
     HybridPatchEvidence, HybridPlanarSimplification, HybridPolygonFaces, HybridRecovery,
@@ -113,6 +114,24 @@ impl NativeChartObstacle {
     }
 }
 
+/// Local witness for a native face construction failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeFaceObstacle {
+    /// Multiple selected source sectors meet at this original vertex.
+    PinchedVertex(usize),
+    /// A shared native interval fails endpoint or carrier consistency.
+    SharedEdge {
+        /// Shared trim identifier in this native graph.
+        trim: usize,
+        /// Native edge ordinal within the trim.
+        ordinal: usize,
+        /// Whether its geometric endpoints agree with its topological vertices.
+        endpoints_consistent: bool,
+        /// Whether the native surface includes the actual edge curve.
+        on_carrier: bool,
+    },
+}
+
 /// One native candidate with original region identity and periodic-domain evidence.
 #[derive(Debug)]
 pub struct NativeRegionFace {
@@ -125,6 +144,8 @@ pub struct NativeRegionFace {
     pub requires_chart_cut: bool,
     /// Localized proof obstacles from the attempted chart decomposition.
     pub chart_obstacles: Vec<NativeChartObstacle>,
+    /// Local source/edge witnesses for unsuccessful face construction.
+    pub face_obstacles: Vec<NativeFaceObstacle>,
     /// Number of applied internal chart seam sequences.
     pub chart_seams: usize,
 }
@@ -370,6 +391,44 @@ impl RegionAssemblyInput<'_> {
         crossings.into_iter().collect()
     }
 
+    fn chart_carriers(
+        &self,
+        trims: &[Result<Vec<Edge>, NativeTrimError>],
+        groups: &[Vec<usize>],
+    ) -> Vec<Option<SurfaceCarrier>> {
+        // Select chart axes before modifying any shared trim. Face assembly
+        // must use exactly the chart that planned the native seam cuts.
+        self.graph
+            .regions
+            .iter()
+            .map(|region| {
+                if self.approximated.contains(&region.region) {
+                    return None;
+                }
+                let carrier = self
+                    .partition
+                    .carriers
+                    .get(region.region)
+                    .copied()
+                    .flatten()?;
+                let supports = groups.get(region.region)?;
+                let boundary = region.boundary.as_ref().ok()?;
+                Some(chart_carrier(
+                    carrier,
+                    boundary,
+                    ChartTrimEvidence {
+                        graph: self.graph,
+                        native: trims,
+                    },
+                    self.evidence,
+                    supports,
+                    self.positions,
+                    self.options,
+                ))
+            })
+            .collect()
+    }
+
     fn assemble(
         &self,
         trims: &mut [Result<Vec<Edge>, NativeTrimError>],
@@ -382,36 +441,21 @@ impl RegionAssemblyInput<'_> {
                 .push(id);
         }
         let revolution_crossings = self.reject_revolution_crossings(trims);
+        let carriers = self.chart_carriers(trims, &groups);
         let plans = self
             .graph
             .regions
             .iter()
-            .map(|region| {
+            .zip(&carriers)
+            .map(|(region, carrier)| {
                 let mut obstacles = Vec::new();
                 let plan = (|| {
                     if self.approximated.contains(&region.region) {
                         return None;
                     }
-                    let carrier = self
-                        .partition
-                        .carriers
-                        .get(region.region)
-                        .copied()
-                        .flatten()?;
+                    let carrier = (*carrier)?;
                     let supports = groups.get(region.region)?;
                     let boundary = region.boundary.as_ref().ok()?;
-                    let carrier = chart_carrier(
-                        carrier,
-                        boundary,
-                        ChartTrimEvidence {
-                            graph: self.graph,
-                            lifted_deviations: self.lifted_deviations,
-                        },
-                        self.evidence,
-                        supports,
-                        self.positions,
-                        self.options,
-                    );
                     let (surface, outward) = native_surface(
                         carrier,
                         self.evidence,
@@ -441,11 +485,8 @@ impl RegionAssemblyInput<'_> {
             .collect::<Vec<_>>();
         let assembly = FaceAssembly {
             evidence: self.evidence,
-            partition: self.partition,
-            chart: ChartTrimEvidence {
-                graph: self.graph,
-                lifted_deviations: self.lifted_deviations,
-            },
+            graph: self.graph,
+            lifted_deviations: self.lifted_deviations,
             positions: self.positions,
             options: self.options,
             trims,
@@ -456,8 +497,11 @@ impl RegionAssemblyInput<'_> {
             .regions
             .iter()
             .zip(plans)
-            .filter(|(region, _)| !self.approximated.contains(&region.region))
-            .map(|(region, (plan, obstacles))| assembly.region(region, plan.as_ref(), obstacles))
+            .zip(carriers)
+            .filter(|((region, _), _)| !self.approximated.contains(&region.region))
+            .map(|((region, (plan, obstacles)), carrier)| {
+                assembly.region(region, carrier, plan.as_ref(), obstacles)
+            })
             .collect();
         Ok(RegionAssembly {
             regions,
@@ -466,16 +510,10 @@ impl RegionAssemblyInput<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
-struct ChartTrimEvidence<'a> {
-    graph: &'a SharedTrimGraph,
-    lifted_deviations: &'a [Option<f64>],
-}
-
 struct FaceAssembly<'a> {
     evidence: &'a MeshEvidence,
-    partition: &'a SurfaceRegionPartition,
-    chart: ChartTrimEvidence<'a>,
+    graph: &'a SharedTrimGraph,
+    lifted_deviations: &'a [Option<f64>],
     positions: &'a [Point3],
     options: NativeTrimOptions,
     trims: &'a [Result<Vec<Edge>, NativeTrimError>],
@@ -502,7 +540,6 @@ impl FaceAssembly<'_> {
             let mut source = Vec::new();
             for reference in cycle {
                 let trim = self
-                    .chart
                     .graph
                     .trims
                     .get(reference.trim)
@@ -548,42 +585,78 @@ impl FaceAssembly<'_> {
         })
     }
 
+    // A band may fail on an internal seam rather than a shared trim. In
+    // that case this list is empty; it is not a proof of valid geometry.
+    fn inconsistent_shared_edges(
+        &self,
+        boundary: &super::RegionTrimLoops,
+        surface: &Surface,
+    ) -> Vec<NativeFaceObstacle> {
+        let ids = boundary
+            .loops
+            .iter()
+            .flatten()
+            .map(|reference| reference.trim)
+            .collect::<BTreeSet<_>>();
+        let mut obstacles = Vec::new();
+        for trim in ids {
+            let Some(edges) = self.trims.get(trim).and_then(|edges| edges.as_ref().ok()) else {
+                continue;
+            };
+            for (ordinal, edge) in edges.iter().enumerate() {
+                let endpoints_consistent = edge.is_geometric_consistent();
+                let on_carrier = surface.include(&edge.curve());
+                if !endpoints_consistent || !on_carrier {
+                    obstacles.push(NativeFaceObstacle::SharedEdge {
+                        trim,
+                        ordinal,
+                        endpoints_consistent,
+                        on_carrier,
+                    });
+                }
+            }
+        }
+        obstacles
+    }
+
+    fn check_boundary_pinches(
+        boundary: &super::RegionTrimLoops,
+        obstacles: &mut Vec<NativeFaceObstacle>,
+    ) -> Result<(), NativeTrimError> {
+        if boundary.pinched_vertices.is_empty() {
+            return Ok(());
+        }
+        obstacles.extend(
+            boundary
+                .pinched_vertices
+                .iter()
+                .copied()
+                .map(NativeFaceObstacle::PinchedVertex),
+        );
+        Err(NativeTrimError::InvalidBoundary)
+    }
+
     fn region(
         &self,
         region: &super::RegionTrimBoundary,
+        carrier: Option<SurfaceCarrier>,
         plan: Option<&band::BandPlan>,
         chart_obstacles: Vec<NativeChartObstacle>,
     ) -> NativeRegionFace {
         let mut requires_chart_cut = false;
         let mut chart_seams = 0;
+        let mut face_obstacles = Vec::new();
         let faces = (|| {
-            let carrier = self
-                .partition
-                .carriers
-                .get(region.region)
-                .copied()
-                .flatten()
-                .ok_or(NativeTrimError::InvalidSource)?;
             let boundary = region
                 .boundary
                 .as_ref()
                 .map_err(|_| NativeTrimError::InvalidBoundary)?;
-            if !boundary.pinched_vertices.is_empty() {
-                return Err(NativeTrimError::InvalidBoundary);
-            }
+            let carrier = carrier.ok_or(NativeTrimError::InvalidSource)?;
+            Self::check_boundary_pinches(boundary, &mut face_obstacles)?;
             let supports = self
                 .groups
                 .get(region.region)
                 .ok_or(NativeTrimError::InvalidSource)?;
-            let carrier = chart_carrier(
-                carrier,
-                boundary,
-                self.chart,
-                self.evidence,
-                supports,
-                self.positions,
-                self.options,
-            );
             let (surface, outward) = native_surface(
                 carrier,
                 self.evidence,
@@ -599,8 +672,8 @@ impl FaceAssembly<'_> {
                     evidence: self.evidence,
                     supports,
                     positions: self.positions,
-                    graph: self.chart.graph,
-                    lifted_deviations: self.chart.lifted_deviations,
+                    graph: self.graph,
+                    lifted_deviations: self.lifted_deviations,
                     options: self.options,
                 })
                 .closed_torus()
@@ -615,7 +688,11 @@ impl FaceAssembly<'_> {
             } = self.region_wires(boundary, carrier, outward)?;
             requires_chart_cut |= unresolved_chart;
             if let Some(plan) = plan {
-                let faces = plan.faces(&wires, &surface)?;
+                let faces = plan.faces(&wires, &surface).inspect_err(|&error| {
+                    if error == NativeTrimError::FaceGeometry {
+                        face_obstacles = self.inconsistent_shared_edges(boundary, &surface);
+                    }
+                })?;
                 requires_chart_cut = false;
                 chart_seams = 2;
                 return Ok(faces);
@@ -632,6 +709,7 @@ impl FaceAssembly<'_> {
             }
             let face = Face::new(wires, surface).map_err(|_| NativeTrimError::FaceTopology)?;
             if !face.is_geometric_consistent() {
+                face_obstacles = self.inconsistent_shared_edges(boundary, &face.surface());
                 return Err(NativeTrimError::FaceGeometry);
             }
             Ok(vec![face])
@@ -645,6 +723,7 @@ impl FaceAssembly<'_> {
             } else {
                 Vec::new()
             },
+            face_obstacles,
             chart_seams,
         }
     }
@@ -1116,6 +1195,12 @@ fn native_circle_edge(
     Edge::new(front, back, curve).map_err(|_| NativeTrimError::EdgeGeometry)
 }
 
+#[derive(Clone, Copy)]
+struct ChartTrimEvidence<'a> {
+    graph: &'a SharedTrimGraph,
+    native: &'a [Result<Vec<Edge>, NativeTrimError>],
+}
+
 // A sphere has no intrinsic axis. Align with a complete circular rim
 // only for the cap planner; a general circular arc does not define a
 // suitable chart axis for the rest of a patch.
@@ -1142,14 +1227,14 @@ fn chart_carrier(
     }
     let Some(axis) =
         circular_rim_axis(axial_center, boundary, chart.graph, options).or_else(|| {
-            compact_sphere_axis(
+            sphere_chart::compact_axis(
                 axial_center,
                 boundary,
-                chart,
+                chart.native,
                 evidence,
                 supports,
                 points,
-                options,
+                options.intersection_tolerance,
             )
         })
     else {
@@ -1192,77 +1277,6 @@ fn circular_rim_axis(
             .mul_add(first.normal.dot(circle.normal).signum(), sweep);
     }
     ((sweep.abs() - TAU).abs() <= options.angular_resolution).then_some(first.normal)
-}
-
-// A source patch contained in an open hemisphere admits a regular
-// longitude/latitude chart with both poles in the separating great circle.
-// Use the same halfspace for source facets AND the continuous trim arcs;
-// a collection of vertices alone is not sufficient to certify the chart.
-fn compact_sphere_axis(
-    center: Point3,
-    boundary: &super::RegionTrimLoops,
-    chart: ChartTrimEvidence<'_>,
-    evidence: &MeshEvidence,
-    supports: &[usize],
-    points: &[Point3],
-    options: NativeTrimOptions,
-) -> Option<Vector3> {
-    let mut vertices = std::collections::BTreeSet::new();
-    for &support in supports {
-        for &polygon in &evidence.planar_supports.get(support)?.source_face_indices {
-            vertices.extend(evidence.source_polygon_vertices(polygon)?.iter().copied());
-        }
-    }
-    let mut direction = Vector3::new(0.0, 0.0, 0.0);
-    for &id in &vertices {
-        direction += *points.get(id)? - center;
-    }
-    if !direction.magnitude2().is_finite() || direction.magnitude2() == 0.0 {
-        return None;
-    }
-    direction = direction.normalize();
-    let margin = options.max_vertex_displacement + options.intersection_tolerance;
-    if vertices
-        .iter()
-        .any(|&id| (points[id] - center).dot(direction) <= margin)
-    {
-        return None;
-    }
-    // Every source facet lies in this convex halfspace. For a minor circle
-    // arc the distance from its projected chord is at most its sagitta.
-    // Add the original endpoint projection errors and junction movement.
-    for reference in boundary.loops.iter().flatten() {
-        let trim = chart.graph.trims.get(reference.trim)?;
-        let deviation = match trim.geometry {
-            SharedTrimGeometry::Line(line) => line.max_vertex_offset,
-            SharedTrimGeometry::Circle(circle) => {
-                let sagitta = circle.radius * (1.0 - (circle.max_step_radians * 0.5).cos());
-                sagitta
-                    + circle
-                        .max_plane_residual
-                        .hypot(circle.max_vertex_radial_residual)
-            }
-            SharedTrimGeometry::Conic(_)
-            | SharedTrimGeometry::ToroidalSection(_)
-            | SharedTrimGeometry::LinearSection(_) => return None,
-            SharedTrimGeometry::Unresolved => {
-                *chart.lifted_deviations.get(reference.trim)?.as_ref()?
-            }
-        };
-        if trim
-            .source_edges
-            .iter()
-            .flat_map(|edge| edge.vertices)
-            .any(|id| {
-                points
-                    .get(id)
-                    .is_none_or(|&point| (point - center).dot(direction) <= deviation + margin)
-            })
-        {
-            return None;
-        }
-    }
-    Some(normal_basis(direction).0)
 }
 
 fn native_surface(
@@ -2487,24 +2501,50 @@ mod tests {
             radial_center: 0.0,
             profile_radius: 1.0,
         };
-        let native = native_for_carrier(&evidence, &supports, carrier, 0.1)?;
-        assert_eq!(native.regions.len(), 4);
-        assert!(
-            native
-                .regions
-                .iter()
-                .all(|r| !r.requires_chart_cut && r.chart_seams == 0)
-        );
-        let mut shell = crate::Shell::new();
-        for region in native.regions {
-            shell.extend(region.faces?);
+        let index = RegionBoundaryIndex::new(&evidence)?;
+        let proposal = index
+            .measure_surface_region(
+                &supports,
+                carrier,
+                SurfaceRegionBudget {
+                    vertex: 1.0e-8,
+                    chord: 0.1,
+                },
+            )
+            .ok_or("carrier proposal")?;
+        let partition = index.select_surface_partition(&[proposal], &evidence, 100)?;
+        let trims = index.assemble_shared_trims(&partition, &evidence.positions, trim_options())?;
+        // The larger allowance exceeds the radius of the largest common
+        // open-hemisphere certificate of these octant vertices. It is an
+        // authorization, not evidence that the actual trims have moved.
+        for displacement in [1.0e-8, 0.8] {
+            let native = index.construct_native_trims(
+                &partition,
+                &trims,
+                &evidence.positions,
+                NativeTrimOptions {
+                    max_vertex_displacement: displacement,
+                    ..native_options()
+                },
+            )?;
+            assert_eq!(native.regions.len(), 4);
+            assert!(
+                native
+                    .regions
+                    .iter()
+                    .all(|r| !r.requires_chart_cut && r.chart_seams == 0)
+            );
+            let mut shell = crate::Shell::new();
+            for region in native.regions {
+                shell.extend(region.faces?);
+            }
+            assert_eq!(shell.len(), 4);
+            assert_eq!(
+                shell.shell_condition(),
+                monstertruck_topology::shell::ShellCondition::Closed
+            );
+            assert!(shell.is_geometric_consistent());
         }
-        assert_eq!(shell.len(), 4);
-        assert_eq!(
-            shell.shell_condition(),
-            monstertruck_topology::shell::ShellCondition::Closed
-        );
-        assert!(shell.is_geometric_consistent());
         Ok(())
     }
 

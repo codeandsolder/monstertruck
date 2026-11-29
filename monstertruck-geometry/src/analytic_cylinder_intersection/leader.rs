@@ -202,6 +202,79 @@ impl CylinderIntersectionArc {
         })
     }
 
+    /// Bound the spatial separation at equal normalized angular fractions
+    /// of two independently separated analytic branches. Unlike comparing
+    /// carrier radii, this incorporates the conditioned transverse root
+    /// and the complete directed interval. Matching polynomial Hermite
+    /// controls on a common partition bounds the pointwise difference by
+    /// their convex hull plus both complete-domain approximation errors.
+    /// The caller can therefore use the result in a physical error budget.
+    #[must_use = "the measured correspondence bound is required for admission"]
+    pub fn bound_correspondence(self, other: Self, tolerance: f64) -> Option<f64> {
+        const MAX_SEGMENTS: u32 = 8192;
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return None;
+        }
+        if self == other {
+            return Some(0.0);
+        }
+        if tolerance == 0.0 {
+            return None;
+        }
+        let mut target = tolerance * 0.25;
+        loop {
+            let pair = [HermiteOrder::Cubic, HermiteOrder::Quintic]
+                .into_iter()
+                .filter_map(|order| {
+                    let mut a = self.leader_plan(order, target, MAX_SEGMENTS)?;
+                    let mut b = other.leader_plan(order, target, MAX_SEGMENTS)?;
+                    let count = a.segments.max(b.segments);
+                    // The remainder and arithmetic envelope decrease
+                    // monotonically with the interval width.
+                    a.segments = count;
+                    b.segments = count;
+                    Some((a, b))
+                })
+                .min_by_key(|(a, _)| a.control_count())?;
+            let a = self.build_leader(pair.0)?;
+            let b = other.build_leader(pair.1)?;
+            let points = a
+                .curve
+                .control_points()
+                .iter()
+                .zip(b.curve.control_points());
+            let mut hull = 0.0_f64;
+            let mut witness = 0.0_f64;
+            let mut scale = 0.0_f64;
+            for (index, (&p, &q)) in points.enumerate() {
+                let distance = (p - q).magnitude();
+                if !distance.is_finite() {
+                    return None;
+                }
+                hull = hull.max(distance);
+                if index.is_multiple_of(pair.0.order.degree()) {
+                    witness = witness.max(distance);
+                }
+                scale = scale
+                    .max(p.to_vec().magnitude())
+                    .max(q.to_vec().magnitude());
+            }
+            let error = 64.0_f64.mul_add(f64::EPSILON * scale, a.maximum_error + b.maximum_error);
+            let bound = hull + error;
+            if bound.is_finite() && bound <= tolerance {
+                return Some(bound);
+            }
+            if witness - error > tolerance || target <= error * f64::EPSILON {
+                return None;
+            }
+            let next = target * 0.5;
+            if next <= 0.0 || next >= target {
+                return None;
+            }
+            target = next;
+        }
+    }
+
     /// Construct the smallest certified cubic or quintic Hermite leader
     /// on the normalized parameter interval [0,1].
     ///
@@ -229,6 +302,45 @@ mod tests {
     use super::*;
     use crate::analytic_cylinder_intersection::{CylinderCarrier, IntersectionBranch};
     use std::f64::consts::PI;
+
+    #[test]
+    fn correspondence_includes_root_conditioning() {
+        let cylinder =
+            |center, axis, radius| CylinderCarrier::new(center, axis, radius).expect("carrier");
+        let primary = cylinder(Point3::origin(), Vector3::unit_z(), 1.0);
+        let reference = Point3::new(0.0, 1.0, 0.0);
+        let arc = |radius| {
+            CylinderIntersectionArc::from_angular_origin(
+                primary,
+                cylinder(Point3::origin(), Vector3::unit_x(), radius),
+                reference,
+                0.1,
+                IntersectionBranch::Positive,
+                0.01,
+            )
+            .expect("regular branch")
+        };
+        let first = arc(1.001);
+        let changed = arc(1.005);
+        // Only 4 µm change to a carrier, but over 50 µm motion near
+        // the almost-tangent root. Carrier-only matching is insufficient.
+        assert!((first.evaluate(0.0).unwrap() - changed.evaluate(0.0).unwrap()).magnitude() > 0.05);
+        assert!(first.bound_correspondence(changed, 0.01).is_none());
+        let delta = Vector3::new(0.0, 0.0, 0.004);
+        let translated = CylinderIntersectionArc::from_angular_origin(
+            cylinder(Point3::origin() + delta, Vector3::unit_z(), 1.0),
+            cylinder(Point3::origin() + delta, Vector3::unit_x(), 1.001),
+            reference + delta,
+            0.1,
+            IntersectionBranch::Positive,
+            0.01,
+        )
+        .expect("translated branch");
+        let bound = first
+            .bound_correspondence(translated, 0.01)
+            .expect("bounded translation");
+        assert!((0.004..=0.01).contains(&bound));
+    }
 
     #[test]
     fn compact_plan_uses_the_smallest_feasible_integral_segment_count() {
