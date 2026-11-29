@@ -806,6 +806,79 @@ impl HybridSource<'_> {
         choices.into_iter().collect()
     }
 
+    // A native face can remain incomplete after all failed contacts have
+    // been covered. Its actual refined ownership and incident trim support
+    // are still available. Offer releases on that domain or on one of its
+    // neighboring contacts; never guess a repair from the numeric region ID.
+    // These are search alternatives, not geometric admission criteria.
+    fn remaining_face_choices(
+        &self,
+        partition: &SurfaceRegionPartition,
+        graph: &SharedTrimGraph,
+        native: &NativeTrimGraph,
+    ) -> CrossingChoices {
+        let mut by_region = native
+            .regions
+            .iter()
+            .filter(|region| {
+                !region.requires_chart_cut
+                    && matches!(
+                        region.faces,
+                        Err(NativeTrimError::InvalidBoundary
+                            | NativeTrimError::UnsupportedCarrier
+                            | NativeTrimError::FaceTopology
+                            | NativeTrimError::FaceGeometry
+                            | NativeTrimError::RevolutionTrimCrossing)
+                    )
+            })
+            .map(|region| (region.region, Vec::<usize>::new()))
+            .collect::<BTreeMap<_, _>>();
+        if by_region.is_empty() {
+            return Vec::new();
+        }
+        for (support, owner) in partition.region_by_support.iter().enumerate() {
+            if let Some(whole) = by_region.get_mut(owner) {
+                whole.push(support);
+            }
+        }
+        let mut alternatives = by_region
+            .into_iter()
+            .filter(|(_, whole)| !whole.is_empty())
+            .map(|(region, whole)| (region, vec![whole]))
+            .collect::<BTreeMap<_, _>>();
+        // Use the authoritative trim table even if the source-region
+        // loop assembly failed. Its contacts still retain incidence.
+        for trim in &graph.trims {
+            for region in std::iter::once(trim.regions.0).chain(trim.regions.1) {
+                let Some(choices) = alternatives.get_mut(&region) else {
+                    continue;
+                };
+                let opposite = trim
+                    .source_edges
+                    .iter()
+                    .flat_map(|edge| {
+                        std::iter::once(edge.interior_polygon).chain(edge.exterior_polygon)
+                    })
+                    .map(|polygon| self.evidence.source_planar_support[polygon])
+                    .filter(|&support| partition.region_by_support[support] != region)
+                    .collect::<BTreeSet<_>>();
+                if !opposite.is_empty() {
+                    choices.push(opposite.into_iter().collect());
+                }
+            }
+        }
+        alternatives
+            .into_values()
+            .map(|mut choices| {
+                choices.sort_unstable();
+                choices.dedup();
+                choices
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
     fn domain_choices(
         &self,
         partition: &SurfaceRegionPartition,
@@ -815,6 +888,7 @@ impl HybridSource<'_> {
     ) -> Result<CrossingChoices, HybridRecoveryError> {
         let mut choices = self.crossing_choices(partition, graph, native, tolerance)?;
         choices.extend(self.chart_choices(partition, graph, native));
+        choices.extend(self.remaining_face_choices(partition, graph, native));
         Ok(choices)
     }
 
@@ -1104,6 +1178,77 @@ mod tests {
 
     fn next_pair(search: &mut CoverSearch) -> Option<(usize, Vec<usize>)> {
         search.next_cover().map(|c| (c.cost, c.selected))
+    }
+
+    #[test]
+    fn incomplete_native_faces_offer_source_owned_repairs_without_crossing_witnesses()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::super::super::super::patch_lift::tests::spherical_fixture;
+        use crate::mesh_recovery::{ReconciledPartition, RegionBoundaryIndex};
+        let (evidence, partition, _, sphere) = spherical_fixture()?;
+        let index = RegionBoundaryIndex::new(&evidence)?;
+        let policy = options(10, 128).refinement;
+        let trims = index.assemble_shared_trims(&partition, &evidence.positions, policy.trim)?;
+        let mut native =
+            index.construct_native_trims(&partition, &trims, &evidence.positions, policy.strict)?;
+        let reconciled = ReconciledPartition {
+            partition,
+            positions: evidence.positions.clone(),
+            planes: Vec::new(),
+            max_displacement: 0.0,
+            rejected: 0,
+        };
+        // Isolate each non-chart face failure in the same source domain.
+        let mut regions = std::mem::take(&mut native.regions);
+        let region_id = regions
+            .iter()
+            .position(|r| r.region == sphere)
+            .ok_or("sphere region")?;
+        let mut region = regions.swap_remove(region_id);
+        region.requires_chart_cut = false;
+        let whole = reconciled
+            .partition
+            .region_by_support
+            .iter()
+            .enumerate()
+            .filter_map(|(id, &owner)| (owner == sphere).then_some(id))
+            .collect::<Vec<_>>();
+        for error in [
+            NativeTrimError::InvalidBoundary,
+            NativeTrimError::FaceGeometry,
+            NativeTrimError::FaceTopology,
+            NativeTrimError::UnsupportedCarrier,
+            NativeTrimError::RevolutionTrimCrossing,
+        ] {
+            region.faces = Err(error);
+            native.regions = vec![region];
+            let source = HybridSource {
+                evidence: &evidence,
+                reconciled: &reconciled,
+                trims: &trims,
+                native: &native,
+            };
+            let choices = source.remaining_face_choices(&reconciled.partition, &trims, &native);
+            assert_eq!(choices.len(), 1);
+            assert!(choices[0].contains(&whole));
+            assert!(choices[0].iter().any(|ids| {
+                ids.iter()
+                    .all(|&id| reconciled.partition.region_by_support[id] != sphere)
+            }));
+            assert!(choices[0].iter().all(|ids| ids.iter().all(|&id| {
+                whole.contains(&id)
+                    || evidence.support_interface_indices[id]
+                        .iter()
+                        .any(|&interface| {
+                            evidence.support_interfaces[interface]
+                                .supports
+                                .iter()
+                                .any(|&other| whole.contains(&other))
+                        })
+            })));
+            region = native.regions.pop().ok_or("region")?;
+        }
+        Ok(())
     }
 
     #[test]
