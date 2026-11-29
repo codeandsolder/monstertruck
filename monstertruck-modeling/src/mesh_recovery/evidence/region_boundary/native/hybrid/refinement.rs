@@ -761,6 +761,7 @@ mod tests {
                 absolute_tolerance: 1e-7,
                 relative_tolerance: 1e-5,
                 max_interval_edges: 100,
+                source_chord_budget: None,
             },
             max_added_polygons: limit,
         }

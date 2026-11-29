@@ -166,6 +166,7 @@ impl AnalyticRecoveryOptions {
             absolute_tolerance: extent * self.axis_relative_resolution * 8.0,
             relative_tolerance: self.relative_surface_tolerance,
             max_interval_edges: self.max_trim_interval_edges,
+            source_chord_budget: self.source_chord_budget,
         }
     }
 }
