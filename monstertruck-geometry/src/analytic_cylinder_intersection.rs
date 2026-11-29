@@ -141,14 +141,41 @@ impl CylinderIntersectionArc {
         branch: IntersectionBranch,
         endpoint_tolerance: f64,
     ) -> Option<Self> {
-        if !finite_point(start)
+        if primary.distance(start) > endpoint_tolerance
+            || secondary.distance(start) > endpoint_tolerance
+        {
+            return None;
+        }
+        let arc = Self::from_angular_origin(
+            primary,
+            secondary,
+            start,
+            sweep,
+            branch,
+            endpoint_tolerance,
+        )?;
+        ((arc.evaluate(0.0)? - start).magnitude() <= endpoint_tolerance).then_some(arc)
+    }
+
+    /// Construct a separated branch using the radial direction of a
+    /// reference point, without asserting that point lies on either carrier.
+    /// This also provides a reproducible angular origin for comparing closed
+    /// intersection loops, whose original seam vertices are immaterial.
+    #[must_use = "inspect the separated analytic branch over the complete angular interval"]
+    pub fn from_angular_origin(
+        primary: CylinderCarrier,
+        secondary: CylinderCarrier,
+        reference: Point3,
+        sweep: f64,
+        branch: IntersectionBranch,
+        arithmetic_tolerance: f64,
+    ) -> Option<Self> {
+        if !finite_point(reference)
             || !sweep.is_finite()
             || sweep.abs() <= 0.0
             || sweep.abs() > TAU
-            || !endpoint_tolerance.is_finite()
-            || endpoint_tolerance <= 0.0
-            || primary.distance(start) > endpoint_tolerance
-            || secondary.distance(start) > endpoint_tolerance
+            || !arithmetic_tolerance.is_finite()
+            || arithmetic_tolerance <= 0.0
         {
             return None;
         }
@@ -159,7 +186,7 @@ impl CylinderIntersectionArc {
         }
         let normal = cross / axis_sine;
         let axial_projection = secondary.axis.cross(normal).normalize();
-        let offset = start - primary.origin;
+        let offset = reference - primary.origin;
         let radial = offset - primary.axis * offset.dot(primary.axis);
         let length = radial.magnitude();
         if !length.is_finite() || length <= 0.0 {
@@ -207,10 +234,10 @@ impl CylinderIntersectionArc {
         // arithmetic. Account for the inverse transverse root derivative
         // and the nearly-parallel axial projection.
         let arithmetic_margin = radial_margin * (1.0 + secondary.radius / min_root) / axis_sine;
-        if !arithmetic_margin.is_finite() || arithmetic_margin > endpoint_tolerance {
+        if !arithmetic_margin.is_finite() || arithmetic_margin > arithmetic_tolerance {
             return None;
         }
-        let result = Self {
+        Some(Self {
             primary,
             secondary,
             radial_x,
@@ -222,8 +249,20 @@ impl CylinderIntersectionArc {
             branch,
             min_root,
             arithmetic_margin,
-        };
-        ((result.evaluate(0.0)? - start).magnitude() <= endpoint_tolerance).then_some(result)
+        })
+    }
+
+    /// The same geometric arc with its parameter direction reversed.
+    #[must_use = "the reversed analytic interval retains the original branch"]
+    pub fn reversed(self, tolerance: f64) -> Option<Self> {
+        Self::from_angular_origin(
+            self.primary,
+            self.secondary,
+            self.evaluate(self.sweep)?,
+            -self.sweep,
+            self.branch,
+            tolerance,
+        )
     }
 
     /// Directed angular sweep of the bounded arc, in radians.

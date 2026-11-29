@@ -7,8 +7,7 @@ use super::super::super::sample_fit::normal_basis;
 use super::SurfaceCarrier;
 use crate::{BsplineCurve, Curve, InnerSpace, KnotVector, Point3, Vector3};
 use monstertruck_geometry::{
-    analytic_carrier::AnalyticSupport,
-    analytic_curve_incidence::{CurveIncidence, certify_bspline_curve_on_support},
+    analytic_carrier::AnalyticSupport, analytic_curve_incidence::certify_bspline_curve_on_support,
 };
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -535,10 +534,7 @@ impl ContactToroidalSectionEvidence {
         self.frame
             .analytic_supports()
             .into_iter()
-            .all(|support| {
-                certify_bspline_curve_on_support(&curve, support, tolerance)
-                    == CurveIncidence::Proven
-            })
+            .all(|support| certify_bspline_curve_on_support(&curve, support, tolerance).is_proven())
             .then_some(controls)
     }
 
@@ -579,10 +575,7 @@ impl ContactToroidalSectionEvidence {
         self.frame
             .analytic_supports()
             .into_iter()
-            .all(|support| {
-                certify_bspline_curve_on_support(spline, support, tolerance)
-                    == CurveIncidence::Proven
-            })
+            .all(|support| certify_bspline_curve_on_support(spline, support, tolerance).is_proven())
             .then_some(curve)
     }
 }
@@ -669,10 +662,7 @@ mod tests {
                 return Err("expected spline".into());
             };
             for support in section.frame.analytic_supports() {
-                assert_eq!(
-                    certify_bspline_curve_on_support(&curve, support, 1.0e-8),
-                    CurveIncidence::Proven
-                );
+                assert!((certify_bspline_curve_on_support(&curve, support, 1.0e-8)).is_proven());
             }
             for i in 0..=20 {
                 let p = curve.evaluate(f64::from(i) / 20.0);

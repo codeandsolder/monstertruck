@@ -9,8 +9,7 @@ use super::super::super::sample_fit::normal_basis;
 use super::SurfaceCarrier;
 use crate::{BsplineCurve, Curve, InnerSpace, KnotVector, NurbsCurve, Point3, Vector3};
 use monstertruck_geometry::{
-    analytic_carrier::AnalyticSupport,
-    analytic_curve_incidence::{CurveIncidence, certify_bspline_curve_on_support},
+    analytic_carrier::AnalyticSupport, analytic_curve_incidence::certify_bspline_curve_on_support,
     analytic_radial_deviation::bound_nurbs_radial_deviation,
 };
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -56,7 +55,8 @@ impl Linear {
                     radius: self.radius,
                 },
                 tolerance,
-            ) == CurveIncidence::Proven;
+            )
+            .is_proven();
         }
         // Recenter at a positive-radius observed point rather than form a
         // distant apex. Reverse the axis for a decreasing radius.

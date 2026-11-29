@@ -23,6 +23,7 @@ mod source_collapse;
 mod source_sectors;
 mod source_sheet;
 mod source_topology;
+pub(super) use source_topology::separate_closed_components;
 mod spatial;
 mod station_graph;
 mod support;
@@ -43,15 +44,15 @@ pub use region_boundary::{
     HybridConnectorRelease, HybridCrossingWitness, HybridPatchEvidence, HybridPlanarSimplification,
     HybridPolygonFaces, HybridRecovery, HybridRecoveryError, HybridRefinementOptions,
     HybridRefinementSeed, HybridSupportSearchOptions, HybridSupportSearchRecovery,
-    LiftedRegionPatch, LiftedSourceChord, NativeChartObstacle, NativeRegionFace, NativeTrimError,
-    NativeTrimGraph, NativeTrimOptions, OrientedTrim, PatchSupportConflict, PatchSupportLocus,
-    PlanarTrimCrossing, ReconciledPartition, ReconciledPlane, ReconciliationOptions,
-    RefinedHybridRecovery, RegionBoundary, RegionBoundaryEdge, RegionBoundaryError,
-    RegionBoundaryGap, RegionBoundaryIndex, RegionContactGraph, RegionContactPath,
-    RegionPatchError, RegionPatchOptions, RegionTrimBoundary, RegionTrimLoops, SharedAnalyticTrim,
-    SharedTrimGeometry, SharedTrimGraph, SharedTrimOptions, SharedTrimPiece,
-    SharedTrimSegmentation, SurfaceCarrier, SurfaceCurveAgreement, SurfaceRegionBudget,
-    SurfaceRegionPartition, SurfaceRegionProposal,
+    LiftedRegionPatch, LiftedSourceChord, NativeChartObstacle, NativeFaceObstacle,
+    NativeRegionFace, NativeTrimError, NativeTrimGraph, NativeTrimOptions, OrientedTrim,
+    PatchSupportConflict, PatchSupportLocus, PlanarTrimCrossing, ReconciledPartition,
+    ReconciledPlane, ReconciliationOptions, RefinedHybridRecovery, RegionBoundary,
+    RegionBoundaryEdge, RegionBoundaryError, RegionBoundaryGap, RegionBoundaryIndex,
+    RegionContactGraph, RegionContactPath, RegionPatchError, RegionPatchOptions,
+    RegionTrimBoundary, RegionTrimLoops, SharedAnalyticTrim, SharedTrimGeometry, SharedTrimGraph,
+    SharedTrimOptions, SharedTrimPiece, SharedTrimSegmentation, SurfaceCarrier,
+    SurfaceCurveAgreement, SurfaceRegionBudget, SurfaceRegionPartition, SurfaceRegionProposal,
 };
 pub(in crate::mesh_recovery) use region_boundary::{
     FrozenSourceFit, JointFitCandidate, JointFitContext, JointFitOptions, OwnershipGrowthOptions,
@@ -214,6 +215,10 @@ pub struct ChainPairEvidence {
 pub struct PlanarSupport {
     /// Indices into the original source polygon sequence.
     pub source_face_indices: Vec<usize>,
+    /// Sorted, unique canonical vertex IDs of all member polygons,
+    /// including interior tessellation vertices. Measured once when
+    /// building or refining the planar support, not for each carrier.
+    source_vertex_indices: Vec<usize>,
     /// Oriented normal of the fixed seed polygon.
     pub normal: Vector3,
     /// Seed origin in the source coordinate frame.
@@ -224,6 +229,12 @@ pub struct PlanarSupport {
     pub max_vertex_plane_residual: f64,
     /// Maximum angular deviation from the fixed seed normal in radians.
     pub max_normal_angle_radians: f64,
+}
+
+impl PlanarSupport {
+    /// Complete original vertex membership, including interior vertices.
+    #[must_use = "these samples preserve full source coverage"]
+    pub fn source_vertices(&self) -> &[usize] { &self.source_vertex_indices }
 }
 
 /// Three observed planar supports whose central support touches both
@@ -295,6 +306,21 @@ pub struct SourceProvenance {
     pub multiplicity_resolutions: Vec<SourceMultiplicityResolution>,
     /// Opt-in canceled opposite source sheets, using original polygon IDs.
     pub canceled_sheets: Vec<CanceledSourceSheet>,
+}
+
+impl SourceProvenance {
+    pub(super) fn empty(original_polygon_count: usize) -> Self {
+        Self {
+            original_polygon_count,
+            original_polygon_ids: Vec::with_capacity(original_polygon_count),
+            collapsed_facets: Vec::new(),
+            separated_vertices: Vec::new(),
+            sector_pairs: Vec::new(),
+            forced_pairs: Vec::new(),
+            multiplicity_resolutions: Vec::new(),
+            canceled_sheets: Vec::new(),
+        }
+    }
 }
 
 /// Reusable primitive-free geometric evidence for a source mesh.
@@ -942,10 +968,12 @@ fn measure_planar_support(
     seed: &InputPolygon,
 ) -> PlanarSupport {
     let mut area = 0.0;
+    let mut source_vertex_indices = Vec::new();
     let mut max_vertex_plane_residual = 0.0_f64;
     let mut max_normal_angle_radians = 0.0_f64;
     for &face_id in &source_face_indices {
         let face = &polygons[face_id];
+        source_vertex_indices.extend_from_slice(&face.vertices);
         let reference = positions[face.vertices[0]];
         // Signed fan contributions cancel for concave polygons;
         // summing triangle magnitudes would overestimate their area.
@@ -968,8 +996,11 @@ fn measure_planar_support(
             .atan2(face.normal.dot(seed.normal));
         max_normal_angle_radians = max_normal_angle_radians.max(angular);
     }
+    source_vertex_indices.sort_unstable();
+    source_vertex_indices.dedup();
     PlanarSupport {
         source_face_indices,
+        source_vertex_indices,
         normal: seed.normal,
         origin: seed.origin,
         area,
@@ -1000,16 +1031,7 @@ pub fn analyze_mesh_evidence(
 ) -> Result<MeshEvidence, MeshRecoveryError> {
     validate_evidence_options(options)?;
     let (mut positions, source) = welded_source_polygons(mesh)?;
-    let mut provenance = SourceProvenance {
-        original_polygon_count: source.len(),
-        original_polygon_ids: Vec::with_capacity(source.len()),
-        collapsed_facets: Vec::new(),
-        separated_vertices: Vec::new(),
-        sector_pairs: Vec::new(),
-        forced_pairs: Vec::new(),
-        multiplicity_resolutions: Vec::new(),
-        canceled_sheets: Vec::new(),
-    };
+    let mut provenance = SourceProvenance::empty(source.len());
     let mut polygons = Vec::with_capacity(source.len());
     for (id, vertices) in source.iter().enumerate() {
         match input_polygon_from_ids(&positions, vertices.clone(), id, KERNEL_EPSILON) {

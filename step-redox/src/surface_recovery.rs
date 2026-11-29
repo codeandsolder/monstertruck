@@ -8,7 +8,7 @@ use crate::step_entities::{
 use crate::step_graph::{
     build_index, entity_id, entity_ref_value, simple_record, visit_entity_refs,
 };
-use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
 #[cfg(feature = "cad-kernel-monstertruck")]
 pub use precision_rechart::{
     SourceCapPrecisionPatch, SourceCapRechartManifest, SourceCapRechartProposal,
@@ -20,7 +20,7 @@ use step_p21::ast::{EntityInstance, Parameter, Record, SubSuperRecord};
 // Geometry below 10 nm is exporter noise for the ECAD/display corpus.  Do not
 // let sub-1e-5 mm differences prevent semantic recovery; parameter/weight
 // checks remain stricter where they affect the actual STEP parameterization.
-const GEOMETRY_TOLERANCE: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.surface_geometry_mm;
+const GEOMETRY_TOLERANCE: f64 = NATIVE_STEP_RECOVERY_MM;
 const WEIGHT_TOLERANCE: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.surface_weight_relative;
 const PARAMETER_TOLERANCE: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.surface_parameter;
 
@@ -139,7 +139,7 @@ pub fn recover_v_extrusion_surfaces(entities: &mut Vec<EntityInstance>) -> VExtr
 
     for candidate in candidates {
         let length = norm(candidate.extrusion);
-        if !length.is_finite() || length <= GEOMETRY_TOLERANCE {
+        if !length.is_finite() || length <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm {
             continue;
         }
         let direction = [
@@ -425,7 +425,9 @@ fn detect_v_extrusion(
         let p0 = cartesian_point(point_row[0], entities, index)?;
         let p1 = cartesian_point(point_row[1], entities, index)?;
         let delta = sub(p1, p0);
-        if norm(delta) <= geometry_tolerance_mm {
+        // The fit allowance does not define the minimum thickness of an
+        // authored wall. Only a numerically degenerate extrusion is invalid.
+        if norm(delta) <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm {
             return None;
         }
         if let Some(expected) = shared_delta {
@@ -568,6 +570,75 @@ pub fn analyze_planar_surface(
         origin_mm,
         normal,
         max_residual_mm,
+    })
+}
+
+/// Extract the authored rational tensor, without changing its surface chart.
+pub fn analyze_toroidal_surface(
+    surface_id: u64,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+    tolerance: f64,
+) -> Option<crate::brep::TorusSupport> {
+    use monstertruck_geometry::{analytic_torus_tensor::certified_toroidal_tensor, prelude::*};
+    let parsed = parse_surface(surface_id, entities, index)?;
+    if parsed.u_degree < 2 || parsed.v_degree < 2 {
+        return None;
+    }
+    let weights = parsed.weights?;
+    let u_knots = normalized_expanded_knots(
+        parsed.u_degree,
+        parsed.control_points.len(),
+        &integer_parameter_list(&parsed.u_multiplicities)?,
+        &numeric_parameter_list(&parsed.u_knots)?,
+    )?;
+    let v_knots = normalized_expanded_knots(
+        parsed.v_degree,
+        parsed.control_points.first()?.len(),
+        &integer_parameter_list(&parsed.v_multiplicities)?,
+        &numeric_parameter_list(&parsed.v_knots)?,
+    )?;
+    let scale = weights
+        .iter()
+        .flatten()
+        .map(number)
+        .collect::<Option<Vec<_>>>()?
+        .into_iter()
+        .try_fold(0.0_f64, |max, w| {
+            (w.is_finite() && w > 0.0).then_some(max.max(w))
+        })?;
+    let controls = parsed
+        .control_points
+        .iter()
+        .zip(weights)
+        .map(|(row, weights)| {
+            row.iter()
+                .zip(weights)
+                .map(|(&id, w)| {
+                    let [x, y, z] = cartesian_point(id, entities, index)?;
+                    let w = number(&w)? / scale;
+                    (w > 0.0).then_some(Vector4::new(x * w, y * w, z * w, w))
+                })
+                .collect::<Option<Vec<_>>>()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let net = BsplineSurface::new(
+        (
+            KnotVector::try_from(u_knots).ok()?,
+            KnotVector::try_from(v_knots).ok()?,
+        ),
+        controls,
+    )
+    .ok()?;
+    let chart = certified_toroidal_tensor(&net, tolerance)?;
+    Some(crate::brep::TorusSupport {
+        center_mm: [chart.center.x, chart.center.y, chart.center.z],
+        axis: [chart.axis.x, chart.axis.y, chart.axis.z],
+        x_direction: [chart.radial.x, chart.radial.y, chart.radial.z],
+        major_radius_mm: chart.major_radius,
+        minor_radius_mm: chart.minor_radius,
+        chart_outward: chart.outward,
+        max_residual_mm: chart.max_deviation_mm,
     })
 }
 
