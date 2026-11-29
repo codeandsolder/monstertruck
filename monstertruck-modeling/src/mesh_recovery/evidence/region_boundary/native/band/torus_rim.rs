@@ -16,7 +16,7 @@ use std::{
     collections::BTreeMap,
     f64::consts::{PI, TAU},
 };
-pub(super) mod rational;
+pub(in super::super) mod rational;
 mod simplicity;
 
 #[derive(Clone, Copy, Debug)]

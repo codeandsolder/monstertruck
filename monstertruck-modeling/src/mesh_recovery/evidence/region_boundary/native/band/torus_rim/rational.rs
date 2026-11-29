@@ -6,6 +6,8 @@
 //! No tensor-circle assumption is made for a general section spline.
 mod cap;
 mod controls;
+mod halfspace;
+pub(in super::super::super) use halfspace::{curve_inside_halfspace, point_inside_halfspace};
 mod holes;
 pub(in super::super) use holes::hole_bounds;
 mod paired;
