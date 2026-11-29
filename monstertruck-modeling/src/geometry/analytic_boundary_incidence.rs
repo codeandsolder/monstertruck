@@ -209,7 +209,7 @@ fn certify_edge(
     // unsupported composed/intersection curves may run a Newton projection
     // during evaluation, which is not admissible geometric evidence.
     match certify_analytic_curve_on_surface(&curve, surface, tolerance) {
-        CurveIncidence::Proven => {}
+        CurveIncidence::Proven { .. } => {}
         CurveIncidence::NotProven => {
             return Err(location_error(
                 BoundaryIncidenceFailure::CurveNotOnFaceCarrier,

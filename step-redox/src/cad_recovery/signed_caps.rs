@@ -19,7 +19,7 @@ use crate::{
     },
 };
 use anyhow::Result;
-use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
 use std::collections::{HashMap, HashSet};
 
 mod convex;
@@ -27,6 +27,7 @@ mod convex;
 fn cap(prism: &RecoveredSolidExtrusion) -> RecoveredSourceCapExtrusion {
     RecoveredSourceCapExtrusion {
         solid_id: prism.solid_id,
+        source_tolerance_mm: prism.source_tolerance_mm,
         cap_face_id: prism.cap_face_ids[0],
         profile_curves: prism.profile_curves.clone(),
         inner_profile_loops: prism.inner_profile_loops.clone(),
@@ -76,7 +77,7 @@ fn cutter_cap_witnesses<K: CadKernel>(
 /// profile and need not share a global axis.
 fn adjacent_pairs<'a>(candidates: &[&'a SignedCapPairProposal]) -> Vec<&'a SignedCapPairProposal> {
     let mut nearest = HashMap::<u64, (usize, f64, bool)>::new();
-    let tolerance = DEFAULT_STEP_RECOVERY_TOLERANCES.solid_geometry_mm;
+    let tolerance = NATIVE_STEP_RECOVERY_MM;
     for (index, candidate) in candidates.iter().enumerate() {
         let height = candidate.prism.height_mm;
         for face in candidate.prism.cap_face_ids {
@@ -512,9 +513,11 @@ mod tests {
         assert_eq!(rounds.len(), 2);
         let kernel = MonstertruckKernel::standard_mm(1e-5);
         let source = SourceRecovery::new(171, entities, &index, &kernel);
-        // The unmodified source is known to contain off-carrier edges.
-        // Candidate construction does not promote those defects to equality.
-        assert!(source.is_none());
+        // The two off-carrier edges have independently bounded deviations
+        // below the engineering recovery allowance (see the cylinder-healing
+        // regression). The original source is admissible at that accuracy,
+        // without replacing those edges or claiming exact geometry.
+        assert!(source.is_some());
         let (model, root) = compose(host, &additions, &[cutter], &rounds)?;
         assert_eq!(model.roots, [root]);
         model.validate()?;

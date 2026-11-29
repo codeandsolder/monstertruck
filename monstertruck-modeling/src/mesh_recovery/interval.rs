@@ -1,4 +1,4 @@
-//! Outward-rounded interval arithmetic for complete rational chart spans.
+//! Outward-rounded interval arithmetic shared by geometric proof stages.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Interval {
     pub(super) lo: f64,

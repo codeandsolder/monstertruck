@@ -12,7 +12,9 @@ use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use step_p21::ast::EntityInstance;
 
-const TOL_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.solid_geometry_mm;
+const IDENTITY_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm;
+#[cfg(test)]
+const TOL_MM: f64 = monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
 const DIR_TOL: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.loft_direction;
 
 #[derive(Clone, Copy)]
@@ -29,6 +31,7 @@ struct Ring {
 
 #[derive(Clone, Copy)]
 struct Frame {
+    tolerance_mm: f64,
     origin: [f64; 3],
     axis: [f64; 3],
     x: [f64; 3],
@@ -36,12 +39,20 @@ struct Frame {
 }
 
 impl Frame {
-    fn from_cap(cap: &ReducedFace, planes: &BTreeMap<u64, Vec<PlaneSupport>>) -> Option<Self> {
+    fn from_cap(
+        cap: &ReducedFace,
+        planes: &BTreeMap<u64, Vec<PlaneSupport>>,
+        tolerance_mm: f64,
+    ) -> Option<Self> {
         let SurfaceSupport::Plane(plane) = cap.surface else {
             return None;
         };
-        let first = planar_loop(cap)?.first()?;
-        let origin = planar_corner(planes.get(&first.start_vertex)?, first.start_mm)?;
+        let first = planar_loop(cap, tolerance_mm)?.first()?;
+        let origin = planar_corner(
+            planes.get(&first.start_vertex)?,
+            first.start_mm,
+            tolerance_mm,
+        )?;
         let axis = normalize(plane.normal, DIR_TOL)?;
         let CurveSupport::Line(line) = first.support else {
             return None;
@@ -52,7 +63,13 @@ impl Frame {
         }
         let y = normalize(cross(axis, direction), DIR_TOL)?;
         let x = normalize(cross(y, axis), DIR_TOL)?;
-        Some(Self { origin, axis, x, y })
+        Some(Self {
+            tolerance_mm,
+            origin,
+            axis,
+            x,
+            y,
+        })
     }
 
     fn level(self, point: [f64; 3]) -> f64 { dot(sub(point, self.origin), self.axis) }
@@ -84,7 +101,7 @@ impl Frame {
 /// A planar polygon is a geometric condition, not a particular cap arity or
 /// STEP outer-bound spelling. A wall slot is a quad, unless a source edge
 /// has been split or a carrier continues beyond the recovered section.
-fn planar_loop(face: &ReducedFace) -> Option<&[OrientedEdgeUse]> {
+fn planar_loop(face: &ReducedFace, tolerance_mm: f64) -> Option<&[OrientedEdgeUse]> {
     let SurfaceSupport::Plane(plane) = face.surface else {
         return None;
     };
@@ -97,7 +114,7 @@ fn planar_loop(face: &ReducedFace) -> Option<&[OrientedEdgeUse]> {
             matches!(edge.support, CurveSupport::Line(_))
                 && [edge.start_mm, edge.end_mm].into_iter().all(|point| {
                     point.iter().all(|value| value.is_finite())
-                        && dot(sub(point, plane.origin_mm), plane.normal).abs() <= TOL_MM
+                        && dot(sub(point, plane.origin_mm), plane.normal).abs() <= tolerance_mm
                 })
         }))
     .then_some(edges)
@@ -105,7 +122,7 @@ fn planar_loop(face: &ReducedFace) -> Option<&[OrientedEdgeUse]> {
 
 impl Ring {
     fn from_cap(cap: &ReducedFace, frame: Frame, topology: &Topology<'_>) -> Option<Self> {
-        let edges = planar_loop(cap)?;
+        let edges = planar_loop(cap, frame.tolerance_mm)?;
         let consumed = BTreeSet::from([cap.id]);
         let neighbors = edges
             .iter()
@@ -128,11 +145,15 @@ impl Ring {
         let vertices = chains
             .iter()
             .map(|chain| {
-                line_chain(chain)?;
+                line_chain(chain, frame.tolerance_mm)?;
                 let edge = chain.first()?;
                 Some(Vertex {
                     id: edge.start_vertex,
-                    point: planar_corner(topology.planes.get(&edge.start_vertex)?, edge.start_mm)?,
+                    point: planar_corner(
+                        topology.planes.get(&edge.start_vertex)?,
+                        edge.start_mm,
+                        frame.tolerance_mm,
+                    )?,
                 })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -161,7 +182,7 @@ impl Ring {
                 != edge_ids.iter().map(Vec::len).sum::<usize>()
             || vertices
                 .iter()
-                .any(|v| (frame.level(v.point) - level).abs() > TOL_MM)
+                .any(|v| (frame.level(v.point) - level).abs() > frame.tolerance_mm)
         {
             return None;
         }
@@ -212,7 +233,7 @@ impl<'a> Topology<'a> {
         let SurfaceSupport::Plane(plane) = face.surface else {
             return None;
         };
-        let edges = planar_loop(face)?;
+        let edges = planar_loop(face, frame.tolerance_mm)?;
         (dot(normalize(plane.normal, DIR_TOL)?, frame.axis).abs() >= 1.0 - DIR_TOL
             && edges
                 .iter()
@@ -300,8 +321,9 @@ fn wall_slot(
     near_edges: &[u64],
     start: Vertex,
     end: Vertex,
+    tolerance_mm: f64,
 ) -> Option<WallSlot> {
-    let edges = planar_loop(wall)?;
+    let edges = planar_loop(wall, tolerance_mm)?;
     let near = near_edges.iter().copied().collect::<BTreeSet<_>>();
     let previous = previous_wall
         .loop_edges()
@@ -343,7 +365,7 @@ fn wall_slot(
         return None;
     }
     for (_, chain) in &chains {
-        line_chain(chain)?;
+        line_chain(chain, tolerance_mm)?;
     }
     let near_first = near_chain.first()?;
     let near_last = near_chain.last()?;
@@ -398,11 +420,11 @@ fn propagate_corner(
         (after.normal, [0.0; 3]),
     );
     let point = displacement.map_or(witness, |offset| add(previous, offset));
-    (distance(point, witness) <= TOL_MM
+    (distance(point, witness) <= frame.tolerance_mm
         && [before, after].iter().all(|plane| {
             [previous, point]
                 .into_iter()
-                .all(|p| dot(sub(p, plane.origin_mm), plane.normal).abs() <= TOL_MM)
+                .all(|p| dot(sub(p, plane.origin_mm), plane.normal).abs() <= frame.tolerance_mm)
         }))
     .then_some(point)
 }
@@ -435,6 +457,7 @@ fn next_ring(
                 &current.edge_ids[i],
                 current.vertices[i],
                 current.vertices[(i + 1) % n],
+                frame.tolerance_mm,
             )
         })
         .collect::<Option<Vec<_>>>()?;
@@ -444,21 +467,21 @@ fn next_ring(
         .map(|(i, slot)| {
             let previous = &slots[(i + n - 1) % n].end;
             let v = slot.start;
-            if previous.id != v.id || distance(previous.point, v.point) > TOL_MM {
+            if previous.id != v.id || distance(previous.point, v.point) > frame.tolerance_mm {
                 return None;
             }
             Some(Vertex {
                 id: v.id,
-                point: planar_corner(topology.planes.get(&v.id)?, v.point)?,
+                point: planar_corner(topology.planes.get(&v.id)?, v.point, frame.tolerance_mm)?,
             })
         })
         .collect::<Option<Vec<_>>>()?;
     let level = frame.level(witnesses.first()?.point);
     let delta = level - current.level;
-    if delta.abs() <= TOL_MM
+    if delta.abs() <= IDENTITY_MM
         || witnesses
             .iter()
-            .any(|v| (frame.level(v.point) - level).abs() > TOL_MM)
+            .any(|v| (frame.level(v.point) - level).abs() > frame.tolerance_mm)
     {
         return None;
     }
@@ -507,7 +530,7 @@ fn extended_ring(current: &Ring, walls: &[&ReducedFace], frame: Frame) -> Option
         })
         .filter(|(id, _)| !vertices.contains(id))
         .map(|(_, p)| frame.level(p) - current.level)
-        .filter(|depth| depth.abs() > TOL_MM && depth.is_finite())
+        .filter(|depth| depth.abs() > IDENTITY_MM && depth.is_finite())
         .min_by(|a, b| a.abs().total_cmp(&b.abs()))?;
     let level = current.level + delta;
     let planes = wall_planes(walls)?;
@@ -568,7 +591,11 @@ impl LoftWalk {
 /// consumes previously unseen source faces, giving a topology-derived
 /// termination invariant, not an arbitrary number of stages.
 fn walk_loft(topology: &Topology<'_>, cap: &ReducedFace, allow_extended: bool) -> Option<LoftWalk> {
-    let frame = Frame::from_cap(cap, &topology.planes)?;
+    let frame = Frame::from_cap(
+        cap,
+        &topology.planes,
+        topology.solid.recovery_tolerance_mm(),
+    )?;
     let mut ring = Ring::from_cap(cap, frame, topology)?;
     let mut sections = vec![frame.section(&ring)?];
     let mut consumed = BTreeSet::from([cap.id]);
@@ -593,7 +620,8 @@ fn walk_loft(topology: &Topology<'_>, cap: &ReducedFace, allow_extended: bool) -
             break;
         };
         let delta = next.level - ring.level;
-        if delta.abs() <= TOL_MM || (direction != 0.0 && delta.signum() != direction.signum()) {
+        if delta.abs() <= IDENTITY_MM || (direction != 0.0 && delta.signum() != direction.signum())
+        {
             break;
         }
         direction = delta;
@@ -725,7 +753,11 @@ fn incident_planar_supports(solid: &ReducedSolid) -> BTreeMap<u64, Vec<PlaneSupp
 /// When three independent source planes determine a corner, intersect their
 /// authored equations instead of amplifying rounded STEP vertex errors into
 /// the normals of short loft walls. Solve in coordinates local to the witness.
-fn planar_corner(planes: &[PlaneSupport], witness: [f64; 3]) -> Option<[f64; 3]> {
+fn planar_corner(
+    planes: &[PlaneSupport],
+    witness: [f64; 3],
+    tolerance_mm: f64,
+) -> Option<[f64; 3]> {
     let mut best = None;
     let mut best_det = DIR_TOL;
     for (i, first) in planes.iter().enumerate() {
@@ -749,10 +781,10 @@ fn planar_corner(planes: &[PlaneSupport], witness: [f64; 3]) -> Option<[f64; 3]>
     } else {
         witness
     };
-    (distance(point, witness) <= TOL_MM
+    (distance(point, witness) <= tolerance_mm
         && planes
             .iter()
-            .all(|plane| dot(sub(point, plane.origin_mm), plane.normal).abs() <= TOL_MM))
+            .all(|plane| dot(sub(point, plane.origin_mm), plane.normal).abs() <= tolerance_mm))
     .then_some(point)
 }
 
@@ -847,11 +879,11 @@ mod terminal_extension_tests {
                 exact,
             ),
         ];
-        let refined = planar_corner(&supports, witness).ok_or_else(|| {
+        let refined = planar_corner(&supports, witness, TOL_MM).ok_or_else(|| {
             anyhow::anyhow!("independent source planes must determine the corner")
         })?;
         assert!(distance(refined, exact) < 1e-14);
-        let rank_deficient = planar_corner(&supports[..2], witness)
+        let rank_deficient = planar_corner(&supports[..2], witness, TOL_MM)
             .ok_or_else(|| anyhow::anyhow!("rank-deficient incidence should retain the witness"))?;
         assert!(distance(rank_deficient, witness) < f64::EPSILON);
         let inconsistent = [
@@ -863,7 +895,7 @@ mod terminal_extension_tests {
                 crate::math3::add(exact, [10.0 * TOL_MM, 0.0, 0.0]),
             ),
         ];
-        assert!(planar_corner(&inconsistent, witness).is_none());
+        assert!(planar_corner(&inconsistent, witness, TOL_MM).is_none());
         Ok(())
     }
 

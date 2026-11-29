@@ -1,6 +1,6 @@
 //! Constrained triangulation of planar domains with unchanged boundary IDs.
 //! Reject intersecting, touching or incompletely recovered constraint loops.
-use super::super::{edge_key, planar_predicates, trace_oriented_boundary_cycles};
+use super::{edge_key, planar_predicates, trace_oriented_boundary_cycles};
 use robust::{Coord, orient2d};
 use rustc_hash::FxHashMap;
 use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
