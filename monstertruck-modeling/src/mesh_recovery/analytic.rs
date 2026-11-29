@@ -475,7 +475,8 @@ fn refine_and_discover(
     let mut active = evidence.clone();
     let mut passes = Vec::new();
     // Refinement changes support membership, never source vertex positions.
-    // Axes lacking two sampled stations remain impossible on every later pass.
+    // Axes lacking a source interval between sampled stations remain
+    // impossible on every later connected support refinement pass.
     let mut unsampled = vec![None; axes.len()];
     loop {
         let boundary = RegionBoundaryIndex::new(&active)?;

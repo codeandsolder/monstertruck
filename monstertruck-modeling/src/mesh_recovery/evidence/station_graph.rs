@@ -166,8 +166,8 @@ impl<'a> MeridianStationGraph<'a> {
         Self::build(evidence, origin, axis, options, false)?.1
     }
 
-    // Discovery needs at least two independently sampled stations before
-    // either a transition or a mixed-support refinement can exist.
+    // Discovery requires a source interval between independently sampled
+    // stations. Diagnostic construction retains all stations and intervals.
     pub(in crate::mesh_recovery) fn for_discovery(
         evidence: &'a MeshEvidence,
         origin: Point3,
@@ -216,18 +216,21 @@ impl<'a> MeridianStationGraph<'a> {
         {
             return Some((count, None));
         }
-        let (stations, station_by_vertex, station_vertices) =
-            index_stations(evidence, origin, axis, clusters);
+        let mut station_by_vertex = vec![usize::MAX; evidence.positions.len()];
         if skip_unsampled
-            && stations
-                .iter()
-                .filter(|station| station_is_sampled(station, options.station_resolution))
-                .take(2)
-                .count()
-                < 2
+            && !has_sampled_source_interval(
+                evidence,
+                origin,
+                axis,
+                &clusters,
+                options.station_resolution,
+                &mut station_by_vertex,
+            )
         {
             return Some((count, None));
         }
+        let (stations, station_vertices) =
+            index_stations(evidence, origin, axis, clusters, &mut station_by_vertex);
         let (supports, supports_by_station) =
             index_supports(evidence, &station_by_vertex, stations.len())?;
         let (transitions, transition_supports) =
@@ -963,38 +966,90 @@ fn two_station_ids(vertices: &[usize], by_vertex: &[usize]) -> Option<[usize; 2]
     Some([a.min(b), a.max(b)])
 }
 
+fn transverse_span(
+    evidence: &MeshEvidence,
+    origin: Point3,
+    axis: Vector3,
+    members: &[usize],
+) -> f64 {
+    // Singleton clusters have exactly zero observed transverse span.
+    if members.len() <= 1 {
+        return 0.0;
+    }
+    let first = evidence.positions[members[0]] - origin;
+    let transverse = first - axis * first.dot(axis);
+    let length = transverse.magnitude();
+    if !length.is_finite() || length <= 0.0 {
+        return 0.0;
+    }
+    let direction = transverse / length;
+    members.iter().fold(0.0_f64, |span, &vertex| {
+        let delta = evidence.positions[vertex] - origin;
+        span.max(
+            (delta - axis * delta.dot(axis))
+                .cross(direction)
+                .magnitude(),
+        )
+    })
+}
+
+// Every planar support is connected through original source edges. If its
+// vertices occupy exactly two distinct stations, at least one member polygon
+// must contain both: otherwise all member polygons would be single-station,
+// and shared vertices would propagate that same station throughout the support.
+// Mixed-support refinement also explicitly requires a two-station polygon.
+// Therefore the absence of such a polygon rules out every sampled transition
+// and refinement, even after subsequent connected support subdivision.
+// This test is source-only and preserves the exact seed-anchored clustering.
+fn has_sampled_source_interval(
+    evidence: &MeshEvidence,
+    origin: Point3,
+    axis: Vector3,
+    clusters: &MeridianClusters,
+    resolution: f64,
+    sampled_by_vertex: &mut [usize],
+) -> bool {
+    let mut sampled = 0;
+    for (id, cluster) in clusters.clusters.iter().enumerate() {
+        let members = &clusters.order[cluster.members.clone()];
+        if members.len() >= 3 && transverse_span(evidence, origin, axis, members) > resolution {
+            sampled += 1;
+            for &vertex in members {
+                sampled_by_vertex[vertex] = id;
+            }
+        }
+    }
+    if sampled < 2 {
+        return false;
+    }
+    (0..evidence.source_planar_support.len()).any(|polygon| {
+        let Some(vertices) = evidence.source_polygon_vertices(polygon) else {
+            return false;
+        };
+        // Most vertices of an irrelevant axis are unsampled. Reject on
+        // the first vertex before inspecting the rest of the polygon.
+        vertices
+            .first()
+            .is_some_and(|&id| sampled_by_vertex[id] != usize::MAX)
+            && two_station_ids(vertices, sampled_by_vertex)
+                .is_some_and(|[_, high]| high != usize::MAX)
+    })
+}
+
 fn index_stations(
     evidence: &MeshEvidence,
     origin: Point3,
     axis: Vector3,
     clusters: MeridianClusters,
-) -> (Vec<MeridianStation>, Vec<usize>, Vec<usize>) {
-    let mut by_vertex = vec![0; evidence.positions.len()];
+    by_vertex: &mut [usize],
+) -> (Vec<MeridianStation>, Vec<usize>) {
     let stations = clusters
         .clusters
         .into_iter()
         .enumerate()
         .map(|(id, cluster)| {
             let members = &clusters.order[cluster.members.clone()];
-            // Singleton clusters have exactly zero observed transverse span.
-            // Avoid repeating the cross product of a vector with itself.
-            let mut span = 0.0_f64;
-            if members.len() > 1 {
-                let first = evidence.positions[members[0]] - origin;
-                let transverse = first - axis * first.dot(axis);
-                let length = transverse.magnitude();
-                if length > 0.0 {
-                    let direction = transverse / length;
-                    for &vertex in members {
-                        let delta = evidence.positions[vertex] - origin;
-                        span = span.max(
-                            (delta - axis * delta.dot(axis))
-                                .cross(direction)
-                                .magnitude(),
-                        );
-                    }
-                }
-            }
+            let span = transverse_span(evidence, origin, axis, members);
             for &vertex in members {
                 by_vertex[vertex] = id;
             }
@@ -1006,7 +1061,7 @@ fn index_stations(
             }
         })
         .collect();
-    (stations, by_vertex, clusters.order)
+    (stations, clusters.order)
 }
 
 fn index_supports(
