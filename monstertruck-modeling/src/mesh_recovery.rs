@@ -37,7 +37,13 @@ impl Default for PlanarRecoveryOptions {
 }
 
 mod analytic;
+mod candidate_mesh;
 mod carrier_identity;
+mod source_boundary_completion;
+pub use source_boundary_completion::{
+    BoundaryCompletionCandidate, BoundaryCompletionEvidence, BoundaryCompletionOptions,
+    BoundaryCompletionReport, BoundaryPolygonOrigin, source_boundary_completion_candidates,
+};
 mod collapsed_aperture;
 pub use collapsed_aperture::{
     AperturePolygonOrigin, CollapsedApertureCandidate, CollapsedApertureEvidence,
