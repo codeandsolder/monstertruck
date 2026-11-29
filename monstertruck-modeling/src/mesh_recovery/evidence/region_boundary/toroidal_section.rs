@@ -700,10 +700,7 @@ mod tests {
             assert_eq!(curve.control_points().first(), Some(&a));
             assert_eq!(curve.control_points().last(), Some(&b));
             for support in section.frame.analytic_supports() {
-                assert_eq!(
-                    certify_bspline_curve_on_support(&curve, support, tolerance),
-                    CurveIncidence::Proven
-                );
+                assert!(certify_bspline_curve_on_support(&curve, support, tolerance).is_proven());
             }
         }
         Ok(())
