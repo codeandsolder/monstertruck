@@ -1,5 +1,6 @@
 use super::*;
 use crate::mesh_recovery::{AnalyticRecoveryOptions, NativeRecoveryOptions};
+use monstertruck_mesh::{Faces, StandardAttributes};
 
 fn collapsed_cube(reversed: bool) -> PolygonMesh {
     let points = [

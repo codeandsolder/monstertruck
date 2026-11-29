@@ -69,6 +69,34 @@ pub struct NativeRecoveryOptions {
 }
 
 impl NativeRecoveryOptions {
+    pub(super) fn reserve_repair_allowance(
+        &self,
+        repair: f64,
+    ) -> Result<Self, AnalyticRecoveryError> {
+        if !repair.is_finite() || repair < 0.0 {
+            return Err(AnalyticRecoveryError::InvalidOptions);
+        }
+        let analytic = self.analytic_policy()?;
+        let original = analytic
+            .source_chord_budget
+            .ok_or(AnalyticRecoveryError::InvalidOptions)?;
+        let remaining = (original - repair).next_down();
+        if remaining <= 0.0 {
+            return Err(AnalyticRecoveryError::InvalidOptions);
+        }
+        let mut policy = self.clone();
+        policy.analytic = analytic;
+        policy.analytic.source_chord_budget = Some(remaining);
+        if let Some(hybrid) = &mut policy.hybrid {
+            if hybrid.budget.vertex < repair {
+                return Err(AnalyticRecoveryError::InvalidOptions);
+            }
+            hybrid.budget.chord = remaining;
+            hybrid.budget.vertex = (hybrid.budget.vertex - repair).next_down().max(0.0);
+        }
+        Ok(policy)
+    }
+
     pub(super) fn analytic_policy(&self) -> Result<AnalyticRecoveryOptions, AnalyticRecoveryError> {
         let mut analytic = self.analytic.clone();
         if let Some(hybrid) = self.hybrid {

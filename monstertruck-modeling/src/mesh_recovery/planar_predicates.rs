@@ -40,6 +40,28 @@ pub(super) fn intersects(a: Point, b: Point, c: Point, d: Point) -> bool {
         || (orientation[3] == 0.0 && in_bounds(c, d, b))
 }
 
+/// Positive-area overlap of two projected triangles. Shared edges or
+/// vertices alone do not overlap. Reject nonfinite arithmetic.
+pub(super) fn triangle_interiors_overlap(a: [Point; 3], b: [Point; 3]) -> bool {
+    let sign_a = orient2d(a[0], a[1], a[2]);
+    let sign_b = orient2d(b[0], b[1], b[2]);
+    if !sign_a.is_finite() || !sign_b.is_finite() {
+        return true;
+    }
+    if sign_a == 0.0 || sign_b == 0.0 {
+        return false;
+    }
+    let separated = |a: [Point; 3], b: [Point; 3], sign: f64| {
+        (0..3).any(|i| {
+            b.iter().all(|&p| {
+                let turn = orient2d(a[i], a[(i + 1) % 3], p);
+                turn.is_finite() && if sign > 0.0 { turn <= 0.0 } else { turn >= 0.0 }
+            })
+        })
+    };
+    !separated(a, b, sign_a) && !separated(b, a, sign_b)
+}
+
 /// Exact signed orientation at a lexicographic extreme vertex of a simple
 /// polygon. Straight-through edges survive; retracing and intersections do
 /// not. The caller supplies the coordinate projection, avoiding a copy of

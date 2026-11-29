@@ -74,7 +74,10 @@ pub struct SurfaceCurveAgreement {
 impl SurfaceCarrier {
     // Signed implicit residual and gradient, in source coordinates.
     // Linear profile residual is normalized to unit gradient.
-    pub(super) fn signed_constraint(self, point: Point3) -> Option<(Vector3, f64)> {
+    pub(in crate::mesh_recovery) fn signed_constraint(
+        self,
+        point: Point3,
+    ) -> Option<(Vector3, f64)> {
         match self {
             Self::Plane { origin, normal } => Some((normal, (point - origin).dot(normal))),
             Self::LinearRevolution {
@@ -223,6 +226,41 @@ impl SurfaceCarrier {
                 profile_radius,
             } => CircularProfile::new(axial_center, axis, radial_center, profile_radius)?
                 .line(start, end),
+            _ => None,
+        }
+    }
+
+    /// Bound the filled polygon's deviation from this infinite carrier.
+    ///
+    /// The bound covers the entire polygonal facet, not just its vertices.
+    /// It does not establish ownership, finite trim equivalence, or a reverse
+    /// distance to a missing source surface.
+    #[must_use = "use the filled-facet bound rather than vertex residual alone"]
+    pub fn measure_filled_polygon(self, points: &[Point3], budget: f64) -> Option<f64> {
+        if points.len() < 3 || !budget.is_finite() || budget < 0.0 {
+            return None;
+        }
+        match self {
+            Self::Plane { origin, normal } if unit(normal) => {
+                let max = points.iter().try_fold(0.0_f64, |max, &p| {
+                    let distance = (p - origin).dot(normal).abs();
+                    distance.is_finite().then_some(max.max(distance))
+                })?;
+                Some(max)
+            }
+            Self::LinearRevolution { axis, .. } if unit(axis) => {
+                super::rim_linear::absolute_polygon_bound(points, self)
+            }
+            Self::CircularRevolution {
+                axial_center,
+                axis,
+                radial_center,
+                profile_radius,
+            } => Some(
+                CircularProfile::new(axial_center, axis, radial_center, profile_radius)?
+                    .facet(points, budget)?
+                    .upper_bound,
+            ),
             _ => None,
         }
     }
