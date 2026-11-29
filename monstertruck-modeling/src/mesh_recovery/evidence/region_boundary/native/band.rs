@@ -20,6 +20,7 @@ use std::f64::consts::{PI, TAU};
 
 mod holed;
 mod torus_rim;
+pub(super) use torus_rim::rational::{curve_inside_halfspace, point_inside_halfspace};
 mod variable_rim;
 
 #[derive(Clone, Copy)]
