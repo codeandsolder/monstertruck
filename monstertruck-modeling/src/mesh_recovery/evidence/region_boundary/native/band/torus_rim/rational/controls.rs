@@ -1,7 +1,7 @@
 //! Interval Bernstein controls of the actual homogeneous spline. Use the
 //! original coefficients directly for C0 Bezier chains; otherwise evaluate
 //! the exact positive-knot-span blossom with interval coefficients.
-use super::interval::Interval;
+use crate::mesh_recovery::interval::Interval;
 use crate::{BsplineCurve, Vector4};
 use monstertruck_geometry::proof_bezier_spans;
 

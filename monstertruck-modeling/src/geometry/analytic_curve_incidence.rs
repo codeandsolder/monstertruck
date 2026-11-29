@@ -52,10 +52,7 @@ mod tests {
         let plane = Surface::Plane(Plane::xy());
         let exact = Curve::Line(Line(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)));
         let above = Curve::Line(Line(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.1)));
-        assert_eq!(
-            certify_analytic_curve_on_surface(&exact, &plane, TOL),
-            CurveIncidence::Proven
-        );
+        assert!((certify_analytic_curve_on_surface(&exact, &plane, TOL)).is_proven());
         assert_eq!(
             certify_analytic_curve_on_surface(&above, &plane, TOL),
             CurveIncidence::NotProven
@@ -68,10 +65,7 @@ mod tests {
         let xy = Surface::Plane(Plane::xy());
         let yz = Surface::Plane(Plane::yz());
         let leader = Curve::Line(Line(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)));
-        assert_eq!(
-            certify_analytic_curve_on_surface(&leader, &xy, TOL),
-            CurveIncidence::Proven,
-        );
+        assert!((certify_analytic_curve_on_surface(&leader, &xy, TOL)).is_proven());
         let projected = Curve::Intersection(SurfaceCurve::with_boundaries(
             Box::new(xy.clone()),
             Box::new(yz),
@@ -102,10 +96,7 @@ mod tests {
                 Vector4::new(0.0, 2.0, 0.0, 1.0),
             ],
         )));
-        assert_eq!(
-            certify_analytic_curve_on_surface(&rational, &surface, TOL),
-            CurveIncidence::Proven
-        );
+        assert!((certify_analytic_curve_on_surface(&rational, &surface, TOL)).is_proven());
         let mut wrong = rational;
         if let Curve::NurbsCurve(curve) = &mut wrong
             && let Some(middle) = curve.control_points_mut().nth(1)

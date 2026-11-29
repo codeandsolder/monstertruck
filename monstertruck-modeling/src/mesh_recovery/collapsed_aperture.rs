@@ -13,7 +13,7 @@ use monstertruck_mesh::{Faces, PolygonMesh, StandardAttributes};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 
-mod planar;
+use super::planar_triangulation as planar;
 mod prism;
 
 /// Provenance of each polygon in a proposed aperture reconstruction.
