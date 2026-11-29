@@ -587,7 +587,7 @@ fn refined_planar_support_vertex_membership_matches_every_original_polygon()
 -> Result<(), Box<dyn std::error::Error>> {
     let source = unit_box_mesh();
     let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default())?;
-    for active in [&evidence, &evidence.refine_planar_supports(&[0, 3])?] {
+    for active in [&evidence, &evidence.refine_source_facets(&[0, 3])?] {
         for support in &active.planar_supports {
             let mut reference = Vec::new();
             for &polygon in &support.source_face_indices {
