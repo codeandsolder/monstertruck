@@ -6,7 +6,7 @@ use super::{ANGULAR, Incidence, certify_generated_face, line_axis, orient};
 use crate::{Curve, Edge, EdgeId, Face, Shell, Surface, Vertex, VertexId, Wire, builder};
 use monstertruck_geometry::{
     analytic_carrier::AnalyticSupport,
-    analytic_curve_incidence::{CircularArcFrame, CurveIncidence, certify_circular_arc_coverage},
+    analytic_curve_incidence::{CircularArcFrame, certify_circular_arc_coverage},
     prelude::*,
 };
 use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
@@ -166,12 +166,15 @@ impl RimEdge {
         let surface = shell.get(side_face)?.oriented_surface();
         let carrier = crate::geometry::analytic_carrier(&surface)?;
         if crate::certify_analytic_curve_on_surface(&edge.curve(), &surface, KERNEL_EPSILON)
-            != CurveIncidence::Proven
+            .deviation_mm()
+            .is_none()
             || crate::certify_analytic_curve_on_surface(
                 &edge.curve(),
                 &shell[cap].surface(),
                 KERNEL_EPSILON,
-            ) != CurveIncidence::Proven
+            )
+            .deviation_mm()
+            .is_none()
         {
             return None;
         }

@@ -38,12 +38,25 @@ impl Default for PlanarRecoveryOptions {
 
 mod analytic;
 mod carrier_identity;
+mod collapsed_aperture;
+pub use collapsed_aperture::{
+    AperturePolygonOrigin, CollapsedApertureCandidate, CollapsedApertureEvidence,
+    collapsed_aperture_candidates,
+};
+mod component_groups;
+mod component_partition;
+mod native_recovery;
 pub use analytic::{
     AnalyticDiscoveryStats, AnalyticRecoveryError, AnalyticRecoveryOptions,
     AnalyticRegionDiscovery, AxisDiscoverySummary, CircleAxisSummary, CoplanarSupportReassignment,
     JointFitAttempt, JointFitMethod, JointFitRejection, JointFitReport, RecoveredAnalyticMesh,
     SelectedSurfaceProposal, SupportRefinementPass, construct_analytic_recovery,
     discover_analytic_regions, recover_analytic_evidence, recover_analytic_mesh,
+};
+pub use component_partition::{RecoveryMeshComponent, partition_recovery_mesh};
+pub use native_recovery::{
+    NativeComponentReport, NativeHybridOptions, NativeMeshRecovery, NativeRecoveryOptions,
+    recover_native_mesh,
 };
 mod boundary_facet;
 pub use boundary_facet::{
@@ -59,7 +72,14 @@ mod through_hole;
 pub use cylinder::{CylinderRecoveryOptions, RecoveredCylinder, recover_cylindrical_solid};
 pub use through_hole::{RecoveredCylindricalThroughHole, recover_cylindrical_through_hole};
 mod evidence;
+mod faceted_compression;
+mod interval;
 mod planar_domain;
+mod planar_predicates;
+mod planar_triangulation;
+pub use faceted_compression::{
+    FacetedCompression, FacetedCompressionOptions, compress_faceted_shell,
+};
 pub use planar_domain::{PlanarDomainCertificate, certify_projected_planar_domain};
 mod planar_fans;
 pub use planar_fans::{PlanarFanOptions, PlanarFanSimplification, simplify_planar_fan_shell};
