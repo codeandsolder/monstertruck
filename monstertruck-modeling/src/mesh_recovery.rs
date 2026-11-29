@@ -37,7 +37,13 @@ impl Default for PlanarRecoveryOptions {
 }
 
 mod analytic;
+mod candidate_mesh;
 mod carrier_identity;
+mod source_boundary_completion;
+pub use source_boundary_completion::{
+    BoundaryCompletionCandidate, BoundaryCompletionEvidence, BoundaryCompletionOptions,
+    BoundaryCompletionReport, BoundaryPolygonOrigin, source_boundary_completion_candidates,
+};
 mod collapsed_aperture;
 pub use collapsed_aperture::{
     AperturePolygonOrigin, CollapsedApertureCandidate, CollapsedApertureEvidence,
@@ -98,9 +104,9 @@ pub use evidence::{
     HybridRefinementOptions, HybridRefinementSeed, HybridSupportSearchOptions,
     HybridSupportSearchRecovery, LiftedRegionPatch, LiftedSourceChord, MeridianGraphOptions,
     MeridianStation, MeridianStationGraph, MeridianTransition, MeshEvidence, NativeChartObstacle,
-    NativeRegionFace, NativeTrimError, NativeTrimGraph, NativeTrimOptions, OrientedTrim,
-    ParallelBundle, ParallelPlacement, PatchSupportConflict, PatchSupportLocus, PlanarSupport,
-    PlanarTrimCrossing, ReconciledPartition, ReconciledPlane, ReconciliationOptions,
+    NativeFaceObstacle, NativeRegionFace, NativeTrimError, NativeTrimGraph, NativeTrimOptions,
+    OrientedTrim, ParallelBundle, ParallelPlacement, PatchSupportConflict, PatchSupportLocus,
+    PlanarSupport, PlanarTrimCrossing, ReconciledPartition, ReconciledPlane, ReconciliationOptions,
     RefinedHybridRecovery, RegionBoundary, RegionBoundaryEdge, RegionBoundaryError,
     RegionBoundaryGap, RegionBoundaryIndex, RegionContactGraph, RegionContactPath,
     RegionPatchError, RegionPatchOptions, RegionTrimBoundary, RegionTrimLoops,

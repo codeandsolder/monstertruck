@@ -2,99 +2,18 @@
 use anyhow::{Context, Result, ensure};
 use monstertruck_mesh::obj;
 use monstertruck_modeling::mesh_recovery::{
-    AnalyticRecoveryOptions, AperturePolygonOrigin, CollapsedApertureCandidate,
-    NativeComponentReport, NativeHybridOptions, NativeRecoveryOptions, SurfaceRegionBudget,
-    collapsed_aperture_candidates,
+    AnalyticRecoveryOptions, AperturePolygonOrigin, NativeHybridOptions, NativeRecoveryOptions,
+    SurfaceRegionBudget, collapsed_aperture_candidates,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{
     fs::{self, File},
-    io::{BufReader, BufWriter, Write},
-    path::{Path, PathBuf},
+    io::{BufReader, BufWriter},
+    path::PathBuf,
 };
 
-#[derive(Default)]
-struct RecoveryBounds {
-    components: Vec<Value>,
-    hybrid: bool,
-    deviation: f64,
-    displacement: f64,
-    seam_deviation: f64,
-}
-
-impl RecoveryBounds {
-    fn observe(&mut self, part: &NativeComponentReport<'_>) {
-        let native = match part.hybrid {
-            Some(Ok(search)) => {
-                self.hybrid = true;
-                for patch in &search.refined.recovery.patches {
-                    self.deviation = self.deviation.max(patch.deviation_upper_bound);
-                    self.displacement = self.displacement.max(patch.vertex_displacement);
-                    self.seam_deviation = self.seam_deviation.max(patch.seam_deviation_upper_bound);
-                }
-                Some(&search.refined.recovery.native)
-            }
-            _ => part.analytic.ok().map(|recovery| &recovery.native),
-        };
-        if let Some(native) = native {
-            self.displacement = self.displacement.max(native.max_vertex_displacement);
-        }
-        self.components.push(json!({
-            "candidate_polygon_ids": part.original_polygons,
-            "independently_closed_source": part.independently_closed_source,
-            "native_faces": part.shell.map(|shell| shell.len()),
-            "analytic_error": part.analytic.err().map(ToString::to_string),
-            "hybrid_error": part.hybrid.and_then(Result::err).map(ToString::to_string),
-            "analytic_seconds": part.analytic_duration.as_secs_f64(),
-            "hybrid_seconds": part.hybrid_duration.as_secs_f64(),
-        }));
-    }
-}
-
-fn recover_candidate(
-    candidate: &CollapsedApertureCandidate,
-    options: &NativeRecoveryOptions,
-    shell_path: &Path,
-    report: &mut Value,
-) -> Result<()> {
-    let remaining = candidate.remaining_recovery_options(options)?;
-    report["remaining_chord_budget"] = json!(remaining.analytic.source_chord_budget);
-    report["remaining_vertex_budget"] = json!(remaining.hybrid.map(|h| h.budget.vertex));
-    let mut bounds = RecoveryBounds::default();
-    let start = std::time::Instant::now();
-    let native = candidate.recover_native(options, |part| bounds.observe(&part))?;
-    report["native_seconds"] = json!(start.elapsed().as_secs_f64());
-    report["native_faces"] = json!(native.shell.as_ref().map(|s| s.len()));
-    report["native_components"] = json!(native.component_count);
-    let condition = native
-        .shell
-        .as_ref()
-        .map(|s| format!("{:?}", s.shell_condition()));
-    let exported = if let Some(shell) = native.shell {
-        let mut writer = BufWriter::new(File::create_new(shell_path)?);
-        serde_json::to_writer(&mut writer, &shell.compress())?;
-        writer.flush()?;
-        true
-    } else {
-        false
-    };
-    report["hybrid"] = json!({
-        "recovery_kind": if bounds.hybrid { "hybrid" } else { "analytic" },
-        "native_faces": report["native_faces"],
-        "shell_condition": condition,
-        "shell_exported": exported,
-        "component_count": native.component_count,
-        "released_polygons": native.released_polygons,
-        "max_deviation": bounds.deviation,
-        "max_native_vertex_displacement": bounds.displacement,
-        "max_seam_deviation": bounds.seam_deviation,
-        "component_reports": bounds.components,
-    });
-    if exported {
-        report["native_shell"] = json!(shell_path);
-    }
-    Ok(())
-}
+#[path = "common/candidate_recovery.rs"]
+mod candidate_recovery;
 
 fn read_positive_usize(arg: Option<std::ffi::OsString>) -> Result<usize> {
     let value = arg
@@ -164,7 +83,13 @@ fn main() -> Result<()> {
             "floor_ring":e.floor_ring,"contact_edges":e.contact_edges,"polygon_origins":provenance});
         if let Some(options) = &options {
             let shell_path = out.join(format!("candidate-{i}.shell.json"));
-            recover_candidate(&candidate, options, &shell_path, &mut report)?;
+            let remaining = candidate.remaining_recovery_options(options)?;
+            candidate_recovery::recover_candidate(
+                &remaining,
+                |observe| candidate.recover_native(options, observe),
+                &shell_path,
+                &mut report,
+            )?;
         }
         reports.push(report);
     }
