@@ -227,16 +227,16 @@ fn separate_disks(points: &[[f64; 2]], a: &[usize], b: &[usize]) -> bool {
     let clear = planar::edges(a).all(|(i, j)| {
         planar::edges(b).all(|(k, l)| {
             let shared = [i, j].into_iter().find(|&x| x == k || x == l);
-            match shared {
-                None => !planar_predicates::intersects(coord(i), coord(j), coord(k), coord(l)),
-                Some(x) => {
+            shared.map_or_else(
+                || !planar_predicates::intersects(coord(i), coord(j), coord(k), coord(l)),
+                |x| {
                     let left = if i == x { j } else { i };
                     let right = if k == x { l } else { k };
                     left != right
                         && !planar_predicates::on_segment(coord(x), coord(left), coord(right))
                         && !planar_predicates::on_segment(coord(x), coord(right), coord(left))
-                }
-            }
+                },
+            )
         })
     });
     if !clear {
@@ -269,19 +269,19 @@ fn subdivide_facet(
     vertex: usize,
     limit: f64,
 ) -> Option<Insertion> {
-    let [a, b] = edge;
-    let polygon = source.edge_polygon(a, b)?;
+    let [start, end] = edge;
+    let polygon = source.edge_polygon(start, end)?;
     let ring = source.polygons[polygon];
     if ring.contains(&vertex) {
         return None;
     }
-    let [pa, pb, pv] = [a, b, vertex].map(|id| source.point(id));
+    let [pa, pb, pv] = [start, end, vertex].map(|id| source.point(id));
     let ab = pb - pa;
-    let t = (pv - pa).dot(ab) / ab.magnitude2();
-    if !t.is_finite() || t <= 0.0 || t >= 1.0 {
+    let parameter = (pv - pa).dot(ab) / ab.magnitude2();
+    if !parameter.is_finite() || parameter <= 0.0 || parameter >= 1.0 {
         return None;
     }
-    let displacement = (pv - (pa + ab * t)).magnitude();
+    let displacement = (pv - (pa + ab * parameter)).magnitude();
     if !displacement.is_finite() || displacement > limit {
         return None;
     }
@@ -303,12 +303,15 @@ fn subdivide_facet(
         .collect::<Vec<_>>();
     let index = replacement
         .iter()
-        .position(|tri| planar::edges(tri).any(|e| e == (a, b)))?;
+        .position(|tri| planar::edges(tri).any(|e| e == (start, end)))?;
     let triangle = replacement.swap_remove(index);
-    let c = *triangle.iter().find(|&&id| id != a && id != b)?;
-    for child in [[a, vertex, c], [vertex, b, c]] {
-        let [p, q, r] = child.map(|id| source.point(id));
-        if (q - p).cross(r - p).dot(original.normal).partial_cmp(&0.0)
+    let opposite = *triangle.iter().find(|&&id| id != start && id != end)?;
+    for child in [[start, vertex, opposite], [vertex, end, opposite]] {
+        let [first, second, third] = child.map(|id| source.point(id));
+        if (second - first)
+            .cross(third - first)
+            .dot(original.normal)
+            .partial_cmp(&0.0)
             != Some(std::cmp::Ordering::Greater)
         {
             return None;
@@ -317,15 +320,17 @@ fn subdivide_facet(
     }
     let (lo, hi) = points
         .iter()
-        .map(|&p| (p - original.origin).dot(original.normal))
+        .map(|&first| (first - original.origin).dot(original.normal))
         .fold((0.0_f64, 0.0_f64), |(lo, hi), h| (lo.min(h), hi.max(h)));
     let scale = points
         .iter()
         .chain([&pv])
-        .flat_map(|p| [p.x, p.y, p.z])
+        .flat_map(|first| [first.x, first.y, first.z])
         .map(f64::abs)
         .fold(1.0_f64, f64::max);
-    let bound = (displacement + hi - lo + 128.0 * f64::EPSILON * scale).next_up();
+    let bound = (128.0 * f64::EPSILON)
+        .mul_add(scale, displacement + hi - lo)
+        .next_up();
     (bound.is_finite() && bound <= limit).then_some(Insertion {
         polygon,
         edge,
@@ -608,7 +613,7 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
-    fn exhausted(&mut self) -> bool {
+    const fn exhausted(&mut self) -> bool {
         if self.report.trials >= self.options.max_trials
             || self.report.candidates.len() >= self.options.max_candidates
         {
@@ -705,7 +710,7 @@ impl Search<'_> {
                     None,
                     &normals,
                 );
-                for (i, (a, b)) in planar::edges(&ring).enumerate() {
+                for (i, edge) in planar::edges(&ring).enumerate() {
                     for &vertex in &ring {
                         if self.exhausted() {
                             return;
@@ -715,7 +720,7 @@ impl Search<'_> {
                         };
                         let Some(insertion) = subdivide_facet(
                             &self.source,
-                            [a, b],
+                            edge.into(),
                             vertex,
                             self.options.max_facet_displacement,
                         ) else {
@@ -801,7 +806,7 @@ mod tests {
         )
     }
 
-    fn options() -> BoundaryCompletionOptions {
+    const fn options() -> BoundaryCompletionOptions {
         BoundaryCompletionOptions {
             fit_tolerance: 1e-7,
             max_facet_displacement: 0.06,
