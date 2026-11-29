@@ -457,6 +457,47 @@ mod tests {
     }
 
     #[test]
+    fn disconnected_sampled_stations_do_not_form_a_source_interval()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut positions = Vec::new();
+        for z in [0.0, 1.0, 2.0] {
+            for (x, y) in [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {
+                positions.push(Point3::new(x, y, z));
+            }
+        }
+        let source = PolygonMesh::new(
+            StandardAttributes {
+                positions,
+                ..Default::default()
+            },
+            Faces::from_iter([[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]]),
+        )?;
+        let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default())?;
+        let options = graph_options();
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        let axis = Vector3::unit_z();
+        let full =
+            MeridianStationGraph::new(&evidence, origin, axis, options).ok_or("full graph")?;
+        assert_eq!(full.stations().len(), 3);
+        assert!(
+            full.stations()
+                .iter()
+                .all(|station| station.transverse_span > options.station_resolution)
+        );
+        assert!(full.transitions().is_empty());
+        let boundary = RegionBoundaryIndex::new(&evidence)?;
+        assert!(full.mixed_support_refinement_facets().is_empty());
+        assert!(full.discover_linear(&boundary).is_empty());
+        assert_eq!(full.discover_circular(&boundary).seed_count, 0);
+        let (count, screened) =
+            MeridianStationGraph::for_discovery(&evidence, origin, axis, options)
+                .ok_or("screen")?;
+        assert_eq!(count, full.stations().len());
+        assert!(screened.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn unsampled_axis_skips_discovery_but_preserves_diagnostic_station_count()
     -> Result<(), Box<dyn std::error::Error>> {
         let evidence = analyze_mesh_evidence(&mesh(5)?, EvidenceOptions::default())?;
