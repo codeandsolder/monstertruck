@@ -11,7 +11,7 @@ use super::{
     trim::SectionBranch,
 };
 use crate::{
-    Curve, Edge, Face, InnerSpace, Invertible, Line, Matrix4, ParametricSurface,
+    Curve, Edge, Face, IncludeCurve, InnerSpace, Invertible, Line, Matrix4, ParametricSurface,
     ParametricSurface3D, Plane, Point3, Processor, RevolutionSurface, Sphere, Surface,
     ToSameGeometry, Torus, TrimmedCurve, UnitCircle, Vector3, Vertex, Wire, builder,
 };
@@ -113,6 +113,24 @@ impl NativeChartObstacle {
     }
 }
 
+/// Local witness for a native face construction failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeFaceObstacle {
+    /// Multiple selected source sectors meet at this original vertex.
+    PinchedVertex(usize),
+    /// A shared native interval fails endpoint or carrier consistency.
+    SharedEdge {
+        /// Shared trim identifier in this native graph.
+        trim: usize,
+        /// Native edge ordinal within the trim.
+        ordinal: usize,
+        /// Whether its geometric endpoints agree with its topological vertices.
+        endpoints_consistent: bool,
+        /// Whether the native surface includes the actual edge curve.
+        on_carrier: bool,
+    },
+}
+
 /// One native candidate with original region identity and periodic-domain evidence.
 #[derive(Debug)]
 pub struct NativeRegionFace {
@@ -125,6 +143,8 @@ pub struct NativeRegionFace {
     pub requires_chart_cut: bool,
     /// Localized proof obstacles from the attempted chart decomposition.
     pub chart_obstacles: Vec<NativeChartObstacle>,
+    /// Local source/edge witnesses for unsuccessful face construction.
+    pub face_obstacles: Vec<NativeFaceObstacle>,
     /// Number of applied internal chart seam sequences.
     pub chart_seams: usize,
 }
@@ -548,6 +568,57 @@ impl FaceAssembly<'_> {
         })
     }
 
+    // A band may fail on an internal seam rather than a shared trim. In
+    // that case this list is empty; it is not a proof of valid geometry.
+    fn inconsistent_shared_edges(
+        &self,
+        boundary: &super::RegionTrimLoops,
+        surface: &Surface,
+    ) -> Vec<NativeFaceObstacle> {
+        let ids = boundary
+            .loops
+            .iter()
+            .flatten()
+            .map(|reference| reference.trim)
+            .collect::<BTreeSet<_>>();
+        let mut obstacles = Vec::new();
+        for trim in ids {
+            let Some(edges) = self.trims.get(trim).and_then(|edges| edges.as_ref().ok()) else {
+                continue;
+            };
+            for (ordinal, edge) in edges.iter().enumerate() {
+                let endpoints_consistent = edge.is_geometric_consistent();
+                let on_carrier = surface.include(&edge.curve());
+                if !endpoints_consistent || !on_carrier {
+                    obstacles.push(NativeFaceObstacle::SharedEdge {
+                        trim,
+                        ordinal,
+                        endpoints_consistent,
+                        on_carrier,
+                    });
+                }
+            }
+        }
+        obstacles
+    }
+
+    fn check_boundary_pinches(
+        boundary: &super::RegionTrimLoops,
+        obstacles: &mut Vec<NativeFaceObstacle>,
+    ) -> Result<(), NativeTrimError> {
+        if boundary.pinched_vertices.is_empty() {
+            return Ok(());
+        }
+        obstacles.extend(
+            boundary
+                .pinched_vertices
+                .iter()
+                .copied()
+                .map(NativeFaceObstacle::PinchedVertex),
+        );
+        Err(NativeTrimError::InvalidBoundary)
+    }
+
     fn region(
         &self,
         region: &super::RegionTrimBoundary,
@@ -556,6 +627,7 @@ impl FaceAssembly<'_> {
     ) -> NativeRegionFace {
         let mut requires_chart_cut = false;
         let mut chart_seams = 0;
+        let mut face_obstacles = Vec::new();
         let faces = (|| {
             let carrier = self
                 .partition
@@ -568,9 +640,7 @@ impl FaceAssembly<'_> {
                 .boundary
                 .as_ref()
                 .map_err(|_| NativeTrimError::InvalidBoundary)?;
-            if !boundary.pinched_vertices.is_empty() {
-                return Err(NativeTrimError::InvalidBoundary);
-            }
+            Self::check_boundary_pinches(boundary, &mut face_obstacles)?;
             let supports = self
                 .groups
                 .get(region.region)
@@ -615,7 +685,11 @@ impl FaceAssembly<'_> {
             } = self.region_wires(boundary, carrier, outward)?;
             requires_chart_cut |= unresolved_chart;
             if let Some(plan) = plan {
-                let faces = plan.faces(&wires, &surface)?;
+                let faces = plan.faces(&wires, &surface).inspect_err(|&error| {
+                    if error == NativeTrimError::FaceGeometry {
+                        face_obstacles = self.inconsistent_shared_edges(boundary, &surface);
+                    }
+                })?;
                 requires_chart_cut = false;
                 chart_seams = 2;
                 return Ok(faces);
@@ -632,6 +706,7 @@ impl FaceAssembly<'_> {
             }
             let face = Face::new(wires, surface).map_err(|_| NativeTrimError::FaceTopology)?;
             if !face.is_geometric_consistent() {
+                face_obstacles = self.inconsistent_shared_edges(boundary, &face.surface());
                 return Err(NativeTrimError::FaceGeometry);
             }
             Ok(vec![face])
@@ -645,6 +720,7 @@ impl FaceAssembly<'_> {
             } else {
                 Vec::new()
             },
+            face_obstacles,
             chart_seams,
         }
     }
