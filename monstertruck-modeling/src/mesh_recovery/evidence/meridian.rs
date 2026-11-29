@@ -369,6 +369,69 @@ mod tests {
         )
     }
     #[test]
+    fn packed_transition_membership_matches_original_support_incidence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::collections::{BTreeMap, BTreeSet};
+        let evidence = analyze_mesh_evidence(&mesh(5)?, EvidenceOptions::default())?;
+        let options = graph_options();
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        for axis in [
+            Vector3::unit_z(),
+            Vector3::unit_x(),
+            Vector3::new(1.0, 2.0, 3.0).normalize(),
+        ] {
+            let graph =
+                MeridianStationGraph::new(&evidence, origin, axis, options).ok_or("graph")?;
+            let mut by_vertex = BTreeMap::new();
+            for id in 0..graph.stations().len() {
+                for &vertex in graph.station_vertices(id).ok_or("station")? {
+                    assert!(by_vertex.insert(vertex, id).is_none());
+                }
+            }
+            assert_eq!(by_vertex.len(), evidence.positions.len());
+            let mut expected = BTreeMap::<[usize; 2], Vec<usize>>::new();
+            for (id, support) in evidence.planar_supports.iter().enumerate() {
+                let stations = support
+                    .source_vertices()
+                    .iter()
+                    .map(|vertex| by_vertex[vertex])
+                    .collect::<BTreeSet<_>>();
+                let stations = stations.into_iter().collect::<Vec<_>>();
+                if let [a, b] = stations.as_slice() {
+                    expected.entry([*a, *b]).or_default().push(id);
+                }
+            }
+            assert_eq!(graph.transitions().len(), expected.len());
+            for (id, (transition, (pair, members))) in
+                graph.transitions().iter().zip(expected).enumerate()
+            {
+                assert_eq!(transition.stations, pair);
+                assert_eq!(graph.transition_supports(id), Some(members.as_slice()));
+                let sampled = pair.iter().all(|&id| {
+                    graph.station_vertices(id).is_some_and(|v| v.len() >= 3)
+                        && graph.stations()[id].transverse_span > options.station_resolution
+                });
+                let normal = evidence.planar_supports[members[0]].normal;
+                assert_eq!(transition.sampled, sampled);
+                assert_eq!(
+                    transition.repeated,
+                    sampled
+                        && members.iter().any(|&id| normal
+                            .cross(evidence.planar_supports[id].normal)
+                            .magnitude()
+                            > options.normal_tolerance_radians.sin())
+                );
+            }
+            assert!(
+                graph
+                    .transition_supports(graph.transitions().len())
+                    .is_none()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn cluster_ranges_preserve_seed_anchored_membership_and_order() {
         let samples = [
             (0.0, 3.0),
