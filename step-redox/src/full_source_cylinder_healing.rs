@@ -408,6 +408,16 @@ mod tests {
         assert!(table.entity_report.is_empty());
         for repair in revised.repairs {
             let edge = repair.original.original_edge_id;
+            let accuracy = crate::source_accuracy::source_recovery_tolerance_mm(
+                repair.original.original_solid_id,
+                source,
+                &build_index(source),
+            );
+            assert!(
+                repair.source_to_leader_separation_mm[0]
+                    > repair.original.source_representation_tolerance_mm
+            );
+            assert!(repair.source_to_leader_separation_mm[1] <= accuracy);
             let holder =
                 <monstertruck_io::step::load::Table as EntityTable<EdgeCurveHolder>>::get_owned(
                     table, edge,
@@ -458,8 +468,11 @@ mod tests {
         );
         let original_proof =
             crate::boundary_proof::compare_analytic_boundaries(171, source, 171, target);
-        assert!(!original_proof.equivalent);
-        assert!(!original_proof.first.supported);
+        // The independently bounded source-to-leader deviations above exceed
+        // the exporter declaration but are below the engineering recovery
+        // allowance. They do not constitute a different physical boundary.
+        assert!(original_proof.equivalent);
+        assert!(original_proof.first.supported);
         let initial = original.import_solid(0, 171)?;
         let healed = parsed.import_solid(0, 171)?;
         assert_eq!(initial.provenance, healed.provenance);

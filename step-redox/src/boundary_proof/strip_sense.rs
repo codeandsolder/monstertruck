@@ -5,7 +5,7 @@
 //! Only a proof of the opposite complete traversal permits a metadata
 //! correction. Nothing in the authored geometry or topology may be edited.
 use super::{
-    AnalyticBoundaryDiagnostic, CellWitnesses, analytic_boundary_diagnostic, brep,
+    AnalyticBoundaryDiagnostic, BoundaryProofContext, analytic_boundary_diagnostic, brep,
     oriented_support_key, spline_strip, strict_closed_shell_faces,
 };
 use serde::{Deserialize, Serialize};
@@ -22,6 +22,7 @@ pub struct StripFaceSenseRepair {
 }
 
 pub struct ReconciledStripBoundary {
+    #[cfg(any(test, feature = "cad-kernel-monstertruck"))]
     pub entities: Vec<EntityInstance>,
     pub diagnostic: AnalyticBoundaryDiagnostic,
     pub repairs: Vec<StripFaceSenseRepair>,
@@ -38,7 +39,9 @@ pub fn reconcile_strip_face_senses(
 ) -> Option<ReconciledStripBoundary> {
     let faces = strict_closed_shell_faces(solid_id, entities, index).ok()?;
     let mut repairs = Vec::new();
-    let mut cells = CellWitnesses::default();
+    let tolerance_mm =
+        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index);
+    let mut cells = BoundaryProofContext::new(tolerance_mm);
     for face_id in faces {
         if oriented_support_key(face_id, entities, index, &mut cells).is_some() {
             continue;
@@ -50,7 +53,12 @@ pub fn reconcile_strip_face_senses(
             _ => return None,
         };
         if !spline_strip::reversed_face_sense_is_proven(
-            face_id, surface_id, forward, entities, index,
+            face_id,
+            surface_id,
+            forward,
+            entities,
+            index,
+            tolerance_mm,
         ) {
             return None;
         }
@@ -95,6 +103,7 @@ pub fn reconcile_strip_face_senses(
     }
     let diagnostic = analytic_boundary_diagnostic(solid_id, &reconciled, index);
     diagnostic.supported.then_some(ReconciledStripBoundary {
+        #[cfg(any(test, feature = "cad-kernel-monstertruck"))]
         entities: reconciled,
         diagnostic,
         repairs,
@@ -155,8 +164,9 @@ mod tests {
         let entities = &original.data[0].entities;
         let index = build_index(entities);
         let mut changed = entities.clone();
-        // Change an interior control of spline #3009, without changing its
-        // surface's controls or endpoints. Reversing a flag cannot heal this.
+        // Change an interior control of spline #3009 substantially beyond
+        // the source accuracy, without changing its surface or endpoints.
+        // Reversing a flag cannot heal a material trim discrepancy.
         let record = simple_record_mut(&mut changed[index[&8140]]).context("cap control")?;
         let Parameter::List(params) = &mut record.parameter else {
             anyhow::bail!("control parameters");
@@ -167,7 +177,7 @@ mod tests {
         let Parameter::Real(x) = &mut coords[0] else {
             anyhow::bail!("control x-coordinate");
         };
-        *x += 1.0e-4;
+        *x += 0.1;
         assert!(reconcile_strip_face_senses(4138, &changed, &index).is_none());
 
         let mut disconnected = entities.clone();
@@ -179,7 +189,12 @@ mod tests {
             .into_iter()
             .find(|&face| {
                 matches!(
-                    oriented_support_key(face, entities, &index, &mut CellWitnesses::default()),
+                    oriented_support_key(
+                        face,
+                        entities,
+                        &index,
+                        &mut BoundaryProofContext::default()
+                    ),
                     Some(super::super::OrientedSupportKey::Plane { .. })
                 )
             })

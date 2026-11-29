@@ -72,8 +72,14 @@ mod through_hole;
 pub use cylinder::{CylinderRecoveryOptions, RecoveredCylinder, recover_cylindrical_solid};
 pub use through_hole::{RecoveredCylindricalThroughHole, recover_cylindrical_through_hole};
 mod evidence;
+mod faceted_compression;
+mod interval;
 mod planar_domain;
 mod planar_predicates;
+mod planar_triangulation;
+pub use faceted_compression::{
+    FacetedCompression, FacetedCompressionOptions, compress_faceted_shell,
+};
 pub use planar_domain::{PlanarDomainCertificate, certify_projected_planar_domain};
 mod planar_fans;
 pub use planar_fans::{PlanarFanOptions, PlanarFanSimplification, simplify_planar_fan_shell};

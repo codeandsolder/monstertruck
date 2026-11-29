@@ -26,6 +26,8 @@ pub struct ToroidalTensorChart {
     pub minor_radius: f64,
     /// Whether the original parameter normal points outward.
     pub outward: bool,
+    /// Whole-chart distance bound from the authored tensor to the torus.
+    pub max_deviation_mm: f64,
 }
 
 struct TensorProfiles {
@@ -55,7 +57,7 @@ impl TensorProfiles {
         let radial_vector = minor.center - center;
         let major_radius = radial_vector.magnitude();
         let minor_radius = minor.radius;
-        if !major_radius.is_finite() || major_radius <= minor_radius + tolerance {
+        if !major_radius.is_finite() || major_radius <= minor_radius {
             return None;
         }
         let radial = radial_vector / major_radius;
@@ -64,19 +66,17 @@ impl TensorProfiles {
         // side of the torus. All remaining constraints are full-net proofs.
         let first = project_positive_homogeneous_point(self.minor.control_points()[0])?;
         let rho = (first - center).dot(radial);
-        if rho <= tolerance || (rho - major.radius).abs() > tolerance {
+        if rho <= 0.0 || (rho - major.radius).abs() > tolerance {
             return None;
         }
-        let major_error = tolerance / (8.0 * (major_radius + minor_radius) / major.radius).max(8.0);
-        let minor_error = tolerance / 8.0;
         let major_frame =
-            CircularArcFrame::new(major.center, axis, major.radius, first, major_error)?;
+            CircularArcFrame::new(major.center, axis, major.radius, first, tolerance)?;
         let minor_frame = CircularArcFrame::new(
             minor.center,
             radial.cross(axis),
             minor_radius,
             first,
-            minor_error,
+            tolerance,
         )?;
         let major_coverage =
             certify_circular_arc_coverage(&NurbsCurve::new(self.major.clone()), major_frame)?;
@@ -93,6 +93,10 @@ impl TensorProfiles {
                 major_radius,
                 minor_radius,
                 outward,
+                max_deviation_mm: major_coverage.max_deviation_mm
+                    * (major_radius + minor_radius + minor_coverage.max_deviation_mm)
+                    / major.radius
+                    + minor_coverage.max_deviation_mm,
             },
             major.radius,
         ))
@@ -110,7 +114,7 @@ fn prove_tensor(
     chart: ToroidalTensorChart,
     boundary_radius: f64,
     tolerance: f64,
-) -> Option<()> {
+) -> Option<f64> {
     let major = profiles.major.control_points();
     let minor = profiles.minor.control_points();
     let reference_weight = major.first()?.w;
@@ -140,7 +144,7 @@ fn prove_tensor(
         }
     }
     let bound = (weight_error / (1.0 - weight_error)).mul_add(2.0 * hull_radius, pole_error);
-    (bound.is_finite() && bound <= tolerance / 2.0).then_some(())
+    (bound.is_finite() && bound <= tolerance).then_some(bound)
 }
 
 fn certify_major_first(
@@ -148,9 +152,13 @@ fn certify_major_first(
     tolerance: f64,
 ) -> Option<ToroidalTensorChart> {
     let profiles = TensorProfiles::new(net)?;
-    let (chart, boundary_radius) = profiles.candidate(tolerance)?;
-    prove_tensor(net, &profiles, chart, boundary_radius, tolerance)?;
-    Some(chart)
+    let (mut chart, boundary_radius) = profiles.candidate(tolerance)?;
+    let remaining = tolerance - chart.max_deviation_mm;
+    if !remaining.is_finite() || remaining <= 0.0 {
+        return None;
+    }
+    chart.max_deviation_mm += prove_tensor(net, &profiles, chart, boundary_radius, remaining)?;
+    (chart.max_deviation_mm <= tolerance).then_some(chart)
 }
 
 /// Prove a finite, single-cover separable rational ring-torus chart.

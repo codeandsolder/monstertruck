@@ -3,11 +3,13 @@
 //! incidence, rather than a guessed tangency of infinite supports, defines
 //! the spine order and every segment endpoint.
 
+#[cfg(test)]
+use super::GEOM_TOL_MM;
 use super::{
-    CylinderRun, DIR_TOL, GEOM_TOL_MM, RecoveredRoundSweep, RecoveredSweepSegment, TorusBend,
-    TorusBoundaryCircle, canonical_cylinder, canonical_torus, classify_torus_boundary_circle,
-    common_value, lex_point, near, point_on_torus, prove_cylinder_between_points, same_cylinder,
-    same_torus, torus_major_direction,
+    CylinderRun, DIR_TOL, NORMALIZE_MIN, NUMERICAL_GEOMETRY_MM, RecoveredRoundSweep,
+    RecoveredSweepSegment, TorusBend, TorusBoundaryCircle, canonical_cylinder, canonical_torus,
+    classify_torus_boundary_circle, common_value, lex_point, near, point_on_torus,
+    prove_cylinder_between_points, same_cylinder, same_torus, torus_major_direction,
 };
 use crate::brep::{CircleSupport, CurveSupport, OrientedEdgeUse, PlaneSupport, SurfaceSupport};
 use crate::circular_edges::circle_edge_sweep;
@@ -42,7 +44,7 @@ impl Carrier {
             (Self::Torus(a), Self::Torus(b)) => same_torus(a, b),
             (Self::Cap(a), Self::Cap(b)) => {
                 1.0 - dot(a.normal, b.normal).abs() <= DIR_TOL
-                    && dot(sub(a.origin_mm, b.origin_mm), a.normal).abs() <= GEOM_TOL_MM
+                    && dot(sub(a.origin_mm, b.origin_mm), a.normal).abs() <= NUMERICAL_GEOMETRY_MM
             }
             _ => false,
         }
@@ -66,23 +68,23 @@ impl Carrier {
 
     const fn is_cap(&self) -> bool { matches!(self, Self::Cap(_)) }
 
-    fn contains_section(&self, circle: CircleSupport, radius: f64) -> bool {
-        if !near(circle.radius_mm, radius) {
+    fn contains_section(&self, circle: CircleSupport, radius: f64, tolerance_mm: f64) -> bool {
+        if !near(circle.radius_mm, radius, tolerance_mm) {
             return false;
         }
         match self {
             Self::Cylinder(run) => {
-                near(run.radius_mm, radius)
+                near(run.radius_mm, radius, tolerance_mm)
                     && point_to_unit_line_distance(circle.center_mm, run.origin_mm, run.direction)
-                        <= GEOM_TOL_MM
+                        <= tolerance_mm
                     && 1.0 - dot(circle.normal, run.direction).abs() <= DIR_TOL
             }
             Self::Torus(bend) => matches!(
-                classify_torus_boundary_circle(&circle, bend),
+                classify_torus_boundary_circle(&circle, bend, tolerance_mm),
                 Some(TorusBoundaryCircle::CrossSection { .. })
             ),
             Self::Cap(plane) => {
-                dot(sub(circle.center_mm, plane.origin_mm), plane.normal).abs() <= GEOM_TOL_MM
+                dot(sub(circle.center_mm, plane.origin_mm), plane.normal).abs() <= tolerance_mm
                     && 1.0 - dot(circle.normal, plane.normal).abs() <= DIR_TOL
             }
         }
@@ -92,6 +94,7 @@ impl Carrier {
 type EdgeUses<'a> = BTreeMap<u64, Vec<(usize, &'a OrientedEdgeUse)>>;
 
 struct Partition<'a> {
+    tolerance_mm: f64,
     pieces: Vec<Carrier>,
     face_groups: Vec<usize>,
     edges: EdgeUses<'a>,
@@ -148,6 +151,7 @@ impl<'a> Partition<'a> {
             pieces.push(carriers[seed].clone());
         }
         Some(Self {
+            tolerance_mm: solid.recovery_tolerance_mm(),
             pieces,
             face_groups: membership.into_iter().collect::<Option<_>>()?,
             edges,
@@ -155,6 +159,7 @@ impl<'a> Partition<'a> {
     }
 
     fn interfaces(&self, radius: f64) -> Option<Vec<Interface>> {
+        let tolerance_mm = self.tolerance_mm;
         let mut rings = BTreeMap::<[usize; 2], Vec<CircleRing>>::new();
         for uses in self.edges.values() {
             let [(a, edge), (b, _)] = uses.as_slice() else {
@@ -165,20 +170,20 @@ impl<'a> Partition<'a> {
                 continue;
             }
             groups.sort_unstable();
-            let edge = normalize_circular_edge(edge, None)?;
+            let edge = normalize_circular_edge(edge, None, tolerance_mm)?;
             let CurveSupport::Circle(circle) = edge.support else {
                 return None;
             };
             if !groups
                 .iter()
-                .all(|&group| self.pieces[group].contains_section(circle, radius))
+                .all(|&group| self.pieces[group].contains_section(circle, radius, tolerance_mm))
             {
                 return None;
             }
             let candidates = rings.entry(groups).or_default();
             if let Some(ring) = candidates
                 .iter_mut()
-                .find(|ring| same_circle(ring.circle, circle))
+                .find(|ring| same_circle(ring.circle, circle, tolerance_mm))
             {
                 ring.edges.push(edge);
             } else {
@@ -192,7 +197,7 @@ impl<'a> Partition<'a> {
             .into_iter()
             .flat_map(|(groups, rings)| rings.into_iter().map(move |ring| (groups, ring)))
             .map(|(groups, ring)| {
-                ring.prove_complete()?;
+                ring.prove_complete(tolerance_mm)?;
                 Some(Interface {
                     groups,
                     circle: ring.circle,
@@ -202,9 +207,9 @@ impl<'a> Partition<'a> {
     }
 }
 
-fn same_circle(a: CircleSupport, b: CircleSupport) -> bool {
-    near(a.radius_mm, b.radius_mm)
-        && distance(a.center_mm, b.center_mm) <= GEOM_TOL_MM
+fn same_circle(a: CircleSupport, b: CircleSupport, tolerance_mm: f64) -> bool {
+    near(a.radius_mm, b.radius_mm, tolerance_mm)
+        && distance(a.center_mm, b.center_mm) <= tolerance_mm
         && 1.0 - dot(a.normal, b.normal).abs() <= DIR_TOL
 }
 
@@ -217,7 +222,9 @@ fn angle_about(normal: [f64; 3], x: [f64; 3], radial: [f64; 3]) -> f64 {
     dot(normal, cross(x, radial)).atan2(dot(x, radial))
 }
 
-fn angular_tolerance(radius: f64) -> f64 { TOL.source_sweep_angle_rad.max(GEOM_TOL_MM / radius) }
+fn angular_tolerance(radius: f64, tolerance_mm: f64) -> f64 {
+    TOL.source_sweep_angle_rad.max(tolerance_mm / radius)
+}
 
 fn split_interval(start: f64, length: f64) -> [(f64, f64); 2] {
     let end = start + length;
@@ -225,23 +232,24 @@ fn split_interval(start: f64, length: f64) -> [(f64, f64); 2] {
 }
 
 impl CircleRing {
-    fn prove_complete(&self) -> Option<()> {
+    fn prove_complete(&self, tolerance_mm: f64) -> Option<()> {
         let circle = self.circle;
-        let normal = normalize(circle.normal, GEOM_TOL_MM)?;
-        let x = normalize(circle.x_direction, GEOM_TOL_MM)?;
-        let tolerance = angular_tolerance(circle.radius_mm);
+        let normal = normalize(circle.normal, NORMALIZE_MIN)?;
+        let x = normalize(circle.x_direction, NORMALIZE_MIN)?;
+        let tolerance = angular_tolerance(circle.radius_mm, tolerance_mm);
         let mut degrees = HashMap::<u64, usize>::new();
         let mut intervals = Vec::new();
         for edge in &self.edges {
             let CurveSupport::Circle(authored) = edge.support else {
                 return None;
             };
-            if !same_circle(circle, authored) {
+            if !same_circle(circle, authored, tolerance_mm) {
                 return None;
             }
             *degrees.entry(edge.start_vertex).or_default() += 1;
             *degrees.entry(edge.end_vertex).or_default() += 1;
-            let sweep = circle_edge_sweep(edge, authored)? * dot(authored.normal, normal).signum();
+            let sweep = circle_edge_sweep(edge, authored, tolerance_mm)?
+                * dot(authored.normal, normal).signum();
             let point = if sweep >= 0.0 {
                 edge.start_mm
             } else {
@@ -291,6 +299,7 @@ impl Interface {
 }
 
 struct Graph {
+    tolerance_mm: f64,
     pieces: Vec<Carrier>,
     interfaces: Vec<Interface>,
     adjacency: Vec<Vec<usize>>,
@@ -299,13 +308,14 @@ struct Graph {
 
 impl Graph {
     fn from_partition(partition: Partition<'_>) -> Option<Self> {
+        let tolerance_mm = partition.tolerance_mm;
         let radii = partition
             .pieces
             .iter()
             .filter_map(Carrier::radius)
             .collect::<Vec<_>>();
-        let radius = common_value(&radii)?;
-        if radius <= GEOM_TOL_MM {
+        let radius = common_value(&radii, tolerance_mm)?;
+        if radius <= 0.0 {
             return None;
         }
         let interfaces = partition.interfaces(radius)?;
@@ -324,6 +334,7 @@ impl Graph {
             return None;
         }
         Some(Self {
+            tolerance_mm,
             pieces: partition.pieces,
             interfaces,
             adjacency,
@@ -424,10 +435,13 @@ impl Graph {
                             self.radius,
                             entities,
                             index,
+                            self.tolerance_mm,
                         )?;
                         line_evidence(start, end)
                     }
-                    Carrier::Torus(bend) => prove_bend_between(bend, start, end, entities, index),
+                    Carrier::Torus(bend) => {
+                        prove_bend_between(bend, start, end, entities, index, self.tolerance_mm)
+                    }
                     Carrier::Cap(_) => None,
                 }
             })
@@ -445,7 +459,7 @@ pub(super) struct SegmentEvidence {
 
 pub(super) fn line_evidence(start: [f64; 3], end: [f64; 3]) -> Option<SegmentEvidence> {
     let vector_mm = sub(end, start);
-    let tangent = normalize(vector_mm, GEOM_TOL_MM)?;
+    let tangent = normalize(vector_mm, NORMALIZE_MIN)?;
     Some(SegmentEvidence {
         motion: RecoveredSweepSegment::Translation { vector_mm },
         tangent_in: tangent,
@@ -459,6 +473,7 @@ pub(super) fn bend_evidence(
     start: [f64; 3],
     end: [f64; 3],
     angle_rad: f64,
+    tolerance_mm: f64,
 ) -> Option<SegmentEvidence> {
     let radial_in = sub(start, bend.center_mm);
     let radial_out = sub(end, bend.center_mm);
@@ -467,7 +482,7 @@ pub(super) fn bend_evidence(
         .max((norm(radial_out) - bend.major_radius_mm).abs())
         .max(dot(radial_in, bend.axis).abs())
         .max(dot(radial_out, bend.axis).abs());
-    if residual > GEOM_TOL_MM
+    if residual > tolerance_mm
         || !angle_rad.is_finite()
         || angle_rad.abs() <= TOL.source_sweep_angle_rad
         || angle_rad.abs() >= TAU
@@ -476,11 +491,11 @@ pub(super) fn bend_evidence(
     }
     let tangent_in = normalize(
         mul(cross(bend.axis, radial_in), angle_rad.signum()),
-        GEOM_TOL_MM,
+        NORMALIZE_MIN,
     )?;
     let tangent_out = normalize(
         mul(cross(bend.axis, radial_out), angle_rad.signum()),
-        GEOM_TOL_MM,
+        NORMALIZE_MIN,
     )?;
     Some(SegmentEvidence {
         motion: RecoveredSweepSegment::Rotation {
@@ -500,6 +515,7 @@ enum BendTrim {
 }
 
 struct BendChart<'a> {
+    tolerance_mm: f64,
     bend: &'a TorusBend,
     start_radial: [f64; 3],
     angle: f64,
@@ -516,18 +532,18 @@ impl BendChart<'_> {
 
     fn edge_interval(&self, edge: &OrientedEdgeUse, circle: CircleSupport) -> Option<BendTrim> {
         for point in [edge.start_mm, edge.end_mm] {
-            if !point_on_torus(point, self.bend) {
+            if !point_on_torus(point, self.bend, self.tolerance_mm) {
                 return None;
             }
             self.station(torus_major_direction(point, self.bend)?)?;
         }
-        match classify_torus_boundary_circle(&circle, self.bend)? {
+        match classify_torus_boundary_circle(&circle, self.bend, self.tolerance_mm)? {
             TorusBoundaryCircle::CrossSection { radial_direction } => {
                 self.station(radial_direction)?;
                 Some(BendTrim::CrossSection)
             }
             TorusBoundaryCircle::MajorTrace => {
-                let sweep = circle_edge_sweep(edge, circle)?;
+                let sweep = circle_edge_sweep(edge, circle, self.tolerance_mm)?;
                 let along =
                     sweep * self.angle.signum() * dot(circle.normal, self.bend.axis).signum();
                 let point = if along >= 0.0 {
@@ -549,7 +565,7 @@ impl BendChart<'_> {
         for &face in &self.bend.face_ids {
             for loop_ in crate::brep::face_loops(face, entities, index)? {
                 for edge in loop_.edges {
-                    let edge = normalize_circular_edge(&edge, None)?;
+                    let edge = normalize_circular_edge(&edge, None, self.tolerance_mm)?;
                     let CurveSupport::Circle(circle) = edge.support else {
                         return None;
                     };
@@ -583,19 +599,21 @@ pub(super) fn prove_bend_between(
     end: [f64; 3],
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    tolerance_mm: f64,
 ) -> Option<SegmentEvidence> {
-    let radial_in = normalize(sub(start, bend.center_mm), GEOM_TOL_MM)?;
-    let radial_out = normalize(sub(end, bend.center_mm), GEOM_TOL_MM)?;
+    let radial_in = normalize(sub(start, bend.center_mm), NORMALIZE_MIN)?;
+    let radial_out = normalize(sub(end, bend.center_mm), NORMALIZE_MIN)?;
     let principal = angle_about(bend.axis, radial_in, radial_out);
     let mut candidates = [principal.rem_euclid(TAU), -(-principal).rem_euclid(TAU)]
         .into_iter()
         .filter_map(|angle| {
-            let evidence = bend_evidence(bend, start, end, angle)?;
+            let evidence = bend_evidence(bend, start, end, angle, tolerance_mm)?;
             BendChart {
+                tolerance_mm,
                 bend,
                 start_radial: radial_in,
                 angle,
-                tolerance: angular_tolerance(bend.major_radius_mm),
+                tolerance: angular_tolerance(bend.major_radius_mm, tolerance_mm),
             }
             .proves(entities, index)?;
             Some(evidence)
@@ -634,9 +652,9 @@ pub(super) fn assemble(
             }
             _ => None,
         })
-        .or_else(|| normalize(cross(tangent, [1.0, 0.0, 0.0]), GEOM_TOL_MM))
-        .or_else(|| normalize(cross(tangent, [0.0, 1.0, 0.0]), GEOM_TOL_MM))?;
-    let y = normalize(cross(tangent, x), GEOM_TOL_MM)?;
+        .or_else(|| normalize(cross(tangent, [1.0, 0.0, 0.0]), NORMALIZE_MIN))
+        .or_else(|| normalize(cross(tangent, [0.0, 1.0, 0.0]), NORMALIZE_MIN))?;
+    let y = normalize(cross(tangent, x), NORMALIZE_MIN)?;
     let max_residual_mm = segments.iter().map(|e| e.residual).fold(0.0, f64::max);
     Some(RecoveredRoundSweep {
         solid_id,
