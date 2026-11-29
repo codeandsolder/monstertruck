@@ -137,54 +137,66 @@ pub(super) fn absolute_facet_admissible(
     carrier: SurfaceCarrier,
     budget: f64,
 ) -> Option<()> {
-    let profile = Profile::from_carrier(carrier)?;
-    let scale = profile.slope.hypot(1.0);
-    let meridian_budget = budget * scale;
-    if !meridian_budget.is_finite() || budget <= 0.0 {
+    if !budget.is_finite() || budget <= 0.0 {
         return None;
     }
-    let (u, v) = normal_basis(profile.axis);
     for &polygon in &evidence.planar_supports.get(support)?.source_face_indices {
         let ids = evidence.source_polygon_vertices(polygon)?;
-        let mut angles = Vec::with_capacity(ids.len());
-        let mut samples = Vec::with_capacity(ids.len());
-        let mut above = 0.0_f64;
-        let mut max_expected = 0.0_f64;
-        for &id in ids {
-            let (z, radial) = profile.sample(*evidence.positions.get(id)?);
-            let expected = profile.expected(z);
-            let rho = radial.magnitude();
-            if !expected.is_finite() || !rho.is_finite() {
-                return None;
-            }
-            if profile.slope == 0.0 {
-                if expected < 0.0 {
-                    return None;
-                }
-            } else if (rho * profile.slope).mul_add(profile.slope, expected) < 0.0
-                && rho.hypot(expected / profile.slope) > budget
-            {
-                return None;
-            }
-            if rho > 0.0 {
-                angles.push(radial.dot(v).atan2(radial.dot(u)));
-            }
-            above = above.max(rho - expected);
-            max_expected = max_expected.max(expected);
-            samples.push((radial, expected));
-        }
-        let below = azimuth_direction(&mut angles, u, v).map_or(max_expected, |direction| {
-            samples
-                .into_iter()
-                .map(|(radial, expected)| expected - radial.dot(direction))
-                .fold(0.0_f64, f64::max)
-                .min(max_expected)
-        });
-        if above.max(below) > meridian_budget {
+        let points = ids
+            .iter()
+            .map(|&id| evidence.positions.get(id).copied())
+            .collect::<Option<Vec<_>>>()?;
+        if absolute_polygon_bound(&points, carrier)? > budget {
             return None;
         }
     }
     Some(())
+}
+
+// A common convex-hull bound for a complete source facet or a proposed
+// replacement facet. Keep the correct apex-ray branch for affine profiles.
+pub(super) fn absolute_polygon_bound(points: &[Point3], carrier: SurfaceCarrier) -> Option<f64> {
+    let profile = Profile::from_carrier(carrier)?;
+    let scale = profile.slope.hypot(1.0);
+    if points.len() < 3 || !scale.is_finite() {
+        return None;
+    }
+    let (u, v) = normal_basis(profile.axis);
+    let mut angles = Vec::with_capacity(points.len());
+    let mut samples = Vec::with_capacity(points.len());
+    let mut above = 0.0_f64;
+    let mut max_expected = 0.0_f64;
+    let mut apex = 0.0_f64;
+    for &point in points {
+        let (z, radial) = profile.sample(point);
+        let expected = profile.expected(z);
+        let rho = radial.magnitude();
+        if !expected.is_finite() || !rho.is_finite() {
+            return None;
+        }
+        if profile.slope == 0.0 {
+            if expected < 0.0 {
+                return None;
+            }
+        } else if (rho * profile.slope).mul_add(profile.slope, expected) < 0.0 {
+            apex = apex.max(rho.hypot(expected / profile.slope));
+        }
+        if rho > 0.0 {
+            angles.push(radial.dot(v).atan2(radial.dot(u)));
+        }
+        above = above.max(rho - expected);
+        max_expected = max_expected.max(expected);
+        samples.push((radial, expected));
+    }
+    let below = azimuth_direction(&mut angles, u, v).map_or(max_expected, |direction| {
+        samples
+            .into_iter()
+            .map(|(radial, expected)| expected - radial.dot(direction))
+            .fold(0.0_f64, f64::max)
+            .min(max_expected)
+    });
+    let bound = (above.max(below) / scale).max(apex);
+    bound.is_finite().then_some(bound)
 }
 
 #[derive(Clone, Copy)]
