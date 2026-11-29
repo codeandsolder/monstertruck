@@ -1,12 +1,11 @@
 use super::{
-    ConicalSurface, Curve3D, ElementarySurface, InnerSpace, Matrix4, Point3, Processor, Sphere,
+    ConicalSurface, Curve3D, ElementarySurface, Matrix3, Matrix4, Point3, Processor, Sphere,
     SurfaceCurve3D, SurfaceCurveAssociatedGeometry, SurfaceCurveKind, SurfaceCurveRepresentation,
-    Transform, Transformed, Vector3, save,
+    Transformed, save,
 };
 use crate::step::load::{GeometricCurveSet, GeometricSetSelect};
-use crate::step::save::{
-    FloatDisplay, IndexSliceDisplay, StepDisplay, StepLength, VectorAsDirection,
-};
+use crate::step::save::{ConstStepLength, IndexSliceDisplay, LinearRevolutionFrame, StepLength};
+use monstertruck_geometry::prelude::SquareMatrix;
 
 impl save::StepFormat for SurfaceCurveAssociatedGeometry {
     fn fmt(&self, idx: usize, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -90,106 +89,15 @@ impl save::StepFormat for Processor<Sphere, Matrix4> {
     }
 }
 
-/// An exact STEP circular cone has a right-circular, not sheared or elliptic,
-/// cross-section. Its radius and slope must be measured *after* applying
-/// the processor's affine placement, including a length-unit transform.
-struct StepConeFrame {
-    location: Point3,
-    axis: Vector3,
-    reference: Vector3,
-    radius: f64,
-    semi_angle: f64,
-}
-
-fn source_cone_step_frame(processor: &ConicalSurface) -> Option<StepConeFrame> {
-    let revo = processor.entity();
-    let transform = processor.transform();
-    // A STEP circular cone is affine geometry. Ignore neither perspective
-    // components nor the homogeneous divisor: both affect actual positions.
-    // Non-unit homogeneous weights are allowed because they describe the same
-    // affine map after dividing the linear vectors by w as well as points.
-    if [transform.x, transform.y, transform.z, transform.w]
-        .into_iter()
-        .flat_map(|column| [column.x, column.y, column.z, column.w])
-        .any(|value| !value.is_finite())
-        || transform.x.w != 0.0
-        || transform.y.w != 0.0
-        || transform.z.w != 0.0
-        || transform.w.w == 0.0
-    {
-        return None;
-    }
-    let homogeneous_weight = transform.w.w;
-    let line = revo.entity_curve();
-    let raw_axis = revo.axis();
-    let axis_len = raw_axis.magnitude();
-    if !axis_len.is_finite() || axis_len <= 0.0 {
-        return None;
-    }
-    let local_axis = raw_axis / axis_len;
-    let offset = line.0 - revo.origin();
-    let local_foot = revo.origin() + local_axis * offset.dot(local_axis);
-    let radial = line.0 - local_foot;
-    let local_radius = radial.magnitude();
-    if !local_radius.is_finite() || local_radius <= 0.0 {
-        return None;
-    }
-    let local_reference = radial / local_radius;
-    let local_tangent = local_axis.cross(local_reference);
-    let derivative = line.1 - line.0;
-    let radial_slope = derivative.dot(local_reference);
-    let axial_slope = derivative.dot(local_axis);
-    let tangential_slope = derivative.dot(local_tangent);
-    let eps = 1.0e-11;
-    if !axial_slope.is_finite()
-        || axial_slope.abs() <= eps * derivative.magnitude()
-        || tangential_slope.abs() > eps * derivative.magnitude()
-    {
-        // An oblique generator represents a different revolution surface.
-        return None;
-    }
-
-    let world_reference = transform.transform_vector(local_reference) / homogeneous_weight;
-    let world_tangent = transform.transform_vector(local_tangent) / homogeneous_weight;
-    let world_axis = transform.transform_vector(local_axis) / homogeneous_weight;
-    let rscale = world_reference.magnitude();
-    let tscale = world_tangent.magnitude();
-    let zscale = world_axis.magnitude();
-    if [rscale, tscale, zscale]
-        .into_iter()
-        .any(|value| !value.is_finite() || value <= 0.0)
-    {
-        return None;
-    }
-    let orthogonal = |a: Vector3, na: f64, b: Vector3, nb: f64| (a.dot(b) / (na * nb)).abs() <= eps;
-    if (rscale - tscale).abs() > eps * rscale.max(tscale)
-        || !orthogonal(world_reference, rscale, world_tangent, tscale)
-        || !orthogonal(world_reference, rscale, world_axis, zscale)
-        || !orthogonal(world_tangent, tscale, world_axis, zscale)
-    {
-        // STEP's CONICAL_SURFACE cannot encode an elliptical or skew cone.
-        return None;
-    }
-
-    let location = transform.transform_point(local_foot);
-    let radius = local_radius * rscale;
-    let semi_angle = (radial_slope * rscale / (axial_slope * zscale)).atan();
-    if !radius.is_finite()
-        || radius <= 0.0
-        || !semi_angle.is_finite()
-        || [location.x, location.y, location.z]
-            .into_iter()
-            .any(|component| !component.is_finite())
-    {
-        return None;
-    }
-    Some(StepConeFrame {
-        location,
-        axis: world_axis,
-        reference: world_reference,
-        radius,
-        semi_angle,
-    })
+fn source_linear_frame(processor: &ConicalSurface) -> Option<LinearRevolutionFrame> {
+    let revolution = processor.entity();
+    LinearRevolutionFrame::new(
+        *revolution.entity_curve(),
+        revolution.origin(),
+        revolution.axis(),
+        *processor.transform(),
+        processor.orientation(),
+    )
 }
 
 impl save::StepFormat for ElementarySurface {
@@ -198,55 +106,41 @@ impl save::StepFormat for ElementarySurface {
             Self::Plane(x) => x.fmt(idx, f),
             Self::Sphere(x) => x.fmt(idx, f),
             Self::ToroidalSurface(x) => x.fmt(idx, f),
-            Self::CylindricalSurface(processor) => {
-                let position_idx = idx + 1;
-                let location_idx = idx + 2;
-                let axis_idx = idx + 3;
-                let ref_direction_idx = idx + 4;
-
-                let revo = processor.entity();
-                let trans = processor.transform();
-                let o = trans.transform_point(revo.origin());
-                let p = trans.transform_point(revo.entity_curve().0);
-                let axis = trans.transform_vector(revo.axis());
-
-                let location = StepDisplay::new(o, location_idx);
-                let direction_axis = VectorAsDirection(axis);
-                let axis = StepDisplay::new(direction_axis, axis_idx);
-                let raw_ref_direction = VectorAsDirection((p - o).normalize());
-                let ref_direction = StepDisplay::new(raw_ref_direction, ref_direction_idx);
-                let radius = (p - o).magnitude();
-
-                f.write_fmt(format_args!(
-                    "#{idx} = CYLINDRICAL_SURFACE('', #{position_idx}, {radius});
-#{position_idx} = AXIS2_PLACEMENT_3D('', #{location_idx}, #{axis_idx}, #{ref_direction_idx});
-{location}{axis}{ref_direction}"
-                ))
+            Self::CylindricalSurface(processor) | Self::ConicalSurface(processor) => {
+                let frame = source_linear_frame(processor).ok_or(std::fmt::Error)?;
+                save::StepFormat::fmt(&frame, idx, f)
             }
-            Self::ConicalSurface(processor) => {
-                let frame = source_cone_step_frame(processor).ok_or(std::fmt::Error)?;
-                let radius = FloatDisplay(frame.radius);
-                let semi_angle = FloatDisplay(frame.semi_angle);
+        }
+    }
+    fn parameter_space_transform(&self) -> Option<Matrix3> {
+        match self {
+            Self::CylindricalSurface(processor) | Self::ConicalSurface(processor) => {
+                source_linear_frame(processor).map(|frame| frame.uv)
+            }
+            _ => None,
+        }
+    }
+}
 
-                let position_idx = idx + 1;
-                let location_idx = idx + 2;
-                let axis_idx = idx + 3;
-                let ref_direction_idx = idx + 4;
+impl save::StepLength for ElementarySurface {
+    fn step_length(&self) -> usize {
+        match self {
+            Self::Plane(plane) => plane.step_length(),
+            Self::Sphere(sphere) => sphere.step_length(),
+            Self::ToroidalSurface(torus) => torus.step_length(),
+            Self::CylindricalSurface(_) | Self::ConicalSurface(_) => LinearRevolutionFrame::LENGTH,
+        }
+    }
+}
 
-                let location = StepDisplay::new(frame.location, location_idx);
-                // STEP DIRECTION values are direction ratios, not
-                // transformed basis vectors: never serialize their scale.
-                let axis = StepDisplay::new(VectorAsDirection(frame.axis.normalize()), axis_idx);
-                let ref_direction = StepDisplay::new(
-                    VectorAsDirection(frame.reference.normalize()),
-                    ref_direction_idx,
-                );
-
-                f.write_fmt(format_args!(
-                    "#{idx} = CONICAL_SURFACE('', #{position_idx}, {radius}, {semi_angle});
-#{position_idx} = AXIS2_PLACEMENT_3D('', #{location_idx}, #{axis_idx}, #{ref_direction_idx});
-{location}{axis}{ref_direction}"
-                ))
+impl save::StepSurface for ElementarySurface {
+    fn same_sense(&self) -> bool {
+        match self {
+            Self::Plane(plane) => save::StepSurface::same_sense(plane),
+            Self::Sphere(sphere) => save::StepSurface::same_sense(sphere),
+            Self::ToroidalSurface(torus) => save::StepSurface::same_sense(torus),
+            Self::CylindricalSurface(processor) | Self::ConicalSurface(processor) => {
+                source_linear_frame(processor).is_some_and(|frame| frame.uv.determinant() > 0.0)
             }
         }
     }
@@ -323,7 +217,8 @@ impl save::StepFormat for GeometricCurveSet {
 #[cfg(test)]
 mod cone_serialization_tests {
     use super::*;
-    use monstertruck_geometry::prelude::{Line, RevolutionSurface, Vector3};
+    use crate::step::save::StepDisplay;
+    use monstertruck_geometry::prelude::{InnerSpace, Line, RevolutionSurface, Vector3};
 
     fn cone(p: Point3, direction: Vector3, transform: Matrix4) -> ConicalSurface {
         let local = RevolutionSurface::by_revolution(
@@ -385,8 +280,8 @@ ENDSEC;\nEND-ISO-10303-21;\n"
             Vector3::new(0.6, 0.0, 1.0),
             Matrix4::from_scale(0.1),
         );
-        let orig = source_cone_step_frame(&original).expect("circular source cone");
-        let scaled = source_cone_step_frame(&converted).expect("scaled circular source cone");
+        let orig = source_linear_frame(&original).expect("circular source cone");
+        let scaled = source_linear_frame(&converted).expect("scaled circular source cone");
         assert!((orig.radius - 0.3302).abs() < 1.0e-14);
         assert!((scaled.radius - 0.03302).abs() < 1.0e-14);
         assert!((scaled.semi_angle - orig.semi_angle).abs() < 1.0e-14);
@@ -406,7 +301,7 @@ ENDSEC;\nEND-ISO-10303-21;\n"
             Vector3::new(0.0, 0.6, 1.0),
             Matrix4::from_nonuniform_scale(0.1, 0.1, 0.2),
         );
-        let frame = source_cone_step_frame(&transformed).expect("circular cone with axial stretch");
+        let frame = source_linear_frame(&transformed).expect("circular cone with axial stretch");
         assert!((frame.radius - 0.03302).abs() < 1.0e-14);
         assert!((frame.semi_angle - 0.3_f64.atan()).abs() < 1.0e-14);
         assert!((frame.location.z - 0.08).abs() < 1.0e-14);
@@ -421,10 +316,10 @@ ENDSEC;\nEND-ISO-10303-21;\n"
         transform.w.y = -0.4;
         transform.w.z = 2.0;
         let affine = cone(point, generator, transform);
-        let expected = source_cone_step_frame(&affine).expect("affine cone");
+        let expected = source_linear_frame(&affine).expect("affine cone");
         for homogeneous_scale in [2.0, -3.0] {
             let equivalent = cone(point, generator, transform * homogeneous_scale);
-            let scaled = source_cone_step_frame(&equivalent).expect("same affine cone");
+            let scaled = source_linear_frame(&equivalent).expect("same affine cone");
             assert!((scaled.radius - expected.radius).abs() < 1.0e-14);
             assert!((scaled.semi_angle - expected.semi_angle).abs() < 1.0e-14);
             assert!((scaled.location - expected.location).magnitude() < 1.0e-14);
@@ -442,15 +337,15 @@ ENDSEC;\nEND-ISO-10303-21;\n"
         let generator = Vector3::new(0.6, 0.0, 1.0);
         let mut projective = Matrix4::from_scale(1.0);
         projective.x.w = 1.0e-14;
-        assert!(source_cone_step_frame(&cone(point, generator, projective)).is_none());
+        assert!(source_linear_frame(&cone(point, generator, projective)).is_none());
 
         let mut nonfinite_translation = Matrix4::from_scale(1.0);
         nonfinite_translation.w.x = f64::INFINITY;
-        assert!(source_cone_step_frame(&cone(point, generator, nonfinite_translation)).is_none());
+        assert!(source_linear_frame(&cone(point, generator, nonfinite_translation)).is_none());
 
         let mut zero_weight = Matrix4::from_scale(1.0);
         zero_weight.w.w = 0.0;
-        assert!(source_cone_step_frame(&cone(point, generator, zero_weight)).is_none());
+        assert!(source_linear_frame(&cone(point, generator, zero_weight)).is_none());
     }
 
     #[test]
@@ -460,13 +355,13 @@ ENDSEC;\nEND-ISO-10303-21;\n"
             Vector3::new(0.6, 0.0, 1.0),
             Matrix4::from_nonuniform_scale(0.1, 0.2, 0.1),
         );
-        assert!(source_cone_step_frame(&uneven).is_none());
+        assert!(source_linear_frame(&uneven).is_none());
 
         let skew = cone(
             Point3::new(0.3302, 0.0, 0.0),
             Vector3::new(0.6, 0.1, 1.0),
             Matrix4::from_scale(0.1),
         );
-        assert!(source_cone_step_frame(&skew).is_none());
+        assert!(source_linear_frame(&skew).is_none());
     }
 }
