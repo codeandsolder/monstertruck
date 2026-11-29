@@ -9,7 +9,10 @@ use super::{
     NativeTrimError, NativeTrimGraph, RefinedHybridRecovery, SurfaceRegionPartition,
     refinement::ReleaseContext,
 };
-use crate::mesh_recovery::{RecoveredAnalyticMesh, SharedTrimGeometry, SharedTrimGraph};
+use crate::mesh_recovery::{
+    NativeFaceObstacle, RecoveredAnalyticMesh, RegionBoundaryIndex, SharedTrimGeometry,
+    SharedTrimGraph,
+};
 use monstertruck_topology::shell::ShellCondition;
 use std::{
     cmp::Reverse,
@@ -806,51 +809,120 @@ impl HybridSource<'_> {
         choices.into_iter().collect()
     }
 
+    // Resolve a pinched retained domain by relinquishing complete source
+    // sectors at the shared vertex. Retain any one sector, or remove all
+    // with the common whole-region alternative. Exact source fan order
+    // identifies the groups even when the geometric angles are ambiguous.
+    fn pinch_choices(
+        index: &RegionBoundaryIndex<'_>,
+        whole: &[usize],
+    ) -> Result<CrossingChoices, HybridRecoveryError> {
+        let boundary = index.boundary(whole)?;
+        let mut sectors = BTreeMap::<usize, Vec<Vec<usize>>>::new();
+        for sector in index.pinch_interior_sectors(&boundary) {
+            sectors
+                .entry(sector.vertex)
+                .or_default()
+                .push(sector.added_support_indices);
+        }
+        Ok(sectors
+            .into_values()
+            .filter(|s| s.len() > 1)
+            .map(|sectors| {
+                let mut alternatives = vec![whole.to_vec()];
+                for keep in 0..sectors.len() {
+                    let release = sectors
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| *i != keep)
+                        .flat_map(|(_, ids)| ids.iter().copied())
+                        .collect::<BTreeSet<_>>();
+                    alternatives.push(release.into_iter().collect());
+                }
+                alternatives.sort_unstable();
+                alternatives.dedup();
+                alternatives
+            })
+            .collect())
+    }
+
     // A native face can remain incomplete after all failed contacts have
-    // been covered. Its actual refined ownership and incident trim support
-    // are still available. Offer releases on that domain or on one of its
-    // neighboring contacts; never guess a repair from the numeric region ID.
-    // These are search alternatives, not geometric admission criteria.
+    // been covered. Prefer exact local witnesses. Use other incident trim
+    // alternatives only when the failed face supplies no finer information.
     fn remaining_face_choices(
         &self,
         partition: &SurfaceRegionPartition,
         graph: &SharedTrimGraph,
         native: &NativeTrimGraph,
-    ) -> CrossingChoices {
+    ) -> Result<CrossingChoices, HybridRecoveryError> {
         let mut by_region = native
             .regions
             .iter()
             .filter(|region| {
-                !region.requires_chart_cut
-                    && matches!(
-                        region.faces,
-                        Err(NativeTrimError::InvalidBoundary
-                            | NativeTrimError::UnsupportedCarrier
-                            | NativeTrimError::FaceTopology
-                            | NativeTrimError::FaceGeometry
-                            | NativeTrimError::RevolutionTrimCrossing)
-                    )
+                matches!(
+                    region.faces,
+                    Err(NativeTrimError::InvalidBoundary
+                        | NativeTrimError::UnsupportedCarrier
+                        | NativeTrimError::FaceTopology
+                        | NativeTrimError::FaceGeometry
+                        | NativeTrimError::RevolutionTrimCrossing)
+                ) && (!region.requires_chart_cut || !region.face_obstacles.is_empty())
             })
-            .map(|region| (region.region, Vec::<usize>::new()))
+            .map(|region| (region.region, (region, Vec::<usize>::new())))
             .collect::<BTreeMap<_, _>>();
         if by_region.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         for (support, owner) in partition.region_by_support.iter().enumerate() {
-            if let Some(whole) = by_region.get_mut(owner) {
+            if let Some((_, whole)) = by_region.get_mut(owner) {
                 whole.push(support);
             }
         }
-        let mut alternatives = by_region
-            .into_iter()
-            .filter(|(_, whole)| !whole.is_empty())
-            .map(|(region, whole)| (region, vec![whole]))
-            .collect::<BTreeMap<_, _>>();
-        // Use the authoritative trim table even if the source-region
-        // loop assembly failed. Its contacts still retain incidence.
+        let mut choices = BTreeSet::new();
+        let mut unlocalized = BTreeMap::new();
+        let mut boundary_index = None;
+        for (id, (region, whole)) in by_region {
+            if whole.is_empty() {
+                continue;
+            }
+            let mut localized = false;
+            if region
+                .face_obstacles
+                .iter()
+                .any(|o| matches!(o, NativeFaceObstacle::PinchedVertex(_)))
+            {
+                if boundary_index.is_none() {
+                    boundary_index = Some(RegionBoundaryIndex::new(self.evidence)?);
+                }
+                if let Some(index) = &boundary_index {
+                    let alternatives = Self::pinch_choices(index, &whole)?;
+                    localized |= !alternatives.is_empty();
+                    choices.extend(alternatives);
+                }
+            }
+            for obstacle in &region.face_obstacles {
+                if let NativeFaceObstacle::SharedEdge { trim, ordinal, .. } = *obstacle {
+                    let mut alternatives = vec![whole.clone()];
+                    alternatives.extend(
+                        self.chart_edge_supports(partition, graph, native, id, (trim, ordinal))
+                            .into_iter()
+                            .filter(|s| !s.is_empty()),
+                    );
+                    alternatives.sort_unstable();
+                    alternatives.dedup();
+                    choices.insert(alternatives);
+                    localized = true;
+                }
+            }
+            if !localized && !region.requires_chart_cut {
+                unlocalized.insert(id, vec![whole]);
+            }
+        }
+        // The trim table retains incidence even when source loop assembly
+        // failed. Do not lose that information in the unlocalized case.
         for trim in &graph.trims {
             for region in std::iter::once(trim.regions.0).chain(trim.regions.1) {
-                let Some(choices) = alternatives.get_mut(&region) else {
+                let Some(alternatives) = unlocalized.get_mut(&region) else {
                     continue;
                 };
                 let opposite = trim
@@ -863,20 +935,16 @@ impl HybridSource<'_> {
                     .filter(|&support| partition.region_by_support[support] != region)
                     .collect::<BTreeSet<_>>();
                 if !opposite.is_empty() {
-                    choices.push(opposite.into_iter().collect());
+                    alternatives.push(opposite.into_iter().collect());
                 }
             }
         }
-        alternatives
-            .into_values()
-            .map(|mut choices| {
-                choices.sort_unstable();
-                choices.dedup();
-                choices
-            })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
+        choices.extend(unlocalized.into_values().map(|mut alternatives| {
+            alternatives.sort_unstable();
+            alternatives.dedup();
+            alternatives
+        }));
+        Ok(choices.into_iter().collect())
     }
 
     fn domain_choices(
@@ -888,7 +956,7 @@ impl HybridSource<'_> {
     ) -> Result<CrossingChoices, HybridRecoveryError> {
         let mut choices = self.crossing_choices(partition, graph, native, tolerance)?;
         choices.extend(self.chart_choices(partition, graph, native));
-        choices.extend(self.remaining_face_choices(partition, graph, native));
+        choices.extend(self.remaining_face_choices(partition, graph, native)?);
         Ok(choices)
     }
 
@@ -1228,7 +1296,7 @@ mod tests {
                 trims: &trims,
                 native: &native,
             };
-            let choices = source.remaining_face_choices(&reconciled.partition, &trims, &native);
+            let choices = source.remaining_face_choices(&reconciled.partition, &trims, &native)?;
             assert_eq!(choices.len(), 1);
             assert!(choices[0].contains(&whole));
             assert!(choices[0].iter().any(|ids| {
