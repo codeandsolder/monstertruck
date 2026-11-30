@@ -20,18 +20,22 @@ fn det(a: V, b: V) -> Interval { a[0].mul(b[1]).sub(a[1].mul(b[0])) }
 fn center_error(points: &[P], heights: &[f64], center: usize, tri: [usize; 3]) -> Option<f64> {
     let [origin, second, third] = tri.map(|i| points[i]);
     let center_point = points[center];
-    let edge_ab = difference(second, origin);
-    let edge_ac = difference(third, origin);
+    let first_direction = difference(second, origin);
+    let second_direction = difference(third, origin);
     let offset = difference(center_point, origin);
-    let determinant = det(edge_ab, edge_ac);
+    let determinant = det(first_direction, second_direction);
     let unit = Interval::range(0.0, 1.0);
-    let weight_b = det(offset, edge_ac).div(determinant)?.intersection(unit)?;
-    let weight_c = det(edge_ab, offset).div(determinant)?.intersection(unit)?;
+    let first_weight = det(offset, second_direction)
+        .div(determinant)?
+        .intersection(unit)?;
+    let second_weight = det(first_direction, offset)
+        .div(determinant)?
+        .intersection(unit)?;
     let [ha, hb, hc] = tri.map(|i| Interval::point(heights[i]));
     let delta = ha
         .sub(Interval::point(heights[center]))
-        .add(hb.sub(ha).mul(weight_b))
-        .add(hc.sub(ha).mul(weight_c));
+        .add(hb.sub(ha).mul(first_weight))
+        .add(hc.sub(ha).mul(second_weight));
     delta.finite().then_some(delta.magnitude())
 }
 
