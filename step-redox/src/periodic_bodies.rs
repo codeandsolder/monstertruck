@@ -51,7 +51,6 @@ struct LatticeCandidate {
 
 #[derive(Debug, Clone)]
 struct FaceInfo {
-    id: u64,
     projected: f64,
     span: f64,
     orthogonal_center: [f64; 2],
@@ -379,7 +378,6 @@ fn analyze_planar_line_face(
     local_points.dedup();
 
     Some(FaceInfo {
-        id: face.id,
         projected,
         span,
         orthogonal_center: [dot(center, v), dot(center, w)],

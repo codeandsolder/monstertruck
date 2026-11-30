@@ -456,8 +456,66 @@ pub(crate) fn detect_instance_patterns_with_index(
         return Vec::new();
     }
 
-    let parents = shape_item_parents(entities);
     let units = SourceLengthUnits::new(entities, index);
+    let groups = collect_mapped_placements(entities, index, &units);
+
+    let mut out = Vec::new();
+    for (key, mut members) in groups {
+        if members.len() < min_items {
+            continue;
+        }
+        members.sort_by_key(|m| m.item);
+        let tolerance_mm = members
+            .iter()
+            .filter_map(|member| units.declared_uncertainties_mm().get(&member.item).copied())
+            .fold(tolerance_mm, f64::max);
+        let positions: Vec<[f64; 3]> = members.iter().map(|m| m.origin).collect();
+        let Some(fit) = fit_lattice(&positions, tolerance_mm) else {
+            continue;
+        };
+        let mut ordered = members
+            .iter()
+            .zip(fit.occupancy.iter().copied())
+            .map(|(member, site)| (site, member.item))
+            .collect::<Vec<_>>();
+        ordered.sort_by_key(|(site, item)| (*site, *item));
+        let implicit_identity_site =
+            detect_implicit_identity_site(entities, index, &units, &key, &fit, tolerance_mm);
+
+        out.push(InstancePattern {
+            parent_representation: key.parent_representation,
+            representation_map: key.representation_map,
+            item_ids: ordered.iter().map(|(_, item)| *item).collect(),
+            style_signature: key.style_signature,
+            dimension: fit.dimension,
+            origin: fit.origin,
+            basis: fit.basis,
+            pitch: fit.pitch,
+            occupancy: ordered.iter().map(|(site, _)| *site).collect(),
+            grid_shape: fit.grid_shape,
+            fill_ratio: fit.fill_ratio,
+            implicit_identity_site,
+            tolerance_mm,
+            max_residual_mm: fit.max_residual_mm,
+        });
+    }
+
+    out.sort_by(|a, b| {
+        b.item_ids
+            .len()
+            .cmp(&a.item_ids.len())
+            .then_with(|| a.parent_representation.cmp(&b.parent_representation))
+            .then_with(|| a.representation_map.cmp(&b.representation_map))
+    });
+    out
+}
+
+fn collect_mapped_placements(
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+    units: &SourceLengthUnits,
+) -> BTreeMap<GroupKey, Vec<MappedPlacement>> {
+    let parents = shape_item_parents(entities);
     let styles = styles_by_target(entities);
     let mut groups: BTreeMap<GroupKey, Vec<MappedPlacement>> = BTreeMap::new();
 
@@ -516,55 +574,7 @@ pub(crate) fn detect_instance_patterns_with_index(
             .push(MappedPlacement { item, origin });
     }
 
-    let mut out = Vec::new();
-    for (key, mut members) in groups {
-        if members.len() < min_items {
-            continue;
-        }
-        members.sort_by_key(|m| m.item);
-        let tolerance_mm = members
-            .iter()
-            .filter_map(|member| units.declared_uncertainties_mm().get(&member.item).copied())
-            .fold(tolerance_mm, f64::max);
-        let positions: Vec<[f64; 3]> = members.iter().map(|m| m.origin).collect();
-        let Some(fit) = fit_lattice(&positions, tolerance_mm) else {
-            continue;
-        };
-        let mut ordered = members
-            .iter()
-            .zip(fit.occupancy.iter().copied())
-            .map(|(member, site)| (site, member.item))
-            .collect::<Vec<_>>();
-        ordered.sort_by_key(|(site, item)| (*site, *item));
-        let implicit_identity_site =
-            detect_implicit_identity_site(entities, index, &units, &key, &fit, tolerance_mm);
-
-        out.push(InstancePattern {
-            parent_representation: key.parent_representation,
-            representation_map: key.representation_map,
-            item_ids: ordered.iter().map(|(_, item)| *item).collect(),
-            style_signature: key.style_signature,
-            dimension: fit.dimension,
-            origin: fit.origin,
-            basis: fit.basis,
-            pitch: fit.pitch,
-            occupancy: ordered.iter().map(|(site, _)| *site).collect(),
-            grid_shape: fit.grid_shape,
-            fill_ratio: fit.fill_ratio,
-            implicit_identity_site,
-            tolerance_mm,
-            max_residual_mm: fit.max_residual_mm,
-        });
-    }
-
-    out.sort_by(|a, b| {
-        b.item_ids
-            .len()
-            .cmp(&a.item_ids.len())
-            .then_with(|| a.parent_representation.cmp(&b.parent_representation))
-            .then_with(|| a.representation_map.cmp(&b.representation_map))
-    });
-    out
+    groups
 }
 
 fn detect_implicit_identity_site(
