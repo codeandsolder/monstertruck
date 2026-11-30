@@ -333,6 +333,12 @@ pub(super) fn recover<K: CadKernel>(
         source.solid_id,
         source.entities,
         source.index,
+        StepModelSpace::AUTHORED,
+        crate::source_accuracy::source_recovery_tolerance_mm(
+            source.solid_id,
+            source.entities,
+            source.index,
+        ),
     );
     let extensions = reduced.as_ref().map_or_else(
         Vec::new,
@@ -480,7 +486,14 @@ mod tests {
         .exchange;
         let entities = &exchange.data[0].entities;
         let index = build_index(entities);
-        let reduced = ReducedSolid::from_step(171, entities, &index).context("mixed source")?;
+        let reduced = ReducedSolid::from_step(
+            171,
+            entities,
+            &index,
+            StepModelSpace::AUTHORED,
+            crate::source_accuracy::source_recovery_tolerance_mm(171, entities, &index),
+        )
+        .context("mixed source")?;
         let proposals = detect_signed_cap_pairs_for_solid_with_index(171, entities, &index);
         let host = proposals
             .iter()

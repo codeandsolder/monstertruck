@@ -1,4 +1,5 @@
 use super::*;
+use monstertruck_io::step::load::StepModelSpace;
 
 #[test]
 fn cycle_order_is_deterministic() -> anyhow::Result<()> {
@@ -95,8 +96,14 @@ fn triangular_spine_with_independent_radii_roundtrips() -> anyhow::Result<()> {
     let [id] = ids.as_slice() else {
         anyhow::bail!("single solid expected")
     };
-    let reduced = ReducedSolid::from_step(*id, entities, &index)
-        .ok_or_else(|| anyhow::anyhow!("source reduction unavailable"))?;
+    let reduced = ReducedSolid::from_step(
+        *id,
+        entities,
+        &index,
+        StepModelSpace::AUTHORED,
+        crate::source_accuracy::source_recovery_tolerance_mm(*id, entities, &index),
+    )
+    .ok_or_else(|| anyhow::anyhow!("source reduction unavailable"))?;
     let partition = Partition::from_solid(&reduced).ok_or_else(|| {
         anyhow::anyhow!(
             "source carriers not recognized: {:?}",
@@ -108,8 +115,8 @@ fn triangular_spine_with_independent_radii_roundtrips() -> anyhow::Result<()> {
     })?;
     Graph::from_partition(partition)
         .ok_or_else(|| anyhow::anyhow!("source section graph not certified"))?;
-    let recovered = detect(*id, entities, &index)
-        .ok_or_else(|| anyhow::anyhow!("source graph not recognized"))?;
+    let recovered =
+        detect(&reduced).ok_or_else(|| anyhow::anyhow!("source graph not recognized"))?;
     assert!(recovered.closed);
     assert_eq!(recovered.segments.len(), 6);
     let rebuilt = recover_round_sweep_fragment(&recovered)?;

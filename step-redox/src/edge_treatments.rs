@@ -184,17 +184,17 @@ fn detect_solid_edge_treatments(
         .iter()
         .copied()
         .map(|face_id| {
-            let surface_id = brep::face_surface(face_id, entities, index)?;
+            let face = crate::reduced_brep::ReducedFace::from_step(
+                face_id,
+                entities,
+                index,
+                tolerance_mm,
+                StepModelSpace::AUTHORED,
+            )?;
             Some(FaceInfo {
                 face_id,
-                surface: brep::surface_support(
-                    surface_id,
-                    entities,
-                    index,
-                    tolerance_mm,
-                    StepModelSpace::AUTHORED,
-                ),
-                loops: brep::face_loops(face_id, entities, index, StepModelSpace::AUTHORED)?,
+                surface: face.surface,
+                loops: face.loops,
             })
         })
         .collect::<Option<Vec<_>>>()

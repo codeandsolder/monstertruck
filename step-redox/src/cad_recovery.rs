@@ -10,6 +10,7 @@ use crate::step_graph::{build_index, entity_id, simple_record};
 use anyhow::{Result, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use monstertruck_io::step::load::ParsedStepSource;
+use monstertruck_io::step::load::StepModelSpace;
 use serde::Serialize;
 use std::collections::HashMap;
 use step_p21::ast::EntityInstance;
@@ -670,10 +671,16 @@ impl<'a, 's, K: CadKernel> CoreUnionEvidence<'a, 's, K> {
             ..
         } = *source;
         let face_ids = crate::brep::solid_face_ids(solid_id, entities, index)?;
-        let extensions = crate::reduced_brep::ReducedSolid::from_step(solid_id, entities, index)
-            .map_or_else(Vec::new, |solid| {
-                crate::solid_lofts::detect_ruled_end_extensions(&solid)
-            });
+        let extensions = crate::reduced_brep::ReducedSolid::from_step(
+            solid_id,
+            entities,
+            index,
+            StepModelSpace::AUTHORED,
+            crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index),
+        )
+        .map_or_else(Vec::new, |solid| {
+            crate::solid_lofts::detect_ruled_end_extensions(&solid)
+        });
         let requires_polynomial_carrier =
             source.boundary.signature.as_ref().is_some_and(|signature| {
                 signature.supports.iter().any(|key| {
@@ -808,8 +815,13 @@ fn recover_auto_proven_partial_cap_ruled_ends_fragment<K: CadKernel>(
         index,
         ..
     } = *source;
-    let Some(reduced) = crate::reduced_brep::ReducedSolid::from_step(solid_id, entities, index)
-    else {
+    let Some(reduced) = crate::reduced_brep::ReducedSolid::from_step(
+        solid_id,
+        entities,
+        index,
+        StepModelSpace::AUTHORED,
+        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index),
+    ) else {
         return Ok(None);
     };
     let extensions = crate::solid_lofts::detect_extended_ruled_end_extensions(&reduced);
@@ -1441,8 +1453,14 @@ mod tests {
         let parsed = ParsedStepSource::parse(bytes)?.exchange;
         let entities = &parsed.data[0].entities;
         let index = build_index(entities);
-        let reduced = ReducedSolid::from_step(171, entities, &index)
-            .ok_or_else(|| anyhow::anyhow!("source mixed B-rep is missing"))?;
+        let reduced = ReducedSolid::from_step(
+            171,
+            entities,
+            &index,
+            StepModelSpace::AUTHORED,
+            crate::source_accuracy::source_recovery_tolerance_mm(171, entities, &index),
+        )
+        .ok_or_else(|| anyhow::anyhow!("source mixed B-rep is missing"))?;
         let extensions = crate::solid_lofts::detect_extended_ruled_end_extensions(&reduced);
         let lobe = extensions
             .iter()

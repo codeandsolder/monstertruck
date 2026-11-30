@@ -432,7 +432,13 @@ pub(crate) fn recover_treatment_healed_extrusion_core_from_cap_faces_with_index(
         index,
         &target_solid_ids,
     );
-    let mut reduced = ReducedSolid::from_step(solid_id, entities, index)?;
+    let mut reduced = ReducedSolid::from_step(
+        solid_id,
+        entities,
+        index,
+        StepModelSpace::AUTHORED,
+        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index),
+    )?;
     let cap_set = cap_face_ids.into_iter().collect::<HashSet<_>>();
     let profile_faces = crate::edge_treatments::reciprocal_planar_profile_faces(&evidence);
     let mut reductions = evidence
@@ -1299,15 +1305,14 @@ fn detect_one_solid(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<RecoveredSolidExtrusion> {
-    let tolerance_mm =
-        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index);
-    let face_ids = brep::solid_face_ids(solid_id, entities, index)?;
-    let faces = face_ids
-        .iter()
-        .copied()
-        .map(|face_id| face_info(face_id, entities, index, tolerance_mm))
-        .collect::<Option<Vec<_>>>()?;
-    detect_one_solid_from_faces(solid_id, &faces)
+    let solid = ReducedSolid::from_step(
+        solid_id,
+        entities,
+        index,
+        StepModelSpace::AUTHORED,
+        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index),
+    )?;
+    detect_solid_extrusion_from_reduced(&solid)
 }
 
 pub(crate) fn detect_solid_extrusion_from_reduced(
@@ -2016,54 +2021,14 @@ fn face_info(
     index: &HashMap<u64, usize>,
     tolerance_mm: f64,
 ) -> Option<FaceInfo> {
-    let surface_id = brep::face_surface(face_id, entities, index)?;
-    let surface = brep::surface_support(
-        surface_id,
-        entities,
-        index,
-        tolerance_mm,
-        StepModelSpace::AUTHORED,
-    );
-    if matches!(surface, SurfaceSupport::Other { .. }) {
-        return None;
-    }
-
-    let loops = normalize_extrusion_loops(brep::face_loops(
+    let face = ReducedFace::from_step(
         face_id,
         entities,
         index,
-        StepModelSpace::AUTHORED,
-    )?);
-    if loops.is_empty()
-        || loops.iter().any(|loop_| {
-            loop_.edges.is_empty()
-                || loop_
-                    .edges
-                    .iter()
-                    .any(|edge| matches!(edge.support, CurveSupport::Other { .. }))
-        })
-    {
-        return None;
-    }
-    let loop_edges = loops
-        .iter()
-        .flat_map(|loop_| loop_.edges.iter().cloned())
-        .collect::<Vec<_>>();
-
-    let surface_forward = match brep::face_sense(face_id, entities, index)?.as_str() {
-        "T" => true,
-        "F" => false,
-        _ => return None,
-    };
-
-    Some(FaceInfo {
-        id: face_id,
         tolerance_mm,
-        surface,
-        surface_forward,
-        loops,
-        loop_edges,
-    })
+        StepModelSpace::AUTHORED,
+    )?;
+    face_info_from_reduced(&face, tolerance_mm)
 }
 
 fn face_lies_on_plane(face: &FaceInfo, plane: PlaneSupport) -> bool {
@@ -2852,8 +2817,14 @@ mod tests {
         let exchange = step_p21::parser::parse(&source)?;
         let entities = &exchange.data[0].entities;
         let index = build_index(entities);
-        let solid = ReducedSolid::from_step(15, entities, &index)
-            .ok_or_else(|| anyhow::anyhow!("source box"))?;
+        let solid = ReducedSolid::from_step(
+            15,
+            entities,
+            &index,
+            StepModelSpace::AUTHORED,
+            crate::source_accuracy::source_recovery_tolerance_mm(15, entities, &index),
+        )
+        .ok_or_else(|| anyhow::anyhow!("source box"))?;
         assert_eq!(solid.recovery_tolerance_mm(), 0.05);
         assert_eq!(solid.clone().recovery_tolerance_mm(), 0.05);
         let extrusions = detect_solid_extrusions(entities);

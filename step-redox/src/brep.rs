@@ -67,6 +67,7 @@ pub struct RevolutionSurfaceSupport {
     pub axis_origin_mm: [f64; 3],
     pub axis: [f64; 3],
     pub swept_curve_id: u64,
+    pub swept_line: Option<LineSupport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -428,6 +429,10 @@ pub fn surface_support(
                         axis_origin_mm: space.position(axis_origin_mm)?,
                         axis,
                         swept_curve_id,
+                        swept_line: match curve_support(swept_curve_id, entities, index, space) {
+                            CurveSupport::Line(line) => Some(line),
+                            _ => None,
+                        },
                     })
                 })();
                 if let Some(support) = support {
