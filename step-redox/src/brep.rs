@@ -133,7 +133,7 @@ pub struct SplineExtrusionSupport {
 /// Analytic view of an affine spline extrusion. Keep the authored spline
 /// intact for callers that need its exact chart.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct CertifiedSplineCylinder {
+pub struct CertifiedSplineCylinder {
     pub support: CylinderSupport,
     pub radial_outward: bool,
     pub max_residual_mm: f64,
@@ -258,7 +258,7 @@ pub struct FaceLoop {
 
 /// Both native and STEP-backed recognition consume the same canonical
 /// edge geometry. Keep the original B-rep untouched for boundary proof.
-pub(crate) fn normalize_straight_spline_loops(mut loops: Vec<FaceLoop>) -> Vec<FaceLoop> {
+pub fn normalize_straight_spline_loops(mut loops: Vec<FaceLoop>) -> Vec<FaceLoop> {
     for edge in loops.iter_mut().flat_map(|wire| &mut wire.edges) {
         if let CurveSupport::BSpline(spline) = &edge.support
             && let Some(line) = crate::source_edge_locus::certified_straight_spline(
@@ -297,7 +297,7 @@ pub fn solid_face_ids(
 /// entries. A semantic boundary proof cannot do that: the shell's *entire*
 /// member list must be a unique, supported set of faces, not a subset obtained
 /// by silently ignoring foreign references or duplicate face instances.
-pub(crate) fn strict_closed_shell_faces(
+pub fn strict_closed_shell_faces(
     solid_id: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,

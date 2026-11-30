@@ -18,7 +18,7 @@ pub fn source_tolerance_by_representation_item(
 }
 
 /// Effective source accuracy using an already resolved representation context.
-pub(crate) fn recovery_tolerance_for_units(units: &SourceLengthUnits, solid_id: u64) -> f64 {
+pub fn recovery_tolerance_for_units(units: &SourceLengthUnits, solid_id: u64) -> f64 {
     native_step_recovery_mm(units.declared_uncertainties_mm().get(&solid_id).copied())
 }
 
