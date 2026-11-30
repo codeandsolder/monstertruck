@@ -42,7 +42,7 @@ pub struct AnnularCompletionCandidate {
 impl AnnularCompletionCandidate {
     /// Read the candidate mesh.
     #[must_use = "candidate evidence must be inspected"]
-    pub fn mesh(&self) -> &PolygonMesh { &self.mesh }
+    pub const fn mesh(&self) -> &PolygonMesh { &self.mesh }
 
     /// Read the candidate polygon origins.
     #[must_use = "candidate evidence must be inspected"]
@@ -54,19 +54,19 @@ impl AnnularCompletionCandidate {
 
     /// Read the candidate rims.
     #[must_use = "candidate evidence must be inspected"]
-    pub fn rims(&self) -> &[ContactCircleEvidence; 2] { &self.rims }
+    pub const fn rims(&self) -> &[ContactCircleEvidence; 2] { &self.rims }
 
     /// Read the candidate subdivision deviation.
     #[must_use = "candidate evidence must be inspected"]
-    pub fn subdivision_deviation(&self) -> f64 { self.subdivision_deviation }
+    pub const fn subdivision_deviation(&self) -> f64 { self.subdivision_deviation }
 
     /// Read the candidate observed planar deviation.
     #[must_use = "candidate evidence must be inspected"]
-    pub fn observed_planar_deviation(&self) -> f64 { self.observed_planar_deviation }
+    pub const fn observed_planar_deviation(&self) -> f64 { self.observed_planar_deviation }
 
     /// Read the candidate remaining boundary edges.
     #[must_use = "candidate evidence must be inspected"]
-    pub fn remaining_boundary_edges(&self) -> usize { self.remaining_boundary_edges }
+    pub const fn remaining_boundary_edges(&self) -> usize { self.remaining_boundary_edges }
 
     /// Reserve local source change before applying ordinary native recovery.
     /// # Errors
