@@ -17,7 +17,6 @@ mod curvature;
 mod growth;
 mod join;
 mod meridian;
-pub(in crate::mesh_recovery) use meridian::AxialGrouping;
 mod pinched_planar;
 mod region_boundary;
 mod source_collapse;
