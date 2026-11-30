@@ -232,7 +232,7 @@ impl<'a> MeridianStationGraph<'a> {
         }
         let (stations, station_vertices) =
             index_stations(evidence, origin, axis, clusters, &mut station_by_vertex);
-        let sampled = stations
+        let station_mask = stations
             .iter()
             .map(|station| station_is_sampled(station, options.station_resolution))
             .collect::<Vec<_>>();
@@ -240,9 +240,9 @@ impl<'a> MeridianStationGraph<'a> {
             supports,
             by_station: supports_by_station,
             mixed: mixed_supports,
-        } = index_supports(evidence, &station_by_vertex, &sampled, skip_unsampled)?;
+        } = index_supports(evidence, &station_by_vertex, &station_mask, skip_unsampled)?;
         let (transitions, transition_supports) =
-            build_transitions(evidence, &sampled, &supports, options, skip_unsampled);
+            build_transitions(evidence, &station_mask, &supports, options, skip_unsampled);
         let adjacency = PackedRows::from_pairs(
             stations.len(),
             transitions
