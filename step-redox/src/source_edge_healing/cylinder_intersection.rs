@@ -9,12 +9,12 @@ use crate::brep::{self, CurveSupport, SurfaceSupport};
 use crate::source_edge_locus::StepEdge;
 use crate::step_entities::named_entity_parameters;
 use crate::step_graph::build_index;
-use crate::units::source_solid_length_scale_mm;
 use anyhow::{Context, Result, bail};
 use monstertruck_geometry::analytic_cylinder_intersection::{
     BoundedSourceIntersection, CylinderCarrier, CylinderIntersectionArc,
 };
 use monstertruck_geometry::prelude::{InnerSpace, NurbsCurve, Point3, Vector3, Vector4};
+use monstertruck_io::step::load::units::source_solid_length_scale_mm;
 use serde::Serialize;
 
 #[derive(Clone, Copy)]

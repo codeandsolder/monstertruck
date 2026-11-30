@@ -33,7 +33,7 @@ fn pcurve_load_path_populates_trim_curves() -> anyhow::Result<()> {
         .values()
         .next()
         .ok_or_else(|| anyhow::anyhow!("the cylinder fixture must contain a STEP shell."))?;
-    let trimmed = table.to_compressed_trimmed_shell(step_shell)?;
+    let trimmed = table.to_compressed_trimmed_shell(step_shell, StepModelSpace::AUTHORED)?;
     let total_edge_uses: usize = trimmed
         .faces
         .iter()
@@ -59,6 +59,98 @@ fn pcurve_load_path_populates_trim_curves() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A physical scale changes the entire model, but must not reinterpret the
+/// surface parameter coordinates or lose original topology provenance.
+#[test]
+fn scaled_import_preserves_exact_trim_charts_and_provenance() -> anyhow::Result<()> {
+    let source = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../resources/step/occt-cylinder.step",
+    ));
+    let table = Table::from_step(source)?;
+    let solid = table
+        .manifold_solid_brep
+        .values()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("source solid"))?;
+    let original = table.to_compressed_trimmed_solid_import(solid, StepModelSpace::AUTHORED)?;
+    let compare = |a: Point3, b: Point3, space: StepModelSpace| {
+        let expected = space.point(a);
+        assert!(
+            expected.distance(b) <= 1.0e-8 * expected.to_vec().magnitude().max(1.0),
+            "expected {expected:?}, found {b:?}"
+        );
+    };
+    for scale in [0.001, 10.0, 25.4, 1000.0] {
+        let space = StepModelSpace::new(scale).ok_or_else(|| anyhow::anyhow!("scale"))?;
+        let normalized = table.to_compressed_trimmed_solid_import(solid, space)?;
+        assert_eq!(original.provenance, normalized.provenance);
+        assert_eq!(original.shell_reports, normalized.shell_reports);
+        let mut trims = 0;
+        for (a, b) in original
+            .solid
+            .boundaries
+            .iter()
+            .zip(&normalized.solid.boundaries)
+        {
+            assert_eq!(a.vertex_stable_ids, b.vertex_stable_ids);
+            assert_eq!(a.edge_stable_ids, b.edge_stable_ids);
+            assert_eq!(a.face_stable_ids, b.face_stable_ids);
+            assert_eq!(a.vertices.len(), b.vertices.len());
+            assert_eq!(a.edges.len(), b.edges.len());
+            assert_eq!(a.faces.len(), b.faces.len());
+            for (&p, &q) in a.vertices.iter().zip(&b.vertices) {
+                compare(p, q, space);
+            }
+            for (p, q) in a.edges.iter().zip(&b.edges) {
+                assert_eq!(p.vertices, q.vertices);
+                let (lo, hi) = p.curve.range_tuple();
+                let (lq, hq) = q.curve.range_tuple();
+                for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                    compare(
+                        p.curve.evaluate(f64::mul_add(hi - lo, fraction, lo)),
+                        q.curve.evaluate(f64::mul_add(hq - lq, fraction, lq)),
+                        space,
+                    );
+                }
+            }
+            for (p, q) in a.faces.iter().zip(&b.faces) {
+                assert_eq!(p.orientation, q.orientation);
+                assert_eq!(p.boundaries.len(), q.boundaries.len());
+                for (first, second) in p.boundaries.iter().zip(&q.boundaries) {
+                    assert_eq!(first.len(), second.len());
+                    for (left, right) in first.iter().zip(second) {
+                        assert_eq!(left.index, right.index);
+                        assert_eq!(left.orientation, right.orientation);
+                        match (&left.trim_curve, &right.trim_curve) {
+                            (None, None) => {}
+                            (Some(left), Some(right)) => {
+                                trims += 1;
+                                let (lo, hi) = left.range_tuple();
+                                let (lq, hq) = right.range_tuple();
+                                for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                                    let t = f64::mul_add(hi - lo, fraction, lo);
+                                    let u = f64::mul_add(hq - lq, fraction, lq);
+                                    assert!(
+                                        left.curve()
+                                            .evaluate(t)
+                                            .distance(right.curve().evaluate(u))
+                                            <= 1.0e-8
+                                    );
+                                    compare(left.evaluate(t), right.evaluate(u), space);
+                                }
+                            }
+                            _ => anyhow::bail!("scaled import changed authored trim availability"),
+                        }
+                    }
+                }
+            }
+        }
+        assert!(trims > 0);
+    }
+    Ok(())
+}
+
 #[test]
 fn trimmed_solid_report_is_aligned_with_boundaries() -> anyhow::Result<()> {
     let step_string = include_str!(concat!(
@@ -72,11 +164,12 @@ fn trimmed_solid_report_is_aligned_with_boundaries() -> anyhow::Result<()> {
         .next()
         .ok_or_else(|| anyhow::anyhow!("the cylinder fixture must contain a STEP solid."))?;
 
-    let (trimmed, reports) = table.to_compressed_trimmed_solid_reported(step_solid)?;
+    let (trimmed, reports) =
+        table.to_compressed_trimmed_solid_reported(step_solid, StepModelSpace::AUTHORED)?;
     assert_eq!(trimmed.boundaries.len(), reports.len());
     assert_eq!(trimmed.boundaries.len(), 1);
     assert_eq!(
-        table.to_compressed_trimmed_solid(step_solid)?,
+        table.to_compressed_trimmed_solid(step_solid, StepModelSpace::AUTHORED)?,
         trimmed,
         "the compatibility wrapper must discard only the report",
     );
@@ -96,7 +189,7 @@ fn trimmed_solid_import_assigns_stable_identity_and_provenance() -> anyhow::Resu
         .next()
         .ok_or_else(|| anyhow::anyhow!("the cylinder fixture must contain a STEP solid."))?;
 
-    let import = table.to_compressed_trimmed_solid_import(step_solid)?;
+    let import = table.to_compressed_trimmed_solid_import(step_solid, StepModelSpace::AUTHORED)?;
     assert_eq!(import.solid.boundaries.len(), import.shell_reports.len());
 
     let mut vertex_count = 0usize;
@@ -176,8 +269,8 @@ fn plain_and_trimmed_solid_imports_assign_the_same_source_identity() -> anyhow::
         .next()
         .ok_or_else(|| anyhow::anyhow!("the cylinder fixture must contain a STEP solid."))?;
 
-    let plain = table.to_compressed_solid_import(step_solid)?;
-    let trimmed = table.to_compressed_trimmed_solid_import(step_solid)?;
+    let plain = table.to_compressed_solid_import(step_solid, StepModelSpace::AUTHORED)?;
+    let trimmed = table.to_compressed_trimmed_solid_import(step_solid, StepModelSpace::AUTHORED)?;
     assert_eq!(plain.provenance, trimmed.provenance);
     assert_eq!(plain.shell_reports, trimmed.shell_reports);
     Ok(())
@@ -206,8 +299,8 @@ fn shared_solid_import_preserves_identity_across_void_boundaries() -> anyhow::Re
     let outer_id = *outer_id;
     solid.voids.push(PlaceHolder::Ref(Name::Entity(outer_id)));
 
-    let plain = table.to_compressed_solid_import(&solid)?;
-    let trimmed = table.to_compressed_trimmed_solid_import(&solid)?;
+    let plain = table.to_compressed_solid_import(&solid, StepModelSpace::AUTHORED)?;
+    let trimmed = table.to_compressed_trimmed_solid_import(&solid, StepModelSpace::AUTHORED)?;
     assert_eq!(plain.solid.boundaries.len(), 2);
     assert_eq!(trimmed.solid.boundaries.len(), 2);
     assert_eq!(plain.shell_reports, trimmed.shell_reports);
@@ -258,8 +351,16 @@ fn solid_import_rejects_unresolvable_outer_and_void_shells() -> anyhow::Result<(
         .push(PlaceHolder::Ref(Name::Entity(u64::MAX)));
 
     for malformed in [&broken_outer, &broken_void] {
-        assert!(table.to_compressed_solid_import(malformed).is_err());
-        assert!(table.to_compressed_trimmed_solid_import(malformed).is_err());
+        assert!(
+            table
+                .to_compressed_solid_import(malformed, StepModelSpace::AUTHORED)
+                .is_err()
+        );
+        assert!(
+            table
+                .to_compressed_trimmed_solid_import(malformed, StepModelSpace::AUTHORED)
+                .is_err()
+        );
     }
     Ok(())
 }

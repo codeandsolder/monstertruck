@@ -18,6 +18,7 @@
 //! The corpus probes are `#[ignore]`d and skip when the corpus is absent.
 
 use super::{Curve3D, Surface, uv_clamp};
+use crate::step::load::StepModelSpace;
 use crate::step::load::Table;
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
 use monstertruck_geometry::prelude::{ParameterBoundary2D, Point2};
@@ -161,7 +162,9 @@ fn drive_bytes(
     let mut ids: Vec<u64> = table.manifold_solid_brep.keys().copied().collect();
     ids.sort_unstable();
     for id in ids.into_iter().take(solid_cap) {
-        let Ok(csolid) = table.to_compressed_solid(&table.manifold_solid_brep[&id]) else {
+        let Ok(csolid) =
+            table.to_compressed_solid(&table.manifold_solid_brep[&id], StepModelSpace::AUTHORED)
+        else {
             continue;
         };
         driven += 1;

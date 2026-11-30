@@ -121,7 +121,7 @@ fn all_conic_variants_trim_2d_and_3d_without_moving_endpoints() {
         let a3 = Point3::new(a.x, a.y, 0.0);
         let b3 = Point3::new(b.x, b.y, 0.0);
         check_conic_endpoints!(
-            EdgeCurve::parse_conic_3d(&conic(3, kind, 1.0), a3, b3),
+            EdgeCurve::parse_conic_3d(&conic(3, kind, 1.0), a3, b3, StepModelSpace::AUTHORED),
             a3,
             b3,
             kind,
@@ -140,9 +140,10 @@ fn singular_conic_transform_errors_remain_dimension_specific() {
         let err2 = EdgeCurve::parse_conic_2d(&conic(2, kind, 0.0), p2, p2)
             .unwrap_err()
             .to_string();
-        let err3 = EdgeCurve::parse_conic_3d(&conic(3, kind, 0.0), p3, p3)
-            .unwrap_err()
-            .to_string();
+        let err3 =
+            EdgeCurve::parse_conic_3d(&conic(3, kind, 0.0), p3, p3, StepModelSpace::AUTHORED)
+                .unwrap_err()
+                .to_string();
         let expected2 = match kind {
             "circle" | "ellipse" => "Failed to convert Circle",
             "hyperbola" => "Failed to convert Hyperbola",
@@ -166,6 +167,7 @@ fn hyperbolas_do_not_wrap_nonperiodic_parameters() {
         &conic(3, "hyperbola", 1.0),
         Point3::new(p.x, p.y, 0.0),
         Point3::new(q.x, q.y, 0.0),
+        StepModelSpace::AUTHORED,
     )
     .unwrap();
     let (start2, end2) = BoundedCurve::range_tuple(&curve2);
