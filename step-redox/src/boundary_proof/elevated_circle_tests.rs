@@ -42,7 +42,7 @@ fn degree_elevated_rational_circle_is_certified_on_the_entire_domain() {
         spline_extrusion_cylinder_key(
             &surface,
             true,
-            &mut BoundaryProofContext::new(TEST_BOUNDARY_TOL_MM)
+            &mut BoundaryProofContext::new(TEST_BOUNDARY_TOL_MM, StepModelSpace::AUTHORED)
         ),
         Some(OrientedSupportKey::Cylinder {
             radial_outward: true,

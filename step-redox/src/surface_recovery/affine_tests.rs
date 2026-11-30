@@ -76,9 +76,13 @@ fn recovers_degree_elevated_and_nonuniform_multispan_affine_extrusions() -> anyh
             .ok_or_else(|| anyhow::anyhow!("affine extrusion not recognized"))?;
             assert!(distance(evidence.extrusion_mm, [0.0, 2.0, 0.0]) < 1.0e-12);
             assert!(evidence.max_residual_mm < 1.0e-12);
-            let SurfaceSupport::SplineExtrusion(support) =
-                surface_support(100, &entities, &index, NATIVE_STEP_RECOVERY_MM)
-            else {
+            let SurfaceSupport::SplineExtrusion(support) = surface_support(
+                100,
+                &entities,
+                &index,
+                NATIVE_STEP_RECOVERY_MM,
+                StepModelSpace::AUTHORED,
+            ) else {
                 anyhow::bail!("native B-rep classifier did not consume the affine evidence");
             };
             assert!(distance(support.extrusion_mm, evidence.extrusion_mm) < 1.0e-12);
@@ -147,5 +151,31 @@ fn refuses_discontinuous_and_unsafe_rational_control_nets() -> anyhow::Result<()
         recover_v_extrusion_surfaces(&mut entities).surfaces_recovered,
         0
     );
+    Ok(())
+}
+
+#[test]
+fn affine_support_is_fitted_in_selected_physical_space() -> anyhow::Result<()> {
+    let entities = fixture(2, &[0., 0.5, 1.], "(3,3)", "(0.,1.)", true)?;
+    let index = build_index(&entities);
+    for scale in [0.001, 1., 10., 25.4, 1000.] {
+        let space =
+            StepModelSpace::new(scale).ok_or_else(|| anyhow::anyhow!("valid physical space"))?;
+        let support = analyze_affine_extrusion_surface(
+            100,
+            &entities,
+            &index,
+            NATIVE_STEP_RECOVERY_MM,
+            space,
+        )
+        .ok_or_else(|| anyhow::anyhow!("affine support for scale {scale}"))?;
+        assert!(distance(support.extrusion_mm, [0., 2. * scale, 0.]) <= scale * 1.0e-12);
+        assert!(
+            distance(
+                support.profile.control_points_mm[1],
+                [scale, 0., 0.5 * scale]
+            ) <= scale * 1.0e-12
+        );
+    }
     Ok(())
 }
