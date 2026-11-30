@@ -40,10 +40,15 @@ mod analytic;
 mod candidate_mesh;
 mod carrier_identity;
 mod source_boundary_completion;
+mod source_diagonal_repair;
 mod source_sliver_repair;
 pub use source_boundary_completion::{
     BoundaryCompletionCandidate, BoundaryCompletionEvidence, BoundaryCompletionOptions,
     BoundaryCompletionReport, BoundaryPolygonOrigin, source_boundary_completion_candidates,
+};
+pub use source_diagonal_repair::{
+    DiagonalPolygonOrigin, SourceDiagonalFlip, SourceDiagonalRepair, SourceDiagonalRepairOptions,
+    repair_source_diagonals,
 };
 pub use source_sliver_repair::{
     SourceSliverCandidate, SourceSliverRepair, source_sliver_candidate,
