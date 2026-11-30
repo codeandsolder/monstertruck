@@ -57,6 +57,7 @@ fn main() -> Result<()> {
         json!({
             "source":source,"candidate":out,"initial_ambiguous_edges":repair.initial_ambiguous_edges,
             "remaining_ambiguous_edges":repair.remaining_ambiguous_edges,
+        "preserved_component_contacts":repair.preserved_component_contacts,
             "deviation_upper_bound":repair.deviation_upper_bound,"trials":repair.trials,
             "limited":repair.limited,"flips":flips,"polygon_origins":origins,
         })

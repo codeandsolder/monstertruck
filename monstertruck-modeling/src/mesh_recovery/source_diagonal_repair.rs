@@ -6,11 +6,12 @@
 
 use super::{
     AnalyticRecoveryError, EdgeIncidence, EdgeKey, MeshRecoveryError, NativeRecoveryOptions,
-    candidate_mesh::assemble, edge_key, interval::Interval, planar_triangulation::turn,
-    source_edge_incidence, welded_source_polygons,
+    candidate_mesh::assemble, component_partition::certified_partition, edge_key,
+    interval::Interval, planar_triangulation::turn, source_edge_incidence, welded_source_polygons,
 };
 use crate::Point3;
 use monstertruck_mesh::PolygonMesh;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Physical and computational limits for source diagonal repair.
 #[derive(Clone, Copy, Debug)]
@@ -58,6 +59,9 @@ pub struct SourceDiagonalRepair {
     pub initial_ambiguous_edges: usize,
     /// Number of edges with more than two uses after repair.
     pub remaining_ambiguous_edges: usize,
+    /// Chords preserved because their original uses span distinct certified
+    /// closed source components. These remain available for aperture repair.
+    pub preserved_component_contacts: Vec<[usize; 2]>,
     /// Number of candidate pairs examined.
     pub trials: usize,
     /// Search reached its explicit work limit.
@@ -165,13 +169,25 @@ fn proposal(
     })
 }
 
+struct AppliedFlip {
+    flip: SourceDiagonalFlip,
+    original: [Vec<usize>; 2],
+}
+
 fn apply(
     proposal: Proposal,
     polygons: &mut [Vec<usize>],
     incidence: &mut EdgeIncidence,
     changed: &mut [bool],
-) {
-    for (&id, replacement) in proposal.flip.polygons.iter().zip(proposal.replacement) {
+) -> AppliedFlip {
+    let mut original = [Vec::new(), Vec::new()];
+    for ((&id, replacement), saved) in proposal
+        .flip
+        .polygons
+        .iter()
+        .zip(proposal.replacement)
+        .zip(&mut original)
+    {
         let old = &polygons[id];
         for i in 0..old.len() {
             let key = edge_key(old[i], old[(i + 1) % old.len()]).0;
@@ -182,20 +198,74 @@ fn apply(
                 }
             }
         }
-        polygons[id] = replacement.to_vec();
+        *saved = std::mem::replace(&mut polygons[id], replacement.to_vec());
         for i in 0..3 {
             let (key, direction) = edge_key(replacement[i], replacement[(i + 1) % 3]);
             incidence.entry(key).or_default().push((id, direction));
         }
         changed[id] = true;
     }
+    AppliedFlip {
+        flip: proposal.flip,
+        original,
+    }
+}
+
+// A geometrically excellent flip may erase evidence of a collapsed
+// aperture or another contact between separately closed source chains.
+// Certify the tentative partition once, then retain every original use
+// at a chord connecting distinct independently closed components.
+fn preserve_component_contacts(
+    positions: &[Point3],
+    polygons: &mut [Vec<usize>],
+    incidence: &EdgeIncidence,
+    origins: &mut [DiagonalPolygonOrigin],
+    applied: Vec<AppliedFlip>,
+) -> (Vec<SourceDiagonalFlip>, Vec<EdgeKey>) {
+    let mut proof_positions = positions.to_vec();
+    let parts = certified_partition(&mut proof_positions, polygons);
+    let mut owners = vec![None; polygons.len()];
+    for (owner, (ids, closed)) in parts.into_iter().enumerate() {
+        if closed {
+            for id in ids {
+                owners[id] = Some(owner);
+            }
+        }
+    }
+    let mut contacts = BTreeMap::<EdgeKey, BTreeSet<usize>>::new();
+    for change in &applied {
+        let edge = change.flip.old_edge;
+        let group = contacts.entry(edge).or_default();
+        group.extend(change.flip.polygons.into_iter().filter_map(|id| owners[id]));
+        if let Some(uses) = incidence.get(&edge) {
+            group.extend(uses.iter().filter_map(|&(id, _)| owners[id]));
+        }
+    }
+    let preserved = contacts
+        .into_iter()
+        .filter_map(|(edge, owners)| (owners.len() > 1).then_some(edge))
+        .collect::<BTreeSet<_>>();
+    let mut flips = Vec::new();
+    for change in applied {
+        if preserved.contains(&change.flip.old_edge) {
+            for (id, original) in change.flip.polygons.into_iter().zip(change.original) {
+                polygons[id] = original;
+                origins[id] = DiagonalPolygonOrigin::Source(id);
+            }
+        } else {
+            flips.push(change.flip);
+        }
+    }
+    (flips, preserved.into_iter().collect())
 }
 
 /// Propose disjoint two-triangle flips at balanced multiply-used source edges.
 ///
 /// Each replacement has the same oriented perimeter, strictly convex common
 /// projection, and a certified displacement bound. New diagonals must be
-/// unused. The result can remain ambiguous or have the wrong shell topology;
+/// unused. Preserve original chords between distinct certified closed
+/// components so that a later aperture repair can use their contact.
+/// The result can remain ambiguous or have the wrong shell topology;
 /// callers must independently qualify the candidate before accepting it.
 ///
 /// # Errors
@@ -232,10 +302,7 @@ pub fn repair_source_diagonals(
     let mut trials = 0;
     let mut limited = false;
     'edges: for &edge in &edges {
-        loop {
-            let Some(uses) = incidence.get(&edge) else {
-                break;
-            };
+        while let Some(uses) = incidence.get(&edge) {
             if uses.len() <= 2 || uses.iter().filter(|u| u.1).count() * 2 != uses.len() {
                 break;
             }
@@ -266,17 +333,25 @@ pub fn repair_source_diagonals(
                 }
             }
             let Some(best) = best else { break };
-            apply(best, &mut polygons, &mut incidence, &mut changed);
+            let applied = apply(best, &mut polygons, &mut incidence, &mut changed);
             for id in best.flip.polygons {
                 origins[id] = DiagonalPolygonOrigin::Flipped(best.flip.polygons);
             }
-            flips.push(best.flip);
+            flips.push(applied);
         }
     }
     if flips.is_empty() {
         return Ok(None);
     }
-    let remaining_ambiguous_edges = incidence.values().filter(|uses| uses.len() > 2).count();
+    let (flips, preserved_component_contacts) =
+        preserve_component_contacts(&positions, &mut polygons, &incidence, &mut origins, flips);
+    if flips.is_empty() {
+        return Ok(None);
+    }
+    let remaining_ambiguous_edges = source_edge_incidence(polygons.iter().map(Vec::as_slice))
+        .values()
+        .filter(|uses| uses.len() > 2)
+        .count();
     let deviation_upper_bound = flips
         .iter()
         .map(|f| f.deviation_upper_bound)
@@ -289,6 +364,7 @@ pub fn repair_source_diagonals(
         deviation_upper_bound,
         initial_ambiguous_edges: edges.len(),
         remaining_ambiguous_edges,
+        preserved_component_contacts,
         trials,
         limited,
     }))
