@@ -138,6 +138,46 @@ fn collapsed_aperture_preserves_floor_and_reopens_contact() -> Result<(), Box<dy
 }
 
 #[test]
+fn diagonal_repair_keeps_aperture_contact_for_composition() -> Result<(), Box<dyn std::error::Error>>
+{
+    use crate::mesh_recovery::{SourceDiagonalRepairOptions, repair_source_diagonals};
+    for reversed in [false, true] {
+        let original = collapsed_cube(reversed);
+        let mut mesh = original.clone();
+        // Another unrelated ambiguous, open chord can be repaired, while
+        // the independently closed recess and outer body retain theirs.
+        mesh.merge(PolygonMesh::new_unchecked(
+            StandardAttributes {
+                positions: vec![
+                    Point3::new(9., 0., 0.),
+                    Point3::new(11., 0., 0.),
+                    Point3::new(10., 1., 0.1),
+                    Point3::new(10., -1., 0.1),
+                    Point3::new(10., 0., 1.),
+                    Point3::new(10., 0., 2.),
+                ],
+                ..Default::default()
+            },
+            Faces::from_iter([[0, 1, 2], [1, 0, 3], [0, 1, 4], [1, 0, 5]]),
+        ));
+        let options = SourceDiagonalRepairOptions {
+            max_deviation: 0.2,
+            max_pair_trials: 32,
+        };
+        let candidate = repair_source_diagonals(&mesh, options)?.ok_or("diagonal repair")?;
+        assert_eq!(candidate.initial_ambiguous_edges, 2);
+        assert_eq!(candidate.remaining_ambiguous_edges, 1);
+        assert_eq!(candidate.preserved_component_contacts.len(), 1);
+        assert_eq!(candidate.flips.len(), 1);
+        assert_eq!(
+            collapsed_aperture_candidates(&candidate.mesh, 0.2)?.len(),
+            1
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn collapsed_aperture_requires_budget_and_unobstructed_prism()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut mesh = collapsed_cube(false);
