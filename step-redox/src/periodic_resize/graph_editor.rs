@@ -575,7 +575,7 @@ impl<'a> GraphEditor<'a> {
         prototype: u64,
         axis: [f64; 3],
         delta: [f64; 3],
-        find_vertex: impl Fn([f64; 3]) -> Result<u64>,
+        find_vertex: &impl Fn([f64; 3]) -> Result<u64>,
     ) -> Result<u64> {
         let [va, vb] = self.edge_vertices(prototype)?;
         let pa = self.vertex_coord(va)?;
