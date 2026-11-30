@@ -43,12 +43,17 @@ impl PackedRows {
         Some(Self { offsets, values })
     }
 
-    pub(super) fn transpose(&self, rows: usize) -> Option<Self> {
+    pub(super) fn transpose_where(
+        &self,
+        rows: usize,
+        keep: impl Fn(usize) -> bool + Clone,
+    ) -> Option<Self> {
         Self::from_pairs(
             rows,
             self.iter()
                 .enumerate()
-                .flat_map(|(id, row)| row.iter().map(move |&entry| (entry, id))),
+                .flat_map(|(id, row)| row.iter().map(move |&entry| (entry, id)))
+                .filter(move |&(entry, _)| keep(entry)),
         )
     }
 
@@ -83,13 +88,20 @@ mod tests {
         for row in [&[2, 0, 2][..], &[], &[4], &[0, 3], &[]] {
             table.push(row.iter().copied());
         }
-        let reverse = table.transpose(6).ok_or("transpose")?;
+        let reverse = table.transpose_where(6, |_| true).ok_or("transpose")?;
         assert_eq!(
             reverse.iter().collect::<Vec<_>>(),
             [&[0, 3][..], &[], &[0, 0], &[3], &[2], &[]],
         );
         assert_eq!(reverse.get(6), None);
-        assert!(table.transpose(4).is_none());
+        let sampled = table
+            .transpose_where(6, |id| id == 0 || id == 2)
+            .ok_or("filtered transpose")?;
+        assert_eq!(
+            sampled.iter().collect::<Vec<_>>(),
+            [&[0, 3][..], &[], &[0, 0], &[], &[], &[]]
+        );
+        assert!(table.transpose_where(4, |_| true).is_none());
         Ok(())
     }
 

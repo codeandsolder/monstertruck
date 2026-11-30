@@ -432,6 +432,68 @@ mod tests {
     }
 
     #[test]
+    fn discovery_incidence_omits_only_unsampled_intervals() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut source = mesh(5)?;
+        source.merge(PolygonMesh::new(
+            StandardAttributes {
+                positions: vec![
+                    Point3::new(20.0, 0.0, 10.0),
+                    Point3::new(0.0, 20.0, 10.0),
+                    Point3::new(21.0, 0.0, 11.0),
+                ],
+                ..Default::default()
+            },
+            Faces::from_iter([[0, 1, 2]]),
+        )?);
+        let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default())?;
+        let boundary = RegionBoundaryIndex::new(&evidence)?;
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        let axis = Vector3::unit_z();
+        let options = graph_options();
+        let full =
+            MeridianStationGraph::new(&evidence, origin, axis, options).ok_or("full graph")?;
+        let (count, fast) = MeridianStationGraph::for_discovery(&evidence, origin, axis, options)
+            .ok_or("discovery graph")?;
+        let fast = fast.ok_or("sampled graph")?;
+        assert_eq!(count, full.stations().len());
+        assert_eq!(
+            format!("{:?}", full.stations()),
+            format!("{:?}", fast.stations())
+        );
+        let mut sampled = 0;
+        for (index, transition) in full.transitions().iter().enumerate() {
+            if transition.sampled {
+                let actual = &fast.transitions()[sampled];
+                assert_eq!(actual.stations, transition.stations);
+                assert_eq!(actual.repeated, transition.repeated);
+                assert_eq!(
+                    fast.transition_supports(sampled),
+                    full.transition_supports(index)
+                );
+                sampled += 1;
+            }
+        }
+        assert!(sampled < full.transitions().len());
+        assert_eq!(fast.transitions().len(), sampled);
+        let full_circular = full.discover_circular(&boundary);
+        assert!(!full_circular.candidates.is_empty());
+        assert_eq!(
+            format!("{full_circular:?}"),
+            format!("{:?}", fast.discover_circular(&boundary))
+        );
+        assert_eq!(
+            format!("{:?}", full.discover_linear(&boundary)),
+            format!("{:?}", fast.discover_linear(&boundary))
+        );
+        assert_eq!(
+            full.mixed_support_refinement_facets(),
+            fast.mixed_support_refinement_facets()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn cluster_ranges_preserve_seed_anchored_membership_and_order() {
         let samples = [
             (0.0, 3.0),
@@ -751,6 +813,18 @@ mod tests {
         .ok_or("graph")?;
         let split = graph.mixed_support_refinement_facets();
         assert!(!split.is_empty());
+        let (_, fast) = MeridianStationGraph::for_discovery(
+            &baseline,
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::unit_z(),
+            graph_options(),
+        )
+        .ok_or("discovery graph")?;
+        assert_eq!(
+            fast.ok_or("sampled graph")?
+                .mixed_support_refinement_facets(),
+            split
+        );
         let refined = baseline.refine_source_facets(&split)?;
         assert_eq!(refined.positions, baseline.positions);
         assert_eq!(
