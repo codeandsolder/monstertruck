@@ -1250,12 +1250,28 @@ mod tests {
         assert_eq!(chain.interior_gap_face_count, 3);
         assert_eq!(chain.stretch_face_ids.len(), 6);
         assert_eq!(chain.faces_without_geometry, 0);
-        eprintln!(
-            "TE translated boundary proof: {:?}",
-            chain.repeat_boundary_proof
-        );
+        assert_te_boundary_proof(chain, 666)?;
+
         let result = crate::resize_periodic_chain_bytes(&bytes, index, 15)?;
         assert_eq!(result.resize.new_sites, 15);
+        let output = result
+            .periodic_chains
+            .iter()
+            .find(|c| c.sites == 15 && c.read_only_proven)
+            .ok_or_else(|| anyhow::anyhow!("resized TE chain missing"))?;
+        assert_te_boundary_proof(output, 739)?;
+        Ok(())
+    }
+
+    fn assert_te_boundary_proof(
+        chain: &PeriodicChainPattern,
+        matches: usize,
+    ) -> anyhow::Result<()> {
+        let proof = chain.repeat_boundary_proof.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("TE chain lacks a complete translated repeat boundary proof")
+        })?;
+        assert_eq!(proof.matched_faces, matches);
+        assert!(proof.max_residual_mm <= 1e-8, "{proof:?}");
         Ok(())
     }
 
@@ -1322,9 +1338,16 @@ mod tests {
             recovered.stretch_face_ids.len(),
             chain.stretch_face_ids.len()
         );
+        assert_te_boundary_proof(recovered, 666)?;
         let bytes = crate::write_exchange(&exchange)?;
         let edit = crate::resize_periodic_chain_bytes(bytes.as_bytes(), index, 15)?;
         assert_eq!(edit.resize.new_sites, 15);
+        let output = edit
+            .periodic_chains
+            .iter()
+            .find(|c| c.sites == 15 && c.read_only_proven)
+            .ok_or_else(|| anyhow::anyhow!("rotated output chain missing"))?;
+        assert_te_boundary_proof(output, 739)?;
         Ok(())
     }
 
@@ -1339,6 +1362,7 @@ mod tests {
             .find(|(_, chain)| chain.sites == 14 && chain.read_only_proven)
             .ok_or_else(|| anyhow::anyhow!("centimetre TE chain missing: {patterns:?}"))?;
         assert!((chain.pitch_mm - 15.).abs() <= 1e-8);
+        assert_te_boundary_proof(chain, 666)?;
         let result = crate::resize_periodic_chain_bytes(source.as_bytes(), index, 15)?;
         assert_eq!(result.resize.new_sites, 15);
         let output = result
@@ -1347,6 +1371,7 @@ mod tests {
             .find(|c| c.sites == 15 && c.read_only_proven)
             .ok_or_else(|| anyhow::anyhow!("scaled output chain missing"))?;
         assert!((output.pitch_mm - 15.).abs() <= 1e-8);
+        assert_te_boundary_proof(output, 739)?;
         assert_eq!(
             output.interior_site_face_count,
             chain.interior_site_face_count

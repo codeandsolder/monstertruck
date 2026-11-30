@@ -1005,6 +1005,7 @@ fn resize_periodic_chain_bytes_one_side(
         .collect::<Vec<_>>();
     let verified = periodic_chains.iter().any(|candidate| {
         candidate.read_only_proven
+            && (chain.repeat_boundary_proof.is_none() || candidate.repeat_boundary_proof.is_some())
             && candidate.complete_partition
             && candidate.sites == new_sites
             && (candidate.pitch_mm - chain.pitch_mm).abs()

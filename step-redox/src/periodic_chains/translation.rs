@@ -86,6 +86,18 @@ fn normalized_knots(spline: &BSplineSupport, reverse: bool) -> Option<Vec<f64>> 
         .copied()
         .map(normalize)
         .collect::<Vec<_>>();
+    // Affine normalization must not collapse any authored nonzero span.
+    if spline
+        .knots
+        .windows(2)
+        .zip(knots.windows(2))
+        .any(|(source, normalized)| {
+            source[0].total_cmp(&source[1]).is_eq()
+                != normalized[0].total_cmp(&normalized[1]).is_eq()
+        })
+    {
+        return None;
+    }
     if reverse {
         knots.reverse();
     }
@@ -478,6 +490,33 @@ pub(super) fn prove_repeat(
             let residual =
                 patch_correspondence(solid, reference, target, mul(chain.axis, shift), tolerance)?;
             proof.matched_faces += reference.len();
+            proof.max_residual_mm = proof.max_residual_mm.max(residual);
+        }
+    }
+    // A site and its neighboring gap may be individually isomorphic while
+    // naming different weld partners on their common seam. Certify the
+    // combined two-site window as one graph, at the same lattice displacement.
+    // These are overlapping checks, not additional distinct face matches.
+    let first = sites.len().saturating_sub(interior.len()) / 2;
+    let window = |i: usize| {
+        sites[i]
+            .iter()
+            .chain(&chain.gap_face_ids[i])
+            .chain(&sites[i + 1])
+            .copied()
+            .collect::<Vec<_>>()
+    };
+    if interior.len() >= 3 {
+        let reference = window(first);
+        for i in 1..interior.len() - 1 {
+            let shift = chain.pitch_mm * crate::numeric::exact_usize_to_f64(i)?;
+            let residual = patch_correspondence(
+                solid,
+                &reference,
+                &window(first + i),
+                mul(chain.axis, shift),
+                tolerance,
+            )?;
             proof.max_residual_mm = proof.max_residual_mm.max(residual);
         }
     }
