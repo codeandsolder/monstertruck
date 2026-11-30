@@ -568,6 +568,26 @@ impl<'a> GraphEditor<'a> {
         Ok((f64::midpoint(pa, pb), (pb - pa).abs()))
     }
 
+    /// Move only the positive endpoint, preserving the prototype's
+    /// EDGE_CURVE endpoint order and therefore its same_sense semantics.
+    pub(super) fn extend_positive_edge(
+        &mut self,
+        prototype: u64,
+        axis: [f64; 3],
+        delta: [f64; 3],
+        find_vertex: &impl Fn([f64; 3]) -> Result<u64>,
+    ) -> Result<u64> {
+        let [va, vb] = self.edge_vertices(prototype)?;
+        let pa = self.vertex_coord(va)?;
+        let pb = self.vertex_coord(vb)?;
+        let (va, vb) = if dot(pa, axis) > dot(pb, axis) {
+            (find_vertex(add(pa, delta))?, vb)
+        } else {
+            (va, find_vertex(add(pb, delta))?)
+        };
+        self.make_edge_like(prototype, va, vb)
+    }
+
     pub(super) fn make_edge_like(&mut self, prototype: u64, va: u64, vb: u64) -> Result<u64> {
         let record = self
             .simple_record(prototype)
@@ -649,6 +669,18 @@ impl<'a> GraphEditor<'a> {
                         end: va,
                     }
                 });
+            }
+            // The bound flag orients the entire wire relative to the face.
+            // Rebuilt bounds use T, so normalize the original traversal now.
+            match bparams.get(2) {
+                Some(Parameter::Enumeration(value)) if value == "T" => {}
+                Some(Parameter::Enumeration(value)) if value == "F" => {
+                    traversal.reverse();
+                    for step in &mut traversal {
+                        std::mem::swap(&mut step.start, &mut step.end);
+                    }
+                }
+                _ => bail!("bound #{bound} has invalid orientation"),
             }
             out.push(SourceLoop { outer, traversal });
         }
