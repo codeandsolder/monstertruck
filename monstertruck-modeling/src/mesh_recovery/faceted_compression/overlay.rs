@@ -255,7 +255,7 @@ mod tests {
         let heights = [1.0, -1.0, 1.0, -1.0, 0.5];
         let triangles = [[0, 1, 2], [0, 2, 3]];
         let error = height_error(&points, &heights, &triangles).ok_or("overlay bound")?;
-        assert!(error >= 0.8 && error < 0.8 + 1e-12, "{error}");
+        assert!((0.8..0.8 + 1e-12).contains(&error), "{error}");
         Ok(())
     }
 
