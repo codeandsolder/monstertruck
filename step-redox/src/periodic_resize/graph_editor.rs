@@ -120,6 +120,23 @@ impl<'a> GraphEditor<'a> {
         Ok(())
     }
 
+    pub(super) fn validate_closed_solid(&self, solid: u64, tolerance: f64) -> Result<()> {
+        let reduced = crate::reduced_brep::ReducedSolid::from_step(
+            solid,
+            self.entities,
+            &self.index,
+            self.space,
+            tolerance,
+        )
+        .ok_or_else(|| anyhow!("cannot resolve edited housing #{solid}"))?;
+        if reduced.validate_closed_topology().is_none()
+            || !crate::periodic_chains::resize_proof::has_oriented_boundary(&reduced)
+        {
+            bail!("housing #{solid} has an open, disconnected or inconsistently oriented boundary");
+        }
+        Ok(())
+    }
+
     pub(super) fn descendant_closure(&self, seeds: &HashSet<u64>) -> HashSet<u64> {
         ReferenceGraph::new(self.entities).descendant_closure(&self.index, seeds)
     }

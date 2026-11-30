@@ -24,6 +24,7 @@ pub struct PeriodicBodyResizeStats {
 struct BodyResizeContext<'a> {
     graph: GraphEditor<'a>,
     shell: u64,
+    tolerance: f64,
     shell_faces: Vec<u64>,
     axis: [f64; 3],
     pitch: f64,
@@ -68,7 +69,11 @@ impl<'a> BodyResizeContext<'a> {
         let units = SourceLengthUnits::new(entities, &index);
         let space = StepModelSpace::new(units.scale_mm(solid)?)
             .ok_or_else(|| anyhow!("invalid periodic body length conversion"))?;
+        let tolerance = monstertruck_core::tolerance::native_step_recovery_mm(
+            units.declared_uncertainties_mm().get(&solid).copied(),
+        );
         let graph = GraphEditor::new(entities, space);
+        graph.validate_closed_solid(solid, tolerance)?;
         let shell = graph
             .simple_record(solid)
             .and_then(|record| {
@@ -149,6 +154,7 @@ impl<'a> BodyResizeContext<'a> {
         Ok(Self {
             graph,
             shell,
+            tolerance,
             shell_faces,
             axis,
             pitch,
@@ -448,6 +454,7 @@ pub fn expand_periodic_body_positive(
     let BodyResizeContext {
         mut graph,
         shell,
+        tolerance,
         shell_faces,
         axis,
         pitch,
@@ -550,6 +557,7 @@ pub fn expand_periodic_body_positive(
         target_shell_faces.extend(faces.iter().copied());
     }
     graph.set_shell_faces(shell, &target_shell_faces)?;
+    graph.validate_closed_solid(body.solid_id, tolerance)?;
 
     let added_entities = graph.added_entities();
 
@@ -596,6 +604,7 @@ pub fn shrink_periodic_body_positive(
     let BodyResizeContext {
         mut graph,
         shell,
+        tolerance,
         shell_faces,
         axis,
         pitch,
@@ -671,6 +680,7 @@ pub fn shrink_periodic_body_positive(
         }
     }
     graph.set_shell_faces(shell, &target_shell_faces)?;
+    graph.validate_closed_solid(body.solid_id, tolerance)?;
 
     let added_entities = graph.added_entities();
 
