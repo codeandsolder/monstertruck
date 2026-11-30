@@ -91,7 +91,7 @@ pub fn detect_edge_treatment_evidence(entities: &[EntityInstance]) -> Vec<EdgeTr
     detect_edge_treatment_evidence_with_index(entities, &index, None)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "cad-kernel-monstertruck"))]
 pub(crate) fn detect_edge_treatment_evidence_for_solids_with_index(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
