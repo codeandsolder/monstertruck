@@ -2127,6 +2127,7 @@ mod tests {
             lattice_face_family_votes: 8,
             complete_partition: true,
             read_only_proven: true,
+            repeat_boundary_proof: None,
             faces_without_geometry: 0,
             nonmanifold_edges: 0,
             cross_site_edges: 6,

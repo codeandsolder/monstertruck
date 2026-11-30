@@ -262,6 +262,19 @@ impl SourceLengthUnits {
     #[must_use = "Use the declared physical precision independently of the recovery budget."]
     pub fn into_declared_uncertainties_mm(self) -> HashMap<u64, f64> { self.uncertainties }
 
+    /// Largest valid scale across the directly represented items. A shared
+    /// authored geometry alias at this scale respects the same physical
+    /// length bound in every resolved representation. No metric bound is
+    /// available when any represented item has an invalid or ambiguous unit.
+    #[must_use = "The maximum scale bounds physical error for shared geometry."]
+    pub fn maximum_scale_mm(&self) -> Option<f64> {
+        let scale = self
+            .items
+            .values()
+            .try_fold(0.0_f64, |scale, item| Some(scale.max(*item.as_ref().ok()?)))?;
+        (scale > 0.0).then_some(scale)
+    }
+
     /// The unique length scale of an item, in millimetres per authored unit.
     ///
     /// # Errors

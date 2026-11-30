@@ -1,0 +1,580 @@
+//! Independent bounded geometry correspondence for an observed repeat unit.
+//! Shape cells and equal face counts only propose matches. This proof checks
+//! oriented carriers, complete curve domains, loop cycles and shared topology
+//! under one physical displacement. It does not certify the stretch or end
+//! regions of a complete chain.
+use crate::brep::{BSplineSupport, CurveSupport, FaceLoop, OrientedEdgeUse, SurfaceSupport};
+use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
+use crate::reduced_brep::{ReducedFace, ReducedSolid};
+use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES as TOL;
+use serde::Serialize;
+use std::collections::{BTreeMap, HashSet};
+
+use super::PeriodicChainPattern;
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct PeriodicRepeatBoundaryProof {
+    /// Number of translated face correspondences (excluding the exemplars).
+    pub matched_faces: usize,
+    /// Maximum certified physical deviation among the compared bounded
+    /// curves and support carriers; never a claim about the full solid.
+    pub max_residual_mm: f64,
+}
+
+#[derive(Default, Debug)]
+struct Bijection {
+    forward: BTreeMap<u64, u64>,
+    reverse: BTreeMap<u64, u64>,
+}
+
+impl Bijection {
+    fn insert(&mut self, a: u64, b: u64) -> Option<()> {
+        if self.forward.get(&a).is_some_and(|&old| old != b)
+            || self.reverse.get(&b).is_some_and(|&old| old != a)
+        {
+            return None;
+        }
+        self.forward.insert(a, b);
+        self.reverse.insert(b, a);
+        Some(())
+    }
+
+    fn extend(&mut self, other: Self) -> Option<()> {
+        for (a, b) in other.forward {
+            self.insert(a, b)?;
+        }
+        Some(())
+    }
+}
+
+#[derive(Default, Debug)]
+struct Correspondence {
+    edges: Bijection,
+    vertices: Bijection,
+    residual: f64,
+}
+
+impl Correspondence {
+    fn extend(&mut self, other: Self) -> Option<()> {
+        self.edges.extend(other.edges)?;
+        self.vertices.extend(other.vertices)?;
+        self.residual = self.residual.max(other.residual);
+        Some(())
+    }
+}
+
+/// A common affine reparameterization of the entire knot vector preserves
+/// the basis. Compare normalized knots exactly; no approximate knot equality
+/// is used as a geometric error bound.
+fn normalized_knots(spline: &BSplineSupport, reverse: bool) -> Option<Vec<f64>> {
+    let first = *spline.knots.first()?;
+    let last = *spline.knots.last()?;
+    let span = last - first;
+    if !span.is_finite() || span <= 0. {
+        return None;
+    }
+    let normalize = |knot: f64| {
+        if reverse {
+            (last - knot) / span
+        } else {
+            (knot - first) / span
+        }
+    };
+    let mut knots = spline
+        .knots
+        .iter()
+        .copied()
+        .map(normalize)
+        .collect::<Vec<_>>();
+    if reverse {
+        knots.reverse();
+    }
+    Some(knots)
+}
+
+/// Positive rational weights and the same basis give a whole-domain bound.
+/// Let r_i = target_weight_i/source_weight_i. Changing the normalized basis
+/// probabilities costs at most diameter * (max(r)-min(r))/min(r), in addition
+/// to the largest translated control-point error. Common homogeneous scaling
+/// therefore costs exactly zero.
+fn spline_residual(
+    a: &BSplineSupport,
+    b: &BSplineSupport,
+    delta: [f64; 3],
+    reverse: bool,
+) -> Option<f64> {
+    a.rational_curve()?;
+    b.rational_curve()?;
+    let count = a.control_points_mm.len();
+    if a.degree != b.degree
+        || count != b.control_points_mm.len()
+        || normalized_knots(a, false)? != normalized_knots(b, reverse)?
+    {
+        return None;
+    }
+    let origin = *a.control_points_mm.first()?;
+    let mut radius = 0.0_f64;
+    let mut pole_residual = 0.0_f64;
+    let mut min_ratio = f64::INFINITY;
+    let mut max_ratio = 0.0_f64;
+    for (i, &point) in a.control_points_mm.iter().enumerate() {
+        let j = if reverse { count - 1 - i } else { i };
+        let ratio =
+            b.weights.as_ref().map_or(1., |w| w[j]) / a.weights.as_ref().map_or(1., |w| w[i]);
+        if !ratio.is_finite() || ratio <= 0. {
+            return None;
+        }
+        min_ratio = min_ratio.min(ratio);
+        max_ratio = max_ratio.max(ratio);
+        pole_residual = pole_residual.max(distance(add(point, delta), b.control_points_mm[j]));
+        radius = radius.max(distance(point, origin));
+    }
+    let residual = (2. * radius).mul_add((max_ratio - min_ratio) / min_ratio, pole_residual);
+    residual.is_finite().then_some(residual)
+}
+
+fn line_incidence(edge: &OrientedEdgeUse, origin: [f64; 3], direction: [f64; 3]) -> Option<f64> {
+    let axis = normalize(direction, 0.)?;
+    Some(
+        [edge.start_mm, edge.end_mm]
+            .into_iter()
+            .map(|p| norm(cross(sub(p, origin), axis)))
+            .fold(0., f64::max),
+    )
+}
+
+fn directed_circle_residual(
+    a: &OrientedEdgeUse,
+    ca: crate::brep::CircleSupport,
+    b: &OrientedEdgeUse,
+    cb: crate::brep::CircleSupport,
+    delta: [f64; 3],
+    tolerance: f64,
+) -> Option<f64> {
+    use crate::circular_edges::circle_edge_sweep;
+    let sa = circle_edge_sweep(a, ca, tolerance)?;
+    let sb = circle_edge_sweep(b, cb, tolerance)?;
+    let frame = |edge: &OrientedEdgeUse, circle: crate::brep::CircleSupport, sweep: f64| {
+        let radial = sub(edge.start_mm, circle.center_mm);
+        let x = normalize(
+            sub(radial, mul(circle.normal, dot(radial, circle.normal))),
+            0.,
+        )?;
+        let y = mul(normalize(cross(circle.normal, x), 0.)?, sweep.signum());
+        Some((x, y))
+    };
+    let (xa, ya) = frame(a, ca, sa)?;
+    let (xb, yb) = frame(b, cb, sb)?;
+    // Compare the entire arc at the same normalized traversal fraction. A
+    // complementary semicircle has opposite tangent and cannot pass this bound.
+    Some(
+        distance(add(ca.center_mm, delta), cb.center_mm)
+            + (ca.radius_mm - cb.radius_mm).abs()
+            + ca.radius_mm.max(cb.radius_mm)
+                * (distance(xa, xb) + distance(ya, yb) + (sa.abs() - sb.abs()).abs()),
+    )
+}
+
+fn spline_edge_domain(
+    edge: &OrientedEdgeUse,
+    spline: &BSplineSupport,
+    tolerance: f64,
+) -> Option<()> {
+    use monstertruck_geometry::prelude::BoundedCurve;
+    let curve = crate::source_edge_locus::complete_bspline_support(
+        spline.clone(),
+        [edge.start_mm, edge.end_mm],
+        tolerance,
+    )
+    .ok()?;
+    let (a, b) = if edge.parameter_forward {
+        (curve.front(), curve.back())
+    } else {
+        (curve.back(), curve.front())
+    };
+    (distance([a.x, a.y, a.z], edge.start_mm) <= tolerance
+        && distance([b.x, b.y, b.z], edge.end_mm) <= tolerance)
+        .then_some(())
+}
+
+fn edge_residual(
+    a: &OrientedEdgeUse,
+    b: &OrientedEdgeUse,
+    delta: [f64; 3],
+    tolerance: f64,
+) -> Option<f64> {
+    let endpoint =
+        distance(add(a.start_mm, delta), b.start_mm).max(distance(add(a.end_mm, delta), b.end_mm));
+    if endpoint > tolerance || (a.start_vertex == a.end_vertex) != (b.start_vertex == b.end_vertex)
+    {
+        return None;
+    }
+    let residual = match (&a.support, &b.support) {
+        (CurveSupport::Line(la), CurveSupport::Line(lb)) => {
+            endpoint
+                + line_incidence(a, la.origin_mm, la.direction)?
+                + line_incidence(b, lb.origin_mm, lb.direction)?
+        }
+        (CurveSupport::Circle(ca), CurveSupport::Circle(cb)) => {
+            directed_circle_residual(a, *ca, b, *cb, delta, tolerance)?
+        }
+        (CurveSupport::BSpline(sa), CurveSupport::BSpline(sb)) => {
+            spline_edge_domain(a, sa, tolerance)?;
+            spline_edge_domain(b, sb, tolerance)?;
+            spline_residual(sa, sb, delta, a.parameter_forward != b.parameter_forward)?
+        }
+        _ => return None,
+    }
+    .max(endpoint);
+    (residual.is_finite() && residual <= tolerance).then_some(residual)
+}
+
+fn face_extent(face: &ReducedFace, anchor: [f64; 3]) -> f64 {
+    face.loop_edges()
+        .map(|edge| {
+            let endpoints = distance(anchor, edge.start_mm).max(distance(anchor, edge.end_mm));
+            match &edge.support {
+                CurveSupport::Circle(c) => {
+                    endpoints.max(distance(anchor, c.center_mm) + c.radius_mm)
+                }
+                CurveSupport::BSpline(s) => s
+                    .control_points_mm
+                    .iter()
+                    .map(|&point| distance(anchor, point))
+                    .fold(endpoints, f64::max),
+                _ => endpoints,
+            }
+        })
+        .fold(0., f64::max)
+}
+
+fn axis_error(a: [f64; 3], b: [f64; 3], allow_reverse: bool) -> Option<f64> {
+    let a = normalize(a, 0.)?;
+    let b = normalize(b, 0.)?;
+    let error = if allow_reverse {
+        distance(a, b).min(norm(add(a, b)))
+    } else {
+        distance(a, b)
+    };
+    (error <= TOL.solid_direction).then_some(error)
+}
+
+fn axis_origin_residual(
+    a: [f64; 3],
+    ax: [f64; 3],
+    b: [f64; 3],
+    bx: [f64; 3],
+    anchor: [f64; 3],
+    delta: [f64; 3],
+) -> f64 {
+    // Placement origins may slide along an infinite cylinder axis.
+    let nearest = |origin, axis, p| add(origin, mul(axis, dot(sub(p, origin), axis)));
+    distance(
+        add(nearest(a, ax, anchor), delta),
+        nearest(b, bx, add(anchor, delta)),
+    )
+}
+
+fn carrier_residual(
+    a: &ReducedFace,
+    b: &ReducedFace,
+    delta: [f64; 3],
+    tolerance: f64,
+) -> Option<f64> {
+    if a.surface_forward != b.surface_forward {
+        return None;
+    }
+    let anchor = a.loop_edges().next()?.start_mm;
+    let extent = face_extent(a, anchor);
+    let residual = match (&a.surface, &b.surface) {
+        (SurfaceSupport::Plane(a), SurfaceSupport::Plane(b)) => {
+            let direction = axis_error(a.normal, b.normal, false)?;
+            (dot(sub(anchor, a.origin_mm), a.normal)
+                - dot(sub(add(anchor, delta), b.origin_mm), b.normal))
+            .abs()
+                + extent * direction
+                + a.max_residual_mm
+                + b.max_residual_mm
+        }
+        (SurfaceSupport::Cylinder(a), SurfaceSupport::Cylinder(b)) => {
+            let direction = axis_error(a.axis, b.axis, true)?;
+            axis_origin_residual(
+                a.axis_origin_mm,
+                a.axis,
+                b.axis_origin_mm,
+                b.axis,
+                anchor,
+                delta,
+            ) + 2. * (extent + a.radius_mm) * direction
+                + (a.radius_mm - b.radius_mm).abs()
+        }
+        (SurfaceSupport::Cone(a), SurfaceSupport::Cone(b)) => {
+            let direction = axis_error(a.axis, b.axis, false)?;
+            let apex = |c: &crate::brep::ConeSupport| {
+                sub(
+                    c.reference_origin_mm,
+                    mul(c.axis, c.reference_radius_mm / c.semi_angle_rad.tan()),
+                )
+            };
+            let length = extent + distance(anchor, apex(a));
+            distance(add(apex(a), delta), apex(b))
+                + length * (2. * direction + (a.semi_angle_rad - b.semi_angle_rad).abs())
+        }
+        (SurfaceSupport::Sphere(a), SurfaceSupport::Sphere(b)) => {
+            distance(add(a.center_mm, delta), b.center_mm) + (a.radius_mm - b.radius_mm).abs()
+        }
+        (SurfaceSupport::Torus(a), SurfaceSupport::Torus(b))
+            if a.chart_outward == b.chart_outward =>
+        {
+            let direction = axis_error(a.axis, b.axis, true)?;
+            distance(add(a.center_mm, delta), b.center_mm)
+                + (a.major_radius_mm - b.major_radius_mm).abs()
+                + (a.minor_radius_mm - b.minor_radius_mm).abs()
+                + 2. * (a.major_radius_mm + a.minor_radius_mm) * direction
+                + a.max_residual_mm
+                + b.max_residual_mm
+        }
+        (SurfaceSupport::SplineExtrusion(a), SurfaceSupport::SplineExtrusion(b)) => {
+            spline_residual(&a.profile, &b.profile, delta, false)?
+                + distance(a.extrusion_mm, b.extrusion_mm)
+                + a.max_residual_mm
+                + b.max_residual_mm
+        }
+        _ => return None,
+    };
+    (residual.is_finite() && residual <= tolerance).then_some(residual)
+}
+
+fn oriented_loop(wire: &FaceLoop) -> Vec<OrientedEdgeUse> {
+    let mut edges = wire.edges.clone();
+    if !wire.orientation {
+        edges.reverse();
+        for edge in &mut edges {
+            std::mem::swap(&mut edge.start_mm, &mut edge.end_mm);
+            std::mem::swap(&mut edge.start_vertex, &mut edge.end_vertex);
+            edge.parameter_forward = !edge.parameter_forward;
+        }
+    }
+    edges
+}
+
+fn loop_correspondence(
+    a: &FaceLoop,
+    b: &FaceLoop,
+    delta: [f64; 3],
+    tolerance: f64,
+) -> Option<Correspondence> {
+    if a.outer != b.outer || a.edges.len() != b.edges.len() || a.edges.is_empty() {
+        return None;
+    }
+    let a = oriented_loop(a);
+    let b = oriented_loop(b);
+    let mut matches = (0..b.len()).filter_map(|offset| {
+        let mut proof = Correspondence::default();
+        for (i, edge) in a.iter().enumerate() {
+            let target = &b[(offset + i) % b.len()];
+            let residual = edge_residual(edge, target, delta, tolerance)?;
+            proof.residual = proof.residual.max(residual);
+            proof.edges.insert(edge.edge_id, target.edge_id)?;
+            proof
+                .vertices
+                .insert(edge.start_vertex, target.start_vertex)?;
+            proof.vertices.insert(edge.end_vertex, target.end_vertex)?;
+        }
+        Some(proof)
+    });
+    let first = matches.next()?;
+    // A geometrically indistinguishable cycle must still name the same
+    // topological correspondence before it may be used for a repeat unit.
+    for alternative in matches {
+        if alternative.edges.forward != first.edges.forward
+            || alternative.vertices.forward != first.vertices.forward
+        {
+            return None;
+        }
+    }
+    Some(first)
+}
+
+fn face_correspondence(
+    a: &ReducedFace,
+    b: &ReducedFace,
+    delta: [f64; 3],
+    tolerance: f64,
+) -> Option<Correspondence> {
+    if a.loops.len() != b.loops.len() {
+        return None;
+    }
+    let anchor = add(a.loop_edges().next()?.start_mm, delta);
+    if !b.loop_edges().any(|edge| {
+        distance(edge.start_mm, anchor) <= tolerance || distance(edge.end_mm, anchor) <= tolerance
+    }) {
+        return None;
+    }
+    let mut proof = Correspondence {
+        residual: carrier_residual(a, b, delta, tolerance)?,
+        ..Default::default()
+    };
+    let mut used = HashSet::new();
+    for wire in &a.loops {
+        let mut matches = b.loops.iter().enumerate().filter_map(|(i, target)| {
+            Some((i, loop_correspondence(wire, target, delta, tolerance)?))
+        });
+        let (i, candidate) = matches.next()?;
+        if matches.next().is_some() || !used.insert(i) {
+            return None;
+        }
+        proof.extend(candidate)?;
+    }
+    Some(proof)
+}
+
+fn patch_correspondence(
+    solid: &ReducedSolid,
+    a: &[u64],
+    b: &[u64],
+    delta: [f64; 3],
+    tolerance: f64,
+) -> Option<f64> {
+    if a.len() != b.len() {
+        return None;
+    }
+    let mut proof = Correspondence::default();
+    let mut used = HashSet::new();
+    for &id in a {
+        let face = solid.face(id)?;
+        let mut matches = b.iter().filter_map(|&id| {
+            let target = solid.face(id)?;
+            Some((id, face_correspondence(face, target, delta, tolerance)?))
+        });
+        let (id, candidate) = matches.next()?;
+        if matches.next().is_some() || !used.insert(id) {
+            return None;
+        }
+        proof.extend(candidate)?;
+    }
+    Some(proof.residual)
+}
+
+pub(super) fn prove_repeat(
+    solid: &ReducedSolid,
+    chain: &PeriodicChainPattern,
+) -> Option<PeriodicRepeatBoundaryProof> {
+    let tolerance = solid.recovery_tolerance_mm();
+    let sites = &chain.site_face_ids;
+    let interior = if sites.len() > 4 {
+        &sites[2..sites.len() - 2]
+    } else {
+        sites.as_slice()
+    };
+    let mut proof = PeriodicRepeatBoundaryProof {
+        matched_faces: 0,
+        max_residual_mm: 0.,
+    };
+    for groups in [interior, chain.gap_face_ids.as_slice()] {
+        let (reference, others) = groups.split_first()?;
+        for (i, target) in others.iter().enumerate() {
+            let shift = chain.pitch_mm * crate::numeric::exact_usize_to_f64(i + 1)?;
+            let residual =
+                patch_correspondence(solid, reference, target, mul(chain.axis, shift), tolerance)?;
+            proof.matched_faces += reference.len();
+            proof.max_residual_mm = proof.max_residual_mm.max(residual);
+        }
+    }
+    (proof.matched_faces > 0).then_some(proof)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brep::CircleSupport;
+
+    fn edge(
+        support: CurveSupport,
+        start: [f64; 3],
+        end: [f64; 3],
+        forward: bool,
+    ) -> OrientedEdgeUse {
+        OrientedEdgeUse {
+            oriented_edge_id: 1,
+            edge_id: 2,
+            curve_id: 3,
+            curve_same_sense: forward,
+            parameter_forward: forward,
+            start_vertex: 4,
+            end_vertex: 5,
+            start_mm: start,
+            end_mm: end,
+            support,
+        }
+    }
+
+    #[test]
+    fn directed_arc_certificate_rejects_complementary_semicircle() -> anyhow::Result<()> {
+        let delta = [3., 4., 5.];
+        let circle = CircleSupport {
+            center_mm: [0.; 3],
+            radius_mm: 2.,
+            normal: [0., 0., 1.],
+            x_direction: [1., 0., 0.],
+        };
+        let a = edge(
+            CurveSupport::Circle(circle),
+            [2., 0., 0.],
+            [-2., 0., 0.],
+            true,
+        );
+        let mut b = edge(
+            CurveSupport::Circle(CircleSupport {
+                center_mm: delta,
+                ..circle
+            }),
+            add(a.start_mm, delta),
+            add(a.end_mm, delta),
+            true,
+        );
+        let residual = edge_residual(&a, &b, delta, 0.01)
+            .ok_or_else(|| anyhow::anyhow!("translated semicircle refused"))?;
+        assert!(residual <= 1e-12);
+        b.parameter_forward = false;
+        assert!(edge_residual(&a, &b, delta, 0.01).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn rational_curve_certificate_checks_the_entire_domain() -> anyhow::Result<()> {
+        let delta = [3., 4., 5.];
+        let spline = BSplineSupport {
+            degree: 2,
+            control_points_mm: vec![[0., 0., 0.], [1., 1., 0.], [2., 0., 0.]],
+            knots: vec![0., 0., 0., 1., 1., 1.],
+            weights: Some(vec![1., 0.7, 1.]),
+        };
+        let a = edge(
+            CurveSupport::BSpline(spline.clone()),
+            [0.; 3],
+            [2., 0., 0.],
+            true,
+        );
+        let mut translated = spline;
+        translated
+            .control_points_mm
+            .iter_mut()
+            .for_each(|p| *p = add(*p, delta));
+        translated.knots = vec![2., 2., 2., 5., 5., 5.];
+        translated.weights = Some(vec![2., 1.4, 2.]);
+        let mut b = edge(
+            CurveSupport::BSpline(translated.clone()),
+            add(a.start_mm, delta),
+            add(a.end_mm, delta),
+            true,
+        );
+        let residual = edge_residual(&a, &b, delta, 0.01)
+            .ok_or_else(|| anyhow::anyhow!("translated rational curve refused"))?;
+        assert!(residual <= 1e-12);
+        translated.control_points_mm[1][1] += 0.1;
+        b.support = CurveSupport::BSpline(translated);
+        assert!(edge_residual(&a, &b, delta, 0.01).is_none());
+        Ok(())
+    }
+}

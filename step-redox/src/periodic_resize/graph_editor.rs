@@ -7,6 +7,7 @@ use crate::step_graph::{
 };
 use anyhow::{Result, anyhow, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use monstertruck_io::step::load::StepModelSpace;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Name, Parameter, Record};
 
@@ -28,10 +29,11 @@ pub(super) struct GraphEditor<'a> {
     index: HashMap<u64, usize>,
     next_id: u64,
     initial_len: usize,
+    space: StepModelSpace,
 }
 
 impl<'a> GraphEditor<'a> {
-    pub(super) fn new(entities: &'a mut Vec<EntityInstance>) -> Self {
+    pub(super) fn new(entities: &'a mut Vec<EntityInstance>, space: StepModelSpace) -> Self {
         let index = build_index(entities);
         let next_id = entities.iter().map(entity_id).max().unwrap_or(0) + 1;
         let initial_len = entities.len();
@@ -40,6 +42,7 @@ impl<'a> GraphEditor<'a> {
             index,
             next_id,
             initial_len,
+            space,
         }
     }
 
@@ -341,6 +344,11 @@ impl<'a> GraphEditor<'a> {
         seeds: &HashSet<u64>,
         delta: [f64; 3],
     ) -> Result<HashMap<u64, u64>> {
+        let delta = StepModelSpace::new(self.space.scale().recip())
+            .and_then(|space| space.position(delta))
+            .ok_or_else(|| {
+                anyhow!("physical displacement is not representable in authored units")
+            })?;
         let mut ids = self
             .descendant_closure(seeds)
             .into_iter()
@@ -515,11 +523,13 @@ impl<'a> GraphEditor<'a> {
         if coords.len() != 3 {
             bail!("point #{point} is not 3-D");
         }
-        Ok([
-            numeric_value(&coords[0]).ok_or_else(|| anyhow!("point coord is not numeric"))?,
-            numeric_value(&coords[1]).ok_or_else(|| anyhow!("point coord is not numeric"))?,
-            numeric_value(&coords[2]).ok_or_else(|| anyhow!("point coord is not numeric"))?,
-        ])
+        self.space
+            .position([
+                numeric_value(&coords[0]).ok_or_else(|| anyhow!("point coord is not numeric"))?,
+                numeric_value(&coords[1]).ok_or_else(|| anyhow!("point coord is not numeric"))?,
+                numeric_value(&coords[2]).ok_or_else(|| anyhow!("point coord is not numeric"))?,
+            ])
+            .ok_or_else(|| anyhow!("point #{point} is not representable in model space"))
     }
 
     pub(super) fn face_vertices(&self, face: u64) -> Result<HashSet<u64>> {
@@ -877,7 +887,11 @@ fn translate_cartesian_point(entity: &mut EntityInstance, delta: [f64; 3]) -> Re
     for index in 0..3 {
         let value = numeric_value(&coords[index])
             .ok_or_else(|| anyhow!("CARTESIAN_POINT coordinate is not numeric"))?;
-        coords[index] = Parameter::Real(value + delta[index]);
+        let translated = value + delta[index];
+        if !translated.is_finite() {
+            bail!("translated point coordinate is not finite");
+        }
+        coords[index] = Parameter::Real(translated);
     }
     Ok(())
 }

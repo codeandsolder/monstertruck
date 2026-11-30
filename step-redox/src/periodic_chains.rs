@@ -1,12 +1,19 @@
-use crate::brep::{self, CurveSupport, SurfaceSupport};
+use crate::brep::{self, CircleSupport, CurveSupport, SurfaceSupport};
+use crate::math3::{cross, dot, mul, normalize, sub};
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use crate::step_graph::build_index;
-use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
-use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+#[cfg(test)]
+use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
+use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::EntityInstance;
 
+mod translation;
+pub use translation::PeriodicRepeatBoundaryProof;
+
+#[cfg(test)]
 const GEOM_TOL_MM: f64 = NATIVE_STEP_RECOVERY_MM;
 const MIN_FAMILY_INSTANCES: usize = 4;
 const MIN_LATTICE_FAMILY_VOTES: usize = 4;
@@ -21,6 +28,7 @@ pub struct PeriodicChainPattern {
     pub lattice_face_family_votes: usize,
     pub complete_partition: bool,
     pub read_only_proven: bool,
+    pub repeat_boundary_proof: Option<PeriodicRepeatBoundaryProof>,
     pub faces_without_geometry: usize,
     pub nonmanifold_edges: usize,
     pub cross_site_edges: usize,
@@ -55,6 +63,8 @@ struct FaceGeom {
     same_sense: bool,
     support_axis: [i64; 3],
     local_points: Vec<[i64; 3]>,
+    points: Vec<[f64; 3]>,
+    full_circles: Vec<CircleSupport>,
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -77,6 +87,7 @@ struct CoarseFaceKey {
 #[derive(Debug, Clone)]
 struct LatticeCandidate {
     axis_index: usize,
+    axis: [f64; 3],
     pitch_mm: f64,
     tolerance_mm: f64,
     residual_mm: f64,
@@ -107,14 +118,15 @@ pub(crate) fn detect_periodic_chains_with_index(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Vec<PeriodicChainPattern> {
-    let tolerances =
-        crate::source_accuracy::source_tolerance_by_representation_item(entities, index);
+    let units = SourceLengthUnits::new(entities, index);
     let mut out = brep::manifold_solid_ids(entities)
         .into_iter()
         .filter_map(|id| {
-            let tolerance = tolerances.get(&id).copied().unwrap_or(GEOM_TOL_MM);
-            let solid =
-                ReducedSolid::from_step(id, entities, index, StepModelSpace::AUTHORED, tolerance)?;
+            let space = StepModelSpace::new(units.scale_mm(id).ok()?)?;
+            let tolerance = monstertruck_core::tolerance::native_step_recovery_mm(
+                units.declared_uncertainties_mm().get(&id).copied(),
+            );
+            let solid = ReducedSolid::from_step(id, entities, index, space, tolerance)?;
             detect_from_reduced(&solid)
         })
         .collect::<Vec<_>>();
@@ -142,20 +154,149 @@ pub(crate) fn detect_from_reduced(solid: &ReducedSolid) -> Option<PeriodicChainP
     if candidate.votes < MIN_LATTICE_FAMILY_VOTES {
         return None;
     }
-    let partition = choose_partition(&geoms, &candidate)?;
+    let projected;
+    let geoms = if let Some(frame) = noncartesian_frame(candidate.axis) {
+        projected = project_geometries(&geoms, frame);
+        &projected
+    } else {
+        &geoms
+    };
+    let partition = choose_partition(geoms, &candidate)?;
     let mut pattern = build_pattern(
         solid.solid_id(),
         &face_ids,
-        &geoms,
+        geoms,
         &candidate,
         partition,
         missing,
     );
     pattern.read_only_proven &= solid.validate_closed_topology().is_some();
+    if pattern.read_only_proven {
+        pattern.repeat_boundary_proof = translation::prove_repeat(solid, &pattern);
+    }
     Some(pattern)
 }
 
 type Row = Vec<(f64, u64)>;
+
+impl From<&FaceGeom> for IntrinsicFaceKey {
+    fn from(geom: &FaceGeom) -> Self {
+        Self {
+            surface_type: geom.surface_type.clone(),
+            edges: geom.edges.len(),
+            bounds: geom.bounds,
+            same_sense: geom.same_sense,
+            support_axis: geom.support_axis,
+            local_points: geom.local_points.clone(),
+        }
+    }
+}
+
+const CARTESIAN_AXES: [[f64; 3]; 3] = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+
+/// Repeated translated shapes provide displacement observations independently
+/// of the coordinate axes. Only families large enough to vote in a lattice
+/// contribute. Direction cells index proposals, never round the fitted axis.
+fn proposed_axes(geoms: &HashMap<u64, FaceGeom>, tolerance: f64) -> Vec<[f64; 3]> {
+    let mut families = HashMap::<IntrinsicFaceKey, Vec<&FaceGeom>>::new();
+    for geom in geoms.values() {
+        families.entry(geom.into()).or_default().push(geom);
+    }
+    let mut axes = BTreeMap::<[i64; 3], (usize, f64, [f64; 3])>::new();
+    for family in families
+        .values_mut()
+        .filter(|family| family.len() >= MIN_FAMILY_INSTANCES)
+    {
+        family.sort_unstable_by_key(|geom| geom.id);
+        for (i, first) in family.iter().enumerate() {
+            for second in &family[i + 1..] {
+                let delta = sub(second.center, first.center);
+                let length = crate::math3::norm(delta);
+                let Some(mut axis) = normalize(delta, tolerance) else {
+                    continue;
+                };
+                if axis
+                    .iter()
+                    .find(|v| {
+                        v.abs() > DEFAULT_STEP_RECOVERY_TOLERANCES.source_periodic_direction_quant
+                    })
+                    .is_some_and(|&v| v < 0.)
+                {
+                    axis = mul(axis, -1.);
+                }
+                let entry = axes
+                    .entry(axis.map(quantize_dir))
+                    .or_insert((0, length, axis));
+                entry.0 += 1;
+                // The longest observation is least sensitive to absolute
+                // source-coordinate noise. Resolve equal lengths deterministically.
+                if length > entry.1
+                    || (length.total_cmp(&entry.1).is_eq()
+                        && axis.map(f64::to_bits) < entry.2.map(f64::to_bits))
+                {
+                    entry.1 = length;
+                    entry.2 = axis;
+                }
+            }
+        }
+    }
+    axes.into_values()
+        .filter(|(count, _, axis)| {
+            *count >= MIN_LATTICE_FAMILY_VOTES * (MIN_FAMILY_INSTANCES - 1)
+                && noncartesian_frame(*axis).is_some()
+        })
+        .map(|(_, _, axis)| axis)
+        .collect()
+}
+
+/// The local coordinate frame is used only for station and interval tests.
+/// World-space support and boundary geometry stay unchanged.
+fn noncartesian_frame(axis: [f64; 3]) -> Option<[[f64; 3]; 3]> {
+    if CARTESIAN_AXES.iter().any(|&a| {
+        crate::math3::distance(a, axis)
+            <= DEFAULT_STEP_RECOVERY_TOLERANCES.source_periodic_direction_quant
+    }) {
+        return None;
+    }
+    let reference = CARTESIAN_AXES
+        .into_iter()
+        .min_by(|&a, &b| dot(a, axis).abs().total_cmp(&dot(b, axis).abs()))?;
+    let transverse = normalize(cross(axis, reference), 0.)?;
+    Some([axis, transverse, cross(axis, transverse)])
+}
+
+fn project_geometries(
+    geoms: &HashMap<u64, FaceGeom>,
+    frame: [[f64; 3]; 3],
+) -> HashMap<u64, FaceGeom> {
+    geoms
+        .iter()
+        .map(|(&id, geom)| {
+            let mut projected = geom.clone();
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            for i in 0..3 {
+                for &point in &geom.points {
+                    let value = dot(point, frame[i]);
+                    lo[i] = lo[i].min(value);
+                    hi[i] = hi[i].max(value);
+                }
+                for circle in &geom.full_circles {
+                    let center = dot(circle.center_mm, frame[i]);
+                    let radius =
+                        circle.radius_mm * crate::math3::norm(cross(circle.normal, frame[i]));
+                    lo[i] = lo[i].min(center - radius);
+                    hi[i] = hi[i].max(center + radius);
+                }
+            }
+            projected.lo = lo;
+            projected.hi = hi;
+            projected.center = std::array::from_fn(|i| f64::midpoint(lo[i], hi[i]));
+            projected.span = std::array::from_fn(|i| hi[i] - lo[i]);
+            (id, projected)
+        })
+        .collect()
+}
 
 /// Shape cells are a proposal index only. The axial stations remain continuous
 /// measurements in the explicitly selected source space.
@@ -167,14 +308,7 @@ fn translation_rows<'a>(
     let other = other_axes(axis);
     let mut rows = HashMap::<(IntrinsicFaceKey, i64, i64), Row>::new();
     for geom in faces {
-        let key = IntrinsicFaceKey {
-            surface_type: geom.surface_type.clone(),
-            edges: geom.edges.len(),
-            bounds: geom.bounds,
-            same_sense: geom.same_sense,
-            support_axis: geom.support_axis,
-            local_points: geom.local_points.clone(),
-        };
+        let key = IntrinsicFaceKey::from(geom);
         rows.entry((
             key,
             quantize_mm(geom.center[other[0]], tolerance_mm),
@@ -231,47 +365,67 @@ fn row_residual(row: &[(f64, u64)], pitch: f64) -> Option<f64> {
 }
 
 fn infer_lattice(geoms: &HashMap<u64, FaceGeom>, tolerance_mm: f64) -> Option<LatticeCandidate> {
-    let mut best: Option<LatticeCandidate> = None;
-    for axis_index in 0..3 {
-        let rows = translation_rows(geoms.values(), axis_index, tolerance_mm);
-        let mut by_count = BTreeMap::<usize, Vec<(Row, f64)>>::new();
-        for row in rows {
-            if row.len() >= MIN_FAMILY_INSTANCES
-                && let Some((pitch, _)) = fit_dense_row(&row, tolerance_mm)
-            {
-                by_count.entry(row.len()).or_default().push((row, pitch));
-            }
+    let mut best = None;
+    for (axis_index, axis) in CARTESIAN_AXES.into_iter().enumerate() {
+        infer_axis_lattice(geoms, axis_index, axis, tolerance_mm, &mut best);
+    }
+    for axis in proposed_axes(geoms, tolerance_mm) {
+        let Some(frame) = noncartesian_frame(axis) else {
+            continue;
+        };
+        let projected = project_geometries(geoms, frame);
+        infer_axis_lattice(&projected, 0, axis, tolerance_mm, &mut best);
+    }
+    best
+}
+
+fn infer_axis_lattice(
+    geoms: &HashMap<u64, FaceGeom>,
+    axis_index: usize,
+    axis: [f64; 3],
+    tolerance_mm: f64,
+    best: &mut Option<LatticeCandidate>,
+) {
+    let rows = translation_rows(geoms.values(), axis_index, tolerance_mm);
+    let mut by_count = BTreeMap::<usize, Vec<(Row, f64)>>::new();
+    for row in rows {
+        if row.len() >= MIN_FAMILY_INSTANCES
+            && let Some((pitch, _)) = fit_dense_row(&row, tolerance_mm)
+        {
+            by_count.entry(row.len()).or_default().push((row, pitch));
         }
-        for (sites, rows) in by_count {
-            for (_, pitch_mm) in &rows {
-                let mut matched = Vec::new();
-                let mut residual_mm = 0.0_f64;
-                for (row, _) in &rows {
-                    let residual = row_residual(row, *pitch_mm)?;
-                    if residual <= tolerance_mm {
-                        matched.push(row.clone());
-                        residual_mm = residual_mm.max(residual);
-                    }
-                }
-                let candidate = LatticeCandidate {
-                    axis_index,
-                    pitch_mm: *pitch_mm,
-                    tolerance_mm,
-                    residual_mm,
-                    sites,
-                    votes: matched.len(),
-                    site_family_rows: matched,
+    }
+    for (sites, rows) in by_count {
+        for (_, pitch_mm) in &rows {
+            let mut matched = Vec::new();
+            let mut residual_mm = 0.0_f64;
+            for (row, _) in &rows {
+                let Some(residual) = row_residual(row, *pitch_mm) else {
+                    continue;
                 };
-                if best
-                    .as_ref()
-                    .is_none_or(|current| better_lattice(&candidate, current))
-                {
-                    best = Some(candidate);
+                if residual <= tolerance_mm {
+                    matched.push(row.clone());
+                    residual_mm = residual_mm.max(residual);
                 }
+            }
+            let candidate = LatticeCandidate {
+                axis_index,
+                axis,
+                pitch_mm: *pitch_mm,
+                tolerance_mm,
+                residual_mm,
+                sites,
+                votes: matched.len(),
+                site_family_rows: matched,
+            };
+            if best
+                .as_ref()
+                .is_none_or(|current| better_lattice(&candidate, current))
+            {
+                *best = Some(candidate);
             }
         }
     }
-    best
 }
 
 fn better_lattice(a: &LatticeCandidate, b: &LatticeCandidate) -> bool {
@@ -288,6 +442,11 @@ fn better_lattice(a: &LatticeCandidate, b: &LatticeCandidate) -> bool {
             }
         })
         .then_with(|| b.pitch_mm.total_cmp(&a.pitch_mm))
+        .then_with(|| {
+            noncartesian_frame(b.axis)
+                .is_some()
+                .cmp(&noncartesian_frame(a.axis).is_some())
+        })
         .then_with(|| b.axis_index.cmp(&a.axis_index))
         .is_gt()
 }
@@ -678,8 +837,7 @@ fn build_pattern(
     faces_without_geometry: usize,
 ) -> PeriodicChainPattern {
     let axis_index = candidate.axis_index;
-    let mut axis = [0.0; 3];
-    axis[axis_index] = 1.0;
+    let axis = candidate.axis;
 
     let site_face_counts = partition.sites.iter().map(Vec::len).collect::<Vec<_>>();
     let gap_face_counts = partition.gaps.iter().map(Vec::len).collect::<Vec<_>>();
@@ -815,6 +973,7 @@ fn build_pattern(
         lattice_face_family_votes: candidate.votes,
         complete_partition,
         read_only_proven,
+        repeat_boundary_proof: None,
         faces_without_geometry,
         nonmanifold_edges,
         cross_site_edges,
@@ -922,6 +1081,7 @@ fn face_geometry(face: &ReducedFace, tolerance: f64) -> Option<FaceGeom> {
     coords.dedup_by(|a, b| a.iter().zip(b.iter()).all(|(a, b)| a.total_cmp(b).is_eq()));
     // A one-vertex circular trim still has a nondegenerate locus. Include its
     // exact coordinate extrema, rather than discarding the entire face.
+    let mut full_circles = Vec::new();
     if coords.len() < 2 {
         for edge in face.loop_edges() {
             let edge = crate::circular_edges::normalize_circular_edge(edge, None, tolerance)?;
@@ -934,6 +1094,7 @@ fn face_geometry(face: &ReducedFace, tolerance: f64) -> Option<FaceGeom> {
             {
                 return None;
             }
+            full_circles.push(circle);
             for i in 0..3 {
                 let mut direction = [0.; 3];
                 direction[i] = 1.;
@@ -980,6 +1141,8 @@ fn face_geometry(face: &ReducedFace, tolerance: f64) -> Option<FaceGeom> {
         same_sense: face.surface_forward,
         support_axis: support_axis.map(quantize_dir),
         local_points,
+        points: coords,
+        full_circles,
     })
 }
 
@@ -1058,8 +1221,7 @@ mod tests {
     )]
     use super::*;
 
-    #[test]
-    fn typed_chain_recovers_real_te_connector_and_resizes() -> anyhow::Result<()> {
+    fn te_fixture() -> anyhow::Result<Vec<u8>> {
         use sha2::{Digest, Sha256};
         use std::io::{Cursor, Read};
         let archive = include_bytes!("../validation/fixtures/bundled/te-3-353293-4.zip");
@@ -1071,6 +1233,12 @@ mod tests {
             hex::encode(Sha256::digest(&bytes)),
             "e4c88f74302a2e4cf076df9b78bca605087bb33ef7efe526a4deec5be31d3904"
         );
+        Ok(bytes)
+    }
+
+    #[test]
+    fn typed_chain_recovers_real_te_connector_and_resizes() -> anyhow::Result<()> {
+        let bytes = te_fixture()?;
         let patterns = crate::detect_periodic_chains_bytes(&bytes)?;
         let (index, chain) = patterns
             .iter()
@@ -1082,8 +1250,107 @@ mod tests {
         assert_eq!(chain.interior_gap_face_count, 3);
         assert_eq!(chain.stretch_face_ids.len(), 6);
         assert_eq!(chain.faces_without_geometry, 0);
+        eprintln!(
+            "TE translated boundary proof: {:?}",
+            chain.repeat_boundary_proof
+        );
         let result = crate::resize_periodic_chain_bytes(&bytes, index, 15)?;
         assert_eq!(result.resize.new_sites, 15);
+        Ok(())
+    }
+
+    #[test]
+    fn rotated_te_connector_recovers_same_physical_chain() -> anyhow::Result<()> {
+        use step_p21::ast::Parameter;
+        let bytes = te_fixture()?;
+        let original = crate::detect_periodic_chains_bytes(&bytes)?;
+        let chain = original
+            .iter()
+            .find(|chain| chain.sites == 14 && chain.read_only_proven)
+            .ok_or_else(|| anyhow::anyhow!("original TE chain missing"))?;
+        let mut exchange = monstertruck_io::step::load::ParsedStepSource::parse(&bytes)?.exchange;
+        // Exact proper orthonormal rotation, with no axis preserved. Rotate
+        // spatial points and directions, not two-dimensional pcurve data.
+        let rotate = |point: [f64; 3]| {
+            [
+                dot([0.6, -0.48, 0.64], point),
+                dot([0.8, 0.36, -0.48], point),
+                dot([0., 0.8, 0.6], point),
+            ]
+        };
+        for section in &mut exchange.data {
+            for entity in &mut section.entities {
+                let Some(record) = crate::step_graph::simple_record_mut(entity) else {
+                    continue;
+                };
+                if !matches!(record.name.as_str(), "CARTESIAN_POINT" | "DIRECTION") {
+                    continue;
+                }
+                let Parameter::List(params) = &mut record.parameter else {
+                    continue;
+                };
+                let Some(Parameter::List(coords)) = params.get_mut(1) else {
+                    continue;
+                };
+                let [x, y, z] = coords.as_slice() else {
+                    continue;
+                };
+                let point = [x, y, z].map(crate::step_entities::number);
+                let [Some(x), Some(y), Some(z)] = point else {
+                    continue;
+                };
+                *coords = rotate([x, y, z]).map(Parameter::Real).to_vec();
+            }
+        }
+        let rotated = detect_periodic_chains(&exchange.data[0].entities);
+        let (index, recovered) = rotated
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.sites == chain.sites && c.read_only_proven)
+            .ok_or_else(|| anyhow::anyhow!("rotated TE chain missing: {rotated:?}"))?;
+        assert!((dot(recovered.axis, rotate(chain.axis)).abs() - 1.).abs() <= 1e-10);
+        assert!((recovered.pitch_mm - chain.pitch_mm).abs() <= 1e-9);
+        assert_eq!(
+            recovered.interior_site_face_count,
+            chain.interior_site_face_count
+        );
+        assert_eq!(
+            recovered.interior_gap_face_count,
+            chain.interior_gap_face_count
+        );
+        assert_eq!(
+            recovered.stretch_face_ids.len(),
+            chain.stretch_face_ids.len()
+        );
+        let bytes = crate::write_exchange(&exchange)?;
+        let edit = crate::resize_periodic_chain_bytes(bytes.as_bytes(), index, 15)?;
+        assert_eq!(edit.resize.new_sites, 15);
+        Ok(())
+    }
+
+    #[test]
+    fn centimetre_authored_te_chain_uses_physical_pitch_for_editing() -> anyhow::Result<()> {
+        let bytes = String::from_utf8(te_fixture()?)?;
+        let source = bytes.replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT(.CENTI.,.METRE.)");
+        let patterns = crate::detect_periodic_chains_bytes(source.as_bytes())?;
+        let (index, chain) = patterns
+            .iter()
+            .enumerate()
+            .find(|(_, chain)| chain.sites == 14 && chain.read_only_proven)
+            .ok_or_else(|| anyhow::anyhow!("centimetre TE chain missing: {patterns:?}"))?;
+        assert!((chain.pitch_mm - 15.).abs() <= 1e-8);
+        let result = crate::resize_periodic_chain_bytes(source.as_bytes(), index, 15)?;
+        assert_eq!(result.resize.new_sites, 15);
+        let output = result
+            .periodic_chains
+            .iter()
+            .find(|c| c.sites == 15 && c.read_only_proven)
+            .ok_or_else(|| anyhow::anyhow!("scaled output chain missing"))?;
+        assert!((output.pitch_mm - 15.).abs() <= 1e-8);
+        assert_eq!(
+            output.interior_site_face_count,
+            chain.interior_site_face_count
+        );
         Ok(())
     }
 
@@ -1103,6 +1370,11 @@ mod tests {
                 [quantize_mm(-1.12, GEOM_TOL_MM), 0, 0],
                 [quantize_mm(1.12, GEOM_TOL_MM), 0, 0],
             ],
+            points: vec![
+                [center[0] - 1.12, center[1], center[2]],
+                [center[0] + 1.12, center[1], center[2]],
+            ],
+            full_circles: Vec::new(),
         }
     }
 
@@ -1178,6 +1450,7 @@ mod tests {
         }
         let candidate = LatticeCandidate {
             axis_index: 0,
+            axis: CARTESIAN_AXES[0],
             pitch_mm: pitch,
             tolerance_mm: GEOM_TOL_MM,
             residual_mm: 0.0,

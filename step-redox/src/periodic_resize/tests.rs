@@ -10,6 +10,7 @@ use super::{
 use crate::instances::collect_styles_by_target;
 use crate::step_graph::{build_index, entity_id, simple_record};
 use anyhow::{anyhow, bail};
+use monstertruck_io::step::load::StepModelSpace;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter, Record};
 
@@ -79,7 +80,7 @@ fn face_style_clone_and_remove_updates_presentation_containers() -> anyhow::Resu
     require_face_only_direct_styles(&entities, &index, &relevant, &styles)?;
 
     {
-        let mut graph = GraphEditor::new(&mut entities);
+        let mut graph = GraphEditor::new(&mut entities, StepModelSpace::AUTHORED);
         assert_eq!(
             graph.clone_face_styles(&styles, &parents, &HashMap::from([(1, 2)]))?,
             1
@@ -166,7 +167,7 @@ fn clone_descendants_preserves_replica_relative_translation() -> anyhow::Result<
         ),
     ];
 
-    let mut graph = GraphEditor::new(&mut entities);
+    let mut graph = GraphEditor::new(&mut entities, StepModelSpace::AUTHORED);
     let mapping = graph.clone_descendants(&HashSet::from([5]), [10.0, 0.0, 0.0])?;
     assert_eq!(graph.cartesian_point(mapping[&1])?, [10.0, 0.0, 0.0]);
     assert_eq!(graph.cartesian_point(mapping[&2])?, [2.54, 0.0, 0.0]);
@@ -280,7 +281,7 @@ fn rational_single_span_seam_key_ignores_parameter_interval_noise() -> anyhow::R
         edge(22, 12),
     ];
 
-    let graph = GraphEditor::new(&mut entities);
+    let graph = GraphEditor::new(&mut entities, StepModelSpace::AUTHORED);
     assert_eq!(chain_curve_key(&graph, 20)?, chain_curve_key(&graph, 21)?);
     assert_ne!(chain_curve_key(&graph, 20)?, chain_curve_key(&graph, 22)?);
     Ok(())

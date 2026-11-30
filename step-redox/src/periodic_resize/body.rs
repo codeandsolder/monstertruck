@@ -4,6 +4,7 @@ use crate::math3::{add, dot, scale};
 use crate::periodic_bodies::PeriodicBodyPattern;
 use crate::step_graph::entity_ref_value;
 use anyhow::{Result, anyhow, bail};
+use monstertruck_io::step::load::StepModelSpace;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::EntityInstance;
@@ -62,7 +63,7 @@ impl<'a> BodyResizeContext<'a> {
             bail!("periodic body pitch is invalid");
         }
 
-        let graph = GraphEditor::new(entities);
+        let graph = GraphEditor::new(entities, StepModelSpace::AUTHORED);
         let solid = body.solid_id;
         let shell = graph
             .simple_record(solid)
