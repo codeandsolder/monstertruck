@@ -7,10 +7,10 @@
 
 use super::super::patch_lift::{junction_roundoff, lift_native_source_edge};
 use super::{
-    NativeChartObstacle, NativeRegionFace, NativeSourceLocus, NativeTrimError, NativeTrimGraph,
-    NativeTrimOptions, RegionAssembly, RegionAssemblyInput, RevolutionCrossing, SectionBranch,
-    SharedTrimGeometry, SharedTrimGraph, SurfaceCarrier, SurfaceRegionPartition, TrimInterval,
-    build_trim, geometry_constraints, junction_candidates, trim_intervals,
+    NativeChartObstacle, NativeFaceObstacle, NativeRegionFace, NativeSourceLocus, NativeTrimError,
+    NativeTrimGraph, NativeTrimOptions, RegionAssembly, RegionAssemblyInput, RevolutionCrossing,
+    SectionBranch, SharedTrimGeometry, SharedTrimGraph, SurfaceCarrier, SurfaceRegionPartition,
+    TrimInterval, build_trim, geometry_constraints, junction_candidates, trim_intervals,
 };
 use crate::{
     Edge, Face, InnerSpace, Point3, Shell, Vertex, builder,
@@ -236,13 +236,77 @@ pub enum HybridRecoveryError {
     },
     /// A previously valid retained analytic region would fail or require
     /// a previously unnecessary chart decomposition.
-    #[error("hybrid recovery would invalidate retained region {region}")]
+    #[error(
+        "hybrid recovery would invalidate retained region {region}: {error:?}, pending chart {requires_chart_cut}"
+    )]
     RetainedRegion {
         /// Region in the current partition.
         region: usize,
         /// Original supports of this retained fragment.
         supports: Box<[usize]>,
+        /// Face construction failure, if any.
+        error: Option<NativeTrimError>,
+        /// Native chart planning remained unresolved.
+        requires_chart_cut: bool,
+        /// Original source paths implicated by face/periodic-chart witnesses.
+        source_paths: Box<[Box<[RegionBoundaryEdge]>]>,
+        /// Original vertices implicated by a pinched boundary.
+        vertices: Box<[usize]>,
     },
+}
+
+// A refined region or trim identifier is transaction-local. Translate all
+// localized face/chart witnesses to stable original source provenance here.
+fn retained_region_error(
+    region: &NativeRegionFace,
+    partition: &SurfaceRegionPartition,
+    graph: &SharedTrimGraph,
+    selected: &BTreeSet<usize>,
+) -> HybridRecoveryError {
+    let mut trims = BTreeSet::new();
+    let mut vertices = BTreeSet::new();
+    for obstacle in &region.face_obstacles {
+        match *obstacle {
+            NativeFaceObstacle::PinchedVertex(vertex) => {
+                vertices.insert(vertex);
+            }
+            NativeFaceObstacle::SharedEdge { trim, .. } => {
+                trims.insert(trim);
+            }
+        }
+    }
+    for obstacle in &region.chart_obstacles {
+        if let Some(edges) = obstacle.edges() {
+            trims.extend(edges.map(|(trim, _)| trim));
+        }
+    }
+    // Some domain errors are not localized (e.g. ambiguous loop ordering).
+    // Only the patch-facing boundary is a new trim hypothesis in that case.
+    if trims.is_empty() && vertices.is_empty() {
+        trims.extend(graph.trims.iter().enumerate().filter_map(|(id, trim)| {
+            let (a, b) = trim.regions;
+            ((a == region.region && b.is_some_and(|b| selected.contains(&b)))
+                || (b == Some(region.region) && selected.contains(&a)))
+            .then_some(id)
+        }));
+    }
+    HybridRecoveryError::RetainedRegion {
+        region: region.region,
+        supports: partition
+            .region_by_support
+            .iter()
+            .enumerate()
+            .filter_map(|(id, &owner)| (owner == region.region).then_some(id))
+            .collect(),
+        error: region.faces.as_ref().err().copied(),
+        requires_chart_cut: region.requires_chart_cut,
+        source_paths: trims
+            .into_iter()
+            .filter_map(|id| graph.trims.get(id))
+            .map(|trim| trim.source_edges.clone().into_boxed_slice())
+            .collect(),
+        vertices: vertices.into_iter().collect(),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -606,16 +670,12 @@ impl HybridInput<'_> {
                 && (region.faces.is_err()
                     || (!before.requires_chart_cut && region.requires_chart_cut))
             {
-                return Err(HybridRecoveryError::RetainedRegion {
-                    region: region.region,
-                    supports: self
-                        .partition
-                        .region_by_support
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(id, &owner)| (owner == region.region).then_some(id))
-                        .collect(),
-                });
+                return Err(retained_region_error(
+                    region,
+                    self.partition,
+                    &plan.graph,
+                    &self.selected,
+                ));
             }
         }
         Ok(())

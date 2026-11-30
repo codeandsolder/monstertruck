@@ -256,6 +256,20 @@ fn retained_trim_diagnostic(
     if let HybridRecoveryError::RevolutionCrossings(witnesses) = error {
         return json!({"crossings": witnesses.iter().map(|witness| json!({"trims":witness.trims,"source_edges":witness.source_edges.iter().map(|edges| edges.iter().map(|edge|json!({"vertices":edge.vertices,"polygons":[Some(edge.interior_polygon),edge.exterior_polygon]})).collect::<Vec<_>>()).collect::<Vec<_>>() })).collect::<Vec<_>>()});
     }
+    if let HybridRecoveryError::RetainedRegion {
+        region,
+        supports,
+        error,
+        requires_chart_cut,
+        source_paths,
+        vertices,
+    } = error
+    {
+        return json!({"region":region,"supports":supports,"face_error":error.map(|e|e.to_string()),
+            "requires_chart_cut":requires_chart_cut,"paths":source_paths.iter().map(|path|path.iter().map(|edge|json!({
+                "vertices":edge.vertices,"polygons":[Some(edge.interior_polygon),edge.exterior_polygon]
+            })).collect::<Vec<_>>()).collect::<Vec<_>>(),"pinched_vertices":vertices});
+    }
     let HybridRecoveryError::RetainedTrim {
         trim: id,
         source_edges,

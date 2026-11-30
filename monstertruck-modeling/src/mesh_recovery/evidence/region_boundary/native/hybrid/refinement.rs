@@ -5,7 +5,9 @@
 //! lifted edge cannot fix that. Release only the adjacent observed support
 //! (if explicitly permitted), not the whole independently fitted region.
 
-use super::{HybridInput, HybridRecovery, HybridRecoveryError, HybridSource};
+use super::{
+    HybridInput, HybridRecovery, HybridRecoveryError, HybridSource, retained_region_error,
+};
 use crate::mesh_recovery::{
     MeshEvidence, NativeTrimOptions, RecoveredAnalyticMesh, RegionBoundaryEdge,
     RegionBoundaryError, RegionBoundaryIndex, RegionPatchOptions, SharedTrimGraph,
@@ -390,7 +392,28 @@ impl<'a> ReleaseContext<'a> {
                 source_polygon: Some(polygon),
                 ..
             } => vec![self.facet_choices(*polygon, selected)],
-            HybridRecoveryError::RetainedRegion { supports, .. } => vec![vec![supports.to_vec()]],
+            HybridRecoveryError::RetainedRegion {
+                supports,
+                source_paths,
+                vertices,
+                ..
+            } => {
+                let mut alternatives = vec![supports.to_vec()];
+                for path in source_paths {
+                    alternatives.extend(self.contact_choices(path, selected));
+                    for vertex in path
+                        .iter()
+                        .flat_map(|edge| edge.vertices)
+                        .collect::<BTreeSet<_>>()
+                    {
+                        alternatives.extend(self.junction_choices(vertex, selected));
+                    }
+                }
+                for &vertex in vertices {
+                    alternatives.extend(self.junction_choices(vertex, selected));
+                }
+                vec![alternatives]
+            }
             _ => Vec::new(),
         };
         for alternatives in &mut choices {
@@ -647,16 +670,12 @@ fn check_original_retention(
         if before.faces.is_ok()
             && (region.faces.is_err() || (!before.requires_chart_cut && region.requires_chart_cut))
         {
-            return Err(HybridRecoveryError::RetainedRegion {
-                region: region.region,
-                supports: refined
-                    .partition
-                    .region_by_support
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(id, &owner)| (owner == region.region).then_some(id))
-                    .collect(),
-            });
+            return Err(retained_region_error(
+                region,
+                &refined.partition,
+                graph,
+                &selected,
+            ));
         }
     }
     // Original valid retained-retained contacts cannot disappear or become
@@ -1094,6 +1113,50 @@ mod tests {
         assert_eq!(
             limited.repair_choices(&crossing, &[left]),
             vec![Vec::<Vec<usize>>::new()]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn retained_region_repair_keeps_local_source_paths_and_whole_fallback()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::mesh_recovery::NativeTrimError;
+        let (evidence, partition, _, _) = spherical_fixture()?;
+        let interface = evidence
+            .support_interfaces
+            .first()
+            .ok_or("source interface")?;
+        let [left, right] = interface.supports;
+        let [a, b] = interface.source_polygon_pairs[0];
+        let edge = RegionBoundaryEdge {
+            vertices: interface.source_edges[0],
+            interior_polygon: a,
+            exterior_polygon: Some(b),
+        };
+        let permitted = (0..evidence.planar_supports.len()).collect::<Vec<_>>();
+        let context = ReleaseContext::new(&evidence, &partition, &permitted, options(0.25, 100))?;
+        let whole = permitted
+            .iter()
+            .copied()
+            .filter(|&id| id != left)
+            .collect::<Vec<_>>();
+        let error = HybridRecoveryError::RetainedRegion {
+            region: usize::MAX,
+            supports: whole.clone().into_boxed_slice(),
+            error: Some(NativeTrimError::FaceGeometry),
+            requires_chart_cut: false,
+            source_paths: Box::new([Box::new([edge])]),
+            vertices: Box::new([]),
+        };
+        let choices = context.repair_choices(&error, &[left]);
+        assert_eq!(choices.len(), 1);
+        assert!(choices[0].contains(&vec![right]));
+        assert!(choices[0].contains(&whole));
+        assert!(choices[0].iter().all(|ids| !ids.contains(&left)));
+        let limited = ReleaseContext::new(&evidence, &partition, &[right], options(0.25, 100))?;
+        assert_eq!(
+            limited.repair_choices(&error, &[left]),
+            vec![vec![vec![right]]]
         );
         Ok(())
     }
