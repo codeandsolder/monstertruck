@@ -22,24 +22,52 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug)]
 pub struct AnnularCompletionCandidate {
     /// Candidate, with unchanged source positions wherever retained.
-    pub mesh: PolygonMesh,
+    mesh: PolygonMesh,
     /// Original polygon index for retained/subdivided facets; completion
     /// identifies the inferred planar domain.
-    pub polygon_origins: Vec<BoundaryPolygonOrigin>,
+    polygon_origins: Vec<BoundaryPolygonOrigin>,
     /// Original source polygons replaced by the planar domain.
-    pub replaced_planar_polygons: Vec<usize>,
+    replaced_planar_polygons: Vec<usize>,
     /// Independently measured inner and outer source circles.
-    pub rims: [ContactCircleEvidence; 2],
+    rims: [ContactCircleEvidence; 2],
     /// Maximum bidirectional change to retained, subdivided facets.
-    pub subdivision_deviation: f64,
+    subdivision_deviation: f64,
     /// One-way distance bound from observed planar facets to the new domain.
     /// The missing part of the domain is inferred, not observed.
-    pub observed_planar_deviation: f64,
+    observed_planar_deviation: f64,
     /// Count of remaining open source edges after the transaction.
-    pub remaining_boundary_edges: usize,
+    remaining_boundary_edges: usize,
 }
 
 impl AnnularCompletionCandidate {
+    /// Read the candidate mesh.
+    #[must_use = "candidate evidence must be inspected"]
+    pub fn mesh(&self) -> &PolygonMesh { &self.mesh }
+
+    /// Read the candidate polygon origins.
+    #[must_use = "candidate evidence must be inspected"]
+    pub fn polygon_origins(&self) -> &[BoundaryPolygonOrigin] { &self.polygon_origins }
+
+    /// Read the candidate replaced planar polygons.
+    #[must_use = "candidate evidence must be inspected"]
+    pub fn replaced_planar_polygons(&self) -> &[usize] { &self.replaced_planar_polygons }
+
+    /// Read the candidate rims.
+    #[must_use = "candidate evidence must be inspected"]
+    pub fn rims(&self) -> &[ContactCircleEvidence; 2] { &self.rims }
+
+    /// Read the candidate subdivision deviation.
+    #[must_use = "candidate evidence must be inspected"]
+    pub fn subdivision_deviation(&self) -> f64 { self.subdivision_deviation }
+
+    /// Read the candidate observed planar deviation.
+    #[must_use = "candidate evidence must be inspected"]
+    pub fn observed_planar_deviation(&self) -> f64 { self.observed_planar_deviation }
+
+    /// Read the candidate remaining boundary edges.
+    #[must_use = "candidate evidence must be inspected"]
+    pub fn remaining_boundary_edges(&self) -> usize { self.remaining_boundary_edges }
+
     /// Reserve local source change before applying ordinary native recovery.
     /// # Errors
     /// Missing or insufficient declared source allowance.
@@ -399,7 +427,7 @@ fn add_subdivisions(
             continue;
         }
         let origin = BoundaryPolygonOrigin::Source(evidence.provenance.original_polygon_ids[id]);
-        if !planar::edges(polygon).any(|(a, b)| cuts.contains_key(&[a, b])) {
+        if !planar::edges(polygon).any(|edge| cuts.contains_key(&<[usize; 2]>::from(edge))) {
             result.push((polygon.to_vec(), origin));
             continue;
         }
@@ -424,7 +452,7 @@ fn add_subdivisions(
             .iter()
             .map(|&p| (p - source.origin).dot(source.normal).abs())
             .fold(0.0_f64, f64::max);
-        maximum = maximum.max(polygon_deviation + residual * 2.0);
+        maximum = maximum.max(residual.mul_add(2.0, polygon_deviation));
     }
     Some((result, maximum))
 }
@@ -588,7 +616,9 @@ fn complete(
     })
 }
 
-/// Enumerate explicit incomplete annulus replacements. The source must have
+/// Enumerate explicit incomplete annulus replacements.
+///
+/// The source must have
 /// two complete, independently supported concentric circular rims around
 /// an observed planar region adjacent to an open boundary. No reference CAD
 /// or surface labels are used; non-annular domains are not guessed.

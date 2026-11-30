@@ -63,24 +63,24 @@ fn main() -> Result<()> {
     let mut rows = Vec::new();
     for (i, candidate) in report.candidates.iter().enumerate() {
         let path = out.join(format!("candidate-{i}.obj"));
-        obj::write(&candidate.mesh, BufWriter::new(File::create_new(&path)?))?;
+        obj::write(candidate.mesh(), BufWriter::new(File::create_new(&path)?))?;
         let provenance = candidate
-            .polygon_origins
+            .polygon_origins()
             .iter()
             .map(|p| match p {
                 BoundaryPolygonOrigin::Source(id) => json!({"source":id}),
                 BoundaryPolygonOrigin::Completion => json!("completion"),
             })
             .collect::<Vec<_>>();
-        let mut row = json!({"path":path,"replaced_planar_polygons":candidate.replaced_planar_polygons,
-            "rims":candidate.rims.map(|r|json!({"center":r.center,"normal":r.normal,"radius":r.radius,"max_vertex_radial_residual":r.max_vertex_radial_residual,"max_chord_radial_residual":r.max_chord_radial_residual})),
-            "subdivision_deviation":candidate.subdivision_deviation,"observed_planar_deviation":candidate.observed_planar_deviation,
-            "remaining_boundary_edges":candidate.remaining_boundary_edges,"polygon_origins":provenance});
-        if args.len() == 4 && candidate.remaining_boundary_edges == 0 {
+        let mut row = json!({"path":path,"replaced_planar_polygons":candidate.replaced_planar_polygons(),
+            "rims":candidate.rims().map(|r|json!({"center":r.center,"normal":r.normal,"radius":r.radius,"max_vertex_radial_residual":r.max_vertex_radial_residual,"max_chord_radial_residual":r.max_chord_radial_residual})),
+            "subdivision_deviation":candidate.subdivision_deviation(),"observed_planar_deviation":candidate.observed_planar_deviation(),
+            "remaining_boundary_edges":candidate.remaining_boundary_edges(),"polygon_origins":provenance});
+        if args.len() == 4 && candidate.remaining_boundary_edges() == 0 {
             let remaining = candidate.remaining_recovery_options(&options)?;
             candidate_recovery::recover_candidate(
                 &remaining,
-                |observe| recover_native_mesh(&candidate.mesh, &remaining, observe),
+                |observe| recover_native_mesh(candidate.mesh(), &remaining, observe),
                 &out.join(format!("candidate-{i}.shell.json")),
                 &mut row,
             )?;
