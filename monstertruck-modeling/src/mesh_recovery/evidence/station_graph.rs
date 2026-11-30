@@ -3,7 +3,10 @@
 //! source support connectivity is retained separately from the projection.
 
 use super::super::sample_fit::fit_circle_2d;
-use super::meridian::{MeridianClusters, circular_profile_normal, cluster_meridian};
+use super::meridian::{
+    AxialGrouping, MeridianClusters, circular_profile_normal, cluster_meridian,
+    cluster_meridian_with_hint,
+};
 use super::{
     CarrierResidual, CircularMeridianEvidence, MeshEvidence, RegionBoundaryIndex, SurfaceCarrier,
     measure_circular_meridian,
@@ -192,7 +195,7 @@ impl<'a> MeridianStationGraph<'a> {
         axis: Vector3,
         options: MeridianGraphOptions,
     ) -> Option<Self> {
-        Self::build(evidence, origin, axis, options, None)?.1
+        Self::build(evidence, origin, axis, options, None, None)?.1
     }
 
     // Discovery requires a source interval between independently sampled
@@ -203,8 +206,9 @@ impl<'a> MeridianStationGraph<'a> {
         axis: Vector3,
         options: MeridianGraphOptions,
         source_index: &StationSourceIndex,
+        hint: Option<&mut Option<AxialGrouping>>,
     ) -> Option<(usize, Option<Self>)> {
-        Self::build(evidence, origin, axis, options, Some(source_index))
+        Self::build(evidence, origin, axis, options, Some(source_index), hint)
     }
 
     fn build(
@@ -213,6 +217,7 @@ impl<'a> MeridianStationGraph<'a> {
         axis: Vector3,
         options: MeridianGraphOptions,
         source_index: Option<&StationSourceIndex>,
+        hint: Option<&mut Option<AxialGrouping>>,
     ) -> Option<(usize, Option<Self>)> {
         let skip_unsampled = source_index.is_some();
         if !options.valid()
@@ -221,7 +226,10 @@ impl<'a> MeridianStationGraph<'a> {
             return None;
         }
         let samples = project_samples(evidence, origin, axis)?;
-        let clusters = cluster_meridian(&samples, options.station_resolution);
+        let clusters = match hint {
+            Some(hint) => cluster_meridian_with_hint(&samples, options.station_resolution, hint),
+            None => cluster_meridian(&samples, options.station_resolution),
+        };
         let count = clusters.len();
         if skip_unsampled
             && clusters
