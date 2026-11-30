@@ -12,6 +12,7 @@ use monstertruck_geometry::{
         TryIntoHomogeneousBsplineCurve, Vector3, Vector4,
     },
 };
+use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::{
     EdgeCurveHolder, Table,
     step_geometry::{Conic3D, Curve3D},
@@ -218,7 +219,7 @@ fn retained_edge_upper(
     }
     let owned = <Table as EntityTable<EdgeCurveHolder>>::get_owned(table, edge.edge_id)?;
     let curve = owned
-        .parse_curve3d()
+        .parse_curve3d(StepModelSpace::AUTHORED)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     curve_upper(&curve, plane)
 }

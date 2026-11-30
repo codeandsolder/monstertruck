@@ -8,6 +8,7 @@
 //! downstream NURBS export whose parameter-curve fallback could not recover
 //! them.
 
+use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::{Table, step_geometry};
 use monstertruck_io::step::save::*;
 use monstertruck_modeling::*;
@@ -65,7 +66,7 @@ fn cylinder_planar_caps_survive_step_roundtrip()
         .next()
         .expect("reloaded cylinder must contain a shell");
     let reloaded = table
-        .to_compressed_trimmed_shell(step_shell)
+        .to_compressed_trimmed_shell(step_shell, StepModelSpace::AUTHORED)
         .expect("reloaded shell must build a trimmed shell");
 
     let planar_faces: Vec<_> = reloaded

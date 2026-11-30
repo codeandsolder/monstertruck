@@ -4,6 +4,7 @@
 
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
+use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::{
     load::Table,
     save::{CompleteStepDisplay, StepHeaderDescriptor, StepModel, StepModels},
@@ -178,7 +179,7 @@ fn inspect_step(
     let mut restored_parameter_curves = 0;
     let mut restored_volumes = Vec::new();
     for native in table.shell.values() {
-        let restored = table.to_compressed_trimmed_shell(native)?;
+        let restored = table.to_compressed_trimmed_shell(native, StepModelSpace::AUTHORED)?;
         restored_faces += restored.faces.len();
         restored_edges += restored.edges.len();
         // Tessellate with the reloaded exact face-local trims, not a second

@@ -15,7 +15,7 @@
 //!
 //! // Extract a shell and convert it to topology.
 //! let step_shell = table.shell.values().next().unwrap();
-//! let compressed = table.to_compressed_shell(step_shell).unwrap();
+//! let compressed = table.to_compressed_shell(step_shell, StepModelSpace::AUTHORED).unwrap();
 //! ```
 
 /// STEP file loading (import/parsing).

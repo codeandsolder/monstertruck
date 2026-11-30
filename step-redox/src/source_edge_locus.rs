@@ -1020,7 +1020,8 @@ END-ISO-10303-21;"
         let bytes = include_bytes!("../validation/fixtures/native_mixed_treatment_4a6356.step");
         let exchange = step_p21::parser::parse(std::str::from_utf8(bytes)?)?;
         let entities = &exchange.data[0].entities;
-        let scale = crate::units::source_solid_length_scale_mm(171, entities)?;
+        let scale =
+            monstertruck_io::step::load::units::source_solid_length_scale_mm(171, entities)?;
         let audit = audit_source_solid_bspline_incidences(171, entities, 1e-5, 1e-9, scale)?;
         assert_eq!(audit.declared_uncertainty_mm, Some(1e-5));
         for edge_id in [1049, 1063] {
@@ -1158,7 +1159,10 @@ END-ISO-10303-21;"
             bail!("expected one DATA section");
         };
         assert_eq!(
-            crate::units::source_solid_length_scale_mm(15385, &section.entities)?,
+            monstertruck_io::step::load::units::source_solid_length_scale_mm(
+                15385,
+                &section.entities
+            )?,
             1.0
         );
         let centimeter_source =
@@ -1169,7 +1173,10 @@ END-ISO-10303-21;"
             bail!("expected one DATA section");
         };
         assert_eq!(
-            crate::units::source_solid_length_scale_mm(15385, &centimeter_section.entities)?,
+            monstertruck_io::step::load::units::source_solid_length_scale_mm(
+                15385,
+                &centimeter_section.entities
+            )?,
             10.0,
         );
 

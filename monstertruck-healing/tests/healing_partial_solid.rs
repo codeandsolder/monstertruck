@@ -28,6 +28,7 @@
 //! gate; the corpus row that pins the same thing on real ROTOR geometry lives
 //! with the external SSI boolean backend.
 
+use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::{
     Table,
     step_geometry::{Curve3D, StepParameterCurve, Surface as StepSurface},
@@ -54,7 +55,7 @@ fn cube() -> StepTrimmedSolid {
         .next()
         .expect("occt-cube.step has one MANIFOLD_SOLID_BREP");
     table
-        .to_compressed_trimmed_solid(holder)
+        .to_compressed_trimmed_solid(holder, StepModelSpace::AUTHORED)
         .expect("the cube must compress")
 }
 
