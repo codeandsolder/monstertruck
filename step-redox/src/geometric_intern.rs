@@ -66,10 +66,6 @@ pub fn intern_geometric_supports(entities: &mut Vec<EntityInstance>) -> Geometri
     intern_geometric_supports_in_space(entities, &index, space)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
 fn intern_geometric_supports_in_space(
     entities: &mut Vec<EntityInstance>,
     index: &HashMap<u64, usize>,

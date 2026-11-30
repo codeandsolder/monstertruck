@@ -154,13 +154,9 @@ pub(crate) fn detect_from_reduced(solid: &ReducedSolid) -> Option<PeriodicChainP
     if candidate.votes < MIN_LATTICE_FAMILY_VOTES {
         return None;
     }
-    let projected;
-    let geoms = if let Some(frame) = noncartesian_frame(candidate.axis) {
-        projected = project_geometries(&geoms, frame);
-        &projected
-    } else {
-        &geoms
-    };
+    let projected =
+        noncartesian_frame(candidate.axis).map(|frame| project_geometries(&geoms, frame));
+    let geoms = projected.as_ref().unwrap_or(&geoms);
     let partition = choose_partition(geoms, &candidate)?;
     let mut pattern = build_pattern(
         solid.solid_id(),
@@ -202,7 +198,7 @@ fn proposed_axes(geoms: &HashMap<u64, FaceGeom>, tolerance: f64) -> Vec<[f64; 3]
     for geom in geoms.values() {
         families.entry(geom.into()).or_default().push(geom);
     }
-    let mut axes = BTreeMap::<[i64; 3], (usize, f64, [f64; 3])>::new();
+    let mut directions = BTreeMap::<[i64; 3], (usize, f64, [f64; 3])>::new();
     for family in families
         .values_mut()
         .filter(|family| family.len() >= MIN_FAMILY_INSTANCES)
@@ -224,7 +220,7 @@ fn proposed_axes(geoms: &HashMap<u64, FaceGeom>, tolerance: f64) -> Vec<[f64; 3]
                 {
                     axis = mul(axis, -1.);
                 }
-                let entry = axes
+                let entry = directions
                     .entry(axis.map(quantize_dir))
                     .or_insert((0, length, axis));
                 entry.0 += 1;
@@ -240,7 +236,7 @@ fn proposed_axes(geoms: &HashMap<u64, FaceGeom>, tolerance: f64) -> Vec<[f64; 3]
             }
         }
     }
-    axes.into_values()
+    directions.into_values()
         .filter(|(count, _, axis)| {
             *count >= MIN_LATTICE_FAMILY_VOTES * (MIN_FAMILY_INSTANCES - 1)
                 && noncartesian_frame(*axis).is_some()
