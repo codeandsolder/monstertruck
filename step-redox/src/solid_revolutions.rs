@@ -5,7 +5,7 @@ use crate::math3::{
     normalize as normalize3, point_to_unit_line_distance, sub,
 };
 use crate::profile_curves::RecoveredProfileCurve;
-use crate::reduced_brep::ReducedSolid;
+use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use crate::step_graph::{build_index, entity_id, simple_record};
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
 use monstertruck_io::step::load::StepModelSpace;
@@ -198,15 +198,16 @@ fn source_face_infos(
         .iter()
         .copied()
         .map(|id| {
+            let face = ReducedFace::from_step(
+                id,
+                entities,
+                index,
+                tolerance_mm,
+                StepModelSpace::AUTHORED,
+            )?;
             Some(FaceInfo {
-                surface: brep::surface_support(
-                    brep::face_surface(id, entities, index)?,
-                    entities,
-                    index,
-                    tolerance_mm,
-                    StepModelSpace::AUTHORED,
-                ),
-                loops: brep::face_loops(id, entities, index, StepModelSpace::AUTHORED)?,
+                surface: face.surface,
+                loops: face.loops,
             })
         })
         .collect()
@@ -242,8 +243,6 @@ fn closed_shell_edge_uses(faces: &[FaceInfo]) -> Option<HashMap<u64, Vec<usize>>
 struct TopologyContext<'a> {
     faces: &'a [FaceInfo],
     edge_faces: &'a HashMap<u64, Vec<usize>>,
-    entities: &'a [EntityInstance],
-    index: &'a HashMap<u64, usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -430,8 +429,15 @@ pub(crate) fn detect_radial_slot_revolutions_with_tolerances(
             .get(&solid_id)
             .copied()
             .unwrap_or(REVOLUTION_SOURCE_SUPPORT_TOL_MM);
-        if let Some(candidate) =
-            detect_one_radial_slot(solid_id, entities, index, source_tolerance_mm)
+        if let Some(candidate) = ReducedSolid::from_step(
+            solid_id,
+            entities,
+            index,
+            StepModelSpace::AUTHORED,
+            source_tolerance_mm,
+        )
+        .as_ref()
+        .and_then(detect_radial_slot_from_reduced)
         {
             out.push(candidate);
         }
@@ -446,22 +452,18 @@ fn detect_one_solid(
     index: &HashMap<u64, usize>,
     source_tolerance_mm: f64,
 ) -> Option<RecoveredSolidRevolution> {
-    let face_ids = brep::solid_face_ids(solid_id, entities, index)?;
-    let faces = source_face_infos(&face_ids, entities, index, source_tolerance_mm)?;
-    detect_one_solid_from_faces(
+    let solid = ReducedSolid::from_step(
         solid_id,
-        face_ids,
-        &faces,
         entities,
         index,
+        StepModelSpace::AUTHORED,
         source_tolerance_mm,
-    )
+    )?;
+    detect_solid_revolution_from_reduced(&solid)
 }
 
 pub(crate) fn detect_solid_revolution_from_reduced(
     solid: &ReducedSolid,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
 ) -> Option<RecoveredSolidRevolution> {
     let face_ids = solid.faces().map(|face| face.id).collect::<Vec<_>>();
     let faces = solid
@@ -472,30 +474,13 @@ pub(crate) fn detect_solid_revolution_from_reduced(
         })
         .collect::<Vec<_>>();
     let source_tolerance_mm = solid.recovery_tolerance_mm();
-    detect_one_solid_from_faces(
-        solid.solid_id(),
-        face_ids,
-        &faces,
-        entities,
-        index,
-        source_tolerance_mm,
-    )
-}
-
-/// Recover a native edited solid without requiring a serialized STEP source
-/// table. The edited solid retains the original body's accuracy budget.
-pub(crate) fn detect_native_solid_revolution_from_reduced(
-    solid: &ReducedSolid,
-) -> Option<RecoveredSolidRevolution> {
-    detect_solid_revolution_from_reduced(solid, &[], &HashMap::new())
+    detect_one_solid_from_faces(solid.solid_id(), face_ids, &faces, source_tolerance_mm)
 }
 
 fn detect_one_solid_from_faces(
     solid_id: u64,
     face_ids: Vec<u64>,
     faces: &[FaceInfo],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
     source_tolerance_mm: f64,
 ) -> Option<RecoveredSolidRevolution> {
     // Closed two-manifold proof. A STEP seam may occur twice on one face; counting
@@ -504,8 +489,6 @@ fn detect_one_solid_from_faces(
     let context = TopologyContext {
         faces,
         edge_faces: &edge_faces,
-        entities,
-        index,
     };
 
     if let Some(mut torus) = detect_full_ring_torus(solid_id, &face_ids, faces) {
@@ -584,17 +567,24 @@ fn same_circle_support(a: brep::CircleSupport, b: brep::CircleSupport) -> bool {
 /// remaining feature leaves exactly one circular interface. The missing interface
 /// is capped only in constructive meridian space; source topology remains untouched.
 pub(crate) fn recover_axisymmetric_subbody_with_circular_cap(
-    solid_id: u64,
+    solid: &ReducedSolid,
     selected_face_ids: &[u64],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
 ) -> Option<(RecoveredSolidRevolution, brep::CircleSupport)> {
     if selected_face_ids.len() < 3 {
         return None;
     }
-    let source_tolerance_mm =
-        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index);
-    let faces = source_face_infos(selected_face_ids, entities, index, source_tolerance_mm)?;
+    let solid_id = solid.solid_id();
+    let source_tolerance_mm = solid.recovery_tolerance_mm();
+    let faces = selected_face_ids
+        .iter()
+        .map(|&id| {
+            let face = solid.face(id)?;
+            Some(FaceInfo {
+                surface: face.surface.clone(),
+                loops: face.loops.clone(),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
     let edge_faces = face_edge_uses(&faces)?;
     if !selected_faces_connected(faces.len(), &edge_faces) {
         return None;
@@ -659,8 +649,6 @@ pub(crate) fn recover_axisymmetric_subbody_with_circular_cap(
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &edge_faces,
-        entities,
-        index,
     };
     let mut recovered = detect_mixed_curved_revolution_with_synthetic(
         solid_id,
@@ -682,21 +670,24 @@ pub(crate) fn recover_axisymmetric_subbody_with_circular_cap(
     clippy::too_many_lines,
     reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
 )]
-fn detect_one_radial_slot(
-    solid_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-    source_tolerance_mm: f64,
+pub(crate) fn detect_radial_slot_from_reduced(
+    solid: &ReducedSolid,
 ) -> Option<RecoveredRadialSlotRevolution> {
-    let face_ids = brep::solid_face_ids(solid_id, entities, index)?;
-    let faces = source_face_infos(&face_ids, entities, index, source_tolerance_mm)?;
+    let solid_id = solid.solid_id();
+    let source_tolerance_mm = solid.recovery_tolerance_mm();
+    let face_ids = solid.faces().map(|face| face.id).collect::<Vec<_>>();
+    let faces = solid
+        .faces()
+        .map(|face| FaceInfo {
+            surface: face.surface.clone(),
+            loops: face.loops.clone(),
+        })
+        .collect::<Vec<_>>();
 
     let edge_faces = closed_shell_edge_uses(&faces)?;
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &edge_faces,
-        entities,
-        index,
     };
 
     let (axis_reference_origin_mm, axis_reference_direction) =
@@ -2536,13 +2527,7 @@ fn revolution_line_profile_segment(
     if face.loops.len() != 1 {
         return None;
     }
-    let (support, mut max_residual) = revolution_linear_support(
-        revolution,
-        axis_origin,
-        axis,
-        context.entities,
-        context.index,
-    )?;
+    let (support, mut max_residual) = revolution_linear_support(revolution, axis_origin, axis)?;
 
     let mut min_t = f64::INFINITY;
     let mut max_t = f64::NEG_INFINITY;
@@ -2633,22 +2618,13 @@ fn revolution_linear_support(
     revolution: brep::RevolutionSurfaceSupport,
     axis_origin: [f64; 3],
     axis: [f64; 3],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
 ) -> Option<(LinearMeridianSupport, f64)> {
     if !parallel(revolution.axis, axis)
         || point_to_unit_line_distance(revolution.axis_origin_mm, axis_origin, axis) > GEOM_TOL_MM
     {
         return None;
     }
-    let CurveSupport::Line(line) = brep::curve_support(
-        revolution.swept_curve_id,
-        entities,
-        index,
-        StepModelSpace::AUTHORED,
-    ) else {
-        return None;
-    };
+    let line = revolution.swept_line?;
     let support = linear_meridian_support(line, axis_origin, axis)?;
     Some((
         support,
@@ -2863,13 +2839,8 @@ fn plane_profile_segment_with_angular_trims(
                             segment_radius_at_axial(segment, t)?
                         }
                         SurfaceSupport::Revolution(revolution) => {
-                            let (support, residual) = revolution_linear_support(
-                                revolution,
-                                axis_origin,
-                                axis,
-                                context.entities,
-                                context.index,
-                            )?;
+                            let (support, residual) =
+                                revolution_linear_support(revolution, axis_origin, axis)?;
                             geometry_residual = geometry_residual.max(residual);
                             linear_radius_at(support, t)?
                         }

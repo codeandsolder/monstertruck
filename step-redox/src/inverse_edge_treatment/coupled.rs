@@ -661,8 +661,14 @@ mod tests {
             &index,
             &std::collections::HashSet::from([9354]),
         );
-        let reduced =
-            ReducedSolid::from_step(9354, entities, &index).context("missing reduced source")?;
+        let reduced = ReducedSolid::from_step(
+            9354,
+            entities,
+            &index,
+            monstertruck_io::step::load::StepModelSpace::AUTHORED,
+            crate::source_accuracy::source_recovery_tolerance_mm(9354, entities, &index),
+        )
+        .context("missing reduced source")?;
         let refs = all.iter().collect::<Vec<_>>();
         let (groups, other) = closed_components(&reduced, &refs);
         assert_eq!(groups.len(), 3);

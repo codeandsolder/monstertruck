@@ -16,6 +16,7 @@ use crate::solid_extrusions::{
 };
 use anyhow::Result;
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
+use monstertruck_io::step::load::StepModelSpace;
 use std::collections::HashSet;
 
 const LENGTH: f64 = NATIVE_STEP_RECOVERY_MM;
@@ -127,7 +128,13 @@ pub(super) fn recover<K: CadKernel>(
         index,
         ..
     } = *source;
-    let Some(solid) = ReducedSolid::from_step(solid_id, entities, index) else {
+    let Some(solid) = ReducedSolid::from_step(
+        solid_id,
+        entities,
+        index,
+        StepModelSpace::AUTHORED,
+        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index),
+    ) else {
         return Ok(None);
     };
     if solid.validate_closed_topology().is_none() {
