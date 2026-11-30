@@ -102,8 +102,10 @@ fn verify_source_vertices(
     {
         bail!("source unit scale and endpoint error budget must be positive finite");
     }
-    let declared_scale =
-        crate::units::source_solid_length_scale_mm(evidence.original_solid_id, source)?;
+    let declared_scale = monstertruck_io::step::load::units::source_solid_length_scale_mm(
+        evidence.original_solid_id,
+        source,
+    )?;
     let scale_resolution = declared_scale.max(scale) * 128.0 * f64::EPSILON;
     if (declared_scale - scale).abs() > scale_resolution {
         bail!("source STEP length context disagrees with healing candidate coordinates");

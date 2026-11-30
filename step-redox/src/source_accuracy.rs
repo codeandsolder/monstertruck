@@ -1,10 +1,9 @@
 //! Source-declared STEP length uncertainty and the effective recovery budget.
 //! Do not use a candidate export's metadata to relax its source comparison.
-use crate::step_entities::{parameter_number, representation_items_and_context};
-use crate::step_graph::{entity_ref_value, simple_record};
 use monstertruck_core::tolerance::{NATIVE_STEP_RECOVERY_MM, native_step_recovery_mm};
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use std::collections::HashMap;
-use step_p21::ast::{EntityInstance, Parameter, Record};
+use step_p21::ast::EntityInstance;
 
 /// Effective native recovery budgets for representations declaring uncertainty.
 /// A missing entry uses the project default; author uncertainty is a lower bound.
@@ -54,101 +53,13 @@ pub fn declared_source_uncertainty_by_representation_item(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> HashMap<u64, f64> {
-    let mut context_cache = HashMap::<u64, Option<f64>>::new();
-    let mut out = HashMap::<u64, f64>::new();
-
-    for entity in entities {
-        let Some(record) = simple_record(entity) else {
-            continue;
-        };
-        if !(record.name == "REPRESENTATION" || record.name.ends_with("_REPRESENTATION")) {
-            continue;
-        }
-        let Some((items, context_id)) = representation_items_and_context(entity) else {
-            continue;
-        };
-        let tolerance = *context_cache.entry(context_id).or_insert_with(|| {
-            representation_context_length_uncertainty_mm(context_id, entities, index)
-        });
-        let Some(tolerance) = tolerance else {
-            continue;
-        };
-
-        for item in items {
-            out.entry(item)
-                .and_modify(|existing| *existing = existing.max(tolerance))
-                .or_insert(tolerance);
-        }
-    }
-
-    out
-}
-
-fn representation_context_length_uncertainty_mm(
-    context_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<f64> {
-    let entity = entities.get(*index.get(&context_id)?)?;
-    let record = entity_record_named(entity, "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT")?;
-    let Parameter::List(params) = &record.parameter else {
-        return None;
-    };
-    let [Parameter::List(uncertainties)] = params.as_slice() else {
-        return None;
-    };
-
-    uncertainties
-        .iter()
-        .filter_map(entity_ref_value)
-        .filter_map(|id| uncertainty_measure_mm(id, entities, index))
-        .filter(|value| value.is_finite() && *value > 0.0)
-        .reduce(f64::max)
-}
-
-fn uncertainty_measure_mm(
-    uncertainty_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<f64> {
-    let entity = entities.get(*index.get(&uncertainty_id)?)?;
-    let record = entity_record_named(entity, "UNCERTAINTY_MEASURE_WITH_UNIT")?;
-    let Parameter::List(params) = &record.parameter else {
-        return None;
-    };
-    let [
-        Parameter::Typed { keyword, parameter },
-        unit,
-        Parameter::String(_),
-        _,
-    ] = params.as_slice()
-    else {
-        return None;
-    };
-    if keyword.as_ref() != "LENGTH_MEASURE" {
-        return None;
-    }
-    let value = parameter_number(parameter)?;
-    let unit_id = entity_ref_value(unit)?;
-    let section = crate::step_document::StepSectionView::new(entities, index);
-    let scale_mm = crate::units::length_unit_scale_mm(unit_id, &section)?;
-    let result = value * scale_mm;
-    result.is_finite().then_some(result)
-}
-
-fn entity_record_named<'a>(entity: &'a EntityInstance, name: &str) -> Option<&'a Record> {
-    match entity {
-        EntityInstance::Simple { record, .. } => (record.name == name).then_some(record),
-        EntityInstance::Complex { subsuper, .. } => {
-            subsuper.0.iter().find(|record| record.name == name)
-        }
-    }
+    SourceLengthUnits::new(entities, index).into_declared_uncertainties_mm()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::step_graph::{build_index, entity_id};
+    use crate::step_graph::{build_index, entity_id, simple_record};
     #[test]
     fn reads_representation_length_uncertainty_without_an_upper_cap() -> anyhow::Result<()> {
         fn tolerance_from(text: &str) -> anyhow::Result<(Option<f64>, f64)> {
