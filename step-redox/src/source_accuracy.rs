@@ -23,7 +23,7 @@ pub fn recovery_tolerance_for_units(units: &SourceLengthUnits, solid_id: u64) ->
 }
 
 /// Effective tolerance for one source body (never below its declared precision).
-#[cfg(test)]
+#[cfg(any(test, feature = "cad-kernel-monstertruck"))]
 pub fn source_recovery_tolerance_mm(
     solid_id: u64,
     entities: &[EntityInstance],
