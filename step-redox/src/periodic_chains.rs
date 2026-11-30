@@ -1,9 +1,11 @@
-use crate::step_entities::{cartesian_point, number as numeric_value};
-use crate::step_graph::{build_index, entity_id, entity_ref_value, simple_record};
+use crate::brep::{self, CurveSupport, SurfaceSupport};
+use crate::reduced_brep::{ReducedFace, ReducedSolid};
+use crate::step_graph::build_index;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
+use monstertruck_io::step::load::StepModelSpace;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use step_p21::ast::{EntityInstance, Parameter, Record};
+use step_p21::ast::EntityInstance;
 
 const GEOM_TOL_MM: f64 = NATIVE_STEP_RECOVERY_MM;
 const MIN_FAMILY_INSTANCES: usize = 4;
@@ -103,49 +105,17 @@ pub(crate) fn detect_periodic_chains_with_index(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Vec<PeriodicChainPattern> {
-    let solids = entities
-        .iter()
-        .filter_map(|entity| {
-            let record = simple_record(entity)?;
-            (record.name == "MANIFOLD_SOLID_BREP").then_some(entity_id(entity))
+    let tolerances =
+        crate::source_accuracy::source_tolerance_by_representation_item(entities, index);
+    let mut out = brep::manifold_solid_ids(entities)
+        .into_iter()
+        .filter_map(|id| {
+            let tolerance = tolerances.get(&id).copied().unwrap_or(GEOM_TOL_MM);
+            let solid =
+                ReducedSolid::from_step(id, entities, index, StepModelSpace::AUTHORED, tolerance)?;
+            detect_from_reduced(&solid)
         })
         .collect::<Vec<_>>();
-
-    let mut out = Vec::new();
-    for solid in solids {
-        let Some(face_ids) = solid_faces(solid, entities, index) else {
-            continue;
-        };
-        if face_ids.len() < 16 {
-            continue;
-        }
-
-        let mut geoms = HashMap::<u64, FaceGeom>::new();
-        for &face in &face_ids {
-            if let Some(geom) = face_geometry(face, entities, index) {
-                geoms.insert(face, geom);
-            }
-        }
-        let missing = face_ids.len().saturating_sub(geoms.len());
-        if geoms.len() < 16 {
-            continue;
-        }
-
-        let Some(candidate) = infer_lattice(&geoms) else {
-            continue;
-        };
-        if candidate.votes < MIN_LATTICE_FAMILY_VOTES {
-            continue;
-        }
-
-        let Some(partition) = choose_partition(&geoms, &candidate) else {
-            continue;
-        };
-
-        let pattern = build_pattern(solid, &face_ids, &geoms, &candidate, partition, missing);
-        out.push(pattern);
-    }
-
     out.sort_by(|a, b| {
         b.read_only_proven
             .cmp(&a.read_only_proven)
@@ -154,6 +124,33 @@ pub(crate) fn detect_periodic_chains_with_index(
             .then_with(|| a.solid_id.cmp(&b.solid_id))
     });
     out
+}
+
+/// Discover the repeat grammar from the same bounded source topology used
+/// by the other constructive families. The result remains structural evidence,
+/// not a full geometric replay of the chain.
+pub(crate) fn detect_from_reduced(solid: &ReducedSolid) -> Option<PeriodicChainPattern> {
+    let face_ids = solid.faces().map(|face| face.id).collect::<Vec<_>>();
+    let geoms = solid
+        .faces()
+        .filter_map(|face| Some((face.id, face_geometry(face, solid.recovery_tolerance_mm())?)))
+        .collect::<HashMap<_, _>>();
+    let missing = face_ids.len().saturating_sub(geoms.len());
+    let candidate = infer_lattice(&geoms)?;
+    if candidate.votes < MIN_LATTICE_FAMILY_VOTES {
+        return None;
+    }
+    let partition = choose_partition(&geoms, &candidate)?;
+    let mut pattern = build_pattern(
+        solid.solid_id(),
+        &face_ids,
+        &geoms,
+        &candidate,
+        partition,
+        missing,
+    );
+    pattern.read_only_proven &= solid.validate_closed_topology().is_some();
+    Some(pattern)
 }
 
 fn infer_lattice(geoms: &HashMap<u64, FaceGeom>) -> Option<LatticeCandidate> {
@@ -860,66 +857,72 @@ fn face_category(face: u64, partition: &Partition) -> (&'static str, Option<usiz
     }
 }
 
-fn face_geometry(
-    face: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<FaceGeom> {
-    let record = simple_record(entities.get(*index.get(&face)?)?)?;
-    if record.name != "ADVANCED_FACE" {
-        return None;
-    }
-    let Parameter::List(params) = &record.parameter else {
-        return None;
+fn face_geometry(face: &ReducedFace, tolerance: f64) -> Option<FaceGeom> {
+    let (surface_type, support_axis) = match &face.surface {
+        SurfaceSupport::Plane(plane) => ("PLANE", plane.normal),
+        SurfaceSupport::Cylinder(cylinder) => ("CYLINDRICAL_SURFACE", cylinder.axis),
+        SurfaceSupport::Cone(cone) => ("CONICAL_SURFACE", cone.axis),
+        SurfaceSupport::Sphere(sphere) => ("SPHERICAL_SURFACE", sphere.axis),
+        SurfaceSupport::Torus(torus) => ("TOROIDAL_SURFACE", torus.axis),
+        SurfaceSupport::Revolution(revolution) => ("SURFACE_OF_REVOLUTION", revolution.axis),
+        SurfaceSupport::SplineExtrusion(extrusion) => ("SPLINE_EXTRUSION", extrusion.extrusion_mm),
+        SurfaceSupport::Other { .. } => return None,
     };
-    let bounds = match params.get(1)? {
-        Parameter::List(items) => items.len(),
-        _ => return None,
-    };
-    let surface = entity_ref_value(params.get(2)?)?;
-    let same_sense = matches!(params.get(3)?, Parameter::Enumeration(value) if value == "T");
-    let surface_record = simple_record(entities.get(*index.get(&surface)?)?)?;
-    let surface_type = surface_record.name.clone();
-    let support_axis = surface_axis_signature(surface_record, entities, index);
-
-    let edges = face_edges(face, entities, index)?;
+    let mut edges = face
+        .loop_edges()
+        .map(|edge| edge.edge_id)
+        .collect::<Vec<_>>();
+    edges.sort_unstable();
+    edges.dedup();
     if edges.is_empty() {
         return None;
     }
-    let mut points = HashSet::<u64>::new();
-    for &edge in &edges {
-        let edge_record = simple_record(entities.get(*index.get(&edge)?)?)?;
-        if edge_record.name != "EDGE_CURVE" {
-            return None;
-        }
-        let Parameter::List(edge_params) = &edge_record.parameter else {
-            return None;
-        };
-        for param in [edge_params.get(1)?, edge_params.get(2)?] {
-            let vertex = entity_ref_value(param)?;
-            let vertex_record = simple_record(entities.get(*index.get(&vertex)?)?)?;
-            if vertex_record.name != "VERTEX_POINT" {
-                return None;
-            }
-            let Parameter::List(vertex_params) = &vertex_record.parameter else {
+    let mut coords = face
+        .loop_edges()
+        .flat_map(|edge| [edge.start_mm, edge.end_mm])
+        .collect::<Vec<_>>();
+    coords.sort_by(|a, b| {
+        a.iter()
+            .zip(b)
+            .find_map(|(a, b)| {
+                let order = a.total_cmp(b);
+                order.is_ne().then_some(order)
+            })
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    coords.dedup_by(|a, b| a.iter().zip(b.iter()).all(|(a, b)| a.total_cmp(b).is_eq()));
+    // A one-vertex circular trim still has a nondegenerate locus. Include its
+    // exact coordinate extrema, rather than discarding the entire face.
+    if coords.len() < 2 {
+        for edge in face.loop_edges() {
+            let edge = crate::circular_edges::normalize_circular_edge(edge, None, tolerance)?;
+            let CurveSupport::Circle(circle) = edge.support else {
                 return None;
             };
-            points.insert(entity_ref_value(vertex_params.get(1)?)?);
+            if edge.start_vertex != edge.end_vertex
+                || crate::circular_edges::circle_edge_sweep(&edge, circle, tolerance)?.abs()
+                    < std::f64::consts::TAU - tolerance / circle.radius_mm
+            {
+                return None;
+            }
+            for i in 0..3 {
+                let mut direction = [0.; 3];
+                direction[i] = 1.;
+                let projected = crate::math3::sub(
+                    direction,
+                    crate::math3::mul(circle.normal, circle.normal[i]),
+                );
+                if let Some(unit) = crate::math3::normalize(projected, 0.) {
+                    let radial = crate::math3::mul(unit, circle.radius_mm);
+                    coords.push(crate::math3::add(circle.center_mm, radial));
+                    coords.push(crate::math3::sub(circle.center_mm, radial));
+                }
+            }
         }
     }
-    // A valid face loop can contain two EDGE_CURVEs joining the same two
-    // vertices (for example two arcs forming a closed planar lens/slot).
-    // Two distinct topological points are therefore sufficient for the
-    // translation/lattice analysis. One-point/full-circle faces still need a
-    // richer curve-extrema path before they can participate.
-    if points.len() < 2 {
+    if coords.len() < 2 {
         return None;
     }
-
-    let coords = points
-        .into_iter()
-        .map(|point| cartesian_point(point, entities, index))
-        .collect::<Option<Vec<_>>>()?;
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
     for point in &coords {
@@ -928,95 +931,27 @@ fn face_geometry(
             hi[axis] = hi[axis].max(point[axis]);
         }
     }
-    let center = [
-        f64::midpoint(lo[0], hi[0]),
-        f64::midpoint(lo[1], hi[1]),
-        f64::midpoint(lo[2], hi[2]),
-    ];
-    let span = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+    let center = std::array::from_fn(|i| f64::midpoint(lo[i], hi[i]));
+    let span = std::array::from_fn(|i| hi[i] - lo[i]);
     let mut local_points = coords
         .iter()
-        .map(|point| {
-            [
-                quantize_mm(point[0] - center[0]),
-                quantize_mm(point[1] - center[1]),
-                quantize_mm(point[2] - center[2]),
-            ]
-        })
+        .map(|p| std::array::from_fn(|i| quantize_mm(p[i] - center[i])))
         .collect::<Vec<_>>();
     local_points.sort_unstable();
     local_points.dedup();
-
     Some(FaceGeom {
-        id: face,
+        id: face.id,
         lo,
         hi,
         center,
         span,
-        surface_type,
+        surface_type: surface_type.into(),
         edges,
-        bounds,
-        same_sense,
-        support_axis,
+        bounds: face.loops.len(),
+        same_sense: face.surface_forward,
+        support_axis: support_axis.map(quantize_dir),
         local_points,
     })
-}
-
-fn surface_axis_signature(
-    surface: &Record,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> [i64; 3] {
-    if surface.name != "PLANE"
-        && surface.name != "CYLINDRICAL_SURFACE"
-        && surface.name != "CONICAL_SURFACE"
-    {
-        return [0; 3];
-    }
-    let Some(params) = list_params(surface) else {
-        return [0; 3];
-    };
-    let Some(placement) = params.get(1).and_then(entity_ref_value) else {
-        return [0; 3];
-    };
-    let Some(place_record) = index
-        .get(&placement)
-        .and_then(|&i| simple_record(entities.get(i)?))
-    else {
-        return [0; 3];
-    };
-    if place_record.name != "AXIS2_PLACEMENT_3D" {
-        return [0; 3];
-    }
-    let Some(place_params) = list_params(place_record) else {
-        return [0; 3];
-    };
-    let Some(direction) = place_params.get(2).and_then(entity_ref_value) else {
-        return [0; 3];
-    };
-    let Some(dir_record) = index
-        .get(&direction)
-        .and_then(|&i| simple_record(entities.get(i)?))
-    else {
-        return [0; 3];
-    };
-    if dir_record.name != "DIRECTION" {
-        return [0; 3];
-    }
-    let Some(dir_params) = list_params(dir_record) else {
-        return [0; 3];
-    };
-    let Some(Parameter::List(coords)) = dir_params.get(1) else {
-        return [0; 3];
-    };
-    if coords.len() != 3 {
-        return [0; 3];
-    }
-    [
-        quantize_dir(numeric_value(&coords[0]).unwrap_or(0.0)),
-        quantize_dir(numeric_value(&coords[1]).unwrap_or(0.0)),
-        quantize_dir(numeric_value(&coords[2]).unwrap_or(0.0)),
-    ]
 }
 
 fn coarse_key(geom: &FaceGeom, axis: usize) -> CoarseFaceKey {
@@ -1064,7 +999,19 @@ const fn other_axes(axis: usize) -> [usize; 2] {
     clippy::cast_possible_truncation,
     reason = "finite geometric values are intentionally quantized into stable integer identity keys"
 )]
-fn quantize_mm(value: f64) -> i64 { (value / GEOM_TOL_MM).round() as i64 }
+fn quantize_mm(value: f64) -> i64 {
+    // Half-open cells commute with integer translations, unlike ties-away-
+    // from-zero rounding. Snap only arithmetic noise at the cell boundary;
+    // this is a numerical identity key, not a feature-deviation allowance.
+    let shifted = value / GEOM_TOL_MM + 0.5;
+    let boundary = shifted.round();
+    let roundoff = DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm / GEOM_TOL_MM;
+    if (shifted - boundary).abs() <= roundoff {
+        boundary as i64
+    } else {
+        shifted.floor() as i64
+    }
+}
 
 #[expect(
     clippy::cast_possible_truncation,
@@ -1074,74 +1021,6 @@ fn quantize_dir(value: f64) -> i64 {
     (value / DEFAULT_STEP_RECOVERY_TOLERANCES.source_periodic_direction_quant).round() as i64
 }
 
-fn solid_faces(
-    solid: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<Vec<u64>> {
-    let record = simple_record(entities.get(*index.get(&solid)?)?)?;
-    let params = list_params(record)?;
-    let shell = params.get(1).and_then(entity_ref_value)?;
-    let shell_record = simple_record(entities.get(*index.get(&shell)?)?)?;
-    if shell_record.name != "CLOSED_SHELL" {
-        return None;
-    }
-    let shell_params = list_params(shell_record)?;
-    let Parameter::List(face_refs) = shell_params.get(1)? else {
-        return None;
-    };
-    face_refs.iter().map(entity_ref_value).collect()
-}
-
-fn face_edges(
-    face: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<Vec<u64>> {
-    let record = simple_record(entities.get(*index.get(&face)?)?)?;
-    let params = list_params(record)?;
-    let Parameter::List(bound_refs) = params.get(1)? else {
-        return None;
-    };
-    let mut edges = HashSet::new();
-    for bound_ref in bound_refs {
-        let bound = entity_ref_value(bound_ref)?;
-        let bound_record = simple_record(entities.get(*index.get(&bound)?)?)?;
-        if bound_record.name != "FACE_BOUND" && bound_record.name != "FACE_OUTER_BOUND" {
-            return None;
-        }
-        let bound_params = list_params(bound_record)?;
-        let loop_id = bound_params.get(1).and_then(entity_ref_value)?;
-        let loop_record = simple_record(entities.get(*index.get(&loop_id)?)?)?;
-        if loop_record.name != "EDGE_LOOP" {
-            return None;
-        }
-        let loop_params = list_params(loop_record)?;
-        let Parameter::List(oriented_refs) = loop_params.get(1)? else {
-            return None;
-        };
-        for oriented_ref in oriented_refs {
-            let oriented = entity_ref_value(oriented_ref)?;
-            let oriented_record = simple_record(entities.get(*index.get(&oriented)?)?)?;
-            if oriented_record.name != "ORIENTED_EDGE" {
-                return None;
-            }
-            let oriented_params = list_params(oriented_record)?;
-            edges.insert(oriented_params.get(3).and_then(entity_ref_value)?);
-        }
-    }
-    let mut out = edges.into_iter().collect::<Vec<_>>();
-    out.sort_unstable();
-    Some(out)
-}
-
-fn list_params(record: &Record) -> Option<&[Parameter]> {
-    match &record.parameter {
-        Parameter::List(params) => Some(params),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![expect(
@@ -1149,6 +1028,35 @@ mod tests {
         reason = "legacy test fixture code is allowed narrow lint exceptions; production paths remain strict"
     )]
     use super::*;
+
+    #[test]
+    fn typed_chain_recovers_real_te_connector_and_resizes() -> anyhow::Result<()> {
+        use sha2::{Digest, Sha256};
+        use std::io::{Cursor, Read};
+        let archive = include_bytes!("../validation/fixtures/bundled/te-3-353293-4.zip");
+        let mut zip = zip::ZipArchive::new(Cursor::new(archive))?;
+        let mut bytes = Vec::new();
+        zip.by_name("c-3-353293-4-k-3d.stp")?
+            .read_to_end(&mut bytes)?;
+        assert_eq!(
+            hex::encode(Sha256::digest(&bytes)),
+            "e4c88f74302a2e4cf076df9b78bca605087bb33ef7efe526a4deec5be31d3904"
+        );
+        let patterns = crate::detect_periodic_chains_bytes(&bytes)?;
+        let (index, chain) = patterns
+            .iter()
+            .enumerate()
+            .find(|(_, chain)| chain.sites == 14 && chain.read_only_proven)
+            .ok_or_else(|| anyhow::anyhow!("TE chain missing: {patterns:?}"))?;
+        assert!((chain.pitch_mm - 1.5).abs() <= 1e-9);
+        assert_eq!(chain.interior_site_face_count, 70);
+        assert_eq!(chain.interior_gap_face_count, 3);
+        assert_eq!(chain.stretch_face_ids.len(), 6);
+        assert_eq!(chain.faces_without_geometry, 0);
+        let result = crate::resize_periodic_chain_bytes(&bytes, index, 15)?;
+        assert_eq!(result.resize.new_sites, 15);
+        Ok(())
+    }
 
     fn test_face(id: u64, center: [f64; 3]) -> FaceGeom {
         FaceGeom {
