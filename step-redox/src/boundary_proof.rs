@@ -753,7 +753,6 @@ fn group_physical_boundaries(
     index: &HashMap<u64, usize>,
     cells: &mut BoundaryProofContext,
 ) -> Result<PhysicalBoundaryGroups, String> {
-    let tolerance_mm = cells.tolerance_mm();
     let mut rejected = Vec::new();
     let mut groups = PhysicalBoundaryGroups::default();
     let mut edge_uses = graph.edge_uses.iter().collect::<Vec<_>>();
@@ -793,23 +792,7 @@ fn group_physical_boundaries(
             .get(edge_id)
             .ok_or_else(|| format!("edge #{edge_id} has no geometry"))?;
         let loci = supports.each_ref().map(support_locus_key);
-        let curve =
-            resolve_geometric_curve_support(geometry.curve_id, entities, index, cells.space());
-        let classified = if let Some(curve) = &curve {
-            cells.enclose_curve(curve);
-            bounded::classify(geometry, curve, &loci, cells)
-        } else {
-            // A source exporter can declare an exact elliptical trim
-            // self-intersecting. Admit it only through the full angular proof.
-            let explicit = brep::curve_geometry_for_incidence_proof(
-                geometry.curve_id,
-                entities,
-                index,
-                cells.space(),
-            );
-            cells.enclose_curve(&explicit);
-            bounded::certify_flagged_angular_section(geometry, &explicit, &loci, tolerance_mm)
-        };
+        let (curve, classified) = classify_physical_edge(geometry, &loci, entities, index, cells);
         match classified {
             Some(bounded::BoundedEdge::Line) => groups
                 .linear
@@ -858,6 +841,32 @@ fn group_physical_boundaries(
         ));
     }
     Ok(groups)
+}
+
+/// Qualify the resolved curve against both physical carriers. The flagged
+/// spline path is admitted only by the independent whole-angular certificate.
+fn classify_physical_edge(
+    geometry: &EdgeGeometry,
+    loci: &[SupportLocusKey; 2],
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+    cells: &mut BoundaryProofContext,
+) -> (Option<CurveSupport>, Option<bounded::BoundedEdge>) {
+    let curve = resolve_geometric_curve_support(geometry.curve_id, entities, index, cells.space());
+    let classified = if let Some(curve) = &curve {
+        cells.enclose_curve(curve);
+        bounded::classify(geometry, curve, loci, cells)
+    } else {
+        let explicit = brep::curve_geometry_for_incidence_proof(
+            geometry.curve_id,
+            entities,
+            index,
+            cells.space(),
+        );
+        cells.enclose_curve(&explicit);
+        bounded::certify_flagged_angular_section(geometry, &explicit, loci, cells.tolerance_mm())
+    };
+    (curve, classified)
 }
 
 fn prove_all_supports_are_bounded(
