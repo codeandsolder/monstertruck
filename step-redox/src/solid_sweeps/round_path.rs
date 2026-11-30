@@ -666,7 +666,7 @@ pub(super) fn assemble(
     })
 }
 
-pub(crate) fn detect(solid: &ReducedSolid) -> Option<RecoveredRoundSweep> {
+pub fn detect(solid: &ReducedSolid) -> Option<RecoveredRoundSweep> {
     let partition = Partition::from_solid(solid)?;
     let graph = Graph::from_partition(partition)?;
     let (closed, starts) = graph.start_options()?;

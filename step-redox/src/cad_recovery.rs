@@ -537,6 +537,17 @@ impl<'a, K: CadKernel> SourceRecovery<'a, K> {
         })
     }
 
+    /// Reuse the already resolved source recovery allowance for geometric proposals.
+    fn reduced_solid(&self) -> Option<crate::reduced_brep::ReducedSolid> {
+        crate::reduced_brep::ReducedSolid::from_step(
+            self.solid_id,
+            self.entities,
+            self.index,
+            StepModelSpace::AUTHORED,
+            self.boundary.recovery_tolerance_mm,
+        )
+    }
+
     /// A peeled host must also support the remaining forward operations.
     /// Apply the caller's acceptance only after independent host proof.
     pub(crate) fn requiring(
@@ -671,14 +682,7 @@ impl<'a, 's, K: CadKernel> CoreUnionEvidence<'a, 's, K> {
             ..
         } = *source;
         let face_ids = crate::brep::solid_face_ids(solid_id, entities, index)?;
-        let extensions = crate::reduced_brep::ReducedSolid::from_step(
-            solid_id,
-            entities,
-            index,
-            StepModelSpace::AUTHORED,
-            crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index),
-        )
-        .map_or_else(Vec::new, |solid| {
+        let extensions = source.reduced_solid().map_or_else(Vec::new, |solid| {
             crate::solid_lofts::detect_ruled_end_extensions(&solid)
         });
         let requires_polynomial_carrier =
@@ -815,13 +819,7 @@ fn recover_auto_proven_partial_cap_ruled_ends_fragment<K: CadKernel>(
         index,
         ..
     } = *source;
-    let Some(reduced) = crate::reduced_brep::ReducedSolid::from_step(
-        solid_id,
-        entities,
-        index,
-        StepModelSpace::AUTHORED,
-        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index),
-    ) else {
+    let Some(reduced) = source.reduced_solid() else {
         return Ok(None);
     };
     let extensions = crate::solid_lofts::detect_extended_ruled_end_extensions(&reduced);

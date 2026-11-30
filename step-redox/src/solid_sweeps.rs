@@ -345,7 +345,7 @@ pub(crate) fn detect_one_revolved_round_tail(
                     }
                     return Some(RecoveredRevolvedRoundTail {
                         solid_id,
-                        source_face_ids: face_ids.clone(),
+                        source_face_ids: face_ids,
                         head,
                         profile_radius_mm: radius,
                         path_start_mm,
