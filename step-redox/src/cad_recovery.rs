@@ -379,10 +379,15 @@ pub(crate) fn rebuilt_kernel_boundary_matches_source<K: CadKernel>(
     source_solid_id: u64,
     source_entities: &[step_p21::ast::EntityInstance],
 ) -> Result<bool> {
-    let source = crate::boundary_proof::analytic_boundary_diagnostic(
+    let index = build_index(source_entities);
+    let units = SourceLengthUnits::new(source_entities, &index);
+    let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, source_solid_id);
+    let source = crate::boundary_proof::physical_boundary_diagnostic(
         source_solid_id,
         source_entities,
-        &build_index(source_entities),
+        &index,
+        &units,
+        tolerance,
     );
     rebuilt_kernel_boundary_matches_diagnostic(kernel, evaluated, &source)
 }
@@ -492,18 +497,7 @@ pub(crate) struct SourceRecovery<'a, K: CadKernel> {
 }
 
 impl<'a, K: CadKernel> SourceRecovery<'a, K> {
-    pub(crate) fn from_authored(
-        solid_id: u64,
-        entities: &'a [EntityInstance],
-        index: &'a HashMap<u64, usize>,
-        kernel: &'a K,
-    ) -> Option<Self> {
-        let boundary =
-            crate::boundary_proof::analytic_boundary_diagnostic(solid_id, entities, index);
-        Self::from_evidence(solid_id, entities, index, kernel, boundary, Vec::new())
-    }
-
-    /// Material-only recovery returns physical millimetre CAD, independent of
+    /// Constructive recovery returns physical millimetre CAD, independent of
     /// the STEP representation unit. Resolve the same budget and model space
     /// for the proof and every subsequent typed proposal.
     pub(crate) fn from_physical(
@@ -513,9 +507,19 @@ impl<'a, K: CadKernel> SourceRecovery<'a, K> {
         kernel: &'a K,
     ) -> Option<Self> {
         let units = SourceLengthUnits::new(entities, index);
-        let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, solid_id);
+        Self::from_units(solid_id, entities, index, kernel, &units)
+    }
+
+    pub(crate) fn from_units(
+        solid_id: u64,
+        entities: &'a [EntityInstance],
+        index: &'a HashMap<u64, usize>,
+        kernel: &'a K,
+        units: &SourceLengthUnits,
+    ) -> Option<Self> {
+        let tolerance = crate::source_accuracy::recovery_tolerance_for_units(units, solid_id);
         let boundary = crate::boundary_proof::physical_boundary_diagnostic(
-            solid_id, entities, index, &units, tolerance,
+            solid_id, entities, index, units, tolerance,
         );
         Self::from_evidence(solid_id, entities, index, kernel, boundary, Vec::new())
     }
@@ -1420,7 +1424,7 @@ mod tests {
         let entities = &exchange.data[0].entities;
         let index = build_index(entities);
         let kernel = CountingKernel(Cell::new(0));
-        let source = SourceRecovery::from_authored(16, entities, &index, &kernel)
+        let source = SourceRecovery::from_physical(16, entities, &index, &kernel)
             .ok_or_else(|| anyhow::anyhow!("valid source boundary not certified"))?;
         let mut model = CadModel::new();
         let root = model.add_node(CadNode::Primitive(crate::cad_ir::Primitive::Box {
@@ -1441,7 +1445,7 @@ mod tests {
         assert!(source.proves(&model, root, Some(cost + 1)).is_err());
         assert!(source.proves(&model, root, None).is_err());
         assert_eq!(kernel.0.get(), 2);
-        assert!(SourceRecovery::from_authored(0, entities, &index, &kernel).is_none());
+        assert!(SourceRecovery::from_physical(0, entities, &index, &kernel).is_none());
         assert_eq!(kernel.0.get(), 2);
         Ok(())
     }

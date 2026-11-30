@@ -16,6 +16,7 @@ use crate::step_graph::build_index;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 #[cfg(test)]
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
+#[cfg(test)]
 use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
@@ -1587,17 +1588,8 @@ fn cap_loop_roles(face: &FaceInfo, z_axis: [f64; 3]) -> Option<Vec<bool>> {
 
 /// Recover the outer bound of an unlabelled planar face without assuming
 /// that STEP bound-list order conveys topology.
-pub(crate) fn unlabelled_planar_outer_bound(
-    face_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<u64> {
-    let face = face_info(
-        face_id,
-        entities,
-        index,
-        crate::source_accuracy::source_face_recovery_tolerance_mm(face_id, entities, index),
-    )?;
+pub(crate) fn unlabelled_planar_outer_bound(face: &ReducedFace, tolerance_mm: f64) -> Option<u64> {
+    let face = face_info_from_reduced(face, tolerance_mm)?;
     let SurfaceSupport::Plane(plane) = face.surface else {
         return None;
     };
@@ -1903,22 +1895,6 @@ fn translated_cap_loops_match(
 
     used_top_loops.len() == top.loops.len()
 }
-fn face_info(
-    face_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-    tolerance_mm: f64,
-) -> Option<FaceInfo> {
-    let face = ReducedFace::from_step(
-        face_id,
-        entities,
-        index,
-        tolerance_mm,
-        StepModelSpace::AUTHORED,
-    )?;
-    face_info_from_reduced(&face, tolerance_mm)
-}
-
 fn face_lies_on_plane(face: &FaceInfo, plane: PlaneSupport) -> bool {
     face.loop_edges
         .iter()

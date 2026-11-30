@@ -522,6 +522,9 @@ fn boundary_feature_peel_patch(
     peel: &crate::planar_features::BoundaryFeaturePeelPlan,
     provenance: &crate::kernel_source_load::KernelTopologyProvenance,
 ) -> Result<KernelTopologyPatch> {
+    let units = monstertruck_io::step::load::units::SourceLengthUnits::new(entities, index);
+    let space =
+        StepModelSpace::new(units.scale_mm(source.id)?).context("invalid physical source scale")?;
     let source_shell = crate::brep::manifold_shell(source.id, entities, index)
         .with_context(|| format!("source solid #{} has no readable shell", source.id))?;
     if peel
@@ -552,7 +555,7 @@ fn boundary_feature_peel_patch(
         );
     }
 
-    let edge_faces = source_edge_face_users(&source_faces, entities, index)?;
+    let edge_faces = source_edge_face_users(&source_faces, entities, index, space)?;
     let mut patch = empty_topology_patch();
     patch.remove_faces = removed_faces
         .iter()
@@ -575,9 +578,8 @@ fn boundary_feature_peel_patch(
                 edit.host_face_id
             );
         }
-        let loops =
-            crate::brep::face_loops(edit.host_face_id, entities, index, StepModelSpace::AUTHORED)
-                .with_context(|| {
+        let loops = crate::brep::face_loops(edit.host_face_id, entities, index, space)
+            .with_context(|| {
                 format!(
                     "feature host face #{} has unreadable bounds",
                     edit.host_face_id
@@ -693,10 +695,11 @@ fn source_edge_face_users(
     faces: &BTreeSet<u64>,
     entities: &[step_p21::ast::EntityInstance],
     index: &std::collections::HashMap<u64, usize>,
+    space: StepModelSpace,
 ) -> Result<BTreeMap<u64, BTreeSet<u64>>> {
     let mut users = BTreeMap::<u64, BTreeSet<u64>>::new();
     for &face_id in faces {
-        let loops = crate::brep::face_loops(face_id, entities, index, StepModelSpace::AUTHORED)
+        let loops = crate::brep::face_loops(face_id, entities, index, space)
             .with_context(|| format!("source face #{face_id} has unreadable bounds"))?;
         for edge in loops.iter().flat_map(|loop_| &loop_.edges) {
             users.entry(edge.edge_id).or_default().insert(face_id);
@@ -805,14 +808,16 @@ pub(crate) fn source_reduced_solid(
     if actual_source != source {
         bail!("source solid identity changed: requested {source:?}, found {actual_source:?}");
     }
-    crate::reduced_brep::ReducedSolid::from_step(
-        source.id,
-        &section.entities,
-        &index,
-        StepModelSpace::AUTHORED,
-        crate::source_accuracy::source_recovery_tolerance_mm(source.id, &section.entities, &index),
-    )
-    .with_context(|| format!("source solid #{} has no complete reduced B-rep", source.id))
+    let units =
+        monstertruck_io::step::load::units::SourceLengthUnits::new(&section.entities, &index);
+    crate::reduced_brep::physical_step_solids(&section.entities, &index, &units, &[source.id])
+        .next()
+        .with_context(|| {
+            format!(
+                "source solid #{} has no complete physical reduced B-rep",
+                source.id
+            )
+        })
 }
 
 fn merge_topology_patches(patches: Vec<KernelTopologyPatch>) -> Result<KernelTopologyPatch> {

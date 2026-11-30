@@ -13,6 +13,11 @@ fn topology(faces: Vec<u64>, edges: &[(u64, [u64; 2])]) -> ShellTopology {
         }
     }
     ShellTopology {
+        metric: super::super::ShellMetric {
+            space: monstertruck_io::step::load::StepModelSpace::AUTHORED,
+            tolerance_mm: monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+        },
+        geometry: HashMap::new(),
         faces,
         face_edges,
         edge_faces,

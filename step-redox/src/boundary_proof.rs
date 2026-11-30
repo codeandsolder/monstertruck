@@ -393,6 +393,7 @@ pub(crate) fn compare_diagnostics(
 }
 
 #[must_use = "The boundary diagnostic is returned for inspection of analytic recovery quality."]
+#[cfg(test)]
 pub(crate) fn analytic_boundary_diagnostic(
     solid_id: u64,
     entities: &[EntityInstance],
