@@ -18,20 +18,20 @@ fn difference(a: P, b: P) -> V {
 fn det(a: V, b: V) -> Interval { a[0].mul(b[1]).sub(a[1].mul(b[0])) }
 
 fn center_error(points: &[P], heights: &[f64], center: usize, tri: [usize; 3]) -> Option<f64> {
-    let [a, b, c] = tri.map(|i| points[i]);
-    let p = points[center];
-    let u = difference(b, a);
-    let v = difference(c, a);
-    let w = difference(p, a);
-    let determinant = det(u, v);
+    let [origin, second, third] = tri.map(|i| points[i]);
+    let center_point = points[center];
+    let edge_ab = difference(second, origin);
+    let edge_ac = difference(third, origin);
+    let offset = difference(center_point, origin);
+    let determinant = det(edge_ab, edge_ac);
     let unit = Interval::range(0.0, 1.0);
-    let s = det(w, v).div(determinant)?.intersection(unit)?;
-    let t = det(u, w).div(determinant)?.intersection(unit)?;
+    let weight_b = det(offset, edge_ac).div(determinant)?.intersection(unit)?;
+    let weight_c = det(edge_ab, offset).div(determinant)?.intersection(unit)?;
     let [ha, hb, hc] = tri.map(|i| Interval::point(heights[i]));
     let delta = ha
         .sub(Interval::point(heights[center]))
-        .add(hb.sub(ha).mul(s))
-        .add(hc.sub(ha).mul(t));
+        .add(hb.sub(ha).mul(weight_b))
+        .add(hc.sub(ha).mul(weight_c));
     delta.finite().then_some(delta.magnitude())
 }
 
@@ -44,13 +44,13 @@ fn crossing_error(
     left: [usize; 2],
     right: [usize; 2],
 ) -> Option<f64> {
-    let [a, b] = left.map(|i| points[i]);
-    let [c, d] = right.map(|i| points[i]);
+    let [left_start, left_end] = left.map(|i| points[i]);
+    let [right_start, right_end] = right.map(|i| points[i]);
     let [ac, ad, ca, cb] = [
-        planar::turn(a, b, c),
-        planar::turn(a, b, d),
-        planar::turn(c, d, a),
-        planar::turn(c, d, b),
+        planar::turn(left_start, left_end, right_start),
+        planar::turn(left_start, left_end, right_end),
+        planar::turn(right_start, right_end, left_start),
+        planar::turn(right_start, right_end, left_end),
     ];
     if ![ac, ad, ca, cb].into_iter().all(f64::is_finite) {
         return None;
@@ -59,16 +59,23 @@ fn crossing_error(
     if !opposite(ac, ad) || !opposite(ca, cb) {
         return Some(0.0);
     }
-    let u = difference(b, a);
-    let v = difference(d, c);
-    let w = difference(c, a);
-    let denominator = det(u, v);
+    let left_vector = difference(left_end, left_start);
+    let right_vector = difference(right_end, right_start);
+    let offset = difference(right_start, left_start);
+    let denominator = det(left_vector, right_vector);
     let unit = Interval::range(0.0, 1.0);
-    let t = det(w, v).div(denominator)?.intersection(unit)?;
-    let s = det(w, u).div(denominator)?.intersection(unit)?;
+    let left_parameter = det(offset, right_vector)
+        .div(denominator)?
+        .intersection(unit)?;
+    let right_parameter = det(offset, left_vector)
+        .div(denominator)?
+        .intersection(unit)?;
     let [ha, hb] = left.map(|i| Interval::point(heights[i]));
     let [hc, hd] = right.map(|i| Interval::point(heights[i]));
-    let delta = ha.sub(hc).add(hb.sub(ha).mul(t)).sub(hd.sub(hc).mul(s));
+    let delta = ha
+        .sub(hc)
+        .add(hb.sub(ha).mul(left_parameter))
+        .sub(hd.sub(hc).mul(right_parameter));
     delta.finite().then_some(delta.magnitude())
 }
 
@@ -84,7 +91,7 @@ fn contains_center(points: &[P], center: usize, tri: [usize; 3]) -> Option<bool>
     Some(inside)
 }
 
-fn boundary_edge(a: usize, b: usize, count: usize) -> bool {
+const fn boundary_edge(a: usize, b: usize, count: usize) -> bool {
     (a + 1) % count == b || (b + 1) % count == a
 }
 
