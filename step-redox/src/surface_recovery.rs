@@ -1,6 +1,6 @@
 #[cfg(feature = "cad-kernel-monstertruck")]
 mod precision_rechart;
-use crate::math3::{cross, distance, dot, norm, normalize as normalize3, scale, sub};
+use crate::math3::{cross, distance, dot, norm, normalize as normalize3, sub};
 use crate::step_entities::{
     cartesian_point, entity_ref, finite_numeric_list as numeric_parameter_list,
     integer_value as integer, number, push_simple,
@@ -8,7 +8,10 @@ use crate::step_entities::{
 use crate::step_graph::{
     build_index, entity_id, entity_ref_value, simple_record, visit_entity_refs,
 };
-use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
+use monstertruck_geometry::analytic_affine_sweep::{
+    affine_sweep_coordinates, certify_affine_sweep,
+};
 #[cfg(feature = "cad-kernel-monstertruck")]
 pub use precision_rechart::{
     SourceCapPrecisionPatch, SourceCapRechartManifest, SourceCapRechartProposal,
@@ -17,10 +20,9 @@ pub use precision_rechart::{
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter, Record, SubSuperRecord};
 
-// Geometry below 10 nm is exporter noise for the ECAD/display corpus.  Do not
-// let sub-1e-5 mm differences prevent semantic recovery; parameter/weight
-// checks remain stricter where they affect the actual STEP parameterization.
-const GEOMETRY_TOLERANCE: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.surface_geometry_mm;
+// Use the original source's physical precision for recovery. Parameter
+// identity remains a separate requirement for changing an authored chart.
+const GEOMETRY_TOLERANCE: f64 = NATIVE_STEP_RECOVERY_MM;
 const PARAMETER_TOLERANCE: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.surface_parameter;
 
 #[derive(Debug, Default, Clone)]
@@ -29,17 +31,6 @@ pub struct VExtrusionStats {
     pub rational_surfaces_recovered: usize,
     pub profile_curves_created: usize,
     pub orphan_points_removed: usize,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct VExtrusionEvidence {
-    pub surface_id: u64,
-    pub degree: usize,
-    pub control_points_mm: Vec<[f64; 3]>,
-    pub knots: Vec<f64>,
-    pub weights: Option<Vec<f64>>,
-    pub extrusion_mm: [f64; 3],
-    pub max_residual_mm: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,7 +70,6 @@ struct Candidate {
     u_knots: Parameter,
     knot_spec: Parameter,
     extrusion: [f64; 3],
-    max_residual_mm: f64,
     old_points: Vec<u64>,
 }
 
@@ -138,7 +128,7 @@ pub fn recover_v_extrusion_surfaces(entities: &mut Vec<EntityInstance>) -> VExtr
 
     for candidate in candidates {
         let length = norm(candidate.extrusion);
-        if !length.is_finite() || length <= GEOMETRY_TOLERANCE {
+        if !length.is_finite() || length <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm {
             continue;
         }
         let direction = [
@@ -421,7 +411,7 @@ fn detect_v_extrusion(
         };
         Some((point, weight))
     };
-    let (extrusion, max_residual_mm) = certify_affine_sweep(
+    let (extrusion, _) = certify_affine_sweep(
         surface.control_points.len(),
         &coordinates,
         pole,
@@ -446,7 +436,6 @@ fn detect_v_extrusion(
         u_knots: surface.u_knots.clone(),
         knot_spec: surface.knot_spec.clone(),
         extrusion,
-        max_residual_mm,
         old_points,
     })
 }
@@ -619,50 +608,65 @@ pub fn analyze_toroidal_surface(
         major_radius_mm: chart.major_radius,
         minor_radius_mm: chart.minor_radius,
         chart_outward: chart.outward,
+        max_residual_mm: chart.max_deviation_mm,
     })
 }
 
-pub fn analyze_v_extrusion_surface(
+/// Recognize the affine carrier without rewriting its authored UV chart.
+pub fn analyze_affine_extrusion_surface(
     surface_id: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
-    geometry_tolerance_mm: f64,
-) -> Option<VExtrusionEvidence> {
+    tolerance_mm: f64,
+) -> Option<crate::brep::SplineExtrusionSupport> {
+    use monstertruck_geometry::prelude::*;
     let parsed = parse_surface(surface_id, entities, index)?;
-    let candidate =
-        detect_v_extrusion(surface_id, &parsed, entities, index, geometry_tolerance_mm)?;
-    let control_points_mm = candidate
-        .profile_points
-        .iter()
-        .map(|&id| cartesian_point(id, entities, index))
-        .collect::<Option<Vec<_>>>()?;
-    let multiplicities = integer_parameter_list(&candidate.u_multiplicities)?;
-    let knot_values = numeric_parameter_list(&candidate.u_knots)?;
-    let knots = normalized_expanded_knots(
-        candidate.u_degree,
-        control_points_mm.len(),
-        &multiplicities,
-        &knot_values,
+    let rows = parsed.control_points.len();
+    let columns = parsed.control_points.first()?.len();
+    let u_knots = normalized_expanded_knots(
+        parsed.u_degree,
+        rows,
+        &integer_parameter_list(&parsed.u_multiplicities)?,
+        &numeric_parameter_list(&parsed.u_knots)?,
     )?;
-    let weights = match candidate.profile_weights.as_ref() {
-        Some(items) => Some(
-            items
-                .iter()
-                .map(|item| number(item).filter(|value| value.is_finite() && *value > 0.0))
-                .collect::<Option<Vec<_>>>()?,
+    let v_knots = normalized_expanded_knots(
+        parsed.v_degree,
+        columns,
+        &integer_parameter_list(&parsed.v_multiplicities)?,
+        &numeric_parameter_list(&parsed.v_knots)?,
+    )?;
+    let controls = parsed
+        .control_points
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            row.iter()
+                .enumerate()
+                .map(|(j, &id)| {
+                    let [x, y, z] = cartesian_point(id, entities, index)?;
+                    let weight = match &parsed.weights {
+                        Some(weights) => number(&weights[i][j])?,
+                        None => 1.0,
+                    };
+                    (weight.is_finite() && weight > 0.0).then_some(Vector4::new(
+                        x * weight,
+                        y * weight,
+                        z * weight,
+                        weight,
+                    ))
+                })
+                .collect::<Option<Vec<_>>>()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let net = BsplineSurface::new(
+        (
+            KnotVector::try_from(u_knots).ok()?,
+            KnotVector::try_from(v_knots).ok()?,
         ),
-        None => None,
-    };
-
-    Some(VExtrusionEvidence {
-        surface_id,
-        degree: candidate.u_degree,
-        control_points_mm,
-        knots,
-        weights,
-        extrusion_mm: candidate.extrusion,
-        max_residual_mm: candidate.max_residual_mm,
-    })
+        controls,
+    )
+    .ok()?;
+    crate::brep::SplineExtrusionSupport::from_affine_net(&net, tolerance_mm)
 }
 
 /// Return both actual boundary control polygons of a linear tensor-product
@@ -775,6 +779,16 @@ fn normalized_expanded_knots(
     multiplicities: &[usize],
     knot_values: &[f64],
 ) -> Option<Vec<f64>> {
+    expanded_knots(degree, control_points, multiplicities, knot_values, degree)
+}
+
+fn expanded_knots(
+    degree: usize,
+    control_points: usize,
+    multiplicities: &[usize],
+    knot_values: &[f64],
+    max_interior_multiplicity: usize,
+) -> Option<Vec<f64>> {
     let order = degree.checked_add(1)?;
     let expected_knots = control_points.checked_add(order)?;
     let total_multiplicity = multiplicities
@@ -789,7 +803,7 @@ fn normalized_expanded_knots(
         || total_multiplicity != expected_knots
         || multiplicities[1..multiplicities.len() - 1]
             .iter()
-            .any(|&multiplicity| multiplicity > degree)
+            .any(|&multiplicity| multiplicity > max_interior_multiplicity)
         || knot_values.windows(2).any(|pair| pair[0] >= pair[1])
     {
         return None;
@@ -970,102 +984,19 @@ fn unit_affine_v_coordinates(surface: &ParsedSurface, columns: usize) -> Option<
     if start.abs() > PARAMETER_TOLERANCE || (end - 1.0).abs() > PARAMETER_TOLERANCE {
         return None;
     }
-    let expanded = normalized_expanded_knots(surface.v_degree, columns, &multiplicities, &knots)?;
+    let expanded = expanded_knots(
+        surface.v_degree,
+        columns,
+        &multiplicities,
+        &knots,
+        surface.v_degree.checked_add(1)?,
+    )?;
     Some(
         affine_sweep_coordinates(surface.v_degree, columns, &expanded)?
             .into_iter()
             .map(|coordinate| coordinate.mul_add(end - start, start))
             .collect(),
     )
-}
-
-/// The normalized Greville abscissae are the coefficients of the affine
-/// sweep parameter on a clamped, nondegenerate knot vector. No evaluation
-/// or tessellation of the represented surface is needed.
-pub fn affine_sweep_coordinates(degree: usize, count: usize, knots: &[f64]) -> Option<Vec<f64>> {
-    let order = degree.checked_add(1)?;
-    if degree == 0
-        || count < order
-        || knots.len() != count.checked_add(order)?
-        || knots.iter().any(|knot| !knot.is_finite())
-        || knots.windows(2).any(|pair| pair[0] > pair[1])
-    {
-        return None;
-    }
-    let start = knots[0];
-    let end = knots[count];
-    let span = end - start;
-    if !span.is_finite()
-        || span <= 0.0
-        || knots[..order]
-            .iter()
-            .any(|knot| knot.to_bits() != start.to_bits())
-        || knots[count..]
-            .iter()
-            .any(|knot| knot.to_bits() != end.to_bits())
-        || knots[order..count]
-            .iter()
-            .any(|knot| *knot <= start || *knot >= end)
-        || knots[order..count]
-            .windows(order)
-            .any(|run| run[0].to_bits() == run[degree].to_bits())
-    {
-        return None;
-    }
-    let degree_f64 = f64::from(u32::try_from(degree).ok()?);
-    Some(
-        (0..count)
-            .map(|i| {
-                knots[i + 1..=i + degree]
-                    .iter()
-                    .map(|knot| (knot - start) / span)
-                    .sum::<f64>()
-                    / degree_f64
-            })
-            .collect(),
-    )
-}
-
-/// Certify the complete affine sweep control net for both parsed STEP and
-/// imported native surfaces. Positive weights constant along the sweep
-/// cancel its basis in the rational denominator. By partition of unity,
-/// the largest Euclidean control residual bounds the entire surface error.
-pub fn certify_affine_sweep(
-    rows: usize,
-    coordinates: &[f64],
-    pole: impl Fn(usize, usize) -> Option<([f64; 3], f64)>,
-    tolerance: f64,
-) -> Option<([f64; 3], f64)> {
-    if rows < 2 || coordinates.len() < 2 || !tolerance.is_finite() || tolerance < 0.0 {
-        return None;
-    }
-    let last = coordinates.len() - 1;
-    let (first_point, _) = pole(0, 0)?;
-    let (last_point, _) = pole(0, last)?;
-    let extrusion = sub(last_point, first_point);
-    let length = norm(extrusion);
-    if !length.is_finite() || length <= tolerance {
-        return None;
-    }
-    let mut max_residual = 0.0_f64;
-    for row in 0..rows {
-        let (origin, weight) = pole(row, 0)?;
-        if !weight.is_finite() || weight <= 0.0 {
-            return None;
-        }
-        for (column, &coordinate) in coordinates.iter().enumerate() {
-            let (point, current_weight) = pole(row, column)?;
-            if current_weight.to_bits() != weight.to_bits() {
-                return None;
-            }
-            let residual = distance(sub(point, origin), scale(extrusion, coordinate));
-            if !residual.is_finite() || residual > tolerance {
-                return None;
-            }
-            max_residual = max_residual.max(residual);
-        }
-    }
-    Some((extrusion, max_residual))
 }
 
 fn normalize(vector: [f64; 3]) -> Option<[f64; 3]> { normalize3(vector, 0.0) }

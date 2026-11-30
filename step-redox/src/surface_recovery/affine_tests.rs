@@ -66,11 +66,12 @@ fn recovers_degree_elevated_and_nonuniform_multispan_affine_extrusions() -> anyh
         ] {
             let mut entities = fixture(degree, coordinates, multiplicities, knots, rational)?;
             let index = build_index(&entities);
-            let evidence = analyze_v_extrusion_surface(100, &entities, &index, 1.0e-7)
+            let evidence = analyze_affine_extrusion_surface(100, &entities, &index, 1.0e-7)
                 .ok_or_else(|| anyhow::anyhow!("affine extrusion not recognized"))?;
             assert!(distance(evidence.extrusion_mm, [0.0, 2.0, 0.0]) < 1.0e-12);
             assert!(evidence.max_residual_mm < 1.0e-12);
-            let SurfaceSupport::SplineExtrusion(support) = surface_support(100, &entities, &index)
+            let SurfaceSupport::SplineExtrusion(support) =
+                surface_support(100, &entities, &index, NATIVE_STEP_RECOVERY_MM)
             else {
                 anyhow::bail!("native B-rep classifier did not consume the affine evidence");
             };
@@ -107,7 +108,12 @@ fn refuses_nonaffine_interior_even_when_boundary_profiles_agree() -> anyhow::Res
 
 #[test]
 fn refuses_discontinuous_and_unsafe_rational_control_nets() -> anyhow::Result<()> {
-    let mut discontinuous = fixture(1, &[0.0, 0.5, 0.5, 1.0], "(2,2,2)", "(0.,0.5,1.)", false)?;
+    let mut continuous_split = fixture(1, &[0.0, 0.5, 0.5, 1.0], "(2,2,2)", "(0.,0.5,1.)", false)?;
+    assert_eq!(
+        recover_v_extrusion_surfaces(&mut continuous_split).surfaces_recovered,
+        1
+    );
+    let mut discontinuous = fixture(1, &[0.0, 0.5, 0.5001, 1.0], "(2,2,2)", "(0.,0.5,1.)", false)?;
     assert_eq!(
         recover_v_extrusion_surfaces(&mut discontinuous).surfaces_recovered,
         0

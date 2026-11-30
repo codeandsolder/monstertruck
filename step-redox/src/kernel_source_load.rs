@@ -308,7 +308,6 @@ mod monstertruck_adapter {
     use crate::reduced_brep::{ReducedFace, ReducedSolid};
     use crate::step_document::StepSection;
     use crate::step_graph;
-    use crate::surface_recovery::{affine_sweep_coordinates, certify_affine_sweep};
     use anyhow::{Context, Result};
     use monstertruck_geometry::analytic_carrier::{AnalyticCarrier, AnalyticSupport};
     use monstertruck_geometry::analytic_line_segment::{
@@ -649,7 +648,7 @@ mod monstertruck_adapter {
     /// A positive-weight B-spline lies exactly in a plane when every one of
     /// its Euclidean control points lies in that plane. Preserve the U x V
     /// normal rather than canonicalizing away the native chart orientation.
-    fn native_planar_net(net: &BsplineSurface<Vector4>) -> Option<PlaneSupport> {
+    fn native_planar_net(net: &BsplineSurface<Vector4>, tolerance_mm: f64) -> Option<PlaneSupport> {
         let rows = net.control_points();
         let first = rows.first()?;
         let origin = native_net_point(*first.first()?)?;
@@ -671,7 +670,7 @@ mod monstertruck_adapter {
         for pole in rows.iter().flatten() {
             let point = native_net_point(*pole)?;
             let residual = (point - origin).dot(normal).abs();
-            if !residual.is_finite() || residual > 1.0e-7 {
+            if !residual.is_finite() || residual > tolerance_mm {
                 return None;
             }
             max_residual_mm = max_residual_mm.max(residual);
@@ -680,97 +679,6 @@ mod monstertruck_adapter {
             origin_mm: [origin.x, origin.y, origin.z],
             normal: [normal.x, normal.y, normal.z],
             max_residual_mm,
-        })
-    }
-
-    /// Recognize affine spline sweeps along either native parameter axis.
-    /// A transposed carrier view reverses the sweep direction to retain the
-    /// original U x V face orientation, without editing any source trims.
-    fn native_spline_extrusion(net: &BsplineSurface<Vector4>) -> Option<SplineExtrusionSupport> {
-        let control = net.control_points();
-        let rows = control.len();
-        let columns = control.first()?.len();
-        if control.iter().any(|row| row.len() != columns) {
-            return None;
-        }
-        [false, true].into_iter().find_map(|swapped| {
-            let (
-                profile_degree,
-                profile_knots,
-                profile_count,
-                sweep_degree,
-                sweep_knots,
-                sweep_count,
-            ) = if swapped {
-                (
-                    net.vdegree(),
-                    net.knot_vector_v(),
-                    columns,
-                    net.udegree(),
-                    net.knot_vector_u(),
-                    rows,
-                )
-            } else {
-                (
-                    net.udegree(),
-                    net.knot_vector_u(),
-                    rows,
-                    net.vdegree(),
-                    net.knot_vector_v(),
-                    columns,
-                )
-            };
-            let sweep_knots = sweep_knots.iter().copied().collect::<Vec<_>>();
-            let coordinates = affine_sweep_coordinates(sweep_degree, sweep_count, &sweep_knots)?;
-            let profile_knots = profile_knots.iter().copied().collect::<Vec<_>>();
-            if profile_degree == 0
-                || profile_degree >= profile_count
-                || profile_knots.len()
-                    != profile_count.checked_add(profile_degree)?.checked_add(1)?
-                || profile_knots.iter().any(|knot| !knot.is_finite())
-                || profile_knots.windows(2).any(|pair| pair[0] > pair[1])
-                || profile_knots[profile_degree] >= profile_knots[profile_count]
-            {
-                return None;
-            }
-            let raw_pole = |row: usize, column: usize| {
-                if swapped {
-                    control[column][row]
-                } else {
-                    control[row][column]
-                }
-            };
-            let pole = |row, column| {
-                let raw = raw_pole(row, column);
-                let point = native_net_point(raw)?;
-                Some(([point.x, point.y, point.z], raw.w))
-            };
-            let (mut extrusion_mm, max_residual_mm) =
-                certify_affine_sweep(profile_count, &coordinates, pole, 1.0e-7)?;
-            let profile_column = if swapped { sweep_count - 1 } else { 0 };
-            if swapped {
-                extrusion_mm = extrusion_mm.map(|component| -component);
-            }
-            let (control_points_mm, profile_weights): (Vec<_>, Vec<_>) = (0..profile_count)
-                .map(|row| pole(row, profile_column))
-                .collect::<Option<Vec<_>>>()?
-                .into_iter()
-                .unzip();
-            let normalized_weights = native_spline_weights(&profile_weights)?;
-            let weights = normalized_weights
-                .iter()
-                .any(|weight| weight.to_bits() != 1.0_f64.to_bits())
-                .then_some(normalized_weights);
-            Some(SplineExtrusionSupport {
-                profile: brep::BSplineSupport {
-                    degree: profile_degree,
-                    control_points_mm,
-                    knots: profile_knots,
-                    weights,
-                },
-                extrusion_mm,
-                max_residual_mm,
-            })
         })
     }
 
@@ -816,7 +724,7 @@ mod monstertruck_adapter {
 
     /// Convert full checked analytic carriers from the edited native B-rep.
     /// Unknown geometry stays unknown, with no fitted or sampled replacement.
-    fn native_surface_support(surface: &Surface, id: u64) -> SurfaceSupport {
+    fn native_surface_support(surface: &Surface, id: u64, tolerance_mm: f64) -> SurfaceSupport {
         if let Some(support) = native_exact_sweep_surface(surface) {
             return support;
         }
@@ -882,20 +790,25 @@ mod monstertruck_adapter {
                 major_radius_mm: major_radius,
                 minor_radius_mm: minor_radius,
                 chart_outward: certificate.is_some_and(AnalyticCarrier::positive_orientation),
+                max_residual_mm: 0.0,
             }),
             None => {
                 let Some(net) = surface.try_into_homogeneous_bspline_surface() else {
                     return SurfaceSupport::Other { entity_id: id };
                 };
-                if let Some(plane) = native_planar_net(&net) {
+                let extrusion = SplineExtrusionSupport::from_affine_net(&net, tolerance_mm);
+                if let Some(plane) = native_planar_net(&net, tolerance_mm)
+                    && extrusion.as_ref().is_none_or(|strip| {
+                        plane.max_residual_mm <= strip.max_residual_mm + KERNEL_EPSILON
+                    })
+                {
                     return SurfaceSupport::Plane(plane);
                 }
                 if surface.homogeneous_net_covers_domain()
                     && let Some(chart) =
                         monstertruck_geometry::analytic_torus_tensor::certified_toroidal_tensor(
                             &net,
-                            monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES
-                                .source_feature_incidence_mm,
+                            tolerance_mm,
                         )
                 {
                     return SurfaceSupport::Torus(TorusSupport {
@@ -905,9 +818,10 @@ mod monstertruck_adapter {
                         major_radius_mm: chart.major_radius,
                         minor_radius_mm: chart.minor_radius,
                         chart_outward: chart.outward,
+                        max_residual_mm: chart.max_deviation_mm,
                     });
                 }
-                native_spline_extrusion(&net).map_or(
+                extrusion.map_or(
                     SurfaceSupport::Other { entity_id: id },
                     SurfaceSupport::SplineExtrusion,
                 )
@@ -995,6 +909,7 @@ mod monstertruck_adapter {
     /// downstream consumer explicitly requests a STEP snapshot.
     pub struct MonstertruckEditedSource {
         source: SourceEntity,
+        recovery_tolerance_mm: f64,
         imported: StepSolidImport<StepCompressedTrimmedSolid>,
         source_topology: KernelTopologyProvenance,
     }
@@ -1079,6 +994,11 @@ mod monstertruck_adapter {
             let source_topology = map_topology_provenance(&imported.provenance, section_source)?;
             let mut edited = MonstertruckEditedSource {
                 source,
+                recovery_tolerance_mm: crate::source_accuracy::source_recovery_tolerance_mm(
+                    source.id,
+                    &section.entities,
+                    &index,
+                ),
                 imported,
                 source_topology,
             };
@@ -1145,7 +1065,11 @@ mod monstertruck_adapter {
                     .context("missing face StableIds")?;
                 for (face, stable_id) in shell.faces.iter().zip(face_ids) {
                     let face_id = stable_id.raw();
-                    let surface = native_surface_support(&face.surface, face_id);
+                    let surface = native_surface_support(
+                        &face.surface,
+                        face_id,
+                        edited.recovery_tolerance_mm,
+                    );
                     let loops = face
                         .boundaries
                         .iter()
@@ -1205,7 +1129,11 @@ mod monstertruck_adapter {
                     });
                 }
             }
-            Ok(ReducedSolid::from_native_faces(edited.source.id, faces))
+            Ok(ReducedSolid::from_native_faces(
+                edited.source.id,
+                faces,
+                edited.recovery_tolerance_mm,
+            ))
         }
 
         fn inspect_edited_source(
@@ -1759,7 +1687,11 @@ mod monstertruck_adapter {
             let circle_wall = Surface::Sweep(SweepSurface::ExtrusionSurface(
                 StepExtrusionSurface::by_extrusion(circle, Vector3::new(0.0, 0.0, 4.0)),
             ));
-            let SurfaceSupport::Cylinder(cylinder) = native_surface_support(&circle_wall, 1) else {
+            let SurfaceSupport::Cylinder(cylinder) = native_surface_support(
+                &circle_wall,
+                1,
+                monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+            ) else {
                 anyhow::bail!("native radius-three circular sweep did not become a cylinder");
             };
             assert!((cylinder.radius_mm - 3.0).abs() < 1.0e-12);
@@ -1772,7 +1704,11 @@ mod monstertruck_adapter {
                 ),
             ));
             assert!(matches!(
-                native_surface_support(&plane_wall, 2),
+                native_surface_support(
+                    &plane_wall,
+                    2,
+                    monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+                ),
                 SurfaceSupport::Plane(_)
             ));
 
@@ -1789,9 +1725,11 @@ mod monstertruck_adapter {
                     .map(|point| vec![*point, *point + Vector3::new(0.0, 0.0, 4.0)])
                     .collect(),
             )?;
-            let SurfaceSupport::SplineExtrusion(polynomial) =
-                native_surface_support(&Surface::Bspline(polynomial_net), 3)
-            else {
+            let SurfaceSupport::SplineExtrusion(polynomial) = native_surface_support(
+                &Surface::Bspline(polynomial_net),
+                3,
+                monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+            ) else {
                 anyhow::bail!("polynomial native net did not supply spline extrusion support");
             };
             assert_eq!(polynomial.profile.degree, 2);
@@ -1820,9 +1758,11 @@ mod monstertruck_adapter {
                     })
                     .collect(),
             )?;
-            let SurfaceSupport::SplineExtrusion(rational) =
-                native_surface_support(&Surface::Nurbs(NurbsSurface::new(rational_net)), 4)
-            else {
+            let SurfaceSupport::SplineExtrusion(rational) = native_surface_support(
+                &Surface::Nurbs(NurbsSurface::new(rational_net)),
+                4,
+                monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+            ) else {
                 anyhow::bail!("rational native net did not supply spline extrusion support");
             };
             assert_eq!(rational.profile.weights, Some(vec![1.0, 0.75, 1.0]));

@@ -1,4 +1,8 @@
 use super::*;
+use monstertruck_geometry::{
+    analytic_curve_incidence::{CircularArcFrame, certify_circular_arc_coverage},
+    prelude::{BoundedCurve, Point3, Vector3},
+};
 
 #[test]
 fn degree_elevated_rational_circle_is_certified_on_the_entire_domain() {
@@ -18,24 +22,36 @@ fn degree_elevated_rational_circle_is_certified_on_the_entire_domain() {
         weights: Some(vec![1.0, q, q, 1.0]),
     };
     let certify = |spline: &BSplineSupport| {
-        certify_rational_bspline_circle(spline, [0.0; 3], [0.0, 0.0, 1.0], 1.0, 1.0e-7)
+        let curve = spline.rational_curve()?;
+        let frame = CircularArcFrame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::unit_z(),
+            1.0,
+            curve.front(),
+            TEST_BOUNDARY_TOL_MM,
+        )?;
+        certify_circular_arc_coverage(&curve, frame)
     };
-    assert_eq!(certify(&profile), Some(true));
+    assert!(certify(&profile).is_some());
     let surface = SplineExtrusionSupport {
         profile: profile.clone(),
         extrusion_mm: [0.0, 0.0, 2.0],
         max_residual_mm: 0.0,
     };
     assert!(matches!(
-        spline_extrusion_cylinder_key(&surface, true, &mut CellWitnesses::default()),
+        spline_extrusion_cylinder_key(
+            &surface,
+            true,
+            &mut BoundaryProofContext::new(TEST_BOUNDARY_TOL_MM)
+        ),
         Some(OrientedSupportKey::Cylinder {
             radial_outward: true,
             ..
         })
     ));
     profile.control_points_mm[1][2] = 0.001;
-    assert_eq!(certify(&profile), Some(false));
+    assert!(certify(&profile).is_none());
     profile.control_points_mm[1][2] = 0.0;
     profile.control_points_mm[1][0] += 0.001;
-    assert_eq!(certify(&profile), Some(false));
+    assert!(certify(&profile).is_none());
 }

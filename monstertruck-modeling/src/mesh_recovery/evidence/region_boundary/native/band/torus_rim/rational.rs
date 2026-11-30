@@ -6,9 +6,10 @@
 //! No tensor-circle assumption is made for a general section spline.
 mod cap;
 mod controls;
+mod halfspace;
+pub(in super::super::super) use halfspace::{curve_inside_halfspace, point_inside_halfspace};
 mod holes;
 pub(in super::super) use holes::hole_bounds;
-mod interval;
 mod paired;
 mod rim;
 mod simplicity;
@@ -17,9 +18,9 @@ mod tests;
 
 use super::{BandContext, Ring, signed_delta};
 use crate::mesh_recovery::SurfaceCarrier;
+use crate::mesh_recovery::interval::{Interval, angle};
 use crate::{Edge, InnerSpace, ParametricCurve, Point3, Vector3};
 use controls::{Control, Controls};
-use interval::{Interval, angle};
 use monstertruck_geometry::prelude::TryIntoHomogeneousBsplineCurve;
 use std::f64::consts::{PI, TAU};
 

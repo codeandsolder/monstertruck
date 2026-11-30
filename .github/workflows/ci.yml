@@ -61,7 +61,7 @@ jobs:
       rustflags: "-D warnings -C target-cpu=x86-64-v2"
       command: cargo test --locked --workspace --lib
   readme:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@5b72e3865937d6e85e9ea485af9d04ec83343c5f # main

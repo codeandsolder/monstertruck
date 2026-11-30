@@ -28,9 +28,11 @@ fn native_classifier_recovers_both_axes_and_nonunit_affine_spline_charts() -> Re
             )
         };
         let net = BsplineSurface::new(knots, control)?;
-        let SurfaceSupport::SplineExtrusion(evidence) =
-            native_surface_support(&Surface::Nurbs(NurbsSurface::new(net)), 1)
-        else {
+        let SurfaceSupport::SplineExtrusion(evidence) = native_surface_support(
+            &Surface::Nurbs(NurbsSurface::new(net)),
+            1,
+            monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+        ) else {
             anyhow::bail!("native affine spline wall was not recognized");
         };
         let sign = if swapped { -1.0 } else { 1.0 };

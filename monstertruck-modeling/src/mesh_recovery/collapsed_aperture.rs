@@ -5,15 +5,16 @@
 
 use super::{
     AnalyticRecoveryError, EdgeIncidence, MeshRecoveryError, NativeComponentReport,
-    NativeMeshRecovery, NativeRecoveryOptions, input_polygon_from_ids, partition_recovery_mesh,
-    recover_native_mesh, signed_polygon_volume, source_edge_incidence, welded_source_polygons,
+    NativeMeshRecovery, NativeRecoveryOptions, candidate_mesh::assemble, input_polygon_from_ids,
+    partition_recovery_mesh, recover_native_mesh, signed_polygon_volume, source_edge_incidence,
+    welded_source_polygons,
 };
 use crate::{InnerSpace, KERNEL_EPSILON, Point3, Vector3};
-use monstertruck_mesh::{Faces, PolygonMesh, StandardAttributes};
-use rustc_hash::{FxHashMap, FxHashSet};
+use monstertruck_mesh::PolygonMesh;
+use rustc_hash::FxHashSet;
 use std::collections::{BTreeMap, BTreeSet};
 
-mod planar;
+use super::planar_triangulation as planar;
 mod prism;
 
 /// Provenance of each polygon in a proposed aperture reconstruction.
@@ -82,26 +83,7 @@ impl CollapsedApertureCandidate {
         &self,
         options: &NativeRecoveryOptions,
     ) -> Result<NativeRecoveryOptions, AnalyticRecoveryError> {
-        let analytic = options.analytic_policy()?;
-        let original = analytic
-            .source_chord_budget
-            .ok_or(AnalyticRecoveryError::InvalidOptions)?;
-        let repair = self.evidence.deviation_upper_bound;
-        let remaining = (original - repair).next_down();
-        if remaining <= 0.0 {
-            return Err(AnalyticRecoveryError::InvalidOptions);
-        }
-        let mut policy = options.clone();
-        policy.analytic = analytic;
-        policy.analytic.source_chord_budget = Some(remaining);
-        if let Some(hybrid) = &mut policy.hybrid {
-            if hybrid.budget.vertex < repair {
-                return Err(AnalyticRecoveryError::InvalidOptions);
-            }
-            hybrid.budget.chord = remaining;
-            hybrid.budget.vertex = (hybrid.budget.vertex - repair).next_down().max(0.0);
-        }
-        Ok(policy)
+        options.reserve_repair_allowance(self.evidence.deviation_upper_bound)
     }
 
     /// Recover this explicit alternative while reserving the local repair
@@ -645,44 +627,6 @@ impl Source {
         }
         Some(faces)
     }
-}
-
-fn assemble(
-    positions: &[Point3],
-    mut faces: Vec<(Vec<usize>, AperturePolygonOrigin)>,
-) -> (PolygonMesh, Vec<AperturePolygonOrigin>) {
-    // Faces stores triangles, quads and general polygons separately. Match
-    // that order explicitly before collecting provenance.
-    faces.sort_by_key(|(p, _)| p.len().min(5));
-    let members = faces
-        .iter()
-        .flat_map(|(p, _)| p.iter().copied())
-        .collect::<BTreeSet<_>>();
-    let remap = members
-        .iter()
-        .enumerate()
-        .map(|(i, &id)| (id, i))
-        .collect::<FxHashMap<_, _>>();
-    let points = members.iter().map(|&id| positions[id]).collect();
-    let (polygons, origins): (Vec<_>, Vec<_>) = faces
-        .into_iter()
-        .map(|(p, origin)| {
-            (
-                p.into_iter().map(|id| remap[&id]).collect::<Vec<_>>(),
-                origin,
-            )
-        })
-        .unzip();
-    (
-        PolygonMesh::new_unchecked(
-            StandardAttributes {
-                positions: points,
-                ..Default::default()
-            },
-            Faces::from_iter(polygons),
-        ),
-        origins,
-    )
 }
 
 /// Generate aperture-repair hypotheses for certified opposite-oriented contacts.

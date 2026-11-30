@@ -8,6 +8,8 @@ use crate::step_entities::{
 use crate::step_graph::{entity_ref_value, simple_record, simple_record_mut};
 use crate::surface_recovery;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+#[cfg(test)]
+use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter, Record, SubSuperRecord};
@@ -55,6 +57,8 @@ pub struct TorusSupport {
     pub minor_radius_mm: f64,
     /// Whether the authored surface chart has outward radial orientation.
     pub chart_outward: bool,
+    /// Authored chart approximation error, zero for literal toroidal surfaces.
+    pub max_residual_mm: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -109,6 +113,68 @@ pub struct SplineExtrusionSupport {
     pub profile: BSplineSupport,
     pub extrusion_mm: [f64; 3],
     pub max_residual_mm: f64,
+}
+
+impl SplineExtrusionSupport {
+    pub(crate) fn from_affine_net(
+        net: &monstertruck_geometry::prelude::BsplineSurface<
+            monstertruck_geometry::prelude::Vector4,
+        >,
+        tolerance_mm: f64,
+    ) -> Option<Self> {
+        use monstertruck_geometry::prelude::{
+            SurfaceParameterAxis, certify_homogeneous_affine_sweep,
+        };
+        let (carrier, max_residual_mm) = certify_homogeneous_affine_sweep(net, tolerance_mm)?;
+        let swapped = carrier.extrusion_axis == SurfaceParameterAxis::U;
+        let vector = carrier.vector;
+        let translation = if swapped {
+            [vector.x, vector.y, vector.z]
+        } else {
+            [0.0; 3]
+        };
+        let (control_points_mm, profile_weights): (Vec<_>, Vec<_>) = carrier
+            .curve
+            .control_points()
+            .iter()
+            .map(|p| {
+                let point = [
+                    p.x / p.w + translation[0],
+                    p.y / p.w + translation[1],
+                    p.z / p.w + translation[2],
+                ];
+                point.iter().all(|v| v.is_finite()).then_some((point, p.w))
+            })
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .unzip();
+        let normalized_weights = normalize_weights(profile_weights)?;
+        let weights = normalized_weights
+            .iter()
+            .any(|w| w.to_bits() != 1.0_f64.to_bits())
+            .then_some(normalized_weights);
+        let vector = if swapped { -vector } else { vector };
+        let (start, end) = carrier.curve_range;
+        let span = end - start;
+        if !span.is_finite() || span <= 0.0 {
+            return None;
+        }
+        Some(Self {
+            profile: BSplineSupport {
+                degree: carrier.curve.degree(),
+                control_points_mm,
+                knots: carrier
+                    .curve
+                    .knot_vector()
+                    .iter()
+                    .map(|k| (k - start) / span)
+                    .collect(),
+                weights,
+            },
+            extrusion_mm: [vector.x, vector.y, vector.z],
+            max_residual_mm,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -297,6 +363,7 @@ pub fn surface_support(
     surface_id: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    tolerance_mm: f64,
 ) -> SurfaceSupport {
     if let Some(record) = index
         .get(&surface_id)
@@ -402,6 +469,7 @@ pub fn surface_support(
                         major_radius_mm,
                         minor_radius_mm,
                         chart_outward: true,
+                        max_residual_mm: 0.0,
                     })
                 })();
                 if let Some(support) = support {
@@ -427,41 +495,26 @@ pub fn surface_support(
         }
     }
 
-    if let Some(evidence) = surface_recovery::analyze_v_extrusion_surface(
+    if let Some(evidence) = surface_recovery::analyze_affine_extrusion_surface(
         surface_id,
         entities,
         index,
-        DEFAULT_STEP_RECOVERY_TOLERANCES.source_feature_incidence_mm,
+        tolerance_mm,
     ) {
-        return SurfaceSupport::SplineExtrusion(SplineExtrusionSupport {
-            profile: BSplineSupport {
-                degree: evidence.degree,
-                control_points_mm: evidence.control_points_mm,
-                knots: evidence.knots,
-                weights: evidence.weights.and_then(normalize_weights),
-            },
-            extrusion_mm: evidence.extrusion_mm,
-            max_residual_mm: evidence.max_residual_mm,
-        });
+        return SurfaceSupport::SplineExtrusion(evidence);
     }
-    if let Some(evidence) = surface_recovery::analyze_planar_surface(
-        surface_id,
-        entities,
-        index,
-        DEFAULT_STEP_RECOVERY_TOLERANCES.source_feature_incidence_mm,
-    ) {
+    if let Some(evidence) =
+        surface_recovery::analyze_planar_surface(surface_id, entities, index, tolerance_mm)
+    {
         return SurfaceSupport::Plane(PlaneSupport {
             origin_mm: evidence.origin_mm,
             normal: evidence.normal,
             max_residual_mm: evidence.max_residual_mm,
         });
     }
-    if let Some(torus) = surface_recovery::analyze_toroidal_surface(
-        surface_id,
-        entities,
-        index,
-        DEFAULT_STEP_RECOVERY_TOLERANCES.source_feature_incidence_mm,
-    ) {
+    if let Some(torus) =
+        surface_recovery::analyze_toroidal_surface(surface_id, entities, index, tolerance_mm)
+    {
         return SurfaceSupport::Torus(torus);
     }
     SurfaceSupport::Other {
@@ -1167,7 +1220,9 @@ END-ISO-10303-21;
             .map(|(index, entity)| (entity_id(entity), index))
             .collect::<HashMap<_, _>>();
 
-        let SurfaceSupport::Cone(cone) = surface_support(5, entities, &index) else {
+        let SurfaceSupport::Cone(cone) =
+            surface_support(5, entities, &index, NATIVE_STEP_RECOVERY_MM)
+        else {
             anyhow::bail!("expected cone support");
         };
         assert_eq!(cone.reference_origin_mm, [1.0, 2.0, 3.0]);
@@ -1175,20 +1230,26 @@ END-ISO-10303-21;
         assert_eq!(cone.reference_radius_mm, 2.0);
         assert_eq!(cone.semi_angle_rad, 0.25);
 
-        let SurfaceSupport::Sphere(sphere) = surface_support(6, entities, &index) else {
+        let SurfaceSupport::Sphere(sphere) =
+            surface_support(6, entities, &index, NATIVE_STEP_RECOVERY_MM)
+        else {
             anyhow::bail!("expected sphere support");
         };
         assert_eq!(sphere.center_mm, [1.0, 2.0, 3.0]);
         assert_eq!(sphere.radius_mm, 4.0);
 
-        let SurfaceSupport::Torus(torus) = surface_support(7, entities, &index) else {
+        let SurfaceSupport::Torus(torus) =
+            surface_support(7, entities, &index, NATIVE_STEP_RECOVERY_MM)
+        else {
             anyhow::bail!("expected torus support");
         };
         assert_eq!(torus.center_mm, [1.0, 2.0, 3.0]);
         assert_eq!(torus.major_radius_mm, 5.0);
         assert_eq!(torus.minor_radius_mm, 1.0);
 
-        let SurfaceSupport::Revolution(revolution) = surface_support(11, entities, &index) else {
+        let SurfaceSupport::Revolution(revolution) =
+            surface_support(11, entities, &index, NATIVE_STEP_RECOVERY_MM)
+        else {
             anyhow::bail!("expected surface-of-revolution support");
         };
         assert_eq!(revolution.axis_origin_mm, [1.0, 2.0, 3.0]);
@@ -1236,7 +1297,7 @@ END-ISO-10303-21;
             .map(|(index, entity)| (entity_id(entity), index))
             .collect::<HashMap<_, _>>();
         assert!(matches!(
-            surface_support(10, entities, &index),
+            surface_support(10, entities, &index, NATIVE_STEP_RECOVERY_MM,),
             SurfaceSupport::SplineExtrusion(_)
         ));
         Ok(())
@@ -1262,7 +1323,9 @@ END-ISO-10303-21;
             .enumerate()
             .map(|(index, entity)| (entity_id(entity), index))
             .collect::<HashMap<_, _>>();
-        let SurfaceSupport::Plane(plane) = surface_support(10, entities, &index) else {
+        let SurfaceSupport::Plane(plane) =
+            surface_support(10, entities, &index, NATIVE_STEP_RECOVERY_MM)
+        else {
             anyhow::bail!("expected planar fallback");
         };
         assert!((plane.origin_mm[2] - 3.0).abs() <= 1.0e-12);

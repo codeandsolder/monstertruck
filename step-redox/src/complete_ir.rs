@@ -328,6 +328,7 @@ impl ParserPeelJournal {
                 plan.stats.families
             );
         }
+        plan.require_progress()?;
         // Prove that the next projection is actually materializable before
         // committing either topology removals or semantic replay. A failed
         // transaction leaves the journal (and original input) unchanged.
@@ -639,7 +640,6 @@ const WHOLE_SOLID_CANDIDATE_PROVIDERS: [WholeSolidCandidateProvider; 2] = [
     recover_boundary_feature_candidates,
     recover_reduced_brep_candidates,
 ];
-const MAX_LOCAL_REDUCTION_ROUNDS: usize = 32;
 
 /// Build the compact complete semantic IR for a normalized STEP exchange.
 ///
@@ -725,7 +725,7 @@ pub fn recover_complete_ir_with_kernel_bytes<
         .iter()
         .zip(&indexes)
         .map(|(section, index)| {
-            crate::solid_revolutions::source_tolerance_by_representation_item(
+            crate::source_accuracy::source_tolerance_by_representation_item(
                 &section.entities,
                 index,
             )
@@ -755,6 +755,12 @@ pub fn recover_complete_ir_with_kernel_bytes<
     for source in build.recovery.source_solids.clone() {
         let entities = &exchange.data[source.data_section].entities;
         let index = &indexes[source.data_section];
+        let source_accuracy_mm = source_tolerances[source.data_section]
+            .get(&source.id)
+            .copied()
+            .unwrap_or(monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM);
+        let source_kernel = kernel.for_source_recovery(source_accuracy_mm);
+        let kernel = &source_kernel;
         let proof = if export {
             SourceRecovery::new(source.id, entities, index, kernel).or_else(|| {
                 SourceRecovery::reconcile_strip_senses(source.id, entities, index, kernel)
@@ -878,7 +884,7 @@ fn recover_kernel_boundary_feature_fragment<
     let mut edited = None::<K::EditedSource>;
     let mut replay = Vec::<RecoveredBoundaryFeatureFamily>::new();
 
-    for pass in 0..MAX_LOCAL_REDUCTION_ROUNDS {
+    for pass in 0.. {
         let Some(native_pass) =
             prepare_native_boundary_pass(source, &projected_entities, index, provenance, pass)?
         else {
@@ -889,6 +895,7 @@ fn recover_kernel_boundary_feature_fragment<
             plan,
             families,
         } = native_pass;
+        plan.require_progress()?;
         // The native geometry transaction commits first. Then update only
         // shell membership and FACE_BOUND references in the disposable source
         // projection. Its preflight is atomic, and we never clone/reimport a
@@ -922,9 +929,6 @@ fn recover_kernel_boundary_feature_fragment<
             feature.original_source_ids = pass == 0;
             feature
         }));
-        if pass + 1 == MAX_LOCAL_REDUCTION_ROUNDS {
-            bail!("kernel boundary-feature peeling did not reach a fixed point");
-        }
     }
     let Some(edited) = edited else {
         return Ok(None);
@@ -1771,7 +1775,7 @@ fn recover_local_reductions_to_fixed_point(
     mutation_mode: ReducedBrepMutationMode,
 ) -> Result<BTreeMap<u64, CadFragment>> {
     let mut recovered = BTreeMap::new();
-    for _ in 0..MAX_LOCAL_REDUCTION_ROUNDS {
+    loop {
         let view = journal.view(source, index)?;
         if !recover_boundary_feature_pass(journal, view.as_ref(), index, active_targets)? {
             return Ok(recovered);
@@ -1791,7 +1795,6 @@ fn recover_local_reductions_to_fixed_point(
             return Ok(recovered);
         }
     }
-    bail!("local recovery did not reach a fixed point after {MAX_LOCAL_REDUCTION_ROUNDS} rounds")
 }
 
 fn recover_replayed_boundary_hosts(
@@ -1971,7 +1974,7 @@ fn prepare_boundary_feature_reduction(
         .map(|tool| tool.solid_id)
         .collect::<Vec<_>>();
     let tool_index = crate::step_graph::build_index(&tool_entities);
-    let tolerances = crate::solid_revolutions::source_tolerance_by_representation_item(
+    let tolerances = crate::source_accuracy::source_tolerance_by_representation_item(
         &tool_entities,
         &tool_index,
     );
@@ -2109,7 +2112,7 @@ fn recover_constructive_fragments_from_entities_with_index(
     index: &HashMap<u64, usize>,
 ) -> Result<Vec<CadFragment>> {
     let source_tolerances =
-        crate::solid_revolutions::source_tolerance_by_representation_item(entities, index);
+        crate::source_accuracy::source_tolerance_by_representation_item(entities, index);
     recover_constructive_fragments_with_tolerances(
         entities,
         index,
@@ -2491,25 +2494,10 @@ fn feature_host_outward_directions(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<Vec<[f64; 3]>> {
-    let mut out = Vec::with_capacity(host_face_ids.len());
-    for &face_id in host_face_ids {
-        let surface_id = crate::brep::face_surface(face_id, entities, index)?;
-        let crate::brep::SurfaceSupport::Plane(plane) =
-            crate::brep::surface_support(surface_id, entities, index)
-        else {
-            return None;
-        };
-        let sign = match crate::brep::face_sense(face_id, entities, index)?.as_str() {
-            "T" => 1.0,
-            "F" => -1.0,
-            _ => return None,
-        };
-        out.push([
-            sign * plane.normal[0],
-            sign * plane.normal[1],
-            sign * plane.normal[2],
-        ]);
-    }
+    let out = host_face_ids
+        .iter()
+        .map(|&face| crate::planar_features::host_outward_direction(face, entities, index))
+        .collect::<Option<Vec<_>>>()?;
     (!out.is_empty()).then_some(out)
 }
 
@@ -3167,7 +3155,7 @@ mod tests {
         assert!(tool_ids.iter().all(|id| !original_ids.contains(id)));
         let index = crate::step_graph::build_index(entities);
         let tolerances =
-            crate::solid_revolutions::source_tolerance_by_representation_item(entities, &index);
+            crate::source_accuracy::source_tolerance_by_representation_item(entities, &index);
         let full = recover_constructive_fragments_with_tolerances(
             entities,
             &index,
@@ -3313,6 +3301,12 @@ mod tests {
 
     impl CadKernel for SummaryOnlyKernel {
         type Evaluated = crate::cad_kernel::KernelSummary;
+
+        fn for_source_recovery(&self, _: f64) -> Self {
+            Self {
+                summary: self.summary,
+            }
+        }
 
         fn evaluate(&self, _: &CadModel, _: NodeId) -> Result<Self::Evaluated> { Ok(self.summary) }
 
@@ -4924,6 +4918,10 @@ END-ISO-10303-21;
     impl CadKernel for NoSourceSnapshotKernel {
         type Evaluated =
             <crate::cad_kernel::monstertruck::MonstertruckKernel as CadKernel>::Evaluated;
+
+        fn for_source_recovery(&self, minimum_mm: f64) -> Self {
+            Self(self.0.for_source_recovery(minimum_mm))
+        }
 
         fn evaluate(&self, model: &CadModel, root: NodeId) -> Result<Self::Evaluated> {
             self.0.evaluate(model, root)

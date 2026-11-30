@@ -118,6 +118,8 @@ mod analytic_bezier_partition;
 pub use analytic_bezier_partition::{ProofBezierSpan, proof_bezier_spans};
 mod analytic_bezier_refinement;
 pub use analytic_bezier_refinement::subdivide_homogeneous_bezier;
+/// Whole-control-net certificates for affine spline sweeps.
+pub mod analytic_affine_sweep;
 /// Checked geometric identities and orientation for analytic surface carriers.
 pub mod analytic_carrier;
 /// Continuous exact axial/azimuthal chart for plane-cone hyperbola branches.
@@ -151,7 +153,7 @@ pub mod prelude {
     };
     pub use analytic_surface::{
         AnalyticSurfaceKind, HomogeneousExtrusionSurface, SphericalRevolutionSurface,
-        SurfaceParameterAxis, TryIntoAnalyticSurfaceKind,
+        SurfaceParameterAxis, TryIntoAnalyticSurfaceKind, certify_homogeneous_affine_sweep,
     };
     pub use base::*;
     pub use bspline_conversion::{

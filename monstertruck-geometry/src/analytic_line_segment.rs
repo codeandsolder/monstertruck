@@ -196,7 +196,9 @@ pub fn bound_nurbs_segment_locus(
 ///
 /// This is a tolerance and arithmetic-conditioning claim, not a proof that
 /// two CAD solids enclose the same occupied set. In particular it does not
-/// certify the simplicity of an enclosing face loop.
+/// certify the simplicity of an enclosing face loop. A nonzero chord may
+/// be shorter than the fitting tolerance: feature identity and directed
+/// traversal are separate topological evidence, not a minimum size test.
 #[must_use = "The segment-locus certificate records the source spline's bounded global deviation."]
 pub fn certify_nurbs_segment_locus(
     curve: &NurbsCurve<Vector4>,
@@ -204,7 +206,7 @@ pub fn certify_nurbs_segment_locus(
     end: Point3,
     tolerance: f64,
 ) -> SegmentLocus {
-    if !tolerance.is_finite() || tolerance <= 0.0 || length(start, end) <= 2.0 * tolerance {
+    if !tolerance.is_finite() || tolerance <= 0.0 {
         return SegmentLocus::Unsupported;
     }
     let Some(evidence) = segment_evidence(curve, start, end) else {
@@ -258,6 +260,33 @@ mod tests {
         // Unlike a carrier-identity test, a source approximation may use
         // a budget greater than half the source segment length.
         assert!(bound_nurbs_segment_locus(&curve, start, end, 2.0).unwrap() < 2.0);
+    }
+
+    #[test]
+    fn short_nonzero_segments_keep_their_locus_at_coarse_accuracy() {
+        for chord in [0.000_1, 0.006, 0.02, 2.0] {
+            let start = p(0.0, 0.0, 0.0);
+            let end = p(chord, 0.0, 0.0);
+            let curve = polynomial(vec![
+                start,
+                p(chord * 0.3, 0.0, 0.0),
+                p(chord * 0.6, 0.0, 0.0),
+                end,
+            ]);
+            assert_eq!(
+                certify_bspline_segment_locus(&curve, start, end, 0.01),
+                SegmentLocus::WithinTolerance,
+            );
+            assert_eq!(
+                certify_bspline_segment_locus(&curve, start, start, 0.01),
+                SegmentLocus::Unsupported,
+            );
+            let displaced = polynomial(vec![start, p(chord * 0.5, 0.04, 0.0), end]);
+            assert_eq!(
+                certify_bspline_segment_locus(&displaced, start, end, 0.01),
+                SegmentLocus::NotProven,
+            );
+        }
     }
 
     #[test]

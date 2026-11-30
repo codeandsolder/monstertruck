@@ -1,5 +1,5 @@
 //! Periodic simple-cycle proof on actual rational chart enclosures.
-use super::{Frame, Piece, interval::Interval};
+use super::{Frame, Interval, Piece};
 use std::f64::consts::TAU;
 
 #[derive(Clone, Copy)]

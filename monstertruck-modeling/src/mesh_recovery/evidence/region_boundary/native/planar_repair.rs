@@ -204,6 +204,7 @@ mod tests {
                 absolute_tolerance: 1e-8,
                 relative_tolerance: 1e-4,
                 max_interval_edges: 128,
+                source_chord_budget: None,
             },
         )?;
         let options = NativeTrimOptions {

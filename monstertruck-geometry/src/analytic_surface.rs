@@ -80,92 +80,93 @@ impl TryIntoAnalyticSurfaceKind for Plane {
     }
 }
 
-fn homogeneous_delta_vector(start: Vector4, end: Vector4) -> Option<Vector3> {
-    if (end.w - start.w).abs() > DEFAULT_NUMERICAL_TOLERANCES.analytic_extrusion_identity
-        || start.w.so_small()
-    {
-        None
-    } else {
-        Some(Vector3::new(
-            (end.x - start.x) / start.w,
-            (end.y - start.y) / start.w,
-            (end.z - start.z) / start.w,
-        ))
-    }
-}
-
-fn all_vectors_match<'a>(
-    pairs: impl IntoIterator<Item = (&'a Vector4, &'a Vector4)>,
-    vector: Vector3,
-) -> bool {
-    pairs.into_iter().all(|(start, end)| {
-        homogeneous_delta_vector(*start, *end).is_some_and(|candidate| {
-            candidate.distance2(vector) <= DEFAULT_NUMERICAL_TOLERANCES.analytic_extrusion_identity
-        })
-    })
-}
-
-fn axis_v_homogeneous_extrusion(
+/// Recognize a homogeneous affine extrusion on either parameter axis.
+/// The returned vector spans the entire authored sweep interval. The
+/// curve and range keep the original parameterization; the measured
+/// maximum residual is a whole-net distance bound.
+#[must_use = "The measured affine extrusion evidence determines whether the carrier is valid."]
+pub fn certify_homogeneous_affine_sweep(
     surface: &BsplineSurface<Vector4>,
-) -> Option<HomogeneousExtrusionSurface> {
-    let rows = surface.control_points();
-    if surface.vdegree() != 1 || rows.iter().any(|row| row.len() != 2) {
-        None
-    } else {
-        let first = rows.first()?;
-        let vector = homogeneous_delta_vector(first[0], first[1])?;
-        all_vectors_match(rows.iter().map(|row| (&row[0], &row[1])), vector).then(|| {
-            let curve = BsplineCurve::new_unchecked(
-                surface.knot_vector_u().clone(),
-                rows.iter().map(|row| row[0]).collect(),
-            );
-            HomogeneousExtrusionSurface {
-                curve,
-                vector,
-                curve_axis: SurfaceParameterAxis::U,
-                extrusion_axis: SurfaceParameterAxis::V,
-                curve_range: (
-                    surface.knot_vector_u()[0],
-                    surface.knot_vector_u()[surface.knot_vector_u().len() - 1],
-                ),
-                extrusion_range: (
-                    surface.knot_vector_v()[0],
-                    surface.knot_vector_v()[surface.knot_vector_v().len() - 1],
-                ),
-            }
-        })
-    }
-}
-
-fn axis_u_homogeneous_extrusion(
-    surface: &BsplineSurface<Vector4>,
-) -> Option<HomogeneousExtrusionSurface> {
+    tolerance: f64,
+) -> Option<(HomogeneousExtrusionSurface, f64)> {
+    use crate::analytic_affine_sweep::{affine_sweep_coordinates, certify_affine_sweep};
     let rows = surface.control_points();
     let columns = rows.first()?.len();
-    if surface.udegree() != 1 || rows.len() != 2 {
-        None
-    } else {
-        let vector = homogeneous_delta_vector(rows[0][0], rows[1][0])?;
-        let pairs = (0..columns).map(|column| (&rows[0][column], &rows[1][column]));
-        all_vectors_match(pairs, vector).then(|| {
-            let curve =
-                BsplineCurve::new_unchecked(surface.knot_vector_v().clone(), rows[0].clone());
+    if rows.iter().any(|row| row.len() != columns) {
+        return None;
+    }
+    [false, true].into_iter().find_map(|swapped| {
+        let (
+            profile_degree,
+            profile_knots,
+            profile_count,
+            sweep_degree,
+            sweep_knots,
+            sweep_count,
+            curve_axis,
+            extrusion_axis,
+        ) = if swapped {
+            (
+                surface.vdegree(),
+                surface.knot_vector_v(),
+                columns,
+                surface.udegree(),
+                surface.knot_vector_u(),
+                rows.len(),
+                SurfaceParameterAxis::V,
+                SurfaceParameterAxis::U,
+            )
+        } else {
+            (
+                surface.udegree(),
+                surface.knot_vector_u(),
+                rows.len(),
+                surface.vdegree(),
+                surface.knot_vector_v(),
+                columns,
+                SurfaceParameterAxis::U,
+                SurfaceParameterAxis::V,
+            )
+        };
+        let expanded = sweep_knots.iter().copied().collect::<Vec<_>>();
+        let coordinates = affine_sweep_coordinates(sweep_degree, sweep_count, &expanded)?;
+        let raw = |row: usize, column: usize| {
+            if swapped {
+                rows[column][row]
+            } else {
+                rows[row][column]
+            }
+        };
+        let pole = |row, column| {
+            let p = raw(row, column);
+            if ![p.x, p.y, p.z, p.w].into_iter().all(f64::is_finite) || p.w <= 0.0 {
+                return None;
+            }
+            Some(([p.x / p.w, p.y / p.w, p.z / p.w], p.w))
+        };
+        let (vector, residual) =
+            certify_affine_sweep(profile_count, &coordinates, pole, tolerance)?;
+        let curve = BsplineCurve::new(
+            profile_knots.clone(),
+            (0..profile_count).map(|row| raw(row, 0)).collect(),
+        )
+        .ok()?;
+        if curve.degree() != profile_degree {
+            return None;
+        }
+        let curve_range = curve.range_tuple();
+        Some((
             HomogeneousExtrusionSurface {
                 curve,
-                vector,
-                curve_axis: SurfaceParameterAxis::V,
-                extrusion_axis: SurfaceParameterAxis::U,
-                curve_range: (
-                    surface.knot_vector_v()[0],
-                    surface.knot_vector_v()[surface.knot_vector_v().len() - 1],
-                ),
-                extrusion_range: (
-                    surface.knot_vector_u()[0],
-                    surface.knot_vector_u()[surface.knot_vector_u().len() - 1],
-                ),
-            }
-        })
-    }
+                vector: Vector3::from(vector),
+                curve_axis,
+                extrusion_axis,
+                curve_range,
+                extrusion_range: (*expanded.first()?, *expanded.last()?),
+            },
+            residual,
+        ))
+    })
 }
 
 impl TryIntoAnalyticSurfaceKind for NurbsSurface<Vector4> {
@@ -174,9 +175,13 @@ impl TryIntoAnalyticSurfaceKind for NurbsSurface<Vector4> {
         planar_homogeneous_bspline_surface(surface)
             .map(AnalyticSurfaceKind::Plane)
             .or_else(|| {
-                axis_v_homogeneous_extrusion(surface)
-                    .or_else(|| axis_u_homogeneous_extrusion(surface))
-                    .map(AnalyticSurfaceKind::HomogeneousExtrusion)
+                certify_homogeneous_affine_sweep(
+                    surface,
+                    DEFAULT_NUMERICAL_TOLERANCES
+                        .analytic_extrusion_identity
+                        .sqrt(),
+                )
+                .map(|(carrier, _)| AnalyticSurfaceKind::HomogeneousExtrusion(carrier))
             })
     }
 }
