@@ -3,6 +3,7 @@ use crate::edge_treatments::{EdgeTreatmentEvidence, EdgeTreatmentVirtualEdge};
 use crate::math3::{
     add, cross, distance, mul, normalize as normalize3, point_to_unit_line_distance, sub,
 };
+use crate::step_graph::entity_id;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 #[cfg(test)]
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
@@ -100,7 +101,7 @@ pub(crate) fn physical_step_solids<'a>(
     units: &'a SourceLengthUnits,
     solid_ids: &'a [u64],
 ) -> impl Iterator<Item = ReducedSolid> + 'a {
-    let next_virtual_id = next_source_id(index);
+    let next_virtual_id = next_source_id(entities);
     solid_ids.iter().filter_map(move |&id| {
         let space = StepModelSpace::new(units.scale_mm(id).ok()?)?;
         let tolerance = crate::source_accuracy::recovery_tolerance_for_units(units, id);
@@ -115,8 +116,13 @@ pub(crate) fn physical_step_solids<'a>(
     })
 }
 
-fn next_source_id(index: &HashMap<u64, usize>) -> Option<u64> {
-    index.keys().copied().max().unwrap_or(0).checked_add(1)
+fn next_source_id(entities: &[EntityInstance]) -> Option<u64> {
+    entities
+        .iter()
+        .map(entity_id)
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)
 }
 
 impl ReducedSolid {
@@ -133,7 +139,7 @@ impl ReducedSolid {
             index,
             space,
             recovery_tolerance_mm,
-            next_source_id(index)?,
+            next_source_id(entities)?,
         )
     }
 
