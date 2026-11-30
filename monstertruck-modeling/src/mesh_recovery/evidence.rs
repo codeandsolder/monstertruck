@@ -52,8 +52,9 @@ pub use region_boundary::{
     RegionBoundaryEdge, RegionBoundaryError, RegionBoundaryGap, RegionBoundaryIndex,
     RegionContactGraph, RegionContactPath, RegionPatchError, RegionPatchOptions,
     RegionTrimBoundary, RegionTrimLoops, SharedAnalyticTrim, SharedTrimGeometry, SharedTrimGraph,
-    SharedTrimOptions, SharedTrimPiece, SharedTrimSegmentation, SurfaceCarrier,
-    SurfaceCurveAgreement, SurfaceRegionBudget, SurfaceRegionPartition, SurfaceRegionProposal,
+    SharedTrimOptions, SharedTrimPiece, SharedTrimSegmentation, SourceSamplingViolation,
+    SurfaceCarrier, SurfaceCurveAgreement, SurfaceRegionBudget, SurfaceRegionPartition,
+    SurfaceRegionProposal,
 };
 pub(in crate::mesh_recovery) use region_boundary::{
     FrozenSourceFit, JointFitCandidate, JointFitContext, JointFitOptions, OwnershipGrowthOptions,

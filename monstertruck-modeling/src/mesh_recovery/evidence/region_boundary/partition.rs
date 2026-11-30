@@ -3,7 +3,19 @@
 
 use super::super::{MeshEvidence, meridian::cluster_meridian, spatial::source_meridian_samples};
 use super::{RegionBoundaryError, RegionBoundaryIndex, RegionContactGraph, SurfaceCarrier};
+use crate::InnerSpace;
 use std::collections::{BTreeMap, VecDeque};
+
+/// A violated caller-declared source sampling constraint.
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+pub enum SourceSamplingViolation {
+    /// Original support exceeds the filled-facet distance limit.
+    #[error("source support {0} exceeds its declared chord budget")]
+    Chord(usize),
+    /// Original support exceeds the normal span limit on a source polygon.
+    #[error("source support {0} exceeds its declared facet normal span")]
+    NormalSpan(usize),
+}
 
 /// Explicit source approximation budgets, not a claim about the native CAD.
 #[derive(Clone, Copy, Debug)]
@@ -93,11 +105,13 @@ pub struct SurfaceRegionPartition {
 impl<'a> RegionBoundaryIndex<'a> {
     // The caller's known source accuracy limits every proposal family, even
     // when an independently estimated feature-relative allowance is larger.
-    pub(in crate::mesh_recovery) const fn with_source_chord_budget(
+    pub(in crate::mesh_recovery) const fn with_source_sampling_budgets(
         mut self,
-        budget: Option<f64>,
+        chord: Option<f64>,
+        normal_span: Option<f64>,
     ) -> Self {
-        self.source_chord_budget = budget;
+        self.source_chord_budget = chord;
+        self.source_normal_span = normal_span;
         self
     }
 
@@ -130,19 +144,90 @@ impl<'a> RegionBoundaryIndex<'a> {
         }
     }
 
-    // Recheck the original filled facets after an ownership/refit transaction.
-    // Region indices may have changed; original support membership has not.
-    pub(in crate::mesh_recovery) fn source_chord_violation(
+    // Compare the directions of the implicit carrier normals at every
+    // pair of original vertices of a facet. This works independently of
+    // parameterization, axis placement for spheres, or triangulation of
+    // n-gons. At an actual singular point (e.g. a cone apex) there is no
+    // unique normal to compare; require at least one regular observation.
+    fn support_normal_admissible(
+        &self,
+        support: usize,
+        carrier: SurfaceCarrier,
+        limit: f64,
+    ) -> bool {
+        if matches!(carrier, SurfaceCarrier::Plane { .. }) {
+            return true;
+        }
+        let mut normals = Vec::new();
+        self.evidence.planar_supports[support]
+            .source_face_indices
+            .iter()
+            .all(|&polygon| {
+                let Some(ids) = self.evidence.source_polygon_vertices(polygon) else {
+                    return false;
+                };
+                normals.clear();
+                for &id in ids {
+                    if let Some((normal, _)) =
+                        carrier.signed_constraint(self.evidence.positions[id])
+                    {
+                        if !normal.magnitude2().is_finite()
+                            || normals.iter().any(|&other| {
+                                let angle =
+                                    normal.cross(other).magnitude().atan2(normal.dot(other));
+                                !angle.is_finite() || angle > limit.next_up()
+                            })
+                        {
+                            return false;
+                        }
+                        normals.push(normal);
+                    }
+                }
+                !normals.is_empty()
+            })
+    }
+
+    fn support_sampling_violation(
+        &self,
+        support: usize,
+        carrier: SurfaceCarrier,
+        chord: Option<f64>,
+        normal_span: Option<f64>,
+    ) -> Option<SourceSamplingViolation> {
+        if chord.is_some_and(|budget| !self.support_chord_admissible(support, carrier, budget)) {
+            return Some(SourceSamplingViolation::Chord(support));
+        }
+        if normal_span.is_some_and(|limit| !self.support_normal_admissible(support, carrier, limit))
+        {
+            return Some(SourceSamplingViolation::NormalSpan(support));
+        }
+        None
+    }
+
+    // Recheck original sampling constraints after an ownership/refit
+    // transaction; region indices may change, source membership does not.
+    pub(in crate::mesh_recovery) fn source_sampling_violation(
         &self,
         partition: &SurfaceRegionPartition,
-        budget: f64,
-    ) -> Option<usize> {
-        (0..self.evidence.planar_supports.len()).find(|&support| {
-            partition
+        chord: Option<f64>,
+        normal_span: Option<f64>,
+    ) -> Option<SourceSamplingViolation> {
+        if chord.is_none() && normal_span.is_none() {
+            return None;
+        }
+        (0..self.evidence.planar_supports.len()).find_map(|support| {
+            let Some(carrier) = partition
                 .region_by_support
                 .get(support)
                 .and_then(|&region| partition.carriers.get(region).copied().flatten())
-                .is_none_or(|carrier| !self.support_chord_admissible(support, carrier, budget))
+            else {
+                return Some(if chord.is_some() {
+                    SourceSamplingViolation::Chord(support)
+                } else {
+                    SourceSamplingViolation::NormalSpan(support)
+                });
+            };
+            self.support_sampling_violation(support, carrier, chord, normal_span)
         })
     }
 
@@ -298,10 +383,14 @@ impl<'a> RegionBoundaryIndex<'a> {
         let relative_chord_bound =
             self.approximation_bound(supports, carrier, vertex_tolerance, approximation)?;
         if relative_chord_bound > 1.0
-            || self.source_chord_budget.is_some_and(|budget| {
-                supports
-                    .iter()
-                    .any(|&support| !self.support_chord_admissible(support, carrier, budget))
+            || supports.iter().any(|&support| {
+                self.support_sampling_violation(
+                    support,
+                    carrier,
+                    self.source_chord_budget,
+                    self.source_normal_span,
+                )
+                .is_some()
             })
         {
             return None;
@@ -811,6 +900,82 @@ impl IndependentSet<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normal_span_checks_curved_carriers_independently_of_parameterization()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{Point3, Vector3, mesh_recovery::analyze_mesh_evidence};
+        use monstertruck_mesh::{Faces, PolygonMesh, StandardAttributes};
+
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        let x = Point3::new(1.0, 0.0, 0.0);
+        let y = Point3::new(0.0, 1.0, 0.0);
+        let z = Point3::new(0.0, 0.0, 1.0);
+        let sphere = |axis| SurfaceCarrier::CircularRevolution {
+            axial_center: origin,
+            axis,
+            radial_center: 0.0,
+            profile_radius: 1.0,
+        };
+        let cone = SurfaceCarrier::LinearRevolution {
+            origin,
+            axis: Vector3::unit_z(),
+            radius_at_origin: 0.0,
+            slope: 1.0,
+        };
+        let torus = SurfaceCarrier::CircularRevolution {
+            axial_center: origin,
+            axis: Vector3::unit_z(),
+            radial_center: 2.0,
+            profile_radius: 1.0,
+        };
+        // Same quarter-turn between spherical samples under arbitrary
+        // revolution axes; cone apex has no unique normal. The torus
+        // samples exercise meridian as well as azimuth variation.
+        for (positions, carrier, expected) in [
+            (
+                vec![x, y, z],
+                sphere(Vector3::unit_x()),
+                std::f64::consts::FRAC_PI_2,
+            ),
+            (
+                vec![x, y, z],
+                sphere(Vector3::unit_z()),
+                std::f64::consts::FRAC_PI_2,
+            ),
+            (
+                vec![
+                    origin,
+                    Point3::new(1.0, 0.0, 1.0),
+                    Point3::new(0.0, 1.0, 1.0),
+                ],
+                cone,
+                std::f64::consts::FRAC_PI_3,
+            ),
+            (
+                vec![
+                    Point3::new(3.0, 0.0, 0.0),
+                    Point3::new(0.0, 3.0, 0.0),
+                    Point3::new(2.0, 0.0, 1.0),
+                ],
+                torus,
+                std::f64::consts::FRAC_PI_2,
+            ),
+        ] {
+            let mesh = PolygonMesh::new(
+                StandardAttributes {
+                    positions,
+                    ..Default::default()
+                },
+                Faces::from_iter([[0, 1, 2]]),
+            )?;
+            let evidence = analyze_mesh_evidence(&mesh, Default::default())?;
+            let index = RegionBoundaryIndex::new(&evidence)?;
+            assert!(!index.support_normal_admissible(0, carrier, expected * 0.9));
+            assert!(index.support_normal_admissible(0, carrier, expected * 1.1));
+        }
+        Ok(())
+    }
 
     #[test]
     fn global_selection_beats_largest_first() {

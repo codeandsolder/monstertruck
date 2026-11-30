@@ -86,8 +86,8 @@ const fn speculative_error(
     match error {
         AnalyticRecoveryError::Boundary(error) => Ok(JointFitRejection::CandidateBoundary(error)),
         AnalyticRecoveryError::Native(error) => Ok(JointFitRejection::CandidateNative(error)),
-        AnalyticRecoveryError::SourceChordBudget(support) => {
-            Ok(JointFitRejection::SourceChordBudget(support))
+        AnalyticRecoveryError::SourceSampling(violation) => {
+            Ok(JointFitRejection::SourceSampling(violation))
         }
         other => Err(other),
     }
@@ -206,10 +206,10 @@ fn fit_partition(
     };
     let trim = options.trim_options(evidence);
     let boundary = RegionBoundaryIndex::new(evidence)?;
-    if let Some(support) = options.source_chord_violation(&boundary, &candidate.partition) {
+    if let Some(violation) = options.source_sampling_violation(&boundary, &candidate.partition) {
         return Ok(Err(rejection(
             regions.iter().copied().collect(),
-            JointFitRejection::SourceChordBudget(support),
+            JointFitRejection::SourceSampling(violation),
         )));
     }
     let mut trims =

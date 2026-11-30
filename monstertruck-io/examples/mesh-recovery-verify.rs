@@ -65,6 +65,9 @@ struct Args {
     /// Known source tessellation deflection in model units (not kernel tolerance).
     #[arg(long)]
     source_chord_budget: Option<f64>,
+    /// Explicit source facet normal span in radians (not nominal mesher angle).
+    #[arg(long)]
+    source_max_normal_span: Option<f64>,
     /// Authorize at most this many source polygons for certified hybrid patches.
     #[arg(long, requires = "source_chord_budget")]
     max_released_polygons: Option<usize>,
@@ -319,6 +322,7 @@ fn recovery_options(args: &Args) -> Result<NativeRecoveryOptions> {
             max_reconstruction_adjustment: args.max_reconstruction_adjustment,
             source_position_uncertainty: args.source_position_uncertainty,
             source_chord_budget: args.source_chord_budget,
+            source_max_normal_span: args.source_max_normal_span,
             normalize_coincident_sheets: args.normalize_coincident_sheets,
             ..Default::default()
         },
