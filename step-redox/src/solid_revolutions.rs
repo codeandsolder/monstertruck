@@ -1987,6 +1987,14 @@ fn cylinder_profile_segment_with_angular_trims(
                 if !plane_t.is_finite() {
                     return None;
                 }
+                certify_meridian_circle(
+                    edge,
+                    axis_origin,
+                    axis,
+                    plane_t,
+                    cylinder.radius_mm,
+                    source_tolerance_mm,
+                )?;
                 push_unique_scalar(&mut boundary_t, plane_t);
                 for point in [edge.start_mm, edge.end_mm] {
                     source_support_residual = source_support_residual
@@ -2721,7 +2729,6 @@ fn plane_profile_segment_with_angular_trims(
                     }
                 }
                 CurveSupport::BSpline(_) => {
-                    only_circles = false;
                     let neighbor =
                         unique_neighbor_face(face_index, edge.edge_id, context.edge_faces)?;
                     let neighbor_face = context.faces.get(neighbor)?;
@@ -2766,6 +2773,14 @@ fn plane_profile_segment_with_angular_trims(
                     if !expected_radius.is_finite() || expected_radius < -GEOM_TOL_MM {
                         return None;
                     }
+                    certify_meridian_circle(
+                        edge,
+                        axis_origin,
+                        axis,
+                        t,
+                        expected_radius,
+                        source_tolerance_mm,
+                    )?;
                     for point in [edge.start_mm, edge.end_mm] {
                         source_support_residual = source_support_residual.max(
                             (point_to_unit_line_distance(point, axis_origin, axis)
@@ -2773,7 +2788,7 @@ fn plane_profile_segment_with_angular_trims(
                                 .abs(),
                         );
                     }
-                    push_unique_scalar(&mut support_radii, expected_radius.max(0.0));
+                    push_unique_scalar(&mut support_radii, expected_radius);
                 }
                 CurveSupport::Other { .. } => return None,
             }
@@ -2825,6 +2840,26 @@ fn plane_profile_segment_with_angular_trims(
         },
         geometry_residual.max(source_support_residual),
     ))
+}
+
+/// A spline-encoded rim is circular only if its complete bounded locus
+/// and directed angular coverage agree with the independent meridian support.
+fn certify_meridian_circle(
+    edge: &brep::OrientedEdgeUse,
+    axis_origin: [f64; 3],
+    axis: [f64; 3],
+    station: f64,
+    radius: f64,
+    tolerance_mm: f64,
+) -> Option<()> {
+    let circle = brep::CircleSupport {
+        center_mm: add(axis_origin, mul(axis, station)),
+        normal: axis,
+        x_direction: radial_basis(axis)?,
+        radius_mm: radius,
+    };
+    crate::circular_edges::normalize_circular_edge(edge, Some(circle), tolerance_mm)?;
+    Some(())
 }
 
 fn radial_basis(axis: [f64; 3]) -> Option<[f64; 3]> {
