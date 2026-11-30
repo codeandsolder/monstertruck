@@ -182,7 +182,11 @@ fn directed_circle_residual(
     let angle_error = distance(xa, xb) + distance(ya, yb) + (sa.abs() - sb.abs()).abs();
     let center_radius_error =
         distance(add(ca.center_mm, delta), cb.center_mm) + (ca.radius_mm - cb.radius_mm).abs();
-    Some(ca.radius_mm.max(cb.radius_mm).mul_add(angle_error, center_radius_error))
+    Some(
+        ca.radius_mm
+            .max(cb.radius_mm)
+            .mul_add(angle_error, center_radius_error),
+    )
 }
 
 fn spline_edge_domain(
@@ -339,8 +343,7 @@ fn carrier_residual(
             let center_radius_error = distance(add(a.center_mm, delta), b.center_mm)
                 + (a.major_radius_mm - b.major_radius_mm).abs()
                 + (a.minor_radius_mm - b.minor_radius_mm).abs();
-            (2. * (a.major_radius_mm + a.minor_radius_mm))
-                .mul_add(direction, center_radius_error)
+            (2. * (a.major_radius_mm + a.minor_radius_mm)).mul_add(direction, center_radius_error)
                 + a.max_residual_mm
                 + b.max_residual_mm
         }

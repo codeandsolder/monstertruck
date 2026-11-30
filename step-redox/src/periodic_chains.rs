@@ -236,7 +236,8 @@ fn proposed_axes(geoms: &HashMap<u64, FaceGeom>, tolerance: f64) -> Vec<[f64; 3]
             }
         }
     }
-    directions.into_values()
+    directions
+        .into_values()
         .filter(|(count, _, axis)| {
             *count >= MIN_LATTICE_FAMILY_VOTES * (MIN_FAMILY_INSTANCES - 1)
                 && noncartesian_frame(*axis).is_some()
