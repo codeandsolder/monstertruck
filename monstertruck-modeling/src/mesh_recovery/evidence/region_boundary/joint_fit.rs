@@ -1204,6 +1204,7 @@ mod tests {
                 absolute_tolerance: 1.0e-7,
                 relative_tolerance: 1.0e-4,
                 max_interval_edges: 128,
+                source_chord_budget: None,
             },
         )?;
         let native = index.construct_native_trims(
