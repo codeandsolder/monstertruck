@@ -95,12 +95,25 @@ impl BSplineSupport {
         {
             return None;
         }
+        // A common positive homogeneous scale leaves the rational curve
+        // unchanged. Normalize before multiplying Cartesian poles by weights,
+        // so finite but very large authored weights cannot overflow controls.
+        let weight_scale = match &self.weights {
+            Some(weights) => weights.iter().copied().max_by(f64::total_cmp)?,
+            None => 1.0,
+        };
+        if !weight_scale.is_finite() || weight_scale <= 0.0 {
+            return None;
+        }
         let controls = self
             .control_points_mm
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                let w = self.weights.as_ref().map_or(1.0, |weights| weights[i]);
+                let w = self
+                    .weights
+                    .as_ref()
+                    .map_or(1.0, |weights| weights[i] / weight_scale);
                 (w.is_finite() && w > 0.0 && p.iter().all(|v| v.is_finite()))
                     .then(|| Vector4::new(p[0] * w, p[1] * w, p[2] * w, w))
             })
@@ -1113,6 +1126,27 @@ pub fn toggle_tf(value: &str) -> String {
 mod tests {
     use super::*;
     use crate::step_graph::entity_id;
+
+    #[test]
+    fn rational_curve_normalizes_large_homogeneous_weights() -> anyhow::Result<()> {
+        use monstertruck_geometry::prelude::ParametricCurve;
+        let scale = 1.0e100;
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let spline = BSplineSupport {
+            degree: 2,
+            control_points_mm: vec![[scale, 0., 0.], [scale, scale, 0.], [0., scale, 0.]],
+            knots: vec![0., 0., 0., 1., 1., 1.],
+            weights: Some(vec![1.0e300, half * 1.0e300, 1.0e300]),
+        };
+        let curve = spline
+            .rational_curve()
+            .ok_or_else(|| anyhow::anyhow!("valid rational curve"))?;
+        let point = curve.evaluate(0.5);
+        let expected = half * scale;
+        assert!((point.x - expected).abs() / scale < 1.0e-14);
+        assert!((point.y - expected).abs() / scale < 1.0e-14);
+        Ok(())
+    }
 
     fn wrapped(data: &str) -> String {
         format!(
