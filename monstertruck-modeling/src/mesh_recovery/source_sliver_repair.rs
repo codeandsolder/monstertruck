@@ -130,7 +130,7 @@ fn proposal(
     // Check identical oriented patch boundary, including the two short
     // edges of the original sliver. No new outside incidence is allowed.
     let before = planar::boundary([ring.as_slice(), polygons[neighbor].as_slice()].into_iter())?;
-    let after = planar::boundary(replacement.iter().map(|t| t.as_slice()))?;
+    let after = planar::boundary(replacement.iter().map(<[usize; 3]>::as_slice))?;
     if before.len() != 1
         || after.len() != 1
         || planar::edges(&before[0]).collect::<FxHashSet<_>>()
