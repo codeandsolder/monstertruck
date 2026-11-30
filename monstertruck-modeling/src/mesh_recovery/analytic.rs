@@ -608,7 +608,7 @@ pub fn construct_analytic_recovery(
         joint_fit_rejections.insert(0, rejection);
     }
     let trim = options.trim_options(&evidence);
-    RegionBoundaryIndex::new(&evidence)?.repair_planar_crossings(
+    RegionBoundaryIndex::new(&evidence)?.repair_planar_intersections(
         &assembly.reconciled.partition,
         &assembly.reconciled.positions,
         &mut assembly.trims,
