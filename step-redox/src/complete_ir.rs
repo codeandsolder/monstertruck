@@ -7,10 +7,7 @@ use crate::cad_kernel::{CadKernel, ReplayMode};
 use crate::cad_recovery::{
     CadFragment, CadFragmentSource, CandidateAcceptance, SourceRecovery,
     recover_open_rectangular_sweep_fragments, recover_periodic_chain_fragments,
-    recover_proven_material_fragment, recover_radial_slot_revolution_fragments,
-    recover_revolved_round_tail_fragments, recover_round_sweep_fragments,
-    recover_solid_extrusion_fragment, recover_solid_extrusion_fragments,
-    recover_solid_revolution_fragments,
+    recover_proven_material_fragment, recover_solid_extrusion_fragment,
 };
 #[cfg(all(test, feature = "cad-kernel-monstertruck"))]
 use crate::cad_recovery::{
@@ -31,6 +28,7 @@ use crate::planar_features::{
 use crate::solid_revolutions::SolidSurfaceSignature;
 use anyhow::{Context, Result, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use monstertruck_io::step::load::StepModelSpace;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1236,7 +1234,7 @@ fn recognize_native_edited_host<K: SourceTopologyEditor>(
     if let Some(loft) = crate::solid_lofts::detect_sectioned_planar_loft(&reduced) {
         return Ok(Some(loft));
     }
-    crate::solid_revolutions::detect_native_solid_revolution_from_reduced(&reduced)
+    crate::solid_revolutions::detect_solid_revolution_from_reduced(&reduced)
         .as_ref()
         .map(crate::cad_recovery::recover_solid_revolution_fragment)
         .transpose()
@@ -1263,29 +1261,8 @@ fn recognize_single_healed_host<K: CadKernel>(
     let [solid_id] = solid_ids.as_slice() else {
         return Ok(None);
     };
-    let mut candidates =
+    let candidates =
         recover_constructive_fragments_from_entities_with_index(&section.entities, &index)?;
-    // Monstertruck's STEP re-export is an internal handoff, not a requirement that the raw-entity
-    // recognizers understand every equivalent exporter decomposition. ReducedSolid is allowed here only
-    // as an immutable analytic view of the topology the kernel has already normalized.
-    if let Some(reduced) =
-        crate::reduced_brep::ReducedSolid::from_step(*solid_id, &section.entities, &index)
-    {
-        if let Some(extrusion) =
-            crate::solid_extrusions::detect_solid_extrusion_from_reduced(&reduced)
-        {
-            candidates.push(recover_solid_extrusion_fragment(&extrusion)?);
-        }
-        if let Some(revolution) = crate::solid_revolutions::detect_solid_revolution_from_reduced(
-            &reduced,
-            &section.entities,
-            &index,
-        ) {
-            candidates.push(crate::cad_recovery::recover_solid_revolution_fragment(
-                &revolution,
-            )?);
-        }
-    }
     // Direct constructive candidates are tried in canonical complexity order,
     // not evaluated eagerly. A rejected candidate cannot suppress another
     // executable representation of the same host.
@@ -2125,42 +2102,61 @@ fn recover_constructive_fragments_from_entities_with_index(
     )
 }
 
+/// Construct the principal solid families from one immutable typed B-rep.
+/// No detector in this collection reopens the STEP entity table.
+pub(crate) fn recover_typed_solid_fragments(
+    solid: &crate::reduced_brep::ReducedSolid,
+) -> Result<Vec<CadFragment>> {
+    use crate::cad_recovery::{
+        recover_radial_slot_revolution_fragment, recover_revolved_round_tail_fragment,
+        recover_round_sweep_fragment, recover_solid_revolution_fragment,
+    };
+    use crate::{solid_extrusions, solid_lofts, solid_revolutions, solid_sweeps};
+
+    let mut out = Vec::new();
+    if let Some(extrusion) = solid_extrusions::detect_solid_extrusion_from_reduced(solid) {
+        out.push(recover_solid_extrusion_fragment(&extrusion)?);
+    }
+    if let Some(revolution) = solid_revolutions::detect_solid_revolution_from_reduced(solid) {
+        out.push(recover_solid_revolution_fragment(&revolution)?);
+    }
+    out.extend(solid_lofts::detect_sectioned_planar_loft(solid));
+    if let Some(slot) = solid_revolutions::detect_radial_slot_from_reduced(solid) {
+        out.push(recover_radial_slot_revolution_fragment(&slot)?);
+    }
+    if let Some(sweep) = solid_sweeps::round_path::detect(solid) {
+        out.push(recover_round_sweep_fragment(&sweep)?);
+    }
+    if let Some(tail) = solid_sweeps::detect_one_revolved_round_tail(solid) {
+        out.push(recover_revolved_round_tail_fragment(&tail)?);
+    }
+    Ok(out)
+}
+
 fn recover_constructive_fragments_with_tolerances(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
     source_tolerances: &HashMap<u64, f64>,
     solid_ids: &[u64],
 ) -> Result<Vec<CadFragment>> {
-    let extrusions =
-        crate::solid_extrusions::detect_solid_extrusions_with_index(entities, index, solid_ids);
-    let revolutions = crate::solid_revolutions::detect_solid_revolutions_with_tolerances(
-        entities,
-        index,
-        source_tolerances,
-        solid_ids,
-    );
-    let radial_slots = crate::solid_revolutions::detect_radial_slot_revolutions_with_tolerances(
-        entities,
-        index,
-        source_tolerances,
-        solid_ids,
-    );
-    let closed_sweeps = crate::solid_sweeps::detect_round_sweeps(entities, index, solid_ids);
-    let revolved_round_tails =
-        crate::solid_sweeps::detect_revolved_round_tails(entities, index, solid_ids);
+    let mut out = Vec::new();
+    for &solid_id in solid_ids {
+        let tolerance = source_tolerances
+            .get(&solid_id)
+            .copied()
+            .unwrap_or(monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM);
+        if let Some(solid) = crate::reduced_brep::ReducedSolid::from_step(
+            solid_id,
+            entities,
+            index,
+            StepModelSpace::AUTHORED,
+            tolerance,
+        ) {
+            out.extend(recover_typed_solid_fragments(&solid)?);
+        }
+    }
     let open_sweeps =
         crate::solid_sweeps::sheet::detect_open_rectangular_sweeps(entities, index, solid_ids);
-
-    let mut out = recover_solid_extrusion_fragments(&extrusions)?;
-    out.extend(recover_solid_revolution_fragments(&revolutions)?);
-    out.extend(crate::solid_lofts::detect_sectioned_planar_lofts(
-        entities, index, solid_ids,
-    ));
-    out.extend(recover_radial_slot_revolution_fragments(&radial_slots)?);
-    out.extend(recover_round_sweep_fragments(&closed_sweeps)?);
-    out.extend(recover_revolved_round_tail_fragments(
-        &revolved_round_tails,
-    )?);
     out.extend(recover_open_rectangular_sweep_fragments(&open_sweeps)?);
     Ok(out)
 }
@@ -2200,9 +2196,13 @@ fn recover_reduced_brep_fragments(
 
     let mut out = Vec::new();
     for solid_id in candidate_solid_ids {
-        let Some(mut reduced) =
-            crate::reduced_brep::ReducedSolid::from_step(solid_id, entities, index)
-        else {
+        let Some(mut reduced) = crate::reduced_brep::ReducedSolid::from_step(
+            solid_id,
+            entities,
+            index,
+            StepModelSpace::AUTHORED,
+            crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index),
+        ) else {
             continue;
         };
         let mut replay = Vec::new();
@@ -2228,9 +2228,9 @@ fn recover_reduced_brep_fragments(
             let fragment = recover_solid_extrusion_fragment(&extrusion)?;
             out.push(replay_edge_treatments(fragment, solid_id, replay.clone())?);
         }
-        if let Some(revolution) = crate::solid_revolutions::detect_solid_revolution_from_reduced(
-            &reduced, entities, index,
-        ) {
+        if let Some(revolution) =
+            crate::solid_revolutions::detect_solid_revolution_from_reduced(&reduced)
+        {
             let fragment = crate::cad_recovery::recover_solid_revolution_fragment(&revolution)?;
             out.push(replay_edge_treatments(fragment, solid_id, replay)?);
         }

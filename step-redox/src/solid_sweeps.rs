@@ -1,5 +1,5 @@
 use monstertruck_io::step::load::StepModelSpace;
-mod round_path;
+pub(crate) mod round_path;
 pub(crate) mod sheet;
 pub use sheet::{
     RecoveredOpenRectangularSweep, RecoveredPlanarSweepLeg, RecoveredRectangularTaperTip,
@@ -12,12 +12,13 @@ use crate::math3::{
     add, canonical_direction, cross, distance, dot, mul, norm, normalize,
     point_to_unit_line_distance, sub,
 };
+use crate::reduced_brep::ReducedSolid;
 use crate::solid_revolutions::{
     RecoveredSolidRevolution, recover_axisymmetric_subbody_with_circular_cap,
 };
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use step_p21::ast::EntityInstance;
 
 const NUMERICAL_GEOMETRY_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm;
@@ -101,7 +102,16 @@ pub(crate) fn detect_round_sweeps(
     let mut out = Vec::new();
 
     for &solid_id in solid_ids {
-        if let Some(sweep) = round_path::detect(solid_id, entities, index) {
+        if let Some(sweep) = ReducedSolid::from_step(
+            solid_id,
+            entities,
+            index,
+            StepModelSpace::AUTHORED,
+            crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index),
+        )
+        .as_ref()
+        .and_then(round_path::detect)
+        {
             out.push(sweep);
         }
     }
@@ -118,7 +128,16 @@ pub(crate) fn detect_revolved_round_tails(
 ) -> Vec<RecoveredRevolvedRoundTail> {
     let mut out = Vec::new();
     for &solid_id in solid_ids {
-        if let Some(candidate) = detect_one_revolved_round_tail(solid_id, entities, index) {
+        if let Some(candidate) = ReducedSolid::from_step(
+            solid_id,
+            entities,
+            index,
+            StepModelSpace::AUTHORED,
+            crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index),
+        )
+        .as_ref()
+        .and_then(detect_one_revolved_round_tail)
+        {
             out.push(candidate);
         }
     }
@@ -134,31 +153,21 @@ pub(crate) fn detect_revolved_round_tails(
     clippy::similar_names,
     reason = "orthogonal profile x/y axes intentionally share a descriptive stem"
 )]
-fn detect_one_revolved_round_tail(
-    solid_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+pub(crate) fn detect_one_revolved_round_tail(
+    solid: &ReducedSolid,
 ) -> Option<RecoveredRevolvedRoundTail> {
-    let tolerance_mm =
-        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index);
-    let mut face_ids = brep::solid_face_ids(solid_id, entities, index)?;
+    let solid_id = solid.solid_id();
+    let tolerance_mm = solid.recovery_tolerance_mm();
+    let face_ids = solid.faces().map(|face| face.id).collect::<Vec<_>>();
     if face_ids.len() < 8 {
         return None;
     }
-    face_ids.sort_unstable();
 
     let mut cylinders = Vec::<CylinderRun>::new();
     let mut tori = Vec::<TorusBend>::new();
     let mut spheres = Vec::<SphereEnd>::new();
     for &face_id in &face_ids {
-        let surface_id = brep::face_surface(face_id, entities, index)?;
-        match brep::surface_support(
-            surface_id,
-            entities,
-            index,
-            tolerance_mm,
-            StepModelSpace::AUTHORED,
-        ) {
+        match solid.face(face_id)?.surface {
             SurfaceSupport::Cylinder(support) => {
                 let mut run = canonical_cylinder(support)?;
                 if let Some(existing) = cylinders
@@ -206,7 +215,7 @@ fn detect_one_revolved_round_tail(
     if tori.is_empty() || spheres.is_empty() || cylinders.len() < 2 {
         return None;
     }
-    prove_closed_manifold_source_topology(&face_ids, entities, index)?;
+    solid.validate_closed_topology()?;
 
     for bend in &tori {
         let radius = bend.minor_radius_mm;
@@ -240,8 +249,7 @@ fn detect_one_revolved_round_tail(
                     bend,
                     interface_mm,
                     bend_end_mm,
-                    entities,
-                    index,
+                    solid,
                     tolerance_mm,
                 ) else {
                     continue;
@@ -284,12 +292,7 @@ fn detect_one_revolved_round_tail(
                         continue;
                     }
                     let Some((head, interface_circle)) =
-                        recover_axisymmetric_subbody_with_circular_cap(
-                            solid_id,
-                            &head_face_ids,
-                            entities,
-                            index,
-                        )
+                        recover_axisymmetric_subbody_with_circular_cap(solid, &head_face_ids)
                     else {
                         continue;
                     };
@@ -309,11 +312,10 @@ fn detect_one_revolved_round_tail(
                         bend_end_mm,
                         sphere.center_mm,
                         radius,
-                        entities,
-                        index,
+                        solid,
                         tolerance_mm,
                     )?;
-                    prove_hemispherical_end(sphere, outgoing, entities, index, tolerance_mm)?;
+                    prove_hemispherical_end(sphere, outgoing, solid, tolerance_mm)?;
 
                     let path_start_mm = interface_mm;
 
@@ -343,7 +345,7 @@ fn detect_one_revolved_round_tail(
                     }
                     return Some(RecoveredRevolvedRoundTail {
                         solid_id,
-                        source_face_ids: face_ids.clone(),
+                        source_face_ids: face_ids,
                         head,
                         profile_radius_mm: radius,
                         path_start_mm,
@@ -369,34 +371,20 @@ fn detect_one_revolved_round_tail(
 fn prove_hemispherical_end(
     sphere: &SphereEnd,
     run: &CylinderRun,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+    solid: &ReducedSolid,
     tolerance_mm: f64,
 ) -> Option<()> {
     if !near(sphere.radius_mm, run.radius_mm, tolerance_mm) {
         return None;
     }
-    let run_edges = run
-        .face_ids
-        .iter()
-        .copied()
-        .flat_map(|face_id| {
-            brep::face_loops(face_id, entities, index, StepModelSpace::AUTHORED)
-                .into_iter()
-                .flatten()
-        })
-        .flat_map(|loop_| loop_.edges)
-        .map(|edge| edge.edge_id)
-        .collect::<HashSet<_>>();
+    let mut run_edges = HashSet::new();
+    for &face_id in &run.face_ids {
+        run_edges.extend(solid.face(face_id)?.loop_edges().map(|edge| edge.edge_id));
+    }
     let mut edge_counts = HashMap::<u64, (usize, Option<brep::OrientedEdgeUse>)>::new();
     for &face_id in &sphere.face_ids {
-        let SurfaceSupport::Sphere(support) = brep::surface_support(
-            brep::face_surface(face_id, entities, index)?,
-            entities,
-            index,
-            tolerance_mm,
-            StepModelSpace::AUTHORED,
-        ) else {
+        let face = solid.face(face_id)?;
+        let SurfaceSupport::Sphere(support) = face.surface else {
             return None;
         };
         if !near(support.radius_mm, sphere.radius_mm, tolerance_mm)
@@ -404,8 +392,8 @@ fn prove_hemispherical_end(
         {
             return None;
         }
-        for loop_ in brep::face_loops(face_id, entities, index, StepModelSpace::AUTHORED)? {
-            for edge in loop_.edges {
+        for loop_ in &face.loops {
+            for edge in &loop_.edges {
                 for point in [edge.start_mm, edge.end_mm] {
                     if (distance(point, sphere.center_mm) - sphere.radius_mm).abs() > tolerance_mm {
                         return None;
@@ -413,7 +401,7 @@ fn prove_hemispherical_end(
                 }
                 let entry = edge_counts.entry(edge.edge_id).or_insert((0, None));
                 entry.0 += 1;
-                entry.1.get_or_insert(edge);
+                entry.1.get_or_insert_with(|| edge.clone());
             }
         }
     }
@@ -448,66 +436,12 @@ fn prove_hemispherical_end(
         .then_some(())
 }
 
-fn prove_closed_manifold_source_topology(
-    face_ids: &[u64],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<()> {
-    if face_ids.is_empty() {
-        return None;
-    }
-    let mut edge_faces = HashMap::<u64, Vec<usize>>::new();
-    let mut face_neighbors = vec![HashSet::<usize>::new(); face_ids.len()];
-    for (face_index, &face_id) in face_ids.iter().enumerate() {
-        let loops = brep::face_loops(face_id, entities, index, StepModelSpace::AUTHORED)?;
-        if loops.is_empty() {
-            return None;
-        }
-        for loop_ in loops {
-            if loop_.edges.len() < 2 {
-                return None;
-            }
-            for (edge, next) in loop_.edges.iter().zip(loop_.edges.iter().cycle().skip(1)) {
-                if edge.end_vertex != next.start_vertex {
-                    return None;
-                }
-                edge_faces.entry(edge.edge_id).or_default().push(face_index);
-            }
-        }
-    }
-    for attached in edge_faces.values() {
-        if attached.len() != 2 {
-            return None;
-        }
-        let [a, b] = attached.as_slice() else {
-            return None;
-        };
-        if a != b {
-            face_neighbors[*a].insert(*b);
-            face_neighbors[*b].insert(*a);
-        }
-    }
-    let mut seen = vec![false; face_ids.len()];
-    let mut queue = VecDeque::from([0_usize]);
-    seen[0] = true;
-    while let Some(face) = queue.pop_front() {
-        for &neighbor in &face_neighbors[face] {
-            if !seen[neighbor] {
-                seen[neighbor] = true;
-                queue.push_back(neighbor);
-            }
-        }
-    }
-    seen.into_iter().all(|value| value).then_some(())
-}
-
 fn prove_cylinder_between_points(
     run: &CylinderRun,
     start_mm: [f64; 3],
     end_mm: [f64; 3],
     profile_radius_mm: f64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+    solid: &ReducedSolid,
     tolerance_mm: f64,
 ) -> Option<()> {
     let tangent = normalize(sub(end_mm, start_mm), NORMALIZE_MIN)?;
@@ -519,8 +453,8 @@ fn prove_cylinder_between_points(
     let mut min_along = f64::INFINITY;
     let mut max_along = f64::NEG_INFINITY;
     for &face_id in &run.face_ids {
-        for loop_ in brep::face_loops(face_id, entities, index, StepModelSpace::AUTHORED)? {
-            for edge in loop_.edges {
+        for loop_ in &solid.face(face_id)?.loops {
+            for edge in &loop_.edges {
                 for point in [edge.start_mm, edge.end_mm] {
                     if (point_to_unit_line_distance(point, run.origin_mm, run.direction)
                         - profile_radius_mm)
@@ -563,7 +497,7 @@ fn prove_cylinder_between_points(
                     }
                     CurveSupport::BSpline(_) => {
                         let normalized = crate::circular_edges::normalize_circular_edge(
-                            &edge,
+                            edge,
                             None,
                             tolerance_mm,
                         )?;

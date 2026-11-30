@@ -8,6 +8,7 @@ use super::{
     cap_assembly::{AssemblyFrame, proven_cap_assembly},
 };
 use crate::brep::{CurveSupport, SurfaceSupport};
+use monstertruck_io::step::load::StepModelSpace;
 
 use crate::cad_kernel::CadKernel;
 use crate::formed_sheet::{self, FormedSheetEvidence, SheetCylinderPair};
@@ -274,7 +275,13 @@ pub(super) fn recover<K: CadKernel>(
     .find(|e| e.solid_id == solid_id) else {
         return Ok(None);
     };
-    let Some(solid) = ReducedSolid::from_step(solid_id, entities, index) else {
+    let Some(solid) = ReducedSolid::from_step(
+        solid_id,
+        entities,
+        index,
+        StepModelSpace::AUTHORED,
+        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index),
+    ) else {
         return Ok(None);
     };
     if solid.validate_closed_topology().is_none() {

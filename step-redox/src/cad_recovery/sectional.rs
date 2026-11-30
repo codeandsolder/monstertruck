@@ -22,6 +22,7 @@ use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use crate::solid_extrusions::{profile_contains_with_rotated_ray, signed_area_curves};
 use anyhow::Result;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use monstertruck_io::step::load::StepModelSpace;
 use std::collections::BTreeMap;
 
 mod circular;
@@ -395,7 +396,13 @@ pub fn recover<K: CadKernel>(
         index,
         ..
     } = *source;
-    let Some(solid) = ReducedSolid::from_step(solid_id, entities, index) else {
+    let Some(solid) = ReducedSolid::from_step(
+        solid_id,
+        entities,
+        index,
+        StepModelSpace::AUTHORED,
+        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index),
+    ) else {
         return Ok(None);
     };
     let Some(axes) = source_axes(&solid) else {

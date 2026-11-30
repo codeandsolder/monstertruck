@@ -1,4 +1,4 @@
-use super::{RecoveredSweepSegment, prove_closed_manifold_source_topology};
+use super::RecoveredSweepSegment;
 use crate::brep::{self, CurveSupport};
 use crate::formed_sheet::{
     self, SheetCylinderPair, SheetPatchId, SheetPlanePair, SheetReferenceCurve,
@@ -8,6 +8,7 @@ use crate::math3::{
     add, canonical_direction, cross, distance, dot, mul, norm, normalize,
     point_to_unit_line_distance, sub,
 };
+use crate::reduced_brep::ReducedSolid;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
 use monstertruck_io::step::load::StepModelSpace;
 use serde::Serialize;
@@ -120,7 +121,14 @@ fn detect_one(
 
     let mut source_face_ids = brep::solid_face_ids(evidence.solid_id, entities, index)?;
     source_face_ids.sort_unstable();
-    prove_closed_manifold_source_topology(&source_face_ids, entities, index)?;
+    ReducedSolid::from_step(
+        evidence.solid_id,
+        entities,
+        index,
+        StepModelSpace::AUTHORED,
+        crate::source_accuracy::source_recovery_tolerance_mm(evidence.solid_id, entities, index),
+    )?
+    .validate_closed_topology()?;
 
     let reduced_skin = formed_sheet::recover_reference_skin_for_pairs(
         evidence.solid_id,

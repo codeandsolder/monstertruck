@@ -1945,6 +1945,7 @@ pub mod monstertruck {
             reason = "legacy test fixture code is allowed narrow lint exceptions; production paths remain strict"
         )]
         use super::*;
+        use monstertruck_io::step::load::StepModelSpace;
         use monstertruck_modeling::{Curve2D, Line, ParameterCurve, Plane, Point2};
 
         #[test]
@@ -3157,9 +3158,18 @@ pub mod monstertruck {
                         .then(|| crate::step_graph::entity_id(entity))
                 })
                 .context("missing rounded solid")?;
-            let solid =
-                crate::reduced_brep::ReducedSolid::from_step(solid_id, &section.entities, &index)
-                    .context("cannot resolve analytic rounded solid")?;
+            let solid = crate::reduced_brep::ReducedSolid::from_step(
+                solid_id,
+                &section.entities,
+                &index,
+                StepModelSpace::AUTHORED,
+                crate::source_accuracy::source_recovery_tolerance_mm(
+                    solid_id,
+                    &section.entities,
+                    &index,
+                ),
+            )
+            .context("cannot resolve analytic rounded solid")?;
             assert_eq!(
                 solid
                     .faces()

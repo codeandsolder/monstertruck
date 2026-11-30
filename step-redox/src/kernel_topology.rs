@@ -805,8 +805,14 @@ pub(crate) fn source_reduced_solid(
     if actual_source != source {
         bail!("source solid identity changed: requested {source:?}, found {actual_source:?}");
     }
-    crate::reduced_brep::ReducedSolid::from_step(source.id, &section.entities, &index)
-        .with_context(|| format!("source solid #{} has no complete reduced B-rep", source.id))
+    crate::reduced_brep::ReducedSolid::from_step(
+        source.id,
+        &section.entities,
+        &index,
+        StepModelSpace::AUTHORED,
+        crate::source_accuracy::source_recovery_tolerance_mm(source.id, &section.entities, &index),
+    )
+    .with_context(|| format!("source solid #{} has no complete reduced B-rep", source.id))
 }
 
 fn merge_topology_patches(patches: Vec<KernelTopologyPatch>) -> Result<KernelTopologyPatch> {
