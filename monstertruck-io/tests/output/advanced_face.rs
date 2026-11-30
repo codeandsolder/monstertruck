@@ -6,6 +6,7 @@
 //! emits `ADVANCED_FACE` and that the collapsed entity still reloads to the
 //! same face set (the face orientation is folded into `same_sense`).
 
+use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::Table;
 use monstertruck_io::step::save::*;
 use monstertruck_modeling::*;
@@ -54,7 +55,9 @@ fn advanced_face_reloads_to_the_same_face_set() {
         .values()
         .next()
         .expect("reloaded STEP has a shell");
-    let reloaded = table.to_compressed_shell(step_shell).unwrap();
+    let reloaded = table
+        .to_compressed_shell(step_shell, StepModelSpace::AUTHORED)
+        .unwrap();
 
     assert_eq!(
         reloaded.faces.len(),
