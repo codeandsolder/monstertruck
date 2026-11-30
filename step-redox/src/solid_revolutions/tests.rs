@@ -16,6 +16,9 @@
 )]
 use super::*;
 #[cfg(feature = "cad-kernel-monstertruck")]
+use monstertruck_io::step::load::StepModelSpace;
+
+#[cfg(feature = "cad-kernel-monstertruck")]
 use crate::step_graph::entity_ref_value;
 
 fn test_linear_profile_segment(
@@ -1825,7 +1828,7 @@ fn manufacturer_radial_slot_cubic_plane_deviation_bracket() -> anyhow::Result<()
         .ok_or_else(|| anyhow::anyhow!("missing source faces"))?;
     let mut checked_faces = 0;
     for face_id in faces {
-        let loops = brep::face_loops(face_id, entities, &index)
+        let loops = brep::face_loops(face_id, entities, &index, StepModelSpace::AUTHORED)
             .ok_or_else(|| anyhow::anyhow!("malformed face loops"))?;
         if !loops
             .iter()
@@ -1841,6 +1844,7 @@ fn manufacturer_radial_slot_cubic_plane_deviation_bracket() -> anyhow::Result<()
             entities,
             &index,
             monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+            StepModelSpace::AUTHORED,
         ) else {
             continue;
         };
@@ -1903,7 +1907,7 @@ fn manufacturer_radial_slot_cubics_depart_from_their_own_conical_carriers() -> a
         (120654, 122924, 36791, 8.0e-5),
     ] {
         let curve = manufacturer_full_cubic(edge_id, curve_id, entities, &index)?;
-        let loops = brep::face_loops(cone_face_id, entities, &index)
+        let loops = brep::face_loops(cone_face_id, entities, &index, StepModelSpace::AUTHORED)
             .ok_or_else(|| anyhow::anyhow!("manufacturer conical face has invalid topology"))?;
         assert!(
             loops
@@ -1918,6 +1922,7 @@ fn manufacturer_radial_slot_cubics_depart_from_their_own_conical_carriers() -> a
             entities,
             &index,
             monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+            StepModelSpace::AUTHORED,
         ) else {
             anyhow::bail!("incident source face is not a cone");
         };

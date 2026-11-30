@@ -16,6 +16,7 @@ use crate::step_graph::{build_index, entity_id, simple_record};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 #[cfg(test)]
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
+use monstertruck_io::step::load::StepModelSpace;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::{PI, TAU};
@@ -2016,12 +2017,23 @@ fn face_info(
     tolerance_mm: f64,
 ) -> Option<FaceInfo> {
     let surface_id = brep::face_surface(face_id, entities, index)?;
-    let surface = brep::surface_support(surface_id, entities, index, tolerance_mm);
+    let surface = brep::surface_support(
+        surface_id,
+        entities,
+        index,
+        tolerance_mm,
+        StepModelSpace::AUTHORED,
+    );
     if matches!(surface, SurfaceSupport::Other { .. }) {
         return None;
     }
 
-    let loops = normalize_extrusion_loops(brep::face_loops(face_id, entities, index)?);
+    let loops = normalize_extrusion_loops(brep::face_loops(
+        face_id,
+        entities,
+        index,
+        StepModelSpace::AUTHORED,
+    )?);
     if loops.is_empty()
         || loops.iter().any(|loop_| {
             loop_.edges.is_empty()

@@ -1,6 +1,7 @@
 //! Dependency-ordered recovery across native boundary-feature and treatment
 //! transactions. STEP projections are read-only analytic recognizer inputs;
 //! every edit is applied to the same backend-owned solid.
+
 use super::{
     CadFragment, CadFragmentSource, CadKernel, RecoveredBoundaryFeatureFamily,
     compose_boundary_feature_fragment, prepare_native_boundary_pass, recognize_native_edited_host,
@@ -18,6 +19,7 @@ use crate::{
     reduced_brep::ReducedSolid,
 };
 use anyhow::{Context, Result, ensure};
+use monstertruck_io::step::load::StepModelSpace;
 use std::{cell::RefCell, collections::BTreeSet};
 
 enum ReplayStep {
@@ -333,8 +335,9 @@ fn retain_native_wires(
             .faces()
             .find(|face| face.id == id.raw())
             .context("projected feature host is missing from current topology")?;
-        let snapshot_loops = face_loops(edit.host_face_id, entities, index)
-            .context("projected feature host has unreadable bounds")?;
+        let snapshot_loops =
+            face_loops(edit.host_face_id, entities, index, StepModelSpace::AUTHORED)
+                .context("projected feature host has unreadable bounds")?;
         ensure!(
             snapshot_loops.len() == face.loops.len(),
             "projected native wire count mismatch"

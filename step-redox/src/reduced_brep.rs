@@ -7,6 +7,7 @@ use crate::step_graph::entity_id;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 #[cfg(test)]
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
+use monstertruck_io::step::load::StepModelSpace;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use step_p21::ast::EntityInstance;
 
@@ -34,8 +35,14 @@ impl ReducedFace {
         tolerance_mm: f64,
     ) -> Option<Self> {
         let surface_id = brep::face_surface(face_id, entities, index)?;
-        let surface = brep::surface_support(surface_id, entities, index, tolerance_mm);
-        let loops = brep::face_loops(face_id, entities, index)?;
+        let surface = brep::surface_support(
+            surface_id,
+            entities,
+            index,
+            tolerance_mm,
+            StepModelSpace::AUTHORED,
+        );
+        let loops = brep::face_loops(face_id, entities, index, StepModelSpace::AUTHORED)?;
         let surface_forward = match brep::face_sense(face_id, entities, index)?.as_str() {
             "T" => true,
             "F" => false,
