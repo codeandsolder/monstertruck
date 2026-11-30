@@ -6,8 +6,8 @@ use crate::cad_ir::{
 use crate::cad_kernel::{CadKernel, ReplayMode};
 use crate::cad_recovery::{
     CadFragment, CadFragmentSource, CandidateAcceptance, SourceRecovery,
-    recover_open_rectangular_sweep_fragments, recover_periodic_chain_fragments,
-    recover_proven_material_fragment, recover_solid_extrusion_fragment,
+    recover_periodic_chain_fragments, recover_proven_material_fragment,
+    recover_solid_extrusion_fragment,
 };
 #[cfg(all(test, feature = "cad-kernel-monstertruck"))]
 use crate::cad_recovery::{
@@ -2108,8 +2108,9 @@ pub(crate) fn recover_typed_solid_fragments(
     solid: &crate::reduced_brep::ReducedSolid,
 ) -> Result<Vec<CadFragment>> {
     use crate::cad_recovery::{
-        recover_radial_slot_revolution_fragment, recover_revolved_round_tail_fragment,
-        recover_round_sweep_fragment, recover_solid_revolution_fragment,
+        recover_open_rectangular_sweep_fragment, recover_radial_slot_revolution_fragment,
+        recover_revolved_round_tail_fragment, recover_round_sweep_fragment,
+        recover_solid_revolution_fragment,
     };
     use crate::{solid_extrusions, solid_lofts, solid_revolutions, solid_sweeps};
 
@@ -2129,6 +2130,9 @@ pub(crate) fn recover_typed_solid_fragments(
     }
     if let Some(tail) = solid_sweeps::detect_one_revolved_round_tail(solid) {
         out.push(recover_revolved_round_tail_fragment(&tail)?);
+    }
+    if let Some(sheet) = solid_sweeps::sheet::detect_from_reduced(solid) {
+        out.push(recover_open_rectangular_sweep_fragment(&sheet)?);
     }
     Ok(out)
 }
@@ -2155,9 +2159,6 @@ fn recover_constructive_fragments_with_tolerances(
             out.extend(recover_typed_solid_fragments(&solid)?);
         }
     }
-    let open_sweeps =
-        crate::solid_sweeps::sheet::detect_open_rectangular_sweeps(entities, index, solid_ids);
-    out.extend(recover_open_rectangular_sweep_fragments(&open_sweeps)?);
     Ok(out)
 }
 
