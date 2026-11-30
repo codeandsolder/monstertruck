@@ -467,7 +467,7 @@ fn overlay_site_alignment(
         .take(centers.len().checked_sub(run.len())? + 1)
         .enumerate()
         .map(|(i, &center)| (i, (run[0].0 - center).abs()))
-        .filter(|(_, error)| *error <= pitch * 0.5 + tolerance)
+        .filter(|(_, error)| *error <= pitch.mul_add(0.5, tolerance))
         .collect::<Vec<_>>();
     candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
     let &(best, error) = candidates.first()?;
@@ -1163,55 +1163,13 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn promotes_long_exact_overlay_row_into_sites() -> anyhow::Result<()> {
-        let pitch = 2.54;
-        let centers = (0_i32..6).map(|i| f64::from(i) * pitch).collect::<Vec<_>>();
-        let mut geoms = HashMap::new();
-        let mut fixed = HashSet::new();
-        for (index, &center) in centers.iter().take(4).enumerate() {
-            let id = u64::try_from(index)? + 1;
-            geoms.insert(id, test_face(id, [center + 0.4, 3.81, 8.5]));
-            fixed.insert(id);
-        }
-        let candidate = LatticeCandidate {
-            axis_index: 0,
-            pitch_mm: pitch,
-            tolerance_mm: GEOM_TOL_MM,
-            residual_mm: 0.0,
-            sites: centers.len(),
-            votes: MIN_LATTICE_FAMILY_VOTES,
-            site_family_rows: Vec::new(),
-        };
-        let mut partition = Partition {
-            centers,
-            site_of: HashMap::new(),
-            sites: vec![Vec::new(); 6],
-            gap_of: HashMap::new(),
-            gaps: vec![Vec::new(); 5],
-            stretch: HashSet::new(),
-            fixed,
-            score: [0; 8],
-        };
-
-        promote_periodic_overlays(&geoms, &candidate, &mut partition);
-
-        assert!(partition.fixed.is_empty());
-        assert_eq!(
-            partition.sites.iter().map(Vec::len).collect::<Vec<_>>(),
-            [1, 1, 1, 1, 0, 0]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn promotes_interleaved_exact_overlay_phases() -> anyhow::Result<()> {
+    fn overlay_partition(offsets: &[f64]) -> (Partition, HashSet<u64>) {
         let pitch = 2.54;
         let centers = (0_i32..6).map(|i| f64::from(i) * pitch).collect::<Vec<_>>();
         let mut geoms = HashMap::new();
         let mut fixed = HashSet::new();
         let mut id = 1_u64;
-        for &offset in &[0.4, 1.0] {
+        for &offset in offsets {
             for &center in centers.iter().take(4) {
                 geoms.insert(id, test_face(id, [center + offset, 3.81, 8.5]));
                 fixed.insert(id);
@@ -1234,12 +1192,27 @@ mod tests {
             gap_of: HashMap::new(),
             gaps: vec![Vec::new(); 5],
             stretch: HashSet::new(),
-            fixed,
+            fixed: fixed.clone(),
             score: [0; 8],
         };
-
         promote_periodic_overlays(&geoms, &candidate, &mut partition);
+        (partition, fixed)
+    }
 
+    #[test]
+    fn promotes_long_exact_overlay_row_into_sites() -> anyhow::Result<()> {
+        let (partition, _) = overlay_partition(&[0.4]);
+        assert!(partition.fixed.is_empty());
+        assert_eq!(
+            partition.sites.iter().map(Vec::len).collect::<Vec<_>>(),
+            [1, 1, 1, 1, 0, 0]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn promotes_interleaved_exact_overlay_phases() -> anyhow::Result<()> {
+        let (partition, _) = overlay_partition(&[0.4, 1.0]);
         assert!(partition.fixed.is_empty());
         assert_eq!(
             partition.sites.iter().map(Vec::len).collect::<Vec<_>>(),
@@ -1250,38 +1223,7 @@ mod tests {
 
     #[test]
     fn ambiguous_half_pitch_overlay_row_stays_fixed() -> anyhow::Result<()> {
-        let pitch = 2.54;
-        let centers = (0_i32..6).map(|i| f64::from(i) * pitch).collect::<Vec<_>>();
-        let mut geoms = HashMap::new();
-        let mut fixed = HashSet::new();
-        for index in 0_i32..4 {
-            let id = u64::try_from(index)? + 1;
-            let x = pitch * (f64::from(index) + 0.5);
-            geoms.insert(id, test_face(id, [x, 3.81, 8.5]));
-            fixed.insert(id);
-        }
-        let candidate = LatticeCandidate {
-            axis_index: 0,
-            pitch_mm: pitch,
-            tolerance_mm: GEOM_TOL_MM,
-            residual_mm: 0.0,
-            sites: centers.len(),
-            votes: MIN_LATTICE_FAMILY_VOTES,
-            site_family_rows: Vec::new(),
-        };
-        let mut partition = Partition {
-            centers,
-            site_of: HashMap::new(),
-            sites: vec![Vec::new(); 6],
-            gap_of: HashMap::new(),
-            gaps: vec![Vec::new(); 5],
-            stretch: HashSet::new(),
-            fixed: fixed.clone(),
-            score: [0; 8],
-        };
-
-        promote_periodic_overlays(&geoms, &candidate, &mut partition);
-
+        let (partition, fixed) = overlay_partition(&[2.54 * 0.5]);
         assert_eq!(partition.fixed, fixed);
         assert!(partition.sites.iter().all(Vec::is_empty));
         Ok(())
