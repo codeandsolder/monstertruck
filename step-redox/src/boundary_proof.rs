@@ -217,6 +217,12 @@ pub struct AnalyticBoundaryDiagnostic {
     witnesses: Option<std::sync::Arc<BoundaryProofContext>>,
 }
 
+impl AnalyticBoundaryDiagnostic {
+    pub(crate) fn model_space(&self) -> Option<StepModelSpace> {
+        self.witnesses.as_ref().map(|witnesses| witnesses.space())
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AnalyticBoundaryComparison {
     pub equivalent: bool,
@@ -342,7 +348,7 @@ pub fn compare_analytic_boundaries(
 }
 
 /// Resolve the body's physical scale before constructing any geometric cells.
-fn physical_boundary_diagnostic(
+pub(crate) fn physical_boundary_diagnostic(
     solid_id: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
@@ -1529,6 +1535,7 @@ pub(crate) fn requires_nonplanar_polynomial_carrier(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
     tolerance_mm: f64,
+    space: StepModelSpace,
 ) -> bool {
     face_ids.iter().any(|&face_id| {
         let Some(surface_id) = brep::face_surface(face_id, entities, index) else {
@@ -1546,6 +1553,7 @@ pub(crate) fn requires_nonplanar_polynomial_carrier(
             entities,
             index,
             tolerance_mm,
+            space,
         )
     })
 }

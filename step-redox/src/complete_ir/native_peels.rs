@@ -464,7 +464,7 @@ mod tests {
         let mut proven = BTreeSet::new();
         for candidate in &candidates {
             let id = super::super::source_solid_id(&candidate.source);
-            if let Some(proof) = SourceRecovery::new(id, entities, &index, &kernel)
+            if let Some(proof) = SourceRecovery::from_authored(id, entities, &index, &kernel)
                 && proof.proves(&candidate.model, candidate.root, None)?
             {
                 proven.insert(id);
@@ -577,7 +577,7 @@ mod tests {
         ));
         let section = &document.as_ref().data[source.data_section];
         let index = crate::step_graph::build_index(&section.entities);
-        let proof = SourceRecovery::new(source.id, &section.entities, &index, &kernel)
+        let proof = SourceRecovery::from_authored(source.id, &section.entities, &index, &kernel)
             .context("treated boss has no source proof")?;
         let rebuilt = kernel.evaluate(&candidate.model, candidate.root)?;
         assert!(proof.matches_evaluated_boundary(&rebuilt)?);

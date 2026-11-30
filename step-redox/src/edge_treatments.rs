@@ -123,6 +123,11 @@ fn detect_edge_treatment_evidence_with_index(
             solid_id, &face_ids, entities, index,
         ));
     }
+    canonicalize_treatment_evidence(&mut out);
+    out
+}
+
+fn canonicalize_treatment_evidence(out: &mut Vec<EdgeTreatmentEvidence>) {
     out.sort_by(|a, b| {
         (
             a.solid_id,
@@ -145,31 +150,7 @@ fn detect_edge_treatment_evidence_with_index(
             && a.kind == b.kind
             && a.carriers == b.carriers
     });
-    mark_unique_carrier_pairs(&mut out);
-    out
-}
-
-/// Return faces with exactly one treatment carrier-pair interpretation.
-///
-/// This helper is for conservative rejection, not positive semantic recovery.
-/// In particular, continuation-candidate chamfers remain non-admission-grade:
-/// refusing such a face as a sharp extrusion-core cap can only drop a candidate.
-pub(crate) fn unique_treatment_face_ids_for_solid(
-    solid_id: u64,
-    face_ids: &[u64],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Vec<u64> {
-    let mut evidence = detect_solid_edge_treatments(solid_id, face_ids, entities, index);
-    mark_unique_carrier_pairs(&mut evidence);
-    let mut face_ids = evidence
-        .into_iter()
-        .filter(|evidence| evidence.carrier_pair_unique)
-        .map(|evidence| evidence.treatment_face_id)
-        .collect::<Vec<_>>();
-    face_ids.sort_unstable();
-    face_ids.dedup();
-    face_ids
+    mark_unique_carrier_pairs(out);
 }
 
 fn detect_solid_edge_treatments(
@@ -205,8 +186,8 @@ fn detect_solid_edge_treatments(
     detect_face_treatments(solid_id, &faces)
 }
 
-/// Redetect features on the current native B-rep, not stale STEP boundaries.
-pub(crate) fn detect_native_edge_treatments(
+/// Recognize treatments on the current typed B-rep, whether source or edited.
+pub(crate) fn detect_reduced_edge_treatments(
     solid: &crate::reduced_brep::ReducedSolid,
 ) -> Vec<EdgeTreatmentEvidence> {
     let faces = solid
@@ -218,7 +199,7 @@ pub(crate) fn detect_native_edge_treatments(
         })
         .collect::<Vec<_>>();
     let mut evidence = detect_face_treatments(solid.solid_id(), &faces);
-    mark_unique_carrier_pairs(&mut evidence);
+    canonicalize_treatment_evidence(&mut evidence);
     evidence
 }
 

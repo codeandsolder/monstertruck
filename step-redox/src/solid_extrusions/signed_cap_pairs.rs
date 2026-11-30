@@ -9,14 +9,15 @@
 use super::{
     CanonicalProfile, DIR_TOL, FaceInfo, NUMERICAL_GEOMETRY_MM, RecoveredProfileCurve,
     RecoveredSolidExtrusion, canonical_direction, canonical_profile, canonical_profile_loop,
-    cap_loop_roles, distance2, dot, face_info, face_lies_on_plane, mul, parallel,
+    cap_loop_roles, distance2, dot, face_info_from_reduced, face_lies_on_plane, mul, parallel,
 };
 use crate::{
     brep::{self, SurfaceSupport},
+    reduced_brep::{ReducedSolid, physical_step_solids},
     step_graph::build_index,
 };
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
-use std::collections::HashMap;
 use step_p21::ast::EntityInstance;
 
 /// Orientation of two translated source caps relative to their interval.
@@ -272,25 +273,18 @@ fn pair(solid_id: u64, first: &FaceInfo, second: &FaceInfo) -> Option<SignedCapP
     })
 }
 
-pub fn detect_signed_cap_pairs_for_solid_with_index(
-    solid_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+pub(crate) fn detect_signed_cap_pairs_from_reduced(
+    solid: &ReducedSolid,
 ) -> Vec<SignedCapPairProposal> {
-    let Some(ids) = brep::solid_face_ids(solid_id, entities, index) else {
-        return Vec::new();
-    };
-    let tolerance_mm =
-        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index);
-    let faces = ids
-        .into_iter()
-        .filter_map(|id| face_info(id, entities, index, tolerance_mm))
+    let faces = solid
+        .faces()
+        .filter_map(|face| face_info_from_reduced(face, solid.recovery_tolerance_mm()))
         .filter(|f| matches!(f.surface, SurfaceSupport::Plane(_)))
         .collect::<Vec<_>>();
     let mut out = Vec::new();
     for (i, first) in faces.iter().enumerate() {
         for second in &faces[i + 1..] {
-            if let Some(proposal) = pair(solid_id, first, second) {
+            if let Some(proposal) = pair(solid.solid_id(), first, second) {
                 out.push(proposal);
             }
         }
@@ -304,12 +298,15 @@ pub fn detect_signed_cap_pairs_for_solid_with_index(
 #[must_use = "inspect signed cap proposals before constructive replay"]
 pub fn detect_signed_cap_pairs(entities: &[EntityInstance]) -> Vec<SignedCapPairProposal> {
     let index = build_index(entities);
-    brep::manifold_solid_ids(entities)
-        .into_iter()
-        .flat_map(|solid_id| {
-            detect_signed_cap_pairs_for_solid_with_index(solid_id, entities, &index)
-        })
-        .collect()
+    let units = SourceLengthUnits::new(entities, &index);
+    physical_step_solids(
+        entities,
+        &index,
+        &units,
+        &brep::manifold_solid_ids(entities),
+    )
+    .flat_map(|solid| detect_signed_cap_pairs_from_reduced(&solid))
+    .collect()
 }
 
 #[cfg(test)]
