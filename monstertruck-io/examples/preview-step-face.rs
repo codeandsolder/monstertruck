@@ -3,6 +3,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
 use image::{Rgb, RgbImage};
+use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::{
     Table,
     step_geometry::{
@@ -141,7 +142,7 @@ fn load_shell(
         .get(one_based_shell - 1)
         .ok_or_else(|| anyhow!("shell {one_based_shell} not found"))?;
     table
-        .to_compressed_trimmed_shell(shell_holder)
+        .to_compressed_trimmed_shell(shell_holder, StepModelSpace::AUTHORED)
         .map_err(|error| anyhow!("failed to convert STEP shell: {error}"))
 }
 

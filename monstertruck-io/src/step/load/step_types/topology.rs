@@ -7,8 +7,8 @@ use super::{
     CartesianPoint, CartesianPointHolder, Conic, Conic2D, Conic3D, Curve2D, Curve3D, CurveAny,
     CurveAnyHolder, Deserialize, Holder, Invertible, KERNEL_EPSILON, Matrix3, Matrix4, Name, PI,
     PcurveOrSurface, PlaceHolder, Point2, Point3, PreferredSurfaceCurveRepresentation, Processor,
-    Result, SearchNearestParameter, Serialize, SquareMatrix, StepConvertingError, Surface,
-    SurfaceAny, SurfaceAnyHolder, SurfaceCurve, SurfaceCurveEntityKind, Table, Tolerance,
+    Result, SearchNearestParameter, Serialize, SquareMatrix, StepConvertingError, StepModelSpace,
+    Surface, SurfaceAny, SurfaceAnyHolder, SurfaceCurve, SurfaceCurveEntityKind, Table, Tolerance,
     Transform, Transformed, TrimmedCurve, UnitCircle, UnitHyperbola, UnitParabola, geom,
     step_geometry,
 };
@@ -180,20 +180,27 @@ impl EdgeCurve {
     ///
     /// # Errors
     /// Returns an error if the referenced curve geometry is missing or cannot be converted.
-    pub fn parse_curve3d(&self) -> Result<Curve3D, StepConvertingError> {
-        let p = Point3::from(&self.edge_start.vertex_geometry);
-        let q = Point3::from(&self.edge_end.vertex_geometry);
+    pub fn parse_curve3d(&self, space: StepModelSpace) -> Result<Curve3D, StepConvertingError> {
+        let p = space.point(Point3::from(&self.edge_start.vertex_geometry));
+        let q = space.point(Point3::from(&self.edge_end.vertex_geometry));
         let (p, q) = if self.same_sense { (p, q) } else { (q, p) };
         let geometry = self
             .edge_geometry
             .as_ref()
             .ok_or_else(|| "EDGE_CURVE has no edge_geometry.".to_string())?;
-        Self::sub_parse_curve3d(geometry, p, q, self.same_sense)
+        Self::sub_parse_curve3d(geometry, p, q, self.same_sense, space)
     }
-    fn parse_conic_3d(curve: &Conic, p: Point3, q: Point3) -> Result<Curve3D, StepConvertingError> {
+    fn parse_conic_3d(
+        curve: &Conic,
+        p: Point3,
+        q: Point3,
+        space: StepModelSpace,
+    ) -> Result<Curve3D, StepConvertingError> {
         Ok(match curve {
             Conic::Circle(circle) => Curve3D::Conic(Conic3D::Ellipse(trimmed_step_conic!(
-                Matrix4::try_from(&circle.position)? * Matrix4::from_scale(circle.radius),
+                space.matrix()
+                    * Matrix4::try_from(&circle.position)?
+                    * Matrix4::from_scale(circle.radius),
                 p,
                 q,
                 UnitCircle<Point3>,
@@ -203,7 +210,8 @@ impl EdgeCurve {
                 true
             ))),
             Conic::Ellipse(ellipse) => Curve3D::Conic(Conic3D::Ellipse(trimmed_step_conic!(
-                Matrix4::try_from(&ellipse.position)?
+                space.matrix()
+                    * Matrix4::try_from(&ellipse.position)?
                     * Matrix4::from_nonuniform_scale(
                         ellipse.semi_axis_1,
                         ellipse.semi_axis_2,
@@ -218,7 +226,8 @@ impl EdgeCurve {
                 true
             ))),
             Conic::Hyperbola(hyperbola) => Curve3D::Conic(Conic3D::Hyperbola(trimmed_step_conic!(
-                Matrix4::try_from(&hyperbola.position)?
+                space.matrix()
+                    * Matrix4::try_from(&hyperbola.position)?
                     * Matrix4::from_nonuniform_scale(
                         hyperbola.semi_axis,
                         hyperbola.semi_imag_axis,
@@ -233,7 +242,9 @@ impl EdgeCurve {
                 false
             ))),
             Conic::Parabola(parabola) => Curve3D::Conic(Conic3D::Parabola(trimmed_step_conic!(
-                Matrix4::try_from(&parabola.position)? * Matrix4::from_scale(parabola.focal_dist),
+                space.matrix()
+                    * Matrix4::try_from(&parabola.position)?
+                    * Matrix4::from_scale(parabola.focal_dist),
                 p,
                 q,
                 UnitParabola<Point3>,
@@ -250,16 +261,20 @@ impl EdgeCurve {
         p: Point3,
         q: Point3,
         same_sense: bool,
+        space: StepModelSpace,
     ) -> Result<Curve3D, StepConvertingError> {
         let curve = {
             if p.near(&q) {
-                return Self::sub_parse_curve3d(&c.curve_3d, p, q, same_sense);
+                return Self::sub_parse_curve3d(&c.curve_3d, p, q, same_sense, space);
             }
             let associated_surface =
                 |entry: &PcurveOrSurface| -> Result<step_geometry::Surface, StepConvertingError> {
                     match entry {
-                        PcurveOrSurface::Pcurve(x) => (&x.basis_surface).try_into(),
-                        PcurveOrSurface::Surface(x) => x.as_ref().try_into(),
+                        PcurveOrSurface::Pcurve(x) => Surface::try_from(&x.basis_surface)
+                            .map(|surface| space.geometry(surface)),
+                        PcurveOrSurface::Surface(x) => {
+                            Surface::try_from(x.as_ref()).map(|surface| space.geometry(surface))
+                        }
                     }
                 };
             let associated_geometry = c
@@ -269,10 +284,12 @@ impl EdgeCurve {
                     PcurveOrSurface::Pcurve(curve) => curve
                         .as_ref()
                         .try_into()
+                        .map(|curve: step_geometry::StepParameterCurve| space.geometry(curve))
                         .map(step_geometry::SurfaceCurveAssociatedGeometry::ParameterCurve),
                     PcurveOrSurface::Surface(surface) => surface
                         .as_ref()
                         .try_into()
+                        .map(|surface: Surface| space.geometry(surface))
                         .map(Box::new)
                         .map(step_geometry::SurfaceCurveAssociatedGeometry::Surface),
                 })
@@ -295,7 +312,7 @@ impl EdgeCurve {
                     step_geometry::SurfaceCurveRepresentation::ParameterCurve1
                 }
             };
-            let leader = Self::sub_parse_curve3d(&c.curve_3d, p, q, true)?;
+            let leader = Self::sub_parse_curve3d(&c.curve_3d, p, q, true, space)?;
             if associated_geometry.len() >= 2
                 && associated_geometry.iter().all(|entry| {
                     matches!(
@@ -334,13 +351,16 @@ impl EdgeCurve {
         start_point: Point3,
         end_point: Point3,
         same_sense: bool,
+        space: StepModelSpace,
     ) -> Result<Curve3D, StepConvertingError> {
         let mut curve = match curve {
             CurveAny::Line(_) => Curve3D::Line(geom::Line(start_point, end_point)),
-            CurveAny::BoundedCurve(b) => b.as_ref().try_into()?,
-            CurveAny::Conic(curve) => Self::parse_conic_3d(curve.as_ref(), start_point, end_point)?,
+            CurveAny::BoundedCurve(b) => space.geometry(Curve3D::try_from(b.as_ref())?),
+            CurveAny::Conic(curve) => {
+                Self::parse_conic_3d(curve.as_ref(), start_point, end_point, space)?
+            }
             CurveAny::Pcurve(c) => {
-                let surface: Surface = (&c.basis_surface).try_into()?;
+                let surface = space.geometry(Surface::try_from(&c.basis_surface)?);
                 let start_uv = surface
                     .search_nearest_parameter(start_point, None, 100)
                     .ok_or_else(|| "the point is not on surface".to_string())?;
@@ -364,7 +384,7 @@ impl EdgeCurve {
                 ))
             }
             CurveAny::SurfaceCurve(c) => {
-                Self::parse_surface_curve3d(c, start_point, end_point, same_sense)?
+                Self::parse_surface_curve3d(c, start_point, end_point, same_sense, space)?
             }
         };
         if !same_sense {

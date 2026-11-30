@@ -28,7 +28,9 @@ fn tessellate_shape() {
                 .shell
                 .values()
                 .filter(|step_shell| {
-                    let cshell = table.to_compressed_trimmed_shell(*step_shell).unwrap();
+                    let cshell = table
+                        .to_compressed_trimmed_shell(*step_shell, StepModelSpace::AUTHORED)
+                        .unwrap();
                     let bdb = cshell
                         .robust_triangulation(0.01)
                         .to_polygon()

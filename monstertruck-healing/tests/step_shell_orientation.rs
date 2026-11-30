@@ -46,6 +46,7 @@
 //! and `ensure_winding_matches_normals` in `monstertruck-meshing` for the
 //! second.
 
+use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::{
     Table,
     step_geometry::{Curve3D, StepParameterCurve, Surface as StepSurface},
@@ -76,7 +77,7 @@ fn compressed(table: &Table) -> StepTrimmedSolid {
         .next()
         .expect("every fixture here has exactly one MANIFOLD_SOLID_BREP");
     table
-        .to_compressed_trimmed_solid(holder)
+        .to_compressed_trimmed_solid(holder, StepModelSpace::AUTHORED)
         .expect("the fixture must compress")
 }
 

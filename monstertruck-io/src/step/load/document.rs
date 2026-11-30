@@ -5,6 +5,7 @@
 //! Neither the original entity graph nor the original imported solid is mutated.
 
 use super::{LoadError, StepSolidImport, Table, convert::StepCompressedTrimmedSolid};
+use crate::step::load::StepModelSpace;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -136,7 +137,7 @@ impl ResolvedStepDocument {
         })?;
         match slot.get_or_init(|| {
             table
-                .to_compressed_trimmed_solid_import(solid)
+                .to_compressed_trimmed_solid_import(solid, StepModelSpace::AUTHORED)
                 .map_err(|error| error.to_string())
         }) {
             Ok(import) => Ok(import),

@@ -8,6 +8,7 @@
 //! surface must now be emitted exactly once -- as the face geometry -- and the
 //! `SURFACE_CURVE` associations must reference that entity.
 
+use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::Table;
 use monstertruck_io::step::save::*;
 use monstertruck_modeling::*;
@@ -63,7 +64,9 @@ fn deduped_surface_curve_still_reloads() {
         .values()
         .next()
         .expect("reloaded STEP has a shell");
-    let reloaded = table.to_compressed_shell(step_shell).unwrap();
+    let reloaded = table
+        .to_compressed_shell(step_shell, StepModelSpace::AUTHORED)
+        .unwrap();
     assert_eq!(reloaded.faces.len(), 6, "roundtrip preserves the six faces");
 }
 
@@ -99,7 +102,7 @@ fn exact_pcurves_reference_their_existing_face_surfaces() {
     let table = Table::from_step(&step).expect("deduplicated STEP parses");
     let shell = table.shell.values().next().expect("closed shell");
     let restored = table
-        .to_compressed_trimmed_shell(shell)
+        .to_compressed_trimmed_shell(shell, StepModelSpace::AUTHORED)
         .expect("exact trims restore");
     assert_eq!(restored.faces.len(), 6);
     assert_eq!(
@@ -137,7 +140,7 @@ fn shared_context_indices_do_not_overlap_across_models() {
     assert_eq!(table.shell.len(), 2);
     for shell in table.shell.values() {
         let restored = table
-            .to_compressed_trimmed_shell(shell)
+            .to_compressed_trimmed_shell(shell, StepModelSpace::AUTHORED)
             .expect("exact trims restore");
         assert_eq!(restored.faces.len(), 6);
         assert_eq!(
