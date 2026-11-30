@@ -1,3 +1,4 @@
+use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::{load::*, save::*};
 use monstertruck_meshing::prelude::*;
 use monstertruck_topology::shell::ShellCondition;
@@ -28,13 +29,17 @@ fn ioi() {
         let step_string = std::fs::read_to_string(input).unwrap();
         let table = Table::from_step(&step_string).unwrap();
         table.shell.values().for_each(|step_shell| {
-            let cshell = table.to_compressed_shell(step_shell).unwrap();
+            let cshell = table
+                .to_compressed_shell(step_shell, StepModelSpace::AUTHORED)
+                .unwrap();
             let step_string =
                 CompleteStepDisplay::new(StepModel::from(&cshell), Default::default()).to_string();
             println!("{step_string}");
             let table = Table::from_step(&step_string).unwrap();
             table.shell.values().for_each(|step_shell| {
-                let cshell = table.to_compressed_shell(step_shell).unwrap();
+                let cshell = table
+                    .to_compressed_shell(step_shell, StepModelSpace::AUTHORED)
+                    .unwrap();
                 let bdb = cshell.triangulation(0.01).to_polygon().bounding_box();
                 let diag = bdb.max() - bdb.min();
                 let r = diag.x.min(diag.y).min(diag.z);

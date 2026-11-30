@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::{
     Table,
     convert::StepCompressedTrimmedShell,
@@ -287,11 +288,13 @@ fn main() -> Result<()> {
                 .filter_map(|idx| {
                     if let Some(step_solid) = table.manifold_solid_brep.get(idx) {
                         table
-                            .to_compressed_trimmed_solid(step_solid)
+                            .to_compressed_trimmed_solid(step_solid, StepModelSpace::AUTHORED)
                             .ok()
                             .map(|solid| solid.boundaries)
                     } else if let Some(step_shells) = table.shell_based_surface_model.get(idx) {
-                        table.to_compressed_trimmed_shells(step_shells).ok()
+                        table
+                            .to_compressed_trimmed_shells(step_shells, StepModelSpace::AUTHORED)
+                            .ok()
                     } else {
                         None
                     }
@@ -304,7 +307,11 @@ fn main() -> Result<()> {
         shells = table
             .shell
             .values()
-            .filter_map(|shell| table.to_compressed_trimmed_shell(shell).ok())
+            .filter_map(|shell| {
+                table
+                    .to_compressed_trimmed_shell(shell, StepModelSpace::AUTHORED)
+                    .ok()
+            })
             .collect();
     }
     shells.sort_by_key(|shell| shell.faces.len());
