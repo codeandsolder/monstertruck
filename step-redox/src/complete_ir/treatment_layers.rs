@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     SourceEntity,
-    edge_treatments::{EdgeTreatmentEvidence, detect_native_edge_treatments},
+    edge_treatments::{EdgeTreatmentEvidence, detect_reduced_edge_treatments},
     inverse_edge_treatment::NativeTreatmentTopology,
     kernel_source_load::KernelTopologyProvenance,
     kernel_topology::{
@@ -186,7 +186,7 @@ pub(super) fn peel_native<K: SourceTopologyEditor>(
     loop {
         let faces = kernel.inspect_edited_source(edited)?.faces;
         let current = kernel.edited_source_reduced_brep(edited)?;
-        let evidence = select_replayable_treatments(detect_native_edge_treatments(&current));
+        let evidence = select_replayable_treatments(detect_reduced_edge_treatments(&current));
         let lookup = NativeTreatmentTopology::new(&current);
         let next =
             plan_treatment_layer(&current, section, &evidence, &lookup).and_then(|planned| {

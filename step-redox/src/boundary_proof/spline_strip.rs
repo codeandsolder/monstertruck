@@ -239,25 +239,21 @@ pub(super) fn has_nonplanar_polynomial_patch(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
     tolerance_mm: f64,
+    space: StepModelSpace,
 ) -> bool {
-    crate::surface_recovery::boundary_strip_profiles(
-        surface_id,
-        entities,
-        index,
-        StepModelSpace::AUTHORED,
-    )
-    .is_some_and(|(profiles, _)| {
-        nonplanar_polynomial_profiles(&profiles, tolerance_mm)
-            && oriented_key(
-                face_id,
-                surface_id,
-                forward,
-                entities,
-                index,
-                &mut BoundaryProofContext::new(tolerance_mm, StepModelSpace::AUTHORED),
-            )
-            .is_some()
-    })
+    crate::surface_recovery::boundary_strip_profiles(surface_id, entities, index, space)
+        .is_some_and(|(profiles, _)| {
+            nonplanar_polynomial_profiles(&profiles, tolerance_mm)
+                && oriented_key(
+                    face_id,
+                    surface_id,
+                    forward,
+                    entities,
+                    index,
+                    &mut BoundaryProofContext::new(tolerance_mm, space),
+                )
+                .is_some()
+        })
 }
 
 /// Canonicalize the whole curve, allowing affine reversal and different

@@ -760,7 +760,7 @@ pub fn recover_complete_ir_with_kernel_bytes<
         let source_kernel = kernel.for_source_recovery(source_accuracy_mm);
         let kernel = &source_kernel;
         let proof = if export {
-            SourceRecovery::new(source.id, entities, index, kernel).or_else(|| {
+            SourceRecovery::from_authored(source.id, entities, index, kernel).or_else(|| {
                 SourceRecovery::reconcile_strip_senses(source.id, entities, index, kernel)
             })
         } else {
@@ -1278,7 +1278,8 @@ fn recognize_single_healed_host<K: CadKernel>(
     }
     // Apply all independently certified material recognizers to this
     // immutable final native snapshot, not just the sectional family.
-    let Some(proof) = SourceRecovery::new(*solid_id, &section.entities, &index, kernel) else {
+    let Some(proof) = SourceRecovery::from_authored(*solid_id, &section.entities, &index, kernel)
+    else {
         return Ok(None);
     };
     let proof = if let Some(accept) = acceptance {
@@ -4323,7 +4324,7 @@ END-ISO-10303-21;
             };
             let entities = &document.as_ref().data[source.source.data_section].entities;
             let index = crate::step_graph::build_index(entities);
-            let proof = SourceRecovery::new(source.source.id, entities, &index, &kernel);
+            let proof = SourceRecovery::from_authored(source.source.id, entities, &index, &kernel);
             let fragment = recover_kernel_boundary_feature_fragment(
                 &native_peels::ReplayTarget {
                     source: source.source,
@@ -4759,8 +4760,9 @@ END-ISO-10303-21;
             .context("no constructive healed sectional host")?;
         let entities = &exchange.data[0].entities;
         let index = crate::step_graph::build_index(entities);
-        let source = crate::cad_recovery::SourceRecovery::new(99, entities, &index, &kernel)
-            .context("source boundary proof")?;
+        let source =
+            crate::cad_recovery::SourceRecovery::from_authored(99, entities, &index, &kernel)
+                .context("source boundary proof")?;
         let sectional = crate::cad_recovery::sectional::recover(&source, None)?
             .context("independently proven sectional candidate")?;
         assert!(matches!(
@@ -4811,7 +4813,7 @@ END-ISO-10303-21;
     ) -> Result<Option<CadFragment>> {
         let entities = &exchange.data[source.data_section].entities;
         let index = crate::step_graph::build_index(entities);
-        let Some(proof) = SourceRecovery::new(source.id, entities, &index, kernel) else {
+        let Some(proof) = SourceRecovery::from_authored(source.id, entities, &index, kernel) else {
             return Ok(None);
         };
         let mut build =
@@ -4876,7 +4878,7 @@ END-ISO-10303-21;
         };
         let entities = &document.as_ref().data[solid.source.data_section].entities;
         let index = crate::step_graph::build_index(entities);
-        let proof = SourceRecovery::new(solid.source.id, entities, &index, &kernel);
+        let proof = SourceRecovery::from_authored(solid.source.id, entities, &index, &kernel);
         let recovered = recover_kernel_boundary_feature_fragment(
             &native_peels::ReplayTarget {
                 source: solid.source,

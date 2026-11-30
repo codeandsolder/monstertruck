@@ -12,7 +12,7 @@ use crate::math3::{
 };
 pub use crate::profile_curves::RecoveredProfileCurve;
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
-use crate::step_graph::{build_index, entity_id, simple_record};
+use crate::step_graph::build_index;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 #[cfg(test)]
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
@@ -26,7 +26,7 @@ use step_p21::ast::EntityInstance;
 mod loop_containment;
 mod side_chains;
 mod signed_cap_pairs;
-pub(crate) use signed_cap_pairs::detect_signed_cap_pairs_for_solid_with_index;
+pub(crate) use signed_cap_pairs::detect_signed_cap_pairs_from_reduced;
 pub use signed_cap_pairs::{CapInterval, SignedCapPairProposal, detect_signed_cap_pairs};
 
 const NUMERICAL_GEOMETRY_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm;
@@ -124,48 +124,38 @@ pub(crate) fn detect_extrusion_core_candidates_with_index(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Vec<RecoveredSolidExtrusion> {
-    let mut out = Vec::new();
-    for entity in entities {
-        let Some(record) = simple_record(entity) else {
-            continue;
-        };
-        if record.name != "MANIFOLD_SOLID_BREP" {
-            continue;
-        }
-        out.extend(detect_extrusion_core_candidates_for_solid_with_index(
-            entity_id(entity),
-            entities,
-            index,
-        ));
-    }
+    let units = SourceLengthUnits::new(entities, index);
+    let mut out = crate::reduced_brep::physical_step_solids(
+        entities,
+        index,
+        &units,
+        &brep::manifold_solid_ids(entities),
+    )
+    .flat_map(|solid| detect_extrusion_core_candidates_from_reduced(&solid))
+    .collect::<Vec<_>>();
     out.sort_by_key(|candidate| candidate.solid_id);
     out
 }
 
-/// Discover only the cap hypotheses belonging to the target solid. Preserve
-/// the per-solid candidate ordering of the section-wide detector.
-pub(crate) fn detect_extrusion_core_candidates_for_solid_with_index(
-    solid_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+/// Retain the canonical per-solid ordering of the section-wide detector.
+pub(crate) fn detect_extrusion_core_candidates_from_reduced(
+    solid: &ReducedSolid,
 ) -> Vec<RecoveredSolidExtrusion> {
-    let mut out = discover_extrusion_core_candidates(solid_id, entities, index);
+    let mut out = discover_extrusion_core_candidates(solid);
     out.sort_by(candidate_order);
     out
 }
 
-/// Discovery order retains two-cap cores before open-cap alternatives.
-/// Each caller consumes these actual hypotheses rather than reopening a
-/// cap pair and repeating global edge-treatment recognition.
+/// Discover two-cap and open-cap candidates from the same immutable face
+/// geometry. Neither proposal reopens the STEP entity table.
 pub(crate) fn discover_extrusion_core_candidates(
-    solid_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+    solid: &ReducedSolid,
 ) -> Vec<RecoveredSolidExtrusion> {
-    let mut out = extrusion_core_candidates_for_solid(solid_id, entities, index);
-    out.extend(open_cap_side_extrusion_candidates(
-        solid_id, entities, index,
-    ));
+    let Some(faces) = complete_extrusion_faces(solid) else {
+        return Vec::new();
+    };
+    let mut out = extrusion_core_candidates_from_faces(solid, &faces);
+    out.extend(open_cap_side_extrusion_candidates(solid.solid_id(), &faces));
     out
 }
 
@@ -242,14 +232,12 @@ fn source_cap_generator_station(
 /// extrusion frame. Unlike a cap proposal, this deliberately retains its
 /// absolute in-plane location rather than choosing a new local origin.
 pub(crate) fn source_cap_loops_in_frame(
-    face_id: u64,
+    face: &ReducedFace,
     origin: [f64; 3],
     axes: [[f64; 3]; 3],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
     tolerance_mm: f64,
 ) -> Option<Vec<Vec<RecoveredProfileCurve>>> {
-    let face = face_info(face_id, entities, index, tolerance_mm)?;
+    let face = face_info_from_reduced(face, tolerance_mm)?;
     let [x, y, z] = axes;
     let roles = cap_loop_roles(&face, z)?;
     face.loops
@@ -267,35 +255,39 @@ pub(crate) fn source_cap_loops_in_frame(
 /// In particular, a source cap can bound an *empty* channel: such a proposal
 /// must only become a Boolean cutter after complete-source verification.
 pub(crate) fn source_cap_extrusion_proposal_at_station(
-    solid_id: u64,
+    solid: &ReducedSolid,
     cap_face_id: u64,
     axis: [f64; 3],
     height_mm: f64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
 ) -> Option<RecoveredSourceCapExtrusion> {
-    let tolerance_mm =
-        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index);
-    if !height_mm.is_finite() || height_mm <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm
-    {
+    let cap = face_info_from_reduced(solid.face(cap_face_id)?, solid.recovery_tolerance_mm())?;
+    source_cap_proposal_from_face(solid.solid_id(), &cap, axis, height_mm)
+}
+
+fn source_cap_proposal_from_face(
+    solid_id: u64,
+    cap: &FaceInfo,
+    axis: [f64; 3],
+    height_mm: f64,
+) -> Option<RecoveredSourceCapExtrusion> {
+    if !height_mm.is_finite() || height_mm <= NUMERICAL_GEOMETRY_MM {
         return None;
     }
-    let cap = face_info(cap_face_id, entities, index, tolerance_mm)?;
     let SurfaceSupport::Plane(plane) = cap.surface else {
         return None;
     };
     let z_axis = normalize3(axis, DIR_TOL)?;
     if dot(z_axis, normalize3(plane.normal, DIR_TOL)?).abs() < 1.0 - DIR_TOL
-        || !face_lies_on_plane(&cap, plane)
+        || !face_lies_on_plane(cap, plane)
     {
         return None;
     }
-    let roles = cap_loop_roles(&cap, z_axis)?;
-    let profile = canonical_profile(&cap, z_axis, &roles)?;
+    let roles = cap_loop_roles(cap, z_axis)?;
+    let profile = canonical_profile(cap, z_axis, &roles)?;
     Some(RecoveredSourceCapExtrusion {
         solid_id,
         source_tolerance_mm: cap.tolerance_mm,
-        cap_face_id,
+        cap_face_id: cap.id,
         profile_curves: profile.curves,
         inner_profile_loops: profile.inner_loops,
         origin_mm: profile.origin_mm,
@@ -311,19 +303,12 @@ pub(crate) fn source_cap_extrusion_proposal_at_station(
 /// source-witnessed axial generator station. The opposite cap need not be
 /// exposed: this remains an unverified proposal until a union is independently
 /// matched against the original solid's complete oriented boundary.
-pub(crate) fn partial_source_cap_extrusion_candidates_with_index(
-    solid_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+pub(crate) fn partial_source_cap_extrusion_candidates(
+    solid: &ReducedSolid,
 ) -> Vec<RecoveredSourceCapExtrusion> {
-    let tolerance_mm =
-        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index);
-    let Some(face_ids) = brep::solid_face_ids(solid_id, entities, index) else {
-        return Vec::new();
-    };
-    let faces = face_ids
-        .into_iter()
-        .filter_map(|id| face_info(id, entities, index, tolerance_mm))
+    let faces = solid
+        .faces()
+        .filter_map(|face| face_info_from_reduced(face, solid.recovery_tolerance_mm()))
         .collect::<Vec<_>>();
     let mut edge_faces = HashMap::<u64, Vec<usize>>::new();
     for (face_index, face) in faces.iter().enumerate() {
@@ -367,9 +352,8 @@ pub(crate) fn partial_source_cap_extrusion_candidates_with_index(
         let Some(height) = source_cap_generator_station(cap, &side_indices, &faces, inward) else {
             continue;
         };
-        if let Some(proposal) = source_cap_extrusion_proposal_at_station(
-            solid_id, cap.id, inward, height, entities, index,
-        ) {
+        if let Some(proposal) = source_cap_proposal_from_face(solid.solid_id(), cap, inward, height)
+        {
             candidates.push(proposal);
         }
     }
@@ -395,7 +379,16 @@ pub fn recover_extrusion_core_from_cap_faces(
     entities: &[EntityInstance],
 ) -> Option<RecoveredSolidExtrusion> {
     let index = build_index(entities);
-    recover_extrusion_core_from_cap_faces_with_index(solid_id, cap_face_ids, entities, &index)
+    let units = SourceLengthUnits::new(entities, &index);
+    let solid =
+        crate::reduced_brep::physical_step_solids(entities, &index, &units, &[solid_id]).next()?;
+    let faces = complete_extrusion_faces(&solid)?;
+    extrusion_core_candidates_from_faces(&solid, &faces)
+        .into_iter()
+        .find(|candidate| {
+            candidate.cap_face_ids == cap_face_ids
+                || candidate.cap_face_ids == [cap_face_ids[1], cap_face_ids[0]]
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -416,35 +409,10 @@ pub fn recover_treatment_healed_extrusion_core_from_cap_faces(
     entities: &[EntityInstance],
 ) -> Option<TreatmentHealedExtrusionCoreCandidate> {
     let index = build_index(entities);
-    recover_treatment_healed_extrusion_core_from_cap_faces_with_index(
-        solid_id,
-        cap_face_ids,
-        entities,
-        &index,
-        None,
-    )
-}
-
-pub(crate) fn recover_treatment_healed_extrusion_core_from_cap_faces_with_index(
-    solid_id: u64,
-    cap_face_ids: [u64; 2],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-    allowed_treatment_face_ids: Option<&HashSet<u64>>,
-) -> Option<TreatmentHealedExtrusionCoreCandidate> {
-    let target_solid_ids = HashSet::from([solid_id]);
-    let evidence = crate::edge_treatments::detect_edge_treatment_evidence_for_solids_with_index(
-        entities,
-        index,
-        &target_solid_ids,
-    );
-    let mut reduced = ReducedSolid::from_step(
-        solid_id,
-        entities,
-        index,
-        StepModelSpace::AUTHORED,
-        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index),
-    )?;
+    let units = SourceLengthUnits::new(entities, &index);
+    let mut reduced =
+        crate::reduced_brep::physical_step_solids(entities, &index, &units, &[solid_id]).next()?;
+    let evidence = crate::edge_treatments::detect_reduced_edge_treatments(&reduced);
     let cap_set = cap_face_ids.into_iter().collect::<HashSet<_>>();
     let profile_faces = crate::edge_treatments::reciprocal_planar_profile_faces(&evidence);
     let mut reductions = evidence
@@ -453,8 +421,6 @@ pub(crate) fn recover_treatment_healed_extrusion_core_from_cap_faces_with_index(
             item.solid_id == solid_id
                 && item.carrier_pair_unique
                 && !profile_faces.contains(&(item.solid_id, item.treatment_face_id))
-                && allowed_treatment_face_ids
-                    .is_none_or(|allowed| allowed.contains(&item.treatment_face_id))
                 && item
                     .carriers
                     .iter()
@@ -562,21 +528,8 @@ fn face_info_from_reduced(face: &ReducedFace, tolerance_mm: f64) -> Option<FaceI
 /// boundary independently before this is admitted as CAD.
 fn open_cap_side_extrusion_candidates(
     solid_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+    faces: &[FaceInfo],
 ) -> Vec<RecoveredSolidExtrusion> {
-    let tolerance_mm =
-        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index);
-    let Some(source_face_ids) = brep::solid_face_ids(solid_id, entities, index) else {
-        return Vec::new();
-    };
-    let Some(faces) = source_face_ids
-        .into_iter()
-        .map(|id| face_info(id, entities, index, tolerance_mm))
-        .collect::<Option<Vec<_>>>()
-    else {
-        return Vec::new();
-    };
     let mut adjacent = HashMap::<u64, Vec<usize>>::new();
     for (face_index, face) in faces.iter().enumerate() {
         for edge in &face.loop_edges {
@@ -584,7 +537,7 @@ fn open_cap_side_extrusion_candidates(
         }
     }
     (0..faces.len())
-        .filter_map(|index| open_cap_side_extrusion_candidate(solid_id, index, &faces, &adjacent))
+        .filter_map(|index| open_cap_side_extrusion_candidate(solid_id, index, faces, &adjacent))
         .collect()
 }
 
@@ -749,27 +702,19 @@ fn open_cap_side_extrusion_candidate(
 /// a candidate filter, *not* a source-equivalence proof: the final evaluated
 /// union must still pass the complete analytic boundary comparison.
 pub(crate) fn discard_boundary_penetrating_extrusion_cores(
-    solid_id: u64,
+    solid: &ReducedSolid,
     candidates: Vec<RecoveredSolidExtrusion>,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
 ) -> Vec<RecoveredSolidExtrusion> {
-    let tolerance_mm =
-        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index);
-    let Some(face_ids) = brep::solid_face_ids(solid_id, entities, index) else {
-        return candidates;
-    };
     let mut seen_edges = HashSet::new();
     let mut witness_points = Vec::<[f64; 3]>::new();
-    for face_id in face_ids {
-        let Some(face) = face_info(face_id, entities, index, tolerance_mm) else {
-            continue;
-        };
+    for face in solid
+        .faces()
+        .filter_map(|face| face_info_from_reduced(face, solid.recovery_tolerance_mm()))
+    {
         for edge in face.loop_edges {
-            if !seen_edges.insert(edge.edge_id) {
-                continue;
+            if seen_edges.insert(edge.edge_id) {
+                witness_points.extend(source_boundary_edge_witness_points(&edge));
             }
-            witness_points.extend(source_boundary_edge_witness_points(&edge));
         }
     }
     candidates
@@ -1179,55 +1124,32 @@ pub(crate) fn angle_on_arc(angle: f64, start: f64, end: f64, tolerance: f64) -> 
     }
 }
 
-pub(crate) fn recover_extrusion_core_from_cap_faces_with_index(
-    solid_id: u64,
-    cap_face_ids: [u64; 2],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<RecoveredSolidExtrusion> {
-    extrusion_core_candidates_for_solid(solid_id, entities, index)
-        .into_iter()
-        .find(|candidate| {
-            candidate.cap_face_ids == cap_face_ids
-                || candidate.cap_face_ids == [cap_face_ids[1], cap_face_ids[0]]
-        })
+fn complete_extrusion_faces(solid: &ReducedSolid) -> Option<Vec<FaceInfo>> {
+    solid
+        .faces()
+        .map(|face| face_info_from_reduced(face, solid.recovery_tolerance_mm()))
+        .collect()
 }
 
-fn extrusion_core_candidates_for_solid(
-    solid_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+fn extrusion_core_candidates_from_faces(
+    solid: &ReducedSolid,
+    faces: &[FaceInfo],
 ) -> Vec<RecoveredSolidExtrusion> {
-    let tolerance_mm =
-        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index);
-    let Some(face_ids) = brep::solid_face_ids(solid_id, entities, index) else {
-        return Vec::new();
-    };
-    let Some(faces) = face_ids
-        .iter()
-        .copied()
-        .map(|face_id| face_info(face_id, entities, index, tolerance_mm))
-        .collect::<Option<Vec<_>>>()
-    else {
-        return Vec::new();
-    };
-    // A face already carrying one unambiguous edge-treatment interpretation
-    // is not a sound cap for a *sharp* core. This is deliberately fail-closed:
-    // continuation candidates are not promoted to semantic treatment recovery;
-    // they are only grounds for declining this competing core interpretation.
-    let treatment_face_ids = crate::edge_treatments::unique_treatment_face_ids_for_solid(
-        solid_id, &face_ids, entities, index,
-    )
-    .into_iter()
-    .collect::<HashSet<_>>();
+    // Declining a sharp core through a uniquely interpreted treatment is
+    // negative evidence only; it does not admit a treatment on its own.
+    let treatment_face_ids = crate::edge_treatments::detect_reduced_edge_treatments(solid)
+        .into_iter()
+        .filter(|evidence| evidence.carrier_pair_unique)
+        .map(|evidence| evidence.treatment_face_id)
+        .collect::<HashSet<_>>();
     let mut out = Vec::new();
     for first_index in 0..faces.len() {
         for second_index in first_index + 1..faces.len() {
             if let Some(candidate) = extrusion_core_candidate(
-                solid_id,
+                solid.solid_id(),
                 first_index,
                 second_index,
-                &faces,
+                faces,
                 &treatment_face_ids,
             ) {
                 out.push(candidate);
@@ -1287,10 +1209,7 @@ pub(crate) fn detect_solid_extrusions_with_units(
 pub(crate) fn detect_solid_extrusion_from_reduced(
     solid: &ReducedSolid,
 ) -> Option<RecoveredSolidExtrusion> {
-    let faces = solid
-        .faces()
-        .map(|face| face_info_from_reduced(face, solid.recovery_tolerance_mm()))
-        .collect::<Option<Vec<_>>>()?;
+    let faces = complete_extrusion_faces(solid)?;
     detect_one_solid_from_faces(solid.solid_id(), &faces)
 }
 
@@ -2827,14 +2746,17 @@ mod tests {
                 && c.cap_face_ids.contains(&199)),
             "the attached hook also has two matching nonconvex end caps"
         );
+        let units = SourceLengthUnits::new(&section.entities, &index);
+        let solid =
+            crate::reduced_brep::physical_step_solids(&section.entities, &index, &units, &[30])
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("hooked tube source solid"))?;
         let admissible = discard_boundary_penetrating_extrusion_cores(
-            30,
+            &solid,
             candidates
                 .into_iter()
                 .filter(|core| core.solid_id == 30)
                 .collect(),
-            &section.entities,
-            &index,
         );
         let mut accepted = admissible
             .iter()

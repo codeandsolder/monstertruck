@@ -4,20 +4,16 @@
 //! recovered solids. Replaying the host and its cutters must independently
 //! reproduce the complete oriented source boundary before admission.
 
-use monstertruck_io::step::load::StepModelSpace;
-
 use super::{
     CadFragment, CadFragmentSource, CheapestProvenFragment, ConstructiveStep, MaterialFamily,
     SourceRecovery, compose_constructive_sequence_model, solid::recover_source_cap_extrusion_model,
 };
 use crate::{
-    brep,
     cad_ir::{BooleanOp, CadModel, NodeId, ProofStatus, Provenance},
     cad_kernel::CadKernel,
     solid_extrusions::{
         CapInterval, RecoveredSolidExtrusion, RecoveredSourceCapExtrusion, SignedCapPairProposal,
-        cap_contains, detect_signed_cap_pairs_for_solid_with_index,
-        source_boundary_edge_witness_points,
+        cap_contains, detect_signed_cap_pairs_from_reduced, source_boundary_edge_witness_points,
     },
 };
 use anyhow::Result;
@@ -57,17 +53,15 @@ fn model(prism: &RecoveredSolidExtrusion) -> Result<(CadModel, NodeId)> {
     Ok((model, root))
 }
 
-fn cutter_cap_witnesses<K: CadKernel>(
-    source: &SourceRecovery<'_, K>,
+fn cutter_cap_witnesses(
+    solid: &crate::reduced_brep::ReducedSolid,
     proposal: &SignedCapPairProposal,
 ) -> Option<Vec<[f64; 3]>> {
     let mut points = Vec::new();
     for id in proposal.prism.cap_face_ids {
-        for ring in brep::face_loops(id, source.entities, source.index, StepModelSpace::AUTHORED)? {
-            for edge in ring.edges {
-                points.extend([edge.start_mm, edge.end_mm]);
-                points.extend(source_boundary_edge_witness_points(&edge));
-            }
+        for edge in solid.face(id)?.loop_edges() {
+            points.extend([edge.start_mm, edge.end_mm]);
+            points.extend(source_boundary_edge_witness_points(edge));
         }
     }
     (!points.is_empty()).then_some(points)
@@ -318,33 +312,24 @@ pub(super) fn recover<K: CadKernel>(
     source: &SourceRecovery<'_, K>,
     ceiling: Option<u64>,
 ) -> Result<Option<CadFragment>> {
-    let proposals = detect_signed_cap_pairs_for_solid_with_index(
-        source.solid_id,
-        source.entities,
-        source.index,
-    );
+    let Some(reduced) = source.reduced_solid() else {
+        return Ok(None);
+    };
+    let proposals = detect_signed_cap_pairs_from_reduced(reduced);
     let cutters = proposals
         .iter()
         .filter(|p| p.interval == CapInterval::Void)
-        .filter_map(|p| Some((p, cutter_cap_witnesses(source, p)?)))
+        .filter_map(|p| Some((p, cutter_cap_witnesses(reduced, p)?)))
         .collect::<Vec<_>>();
     let mut best = CheapestProvenFragment::default();
-    let reduced = source.reduced_solid();
-    let extensions = reduced.as_ref().map_or_else(
-        Vec::new,
-        crate::solid_lofts::detect_extended_ruled_end_extensions,
-    );
+    let extensions = crate::solid_lofts::detect_extended_ruled_end_extensions(reduced);
     for host in proposals
         .iter()
         .filter(|p| p.interval == CapInterval::Material)
     {
         let selected = select_cutters(host, &cutters);
-        let additions = match reduced
-            .as_ref()
-            .map(|solid| additive_features(solid, host, &proposals, &extensions))
-            .transpose()
-        {
-            Ok(features) => features.unwrap_or_default(),
+        let additions = match additive_features(reduced, host, &proposals, &extensions) {
+            Ok(features) => features,
             Err(error) => {
                 best.consider(MaterialFamily::SignedCaps, Err(error))?;
                 continue;
@@ -353,12 +338,10 @@ pub(super) fn recover<K: CadKernel>(
         if selected.is_empty() && additions.is_empty() {
             continue;
         }
-        let rounds = reduced.as_ref().map_or_else(Vec::new, |solid| {
-            selected
-                .iter()
-                .flat_map(|cutter| super::channel_round_ends::detect(solid, &cutter.prism))
-                .collect::<Vec<_>>()
-        });
+        let rounds = selected
+            .iter()
+            .flat_map(|cutter| super::channel_round_ends::detect(reduced, &cutter.prism))
+            .collect::<Vec<_>>();
         // Compare the plain interval grammar with all independently witnessed
         // additions and terminations. No arbitrary feature-subset search.
         for (additions, rounds) in [
@@ -418,12 +401,13 @@ pub(super) fn recover<K: CadKernel>(
 mod tests {
     use super::*;
     use crate::{
+        brep,
         cad_ir::{CadNode, Primitive, RigidTransform},
         cad_kernel::monstertruck::MonstertruckKernel,
         step_graph::build_index,
     };
     use anyhow::Context;
-    use monstertruck_io::step::load::ParsedStepSource;
+    use monstertruck_io::step::load::{ParsedStepSource, StepModelSpace};
 
     #[test]
     fn source_side_channel_recovers_as_editable_prism_difference() -> Result<()> {
@@ -454,7 +438,7 @@ mod tests {
         let [id] = ids.as_slice() else {
             anyhow::bail!("expected one exported solid");
         };
-        let source = SourceRecovery::new(*id, entities, &index, &kernel)
+        let source = SourceRecovery::from_authored(*id, entities, &index, &kernel)
             .context("original source boundary not certified")?;
         let fragment =
             recover(&source, None)?.context("source channel not automatically recovered")?;
@@ -484,7 +468,7 @@ mod tests {
             crate::source_accuracy::source_recovery_tolerance_mm(171, entities, &index),
         )
         .context("mixed source")?;
-        let proposals = detect_signed_cap_pairs_for_solid_with_index(171, entities, &index);
+        let proposals = detect_signed_cap_pairs_from_reduced(&reduced);
         let host = proposals
             .iter()
             .find(|p| p.interval == CapInterval::Material && p.prism.cap_face_ids == [620, 1159])
@@ -517,7 +501,7 @@ mod tests {
         let rounds = super::super::channel_round_ends::detect(&reduced, &cutter.prism);
         assert_eq!(rounds.len(), 2);
         let kernel = MonstertruckKernel::standard_mm(1e-5);
-        let source = SourceRecovery::new(171, entities, &index, &kernel);
+        let source = SourceRecovery::from_authored(171, entities, &index, &kernel);
         // The two off-carrier edges have independently bounded deviations
         // below the engineering recovery allowance (see the cylinder-healing
         // regression). The original source is admissible at that accuracy,
@@ -550,7 +534,7 @@ mod tests {
         let entities = &exchange.data[0].entities;
         let index = build_index(entities);
         let kernel = MonstertruckKernel::project_standard();
-        let source = SourceRecovery::new(171, entities, &index, &kernel)
+        let source = SourceRecovery::from_authored(171, entities, &index, &kernel)
             .context("repaired source boundary not certified")?;
         let report = crate::complete_ir::recover_complete_ir_with_kernel_bytes(
             healed.step.as_bytes(),

@@ -22,7 +22,6 @@ use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use crate::solid_extrusions::{profile_contains_with_rotated_ray, signed_area_curves};
 use anyhow::Result;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
-use monstertruck_io::step::load::StepModelSpace;
 use std::collections::BTreeMap;
 
 mod circular;
@@ -390,22 +389,11 @@ pub fn recover<K: CadKernel>(
     source: &SourceRecovery<'_, K>,
     ceiling: Option<u64>,
 ) -> Result<Option<CadFragment>> {
-    let SourceRecovery {
-        solid_id,
-        entities,
-        index,
-        ..
-    } = *source;
-    let Some(solid) = ReducedSolid::from_step(
-        solid_id,
-        entities,
-        index,
-        StepModelSpace::AUTHORED,
-        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index),
-    ) else {
+    let solid_id = source.solid_id;
+    let Some(solid) = source.reduced_solid() else {
         return Ok(None);
     };
-    let Some(axes) = source_axes(&solid) else {
+    let Some(axes) = source_axes(solid) else {
         return Ok(None);
     };
     let Some(origin) = solid
@@ -422,8 +410,8 @@ pub fn recover<K: CadKernel>(
         let Some(frame) = Frame::new(origin, axis, solid.recovery_tolerance_mm()) else {
             continue;
         };
-        let Some(levels) = stations(&solid, frame) else {
-            for (model, root, slabs) in ruled::models(&solid, frame)? {
+        let Some(levels) = stations(solid, frame) else {
+            for (model, root, slabs) in ruled::models(solid, frame)? {
                 candidates.push((
                     model.complexity_score(root)?,
                     model,
@@ -439,7 +427,7 @@ pub fn recover<K: CadKernel>(
         };
         let Some(sections) = levels
             .windows(2)
-            .map(|pair| slab_profiles(&solid, frame, pair[0].midpoint(pair[1])))
+            .map(|pair| slab_profiles(solid, frame, pair[0].midpoint(pair[1])))
             .collect::<Option<Vec<_>>>()
         else {
             continue;
@@ -448,9 +436,7 @@ pub fn recover<K: CadKernel>(
         // Try the simpler editable construction first, including continuous
         // host extrusions with source-witnessed recesses.
         let slabs = levels.len() - 1;
-        if let Some((model, root)) =
-            transitions::model(&solid, frame, &levels, &sections[0], entities, index)?
-        {
+        if let Some((model, root)) = transitions::model(solid, frame, &levels, &sections[0])? {
             candidates.push((
                 model.complexity_score(root)?,
                 model,
@@ -483,7 +469,7 @@ pub fn recover<K: CadKernel>(
         if !source.proves(&model, root, None).unwrap_or(false) {
             continue;
         }
-        super::set_proven_source_boundary(&mut model, root, &solid)?;
+        super::set_proven_source_boundary(&mut model, root, solid)?;
         return Ok(Some(CadFragment {
             source: candidate_source,
             model,
@@ -632,7 +618,7 @@ mod tests {
             let entities = &source.data[0].entities;
             let index = crate::step_graph::build_index(entities);
             let fragment = recover(
-                &SourceRecovery::new(id, entities, &index, &kernel)
+                &SourceRecovery::from_authored(id, entities, &index, &kernel)
                     .context("unsupported source boundary")?,
                 None,
             )?
@@ -697,7 +683,7 @@ mod tests {
             // The generic sectional path must independently produce the correct
             // body even when an earlier, simpler cap reconstruction now wins.
             let sectioned = recover(
-                &SourceRecovery::new(expected_id, entities, &index, &kernel)
+                &SourceRecovery::from_authored(expected_id, entities, &index, &kernel)
                     .context("unsupported source boundary")?,
                 None,
             )?
