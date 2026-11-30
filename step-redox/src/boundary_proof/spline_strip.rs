@@ -1,6 +1,7 @@
 //! Full-domain spline-strip certificates. Neither fitting sampled points nor
 //! matching endpoint pairs establishes a curved edge. Retain complete positive-
 //! weight rational Bernstein control nets, ordered spans, and actual trims.
+
 use super::{
     BSplineSupport, BoundaryProofContext, CurveSupport, DIRECTION_Q, EdgeGeometry,
     OrientedSupportKey, POINT_Q_MM, PointKey, SupportLocusKey, bounded, dequantize_scalar,
@@ -15,6 +16,7 @@ use monstertruck_geometry::{
     prelude::{Point3, Vector4},
     proof_bezier_spans,
 };
+use monstertruck_io::step::load::StepModelSpace;
 use num_traits::ToPrimitive;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -238,20 +240,24 @@ pub(super) fn has_nonplanar_polynomial_patch(
     index: &HashMap<u64, usize>,
     tolerance_mm: f64,
 ) -> bool {
-    crate::surface_recovery::boundary_strip_profiles(surface_id, entities, index).is_some_and(
-        |(profiles, _)| {
-            nonplanar_polynomial_profiles(&profiles, tolerance_mm)
-                && oriented_key(
-                    face_id,
-                    surface_id,
-                    forward,
-                    entities,
-                    index,
-                    &mut BoundaryProofContext::new(tolerance_mm),
-                )
-                .is_some()
-        },
+    crate::surface_recovery::boundary_strip_profiles(
+        surface_id,
+        entities,
+        index,
+        StepModelSpace::AUTHORED,
     )
+    .is_some_and(|(profiles, _)| {
+        nonplanar_polynomial_profiles(&profiles, tolerance_mm)
+            && oriented_key(
+                face_id,
+                surface_id,
+                forward,
+                entities,
+                index,
+                &mut BoundaryProofContext::new(tolerance_mm, StepModelSpace::AUTHORED),
+            )
+            .is_some()
+    })
 }
 
 /// Canonicalize the whole curve, allowing affine reversal and different
@@ -624,8 +630,12 @@ fn canonical_strip(
     index: &HashMap<u64, usize>,
     cells: &mut BoundaryProofContext,
 ) -> Option<([SplineCurveKey; 2], bool)> {
-    let (profiles, swapped) =
-        crate::surface_recovery::boundary_strip_profiles(surface_id, entities, index)?;
+    let (profiles, swapped) = crate::surface_recovery::boundary_strip_profiles(
+        surface_id,
+        entities,
+        index,
+        cells.space(),
+    )?;
     let [(a, u_forward), (b, other_forward)] = embedded_translated_profiles(&profiles, cells)?;
     if u_forward != other_forward || a == b {
         return None;
@@ -652,11 +662,15 @@ pub(super) fn oriented_key(
     full_trim(
         &profiles,
         outward_positive,
-        &brep::face_loops(face_id, entities, index)?,
+        &brep::face_loops(face_id, entities, index, cells.space())?,
         tolerance_mm,
     )?;
-    let (authored, _) =
-        crate::surface_recovery::boundary_strip_profiles(surface_id, entities, index)?;
+    let (authored, _) = crate::surface_recovery::boundary_strip_profiles(
+        surface_id,
+        entities,
+        index,
+        cells.space(),
+    )?;
     let extraction = certified_bspline_extraction_error_mm(&authored[0])?
         .max(certified_bspline_extraction_error_mm(&authored[1])?);
     cells.support_with_fit(
@@ -679,17 +693,18 @@ pub(super) fn reversed_face_sense_is_proven(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
     tolerance_mm: f64,
+    space: StepModelSpace,
 ) -> bool {
     let Some((profiles, outward_positive)) = canonical_strip(
         surface_id,
         forward,
         entities,
         index,
-        &mut BoundaryProofContext::new(tolerance_mm),
+        &mut BoundaryProofContext::new(tolerance_mm, space),
     ) else {
         return false;
     };
-    let Some(loops) = brep::face_loops(face_id, entities, index) else {
+    let Some(loops) = brep::face_loops(face_id, entities, index, space) else {
         return false;
     };
     full_trim(&profiles, outward_positive, &loops, tolerance_mm).is_none()

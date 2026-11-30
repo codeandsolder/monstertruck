@@ -4,6 +4,7 @@ use crate::math3::{
 };
 use crate::step_graph::{build_index, entity_id, simple_record};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use monstertruck_io::step::load::StepModelSpace;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::EntityInstance;
@@ -186,8 +187,14 @@ fn detect_solid_edge_treatments(
             let surface_id = brep::face_surface(face_id, entities, index)?;
             Some(FaceInfo {
                 face_id,
-                surface: brep::surface_support(surface_id, entities, index, tolerance_mm),
-                loops: brep::face_loops(face_id, entities, index)?,
+                surface: brep::surface_support(
+                    surface_id,
+                    entities,
+                    index,
+                    tolerance_mm,
+                    StepModelSpace::AUTHORED,
+                ),
+                loops: brep::face_loops(face_id, entities, index, StepModelSpace::AUTHORED)?,
             })
         })
         .collect::<Option<Vec<_>>>()

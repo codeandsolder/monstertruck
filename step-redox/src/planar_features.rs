@@ -18,6 +18,7 @@ use crate::step_graph::{
 };
 use anyhow::{Result, bail};
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
+use monstertruck_io::step::load::StepModelSpace;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use step_p21::ast::{EntityInstance, Parameter};
@@ -66,7 +67,7 @@ impl ShellTopology {
         let mut face_edges = HashMap::<u64, HashSet<u64>>::with_capacity(faces.len());
         let mut edge_faces = HashMap::<u64, Vec<u64>>::new();
         for &face in &faces {
-            let Some(loops) = face_loops(face, entities, index) else {
+            let Some(loops) = face_loops(face, entities, index, StepModelSpace::AUTHORED) else {
                 continue;
             };
             let mut edges = HashSet::new();
@@ -375,7 +376,8 @@ pub fn diagnose_open_chain_patterns(entities: &[EntityInstance]) -> OpenChainDia
                 continue;
             }
             report.planar_faces += 1;
-            let Some(loops) = face_loops(face_id, entities, &index) else {
+            let Some(loops) = face_loops(face_id, entities, &index, StepModelSpace::AUTHORED)
+            else {
                 continue;
             };
 
@@ -2035,6 +2037,7 @@ fn plane_frame(
         entities,
         index,
         crate::source_accuracy::source_face_recovery_tolerance_mm(host_face, entities, index),
+        StepModelSpace::AUTHORED,
     ) else {
         return None;
     };
@@ -2231,7 +2234,7 @@ mod tests {
                     .ok_or_else(|| anyhow::anyhow!("missing cutter shell"))?;
                 let mut coedges = BTreeMap::<u64, Vec<bool>>::new();
                 for face in faces {
-                    let loops = face_loops(face, entities, &index)
+                    let loops = face_loops(face, entities, &index, StepModelSpace::AUTHORED)
                         .ok_or_else(|| anyhow::anyhow!("missing cutter face loops"))?;
                     for boundary in loops {
                         for edge in boundary.edges {

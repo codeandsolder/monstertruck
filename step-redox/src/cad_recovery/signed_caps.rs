@@ -4,6 +4,8 @@
 //! recovered solids. Replaying the host and its cutters must independently
 //! reproduce the complete oriented source boundary before admission.
 
+use monstertruck_io::step::load::StepModelSpace;
+
 use super::{
     CadFragment, CadFragmentSource, CheapestProvenFragment, ConstructiveStep, MaterialFamily,
     SourceRecovery, compose_constructive_sequence_model, solid::recover_source_cap_extrusion_model,
@@ -61,7 +63,7 @@ fn cutter_cap_witnesses<K: CadKernel>(
 ) -> Option<Vec<[f64; 3]>> {
     let mut points = Vec::new();
     for id in proposal.prism.cap_face_ids {
-        for ring in brep::face_loops(id, source.entities, source.index)? {
+        for ring in brep::face_loops(id, source.entities, source.index, StepModelSpace::AUTHORED)? {
             for edge in ring.edges {
                 points.extend([edge.start_mm, edge.end_mm]);
                 points.extend(source_boundary_edge_witness_points(&edge));
