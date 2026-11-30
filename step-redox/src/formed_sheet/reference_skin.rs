@@ -203,7 +203,7 @@ fn build_reference_skin(
     let edges: HashMap<_, _> = skin
         .iter()
         .flat_map(|&(_, _, id)| solid.face(id).into_iter())
-        .flat_map(|face| face.loop_edges())
+        .flat_map(crate::reduced_brep::ReducedFace::loop_edges)
         .map(|edge| (edge.edge_id, edge))
         .collect();
     let mut edge_patches = HashMap::<u64, Vec<SheetPatchId>>::new();
@@ -327,10 +327,6 @@ const fn reference_curve_source_edge(curve: &SheetReferenceCurve) -> u64 {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
 fn reference_curve(
     record: &OrientedEdgeUse,
     traversal_start: u64,
@@ -400,7 +396,7 @@ fn reference_ellipse_seam(
     let radius = f64::midpoint(radii[0], radii[1]);
     let (center, gap) =
         closest_axis_intersection(pairs[0].axis_origin_mm, a, pairs[1].axis_origin_mm, b)?;
-    let carrier_error = 0.5 * (gap + (radii[0] - radii[1]).abs());
+    let carrier_error = f64::midpoint(gap, (radii[0] - radii[1]).abs());
     let budget = tolerance_mm - carrier_error;
     if budget <= 0.0 || radius <= 0.0 {
         return None;
@@ -498,7 +494,9 @@ impl EllipseFrame {
         );
         let source_phase = endpoints[0].y.atan2(endpoints[0].x);
         let phase_chord = 2.0 * self.radius * ((source_phase - start_angle) * 0.5).sin().abs();
-        let trim_error = phase_chord + (sweep.abs() - coverage.sweep_rad).abs() * self.radius;
+        let trim_error = (sweep.abs() - coverage.sweep_rad)
+            .abs()
+            .mul_add(self.radius, phase_chord);
         let registered_endpoint_error = [start, end]
             .into_iter()
             .zip([start_angle, end_angle])

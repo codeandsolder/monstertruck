@@ -267,12 +267,9 @@ pub(crate) fn detect_from_reduced(
         }
     }
 
-    let Some((&tick, &(raw_cylinder_pairs, raw_plane_pairs))) = thickness_scores
+    let (&tick, &(raw_cylinder_pairs, raw_plane_pairs)) = thickness_scores
         .iter()
-        .max_by_key(|(tick, (cyl, plane))| (*cyl, *plane, -tick.abs()))
-    else {
-        return None;
-    };
+        .max_by_key(|(tick, (cyl, plane))| (*cyl, *plane, -tick.abs()))?;
     if raw_cylinder_pairs < min_coaxial_pairs || raw_plane_pairs < min_parallel_plane_pairs {
         return None;
     }
