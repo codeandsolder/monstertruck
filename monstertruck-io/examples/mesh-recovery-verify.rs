@@ -317,7 +317,10 @@ fn recovery_options(args: &Args) -> Result<NativeRecoveryOptions> {
         analytic: AnalyticRecoveryOptions {
             max_planar_displacement: args.max_planar_displacement,
             max_reconstruction_adjustment: args.max_reconstruction_adjustment,
-            source_position_uncertainty: args.source_position_uncertainty,
+            evidence: monstertruck_modeling::mesh_recovery::EvidenceOptions {
+                source_position_uncertainty: args.source_position_uncertainty,
+                ..Default::default()
+            },
             source_chord_budget: args.source_chord_budget,
             normalize_coincident_sheets: args.normalize_coincident_sheets,
             ..Default::default()

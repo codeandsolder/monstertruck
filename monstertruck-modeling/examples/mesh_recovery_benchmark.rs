@@ -309,6 +309,7 @@ fn benchmark(
     normalize: bool,
     joint_fit: bool,
     shell_output: Option<&Path>,
+    uncertainty: f64,
 ) -> Result<Value> {
     let start = Instant::now();
     let mesh = obj::read(BufReader::new(File::open(path)?)).context("read OBJ")?;
@@ -317,6 +318,7 @@ fn benchmark(
         normalize_coincident_sheets: normalize,
         ..Default::default()
     };
+    options.evidence.source_position_uncertainty = uncertainty;
     if !joint_fit {
         options.max_joint_fit_trials = 0;
     }
@@ -360,7 +362,7 @@ fn benchmark(
         "collapsed_source_facets":recovery.evidence.provenance.collapsed_facets.iter().map(|f|json!({"polygon":f.polygon,"vertices":f.vertices,"ordered_vertices":f.ordered_vertices})).collect::<Vec<_>>(),
         "separated_source_vertices":recovery.evidence.provenance.separated_vertices.iter().map(|v|json!([v.source_vertex,v.separated_vertex])).collect::<Vec<_>>(),
         "source_forced_pairs":recovery.evidence.provenance.forced_pairs.iter().map(|p|json!({"edge":p.edge,"polygons":p.polygons})).collect::<Vec<_>>(),
-        "source_multiplicity_resolutions":recovery.evidence.provenance.multiplicity_resolutions.iter().map(|r|json!({"method":format!("{:?}",r.method),"states":r.states,"equivalent_fragments":r.equivalent_fragments,"opposed_faces":r.opposed_faces,"transverse_crossings":r.transverse_crossings.iter().map(|w|json!({"polygons":w.polygons,"edge":w.edge})).collect::<Vec<_>>(),"pairs":r.pairs.iter().map(|p|json!({"edge":p.edge,"polygons":p.polygons})).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+        "source_multiplicity_resolutions":recovery.evidence.provenance.multiplicity_resolutions.iter().map(|r|json!({"method":format!("{:?}",r.method),"states":r.states,"equivalent_fragments":r.equivalent_fragments,"opposed_faces":r.opposed_faces,"planar_collapses":r.planar_collapses.iter().map(|w|json!({"polygons":w.polygons,"displacement":w.displacement,"uncertainty":w.uncertainty})).collect::<Vec<_>>(),"transverse_crossings":r.transverse_crossings.iter().map(|w|json!({"polygons":w.polygons,"edge":w.edge})).collect::<Vec<_>>(),"pairs":r.pairs.iter().map(|p|json!({"edge":p.edge,"polygons":p.polygons})).collect::<Vec<_>>()})).collect::<Vec<_>>(),
         "source_sector_pairs":recovery.evidence.provenance.sector_pairs.iter().map(|p|json!({"edge":p.edge,"polygons":p.polygons,"positive_volume":p.positive_volume})).collect::<Vec<_>>(),
         "canceled_sheets":canceled_sheets,
         "normalize_coincident_sheets":normalize,
@@ -408,14 +410,15 @@ fn benchmark(
     Ok(result)
 }
 
-fn partition_summary(path: &Path) -> Result<Value> {
+fn partition_summary(path: &Path, uncertainty: f64) -> Result<Value> {
     let mesh = obj::read(BufReader::new(File::open(path)?)).context("read OBJ")?;
     let start = Instant::now();
-    let parts = partition_recovery_mesh(&mesh)?;
+    let parts = partition_recovery_mesh(&mesh, uncertainty)?;
     Ok(json!({
         "status": "ok",
         "source": path,
         "partition_seconds": start.elapsed().as_secs_f64(),
+        "source_position_uncertainty": uncertainty,
         "source_polygons": mesh.face_iter().count(),
         "components": parts.iter().map(|part| json!({
             "source_polygons": part.original_polygons.len(),
@@ -439,6 +442,23 @@ fn main() -> Result<()> {
             first
         },
     );
+    let mut remaining = args.collect::<Vec<_>>();
+    let uncertainty = if let Some(i) = remaining
+        .iter()
+        .position(|a| a == "--source-position-uncertainty")
+    {
+        let uncertainty = remaining
+            .get(i + 1)
+            .context("expected source uncertainty")?
+            .to_str()
+            .context("non-UTF8 uncertainty")?
+            .parse::<f64>()?;
+        remaining.drain(i..=i + 1);
+        uncertainty
+    } else {
+        0.0
+    };
+    let mut args = remaining.into_iter();
     let shell_output = args
         .next()
         .map(|flag| -> Result<PathBuf> {
@@ -453,10 +473,10 @@ fn main() -> Result<()> {
         .transpose()?;
     anyhow::ensure!(
         args.next().is_none(),
-        "expected [--partition-only | --evidence-only | --normalize-coincident-sheets | --no-joint-fit] OBJ [--shell-output JSON]"
+        "expected [--partition-only | --evidence-only | --normalize-coincident-sheets | --no-joint-fit] OBJ [--shell-output JSON] [--source-position-uncertainty DISTANCE]"
     );
     if partition_only {
-        println!("{}", partition_summary(&path)?);
+        println!("{}", partition_summary(&path, uncertainty)?);
         return Ok(());
     }
     let result = benchmark(
@@ -465,6 +485,7 @@ fn main() -> Result<()> {
         normalize,
         joint_fit,
         shell_output.as_deref(),
+        uncertainty,
     )
     .unwrap_or_else(|error| {
         json!({

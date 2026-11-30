@@ -63,9 +63,6 @@ pub struct AnalyticRecoveryOptions {
     /// Maximum additional source-supported displacement in joint reconstruction.
     /// Zero disables this local recovery stage. Not a native incidence tolerance.
     pub max_reconstruction_adjustment: f64,
-    /// Known positional uncertainty of the input, when supplied by the caller.
-    /// Zero uses local source evidence alone.
-    pub source_position_uncertainty: f64,
     /// Maximum failed-contact neighborhood transactions to consider.
     pub max_joint_fit_trials: usize,
     /// Maximum alternative-carrier native assembly trials per starting partition.
@@ -98,7 +95,6 @@ impl Default for AnalyticRecoveryOptions {
             max_partition_search_nodes: 100_000,
             max_trim_interval_edges: 128,
             max_reconstruction_adjustment: MESH_RECOVERY_MM,
-            source_position_uncertainty: 0.0,
             max_joint_fit_trials: 8,
             max_carrier_trials: 8,
             max_planar_displacement: 0.0,
@@ -126,8 +122,8 @@ impl AnalyticRecoveryOptions {
                 .is_some_and(|budget| !budget.is_finite() || budget <= 0.0)
             || !self.max_reconstruction_adjustment.is_finite()
             || self.max_reconstruction_adjustment < 0.0
-            || !self.source_position_uncertainty.is_finite()
-            || self.source_position_uncertainty < 0.0
+            || !self.evidence.source_position_uncertainty.is_finite()
+            || self.evidence.source_position_uncertainty < 0.0
             || !self.max_planar_displacement.is_finite()
             || self.max_planar_displacement < 0.0
             || !self.max_planar_normal_angle.is_finite()
