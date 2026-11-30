@@ -9,7 +9,7 @@ use monstertruck_io::step::load::StepModelSpace;
 
 use super::{bspline_curve_with_knots, parse_surface, rational_bspline_curve};
 use crate::{
-    boundary_proof::{analytic_boundary_diagnostic, audit_source_spline_cap_precision},
+    boundary_proof::{analytic_boundary_diagnostic_at_accuracy, audit_source_spline_cap_precision},
     brep::{self, BSplineSupport, CurveSupport},
     math3::distance,
     step_entities::{cartesian_point, named_entity_parameters},
@@ -495,19 +495,33 @@ pub fn propose_source_cap_rechart(
         audit.fully_certified_strip_faces,
         audit.strip_faces
     );
-    let original_boundary = analytic_boundary_diagnostic(solid_id, source, &index);
     let scale = monstertruck_io::step::load::units::source_solid_length_scale_mm(solid_id, source)?;
+    let space = StepModelSpace::new(scale).context("invalid physical source scale")?;
+    let original_boundary =
+        analytic_boundary_diagnostic_at_accuracy(solid_id, source, &index, strict_bound, space);
     let candidates = identify_rechart_cap_candidates(&audit, source, &index, scale)?;
     let (patches, generated) =
         construct_private_cap_curves(source, &index, &candidates, scale, solid_id)?;
     let entities = &mut exchange.data[data_section].entities;
     apply_private_cap_patches(entities, &index, &patches, generated, scale)?;
     let proof_index = build_index(entities);
-    let cap_boundary = analytic_boundary_diagnostic(solid_id, entities, &proof_index);
+    let cap_boundary = analytic_boundary_diagnostic_at_accuracy(
+        solid_id,
+        entities,
+        &proof_index,
+        strict_bound,
+        space,
+    );
     let reconciliation = if cap_boundary.supported {
         None
     } else {
-        crate::boundary_proof::reconcile_strip_face_senses(solid_id, entities, &proof_index)
+        crate::boundary_proof::reconcile_strip_face_senses(
+            solid_id,
+            entities,
+            &proof_index,
+            strict_bound,
+            space,
+        )
     };
     let (reconciled_face_senses, proof_boundary) = if let Some(reconciled) = reconciliation {
         let repairs = reconciled.repairs;

@@ -236,7 +236,7 @@ mod tests {
             );
             // Exercise cap coverage independently of competing exact families.
             let index = crate::step_graph::build_index(entities);
-            let source = SourceRecovery::from_authored(id, entities, &index, &kernel)
+            let source = SourceRecovery::from_physical(id, entities, &index, &kernel)
                 .ok_or_else(|| anyhow::anyhow!("source boundary unsupported"))?;
             let fragment = recover(&source, None)?
                 .ok_or_else(|| anyhow::anyhow!("cap cover failed for source #{id}"))?;
