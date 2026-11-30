@@ -569,7 +569,7 @@ impl<'a> GraphEditor<'a> {
     }
 
     /// Move only the positive endpoint, preserving the prototype's
-    /// EDGE_CURVE endpoint order and therefore its same_sense semantics.
+    /// `EDGE_CURVE` endpoint order and therefore its `same_sense` semantics.
     pub(super) fn extend_positive_edge(
         &mut self,
         prototype: u64,
