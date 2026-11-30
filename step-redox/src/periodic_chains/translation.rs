@@ -22,13 +22,13 @@ pub struct PeriodicRepeatBoundaryProof {
 }
 
 #[derive(Default, Debug)]
-struct Bijection {
-    forward: BTreeMap<u64, u64>,
+pub(super) struct Bijection {
+    pub(super) forward: BTreeMap<u64, u64>,
     reverse: BTreeMap<u64, u64>,
 }
 
 impl Bijection {
-    fn insert(&mut self, a: u64, b: u64) -> Option<()> {
+    pub(super) fn insert(&mut self, a: u64, b: u64) -> Option<()> {
         if self.forward.get(&a).is_some_and(|&old| old != b)
             || self.reverse.get(&b).is_some_and(|&old| old != a)
         {
@@ -48,14 +48,16 @@ impl Bijection {
 }
 
 #[derive(Default, Debug)]
-struct Correspondence {
-    edges: Bijection,
-    vertices: Bijection,
-    residual: f64,
+pub(super) struct Correspondence {
+    pub(super) faces: Bijection,
+    pub(super) edges: Bijection,
+    pub(super) vertices: Bijection,
+    pub(super) residual: f64,
 }
 
 impl Correspondence {
-    fn extend(&mut self, other: Self) -> Option<()> {
+    pub(super) fn extend(&mut self, other: Self) -> Option<()> {
+        self.faces.extend(other.faces)?;
         self.edges.extend(other.edges)?;
         self.vertices.extend(other.vertices)?;
         self.residual = self.residual.max(other.residual);
@@ -209,7 +211,7 @@ fn spline_edge_domain(
         .then_some(())
 }
 
-fn edge_residual(
+pub(super) fn edge_residual(
     a: &OrientedEdgeUse,
     b: &OrientedEdgeUse,
     delta: [f64; 3],
@@ -287,7 +289,7 @@ fn axis_origin_residual(
     )
 }
 
-fn carrier_residual(
+pub(super) fn carrier_residual(
     a: &ReducedFace,
     b: &ReducedFace,
     delta: [f64; 3],
@@ -357,7 +359,7 @@ fn carrier_residual(
     (residual.is_finite() && residual <= tolerance).then_some(residual)
 }
 
-fn oriented_loop(wire: &FaceLoop) -> Vec<OrientedEdgeUse> {
+pub(super) fn oriented_loop(wire: &FaceLoop) -> Vec<OrientedEdgeUse> {
     let mut edges = wire.edges.clone();
     if !wire.orientation {
         edges.reverse();
@@ -448,24 +450,35 @@ fn patch_correspondence(
     delta: [f64; 3],
     tolerance: f64,
 ) -> Option<f64> {
+    Some(match_patch(solid, solid, a, b, delta, tolerance)?.residual)
+}
+
+pub(super) fn match_patch(
+    source: &ReducedSolid,
+    target: &ReducedSolid,
+    a: &[u64],
+    b: &[u64],
+    delta: [f64; 3],
+    tolerance: f64,
+) -> Option<Correspondence> {
     if a.len() != b.len() {
         return None;
     }
     let mut proof = Correspondence::default();
-    let mut used = HashSet::new();
     for &id in a {
-        let face = solid.face(id)?;
+        let face = source.face(id)?;
         let mut matches = b.iter().filter_map(|&id| {
-            let target = solid.face(id)?;
-            Some((id, face_correspondence(face, target, delta, tolerance)?))
+            let other = target.face(id)?;
+            Some((id, face_correspondence(face, other, delta, tolerance)?))
         });
-        let (id, candidate) = matches.next()?;
-        if matches.next().is_some() || !used.insert(id) {
+        let (target_id, candidate) = matches.next()?;
+        if matches.next().is_some() {
             return None;
         }
+        proof.faces.insert(id, target_id)?;
         proof.extend(candidate)?;
     }
-    Some(proof.residual)
+    Some(proof)
 }
 
 pub(super) fn prove_repeat(

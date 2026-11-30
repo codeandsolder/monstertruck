@@ -10,7 +10,9 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::EntityInstance;
 
+pub(crate) mod resize_proof;
 mod translation;
+pub use resize_proof::PeriodicResizeBoundaryProof;
 pub use translation::PeriodicRepeatBoundaryProof;
 
 #[cfg(test)]
@@ -1260,6 +1262,78 @@ mod tests {
             .find(|c| c.sites == 15 && c.read_only_proven)
             .ok_or_else(|| anyhow::anyhow!("resized TE chain missing"))?;
         assert_te_boundary_proof(output, 739)?;
+        assert_resize_boundary_proof(&result, output)?;
+        let parsed_source = monstertruck_io::step::load::ParsedStepSource::parse(&bytes)?;
+        let parsed_target = monstertruck_io::step::load::ParsedStepSource::parse(&result.bytes)?;
+        let source =
+            resize_proof::read_solid(&parsed_source.exchange.data[0].entities, chain.solid_id)?;
+        let target =
+            resize_proof::read_solid(&parsed_target.exchange.data[0].entities, output.solid_id)?;
+        reject_changed_carrier(
+            &source,
+            &target,
+            chain,
+            output,
+            &output.fixed_positive_face_ids,
+        )?;
+        reject_changed_carrier(&source, &target, chain, output, &output.stretch_face_ids)?;
+        let index = result
+            .periodic_chains
+            .iter()
+            .position(|c| c.solid_id == output.solid_id)
+            .ok_or_else(|| anyhow::anyhow!("target chain index missing"))?;
+        let shrunk = crate::resize_periodic_chain_bytes(&result.bytes, index, 14)?;
+        let recovered = shrunk
+            .periodic_chains
+            .iter()
+            .find(|c| c.sites == 14 && c.read_only_proven)
+            .ok_or_else(|| anyhow::anyhow!("round trip TE chain missing"))?;
+        assert_resize_boundary_proof(&shrunk, recovered)?;
+        let parsed = monstertruck_io::step::load::ParsedStepSource::parse(&shrunk.bytes)?;
+        let round_trip =
+            resize_proof::read_solid(&parsed.exchange.data[0].entities, recovered.solid_id)?;
+        let proof = resize_proof::prove_resize(&source, &round_trip, chain, recovered)?;
+        assert!(proof.max_residual_mm <= 1e-8, "{proof:?}");
+        Ok(())
+    }
+
+    fn assert_resize_boundary_proof(
+        result: &crate::PeriodicChainEditOutput,
+        pattern: &PeriodicChainPattern,
+    ) -> anyhow::Result<()> {
+        let [proof] = result.boundary_proofs.as_slice() else {
+            anyhow::bail!("one-sided edit must have one independent boundary certificate");
+        };
+        let placed_faces = pattern.site_face_counts.iter().sum::<usize>()
+            + pattern.gap_face_counts.iter().sum::<usize>()
+            + pattern.fixed_negative_face_ids.len()
+            + pattern.fixed_positive_face_ids.len();
+        assert_eq!(proof.placed_faces, placed_faces);
+        assert_eq!(proof.spanning_faces, pattern.stretch_face_ids.len());
+        assert!(proof.spanning_edge_uses > 0);
+        assert!(proof.max_residual_mm <= 1e-8, "{proof:?}");
+        Ok(())
+    }
+
+    fn reject_changed_carrier(
+        source: &ReducedSolid,
+        target: &ReducedSolid,
+        a: &PeriodicChainPattern,
+        b: &PeriodicChainPattern,
+        ids: &[u64],
+    ) -> anyhow::Result<()> {
+        let mut faces = target.faces().cloned().collect::<Vec<_>>();
+        let face = faces
+            .iter_mut()
+            .find(|face| ids.contains(&face.id) && matches!(face.surface, SurfaceSupport::Plane(_)))
+            .ok_or_else(|| anyhow::anyhow!("fixture lacks planar carrier"))?;
+        let SurfaceSupport::Plane(plane) = &mut face.surface else {
+            anyhow::bail!("expected plane");
+        };
+        plane.origin_mm = crate::math3::add(plane.origin_mm, mul(plane.normal, 0.1));
+        let changed = ReducedSolid::from_test_faces(target.solid_id(), faces);
+        assert!(changed.validate_closed_topology().is_some());
+        assert!(resize_proof::prove_resize(source, &changed, a, b).is_err());
         Ok(())
     }
 
@@ -1348,6 +1422,7 @@ mod tests {
             .find(|c| c.sites == 15 && c.read_only_proven)
             .ok_or_else(|| anyhow::anyhow!("rotated output chain missing"))?;
         assert_te_boundary_proof(output, 739)?;
+        assert_resize_boundary_proof(&edit, output)?;
         Ok(())
     }
 
@@ -1372,6 +1447,7 @@ mod tests {
             .ok_or_else(|| anyhow::anyhow!("scaled output chain missing"))?;
         assert!((output.pitch_mm - 15.).abs() <= 1e-8);
         assert_te_boundary_proof(output, 739)?;
+        assert_resize_boundary_proof(&result, output)?;
         assert_eq!(
             output.interior_site_face_count,
             chain.interior_site_face_count

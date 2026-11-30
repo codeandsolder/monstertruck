@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -279,6 +279,8 @@ pub struct PeriodicBodyEditOutput {
 pub struct PeriodicChainEditOutput {
     pub bytes: Vec<u8>,
     pub resize: periodic_resize::PeriodicChainResizeStats,
+    /// Independently checked complete boundary for each anchored edit stage.
+    pub boundary_proofs: Vec<periodic_chains::PeriodicResizeBoundaryProof>,
     pub periodic_chains: Vec<periodic_chains::PeriodicChainPattern>,
     pub compatibility: compatibility::CompatibilityAudit,
 }
@@ -934,6 +936,7 @@ pub fn resize_periodic_chain_bytes_with_anchor(
     combined.pruned_entities = first.resize.pruned_entities + second.resize.pruned_entities;
     combined.entity_delta = first.resize.entity_delta + second.resize.entity_delta;
     second.resize = combined;
+    second.boundary_proofs.splice(..0, first.boundary_proofs);
     Ok(second)
 }
 
@@ -968,6 +971,7 @@ fn resize_periodic_chain_bytes_one_side(
         chain.clone()
     };
 
+    let source = periodic_chains::resize_proof::read_solid(&section.entities, chain.solid_id)?;
     let source_entity_count = section.entities.len();
     let mut resize = if new_sites > directed.sites {
         periodic_resize::expand_periodic_chain_positive(
@@ -994,6 +998,14 @@ fn resize_periodic_chain_bytes_one_side(
     resize.pruned_entities += detached_vertices;
     resize.added_entities = section.entities.len().saturating_sub(source_entity_count);
     resize.entity_delta = section.entities.len().cast_signed() - source_entity_count.cast_signed();
+    // The selected solid survives graph editing. Track its renumbered ID
+    // rather than accidentally accepting another chain with the same census.
+    let target_solid_id = section
+        .entities
+        .iter()
+        .position(|entity| crate::step_graph::entity_id(entity) == chain.solid_id)
+        .and_then(|index| u64::try_from(index).ok()?.checked_add(1))
+        .context("edited chain solid disappeared")?;
     for section in &mut exchange.data {
         dense_renumber(&mut section.entities);
     }
@@ -1003,8 +1015,9 @@ fn resize_periodic_chain_bytes_one_side(
         .iter()
         .flat_map(|section| periodic_chains::detect_periodic_chains(&section.entities))
         .collect::<Vec<_>>();
-    let verified = periodic_chains.iter().any(|candidate| {
-        candidate.read_only_proven
+    let candidate = periodic_chains.iter().find(|candidate| {
+        candidate.solid_id == target_solid_id
+            && candidate.read_only_proven
             && (chain.repeat_boundary_proof.is_none() || candidate.repeat_boundary_proof.is_some())
             && candidate.complete_partition
             && candidate.sites == new_sites
@@ -1023,17 +1036,26 @@ fn resize_periodic_chain_bytes_one_side(
                 .iter()
                 .all(|count| Some(count) == chain.adjacent_site_edge_counts.first())
     });
-    if !verified {
-        bail!(
-            "post-edit periodic-chain verification failed: requested {new_sites} sites were not rediscovered with the same proven grammar"
-        );
-    }
+    let candidate = candidate.with_context(|| format!(
+        "post-edit periodic-chain verification failed: requested {new_sites} sites were not rediscovered with the same proven grammar"
+    ))?;
+    let target =
+        periodic_chains::resize_proof::read_solid(&exchange.data[0].entities, target_solid_id)?;
+    let target_pattern = if anchor == CountAnchor::End {
+        reverse_periodic_chain(candidate)
+    } else {
+        candidate.clone()
+    };
+    let boundary_proof =
+        periodic_chains::resize_proof::prove_resize(&source, &target, &directed, &target_pattern)
+            .context("independent periodic-chain resize boundary proof failed")?;
 
     let compatibility = audit_exchange_compatibility(&exchange);
     let output = write_exchange(&exchange)?;
     Ok(PeriodicChainEditOutput {
         bytes: output.into_bytes(),
         resize,
+        boundary_proofs: vec![boundary_proof],
         periodic_chains,
         compatibility,
     })
