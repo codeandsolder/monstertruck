@@ -89,16 +89,12 @@ pub fn measure_circular_meridian(
     }
     let samples = source_meridian_samples(evidence, support_ids, origin, axis)?;
     let projection = cluster_meridian(&samples, resolution);
-    let clusters = &projection.clusters;
-    let reference = clusters.first()?.center;
-    let local = clusters
-        .iter()
-        .map(|cluster| {
-            (
-                cluster.center.0 - reference.0,
-                cluster.center.1 - reference.1,
-            )
-        })
+    let mut centers = projection
+        .ranges()
+        .map(|range| projection.center(&samples, range));
+    let reference = centers.next()?;
+    let local = std::iter::once((0.0, 0.0))
+        .chain(centers.map(|center| (center.0 - reference.0, center.1 - reference.1)))
         .collect::<Vec<_>>();
     let ([axial, radial], profile_radius) = fit_circle_2d(&local)?;
     let (observed_meridian_span, linear_profile_residual_lower_bound) =
@@ -121,7 +117,7 @@ pub fn measure_circular_meridian(
         profile_radius,
         observed_meridian_span,
         linear_profile_residual_lower_bound,
-        resolved_meridian_samples: clusters.len(),
+        resolved_meridian_samples: projection.len(),
         source_vertices: samples.len(),
         max_vertex_residual: maximum,
         rms_vertex_residual: (sum_squares / crate::usize_to_f64(samples.len())).sqrt(),
@@ -171,15 +167,44 @@ fn meridian_extent(samples: &[(f64, f64)], local: &[(f64, f64)]) -> (f64, f64) {
     )
 }
 
-/// Seed-anchored projected clusters, retaining exact sample provenance.
-pub(super) struct MeridianCluster {
-    pub center: (f64, f64),
-    pub members: Range<usize>,
-}
-
+/// Seed-anchored projected clusters retaining exact sample provenance.
+/// Membership is independent of centroid fitting. Discovery commonly
+/// rejects axes with many singleton stations; store just the ordered
+/// vertex indices and cluster end offsets until centers are requested.
 pub(super) struct MeridianClusters {
     pub order: Vec<usize>,
-    pub clusters: Vec<MeridianCluster>,
+    ends: Vec<usize>,
+}
+
+impl MeridianClusters {
+    pub(super) fn len(&self) -> usize { self.ends.len() }
+
+    pub(super) fn ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        std::iter::once(0)
+            .chain(self.ends.iter().copied())
+            .zip(self.ends.iter().copied())
+            .map(|(start, end)| start..end)
+    }
+
+    pub(super) fn center(&self, samples: &[(f64, f64)], range: Range<usize>) -> (f64, f64) {
+        meridian_center(samples, &self.order[range])
+    }
+}
+
+fn meridian_center(samples: &[(f64, f64)], members: &[usize]) -> (f64, f64) {
+    let reference = samples[members[0]];
+    if members.len() == 1 {
+        // Preserve the original centroid arithmetic's canonical zero.
+        return (reference.0 + 0.0, reference.1 + 0.0);
+    }
+    let (axial, radial) = members.iter().fold((0.0, 0.0), |(za, ra), &id| {
+        (
+            za + samples[id].0 - reference.0,
+            ra + samples[id].1 - reference.1,
+        )
+    });
+    let count = crate::usize_to_f64(members.len());
+    (reference.0 + axial / count, reference.1 + radial / count)
 }
 
 pub(super) fn cluster_meridian(samples: &[(f64, f64)], resolution: f64) -> MeridianClusters {
@@ -187,7 +212,7 @@ pub(super) fn cluster_meridian(samples: &[(f64, f64)], resolution: f64) -> Merid
     // The radial sort below canonicalizes every axial group, including
     // axial ties. Sorting by radius or ID here would repeat that work.
     order.sort_unstable_by(|&a, &b| samples[a].0.total_cmp(&samples[b].0));
-    let mut result = Vec::new();
+    let mut ends = Vec::new();
     let mut axial_begin = 0;
     while axial_begin < order.len() {
         let anchor = samples[order[axial_begin]].0;
@@ -197,36 +222,25 @@ pub(super) fn cluster_meridian(samples: &[(f64, f64)], resolution: f64) -> Merid
                 .take_while(|&&id| samples[id].0 - anchor <= resolution)
                 .count();
         let group = &mut order[axial_begin..axial_end];
-        group.sort_unstable_by(|&a, &b| samples[a].1.total_cmp(&samples[b].1).then(a.cmp(&b)));
-        let mut radial_begin = 0;
-        while radial_begin < group.len() {
-            let anchor = samples[group[radial_begin]].1;
-            let radial_end = radial_begin
-                + group[radial_begin..]
-                    .iter()
-                    .take_while(|&&id| samples[id].1 - anchor <= resolution)
-                    .count();
-            let members = &group[radial_begin..radial_end];
-            let reference = samples[members[0]];
-            let (axial, radial) = members.iter().fold((0.0, 0.0), |(za, ra), &id| {
-                (
-                    za + samples[id].0 - reference.0,
-                    ra + samples[id].1 - reference.1,
-                )
-            });
-            let count = crate::usize_to_f64(members.len());
-            result.push(MeridianCluster {
-                center: (reference.0 + axial / count, reference.1 + radial / count),
-                members: axial_begin + radial_begin..axial_begin + radial_end,
-            });
-            radial_begin = radial_end;
+        if group.len() == 1 {
+            ends.push(axial_end);
+        } else {
+            group.sort_unstable_by(|&a, &b| samples[a].1.total_cmp(&samples[b].1).then(a.cmp(&b)));
+            let mut radial_begin = 0;
+            while radial_begin < group.len() {
+                let anchor = samples[group[radial_begin]].1;
+                let radial_end = radial_begin
+                    + group[radial_begin..]
+                        .iter()
+                        .take_while(|&&id| samples[id].1 - anchor <= resolution)
+                        .count();
+                ends.push(axial_begin + radial_end);
+                radial_begin = radial_end;
+            }
         }
         axial_begin = axial_end;
     }
-    MeridianClusters {
-        order,
-        clusters: result,
-    }
+    MeridianClusters { order, ends }
 }
 
 #[derive(Default)]
@@ -517,15 +531,15 @@ mod tests {
         ];
         let projection = cluster_meridian(&samples, 1.0);
         let members = projection
-            .clusters
-            .iter()
-            .map(|c| &projection.order[c.members.clone()])
+            .ranges()
+            .map(|range| &projection.order[range])
             .collect::<Vec<_>>();
         // Neither axial nor radial clustering chains through later samples.
         assert_eq!(members, [&[1, 4, 5, 2][..], &[0], &[3, 6], &[7]]);
-        assert!((projection.clusters[0].center.0 - 0.325).abs() < 1.0e-15);
-        assert!((projection.clusters[0].center.1 - 1.05).abs() < 1.0e-15);
-        assert!(cluster_meridian(&[], 1.0).clusters.is_empty());
+        let first = projection.center(&samples, 0..4);
+        assert!((first.0 - 0.325).abs() < 1.0e-15);
+        assert!((first.1 - 1.05).abs() < 1.0e-15);
+        assert_eq!(cluster_meridian(&[], 1.0).len(), 0);
     }
 
     #[test]

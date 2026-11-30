@@ -222,12 +222,11 @@ impl<'a> MeridianStationGraph<'a> {
         }
         let samples = project_samples(evidence, origin, axis)?;
         let clusters = cluster_meridian(&samples, options.station_resolution);
-        let count = clusters.clusters.len();
+        let count = clusters.len();
         if skip_unsampled
             && clusters
-                .clusters
-                .iter()
-                .filter(|c| c.members.len() >= 3)
+                .ranges()
+                .filter(|range| range.len() >= 3)
                 .take(2)
                 .count()
                 < 2
@@ -251,8 +250,14 @@ impl<'a> MeridianStationGraph<'a> {
         } else {
             None
         };
-        let (stations, station_vertices) =
-            index_stations(evidence, origin, axis, clusters, &mut station_by_vertex);
+        let (stations, station_vertices) = index_stations(
+            evidence,
+            origin,
+            axis,
+            &samples,
+            clusters,
+            &mut station_by_vertex,
+        );
         let station_mask = stations
             .iter()
             .map(|station| station_is_sampled(station, options.station_resolution))
@@ -1075,8 +1080,8 @@ fn sampled_source_supports(
 ) -> Option<Vec<usize>> {
     let mut sampled = 0;
     let mut supports = rustc_hash::FxHashSet::default();
-    for (id, cluster) in clusters.clusters.iter().enumerate() {
-        let members = &clusters.order[cluster.members.clone()];
+    for (id, range) in clusters.ranges().enumerate() {
+        let members = &clusters.order[range];
         if members.len() >= 3 && transverse_span(evidence, origin, axis, members) > resolution {
             sampled += 1;
             for &vertex in members {
@@ -1118,23 +1123,24 @@ fn index_stations(
     evidence: &MeshEvidence,
     origin: Point3,
     axis: Vector3,
+    samples: &[(f64, f64)],
     clusters: MeridianClusters,
     by_vertex: &mut [usize],
 ) -> (Vec<MeridianStation>, Vec<usize>) {
     let stations = clusters
-        .clusters
-        .into_iter()
+        .ranges()
         .enumerate()
-        .map(|(id, cluster)| {
-            let members = &clusters.order[cluster.members.clone()];
+        .map(|(id, range)| {
+            let members = &clusters.order[range.clone()];
+            let (axial, radius) = clusters.center(samples, range.clone());
             let span = transverse_span(evidence, origin, axis, members);
             for &vertex in members {
                 by_vertex[vertex] = id;
             }
             MeridianStation {
-                axial: cluster.center.0,
-                radius: cluster.center.1,
-                vertices: cluster.members,
+                axial,
+                radius,
+                vertices: range,
                 transverse_span: span,
             }
         })
