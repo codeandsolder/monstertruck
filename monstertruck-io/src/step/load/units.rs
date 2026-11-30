@@ -235,12 +235,12 @@ impl SourceLengthUnits {
                 items
                     .entry(id)
                     .and_modify(|previous| {
-                        if let (Ok(a), Ok(b)) = (&*previous, &*scale) {
+                        if let (Ok(a), Ok(b)) = (&*previous, scale) {
                             if a.total_cmp(b).is_ne() {
                                 *previous =
                                     Err(format!("item #{id} has conflicting length unit contexts"));
                             }
-                        } else if let Err(detail) = &*scale {
+                        } else if let Err(detail) = scale {
                             *previous = Err(detail.clone());
                         }
                     })

@@ -195,13 +195,6 @@ pub fn finite_numeric_list(parameter: &Parameter) -> Option<Vec<f64>> {
         .collect()
 }
 
-pub fn parameter_number(parameter: &Parameter) -> Option<f64> {
-    match parameter {
-        Parameter::Typed { parameter, .. } => parameter_number(parameter),
-        _ => number(parameter),
-    }
-}
-
 pub fn edge_vertices(
     edge: u64,
     entities: &[EntityInstance],
