@@ -1,5 +1,4 @@
 use super::*;
-use monstertruck_io::step::load::StepModelSpace;
 
 #[test]
 fn cycle_order_is_deterministic() -> anyhow::Result<()> {
@@ -100,7 +99,7 @@ fn triangular_spine_with_independent_radii_roundtrips() -> anyhow::Result<()> {
         *id,
         entities,
         &index,
-        StepModelSpace::AUTHORED,
+        monstertruck_io::step::load::StepModelSpace::AUTHORED,
         crate::source_accuracy::source_recovery_tolerance_mm(*id, entities, &index),
     )
     .ok_or_else(|| anyhow::anyhow!("source reduction unavailable"))?;

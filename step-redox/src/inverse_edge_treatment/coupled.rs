@@ -24,8 +24,6 @@ use crate::{
     reduced_brep::{ReducedFace, ReducedSolid},
 };
 use anyhow::{Context, Result, ensure};
-#[cfg(test)]
-use monstertruck_io::step::load::StepModelSpace;
 use std::collections::{BTreeMap, BTreeSet};
 
 type EvidenceGroup<'a> = Vec<&'a EdgeTreatmentEvidence>;
@@ -667,7 +665,7 @@ mod tests {
             9354,
             entities,
             &index,
-            StepModelSpace::AUTHORED,
+            monstertruck_io::step::load::StepModelSpace::AUTHORED,
             crate::source_accuracy::source_recovery_tolerance_mm(9354, entities, &index),
         )
         .context("missing reduced source")?;
