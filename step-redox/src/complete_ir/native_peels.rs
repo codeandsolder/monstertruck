@@ -457,13 +457,9 @@ mod tests {
         )?;
         let index = crate::step_graph::build_index(entities);
         let ids = tools.iter().map(|tool| tool.solid_id).collect::<Vec<_>>();
-        let tolerances =
-            crate::source_accuracy::source_tolerance_by_representation_item(entities, &index);
-        let candidates = super::super::recover_constructive_fragments_with_tolerances(
-            entities,
-            &index,
-            &tolerances,
-            &ids,
+        let units = monstertruck_io::step::load::units::SourceLengthUnits::new(entities, &index);
+        let candidates = super::super::recover_constructive_fragments_with_units(
+            entities, &index, &units, &ids,
         )?;
         let mut proven = BTreeSet::new();
         for candidate in &candidates {
