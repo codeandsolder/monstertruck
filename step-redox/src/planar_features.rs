@@ -2094,7 +2094,7 @@ fn plane_frame_from_support(
 }
 
 /// Use the physical source support for feature proposals and Boolean tool validation.
-pub(crate) fn host_outward_directions(
+pub fn host_outward_directions(
     solid_id: u64,
     faces: &[u64],
     entities: &[EntityInstance],
