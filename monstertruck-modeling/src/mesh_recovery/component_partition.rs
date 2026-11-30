@@ -52,7 +52,7 @@ fn vertex_groups(vertex_count: usize, polygons: &[Vec<usize>]) -> Vec<Vec<usize>
 // polygons at its exact-coordinate contacts to certify its repair.
 // Keep its entire raw vertex-connected group unresolved, rather than
 // dropping the facet or separating it from the evidence it needs.
-fn certified_partition(
+pub(super) fn certified_partition(
     positions: &mut Vec<Point3>,
     polygons: &[Vec<usize>],
 ) -> Vec<(Vec<usize>, bool)> {
