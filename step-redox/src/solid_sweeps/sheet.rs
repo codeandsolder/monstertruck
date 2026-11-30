@@ -8,6 +8,7 @@ use crate::math3::{
     add, canonical_direction, cross, distance, dot, mul, norm, normalize,
     point_to_unit_line_distance, sub,
 };
+use crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
 use crate::reduced_brep::ReducedSolid;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
 use monstertruck_io::step::load::StepModelSpace;
@@ -110,7 +111,10 @@ fn detect_one(
     let bend = &evidence.cylinder_pairs[0];
     let axis = canonical_direction(normalize(bend.axis, 0.0)?);
     let thickness_mm = bend.outer_radius_mm - bend.inner_radius_mm;
-    if thickness_mm <= SHEET_TOL_MM || !near(thickness_mm, evidence.thickness_mm) {
+    let tolerance_mm = solid.recovery_tolerance_mm();
+    if thickness_mm <= NUMERICAL_GEOMETRY_TOL_MM
+        || (thickness_mm - evidence.thickness_mm).abs() > tolerance_mm
+    {
         return None;
     }
 
@@ -118,7 +122,8 @@ fn detect_one(
         .plane_pairs
         .iter()
         .filter(|pair| {
-            dot(pair.normal, axis).abs() <= DIR_TOL && near(pair.separation_mm, thickness_mm)
+            dot(pair.normal, axis).abs() <= DIR_TOL
+                && (pair.separation_mm - thickness_mm).abs() <= tolerance_mm
         })
         .cloned()
         .collect::<Vec<_>>();
