@@ -1,6 +1,6 @@
 use crate::brep::{
-    append_refs_to_list_param, bound_loop_edges, face_loops, face_sense, face_surface,
-    manifold_shell, ref_list_param, remove_refs_from_list_param, toggle_tf,
+    append_refs_to_list_param, face_loops, face_sense, face_surface, manifold_shell,
+    ref_list_param, remove_refs_from_list_param, toggle_tf,
 };
 use crate::instances::{StyleRef, collect_styles_by_target};
 use crate::math2::rotate_quarter_xy as rotate_xy;
@@ -1479,16 +1479,16 @@ fn grouped_boundary_features_with_index(
         let mut frames = HashMap::new();
         let mut lookups = HashMap::new();
         for &face in shell_faces {
-            let Some(bounds) = ref_list_param(face, 1, entities, index) else {
+            let Some(geometry) = topology.geometry.get(&face) else {
                 continue;
             };
-            if bounds.len() < 2 {
+            if geometry.loops.len() < 2 {
                 continue;
             }
             let Some(frame) = topology.plane_frame(face, entities, index) else {
                 continue;
             };
-            let lookup = host_bound_lookup(face, &bounds, entities, index);
+            let lookup = host_bound_lookup(geometry, metric.tolerance_mm);
             if !lookup.is_empty() {
                 frames.insert(face, frame);
                 lookups.insert(face, lookup);
@@ -1742,7 +1742,10 @@ pub fn diagnose_planar_features(entities: &[EntityInstance]) -> PlanarFeatureDia
             .iter()
             .copied()
             .filter(|face| {
-                ref_list_param(*face, 1, entities, &index).is_some_and(|bounds| bounds.len() >= 2)
+                topology
+                    .geometry
+                    .get(face)
+                    .is_some_and(|geometry| geometry.loops.len() >= 2)
                     && topology.plane_frame(*face, entities, &index).is_some()
             })
             .collect::<Vec<_>>();
@@ -1752,15 +1755,15 @@ pub fn diagnose_planar_features(entities: &[EntityInstance]) -> PlanarFeatureDia
             let Some(frame) = topology.plane_frame(host_face, entities, &index) else {
                 continue;
             };
-            let Some(host_bounds) = ref_list_param(host_face, 1, entities, &index) else {
+            let Some(geometry) = topology.geometry.get(&host_face) else {
                 continue;
             };
-            let bound_lookup = host_bound_lookup(host_face, &host_bounds, entities, &index);
+            let bound_lookup = host_bound_lookup(geometry, metric.tolerance_mm);
             let host_set = HashSet::from([host_face]);
             let components = topology.components_without_hosts(&host_set);
             let mut host = PlanarHostDiagnostic {
                 host_face_id: host_face,
-                bound_count: host_bounds.len(),
+                bound_count: geometry.loops.len(),
                 outward: frame.outward,
                 component_count: components.len(),
                 ..Default::default()
@@ -1926,31 +1929,22 @@ fn is_closed_shell(
 
 type HostBoundLookup = HashMap<Vec<u64>, Vec<(u64, u64, String)>>;
 
-fn host_bound_lookup(
-    host_face: u64,
-    bounds: &[u64],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> HostBoundLookup {
+fn host_bound_lookup(face: &ReducedFace, tolerance_mm: f64) -> HostBoundLookup {
     let mut out = HostBoundLookup::new();
-    if bounds.len() < 2 {
+    if face.loops.len() < 2 {
         return out;
     }
-    let explicit = bounds
+    let explicit = face
+        .loops
         .iter()
-        .copied()
-        .filter(|bound| {
-            index
-                .get(bound)
-                .and_then(|idx| simple_record(&entities[*idx]))
-                .is_some_and(|record| record.name == "FACE_OUTER_BOUND")
-        })
+        .filter(|wire| wire.outer)
+        .map(|wire| wire.bound_id)
         .collect::<Vec<_>>();
     let outer = match explicit.as_slice() {
         [outer] => *outer,
         [] => {
             let Some(outer) =
-                crate::solid_extrusions::unlabelled_planar_outer_bound(host_face, entities, index)
+                crate::solid_extrusions::unlabelled_planar_outer_bound(face, tolerance_mm)
             else {
                 return out;
             };
@@ -1958,25 +1952,21 @@ fn host_bound_lookup(
         }
         _ => return out,
     };
-    for &bound in bounds {
-        if bound == outer {
+    for wire in &face.loops {
+        if wire.bound_id == outer {
             continue;
         }
-        let Some(record) = index
-            .get(&bound)
-            .and_then(|idx| simple_record(&entities[*idx]))
-        else {
-            continue;
-        };
-        if record.name != "FACE_BOUND" {
-            continue;
-        }
-        let Some((loop_id, edges, orientation)) = bound_loop_edges(bound, entities, index) else {
-            continue;
-        };
-        out.entry(edge_set_key(&edges))
-            .or_default()
-            .push((bound, loop_id, orientation));
+        let edges = wire
+            .edges
+            .iter()
+            .map(|edge| edge.edge_id)
+            .collect::<HashSet<_>>();
+        let orientation = if wire.orientation { "T" } else { "F" }.to_string();
+        out.entry(edge_set_key(&edges)).or_default().push((
+            wire.bound_id,
+            wire.loop_id,
+            orientation,
+        ));
     }
     out
 }
@@ -2478,9 +2468,11 @@ mod tests {
             .plane_frame(host_face, entities, &index)
             .ok_or_else(|| anyhow::anyhow!("missing boss host plane"))?;
         assert_eq!(frame.outward, [0.0, 0.0, 1.0]);
-        let bounds = ref_list_param(host_face, 1, entities, &index)
-            .ok_or_else(|| anyhow::anyhow!("missing boss host bounds"))?;
-        let lookup = host_bound_lookup(host_face, &bounds, entities, &index);
+        let geometry = topology
+            .geometry
+            .get(&host_face)
+            .ok_or_else(|| anyhow::anyhow!("missing boss host geometry"))?;
+        let lookup = host_bound_lookup(geometry, metric.tolerance_mm);
         let hosts = HashSet::from([host_face]);
         let components = topology.components_without_hosts(&hosts);
         assert_eq!(components.len(), 2);
@@ -2520,45 +2512,31 @@ mod tests {
     #[test]
     fn generic_bounds_preserve_outer_wire_independent_of_order() -> Result<()> {
         let input = include_bytes!("../validation/fixtures/boundary_boss_extrusion.step");
-        let mut exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
-        let entities = &mut exchange.data[0].entities;
+        let exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
+        let entities = &exchange.data[0].entities;
         let index = build_index(entities);
         let host_face = 53;
-        let bounds = ref_list_param(host_face, 1, entities, &index)
-            .ok_or_else(|| anyhow::anyhow!("missing boss host bounds"))?;
-        let expected = host_bound_lookup(host_face, &bounds, entities, &index);
-        assert_eq!(expected.len(), 1);
-        for entity in entities.iter_mut() {
-            if let Some(record) = simple_record_mut(entity)
-                && record.name == "FACE_OUTER_BOUND"
-            {
-                record.name = "FACE_BOUND".to_string();
+        // Bound roles are physical geometry decisions. Test the same authored
+        // face at multiple physical scales, without relying on bound order.
+        for scale in [0.1, 1., 10.] {
+            let space =
+                StepModelSpace::new(scale).ok_or_else(|| anyhow::anyhow!("invalid scale"))?;
+            let mut geometry =
+                ReducedFace::from_step(host_face, entities, &index, NATIVE_STEP_RECOVERY_MM, space)
+                    .ok_or_else(|| anyhow::anyhow!("missing boss host geometry"))?;
+            let expected = host_bound_lookup(&geometry, NATIVE_STEP_RECOVERY_MM);
+            assert_eq!(expected.len(), 1);
+            for wire in &mut geometry.loops {
+                wire.outer = false;
             }
-        }
-        let face = simple_record_mut(&mut entities[index[&host_face]])
-            .ok_or_else(|| anyhow::anyhow!("missing host face record"))?;
-        let Parameter::List(params) = &mut face.parameter else {
-            bail!("missing face parameters");
-        };
-        let Some(Parameter::List(bound_list)) = params.get_mut(1) else {
-            bail!("missing face bound list");
-        };
-        bound_list.reverse();
-        let reordered = ref_list_param(host_face, 1, entities, &index)
-            .ok_or_else(|| anyhow::anyhow!("missing reordered host bounds"))?;
-        assert_eq!(
-            host_bound_lookup(host_face, &reordered, entities, &index),
-            expected
-        );
-        // Every one-wire face is an outer boundary, despite the generic tag.
-        for entity in entities.iter() {
-            let face_id = entity_id(entity);
-            if let Some(bounds) = ref_list_param(face_id, 1, entities, &index)
-                && simple_record(entity).is_some_and(|record| record.name == "ADVANCED_FACE")
-                && bounds.len() == 1
-            {
-                assert!(host_bound_lookup(face_id, &bounds, entities, &index).is_empty());
-            }
+            geometry.loops.reverse();
+            assert_eq!(
+                host_bound_lookup(&geometry, NATIVE_STEP_RECOVERY_MM),
+                expected
+            );
+            // Every one-wire face is an outer boundary, despite the generic tag.
+            geometry.loops.truncate(1);
+            assert!(host_bound_lookup(&geometry, NATIVE_STEP_RECOVERY_MM).is_empty());
         }
         Ok(())
     }
