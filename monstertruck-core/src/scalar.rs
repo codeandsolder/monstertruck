@@ -111,3 +111,40 @@ impl_has_scalar!(Vector1);
 impl_has_scalar!(Vector2);
 impl_has_scalar!(Vector3);
 impl_has_scalar!(Vector4);
+
+const MAX_EXACT_F64_INTEGER: u64 = 1_u64 << 53;
+const TWO_POW_32: f64 = 4_294_967_296.0;
+
+/// Convert an `i64` to `f64` only when the integer is exactly representable.
+///
+/// STEP permits integer-valued numeric parameters wider than the exact integer
+/// range of IEEE-754 binary64. Geometry recovery must not silently round them.
+#[must_use = "An unrepresentable integer has no exact floating-point value."]
+pub fn exact_i64_to_f64(value: i64) -> Option<f64> {
+    let magnitude = value.unsigned_abs();
+    if magnitude > MAX_EXACT_F64_INTEGER {
+        return None;
+    }
+
+    let high = u32::try_from(magnitude >> 32).ok()?;
+    let low = u32::try_from(magnitude & u64::from(u32::MAX)).ok()?;
+    let magnitude_f64 = f64::from(high).mul_add(TWO_POW_32, f64::from(low));
+    Some(if value.is_negative() {
+        -magnitude_f64
+    } else {
+        magnitude_f64
+    })
+}
+
+/// Convert a `usize` to `f64` only when the integer is exactly representable.
+#[must_use = "An unrepresentable integer has no exact floating-point value."]
+pub fn exact_usize_to_f64(value: usize) -> Option<f64> {
+    let value = u64::try_from(value).ok()?;
+    if value > MAX_EXACT_F64_INTEGER {
+        return None;
+    }
+
+    let high = u32::try_from(value >> 32).ok()?;
+    let low = u32::try_from(value & u64::from(u32::MAX)).ok()?;
+    Some(f64::from(high).mul_add(TWO_POW_32, f64::from(low)))
+}

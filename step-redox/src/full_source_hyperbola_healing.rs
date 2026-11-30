@@ -15,10 +15,10 @@ use crate::{
         build_index, entity_id, entity_ref_value, rewrite_entity_refs, visit_entity_refs,
     },
     step_io::write_exchange,
-    units::source_solid_length_scale_mm,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use monstertruck_geometry::prelude::{Matrix4, Transformed};
+use monstertruck_io::step::load::units::source_solid_length_scale_mm;
 use monstertruck_io::step::{load::ParsedStepSource, save::StepDisplay};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
