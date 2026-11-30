@@ -1544,6 +1544,7 @@ fn detect_exchange_semantics(
 ) {
     let mut patterns_out = Vec::new();
     let mut bodies_out = Vec::new();
+    let mut parameters_out = Vec::new();
 
     for section in &exchange.data {
         // Both detectors require mapped instances: periodic body candidates
@@ -1567,6 +1568,19 @@ fn detect_exchange_semantics(
             &index,
             &local_patterns,
         );
+        // Entity IDs are local to a DATA section. Couple rows and bodies
+        // before adding section offsets to the public diagnostic indices.
+        let mut local_parameters =
+            parameters::detect_count_parameters(&local_patterns, &local_bodies);
+        for parameter in &mut local_parameters {
+            for index in &mut parameter.instance_patterns {
+                *index += offset;
+            }
+            for index in &mut parameter.periodic_bodies {
+                *index += bodies_out.len();
+            }
+        }
+        parameters_out.extend(local_parameters);
         for body in &mut local_bodies {
             for index in &mut body.coupled_instance_patterns {
                 *index += offset;
@@ -1576,8 +1590,7 @@ fn detect_exchange_semantics(
         bodies_out.extend(local_bodies);
     }
 
-    let count_parameters = parameters::detect_count_parameters(&patterns_out, &bodies_out);
-    (patterns_out, bodies_out, count_parameters)
+    (patterns_out, bodies_out, parameters_out)
 }
 
 fn audit_exchange_compatibility(exchange: &Exchange) -> compatibility::CompatibilityAudit {

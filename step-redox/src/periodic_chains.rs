@@ -569,7 +569,7 @@ fn promote_periodic_overlays(
 
 /// Follow distinct observed stations at a common pitch. This handles
 /// interleaved phases without modulo bins or silently discarding duplicates.
-fn periodic_runs(row: &[(f64, u64)], pitch: f64, tolerance: f64) -> Vec<Row> {
+pub(crate) fn periodic_runs(row: &[(f64, u64)], pitch: f64, tolerance: f64) -> Vec<Row> {
     let mut runs = Vec::new();
     for (start, &entry) in row.iter().enumerate() {
         if closest_station(row, entry.0 - pitch, tolerance).is_some_and(|i| i < start) {
