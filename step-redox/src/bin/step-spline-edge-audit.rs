@@ -33,8 +33,10 @@ fn main() -> Result<()> {
     let [section] = source.data.as_slice() else {
         bail!("source STEP requires exactly one DATA section");
     };
-    let coordinate_scale_mm =
-        step_redox::units::source_solid_length_scale_mm(cli.solid_id, &section.entities)?;
+    let coordinate_scale_mm = monstertruck_io::step::load::units::source_solid_length_scale_mm(
+        cli.solid_id,
+        &section.entities,
+    )?;
     let audit = step_redox::source_edge_locus::audit_source_solid_bspline_incidences(
         cli.solid_id,
         &section.entities,

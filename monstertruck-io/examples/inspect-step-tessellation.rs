@@ -4,6 +4,7 @@
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::Table;
 use monstertruck_meshing::tessellation::{MeshableShape, stitch_compressed_shell};
 use monstertruck_modeling::KERNEL_EPSILON;
@@ -41,7 +42,7 @@ fn main() -> Result<()> {
         if args.shell.is_some_and(|wanted| wanted != id) {
             continue;
         }
-        let shell = table.to_compressed_trimmed_shell(shell)?;
+        let shell = table.to_compressed_trimmed_shell(shell, StepModelSpace::AUTHORED)?;
         if selected.as_ref().is_none_or(
             |(_, previous): &(
                 u64,

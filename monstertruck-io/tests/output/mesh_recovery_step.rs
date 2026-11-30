@@ -4,6 +4,7 @@
 //! of a cube's shared seam so the input is not a conforming triangulation.
 //! The exported STEP must contain six analytic faces, not thirteen triangles.
 
+use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::{Table, step_geometry};
 use monstertruck_io::step::save::{CompleteStepDisplay, StepModel};
 use monstertruck_mesh::stl::{self, StlFace, StlType};
@@ -66,7 +67,9 @@ fn nonconforming_stl_cube_recovers_analytic_step_solid() {
     assert_eq!(step.matches("ADVANCED_FACE").count(), 6);
     let table = Table::from_step(&step).unwrap();
     let shell = table.shell.values().next().expect("STEP shell exists");
-    let roundtrip = table.to_compressed_trimmed_shell(shell).unwrap();
+    let roundtrip = table
+        .to_compressed_trimmed_shell(shell, StepModelSpace::AUTHORED)
+        .unwrap();
     assert_eq!(roundtrip.vertices.len(), 8);
     assert_eq!(roundtrip.edges.len(), 12);
     assert_eq!(roundtrip.faces.len(), 6);
@@ -128,7 +131,9 @@ fn sampled_cylindrical_stl_roundtrips_as_analytic_step_cylinders() {
     assert!(!step.contains("B_SPLINE_SURFACE"));
     let table = Table::from_step(&step).unwrap();
     let shell = table.shell.values().next().unwrap();
-    let reloaded = table.to_compressed_trimmed_shell(shell).unwrap();
+    let reloaded = table
+        .to_compressed_trimmed_shell(shell, StepModelSpace::AUTHORED)
+        .unwrap();
     assert_eq!(reloaded.faces.len(), 4);
     let mut planes = 0;
     let mut cylinders = 0;
@@ -191,7 +196,9 @@ fn faceted_through_hole_stl_roundtrips_as_mixed_planar_cylindrical_step() {
     assert!(!step.contains("B_SPLINE_SURFACE"));
     let parsed = Table::from_step(&step).unwrap();
     let native_shell = parsed.shell.values().next().unwrap();
-    let reloaded = parsed.to_compressed_trimmed_shell(native_shell).unwrap();
+    let reloaded = parsed
+        .to_compressed_trimmed_shell(native_shell, StepModelSpace::AUTHORED)
+        .unwrap();
     assert_eq!(reloaded.faces.len(), 8);
     assert_eq!(
         reloaded
@@ -310,7 +317,7 @@ fn shared_periodic_trim_graph_roundtrips_as_analytic_step_solid()
     assert!(!step.contains("B_SPLINE_SURFACE"));
     let table = Table::from_step(&step)?;
     let shell = table.shell.values().next().ok_or("STEP shell")?;
-    let restored = table.to_compressed_trimmed_shell(shell)?;
+    let restored = table.to_compressed_trimmed_shell(shell, StepModelSpace::AUTHORED)?;
     assert_eq!(restored.faces.len(), 4);
     assert_eq!(
         restored

@@ -102,8 +102,10 @@ fn verify_source_vertices(
     {
         bail!("source unit scale and endpoint error budget must be positive finite");
     }
-    let declared_scale =
-        crate::units::source_solid_length_scale_mm(evidence.original_solid_id, source)?;
+    let declared_scale = monstertruck_io::step::load::units::source_solid_length_scale_mm(
+        evidence.original_solid_id,
+        source,
+    )?;
     let scale_resolution = declared_scale.max(scale) * 128.0 * f64::EPSILON;
     if (declared_scale - scale).abs() > scale_resolution {
         bail!("source STEP length context disagrees with healing candidate coordinates");
@@ -291,6 +293,7 @@ mod tests {
     use super::*;
     use anyhow::{Result, bail};
     use monstertruck_geometry::prelude::ParametricCurve;
+    use monstertruck_io::step::load::StepModelSpace;
     use monstertruck_io::step::load::{EdgeCurveHolder, OrientedEdgeHolder, Table};
     use step_p21::{ast::Parameter, tables::EntityTable};
 
@@ -376,7 +379,7 @@ ENDSEC;\nEND-ISO-10303-21;\n"
                 <Table as EntityTable<EdgeCurveHolder>>::get_owned(&table, healed.ids.edge_curve)?;
             assert_eq!(owned.same_sense, healed.healed_curve_same_sense);
             let curve = owned
-                .parse_curve3d()
+                .parse_curve3d(StepModelSpace::AUTHORED)
                 .map_err(|error| anyhow!("typed bounded edge import: {error}"))?;
             let idx = build_index(&source);
             let source_start = original_vertex_point(

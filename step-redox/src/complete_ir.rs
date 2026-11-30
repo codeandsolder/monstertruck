@@ -195,9 +195,13 @@ struct RecoverySection<'a> {
 
 impl RecoverySection<'_> {
     fn source_entity(&self, id: u64) -> Option<SourceEntity> {
-        crate::step_document::StepSection::new(self.data_section, self.entities, &self.index)
-            .entity(id)
-            .map(crate::step_document::StepEntity::source)
+        monstertruck_io::step::load::source::StepSection::new(
+            self.data_section,
+            self.entities,
+            &self.index,
+        )
+        .entity(id)
+        .map(monstertruck_io::step::load::source::StepEntity::source)
     }
 
     fn local_target_ids(&self, targets: &BTreeSet<SourceEntity>) -> BTreeSet<u64> {
