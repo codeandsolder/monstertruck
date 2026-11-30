@@ -81,6 +81,7 @@ impl TryIntoAnalyticSurfaceKind for Plane {
 }
 
 /// Recognize a homogeneous affine extrusion on either parameter axis.
+///
 /// The returned vector spans the entire authored sweep interval. The
 /// curve and range keep the original parameterization; the measured
 /// maximum residual is a whole-net distance bound.

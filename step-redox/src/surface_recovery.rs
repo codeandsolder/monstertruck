@@ -1,6 +1,8 @@
 #[cfg(feature = "cad-kernel-monstertruck")]
 mod precision_rechart;
-use crate::math3::{cross, distance, dot, norm, normalize as normalize3, sub};
+#[cfg(test)]
+use crate::math3::distance;
+use crate::math3::{cross, dot, norm, normalize as normalize3, sub};
 use crate::step_entities::{
     cartesian_point, entity_ref, finite_numeric_list as numeric_parameter_list,
     integer_value as integer, number, push_simple,

@@ -6,8 +6,9 @@ fn difference(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 
 fn magnitude(v: [f64; 3]) -> f64 { v[0].hypot(v[1]).hypot(v[2]) }
 
-/// The normalized Greville abscissae are the coefficients of the affine
-/// sweep parameter on a clamped, nondegenerate knot vector. No evaluation
+/// Compute the normalized Greville abscissae for a clamped knot vector.
+///
+/// These are the coefficients of the affine sweep parameter. No evaluation
 /// or tessellation of the represented surface is needed.
 #[must_use = "The coefficient coordinates certify the affine sweep parameter."]
 pub fn affine_sweep_coordinates(degree: usize, count: usize, knots: &[f64]) -> Option<Vec<f64>> {
@@ -54,8 +55,9 @@ pub fn affine_sweep_coordinates(degree: usize, count: usize, knots: &[f64]) -> O
     )
 }
 
-/// Certify the complete affine sweep control net for both parsed STEP and
-/// imported native surfaces. Positive weights constant along the sweep
+/// Certify the complete affine sweep control net.
+///
+/// Positive weights constant along the sweep
 /// cancel its basis in the rational denominator. By partition of unity,
 /// the largest Euclidean control residual bounds the entire surface error.
 #[must_use = "The measured sweep residual bounds the entire surface."]
@@ -115,4 +117,45 @@ pub fn certify_affine_sweep(
         }
     }
     Some((extrusion, max_residual))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_multiplicity_seam_is_certified_only_when_continuous() -> Result<(), &'static str> {
+        let coordinates = affine_sweep_coordinates(1, 4, &[0., 0., 0.5, 0.5, 1., 1.])
+            .ok_or("continuous split knot vector")?;
+        let pole = |row: usize, column: usize| {
+            Some((
+                [
+                    if row == 0 { 0. } else { 1. },
+                    coordinates[column] * 0.001,
+                    0.,
+                ],
+                1.,
+            ))
+        };
+        let (vector, residual) =
+            certify_affine_sweep(2, &coordinates, pole, 0.01).ok_or("small affine sweep")?;
+        assert!((vector[1] - 0.001).abs() < 1e-14);
+        assert!(residual < 1e-14);
+        assert!(
+            certify_affine_sweep(
+                2,
+                &coordinates,
+                |row, column| {
+                    let (mut point, weight) = pole(row, column)?;
+                    if column == 2 {
+                        point[1] += 0.00001;
+                    }
+                    Some((point, weight))
+                },
+                0.01
+            )
+            .is_none()
+        );
+        Ok(())
+    }
 }
