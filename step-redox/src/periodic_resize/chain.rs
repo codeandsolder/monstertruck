@@ -285,23 +285,15 @@ impl ChainStretchRewrite<'_> {
         );
         let mut new_stretch_edges = 0usize;
         for (row, pair) in stretch_rows {
-            let [mut va, mut vb] = graph.edge_vertices(row.edge)?;
-            let mut pa = graph.vertex_coord(va)?;
-            let mut pb = graph.vertex_coord(vb)?;
-
             let target_edge = if row.span > chain_span {
-                if dot(pa, self.axis) > dot(pb, self.axis) {
-                    std::mem::swap(&mut va, &mut vb);
-                    std::mem::swap(&mut pa, &mut pb);
-                }
-                let nv = find_vertex(add(pb, self.delta_total))?;
                 new_stretch_edges += 1;
-                graph.make_edge_like(row.edge, va, nv)?
+                graph.extend_positive_edge(row.edge, self.axis, self.delta_total, &find_vertex)?
             } else if row.center < chain_mid {
                 row.edge
             } else {
-                let nva = find_vertex(add(pa, self.delta_total))?;
-                let nvb = find_vertex(add(pb, self.delta_total))?;
+                let [va, vb] = graph.edge_vertices(row.edge)?;
+                let nva = find_vertex(add(graph.vertex_coord(va)?, self.delta_total))?;
+                let nvb = find_vertex(add(graph.vertex_coord(vb)?, self.delta_total))?;
                 new_stretch_edges += 1;
                 graph.make_edge_like(row.edge, nva, nvb)?
             };

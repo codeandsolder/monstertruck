@@ -332,15 +332,12 @@ impl BodyStretchRewrite<'_> {
                 .collect::<Vec<_>>();
 
             for row in full {
-                let [mut va, mut vb] = graph.edge_vertices(row.edge)?;
-                let mut pa = graph.vertex_coord(va)?;
-                let mut pb = graph.vertex_coord(vb)?;
-                if dot(pa, self.axis) > dot(pb, self.axis) {
-                    std::mem::swap(&mut va, &mut vb);
-                    std::mem::swap(&mut pa, &mut pb);
-                }
-                let nv = find_vertex(add(pb, self.delta_total))?;
-                let edge = graph.make_edge_like(row.edge, va, nv)?;
+                let edge = graph.extend_positive_edge(
+                    row.edge,
+                    self.axis,
+                    self.delta_total,
+                    &find_vertex,
+                )?;
                 new_stretch_edges += 1;
                 insert_stretch_edge(&mut stretch_edges, pair.0, edge)?;
                 insert_stretch_edge(&mut stretch_edges, pair.1, edge)?;
