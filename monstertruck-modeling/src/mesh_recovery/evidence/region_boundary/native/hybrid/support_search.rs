@@ -370,11 +370,11 @@ impl CoverSearch {
     // face or releasing the supports on the opposite side of one of its
     // curved shared trims. Preserve the alternatives across transactions:
     // rejection of the lowest-cost candidate must not discard the frontier.
-    fn witnessed_cover(
+    fn queue_witnessed_cover(
         &mut self,
         candidate: &CoverCandidate,
         choices: &[Vec<Vec<usize>>],
-    ) -> Option<CoverCandidate> {
+    ) -> Option<()> {
         let choices = choices
             .iter()
             .map(|alternatives| {
@@ -403,9 +403,20 @@ impl CoverSearch {
             frontier: BTreeSet::new(),
         };
         self.expand_crossing(candidate, &mut search);
-        if !search.frontier.is_empty() {
-            self.crossing_searches.push(search);
+        if search.frontier.is_empty() {
+            return None;
         }
+        self.crossing_searches.push(search);
+        Some(())
+    }
+
+    #[cfg(test)]
+    fn witnessed_cover(
+        &mut self,
+        candidate: &CoverCandidate,
+        choices: &[Vec<Vec<usize>>],
+    ) -> Option<CoverCandidate> {
+        self.queue_witnessed_cover(candidate, choices)?;
         self.next_crossing_cover()
     }
 
@@ -981,12 +992,12 @@ impl HybridSource<'_> {
         true
     }
 
-    fn crossing_followup(
+    fn queue_crossing_followup(
         search: &mut CoverSearch,
         candidate: &CoverCandidate,
         choices: &mut [Vec<Vec<usize>>],
         context: &ReleaseContext<'_>,
-    ) -> Option<CoverCandidate> {
+    ) -> Option<()> {
         for alternatives in choices.iter_mut() {
             alternatives.retain(|set| {
                 set.iter()
@@ -997,7 +1008,17 @@ impl HybridSource<'_> {
         if choices.iter().any(Vec::is_empty) {
             return None;
         }
-        search.witnessed_cover(candidate, choices)
+        search.queue_witnessed_cover(candidate, choices)
+    }
+
+    fn crossing_followup(
+        search: &mut CoverSearch,
+        candidate: &CoverCandidate,
+        choices: &mut [Vec<Vec<usize>>],
+        context: &ReleaseContext<'_>,
+    ) -> Option<CoverCandidate> {
+        Self::queue_crossing_followup(search, candidate, choices, context)?;
+        search.next_crossing_cover()
     }
 
     fn initial_cover_search(
@@ -1107,13 +1128,29 @@ impl HybridSource<'_> {
                 Err(error) => {
                     if trials < options.max_trials {
                         let mut choices = context.repair_choices(&error, &candidate.selected);
-                        if !choices.is_empty() {
-                            followup = Self::crossing_followup(
+                        let mut restoration =
+                            context.facet_restoration(&error, &candidate.selected);
+                        // Queue the ordinary alternatives first, then the
+                        // interacting-corner proposal. Both remain available
+                        // if the prioritized transaction fails.
+                        let local = !choices.is_empty()
+                            && Self::queue_crossing_followup(
                                 &mut search,
                                 &candidate,
                                 &mut choices,
                                 &context,
-                            );
+                            )
+                            .is_some();
+                        let joint = !restoration.is_empty()
+                            && Self::queue_crossing_followup(
+                                &mut search,
+                                &candidate,
+                                &mut restoration,
+                                &context,
+                            )
+                            .is_some();
+                        if local || joint {
+                            followup = search.next_crossing_cover();
                         }
                     }
                     last = error;
@@ -1366,6 +1403,36 @@ mod tests {
                 .is_none()
         );
         assert!(crossing_only.next_cover().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn compound_restoration_can_precede_local_choices_without_discarding_them()
+    -> Result<(), HybridRecoveryError> {
+        let mut search = CoverSearch::new(
+            BTreeSet::from([[0, 1]]),
+            identity_closures(0..5),
+            vec![1, 2, 1, 1, 1],
+            options(4, 32),
+        )?;
+        let first = search
+            .next_cover()
+            .ok_or(HybridRecoveryError::NoSupportCandidate)?;
+        assert_eq!(first.selected, vec![0]);
+        assert!(
+            search
+                .queue_witnessed_cover(&first, &[vec![vec![2], vec![3]]])
+                .is_some()
+        );
+        assert!(
+            search
+                .queue_witnessed_cover(&first, &[vec![vec![2, 3, 4]]])
+                .is_some()
+        );
+        assert_eq!(next_pair(&mut search), Some((4, vec![0, 2, 3, 4])));
+        assert_eq!(next_pair(&mut search), Some((2, vec![0, 2])));
+        assert_eq!(next_pair(&mut search), Some((2, vec![0, 3])));
+        assert_eq!(next_pair(&mut search), Some((2, vec![1])));
         Ok(())
     }
 

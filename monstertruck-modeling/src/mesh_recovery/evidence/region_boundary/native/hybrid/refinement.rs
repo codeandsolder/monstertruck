@@ -264,6 +264,96 @@ impl<'a> ReleaseContext<'a> {
         choices
     }
 
+    // A reversed native facet can result from interacting constraints at
+    // several corners. Releasing one carrier at one junction may leave the
+    // other end of the same collapsed edge pinned. Propose restoring all
+    // affected original corners together. This is a geometric hypothesis,
+    // not a necessary release: preserve ordinary localized repair choices.
+    pub(super) fn facet_restoration(
+        &self,
+        error: &HybridRecoveryError,
+        selected: &[usize],
+    ) -> Vec<Vec<Vec<usize>>> {
+        use crate::{InnerSpace, Point3, Vector3, mesh_recovery::BoundaryPatchError};
+        let HybridRecoveryError::Patch {
+            error:
+                BoundaryPatchError::Facet {
+                    source_vertex_ids,
+                    input,
+                    ..
+                },
+            ..
+        } = error
+        else {
+            return Vec::new();
+        };
+        let normal = |points: &[Point3]| {
+            let origin = points[0];
+            points
+                .iter()
+                .zip(points.iter().cycle().skip(1))
+                .map(|(&a, &b)| (a - origin).cross(b - origin))
+                .sum::<Vector3>()
+        };
+        if input.source.len() < 3
+            || input.source.len() != input.native.len()
+            || source_vertex_ids.len() != input.source.len()
+            || source_vertex_ids
+                .iter()
+                .zip(&input.source)
+                .any(|(&id, point)| self.evidence.positions.get(id) != Some(point))
+        {
+            return Vec::new();
+        }
+        let agreement = normal(&input.source).dot(normal(&input.native));
+        if !agreement.is_finite() || agreement > 0.0 {
+            return Vec::new();
+        }
+        let tolerance = self
+            .options
+            .patch
+            .intersection_tolerance
+            .min(self.options.strict.intersection_tolerance);
+        let mut blockers = BTreeSet::new();
+        let mut incident = BTreeSet::new();
+        for ((&vertex, &source), &native) in source_vertex_ids
+            .iter()
+            .zip(&input.source)
+            .zip(&input.native)
+        {
+            if (source - native).magnitude() <= tolerance {
+                continue;
+            }
+            for &support in &self.vertex_supports[vertex] {
+                if selected.binary_search(&support).is_ok() {
+                    continue;
+                }
+                incident.insert(support);
+                let parent = self.partition.region_by_support[support];
+                let Some(carrier) = self.partition.carriers[parent] else {
+                    continue;
+                };
+                if vertex_distance_witness(carrier, source)
+                    .is_some_and(|distance| distance > tolerance)
+                {
+                    blockers.insert(support);
+                }
+            }
+        }
+        let mut alternatives = [blockers, incident]
+            .into_iter()
+            .filter(|set| !set.is_empty() && set.iter().all(|id| self.permitted.contains(id)))
+            .map(|set| set.into_iter().collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        alternatives.sort_unstable();
+        alternatives.dedup();
+        if alternatives.is_empty() {
+            Vec::new()
+        } else {
+            vec![alternatives]
+        }
+    }
+
     pub(super) fn repair_choices(
         &self,
         error: &HybridRecoveryError,
@@ -1032,6 +1122,70 @@ mod tests {
                     .iter()
                     .any(|id| source.contains(id))
         }));
+        Ok(())
+    }
+
+    #[test]
+    fn reversed_facet_restoration_combines_moved_corner_constraints()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::mesh_recovery::{BoundaryFacetError, BoundaryFacetInput, BoundaryPatchError};
+        let (evidence, partition, _, _) = spherical_fixture()?;
+        let polygon = 0;
+        let support = evidence.source_planar_support[polygon];
+        let vertices = evidence
+            .source_polygon_vertices(polygon)
+            .ok_or("source facet")?
+            .to_vec();
+        let source = vertices
+            .iter()
+            .map(|&id| evidence.positions[id])
+            .collect::<Vec<_>>();
+        let mut native = source.clone();
+        native.reverse();
+        let failure = |native| HybridRecoveryError::Patch {
+            region: partition.region_by_support[support],
+            source_polygon: Some(polygon),
+            error: BoundaryPatchError::Facet {
+                polygon: 0,
+                error: BoundaryFacetError::InvalidBoundary,
+                source_vertex_ids: vertices.clone(),
+                input: Box::new(BoundaryFacetInput {
+                    source: source.clone(),
+                    native,
+                    curves: Vec::new(),
+                    budget: 0.25,
+                }),
+            },
+        };
+        let allowed = (0..evidence.planar_supports.len()).collect::<Vec<_>>();
+        let context = ReleaseContext::new(&evidence, &partition, &allowed, options(0.25, 100))?;
+        let expected = vertices
+            .iter()
+            .zip(source.iter().zip(&native))
+            .filter(|&(_, (a, b))| a != b)
+            .flat_map(|(&id, _)| context.vertex_supports[id].iter().copied())
+            .filter(|&id| id != support)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        assert!(!expected.is_empty());
+        let alternatives = context.facet_restoration(&failure(native), &[support]);
+        assert_eq!(alternatives.len(), 1);
+        assert!(alternatives[0].contains(&expected));
+        assert!(
+            context
+                .facet_restoration(&failure(source.clone()), &[support])
+                .is_empty()
+        );
+        let restricted =
+            ReleaseContext::new(&evidence, &partition, &[support], options(0.25, 100))?;
+        let mut reversed = source.clone();
+        reversed.reverse();
+        assert!(
+            restricted
+                .facet_restoration(&failure(reversed), &[support])
+                .is_empty()
+        );
         Ok(())
     }
 
