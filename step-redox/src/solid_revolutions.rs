@@ -196,12 +196,13 @@ fn revolution_faces<'a>(
         .map(|face| {
             let surface = match &face.surface {
                 SurfaceSupport::SplineExtrusion(spline) => {
-                    if let Some(certificate) = spline.certified_cylinder(tolerance_mm) {
-                        carrier_fit = carrier_fit.max(certificate.max_residual_mm);
-                        SurfaceSupport::Cylinder(certificate.support)
-                    } else {
-                        face.surface.clone()
-                    }
+                    spline.certified_cylinder(tolerance_mm).map_or_else(
+                        || face.surface.clone(),
+                        |certificate| {
+                            carrier_fit = carrier_fit.max(certificate.max_residual_mm);
+                            SurfaceSupport::Cylinder(certificate.support)
+                        },
+                    )
                 }
                 _ => face.surface.clone(),
             };

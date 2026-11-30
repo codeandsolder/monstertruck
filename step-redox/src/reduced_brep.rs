@@ -95,7 +95,7 @@ struct EndpointEdit {
 /// Load complete source bodies in physical millimetres. Resolve the length
 /// context once per DATA section, not separately for each recognizer or face.
 /// Invalid or ambiguous representation units cannot produce metric geometry.
-pub(crate) fn physical_step_solids<'a>(
+pub fn physical_step_solids<'a>(
     entities: &'a [EntityInstance],
     index: &'a HashMap<u64, usize>,
     units: &'a SourceLengthUnits,

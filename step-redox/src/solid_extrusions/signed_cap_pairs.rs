@@ -273,9 +273,7 @@ fn pair(solid_id: u64, first: &FaceInfo, second: &FaceInfo) -> Option<SignedCapP
     })
 }
 
-pub(crate) fn detect_signed_cap_pairs_from_reduced(
-    solid: &ReducedSolid,
-) -> Vec<SignedCapPairProposal> {
+pub fn detect_signed_cap_pairs_from_reduced(solid: &ReducedSolid) -> Vec<SignedCapPairProposal> {
     let faces = solid
         .faces()
         .filter_map(|face| face_info_from_reduced(face, solid.recovery_tolerance_mm()))
