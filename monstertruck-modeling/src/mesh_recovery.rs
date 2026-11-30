@@ -41,8 +41,10 @@ mod candidate_mesh;
 mod carrier_identity;
 mod source_boundary_completion;
 pub use source_boundary_completion::{
-    BoundaryCompletionCandidate, BoundaryCompletionEvidence, BoundaryCompletionOptions,
-    BoundaryCompletionReport, BoundaryPolygonOrigin, source_boundary_completion_candidates,
+    AnnularCompletionCandidate, AnnularCompletionReport, BoundaryCompletionCandidate,
+    BoundaryCompletionEvidence, BoundaryCompletionOptions, BoundaryCompletionReport,
+    BoundaryPolygonOrigin, source_annular_completion_candidates,
+    source_boundary_completion_candidates,
 };
 mod collapsed_aperture;
 pub use collapsed_aperture::{

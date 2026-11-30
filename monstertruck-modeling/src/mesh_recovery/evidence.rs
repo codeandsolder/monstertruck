@@ -38,6 +38,7 @@ pub use growth::{
 };
 pub use join::{SpatialTrackJoinEvidence, measure_curvature_spatial_join};
 pub use meridian::{CircularMeridianEvidence, measure_circular_meridian};
+pub(in crate::mesh_recovery) use region_boundary::measure_path_curves;
 pub use region_boundary::{
     CarrierCoincidenceEvidence, CarrierResidual, ContactCircleEvidence, ContactConicEvidence,
     ContactCurveEvidence, ContactLineEvidence, ContactLinearSectionEvidence,

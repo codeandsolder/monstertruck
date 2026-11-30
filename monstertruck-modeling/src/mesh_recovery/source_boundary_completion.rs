@@ -18,6 +18,11 @@ use robust::Coord;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 
+mod annular;
+pub use annular::{
+    AnnularCompletionCandidate, AnnularCompletionReport, source_annular_completion_candidates,
+};
+
 /// Physical and work limits for explicit boundary completion hypotheses.
 #[derive(Clone, Copy, Debug)]
 pub struct BoundaryCompletionOptions {
@@ -741,19 +746,7 @@ impl Search<'_> {
     }
 }
 
-/// Enumerate local missing-surface hypotheses from adjacent analytic evidence.
-///
-/// A successful candidate closes one source cycle, optionally subdividing
-/// an observed facet at a nearby existing boundary vertex. Other loops
-/// remain available for independent completion. This is deliberately not
-/// automatic hole filling, nor a global self-intersection/material proof.
-///
-/// # Errors
-/// Invalid physical/work limits.
-pub fn source_boundary_completion_candidates(
-    recovery: &RecoveredAnalyticMesh,
-    options: BoundaryCompletionOptions,
-) -> Result<BoundaryCompletionReport, AnalyticRecoveryError> {
+fn validate_options(options: BoundaryCompletionOptions) -> Result<(), AnalyticRecoveryError> {
     if ![
         options.fit_tolerance,
         options.max_facet_displacement,
@@ -768,6 +761,23 @@ pub fn source_boundary_completion_candidates(
     {
         return Err(AnalyticRecoveryError::InvalidOptions);
     }
+    Ok(())
+}
+
+/// Enumerate local missing-surface hypotheses from adjacent analytic evidence.
+///
+/// A successful candidate closes one source cycle, optionally subdividing
+/// an observed facet at a nearby existing boundary vertex. Other loops
+/// remain available for independent completion. This is deliberately not
+/// automatic hole filling, nor a global self-intersection/material proof.
+///
+/// # Errors
+/// Invalid physical/work limits.
+pub fn source_boundary_completion_candidates(
+    recovery: &RecoveredAnalyticMesh,
+    options: BoundaryCompletionOptions,
+) -> Result<BoundaryCompletionReport, AnalyticRecoveryError> {
+    validate_options(options)?;
     let report = BoundaryCompletionReport {
         candidates: Vec::new(),
         trials: 0,
