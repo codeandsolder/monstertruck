@@ -9,6 +9,7 @@ use crate::math3::{
     point_to_unit_line_distance, sub,
 };
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
+use monstertruck_io::step::load::StepModelSpace;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::EntityInstance;
@@ -317,6 +318,7 @@ fn prove_source_supports_covered(
             entities,
             index,
             crate::source_accuracy::source_face_recovery_tolerance_mm(face_id, entities, index),
+            StepModelSpace::AUTHORED,
         ) {
             brep::SurfaceSupport::Plane(plane) => {
                 let source = canonical_plane(plane.normal, plane.origin_mm)?;
@@ -439,6 +441,7 @@ fn source_planar_polygon(
             entities,
             index,
             crate::source_accuracy::source_face_recovery_tolerance_mm(face_id, entities, index),
+            StepModelSpace::AUTHORED
         ),
         brep::SurfaceSupport::Plane(_)
     ) {
@@ -510,6 +513,7 @@ fn find_taper_terminal_section(
             entities,
             index,
             crate::source_accuracy::source_face_recovery_tolerance_mm(face_id, entities, index),
+            StepModelSpace::AUTHORED,
         ) else {
             continue;
         };
@@ -679,7 +683,7 @@ fn line_polygon(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<Vec<[f64; 3]>> {
-    let loops = brep::face_loops(face_id, entities, index)?;
+    let loops = brep::face_loops(face_id, entities, index, StepModelSpace::AUTHORED)?;
     if loops.len() != 1 || !loops[0].outer || loops[0].edges.len() < 3 {
         return None;
     }
@@ -715,7 +719,7 @@ fn recover_cylinder_section(
     let mut widths = Vec::new();
     let mut center_parameters = Vec::new();
     for face_id in [pair.inner_face_id, pair.outer_face_id] {
-        let loops = brep::face_loops(face_id, entities, index)?;
+        let loops = brep::face_loops(face_id, entities, index, StepModelSpace::AUTHORED)?;
         if loops.len() != 1 || !loops[0].outer {
             return None;
         }
@@ -892,7 +896,7 @@ fn prove_cylinder_sector(
         (pair.inner_face_id, pair.inner_radius_mm),
         (pair.outer_face_id, pair.outer_radius_mm),
     ] {
-        let loops = brep::face_loops(face_id, entities, index)?;
+        let loops = brep::face_loops(face_id, entities, index, StepModelSpace::AUTHORED)?;
         if loops.len() != 1 || !loops[0].outer || loops[0].edges.len() != 4 {
             return None;
         }

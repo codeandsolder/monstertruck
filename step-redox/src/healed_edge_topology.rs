@@ -290,10 +290,11 @@ pub fn healed_edge_with_source_vertices(
 
 #[cfg(test)]
 mod tests {
+    use monstertruck_io::step::load::StepModelSpace;
+
     use super::*;
     use anyhow::{Result, bail};
     use monstertruck_geometry::prelude::ParametricCurve;
-    use monstertruck_io::step::load::StepModelSpace;
     use monstertruck_io::step::load::{EdgeCurveHolder, OrientedEdgeHolder, Table};
     use step_p21::{ast::Parameter, tables::EntityTable};
 
@@ -444,9 +445,13 @@ ENDSEC;\nEND-ISO-10303-21;\n"
     fn changed_original_face_bound_orientation_is_rejected() -> Result<()> {
         let (candidate, source) = original_manufacturer()?.remove(0);
         let index = build_index(&source);
-        let loops =
-            crate::brep::face_loops(candidate.evidence.source_plane_face_id, &source, &index)
-                .ok_or_else(|| anyhow!("source plane has no face loops"))?;
+        let loops = crate::brep::face_loops(
+            candidate.evidence.source_plane_face_id,
+            &source,
+            &index,
+            StepModelSpace::AUTHORED,
+        )
+        .ok_or_else(|| anyhow!("source plane has no face loops"))?;
         let bound_id = loops
             .iter()
             .find(|loop_| {

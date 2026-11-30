@@ -8,6 +8,7 @@ use crate::profile_curves::RecoveredProfileCurve;
 use crate::reduced_brep::ReducedSolid;
 use crate::step_graph::{build_index, entity_id, simple_record};
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
+use monstertruck_io::step::load::StepModelSpace;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::EntityInstance;
@@ -203,8 +204,9 @@ fn source_face_infos(
                     entities,
                     index,
                     tolerance_mm,
+                    StepModelSpace::AUTHORED,
                 ),
-                loops: brep::face_loops(id, entities, index)?,
+                loops: brep::face_loops(id, entities, index, StepModelSpace::AUTHORED)?,
             })
         })
         .collect()
@@ -2639,8 +2641,12 @@ fn revolution_linear_support(
     {
         return None;
     }
-    let CurveSupport::Line(line) = brep::curve_support(revolution.swept_curve_id, entities, index)
-    else {
+    let CurveSupport::Line(line) = brep::curve_support(
+        revolution.swept_curve_id,
+        entities,
+        index,
+        StepModelSpace::AUTHORED,
+    ) else {
         return None;
     };
     let support = linear_meridian_support(line, axis_origin, axis)?;

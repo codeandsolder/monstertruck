@@ -3,6 +3,8 @@
 //! incidence, rather than a guessed tangency of infinite supports, defines
 //! the spine order and every segment endpoint.
 
+use monstertruck_io::step::load::StepModelSpace;
+
 #[cfg(test)]
 use super::GEOM_TOL_MM;
 use super::{
@@ -563,7 +565,7 @@ impl BendChart<'_> {
     fn proves(&self, entities: &[EntityInstance], index: &HashMap<u64, usize>) -> Option<()> {
         let mut intervals = Vec::new();
         for &face in &self.bend.face_ids {
-            for loop_ in crate::brep::face_loops(face, entities, index)? {
+            for loop_ in crate::brep::face_loops(face, entities, index, StepModelSpace::AUTHORED)? {
                 for edge in loop_.edges {
                     let edge = normalize_circular_edge(&edge, None, self.tolerance_mm)?;
                     let CurveSupport::Circle(circle) = edge.support else {
