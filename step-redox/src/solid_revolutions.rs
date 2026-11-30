@@ -185,6 +185,45 @@ struct FaceInfo {
     loops: Vec<brep::FaceLoop>,
 }
 
+/// Reduce only the analytic view. Charge the worst carrier error once,
+/// reserving the remainder for the meridian and its reconstructed boundary.
+fn revolution_faces<'a>(
+    faces: impl Iterator<Item = &'a crate::reduced_brep::ReducedFace>,
+    tolerance_mm: f64,
+) -> (Vec<FaceInfo>, f64) {
+    let mut carrier_fit = 0.0_f64;
+    let faces = faces
+        .map(|face| {
+            let surface = match &face.surface {
+                SurfaceSupport::SplineExtrusion(spline) => {
+                    if let Some(certificate) = spline.certified_cylinder(tolerance_mm) {
+                        carrier_fit = carrier_fit.max(certificate.max_residual_mm);
+                        SurfaceSupport::Cylinder(certificate.support)
+                    } else {
+                        face.surface.clone()
+                    }
+                }
+                _ => face.surface.clone(),
+            };
+            FaceInfo {
+                surface,
+                loops: brep::normalize_straight_spline_loops(face.loops.clone()),
+            }
+        })
+        .collect();
+    (faces, carrier_fit)
+}
+
+fn account_carrier_fit(
+    mut recovered: RecoveredSolidRevolution,
+    carrier_fit: f64,
+    tolerance_mm: f64,
+) -> Option<RecoveredSolidRevolution> {
+    recovered.max_residual_mm += carrier_fit;
+    recovered.source_tolerance_mm = tolerance_mm;
+    (recovered.max_residual_mm <= tolerance_mm).then_some(recovered)
+}
+
 /// Collect oriented edge *uses*, never unique face owners. A periodic seam
 /// traversed twice by the same face must count twice for manifold admission.
 fn face_edge_uses(faces: &[FaceInfo]) -> Option<HashMap<u64, Vec<usize>>> {
@@ -383,15 +422,15 @@ pub(crate) fn detect_solid_revolution_from_reduced(
     solid: &ReducedSolid,
 ) -> Option<RecoveredSolidRevolution> {
     let face_ids = solid.faces().map(|face| face.id).collect::<Vec<_>>();
-    let faces = solid
-        .faces()
-        .map(|face| FaceInfo {
-            surface: face.surface.clone(),
-            loops: face.loops.clone(),
-        })
-        .collect::<Vec<_>>();
-    let source_tolerance_mm = solid.recovery_tolerance_mm();
-    detect_one_solid_from_faces(solid.solid_id(), face_ids, &faces, source_tolerance_mm)
+    let tolerance_mm = solid.recovery_tolerance_mm();
+    let (faces, carrier_fit) = revolution_faces(solid.faces(), tolerance_mm);
+    let recovered = detect_one_solid_from_faces(
+        solid.solid_id(),
+        face_ids,
+        &faces,
+        tolerance_mm - carrier_fit,
+    )?;
+    account_carrier_fit(recovered, carrier_fit, tolerance_mm)
 }
 
 fn detect_one_solid_from_faces(
@@ -492,16 +531,11 @@ pub(crate) fn recover_axisymmetric_subbody_with_circular_cap(
     }
     let solid_id = solid.solid_id();
     let source_tolerance_mm = solid.recovery_tolerance_mm();
-    let faces = selected_face_ids
+    let selected = selected_face_ids
         .iter()
-        .map(|&id| {
-            let face = solid.face(id)?;
-            Some(FaceInfo {
-                surface: face.surface.clone(),
-                loops: face.loops.clone(),
-            })
-        })
+        .map(|&id| solid.face(id))
         .collect::<Option<Vec<_>>>()?;
+    let (faces, carrier_fit) = revolution_faces(selected.into_iter(), source_tolerance_mm);
     let edge_faces = face_edge_uses(&faces)?;
     if !selected_faces_connected(faces.len(), &edge_faces) {
         return None;
@@ -579,8 +613,10 @@ pub(crate) fn recover_axisymmetric_subbody_with_circular_cap(
         axis_origin_mm,
         axis_direction,
     ));
-    recovered.source_tolerance_mm = source_tolerance_mm;
-    Some((recovered, interface_circle))
+    Some((
+        account_carrier_fit(recovered, carrier_fit, source_tolerance_mm)?,
+        interface_circle,
+    ))
 }
 
 #[expect(
@@ -593,13 +629,9 @@ pub(crate) fn detect_radial_slot_from_reduced(
     let solid_id = solid.solid_id();
     let source_tolerance_mm = solid.recovery_tolerance_mm();
     let face_ids = solid.faces().map(|face| face.id).collect::<Vec<_>>();
-    let faces = solid
-        .faces()
-        .map(|face| FaceInfo {
-            surface: face.surface.clone(),
-            loops: face.loops.clone(),
-        })
-        .collect::<Vec<_>>();
+    let (faces, carrier_fit) = revolution_faces(solid.faces(), source_tolerance_mm);
+    let total_tolerance_mm = source_tolerance_mm;
+    let source_tolerance_mm = total_tolerance_mm - carrier_fit;
 
     let edge_faces = closed_shell_edge_uses(&faces)?;
     let context = TopologyContext {
@@ -915,6 +947,7 @@ pub(crate) fn detect_radial_slot_from_reduced(
     let mut side_face_ids = [face_ids[*side_a], face_ids[*side_b]];
     side_face_ids.sort_unstable();
 
+    let base = account_carrier_fit(base, carrier_fit, total_tolerance_mm)?;
     Some(RecoveredRadialSlotRevolution {
         base,
         slot_face_ids: [

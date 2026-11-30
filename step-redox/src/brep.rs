@@ -1,4 +1,4 @@
-use crate::math3::{dot, mul, normalize as normalize3, sub};
+use crate::math3::{add, dot, mul, normalize as normalize3, sub};
 use crate::shape_identity::{manifold_solid_face_ids, resolve_edge_curve_use};
 use crate::step_entities::{
     cartesian_point, direction_components as raw_direction_components, entity_ref,
@@ -130,6 +130,75 @@ pub struct SplineExtrusionSupport {
     pub max_residual_mm: f64,
 }
 
+/// Analytic view of an affine spline extrusion. Keep the authored spline
+/// intact for callers that need its exact chart.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CertifiedSplineCylinder {
+    pub support: CylinderSupport,
+    pub radial_outward: bool,
+    pub max_residual_mm: f64,
+}
+
+impl SplineExtrusionSupport {
+    /// A circular transverse projection of a certified affine extrusion is
+    /// cylindrical. Propose the circle from the projected profile and certify
+    /// the entire original rational curve on its cylinder, including directed
+    /// angular coverage. The remaining distance allowance excludes the already
+    /// spent affine-extrusion fit error. The proof does not depend on profile
+    /// degree, distinct endpoints, a transverse original profile plane, or
+    /// derivative samples.
+    pub(crate) fn certified_cylinder(&self, tolerance_mm: f64) -> Option<CertifiedSplineCylinder> {
+        use monstertruck_geometry::{
+            analytic_curve_incidence::{
+                CircularArcFrame, certify_cylindrical_arc_coverage, propose_circle,
+            },
+            prelude::{BoundedCurve, Point3, Vector3},
+        };
+        let tolerance_mm = tolerance_mm - self.max_residual_mm;
+        if !tolerance_mm.is_finite() || tolerance_mm <= 0.0 || self.max_residual_mm < 0.0 {
+            return None;
+        }
+        let axis = normalize3(self.extrusion_mm, 0.0)?;
+        let profile = self.profile.rational_curve()?;
+        let start = profile.front();
+        let origin = [start.x, start.y, start.z];
+        let project = |point| {
+            let local = sub(point, origin);
+            sub(local, mul(axis, dot(local, axis)))
+        };
+        let mut projected = self.profile.clone();
+        projected
+            .control_points_mm
+            .iter_mut()
+            .for_each(|p| *p = project(*p));
+        let transverse = projected.rational_curve()?;
+        let proposal = propose_circle(transverse.non_rationalized(), tolerance_mm)?;
+        let center = add(
+            origin,
+            [proposal.center.x, proposal.center.y, proposal.center.z],
+        );
+        let radius = proposal.radius;
+        let frame = CircularArcFrame::new(
+            Point3::from(center),
+            Vector3::from(axis),
+            radius,
+            start,
+            tolerance_mm,
+        )?;
+        let coverage = certify_cylindrical_arc_coverage(&profile, frame)?;
+        Some(CertifiedSplineCylinder {
+            support: CylinderSupport {
+                axis_origin_mm: center,
+                axis,
+                x_direction: normalize3(sub(origin, center), 0.0)?,
+                radius_mm: radius,
+            },
+            radial_outward: coverage.forward,
+            max_residual_mm: self.max_residual_mm + coverage.max_deviation_mm,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum SurfaceSupport {
     Plane(PlaneSupport),
@@ -185,6 +254,24 @@ pub struct FaceLoop {
     pub outer: bool,
     pub orientation: bool,
     pub edges: Vec<OrientedEdgeUse>,
+}
+
+/// Both native and STEP-backed recognition consume the same canonical
+/// edge geometry. Keep the original B-rep untouched for boundary proof.
+pub(crate) fn normalize_straight_spline_loops(mut loops: Vec<FaceLoop>) -> Vec<FaceLoop> {
+    for edge in loops.iter_mut().flat_map(|wire| &mut wire.edges) {
+        if let CurveSupport::BSpline(spline) = &edge.support
+            && let Some(line) = crate::source_edge_locus::certified_straight_spline(
+                spline,
+                edge.start_mm,
+                edge.end_mm,
+                DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm,
+            )
+        {
+            edge.support = CurveSupport::Line(line);
+        }
+    }
+    loops
 }
 
 /// Enumerate eligible manifold bodies once in source entity order.
