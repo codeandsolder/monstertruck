@@ -10,7 +10,6 @@ use crate::step_graph::{build_index, entity_id, simple_record};
 use anyhow::{Result, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use monstertruck_io::step::load::ParsedStepSource;
-#[cfg(all(test, feature = "cad-kernel-monstertruck"))]
 use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
@@ -528,12 +527,20 @@ impl<'a, K: CadKernel> SourceRecovery<'a, K> {
         entities: &'a [EntityInstance],
         index: &'a HashMap<u64, usize>,
         kernel: &'a K,
+        tolerance_mm: f64,
+        space: StepModelSpace,
     ) -> Option<Self> {
         let crate::boundary_proof::ReconciledStripBoundary {
             diagnostic,
             repairs,
             ..
-        } = crate::boundary_proof::reconcile_strip_face_senses(solid_id, entities, index)?;
+        } = crate::boundary_proof::reconcile_strip_face_senses(
+            solid_id,
+            entities,
+            index,
+            tolerance_mm,
+            space,
+        )?;
         Self::from_evidence(solid_id, entities, index, kernel, diagnostic, repairs)
     }
 

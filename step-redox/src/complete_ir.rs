@@ -761,7 +761,14 @@ pub fn recover_complete_ir_with_kernel_bytes<
         let kernel = &source_kernel;
         let proof = if export {
             SourceRecovery::from_authored(source.id, entities, index, kernel).or_else(|| {
-                SourceRecovery::reconcile_strip_senses(source.id, entities, index, kernel)
+                SourceRecovery::reconcile_strip_senses(
+                    source.id,
+                    entities,
+                    index,
+                    kernel,
+                    source_accuracy_mm,
+                    StepModelSpace::AUTHORED,
+                )
             })
         } else {
             None
