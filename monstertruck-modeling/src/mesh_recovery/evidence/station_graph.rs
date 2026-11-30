@@ -220,20 +220,7 @@ impl<'a> MeridianStationGraph<'a> {
         {
             return None;
         }
-        let samples = evidence
-            .positions
-            .iter()
-            .map(|&point| {
-                let delta = point - origin;
-                (delta.dot(axis), delta.cross(axis).magnitude())
-            })
-            .collect::<Vec<_>>();
-        if samples
-            .iter()
-            .any(|&(z, r)| !z.is_finite() || !r.is_finite())
-        {
-            return None;
-        }
+        let samples = project_samples(evidence, origin, axis)?;
         let clusters = cluster_meridian(&samples, options.station_resolution);
         let count = clusters.clusters.len();
         if skip_unsampled
@@ -1058,6 +1045,25 @@ fn transverse_span(
 // Therefore the absence of such a polygon rules out every sampled transition
 // and refinement, even after subsequent connected support subdivision.
 // This test is source-only and preserves the exact seed-anchored clustering.
+fn project_samples(
+    evidence: &MeshEvidence,
+    origin: Point3,
+    axis: Vector3,
+) -> Option<Vec<(f64, f64)>> {
+    let samples = evidence
+        .positions
+        .iter()
+        .map(|&point| {
+            let delta = point - origin;
+            (delta.dot(axis), delta.cross(axis).magnitude())
+        })
+        .collect::<Vec<_>>();
+    samples
+        .iter()
+        .all(|&(z, r)| z.is_finite() && r.is_finite())
+        .then_some(samples)
+}
+
 fn sampled_source_supports(
     evidence: &MeshEvidence,
     origin: Point3,
@@ -1156,8 +1162,8 @@ fn index_supports(
     // In discovery mode, only supports incident to sampled stations can
     // seed a core or mixed refinement. Unrelated supports remain available
     // to lazy connected growth through the original vertex map.
-    let ids = candidates.map_or_else(
-        || itertools::Either::Left(0..evidence.planar_supports.len()),
+    let ids = candidates.map_or(
+        itertools::Either::Left(0..evidence.planar_supports.len()),
         |ids| itertools::Either::Right(ids.iter().copied()),
     );
     for id in ids {
