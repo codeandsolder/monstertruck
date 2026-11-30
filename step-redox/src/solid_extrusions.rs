@@ -527,24 +527,6 @@ fn unreadable_parallel_plane_may_intervene(pair: &CapPairProof<'_>, plane: Plane
     offset > NUMERICAL_GEOMETRY_MM && offset < pair.height_mm - NUMERICAL_GEOMETRY_MM
 }
 
-/// Both native and STEP-backed recognition consume the same canonical
-/// edge geometry. Keep the original B-rep untouched for boundary proof.
-fn normalize_extrusion_loops(mut loops: Vec<brep::FaceLoop>) -> Vec<brep::FaceLoop> {
-    for edge in loops.iter_mut().flat_map(|wire| &mut wire.edges) {
-        if let CurveSupport::BSpline(spline) = &edge.support
-            && let Some(line) = crate::source_edge_locus::certified_straight_spline(
-                spline,
-                edge.start_mm,
-                edge.end_mm,
-                NUMERICAL_GEOMETRY_MM,
-            )
-        {
-            edge.support = CurveSupport::Line(line);
-        }
-    }
-    loops
-}
-
 fn face_info_from_reduced(face: &ReducedFace, tolerance_mm: f64) -> Option<FaceInfo> {
     if matches!(face.surface, SurfaceSupport::Other { .. })
         || face.loops.is_empty()
@@ -558,7 +540,7 @@ fn face_info_from_reduced(face: &ReducedFace, tolerance_mm: f64) -> Option<FaceI
     {
         return None;
     }
-    let loops = normalize_extrusion_loops(face.loops.clone());
+    let loops = brep::normalize_straight_spline_loops(face.loops.clone());
     let loop_edges = loops
         .iter()
         .flat_map(|wire| wire.edges.iter().cloned())

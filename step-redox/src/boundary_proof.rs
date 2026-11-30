@@ -1703,68 +1703,25 @@ fn oriented_support_key(
     }
 }
 
-/// A circular transverse projection of a certified affine extrusion is
-/// cylindrical. Propose the circle from the projected profile and certify
-/// the entire original rational curve on its cylinder, including directed
-/// angular coverage. The remaining distance allowance excludes the already
-/// spent affine-extrusion fit error. The proof does not depend on profile
-/// degree, distinct endpoints, a transverse original profile plane, or
-/// derivative samples.
 fn spline_extrusion_cylinder_key(
     surface: &SplineExtrusionSupport,
     forward: bool,
     cells: &mut BoundaryProofContext,
 ) -> Option<OrientedSupportKey> {
-    use monstertruck_geometry::{
-        analytic_curve_incidence::{
-            CircularArcFrame, certify_cylindrical_arc_coverage, propose_circle,
-        },
-        prelude::{BoundedCurve, Point3, Vector3},
-    };
-    let tolerance_mm = cells.tolerance_mm() - surface.max_residual_mm;
-    if !tolerance_mm.is_finite() || tolerance_mm <= 0.0 || surface.max_residual_mm < 0.0 {
-        return None;
-    }
-    let raw_axis = normalize(surface.extrusion_mm, 0.0)?;
-    let (axis, axis_key) = cells.direction(raw_axis)?;
-    let profile = surface.profile.rational_curve()?;
-    let start = profile.front();
-    let origin = [start.x, start.y, start.z];
-    let project = |point| {
-        let local = sub(point, origin);
-        sub(local, mul(axis, dot(local, axis)))
-    };
-    let mut projected = surface.profile.clone();
-    projected
-        .control_points_mm
-        .iter_mut()
-        .for_each(|p| *p = project(*p));
-    let transverse = projected.rational_curve()?;
-    let proposal = propose_circle(transverse.non_rationalized(), tolerance_mm)?;
-    let center = add(
-        origin,
-        [proposal.center.x, proposal.center.y, proposal.center.z],
-    );
-    let radius = proposal.radius;
-    let frame = CircularArcFrame::new(
-        Point3::from(center),
-        Vector3::from(axis),
-        radius,
-        start,
-        tolerance_mm,
-    )?;
-    let coverage = certify_cylindrical_arc_coverage(&profile, frame)?;
-    let natural_radial_outward = coverage.forward == (dot(axis, raw_axis) > 0.0);
+    let certificate = surface.certified_cylinder(cells.tolerance_mm())?;
+    let cylinder = certificate.support;
+    let (axis, axis_key) = cells.direction(cylinder.axis)?;
+    let center = cylinder.axis_origin_mm;
     let closest = sub(center, mul(axis, dot(axis, center)));
-    let radius_mm = cells.scalar(CellKind::Radius, radius)?;
+    let radius_mm = cells.scalar(CellKind::Radius, cylinder.radius_mm)?;
     (radius_mm > 0).then_some(())?;
     let key = OrientedSupportKey::Cylinder {
         axis: axis_key,
         closest_mm: cells.point(closest)?,
         radius_mm,
-        radial_outward: forward == natural_radial_outward,
+        radial_outward: forward == certificate.radial_outward,
     };
-    cells.support_with_fit(key, surface.max_residual_mm + coverage.max_deviation_mm)
+    cells.support_with_fit(key, certificate.max_residual_mm)
 }
 
 pub(crate) fn bspline_domain(spline: &BSplineSupport) -> Option<(f64, f64)> {

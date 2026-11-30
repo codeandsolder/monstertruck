@@ -293,11 +293,16 @@ fn shared_typed_solid_proposals_replay_in_physical_units() -> Result<()> {
         let [signature] = census.as_slice() else {
             anyhow::bail!("one physical signature");
         };
-        assert!(signature.faces.iter().any(|face| matches!(
-            face.geometry,
-            crate::solid_revolutions::SolidSurfaceGeometrySignature::Cylinder { radius_mm, .. }
-                if (radius_mm - 4.0).abs() <= NATIVE_STEP_RECOVERY_MM
-        )));
+        assert!(signature.faces.iter().any(|face| match face.geometry {
+            crate::solid_revolutions::SolidSurfaceGeometrySignature::Cylinder {
+                radius_mm, ..
+            } => (radius_mm - 4.0).abs() <= NATIVE_STEP_RECOVERY_MM,
+            crate::solid_revolutions::SolidSurfaceGeometrySignature::SplineExtrusion {
+                extrusion_mm,
+                ..
+            } => (crate::math3::norm(extrusion_mm) - 8.0).abs() <= NATIVE_STEP_RECOVERY_MM,
+            _ => false,
+        }));
         let mut proven = false;
         for (i, fragment) in fragments.into_iter().enumerate() {
             let evaluated = kernel.evaluate(&fragment.model, fragment.root)?;
