@@ -304,6 +304,30 @@ impl ResizeProofContext<'_> {
     }
 }
 
+/// A closed undirected census alone accepts two identically traversed
+/// uses of a shared edge. Check the effective FACE_BOUND orientation as
+/// well as the actual parameter direction of the shared curve.
+fn has_oriented_boundary(solid: &ReducedSolid) -> bool {
+    let mut uses = BTreeMap::<u64, Vec<(u64, u64, bool)>>::new();
+    for face in solid.faces() {
+        for wire in &face.loops {
+            for edge in oriented_loop(wire) {
+                uses.entry(edge.edge_id).or_default().push((
+                    edge.start_vertex,
+                    edge.end_vertex,
+                    edge.parameter_forward,
+                ));
+            }
+        }
+    }
+    uses.values().all(|uses| {
+        let [(a, b, forward), (c, d, reverse)] = uses.as_slice() else {
+            return false;
+        };
+        a == d && b == c && forward != reverse
+    })
+}
+
 pub fn prove_resize(
     source: &ReducedSolid,
     target: &ReducedSolid,
@@ -322,6 +346,10 @@ pub fn prove_resize(
     ensure!(
         source.validate_closed_topology().is_some() && target.validate_closed_topology().is_some(),
         "open or disconnected chain boundary"
+    );
+    ensure!(
+        has_oriented_boundary(source) && has_oriented_boundary(target),
+        "periodic chain has inconsistent directed shell incidence"
     );
     ensure!(a.sites >= 6 && b.sites >= 6, "insufficient periodic sites");
     let mut context = ResizeProofContext {
