@@ -185,3 +185,59 @@ fn missing_or_conflicting_physical_units_do_not_admit_geometry() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn shared_typed_solid_proposals_replay_in_physical_units() -> Result<()> {
+    use crate::complete_ir::recover_typed_solid_fragments;
+    use crate::reduced_brep::ReducedSolid;
+    use monstertruck_io::step::load::units::SourceLengthUnits;
+
+    let kernel = MonstertruckKernel::project_standard();
+    for unit in [
+        Unit::Si {
+            scale_mm: 0.001,
+            prefix: ".MICRO.",
+        },
+        Unit::Si {
+            scale_mm: 10.0,
+            prefix: ".CENTI.",
+        },
+        Unit::Si {
+            scale_mm: 1000.0,
+            prefix: "$",
+        },
+        Unit::Inch,
+    ] {
+        let (id, entities) = cylinder(unit, 0.)?;
+        let index = build_index(&entities);
+        let units = SourceLengthUnits::new(&entities, &index);
+        let space = StepModelSpace::new(units.scale_mm(id)?).context("valid unit scale")?;
+        let solid = ReducedSolid::from_step(id, &entities, &index, space, NATIVE_STEP_RECOVERY_MM)
+            .context("typed physical solid")?;
+        solid
+            .validate_closed_topology()
+            .context("closed source solid")?;
+        let fragments = recover_typed_solid_fragments(&solid)?;
+        assert!(!fragments.is_empty(), "scale {}", unit.scale_mm());
+        let mut proven = false;
+        for fragment in fragments {
+            let evaluated = kernel.evaluate(&fragment.model, fragment.root)?;
+            let rebuilt = ParsedStepSource::parse(kernel.to_step(&evaluated)?.as_bytes())?.exchange;
+            let [section] = rebuilt.data.as_slice() else {
+                anyhow::bail!("one rebuilt section")
+            };
+            let ids = brep::manifold_solid_ids(&section.entities);
+            let [rebuilt_id] = ids.as_slice() else {
+                anyhow::bail!("one rebuilt solid")
+            };
+            proven |= compare_analytic_boundaries(id, &entities, *rebuilt_id, &section.entities)
+                .equivalent;
+        }
+        assert!(
+            proven,
+            "no physical reconstruction for scale {}",
+            unit.scale_mm()
+        );
+    }
+    Ok(())
+}

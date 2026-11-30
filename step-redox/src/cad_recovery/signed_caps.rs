@@ -329,11 +329,7 @@ pub(super) fn recover<K: CadKernel>(
         .filter_map(|p| Some((p, cutter_cap_witnesses(source, p)?)))
         .collect::<Vec<_>>();
     let mut best = CheapestProvenFragment::default();
-    let reduced = crate::reduced_brep::ReducedSolid::from_step(
-        source.solid_id,
-        source.entities,
-        source.index,
-    );
+    let reduced = source.reduced_solid();
     let extensions = reduced.as_ref().map_or_else(
         Vec::new,
         crate::solid_lofts::detect_extended_ruled_end_extensions,
@@ -480,7 +476,14 @@ mod tests {
         .exchange;
         let entities = &exchange.data[0].entities;
         let index = build_index(entities);
-        let reduced = ReducedSolid::from_step(171, entities, &index).context("mixed source")?;
+        let reduced = ReducedSolid::from_step(
+            171,
+            entities,
+            &index,
+            StepModelSpace::AUTHORED,
+            crate::source_accuracy::source_recovery_tolerance_mm(171, entities, &index),
+        )
+        .context("mixed source")?;
         let proposals = detect_signed_cap_pairs_for_solid_with_index(171, entities, &index);
         let host = proposals
             .iter()

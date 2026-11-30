@@ -3,8 +3,6 @@
 //! incidence, rather than a guessed tangency of infinite supports, defines
 //! the spine order and every segment endpoint.
 
-use monstertruck_io::step::load::StepModelSpace;
-
 #[cfg(test)]
 use super::GEOM_TOL_MM;
 use super::{
@@ -21,7 +19,6 @@ use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES as TOL;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::f64::consts::TAU;
-use step_p21::ast::EntityInstance;
 
 #[derive(Clone)]
 enum Carrier {
@@ -421,8 +418,7 @@ impl Graph {
     fn segments(
         &self,
         path: &[(usize, usize, usize)],
-        entities: &[EntityInstance],
-        index: &HashMap<u64, usize>,
+        solid: &ReducedSolid,
     ) -> Option<Vec<SegmentEvidence>> {
         path.iter()
             .map(|&(group, entry, exit)| {
@@ -435,14 +431,13 @@ impl Graph {
                             start,
                             end,
                             self.radius,
-                            entities,
-                            index,
+                            solid,
                             self.tolerance_mm,
                         )?;
                         line_evidence(start, end)
                     }
                     Carrier::Torus(bend) => {
-                        prove_bend_between(bend, start, end, entities, index, self.tolerance_mm)
+                        prove_bend_between(bend, start, end, solid, self.tolerance_mm)
                     }
                     Carrier::Cap(_) => None,
                 }
@@ -562,12 +557,12 @@ impl BendChart<'_> {
         }
     }
 
-    fn proves(&self, entities: &[EntityInstance], index: &HashMap<u64, usize>) -> Option<()> {
+    fn proves(&self, solid: &ReducedSolid) -> Option<()> {
         let mut intervals = Vec::new();
         for &face in &self.bend.face_ids {
-            for loop_ in crate::brep::face_loops(face, entities, index, StepModelSpace::AUTHORED)? {
-                for edge in loop_.edges {
-                    let edge = normalize_circular_edge(&edge, None, self.tolerance_mm)?;
+            for loop_ in &solid.face(face)?.loops {
+                for edge in &loop_.edges {
+                    let edge = normalize_circular_edge(edge, None, self.tolerance_mm)?;
                     let CurveSupport::Circle(circle) = edge.support else {
                         return None;
                     };
@@ -599,8 +594,7 @@ pub(super) fn prove_bend_between(
     bend: &TorusBend,
     start: [f64; 3],
     end: [f64; 3],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+    solid: &ReducedSolid,
     tolerance_mm: f64,
 ) -> Option<SegmentEvidence> {
     let radial_in = normalize(sub(start, bend.center_mm), NORMALIZE_MIN)?;
@@ -617,7 +611,7 @@ pub(super) fn prove_bend_between(
                 angle,
                 tolerance: angular_tolerance(bend.major_radius_mm, tolerance_mm),
             }
-            .proves(entities, index)?;
+            .proves(solid)?;
             Some(evidence)
         });
     let candidate = candidates.next()?;
@@ -672,21 +666,16 @@ pub(super) fn assemble(
     })
 }
 
-pub(super) fn detect(
-    solid_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<RecoveredRoundSweep> {
-    let solid = ReducedSolid::from_step(solid_id, entities, index)?;
-    let partition = Partition::from_solid(&solid)?;
+pub fn detect(solid: &ReducedSolid) -> Option<RecoveredRoundSweep> {
+    let partition = Partition::from_solid(solid)?;
     let graph = Graph::from_partition(partition)?;
     let (closed, starts) = graph.start_options()?;
     let face_ids = solid.faces().map(|face| face.id).collect::<Vec<_>>();
     starts.into_iter().find_map(|(initial, first)| {
         let path = graph.walk(initial, first, closed)?;
-        let segments = graph.segments(&path, entities, index)?;
+        let segments = graph.segments(&path, solid)?;
         assemble(
-            solid_id,
+            solid.solid_id(),
             face_ids.clone(),
             graph.radius,
             graph.interfaces[initial].circle.center_mm,
