@@ -77,10 +77,12 @@ struct CoarseFaceKey {
 #[derive(Debug, Clone)]
 struct LatticeCandidate {
     axis_index: usize,
-    pitch_ticks: i64,
+    pitch_mm: f64,
+    tolerance_mm: f64,
+    residual_mm: f64,
     sites: usize,
     votes: usize,
-    site_family_rows: Vec<Vec<(i64, u64)>>,
+    site_family_rows: Vec<Vec<(f64, u64)>>,
 }
 
 #[derive(Debug, Clone)]
@@ -136,7 +138,7 @@ pub(crate) fn detect_from_reduced(solid: &ReducedSolid) -> Option<PeriodicChainP
         .filter_map(|face| Some((face.id, face_geometry(face, solid.recovery_tolerance_mm())?)))
         .collect::<HashMap<_, _>>();
     let missing = face_ids.len().saturating_sub(geoms.len());
-    let candidate = infer_lattice(&geoms)?;
+    let candidate = infer_lattice(&geoms, solid.recovery_tolerance_mm())?;
     if candidate.votes < MIN_LATTICE_FAMILY_VOTES {
         return None;
     }
@@ -153,195 +155,18 @@ pub(crate) fn detect_from_reduced(solid: &ReducedSolid) -> Option<PeriodicChainP
     Some(pattern)
 }
 
-fn infer_lattice(geoms: &HashMap<u64, FaceGeom>) -> Option<LatticeCandidate> {
-    let mut families = HashMap::<(usize, i64, usize), Vec<Vec<(i64, u64)>>>::new();
+type Row = Vec<(f64, u64)>;
 
-    for axis in 0..3 {
-        let other = other_axes(axis);
-        let mut rows = HashMap::<(IntrinsicFaceKey, i64, i64), Vec<(i64, u64)>>::new();
-
-        for geom in geoms.values() {
-            let key = IntrinsicFaceKey {
-                surface_type: geom.surface_type.clone(),
-                edges: geom.edges.len(),
-                bounds: geom.bounds,
-                same_sense: geom.same_sense,
-                support_axis: geom.support_axis,
-                local_points: geom.local_points.clone(),
-            };
-            rows.entry((
-                key,
-                quantize_mm(geom.center[other[0]]),
-                quantize_mm(geom.center[other[1]]),
-            ))
-            .or_default()
-            .push((quantize_mm(geom.center[axis]), geom.id));
-        }
-
-        for row in rows.values_mut() {
-            row.sort_unstable_by_key(|entry| entry.0);
-            row.dedup_by_key(|entry| entry.0);
-            if row.len() < MIN_FAMILY_INSTANCES {
-                continue;
-            }
-            let pitch = row[1].0 - row[0].0;
-            if pitch <= 0 {
-                continue;
-            }
-            if row.windows(2).any(|pair| pair[1].0 - pair[0].0 != pitch) {
-                continue;
-            }
-            families
-                .entry((axis, pitch, row.len()))
-                .or_default()
-                .push(row.clone());
-        }
-    }
-
-    families
-        .into_iter()
-        .map(|((axis_index, pitch_ticks, sites), mut site_family_rows)| {
-            site_family_rows.sort_unstable();
-            LatticeCandidate {
-                axis_index,
-                pitch_ticks,
-                sites,
-                votes: site_family_rows.len(),
-                site_family_rows,
-            }
-        })
-        .max_by(|a, b| {
-            a.votes
-                .cmp(&b.votes)
-                .then_with(|| a.sites.cmp(&b.sites))
-                .then_with(|| b.pitch_ticks.cmp(&a.pitch_ticks))
-                .then_with(|| b.axis_index.cmp(&a.axis_index))
-                .then_with(|| b.site_family_rows.cmp(&a.site_family_rows))
-        })
-}
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
-)]
-fn choose_partition(
-    geoms: &HashMap<u64, FaceGeom>,
-    candidate: &LatticeCandidate,
-) -> Option<Partition> {
-    let axis = candidate.axis_index;
-    let pitch_ticks = candidate.pitch_ticks;
-    let pitch = pitch_ticks as f64 * GEOM_TOL_MM;
-    let sites = candidate.sites;
-
-    let mut phases = HashMap::<i64, Vec<i64>>::new();
-    for geom in geoms.values() {
-        if geom.span[axis] > pitch + GEOM_TOL_MM {
-            continue;
-        }
-        let tick = quantize_mm(geom.center[axis]);
-        phases
-            .entry(tick.rem_euclid(pitch_ticks))
-            .or_default()
-            .push(tick);
-    }
-
-    let mut windows = Vec::<(i64, Vec<f64>)>::new();
-    for ticks in phases.values() {
-        let mut coords = ticks.clone();
-        coords.sort_unstable();
-        coords.dedup();
-        let coord_set = coords.iter().copied().collect::<HashSet<_>>();
-        for &start in &coords {
-            if coord_set.contains(&(start - pitch_ticks)) {
-                continue;
-            }
-            let mut run = Vec::new();
-            let mut x = start;
-            while coord_set.contains(&x) {
-                run.push(x);
-                x += pitch_ticks;
-            }
-            if run.len() < sites {
-                continue;
-            }
-            for offset in 0..=run.len() - sites {
-                let window = &run[offset..offset + sites];
-                let observation_score = ticks
-                    .iter()
-                    .filter(|&&tick| tick >= window[0] && tick <= window[sites - 1])
-                    .count();
-                let observation_score = i64::try_from(observation_score).ok()?;
-                windows.push((
-                    observation_score,
-                    window
-                        .iter()
-                        .map(|tick| *tick as f64 * GEOM_TOL_MM)
-                        .collect(),
-                ));
-            }
-        }
-    }
-
-    windows.sort_by(|a, b| {
-        a.0.cmp(&b.0).then_with(|| {
-            a.1.iter()
-                .zip(&b.1)
-                .find_map(|(left, right)| {
-                    let ordering = left.total_cmp(right);
-                    ordering.is_ne().then_some(ordering)
-                })
-                .unwrap_or_else(|| a.1.len().cmp(&b.1.len()))
-        })
-    });
-
-    let mut best: Option<Partition> = None;
-    for (observation_score, centers) in windows {
-        let mut partition = classify_faces(geoms, &centers, axis, pitch, candidate)?;
-        // Exact overlay rows are part of the proven periodic partition, so they
-        // must participate in window scoring. Ranking the sparse base partition
-        // first can select a different lattice phase and only then promote the
-        // winner, making an equivalent edited chain rediscover with a different
-        // site/gap grammar.
-        promote_periodic_overlays(geoms, candidate, &mut partition);
-        partition.score = partition_score(geoms, &partition, axis, observation_score);
-        if best
-            .as_ref()
-            .is_none_or(|existing| partition.score > existing.score)
-        {
-            best = Some(partition);
-        }
-    }
-    best
-}
-
-fn promote_periodic_overlays(
-    geoms: &HashMap<u64, FaceGeom>,
-    candidate: &LatticeCandidate,
-    partition: &mut Partition,
-) {
-    let sites = partition.centers.len();
-    let min_run = sites.saturating_sub(2).max(MIN_FAMILY_INSTANCES);
-    if sites < MIN_FAMILY_INSTANCES || candidate.pitch_ticks <= 0 {
-        return;
-    }
-
-    let Some(pitch_mm) = crate::numeric::exact_i64_to_f64(candidate.pitch_ticks) else {
-        return;
-    };
-    let pitch_mm = pitch_mm * GEOM_TOL_MM;
-    let axis = candidate.axis_index;
+/// Shape cells are a proposal index only. The axial stations remain continuous
+/// measurements in the explicitly selected source space.
+fn translation_rows<'a>(
+    faces: impl Iterator<Item = &'a FaceGeom>,
+    axis: usize,
+    tolerance_mm: f64,
+) -> Vec<Row> {
     let other = other_axes(axis);
-    let center_ticks = partition
-        .centers
-        .iter()
-        .map(|&center| quantize_mm(center))
-        .collect::<Vec<_>>();
-    let mut rows = HashMap::<(IntrinsicFaceKey, i64, i64), Vec<(i64, u64)>>::new();
-
-    for &face in &partition.fixed {
-        let geom = &geoms[&face];
-        if geom.span[axis] > pitch_mm + GEOM_TOL_MM {
-            continue;
-        }
+    let mut rows = HashMap::<(IntrinsicFaceKey, i64, i64), Row>::new();
+    for geom in faces {
         let key = IntrinsicFaceKey {
             surface_type: geom.surface_type.clone(),
             edges: geom.edges.len(),
@@ -352,48 +177,218 @@ fn promote_periodic_overlays(
         };
         rows.entry((
             key,
-            quantize_mm(geom.center[other[0]]),
-            quantize_mm(geom.center[other[1]]),
+            quantize_mm(geom.center[other[0]], tolerance_mm),
+            quantize_mm(geom.center[other[1]], tolerance_mm),
         ))
         .or_default()
-        .push((quantize_mm(geom.center[axis]), face));
+        .push((geom.center[axis], geom.id));
     }
+    let mut rows = rows.into_values().collect::<Vec<_>>();
+    for row in &mut rows {
+        row.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    }
+    rows.sort_unstable_by(|a, b| a[0].1.cmp(&b[0].1));
+    rows
+}
 
-    let mut promote = Vec::<(u64, usize)>::new();
-    for row in rows.values_mut() {
-        row.sort_unstable_by_key(|entry| entry.0);
-        row.dedup_by_key(|entry| entry.0);
+/// Least-squares pitch is derived from the actual source stations, never a
+/// rounded length. Check every station against the common fitted phase.
+fn fit_dense_row(row: &[(f64, u64)], tolerance_mm: f64) -> Option<(f64, f64)> {
+    let count = crate::numeric::exact_usize_to_f64(row.len())?;
+    if row.len() < 2 || row.windows(2).any(|p| p[0].0 >= p[1].0) {
+        return None;
+    }
+    let origin = row.first()?.0;
+    let mid = (count - 1.0) * 0.5;
+    let mut numerator = 0.0;
+    let mut denominator = 0.0;
+    for (i, &(x, _)) in row.iter().enumerate() {
+        let t = crate::numeric::exact_usize_to_f64(i)? - mid;
+        numerator = t.mul_add(x - origin, numerator);
+        denominator = t.mul_add(t, denominator);
+    }
+    let pitch = numerator / denominator;
+    if !pitch.is_finite() || pitch <= 0.0 {
+        return None;
+    }
+    let residual = row_residual(row, pitch)?;
+    (residual <= tolerance_mm).then_some((pitch, residual))
+}
 
-        // Identical translated faces can occupy several distinct offsets inside
-        // each lattice cell. Sorting the combined row interleaves those phases,
-        // so adjacent entries are not one pitch apart even though each phase is
-        // an exact pitch-spaced run. Prove each phase independently.
-        let mut phases = BTreeMap::<i64, Vec<(i64, u64)>>::new();
-        for &entry in row.iter() {
-            phases
-                .entry(entry.0.rem_euclid(candidate.pitch_ticks))
-                .or_default()
-                .push(entry);
+/// The best constant phase for a prescribed pitch is the midpoint of the
+/// extremal residuals. Every observed station must fit; no pairwise drift.
+fn row_residual(row: &[(f64, u64)], pitch: f64) -> Option<f64> {
+    let origin = row.first()?.0;
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for (i, &(x, _)) in row.iter().enumerate() {
+        let residual = (-pitch).mul_add(crate::numeric::exact_usize_to_f64(i)?, x - origin);
+        lo = lo.min(residual);
+        hi = hi.max(residual);
+    }
+    let residual = (hi - lo) * 0.5;
+    residual.is_finite().then_some(residual)
+}
+
+fn infer_lattice(geoms: &HashMap<u64, FaceGeom>, tolerance_mm: f64) -> Option<LatticeCandidate> {
+    let mut best: Option<LatticeCandidate> = None;
+    for axis_index in 0..3 {
+        let rows = translation_rows(geoms.values(), axis_index, tolerance_mm);
+        let mut by_count = BTreeMap::<usize, Vec<(Row, f64)>>::new();
+        for row in rows {
+            if row.len() >= MIN_FAMILY_INSTANCES
+                && let Some((pitch, _)) = fit_dense_row(&row, tolerance_mm)
+            {
+                by_count.entry(row.len()).or_default().push((row, pitch));
+            }
         }
-        for phase in phases.values() {
-            let mut start = 0usize;
-            while start < phase.len() {
-                let mut end = start + 1;
-                while end < phase.len() && phase[end].0 - phase[end - 1].0 == candidate.pitch_ticks
-                {
-                    end += 1;
-                }
-                let run = &phase[start..end];
-                if run.len() >= min_run
-                    && run.len() <= sites
-                    && let Some(site_start) =
-                        overlay_site_alignment(run, &center_ticks, sites, candidate.pitch_ticks)
-                {
-                    for (index, &(_, face)) in run.iter().enumerate() {
-                        promote.push((face, site_start + index));
+        for (sites, rows) in by_count {
+            for (_, pitch_mm) in &rows {
+                let mut matched = Vec::new();
+                let mut residual_mm = 0.0_f64;
+                for (row, _) in &rows {
+                    let residual = row_residual(row, *pitch_mm)?;
+                    if residual <= tolerance_mm {
+                        matched.push(row.clone());
+                        residual_mm = residual_mm.max(residual);
                     }
                 }
-                start = end;
+                let candidate = LatticeCandidate {
+                    axis_index,
+                    pitch_mm: *pitch_mm,
+                    tolerance_mm,
+                    residual_mm,
+                    sites,
+                    votes: matched.len(),
+                    site_family_rows: matched,
+                };
+                if best
+                    .as_ref()
+                    .is_none_or(|current| better_lattice(&candidate, current))
+                {
+                    best = Some(candidate);
+                }
+            }
+        }
+    }
+    best
+}
+
+fn better_lattice(a: &LatticeCandidate, b: &LatticeCandidate) -> bool {
+    a.votes
+        .cmp(&b.votes)
+        .then_with(|| a.sites.cmp(&b.sites))
+        // Numerical roundoff must not make an otherwise symmetric grid choose
+        // a different axis. Use physical residual only outside numeric noise.
+        .then_with(|| {
+            if (a.residual_mm - b.residual_mm).abs() <= crate::numeric::NUMERICAL_GEOMETRY_TOL_MM {
+                std::cmp::Ordering::Equal
+            } else {
+                b.residual_mm.total_cmp(&a.residual_mm)
+            }
+        })
+        .then_with(|| b.pitch_mm.total_cmp(&a.pitch_mm))
+        .then_with(|| b.axis_index.cmp(&a.axis_index))
+        .is_gt()
+}
+
+fn choose_partition(
+    geoms: &HashMap<u64, FaceGeom>,
+    candidate: &LatticeCandidate,
+) -> Option<Partition> {
+    let axis = candidate.axis_index;
+    let pitch = candidate.pitch_mm;
+    let tolerance = candidate.tolerance_mm;
+    let mut observations = geoms
+        .values()
+        .filter(|g| g.span[axis] <= pitch + tolerance)
+        .map(|g| g.center[axis])
+        .collect::<Vec<_>>();
+    observations.sort_by(f64::total_cmp);
+    let mut starts = observations.clone();
+    starts.dedup_by(|a, b| (*a - *b).abs() <= crate::numeric::NUMERICAL_GEOMETRY_TOL_MM);
+    let mut best: Option<Partition> = None;
+    for start in starts {
+        let centers = (0..candidate.sites)
+            .map(|site| Some(pitch.mul_add(crate::numeric::exact_usize_to_f64(site)?, start)))
+            .collect::<Option<Vec<_>>>()?;
+        if centers
+            .iter()
+            .any(|&center| !has_station(&observations, center, tolerance))
+        {
+            continue;
+        }
+        let observation_score = observations
+            .iter()
+            .filter(|&&value| {
+                centers
+                    .iter()
+                    .any(|&center| (center - value).abs() <= tolerance)
+            })
+            .count();
+        let mut partition = classify_faces(geoms, &centers, axis, pitch, candidate)?;
+        promote_periodic_overlays(geoms, candidate, &mut partition);
+        partition.score = partition_score(
+            geoms,
+            &partition,
+            axis,
+            i64::try_from(observation_score).ok()?,
+            tolerance,
+        );
+        if best.as_ref().is_none_or(|old| {
+            partition.score > old.score
+                || partition.score == old.score && partition.centers[0] > old.centers[0]
+        }) {
+            best = Some(partition);
+        }
+    }
+    best
+}
+
+fn has_station(sorted: &[f64], target: f64, tolerance: f64) -> bool {
+    let pos = sorted.partition_point(|&value| value < target);
+    sorted
+        .get(pos)
+        .is_some_and(|&x| (x - target).abs() <= tolerance)
+        || pos
+            .checked_sub(1)
+            .and_then(|i| sorted.get(i))
+            .is_some_and(|&x| (x - target).abs() <= tolerance)
+}
+
+fn promote_periodic_overlays(
+    geoms: &HashMap<u64, FaceGeom>,
+    candidate: &LatticeCandidate,
+    partition: &mut Partition,
+) {
+    let sites = partition.centers.len();
+    let min_run = sites.saturating_sub(2).max(MIN_FAMILY_INSTANCES);
+    if sites < MIN_FAMILY_INSTANCES || candidate.pitch_mm <= 0.0 {
+        return;
+    }
+    let pitch = candidate.pitch_mm;
+    let tolerance = candidate.tolerance_mm;
+    let axis = candidate.axis_index;
+    let rows = translation_rows(
+        partition
+            .fixed
+            .iter()
+            .map(|id| &geoms[id])
+            .filter(|geom| geom.span[axis] <= pitch + tolerance),
+        axis,
+        tolerance,
+    );
+    let mut promote = Vec::<(u64, usize)>::new();
+    for row in rows {
+        for run in periodic_runs(&row, pitch, tolerance) {
+            if run.len() >= min_run
+                && run.len() <= sites
+                && let Some(site_start) =
+                    overlay_site_alignment(&run, &partition.centers, pitch, tolerance)
+            {
+                for (index, &(_, face)) in run.iter().enumerate() {
+                    promote.push((face, site_start + index));
+                }
             }
         }
     }
@@ -414,39 +409,75 @@ fn promote_periodic_overlays(
     }
 }
 
-fn overlay_site_alignment(
-    run: &[(i64, u64)],
-    center_ticks: &[i64],
-    sites: usize,
-    pitch_ticks: i64,
-) -> Option<usize> {
-    let mut best: Option<(i64, usize)> = None;
-    let mut ambiguous = false;
-    for (site_start, &site_tick) in center_ticks.iter().take(sites - run.len() + 1).enumerate() {
-        let score = (run[0].0 - site_tick).abs();
-        if score > pitch_ticks / 2 + 1 {
+/// Follow distinct observed stations at a common pitch. This handles
+/// interleaved phases without modulo bins or silently discarding duplicates.
+fn periodic_runs(row: &[(f64, u64)], pitch: f64, tolerance: f64) -> Vec<Row> {
+    let mut runs = Vec::new();
+    for (start, &entry) in row.iter().enumerate() {
+        if closest_station(row, entry.0 - pitch, tolerance).is_some_and(|i| i < start) {
             continue;
         }
-        match best {
-            None => {
-                best = Some((score, site_start));
-                ambiguous = false;
-            }
-            Some((best_score, _)) if score < best_score => {
-                best = Some((score, site_start));
-                ambiguous = false;
-            }
-            Some((best_score, best_start)) if score == best_score && site_start != best_start => {
-                ambiguous = true;
-            }
-            Some(_) => {}
+        let mut run = vec![entry];
+        let mut previous = start;
+        while let Some(step) = crate::numeric::exact_usize_to_f64(run.len()) {
+            let target = pitch.mul_add(step, entry.0);
+            let Some(next) = closest_station(row, target, tolerance).filter(|&i| i > previous)
+            else {
+                break;
+            };
+            run.push(row[next]);
+            previous = next;
         }
+        runs.push(run);
     }
-    if ambiguous {
-        None
-    } else {
-        best.map(|(_, site_start)| site_start)
+    runs
+}
+
+fn closest_station(row: &[(f64, u64)], target: f64, tolerance: f64) -> Option<usize> {
+    let pos = row.partition_point(|&(x, _)| x < target);
+    let mut candidates = [pos.checked_sub(1), Some(pos)]
+        .into_iter()
+        .flatten()
+        .filter_map(|i| Some((i, (row.get(i)?.0 - target).abs())))
+        .filter(|(_, error)| *error <= tolerance)
+        .collect::<Vec<_>>();
+    candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let &(index, error) = candidates.first()?;
+    if candidates.get(1).is_some_and(|(_, other)| {
+        (other - error).abs() <= crate::numeric::NUMERICAL_GEOMETRY_TOL_MM
+    }) {
+        return None;
     }
+    if row.get(index + 1).is_some_and(|next| {
+        (next.0 - row[index].0).abs() <= crate::numeric::NUMERICAL_GEOMETRY_TOL_MM
+    }) {
+        return None;
+    }
+    Some(index)
+}
+
+fn overlay_site_alignment(
+    run: &[(f64, u64)],
+    centers: &[f64],
+    pitch: f64,
+    tolerance: f64,
+) -> Option<usize> {
+    let mut candidates = centers
+        .iter()
+        .take(centers.len().checked_sub(run.len())? + 1)
+        .enumerate()
+        .map(|(i, &center)| (i, (run[0].0 - center).abs()))
+        .filter(|(_, error)| *error <= pitch * 0.5 + tolerance)
+        .collect::<Vec<_>>();
+    candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let &(best, error) = candidates.first()?;
+    if candidates
+        .get(1)
+        .is_some_and(|(_, other)| (other - error).abs() <= tolerance)
+    {
+        return None;
+    }
+    Some(best)
 }
 
 #[expect(
@@ -474,17 +505,12 @@ fn classify_faces(
     // those families as site membership instead of treating every face that
     // happens to fit inside a site window as periodic. The latter swallows
     // unique connector end-cap/housing geometry into the end sites.
-    let center_ticks = centers.iter().map(|&x| quantize_mm(x)).collect::<Vec<_>>();
+    let tolerance = candidate.tolerance_mm;
     for row in &candidate.site_family_rows {
         if row.len() != sites_count {
             continue;
         }
-        let offset = row[0].0 - center_ticks[0];
-        if !row
-            .iter()
-            .enumerate()
-            .all(|(site, (tick, _))| *tick - center_ticks[site] == offset)
-        {
+        if row_residual(row, pitch)? > tolerance {
             continue;
         }
         for (site, &(_, face)) in row.iter().enumerate() {
@@ -497,7 +523,7 @@ fn classify_faces(
     }
 
     for geom in geoms.values() {
-        if remaining.contains(&geom.id) && geom.span[axis] > pitch + GEOM_TOL_MM {
+        if remaining.contains(&geom.id) && geom.span[axis] > pitch + tolerance {
             stretch.insert(geom.id);
             remaining.remove(&geom.id);
         }
@@ -519,10 +545,10 @@ fn classify_faces(
         if distance > pitch {
             continue;
         }
-        if geom.lo[axis] < mids[gap_index] + GEOM_TOL_MM
-            && geom.hi[axis] > mids[gap_index] - GEOM_TOL_MM
-            && geom.lo[axis] >= centers[gap_index] - GEOM_TOL_MM
-            && geom.hi[axis] <= centers[gap_index + 1] + GEOM_TOL_MM
+        if geom.lo[axis] < mids[gap_index] + tolerance
+            && geom.hi[axis] > mids[gap_index] - tolerance
+            && geom.lo[axis] >= centers[gap_index] - tolerance
+            && geom.hi[axis] <= centers[gap_index + 1] + tolerance
         {
             gap_candidates[gap_index].push(face);
         }
@@ -532,7 +558,9 @@ fn classify_faces(
     for faces in &gap_candidates {
         let mut census = BTreeMap::<CoarseFaceKey, usize>::new();
         for &face in faces {
-            *census.entry(coarse_key(&geoms[&face], axis)).or_insert(0) += 1;
+            *census
+                .entry(coarse_key(&geoms[&face], axis, tolerance))
+                .or_insert(0) += 1;
         }
         let canonical = census.into_iter().collect::<Vec<_>>();
         *census_hist.entry(canonical).or_insert(0) += 1;
@@ -555,7 +583,7 @@ fn classify_faces(
         let mut ordered = faces.clone();
         ordered.sort_unstable();
         for face in ordered {
-            let key = coarse_key(&geoms[&face], axis);
+            let key = coarse_key(&geoms[&face], axis, tolerance);
             let Some(count) = need.get_mut(&key) else {
                 continue;
             };
@@ -593,6 +621,7 @@ fn partition_score(
     partition: &Partition,
     axis: usize,
     observation_score: i64,
+    tolerance: f64,
 ) -> [i64; 8] {
     let site_counts = partition.sites.iter().map(Vec::len).collect::<Vec<_>>();
     let gap_counts = partition.gaps.iter().map(Vec::len).collect::<Vec<_>>();
@@ -611,9 +640,9 @@ fn partition_score(
     let mut middle = 0usize;
     for face in &partition.fixed {
         let x = geoms[face].center[axis];
-        if x < midpoint - GEOM_TOL_MM {
+        if x < midpoint - tolerance {
             negative += 1;
-        } else if x > midpoint + GEOM_TOL_MM {
+        } else if x > midpoint + tolerance {
             positive += 1;
         } else {
             middle += 1;
@@ -671,9 +700,9 @@ fn build_pattern(
     let mut fixed_positive = Vec::new();
     for &face in &partition.fixed {
         let x = geoms[&face].center[axis_index];
-        if x > tail_split + GEOM_TOL_MM {
+        if x > tail_split + candidate.tolerance_mm {
             fixed_positive.push(face);
-        } else if x < tail_split - GEOM_TOL_MM {
+        } else if x < tail_split - candidate.tolerance_mm {
             fixed_negative.push(face);
         } else {
             fixed_middle.push(face);
@@ -780,7 +809,7 @@ fn build_pattern(
     PeriodicChainPattern {
         solid_id,
         axis,
-        pitch_mm: candidate.pitch_ticks as f64 * GEOM_TOL_MM,
+        pitch_mm: candidate.pitch_mm,
         sites: candidate.sites,
         site_centers_mm: partition.centers,
         lattice_face_family_votes: candidate.votes,
@@ -935,7 +964,7 @@ fn face_geometry(face: &ReducedFace, tolerance: f64) -> Option<FaceGeom> {
     let span = std::array::from_fn(|i| hi[i] - lo[i]);
     let mut local_points = coords
         .iter()
-        .map(|p| std::array::from_fn(|i| quantize_mm(p[i] - center[i])))
+        .map(|p| std::array::from_fn(|i| quantize_mm(p[i] - center[i], tolerance)))
         .collect::<Vec<_>>();
     local_points.sort_unstable();
     local_points.dedup();
@@ -954,9 +983,9 @@ fn face_geometry(face: &ReducedFace, tolerance: f64) -> Option<FaceGeom> {
     })
 }
 
-fn coarse_key(geom: &FaceGeom, axis: usize) -> CoarseFaceKey {
+fn coarse_key(geom: &FaceGeom, axis: usize, tolerance: f64) -> CoarseFaceKey {
     CoarseFaceKey {
-        span_ticks: quantize_mm(geom.span[axis]),
+        span_ticks: quantize_mm(geom.span[axis], tolerance),
         surface_type: geom.surface_type.clone(),
         edges: geom.edges.len(),
     }
@@ -999,13 +1028,13 @@ const fn other_axes(axis: usize) -> [usize; 2] {
     clippy::cast_possible_truncation,
     reason = "finite geometric values are intentionally quantized into stable integer identity keys"
 )]
-fn quantize_mm(value: f64) -> i64 {
+fn quantize_mm(value: f64, tolerance: f64) -> i64 {
     // Half-open cells commute with integer translations, unlike ties-away-
     // from-zero rounding. Snap only arithmetic noise at the cell boundary;
     // this is a numerical identity key, not a feature-deviation allowance.
-    let shifted = value / GEOM_TOL_MM + 0.5;
+    let shifted = value / tolerance + 0.5;
     let boundary = shifted.round();
-    let roundoff = DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm / GEOM_TOL_MM;
+    let roundoff = DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm / tolerance;
     if (shifted - boundary).abs() <= roundoff {
         boundary as i64
     } else {
@@ -1070,7 +1099,10 @@ mod tests {
             bounds: 1,
             same_sense: true,
             support_axis: [0, 0, quantize_dir(1.0)],
-            local_points: vec![[quantize_mm(-1.12), 0, 0], [quantize_mm(1.12), 0, 0]],
+            local_points: vec![
+                [quantize_mm(-1.12, GEOM_TOL_MM), 0, 0],
+                [quantize_mm(1.12, GEOM_TOL_MM), 0, 0],
+            ],
         }
     }
 
@@ -1089,11 +1121,45 @@ mod tests {
             }
         }
 
-        let candidate = infer_lattice(&geoms).ok_or_else(|| anyhow::anyhow!("missing lattice"))?;
+        let candidate =
+            infer_lattice(&geoms, GEOM_TOL_MM).ok_or_else(|| anyhow::anyhow!("missing lattice"))?;
         assert_eq!(candidate.axis_index, 0);
-        assert_eq!(candidate.pitch_ticks, quantize_mm(pitch));
+        assert!((candidate.pitch_mm - pitch).abs() < 1e-12);
         assert_eq!(candidate.sites, 4);
         assert_eq!(candidate.votes, 4);
+        Ok(())
+    }
+
+    #[test]
+    fn pitch_is_measured_independently_of_source_tolerance_grid() -> anyhow::Result<()> {
+        let pitch = 1.537;
+        for tolerance in [0.01, 0.03, 0.05] {
+            let mut geoms = HashMap::new();
+            for row in 0..4_u32 {
+                for site in 0..9_u32 {
+                    let id = u64::from(row * 9 + site + 1);
+                    let x = f64::from(site).mul_add(pitch, -7.123);
+                    // Uneven transverse spacing leaves only the axial periodic family.
+                    let y = [0.0, 3.81, 8.29, 15.07][row as usize];
+                    geoms.insert(id, test_face(id, [x, y, 0.]));
+                }
+            }
+            let candidate = infer_lattice(&geoms, tolerance)
+                .ok_or_else(|| anyhow::anyhow!("missing measured lattice"))?;
+            assert_eq!(candidate.axis_index, 0);
+            assert_eq!(candidate.votes, 4);
+            assert_eq!(candidate.sites, 9);
+            assert!((candidate.pitch_mm - pitch).abs() < 1e-12);
+        }
+        let observations = [
+            (0., 1),
+            (pitch + 0.006, 2),
+            (pitch * 2. - 0.003, 3),
+            (pitch * 3., 4),
+        ];
+        let (_, residual) = fit_dense_row(&observations, 0.01)
+            .ok_or_else(|| anyhow::anyhow!("bounded source deviations"))?;
+        assert!(residual <= 0.01);
         Ok(())
     }
 
@@ -1110,7 +1176,9 @@ mod tests {
         }
         let candidate = LatticeCandidate {
             axis_index: 0,
-            pitch_ticks: quantize_mm(pitch),
+            pitch_mm: pitch,
+            tolerance_mm: GEOM_TOL_MM,
+            residual_mm: 0.0,
             sites: centers.len(),
             votes: MIN_LATTICE_FAMILY_VOTES,
             site_family_rows: Vec::new(),
@@ -1152,7 +1220,9 @@ mod tests {
         }
         let candidate = LatticeCandidate {
             axis_index: 0,
-            pitch_ticks: quantize_mm(pitch),
+            pitch_mm: pitch,
+            tolerance_mm: GEOM_TOL_MM,
+            residual_mm: 0.0,
             sites: centers.len(),
             votes: MIN_LATTICE_FAMILY_VOTES,
             site_family_rows: Vec::new(),
@@ -1192,7 +1262,9 @@ mod tests {
         }
         let candidate = LatticeCandidate {
             axis_index: 0,
-            pitch_ticks: quantize_mm(pitch),
+            pitch_mm: pitch,
+            tolerance_mm: GEOM_TOL_MM,
+            residual_mm: 0.0,
             sites: centers.len(),
             votes: MIN_LATTICE_FAMILY_VOTES,
             site_family_rows: Vec::new(),
