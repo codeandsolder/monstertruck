@@ -17,16 +17,18 @@ pub fn source_tolerance_by_representation_item(
         .collect()
 }
 
+/// Effective source accuracy using an already resolved representation context.
+pub(crate) fn recovery_tolerance_for_units(units: &SourceLengthUnits, solid_id: u64) -> f64 {
+    native_step_recovery_mm(units.declared_uncertainties_mm().get(&solid_id).copied())
+}
+
 /// Effective tolerance for one source body (never below its declared precision).
 pub fn source_recovery_tolerance_mm(
     solid_id: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> f64 {
-    source_tolerance_by_representation_item(entities, index)
-        .get(&solid_id)
-        .copied()
-        .unwrap_or(NATIVE_STEP_RECOVERY_MM)
+    recovery_tolerance_for_units(&SourceLengthUnits::new(entities, index), solid_id)
 }
 
 /// The effective recovery allowance of a face whose caller has no body ID.

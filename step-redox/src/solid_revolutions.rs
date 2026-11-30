@@ -5,10 +5,10 @@ use crate::math3::{
     normalize as normalize3, point_to_unit_line_distance, sub,
 };
 use crate::profile_curves::RecoveredProfileCurve;
-use crate::reduced_brep::{ReducedFace, ReducedSolid};
-use crate::step_graph::{build_index, entity_id, simple_record};
+use crate::reduced_brep::ReducedSolid;
+use crate::step_graph::build_index;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
-use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::EntityInstance;
@@ -185,34 +185,6 @@ struct FaceInfo {
     loops: Vec<brep::FaceLoop>,
 }
 
-/// Load source STEP face support and boundary uses in caller-specified face
-/// order. The same representation feeds diagnostics, complete solids and
-/// selected-face recovery; a malformed face invalidates the entire selection.
-fn source_face_infos(
-    face_ids: &[u64],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-    tolerance_mm: f64,
-) -> Option<Vec<FaceInfo>> {
-    face_ids
-        .iter()
-        .copied()
-        .map(|id| {
-            let face = ReducedFace::from_step(
-                id,
-                entities,
-                index,
-                tolerance_mm,
-                StepModelSpace::AUTHORED,
-            )?;
-            Some(FaceInfo {
-                surface: face.surface,
-                loops: face.loops,
-            })
-        })
-        .collect()
-}
-
 /// Collect oriented edge *uses*, never unique face owners. A periodic seam
 /// traversed twice by the same face must count twice for manifold admission.
 fn face_edge_uses(faces: &[FaceInfo]) -> Option<HashMap<u64, Vec<usize>>> {
@@ -281,33 +253,30 @@ pub(crate) fn detect_solid_surface_signatures_with_index(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Vec<SolidSurfaceSignature> {
-    let mut out = Vec::new();
-    let source_tolerances =
-        crate::source_accuracy::source_tolerance_by_representation_item(entities, index);
-    for entity in entities {
-        let Some(record) = simple_record(entity) else {
-            continue;
-        };
-        if record.name != "MANIFOLD_SOLID_BREP" {
-            continue;
-        }
-        let solid_id = entity_id(entity);
-        let Some(face_ids) = brep::solid_face_ids(solid_id, entities, index) else {
-            continue;
-        };
-        let tolerance_mm = source_tolerances
-            .get(&solid_id)
-            .copied()
-            .unwrap_or(GEOM_TOL_MM);
-        let Some(faces) = source_face_infos(&face_ids, entities, index, tolerance_mm) else {
-            continue;
-        };
+    detect_solid_surface_signatures_with_units(
+        entities,
+        index,
+        &SourceLengthUnits::new(entities, index),
+    )
+}
 
+pub(crate) fn detect_solid_surface_signatures_with_units(
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+    units: &SourceLengthUnits,
+) -> Vec<SolidSurfaceSignature> {
+    let mut out = Vec::new();
+    for solid in crate::reduced_brep::physical_step_solids(
+        entities,
+        index,
+        units,
+        &brep::manifold_solid_ids(entities),
+    ) {
         let mut support_counts = BTreeMap::new();
-        let mut signatures = Vec::with_capacity(faces.len());
+        let mut signatures = Vec::new();
         let mut edge_faces = HashMap::<u64, Vec<usize>>::new();
         let mut edge_use_count = 0_usize;
-        for (face_index, (&face_id, face)) in face_ids.iter().zip(&faces).enumerate() {
+        for (face_index, face) in solid.faces().enumerate() {
             let support = surface_kind(&face.surface).to_owned();
             *support_counts.entry(support.clone()).or_insert(0) += 1;
             let loop_signatures = face
@@ -330,7 +299,7 @@ pub(crate) fn detect_solid_surface_signatures_with_index(
                 })
                 .collect();
             signatures.push(SolidFaceSignature {
-                face_id,
+                face_id: face.id,
                 support,
                 geometry: surface_geometry(&face.surface),
                 loops: loop_signatures,
@@ -338,10 +307,10 @@ pub(crate) fn detect_solid_surface_signatures_with_index(
         }
 
         let closed_two_manifold = edge_faces.values().all(|attached| attached.len() == 2)
-            && shell_faces_connected(faces.len(), &edge_faces);
+            && shell_faces_connected(signatures.len(), &edge_faces);
         out.push(SolidSurfaceSignature {
-            solid_id,
-            face_count: face_ids.len(),
+            solid_id: solid.solid_id(),
+            face_count: signatures.len(),
             support_counts,
             faces: signatures,
             unique_edge_count: edge_faces.len(),
@@ -363,103 +332,51 @@ pub(crate) fn detect_solid_revolutions_with_index(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Vec<RecoveredSolidRevolution> {
-    let source_tolerances =
-        crate::source_accuracy::source_tolerance_by_representation_item(entities, index);
-    detect_solid_revolutions_with_tolerances(
+    detect_solid_revolutions_with_units(
         entities,
         index,
-        &source_tolerances,
+        &SourceLengthUnits::new(entities, index),
         &brep::manifold_solid_ids(entities),
     )
 }
 
-/// Preserve source uncertainty semantics while allowing compound analyses to
-/// reuse the proven representation context for both revolution detectors.
-pub(crate) fn detect_solid_revolutions_with_tolerances(
+pub(crate) fn detect_solid_revolutions_with_units(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
-    source_tolerances: &HashMap<u64, f64>,
+    units: &SourceLengthUnits,
     solid_ids: &[u64],
 ) -> Vec<RecoveredSolidRevolution> {
-    let mut out = Vec::new();
-    for &solid_id in solid_ids {
-        let source_tolerance_mm = source_tolerances
-            .get(&solid_id)
-            .copied()
-            .unwrap_or(REVOLUTION_SOURCE_SUPPORT_TOL_MM);
-        if let Some(candidate) = detect_one_solid(solid_id, entities, index, source_tolerance_mm) {
-            out.push(candidate);
-        }
-    }
+    let mut out = crate::reduced_brep::physical_step_solids(entities, index, units, solid_ids)
+        .filter_map(|solid| detect_solid_revolution_from_reduced(&solid))
+        .collect::<Vec<_>>();
     out.sort_by_key(|candidate| candidate.solid_id);
     out
 }
 
-#[must_use = "The computed detect radial slot revolutions collection is returned and must be retained or inspected."]
+#[must_use = "The computed radial slot revolutions are returned for inspection."]
 pub fn detect_radial_slot_revolutions(
     entities: &[EntityInstance],
 ) -> Vec<RecoveredRadialSlotRevolution> {
     let index = build_index(entities);
-    detect_radial_slot_revolutions_with_index(entities, &index)
-}
-
-pub(crate) fn detect_radial_slot_revolutions_with_index(
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Vec<RecoveredRadialSlotRevolution> {
-    let source_tolerances =
-        crate::source_accuracy::source_tolerance_by_representation_item(entities, index);
-    detect_radial_slot_revolutions_with_tolerances(
+    detect_radial_slot_revolutions_with_units(
         entities,
-        index,
-        &source_tolerances,
+        &index,
+        &SourceLengthUnits::new(entities, &index),
         &brep::manifold_solid_ids(entities),
     )
 }
 
-pub(crate) fn detect_radial_slot_revolutions_with_tolerances(
+pub(crate) fn detect_radial_slot_revolutions_with_units(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
-    source_tolerances: &HashMap<u64, f64>,
+    units: &SourceLengthUnits,
     solid_ids: &[u64],
 ) -> Vec<RecoveredRadialSlotRevolution> {
-    let mut out = Vec::new();
-    for &solid_id in solid_ids {
-        let source_tolerance_mm = source_tolerances
-            .get(&solid_id)
-            .copied()
-            .unwrap_or(REVOLUTION_SOURCE_SUPPORT_TOL_MM);
-        if let Some(candidate) = ReducedSolid::from_step(
-            solid_id,
-            entities,
-            index,
-            StepModelSpace::AUTHORED,
-            source_tolerance_mm,
-        )
-        .as_ref()
-        .and_then(detect_radial_slot_from_reduced)
-        {
-            out.push(candidate);
-        }
-    }
+    let mut out = crate::reduced_brep::physical_step_solids(entities, index, units, solid_ids)
+        .filter_map(|solid| detect_radial_slot_from_reduced(&solid))
+        .collect::<Vec<_>>();
     out.sort_by_key(|candidate| candidate.base.solid_id);
     out
-}
-
-fn detect_one_solid(
-    solid_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-    source_tolerance_mm: f64,
-) -> Option<RecoveredSolidRevolution> {
-    let solid = ReducedSolid::from_step(
-        solid_id,
-        entities,
-        index,
-        StepModelSpace::AUTHORED,
-        source_tolerance_mm,
-    )?;
-    detect_solid_revolution_from_reduced(&solid)
 }
 
 pub(crate) fn detect_solid_revolution_from_reduced(

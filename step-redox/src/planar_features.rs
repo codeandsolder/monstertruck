@@ -2201,8 +2201,9 @@ mod tests {
     #[test]
     fn blind_relief_tools_are_closed_oriented_extrusions() -> Result<()> {
         use crate::brep::solid_face_ids;
-        use crate::solid_extrusions::detect_solid_extrusions_with_index;
+        use crate::solid_extrusions::detect_solid_extrusions_with_units;
         use monstertruck_io::step::load::ParsedStepSource;
+        use monstertruck_io::step::load::units::SourceLengthUnits;
 
         let fixtures = [
             include_bytes!("../validation/fixtures/native_relief_blind_254dc55c.step").as_slice(),
@@ -2214,9 +2215,10 @@ mod tests {
             let original = entities.clone();
             let (_, tools) = materialize_boundary_feature_tools_for_analysis(entities, 1)?;
             let index = build_index(entities);
-            let extrusions = detect_solid_extrusions_with_index(
+            let extrusions = detect_solid_extrusions_with_units(
                 entities,
                 &index,
+                &SourceLengthUnits::new(entities, &index),
                 &crate::brep::manifold_solid_ids(entities),
             );
             let cutters = tools

@@ -206,6 +206,67 @@ pub fn solid_face_ids(
     manifold_solid_face_ids(solid_id, entities, index)
 }
 
+/// The broad shape-inspection helper intentionally skips unknown shell
+/// entries. A semantic boundary proof cannot do that: the shell's *entire*
+/// member list must be a unique, supported set of faces, not a subset obtained
+/// by silently ignoring foreign references or duplicate face instances.
+pub(crate) fn strict_closed_shell_faces(
+    solid_id: u64,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+) -> Result<Vec<u64>, String> {
+    let record = index
+        .get(&solid_id)
+        .and_then(|&position| simple_record(&entities[position]))
+        .ok_or_else(|| format!("solid #{solid_id} has no MANIFOLD_SOLID_BREP record"))?;
+    if record.name != "MANIFOLD_SOLID_BREP" {
+        return Err(format!("solid #{solid_id} is not a MANIFOLD_SOLID_BREP"));
+    }
+    let Parameter::List(params) = &record.parameter else {
+        return Err(format!("solid #{solid_id} has malformed parameters"));
+    };
+    let shell_id = params
+        .get(1)
+        .and_then(entity_ref_value)
+        .ok_or_else(|| format!("solid #{solid_id} has no referenced shell"))?;
+    let shell = index
+        .get(&shell_id)
+        .and_then(|&position| simple_record(&entities[position]))
+        .ok_or_else(|| format!("shell #{shell_id} has no supported record"))?;
+    if shell.name != "CLOSED_SHELL" {
+        return Err(format!("shell #{shell_id} is not a CLOSED_SHELL"));
+    }
+    let Parameter::List(shell_params) = &shell.parameter else {
+        return Err(format!("shell #{shell_id} has malformed parameters"));
+    };
+    let Some(Parameter::List(members)) = shell_params.get(1) else {
+        return Err(format!("shell #{shell_id} has no face member list"));
+    };
+    if members.is_empty() {
+        return Err(format!("shell #{shell_id} is empty"));
+    }
+    let mut faces = Vec::with_capacity(members.len());
+    let mut seen = HashSet::new();
+    for member in members {
+        let face_id = entity_ref_value(member)
+            .ok_or_else(|| format!("shell #{shell_id} has a non-reference member"))?;
+        let face = index
+            .get(&face_id)
+            .and_then(|&position| simple_record(&entities[position]))
+            .ok_or_else(|| format!("shell #{shell_id} references absent face #{face_id}"))?;
+        if !matches!(face.name.as_str(), "ADVANCED_FACE" | "FACE_SURFACE") {
+            return Err(format!(
+                "shell #{shell_id} references non-face member #{face_id}"
+            ));
+        }
+        if !seen.insert(face_id) {
+            return Err(format!("shell #{shell_id} repeats face #{face_id}"));
+        }
+        faces.push(face_id);
+    }
+    Ok(faces)
+}
+
 pub fn face_loops(
     face_id: u64,
     entities: &[EntityInstance],

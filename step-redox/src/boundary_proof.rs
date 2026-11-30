@@ -1,4 +1,7 @@
-use crate::brep::{self, BSplineSupport, CurveSupport, SplineExtrusionSupport, SurfaceSupport};
+use crate::brep::{
+    self, BSplineSupport, CurveSupport, SplineExtrusionSupport, SurfaceSupport,
+    strict_closed_shell_faces,
+};
 use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
 use crate::step_graph::{build_index, entity_ref_value, simple_record};
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
@@ -428,67 +431,6 @@ pub(crate) fn analytic_boundary_diagnostic_at_accuracy(
             witnesses: None,
         },
     }
-}
-
-/// The broad shape-inspection helper intentionally skips unknown shell
-/// entries. A semantic boundary proof cannot do that: the shell's *entire*
-/// member list must be a unique, supported set of faces, not a subset obtained
-/// by silently ignoring foreign references or duplicate face instances.
-fn strict_closed_shell_faces(
-    solid_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Result<Vec<u64>, String> {
-    let record = index
-        .get(&solid_id)
-        .and_then(|&position| simple_record(&entities[position]))
-        .ok_or_else(|| format!("solid #{solid_id} has no MANIFOLD_SOLID_BREP record"))?;
-    if record.name != "MANIFOLD_SOLID_BREP" {
-        return Err(format!("solid #{solid_id} is not a MANIFOLD_SOLID_BREP"));
-    }
-    let Parameter::List(params) = &record.parameter else {
-        return Err(format!("solid #{solid_id} has malformed parameters"));
-    };
-    let shell_id = params
-        .get(1)
-        .and_then(entity_ref_value)
-        .ok_or_else(|| format!("solid #{solid_id} has no referenced shell"))?;
-    let shell = index
-        .get(&shell_id)
-        .and_then(|&position| simple_record(&entities[position]))
-        .ok_or_else(|| format!("shell #{shell_id} has no supported record"))?;
-    if shell.name != "CLOSED_SHELL" {
-        return Err(format!("shell #{shell_id} is not a CLOSED_SHELL"));
-    }
-    let Parameter::List(shell_params) = &shell.parameter else {
-        return Err(format!("shell #{shell_id} has malformed parameters"));
-    };
-    let Some(Parameter::List(members)) = shell_params.get(1) else {
-        return Err(format!("shell #{shell_id} has no face member list"));
-    };
-    if members.is_empty() {
-        return Err(format!("shell #{shell_id} is empty"));
-    }
-    let mut faces = Vec::with_capacity(members.len());
-    let mut seen = BTreeSet::new();
-    for member in members {
-        let face_id = entity_ref_value(member)
-            .ok_or_else(|| format!("shell #{shell_id} has a non-reference member"))?;
-        let face = index
-            .get(&face_id)
-            .and_then(|&position| simple_record(&entities[position]))
-            .ok_or_else(|| format!("shell #{shell_id} references absent face #{face_id}"))?;
-        if !matches!(face.name.as_str(), "ADVANCED_FACE" | "FACE_SURFACE") {
-            return Err(format!(
-                "shell #{shell_id} references non-face member #{face_id}"
-            ));
-        }
-        if !seen.insert(face_id) {
-            return Err(format!("shell #{shell_id} repeats face #{face_id}"));
-        }
-        faces.push(face_id);
-    }
-    Ok(faces)
 }
 
 fn analytic_boundary_signature(

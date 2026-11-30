@@ -17,6 +17,7 @@ use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 #[cfg(test)]
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
 use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::{PI, TAU};
@@ -97,7 +98,12 @@ struct CanonicalProfile {
 #[must_use = "The computed detect solid extrusions collection is returned and must be retained or inspected."]
 pub fn detect_solid_extrusions(entities: &[EntityInstance]) -> Vec<RecoveredSolidExtrusion> {
     let index = build_index(entities);
-    detect_solid_extrusions_with_index(entities, &index, &brep::manifold_solid_ids(entities))
+    detect_solid_extrusions_with_units(
+        entities,
+        &index,
+        &SourceLengthUnits::new(entities, &index),
+        &brep::manifold_solid_ids(entities),
+    )
 }
 
 /// Detect sharp extrusion cores implied by translated planar cap pairs.
@@ -1283,36 +1289,17 @@ fn extrusion_core_candidate(
     })
 }
 
-pub(crate) fn detect_solid_extrusions_with_index(
+pub(crate) fn detect_solid_extrusions_with_units(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    units: &SourceLengthUnits,
     solid_ids: &[u64],
 ) -> Vec<RecoveredSolidExtrusion> {
-    let mut out = Vec::new();
-
-    for &solid_id in solid_ids {
-        if let Some(candidate) = detect_one_solid(solid_id, entities, index) {
-            out.push(candidate);
-        }
-    }
-
+    let mut out = crate::reduced_brep::physical_step_solids(entities, index, units, solid_ids)
+        .filter_map(|solid| detect_solid_extrusion_from_reduced(&solid))
+        .collect::<Vec<_>>();
     out.sort_by_key(|candidate| candidate.solid_id);
     out
-}
-
-fn detect_one_solid(
-    solid_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<RecoveredSolidExtrusion> {
-    let solid = ReducedSolid::from_step(
-        solid_id,
-        entities,
-        index,
-        StepModelSpace::AUTHORED,
-        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index),
-    )?;
-    detect_solid_extrusion_from_reduced(&solid)
 }
 
 pub(crate) fn detect_solid_extrusion_from_reduced(

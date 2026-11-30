@@ -15,6 +15,7 @@
     reason = "test assertions intentionally state emptiness expectations explicitly"
 )]
 use super::*;
+use crate::step_graph::{entity_id, simple_record};
 #[cfg(feature = "cad-kernel-monstertruck")]
 use monstertruck_io::step::load::StepModelSpace;
 
@@ -1240,15 +1241,17 @@ fn shared_source_face_loader_matches_surface_signature_census() -> anyhow::Resul
         .find(|entity| simple_record(entity).is_some_and(|r| r.name == "MANIFOLD_SOLID_BREP"))
         .map(entity_id)
         .ok_or_else(|| anyhow::anyhow!("spherical cap fixture has no solid"))?;
-    let face_ids = brep::solid_face_ids(solid_id, entities, &index)
-        .ok_or_else(|| anyhow::anyhow!("spherical cap fixture has no faces"))?;
-    let faces = source_face_infos(
-        &face_ids,
-        entities,
-        &index,
-        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, &index),
-    )
-    .ok_or_else(|| anyhow::anyhow!("source face loading failed"))?;
+    let units = SourceLengthUnits::new(entities, &index);
+    let solid = crate::reduced_brep::physical_step_solids(entities, &index, &units, &[solid_id])
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("source face loading failed"))?;
+    let faces = solid
+        .faces()
+        .map(|face| FaceInfo {
+            surface: face.surface.clone(),
+            loops: face.loops.clone(),
+        })
+        .collect::<Vec<_>>();
     let incidence = closed_shell_edge_uses(&faces)
         .ok_or_else(|| anyhow::anyhow!("closed shell incidence failed"))?;
     let census = detect_solid_surface_signatures_with_index(entities, &index);

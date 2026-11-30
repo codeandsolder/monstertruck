@@ -29,6 +29,7 @@ use crate::solid_revolutions::SolidSurfaceSignature;
 use anyhow::{Context, Result, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -722,23 +723,18 @@ pub fn recover_complete_ir_with_kernel_bytes<
         .iter()
         .map(|section| crate::step_graph::build_index(&section.entities))
         .collect();
-    let source_tolerances: Vec<_> = exchange
+    let source_units: Vec<_> = exchange
         .data
         .iter()
         .zip(&indexes)
-        .map(|(section, index)| {
-            crate::source_accuracy::source_tolerance_by_representation_item(
-                &section.entities,
-                index,
-            )
-        })
+        .map(|(section, index)| SourceLengthUnits::new(&section.entities, index))
         .collect();
     let sections: Vec<_> = indexes
         .iter()
-        .zip(&source_tolerances)
-        .map(|(index, source_tolerances)| SectionEvidence {
+        .zip(&source_units)
+        .map(|(index, units)| SectionEvidence {
             index,
-            source_tolerances,
+            units,
             surface_signatures: None,
         })
         .collect();
@@ -757,10 +753,10 @@ pub fn recover_complete_ir_with_kernel_bytes<
     for source in build.recovery.source_solids.clone() {
         let entities = &exchange.data[source.data_section].entities;
         let index = &indexes[source.data_section];
-        let source_accuracy_mm = source_tolerances[source.data_section]
-            .get(&source.id)
-            .copied()
-            .unwrap_or(monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM);
+        let source_accuracy_mm = crate::source_accuracy::recovery_tolerance_for_units(
+            &source_units[source.data_section],
+            source.id,
+        );
         let source_kernel = kernel.for_source_recovery(source_accuracy_mm);
         let kernel = &source_kernel;
         let proof = if export {
@@ -1420,11 +1416,11 @@ where
 /// Never qualify signatures using a document-global raw entity ID.
 pub(crate) struct SectionEvidence<'a> {
     pub index: &'a HashMap<u64, usize>,
-    pub source_tolerances: &'a HashMap<u64, f64>,
+    pub units: &'a SourceLengthUnits,
     pub surface_signatures: Option<&'a [SolidSurfaceSignature]>,
 }
 
-/// Borrow section-local indexes and source tolerances from the owning
+/// Borrow section-local indexes and representation length contexts from the owning
 /// `AnalysisSession`. Kernel-owned recovery still builds evidence independently.
 pub(crate) fn recover_complete_ir_exchange_with_context(
     exchange: &Exchange,
@@ -1470,14 +1466,23 @@ fn recover_complete_ir_build_state<'a>(
             index,
         };
 
+        let owned_units;
+        let units = if let Some(context) = cached {
+            context.units
+        } else {
+            owned_units =
+                SourceLengthUnits::new(recovery_section.entities, &recovery_section.index);
+            &owned_units
+        };
         let section_signatures = cached
             .and_then(|context| context.surface_signatures)
             .map_or_else(
                 || {
                     Cow::Owned(
-                        crate::solid_revolutions::detect_solid_surface_signatures_with_index(
+                        crate::solid_revolutions::detect_solid_surface_signatures_with_units(
                             recovery_section.entities,
                             &recovery_section.index,
+                            units,
                         ),
                     )
                 },
@@ -1493,19 +1498,12 @@ fn recover_complete_ir_build_state<'a>(
             signatures.push(SurfaceSignatureSummary::from_source(source, signature));
         }
 
-        let mut section_candidates = if let Some(context) = cached {
-            recover_constructive_fragments_with_tolerances(
-                recovery_section.entities,
-                &recovery_section.index,
-                context.source_tolerances,
-                &crate::brep::manifold_solid_ids(recovery_section.entities),
-            )?
-        } else {
-            recover_constructive_fragments_from_entities_with_index(
-                recovery_section.entities,
-                &recovery_section.index,
-            )?
-        };
+        let mut section_candidates = recover_constructive_fragments_with_units(
+            recovery_section.entities,
+            &recovery_section.index,
+            units,
+            &crate::brep::manifold_solid_ids(recovery_section.entities),
+        )?;
         let periodic_chains = crate::periodic_chains::detect_periodic_chains_with_index(
             recovery_section.entities,
             &recovery_section.index,
@@ -1955,16 +1953,9 @@ fn prepare_boundary_feature_reduction(
         .map(|tool| tool.solid_id)
         .collect::<Vec<_>>();
     let tool_index = crate::step_graph::build_index(&tool_entities);
-    let tolerances = crate::source_accuracy::source_tolerance_by_representation_item(
-        &tool_entities,
-        &tool_index,
-    );
-    let tool_candidates = recover_constructive_fragments_with_tolerances(
-        &tool_entities,
-        &tool_index,
-        &tolerances,
-        &tool_ids,
-    )?;
+    let units = SourceLengthUnits::new(&tool_entities, &tool_index);
+    let tool_candidates =
+        recover_constructive_fragments_with_units(&tool_entities, &tool_index, &units, &tool_ids)?;
     let tool_refs = tool_candidates.iter().collect::<Vec<_>>();
     let selected_tools = select_cheapest_whole_solid_fragments(&tool_refs)?;
     let mut peelable_family_indices = Vec::new();
@@ -2092,12 +2083,11 @@ fn recover_constructive_fragments_from_entities_with_index(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Result<Vec<CadFragment>> {
-    let source_tolerances =
-        crate::source_accuracy::source_tolerance_by_representation_item(entities, index);
-    recover_constructive_fragments_with_tolerances(
+    let units = SourceLengthUnits::new(entities, index);
+    recover_constructive_fragments_with_units(
         entities,
         index,
-        &source_tolerances,
+        &units,
         &crate::brep::manifold_solid_ids(entities),
     )
 }
@@ -2137,18 +2127,15 @@ pub(crate) fn recover_typed_solid_fragments(
     Ok(out)
 }
 
-fn recover_constructive_fragments_with_tolerances(
+fn recover_constructive_fragments_with_units(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
-    source_tolerances: &HashMap<u64, f64>,
+    units: &SourceLengthUnits,
     solid_ids: &[u64],
 ) -> Result<Vec<CadFragment>> {
     let mut out = Vec::new();
     for &solid_id in solid_ids {
-        let tolerance = source_tolerances
-            .get(&solid_id)
-            .copied()
-            .unwrap_or(monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM);
+        let tolerance = crate::source_accuracy::recovery_tolerance_for_units(units, solid_id);
         if let Some(solid) = crate::reduced_brep::ReducedSolid::from_step(
             solid_id,
             entities,
@@ -3159,20 +3146,15 @@ mod tests {
         assert!(!tool_ids.is_empty());
         assert!(tool_ids.iter().all(|id| !original_ids.contains(id)));
         let index = crate::step_graph::build_index(entities);
-        let tolerances =
-            crate::source_accuracy::source_tolerance_by_representation_item(entities, &index);
-        let full = recover_constructive_fragments_with_tolerances(
+        let units = SourceLengthUnits::new(entities, &index);
+        let full = recover_constructive_fragments_with_units(
             entities,
             &index,
-            &tolerances,
+            &units,
             &crate::brep::manifold_solid_ids(entities),
         )?;
-        let scoped = recover_constructive_fragments_with_tolerances(
-            entities,
-            &index,
-            &tolerances,
-            &tool_ids,
-        )?;
+        let scoped =
+            recover_constructive_fragments_with_units(entities, &index, &units, &tool_ids)?;
         let expected = full
             .into_iter()
             .filter(|fragment| tool_ids.contains(&source_solid_id(&fragment.source)))
@@ -3180,7 +3162,7 @@ mod tests {
         assert!(!expected.is_empty());
         assert_eq!(scoped, expected);
         assert_eq!(
-            recover_constructive_fragments_with_tolerances(entities, &index, &tolerances, &[])?,
+            recover_constructive_fragments_with_units(entities, &index, &units, &[])?,
             []
         );
         Ok(())
