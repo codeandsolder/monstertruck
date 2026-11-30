@@ -226,10 +226,10 @@ impl<'a> MeridianStationGraph<'a> {
             return None;
         }
         let samples = project_samples(evidence, origin, axis)?;
-        let clusters = match hint {
-            Some(hint) => cluster_meridian_with_hint(&samples, options.station_resolution, hint),
-            None => cluster_meridian(&samples, options.station_resolution),
-        };
+        let clusters = hint.map_or_else(
+            || cluster_meridian(&samples, options.station_resolution),
+            |hint| cluster_meridian_with_hint(&samples, options.station_resolution, hint),
+        );
         let count = clusters.len();
         if skip_unsampled
             && clusters

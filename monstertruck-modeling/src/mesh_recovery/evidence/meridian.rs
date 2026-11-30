@@ -177,7 +177,7 @@ pub(super) struct MeridianClusters {
 }
 
 impl MeridianClusters {
-    pub(super) fn len(&self) -> usize { self.ends.len() }
+    pub(super) const fn len(&self) -> usize { self.ends.len() }
 
     pub(super) fn ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ { ranges(&self.ends) }
 
@@ -251,7 +251,9 @@ impl AxialGrouping {
             // An exact seed-anchored group is uniquely characterized by
             // this span and separation from the previous group's minimum.
             // No approximate direction or coordinate comparison is used.
-            if !(high - low <= resolution)
+            if (high - low)
+                .partial_cmp(&resolution)
+                .is_none_or(|order| order.is_gt())
                 || previous.is_some_and(|anchor| low - anchor <= resolution)
             {
                 return false;
