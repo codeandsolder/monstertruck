@@ -4,10 +4,12 @@
 //! surface chart and face sense on a completely trimmed embedded strip.
 //! Only a proof of the opposite complete traversal permits a metadata
 //! correction. Nothing in the authored geometry or topology may be edited.
+
 use super::{
     AnalyticBoundaryDiagnostic, BoundaryProofContext, analytic_boundary_diagnostic, brep,
     oriented_support_key, spline_strip, strict_closed_shell_faces,
 };
+use monstertruck_io::step::load::StepModelSpace;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use step_p21::ast::{EntityInstance, Parameter};
@@ -41,7 +43,7 @@ pub fn reconcile_strip_face_senses(
     let mut repairs = Vec::new();
     let tolerance_mm =
         crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index);
-    let mut cells = BoundaryProofContext::new(tolerance_mm);
+    let mut cells = BoundaryProofContext::new(tolerance_mm, StepModelSpace::AUTHORED);
     for face_id in faces {
         if oriented_support_key(face_id, entities, index, &mut cells).is_some() {
             continue;
@@ -59,6 +61,7 @@ pub fn reconcile_strip_face_senses(
             entities,
             index,
             tolerance_mm,
+            StepModelSpace::AUTHORED,
         ) {
             return None;
         }
@@ -199,7 +202,9 @@ mod tests {
                 )
             })
             .context("planar face")?;
-        let edge = brep::face_loops(planar, entities, &index).context("planar loops")?[0].edges[0]
+        let edge = brep::face_loops(planar, entities, &index, StepModelSpace::AUTHORED)
+            .context("planar loops")?[0]
+            .edges[0]
             .oriented_edge_id;
         let record = simple_record_mut(&mut disconnected[index[&edge]]).context("planar coedge")?;
         let Parameter::List(params) = &mut record.parameter else {

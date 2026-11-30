@@ -5,6 +5,8 @@
 //! copied `EDGE_CURVE` geometric references may change. The resulting whole
 //! boundary diagnostic is evidence, never an automatic recovery admission.
 
+use monstertruck_io::step::load::StepModelSpace;
+
 use super::{bspline_curve_with_knots, parse_surface, rational_bspline_curve};
 use crate::{
     boundary_proof::{analytic_boundary_diagnostic, audit_source_spline_cap_precision},
@@ -266,15 +268,18 @@ fn identify_rechart_cap_candidates(
             "edge #{} has an unsupported shared wrapper or geometry",
             cap.source_edge_id
         );
-        let CurveSupport::BSpline(current) = brep::curve_support(curve_id, source, index) else {
+        let CurveSupport::BSpline(current) =
+            brep::curve_support(curve_id, source, index, StepModelSpace::AUTHORED)
+        else {
             bail!(
                 "edge #{} has an unsupported original B-spline",
                 cap.source_edge_id
             );
         };
-        let row = super::boundary_strip_profiles(cap.surface_id, source, index)
-            .and_then(|(rows, _)| rows.get(cap.surface_row).cloned())
-            .context("source surface no longer has the witnessed cap row")?;
+        let row =
+            super::boundary_strip_profiles(cap.surface_id, source, index, StepModelSpace::AUTHORED)
+                .and_then(|(rows, _)| rows.get(cap.surface_row).cloned())
+                .context("source surface no longer has the witnessed cap row")?;
         if current == row {
             continue;
         }
@@ -347,7 +352,8 @@ fn construct_private_cap_curves(
         let original_curve_id =
             entity_ref_value(params.get(3).context("candidate geometry absent")?)
                 .context("candidate geometry reference invalid")?;
-        let CurveSupport::BSpline(current) = brep::curve_support(original_curve_id, source, index)
+        let CurveSupport::BSpline(current) =
+            brep::curve_support(original_curve_id, source, index, StepModelSpace::AUTHORED)
         else {
             bail!("candidate edge #{edge_id} B-spline unavailable");
         };
@@ -410,9 +416,12 @@ fn apply_private_cap_patches(
         "proof-view entity IDs collide"
     );
     for patch in patches {
-        let CurveSupport::BSpline(private) =
-            brep::curve_support(patch.private_curve_id, entities, &proof_index)
-        else {
+        let CurveSupport::BSpline(private) = brep::curve_support(
+            patch.private_curve_id,
+            entities,
+            &proof_index,
+            StepModelSpace::AUTHORED,
+        ) else {
             bail!(
                 "generated B-spline #{} is not parseable",
                 patch.private_curve_id
