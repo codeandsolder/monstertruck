@@ -742,7 +742,7 @@ impl HybridSource<'_> {
             &self.reconciled.positions,
             options.strict,
         )?;
-        index.repair_planar_crossings(
+        index.repair_planar_intersections(
             &refined.partition,
             &self.reconciled.positions,
             &mut graph,

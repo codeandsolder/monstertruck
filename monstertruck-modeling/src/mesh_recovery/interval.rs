@@ -105,6 +105,27 @@ impl Interval {
     pub(super) fn contains(self, x: f64) -> bool { self.lo <= x && x <= self.hi }
 }
 
+// Bound the distance to the affine point (1-t)*a+t*b. The parameter
+// is a chosen representable interior value, not a claimed exact projection.
+pub(super) fn affine_segment_distance(
+    a: crate::Point3,
+    b: crate::Point3,
+    p: crate::Point3,
+    t: f64,
+) -> Option<f64> {
+    if !t.is_finite() || !(0.0..1.0).contains(&t) || t == 0.0 {
+        return None;
+    }
+    let mut squared = Interval::point(0.0);
+    for axis in 0..3 {
+        let start = Interval::point(a[axis]);
+        let delta = Interval::point(b[axis]).sub(start);
+        let residual = Interval::point(p[axis]).sub(start).sub(delta.scale(t));
+        squared = squared.add(residual.square());
+    }
+    Some(squared.sqrt()?.hi)
+}
+
 // A narrow rectangle about a nonzero vector has a unique angular lift.
 // Bound the angular uncertainty using the Euclidean perturbation radius;
 // asin(r) <= 2r for 0<=r<=1/4. The extra angular margin covers libm and

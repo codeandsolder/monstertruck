@@ -225,7 +225,7 @@ fn fit_partition(
         &candidate.positions,
         native_options,
     )?;
-    boundary.repair_planar_crossings(
+    boundary.repair_planar_intersections(
         &candidate.partition,
         &candidate.positions,
         &mut trims,

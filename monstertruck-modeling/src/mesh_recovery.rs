@@ -41,6 +41,7 @@ mod candidate_mesh;
 mod carrier_identity;
 mod source_boundary_completion;
 mod source_diagonal_repair;
+mod source_sliver_repair;
 pub use source_boundary_completion::{
     BoundaryCompletionCandidate, BoundaryCompletionEvidence, BoundaryCompletionOptions,
     BoundaryCompletionReport, BoundaryPolygonOrigin, source_boundary_completion_candidates,
@@ -48,6 +49,9 @@ pub use source_boundary_completion::{
 pub use source_diagonal_repair::{
     DiagonalPolygonOrigin, SourceDiagonalFlip, SourceDiagonalRepair, SourceDiagonalRepairOptions,
     repair_source_diagonals,
+};
+pub use source_sliver_repair::{
+    SourceSliverCandidate, SourceSliverRepair, source_sliver_candidate,
 };
 mod collapsed_aperture;
 pub use collapsed_aperture::{
@@ -111,10 +115,10 @@ pub use evidence::{
     MeridianStation, MeridianStationGraph, MeridianTransition, MeshEvidence, NativeChartObstacle,
     NativeFaceObstacle, NativeRegionFace, NativeTrimError, NativeTrimGraph, NativeTrimOptions,
     OrientedTrim, ParallelBundle, ParallelPlacement, PatchSupportConflict, PatchSupportLocus,
-    PlanarSupport, PlanarTrimCrossing, ReconciledPartition, ReconciledPlane, ReconciliationOptions,
-    RefinedHybridRecovery, RegionBoundary, RegionBoundaryEdge, RegionBoundaryError,
-    RegionBoundaryGap, RegionBoundaryIndex, RegionContactGraph, RegionContactPath,
-    RegionPatchError, RegionPatchOptions, RegionTrimBoundary, RegionTrimLoops,
+    PlanarSupport, PlanarTrimIntersection, ReconciledPartition, ReconciledPlane,
+    ReconciliationOptions, RefinedHybridRecovery, RegionBoundary, RegionBoundaryEdge,
+    RegionBoundaryError, RegionBoundaryGap, RegionBoundaryIndex, RegionContactGraph,
+    RegionContactPath, RegionPatchError, RegionPatchOptions, RegionTrimBoundary, RegionTrimLoops,
     SeparatedSourceVertex, SharedAnalyticTrim, SharedTrimGeometry, SharedTrimGraph,
     SharedTrimOptions, SharedTrimPiece, SharedTrimSegmentation, SourceCircleObservation,
     SourceForcedPair, SourceMultiplicityMethod, SourceMultiplicityPair,

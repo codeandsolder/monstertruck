@@ -271,30 +271,53 @@ fn subdivide_facet(
 ) -> Option<Insertion> {
     let [start, end] = edge;
     let polygon = source.edge_polygon(start, end)?;
-    let ring = source.polygons[polygon];
+    let (replacement, bound) = subdivide_observed_facet(
+        &source.evidence.positions,
+        source.polygons[polygon],
+        polygon,
+        edge,
+        vertex,
+        limit,
+    )?;
+    Some(Insertion {
+        polygon,
+        edge,
+        vertex,
+        replacement,
+        bound,
+    })
+}
+
+// Replace one observed edge by two edges through an existing source vertex.
+// Both directed distances to the original triangulated facet are bounded
+// by the maximum displacement of the affine correspondence.
+pub(super) fn subdivide_observed_facet(
+    positions: &[Point3],
+    ring: &[usize],
+    polygon: usize,
+    edge: [usize; 2],
+    vertex: usize,
+    limit: f64,
+) -> Option<(Vec<[usize; 3]>, f64)> {
+    let [start, end] = edge;
     if ring.contains(&vertex) {
         return None;
     }
-    let [pa, pb, pv] = [start, end, vertex].map(|id| source.point(id));
+    let [pa, pb, pv] = [start, end, vertex].map(|id| positions[id]);
     let ab = pb - pa;
     let parameter = (pv - pa).dot(ab) / ab.magnitude2();
     if !parameter.is_finite() || parameter <= 0.0 || parameter >= 1.0 {
         return None;
     }
-    let displacement = (pv - (pa + ab * parameter)).magnitude();
+    let displacement = super::interval::affine_segment_distance(pa, pb, pv, parameter)?;
     if !displacement.is_finite() || displacement > limit {
         return None;
     }
-    let original = input_polygon_from_ids(
-        &source.evidence.positions,
-        ring.to_vec(),
-        polygon,
-        KERNEL_EPSILON,
-    )
-    .ok()?;
+    let original =
+        input_polygon_from_ids(positions, ring.to_vec(), polygon, KERNEL_EPSILON).ok()?;
     // The projected original polygon has a simple native planar domain.
     // Charge its complete residual range if input roundoff is nonzero.
-    let points = ring.iter().map(|&id| source.point(id)).collect::<Vec<_>>();
+    let points = ring.iter().map(|&id| positions[id]).collect::<Vec<_>>();
     let local = (0..ring.len()).collect::<Vec<_>>();
     let projection = project(&points, original.origin, original.normal);
     let mut replacement = triangulate_oriented(&projection, &local)?
@@ -307,7 +330,7 @@ fn subdivide_facet(
     let triangle = replacement.swap_remove(index);
     let opposite = *triangle.iter().find(|&&id| id != start && id != end)?;
     for child in [[start, vertex, opposite], [vertex, end, opposite]] {
-        let [first, second, third] = child.map(|id| source.point(id));
+        let [first, second, third] = child.map(|id| positions[id]);
         if (second - first)
             .cross(third - first)
             .dot(original.normal)
@@ -331,13 +354,7 @@ fn subdivide_facet(
     let bound = (128.0 * f64::EPSILON)
         .mul_add(scale, displacement + hi - lo)
         .next_up();
-    (bound.is_finite() && bound <= limit).then_some(Insertion {
-        polygon,
-        edge,
-        vertex,
-        replacement,
-        bound,
-    })
+    (bound.is_finite() && bound <= limit).then_some((replacement, bound))
 }
 
 // A vertex insertion replaces one directed edge by two edges incident to
@@ -504,10 +521,7 @@ fn fill_cycles(
 
 // The local replacement must preserve one connected incident polygon fan
 // at every affected vertex, rather than merely balancing edge counts.
-fn manifold_links(
-    faces: &[(Vec<usize>, BoundaryPolygonOrigin)],
-    affected: &FxHashSet<usize>,
-) -> bool {
+pub(super) fn manifold_links<T>(faces: &[(Vec<usize>, T)], affected: &FxHashSet<usize>) -> bool {
     let mut links = FxHashMap::<usize, FxHashMap<usize, Vec<usize>>>::default();
     for (face, _) in faces {
         for (i, &id) in face.iter().enumerate() {

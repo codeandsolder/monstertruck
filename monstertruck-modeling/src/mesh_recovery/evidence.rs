@@ -47,7 +47,7 @@ pub use region_boundary::{
     HybridRefinementSeed, HybridSupportSearchOptions, HybridSupportSearchRecovery,
     LiftedRegionPatch, LiftedSourceChord, NativeChartObstacle, NativeFaceObstacle,
     NativeRegionFace, NativeTrimError, NativeTrimGraph, NativeTrimOptions, OrientedTrim,
-    PatchSupportConflict, PatchSupportLocus, PlanarTrimCrossing, ReconciledPartition,
+    PatchSupportConflict, PatchSupportLocus, PlanarTrimIntersection, ReconciledPartition,
     ReconciledPlane, ReconciliationOptions, RefinedHybridRecovery, RegionBoundary,
     RegionBoundaryEdge, RegionBoundaryError, RegionBoundaryGap, RegionBoundaryIndex,
     RegionContactGraph, RegionContactPath, RegionPatchError, RegionPatchOptions,
