@@ -618,7 +618,7 @@ mod tests {
             let entities = &source.data[0].entities;
             let index = crate::step_graph::build_index(entities);
             let fragment = recover(
-                &SourceRecovery::from_authored(id, entities, &index, &kernel)
+                &SourceRecovery::from_physical(id, entities, &index, &kernel)
                     .context("unsupported source boundary")?,
                 None,
             )?
@@ -683,7 +683,7 @@ mod tests {
             // The generic sectional path must independently produce the correct
             // body even when an earlier, simpler cap reconstruction now wins.
             let sectioned = recover(
-                &SourceRecovery::from_authored(expected_id, entities, &index, &kernel)
+                &SourceRecovery::from_physical(expected_id, entities, &index, &kernel)
                     .context("unsupported source boundary")?,
                 None,
             )?

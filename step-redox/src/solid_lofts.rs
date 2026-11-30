@@ -835,7 +835,7 @@ fn recover_proven_test_loft(
     .ok_or_else(|| anyhow::anyhow!("source B-rep missing"))?;
     let recovered = detect_sectioned_planar_loft(&reduced)
         .ok_or_else(|| anyhow::anyhow!("source ring correspondence not recognized"))?;
-    let proof = crate::cad_recovery::SourceRecovery::from_authored(*id, entities, &index, kernel)
+    let proof = crate::cad_recovery::SourceRecovery::from_physical(*id, entities, &index, kernel)
         .ok_or_else(|| anyhow::anyhow!("source boundary certificate unavailable"))?;
     assert!(proof.proves(&recovered.model, recovered.root, None)?);
     Ok(recovered)

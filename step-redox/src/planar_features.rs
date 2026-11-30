@@ -8,17 +8,17 @@ use crate::math3::{add, distance, dot, sub};
 use crate::patterns::{
     PointLattice, PointMotifPattern, factor_point_motif_pattern, fit_point_lattice,
 };
+use crate::reduced_brep::ReducedFace;
 use crate::shape_identity::{face_topology_signature, oriented_edge_signature};
 use crate::step_entities::{
-    cartesian_point, entity_ref, patch_presentation_lists, push_point, push_simple,
-    representation_items_and_context,
+    entity_ref, patch_presentation_lists, push_point, push_simple, representation_items_and_context,
 };
 use crate::step_graph::{
     ReferenceGraph, build_index, entity_id, entity_ref_value, simple_record, simple_record_mut,
 };
 use anyhow::{Result, bail};
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
-use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use step_p21::ast::{EntityInstance, Parameter};
@@ -50,7 +50,30 @@ struct ShellContext {
     shell_id: u64,
 }
 
+/// Metric interpretation of a source shell. STEP entity references remain
+/// authored; all numeric recognition and replay evidence is in millimetres.
+#[derive(Debug, Clone, Copy)]
+struct ShellMetric {
+    space: StepModelSpace,
+    tolerance_mm: f64,
+}
+
+impl ShellMetric {
+    fn resolve(units: &SourceLengthUnits, container: u64) -> Option<Self> {
+        Some(Self {
+            space: StepModelSpace::new(units.scale_mm(container).ok()?)?,
+            tolerance_mm: crate::source_accuracy::recovery_tolerance_for_units(units, container),
+        })
+    }
+
+    fn authored_point(self, point_mm: [f64; 3]) -> Option<[f64; 3]> {
+        StepModelSpace::new(self.space.scale().recip())?.position(point_mm)
+    }
+}
+
 struct ShellTopology {
+    metric: ShellMetric,
+    geometry: HashMap<u64, ReducedFace>,
     faces: Vec<u64>,
     face_edges: HashMap<u64, HashSet<u64>>,
     edge_faces: HashMap<u64, Vec<u64>>,
@@ -62,22 +85,23 @@ impl ShellTopology {
         shell_id: u64,
         entities: &[EntityInstance],
         index: &HashMap<u64, usize>,
+        metric: ShellMetric,
     ) -> Option<Self> {
         let faces = ref_list_param(shell_id, 1, entities, index)?;
+        let mut geometry = HashMap::with_capacity(faces.len());
         let mut face_edges = HashMap::<u64, HashSet<u64>>::with_capacity(faces.len());
         let mut edge_faces = HashMap::<u64, Vec<u64>>::new();
         for &face in &faces {
-            let Some(loops) = face_loops(face, entities, index, StepModelSpace::AUTHORED) else {
-                continue;
-            };
+            let face_geometry =
+                ReducedFace::from_step(face, entities, index, metric.tolerance_mm, metric.space)?;
             let mut edges = HashSet::new();
-            for edge in loops.iter().flat_map(|loop_| &loop_.edges) {
+            for edge in face_geometry.loop_edges() {
                 edges.insert(edge.edge_id);
-                // Keep both uses of a periodic seam on one face. Manifold
-                // incidence is about coedges, not the number of face IDs.
+                // Keep both uses of a periodic seam on one face.
                 edge_faces.entry(edge.edge_id).or_default().push(face);
             }
             face_edges.insert(face, edges);
+            geometry.insert(face, face_geometry);
         }
 
         let mut adjacency = faces
@@ -100,11 +124,37 @@ impl ShellTopology {
         }
 
         Some(Self {
+            metric,
+            geometry,
             faces,
             face_edges,
             edge_faces,
             adjacency,
         })
+    }
+
+    fn component_vertex_points(&self, component: &HashSet<u64>) -> Option<Vec<[f64; 3]>> {
+        let mut vertices = BTreeMap::new();
+        for face in component {
+            for edge in self.geometry.get(face)?.loop_edges() {
+                vertices.insert(edge.start_vertex, edge.start_mm);
+                vertices.insert(edge.end_vertex, edge.end_mm);
+            }
+        }
+        Some(vertices.into_values().collect())
+    }
+
+    fn plane_frame(
+        &self,
+        face_id: u64,
+        entities: &[EntityInstance],
+        index: &HashMap<u64, usize>,
+    ) -> Option<PlaneFrame> {
+        let face = self.geometry.get(&face_id)?;
+        let crate::brep::SurfaceSupport::Plane(plane) = face.surface else {
+            return None;
+        };
+        plane_frame_from_support(face_id, plane, entities, index)
     }
 
     fn components_without_hosts(&self, hosts: &HashSet<u64>) -> Vec<HashSet<u64>> {
@@ -366,18 +416,21 @@ pub fn diagnose_open_chain_patterns(entities: &[EntityInstance]) -> OpenChainDia
     }
     let index = build_index(entities);
     let contexts = collect_shell_contexts(entities, &index);
+    let units = SourceLengthUnits::new(entities, &index);
 
     for context in contexts {
+        let Some(metric) = ShellMetric::resolve(&units, context.container_id) else {
+            continue;
+        };
         let Some(shell_faces) = ref_list_param(context.shell_id, 1, entities, &index) else {
             continue;
         };
         for face_id in shell_faces {
-            if plane_frame(face_id, entities, &index).is_none() {
+            if plane_frame(face_id, entities, &index, metric).is_none() {
                 continue;
             }
             report.planar_faces += 1;
-            let Some(loops) = face_loops(face_id, entities, &index, StepModelSpace::AUTHORED)
-            else {
+            let Some(loops) = face_loops(face_id, entities, &index, metric.space) else {
                 continue;
             };
 
@@ -396,7 +449,7 @@ pub fn diagnose_open_chain_patterns(entities: &[EntityInstance]) -> OpenChainDia
                             edge.oriented_edge_id,
                             entities,
                             &index,
-                            edge.start_mm,
+                            metric.authored_point(edge.start_mm)?,
                             0,
                         )
                     })
@@ -705,10 +758,11 @@ fn coplanar_feature_cap_holes(
     host_frame: &PlaneFrame,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    metric: ShellMetric,
 ) -> Option<Vec<(u64, u64, String)>> {
     let mut out = Vec::new();
     for &face_id in &member.face_ids {
-        let Some(frame) = plane_frame(face_id, entities, index) else {
+        let Some(frame) = plane_frame(face_id, entities, index, metric) else {
             continue;
         };
         if (dot(frame.outward, host_frame.outward).abs() - 1.0).abs() > SIDE_TOLERANCE
@@ -822,9 +876,18 @@ pub fn materialize_boundary_feature_tools_from_report(
     if min_instances == 0 {
         bail!("boundary feature tool materialization requires min_instances > 0");
     }
+    let units = SourceLengthUnits::new(entities, initial_index);
     let representation_by_shell = collect_shell_contexts(entities, initial_index)
         .into_iter()
-        .map(|context| (context.shell_id, context.representation_id))
+        .filter_map(|context| {
+            Some((
+                context.shell_id,
+                (
+                    context.representation_id,
+                    ShellMetric::resolve(&units, context.container_id)?,
+                ),
+            ))
+        })
         .collect::<HashMap<_, _>>();
     let mut next_id = entities
         .iter()
@@ -842,6 +905,13 @@ pub fn materialize_boundary_feature_tools_from_report(
             continue;
         };
 
+        let Some(&(representation_id, metric)) = representation_by_shell.get(&family.shell_id)
+        else {
+            bail!(
+                "feature shell #{} has no physical source representation",
+                family.shell_id
+            );
+        };
         let index = initial_index;
         let mut bound_owner = HashMap::<u64, u64>::new();
         for &host in &family.host_face_ids {
@@ -863,7 +933,7 @@ pub fn materialize_boundary_feature_tools_from_report(
             let Some(&host_id) = bound_owner.get(&bound_id) else {
                 bail!("feature interface bound #{bound_id} has no owning host face");
             };
-            let Some(frame) = plane_frame(host_id, entities, index) else {
+            let Some(frame) = plane_frame(host_id, entities, index, metric) else {
                 bail!("feature host face #{host_id} is not a supported plane");
             };
             let Some(&bound_index) = index.get(&bound_id) else {
@@ -915,7 +985,7 @@ pub fn materialize_boundary_feature_tools_from_report(
             let mut cap_bounds = vec![entity_ref(cap_bound)];
             if member.interface_bound_ids.len() == 1
                 && let Some(holes) =
-                    coplanar_feature_cap_holes(member, &frame, entities, initial_index)
+                    coplanar_feature_cap_holes(member, &frame, entities, initial_index, metric)
             {
                 for (face_id, hole_loop_id, hole_orientation) in holes {
                     folded_cap_faces.insert(face_id);
@@ -990,12 +1060,6 @@ pub fn materialize_boundary_feature_tools_from_report(
             ],
         );
 
-        let Some(&representation_id) = representation_by_shell.get(&family.shell_id) else {
-            bail!(
-                "feature shell #{} has no source representation",
-                family.shell_id
-            );
-        };
         let Some(&representation_index) = initial_index.get(&representation_id) else {
             bail!("feature representation #{representation_id} is missing");
         };
@@ -1398,9 +1462,13 @@ fn grouped_boundary_features_with_index(
         .collect::<Vec<_>>();
     report.shell_contexts = contexts.len();
     let mut candidates = Vec::<BoundaryFeatureCandidate>::new();
+    let units = SourceLengthUnits::new(entities, index);
 
     for context in contexts {
-        let Some(topology) = ShellTopology::new(context.shell_id, entities, index) else {
+        let Some(metric) = ShellMetric::resolve(&units, context.container_id) else {
+            continue;
+        };
+        let Some(topology) = ShellTopology::new(context.shell_id, entities, index, metric) else {
             continue;
         };
         let shell_faces = &topology.faces;
@@ -1417,7 +1485,7 @@ fn grouped_boundary_features_with_index(
             if bounds.len() < 2 {
                 continue;
             }
-            let Some(frame) = plane_frame(face, entities, index) else {
+            let Some(frame) = topology.plane_frame(face, entities, index) else {
                 continue;
             };
             let lookup = host_bound_lookup(face, &bounds, entities, index);
@@ -1555,7 +1623,7 @@ fn boundary_feature_candidate(
     {
         return None;
     }
-    let vertices = component_vertex_points(&component, &topology.face_edges, entities, index)?;
+    let vertices = topology.component_vertex_points(&component)?;
     let sides = interfaces
         .iter()
         .map(|interface| Some(plane_side(&vertices, frames.get(&interface.host_face_id)?)))
@@ -1571,7 +1639,12 @@ fn boundary_feature_candidate(
 
     interfaces.sort_by_key(|interface| (interface.host_face_id, interface.bound_id));
     let center = bbox_center(&vertices)?;
-    let (signature, normalized_quarter) = component_signature(&component, center, entities, index)?;
+    let (signature, normalized_quarter) = component_signature(
+        &component,
+        topology.metric.authored_point(center)?,
+        entities,
+        index,
+    )?;
     let mut face_ids = component.into_iter().collect::<Vec<_>>();
     face_ids.sort_unstable();
 
@@ -1654,10 +1727,14 @@ pub fn diagnose_planar_features(entities: &[EntityInstance]) -> PlanarFeatureDia
 
     let index = build_index(entities);
     let contexts = collect_shell_contexts(entities, &index);
+    let units = SourceLengthUnits::new(entities, &index);
     report.shell_contexts = contexts.len();
 
     for context in contexts {
-        let Some(topology) = ShellTopology::new(context.shell_id, entities, &index) else {
+        let Some(metric) = ShellMetric::resolve(&units, context.container_id) else {
+            continue;
+        };
+        let Some(topology) = ShellTopology::new(context.shell_id, entities, &index, metric) else {
             continue;
         };
         let shell_faces = &topology.faces;
@@ -1666,13 +1743,13 @@ pub fn diagnose_planar_features(entities: &[EntityInstance]) -> PlanarFeatureDia
             .copied()
             .filter(|face| {
                 ref_list_param(*face, 1, entities, &index).is_some_and(|bounds| bounds.len() >= 2)
-                    && plane_frame(*face, entities, &index).is_some()
+                    && topology.plane_frame(*face, entities, &index).is_some()
             })
             .collect::<Vec<_>>();
 
         report.qualifying_host_faces += host_faces.len();
         for host_face in host_faces {
-            let Some(frame) = plane_frame(host_face, entities, &index) else {
+            let Some(frame) = topology.plane_frame(host_face, entities, &index) else {
                 continue;
             };
             let Some(host_bounds) = ref_list_param(host_face, 1, entities, &index) else {
@@ -1716,9 +1793,7 @@ pub fn diagnose_planar_features(entities: &[EntityInstance]) -> PlanarFeatureDia
                     continue;
                 }
 
-                let Some(vertices) =
-                    component_vertex_points(&component, &topology.face_edges, entities, &index)
-                else {
+                let Some(vertices) = topology.component_vertex_points(&component) else {
                     report.rejected_vertices += 1;
                     continue;
                 };
@@ -1726,8 +1801,9 @@ pub fn diagnose_planar_features(entities: &[EntityInstance]) -> PlanarFeatureDia
                     report.rejected_vertices += 1;
                     continue;
                 };
-                let Some((signature, _)) =
-                    component_signature(&component, center, entities, &index)
+                let Some((signature, _)) = metric
+                    .authored_point(center)
+                    .and_then(|center| component_signature(&component, center, entities, &index))
                 else {
                     report.rejected_signature += 1;
                     continue;
@@ -1970,45 +2046,6 @@ fn component_interface_edges(
         .collect()
 }
 
-fn component_vertex_points(
-    component: &HashSet<u64>,
-    face_edges: &HashMap<u64, HashSet<u64>>,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<Vec<[f64; 3]>> {
-    let mut edge_ids = HashSet::new();
-    for face in component {
-        edge_ids.extend(face_edges.get(face)?.iter().copied());
-    }
-
-    let mut vertex_ids = HashSet::new();
-    for edge in edge_ids {
-        let record = simple_record(&entities[*index.get(&edge)?])?;
-        if record.name != "EDGE_CURVE" {
-            return None;
-        }
-        let Parameter::List(params) = &record.parameter else {
-            return None;
-        };
-        vertex_ids.insert(entity_ref_value(params.get(1)?)?);
-        vertex_ids.insert(entity_ref_value(params.get(2)?)?);
-    }
-
-    let mut out = Vec::with_capacity(vertex_ids.len());
-    for vertex in vertex_ids {
-        let record = simple_record(&entities[*index.get(&vertex)?])?;
-        if record.name != "VERTEX_POINT" {
-            return None;
-        }
-        let Parameter::List(params) = &record.parameter else {
-            return None;
-        };
-        let point_id = entity_ref_value(params.get(1)?)?;
-        out.push(cartesian_point(point_id, entities, index)?);
-    }
-    Some(out)
-}
-
 fn bbox_center(points: &[[f64; 3]]) -> Option<[f64; 3]> {
     let first = *points.first()?;
     let mut min = first;
@@ -2030,17 +2067,28 @@ fn plane_frame(
     host_face: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    metric: ShellMetric,
 ) -> Option<PlaneFrame> {
     let surface_id = face_surface(host_face, entities, index)?;
     let crate::brep::SurfaceSupport::Plane(plane) = crate::brep::surface_support(
         surface_id,
         entities,
         index,
-        crate::source_accuracy::source_face_recovery_tolerance_mm(host_face, entities, index),
-        StepModelSpace::AUTHORED,
+        metric.tolerance_mm,
+        metric.space,
     ) else {
         return None;
     };
+    plane_frame_from_support(host_face, plane, entities, index)
+}
+
+fn plane_frame_from_support(
+    host_face: u64,
+    plane: crate::brep::PlaneSupport,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+) -> Option<PlaneFrame> {
+    let surface_id = face_surface(host_face, entities, index)?;
     let sense = face_sense(host_face, entities, index)?;
     let sign = match sense.as_str() {
         "T" => 1.0,
@@ -2055,14 +2103,20 @@ fn plane_frame(
     })
 }
 
-/// Use the same parameter-oriented analytic support for feature proposals
-/// and Boolean tool validation, regardless of the authored STEP carrier.
-pub fn host_outward_direction(
-    face: u64,
+/// Use the physical source support for feature proposals and Boolean tool validation.
+pub(crate) fn host_outward_directions(
+    solid_id: u64,
+    faces: &[u64],
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
-) -> Option<[f64; 3]> {
-    Some(plane_frame(face, entities, index)?.outward)
+    units: &SourceLengthUnits,
+) -> Option<Vec<[f64; 3]>> {
+    let metric = ShellMetric::resolve(units, solid_id)?;
+    let outward = faces
+        .iter()
+        .map(|&face| Some(plane_frame(face, entities, index, metric)?.outward))
+        .collect::<Option<Vec<_>>>()?;
+    (!outward.is_empty()).then_some(outward)
 }
 
 fn plane_side(points: &[[f64; 3]], frame: &PlaneFrame) -> PlaneSide {
@@ -2163,6 +2217,11 @@ mod tests {
             })
             .collect();
         let topology = ShellTopology {
+            metric: ShellMetric {
+                space: StepModelSpace::AUTHORED,
+                tolerance_mm: NATIVE_STEP_RECOVERY_MM,
+            },
+            geometry: HashMap::new(),
             faces,
             face_edges,
             edge_faces,
@@ -2409,10 +2468,14 @@ mod tests {
         let [context] = contexts.as_slice() else {
             bail!("expected exactly one analytic boss source shell");
         };
-        let topology = ShellTopology::new(context.shell_id, entities, &index)
+        let units = SourceLengthUnits::new(entities, &index);
+        let metric = ShellMetric::resolve(&units, context.container_id)
+            .ok_or_else(|| anyhow::anyhow!("source length context"))?;
+        let topology = ShellTopology::new(context.shell_id, entities, &index, metric)
             .ok_or_else(|| anyhow::anyhow!("missing boss shell topology"))?;
         let host_face = 53;
-        let frame = plane_frame(host_face, entities, &index)
+        let frame = topology
+            .plane_frame(host_face, entities, &index)
             .ok_or_else(|| anyhow::anyhow!("missing boss host plane"))?;
         assert_eq!(frame.outward, [0.0, 0.0, 1.0]);
         let bounds = ref_list_param(host_face, 1, entities, &index)
@@ -2429,9 +2492,9 @@ mod tests {
             let matching = lookup.get(&edge_set_key(&interface_edges));
             assert_eq!(matching.map(Vec::len), is_boss.then_some(1));
             if is_boss {
-                let vertices =
-                    component_vertex_points(&component, &topology.face_edges, entities, &index)
-                        .ok_or_else(|| anyhow::anyhow!("boss vertices missing"))?;
+                let vertices = topology
+                    .component_vertex_points(&component)
+                    .ok_or_else(|| anyhow::anyhow!("boss vertices missing"))?;
                 assert_eq!(plane_side(&vertices, &frame), PlaneSide::Positive);
                 let center =
                     bbox_center(&vertices).ok_or_else(|| anyhow::anyhow!("boss center missing"))?;

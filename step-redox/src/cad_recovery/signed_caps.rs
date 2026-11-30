@@ -438,7 +438,7 @@ mod tests {
         let [id] = ids.as_slice() else {
             anyhow::bail!("expected one exported solid");
         };
-        let source = SourceRecovery::from_authored(*id, entities, &index, &kernel)
+        let source = SourceRecovery::from_physical(*id, entities, &index, &kernel)
             .context("original source boundary not certified")?;
         let fragment =
             recover(&source, None)?.context("source channel not automatically recovered")?;
@@ -501,7 +501,7 @@ mod tests {
         let rounds = super::super::channel_round_ends::detect(&reduced, &cutter.prism);
         assert_eq!(rounds.len(), 2);
         let kernel = MonstertruckKernel::standard_mm(1e-5);
-        let source = SourceRecovery::from_authored(171, entities, &index, &kernel);
+        let source = SourceRecovery::from_physical(171, entities, &index, &kernel);
         // The two off-carrier edges have independently bounded deviations
         // below the engineering recovery allowance (see the cylinder-healing
         // regression). The original source is admissible at that accuracy,
@@ -534,7 +534,7 @@ mod tests {
         let entities = &exchange.data[0].entities;
         let index = build_index(entities);
         let kernel = MonstertruckKernel::project_standard();
-        let source = SourceRecovery::from_authored(171, entities, &index, &kernel)
+        let source = SourceRecovery::from_physical(171, entities, &index, &kernel)
             .context("repaired source boundary not certified")?;
         let report = crate::complete_ir::recover_complete_ir_with_kernel_bytes(
             healed.step.as_bytes(),
