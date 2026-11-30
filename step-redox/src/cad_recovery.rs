@@ -401,6 +401,7 @@ fn rebuilt_kernel_boundary_matches_diagnostic<K: CadKernel>(
         &entities,
         &build_index(&entities),
         source.recovery_tolerance_mm,
+        monstertruck_io::step::load::StepModelSpace::AUTHORED,
     );
     Ok(crate::boundary_proof::compare_diagnostics(
         source,

@@ -490,7 +490,10 @@ mod tests {
     fn circle_fit_and_complementary_arc_use_one_budget() -> anyhow::Result<()> {
         let tolerance = 0.01;
         let circle = |x: f64, fit: f64| {
-            let mut cells = BoundaryProofContext::tracked(tolerance);
+            let mut cells = BoundaryProofContext::tracked(
+                tolerance,
+                monstertruck_io::step::load::StepModelSpace::AUTHORED,
+            );
             let locus = CircleLocusKey {
                 center_mm: cells.point([x, 0.0, 0.0])?,
                 normal: cells.direction([0.0, 0.0, 1.0])?.1,
@@ -541,7 +544,10 @@ mod tests {
     fn center_and_radius_must_share_one_distance_budget() -> anyhow::Result<()> {
         let tolerance = 0.01;
         let sphere = |x: f64, radius: f64| {
-            let mut cells = BoundaryProofContext::tracked(tolerance);
+            let mut cells = BoundaryProofContext::tracked(
+                tolerance,
+                monstertruck_io::step::load::StepModelSpace::AUTHORED,
+            );
             let carrier = OrientedSupportKey::Sphere {
                 center_mm: cells.point([x, 0.0, 0.0])?,
                 radius_mm: cells.scalar(CellKind::Radius, radius)?,

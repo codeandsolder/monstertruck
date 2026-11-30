@@ -1,3 +1,4 @@
+use monstertruck_io::step::load::StepModelSpace;
 #[cfg(feature = "cad-kernel-monstertruck")]
 mod precision_rechart;
 #[cfg(test)]
@@ -113,9 +114,14 @@ pub fn recover_v_extrusion_surfaces(entities: &mut Vec<EntityInstance>) -> VExtr
         let Some(parsed) = parse_surface(surface_id, entities, &index) else {
             continue;
         };
-        let Some(candidate) =
-            detect_v_extrusion(surface_id, &parsed, entities, &index, GEOMETRY_TOLERANCE)
-        else {
+        let Some(candidate) = detect_v_extrusion(
+            surface_id,
+            &parsed,
+            entities,
+            &index,
+            GEOMETRY_TOLERANCE,
+            StepModelSpace::AUTHORED,
+        ) else {
             continue;
         };
         candidates.push(candidate);
@@ -381,6 +387,7 @@ fn detect_v_extrusion(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
     geometry_tolerance_mm: f64,
+    space: StepModelSpace,
 ) -> Option<Candidate> {
     // Deliberately only recover the parameter-order-preserving case:
     // S(u,v) = profile(u) + v*D. U-sweep recovery would swap the
@@ -406,7 +413,11 @@ fn detect_v_extrusion(
     )?;
 
     let pole = |row: usize, column: usize| {
-        let point = cartesian_point(surface.control_points[row][column], entities, index)?;
+        let point = space.position(cartesian_point(
+            surface.control_points[row][column],
+            entities,
+            index,
+        )?)?;
         let weight = match &surface.weights {
             Some(weights) => number(&weights[row][column])?,
             None => 1.0,
@@ -505,6 +516,7 @@ pub fn analyze_planar_surface(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
     geometry_tolerance_mm: f64,
+    space: StepModelSpace,
 ) -> Option<PlanarSurfaceEvidence> {
     if !geometry_tolerance_mm.is_finite() || geometry_tolerance_mm < 0.0 {
         return None;
@@ -527,7 +539,7 @@ pub fn analyze_planar_surface(
         .iter()
         .map(|row| {
             row.iter()
-                .map(|&id| cartesian_point(id, entities, index))
+                .map(|&id| space.position(cartesian_point(id, entities, index)?))
                 .collect::<Option<Vec<_>>>()
         })
         .collect::<Option<Vec<_>>>()?;
@@ -551,6 +563,7 @@ pub fn analyze_toroidal_surface(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
     tolerance: f64,
+    space: StepModelSpace,
 ) -> Option<crate::brep::TorusSupport> {
     use monstertruck_geometry::{analytic_torus_tensor::certified_toroidal_tensor, prelude::*};
     let parsed = parse_surface(surface_id, entities, index)?;
@@ -587,7 +600,7 @@ pub fn analyze_toroidal_surface(
             row.iter()
                 .zip(weights)
                 .map(|(&id, w)| {
-                    let [x, y, z] = cartesian_point(id, entities, index)?;
+                    let [x, y, z] = space.position(cartesian_point(id, entities, index)?)?;
                     let w = number(&w)? / scale;
                     (w > 0.0).then_some(Vector4::new(x * w, y * w, z * w, w))
                 })
@@ -620,6 +633,7 @@ pub fn analyze_affine_extrusion_surface(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
     tolerance_mm: f64,
+    space: StepModelSpace,
 ) -> Option<crate::brep::SplineExtrusionSupport> {
     use monstertruck_geometry::prelude::*;
     let parsed = parse_surface(surface_id, entities, index)?;
@@ -645,7 +659,7 @@ pub fn analyze_affine_extrusion_surface(
             row.iter()
                 .enumerate()
                 .map(|(j, &id)| {
-                    let [x, y, z] = cartesian_point(id, entities, index)?;
+                    let [x, y, z] = space.position(cartesian_point(id, entities, index)?)?;
                     let weight = match &parsed.weights {
                         Some(weights) => number(&weights[i][j])?,
                         None => 1.0,
@@ -678,6 +692,7 @@ pub fn boundary_strip_profiles(
     surface_id: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    space: StepModelSpace,
 ) -> Option<([crate::brep::BSplineSupport; 2], bool)> {
     use crate::brep::BSplineSupport;
     let surface = parse_surface(surface_id, entities, index)?;
@@ -736,7 +751,11 @@ pub fn boundary_strip_profiles(
         let control_points_mm = (0..count)
             .map(|i| {
                 let (row, col) = ij(i);
-                cartesian_point(surface.control_points[row][col], entities, index)
+                space.position(cartesian_point(
+                    surface.control_points[row][col],
+                    entities,
+                    index,
+                )?)
             })
             .collect::<Option<Vec<_>>>()?;
         let weights = if let Some(weights) = &surface.weights {
@@ -1132,8 +1151,9 @@ mod tests {
             bspline_surface(10, [[1, 2], [3, 4], [5, 6]]),
         ];
         let index = build_index(&entities);
-        let evidence = analyze_planar_surface(10, &entities, &index, 1.0e-7)
-            .ok_or_else(|| anyhow::anyhow!("planar control net should prove a plane"))?;
+        let evidence =
+            analyze_planar_surface(10, &entities, &index, 1.0e-7, StepModelSpace::AUTHORED)
+                .ok_or_else(|| anyhow::anyhow!("planar control net should prove a plane"))?;
         assert!(evidence.max_residual_mm <= 1.0e-12);
         assert!((evidence.origin_mm[2] - 3.0).abs() <= 1.0e-12);
         assert!((evidence.normal[2] - 1.0).abs() <= 1.0e-12);
@@ -1152,9 +1172,11 @@ mod tests {
             ),
         ];
         let index = build_index(&rational);
-        let evidence = analyze_planar_surface(10, &rational, &index, 1.0e-7).ok_or_else(|| {
-            anyhow::anyhow!("positive rational planar control net should prove a plane")
-        })?;
+        let evidence =
+            analyze_planar_surface(10, &rational, &index, 1.0e-7, StepModelSpace::AUTHORED)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("positive rational planar control net should prove a plane")
+                })?;
         assert!(evidence.max_residual_mm <= 1.0e-12);
         Ok(())
     }
@@ -1206,7 +1228,10 @@ mod tests {
             bspline_surface(10, [[1, 2], [3, 4], [5, 6]]),
         ];
         let index = build_index(&entities);
-        assert!(analyze_planar_surface(10, &entities, &index, 1.0e-7).is_none());
+        assert!(
+            analyze_planar_surface(10, &entities, &index, 1.0e-7, StepModelSpace::AUTHORED)
+                .is_none()
+        );
     }
 
     #[test]

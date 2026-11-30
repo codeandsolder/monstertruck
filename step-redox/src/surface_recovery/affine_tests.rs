@@ -66,8 +66,14 @@ fn recovers_degree_elevated_and_nonuniform_multispan_affine_extrusions() -> anyh
         ] {
             let mut entities = fixture(degree, coordinates, multiplicities, knots, rational)?;
             let index = build_index(&entities);
-            let evidence = analyze_affine_extrusion_surface(100, &entities, &index, 1.0e-7)
-                .ok_or_else(|| anyhow::anyhow!("affine extrusion not recognized"))?;
+            let evidence = analyze_affine_extrusion_surface(
+                100,
+                &entities,
+                &index,
+                1.0e-7,
+                StepModelSpace::AUTHORED,
+            )
+            .ok_or_else(|| anyhow::anyhow!("affine extrusion not recognized"))?;
             assert!(distance(evidence.extrusion_mm, [0.0, 2.0, 0.0]) < 1.0e-12);
             assert!(evidence.max_residual_mm < 1.0e-12);
             let SurfaceSupport::SplineExtrusion(support) =

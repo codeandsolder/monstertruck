@@ -1,5 +1,6 @@
 //! Three-dimensional incidence certificates for every boundary of a rewritten
 //! STEP plane face. The source representation uncertainty is not enlarged.
+
 use crate::{
     brep::{self, CurveSupport, OrientedEdgeUse, PlaneSupport},
     step_graph::{entity_ref_value, simple_record},
@@ -214,7 +215,9 @@ fn retained_edge_upper(
     plane: PlaneBound,
 ) -> Result<f64> {
     let leader = require_3d_master(edge.curve_id, &source.entities, index)?;
-    if let CurveSupport::Line(line) = brep::curve_support(leader, &source.entities, index) {
+    if let CurveSupport::Line(line) =
+        brep::curve_support(leader, &source.entities, index, StepModelSpace::AUTHORED)
+    {
         return plane.line(edge, line);
     }
     let owned = <Table as EntityTable<EdgeCurveHolder>>::get_owned(table, edge.edge_id)?;
@@ -249,8 +252,13 @@ pub(super) fn certify(
             .all(|x| x.is_finite() && x > 0.0),
         "source units cannot represent boundary incidence budget"
     );
-    let loops = brep::face_loops(request.plane_face_id, &source.entities, index)
-        .context("cannot enumerate every replacement plane boundary")?;
+    let loops = brep::face_loops(
+        request.plane_face_id,
+        &source.entities,
+        index,
+        StepModelSpace::AUTHORED,
+    )
+    .context("cannot enumerate every replacement plane boundary")?;
     ensure!(!loops.is_empty(), "replacement plane has no boundary loops");
     let table = Table::from_data_section(source);
     let mut checked = HashSet::new();

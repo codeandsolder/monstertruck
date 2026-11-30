@@ -5,6 +5,8 @@
 //! curves, and boundary splices; it must either apply the complete transaction or
 //! leave the imported source solid unchanged.
 
+use monstertruck_io::step::load::StepModelSpace;
+
 use crate::SourceEntity;
 use crate::kernel_source_load::{KernelTopologyId, KernelTopologyProvenance};
 use anyhow::{Context, Result, bail};
@@ -574,7 +576,8 @@ fn boundary_feature_peel_patch(
             );
         }
         let loops =
-            crate::brep::face_loops(edit.host_face_id, entities, index).with_context(|| {
+            crate::brep::face_loops(edit.host_face_id, entities, index, StepModelSpace::AUTHORED)
+                .with_context(|| {
                 format!(
                     "feature host face #{} has unreadable bounds",
                     edit.host_face_id
@@ -693,7 +696,7 @@ fn source_edge_face_users(
 ) -> Result<BTreeMap<u64, BTreeSet<u64>>> {
     let mut users = BTreeMap::<u64, BTreeSet<u64>>::new();
     for &face_id in faces {
-        let loops = crate::brep::face_loops(face_id, entities, index)
+        let loops = crate::brep::face_loops(face_id, entities, index, StepModelSpace::AUTHORED)
             .with_context(|| format!("source face #{face_id} has unreadable bounds"))?;
         for edge in loops.iter().flat_map(|loop_| &loop_.edges) {
             users.entry(edge.edge_id).or_default().insert(face_id);
