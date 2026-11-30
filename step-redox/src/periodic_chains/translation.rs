@@ -479,7 +479,7 @@ pub(super) fn match_patch(
         proof.faces.insert(id, target_id)?;
         proof.extend(candidate)?;
     }
-    Some(proof)
+    (proof.faces.forward.len() == a.len()).then_some(proof)
 }
 
 pub(super) fn prove_repeat(

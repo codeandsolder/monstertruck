@@ -1220,24 +1220,37 @@ mod tests {
     )]
     use super::*;
 
-    fn te_fixture() -> anyhow::Result<Vec<u8>> {
+    fn te_fixture(sites: usize) -> anyhow::Result<Vec<u8>> {
         use sha2::{Digest, Sha256};
         use std::io::{Cursor, Read};
-        let archive = include_bytes!("../validation/fixtures/bundled/te-3-353293-4.zip");
+        let (archive, member, hash): (&[u8], _, _) = match sites {
+            14 => (
+                include_bytes!("../validation/fixtures/bundled/te-3-353293-4.zip"),
+                "c-3-353293-4-k-3d.stp",
+                "e4c88f74302a2e4cf076df9b78bca605087bb33ef7efe526a4deec5be31d3904",
+            ),
+            15 => (
+                include_bytes!("../validation/fixtures/bundled/te-3-353293-5.zip"),
+                "c-3-353293-5-k-3d.stp",
+                "86cfe5bd5af83cb675bb13c6764b19560b753093cfb83681a49399d25416eba8",
+            ),
+            18 => (
+                include_bytes!("../validation/fixtures/bundled/te-3-353293-8.zip"),
+                "c-3-353293-8-k-3d.stp",
+                "72a7f9c144a4d0383bdf6cd4067f1f32767a6b84a64329f68d79d8d5066005f5",
+            ),
+            _ => anyhow::bail!("no TE vendor fixture for {sites} sites"),
+        };
         let mut zip = zip::ZipArchive::new(Cursor::new(archive))?;
         let mut bytes = Vec::new();
-        zip.by_name("c-3-353293-4-k-3d.stp")?
-            .read_to_end(&mut bytes)?;
-        assert_eq!(
-            hex::encode(Sha256::digest(&bytes)),
-            "e4c88f74302a2e4cf076df9b78bca605087bb33ef7efe526a4deec5be31d3904"
-        );
+        zip.by_name(member)?.read_to_end(&mut bytes)?;
+        assert_eq!(hex::encode(Sha256::digest(&bytes)), hash);
         Ok(bytes)
     }
 
     #[test]
     fn typed_chain_recovers_real_te_connector_and_resizes() -> anyhow::Result<()> {
-        let bytes = te_fixture()?;
+        let bytes = te_fixture(14)?;
         let patterns = crate::detect_periodic_chains_bytes(&bytes)?;
         let (index, chain) = patterns
             .iter()
@@ -1349,7 +1362,7 @@ mod tests {
     #[test]
     fn rotated_te_connector_recovers_same_physical_chain() -> anyhow::Result<()> {
         use step_p21::ast::Parameter;
-        let bytes = te_fixture()?;
+        let bytes = te_fixture(14)?;
         let original = crate::detect_periodic_chains_bytes(&bytes)?;
         let chain = original
             .iter()
@@ -1425,7 +1438,7 @@ mod tests {
 
     #[test]
     fn centimetre_authored_te_chain_uses_physical_pitch_for_editing() -> anyhow::Result<()> {
-        let bytes = String::from_utf8(te_fixture()?)?;
+        let bytes = String::from_utf8(te_fixture(14)?)?;
         let source = bytes.replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT(.CENTI.,.METRE.)");
         let patterns = crate::detect_periodic_chains_bytes(source.as_bytes())?;
         let (index, chain) = patterns
@@ -1449,6 +1462,68 @@ mod tests {
             output.interior_site_face_count,
             chain.interior_site_face_count
         );
+        Ok(())
+    }
+
+    #[test]
+    fn manufacturer_count_variants_cover_anchored_expansion_and_shrinkage() -> anyhow::Result<()> {
+        use crate::CountAnchor::{Center, End, Start};
+        // These are the distinct manufacturer-pair cases in the validation
+        // manifest, plus a direct end-anchored growth. No generated fixture
+        // serves as the source for these tests.
+        for (old, new, anchor) in [
+            (14, 18, Start),
+            (18, 15, Start),
+            (18, 14, Start),
+            (15, 14, Start),
+            (14, 18, Center),
+            (18, 14, Center),
+            (14, 15, End),
+        ] {
+            let bytes = te_fixture(old)?;
+            let chains = crate::detect_periodic_chains_bytes(&bytes)?;
+            let (index, original) = chains
+                .iter()
+                .enumerate()
+                .find(|(_, chain)| chain.sites == old && chain.read_only_proven)
+                .ok_or_else(|| anyhow::anyhow!("source {old}-site chain missing"))?;
+            let edited = crate::resize_periodic_chain_bytes_with_anchor(&bytes, index, new, anchor)
+                .map_err(|error| error.context(format!("TE {old} -> {new}, {anchor:?}")))?;
+            let target = edited
+                .periodic_chains
+                .iter()
+                .find(|chain| chain.sites == new && chain.read_only_proven)
+                .ok_or_else(|| anyhow::anyhow!("output {new}-site chain missing"))?;
+            assert_eq!(
+                edited.boundary_proofs.len(),
+                if anchor == Center { 2 } else { 1 }
+            );
+            assert!(
+                edited
+                    .boundary_proofs
+                    .iter()
+                    .all(|proof| proof.spanning_faces == 6 && proof.max_residual_mm <= 1e-8),
+                "{:?}",
+                edited.boundary_proofs
+            );
+            let before = original.site_centers_mm.as_slice();
+            let after = target.site_centers_mm.as_slice();
+            let position_error = match anchor {
+                Start => (before[0] - after[0]).abs(),
+                End => (before[old - 1] - after[new - 1]).abs(),
+                Center => (f64::midpoint(before[0], before[old - 1])
+                    - f64::midpoint(after[0], after[new - 1]))
+                .abs(),
+            };
+            assert!(
+                position_error <= 1e-8,
+                "{old} -> {new} {anchor:?}: {position_error}"
+            );
+            eprintln!(
+                "TE {old} -> {new}, {anchor:?}: {:?}",
+                edited.boundary_proofs
+            );
+        }
         Ok(())
     }
 
