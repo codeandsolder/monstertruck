@@ -306,7 +306,7 @@ mod monstertruck_adapter {
         KernelTopologyPatch, SourceTopologyEditor,
     };
     use crate::reduced_brep::{ReducedFace, ReducedSolid};
-    use crate::step_document::StepSection;
+    use monstertruck_io::step::load::source::StepSection;
     use crate::step_graph;
     use anyhow::{Context, Result};
     use monstertruck_geometry::analytic_carrier::{AnalyticCarrier, AnalyticSupport};
@@ -343,7 +343,7 @@ mod monstertruck_adapter {
             &self,
             exchange: step_p21::ast::Exchange,
         ) -> Result<Self::Document> {
-            Ok(ResolvedStepDocument::from_exchange(exchange))
+            Ok(ResolvedStepDocument::from_exchange(exchange, monstertruck_io::step::load::StepCoordinateSpace::Authored))
         }
 
         fn inspect_source_document(
@@ -472,7 +472,7 @@ mod monstertruck_adapter {
                                     "STEP face provenance references missing entity #{source_id}"
                                 )
                             })
-                            .map(crate::step_document::StepEntity::source)
+                            .map(monstertruck_io::step::load::source::StepEntity::source)
                     })
                     .transpose()
                 };
@@ -1310,7 +1310,7 @@ mod monstertruck_adapter {
             let view = StepSection::new(0, &section.entities, &index);
             let entity = |id: usize| -> Result<SourceEntity> {
                 view.entity(u64::try_from(id)?)
-                    .map(crate::step_document::StepEntity::source)
+                    .map(monstertruck_io::step::load::source::StepEntity::source)
                     .context("native projection omitted a scheduled STEP entity")
             };
             let mut topology = KernelTopologyProvenance {
@@ -1640,7 +1640,7 @@ mod monstertruck_adapter {
             first_source: tally
                 .first_id
                 .and_then(|id| source.entity(id))
-                .map(crate::step_document::StepEntity::source),
+                .map(monstertruck_io::step::load::source::StepEntity::source),
             first_detail: tally.first_detail.clone(),
         }
     }
@@ -1880,7 +1880,7 @@ mod monstertruck_adapter {
             let snapshot = kernel.edited_source_to_step(&edited)?;
             let exchange = ParsedStepSource::parse(snapshot.as_bytes())?.exchange;
             assert_eq!(exchange.data.len(), 1);
-            let document = ResolvedStepDocument::from_exchange(exchange);
+            let document = ResolvedStepDocument::from_exchange(exchange, monstertruck_io::step::load::StepCoordinateSpace::Authored);
             let section = document
                 .table(0)
                 .ok_or_else(|| anyhow::anyhow!("kernel-edited STEP omitted DATA section 0"))?;

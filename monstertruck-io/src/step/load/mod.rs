@@ -22,9 +22,13 @@ use step_p21::{
 pub mod convert;
 mod document;
 mod model_space;
+pub mod source;
+pub mod units;
 pub use model_space::StepModelSpace;
 mod rational_complex;
-pub use document::{ParsedStepSource, ResolvedStepDocument, decode_step_input};
+pub use document::{
+    ParsedStepSource, ResolvedStepDocument, StepCoordinateSpace, decode_step_input,
+};
 /// Stable kernel identity assigned while importing STEP topology.
 pub mod provenance;
 /// Typed accounting for what a load kept and what it lost.

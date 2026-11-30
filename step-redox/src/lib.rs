@@ -66,8 +66,7 @@ mod source_accuracy;
 pub mod source_edge_healing;
 pub mod source_edge_locus;
 mod spherical_caps;
-mod step_document;
-pub use step_document::SourceEntity;
+pub use monstertruck_io::step::load::source::SourceEntity;
 mod step_entities;
 mod step_graph;
 mod step_identity;
@@ -82,8 +81,6 @@ pub use surface_recovery::{
     propose_source_cap_rechart,
 };
 mod surface_replicas;
-/// Source representation length units and dimensional context resolution.
-pub mod units;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputProfile {

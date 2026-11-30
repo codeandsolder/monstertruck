@@ -1,4 +1,5 @@
-use crate::{shape_identity, step_document::StepSection, step_entities, step_graph, units};
+use crate::{shape_identity, step_entities, step_graph};
+use monstertruck_io::step::load::{source::StepSection, units::SourceLengthUnits};
 use anyhow::{Context, Result, bail, ensure};
 use monstertruck_io::step::load::ParsedStepSource;
 use serde::{Deserialize, Serialize};
@@ -325,7 +326,7 @@ fn scan_exchange(exchange: &Exchange) -> ScanReport {
         let index = step_graph::build_index(&section.entities);
         let document_section = StepSection::new(data_section, &section.entities, &index);
         let ownership = representation_ownership(&section.entities);
-        let mut unit_scale_cache = HashMap::<u64, Option<f64>>::new();
+        let length_units = SourceLengthUnits::new(&section.entities, &index);
         for entity in document_section
             .iter()
             .filter(|entity| entity.record_named("MANIFOLD_SOLID_BREP").is_some())
@@ -342,11 +343,7 @@ fn scan_exchange(exchange: &Exchange) -> ScanReport {
             let owning = ownership.get(&solid_id).copied();
             let has_shape_representation = owning.is_some();
             solids_without_shape_representation += usize::from(!has_shape_representation);
-            let unit_scale_mm = owning.and_then(|(_, context_id)| {
-                *unit_scale_cache.entry(context_id).or_insert_with(|| {
-                    units::representation_length_scale_mm(context_id, &document_section.view()).ok()
-                })
-            });
+            let unit_scale_mm = length_units.scale_mm(solid_id).ok();
 
             let canonical = shape_identity::solid_shape_key(solid_id, &section.entities, &index);
             let (

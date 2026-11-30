@@ -1,3 +1,4 @@
+pub use monstertruck_io::step::load::source::representation_items_and_context;
 use crate::step_graph::{entity_ref_value, simple_record, simple_record_mut, visit_entity_refs};
 #[cfg(feature = "cad-kernel-monstertruck")]
 use anyhow::{Result, anyhow, bail};
@@ -154,21 +155,6 @@ pub fn closure_from(
         });
     }
     seen
-}
-
-pub fn representation_items_and_context(entity: &EntityInstance) -> Option<(Vec<u64>, u64)> {
-    let record = simple_record(entity)?;
-    let Parameter::List(params) = &record.parameter else {
-        return None;
-    };
-    if params.len() != 3 {
-        return None;
-    }
-    let Parameter::List(items) = &params[1] else {
-        return None;
-    };
-    let item_ids: Option<Vec<u64>> = items.iter().map(entity_ref_value).collect();
-    Some((item_ids?, entity_ref_value(&params[2])?))
 }
 
 pub fn entity_ref_list(parameter: &Parameter) -> Option<Vec<u64>> {

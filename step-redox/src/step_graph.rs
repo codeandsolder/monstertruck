@@ -1,3 +1,4 @@
+pub use monstertruck_io::step::load::source::{build_index, entity_id, entity_ref_value, simple_record};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Name, Parameter, Record};
 
@@ -31,38 +32,10 @@ pub fn undirected_components(adjacency: &HashMap<u64, BTreeSet<u64>>) -> Vec<BTr
     components
 }
 
-pub fn build_index(entities: &[EntityInstance]) -> HashMap<u64, usize> {
-    entities
-        .iter()
-        .enumerate()
-        .map(|(index, entity)| (entity_id(entity), index))
-        .collect()
-}
-
-pub const fn simple_record(entity: &EntityInstance) -> Option<&Record> {
-    match entity {
-        EntityInstance::Simple { record, .. } => Some(record),
-        EntityInstance::Complex { .. } => None,
-    }
-}
-
 pub const fn simple_record_mut(entity: &mut EntityInstance) -> Option<&mut Record> {
     match entity {
         EntityInstance::Simple { record, .. } => Some(record),
         EntityInstance::Complex { .. } => None,
-    }
-}
-
-pub const fn entity_id(entity: &EntityInstance) -> u64 {
-    match entity {
-        EntityInstance::Simple { id, .. } | EntityInstance::Complex { id, .. } => *id,
-    }
-}
-
-pub const fn entity_ref_value(parameter: &Parameter) -> Option<u64> {
-    match parameter {
-        Parameter::Ref(Name::Entity(id)) => Some(*id),
-        _ => None,
     }
 }
 
