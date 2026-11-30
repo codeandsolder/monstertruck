@@ -280,6 +280,7 @@ fn shared_periodic_trim_graph_roundtrips_as_analytic_step_solid()
             absolute_tolerance: 1.0e-8,
             relative_tolerance: 1.0e-4,
             max_interval_edges: 128,
+            source_chord_budget: None,
         },
     )?;
     let native = boundary.construct_native_trims(
