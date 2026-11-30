@@ -63,9 +63,15 @@ pub(in super::super::super) fn hole_bounds(
     let uv = context
         .torus_chart(rim.first().ok_or(Rejection::Invalid)?.front().point())
         .ok_or(Rejection::Invalid)?;
-    let start = [uv[axis], lower + (uv[1 - axis] - lower).rem_euclid(TAU)].map(Interval::point);
+    let height = if super::super::super::super::periodic_coordinate(context.carrier, 1 - axis) {
+        lower + (uv[1 - axis] - lower).rem_euclid(TAU)
+    } else {
+        uv[1 - axis]
+    };
+    let start = [uv[axis], height].map(Interval::point);
     let (pieces, end) = lift_cycle(frame, rim, start)?;
     let resolution = frame.resolution;
+    let height_resolution = frame.tolerance(1);
     if !frame.junction(end, start, 0.0) {
         return Err(Rejection::Winding);
     }
@@ -75,8 +81,8 @@ pub(in super::super::super) fn hole_bounds(
         .reduce(|a, b| [a[0].union(b[0]), a[1].union(b[1])])
         .ok_or(Rejection::Invalid)?;
     if bounds[0].width() >= TAU - resolution
-        || bounds[1].lo <= lower + resolution
-        || bounds[1].hi >= lower + span - resolution
+        || bounds[1].lo <= lower + height_resolution
+        || bounds[1].hi >= lower + span - height_resolution
     {
         return Err(Rejection::Invalid);
     }
