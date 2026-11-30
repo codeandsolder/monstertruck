@@ -699,6 +699,9 @@ fn search_failure_report(error: &HybridRecoveryError) -> Value {
         } => json!({
             "alternative":search_failure_report(alternative),"primary":search_failure_report(primary),
         }),
+        HybridRecoveryError::SupportLimit { required, limit } => json!({
+            "required_polygons":required,"limit_polygons":limit,
+        }),
         _ => Value::Null,
     }
 }
@@ -737,6 +740,11 @@ fn component_report(part: &NativeComponentReport<'_>, simplify: bool) -> Value {
         if report["error"].is_null() {
             report["error"] = json!("component did not produce a closed, nonsingular native shell");
         }
+        report["baseline_failures"] = json!({
+            "regions":recovery.native.regions.iter().filter_map(|r| r.faces.as_ref().err().map(|e|json!({"region":r.region,"error":e.to_string()}))).collect::<Vec<_>>(),
+            "chart_cuts":recovery.native.regions.iter().filter(|r|r.requires_chart_cut).map(|r|r.region).collect::<Vec<_>>(),
+            "trims":recovery.trims.trims.iter().zip(&recovery.native.trims).enumerate().filter_map(|(id,(trim,native))|native.as_ref().err().map(|e|json!({"trim":id,"error":e.to_string(),"source_edges":trim.source_edges.iter().map(|edge|json!({"vertices":edge.vertices,"polygons":[Some(edge.interior_polygon),edge.exterior_polygon]})).collect::<Vec<_>>()}))).collect::<Vec<_>>(),
+        });
         report["support_source_polygons"] = json!(
             recovery
                 .evidence
