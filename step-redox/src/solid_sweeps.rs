@@ -1,3 +1,4 @@
+use monstertruck_io::step::load::StepModelSpace;
 mod round_path;
 pub(crate) mod sheet;
 pub use sheet::{
@@ -151,7 +152,13 @@ fn detect_one_revolved_round_tail(
     let mut spheres = Vec::<SphereEnd>::new();
     for &face_id in &face_ids {
         let surface_id = brep::face_surface(face_id, entities, index)?;
-        match brep::surface_support(surface_id, entities, index, tolerance_mm) {
+        match brep::surface_support(
+            surface_id,
+            entities,
+            index,
+            tolerance_mm,
+            StepModelSpace::AUTHORED,
+        ) {
             SurfaceSupport::Cylinder(support) => {
                 let mut run = canonical_cylinder(support)?;
                 if let Some(existing) = cylinders
@@ -374,7 +381,7 @@ fn prove_hemispherical_end(
         .iter()
         .copied()
         .flat_map(|face_id| {
-            brep::face_loops(face_id, entities, index)
+            brep::face_loops(face_id, entities, index, StepModelSpace::AUTHORED)
                 .into_iter()
                 .flatten()
         })
@@ -388,6 +395,7 @@ fn prove_hemispherical_end(
             entities,
             index,
             tolerance_mm,
+            StepModelSpace::AUTHORED,
         ) else {
             return None;
         };
@@ -396,7 +404,7 @@ fn prove_hemispherical_end(
         {
             return None;
         }
-        for loop_ in brep::face_loops(face_id, entities, index)? {
+        for loop_ in brep::face_loops(face_id, entities, index, StepModelSpace::AUTHORED)? {
             for edge in loop_.edges {
                 for point in [edge.start_mm, edge.end_mm] {
                     if (distance(point, sphere.center_mm) - sphere.radius_mm).abs() > tolerance_mm {
@@ -451,7 +459,7 @@ fn prove_closed_manifold_source_topology(
     let mut edge_faces = HashMap::<u64, Vec<usize>>::new();
     let mut face_neighbors = vec![HashSet::<usize>::new(); face_ids.len()];
     for (face_index, &face_id) in face_ids.iter().enumerate() {
-        let loops = brep::face_loops(face_id, entities, index)?;
+        let loops = brep::face_loops(face_id, entities, index, StepModelSpace::AUTHORED)?;
         if loops.is_empty() {
             return None;
         }
@@ -511,7 +519,7 @@ fn prove_cylinder_between_points(
     let mut min_along = f64::INFINITY;
     let mut max_along = f64::NEG_INFINITY;
     for &face_id in &run.face_ids {
-        for loop_ in brep::face_loops(face_id, entities, index)? {
+        for loop_ in brep::face_loops(face_id, entities, index, StepModelSpace::AUTHORED)? {
             for edge in loop_.edges {
                 for point in [edge.start_mm, edge.end_mm] {
                     if (point_to_unit_line_distance(point, run.origin_mm, run.direction)

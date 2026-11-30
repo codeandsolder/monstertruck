@@ -7,6 +7,7 @@ use super::{
     AnalyticBoundarySignature, BoundaryChainKey, DIRECTION_Q, OrientedSupportKey, POINT_Q_MM,
     PointKey, SCALAR_Q_MM, canonical_boundary_direction, point_key, quantize,
 };
+use monstertruck_io::step::load::StepModelSpace;
 use num_traits::ToPrimitive;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -66,6 +67,7 @@ type BoundsByCell = BTreeMap<CellKey, RawBounds>;
 pub(super) struct BoundaryProofContext {
     bounds: Option<BoundsByCell>,
     tolerance_mm: f64,
+    space: StepModelSpace,
     trim_radius_mm: f64,
     support_fit_mm: BTreeMap<OrientedSupportKey, f64>,
     circle_fit_mm: BTreeMap<super::CircleLocusKey, f64>,
@@ -74,10 +76,11 @@ pub(super) struct BoundaryProofContext {
 }
 
 impl BoundaryProofContext {
-    pub(super) const fn new(tolerance_mm: f64) -> Self {
+    pub(super) const fn new(tolerance_mm: f64, space: StepModelSpace) -> Self {
         Self {
             bounds: None,
             tolerance_mm,
+            space,
             trim_radius_mm: 0.0,
             support_fit_mm: BTreeMap::new(),
             circle_fit_mm: BTreeMap::new(),
@@ -86,10 +89,11 @@ impl BoundaryProofContext {
         }
     }
 
-    pub(super) const fn tracked(tolerance_mm: f64) -> Self {
+    pub(super) const fn tracked(tolerance_mm: f64, space: StepModelSpace) -> Self {
         Self {
             bounds: Some(BTreeMap::new()),
             tolerance_mm,
+            space,
             trim_radius_mm: 0.0,
             support_fit_mm: BTreeMap::new(),
             circle_fit_mm: BTreeMap::new(),
@@ -99,6 +103,8 @@ impl BoundaryProofContext {
     }
 
     pub(super) const fn tolerance_mm(&self) -> f64 { self.tolerance_mm }
+
+    pub(super) const fn space(&self) -> StepModelSpace { self.space }
 
     pub(super) const fn enabled(&self) -> bool { self.bounds.is_some() }
 
@@ -240,7 +246,7 @@ impl BoundaryProofContext {
 
 #[cfg(test)]
 impl Default for BoundaryProofContext {
-    fn default() -> Self { Self::new(super::TEST_BOUNDARY_TOL_MM) }
+    fn default() -> Self { Self::new(super::TEST_BOUNDARY_TOL_MM, StepModelSpace::AUTHORED) }
 }
 
 fn map_vector(key: &mut [i64; 3], kind: CellKind, map: &mut dyn FnMut(CellKey) -> CellKey) {
@@ -473,7 +479,7 @@ mod tests {
         let a = plane_signature([10, 1, 0], 20, [30, 0, 0]);
         let b = plane_signature([11, 1, 0], 21, [31, 0, 0]);
         let raw = |delta: f64| {
-            let mut cells = BoundaryProofContext::tracked(POINT_Q_MM);
+            let mut cells = BoundaryProofContext::tracked(POINT_Q_MM, StepModelSpace::AUTHORED);
             cells.record(
                 CellKind::Direction,
                 [quantize((10. + delta) * DIRECTION_Q, DIRECTION_Q)?, 1, 0],
@@ -519,7 +525,7 @@ mod tests {
                 &a,
                 &b,
                 POINT_Q_MM,
-                &BoundaryProofContext::tracked(POINT_Q_MM),
+                &BoundaryProofContext::tracked(POINT_Q_MM, StepModelSpace::AUTHORED),
                 &source
             ),
             Some(true)
@@ -537,7 +543,7 @@ mod tests {
             signature.chains.extend(common.chains.clone());
         }
         let raw = |key, x: f64| {
-            let mut cells = BoundaryProofContext::tracked(POINT_Q_MM);
+            let mut cells = BoundaryProofContext::tracked(POINT_Q_MM, StepModelSpace::AUTHORED);
             cells.record(
                 CellKind::Direction,
                 [key, 1, 0],

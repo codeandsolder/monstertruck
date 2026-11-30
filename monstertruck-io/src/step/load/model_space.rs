@@ -25,6 +25,21 @@ impl StepModelSpace {
     #[must_use = "The multiplier specifies the units of the imported geometry."]
     pub const fn scale(self) -> f64 { self.0 }
 
+    /// Convert one dimensionful length. Overflow and non-finite source
+    /// quantities cannot become physical geometry.
+    #[must_use = "Use the converted length only when it is finite."]
+    pub fn length(self, value: f64) -> Option<f64> {
+        let length = value * self.0;
+        (length.is_finite() && (value == 0.0 || length != 0.0)).then_some(length)
+    }
+
+    /// Convert a three-dimensional position or displacement, never a direction
+    /// or a surface parameter coordinate.
+    #[must_use = "Use the converted physical coordinates."]
+    pub fn position(self, [x, y, z]: [f64; 3]) -> Option<[f64; 3]> {
+        Some([self.length(x)?, self.length(y)?, self.length(z)?])
+    }
+
     pub(super) fn point(self, point: Point3) -> Point3 { Point3::from_vec(point.to_vec() * self.0) }
 
     pub(super) fn matrix(self) -> Matrix4 { Matrix4::from_scale(self.0) }
