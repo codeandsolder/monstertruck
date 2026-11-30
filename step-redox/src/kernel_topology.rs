@@ -791,11 +791,14 @@ pub(crate) fn source_reduced_solid(
         .get(source.data_section)
         .ok_or_else(|| anyhow::anyhow!("missing DATA section {}", source.data_section))?;
     let index = crate::step_graph::build_index(&section.entities);
-    let actual_source =
-        monstertruck_io::step::load::source::StepSection::new(source.data_section, &section.entities, &index)
-            .entity(source.id)
-            .ok_or_else(|| anyhow::anyhow!("source solid #{} is missing", source.id))?
-            .source();
+    let actual_source = monstertruck_io::step::load::source::StepSection::new(
+        source.data_section,
+        &section.entities,
+        &index,
+    )
+    .entity(source.id)
+    .ok_or_else(|| anyhow::anyhow!("source solid #{} is missing", source.id))?
+    .source();
     if actual_source != source {
         bail!("source solid identity changed: requested {source:?}, found {actual_source:?}");
     }

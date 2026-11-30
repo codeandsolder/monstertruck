@@ -391,9 +391,11 @@ mod tests {
 
     #[test]
     fn original_cylinder_faces_and_directed_topology_survive_repaired_step() -> Result<()> {
-        let original = ParsedStepSource::parse(SOURCE)?.resolve(monstertruck_io::step::load::StepCoordinateSpace::Authored);
+        let original = ParsedStepSource::parse(SOURCE)?
+            .resolve(monstertruck_io::step::load::StepCoordinateSpace::Authored);
         let revised = heal_cylinder_step_document(SOURCE, &[request(1049), request(1063)])?;
-        let parsed = ParsedStepSource::parse(revised.step.as_bytes())?.resolve(monstertruck_io::step::load::StepCoordinateSpace::Authored);
+        let parsed = ParsedStepSource::parse(revised.step.as_bytes())?
+            .resolve(monstertruck_io::step::load::StepCoordinateSpace::Authored);
         let source = &original.exchange().data[0].entities;
         let target = &parsed.exchange().data[0].entities;
         let index = build_index(target);

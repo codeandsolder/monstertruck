@@ -292,7 +292,7 @@ mod tests {
                     continue;
                 };
                 if let [prefix, Parameter::Enumeration(name)] = params.as_mut_slice()
-                    && name.as_ref() == "METRE"
+                    && name.as_str() == "METRE"
                 {
                     *prefix = Parameter::Enumeration("CENTI".into());
                     changed += 1;

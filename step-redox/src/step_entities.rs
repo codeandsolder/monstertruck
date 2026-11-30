@@ -1,7 +1,7 @@
-pub use monstertruck_io::step::load::source::representation_items_and_context;
 use crate::step_graph::{entity_ref_value, simple_record, simple_record_mut, visit_entity_refs};
 #[cfg(feature = "cad-kernel-monstertruck")]
 use anyhow::{Result, anyhow, bail};
+pub use monstertruck_io::step::load::source::representation_items_and_context;
 use std::collections::{HashMap, HashSet};
 #[cfg(feature = "cad-kernel-monstertruck")]
 use step_p21::ast::DataSection;

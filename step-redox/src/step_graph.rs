@@ -1,4 +1,6 @@
-pub use monstertruck_io::step::load::source::{build_index, entity_id, entity_ref_value, simple_record};
+pub use monstertruck_io::step::load::source::{
+    build_index, entity_id, entity_ref_value, simple_record,
+};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Name, Parameter, Record};
 

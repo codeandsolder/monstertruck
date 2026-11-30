@@ -499,7 +499,8 @@ pub fn audit_source_spline_cap_precision(
         target_bound_mm.is_finite() && target_bound_mm > 0.0,
         "requested bound must be finite and positive",
     );
-    let mm_per_unit = monstertruck_io::step::load::units::source_solid_length_scale_mm(solid_id, entities)?;
+    let mm_per_unit =
+        monstertruck_io::step::load::units::source_solid_length_scale_mm(solid_id, entities)?;
     let coordinate_tolerance = target_bound_mm / mm_per_unit;
     ensure!(
         coordinate_tolerance.is_finite() && coordinate_tolerance > 0.0,

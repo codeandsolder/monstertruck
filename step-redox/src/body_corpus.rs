@@ -1,7 +1,7 @@
 use crate::{shape_identity, step_entities, step_graph};
-use monstertruck_io::step::load::{source::StepSection, units::SourceLengthUnits};
 use anyhow::{Context, Result, bail, ensure};
 use monstertruck_io::step::load::ParsedStepSource;
+use monstertruck_io::step::load::{source::StepSection, units::SourceLengthUnits};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};

@@ -306,7 +306,6 @@ mod monstertruck_adapter {
         KernelTopologyPatch, SourceTopologyEditor,
     };
     use crate::reduced_brep::{ReducedFace, ReducedSolid};
-    use monstertruck_io::step::load::source::StepSection;
     use crate::step_graph;
     use anyhow::{Context, Result};
     use monstertruck_geometry::analytic_carrier::{AnalyticCarrier, AnalyticSupport};
@@ -316,6 +315,7 @@ mod monstertruck_adapter {
     use monstertruck_geometry::prelude::UnitHyperbola;
     use monstertruck_io::step::load::ParsedStepSource;
     use monstertruck_io::step::load::convert::StepCompressedTrimmedSolid;
+    use monstertruck_io::step::load::source::StepSection;
     use monstertruck_io::step::load::step_geometry::{
         BsplineSurface, Conic3D, Curve3D, DEFAULT_NUMERICAL_TOLERANCES, ElementarySurface,
         ExactParameterBoundary2D, KERNEL_EPSILON, Line, Matrix4, Point3, Processor, Surface,
@@ -343,7 +343,10 @@ mod monstertruck_adapter {
             &self,
             exchange: step_p21::ast::Exchange,
         ) -> Result<Self::Document> {
-            Ok(ResolvedStepDocument::from_exchange(exchange, monstertruck_io::step::load::StepCoordinateSpace::Authored))
+            Ok(ResolvedStepDocument::from_exchange(
+                exchange,
+                monstertruck_io::step::load::StepCoordinateSpace::Authored,
+            ))
         }
 
         fn inspect_source_document(
@@ -1880,7 +1883,10 @@ mod monstertruck_adapter {
             let snapshot = kernel.edited_source_to_step(&edited)?;
             let exchange = ParsedStepSource::parse(snapshot.as_bytes())?.exchange;
             assert_eq!(exchange.data.len(), 1);
-            let document = ResolvedStepDocument::from_exchange(exchange, monstertruck_io::step::load::StepCoordinateSpace::Authored);
+            let document = ResolvedStepDocument::from_exchange(
+                exchange,
+                monstertruck_io::step::load::StepCoordinateSpace::Authored,
+            );
             let section = document
                 .table(0)
                 .ok_or_else(|| anyhow::anyhow!("kernel-edited STEP omitted DATA section 0"))?;

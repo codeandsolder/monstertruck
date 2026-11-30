@@ -1,7 +1,7 @@
 //! Source-declared STEP length uncertainty and the effective recovery budget.
 //! Do not use a candidate export's metadata to relax its source comparison.
-use monstertruck_io::step::load::units::SourceLengthUnits;
 use monstertruck_core::tolerance::{NATIVE_STEP_RECOVERY_MM, native_step_recovery_mm};
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use std::collections::HashMap;
 use step_p21::ast::EntityInstance;
 
