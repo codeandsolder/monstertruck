@@ -6,9 +6,7 @@
 //! independent of source-edge iteration order and does not weld by proximity.
 
 use crate::{Curve, Edge, EdgeId, Face, Shell, Surface, Vertex, VertexId, Wire, builder};
-use monstertruck_geometry::{
-    analytic_curve_incidence::CurveIncidence, analytic_line_segment::SegmentLocus, prelude::*,
-};
+use monstertruck_geometry::{analytic_line_segment::SegmentLocus, prelude::*};
 use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
 
 mod tangent_rim;
@@ -431,7 +429,7 @@ fn certify_generated_face(face: &Face) -> bool {
     face.edge_iter().all(|edge| {
         edge.is_geometric_consistent()
             && crate::certify_analytic_curve_on_surface(&edge.curve(), &surface, KERNEL_EPSILON)
-                == CurveIncidence::Proven
+                .is_proven()
     })
 }
 

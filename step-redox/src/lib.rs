@@ -14,6 +14,7 @@ mod brep;
 pub mod cad_ir;
 pub mod cad_kernel;
 pub mod cad_recovery;
+mod circular_edges;
 mod clean_pipeline;
 pub mod compatibility;
 pub mod complete_ir;
@@ -27,6 +28,7 @@ mod instances;
 pub(crate) mod inverse_edge_treatment;
 pub mod kernel_source_load;
 pub mod kernel_topology;
+mod line_edges;
 mod line_recovery;
 mod math2;
 mod math3;
@@ -59,6 +61,7 @@ pub mod solid_extrusions;
 mod solid_lofts;
 pub mod solid_revolutions;
 pub mod solid_sweeps;
+mod source_accuracy;
 #[cfg(feature = "cad-kernel-monstertruck")]
 pub mod source_edge_healing;
 pub mod source_edge_locus;
@@ -79,7 +82,8 @@ pub use surface_recovery::{
     propose_source_cap_rechart,
 };
 mod surface_replicas;
-mod units;
+/// Source representation length units and dimensional context resolution.
+pub mod units;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputProfile {
