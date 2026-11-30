@@ -512,6 +512,79 @@ mod tests {
     }
 
     #[test]
+    fn opposed_caps_with_different_diagonals_resolve_only_with_source_uncertainty()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::{SourceProvenance, select_components};
+        use crate::{
+            KERNEL_EPSILON,
+            mesh_recovery::{input_polygon_from_ids, source_edge_incidence},
+        };
+
+        // The caps share the rim but have different diagonals. The slight
+        // warp makes their closed pair genuinely nonzero-volume in the
+        // exact binary coordinates. Both body cores are much thicker.
+        let positions = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 1e-8),
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(0.5, 0.5, 1.0),
+            Point3::new(0.5, 0.5, -1.0),
+        ];
+        let faces = [
+            [0, 2, 1],
+            [0, 3, 2],
+            [0, 1, 4],
+            [1, 2, 4],
+            [2, 3, 4],
+            [3, 0, 4],
+            [0, 1, 3],
+            [1, 2, 3],
+            [1, 0, 5],
+            [2, 1, 5],
+            [3, 2, 5],
+            [0, 3, 5],
+        ];
+        let polygons = faces
+            .iter()
+            .enumerate()
+            .map(|(i, f)| input_polygon_from_ids(&positions, f.to_vec(), i, KERNEL_EPSILON))
+            .collect::<Result<Vec<_>, _>>()?;
+        let incidence = source_edge_incidence(polygons.iter().map(|p| p.vertices.as_slice()));
+        for uncertainty in [0.0, 1e-9, 1e-6] {
+            let mut provenance = SourceProvenance::empty(polygons.len());
+            provenance.original_polygon_ids.extend(0..polygons.len());
+            let selected = select_components(
+                &positions,
+                &polygons,
+                &incidence,
+                &[false; 12],
+                &mut provenance,
+                uncertainty,
+            );
+            if uncertainty < 1e-8 {
+                assert!(selected.iter().all(Option::is_none));
+                assert!(provenance.multiplicity_resolutions.is_empty());
+            } else {
+                assert!(selected.iter().all(Option::is_some));
+                assert!(selected[..6].iter().all(|id| *id == selected[0]));
+                assert!(selected[6..].iter().all(|id| *id == selected[6]));
+                assert_ne!(selected[0], selected[6]);
+                let cert = &provenance.multiplicity_resolutions[0];
+                assert_eq!(
+                    cert.method,
+                    super::SourceMultiplicityMethod::ResolutionConstrainedSearch
+                );
+                assert_eq!(cert.planar_collapses.len(), 1);
+                assert_eq!(cert.planar_collapses[0].polygons.len(), 4);
+                assert!(cert.planar_collapses[0].displacement <= uncertainty);
+                assert!(provenance.canceled_sheets.is_empty());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn repeated_complete_oriented_source_chains_preserve_every_polygon()
     -> Result<(), Box<dyn std::error::Error>> {
         let positions = vec![
