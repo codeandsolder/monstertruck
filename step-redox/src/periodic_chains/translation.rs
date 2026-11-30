@@ -107,7 +107,7 @@ fn normalized_knots(spline: &BSplineSupport, reverse: bool) -> Option<Vec<f64>> 
 }
 
 /// Positive rational weights and the same basis give a whole-domain bound.
-/// Let r_i = target_weight_i/source_weight_i. Changing the normalized basis
+/// Let `r_i = target_weight_i/source_weight_i`. Changing the normalized basis
 /// probabilities costs at most diameter * (max(r)-min(r))/min(r), in addition
 /// to the largest translated control-point error. Common homogeneous scaling
 /// therefore costs exactly zero.
@@ -181,12 +181,10 @@ fn directed_circle_residual(
     let (xb, yb) = frame(b, cb, sb)?;
     // Compare the entire arc at the same normalized traversal fraction. A
     // complementary semicircle has opposite tangent and cannot pass this bound.
-    Some(
-        distance(add(ca.center_mm, delta), cb.center_mm)
-            + (ca.radius_mm - cb.radius_mm).abs()
-            + ca.radius_mm.max(cb.radius_mm)
-                * (distance(xa, xb) + distance(ya, yb) + (sa.abs() - sb.abs()).abs()),
-    )
+    let angle_error = distance(xa, xb) + distance(ya, yb) + (sa.abs() - sb.abs()).abs();
+    let center_radius_error =
+        distance(add(ca.center_mm, delta), cb.center_mm) + (ca.radius_mm - cb.radius_mm).abs();
+    Some(ca.radius_mm.max(cb.radius_mm).mul_add(angle_error, center_radius_error))
 }
 
 fn spline_edge_domain(
@@ -303,23 +301,22 @@ pub(super) fn carrier_residual(
     let residual = match (&a.surface, &b.surface) {
         (SurfaceSupport::Plane(a), SurfaceSupport::Plane(b)) => {
             let direction = axis_error(a.normal, b.normal, false)?;
-            (dot(sub(anchor, a.origin_mm), a.normal)
+            let offset = (dot(sub(anchor, a.origin_mm), a.normal)
                 - dot(sub(add(anchor, delta), b.origin_mm), b.normal))
-            .abs()
-                + extent * direction
-                + a.max_residual_mm
-                + b.max_residual_mm
+            .abs();
+            extent.mul_add(direction, offset) + a.max_residual_mm + b.max_residual_mm
         }
         (SurfaceSupport::Cylinder(a), SurfaceSupport::Cylinder(b)) => {
             let direction = axis_error(a.axis, b.axis, true)?;
-            axis_origin_residual(
+            let offset = axis_origin_residual(
                 a.axis_origin_mm,
                 a.axis,
                 b.axis_origin_mm,
                 b.axis,
                 anchor,
                 delta,
-            ) + 2. * (extent + a.radius_mm) * direction
+            );
+            (2. * (extent + a.radius_mm)).mul_add(direction, offset)
                 + (a.radius_mm - b.radius_mm).abs()
         }
         (SurfaceSupport::Cone(a), SurfaceSupport::Cone(b)) => {
@@ -331,8 +328,8 @@ pub(super) fn carrier_residual(
                 )
             };
             let length = extent + distance(anchor, apex(a));
-            distance(add(apex(a), delta), apex(b))
-                + length * (2. * direction + (a.semi_angle_rad - b.semi_angle_rad).abs())
+            let angle = 2.0_f64.mul_add(direction, (a.semi_angle_rad - b.semi_angle_rad).abs());
+            length.mul_add(angle, distance(add(apex(a), delta), apex(b)))
         }
         (SurfaceSupport::Sphere(a), SurfaceSupport::Sphere(b)) => {
             distance(add(a.center_mm, delta), b.center_mm) + (a.radius_mm - b.radius_mm).abs()
@@ -341,10 +338,11 @@ pub(super) fn carrier_residual(
             if a.chart_outward == b.chart_outward =>
         {
             let direction = axis_error(a.axis, b.axis, true)?;
-            distance(add(a.center_mm, delta), b.center_mm)
+            let center_radius_error = distance(add(a.center_mm, delta), b.center_mm)
                 + (a.major_radius_mm - b.major_radius_mm).abs()
-                + (a.minor_radius_mm - b.minor_radius_mm).abs()
-                + 2. * (a.major_radius_mm + a.minor_radius_mm) * direction
+                + (a.minor_radius_mm - b.minor_radius_mm).abs();
+            (2. * (a.major_radius_mm + a.minor_radius_mm))
+                .mul_add(direction, center_radius_error)
                 + a.max_residual_mm
                 + b.max_residual_mm
         }

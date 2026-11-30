@@ -650,6 +650,18 @@ impl<'a> GraphEditor<'a> {
                     }
                 });
             }
+            // The bound flag orients the entire wire relative to the face.
+            // Rebuilt bounds use T, so normalize the original traversal now.
+            match bparams.get(2) {
+                Some(Parameter::Enumeration(value)) if value == "T" => {}
+                Some(Parameter::Enumeration(value)) if value == "F" => {
+                    traversal.reverse();
+                    for step in &mut traversal {
+                        std::mem::swap(&mut step.start, &mut step.end);
+                    }
+                }
+                _ => bail!("bound #{bound} has invalid orientation"),
+            }
             out.push(SourceLoop { outer, traversal });
         }
         Ok(out)

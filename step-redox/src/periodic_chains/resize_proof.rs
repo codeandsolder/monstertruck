@@ -27,7 +27,7 @@ pub struct PeriodicResizeBoundaryProof {
     pub max_residual_mm: f64,
 }
 
-pub(crate) fn read_solid(entities: &[EntityInstance], id: u64) -> Result<ReducedSolid> {
+pub fn read_solid(entities: &[EntityInstance], id: u64) -> Result<ReducedSolid> {
     let index = crate::step_graph::build_index(entities);
     let units = SourceLengthUnits::new(entities, &index);
     let space = StepModelSpace::new(units.scale_mm(id)?).context("invalid source model space")?;
@@ -304,7 +304,7 @@ impl ResizeProofContext<'_> {
     }
 }
 
-pub(crate) fn prove_resize(
+pub fn prove_resize(
     source: &ReducedSolid,
     target: &ReducedSolid,
     a: &PeriodicChainPattern,
