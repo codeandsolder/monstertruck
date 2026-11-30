@@ -1006,6 +1006,24 @@ fn run_component_mode(
     Ok(())
 }
 
+fn read_normal_span(arguments: &mut Vec<std::ffi::OsString>) -> Result<Option<f64>> {
+    if let Some(position) = arguments
+        .iter()
+        .position(|arg| arg == "--source-max-normal-span")
+    {
+        let span = arguments
+            .get(position + 1)
+            .context("expected normal span in radians")?
+            .to_str()
+            .context("non-UTF8 normal span")?
+            .parse::<f64>()?;
+        arguments.drain(position..=position + 1);
+        Ok(Some(span))
+    } else {
+        Ok(None)
+    }
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let path = PathBuf::from(args.next().context("expected OBJ path or --replay-facet")?);
@@ -1019,21 +1037,7 @@ fn main() -> Result<()> {
     let carrier_trials = !arguments.iter().any(|arg| arg == "--no-carrier-trials");
     arguments.retain(|arg| arg != "--simplify-planar-fans" && arg != "--no-carrier-trials");
     let search_budget = read_search_budget(&mut arguments)?;
-    let source_max_normal_span = if let Some(position) = arguments
-        .iter()
-        .position(|arg| arg == "--source-max-normal-span")
-    {
-        let span = arguments
-            .get(position + 1)
-            .context("expected normal span in radians")?
-            .to_str()
-            .context("non-UTF8 normal span")?
-            .parse::<f64>()?;
-        arguments.drain(position..=position + 1);
-        Some(span)
-    } else {
-        None
-    };
+    let source_max_normal_span = read_normal_span(&mut arguments)?;
     let mut args = arguments.into_iter();
     let read_budget = |arg: Option<std::ffi::OsString>| -> Result<f64> {
         arg.context("expected explicit approximation budget")?
