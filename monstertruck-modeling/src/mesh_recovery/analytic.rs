@@ -3,7 +3,7 @@
 //! retain every failed region; only complete oriented shells are returned
 //! by the explicit shell extraction method.
 
-use super::evidence::RimLinearOptions;
+use super::evidence::{RimLinearOptions, StationSourceIndex};
 use super::{
     CircleAxisOptions, CurvatureGrowthHypothesis, CurvatureGrowthIndex, CurvatureGrowthOptions,
     CurvatureTrack, CurvatureTrackOptions, EvidenceOptions, MeridianGraphOptions,
@@ -493,6 +493,8 @@ fn refine_and_discover(
     let mut unsampled = vec![None; axes.len()];
     loop {
         let boundary = RegionBoundaryIndex::new(&active)?;
+        let source_index =
+            StationSourceIndex::new(&active).ok_or(AnalyticRecoveryError::InvalidOptions)?;
         let mut split = BTreeSet::new();
         let mut candidates = AxisCandidates::default();
         let coincidence_tolerance = options
@@ -511,6 +513,7 @@ fn refine_and_discover(
                 placed.origin,
                 placed.axis,
                 graph_options(&active, placed, options),
+                &source_index,
             ) else {
                 continue;
             };
