@@ -36,7 +36,7 @@ pub enum SourceMultiplicityMethod {
     /// A unique closed geometric chain repeated with uniform integer coverage.
     /// Does not distinguish coincident bodies from duplicated source records.
     UniformOrientedCoverage,
-    /// All anchored shells were necessarily closed on exact class incidence.
+    /// All source copies necessarily closed by residual exact class incidence.
     ForcedClassClosure,
     /// Global necessary joins under exact geometric incompatibility constraints.
     GlobalForcedMatching,
