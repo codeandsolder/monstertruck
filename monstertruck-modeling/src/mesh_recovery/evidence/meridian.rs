@@ -179,12 +179,7 @@ pub(super) struct MeridianClusters {
 impl MeridianClusters {
     pub(super) fn len(&self) -> usize { self.ends.len() }
 
-    pub(super) fn ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
-        std::iter::once(0)
-            .chain(self.ends.iter().copied())
-            .zip(self.ends.iter().copied())
-            .map(|(start, end)| start..end)
-    }
+    pub(super) fn ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ { ranges(&self.ends) }
 
     pub(super) fn center(&self, samples: &[(f64, f64)], range: Range<usize>) -> (f64, f64) {
         meridian_center(samples, &self.order[range])
@@ -207,38 +202,114 @@ fn meridian_center(samples: &[(f64, f64)], members: &[usize]) -> (f64, f64) {
     (reference.0 + axial / count, reference.1 + radial / count)
 }
 
-pub(super) fn cluster_meridian(samples: &[(f64, f64)], resolution: f64) -> MeridianClusters {
-    let mut order = (0..samples.len()).collect::<Vec<_>>();
-    // The radial sort below canonicalizes every axial group, including
-    // axial ties. Sorting by radius or ID here would repeat that work.
-    order.sort_unstable_by(|&a, &b| samples[a].0.total_cmp(&samples[b].0));
-    let mut ends = Vec::new();
-    let mut axial_begin = 0;
-    while axial_begin < order.len() {
-        let anchor = samples[order[axial_begin]].0;
-        let axial_end = axial_begin
-            + order[axial_begin..]
+// A hint retains only the axial grouping. Axes in the same approximate
+// direction bucket may have different placements, scales and floating-point
+// projections. Verify the actual projected extrema of every group before
+// reusing it. The radial ordering and membership are always recomputed.
+pub(in crate::mesh_recovery) struct AxialGrouping {
+    order: Vec<usize>,
+    ends: Vec<usize>,
+}
+
+fn ranges(ends: &[usize]) -> impl Iterator<Item = Range<usize>> + '_ {
+    std::iter::once(0)
+        .chain(ends.iter().copied())
+        .zip(ends.iter().copied())
+        .map(|(start, end)| start..end)
+}
+
+impl AxialGrouping {
+    fn new(samples: &[(f64, f64)], resolution: f64) -> Self {
+        let mut order = (0..samples.len()).collect::<Vec<_>>();
+        order.sort_unstable_by(|&a, &b| samples[a].0.total_cmp(&samples[b].0));
+        let mut ends = Vec::new();
+        let mut begin = 0;
+        while begin < order.len() {
+            let anchor = samples[order[begin]].0;
+            begin += order[begin..]
                 .iter()
                 .take_while(|&&id| samples[id].0 - anchor <= resolution)
                 .count();
-        let group = &mut order[axial_begin..axial_end];
-        if group.len() == 1 {
-            ends.push(axial_end);
-        } else {
-            group.sort_unstable_by(|&a, &b| samples[a].1.total_cmp(&samples[b].1).then(a.cmp(&b)));
-            let mut radial_begin = 0;
-            while radial_begin < group.len() {
-                let anchor = samples[group[radial_begin]].1;
-                let radial_end = radial_begin
-                    + group[radial_begin..]
-                        .iter()
-                        .take_while(|&&id| samples[id].1 - anchor <= resolution)
-                        .count();
-                ends.push(axial_begin + radial_end);
-                radial_begin = radial_end;
-            }
+            ends.push(begin);
         }
-        axial_begin = axial_end;
+        Self { order, ends }
+    }
+
+    fn matches(&self, samples: &[(f64, f64)], resolution: f64) -> bool {
+        if self.order.len() != samples.len() {
+            return false;
+        }
+        let mut previous = None;
+        for range in ranges(&self.ends) {
+            let (low, high) = self.order[range].iter().fold(
+                (f64::INFINITY, f64::NEG_INFINITY),
+                |(low, high), &id| {
+                    let z = samples[id].0;
+                    (low.min(z), high.max(z))
+                },
+            );
+            // An exact seed-anchored group is uniquely characterized by
+            // this span and separation from the previous group's minimum.
+            // No approximate direction or coordinate comparison is used.
+            if !(high - low <= resolution)
+                || previous.is_some_and(|anchor| low - anchor <= resolution)
+            {
+                return false;
+            }
+            previous = Some(low);
+        }
+        true
+    }
+}
+
+pub(super) fn cluster_meridian(samples: &[(f64, f64)], resolution: f64) -> MeridianClusters {
+    let groups = AxialGrouping::new(samples, resolution);
+    radial_clusters(samples, resolution, groups.order, &groups.ends)
+}
+
+pub(super) fn cluster_meridian_with_hint(
+    samples: &[(f64, f64)],
+    resolution: f64,
+    hint: &mut Option<AxialGrouping>,
+) -> MeridianClusters {
+    if hint
+        .as_ref()
+        .is_none_or(|groups| !groups.matches(samples, resolution))
+    {
+        *hint = Some(AxialGrouping::new(samples, resolution));
+    }
+    // A group is independent of radial positions. The copied order is
+    // canonicalized by radius and source ID in each group.
+    match hint {
+        Some(groups) => radial_clusters(samples, resolution, groups.order.clone(), &groups.ends),
+        None => cluster_meridian(samples, resolution),
+    }
+}
+
+fn radial_clusters(
+    samples: &[(f64, f64)],
+    resolution: f64,
+    mut order: Vec<usize>,
+    axial_ends: &[usize],
+) -> MeridianClusters {
+    let mut ends = Vec::new();
+    for range in ranges(axial_ends) {
+        let axial_begin = range.start;
+        let group = &mut order[range];
+        if group.len() == 1 {
+            ends.push(axial_begin + 1);
+            continue;
+        }
+        group.sort_unstable_by(|&a, &b| samples[a].1.total_cmp(&samples[b].1).then(a.cmp(&b)));
+        let mut radial_begin = 0;
+        while radial_begin < group.len() {
+            let anchor = samples[group[radial_begin]].1;
+            radial_begin += group[radial_begin..]
+                .iter()
+                .take_while(|&&id| samples[id].1 - anchor <= resolution)
+                .count();
+            ends.push(axial_begin + radial_begin);
+        }
     }
     MeridianClusters { order, ends }
 }
@@ -389,7 +460,9 @@ mod tests {
         options: super::super::MeridianGraphOptions,
     ) -> Option<(usize, Option<super::super::MeridianStationGraph<'_>>)> {
         let index = super::super::StationSourceIndex::new(evidence)?;
-        super::super::MeridianStationGraph::for_discovery(evidence, origin, axis, options, &index)
+        super::super::MeridianStationGraph::for_discovery(
+            evidence, origin, axis, options, &index, None,
+        )
     }
 
     #[test]
@@ -540,6 +613,67 @@ mod tests {
         assert!((first.0 - 0.325).abs() < 1.0e-15);
         assert!((first.1 - 1.05).abs() < 1.0e-15);
         assert_eq!(cluster_meridian(&[], 1.0).len(), 0);
+    }
+
+    #[test]
+    fn axial_hint_is_exact_across_reordered_samples_and_changed_resolution() {
+        let original = [
+            (0.0, 2.0),
+            (0.5, 1.0),
+            (0.8, 1.2),
+            (1.2, 0.0),
+            (2.3, 1.0),
+            (-0.0, 1.0),
+        ];
+        let mut hint = None;
+        for (samples, resolution, can_reuse) in [
+            (original, 1.0, false),
+            (
+                [
+                    (0.7, 3.0),
+                    (0.0, 2.0),
+                    (0.2, 1.1),
+                    (1.2, 0.0),
+                    (2.3, 4.0),
+                    (-0.0, 1.0),
+                ],
+                1.0,
+                true,
+            ),
+            (
+                [
+                    (0.7, 3.0),
+                    (0.0, 2.0),
+                    (1.1, 1.1),
+                    (1.2, 0.0),
+                    (2.3, 4.0),
+                    (-0.0, 1.0),
+                ],
+                1.0,
+                false,
+            ),
+            (original, 0.25, false),
+        ] {
+            assert_eq!(
+                hint.as_ref()
+                    .is_some_and(|g: &AxialGrouping| g.matches(&samples, resolution)),
+                can_reuse
+            );
+            let fresh = cluster_meridian(&samples, resolution);
+            let reused = cluster_meridian_with_hint(&samples, resolution, &mut hint);
+            assert_eq!(fresh.order, reused.order);
+            assert_eq!(fresh.ends, reused.ends);
+            for range in fresh.ranges() {
+                assert_eq!(
+                    fresh.center(&samples, range.clone()).0.to_bits(),
+                    reused.center(&samples, range.clone()).0.to_bits()
+                );
+                assert_eq!(
+                    fresh.center(&samples, range.clone()).1.to_bits(),
+                    reused.center(&samples, range).1.to_bits()
+                );
+            }
+        }
     }
 
     #[test]
