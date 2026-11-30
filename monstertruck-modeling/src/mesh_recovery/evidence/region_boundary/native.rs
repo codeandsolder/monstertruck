@@ -9,6 +9,7 @@ use super::{
     SurfaceCarrier, SurfaceRegionPartition,
     reconcile::{ReconciliationOptions, reconcile_point},
     trim::SectionBranch,
+    trim_locus::NativeSourceLocus,
 };
 use crate::{
     Curve, Edge, Face, IncludeCurve, InnerSpace, Invertible, Line, Matrix4, ParametricSurface,
@@ -58,6 +59,9 @@ pub enum NativeTrimError {
     /// A curve cannot be represented with consistent native endpoints.
     #[error("native edge geometry inconsistent")]
     EdgeGeometry,
+    /// An actual native edge exceeds or cannot prove the declared finite source-locus allowance.
+    #[error("native edge exceeds finite source-locus allowance")]
+    SourceLocus,
     /// The region has ambiguous or invalid source boundary sectors.
     #[error("invalid region boundary")]
     InvalidBoundary,
@@ -286,7 +290,18 @@ impl RegionBoundaryIndex<'_> {
         let NativeEdges {
             vertices,
             mut trims,
-        } = native_vertices_and_trims(partition, graph, positions, &intervals, options)?;
+        } = native_vertices_and_trims(
+            partition,
+            graph,
+            positions,
+            &intervals,
+            options,
+            graph.source_chord_budget.map(|budget| NativeSourceLocus {
+                source: &self.evidence.positions,
+                fitted: positions,
+                budget,
+            }),
+        )?;
         let max_vertex_displacement = vertices
             .iter()
             .zip(positions)
@@ -882,6 +897,7 @@ fn native_vertices_and_trims(
     positions: &[Point3],
     intervals: &[Result<Vec<TrimInterval>, NativeTrimError>],
     options: NativeTrimOptions,
+    locus: Option<NativeSourceLocus<'_>>,
 ) -> Result<NativeEdges, NativeTrimError> {
     let mut constraints = vec![Vec::new(); positions.len()];
     let mut sections = BTreeMap::<usize, Vec<SectionBranch>>::new();
@@ -939,7 +955,7 @@ fn native_vertices_and_trims(
         .trims
         .iter()
         .zip(intervals)
-        .map(|(trim, intervals)| build_trim(trim, intervals, &vertices, options))
+        .map(|(trim, intervals)| build_trim(trim, intervals, &vertices, options, locus))
         .collect::<Vec<_>>();
     refine_native_junctions(
         graph,
@@ -948,6 +964,7 @@ fn native_vertices_and_trims(
         &mut trims,
         alternatives,
         options,
+        locus,
     );
     Ok(NativeEdges { vertices, trims })
 }
@@ -957,13 +974,43 @@ fn build_trim(
     intervals: &Result<Vec<TrimInterval>, NativeTrimError>,
     vertices: &[Option<Vertex>],
     options: NativeTrimOptions,
+    locus: Option<NativeSourceLocus<'_>>,
 ) -> Result<Vec<Edge>, NativeTrimError> {
+    let mut remaining = trim.source_edges.as_slice();
     intervals
         .as_ref()
         .map_err(|&error| error)?
         .iter()
-        .map(|&interval| native_edge(trim, interval, vertices, options))
-        .collect()
+        .map(|&interval| {
+            let native = native_edge(trim, interval, vertices, options)?;
+            if let Some(locus) = locus {
+                if remaining
+                    .first()
+                    .is_none_or(|edge| edge.vertices[0] != interval.endpoints[0])
+                {
+                    return Err(NativeTrimError::InvalidSource);
+                }
+                let end = remaining
+                    .iter()
+                    .position(|edge| edge.vertices[1] == interval.endpoints[1])
+                    .ok_or(NativeTrimError::InvalidSource)?
+                    + 1;
+                let (path, rest) = remaining.split_at(end);
+                if !locus.contains(trim.geometry, &native, path) {
+                    return Err(NativeTrimError::SourceLocus);
+                }
+                remaining = rest;
+            }
+            Ok(native)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .and_then(|edges| {
+            if locus.is_some() && !remaining.is_empty() {
+                Err(NativeTrimError::InvalidSource)
+            } else {
+                Ok(edges)
+            }
+        })
 }
 
 // Test candidate vertex changes transactionally against every incident
@@ -976,6 +1023,7 @@ fn refine_native_junctions(
     trims: &mut [Result<Vec<Edge>, NativeTrimError>],
     alternatives: BTreeMap<usize, Vec<Point3>>,
     options: NativeTrimOptions,
+    locus: Option<NativeSourceLocus<'_>>,
 ) {
     if alternatives.is_empty() {
         return;
@@ -1005,7 +1053,13 @@ fn refine_native_junctions(
                 .map(|&trim| {
                     (
                         trim,
-                        build_trim(&graph.trims[trim], &intervals[trim], vertices, options),
+                        build_trim(
+                            &graph.trims[trim],
+                            &intervals[trim],
+                            vertices,
+                            options,
+                            locus,
+                        ),
                     )
                 })
                 .collect::<Vec<_>>();
@@ -1531,6 +1585,7 @@ mod tests {
             absolute_tolerance: 1.0e-8,
             relative_tolerance: 1.0e-4,
             max_interval_edges: 128,
+            source_chord_budget: None,
         }
     }
     fn native_options() -> NativeTrimOptions {
@@ -2179,6 +2234,105 @@ mod tests {
     }
 
     #[test]
+    fn native_locus_rechecks_reconciled_line_endpoints() -> Result<(), Box<dyn std::error::Error>> {
+        let points = [Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
+        let line = super::super::curve_evidence::measure_path_curves(&points, &[0, 1])
+            .and_then(|curves| curves.line)
+            .ok_or("line")?;
+        let trim = SharedAnalyticTrim {
+            contact_path: 0,
+            regions: (0, Some(1)),
+            source_edges: vec![crate::mesh_recovery::RegionBoundaryEdge {
+                vertices: [0, 1],
+                interior_polygon: 0,
+                exterior_polygon: Some(1),
+            }],
+            geometry: SharedTrimGeometry::Line(line),
+        };
+        let intervals = Ok(vec![TrimInterval {
+            endpoints: [0, 1],
+            sweep: 0.0,
+        }]);
+        let locus = Some(NativeSourceLocus {
+            source: &points,
+            fitted: &points,
+            budget: 0.01,
+        });
+        let original = points.map(|p| Some(builder::vertex(p)));
+        assert!(build_trim(&trim, &intervals, &original, native_options(), locus).is_ok());
+        let shifted = [
+            Some(builder::vertex(Point3::new(-0.02, 0.0, 0.0))),
+            original[1].clone(),
+        ];
+        assert!(matches!(
+            build_trim(&trim, &intervals, &shifted, native_options(), locus),
+            Err(NativeTrimError::SourceLocus)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn native_locus_checks_multichord_circular_arc() -> Result<(), Box<dyn std::error::Error>> {
+        let points = [
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(-1.0, 0.0, 0.0),
+        ];
+        let circle = super::super::curve_evidence::measure_placed_circle(
+            &points,
+            &[0, 1, 2],
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::unit_z(),
+            1.0,
+            1.0,
+        )
+        .ok_or("circle")?;
+        let trim = SharedAnalyticTrim {
+            contact_path: 0,
+            regions: (0, Some(1)),
+            source_edges: vec![
+                crate::mesh_recovery::RegionBoundaryEdge {
+                    vertices: [0, 1],
+                    interior_polygon: 0,
+                    exterior_polygon: Some(1),
+                },
+                crate::mesh_recovery::RegionBoundaryEdge {
+                    vertices: [1, 2],
+                    interior_polygon: 0,
+                    exterior_polygon: Some(1),
+                },
+            ],
+            geometry: SharedTrimGeometry::Circle(circle),
+        };
+        let intervals = Ok(vec![TrimInterval {
+            endpoints: [0, 2],
+            sweep: PI,
+        }]);
+        let vertices = points.map(|p| Some(builder::vertex(p)));
+        let locus = NativeSourceLocus {
+            source: &points,
+            fitted: &points,
+            budget: 0.3,
+        };
+        let edges = build_trim(&trim, &intervals, &vertices, native_options(), Some(locus))?;
+        assert_eq!(edges.len(), 1);
+        assert!(matches!(
+            build_trim(
+                &trim,
+                &intervals,
+                &vertices,
+                native_options(),
+                Some(NativeSourceLocus {
+                    budget: 0.28,
+                    ..locus
+                })
+            ),
+            Err(NativeTrimError::SourceLocus)
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn junction_refinement_preserves_existing_native_trim() -> Result<(), Box<dyn std::error::Error>>
     {
         let points = [Point3::new(1.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0)];
@@ -2192,6 +2346,7 @@ mod tests {
         )
         .ok_or("circle")?;
         let graph = SharedTrimGraph {
+            source_chord_budget: None,
             trims: vec![SharedAnalyticTrim {
                 contact_path: 0,
                 regions: (0, Some(1)),
@@ -2212,6 +2367,7 @@ mod tests {
             &intervals[0],
             &vertices,
             native_options(),
+            None,
         )];
         let original = vertices[0].clone().ok_or("vertex")?;
         let (sin, cos) = 1.0e-9_f64.sin_cos();
@@ -2226,6 +2382,7 @@ mod tests {
             &mut trims,
             BTreeMap::from([(0, vec![candidate])]),
             native_options(),
+            None,
         );
         assert_eq!(vertices[0].as_ref(), Some(&original));
         assert!(trims[0].is_ok());

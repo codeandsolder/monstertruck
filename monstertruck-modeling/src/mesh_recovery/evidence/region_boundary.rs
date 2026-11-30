@@ -37,6 +37,7 @@ pub use toroidal_section::ContactToroidalSectionEvidence;
 mod trim;
 mod trim_graph;
 mod trim_intersections;
+mod trim_locus;
 pub use coincidence::CarrierCoincidenceEvidence;
 pub use contacts::{RegionContactGraph, RegionContactPath};
 pub use containment::{CarrierResidual, SurfaceCarrier, SurfaceCurveAgreement};

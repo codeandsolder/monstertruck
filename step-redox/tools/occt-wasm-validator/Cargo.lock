@@ -1361,7 +1361,7 @@ dependencies = [
 [[package]]
 name = "occt-wasm"
 version = "7.3.0"
-source = "git+https://github.com/codeandsolder/occt-wasm-truck.git?rev=482f09abd3578f936df15910dee04ddcad6b111f#482f09abd3578f936df15910dee04ddcad6b111f"
+source = "git+https://github.com/codeandsolder/occt-wasm-truck.git?rev=c586e210b608d6a0438c7f89ecf7d75fe394ad1e#c586e210b608d6a0438c7f89ecf7d75fe394ad1e"
 dependencies = [
  "brotli",
  "thiserror",
@@ -1690,9 +1690,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.1"
+version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
+checksum = "5b0e5c7d67bc53f435386b2130fdc900488c5703770f6d8a4633060e34288a27"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -1763,7 +1763,7 @@ dependencies = [
  "rand_chacha",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.2",
  "tempfile",
  "tokio",
  "wreq",
