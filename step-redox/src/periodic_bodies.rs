@@ -498,6 +498,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn manufacturer_header_resize_keeps_complete_housing() -> anyhow::Result<()> {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        flate2::read::GzDecoder::new(
+            &include_bytes!("../validation/fixtures/bundled/jlc-header-2x24-2mm.step.gz")[..],
+        )
+        .read_to_end(&mut bytes)?;
+        assert_eq!(
+            hex::encode(Sha256::digest(&bytes)),
+            "8ea8569dbf2f45128374ce085e694567083335cd36463c8ffa8ea775864a4294"
+        );
+        let mut options = crate::Options::for_profile(crate::OutputProfile::Compact);
+        options.experimental_instance_translated_bspline_curves = false;
+        let source = crate::clean_bytes(&bytes, &options)?;
+        let (index, parameter) = source
+            .count_parameters
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p.sites == 24 && p.body_grammar_proven && p.instances_per_site == 2)
+            .ok_or_else(|| anyhow::anyhow!("source count parameter missing"))?;
+        let body = &source.periodic_bodies[parameter.periodic_bodies[0]];
+        assert_eq!(body.faces_per_site, 24);
+        assert_eq!(body.repeat_faces, 576);
+        let result = crate::resize_count_parameter_bytes_with_anchor(
+            &source.bytes,
+            index,
+            36,
+            crate::CountAnchor::Center,
+        )?;
+        let body = result
+            .periodic_bodies
+            .iter()
+            .find(|b| b.sites == 36)
+            .ok_or_else(|| anyhow::anyhow!("edited housing missing"))?;
+        assert_eq!(body.faces_per_site, 24);
+        assert_eq!(body.repeat_faces, 864);
+        let exchange =
+            monstertruck_io::step::load::ParsedStepSource::parse(&result.bytes)?.exchange;
+        let solid = crate::periodic_chains::resize_proof::read_solid(
+            &exchange.data[0].entities,
+            body.solid_id,
+        )?;
+        assert_eq!(solid.faces().count(), 1098);
+        assert!(solid.validate_closed_topology().is_some());
+        assert!(crate::periodic_chains::resize_proof::has_oriented_boundary(
+            &solid
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn canonical_axis_has_stable_sign() {
         assert_eq!(canonical_direction([-1.0, 0.0, 0.0]), [1.0, 0.0, 0.0]);
     }
