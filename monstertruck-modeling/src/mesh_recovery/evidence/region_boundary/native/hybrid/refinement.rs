@@ -401,11 +401,7 @@ impl<'a> ReleaseContext<'a> {
                 let mut alternatives = vec![supports.to_vec()];
                 for path in source_paths {
                     alternatives.extend(self.contact_choices(path, selected));
-                    for vertex in path
-                        .iter()
-                        .flat_map(|edge| edge.vertices)
-                        .collect::<BTreeSet<_>>()
-                    {
+                    for vertex in path.iter().flat_map(|edge| edge.vertices) {
                         alternatives.extend(self.junction_choices(vertex, selected));
                     }
                 }
@@ -644,6 +640,30 @@ fn split_partition(
     })
 }
 
+// A retained face may fail because a crossing was already present
+// in the newly split baseline, not because a patch changed either trim.
+// Preserve the actual pair instead of charging an unrelated face incident
+// to one of the crossing trims.
+fn original_crossing_witnesses(
+    region: usize,
+    graph: &SharedTrimGraph,
+    result: &HybridRecovery,
+) -> Vec<super::HybridCrossingWitness> {
+    result
+        .revolution_crossings
+        .iter()
+        .filter(|witness| {
+            witness.trims.iter().any(|&id| {
+                graph
+                    .trims
+                    .get(id)
+                    .is_some_and(|trim| trim.regions.0 == region || trim.regions.1 == Some(region))
+            })
+        })
+        .cloned()
+        .collect()
+}
+
 fn check_original_retention(
     original: &HybridSource<'_>,
     refined: &RefinedPartition,
@@ -670,6 +690,16 @@ fn check_original_retention(
         if before.faces.is_ok()
             && (region.faces.is_err() || (!before.requires_chart_cut && region.requires_chart_cut))
         {
+            if region.faces.as_ref().err()
+                == Some(&crate::mesh_recovery::NativeTrimError::RevolutionTrimCrossing)
+            {
+                let witnesses = original_crossing_witnesses(region.region, graph, result);
+                if !witnesses.is_empty() {
+                    return Err(HybridRecoveryError::RevolutionCrossings(
+                        witnesses.into_boxed_slice(),
+                    ));
+                }
+            }
             return Err(retained_region_error(
                 region,
                 &refined.partition,

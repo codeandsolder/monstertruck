@@ -8,9 +8,9 @@
 use super::super::patch_lift::{junction_roundoff, lift_native_source_edge};
 use super::{
     NativeChartObstacle, NativeFaceObstacle, NativeRegionFace, NativeSourceLocus, NativeTrimError,
-    NativeTrimGraph, NativeTrimOptions, RegionAssembly, RegionAssemblyInput, RevolutionCrossing,
-    SectionBranch, SharedTrimGeometry, SharedTrimGraph, SurfaceCarrier, SurfaceRegionPartition,
-    TrimInterval, build_trim, geometry_constraints, junction_candidates, trim_intervals,
+    NativeTrimGraph, NativeTrimOptions, RegionAssembly, RegionAssemblyInput, SectionBranch,
+    SharedTrimGeometry, SharedTrimGraph, SurfaceCarrier, SurfaceRegionPartition, TrimInterval,
+    build_trim, geometry_constraints, junction_candidates, trim_intervals,
 };
 use crate::{
     Edge, Face, InnerSpace, Point3, Shell, Vertex, builder,
@@ -87,6 +87,9 @@ pub struct HybridRecovery {
     /// Original trim IDs replaced by bounded single-carrier source paths.
     /// The value is the maximum deviation from any original source chord.
     pub lifted_trims: BTreeMap<usize, f64>,
+    // Positive crossings already present in a refined strict baseline
+    // must still be compared against the original, unsplit baseline.
+    revolution_crossings: Vec<HybridCrossingWitness>,
     ambiguous_edges: bool,
 }
 
@@ -117,7 +120,7 @@ impl HybridRecovery {
 }
 
 /// A positive native crossing witness with original source interval provenance.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct HybridCrossingWitness {
     /// Both trim IDs in the transaction's current partition.
     pub trims: [usize; 2],
@@ -595,6 +598,13 @@ impl HybridInput<'_> {
             lifted_deviations: &deviations,
         }
         .assemble(&mut trims)?;
+        let revolution_crossings = revolution_crossings
+            .into_iter()
+            .map(|pair| HybridCrossingWitness {
+                trims: pair.map(|(id, _)| id),
+                source_edges: pair.map(|reference| plan.source_interval(reference).into()),
+            })
+            .collect::<Vec<_>>();
         self.check_retained(&plan, &trims, &regions, &revolution_crossings)?;
         let mut patch_regions = Vec::new();
         let patches = self.assemble_patches(&plan, &lifted_originals, &mut patch_regions)?;
@@ -615,6 +625,7 @@ impl HybridInput<'_> {
             },
             patches,
             lifted_trims,
+            revolution_crossings,
             ambiguous_edges: !self.graph.ambiguous_edges.is_empty(),
         })
     }
@@ -624,20 +635,17 @@ impl HybridInput<'_> {
         plan: &HybridPlan,
         trims: &[Result<Vec<Edge>, NativeTrimError>],
         regions: &[NativeRegionFace],
-        crossings: &[RevolutionCrossing],
+        crossings: &[HybridCrossingWitness],
     ) -> Result<(), HybridRecoveryError> {
         let new_crossings = crossings
             .iter()
             .filter(|pair| {
-                pair.iter().any(|&(id, _)| {
+                pair.trims.iter().any(|&id| {
                     matches!(plan.policy[id], TrimPolicy::Lifted(_))
                         || self.baseline.trims[id].is_ok()
                 })
             })
-            .map(|&pair| HybridCrossingWitness {
-                trims: pair.map(|(id, _)| id),
-                source_edges: pair.map(|reference| plan.source_interval(reference).into()),
-            })
+            .cloned()
             .collect::<Vec<_>>();
         if !new_crossings.is_empty() {
             return Err(HybridRecoveryError::RevolutionCrossings(

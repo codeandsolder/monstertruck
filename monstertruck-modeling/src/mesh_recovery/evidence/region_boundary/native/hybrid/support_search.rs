@@ -175,6 +175,15 @@ impl CoverSearch {
                 selected,
                 seeds: mandatory,
             };
+            let required = search
+                .lower_bound(root.cost, &root.selected)
+                .ok_or(HybridRecoveryError::InvalidInput)?;
+            if required > search.max_polygons {
+                return Err(HybridRecoveryError::SupportLimit {
+                    required,
+                    limit: search.max_polygons,
+                });
+            }
             if search.choices.iter().any(|choice| {
                 choice
                     .iter()
@@ -1561,16 +1570,21 @@ mod tests {
         let mut closures = identity_closures(0..6);
         closures.insert(0, BTreeSet::from([0, 2, 4]));
         let sizes = vec![1, 2, 1, 2, 1, 2];
-        for (limit, expected) in [(3, Some((3, vec![0, 2, 4]))), (2, None)] {
-            let mut search = CoverSearch::new(
+        assert!(matches!(
+            CoverSearch::new(
                 contacts.clone(),
                 closures.clone(),
                 sizes.clone(),
-                options(limit, 1),
-            )?;
-            assert_eq!(next_pair(&mut search), expected);
-            assert!(search.visited.len() <= 1);
-        }
+                options(2, 1)
+            ),
+            Err(HybridRecoveryError::SupportLimit {
+                required: 3,
+                limit: 2
+            })
+        ));
+        let mut search = CoverSearch::new(contacts, closures, sizes, options(3, 1))?;
+        assert_eq!(next_pair(&mut search), Some((3, vec![0, 2, 4])));
+        assert!(search.visited.len() <= 1);
         Ok(())
     }
 
@@ -1689,13 +1703,18 @@ mod tests {
             ),
             Err(HybridRecoveryError::NoSupportCandidate)
         ));
-        let mut search = CoverSearch::new(
-            contacts,
-            identity_closures([0, 2]),
-            vec![2, 3, 2],
-            options(3, 32),
-        )?;
-        assert_eq!(search.next_cover(), None);
+        assert!(matches!(
+            CoverSearch::new(
+                contacts,
+                identity_closures([0, 2]),
+                vec![2, 3, 2],
+                options(3, 32)
+            ),
+            Err(HybridRecoveryError::SupportLimit {
+                required: 4,
+                limit: 3
+            })
+        ));
         Ok(())
     }
 }
