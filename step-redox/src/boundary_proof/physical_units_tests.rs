@@ -195,6 +195,44 @@ fn assert_no_physical_recognizers(entities: &[EntityInstance]) {
 }
 
 #[test]
+fn metric_recognizers_reject_partial_or_repeated_shell_members() -> Result<()> {
+    use step_p21::ast::Name;
+
+    let (id, original) = cylinder(
+        Unit::Si {
+            scale_mm: 1.0,
+            prefix: ".MILLI.",
+        },
+        0.0,
+    )?;
+    let index = build_index(&original);
+    let shell_id = brep::manifold_shell(id, &original, &index).context("source shell")?;
+    let faces =
+        brep::strict_closed_shell_faces(id, &original, &index).map_err(anyhow::Error::msg)?;
+    let &face = faces.first().context("source face")?;
+    let direction = original
+        .iter()
+        .find(|entity| simple_record(entity).is_some_and(|record| record.name == "DIRECTION"))
+        .map(crate::step_graph::entity_id)
+        .context("source direction")?;
+    for extra in [face, direction] {
+        let mut malformed = original.clone();
+        let shell = crate::step_graph::simple_record_mut(&mut malformed[index[&shell_id]])
+            .context("shell record")?;
+        let Parameter::List(params) = &mut shell.parameter else {
+            anyhow::bail!("shell parameters");
+        };
+        let Some(Parameter::List(members)) = params.get_mut(1) else {
+            anyhow::bail!("shell members");
+        };
+        members.push(Parameter::Ref(Name::Entity(extra)));
+        assert_no_physical_recognizers(&malformed);
+        assert!(!compare_analytic_boundaries(id, &original, id, &malformed).equivalent);
+    }
+    Ok(())
+}
+
+#[test]
 fn shared_typed_solid_proposals_replay_in_physical_units() -> Result<()> {
     use crate::complete_ir::recover_typed_solid_fragments;
     use crate::reduced_brep::physical_step_solids;
@@ -280,8 +318,9 @@ fn shared_typed_solid_proposals_replay_in_physical_units() -> Result<()> {
                     "standalone detector geometry at scale {}",
                     unit.scale_mm()
                 );
+            } else {
+                proven |= equivalent;
             }
-            proven |= equivalent;
         }
         assert!(
             proven,
