@@ -346,6 +346,24 @@ pub fn retriangulate_patch(
     if retained.iter().any(|id| !used.contains(id)) {
         return None;
     }
+    // A connected triangulation with B boundary vertices, I retained
+    // interior vertices and H holes has B + 2I + 2H - 2 faces by Euler's
+    // formula. Avoid expensive polygon certification and CDT when even
+    // this required face count cannot improve the source.
+    let boundary_ids: FxHashSet<_> = loops.iter().flatten().copied().collect();
+    let interior: FxHashSet<_> = retained
+        .iter()
+        .copied()
+        .filter(|id| !boundary_ids.contains(id))
+        .collect();
+    let required = boundary_ids
+        .len()
+        .checked_add(interior.len().checked_mul(2)?)?
+        .checked_add(loops.len().checked_sub(1)?.checked_mul(2)?)?
+        .checked_sub(2)?;
+    if required >= triangles.len() {
+        return None;
+    }
     let replacement = triangulate_retaining(points, &loops, retained)?;
     (replacement.len() < triangles.len()).then_some(replacement)
 }

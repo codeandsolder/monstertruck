@@ -20,16 +20,14 @@ struct Chart {
 impl Chart {
     fn new(positions: &[[f32; 3]], seed: Triangle) -> Option<Self> {
         let [a, b, c] = seed.map(|id| positions[id].map(f64::from));
-        let height = (0..3).max_by(|&left, &right| {
-            let turn = |axis| {
-                let project = |p: [f64; 3]| [p[(axis + 1) % 3], p[(axis + 2) % 3]];
-                domain::turn(project(a), project(b), project(c)).abs()
-            };
-            turn(left).total_cmp(&turn(right))
-        })?;
+        let turns = [0, 1, 2].map(|axis| {
+            let project = |p: [f64; 3]| [p[(axis + 1) % 3], p[(axis + 2) % 3]];
+            domain::turn(project(a), project(b), project(c))
+        });
+        let height =
+            (0..3).max_by(|&left, &right| turns[left].abs().total_cmp(&turns[right].abs()))?;
         let mut axes = [(height + 1) % 3, (height + 2) % 3];
-        let project = |p: [f64; 3]| axes.map(|axis| p[axis]);
-        let turn = domain::turn(project(a), project(b), project(c));
+        let turn = turns[height];
         if !turn.is_finite() || turn == 0.0 {
             return None;
         }
@@ -81,13 +79,23 @@ impl<const N: usize> Fields<N> {
         })
     }
 
-    fn include(mut self, mesh: &CompactMesh<N>, chart: Chart, triangle: Triangle) -> Option<Self> {
+    fn include(
+        mut self,
+        mesh: &CompactMesh<N>,
+        chart: Chart,
+        triangle: Triangle,
+        certified: &[usize],
+        stamp: usize,
+    ) -> Option<Self> {
         let [a, b, c] = triangle.map(|id| chart.project(mesh.positions[id]));
         let turn = domain::turn(a, b, c);
         if !turn.is_finite() || turn <= 0.0 {
             return None;
         }
         for id in triangle {
+            if certified[id] == stamp {
+                continue;
+            }
             let position = mesh.positions[id];
             self.position = self
                 .position
@@ -173,6 +181,7 @@ struct Search<'a, const N: usize> {
     flags: Option<&'a [VertexFlags]>,
     assigned: Vec<bool>,
     speculated: Vec<bool>,
+    certified_vertices: Vec<usize>,
 }
 
 struct Patch {
@@ -230,15 +239,31 @@ impl<const N: usize> Search<'_, N> {
         region: &mut Vec<usize>,
     ) -> Option<Fields<N>> {
         let mut fields = Fields::new(self.mesh, chart, budget)?;
+        // Every seed is attempted at most once in each mode. A triangle
+        // stream has at least three indices per seed, so both nonzero
+        // stamps are representable without wrapping.
+        let stamp = seed * 2 + usize::from(speculative) + 1;
+        for id in chart.seed {
+            self.certified_vertices[id] = stamp;
+        }
         self.assigned[seed] = true;
         region.push(seed);
         let mut cursor = 0;
         while let Some(&face) = region.get(cursor) {
             for &neighbor in self.neighbors[face].iter().flatten() {
                 if !(self.assigned[neighbor] || speculative && self.speculated[neighbor])
-                    && let Some(next) = fields.include(self.mesh, chart, self.triangles[neighbor])
+                    && let Some(next) = fields.include(
+                        self.mesh,
+                        chart,
+                        self.triangles[neighbor],
+                        &self.certified_vertices,
+                        stamp,
+                    )
                 {
                     fields = next;
+                    for id in self.triangles[neighbor] {
+                        self.certified_vertices[id] = stamp;
+                    }
                     self.assigned[neighbor] = true;
                     region.push(neighbor);
                 }
@@ -369,6 +394,7 @@ pub(super) fn reduce<const N: usize>(
         flags,
         assigned: vec![false; triangles.len()],
         speculated: vec![false; triangles.len()],
+        certified_vertices: vec![0; mesh.positions.len()],
     };
     let mut output = Vec::with_capacity(mesh.indices.len());
     let mut region = Vec::new();
