@@ -69,6 +69,7 @@
 #![deny(clippy::all, rust_2018_idioms)]
 
 // Generated derives use the library path even inside this library target.
+#[cfg(all(test, feature = "derive"))]
 extern crate self as monstertruck_traits;
 
 #[macro_export]
