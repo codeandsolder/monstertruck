@@ -150,10 +150,6 @@ pub struct MeridianStationGraph<'a> {
     sampled_centers: Vec<(usize, (f64, f64))>,
     transitions: Vec<MeridianTransition>,
     transition_supports: PackedRows,
-    // Only exact two-station supports can form station transitions.
-    // Arbitrary whole-support station membership is read from the original
-    // vertex map when a connected growth or refit actually needs it.
-    support_intervals: Vec<Option<[usize; 2]>>,
     supports_by_station: PackedRows,
     mixed_supports: Vec<usize>,
     adjacency: PackedRows,
@@ -268,7 +264,7 @@ impl<'a> MeridianStationGraph<'a> {
             .map(|(id, _)| (id, clusters.center(&samples, clusters.range(id))))
             .collect();
         let SupportIncidence {
-            intervals: support_intervals,
+            pairs: interval_pairs,
             by_station: supports_by_station,
             mixed: mixed_supports,
         } = index_supports(
@@ -277,13 +273,8 @@ impl<'a> MeridianStationGraph<'a> {
             &station_mask,
             candidate_supports.as_deref(),
         )?;
-        let (transitions, transition_supports) = build_transitions(
-            evidence,
-            &station_mask,
-            &support_intervals,
-            options,
-            skip_unsampled,
-        );
+        let (transitions, transition_supports) =
+            build_transitions(evidence, &station_mask, interval_pairs, options);
         let adjacency = PackedRows::from_pairs(
             count,
             transitions
@@ -308,7 +299,6 @@ impl<'a> MeridianStationGraph<'a> {
                 sampled_centers,
                 transitions,
                 transition_supports,
-                support_intervals,
                 supports_by_station,
                 mixed_supports,
                 adjacency,
@@ -616,7 +606,7 @@ impl<'a> MeridianStationGraph<'a> {
             .iter()
             .filter(|&(&id, orientation)| {
                 orientation.within_sample_span
-                    && self.support_intervals[id].is_some_and(|ids| {
+                    && self.support_interval(id).is_some_and(|ids| {
                         ids.iter().all(|id| stations.binary_search(id).is_ok())
                             && self.adjacency[ids[0]].contains(&ids[1])
                     })
@@ -643,7 +633,7 @@ impl<'a> MeridianStationGraph<'a> {
     fn local_repeated_station_count(&self, core: &[usize]) -> usize {
         let mut pairs = BTreeMap::<[usize; 2], Vec<usize>>::new();
         for &id in core {
-            if let Some(pair) = self.support_intervals[id] {
+            if let Some(pair) = self.support_interval(id) {
                 pairs.entry(pair).or_default().push(id);
             }
         }
@@ -742,6 +732,16 @@ impl<'a> MeridianStationGraph<'a> {
         }
         selected.sort_unstable();
         selected
+    }
+
+    // Membership is already indexed per original vertex. A support
+    // interval is needed only for a connected core, so derive it from
+    // the same exact two-station predicate used at graph construction.
+    fn support_interval(&self, id: usize) -> Option<[usize; 2]> {
+        two_station_ids(
+            self.evidence.planar_supports[id].source_vertices(),
+            &self.station_by_vertex,
+        )
     }
 
     fn support_orientation(&self, id: usize, profile: Profile) -> Option<OrientationEvidence> {
@@ -844,7 +844,8 @@ impl<'a> MeridianStationGraph<'a> {
             }
             orientation = Some(measured.positive);
             if measured.within_sample_span
-                && self.support_intervals[id]
+                && self
+                    .support_interval(id)
                     .is_some_and(|ids| self.adjacency[ids[0]].contains(&ids[1]))
             {
                 cores.insert(id, measured.positive);
@@ -1168,7 +1169,7 @@ fn index_stations(
 }
 
 struct SupportIncidence {
-    intervals: Vec<Option<[usize; 2]>>,
+    pairs: Vec<([usize; 2], usize)>,
     by_station: PackedRows,
     mixed: Vec<usize>,
 }
@@ -1180,7 +1181,7 @@ fn index_supports(
     candidates: Option<&[usize]>,
 ) -> Option<SupportIncidence> {
     let mut reverse = Vec::new();
-    let mut intervals = vec![None; evidence.planar_supports.len()];
+    let mut pairs = Vec::new();
     let mut stations = Vec::new();
     let mut mixed = Vec::new();
     let discovery = candidates.is_some();
@@ -1214,11 +1215,15 @@ fn index_supports(
         {
             mixed.push(id);
         }
-        intervals[id] = pair;
+        if let Some([a, b]) = pair
+            && (!discovery || (sampled[a] && sampled[b]))
+        {
+            pairs.push(([a, b], id));
+        }
     }
     let by_station = PackedRows::from_pairs(sampled.len(), reverse.iter().copied())?;
     Some(SupportIncidence {
-        intervals,
+        pairs,
         by_station,
         mixed,
     })
@@ -1227,20 +1232,11 @@ fn index_supports(
 fn build_transitions(
     evidence: &MeshEvidence,
     sampled: &[bool],
-    supports: &[Option<[usize; 2]>],
+    mut pairs: Vec<([usize; 2], usize)>,
     options: MeridianGraphOptions,
-    discovery_only: bool,
 ) -> (Vec<MeridianTransition>, PackedRows) {
-    // Sorting the flat incidence list preserves the original pair and
-    // support-ID ordering without one B-tree node/vector per interval.
-    let mut pairs = supports
-        .iter()
-        .enumerate()
-        .filter_map(|(id, row)| {
-            let [a, b] = (*row)?;
-            (!discovery_only || (sampled[a] && sampled[b])).then_some(([a, b], id))
-        })
-        .collect::<Vec<_>>();
+    // The incidence pass emits only actual intervals. Sorting preserves
+    // canonical pair/support order without a full-support dense table.
     pairs.sort_unstable();
     let mut transitions = Vec::new();
     let mut membership = PackedRows::with_capacity(pairs.len(), pairs.len());
@@ -1379,14 +1375,21 @@ mod incidence_tests {
                 discovery.then_some(candidates.as_slice()),
             )
             .ok_or("incidence")?;
-            for (id, stations) in dense.iter().enumerate() {
-                let pair = if discovery && !stations.iter().all(|&station| sampled[station]) {
-                    None
-                } else {
-                    stations.iter().copied().collect::<Vec<_>>().try_into().ok()
-                };
-                assert_eq!(incidence.intervals[id], pair);
-            }
+            let expected_pairs = dense
+                .iter()
+                .enumerate()
+                .filter_map(|(id, stations)| {
+                    let pair: [usize; 2] = stations
+                        .iter()
+                        .copied()
+                        .collect::<Vec<_>>()
+                        .try_into()
+                        .ok()?;
+                    (!discovery || pair.iter().all(|&station| sampled[station]))
+                        .then_some((pair, id))
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(incidence.pairs, expected_pairs);
             for (station, &is_sampled) in sampled.iter().enumerate() {
                 let expected = dense
                     .iter()
