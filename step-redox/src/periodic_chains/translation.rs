@@ -10,7 +10,7 @@ use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES as TOL;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use super::PeriodicChainPattern;
 
@@ -23,7 +23,7 @@ pub struct PeriodicRepeatBoundaryProof {
     pub max_residual_mm: f64,
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, PartialEq, Eq)]
 pub(super) struct Bijection {
     pub(super) forward: BTreeMap<u64, u64>,
     reverse: BTreeMap<u64, u64>,
@@ -52,19 +52,68 @@ impl Bijection {
 #[derive(Default, Debug)]
 pub(super) struct Correspondence {
     pub(super) faces: Bijection,
+    loops: Bijection,
     pub(super) edges: Bijection,
     pub(super) vertices: Bijection,
     pub(super) residual: f64,
+    endpoint_residual: f64,
 }
 
 impl Correspondence {
     pub(super) fn extend(&mut self, other: Self) -> Option<()> {
         self.faces.extend(other.faces)?;
+        self.loops.extend(other.loops)?;
         self.edges.extend(other.edges)?;
         self.vertices.extend(other.vertices)?;
         self.residual = self.residual.max(other.residual);
+        self.endpoint_residual = self.endpoint_residual.max(other.endpoint_residual);
         Some(())
     }
+}
+
+impl Correspondence {
+    fn same_topology(&self, other: &Self) -> bool {
+        self.faces == other.faces
+            && self.loops == other.loops
+            && self.edges == other.edges
+            && self.vertices == other.vertices
+    }
+}
+
+/// Prefer a unique numerical endpoint correspondence among physically
+/// admissible geometric matches. The source fit budget is not a vertex
+/// identity radius: a complete tiny face can lie inside that budget.
+/// Never break ties between distinct numerically coincident topologies.
+pub(super) fn unique_correspondence(
+    matches: impl IntoIterator<Item = Correspondence>,
+) -> Option<Correspondence> {
+    let mut precise = None::<Correspondence>;
+    let mut approximate = None::<Correspondence>;
+    let mut precise_ambiguous = false;
+    let mut approximate_ambiguous = false;
+    for candidate in matches {
+        let (slot, ambiguous) = if candidate.endpoint_residual <= TOL.periodic_resize_mm {
+            (&mut precise, &mut precise_ambiguous)
+        } else {
+            (&mut approximate, &mut approximate_ambiguous)
+        };
+        if let Some(previous) = slot {
+            *ambiguous |= !previous.same_topology(&candidate);
+            // Keep the conservative bound if both paths name the same map.
+            previous.residual = previous.residual.max(candidate.residual);
+        } else {
+            *slot = Some(candidate);
+        }
+    }
+    if precise.is_some() {
+        (!precise_ambiguous).then_some(precise).flatten()
+    } else {
+        (!approximate_ambiguous).then_some(approximate).flatten()
+    }
+}
+
+fn endpoint_residual(a: &OrientedEdgeUse, b: &OrientedEdgeUse, delta: [f64; 3]) -> f64 {
+    distance(add(a.start_mm, delta), b.start_mm).max(distance(add(a.end_mm, delta), b.end_mm))
 }
 
 /// A common affine reparameterization of the entire knot vector preserves
@@ -221,8 +270,7 @@ pub(super) fn edge_residual(
     delta: [f64; 3],
     tolerance: f64,
 ) -> Option<f64> {
-    let endpoint =
-        distance(add(a.start_mm, delta), b.start_mm).max(distance(add(a.end_mm, delta), b.end_mm));
+    let endpoint = endpoint_residual(a, b, delta);
     if endpoint > tolerance || (a.start_vertex == a.end_vertex) != (b.start_vertex == b.end_vertex)
     {
         return None;
@@ -422,14 +470,19 @@ fn loop_correspondence(
     if a.outer != b.outer || a.edges.len() != b.edges.len() || a.edges.is_empty() {
         return None;
     }
+    let (a_id, b_id) = (a.bound_id, b.bound_id);
     let a = oriented_loop(a);
     let b = oriented_loop(b);
-    let mut matches = (0..b.len()).filter_map(|offset| {
+    unique_correspondence((0..b.len()).filter_map(|offset| {
         let mut proof = Correspondence::default();
+        proof.loops.insert(a_id, b_id)?;
         for (i, edge) in a.iter().enumerate() {
             let target = &b[(offset + i) % b.len()];
             let residual = edge_residual(edge, target, delta, tolerance)?;
             proof.residual = proof.residual.max(residual);
+            proof.endpoint_residual = proof
+                .endpoint_residual
+                .max(endpoint_residual(edge, target, delta));
             proof.edges.insert(edge.edge_id, target.edge_id)?;
             proof
                 .vertices
@@ -437,18 +490,7 @@ fn loop_correspondence(
             proof.vertices.insert(edge.end_vertex, target.end_vertex)?;
         }
         Some(proof)
-    });
-    let first = matches.next()?;
-    // A geometrically indistinguishable cycle must still name the same
-    // topological correspondence before it may be used for a repeat unit.
-    for alternative in matches {
-        if alternative.edges.forward != first.edges.forward
-            || alternative.vertices.forward != first.vertices.forward
-        {
-            return None;
-        }
-    }
-    Some(first)
+    }))
 }
 
 fn face_correspondence(
@@ -470,15 +512,13 @@ fn face_correspondence(
         residual: carrier_residual(a, b, delta, tolerance)?,
         ..Default::default()
     };
-    let mut used = HashSet::new();
+    proof.faces.insert(a.id, b.id)?;
     for wire in &a.loops {
-        let mut matches = b.loops.iter().enumerate().filter_map(|(i, target)| {
-            Some((i, loop_correspondence(wire, target, delta, tolerance)?))
-        });
-        let (i, candidate) = matches.next()?;
-        if matches.next().is_some() || !used.insert(i) {
-            return None;
-        }
+        let candidate = unique_correspondence(
+            b.loops
+                .iter()
+                .filter_map(|target| loop_correspondence(wire, target, delta, tolerance)),
+        )?;
         proof.extend(candidate)?;
     }
     Some(proof)
@@ -508,15 +548,10 @@ pub(super) fn match_patch(
     let mut proof = Correspondence::default();
     for &id in a {
         let face = source.face(id)?;
-        let mut matches = b.iter().filter_map(|&id| {
-            let other = target.face(id)?;
-            Some((id, face_correspondence(face, other, delta, tolerance)?))
-        });
-        let (target_id, candidate) = matches.next()?;
-        if matches.next().is_some() {
-            return None;
-        }
-        proof.faces.insert(id, target_id)?;
+        let candidate = unique_correspondence(
+            b.iter()
+                .filter_map(|&id| face_correspondence(face, target.face(id)?, delta, tolerance)),
+        )?;
         proof.extend(candidate)?;
     }
     (proof.faces.forward.len() == a.len()).then_some(proof)
@@ -600,6 +635,73 @@ mod tests {
             end_mm: end,
             support,
         }
+    }
+
+    #[test]
+    fn small_loop_identity_is_not_the_source_fit_allowance() -> anyhow::Result<()> {
+        use crate::brep::LineSupport;
+        let points = [
+            [0., 0., 0.],
+            [0.004, 0., 0.],
+            [0.004, 0.003, 0.],
+            [0., 0.003, 0.],
+        ];
+        let edges = (0..4)
+            .map(|i| {
+                let start = points[i];
+                let end = points[(i + 1) % 4];
+                let mut item = edge(
+                    CurveSupport::Line(LineSupport {
+                        origin_mm: start,
+                        direction: normalize(sub(end, start), 0.).expect("nonzero test side"),
+                    }),
+                    start,
+                    end,
+                    true,
+                );
+                item.edge_id = u64::try_from(i).expect("small test index") + 10;
+                item.start_vertex = u64::try_from(i).expect("small test index") + 20;
+                item.end_vertex = u64::try_from((i + 1) % 4).expect("small test index") + 20;
+                item
+            })
+            .collect::<Vec<_>>();
+        let source = FaceLoop {
+            bound_id: 1,
+            loop_id: 2,
+            outer: true,
+            orientation: true,
+            edges,
+        };
+        let mut target = source.clone();
+        let delta = [50., 10., 2.];
+        target.bound_id += 100;
+        for item in &mut target.edges {
+            item.edge_id += 100;
+            item.start_vertex += 100;
+            item.end_vertex += 100;
+            item.start_mm = add(item.start_mm, delta);
+            item.end_mm = add(item.end_mm, delta);
+            if let CurveSupport::Line(line) = &mut item.support {
+                line.origin_mm = add(line.origin_mm, delta);
+            }
+        }
+        target.edges.rotate_left(2);
+        let proof = loop_correspondence(&source, &target, delta, 0.01)
+            .ok_or_else(|| anyhow::anyhow!("tiny loop correspondence refused"))?;
+        assert_eq!(proof.edges.forward.get(&10), Some(&110));
+        assert!(proof.endpoint_residual <= 1e-12);
+        let mut other = proof;
+        other
+            .faces
+            .insert(1, 2)
+            .ok_or_else(|| anyhow::anyhow!("first map"))?;
+        let mut conflicting = Correspondence::default();
+        conflicting
+            .faces
+            .insert(1, 3)
+            .ok_or_else(|| anyhow::anyhow!("second map"))?;
+        assert!(unique_correspondence([other, conflicting]).is_none());
+        Ok(())
     }
 
     #[test]
