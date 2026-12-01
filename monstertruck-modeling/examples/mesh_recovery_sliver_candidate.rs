@@ -52,7 +52,7 @@ fn main() -> Result<()> {
             }),
         };
         let repairs=candidate.repairs().iter().map(|r|json!({
-            "removed_polygon":r.removed_polygon,"subdivided_polygon":r.subdivided_polygon,
+            "round":r.round,"removed_polygon":r.removed_polygon,"subdivided_polygon":r.subdivided_polygon,
             "long_edge":r.long_edge,"inserted_vertex":r.inserted_vertex,"deviation":r.deviation,
         })).collect::<Vec<_>>();
         let mut row = json!({"path":path,"polygon_origins":candidate.polygon_origins(),
