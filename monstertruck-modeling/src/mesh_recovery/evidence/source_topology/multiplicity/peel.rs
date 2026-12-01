@@ -1,20 +1,24 @@
-//! Prove anchored closed shells by necessary joins on exact geometry
-//! classes. Unlike instance-level matching, one forced opposite class can
-//! have many interchangeable copies. Each closed anchored chain is
-//! mandatory in every feasible partition. If the chains consume exactly
-//! the supplied multiplicities, their geometric partition is unique.
+//! Prove closed shells by necessary joins on residual exact geometry
+//! classes. A forced closure is mandatory for every remaining instance
+//! of its anchor class. Exhausted classes cannot participate in another
+//! shell, so removing all certified copies may force further closures.
+//! Accept only when these mandatory chains consume the entire multiset.
 use super::{class_graph::ClassGraph, search::Solution};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 // Bound the total candidate/profile checks even for highly ambiguous input.
 const MAX_WORK: usize = 1 << 22;
 
+type Side = (usize, usize);
+
 struct Closure<'a> {
     graph: &'a ClassGraph,
+    available: &'a [usize],
     chosen: Vec<usize>,
-    used: Vec<[Option<usize>; 2]>,
-    pending: BTreeSet<(usize, usize)>,
-    forbidden: Vec<bool>,
+    used: BTreeSet<Side>,
+    pending: BTreeMap<Side, usize>,
+    forced: BTreeSet<Side>,
+    blocked: BTreeSet<usize>,
 }
 
 enum ClosureResult {
@@ -22,64 +26,94 @@ enum ClosureResult {
     Unresolved,
 }
 
-enum Choice {
-    Forced(usize),
-    Ambiguous,
-    Impossible,
-}
-
 impl<'a> Closure<'a> {
-    fn new(graph: &'a ClassGraph) -> Self {
+    const fn new(graph: &'a ClassGraph, available: &'a [usize]) -> Self {
         Self {
             graph,
+            available,
             chosen: Vec::new(),
-            used: vec![[None, None]; graph.edges.len()],
-            pending: BTreeSet::new(),
-            forbidden: vec![false; graph.instances.len()],
+            used: BTreeSet::new(),
+            pending: BTreeMap::new(),
+            forced: BTreeSet::new(),
+            blocked: BTreeSet::new(),
         }
     }
 
-    fn add(&mut self, class: usize, remaining: &mut usize) -> Option<bool> {
+    fn compatible(&self, class: usize) -> bool {
+        self.available[class] != 0 && !self.blocked.contains(&class)
+    }
+
+    // Every blocked class is removed from the candidate count of each
+    // exposed pending side exactly once. A missing candidate is conclusive
+    // failure of this closure; one remaining class is a necessary join.
+    fn block(&mut self, class: usize, remaining: &mut usize) -> Option<bool> {
+        *remaining = remaining.checked_sub(1)?;
+        if self.available[class] == 0 || !self.blocked.insert(class) {
+            return Some(true);
+        }
         let profile = &self.graph.profiles[class];
-        *remaining = remaining.checked_sub(
-            profile
-                .len()
-                .checked_add(self.graph.excluded[class].len())?,
-        )?;
-        if self.forbidden[class]
-            || profile
-                .iter()
-                .any(|&(edge, side)| self.used[edge][side].is_some())
-        {
-            return Some(false);
-        }
-        self.chosen.push(class);
-        for &other in &self.graph.excluded[class] {
-            self.forbidden[other] = true;
-        }
-        for &(edge, side) in profile {
-            self.used[edge][side] = Some(class);
-            self.pending.remove(&(edge, side));
-            if self.used[edge][1 - side].is_none() {
-                self.pending.insert((edge, 1 - side));
+        *remaining = remaining.checked_sub(profile.len())?;
+        for side in profile {
+            if let Some(count) = self.pending.get_mut(side) {
+                *count = count.checked_sub(1)?;
+                match *count {
+                    0 => return Some(false),
+                    1 => {
+                        self.forced.insert(*side);
+                    }
+                    _ => {}
+                }
             }
         }
         Some(true)
     }
 
-    fn choice(&self, edge: usize, side: usize, remaining: &mut usize) -> Option<Choice> {
-        let mut compatible = None;
-        for &class in &self.graph.edges[edge][side] {
-            let profile = &self.graph.profiles[class];
-            *remaining = remaining.checked_sub(profile.len() + 1)?;
-            if self.forbidden[class] || profile.iter().any(|&(e, s)| self.used[e][s].is_some()) {
-                continue;
-            }
-            if compatible.replace(class).is_some() {
-                return Some(Choice::Ambiguous);
+    fn add(&mut self, class: usize, remaining: &mut usize) -> Option<bool> {
+        if !self.compatible(class) {
+            return Some(false);
+        }
+        let graph = self.graph;
+        let profile = &graph.profiles[class];
+        *remaining = remaining.checked_sub(profile.len())?;
+        self.chosen.push(class);
+        // Remove satisfied sides before invalidating their competitors.
+        for &side in profile {
+            self.used.insert(side);
+            self.pending.remove(&side);
+            self.forced.remove(&side);
+        }
+        // No other fragment on the same oriented edge side can belong to
+        // this shell. Also apply the certified geometric incompatibilities.
+        for &(edge, direction) in profile {
+            for &other in &graph.edges[edge][direction] {
+                if !self.block(other, remaining)? {
+                    return Some(false);
+                }
             }
         }
-        Some(compatible.map_or(Choice::Impossible, Choice::Forced))
+        for &other in &graph.excluded[class] {
+            if !self.block(other, remaining)? {
+                return Some(false);
+            }
+        }
+        // Open new pending sides with exact counts in the residual graph.
+        for &(edge, direction) in profile {
+            let opposite = (edge, 1 - direction);
+            if self.used.contains(&opposite) {
+                continue;
+            }
+            let candidates = &graph.edges[edge][opposite.1];
+            *remaining = remaining.checked_sub(candidates.len())?;
+            let count = candidates.iter().filter(|&&id| self.compatible(id)).count();
+            if count == 0 {
+                return Some(false);
+            }
+            self.pending.insert(opposite, count);
+            if count == 1 {
+                self.forced.insert(opposite);
+            }
+        }
+        Some(true)
     }
 
     fn close(
@@ -93,20 +127,12 @@ impl<'a> Closure<'a> {
         }
         *states += 1;
         while !self.pending.is_empty() {
-            let mut forced = None;
-            for &(edge, side) in &self.pending {
-                match self.choice(edge, side, remaining)? {
-                    Choice::Impossible => return Some(ClosureResult::Unresolved),
-                    Choice::Ambiguous => {}
-                    Choice::Forced(class) => {
-                        forced = Some(class);
-                        break;
-                    }
-                }
-            }
-            let Some(class) = forced else {
+            let Some((edge, direction)) = self.forced.pop_first() else {
                 return Some(ClosureResult::Unresolved);
             };
+            let candidates = &self.graph.edges[edge][direction];
+            *remaining = remaining.checked_sub(candidates.len())?;
+            let class = candidates.iter().copied().find(|&id| self.compatible(id))?;
             if !self.add(class, remaining)? {
                 return Some(ClosureResult::Unresolved);
             }
@@ -138,36 +164,55 @@ fn allocate_instances(graph: &ClassGraph, shells: &[Vec<usize>]) -> Option<Vec<u
 pub(super) fn solve(graph: &ClassGraph) -> Option<Solution> {
     let mut remaining = MAX_WORK;
     let mut states = 0;
-    let mut consumed = vec![0; graph.instances.len()];
+    let mut available = graph.instances.iter().map(Vec::len).collect::<Vec<_>>();
     let mut shells = Vec::new();
-    for anchor in graph.anchors() {
-        if consumed[anchor] != 0 {
-            continue;
+    let mut active = (0..available.len()).collect::<Vec<_>>();
+    loop {
+        active.retain(|&id| available[id] != 0);
+        if active.is_empty() {
+            return Some(Solution {
+                roots: allocate_instances(graph, &shells)?,
+                states,
+            });
         }
-        let ClosureResult::Closed(shell) =
-            Closure::new(graph).close(anchor, &mut remaining, &mut states)?
-        else {
-            continue;
-        };
-        for &class in &shell {
-            consumed[class] += 1;
-            if consumed[class] > graph.instances[class].len() {
+        // Low multiplicity anchors first. Larger connected fragments
+        // supply more edge constraints, independent of input order.
+        active.sort_unstable_by_key(|&id| {
+            (
+                available[id],
+                std::cmp::Reverse(graph.profiles[id].len()),
+                id,
+            )
+        });
+        let mut progress = false;
+        for &anchor in &active {
+            let copies = available[anchor];
+            if copies == 0 {
+                continue;
+            }
+            remaining = remaining.checked_sub(1)?;
+            let ClosureResult::Closed(shell) =
+                Closure::new(graph, &available).close(anchor, &mut remaining, &mut states)?
+            else {
+                continue;
+            };
+            // Every copy of the anchor has exactly this possible closed
+            // chain. The class's exposed profile rules out two copies
+            // in one shell, so this many instances are necessary.
+            if shell.iter().any(|&class| available[class] < copies) {
                 return None;
             }
+            remaining = remaining.checked_sub(shell.len().checked_mul(copies)?)?;
+            for &class in &shell {
+                available[class] -= copies;
+            }
+            shells.extend(std::iter::repeat_n(shell, copies));
+            progress = true;
         }
-        shells.push(shell);
+        if !progress {
+            return None;
+        }
     }
-    if consumed
-        .iter()
-        .zip(&graph.instances)
-        .any(|(&n, ids)| n != ids.len())
-    {
-        return None;
-    }
-    Some(Solution {
-        roots: allocate_instances(graph, &shells)?,
-        states,
-    })
 }
 
 #[cfg(test)]
@@ -222,15 +267,37 @@ mod tests {
     }
 
     #[test]
-    fn forced_closure_never_invents_anchors_or_copies() {
+    fn residual_peeling_forces_repeated_chains_after_an_exhausted_class() {
+        // Both repeated forward classes can initially join either repeated
+        // reverse class except that A cannot join D. All copies of A/C
+        // must be consumed, after which B can only close with D.
+        let classes = [0, 0, 1, 1, 1, 2, 2, 3, 3, 3];
+        let constraints = [Constraint {
+            forward: vec![0, 1, 2, 3, 4],
+            reverse: vec![5, 6, 7, 8, 9],
+        }];
+        let graph = ClassGraph::new(&constraints, &classes, &[[0, 3]]).expect("valid class graph");
+        let result = solve(&graph).expect("mandatory repeated shells");
+        assert_eq!(result.roots, [0, 1, 2, 3, 4, 0, 1, 2, 3, 4]);
+        let impossible = ClassGraph::new(&constraints, &[0, 0, 0, 1, 1, 2, 2, 3, 3, 3], &[[0, 3]])
+            .expect("valid class graph");
+        assert!(solve(&impossible).is_none());
+    }
+
+    #[test]
+    fn forced_closure_rejects_ambiguous_chains_and_preserves_uniform_copies() {
         let constraint = Constraint {
             forward: vec![0, 1],
             reverse: vec![2, 3],
         };
-        for classes in [[0, 0, 1, 1], [0, 1, 2, 3]] {
-            let graph = ClassGraph::new(std::slice::from_ref(&constraint), &classes, &[])
-                .expect("valid class graph");
-            assert!(solve(&graph).is_none());
-        }
+        let uniform = ClassGraph::new(std::slice::from_ref(&constraint), &[0, 0, 1, 1], &[])
+            .expect("valid class graph");
+        assert_eq!(
+            solve(&uniform).expect("two mandatory copies").roots,
+            [0, 1, 0, 1]
+        );
+        let ambiguous =
+            ClassGraph::new(&[constraint], &[0, 1, 2, 3], &[]).expect("valid class graph");
+        assert!(solve(&ambiguous).is_none());
     }
 }
