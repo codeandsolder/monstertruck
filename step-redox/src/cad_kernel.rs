@@ -594,7 +594,7 @@ pub mod monstertruck {
 
     impl EvaluatedShape {
         /// Borrow the evaluated native solid for in-memory geometry consumers.
-        #[must_use]
+        #[must_use = "The evaluated solid is used for geometric inspection."]
         pub const fn solid(&self) -> &Solid { &self.solid }
     }
 

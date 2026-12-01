@@ -38,7 +38,7 @@ function invalidate() {
     if(canvas.width!==w) canvas.width=w;
     if(canvas.height!==h) canvas.height=h;
     try {
-      renderer.render(w,h,camera.yaw,camera.pitch,camera.zoom,camera.x,camera.y,wireframe,active);
+      renderer.render(w,h,new Float32Array([camera.yaw,camera.pitch,camera.zoom,camera.x,camera.y]),wireframe,active);
       if(drawFailed) { $("viewportError").hidden=true; drawFailed=false; }
     } catch(error) { drawFailed=true;gpuError(error); }
   });
@@ -92,7 +92,7 @@ canvas.addEventListener("pointerup",e=>{
   if(!drag||drag.id!==e.pointerId)return;
   const click=!drag.pan && Math.hypot(e.clientX-drag.startX,e.clientY-drag.startY)<4;
   drag=null;canvas.classList.remove("dragging");
-  if(click&&renderer){const p=panelPosition(e);const group=renderer.pick(p.panel,p.aspect,p.px,p.py,camera.yaw,camera.pitch,camera.zoom,camera.x,camera.y);if(group)pickGroup(p.panel,group);else clearSelection();}
+  if(click&&renderer){const p=panelPosition(e);const group=renderer.pick(p.panel,p.aspect,p.px,p.py,new Float32Array([camera.yaw,camera.pitch,camera.zoom,camera.x,camera.y]));if(group)pickGroup(p.panel,group);else clearSelection();}
 });
 canvas.addEventListener("pointercancel",()=>{drag=null;canvas.classList.remove("dragging");});
 canvas.addEventListener("contextmenu",e=>e.preventDefault());
