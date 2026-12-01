@@ -8,7 +8,7 @@ use crate::step_graph::build_index;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 #[cfg(test)]
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
-use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::EntityInstance;
@@ -135,7 +135,7 @@ pub(crate) fn detect_periodic_chains_with_index(
     let mut out = brep::manifold_solid_ids(entities)
         .into_iter()
         .filter_map(|id| {
-            let space = StepModelSpace::new(units.scale_mm(id).ok()?)?;
+            let space = units.model_space(id).ok()?;
             let tolerance = monstertruck_core::tolerance::native_step_recovery_mm(
                 units.declared_uncertainties_mm().get(&id).copied(),
             );

@@ -353,9 +353,7 @@ pub(crate) fn physical_boundary_diagnostic(
     units: &monstertruck_io::step::load::units::SourceLengthUnits,
     tolerance_mm: f64,
 ) -> AnalyticBoundaryDiagnostic {
-    match units.scale_mm(solid_id).and_then(|scale| {
-        StepModelSpace::new(scale).ok_or_else(|| "invalid source length conversion".into())
-    }) {
+    match units.model_space(solid_id) {
         Ok(space) => {
             analytic_boundary_diagnostic_at_accuracy(solid_id, entities, index, tolerance_mm, space)
         }

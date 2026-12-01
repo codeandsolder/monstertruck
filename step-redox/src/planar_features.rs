@@ -61,7 +61,7 @@ struct ShellMetric {
 impl ShellMetric {
     fn resolve(units: &SourceLengthUnits, container: u64) -> Option<Self> {
         Some(Self {
-            space: StepModelSpace::new(units.scale_mm(container).ok()?)?,
+            space: units.model_space(container).ok()?,
             tolerance_mm: crate::source_accuracy::recovery_tolerance_for_units(units, container),
         })
     }

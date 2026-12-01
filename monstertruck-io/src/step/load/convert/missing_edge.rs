@@ -343,10 +343,9 @@ impl Table {
             let Ok(step_surface) = face.face_geometry.clone().into_owned(self) else {
                 continue;
             };
-            let Ok(surface) = Surface::try_from(&step_surface) else {
+            let Ok(surface) = step_surface.to_surface(space) else {
                 continue;
             };
-            let surface = space.geometry(surface);
             let face_sense = orientation == face.same_sense;
 
             for (_, bound) in face.bounds_holder(self) {

@@ -8,7 +8,7 @@ use super::{
     CurveAnyHolder, Deserialize, Holder, Invertible, KERNEL_EPSILON, Matrix3, Matrix4, Name, PI,
     PcurveOrSurface, PlaceHolder, Point2, Point3, PreferredSurfaceCurveRepresentation, Processor,
     Result, SearchNearestParameter, Serialize, SquareMatrix, StepConvertingError, StepModelSpace,
-    Surface, SurfaceAny, SurfaceAnyHolder, SurfaceCurve, SurfaceCurveEntityKind, Table, Tolerance,
+    SurfaceAny, SurfaceAnyHolder, SurfaceCurve, SurfaceCurveEntityKind, Table, Tolerance,
     Transform, Transformed, TrimmedCurve, UnitCircle, UnitHyperbola, UnitParabola, geom,
     step_geometry,
 };
@@ -270,11 +270,8 @@ impl EdgeCurve {
             let associated_surface =
                 |entry: &PcurveOrSurface| -> Result<step_geometry::Surface, StepConvertingError> {
                     match entry {
-                        PcurveOrSurface::Pcurve(x) => Surface::try_from(&x.basis_surface)
-                            .map(|surface| space.geometry(surface)),
-                        PcurveOrSurface::Surface(x) => {
-                            Surface::try_from(x.as_ref()).map(|surface| space.geometry(surface))
-                        }
+                        PcurveOrSurface::Pcurve(x) => x.basis_surface.to_surface(space),
+                        PcurveOrSurface::Surface(x) => x.to_surface(space),
                     }
                 };
             let associated_geometry = c
@@ -282,14 +279,10 @@ impl EdgeCurve {
                 .iter()
                 .map(|entry| match entry {
                     PcurveOrSurface::Pcurve(curve) => curve
-                        .as_ref()
-                        .try_into()
-                        .map(|curve: step_geometry::StepParameterCurve| space.geometry(curve))
+                        .to_parameter_curve(space)
                         .map(step_geometry::SurfaceCurveAssociatedGeometry::ParameterCurve),
                     PcurveOrSurface::Surface(surface) => surface
-                        .as_ref()
-                        .try_into()
-                        .map(|surface: Surface| space.geometry(surface))
+                        .to_surface(space)
                         .map(Box::new)
                         .map(step_geometry::SurfaceCurveAssociatedGeometry::Surface),
                 })
@@ -360,7 +353,7 @@ impl EdgeCurve {
                 Self::parse_conic_3d(curve.as_ref(), start_point, end_point, space)?
             }
             CurveAny::Pcurve(c) => {
-                let surface = space.geometry(Surface::try_from(&c.basis_surface)?);
+                let surface = c.basis_surface.to_surface(space)?;
                 let start_uv = surface
                     .search_nearest_parameter(start_point, None, 100)
                     .ok_or_else(|| "the point is not on surface".to_string())?;

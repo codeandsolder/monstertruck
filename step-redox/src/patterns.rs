@@ -644,8 +644,7 @@ fn detect_implicit_identity_site(
         .copied()
         .filter(|item| *item != mapping_origin);
     let first = direct_items.next()?;
-    let scale = units.scale_mm(first).ok()?;
-    let space = StepModelSpace::new(scale)?;
+    let space = units.model_space(first).ok()?;
     if norm(space.position(map_origin)?)
         > tolerance_mm.max(DEFAULT_STEP_RECOVERY_TOLERANCES.pattern_quantization_floor)
     {
@@ -655,8 +654,8 @@ fn detect_implicit_identity_site(
         && direct_items.all(|item| {
             parent_items.contains(&item)
                 && units
-                    .scale_mm(item)
-                    .is_ok_and(|s| s.total_cmp(&scale).is_eq())
+                    .model_space(item)
+                    .is_ok_and(|item_space| item_space == space)
         }))
     .then_some(site)
 }

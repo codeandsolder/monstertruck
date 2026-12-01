@@ -12,7 +12,7 @@ use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use anyhow::{Context, Result, ensure};
 pub use body::prove_body_resize;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES as TOL;
-use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
 use step_p21::ast::EntityInstance;
@@ -32,7 +32,7 @@ pub struct PeriodicResizeBoundaryProof {
 pub fn read_solid(entities: &[EntityInstance], id: u64) -> Result<ReducedSolid> {
     let index = crate::step_graph::build_index(entities);
     let units = SourceLengthUnits::new(entities, &index);
-    let space = StepModelSpace::new(units.scale_mm(id)?).context("invalid source model space")?;
+    let space = units.model_space(id)?;
     let tolerance = monstertruck_core::tolerance::native_step_recovery_mm(
         units.declared_uncertainties_mm().get(&id).copied(),
     );

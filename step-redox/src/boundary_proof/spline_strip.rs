@@ -1633,7 +1633,7 @@ mod tests {
         let entities = &exchange.data[0].entities;
         let index = crate::step_graph::build_index(entities);
         let units = SourceLengthUnits::new(entities, &index);
-        let space = StepModelSpace::new(units.scale_mm(7849)?).context("physical source units")?;
+        let space = units.model_space(7849)?;
         let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, 7849);
         let faces = brep::solid_face_ids(7849, entities, &index).context("source shell")?;
         let mut authored = 0;

@@ -4,7 +4,7 @@ use crate::math3::{add, dot, scale};
 use crate::periodic_bodies::PeriodicBodyPattern;
 use crate::step_graph::entity_ref_value;
 use anyhow::{Result, anyhow, bail};
-use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::EntityInstance;
@@ -71,8 +71,7 @@ impl<'a> BodyResizeContext<'a> {
         let solid = body.solid_id;
         let index = crate::step_graph::build_index(entities);
         let units = SourceLengthUnits::new(entities, &index);
-        let space = StepModelSpace::new(units.scale_mm(solid)?)
-            .ok_or_else(|| anyhow!("invalid periodic body length conversion"))?;
+        let space = units.model_space(solid)?;
         let tolerance = monstertruck_core::tolerance::native_step_recovery_mm(
             units.declared_uncertainties_mm().get(&solid).copied(),
         );
