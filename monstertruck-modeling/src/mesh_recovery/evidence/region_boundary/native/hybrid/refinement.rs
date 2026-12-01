@@ -10,8 +10,8 @@ use super::{
 };
 use crate::mesh_recovery::{
     MeshEvidence, NativeTrimOptions, RecoveredAnalyticMesh, RegionBoundaryEdge,
-    RegionBoundaryError, RegionBoundaryIndex, RegionPatchOptions, SharedTrimGraph,
-    SharedTrimOptions, SurfaceCarrier, SurfaceRegionPartition,
+    RegionBoundaryError, RegionBoundaryGap, RegionBoundaryIndex, RegionPatchOptions,
+    SharedTrimGraph, SharedTrimOptions, SurfaceCarrier, SurfaceRegionPartition,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -106,6 +106,39 @@ fn carrier_distance_witness(
     let margin =
         super::junction_roundoff(a, &[carrier]).max(super::junction_roundoff(b, &[carrier])) * 8.0;
     (normalized.is_finite() && margin.is_finite()).then_some((normalized - margin).max(0.0))
+}
+
+// A closed source fan with multiple selected sectors becomes one sector
+// when all but one of its bounded exterior gaps are included. Keep every
+// distinct choice, including the complete fan, for independent validation.
+// A missing bounded gap is not evidence that an arbitrary support can fix it.
+pub(super) fn patch_gap_choices(
+    vertices: &[usize],
+    gaps: &[RegionBoundaryGap],
+) -> Vec<Vec<Vec<usize>>> {
+    vertices
+        .iter()
+        .map(|&vertex| {
+            let fans = gaps
+                .iter()
+                .filter(|gap| gap.vertex == vertex)
+                .collect::<Vec<_>>();
+            let mut alternatives = (0..=fans.len())
+                .filter_map(|outside| {
+                    let supports = fans
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, _)| *index != outside)
+                        .flat_map(|(_, fan)| fan.added_support_indices.iter().copied())
+                        .collect::<BTreeSet<_>>();
+                    (!supports.is_empty()).then(|| supports.into_iter().collect::<Vec<_>>())
+                })
+                .collect::<Vec<_>>();
+            alternatives.sort_unstable();
+            alternatives.dedup();
+            alternatives
+        })
+        .collect()
 }
 
 // Independent vertex and chord budgets induce necessary local release
@@ -366,6 +399,10 @@ impl<'a> ReleaseContext<'a> {
                 .iter()
                 .map(|&id| self.junction_choices(id, selected))
                 .collect(),
+            HybridRecoveryError::PinchedPatchBoundary { gap_choices, .. } => gap_choices.to_vec(),
+            HybridRecoveryError::PatchVertexOwnership(vertex) => {
+                vec![self.junction_choices(*vertex, selected)]
+            }
             HybridRecoveryError::RevolutionCrossings(crossings) => crossings
                 .iter()
                 .map(|crossing| {
@@ -904,6 +941,29 @@ mod tests {
             },
             max_added_polygons: limit,
         }
+    }
+
+    #[test]
+    fn patch_gap_choices_preserve_complete_source_fans() {
+        let gap = |vertex, supports: Vec<usize>| RegionBoundaryGap {
+            vertex,
+            source_polygons: Vec::new(),
+            added_support_indices: supports,
+        };
+        let gaps = [
+            gap(1, vec![2, 3]),
+            gap(1, vec![4]),
+            gap(1, vec![5]),
+            gap(7, vec![8]),
+        ];
+        assert_eq!(
+            patch_gap_choices(&[1, 7, 9], &gaps),
+            vec![
+                vec![vec![2, 3, 4], vec![2, 3, 4, 5], vec![2, 3, 5], vec![4, 5]],
+                vec![vec![8]],
+                Vec::new(),
+            ]
+        );
     }
 
     #[test]
