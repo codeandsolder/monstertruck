@@ -2,6 +2,7 @@
 //! The edit graph's clone maps, weld maps and source-face identities are not
 //! trusted here. Recover the output correspondences from bounded geometry.
 use super::PeriodicChainPattern;
+mod body;
 use super::translation::{
     Bijection, Correspondence, carrier_residual, edge_residual, match_patch, oriented_loop,
 };
@@ -9,6 +10,7 @@ use crate::brep::{CurveSupport, OrientedEdgeUse, SurfaceSupport};
 use crate::math3::{add, cross, distance, dot, mul, norm, sub};
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use anyhow::{Context, Result, ensure};
+pub use body::prove_body_resize;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES as TOL;
 use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
 use serde::Serialize;
@@ -99,13 +101,17 @@ impl ResizeProofContext<'_> {
             .with_context(|| {
                 format!("translated patch correspondence failed at step {step}, source faces {a:?}")
             })?;
+        self.admit_group(proof, step)
+    }
+
+    fn admit_group(&mut self, proof: Correspondence, step: isize) -> Result<()> {
+        self.report.placed_faces += proof.faces.forward.len();
         for &face in proof.faces.forward.values() {
             ensure!(
                 self.target_faces.insert(face),
                 "duplicate output face correspondence"
             );
         }
-        self.report.placed_faces += b.len();
         self.report.max_residual_mm = self.report.max_residual_mm.max(proof.residual);
         self.placements
             .insert(step, proof)
@@ -136,12 +142,13 @@ impl ResizeProofContext<'_> {
         &self,
         face: &ReducedFace,
         stretch_edges: &HashSet<u64>,
+        stretch: impl Fn(OrientedEdgeUse, bool) -> Option<Vec<ExpectedEdge>>,
     ) -> Option<Vec<ExpectedEdge>> {
         let mut expected = Vec::new();
         for wire in &face.loops {
             for edge in oriented_loop(wire) {
                 if stretch_edges.contains(&edge.edge_id) {
-                    expected.push(self.stretched_edge(edge, wire.outer)?);
+                    expected.extend(stretch(edge, wire.outer)?);
                 } else {
                     for (&step, proof) in &self.placements.by_step {
                         let Some(&target_id) = proof.edges.forward.get(&edge.edge_id) else {
@@ -254,7 +261,13 @@ impl ResizeProofContext<'_> {
         (used.len() == expected.len() && residual <= self.tolerance).then_some((residual, topology))
     }
 
-    fn match_spanning(&mut self, a: &[u64], b: &[u64], total_shift: [f64; 3]) -> Result<()> {
+    fn match_spanning(
+        &mut self,
+        a: &[u64],
+        b: &[u64],
+        total_shift: [f64; 3],
+        expected_edges: impl Fn(&Self, &ReducedFace, &HashSet<u64>) -> Option<Vec<ExpectedEdge>>,
+    ) -> Result<()> {
         ensure!(a.len() == b.len(), "spanning face count differs");
         let mut counts = BTreeMap::<u64, usize>::new();
         for &id in a {
@@ -274,8 +287,7 @@ impl ResizeProofContext<'_> {
         let mut shared_topology = Correspondence::default();
         for &id in a {
             let source = self.source.face(id).context("missing source span")?;
-            let expected = self
-                .expected_edges(source, &stretch_edges)
+            let expected = expected_edges(self, source, &stretch_edges)
                 .with_context(|| format!("cannot derive spanning face #{id} trim"))?;
             let mut candidates = b.iter().filter_map(|&id| {
                 let target = self.target.face(id)?;
@@ -328,36 +340,26 @@ pub(crate) fn has_oriented_boundary(solid: &ReducedSolid) -> bool {
     })
 }
 
-pub fn prove_resize(
-    source: &ReducedSolid,
-    target: &ReducedSolid,
-    a: &PeriodicChainPattern,
-    b: &PeriodicChainPattern,
-) -> Result<PeriodicResizeBoundaryProof> {
-    let tolerance = source.recovery_tolerance_mm();
-    ensure!(
-        distance(a.axis, b.axis) <= TOL.solid_direction,
-        "chain axis changed"
-    );
-    ensure!(
-        (a.pitch_mm - b.pitch_mm).abs() <= TOL.periodic_resize_mm,
-        "chain pitch changed"
-    );
+fn proof_context<'a>(
+    source: &'a ReducedSolid,
+    target: &'a ReducedSolid,
+    axis: [f64; 3],
+    pitch: f64,
+) -> Result<ResizeProofContext<'a>> {
     ensure!(
         source.validate_closed_topology().is_some() && target.validate_closed_topology().is_some(),
-        "open or disconnected chain boundary"
+        "open or disconnected count-edited boundary"
     );
     ensure!(
         has_oriented_boundary(source) && has_oriented_boundary(target),
-        "periodic chain has inconsistent directed shell incidence"
+        "count-edited solid has inconsistent directed shell incidence"
     );
-    ensure!(a.sites >= 6 && b.sites >= 6, "insufficient periodic sites");
-    let mut context = ResizeProofContext {
+    Ok(ResizeProofContext {
         source,
         target,
-        axis: a.axis,
-        pitch: a.pitch_mm,
-        tolerance,
+        axis,
+        pitch,
+        tolerance: source.recovery_tolerance_mm(),
         placements: Placements::default(),
         report: PeriodicResizeBoundaryProof {
             placed_faces: 0,
@@ -366,7 +368,35 @@ pub fn prove_resize(
             max_residual_mm: 0.,
         },
         target_faces: HashSet::new(),
-    };
+    })
+}
+
+impl ResizeProofContext<'_> {
+    fn finish(self) -> Result<PeriodicResizeBoundaryProof> {
+        ensure!(
+            self.target_faces.len() == self.target.faces().count(),
+            "output boundary was not fully accounted for"
+        );
+        Ok(self.report)
+    }
+}
+
+pub fn prove_resize(
+    source: &ReducedSolid,
+    target: &ReducedSolid,
+    a: &PeriodicChainPattern,
+    b: &PeriodicChainPattern,
+) -> Result<PeriodicResizeBoundaryProof> {
+    ensure!(
+        distance(a.axis, b.axis) <= TOL.solid_direction,
+        "chain axis changed"
+    );
+    ensure!(
+        (a.pitch_mm - b.pitch_mm).abs() <= TOL.periodic_resize_mm,
+        "chain pitch changed"
+    );
+    ensure!(a.sites >= 6 && b.sites >= 6, "insufficient periodic sites");
+    let mut context = proof_context(source, target, a.axis, a.pitch_mm)?;
     let steps = b.sites.cast_signed() - a.sites.cast_signed();
     context.match_groups(&a.site_face_ids, &b.site_face_ids)?;
     context.match_groups(&a.gap_face_ids, &b.gap_face_ids)?;
@@ -379,10 +409,15 @@ pub fn prove_resize(
     let shift = context
         .signed_delta(steps)
         .context("unrepresentable count shift")?;
-    context.match_spanning(&a.stretch_face_ids, &b.stretch_face_ids, shift)?;
-    ensure!(
-        context.target_faces.len() == target.faces().count(),
-        "output boundary was not fully accounted for"
-    );
-    Ok(context.report)
+    context.match_spanning(
+        &a.stretch_face_ids,
+        &b.stretch_face_ids,
+        shift,
+        |context, face, edges| {
+            context.expected_edges(face, edges, |edge, outer| {
+                Some(vec![context.stretched_edge(edge, outer)?])
+            })
+        },
+    )?;
+    context.finish()
 }

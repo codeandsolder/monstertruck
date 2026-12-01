@@ -138,12 +138,12 @@ fn list_params(record: &Record) -> Option<&[Parameter]> {
 
 /// Continuous point correspondence within the numerical weld allowance.
 /// The sorted coordinate is only a spatial index, not an identity key.
-struct VertexLookup {
+pub(crate) struct VertexLookup {
     vertices: Vec<([f64; 3], u64)>,
 }
 
 impl VertexLookup {
-    fn new(mut vertices: Vec<([f64; 3], u64)>) -> Self {
+    pub(crate) fn new(mut vertices: Vec<([f64; 3], u64)>) -> Self {
         vertices.sort_unstable_by(|a, b| a.0[0].total_cmp(&b.0[0]).then_with(|| a.1.cmp(&b.1)));
         Self { vertices }
     }
@@ -169,7 +169,7 @@ impl VertexLookup {
         Ok(Self::new(vertices))
     }
 
-    fn find(&self, point: [f64; 3]) -> Result<u64> {
+    pub(crate) fn find(&self, point: [f64; 3]) -> Result<u64> {
         let start = self
             .vertices
             .partition_point(|entry| entry.0[0] < point[0] - COORD_TOL_MM);

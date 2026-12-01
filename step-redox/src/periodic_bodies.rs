@@ -533,6 +533,14 @@ mod tests {
             .iter()
             .find(|b| b.sites == 36)
             .ok_or_else(|| anyhow::anyhow!("edited housing missing"))?;
+        assert_eq!(result.resize.body_resizes.len(), 2);
+        for stage in &result.resize.body_resizes {
+            let proof = &stage.boundary_proof;
+            assert_eq!(proof.spanning_faces, 8);
+            assert_eq!(proof.placed_faces, 226 + 24 * stage.new_sites);
+            assert!(proof.spanning_edge_uses > 0);
+            assert!(proof.max_residual_mm <= 1e-8, "{proof:?}");
+        }
         assert_eq!(body.faces_per_site, 24);
         assert_eq!(body.repeat_faces, 864);
         let exchange =
