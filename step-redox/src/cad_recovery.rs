@@ -11,6 +11,7 @@ use anyhow::{Result, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use monstertruck_io::step::load::ParsedStepSource;
 use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::HashMap;
 use step_p21::ast::EntityInstance;
@@ -378,10 +379,15 @@ pub(crate) fn rebuilt_kernel_boundary_matches_source<K: CadKernel>(
     source_solid_id: u64,
     source_entities: &[step_p21::ast::EntityInstance],
 ) -> Result<bool> {
-    let source = crate::boundary_proof::analytic_boundary_diagnostic(
+    let index = build_index(source_entities);
+    let units = SourceLengthUnits::new(source_entities, &index);
+    let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, source_solid_id);
+    let source = crate::boundary_proof::physical_boundary_diagnostic(
         source_solid_id,
         source_entities,
-        &build_index(source_entities),
+        &index,
+        &units,
+        tolerance,
     );
     rebuilt_kernel_boundary_matches_diagnostic(kernel, evaluated, &source)
 }
@@ -397,12 +403,14 @@ fn rebuilt_kernel_boundary_matches_diagnostic<K: CadKernel>(
     let Some((id, entities)) = evaluated_step_solid(kernel, evaluated)? else {
         return Ok(false);
     };
-    let diagnostic = crate::boundary_proof::analytic_boundary_diagnostic_at_accuracy(
+    let index = build_index(&entities);
+    let units = SourceLengthUnits::new(&entities, &index);
+    let diagnostic = crate::boundary_proof::physical_boundary_diagnostic(
         id,
         &entities,
-        &build_index(&entities),
+        &index,
+        &units,
         source.recovery_tolerance_mm,
-        monstertruck_io::step::load::StepModelSpace::AUTHORED,
     );
     Ok(crate::boundary_proof::compare_diagnostics(
         source,
@@ -483,19 +491,36 @@ pub(crate) struct SourceRecovery<'a, K: CadKernel> {
     boundary: crate::boundary_proof::AnalyticBoundaryDiagnostic,
     strip_face_sense_repairs: Vec<crate::boundary_proof::StripFaceSenseRepair>,
     boundary_vertices: Vec<[f64; 3]>,
+    reduced: std::cell::OnceCell<Option<crate::reduced_brep::ReducedSolid>>,
     acceptance: Option<&'a CandidateAcceptance<'a, K>>,
     mode: ReplayMode,
 }
 
 impl<'a, K: CadKernel> SourceRecovery<'a, K> {
-    pub(crate) fn new(
+    /// Constructive recovery returns physical millimetre CAD, independent of
+    /// the STEP representation unit. Resolve the same budget and model space
+    /// for the proof and every subsequent typed proposal.
+    pub(crate) fn from_physical(
         solid_id: u64,
         entities: &'a [EntityInstance],
         index: &'a HashMap<u64, usize>,
         kernel: &'a K,
     ) -> Option<Self> {
-        let boundary =
-            crate::boundary_proof::analytic_boundary_diagnostic(solid_id, entities, index);
+        let units = SourceLengthUnits::new(entities, index);
+        Self::from_units(solid_id, entities, index, kernel, &units)
+    }
+
+    pub(crate) fn from_units(
+        solid_id: u64,
+        entities: &'a [EntityInstance],
+        index: &'a HashMap<u64, usize>,
+        kernel: &'a K,
+        units: &SourceLengthUnits,
+    ) -> Option<Self> {
+        let tolerance = crate::source_accuracy::recovery_tolerance_for_units(units, solid_id);
+        let boundary = crate::boundary_proof::physical_boundary_diagnostic(
+            solid_id, entities, index, units, tolerance,
+        );
         Self::from_evidence(solid_id, entities, index, kernel, boundary, Vec::new())
     }
 
@@ -506,12 +531,20 @@ impl<'a, K: CadKernel> SourceRecovery<'a, K> {
         entities: &'a [EntityInstance],
         index: &'a HashMap<u64, usize>,
         kernel: &'a K,
+        tolerance_mm: f64,
+        space: StepModelSpace,
     ) -> Option<Self> {
         let crate::boundary_proof::ReconciledStripBoundary {
             diagnostic,
             repairs,
             ..
-        } = crate::boundary_proof::reconcile_strip_face_senses(solid_id, entities, index)?;
+        } = crate::boundary_proof::reconcile_strip_face_senses(
+            solid_id,
+            entities,
+            index,
+            tolerance_mm,
+            space,
+        )?;
         Self::from_evidence(solid_id, entities, index, kernel, diagnostic, repairs)
     }
 
@@ -532,20 +565,26 @@ impl<'a, K: CadKernel> SourceRecovery<'a, K> {
             boundary,
             strip_face_sense_repairs,
             boundary_vertices,
+            reduced: std::cell::OnceCell::new(),
             acceptance: None,
             mode: ReplayMode::General,
         })
     }
 
-    /// Reuse the already resolved source recovery allowance for geometric proposals.
-    fn reduced_solid(&self) -> Option<crate::reduced_brep::ReducedSolid> {
-        crate::reduced_brep::ReducedSolid::from_step(
-            self.solid_id,
-            self.entities,
-            self.index,
-            StepModelSpace::AUTHORED,
-            self.boundary.recovery_tolerance_mm,
-        )
+    /// Material proposals share the same immutable analytic B-rep, in the
+    /// model space and accuracy already established by the boundary proof.
+    fn reduced_solid(&self) -> Option<&crate::reduced_brep::ReducedSolid> {
+        self.reduced
+            .get_or_init(|| {
+                crate::reduced_brep::ReducedSolid::from_step(
+                    self.solid_id,
+                    self.entities,
+                    self.index,
+                    self.boundary.model_space()?,
+                    self.boundary.recovery_tolerance_mm,
+                )
+            })
+            .as_ref()
     }
 
     /// A peeled host must also support the remaining forward operations.
@@ -635,11 +674,13 @@ pub fn recover_proven_extrusion_core_union_fragment<K: CadKernel>(
     };
     let entities = &section.entities;
     let index = build_index(entities);
-    let Some(source) = SourceRecovery::new(solid_id, entities, &index, kernel) else {
+    let Some(source) = SourceRecovery::from_physical(solid_id, entities, &index, kernel) else {
         return Ok(None);
     };
-    let discovered =
-        crate::solid_extrusions::discover_extrusion_core_candidates(solid_id, entities, &index);
+    let Some(reduced) = source.reduced_solid() else {
+        return Ok(None);
+    };
+    let discovered = crate::solid_extrusions::discover_extrusion_core_candidates(reduced);
     let Some(cores) = canonical_pairs
         .iter()
         .map(|pair| {
@@ -676,15 +717,11 @@ struct CoreUnionEvidence<'a, 's, K: CadKernel> {
 impl<'a, 's, K: CadKernel> CoreUnionEvidence<'a, 's, K> {
     fn new(source: &'a SourceRecovery<'s, K>) -> Option<Self> {
         let SourceRecovery {
-            solid_id,
-            entities,
-            index,
-            ..
+            entities, index, ..
         } = *source;
-        let face_ids = crate::brep::solid_face_ids(solid_id, entities, index)?;
-        let extensions = source.reduced_solid().map_or_else(Vec::new, |solid| {
-            crate::solid_lofts::detect_ruled_end_extensions(&solid)
-        });
+        let reduced = source.reduced_solid()?;
+        let face_ids = reduced.faces().map(|face| face.id).collect::<Vec<_>>();
+        let extensions = crate::solid_lofts::detect_ruled_end_extensions(reduced);
         let requires_polynomial_carrier =
             source.boundary.signature.as_ref().is_some_and(|signature| {
                 signature.supports.iter().any(|key| {
@@ -698,6 +735,7 @@ impl<'a, 's, K: CadKernel> CoreUnionEvidence<'a, 's, K> {
                 entities,
                 index,
                 source.boundary.recovery_tolerance_mm,
+                source.boundary.model_space()?,
             );
         Some(Self {
             source,
@@ -813,23 +851,15 @@ fn recover_auto_proven_partial_cap_ruled_ends_fragment<K: CadKernel>(
     source: &SourceRecovery<'_, K>,
     ceiling: Option<u64>,
 ) -> Result<Option<CadFragment>> {
-    let SourceRecovery {
-        solid_id,
-        entities,
-        index,
-        ..
-    } = *source;
+    let solid_id = source.solid_id;
     let Some(reduced) = source.reduced_solid() else {
         return Ok(None);
     };
-    let extensions = crate::solid_lofts::detect_extended_ruled_end_extensions(&reduced);
+    let extensions = crate::solid_lofts::detect_extended_ruled_end_extensions(reduced);
     if extensions.is_empty() {
         return Ok(None);
     }
-    let cap_candidates =
-        crate::solid_extrusions::partial_source_cap_extrusion_candidates_with_index(
-            solid_id, entities, index,
-        );
+    let cap_candidates = crate::solid_extrusions::partial_source_cap_extrusion_candidates(reduced);
     let mut best = CheapestProvenFragment::default();
     for cap in cap_candidates {
         // The source-witnessed shoulder must coincide with the extrusion's
@@ -1040,7 +1070,7 @@ pub fn recover_auto_proven_extrusion_core_union_fragment<K: CadKernel>(
     };
     let entities = &section.entities;
     let index = build_index(entities);
-    let Some(source) = SourceRecovery::new(solid_id, entities, &index, kernel) else {
+    let Some(source) = SourceRecovery::from_physical(solid_id, entities, &index, kernel) else {
         return Ok(None);
     };
     recover_proven_material_fragment(&source, None)
@@ -1052,18 +1082,12 @@ pub(crate) fn recover_proven_material_fragment<K: CadKernel>(
     source: &SourceRecovery<'_, K>,
     ceiling: Option<u64>,
 ) -> Result<Option<CadFragment>> {
-    let SourceRecovery {
-        solid_id,
-        entities,
-        index,
-        ..
-    } = *source;
-    let proposed = crate::solid_extrusions::detect_extrusion_core_candidates_for_solid_with_index(
-        solid_id, entities, index,
-    );
-    let mut filtered = crate::solid_extrusions::discard_boundary_penetrating_extrusion_cores(
-        solid_id, proposed, entities, index,
-    );
+    let Some(reduced) = source.reduced_solid() else {
+        return Ok(None);
+    };
+    let proposed = crate::solid_extrusions::detect_extrusion_core_candidates_from_reduced(reduced);
+    let mut filtered =
+        crate::solid_extrusions::discard_boundary_penetrating_extrusion_cores(reduced, proposed);
     // Prefer an independently source-proven full core (possibly with exact
     // ruled ends) to an overlapping union of redundant partial interpretations.
     // Volume is a discovery-order hint only, never admission evidence.
@@ -1400,7 +1424,7 @@ mod tests {
         let entities = &exchange.data[0].entities;
         let index = build_index(entities);
         let kernel = CountingKernel(Cell::new(0));
-        let source = SourceRecovery::new(16, entities, &index, &kernel)
+        let source = SourceRecovery::from_physical(16, entities, &index, &kernel)
             .ok_or_else(|| anyhow::anyhow!("valid source boundary not certified"))?;
         let mut model = CadModel::new();
         let root = model.add_node(CadNode::Primitive(crate::cad_ir::Primitive::Box {
@@ -1421,7 +1445,7 @@ mod tests {
         assert!(source.proves(&model, root, Some(cost + 1)).is_err());
         assert!(source.proves(&model, root, None).is_err());
         assert_eq!(kernel.0.get(), 2);
-        assert!(SourceRecovery::new(0, entities, &index, &kernel).is_none());
+        assert!(SourceRecovery::from_physical(0, entities, &index, &kernel).is_none());
         assert_eq!(kernel.0.get(), 2);
         Ok(())
     }
@@ -1432,13 +1456,16 @@ mod tests {
         let parsed = ParsedStepSource::parse(bytes)?.exchange;
         let entities = &parsed.data[0].entities;
         let index = build_index(entities);
+        let units = monstertruck_io::step::load::units::SourceLengthUnits::new(entities, &index);
+        let reduced = crate::reduced_brep::physical_step_solids(entities, &index, &units, &[171])
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("source mixed B-rep is missing"))?;
+
         let candidate = crate::solid_extrusions::source_cap_extrusion_proposal_at_station(
-            171,
+            &reduced,
             face,
             [1.0, 0.0, 0.0],
             height,
-            entities,
-            &index,
         )
         .ok_or_else(|| anyhow::anyhow!("face {face} is not a recoverable source sketch"))?;
         solid::recover_source_cap_extrusion_model(&candidate)
@@ -1732,15 +1759,18 @@ mod tests {
         let source = ParsedStepSource::parse(bytes)?.exchange;
         let entities = &source.data[0].entities;
         let index = build_index(entities);
+        let units = monstertruck_io::step::load::units::SourceLengthUnits::new(entities, &index);
+        let reduced = crate::reduced_brep::physical_step_solids(entities, &index, &units, &[171])
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("source mixed B-rep is missing"))?;
+
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
         for &(face, length, filename) in &[(620, 1.27, "base"), (391, 0.3048, "void")] {
             let proposal = crate::solid_extrusions::source_cap_extrusion_proposal_at_station(
-                171,
+                &reduced,
                 face,
                 [1.0, 0.0, 0.0],
                 length,
-                entities,
-                &index,
             )
             .ok_or_else(|| anyhow::anyhow!("source cap {face} is not a valid profile"))?;
             let (model, root) = solid::recover_source_cap_extrusion_model(&proposal)?;
@@ -1871,6 +1901,50 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn material_recovery_uses_physical_source_and_export_units() -> Result<()> {
+        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        let authored = include_str!("../validation/fixtures/native_curved_extrusion_43d97bd3.step");
+        let source = authored.replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT(.CENTI.,.METRE.)");
+        let parsed = ParsedStepSource::parse(source.as_bytes())?.exchange;
+        let entities = &parsed.data[0].entities;
+        let index = build_index(entities);
+        let proof = SourceRecovery::from_physical(4, entities, &index, &kernel)
+            .ok_or_else(|| anyhow::anyhow!("source physical proof unavailable"))?;
+        let reduced = proof
+            .reduced_solid()
+            .ok_or_else(|| anyhow::anyhow!("source physical geometry unavailable"))?;
+        assert!(std::ptr::eq(
+            reduced,
+            proof
+                .reduced_solid()
+                .ok_or_else(|| anyhow::anyhow!("cached geometry unavailable"))?,
+        ));
+        let fragment =
+            recover_auto_proven_extrusion_core_union_fragment(source.as_bytes(), 0, 4, &kernel)?
+                .ok_or_else(|| anyhow::anyhow!("physical material not recovered"))?;
+        assert!(proof.proves(&fragment.model, fragment.root, None)?);
+        let evaluated = kernel.evaluate(&fragment.model, fragment.root)?;
+        let (id, exported) = evaluated_step_solid(&kernel, &evaluated)?
+            .ok_or_else(|| anyhow::anyhow!("missing recovered solid"))?;
+        assert!(
+            crate::boundary_proof::compare_analytic_boundaries(4, entities, id, &exported,)
+                .equivalent
+        );
+        let unscaled = ParsedStepSource::parse(authored.as_bytes())?.exchange;
+        assert!(
+            !crate::boundary_proof::compare_analytic_boundaries(
+                4,
+                &unscaled.data[0].entities,
+                id,
+                &exported,
+            )
+            .equivalent
+        );
+        Ok(())
+    }
+
     /// Both source shapes were originally reconstructed using overlapping
     /// extrusion-core unions. Complete analytic boundary proof and independent
     /// OCCT comparisons establish that each is a *single* exact extrusion.
@@ -1900,19 +1974,37 @@ mod tests {
                             let section = parsed.exchange.data.first()?;
                             let index = build_index(&section.entities);
                             let evidence = crate::boundary_proof::analytic_boundary_diagnostic(
-                                solid_id, &section.entities, &index,
+                                solid_id,
+                                &section.entities,
+                                &index,
                             );
-                            let proposed = crate::solid_extrusions::detect_extrusion_core_candidates_for_solid_with_index(
-                                solid_id, &section.entities, &index,
+                            let units = monstertruck_io::step::load::units::SourceLengthUnits::new(
+                                &section.entities,
+                                &index,
                             );
+                            let reduced = crate::reduced_brep::physical_step_solids(
+                                &section.entities,
+                                &index,
+                                &units,
+                                &[solid_id],
+                            )
+                            .next()?;
+                            let proposed =
+                        crate::solid_extrusions::detect_extrusion_core_candidates_from_reduced(
+                            &reduced,
+                        );
                             let pairs = proposed.iter().map(|p| p.cap_face_ids).collect::<Vec<_>>();
-                            let retained = crate::solid_extrusions::discard_boundary_penetrating_extrusion_cores(
-                                solid_id, proposed, &section.entities, &index,
-                            );
-                            let retained = retained.iter().map(|p| p.cap_face_ids).collect::<Vec<_>>();
+                            let retained =
+                        crate::solid_extrusions::discard_boundary_penetrating_extrusion_cores(
+                            &reduced, proposed,
+                        );
+                            let retained =
+                                retained.iter().map(|p| p.cap_face_ids).collect::<Vec<_>>();
                             Some((evidence.reason, pairs, retained))
                         });
-                        anyhow::anyhow!("curved source solid #{solid_id} was not admitted: {diagnostic:?}")
+                        anyhow::anyhow!(
+                            "curved source solid #{solid_id} was not admitted: {diagnostic:?}"
+                        )
                     })?;
             match &recovered.source {
                 CadFragmentSource::SolidExtrusion {

@@ -16,7 +16,9 @@ pub trait SourceStepLoadInspector {
     /// One parsed exchange and its kernel-owned typed entity tables.
     type Document: AsRef<step_p21::ast::Exchange>;
 
-    /// Build the typed resolution graph once per source document.
+    /// Build the typed resolution graph once per source document. Native geometry
+    /// and topology patches use physical millimetres; the exchange retains its
+    /// original authored coordinates and entity identities.
     ///
     /// # Errors
     /// Returns an error if the backend cannot initialize the source document.
@@ -345,7 +347,7 @@ mod monstertruck_adapter {
         ) -> Result<Self::Document> {
             Ok(ResolvedStepDocument::from_exchange(
                 exchange,
-                monstertruck_io::step::load::StepCoordinateSpace::Authored,
+                monstertruck_io::step::load::StepCoordinateSpace::Millimetres,
             ))
         }
 
@@ -1885,7 +1887,7 @@ mod monstertruck_adapter {
             assert_eq!(exchange.data.len(), 1);
             let document = ResolvedStepDocument::from_exchange(
                 exchange,
-                monstertruck_io::step::load::StepCoordinateSpace::Authored,
+                monstertruck_io::step::load::StepCoordinateSpace::Millimetres,
             );
             let section = document
                 .table(0)
