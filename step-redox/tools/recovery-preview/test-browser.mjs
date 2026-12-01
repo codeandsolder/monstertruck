@@ -54,6 +54,17 @@ await runBrowserTest({directory, chromium, webgpu: true, timeoutMs: 200000, scri
     check($("selection").textContent.includes("Certified native carrier group"),"Native carrier group missing");
     check(parseInt($("selectionCount").textContent,10)===3,"Box native cross-selection must select exactly one face in each panel");
     check($("stats").children[1].querySelector('[data-metric="Matched faces"] strong').textContent==="6 / 6","Missing certified face coverage");
+    $("nativeLinked").click();
+    $("meshLinked").click();
+    check($("constructive").querySelectorAll("[data-group-id]").length===1,"Native linked filter lost the selected carrier");
+    check($("regions").querySelectorAll("[data-group-id]").length===1,"Mesh linked filter lost the corresponding region");
+    const authoredRef=$("selection").querySelector(".ref").textContent;
+    $("nativeSearch").value=authoredRef;
+    $("nativeSearch").dispatchEvent(new w.Event("input"));
+    check($("constructive").querySelectorAll("[data-group-id]").length===1,"Native reference filter failed");
+    $("nativeSearch").value="";
+    $("nativeSearch").dispatchEvent(new w.Event("input"));
+    $("nativeLinked").click();$("meshLinked").click();
     check($("constructive").querySelector("button"), "No constructive nodes");
     $("constructive").querySelector("button").click();
     const isolate = [...$("selection").querySelectorAll("button")].find(b => b.textContent === "Isolate this node");
@@ -138,5 +149,32 @@ await runBrowserTest({directory, chromium, webgpu: true, timeoutMs: 200000, scri
         }
         check($("viewportError").hidden,$("viewportError").textContent);
     }
+    // A large metadata list must not allocate a DOM node for every row.
+    const {VirtualRows}=await import("/virtual-list.js");
+    const css=document.createElement("link");css.rel="stylesheet";css.href="/style.css";
+    await new Promise(resolve=>{css.onload=resolve;document.head.append(css);});
+    const host=document.createElement("div");
+    host.style.cssText="position:fixed;inset:0 auto auto 0;width:400px;height:220px;overflow:auto";
+    document.body.append(host);
+    let clicked=-1;
+    const view=new VirtualRows(host,value=>{
+        const row=document.createElement("button");
+        row.className="list-row virtual-row";row.textContent="Region "+value;
+        row.onclick=()=>{clicked=value;};return row;
+    });
+    view.setRows(Array.from({length:100000},(_,i)=>i),true);
+    check(host.querySelectorAll("button").length<50,"Virtual list mounted the entire dataset");
+    host.scrollTop=75000*28;
+    await sleep(100);
+    const target=host.querySelector('button[data-row-index="75000"]');
+    check(target&&target.textContent==="Region 75000","Virtual list failed to reach distant row");
+    target.click();check(clicked===75000,"Virtual row lost its backing identity");
+    target.focus({preventScroll:true});
+    target.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true}));
+    check(document.activeElement.dataset.rowIndex==="75001","Virtual keyboard navigation failed");
+    view.setRows([123,456],true);
+    check(host.querySelectorAll("button").length===2&&host.scrollTop===0,"Virtual list failed to shrink after filtering");
+    host.remove();css.remove();
+
 `});
-console.log("Recovery Lab: Chromium/WebGPU worker, box and nested constructive comparison, deviation, export, provenance selection and view controls passed");
+console.log("Recovery Lab: Chromium/WebGPU worker, box and nested constructive comparison, certified native selection, deviation, export, responsive controls and 100000-row virtualization passed");

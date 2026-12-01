@@ -13,7 +13,10 @@ body report; other solids are not imported for recovery. Only transferable
 geometry streams and JSON inspection metadata reach the UI. Yarugc owns retained
 WebGPU meshes, camera projection, ray picking, shading and selection updates.
 Picking uses the engine's shared spatial BVH. The application does not implement
-a second CAD kernel or GPU renderer.
+a second CAD kernel or GPU renderer. Recovery graph, carrier and region lists
+use fixed-height DOM virtualization with source-reference search and a linked
+selection filter. The browser test exercises a 100,000-row list independently
+of CAD computation.
 
 Selection uses section-qualified STEP identities and actual source-face
 provenance, including the polygon journal returned by shell stitching.

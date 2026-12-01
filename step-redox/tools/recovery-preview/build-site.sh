@@ -29,7 +29,7 @@ fi
 mkdir -p "$(dirname "$out")"
 staging="$(mktemp -d "$(dirname "$out")/.recovery-preview.XXXXXX")"
 trap 'rm -rf -- "$staging"' EXIT
-cp "$tool/web/"{index.html,style.css,app.js,worker.js} "$staging/"
+cp "$tool/web/"{index.html,style.css,app.js,worker.js,virtual-list.js} "$staging/"
 mkdir -p "$staging/examples" "$staging/pkg/recovery" "$staging/pkg/viewport"
 node "$tool/copy-examples.mjs" "$monstertruck/step-redox/validation/fixtures" "$staging/examples"
 "$bindgen" --target web --no-typescript --out-dir "$staging/pkg/recovery" "$monstertruck/target/wasm32-unknown-unknown/release/monstertruck_recovery_preview.wasm"

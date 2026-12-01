@@ -1,3 +1,4 @@
+import {VirtualRows} from "./virtual-list.js";
 import initViewport, {create_viewport} from "./pkg/viewport/yarugc_inspection_web.js";
 const $ = id => document.getElementById(id);
 const fmt = new Intl.NumberFormat(undefined, {maximumFractionDigits:2});
@@ -342,7 +343,7 @@ function pickNode(node) {
 }
 function clearSelection(){selected.clear();selectedWhole=false;detail=null;applySelection();}
 $("clear").onclick=clearSelection;
-function groupSelected(g,panel){return selectedWhole||(detail?.groupStage===visibleStage(panel)&&detail.groupId===g.id)||g.sources.some(key=>selected.has(key));}
+function groupSelected(g,panel){return selectedWhole||(detail&&detail.groupStage===visibleStage(panel)&&detail.groupId===g.id)||g.sources.some(key=>selected.has(key));}
 function applySelection(){
   let count=0;
   for(let i=0;i<3;i++) {
@@ -356,14 +357,16 @@ function updateSelectionRows(){
   for(const row of $("tree").querySelectorAll("[data-entity-key]")){
     row.classList.toggle("selected",selected.has(row.dataset.entityKey));
   }
-  const nodes=stages[1]?.nodes??[];
-  for(const row of $("constructive").querySelectorAll("[data-node-id]")){
-    const node=nodes[Number(row.dataset.nodeId)];
-    row.classList.toggle("selected",!!node&&(detail?.nodeId===node.id||selectedWhole||node.sources.some(key=>selected.has(key))));
-  }
-  for(const [panel,root] of [[1,$("constructive")],[2,$("regions")]]){
+  for(const panel of [1,2]){
+    const state=recoveryLists[panel];
+    if(state.linked){filterRecoveryRows(panel,false);continue;}
+    const nodes=stages[1]?.nodes??[];
     const groups=visibleStage(panel)?.groups??[];
-    for(const row of root.querySelectorAll("[data-group-id]")){
+    for(const row of state.root.querySelectorAll("[data-node-id]")){
+      const node=nodes[Number(row.dataset.nodeId)];
+      row.classList.toggle("selected",!!node&&nodeSelected(node));
+    }
+    for(const row of state.root.querySelectorAll("[data-group-id]")){
       const group=groups[Number(row.dataset.groupId)-1];
       row.classList.toggle("selected",!!group&&groupSelected(group,panel));
     }
@@ -483,45 +486,95 @@ function renderStats(panel){
   }
 }
 for(let i=0;i<3;i++)renderStats(i);
-function renderRecoveryLists(){
-  const native=$("constructive"),mesh=$("regions");native.replaceChildren();mesh.replaceChildren();
-  const ns=stages[1],rs=stages[2];
-  if(!ns)native.textContent="Native recovery nodes appear here.";
-  else {
-    const nodes=new Map(ns.nodes.map(n=>[n.id,n]));
-    const seen=new Set();
-    function visit(id,depth){
-      const node=nodes.get(id);if(!node)return;
-      const repeated=seen.has(id);seen.add(id);
-      const b=el("button","list-row");b.dataset.nodeId=String(node.id);b.style.paddingLeft=(6+Math.min(depth,14)*10)+"px";
-      b.classList.toggle("selected",detail?.nodeId===node.id||selectedWhole||node.sources.some(k=>selected.has(k)));
-      b.append(el("span",null,(repeated?"↪ ":"")+node.label),el("span","secondary",node.proof??"node "+id));b.onclick=()=>pickNode(node);native.append(b);
-      if(!repeated)for(const child of node.children)visit(child,depth+1);
-    }
-    if(ns.root!=null)visit(ns.root,0);
-    if(!featureStage && ns.groups.length){
-      const section=el("details","parameters native-groups");section.open=true;
-      section.append(el("summary",null,"Native boundary groups ("+n(ns.groups.length)+")"));
-      for(const group of ns.groups) {
-        const b=el("button","list-row");b.dataset.groupId=String(group.id);
-        b.classList.toggle("selected",groupSelected(group,1));
-        b.append(el("span",null,group.label),el("span","secondary",group.sources.length?"Certified":"Local"));
-        b.title=group.kind;b.onclick=()=>pickGroup(1,group.id);section.append(b);
-      }
-      native.append(section);
-    }
-    for(const note of ns.notes??[])native.append(el("p","note",note));
-    for(const note of featureStage?.notes??[])native.append(el("p","note",note));
-    if(!ns.nodes.length&&!ns.notes.length)native.textContent="No constructive nodes recovered.";
-  }
-  if(!rs)mesh.textContent="Mesh recovery regions appear here.";
-  else {
-    for(const g of rs.groups){
-      const b=el("button","list-row");b.dataset.groupId=String(g.id);b.classList.toggle("selected",groupSelected(g,2));
-      b.append(el("span",null,g.label),el("span","secondary"+(g.diagnostic?" warn":""),g.diagnostic?"Unresolved":n(g.faces)+" faces"));
-      b.title=g.diagnostic??g.kind;b.onclick=()=>pickGroup(2,g.id);mesh.append(b);
-    }
-    for(const note of rs.notes??[])mesh.append(el("p","note",note));
-  }
-
+function nodeSelected(node){
+  return detail?.nodeId===node.id||selectedWhole||node.sources.some(key=>selected.has(key));
 }
+function recoveryRowSelected(row,panel){
+  if(row.node)return nodeSelected(row.node);
+  if(row.group)return groupSelected(row.group,panel);
+  return false;
+}
+function renderRecoveryRow(row,panel){
+  if(row.heading||row.empty)return el("div",row.heading?"virtual-heading":"virtual-empty",row.label);
+  const button=el("button","list-row virtual-row");
+  button.title=row.description||row.label;
+  button.classList.toggle("selected",recoveryRowSelected(row,panel));
+  if(row.node){
+    button.dataset.nodeId=String(row.node.id);
+    button.style.paddingLeft=(6+Math.min(row.depth,14)*10)+"px";
+    button.onclick=()=>pickNode(row.node);
+  }else if(row.group){
+    button.dataset.groupId=String(row.group.id);
+    button.onclick=()=>pickGroup(panel,row.group.id);
+  }else{
+    button.onclick=()=>{
+      selected.clear();selectedWhole=false;
+      detail={label:"Recovery diagnostic",kind:titles[panel],description:row.description,sources:[]};
+      applySelection();
+    };
+  }
+  button.append(el("span","virtual-label",row.label),el("span","secondary"+(row.warning?" warn":""),row.secondary??""));
+  return button;
+}
+function buildRecoveryRows(panel){
+  const stage=stages[panel];
+  if(!stage)return [{empty:true,label:panel===1?"Native recovery nodes appear here.":"Mesh recovery regions appear here."}];
+  const rows=[];
+  if(panel===1){
+    const nodes=new Map(stage.nodes.map(node=>[node.id,node]));
+    const seen=new Set(),pending=stage.root==null?[]:[{id:stage.root,depth:0}];
+    while(pending.length){
+      const {id,depth}=pending.pop(),node=nodes.get(id);
+      if(!node)continue;
+      const repeated=seen.has(id);seen.add(id);
+      rows.push({node,depth,label:(repeated?"↪ ":"")+node.label,secondary:node.proof??"node "+id,sources:node.sources});
+      if(!repeated)for(let i=node.children.length-1;i>=0;i--)pending.push({id:node.children[i],depth:depth+1});
+    }
+    if(!featureStage&&stage.groups.length)rows.push({heading:true,label:"Native boundary groups ("+n(stage.groups.length)+")"});
+  }
+  if(panel!==1||!featureStage){
+    for(const group of stage.groups){
+      rows.push({group,label:group.label,secondary:panel===1?(group.sources.length?"Certified":"Local"):(group.diagnostic?"Unresolved":n(group.faces)+" faces"),
+        sources:group.sources,description:group.diagnostic??group.kind,warning:!!group.diagnostic});
+    }
+  }
+  for(const note of [...(stage.notes??[]),...(panel===1?featureStage?.notes??[]:[])]){
+    rows.push({label:note,description:note,secondary:"Diagnostic",warning:true});
+  }
+  if(!rows.length)rows.push({empty:true,label:"No recovered geometry."});
+  return rows;
+}
+const recoveryLists=[null,...[[1,"constructive","nativeSearch","nativeLinked"],[2,"regions","meshSearch","meshLinked"]].map(([panel,id,search,linked])=>{
+  const root=$(id);
+  const state={root,search:$(search),button:$(linked),linked:false,rows:[],stage:undefined,feature:undefined};
+  state.view=new VirtualRows(root,row=>renderRecoveryRow(row,panel));
+  state.search.oninput=()=>filterRecoveryRows(panel,true);
+  state.button.onclick=()=>{
+    state.linked=!state.linked;state.button.setAttribute("aria-pressed",String(state.linked));
+    filterRecoveryRows(panel,true);
+  };
+  return state;
+})];
+function filterRecoveryRows(panel,resetScroll){
+  const state=recoveryLists[panel],query=state.search.value.trim().toLowerCase();
+  let rows=state.rows;
+  if(query||state.linked){
+    rows=rows.filter(row=>!row.heading&&!row.empty
+      &&(!state.linked||recoveryRowSelected(row,panel))
+      &&(!query||[row.label,row.secondary,row.description].some(text=>text?.toLowerCase().includes(query))
+        ||row.sources?.some(key=>key.toLowerCase().includes(query))));
+  }
+  if(!rows.length)rows=[{empty:true,label:state.linked?"No linked recovery rows":"No matching recovery rows"}];
+  state.view.setRows(rows,resetScroll);
+}
+function renderRecoveryLists(){
+  for(const panel of [1,2]){
+    const state=recoveryLists[panel],stage=stages[panel],feature=panel===1?featureStage:null;
+    if(state.stage===stage&&state.feature===feature)continue;
+    const newStage=state.stage!==stage;
+    state.stage=stage;state.feature=feature;
+    state.rows=buildRecoveryRows(panel);
+    filterRecoveryRows(panel,newStage);
+  }
+}
+renderRecoveryLists();
