@@ -244,22 +244,16 @@ fn spline_edge_domain(
     edge: &OrientedEdgeUse,
     spline: &BSplineSupport,
     tolerance: f64,
-) -> Option<()> {
-    use monstertruck_geometry::prelude::BoundedCurve;
-    let curve = crate::source_edge_locus::complete_bspline_support(
-        spline.clone(),
+) -> Option<f64> {
+    if edge.start_vertex == edge.end_vertex {
+        return None;
+    }
+    crate::source_edge_locus::directed_spline_trim_residual(
+        spline,
         [edge.start_mm, edge.end_mm],
+        edge.parameter_forward,
         tolerance,
     )
-    .ok()?;
-    let (a, b) = if edge.parameter_forward {
-        (curve.front(), curve.back())
-    } else {
-        (curve.back(), curve.front())
-    };
-    (distance([a.x, a.y, a.z], edge.start_mm) <= tolerance
-        && distance([b.x, b.y, b.z], edge.end_mm) <= tolerance)
-        .then_some(())
 }
 
 pub(super) fn edge_residual(
@@ -283,9 +277,9 @@ pub(super) fn edge_residual(
             directed_circle_residual(a, *ca, b, *cb, delta, tolerance)?
         }
         (CurveSupport::BSpline(sa), CurveSupport::BSpline(sb)) => {
-            spline_edge_domain(a, sa, tolerance)?;
-            spline_edge_domain(b, sb, tolerance)?;
-            spline_residual(sa, sb, delta, a.parameter_forward != b.parameter_forward)?
+            let trim_error =
+                spline_edge_domain(a, sa, tolerance)? + spline_edge_domain(b, sb, tolerance)?;
+            spline_residual(sa, sb, delta, a.parameter_forward != b.parameter_forward)? + trim_error
         }
         _ => return None,
     }
