@@ -924,12 +924,18 @@ fn certified_strip_rows<'a>(
         if available <= 0. {
             continue;
         }
-        if let Some(fit) = full_trim(&strip, orientation, loops, (4. * POINT_Q_MM).min(available)) {
-            return Some((candidate, candidate.support_fit(fit)?));
+        let strict = (4. * POINT_Q_MM).min(available);
+        if let Some(fit) =
+            full_trim(&strip, orientation, loops, strict).and_then(|fit| candidate.support_fit(fit))
+            && fit <= strict + extraction
+            && fit <= tolerance
+        {
+            return Some((candidate, fit));
         }
-        if let Some(fit) = full_trim(&strip, orientation, loops, available) {
-            let fit = candidate.support_fit(fit)?;
-            if best.is_none_or(|(_, previous)| fit < previous) {
+        if let Some(fit) = full_trim(&strip, orientation, loops, available)
+            .and_then(|fit| candidate.support_fit(fit))
+        {
+            if fit <= tolerance && best.is_none_or(|(_, previous)| fit < previous) {
                 best = Some((candidate, fit));
             }
         }

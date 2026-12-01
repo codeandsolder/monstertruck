@@ -41,7 +41,7 @@ fn generator_edge(edge: &OrientedEdgeUse, axis: [f64; 3], tolerance: f64) -> boo
                 spline,
                 edge.start_mm,
                 edge.end_mm,
-                tolerance.min(POINT_Q_MM),
+                tolerance,
             ) else {
                 return false;
             };

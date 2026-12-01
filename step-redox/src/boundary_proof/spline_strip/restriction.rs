@@ -366,7 +366,7 @@ fn restriction_in_order(
     })
 }
 
-fn full_profile_interval(parent: &SplineCurveKey) -> [ProfilePosition; 2] {
+const fn full_profile_interval(parent: &SplineCurveKey) -> [ProfilePosition; 2] {
     let [start, end] = parent.ends();
     [
         ProfilePosition::new(0, 0., start),
