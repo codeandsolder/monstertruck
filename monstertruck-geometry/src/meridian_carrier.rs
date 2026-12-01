@@ -1,4 +1,5 @@
 //! Source-independent analytic carrier geometry and continuous residual bounds.
+//!
 //! Fitted hypotheses and structurally certified native carriers share the
 //! mathematics; neither a local residual nor carrier identity proves a trim
 //! or occupied solid.

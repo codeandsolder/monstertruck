@@ -73,6 +73,9 @@
 #![cfg_attr(not(debug_assertions), deny(warnings))]
 #![deny(clippy::all, rust_2018_idioms)]
 
+// Generated derives use the library path even inside this library target.
+extern crate self as monstertruck_io;
+
 mod error;
 
 pub use error::{Error, Result};
