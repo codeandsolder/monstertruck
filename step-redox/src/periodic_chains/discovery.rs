@@ -7,17 +7,17 @@ use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES as TOL;
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct FaceClass<'a> {
-    surface: &'a str,
+struct FaceClass {
+    surface: &'static str,
     edges: usize,
     bounds: usize,
     forward: bool,
 }
 
-impl<'a> From<&'a FaceGeom> for FaceClass<'a> {
-    fn from(face: &'a FaceGeom) -> Self {
+impl From<&FaceGeom> for FaceClass {
+    fn from(face: &FaceGeom) -> Self {
         Self {
-            surface: &face.surface_type,
+            surface: face.surface_type,
             edges: face.edges.len(),
             bounds: face.bounds,
             forward: face.same_sense,
@@ -65,7 +65,7 @@ pub(super) fn intrinsic_groups<'a>(
     faces: impl Iterator<Item = &'a FaceGeom>,
     tolerance: f64,
 ) -> Vec<Vec<u64>> {
-    let mut classes = BTreeMap::<FaceClass<'_>, Vec<&FaceGeom>>::new();
+    let mut classes = BTreeMap::<FaceClass, Vec<&FaceGeom>>::new();
     for face in faces {
         classes.entry(face.into()).or_default().push(face);
     }
@@ -252,19 +252,19 @@ pub(super) fn proposed_axes(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct GapClass<'a> {
-    surface: &'a str,
+struct GapClass {
+    surface: &'static str,
     edges: usize,
 }
 
-type Census<'a> = BTreeMap<GapClass<'a>, Vec<(f64, u64)>>;
+type Census = BTreeMap<GapClass, Vec<(f64, u64)>>;
 
-fn census<'a>(geoms: &'a HashMap<u64, FaceGeom>, ids: &[u64], axis: usize) -> Census<'a> {
+fn census(geoms: &HashMap<u64, FaceGeom>, ids: &[u64], axis: usize) -> Census {
     let mut out = Census::new();
     for id in ids {
         let face = &geoms[id];
         out.entry(GapClass {
-            surface: &face.surface_type,
+            surface: face.surface_type,
             edges: face.edges.len(),
         })
         .or_default()
@@ -276,7 +276,7 @@ fn census<'a>(geoms: &'a HashMap<u64, FaceGeom>, ids: &[u64], axis: usize) -> Ce
     out
 }
 
-fn same_census(a: &Census<'_>, b: &Census<'_>, tolerance: f64) -> bool {
+fn same_census(a: &Census, b: &Census, tolerance: f64) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|((ak, av), (bk, bv))| {
             ak == bk

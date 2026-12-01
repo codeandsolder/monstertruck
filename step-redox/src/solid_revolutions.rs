@@ -312,7 +312,7 @@ pub(crate) fn detect_solid_surface_signatures_with_index(
         let mut edge_faces = HashMap::<u64, Vec<usize>>::new();
         let mut edge_use_count = 0_usize;
         for (face_index, (&face_id, face)) in face_ids.iter().zip(&faces).enumerate() {
-            let support = surface_kind(&face.surface).to_owned();
+            let support = face.surface.kind().to_owned();
             *support_counts.entry(support.clone()).or_insert(0) += 1;
             let loop_signatures = face
                 .loops
@@ -941,7 +941,7 @@ pub(crate) fn detect_radial_slot_from_reduced(
             eprintln!(
                 "radial-slot base profile rejected face #{} ({}) at index {face_index}",
                 face_ids[face_index],
-                surface_kind(&face.surface)
+                face.surface.kind()
             );
             return None;
         };
@@ -1074,20 +1074,6 @@ const fn curve_kind(curve: &CurveSupport) -> &'static str {
         CurveSupport::Circle(_) => "circle",
         CurveSupport::BSpline(_) => "bspline",
         CurveSupport::Other { .. } => "other",
-    }
-}
-
-const fn surface_kind(surface: &SurfaceSupport) -> &'static str {
-    match surface {
-        SurfaceSupport::Plane(_) => "plane",
-        SurfaceSupport::Cylinder(_) => "cylinder",
-        SurfaceSupport::Cone(_) => "cone",
-        SurfaceSupport::Sphere(_) => "sphere",
-        SurfaceSupport::Torus(_) => "torus",
-        SurfaceSupport::Revolution(_) => "surface_of_revolution",
-        SurfaceSupport::LinearExtrusion(_) => "surface_of_linear_extrusion",
-        SurfaceSupport::SplineExtrusion(_) => "spline_extrusion",
-        SurfaceSupport::Other { .. } => "other",
     }
 }
 

@@ -152,6 +152,23 @@ pub enum SurfaceSupport {
     Other { entity_id: u64 },
 }
 
+impl SurfaceSupport {
+    /// Canonical diagnostic spelling, shared by every typed carrier consumer.
+    pub(crate) const fn kind(&self) -> &'static str {
+        match self {
+            Self::Plane(_) => "plane",
+            Self::Cylinder(_) => "cylinder",
+            Self::Cone(_) => "cone",
+            Self::Sphere(_) => "sphere",
+            Self::Torus(_) => "torus",
+            Self::Revolution(_) => "surface_of_revolution",
+            Self::LinearExtrusion(_) => "surface_of_linear_extrusion",
+            Self::SplineExtrusion(_) => "spline_extrusion",
+            Self::Other { .. } => "other",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LineSupport {
     pub origin_mm: [f64; 3],

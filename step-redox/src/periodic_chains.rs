@@ -85,7 +85,7 @@ struct FaceGeom {
     hi: [f64; 3],
     center: [f64; 3],
     span: [f64; 3],
-    surface_type: String,
+    surface_type: &'static str,
     edges: Vec<u64>,
     bounds: usize,
     same_sense: bool,
@@ -1071,18 +1071,15 @@ fn face_category(face: u64, partition: &Partition) -> (&'static str, Option<usiz
 }
 
 fn face_geometry(face: &ReducedFace, tolerance: f64) -> Option<FaceGeom> {
-    let (surface_type, support_axis) = match &face.surface {
-        SurfaceSupport::Plane(plane) => ("PLANE", plane.normal),
-        SurfaceSupport::Cylinder(cylinder) => ("CYLINDRICAL_SURFACE", cylinder.axis),
-        SurfaceSupport::Cone(cone) => ("CONICAL_SURFACE", cone.axis),
-        SurfaceSupport::Sphere(sphere) => ("SPHERICAL_SURFACE", sphere.axis),
-        SurfaceSupport::Torus(torus) => ("TOROIDAL_SURFACE", torus.axis),
-        SurfaceSupport::Revolution(revolution) => ("SURFACE_OF_REVOLUTION", revolution.axis),
-        SurfaceSupport::SplineExtrusion(extrusion) => ("SPLINE_EXTRUSION", extrusion.extrusion_mm),
-        SurfaceSupport::LinearExtrusion(extrusion) => (
-            "SURFACE_OF_LINEAR_EXTRUSION",
-            normalize(extrusion.vector_mm, 0.)?,
-        ),
+    let support_axis = match &face.surface {
+        SurfaceSupport::Plane(plane) => plane.normal,
+        SurfaceSupport::Cylinder(cylinder) => cylinder.axis,
+        SurfaceSupport::Cone(cone) => cone.axis,
+        SurfaceSupport::Sphere(sphere) => sphere.axis,
+        SurfaceSupport::Torus(torus) => torus.axis,
+        SurfaceSupport::Revolution(revolution) => revolution.axis,
+        SurfaceSupport::SplineExtrusion(extrusion) => extrusion.extrusion_mm,
+        SurfaceSupport::LinearExtrusion(extrusion) => extrusion.vector_mm,
         SurfaceSupport::Other { .. } => return None,
     };
     let mut edges = face
@@ -1159,7 +1156,7 @@ fn face_geometry(face: &ReducedFace, tolerance: f64) -> Option<FaceGeom> {
         hi,
         center,
         span,
-        surface_type: surface_type.into(),
+        surface_type: face.surface.kind(),
         edges,
         bounds: face.loops.len(),
         same_sense: face.surface_forward,
@@ -1526,7 +1523,7 @@ mod tests {
             hi: [center[0] + 1.12, center[1], center[2]],
             center,
             span: [2.24, 0.0, 0.0],
-            surface_type: "PLANE".to_string(),
+            surface_type: "plane",
             edges: vec![id * 10, id * 10 + 1, id * 10 + 2, id * 10 + 3],
             bounds: 1,
             same_sense: true,
