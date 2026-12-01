@@ -19,6 +19,9 @@ use crate::math3::{add, distance, dot, mul, norm, sub};
 use monstertruck_geometry::proof_bezier_spans;
 use monstertruck_geometry::subdivide_homogeneous_bezier;
 
+mod ordered;
+pub(super) use ordered::certified_ordered_span_loci;
+
 const MAX_DEPTH: usize = 32;
 const MAX_COMPARISONS: usize = 262_144;
 
@@ -294,7 +297,8 @@ pub fn certified_coincident_spline_loci(
         // The source basis may enumerate the same entire curve backward.
         bb = reverse(bb, axis)?;
     }
-    certify_aligned_spans(aa, bb, axis, precision_mm)
+    let mut work = MAX_COMPARISONS;
+    certify_aligned_spans(aa, bb, axis, precision_mm, &mut work)
 }
 
 /// Bound all pairs sharing a projected coordinate, with the same endpoint
@@ -304,6 +308,7 @@ fn certify_aligned_spans(
     mut bb: Vec<Span>,
     axis: [f64; 3],
     precision_mm: f64,
+    work: &mut usize,
 ) -> Option<f64> {
     let a_start = aa.first()?.end(true)?;
     let a_end = aa.last()?.end(false)?;
@@ -335,103 +340,35 @@ fn certify_aligned_spans(
         return None;
     }
     if za[0] > zlo {
-        aa.insert(
-            0,
-            extension(a_start, zlo - za[0], axis, aa.first()?.extraction_error_mm)?,
-        );
+        aa.insert(0, extension(a_start, zlo - za[0], axis, aa.first()?.floor)?);
     }
     if zb[0] > zlo {
         bb.insert(
             0,
-            extension(
-                bb.first()?.end(true)?,
-                zlo - zb[0],
-                axis,
-                bb.first()?.extraction_error_mm,
-            )?,
+            extension(bb.first()?.end(true)?, zlo - zb[0], axis, bb.first()?.floor)?,
         );
     }
     if za[1] < zhi {
-        aa.push(extension(
-            a_end,
-            zhi - za[1],
-            axis,
-            aa.last()?.extraction_error_mm,
-        )?);
+        aa.push(extension(a_end, zhi - za[1], axis, aa.last()?.floor)?);
     }
     if zb[1] < zhi {
         bb.push(extension(
             bb.last()?.end(false)?,
             zhi - zb[1],
             axis,
-            bb.last()?.extraction_error_mm,
+            bb.last()?.floor,
         )?);
     }
-    let mut work = MAX_COMPARISONS;
     let mut bound = 0.0_f64;
     for a in &aa {
         for b in &bb {
             if b.lo > a.hi + a.floor + b.floor || a.lo > b.hi + a.floor + b.floor {
                 continue;
             }
-            certify_pair(a, b, axis, precision_mm - margin, &mut work, &mut bound)?;
+            certify_pair(a, b, axis, precision_mm - margin, work, &mut bound)?;
         }
     }
     Some(bound + margin)
-}
-
-/// Compare two complete, strictly directed Bernstein span sequences.
-///
-/// A common strictly monotone coordinate makes their geometric correspondence
-/// single-valued and order preserving, independently of degree, knot layout or
-/// rational parameter speed. No proximity-only proof may bypass this condition.
-pub(super) fn certified_ordered_span_loci(
-    parent: &[Vec<monstertruck_geometry::prelude::Vector4>],
-    child: &[Vec<monstertruck_geometry::prelude::Vector4>],
-    axis: [f64; 3],
-    parent_error: f64,
-    child_error: f64,
-    tolerance: f64,
-) -> Option<f64> {
-    // The overlap error includes at least sixteen times the fixed input
-    // extraction margins. Subdivision cannot make that term smaller.
-    if !tolerance.is_finite() || 16. * (parent_error + child_error) >= tolerance {
-        return None;
-    }
-    let make_spans = |pieces: &[Vec<monstertruck_geometry::prelude::Vector4>], extraction| {
-        let spans = pieces
-            .iter()
-            .map(|controls| {
-                let controls = controls.iter().map(|p| [p.x, p.y, p.z, p.w]).collect();
-                let span = Span::new(controls, axis, 0, extraction)?;
-                let first = span.end(true)?;
-                let last = span.end(false)?;
-                if dot(sub(last, first), axis) <= span.floor {
-                    return None;
-                }
-                // Positive rational basis plus ordered Cartesian coefficients
-                // implies strict progress on every open nonconstant span.
-                for pair in span.controls.windows(2) {
-                    if dot(sub(cartesian(&pair[1])?, cartesian(&pair[0])?), axis) < 0. {
-                        return None;
-                    }
-                }
-                Some(span)
-            })
-            .collect::<Option<Vec<_>>>()?;
-        for pair in spans.windows(2) {
-            if distance(pair[0].end(false)?, pair[1].end(true)?) > pair[0].floor + pair[1].floor {
-                return None;
-            }
-        }
-        Some(spans)
-    };
-    certify_aligned_spans(
-        make_spans(parent, parent_error)?,
-        make_spans(child, child_error)?,
-        axis,
-        tolerance,
-    )
 }
 
 /// Independent finite-precision evidence for one *authored* STEP trim. This
