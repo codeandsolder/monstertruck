@@ -9,11 +9,12 @@
 use super::{
     AnalyticRecoveryError, MeshEvidence, NativeComponentReport, NativeMeshRecovery,
     NativeRecoveryOptions, RecoveredAnalyticMesh, SurfaceCarrier, candidate_mesh::assemble,
-    edge_key, input_polygon_from_ids, planar_predicates, planar_triangulation as planar,
-    recover_native_mesh, sample_fit::normal_basis, source_edge_incidence,
+    edge_key, input_polygon_from_ids, recover_native_mesh, sample_fit::normal_basis,
+    source_edge_incidence,
 };
 use crate::{InnerSpace, KERNEL_EPSILON, Point3, Vector3};
 use monstertruck_mesh::PolygonMesh;
+use monstertruck_planar::{domain as planar, predicates as planar_predicates};
 use robust::Coord;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;

@@ -7,10 +7,11 @@
 use super::{
     AnalyticRecoveryError, EdgeIncidence, EdgeKey, MeshRecoveryError, NativeRecoveryOptions,
     candidate_mesh::assemble, component_partition::certified_partition, edge_key,
-    interval::Interval, planar_triangulation::turn, source_edge_incidence, welded_source_polygons,
+    interval::Interval, source_edge_incidence, welded_source_polygons,
 };
 use crate::Point3;
 use monstertruck_mesh::PolygonMesh;
+use monstertruck_planar::domain::turn;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Physical and computational limits for source diagonal repair.
