@@ -1,5 +1,6 @@
 use crate::brep::{self, CircleSupport, CurveSupport, SurfaceSupport};
 use crate::math3::{cross, dot, mul, normalize, sub};
+use crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use crate::step_graph::build_index;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
@@ -10,7 +11,9 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::EntityInstance;
 
+mod discovery;
 pub(crate) mod resize_proof;
+use discovery::{gap_membership, intrinsic_groups, proposed_axes, translation_rows};
 mod translation;
 pub use resize_proof::PeriodicResizeBoundaryProof;
 pub use translation::PeriodicRepeatBoundaryProof;
@@ -86,27 +89,10 @@ struct FaceGeom {
     edges: Vec<u64>,
     bounds: usize,
     same_sense: bool,
-    support_axis: [i64; 3],
-    local_points: Vec<[i64; 3]>,
+    support_axis: [f64; 3],
+    local_points: Vec<[f64; 3]>,
     points: Vec<[f64; 3]>,
     full_circles: Vec<CircleSupport>,
-}
-
-#[derive(Debug, Clone, Hash, PartialEq, Eq)]
-struct IntrinsicFaceKey {
-    surface_type: String,
-    edges: usize,
-    bounds: usize,
-    same_sense: bool,
-    support_axis: [i64; 3],
-    local_points: Vec<[i64; 3]>,
-}
-
-#[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
-struct CoarseFaceKey {
-    span_ticks: i64,
-    surface_type: String,
-    edges: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -175,108 +161,45 @@ pub(crate) fn detect_from_reduced(solid: &ReducedSolid) -> Option<PeriodicChainP
         .filter_map(|face| Some((face.id, face_geometry(face, solid.recovery_tolerance_mm())?)))
         .collect::<HashMap<_, _>>();
     let missing = face_ids.len().saturating_sub(geoms.len());
-    let candidate = infer_lattice(&geoms, solid.recovery_tolerance_mm())?;
-    if candidate.votes < MIN_LATTICE_FAMILY_VOTES {
-        return None;
+    let mut diagnostic = None;
+    for candidate in infer_lattices(&geoms, solid.recovery_tolerance_mm()) {
+        let projected =
+            noncartesian_frame(candidate.axis).map(|frame| project_geometries(&geoms, frame));
+        let geometry = projected.as_ref().unwrap_or(&geoms);
+        let Some(partition) = choose_partition(geometry, &candidate) else {
+            continue;
+        };
+        let mut pattern = build_pattern(
+            solid.solid_id(),
+            &face_ids,
+            geometry,
+            &candidate,
+            partition,
+            missing,
+        );
+        pattern.read_only_proven &= solid.validate_closed_topology().is_some();
+        if pattern.read_only_proven {
+            pattern.repeat_boundary_proof = translation::prove_repeat(solid, &pattern);
+            if pattern.repeat_boundary_proof.is_some() {
+                return Some(pattern);
+            }
+        }
+        if diagnostic.is_none() {
+            diagnostic = Some(pattern);
+        }
     }
-    let projected =
-        noncartesian_frame(candidate.axis).map(|frame| project_geometries(&geoms, frame));
-    let geoms = projected.as_ref().unwrap_or(&geoms);
-    let partition = choose_partition(geoms, &candidate)?;
-    let mut pattern = build_pattern(
-        solid.solid_id(),
-        &face_ids,
-        geoms,
-        &candidate,
-        partition,
-        missing,
-    );
-    pattern.read_only_proven &= solid.validate_closed_topology().is_some();
-    if pattern.read_only_proven {
-        pattern.repeat_boundary_proof = translation::prove_repeat(solid, &pattern);
-    }
-    Some(pattern)
+    diagnostic
 }
 
 type Row = Vec<(f64, u64)>;
 
-impl From<&FaceGeom> for IntrinsicFaceKey {
-    fn from(geom: &FaceGeom) -> Self {
-        Self {
-            surface_type: geom.surface_type.clone(),
-            edges: geom.edges.len(),
-            bounds: geom.bounds,
-            same_sense: geom.same_sense,
-            support_axis: geom.support_axis,
-            local_points: geom.local_points.clone(),
-        }
-    }
-}
-
 const CARTESIAN_AXES: [[f64; 3]; 3] = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
-
-/// Repeated translated shapes provide displacement observations independently
-/// of the coordinate axes. Only families large enough to vote in a lattice
-/// contribute. Direction cells index proposals, never round the fitted axis.
-fn proposed_axes(geoms: &HashMap<u64, FaceGeom>, tolerance: f64) -> Vec<[f64; 3]> {
-    let mut families = HashMap::<IntrinsicFaceKey, Vec<&FaceGeom>>::new();
-    for geom in geoms.values() {
-        families.entry(geom.into()).or_default().push(geom);
-    }
-    let mut directions = BTreeMap::<[i64; 3], (usize, f64, [f64; 3])>::new();
-    for family in families
-        .values_mut()
-        .filter(|family| family.len() >= MIN_FAMILY_INSTANCES)
-    {
-        family.sort_unstable_by_key(|geom| geom.id);
-        for (i, first) in family.iter().enumerate() {
-            for second in &family[i + 1..] {
-                let delta = sub(second.center, first.center);
-                let length = crate::math3::norm(delta);
-                let Some(mut axis) = normalize(delta, tolerance) else {
-                    continue;
-                };
-                if axis
-                    .iter()
-                    .find(|v| {
-                        v.abs() > DEFAULT_STEP_RECOVERY_TOLERANCES.source_periodic_direction_quant
-                    })
-                    .is_some_and(|&v| v < 0.)
-                {
-                    axis = mul(axis, -1.);
-                }
-                let entry = directions
-                    .entry(axis.map(quantize_dir))
-                    .or_insert((0, length, axis));
-                entry.0 += 1;
-                // The longest observation is least sensitive to absolute
-                // source-coordinate noise. Resolve equal lengths deterministically.
-                if length > entry.1
-                    || (length.total_cmp(&entry.1).is_eq()
-                        && axis.map(f64::to_bits) < entry.2.map(f64::to_bits))
-                {
-                    entry.1 = length;
-                    entry.2 = axis;
-                }
-            }
-        }
-    }
-    directions
-        .into_values()
-        .filter(|(count, _, axis)| {
-            *count >= MIN_LATTICE_FAMILY_VOTES * (MIN_FAMILY_INSTANCES - 1)
-                && noncartesian_frame(*axis).is_some()
-        })
-        .map(|(_, _, axis)| axis)
-        .collect()
-}
 
 /// The local coordinate frame is used only for station and interval tests.
 /// World-space support and boundary geometry stay unchanged.
 fn noncartesian_frame(axis: [f64; 3]) -> Option<[[f64; 3]; 3]> {
     if CARTESIAN_AXES.iter().any(|&a| {
-        crate::math3::distance(a, axis)
-            <= DEFAULT_STEP_RECOVERY_TOLERANCES.source_periodic_direction_quant
+        crate::math3::distance(a, axis) <= DEFAULT_STEP_RECOVERY_TOLERANCES.solid_direction
     }) {
         return None;
     }
@@ -320,55 +243,106 @@ fn project_geometries(
         .collect()
 }
 
-/// Shape cells are a proposal index only. The axial stations remain continuous
-/// measurements in the explicitly selected source space.
-fn translation_rows<'a>(
-    faces: impl Iterator<Item = &'a FaceGeom>,
-    axis: usize,
-    tolerance_mm: f64,
-) -> Vec<Row> {
-    let other = other_axes(axis);
-    let mut rows = HashMap::<(IntrinsicFaceKey, i64, i64), Row>::new();
-    for geom in faces {
-        let key = IntrinsicFaceKey::from(geom);
-        rows.entry((
-            key,
-            quantize_mm(geom.center[other[0]], tolerance_mm),
-            quantize_mm(geom.center[other[1]], tolerance_mm),
-        ))
-        .or_default()
-        .push((geom.center[axis], geom.id));
-    }
-    let mut rows = rows.into_values().collect::<Vec<_>>();
-    for row in &mut rows {
-        row.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    }
-    rows.sort_unstable_by(|a, b| a[0].1.cmp(&b[0].1));
-    rows
+#[derive(Clone, Copy)]
+struct DenseRowFit {
+    least_squares_pitch: f64,
+    lower: f64,
+    upper: f64,
 }
 
-/// Least-squares pitch is derived from the actual source stations, never a
-/// rounded length. Check every station against the common fitted phase.
-fn fit_dense_row(row: &[(f64, u64)], tolerance_mm: f64) -> Option<(f64, f64)> {
+/// A row fits a common pitch iff the intervals for its constant phase
+/// intersect. Eliminate that phase analytically: for every pair i < j,
+/// the displacement (j-i)*pitch must agree within twice the fit allowance.
+/// The intersection of these continuous slope intervals is necessary and
+/// sufficient, including rows whose unconstrained LS pitch is inadmissible.
+fn dense_row_fit(row: &[(f64, u64)], tolerance_mm: f64) -> Option<DenseRowFit> {
     let count = crate::numeric::exact_usize_to_f64(row.len())?;
     if row.len() < 2 || row.windows(2).any(|p| p[0].0 >= p[1].0) {
         return None;
     }
     let origin = row.first()?.0;
-    let mid = (count - 1.0) * 0.5;
-    let mut numerator = 0.0;
-    let mut denominator = 0.0;
+    let mid = (count - 1.) * 0.5;
+    let mut numerator = 0.;
+    let mut denominator = 0.;
+    let mut lower = 0.0_f64;
+    let mut upper = f64::INFINITY;
     for (i, &(x, _)) in row.iter().enumerate() {
         let t = crate::numeric::exact_usize_to_f64(i)? - mid;
         numerator = t.mul_add(x - origin, numerator);
         denominator = t.mul_add(t, denominator);
+        for (j, &(y, _)) in row[i + 1..].iter().enumerate() {
+            let steps = crate::numeric::exact_usize_to_f64(j + 1)?;
+            let displacement = y - x;
+            lower = lower.max((displacement - 2. * tolerance_mm) / steps);
+            upper = upper.min((displacement + 2. * tolerance_mm) / steps);
+        }
     }
-    let pitch = numerator / denominator;
-    if !pitch.is_finite() || pitch <= 0.0 {
-        return None;
-    }
+    let least_squares_pitch = numerator / denominator;
+    (least_squares_pitch.is_finite() && upper.is_finite() && upper > 0. && lower <= upper)
+        .then_some(DenseRowFit {
+            least_squares_pitch,
+            lower,
+            upper,
+        })
+}
+
+#[cfg(test)]
+fn fit_dense_row(row: &[(f64, u64)], tolerance_mm: f64) -> Option<(f64, f64)> {
+    let fit = dense_row_fit(row, tolerance_mm)?;
+    let pitch = fit.least_squares_pitch.clamp(fit.lower, fit.upper);
     let residual = row_residual(row, pitch)?;
-    (residual <= tolerance_mm).then_some((pitch, residual))
+    (pitch > 0. && residual <= tolerance_mm).then_some((pitch, residual))
+}
+
+/// The maximum-support common pitch lies in the overlap of closed row
+/// intervals. Each maximal overlap starts at a lower endpoint; evaluate
+/// those instead of testing only the individual least-squares estimates.
+fn common_pitches(rows: &[(Row, DenseRowFit)], tolerance_mm: f64) -> Vec<(Vec<Row>, f64, f64)> {
+    let mut starts = rows.iter().map(|(_, fit)| fit.lower).collect::<Vec<_>>();
+    starts.sort_unstable_by(f64::total_cmp);
+    starts.dedup_by(|a, b| a.total_cmp(b).is_eq());
+    let mut out = Vec::new();
+    for start in starts {
+        let matched = rows
+            .iter()
+            .filter(|(_, fit)| fit.lower <= start && start <= fit.upper)
+            .collect::<Vec<_>>();
+        if matched.len() < MIN_LATTICE_FAMILY_VOTES {
+            continue;
+        }
+        let Some(count) = crate::numeric::exact_usize_to_f64(matched.len()) else {
+            continue;
+        };
+        let upper = matched
+            .iter()
+            .map(|(_, fit)| fit.upper)
+            .fold(f64::INFINITY, f64::min);
+        // All rows have the same station count, hence equal LS weight.
+        let reference = matched[0].1.least_squares_pitch;
+        let mean = reference
+            + matched
+                .iter()
+                .map(|(_, fit)| fit.least_squares_pitch - reference)
+                .sum::<f64>()
+                / count;
+        let pitch = mean.clamp(start, upper);
+        if pitch <= 0. || !pitch.is_finite() {
+            continue;
+        }
+        let Some(residual) = matched.iter().try_fold(0.0_f64, |max, (row, _)| {
+            Some(max.max(row_residual(row, pitch)?))
+        }) else {
+            continue;
+        };
+        if residual <= tolerance_mm {
+            out.push((
+                matched.into_iter().map(|(row, _)| row.clone()).collect(),
+                pitch,
+                residual,
+            ));
+        }
+    }
+    out
 }
 
 /// The best constant phase for a prescribed pitch is the midpoint of the
@@ -386,54 +360,83 @@ fn row_residual(row: &[(f64, u64)], pitch: f64) -> Option<f64> {
     residual.is_finite().then_some(residual)
 }
 
+#[cfg(test)]
 fn infer_lattice(geoms: &HashMap<u64, FaceGeom>, tolerance_mm: f64) -> Option<LatticeCandidate> {
-    let mut best = None;
-    for (axis_index, axis) in CARTESIAN_AXES.into_iter().enumerate() {
-        infer_axis_lattice(geoms, axis_index, axis, tolerance_mm, &mut best);
+    infer_lattices(geoms, tolerance_mm).into_iter().next()
+}
+
+/// Try the precise and source-accuracy proposal scales independently. A
+/// nearby distinct face must not suppress a valid exact repeat family, and
+/// a noisy repeat family must not require exact numerical coincidence.
+fn infer_lattices(geoms: &HashMap<u64, FaceGeom>, tolerance_mm: f64) -> Vec<LatticeCandidate> {
+    let mut candidates = Vec::new();
+    for grouping_tolerance in [NUMERICAL_GEOMETRY_TOL_MM.min(tolerance_mm), tolerance_mm] {
+        let groups = intrinsic_groups(geoms.values(), grouping_tolerance);
+        let mut best = None;
+        for (axis_index, axis) in CARTESIAN_AXES.into_iter().enumerate() {
+            infer_axis_lattice(
+                geoms,
+                &groups,
+                axis_index,
+                axis,
+                grouping_tolerance,
+                tolerance_mm,
+                &mut best,
+            );
+        }
+        for axis in proposed_axes(geoms, &groups, grouping_tolerance) {
+            infer_axis_lattice(
+                geoms,
+                &groups,
+                0,
+                axis,
+                grouping_tolerance,
+                tolerance_mm,
+                &mut best,
+            );
+        }
+        if let Some(candidate) = best
+            && candidate.votes >= MIN_LATTICE_FAMILY_VOTES
+        {
+            candidates.push(candidate);
+        }
     }
-    for axis in proposed_axes(geoms, tolerance_mm) {
-        let Some(frame) = noncartesian_frame(axis) else {
-            continue;
-        };
-        let projected = project_geometries(geoms, frame);
-        infer_axis_lattice(&projected, 0, axis, tolerance_mm, &mut best);
+    if candidates.len() == 2 && better_lattice(&candidates[1], &candidates[0]) {
+        candidates.swap(0, 1);
     }
-    best
+    candidates.dedup_by(|a, b| {
+        crate::math3::distance(a.axis, b.axis) <= DEFAULT_STEP_RECOVERY_TOLERANCES.solid_direction
+            && (a.pitch_mm - b.pitch_mm).abs() <= NUMERICAL_GEOMETRY_TOL_MM
+            && a.site_family_rows == b.site_family_rows
+    });
+    candidates
 }
 
 fn infer_axis_lattice(
     geoms: &HashMap<u64, FaceGeom>,
+    groups: &[Vec<u64>],
     axis_index: usize,
     axis: [f64; 3],
+    grouping_tolerance: f64,
     tolerance_mm: f64,
     best: &mut Option<LatticeCandidate>,
 ) {
-    let rows = translation_rows(geoms.values(), axis_index, tolerance_mm);
-    let mut by_count = BTreeMap::<usize, Vec<(Row, f64)>>::new();
+    let frame = noncartesian_frame(axis).unwrap_or_else(|| cartesian_frame(axis_index));
+    let rows = translation_rows(geoms, groups, frame, grouping_tolerance);
+    let mut by_count = BTreeMap::<usize, Vec<(Row, DenseRowFit)>>::new();
     for row in rows {
         if row.len() >= MIN_FAMILY_INSTANCES
-            && let Some((pitch, _)) = fit_dense_row(&row, tolerance_mm)
+            && let Some(fit) = dense_row_fit(&row, tolerance_mm)
         {
-            by_count.entry(row.len()).or_default().push((row, pitch));
+            by_count.entry(row.len()).or_default().push((row, fit));
         }
     }
     for (sites, rows) in by_count {
-        for (_, pitch_mm) in &rows {
-            let mut matched = Vec::new();
-            let mut residual_mm = 0.0_f64;
-            for (row, _) in &rows {
-                let Some(residual) = row_residual(row, *pitch_mm) else {
-                    continue;
-                };
-                if residual <= tolerance_mm {
-                    matched.push(row.clone());
-                    residual_mm = residual_mm.max(residual);
-                }
-            }
+        for (matched, pitch_mm, residual_mm) in common_pitches(&rows, tolerance_mm) {
             let candidate = LatticeCandidate {
                 axis_index,
                 axis,
-                pitch_mm: *pitch_mm,
+                pitch_mm,
                 tolerance_mm,
                 residual_mm,
                 sites,
@@ -463,7 +466,13 @@ fn better_lattice(a: &LatticeCandidate, b: &LatticeCandidate) -> bool {
                 b.residual_mm.total_cmp(&a.residual_mm)
             }
         })
-        .then_with(|| b.pitch_mm.total_cmp(&a.pitch_mm))
+        .then_with(|| {
+            if (a.pitch_mm - b.pitch_mm).abs() <= NUMERICAL_GEOMETRY_TOL_MM {
+                std::cmp::Ordering::Equal
+            } else {
+                b.pitch_mm.total_cmp(&a.pitch_mm)
+            }
+        })
         .then_with(|| {
             noncartesian_frame(b.axis)
                 .is_some()
@@ -489,6 +498,7 @@ fn choose_partition(
     let mut starts = observations.clone();
     starts.dedup_by(|a, b| (*a - *b).abs() <= crate::numeric::NUMERICAL_GEOMETRY_TOL_MM);
     let mut best: Option<Partition> = None;
+    let overlay_rows = overlay_rows(geoms, candidate);
     for start in starts {
         let centers = (0..candidate.sites)
             .map(|site| Some(pitch.mul_add(crate::numeric::exact_usize_to_f64(site)?, start)))
@@ -508,7 +518,7 @@ fn choose_partition(
             })
             .count();
         let mut partition = classify_faces(geoms, &centers, axis, pitch, candidate)?;
-        promote_periodic_overlays(geoms, candidate, &mut partition);
+        promote_periodic_overlays(&overlay_rows, candidate, &mut partition);
         partition.score = partition_score(
             geoms,
             &partition,
@@ -537,44 +547,71 @@ fn has_station(sorted: &[f64], target: f64, tolerance: f64) -> bool {
             .is_some_and(|&x| (x - target).abs() <= tolerance)
 }
 
+fn overlay_rows(geoms: &HashMap<u64, FaceGeom>, candidate: &LatticeCandidate) -> Vec<Row> {
+    let axis = candidate.axis_index;
+    let tolerance = candidate.tolerance_mm;
+    let assigned = candidate
+        .site_family_rows
+        .iter()
+        .flatten()
+        .map(|&(_, id)| id)
+        .collect::<HashSet<_>>();
+    let mut rows = Vec::new();
+    for grouping_tolerance in [NUMERICAL_GEOMETRY_TOL_MM.min(tolerance), tolerance] {
+        let groups = intrinsic_groups(
+            geoms.values().filter(|face| {
+                !assigned.contains(&face.id) && face.span[axis] <= candidate.pitch_mm + tolerance
+            }),
+            grouping_tolerance,
+        );
+        rows.extend(translation_rows(
+            geoms,
+            &groups,
+            cartesian_frame(axis),
+            grouping_tolerance,
+        ));
+    }
+    rows
+}
+
 fn promote_periodic_overlays(
-    geoms: &HashMap<u64, FaceGeom>,
+    rows: &[Row],
     candidate: &LatticeCandidate,
     partition: &mut Partition,
 ) {
     let sites = partition.centers.len();
     let min_run = sites.saturating_sub(2).max(MIN_FAMILY_INSTANCES);
-    if sites < MIN_FAMILY_INSTANCES || candidate.pitch_mm <= 0.0 {
+    if sites < MIN_FAMILY_INSTANCES || candidate.pitch_mm <= 0. {
         return;
     }
     let pitch = candidate.pitch_mm;
     let tolerance = candidate.tolerance_mm;
-    let axis = candidate.axis_index;
-    let rows = translation_rows(
-        partition
-            .fixed
-            .iter()
-            .map(|id| &geoms[id])
-            .filter(|geom| geom.span[axis] <= pitch + tolerance),
-        axis,
-        tolerance,
-    );
     let mut promote = Vec::<(u64, usize)>::new();
     for row in rows {
-        for run in periodic_runs(&row, pitch, tolerance) {
+        let remaining = row
+            .iter()
+            .copied()
+            .filter(|&(_, id)| partition.fixed.contains(&id))
+            .collect::<Row>();
+        if remaining.len() < min_run {
+            continue;
+        }
+        for run in periodic_runs(&remaining, pitch, tolerance) {
             if run.len() >= min_run
                 && run.len() <= sites
                 && let Some(site_start) =
                     overlay_site_alignment(&run, &partition.centers, pitch, tolerance)
             {
-                for (index, &(_, face)) in run.iter().enumerate() {
-                    promote.push((face, site_start + index));
-                }
+                promote.extend(
+                    run.iter()
+                        .enumerate()
+                        .map(|(index, &(_, face))| (face, site_start + index)),
+                );
             }
         }
     }
-
     promote.sort_unstable();
+    promote.dedup();
     if promote.windows(2).any(|pair| pair[0].0 == pair[1].0) {
         return;
     }
@@ -735,45 +772,11 @@ fn classify_faces(
         }
     }
 
-    let mut census_hist = HashMap::<Vec<(CoarseFaceKey, usize)>, usize>::new();
-    for faces in &gap_candidates {
-        let mut census = BTreeMap::<CoarseFaceKey, usize>::new();
-        for &face in faces {
-            *census
-                .entry(coarse_key(&geoms[&face], axis, tolerance))
-                .or_insert(0) += 1;
-        }
-        let canonical = census.into_iter().collect::<Vec<_>>();
-        *census_hist.entry(canonical).or_insert(0) += 1;
-    }
-
-    let generic = census_hist
-        .into_iter()
-        .max_by(|(left_census, left_count), (right_census, right_count)| {
-            left_count
-                .cmp(right_count)
-                .then_with(|| right_census.cmp(left_census))
-        })
-        .map_or_else(Vec::new, |(census, _)| census);
-    let generic_map = generic.into_iter().collect::<HashMap<_, _>>();
-
+    let mut gaps = gap_membership(geoms, &gap_candidates, axis, pitch, tolerance);
     let mut gap_of = HashMap::<u64, usize>::new();
-    let mut gaps = vec![Vec::<u64>::new(); mids.len()];
-    for (index, faces) in gap_candidates.iter().enumerate() {
-        let mut need = generic_map.clone();
-        let mut ordered = faces.clone();
-        ordered.sort_unstable();
-        for face in ordered {
-            let key = coarse_key(&geoms[&face], axis, tolerance);
-            let Some(count) = need.get_mut(&key) else {
-                continue;
-            };
-            if *count == 0 {
-                continue;
-            }
-            *count -= 1;
+    for (index, faces) in gaps.iter().enumerate() {
+        for &face in faces {
             gap_of.insert(face, index);
-            gaps[index].push(face);
             remaining.remove(&face);
         }
     }
@@ -1149,12 +1152,7 @@ fn face_geometry(face: &ReducedFace, tolerance: f64) -> Option<FaceGeom> {
     }
     let center = std::array::from_fn(|i| f64::midpoint(lo[i], hi[i]));
     let span = std::array::from_fn(|i| hi[i] - lo[i]);
-    let mut local_points = coords
-        .iter()
-        .map(|p| std::array::from_fn(|i| quantize_mm(p[i] - center[i], tolerance)))
-        .collect::<Vec<_>>();
-    local_points.sort_unstable();
-    local_points.dedup();
+    let local_points = coords.iter().map(|&p| sub(p, center)).collect::<Vec<_>>();
     Some(FaceGeom {
         id: face.id,
         lo,
@@ -1165,19 +1163,11 @@ fn face_geometry(face: &ReducedFace, tolerance: f64) -> Option<FaceGeom> {
         edges,
         bounds: face.loops.len(),
         same_sense: face.surface_forward,
-        support_axis: support_axis.map(quantize_dir),
+        support_axis: normalize(support_axis, 0.)?,
         local_points,
         points: coords,
         full_circles,
     })
-}
-
-fn coarse_key(geom: &FaceGeom, axis: usize, tolerance: f64) -> CoarseFaceKey {
-    CoarseFaceKey {
-        span_ticks: quantize_mm(geom.span[axis], tolerance),
-        surface_type: geom.surface_type.clone(),
-        edges: geom.edges.len(),
-    }
 }
 
 fn mode_frequency(values: &[usize]) -> usize {
@@ -1205,38 +1195,13 @@ fn symmetric_abs_difference(values: &[usize]) -> usize {
         .sum()
 }
 
-const fn other_axes(axis: usize) -> [usize; 2] {
+const fn cartesian_frame(axis: usize) -> [[f64; 3]; 3] {
+    let [x, y, z] = CARTESIAN_AXES;
     match axis {
-        0 => [1, 2],
-        1 => [0, 2],
-        _ => [0, 1],
+        0 => [x, y, z],
+        1 => [y, x, z],
+        _ => [z, x, y],
     }
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-fn quantize_mm(value: f64, tolerance: f64) -> i64 {
-    // Half-open cells commute with integer translations, unlike ties-away-
-    // from-zero rounding. Snap only arithmetic noise at the cell boundary;
-    // this is a numerical identity key, not a feature-deviation allowance.
-    let shifted = value / tolerance + 0.5;
-    let boundary = shifted.round();
-    let roundoff = DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm / tolerance;
-    if (shifted - boundary).abs() <= roundoff {
-        boundary as i64
-    } else {
-        shifted.floor() as i64
-    }
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-fn quantize_dir(value: f64) -> i64 {
-    (value / DEFAULT_STEP_RECOVERY_TOLERANCES.source_periodic_direction_quant).round() as i64
 }
 
 #[cfg(test)]
@@ -1565,11 +1530,8 @@ mod tests {
             edges: vec![id * 10, id * 10 + 1, id * 10 + 2, id * 10 + 3],
             bounds: 1,
             same_sense: true,
-            support_axis: [0, 0, quantize_dir(1.0)],
-            local_points: vec![
-                [quantize_mm(-1.12, GEOM_TOL_MM), 0, 0],
-                [quantize_mm(1.12, GEOM_TOL_MM), 0, 0],
-            ],
+            support_axis: [0., 0., 1.],
+            local_points: vec![[-1.12, 0., 0.], [1.12, 0., 0.]],
             points: vec![
                 [center[0] - 1.12, center[1], center[2]],
                 [center[0] + 1.12, center[1], center[2]],
@@ -1635,6 +1597,107 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn common_pitch_between_disjoint_row_estimates() -> anyhow::Result<()> {
+        let mut geoms = HashMap::new();
+        let pitches = [2.54, 2.54, 2.551, 2.551];
+        for (row, &pitch) in pitches.iter().enumerate() {
+            for site in 0..4_u32 {
+                let id = u64::try_from(row)? * 4 + u64::from(site) + 1;
+                let center = [f64::from(site) * pitch, [0., 3.81, 8.29, 15.07][row], 0.];
+                geoms.insert(id, test_face(id, center));
+            }
+        }
+        let candidate =
+            infer_lattice(&geoms, 0.01).ok_or_else(|| anyhow::anyhow!("common pitch missing"))?;
+        assert_eq!(candidate.votes, 4);
+        assert_eq!(candidate.sites, 4);
+        assert!(
+            (candidate.pitch_mm - 2.5455).abs() <= 1e-12,
+            "{candidate:?}"
+        );
+        assert!(candidate.residual_mm <= 0.01);
+        Ok(())
+    }
+
+    #[test]
+    fn noisy_oblique_lattice_crosses_old_shape_and_row_cells() -> anyhow::Result<()> {
+        let pitch = 2.537;
+        let axis = [0.6, 0.8, 0.];
+        let normal = [-0.8, 0.6, 0.];
+        let mut geoms = HashMap::new();
+        for row in 0..4_u32 {
+            for site in 0..9_u32 {
+                let id = u64::from(row * 9 + site + 1);
+                let noise = [
+                    -0.0007, 0.0003, -0.0001, 0.00065, -0.0004, 0.0002, 0.0001, -0.0006, 0.0004,
+                ][usize::try_from(site)?]
+                    + f64::from(row) * 0.00003;
+                let center = crate::math3::add(
+                    mul(axis, f64::from(site).mul_add(pitch, -7.123)),
+                    mul(
+                        normal,
+                        [0.005, 3.815, 8.295, 15.075][usize::try_from(row)?] + noise,
+                    ),
+                );
+                let mut geom = test_face(id, center);
+                // Both local shape and transverse center cross the previous
+                // rounded-cell boundaries. No two-direction bins are equal.
+                let half = 1.125 + noise;
+                geom.lo[0] = center[0] - half;
+                geom.hi[0] = center[0] + half;
+                geom.span[0] = 2. * half;
+                geom.local_points = vec![[-half, 0., 0.], [half, 0., 0.]];
+                geom.points = vec![geom.lo, geom.hi];
+                geoms.insert(id, geom);
+            }
+        }
+        let candidate = infer_lattice(&geoms, GEOM_TOL_MM)
+            .ok_or_else(|| anyhow::anyhow!("noisy oblique lattice missing"))?;
+        assert_eq!(candidate.votes, 4, "{candidate:?}");
+        assert_eq!(candidate.sites, 9);
+        assert!(crate::math3::norm(cross(candidate.axis, axis)) < 0.001);
+        assert!((candidate.pitch_mm - pitch).abs() < 0.001);
+        Ok(())
+    }
+
+    #[test]
+    fn row_groups_do_not_bridge_a_chain_of_nearby_faces() -> anyhow::Result<()> {
+        let mut geoms = HashMap::new();
+        for row in 0..3_u32 {
+            for site in 0..4_u32 {
+                let id = u64::from(row * 4 + site + 1);
+                geoms.insert(
+                    id,
+                    test_face(id, [f64::from(site) * 2.54, f64::from(row) * 0.0075, 0.]),
+                );
+            }
+        }
+        let groups = intrinsic_groups(geoms.values(), GEOM_TOL_MM);
+        let rows = translation_rows(&geoms, &groups, cartesian_frame(0), GEOM_TOL_MM);
+        assert!(rows.iter().all(|row| row.len() <= 8));
+        assert_eq!(rows.iter().map(Vec::len).sum::<usize>(), 12);
+        Ok(())
+    }
+
+    #[test]
+    fn gap_census_matches_continuous_spans_across_cell_boundaries() -> anyhow::Result<()> {
+        let mut geoms = HashMap::new();
+        let mut candidates = Vec::new();
+        for i in 0..5_u32 {
+            let id = u64::from(i) + 1;
+            let mut face = test_face(id, [f64::from(i) * 2.54, 0., 0.]);
+            face.span[0] = if i % 2 == 0 { 2.2449 } else { 2.2451 };
+            geoms.insert(id, face);
+            candidates.push(vec![id]);
+        }
+        assert_eq!(
+            gap_membership(&geoms, &candidates, 0, 2.54, GEOM_TOL_MM),
+            candidates
+        );
+        Ok(())
+    }
+
     fn overlay_partition(offsets: &[f64]) -> (Partition, HashSet<u64>) {
         let pitch = 2.54;
         let centers = (0_i32..6).map(|i| f64::from(i) * pitch).collect::<Vec<_>>();
@@ -1668,7 +1731,11 @@ mod tests {
             fixed: fixed.clone(),
             score: [0; 8],
         };
-        promote_periodic_overlays(&geoms, &candidate, &mut partition);
+        promote_periodic_overlays(
+            &overlay_rows(&geoms, &candidate),
+            &candidate,
+            &mut partition,
+        );
         (partition, fixed)
     }
 

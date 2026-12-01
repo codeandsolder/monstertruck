@@ -637,9 +637,6 @@ pub struct StepRecoveryTolerances {
     /// Relative radius offset bound in source support interning.
     /// Unit: dimensionless.
     pub source_intern_radius_scale_relative: f64,
-    /// Direction quantization for periodic source feature chains.
-    /// Unit: dimensionless.
-    pub source_periodic_direction_quant: f64,
     /// Reject near-degenerate pattern-recovery support vectors.
     /// Unit: mm².
     pub pattern_inverse_norm_squared: f64,
@@ -743,7 +740,6 @@ pub const DEFAULT_STEP_RECOVERY_TOLERANCES: StepRecoveryTolerances = StepRecover
     source_rounding_quarter_turn_slack_rad: 1.0e-10,
     source_cap_direction_cosine: 1.0e-8,
     source_intern_radius_scale_relative: 1.0e-10,
-    source_periodic_direction_quant: 1.0e-10,
     pattern_inverse_norm_squared: 1.0e-24,
     source_sheet_relative_compare: 1.0e-9,
     source_periodic_area_min: 1.0e-12,
