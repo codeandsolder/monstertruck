@@ -6,7 +6,8 @@
 //! the signed coverage, including multiplicity, agrees independent of its
 //! triangulation. The original source polygons are never altered.
 use super::super::super::super::{InputPolygon, seams};
-use crate::{Point3, mesh_recovery::planar_predicates};
+use crate::Point3;
+use monstertruck_planar::predicates as planar_predicates;
 use robust::{Coord, Coord3D, orient2d, orient3d};
 use std::collections::{BTreeMap, BTreeSet};
 

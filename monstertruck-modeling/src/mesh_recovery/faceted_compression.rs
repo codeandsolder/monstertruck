@@ -5,11 +5,12 @@
 //! both domains have winding one; a height interval bounds their two-sided
 //! distance. Curved faces and non-triangular faces are never rewritten.
 
-use super::{edge_key, interval::Interval, planar_triangulation as planar};
+use super::{edge_key, interval::Interval};
 use crate::{
     Curve, Edge, EdgeId, Face, InnerSpace, Plane, Point3, Shell, Surface, Vertex, VertexId, Wire,
     builder,
 };
+use monstertruck_planar::domain as planar;
 use monstertruck_topology::shell::ShellCondition;
 use rustc_hash::FxHashMap;
 use std::ops::Range;
