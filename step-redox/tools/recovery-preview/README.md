@@ -150,3 +150,20 @@ selects the appropriate inspector. Cross-tab routing uses a single-use
 same-origin IndexedDB handoff; the target consumes and deletes the file record.
 No network upload is involved. Unsupported extensions and multiple simultaneous
 files are rejected without replacing the active model.
+
+### Configuring LOD generation
+
+Open **LOD generation** after loading a model. Defaults are derived from the
+asset's static/vessel policy and the largest source mesh. The editor shows the
+affected unique definitions, instance counts, triangle totals and selected
+mesh extent. Each tier accepts a retained percentage or exact per-mesh
+triangle cap, relative (% of local extent) or absolute (metres) error limit,
+border locks, permissive seam collapse and disconnected-component pruning.
+The exact planar prepass, alpha-test preservation and small-mesh cutoff can
+also be configured. Select an instance and choose **Customize mesh** to
+override its shared definition; all occurrences use the same policy.
+**Restore model defaults** removes overrides and restores the loaded asset's
+preset. Click **Apply & compare** to commit edits. Only changed effective
+policies rebake; imported historical tiers and source geometry stay immutable.
+The budget slider snaps to the actual projected tier transitions of both
+catalogues at the selected extent. Reports include the executed configuration.

@@ -1,10 +1,7 @@
 //! Shared LOD inspection inputs and immutable tier comparison.
 use anyhow::{Context, Result, ensure};
 use monstertruck_core::cgmath64::{InnerSpace, Matrix, Matrix3, Point3, SquareMatrix, Vector3};
-use monstertruck_mesh_lod::{
-    CompactMesh, IndexLod, PlanarPrepass,
-    backend::{SimplifyOptions, SimplifySettings, Workspace},
-};
+use monstertruck_mesh_lod::{CompactMesh, IndexLod, backend::Workspace};
 use monstertruck_meshing::analyzers::TriangleSurfaceIndex;
 use serde::{Deserialize, Serialize};
 use std::{cell::OnceCell, num::NonZeroU32};
@@ -12,6 +9,9 @@ use web_time::Instant;
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;
+
+mod policy;
+pub use policy::{BakeConfig, Policy, Target, TargetSize};
 
 const SCHEMA: &str = "monstertruck-lod-asset-v1";
 const WEIGHTS: [f32; 13] = [
@@ -88,59 +88,41 @@ impl Mesh {
         Ok(())
     }
 
-    fn bake(&self, vessel: bool, planar: PlanarPrepass) -> Result<Vec<IndexLod>> {
-        // Match KSP's alpha-tested and small-mesh exclusions.
-        if self.indices.len() < if vessel { 6 } else { 96 }
-            || self
-                .indices
-                .iter()
-                .any(|&id| self.vertices[id as usize][13] > 0.0)
-        {
-            return Ok(Vec::new());
-        }
-        let mesh = CompactMesh::<13>::new(&self.vertices, &self.indices, |v| {
+    fn has_alpha_test(&self) -> bool {
+        self.indices
+            .iter()
+            .any(|&id| self.vertices[id as usize][13] > 0.0)
+    }
+
+    fn prepare(&self) -> Result<CompactMesh<13>> {
+        Ok(CompactMesh::new(&self.vertices, &self.indices, |v| {
             let (position, attributes) = v.split_at(3);
             (
                 std::array::from_fn(|i| position[i]),
                 std::array::from_fn(|i| attributes[i]),
             )
-        })?;
+        })?)
+    }
+
+    fn bake(
+        &self,
+        mesh: &CompactMesh<13>,
+        policy: &Policy,
+        workspace: &mut Workspace,
+    ) -> Result<Vec<IndexLod>> {
+        if self.indices.len() / 3 < policy.minimum_triangles
+            || (policy.preserve_alpha_tested && self.has_alpha_test())
+        {
+            return Ok(Vec::new());
+        }
         Ok(mesh.index_lods(
             &WEIGHTS,
             None,
-            planar,
-            settings(self.indices.len(), vessel),
-            &mut Workspace::default(),
+            policy.prepass(),
+            policy.settings(self.indices.len()),
+            workspace,
         )?)
     }
-}
-
-fn settings(index_count: usize, vessel: bool) -> Vec<SimplifySettings> {
-    let mut targets = vec![(2, 0.0025), (4, 0.0125), (8, 0.045)];
-    if vessel {
-        let mut divisor = 16_usize;
-        let mut error = 0.09_f32;
-        loop {
-            targets.push((divisor, error));
-            if index_count / divisor <= 3 {
-                break;
-            }
-            divisor = divisor.saturating_mul(2);
-            error = (error * 2.0).min(2.0);
-        }
-    }
-    targets
-        .into_iter()
-        .map(|(divisor, target_error)| SimplifySettings {
-            target_index_count: (index_count / divisor / 3 * 3).max(3),
-            target_error,
-            options: if vessel && divisor >= 16 {
-                SimplifyOptions::PERMISSIVE | SimplifyOptions::PRUNE
-            } else {
-                SimplifyOptions::EMPTY
-            },
-        })
-        .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -295,10 +277,22 @@ pub struct LodSession {
     asset: Asset,
     placements: Vec<Placement>,
     frame: Frame,
+    prepared: Vec<CompactMesh<13>>,
     baked: Vec<Baked>,
     source_surface: OnceCell<Option<TriangleSurfaceIndex>>,
-    planar: bool,
+    config: Option<BakeConfig>,
     bake_ms: f64,
+    rebaked_meshes: usize,
+}
+
+#[derive(Serialize)]
+struct MeshInfo {
+    id: usize,
+    triangles: usize,
+    referenced_vertices: usize,
+    extent_m: f64,
+    alpha_tested: bool,
+    instances: usize,
 }
 
 #[derive(Serialize)]
@@ -308,7 +302,9 @@ struct Summary<'a> {
     external_backend: &'a str,
     frame: Frame,
     unique_meshes: usize,
-    planar: bool,
+    config: &'a BakeConfig,
+    mesh_catalogue: Vec<MeshInfo>,
+    rebaked_meshes: usize,
     bake_ms: f64,
     instances: Vec<InstanceInfo<'a>>,
 }
@@ -375,57 +371,140 @@ impl LodSession {
             })
             .collect::<Result<Vec<_>>>()?;
         let frame = Frame::new(&asset, &placements)?;
+        let prepared = asset
+            .meshes
+            .iter()
+            .map(Mesh::prepare)
+            .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             asset,
             placements,
             frame,
+            prepared,
             baked: Vec::new(),
             source_surface: OnceCell::new(),
-            planar: false,
+            config: None,
             bake_ms: 0.0,
+            rebaked_meshes: 0,
         })
     }
 
-    /// Build all tiers once. An optional exact planar prepass is experimental
-    /// for vessels; KSP normally enables it only for static geometry.
-    /// # Errors
-    /// Invalid simplification inputs or backend failure.
-    pub fn bake(&mut self, planar: bool) -> Result<()> {
-        if self.baked.len() == self.asset.meshes.len() && self.planar == planar {
-            return Ok(());
-        }
-        let start = Instant::now();
-        let vessel = self.asset.policy == "vessel";
-        let mode = if planar {
-            PlanarPrepass::Exact
-        } else {
-            PlanarPrepass::Skip
-        };
-        let baked = self
+    /// The default targets are derived from the loaded model's largest mesh
+    /// and its authored static/vessel policy.
+    pub fn default_config(&self) -> BakeConfig {
+        let max_triangles = self
             .asset
             .meshes
             .iter()
-            .map(|mesh| {
-                let current = mesh.bake(vessel, mode)?;
-                let external = mesh.external_levels.as_ref().map_or_else(
-                    || mesh.bake(vessel, PlanarPrepass::Skip),
-                    |levels| {
-                        Ok(levels
-                            .iter()
-                            .map(|l| IndexLod {
-                                indices: l.indices.clone(),
-                                error: l.error_m,
-                            })
-                            .collect())
-                    },
-                )?;
-                Ok(Baked { current, external })
+            .map(|mesh| mesh.indices.len() / 3)
+            .max()
+            .unwrap_or(0);
+        BakeConfig {
+            default: Policy::preset(self.asset.policy == "vessel", max_triangles),
+            overrides: Default::default(),
+        }
+    }
+
+    /// Build the requested current catalogue, preserving immutable historical
+    /// tiers. Only definitions with changed effective policies are rebaked.
+    /// # Errors
+    /// Invalid policies or backend failure. A failed bake preserves the previous catalogue.
+    pub fn bake(&mut self, config: BakeConfig) -> Result<()> {
+        config.validate(self.asset.meshes.len())?;
+        let start = Instant::now();
+        let mut workspace = Workspace::default();
+        let changes = self
+            .asset
+            .meshes
+            .iter()
+            .zip(&self.prepared)
+            .enumerate()
+            .map(|(id, (mesh, prepared))| {
+                let policy = config.policy(id);
+                policy
+                    .validate_for_mesh(mesh.indices.len() / 3)
+                    .with_context(|| format!("Mesh definition {id}"))?;
+                if self
+                    .config
+                    .as_ref()
+                    .is_some_and(|previous| previous.policy(id) == policy)
+                {
+                    return Ok(None);
+                }
+                Ok(Some(mesh.bake(prepared, policy, &mut workspace)?))
             })
             .collect::<Result<Vec<_>>>()?;
-        self.baked = baked;
-        self.planar = planar;
+        let rebaked_meshes = changes.iter().filter(|change| change.is_some()).count();
+        if self.config.is_none() {
+            let mut baseline = self.default_config().default;
+            baseline.planar = false;
+            self.baked = self
+                .asset
+                .meshes
+                .iter()
+                .zip(&self.prepared)
+                .zip(changes)
+                .map(|((mesh, prepared), current)| {
+                    let external = mesh.external_levels.as_ref().map_or_else(
+                        || mesh.bake(prepared, &baseline, &mut workspace),
+                        |levels| {
+                            Ok(levels
+                                .iter()
+                                .map(|l| IndexLod {
+                                    indices: l.indices.clone(),
+                                    error: l.error_m,
+                                })
+                                .collect())
+                        },
+                    )?;
+                    Ok(Baked {
+                        current: current.context("missing initial bake")?,
+                        external,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+        } else {
+            for (baked, change) in self.baked.iter_mut().zip(changes) {
+                if let Some(current) = change {
+                    baked.current = current;
+                }
+            }
+        }
+        self.config = Some(config);
+        self.rebaked_meshes = rebaked_meshes;
         self.bake_ms = start.elapsed().as_secs_f64() * 1000.0;
         Ok(())
+    }
+
+    fn mesh_catalogue(&self) -> Vec<MeshInfo> {
+        let mut counts = vec![0; self.asset.meshes.len()];
+        for instance in &self.asset.instances {
+            counts[instance.mesh] += 1;
+        }
+        self.asset
+            .meshes
+            .iter()
+            .zip(&self.prepared)
+            .zip(counts)
+            .enumerate()
+            .map(|(id, ((mesh, prepared), instances))| {
+                let bounds = prepared.bounds();
+                let extent_m = bounds
+                    .min()
+                    .into_iter()
+                    .zip(bounds.max())
+                    .map(|(lo, hi)| f64::from(hi) - f64::from(lo))
+                    .fold(0.0, f64::max);
+                MeshInfo {
+                    id,
+                    triangles: mesh.indices.len() / 3,
+                    referenced_vertices: prepared.positions().len(),
+                    extent_m,
+                    alpha_tested: mesh.has_alpha_test(),
+                    instances,
+                }
+            })
+            .collect()
     }
 
     /// Serialize the compact instance/tier catalogue after baking.
@@ -469,7 +548,9 @@ impl LodSession {
                 .unwrap_or("meshoptimizer-rs 0.2.20 · no planar prepass"),
             frame: self.frame,
             unique_meshes: self.asset.meshes.len(),
-            planar: self.planar,
+            config: self.config.as_ref().context("missing bake configuration")?,
+            mesh_catalogue: self.mesh_catalogue(),
+            rebaked_meshes: self.rebaked_meshes,
             bake_ms: self.bake_ms,
             instances,
         })?)
@@ -706,7 +787,9 @@ mod tests {
     #[test]
     fn exact_panel_reduction_preserves_shared_instances() -> Result<()> {
         let mut session = LodSession::open(&serde_json::to_vec(&panel())?)?;
-        session.bake(true)?;
+        let mut config = session.default_config();
+        config.default.planar = true;
+        session.bake(config)?;
         let cut = Cut {
             extent_px: 512.,
             budget_px: 0.,
@@ -752,7 +835,9 @@ mod tests {
         }]);
         asset.instances[1].transform[0][0] = 2.;
         let mut session = LodSession::open(&serde_json::to_vec(&asset)?)?;
-        session.bake(false)?;
+        let mut config = session.default_config();
+        config.default.planar = false;
+        session.bake(config)?;
         let cut = Cut {
             extent_px: session.frame.span_m * 100.,
             budget_px: 1.5,
@@ -775,6 +860,52 @@ mod tests {
             summary["external_backend"],
             json!("historical test baseline")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn editing_one_definition_retains_reference_and_rebakes_only_that_definition() -> Result<()> {
+        let mut asset = panel();
+        let copied = serde_json::from_slice(&serde_json::to_vec(&asset.meshes[0])?)?;
+        asset.meshes.push(copied);
+        asset.instances.push(Instance {
+            mesh: 1,
+            part: 2,
+            reference: 0,
+            submesh: 0,
+            material: "Other".to_owned(),
+            transform: TRANSFORM,
+        });
+        let mut session = LodSession::from_asset(asset)?;
+        let mut config = session.default_config();
+        config.default.planar = true;
+        session.bake(config.clone())?;
+        let reference = session.baked[0]
+            .external
+            .iter()
+            .map(|l| l.indices.clone())
+            .collect::<Vec<_>>();
+        let mut override_policy = config.default.clone();
+        override_policy.planar = false;
+        override_policy.targets.clear();
+        config.overrides.insert(0, override_policy);
+        session.bake(config.clone())?;
+        assert_eq!(session.rebaked_meshes, 1);
+        assert!(session.baked[0].current.is_empty());
+        assert!(!session.baked[1].current.is_empty());
+        assert_eq!(
+            session.baked[0]
+                .external
+                .iter()
+                .map(|l| l.indices.clone())
+                .collect::<Vec<_>>(),
+            reference
+        );
+        session.bake(config.clone())?;
+        assert_eq!(session.rebaked_meshes, 0);
+        config.overrides.insert(99, config.default.clone());
+        assert!(session.bake(config).is_err());
+        assert!(session.baked[0].current.is_empty());
         Ok(())
     }
 

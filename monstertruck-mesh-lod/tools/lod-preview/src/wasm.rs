@@ -14,8 +14,13 @@ impl LodDocument {
         super::LodSession::open(bytes).map(Self).map_err(error)
     }
 
-    pub fn bake(&mut self, planar: bool) -> Result<String, JsValue> {
-        self.0.bake(planar).map_err(error)?;
+    pub fn default_config(&self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.0.default_config()).map_err(error)
+    }
+
+    pub fn bake(&mut self, config: &str) -> Result<String, JsValue> {
+        let config = serde_json::from_str(config).map_err(error)?;
+        self.0.bake(config).map_err(error)?;
         self.0.summary().map_err(error)
     }
 
