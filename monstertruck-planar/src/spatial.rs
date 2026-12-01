@@ -1,6 +1,10 @@
 //! Closed two-dimensional AABB broad phase for planar certificates.
 
 #[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "The broad phase is shared only within this crate and must not expose unreachable public types."
+)]
 pub(super) struct Bounds {
     min: [f64; 2],
     max: [f64; 2],
@@ -38,11 +42,19 @@ impl Bounds {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "The broad phase is shared only within this crate and must not expose unreachable public types."
+)]
 pub(super) struct Entry<T> {
     pub(super) value: T,
     pub(super) bounds: Bounds,
 }
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "The broad phase is shared only within this crate and must not expose unreachable public types."
+)]
 pub(super) enum Tree<T> {
     Leaf(Bounds, Vec<Entry<T>>),
     Branch(Bounds, Box<[Self; 2]>),
@@ -50,12 +62,12 @@ pub(super) enum Tree<T> {
 
 impl<T: Copy + Ord> Tree<T> {
     pub(super) fn build(mut entries: Vec<Entry<T>>) -> Option<Self> {
+        // A small leaf avoids per-entry allocation and pointer traversal.
+        const LEAF_CAPACITY: usize = 8;
         let bounds = entries
             .iter()
             .map(|entry| entry.bounds)
             .reduce(Bounds::union)?;
-        // A small leaf avoids per-entry allocation and pointer traversal.
-        const LEAF_CAPACITY: usize = 8;
         if entries.len() <= LEAF_CAPACITY {
             return Some(Self::Leaf(bounds, entries));
         }
