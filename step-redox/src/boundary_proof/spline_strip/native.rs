@@ -14,12 +14,14 @@ mod crop;
 pub(super) struct NativeStripCandidate {
     pub(super) profiles: [BSplineSupport; 2],
     pub(super) carrier_fit_mm: f64,
+    pub(super) corners: [[[f64; 3]; 2]; 2],
 }
 
 #[derive(Clone, Copy)]
 struct Station {
     value: f64,
     vertex: u64,
+    point: [f64; 3],
 }
 
 struct Generators {
@@ -29,6 +31,37 @@ struct Generators {
     edge_roles: Vec<Option<usize>>,
 }
 
+/// Propose a finite generator by its bounded drift from the sweep axis.
+/// Source line supports need not have numerically identical infinite axes.
+fn generator_edge(edge: &OrientedEdgeUse, axis: [f64; 3], tolerance: f64) -> bool {
+    let line = match &edge.support {
+        CurveSupport::Line(line) => *line,
+        CurveSupport::BSpline(spline) => {
+            let Some(line) = crate::source_edge_locus::certified_straight_spline(
+                spline,
+                edge.start_mm,
+                edge.end_mm,
+                tolerance.min(POINT_Q_MM),
+            ) else {
+                return false;
+            };
+            line
+        }
+        _ => return false,
+    };
+    let Some(direction) = normalize(line.direction, 0.) else {
+        return false;
+    };
+    let delta = sub(edge.end_mm, edge.start_mm);
+    let length = norm(delta);
+    let axial = dot(delta, axis).abs();
+    let transverse = norm(cross(delta, axis));
+    axial > POINT_Q_MM
+        && transverse < axial
+        && transverse <= tolerance
+        && length * norm(cross(direction, axis)) <= tolerance
+}
+
 fn generator_role(
     edge: &OrientedEdgeUse,
     ends: [[f64; 3]; 2],
@@ -36,6 +69,9 @@ fn generator_role(
     separation: f64,
     tolerance: f64,
 ) -> Option<usize> {
+    if !generator_edge(edge, axis, tolerance) {
+        return None;
+    }
     ends.into_iter().position(|end| {
         [edge.start_mm, edge.end_mm].into_iter().all(|point| {
             let error = norm(cross(sub(point, end), axis));
@@ -50,6 +86,13 @@ fn generators(
     axis: [f64; 3],
     tolerance: f64,
 ) -> Option<Generators> {
+    if boundary.edges.is_empty()
+        || boundary.edges.iter().enumerate().any(|(i, edge)| {
+            edge.end_vertex != boundary.edges[(i + 1) % boundary.edges.len()].start_vertex
+        })
+    {
+        return None;
+    }
     let separation = norm(cross(sub(ends[1], ends[0]), axis));
     if separation <= POINT_Q_MM || !separation.is_finite() {
         return None;
@@ -65,7 +108,11 @@ fn generators(
                 (edge.end_mm, edge.end_vertex),
             ] {
                 let value = dot(sub(point, ends[role]), axis);
-                observations[role].push(Station { value, vertex });
+                observations[role].push(Station {
+                    value,
+                    vertex,
+                    point,
+                });
             }
             Some(role)
         })
@@ -268,12 +315,25 @@ fn rows_for_profile(
     ];
     let generators = generators(boundary, ends, axis, tolerance)?;
     let [low, high] = cap_candidates(profile, boundary, &generators, ends, axis, tolerance);
+    let corners = std::array::from_fn(|side| generators.stations.map(|row| row[side].point));
+    let mut ids = generators
+        .stations
+        .map(|row| row.map(|station| station.vertex))
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.len() != 4 {
+        return None;
+    }
     let mut candidates = Vec::new();
     for a in &low {
         for b in &high {
             candidates.push(NativeStripCandidate {
                 profiles: [a.clone(), b.clone()],
                 carrier_fit_mm,
+                corners,
             });
         }
     }

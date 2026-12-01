@@ -5,14 +5,14 @@
 //! Bernstein spans, and construct exact homogeneous restrictions. The caller
 //! must still prove the complete, directed cap and generator coverage.
 
-use super::{BSplineSupport, CurveSupport, FaceLoop, OrientedEdgeUse, POINT_Q_MM};
+use super::{BSplineSupport, FaceLoop, POINT_Q_MM, generator_edge};
 use crate::boundary_proof::spline_strip::{
     certified_bspline_extraction_error_mm,
     restriction::{
         blossom, monotone_coordinate_parameter, projected, restrict_span, span_direction,
     },
 };
-use crate::math3::{cross, distance, dot, mul, norm, normalize, sub};
+use crate::math3::{distance, dot, mul, norm, sub};
 use monstertruck_geometry::{prelude::Vector4, proof_bezier_spans};
 use num_traits::ToPrimitive;
 
@@ -53,33 +53,6 @@ impl Position {
             .cmp(&other.span)
             .then(self.fraction.total_cmp(&other.fraction))
     }
-}
-
-/// Propose generator edges from actual line support, not just endpoint
-/// proximity. The complete bounded proof separately checks line incidence.
-fn generator_edge(edge: &OrientedEdgeUse, axis: [f64; 3], tolerance: f64) -> bool {
-    let line = match &edge.support {
-        CurveSupport::Line(line) => *line,
-        CurveSupport::BSpline(spline) => {
-            let Some(line) = crate::source_edge_locus::certified_straight_spline(
-                spline,
-                edge.start_mm,
-                edge.end_mm,
-                tolerance.min(POINT_Q_MM),
-            ) else {
-                return false;
-            };
-            line
-        }
-        _ => return false,
-    };
-    let Some(direction) = normalize(line.direction, 0.) else {
-        return false;
-    };
-    let delta = sub(edge.end_mm, edge.start_mm);
-    norm(delta) > POINT_Q_MM
-        && norm(cross(direction, axis)) <= 4. * super::super::DIRECTION_Q
-        && norm(cross(delta, axis)) <= tolerance
 }
 
 /// Two maximal cyclic generator runs delimit the cap graphs. Their source
