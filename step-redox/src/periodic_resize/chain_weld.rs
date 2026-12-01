@@ -27,8 +27,8 @@ pub(super) struct ChainWeldPlan {
 }
 
 impl ChainWeldPlan {
-    fn from_pairs(graph: &GraphEditor<'_>, seam_pairs: Vec<SeamPair>) -> Result<Self> {
-        let (vertex_map, edge_map) = chain_build_weld_maps(graph, &seam_pairs)?;
+    fn from_pairs(graph: &GraphEditor<'_>, seam_pairs: &[SeamPair]) -> Result<Self> {
+        let (vertex_map, edge_map) = chain_build_weld_maps(graph, seam_pairs)?;
         Ok(Self {
             seam_pairs: seam_pairs.len(),
             vertex_map,
@@ -207,7 +207,7 @@ pub(super) fn plan_chain_expansion_welds(
         )?);
     }
 
-    ChainWeldPlan::from_pairs(graph, seam_pairs)
+    ChainWeldPlan::from_pairs(graph, &seam_pairs)
 }
 
 pub(super) fn plan_chain_shrink_welds(
@@ -303,7 +303,7 @@ pub(super) fn plan_chain_shrink_welds(
         )?);
     }
 
-    ChainWeldPlan::from_pairs(graph, seam_pairs)
+    ChainWeldPlan::from_pairs(graph, &seam_pairs)
 }
 
 fn chain_interface_edges(

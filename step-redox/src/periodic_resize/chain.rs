@@ -190,10 +190,6 @@ struct ChainStretchRewrite<'a> {
 
 impl ChainStretchRewrite<'_> {
     #[expect(
-        clippy::too_many_lines,
-        reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-    )]
-    #[expect(
         clippy::cast_precision_loss,
         reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
     )]

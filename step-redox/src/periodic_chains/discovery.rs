@@ -147,7 +147,7 @@ struct AxisVotes {
 }
 
 // IEEE total order index, preserving every representable coordinate.
-fn ordered_coordinate(value: f64) -> u64 {
+const fn ordered_coordinate(value: f64) -> u64 {
     let bits = value.to_bits();
     if value.is_sign_negative() {
         !bits
