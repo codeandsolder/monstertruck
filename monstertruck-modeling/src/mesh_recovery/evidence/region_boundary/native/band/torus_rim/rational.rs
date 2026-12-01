@@ -115,7 +115,7 @@ impl Frame {
         for (i, basis) in self.basis.iter().enumerate() {
             result[i] = (0..3)
                 .map(|j| centered[j].scale(basis[j]))
-                .fold(Interval::point(0.0), Interval::add);
+                .fold(Interval::point(0.0), Interval::add_outward);
         }
         result
     }
