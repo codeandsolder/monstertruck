@@ -39,27 +39,32 @@ impl Bounds {
     ///
     /// # Errors
     /// Returns a numerical error if the radius cannot fit in a finite float.
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "The output is a checked finite f32 radius for the mesh storage ABI."
-    )]
     pub fn radius(self) -> Result<f32, Error> {
         let center = self.center();
         let delta: [f64; 3] = std::array::from_fn(|i| {
             (f64::from(self.max[i]) - f64::from(center[i]))
                 .max(f64::from(center[i]) - f64::from(self.min[i]))
         });
-        let exact = delta[0].hypot(delta[1]).hypot(delta[2]);
-        if exact > f64::from(f32::MAX) {
-            return Err(Error::NumericalFailure);
-        }
-        let radius = exact as f32;
-        Ok(if f64::from(radius) < exact {
-            radius.next_up()
-        } else {
-            radius
-        })
+        enclosing_radius(delta[0].hypot(delta[1]).hypot(delta[2]))
     }
+}
+
+// Radius is rounded toward the exterior, with one representable float of
+// headroom for the much smaller f64 distance computation rounding error.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "The checked f64 distance is rounded outward for the f32 storage ABI."
+)]
+fn enclosing_radius(distance: f64) -> Result<f32, Error> {
+    if !distance.is_finite() || distance > f64::from(f32::MAX) {
+        return Err(Error::NumericalFailure);
+    }
+    let radius = distance as f32;
+    Ok(if distance == 0.0 {
+        0.0
+    } else {
+        radius.next_up().min(f32::MAX)
+    })
 }
 
 fn validate_topology(indices: &[u32], vertex_count: usize) -> Result<(), Error> {
@@ -103,6 +108,33 @@ pub fn indexed_bounds<V>(
         extend_bounds(&mut bounds, position(&vertices[index as usize]))?;
     }
     Ok(bounds)
+}
+
+/// Enclose the referenced vertices in a sphere with a stable AABB center.
+///
+/// The returned radius is rounded outward in source coordinate units; no
+/// fixed model-space padding or scale-dependent fudge factor is necessary.
+/// Triangles are contained by convexity of the sphere.
+///
+/// # Errors
+/// Rejects invalid topology, nonfinite vertices or an unrepresentable radius.
+pub fn indexed_sphere<V>(
+    vertices: &[V],
+    indices: &[u32],
+    position: impl Fn(&V) -> [f32; 3],
+) -> Result<[f32; 4], Error> {
+    let center = indexed_bounds(vertices, indices, &position)?.center();
+    let center64 = center.map(f64::from);
+    let mut distance = 0.0_f64;
+    for &index in indices {
+        let point = position(&vertices[index as usize]);
+        if !point.into_iter().all(f32::is_finite) {
+            return Err(Error::NumericalFailure);
+        }
+        let delta: [f64; 3] = std::array::from_fn(|i| f64::from(point[i]) - center64[i]);
+        distance = distance.max(delta[0].hypot(delta[1]).hypot(delta[2]));
+    }
+    Ok([center[0], center[1], center[2], enclosing_radius(distance)?])
 }
 
 /// Compact referenced vertices, retaining their original index identities.
@@ -381,14 +413,9 @@ pub fn conservative_cone(positions: &[[f32; 3]], indices: &[u32]) -> [f32; 4] {
         {
             return DISABLED;
         }
-        if triangle
-            .map(|index| position_key(positions[index as usize]))
-            .as_slice()
-            .windows(2)
-            .any(|pair| pair[0] == pair[1])
-            || position_key(positions[triangle[0] as usize])
-                == position_key(positions[triangle[2] as usize])
-        {
+        let [first_key, second_key, third_key] =
+            triangle.map(|index| position_key(positions[index as usize]));
+        if first_key == second_key || second_key == third_key || third_key == first_key {
             continue;
         }
         let first_edge: [f64; 3] = std::array::from_fn(|i| second[i] - origin[i]);
@@ -470,6 +497,37 @@ mod tests {
         assert!(
             mesh.bounds().radius()? >= 0.5_f32.hypot(0.5),
             "radius must enclose every corner"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn indexed_sphere_encloses_referenced_points_without_world_unit_padding() -> Result<(), Error> {
+        for scale in [1.0e-20_f32, 1.0, 1.0e20] {
+            let points = [
+                [-scale, 0., 0.],
+                [scale, 0., 0.],
+                [0., scale, 0.],
+                [f32::NAN; 3],
+            ];
+            let sphere = indexed_sphere(&points, &[0, 1, 2], |p| *p)?;
+            let center = [sphere[0], sphere[1], sphere[2]].map(f64::from);
+            for point in &points[..3] {
+                let delta: [f64; 3] = std::array::from_fn(|i| f64::from(point[i]) - center[i]);
+                assert!(
+                    delta[0].hypot(delta[1]).hypot(delta[2]) <= f64::from(sphere[3]),
+                    "sphere must contain every referenced point at scale {scale}"
+                );
+            }
+            assert!(
+                sphere[3] < 2.0 * scale,
+                "radius must not include unrelated vertices or fixed world-unit padding"
+            );
+        }
+        assert_eq!(
+            indexed_sphere(&[[7., 8., 9.]], &[0, 0, 0], |p| *p)?,
+            [7., 8., 9., 0.],
+            "point sphere must have exactly zero radius"
         );
         Ok(())
     }
