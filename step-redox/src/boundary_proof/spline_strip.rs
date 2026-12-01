@@ -1051,15 +1051,22 @@ pub(super) fn generator_segment_fit(
     tolerance_mm: f64,
 ) -> Option<f64> {
     let generators = strip.generator_ends(true)?;
-    let mut fits = generators.into_iter().filter_map(|mut generator| {
-        if let Some((fit, _)) = generator_chord_fit(generator, ends, tolerance_mm) {
-            return Some(fit);
-        }
-        generator.reverse();
-        generator_chord_fit(generator, ends, tolerance_mm).map(|(fit, _)| fit)
-    });
-    let fit = fits.next()?;
-    fits.next().is_none().then_some(fit)
+    // The oriented face proof already establishes the unique complete
+    // directed trim and the registered endpoint identities. This local
+    // incidence test does not infer a new ownership relation. On small
+    // features both generators can lie inside the physical fit budget.
+    // Use the smallest certified geometric residual without merging the
+    // two distinct topological edges.
+    generators
+        .into_iter()
+        .filter_map(|mut generator| {
+            if let Some((fit, _)) = generator_chord_fit(generator, ends, tolerance_mm) {
+                return Some(fit);
+            }
+            generator.reverse();
+            generator_chord_fit(generator, ends, tolerance_mm).map(|(fit, _)| fit)
+        })
+        .min_by(f64::total_cmp)
 }
 
 pub(super) fn certified_edge(
