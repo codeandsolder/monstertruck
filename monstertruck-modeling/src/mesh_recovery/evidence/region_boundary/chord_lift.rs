@@ -439,7 +439,9 @@ fn chord_controls(carrier: SurfaceCarrier, source: [Point3; 2]) -> Option<Vec<Ve
 }
 
 /// Lift one finite source segment onto this carrier using exact
-/// rational chart paths. The source endpoints are projected first;
+/// rational chart paths.
+///
+/// The source endpoints are projected first;
 /// each must respect the vertex budget independently of the continuous
 /// chord-deviation budget. Antipodal and singular chart branches that
 /// the two samples cannot resolve are rejected. A regular toroidal
