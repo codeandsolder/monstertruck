@@ -211,6 +211,7 @@ pub(in crate::mesh_recovery) fn fit_ownership_junctions(
 mod tests {
     use super::*;
     use crate::Vector3;
+    use crate::mesh_recovery::MeshCarrierEvidence;
 
     #[test]
     fn endpoint_error_is_not_a_source_curvature_allowance() {

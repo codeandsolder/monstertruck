@@ -94,7 +94,7 @@ impl RegionContactPath {
     }
 }
 
-pub(super) fn measure_path_curves(
+pub(in crate::mesh_recovery) fn measure_path_curves(
     points: &[Point3],
     ids: &[usize],
 ) -> Option<ContactCurveEvidence> {

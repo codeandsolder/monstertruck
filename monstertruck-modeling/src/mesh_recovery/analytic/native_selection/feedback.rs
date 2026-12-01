@@ -85,7 +85,7 @@ pub(super) fn expand(
 ) -> Result<Option<(SurfaceRegionPartition, BTreeSet<usize>, usize)>, AnalyticRecoveryError> {
     let policy = OwnershipGrowthOptions {
         maximum_adjustment: options.max_reconstruction_adjustment,
-        declared_uncertainty: options.source_position_uncertainty,
+        declared_uncertainty: options.evidence.source_position_uncertainty,
         angular_tolerance: options.profile_normal_tolerance_radians,
         linear_chord_fraction: options.max_linear_relative_chord_error,
         circular_chord_fraction: options.max_circular_relative_chord_error,

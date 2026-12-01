@@ -65,7 +65,7 @@ fn collapsed_aperture_preserves_floor_and_reopens_contact() -> Result<(), Box<dy
 {
     for reversed in [false, true] {
         let mesh = collapsed_cube(reversed);
-        let source_parts = partition_recovery_mesh(&mesh)?;
+        let source_parts = partition_recovery_mesh(&mesh, 0.0)?;
         assert_eq!(source_parts.len(), 2);
         let mut candidates = collapsed_aperture_candidates(&mesh, 0.2)?;
         assert_eq!(candidates.len(), 1);
@@ -103,7 +103,7 @@ fn collapsed_aperture_preserves_floor_and_reopens_contact() -> Result<(), Box<dy
                 .filter(|id| !removed.contains(id))
                 .collect()
         );
-        let parts = partition_recovery_mesh(&candidate.mesh)?;
+        let parts = partition_recovery_mesh(&candidate.mesh, 0.0)?;
         assert_eq!(parts.len(), 1);
         assert!(parts[0].independently_closed);
         let options = NativeRecoveryOptions {
