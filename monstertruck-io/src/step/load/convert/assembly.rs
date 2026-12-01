@@ -1,5 +1,5 @@
 //! Authored product DAG and placement conversion.
-use super::super::report::{LossCategory as Cat, LossReason as Why, LossSink};
+use super::super::report::{LossCategory as Cat, LossReason as Why};
 use super::super::{
     Assembly, ContextDependentShapeRepresentationHolder, EdgeEntity, HashMap, IntoOwned,
     ItemDefinedTransformation, LoadError, Matrix3, Matrix4, Name,
