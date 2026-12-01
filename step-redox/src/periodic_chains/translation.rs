@@ -69,9 +69,7 @@ impl Correspondence {
         self.endpoint_residual = self.endpoint_residual.max(other.endpoint_residual);
         Some(())
     }
-}
 
-impl Correspondence {
     fn same_topology(&self, other: &Self) -> bool {
         self.faces == other.faces
             && self.loops == other.loops
@@ -646,25 +644,26 @@ mod tests {
             [0.004, 0.003, 0.],
             [0., 0.003, 0.],
         ];
-        let edges = (0..4)
-            .map(|i| {
-                let start = points[i];
-                let end = points[(i + 1) % 4];
-                let mut item = edge(
-                    CurveSupport::Line(LineSupport {
-                        origin_mm: start,
-                        direction: normalize(sub(end, start), 0.).expect("nonzero test side"),
-                    }),
-                    start,
-                    end,
-                    true,
-                );
-                item.edge_id = u64::try_from(i).expect("small test index") + 10;
-                item.start_vertex = u64::try_from(i).expect("small test index") + 20;
-                item.end_vertex = u64::try_from((i + 1) % 4).expect("small test index") + 20;
-                item
-            })
-            .collect::<Vec<_>>();
+        let mut edges = Vec::new();
+        for (i, &start) in points.iter().enumerate() {
+            let j = (i + 1) % points.len();
+            let end = points[j];
+            let direction = normalize(sub(end, start), 0.)
+                .ok_or_else(|| anyhow::anyhow!("nonzero test side"))?;
+            let mut item = edge(
+                CurveSupport::Line(LineSupport {
+                    origin_mm: start,
+                    direction,
+                }),
+                start,
+                end,
+                true,
+            );
+            item.edge_id = u64::try_from(i)? + 10;
+            item.start_vertex = u64::try_from(i)? + 20;
+            item.end_vertex = u64::try_from(j)? + 20;
+            edges.push(item);
+        }
         let source = FaceLoop {
             bound_id: 1,
             loop_id: 2,

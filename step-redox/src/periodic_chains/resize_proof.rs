@@ -302,11 +302,10 @@ impl ResizeProofContext<'_> {
                 candidates.next().is_none() && self.target_faces.insert(target),
                 "ambiguous spanning face correspondence"
             );
+            let mut correspondence = Correspondence::default();
+            correspondence.edges = topology;
             shared_topology
-                .extend(Correspondence {
-                    edges: topology,
-                    ..Default::default()
-                })
+                .extend(correspondence)
                 .context("inconsistent shared spanning edge correspondence")?;
             self.report.spanning_faces += 1;
             self.report.spanning_edge_uses += expected.len();
