@@ -359,7 +359,7 @@ fn native_sweep_residual(
     extrusion: [f64; 3],
 ) -> Option<f64> {
     let tolerance = side.tolerance_mm;
-    let axis = normalize(surface.vector_mm)?;
+    let axis = crate::math3::normalize(surface.vector_mm, 0.)?;
     let cap_axis = normalize(extrusion)?;
     let axis_fit = norm(cross(axis, cap_axis)) * norm(extrusion);
     if axis_fit > tolerance {
@@ -376,6 +376,16 @@ fn native_sweep_residual(
         if fit <= tolerance {
             return Some(fit);
         }
+    }
+    if crate::boundary_proof::certified_native_sweep_face(
+        surface,
+        &side.loops,
+        !side.surface_forward,
+        tolerance,
+    )
+    .is_some()
+    {
+        return None;
     }
     let certificate = surface.certified_cylinder(tolerance - axis_fit)?;
     let fit = axis_fit
