@@ -18,6 +18,9 @@
   <aside class="sidebar">
     <div class="section-title">SOURCE DOCUMENT <span id="entityCount" class="count">—</span></div>
     <div class="body-picker"><label for="body">Active solid</label><select id="body" disabled><option>Open a file first</option></select><div id="bodymeta" class="muted small"></div></div>
+    <div class="source-tabs" id="sourceTabs" hidden role="group" aria-label="Source hierarchy">
+      <button id="stepMode" aria-pressed="true">STEP entities</button><button id="assemblyMode" aria-pressed="false">Assembly</button>
+    </div>
     <div class="search-wrap"><input id="search" type="search" placeholder="Search entities, #IDs…" aria-label="Search STEP entities"><button id="all" title="Toggle all entities">All</button></div>
     <div id="tree" class="tree" aria-label="STEP entity graph"><div class="empty-note">The original STEP reference graph will appear here.</div></div>
     <div class="section-title divider">RECOVERY SETTINGS</div>
@@ -37,7 +40,7 @@
       <div class="view-tabs" id="viewTabs" role="group" aria-label="Viewport layout">
         <button data-view="-1" class="active">Compare</button><button data-view="0">Source</button><button data-view="1">Native</button><button data-view="2">Mesh</button>
       </div>
-      <div class="tools"><button id="wire" aria-pressed="false">Wireframe</button><button id="fit">Fit</button><button id="clear" title="Clear selection">Clear selection</button></div>
+      <div class="tools"><button id="assemblyAxes" hidden aria-pressed="false" title="Orient the centered comparison in assembly root axes">Assembly axes</button><button id="wire" aria-pressed="false">Wireframe</button><button id="fit">Fit</button><button id="clear" title="Clear selection">Clear selection</button></div>
     </div>
     <div class="pane-heads grid-panes" id="paneHeads">
       <div data-panel="0"><i class="swatch source"></i><div><strong>Original tessellation</strong><small>STEP B-rep → triangles</small></div><span class="status" id="status0">Idle</span></div>

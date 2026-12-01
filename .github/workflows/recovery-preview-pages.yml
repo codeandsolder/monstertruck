@@ -1,16 +1,25 @@
 name: Recovery Lab website
 
 on:
+  push:
+    branches: [master]
+    paths:
+      - 'step-redox/tools/recovery-preview/**'
+      - '.github/workflows/recovery-preview-pages.yml'
   workflow_dispatch:
     inputs:
       yarugc_revision:
         description: Full commit SHA of Yarugc main containing the inspection renderer
         required: true
         type: string
+        default: 931f5be7e494387ace6a09cadb3454094e7f3243
       publish:
         description: Publish to GitHub Pages (otherwise upload a static-site artifact)
         default: false
         type: boolean
+
+env:
+  RECOVERY_RENDERER_REVISION: ${{ inputs.yarugc_revision || '931f5be7e494387ace6a09cadb3454094e7f3243' }}
 
 permissions:
   contents: read
@@ -31,21 +40,21 @@ jobs:
           submodules: recursive
       - name: Validate renderer revision
         env:
-          REVISION: ${{ inputs.yarugc_revision }}
+          REVISION: ${{ env.RECOVERY_RENDERER_REVISION }}
         run: |
           [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || { echo 'A full lowercase commit SHA is required'; exit 1; }
       - name: Checkout renderer
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: codeandsolder/yarugc-rs
-          ref: ${{ inputs.yarugc_revision }}
+          ref: ${{ env.RECOVERY_RENDERER_REVISION }}
           path: target/recovery-preview-deps/yarugc
           fetch-depth: 0
           persist-credentials: false
       - name: Verify renderer revision belongs to main
         working-directory: target/recovery-preview-deps/yarugc
         env:
-          REVISION: ${{ inputs.yarugc_revision }}
+          REVISION: ${{ env.RECOVERY_RENDERER_REVISION }}
         run: |
           test "$(git rev-parse HEAD)" = "$REVISION"
           git merge-base --is-ancestor HEAD origin/main
@@ -90,6 +99,13 @@ jobs:
           echo "$PWD/wasm-bindgen-$version-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
       - name: Build website
         run: step-redox/tools/recovery-preview/build-site.sh target/recovery-preview-deps/yarugc target/recovery-preview-site
+      # The hosted runner has no hardware GPU. Use Mesa Vulkan (lavapipe)
+      # for the real canvas swapchain test, rather than ANGLE SwiftShader.
+      - name: Install software Vulkan driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers vulkan-tools
+          vulkaninfo --summary
       - name: Validate built website in Chromium
         run: |
           node step-redox/tools/recovery-preview/test-browser.mjs target/recovery-preview-deps/yarugc target/recovery-preview-site "$(command -v google-chrome)"
@@ -106,13 +122,13 @@ jobs:
           path: target/recovery-preview-site
           if-no-files-found: error
       - name: Upload Pages artifact
-        if: inputs.publish
+        if: github.event_name == 'push' || inputs.publish
         uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0
         with:
           path: target/recovery-preview-site
 
   deploy:
-    if: inputs.publish && github.ref == 'refs/heads/master'
+    if: (github.event_name == 'push' || inputs.publish) && github.ref == 'refs/heads/master'
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10

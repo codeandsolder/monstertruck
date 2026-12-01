@@ -185,6 +185,7 @@ fn uncertainty_measure_mm(id: u64, section: &StepSectionView<'_>) -> Option<f64>
 /// Resolve the authored scale and declared uncertainty together. A valid
 /// uncertainty measure can still be inspected when the representation lacks
 /// a usable geometric unit; physical imports separately reject that case.
+#[derive(Debug)]
 struct RepresentationLengthContext {
     scale_mm: Result<f64, String>,
     uncertainty_mm: Option<f64>,
@@ -194,6 +195,7 @@ struct RepresentationLengthContext {
 /// Invalid or conflicting declarations are retained as errors, not dropped.
 #[derive(Debug)]
 pub struct SourceLengthUnits {
+    contexts: HashMap<u64, RepresentationLengthContext>,
     items: HashMap<u64, Result<f64, String>>,
     uncertainties: HashMap<u64, f64>,
 }
@@ -248,6 +250,7 @@ impl SourceLengthUnits {
             }
         }
         Self {
+            contexts,
             items,
             uncertainties,
         }
@@ -261,6 +264,18 @@ impl SourceLengthUnits {
     /// Consume the context and take its declared uncertainty map.
     #[must_use = "Use the declared physical precision independently of the recovery budget."]
     pub fn into_declared_uncertainties_mm(self) -> HashMap<u64, f64> { self.uncertainties }
+
+    /// Return the already-resolved scale of a representation context.
+    ///
+    /// # Errors
+    /// The representation context is absent or has invalid units.
+    pub fn context_scale_mm(&self, context: u64) -> Result<f64, LoadError> {
+        match self.contexts.get(&context).map(|entry| &entry.scale_mm) {
+            Some(Ok(scale)) => Ok(*scale),
+            Some(Err(detail)) => Err(detail.clone().into()),
+            None => Err(format!("context #{context} has no resolved length unit").into()),
+        }
+    }
 
     /// The unique length scale of an item, in millimetres per authored unit.
     ///

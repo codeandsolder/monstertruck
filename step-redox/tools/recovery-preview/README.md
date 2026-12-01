@@ -66,7 +66,7 @@ uv run --no-project python -m http.server 8080 --bind 127.0.0.1 --directory targ
 Open http://127.0.0.1:8080. The output is static and can be served over HTTPS;
 local STEP files are never sent to a server. Generated JS and WASM are build
 artifacts, not committed. Five examples reuse existing repository validation
-fixtures: box, conical and hollow frusta, nested boss, and U-shaped sweep.
+fixtures: box, conical and hollow frusta, nested boss, U-shaped sweep, and a nested repeated-box assembly with mixed length units and a reversed relationship.
 
 Browser smoke test (requires Chromium and the Yarugc shared browser runner):
 
@@ -77,7 +77,7 @@ node test-browser.mjs /path/to/yarugc ../../../../target/recovery-preview-site
 ## Publication
 
 The `Recovery Lab website` workflow is manually dispatched on `master`. Supply
-a full commit SHA from Yarugc main containing the inspection renderer. The
+a full commit SHA from Yarugc main containing the inspection renderer and its orientation ABI. The
 workflow verifies its ancestry, installs both pinned compilers, uses mandatory
 shared sccache, verifies the locked wasm-bindgen archive against its GitHub
 release digest, validates the built site in Chromium, and records the two source
@@ -89,7 +89,7 @@ selected. The workflow deploys exactly the generated artifact.
 
 ## Boundaries
 
-STEP solids are inspected individually (no assembly occurrence transforms yet).
+STEP solids are recovered individually in definition space. The Assembly tab navigates authored product definitions and usage paths, composes their physical placements, and can orient all three centered panels in root assembly axes without uploading geometry again. The occurrence inspector and exported JSON include the complete placement and root-space body center. Simultaneous rendering of an entire assembled product is not yet supported.
 The full authored reference graph includes multiple DATA sections. Files without
 importable manifold solids can still be inspected as a reference graph.
 An unrecovered or partial result is displayed as such, never replaced with

@@ -40,6 +40,9 @@ use step_redox::{
 };
 use web_time::Instant;
 
+mod assembly;
+pub use assembly::{AssemblySection, Product, Usage};
+
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
@@ -71,6 +74,7 @@ pub struct DocumentSummary {
     pub encoding: &'static str,
     pub entities: Vec<SourceEntry>,
     pub bodies: Vec<Body>,
+    pub assemblies: Vec<AssemblySection>,
     pub parse_ms: f64,
 }
 
@@ -472,11 +476,13 @@ impl PreviewSession {
                 }
             }
         }
+        let assemblies = AssemblySection::all(&document);
         let summary = DocumentSummary {
             bytes: bytes.len(),
             encoding,
             entities,
             bodies,
+            assemblies,
             parse_ms: start.elapsed().as_secs_f64() * 1000.0,
         };
         Ok(Self {

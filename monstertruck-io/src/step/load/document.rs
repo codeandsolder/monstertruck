@@ -148,6 +148,53 @@ impl ResolvedStepDocument {
     #[must_use = "The optional table outcome must be inspected to distinguish a value from absence."]
     pub fn table(&self, data_section: usize) -> Option<&Table> { self.tables.get(data_section) }
 
+    /// Resolve a representation's declared physical length scale.
+    ///
+    /// # Errors
+    /// The representation, its context, or its length unit is unresolved.
+    pub fn representation_scale_mm(
+        &self,
+        section: usize,
+        representation: u64,
+    ) -> Result<f64, LoadError> {
+        use super::{Name, PlaceHolder};
+        let table = self.table(section).ok_or("missing assembly DATA section")?;
+        let representation = table
+            .shape_representation
+            .get(&representation)
+            .ok_or("missing assembly representation")?;
+        let PlaceHolder::Ref(Name::Entity(context)) = &representation.context_of_items else {
+            return Err("assembly representation lacks a referenced context".into());
+        };
+        self.units
+            .get(section)
+            .ok_or("missing assembly unit index")?
+            .context_scale_mm(*context)
+    }
+
+    /// Convert a loaded child-to-parent assembly placement to millimetres.
+    ///
+    /// # Errors
+    /// Missing units or invalid placement frames.
+    pub fn physical_placement(
+        &self,
+        section: usize,
+        matrix: &super::convert::NodeMatrix,
+    ) -> Result<super::Matrix4, LoadError> {
+        use super::{SquareMatrix, convert::NodeMatrix};
+        match matrix {
+            NodeMatrix::Identity => Ok(super::Matrix4::identity()),
+            NodeMatrix::Transform(placement) => {
+                let [first, second] = placement.representations;
+                let space = |id| {
+                    StepModelSpace::new(self.representation_scale_mm(section, id)?)
+                        .ok_or_else(|| LoadError::from("invalid representation scale"))
+                };
+                Ok(placement.matrix_in_spaces([space(first)?, space(second)?])?)
+            }
+        }
+    }
+
     /// The physical scale of the authored solid, in millimetres per source unit.
     ///
     /// # Errors
