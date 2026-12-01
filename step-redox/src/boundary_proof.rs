@@ -191,7 +191,7 @@ impl AnalyticBoundarySignature {
                 BoundaryChainKey::Circular { endpoints_mm, .. }
                 | BoundaryChainKey::CylinderSection { endpoints_mm, .. }
                 | BoundaryChainKey::CylinderIntersection { endpoints_mm, .. } => *endpoints_mm,
-                BoundaryChainKey::Spline { curve, .. } => curve.ends(),
+                BoundaryChainKey::Spline { curve, .. } => Some(curve.ends()),
             })
             .flatten()
             .collect::<std::collections::BTreeSet<_>>()
