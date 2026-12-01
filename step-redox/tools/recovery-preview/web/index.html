@@ -43,11 +43,7 @@
       </div>
       <div class="tools"><button id="assemblyAxes" hidden aria-pressed="false" title="Orient the centered comparison in assembly root axes">Assembly axes</button><button id="wire" aria-pressed="false">Wireframe</button><button id="fit">Fit</button><button id="clear" title="Clear selection">Clear selection</button></div>
     </div>
-    <div class="pane-heads grid-panes" id="paneHeads">
-      <div data-panel="0"><i class="swatch source"></i><div><strong>Original tessellation</strong><small>STEP B-rep → triangles</small></div><span class="status" id="status0">Idle</span></div>
-      <div data-panel="1"><i class="swatch native"></i><div><strong>Native recovery</strong><small id="nativeMode">STEP B-rep → constructive CAD</small></div><span class="status" id="status1">Idle</span></div>
-      <div data-panel="2"><i class="swatch mesh"></i><div><strong>Mesh recovery</strong><small>Triangles → analytic surfaces</small></div><span class="status" id="status2">Idle</span></div>
-    </div>
+    <div class="pane-heads grid-panes" id="paneHeads"></div>
     <div class="viewport" id="viewport">
       <canvas id="canvas" aria-label="Synchronized 3D geometry comparison"></canvas>
       <div id="paneOverlay" class="grid-panes pane-overlay" aria-hidden="true"><div data-panel="0"></div><div data-panel="1"></div><div data-panel="2"></div></div>

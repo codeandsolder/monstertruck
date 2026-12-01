@@ -42,11 +42,7 @@
       </div>
       <div class="tools"><button id="wire" aria-pressed="false">Wireframe</button><button id="fit">Fit</button><button id="clear">Clear selection</button></div>
     </div>
-    <div class="pane-heads grid-panes" id="paneHeads">
-      <div data-panel="0"><i class="swatch source"></i><div><strong>Source geometry</strong><small>Original authored vertices</small></div><span class="status" id="status0">Idle</span></div>
-      <div data-panel="1"><i class="swatch native"></i><div><strong>Monstertruck LOD</strong><small id="currentMode">Index-only tiers</small></div><span class="status" id="status1">Idle</span></div>
-      <div data-panel="2"><i class="swatch mesh"></i><div><strong>External baseline</strong><small id="baseline">Historical whole-mesh LOD</small></div><span class="status" id="status2">Idle</span></div>
-    </div>
+    <div class="pane-heads grid-panes" id="paneHeads"></div>
     <div class="viewport" id="viewport">
       <canvas id="canvas" aria-label="Synchronized LOD geometry comparison"></canvas>
       <div id="paneOverlay" class="grid-panes pane-overlay" aria-hidden="true"><div data-panel="0"></div><div data-panel="1"></div><div data-panel="2"></div></div>

@@ -11,7 +11,12 @@ let worker=null,request=0,file=null,summary=null,busy=false,selected=0,stages=[n
 const activity=value=>{$("activity").textContent=value;};
 const gpuError=error=>{$("viewportError").hidden=false;$("viewportError").textContent="WebGPU: "+String(error);};
 const view=inspectionView({
-  canvas:$("canvas"),viewport:$("viewport"),viewTabs:$("viewTabs"),paneHeads:$("paneHeads"),paneOverlay:$("paneOverlay"),stats:$("stats"),wire:$("wire"),fit:$("fit"),
+  canvas:$("canvas"),viewport:$("viewport"),viewTabs:$("viewTabs"),paneHeads:$("paneHeads"),panels:[
+    {title:"Source geometry",subtitle:"Original authored vertices"},
+    {title:"Monstertruck LOD",subtitle:"Index-only tiers",subtitleId:"currentMode"},
+    {title:"External baseline",subtitle:"Historical whole-mesh LOD",subtitleId:"baseline"}
+  ],
+  paneOverlay:$("paneOverlay"),stats:$("stats"),wire:$("wire"),fit:$("fit"),
   onPick:(_panel,id)=>selectInstance(id),onError:gpuError,onRestored:()=>{$("viewportError").hidden=true;},
   onReady:renderer=>{activity(renderer?"WebGPU ready · Open an asset":"Geometry statistics available; GPU initialization failed");}
 });

@@ -33,6 +33,11 @@ function activity(text) { $("activity").textContent=text; }
 function gpuError(error) { $("viewportError").hidden=false; $("viewportError").textContent="WebGPU: "+String(error); }
 const view=inspectionView({
   canvas:$("canvas"),viewport:$("viewport"),viewTabs:$("viewTabs"),paneHeads:$("paneHeads"),
+  panels:[
+    {title:titles[0],subtitle:"STEP B-rep → triangles"},
+    {title:titles[1],subtitle:"STEP B-rep → constructive CAD",subtitleId:"nativeMode"},
+    {title:titles[2],subtitle:"Triangles → analytic surfaces"}
+  ],
   paneOverlay:$("paneOverlay"),stats:$("stats"),wire:$("wire"),fit:$("fit"),
   onPick:(panel,group)=>group?pickGroup(panel,group):clearSelection(),
   onError:gpuError,onRestored:()=>{$("viewportError").hidden=true;},

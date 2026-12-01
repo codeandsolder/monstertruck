@@ -4,7 +4,22 @@ const fitted=()=>({yaw:0.65,pitch:0.5,zoom:1.35,x:0,y:0});
 
 // Retain the same renderer, framebuffer partition and interaction conventions
 // for STEP recovery and indexed-mesh LOD inspection.
-export function inspectionView({canvas,viewport,viewTabs,paneHeads,paneOverlay,stats,wire,fit,onPick,onError,onReady,onRestored}){
+function renderPaneHeads(root,panels){
+  root.replaceChildren(...panels.map(({title,subtitle,subtitleId},panel)=>{
+    const row=document.createElement("div");row.dataset.panel=String(panel);
+    const swatch=document.createElement("i");swatch.className="swatch "+["source","native","mesh"][panel];
+    const label=document.createElement("div");
+    const name=document.createElement("strong");name.textContent=title;
+    const description=document.createElement("small");description.textContent=subtitle;
+    if(subtitleId)description.id=subtitleId;
+    label.append(name,description);
+    const status=document.createElement("span");status.className="status";status.id="status"+panel;status.textContent="Idle";
+    row.append(swatch,label,status);return row;
+  }));
+}
+
+export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOverlay,stats,wire,fit,onPick,onError,onReady,onRestored}){
+  renderPaneHeads(paneHeads,panels);
   let renderer=null,scheduled=false,drawFailed=false,drag=null;
   let camera=fitted(),wireframe=false,active=matchMedia("(max-width:720px)").matches?0:-1;
   const cameraState=()=>new Float32Array([camera.yaw,camera.pitch,camera.zoom,camera.x,camera.y]);
