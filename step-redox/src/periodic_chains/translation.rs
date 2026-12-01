@@ -333,18 +333,6 @@ fn axis_origin_residual(
     )
 }
 
-/// The geometric carrier is invariant under arbitrary displacement of its
-/// generating profile along the sweep. Project into the plane through the
-/// comparison anchor; do not compare the author's arbitrary V=0 chart.
-fn projected_profile(spline: &BSplineSupport, axis: [f64; 3], anchor: [f64; 3]) -> BSplineSupport {
-    let mut profile = spline.clone();
-    for point in &mut profile.control_points_mm {
-        let local = sub(*point, anchor);
-        *point = sub(local, mul(axis, dot(local, axis)));
-    }
-    profile
-}
-
 /// Symmetric square root of the projected circle's transverse shape
 /// tensor. For unit sweep axis d, projected normal n_t, and cos=|n·d|,
 /// this map is r*(I-dd^T-n_t n_t^T/(1+cos)). Its restriction to the unit
@@ -431,8 +419,8 @@ fn linear_extrusion_residual(
     let target_anchor = add(anchor, delta);
     let profile_error = match (&a.profile, &b.profile) {
         (CurveSupport::BSpline(a), CurveSupport::BSpline(b)) => {
-            let a = projected_profile(a, ax, anchor);
-            let b = projected_profile(b, bx, target_anchor);
+            let a = a.transverse_profile(ax, anchor);
+            let b = b.transverse_profile(bx, target_anchor);
             spline_residual(&a, &b, [0.; 3], reverse_axis ^ !same_sense)?
         }
         (CurveSupport::Circle(a), CurveSupport::Circle(b)) => {

@@ -250,7 +250,7 @@ pub(crate) fn certified_straight_spline_fit(
     end: [f64; 3],
     tolerance: f64,
 ) -> Option<(LineSupport, f64)> {
-    use monstertruck_geometry::analytic_line_segment::bound_nurbs_segment_locus;
+    use monstertruck_geometry::analytic_line_segment::coarse_nurbs_segment_locus_bound;
     let first = *spline.control_points_mm.first()?;
     let last = *spline.control_points_mm.last()?;
     let point = |p: [f64; 3]| Point3::new(p[0], p[1], p[2]);
@@ -272,7 +272,7 @@ pub(crate) fn certified_straight_spline_fit(
         return None;
     }
     let rational = spline.rational_curve()?;
-    let bound = bound_nurbs_segment_locus(&rational, point(start), point(end), tolerance)?;
+    let bound = coarse_nurbs_segment_locus_bound(&rational, point(start), point(end), tolerance)?;
     if bound > tolerance {
         return None;
     }

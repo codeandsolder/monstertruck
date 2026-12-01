@@ -163,6 +163,17 @@ impl SplineExtrusionSupport {
 }
 
 impl BSplineSupport {
+    /// Orthogonal transverse chart of an authored linear sweep. The anchor
+    /// keeps coordinates local without changing knot or weight semantics.
+    pub(crate) fn transverse_profile(&self, axis: [f64; 3], anchor: [f64; 3]) -> Self {
+        let mut projected = self.clone();
+        for point in &mut projected.control_points_mm {
+            let local = sub(*point, anchor);
+            *point = sub(local, mul(axis, dot(local, axis)));
+        }
+        projected
+    }
+
     /// If the complete transverse profile traverses a line segment once,
     /// its axial sweep is a plane. Retain the actual projected deviation
     /// and the authored parameter sense; arbitrary axial pole placement
@@ -174,11 +185,7 @@ impl BSplineSupport {
     ) -> Option<PlaneSupport> {
         let axis = normalize3(vector_mm, 0.)?;
         let origin = *self.control_points_mm.first()?;
-        let mut projected = self.clone();
-        for point in &mut projected.control_points_mm {
-            let local = sub(*point, origin);
-            *point = sub(local, mul(axis, dot(local, axis)));
-        }
+        let projected = self.transverse_profile(axis, origin);
         let start = *projected.control_points_mm.first()?;
         let end = *projected.control_points_mm.last()?;
         let (line, max_residual_mm) = crate::source_edge_locus::certified_straight_spline_fit(
@@ -216,15 +223,7 @@ impl BSplineSupport {
         let profile = self.rational_curve()?;
         let start = profile.front();
         let origin = [start.x, start.y, start.z];
-        let project = |point| {
-            let local = sub(point, origin);
-            sub(local, mul(axis, dot(local, axis)))
-        };
-        let mut projected = self.clone();
-        projected
-            .control_points_mm
-            .iter_mut()
-            .for_each(|p| *p = project(*p));
+        let projected = self.transverse_profile(axis, origin);
         let transverse = projected.rational_curve()?;
         let proposal = propose_circle(transverse.non_rationalized(), tolerance_mm)?;
         let center = add(
