@@ -6,7 +6,7 @@ use super::super::{SourceCircleObservation, StationLinearCandidate};
 use super::{
     MeshEvidence, RegionBoundaryIndex, SurfaceCarrier, SurfaceRegionBudget, SurfaceRegionProposal,
 };
-use crate::{InnerSpace, Point3, Vector3};
+use crate::{InnerSpace, Vector3};
 use std::collections::{BTreeSet, VecDeque};
 
 use monstertruck_geometry::meridian_carrier::{LinearMeridian, azimuth_direction};
@@ -718,6 +718,7 @@ impl<'a> RegionBoundaryIndex<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Point3;
     use crate::mesh_recovery::MeshCarrierEvidence;
     use crate::mesh_recovery::{
         CircleAxisOptions, EvidenceOptions, analyze_mesh_evidence, discover_circle_axes,
