@@ -7,12 +7,13 @@ graph and three geometry views in a common physical, body-local coordinate frame
 - Native STEP constructive recovery (step-redox kernel-backed recovery graph).
 - Mesh-only analytic recovery (Monstertruck's stitched mesh recovery API).
 
-The worker owns the parsed document and runs tessellation and both recovery
-pipelines for the selected solid. Native recovery caches the current body report;
-other solids are not imported for recovery. Only the transferable geometry streams and JSON inspection metadata
-reach the UI. Yarugc owns retained WebGPU meshes, camera projection, ray picking,
-shading and selection updates. Picking uses the engine’s shared spatial BVH. The application does not implement a second CAD
-kernel or GPU renderer.
+The worker owns the indexed, resolved document and runs tessellation and both
+recovery pipelines for the selected solid. Native recovery caches the current
+body report; other solids are not imported for recovery. Only transferable
+geometry streams and JSON inspection metadata reach the UI. Yarugc owns retained
+WebGPU meshes, camera projection, ray picking, shading and selection updates.
+Picking uses the engine's shared spatial BVH. The application does not implement
+a second CAD kernel or GPU renderer.
 
 Selection uses section-qualified STEP identities and actual source-face
 provenance, including the polygon journal returned by shell stitching.
@@ -20,16 +21,32 @@ Constructive nodes expose their existing proof and source evidence; the replayed
 native result currently has **whole-solid** selection, not invented face-to-face
 correspondence. Select a constructive node and isolate it to replay its
 intermediate geometry without changing the other views. Intermediate replay
-does not inherit the final solid’s boundary proof. No guessed geometry is used to fill failed regions. Native
+does not inherit the final solid's boundary proof. Select an authored entity
+to retrieve its canonical Part 21 record on demand, without sending every record's
+parameter text to the UI during loading. No guessed geometry is used to fill
+failed regions. Native
 recovery and tessellation recovery have distinct tolerance policies. The mesh
 chord budget is explicitly supplied; it is not inferred as a verified bound
 from the nominal tessellator setting.
+
+## Physical comparison statistics
+
+Surface areas are accumulated from the original f64 triangles before GPU
+normalization. Optional deviation measurement constructs Monstertruck triangle
+surface indexes in a common translated millimetre frame. Equal-area strata and
+deterministic low-discrepancy barycentric samples measure both directions to the
+actual target triangles. The maximum is over samples only, not a Hausdorff bound
+or a substitute for the independent native boundary proof. RMS is the equal
+combination of the two directed RMS values. Partial surfaces and intermediate
+replays do not receive full-body deviation estimates. Measurement timing is
+reported separately from recovery. Disable sampling to avoid its index and
+memory costs.
 
 ## Build and run
 
 Requires the repositories' pinned Rust toolchains and wasm32-unknown-unknown
 target, wasm-bindgen-cli matching the locked binding version (both workspaces),
-and an up-to-date browser with WebGPU.
+Node.js for copying the curated fixture manifest, and an up-to-date browser with WebGPU.
 
 ```sh
 ./build-site.sh /path/to/yarugc
@@ -39,7 +56,8 @@ uv run --no-project python -m http.server 8080 --bind 127.0.0.1 --directory targ
 
 Open http://127.0.0.1:8080. The output is static and can be served over HTTPS;
 local STEP files are never sent to a server. Generated JS and WASM are build
-artifacts, not committed. The example uses an existing repository test fixture.
+artifacts, not committed. Five examples reuse existing repository validation fixtures: box, conical and
+hollow frusta, nested boss, and U-shaped sweep.
 
 Browser smoke test (requires Chromium and the Yarugc shared browser runner):
 

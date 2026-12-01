@@ -5,8 +5,10 @@
 //! Neither the original entity graph nor the original imported solid is mutated.
 
 use super::{
-    LoadError, StepModelSpace, StepSolidImport, Table, convert::StepCompressedTrimmedSolid,
-    source::build_index, units::SourceLengthUnits,
+    LoadError, StepModelSpace, StepSolidImport, Table,
+    convert::StepCompressedTrimmedSolid,
+    source::{StepSection, build_index},
+    units::SourceLengthUnits,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -87,6 +89,7 @@ pub struct ResolvedStepDocument {
     exchange: Exchange,
     coordinates: StepCoordinateSpace,
     units: Vec<SourceLengthUnits>,
+    indexes: Vec<HashMap<u64, usize>>,
     tables: Vec<Table>,
     imports: Vec<HashMap<u64, CachedImport>>,
 }
@@ -95,12 +98,16 @@ impl ResolvedStepDocument {
     /// Resolve every DATA section exactly once.
     #[must_use = "The newly constructed value is returned rather than retained by this constructor."]
     pub fn from_exchange(exchange: Exchange, coordinates: StepCoordinateSpace) -> Self {
+        let indexes: Vec<_> = exchange
+            .data
+            .iter()
+            .map(|section| build_index(&section.entities))
+            .collect();
         let units = exchange
             .data
             .iter()
-            .map(|section| {
-                SourceLengthUnits::new(&section.entities, &build_index(&section.entities))
-            })
+            .zip(&indexes)
+            .map(|(section, index)| SourceLengthUnits::new(&section.entities, index))
             .collect();
         let tables: Vec<Table> = exchange.data.iter().map(Table::from_data_section).collect();
         let imports = tables
@@ -117,6 +124,7 @@ impl ResolvedStepDocument {
             exchange,
             coordinates,
             units,
+            indexes,
             tables,
             imports,
         }
@@ -125,6 +133,16 @@ impl ResolvedStepDocument {
     /// The original STEP AST, including its DATA-section namespaces.
     #[must_use = "The exchange accessor exposes its value only through the returned reference."]
     pub const fn exchange(&self) -> &Exchange { &self.exchange }
+
+    /// Borrow an indexed source section without rebuilding the record lookup.
+    #[must_use = "The source section retains authored entity identities."]
+    pub fn source_section(&self, data_section: usize) -> Option<StepSection<'_>> {
+        Some(StepSection::new(
+            data_section,
+            &self.exchange.data.get(data_section)?.entities,
+            self.indexes.get(data_section)?,
+        ))
+    }
 
     /// The typed resolver for one DATA section, if present.
     #[must_use = "The optional table outcome must be inspected to distinguish a value from absence."]

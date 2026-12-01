@@ -19,14 +19,26 @@ impl RecoveryDocument {
         serde_json::to_string(self.0.summary()).map_err(error)
     }
 
+    pub fn source_text(&self, section: usize, id: &str) -> Result<String, JsValue> {
+        self.0
+            .source_text(section, id.parse().map_err(error)?)
+            .map_err(error)
+    }
+
     pub fn tessellate(
         &mut self,
         section: usize,
         id: &str,
         tolerance_mm: f64,
+        deviation_samples: u32,
     ) -> Result<RecoveryStage, JsValue> {
         self.0
-            .tessellate(section, id.parse().map_err(error)?, tolerance_mm)
+            .tessellate(
+                section,
+                id.parse().map_err(error)?,
+                tolerance_mm,
+                std::num::NonZeroU32::new(deviation_samples),
+            )
             .map(RecoveryStage)
             .map_err(error)
     }

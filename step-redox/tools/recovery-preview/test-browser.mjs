@@ -30,7 +30,11 @@ await runBrowserTest({directory, chromium, webgpu: true, script: `
     check($("viewportError").hidden, $("viewportError").textContent);
     await sleep(500);
     check($("viewportError").hidden, "Initial render: "+$("viewportError").textContent);
-    $("sample").click();
+    $("deviation").click();
+    await until(() => !$("sample").disabled, "Example manifest");
+    check($("sample").options.length >= 5, "Missing curated examples");
+    $("sample").value = "native_body_corpus_box.step";
+    $("sample").dispatchEvent(new w.Event("change"));
     await until(() => $("activity").textContent.startsWith("Comparison finished") ||
         $("activity").textContent.startsWith("Error:"), "Recovery");
     check($("activity").textContent.startsWith("Comparison finished"), $("activity").textContent);
@@ -39,6 +43,10 @@ await runBrowserTest({directory, chromium, webgpu: true, script: `
         check(status === "complete", "Stage "+i+": "+status+" "+errors.join(" | ")+" "+$("viewportError").textContent+" "+$("regions").textContent+" "+$("constructive").textContent);
         const metrics = $("stats").children[i].querySelectorAll(".metric strong");
         check(Number(metrics[0].textContent.replaceAll(",", "")) > 0, "No triangles in stage "+i);
+    }
+    for (const panel of [1,2]) {
+        const metric = $("stats").children[panel].querySelector('[data-metric="Sampled max"] strong');
+        check(metric.textContent.includes("mm") && parseFloat(metric.textContent) < 1e-8, "Unexpected box deviation: "+metric.textContent);
     }
     check($("constructive").querySelector("button"), "No constructive nodes");
     $("constructive").querySelector("button").click();
@@ -63,6 +71,8 @@ await runBrowserTest({directory, chromium, webgpu: true, script: `
     check(face, "Missing source face");
     face.click();
     check(parseInt($("selectionCount").textContent,10) >= 2, "Source-to-mesh correspondence failed");
+    await until(() => $("selection").querySelector(".source-record"), "Authored entity record");
+    check($("selection").querySelector(".source-record").textContent.includes("ADVANCED_FACE("), "Wrong canonical record");
     $("wire").click();
     check($("wire").getAttribute("aria-pressed") === "true", "Wireframe control failed");
     $("viewTabs").querySelector('[data-view="1"]').click();

@@ -4,11 +4,13 @@ use anyhow::{Context, Result, ensure};
 use monstertruck_core::tolerance::{KERNEL_EPSILON, native_step_recovery_mm};
 use monstertruck_io::step::load::{
     ParsedStepSource, ResolvedStepDocument, StepCoordinateSpace, StepFaceSource,
-    source::{StepSection, build_index},
 };
 use monstertruck_mesh::{InnerSpace, Point3, PolygonMesh};
-use monstertruck_meshing::tessellation::{
-    MeshableShape, TriangulatedCompressedShell, stitch_compressed_shell_with_provenance,
+use monstertruck_meshing::{
+    analyzers::{SampledSurfaceDistance, TriangleSurfaceIndex},
+    tessellation::{
+        MeshableShape, TriangulatedCompressedShell, stitch_compressed_shell_with_provenance,
+    },
 };
 use monstertruck_modeling::{
     Shell,
@@ -18,7 +20,10 @@ use monstertruck_modeling::{
     },
 };
 use serde::Serialize;
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    collections::{BTreeSet, HashMap},
+    num::NonZeroU32,
+};
 use step_redox::{
     SourceEntity,
     cad_ir::{CadNode, NodeId, Primitive},
@@ -71,6 +76,7 @@ pub struct SelectionGroup {
     /// Authored entity references, not geometric nearest-neighbor guesses.
     pub sources: Vec<String>,
     pub polygons: usize,
+    pub surface_area_mm2: f64,
     pub faces: usize,
     pub diagnostic: Option<String>,
     pub parameters: Option<serde_json::Value>,
@@ -131,12 +137,47 @@ pub struct ConstructiveNode {
     pub parameters: CadNode,
 }
 
+/// Directed area-stratified distances between displayed triangle surfaces.
+#[derive(Debug, Serialize)]
+pub struct DirectedDeviation {
+    pub samples: u32,
+    pub rms_mm: f64,
+    pub sampled_max_mm: f64,
+}
+
+impl From<SampledSurfaceDistance> for DirectedDeviation {
+    fn from(value: SampledSurfaceDistance) -> Self {
+        Self {
+            samples: value.samples.get(),
+            rms_mm: value.rms,
+            sampled_max_mm: value.maximum,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SurfaceDeviation {
+    pub source_to_result: DirectedDeviation,
+    pub result_to_source: DirectedDeviation,
+    pub elapsed_ms: f64,
+}
+
+#[derive(Debug)]
+struct DistanceReference {
+    index: TriangleSurfaceIndex,
+    samples: NonZeroU32,
+}
+
 #[derive(Debug, Serialize)]
 pub struct StageInfo {
     pub status: &'static str,
     pub body: String,
     pub elapsed_ms: f64,
     pub triangles: usize,
+    pub surface_area_mm2: f64,
+    pub degenerate_triangles: usize,
+    pub surface_deviation: Option<SurfaceDeviation>,
+    pub deviation_reference_ms: Option<f64>,
     pub topology_faces: usize,
     pub groups: Vec<SelectionGroup>,
     pub notes: Vec<String>,
@@ -157,6 +198,8 @@ pub struct Stage {
     pub info: StageInfo,
     pub vertices: Vec<f32>,
     pub triangle_groups: Vec<u32>,
+    // Only allocated for explicitly requested deviation measurements.
+    measurement_triangles: Option<Vec<[Point3; 3]>>,
 }
 
 impl Stage {
@@ -167,6 +210,10 @@ impl Stage {
                 body,
                 elapsed_ms: 0.0,
                 triangles: 0,
+                surface_area_mm2: 0.0,
+                degenerate_triangles: 0,
+                surface_deviation: None,
+                deviation_reference_ms: None,
                 topology_faces: 0,
                 groups: Vec::new(),
                 notes: Vec::new(),
@@ -180,6 +227,7 @@ impl Stage {
             },
             vertices: Vec::new(),
             triangle_groups: Vec::new(),
+            measurement_triangles: None,
         }
     }
 
@@ -198,6 +246,7 @@ impl Stage {
             kind,
             sources,
             polygons: 0,
+            surface_area_mm2: 0.0,
             faces,
             diagnostic,
             parameters: None,
@@ -212,6 +261,7 @@ impl Stage {
     )]
     fn add_mesh(&mut self, mesh: &PolygonMesh, oriented: bool, group: u32) -> Result<()> {
         let before = self.triangle_groups.len();
+        let mut area = 0.0;
         for mut tri in mesh.faces().triangle_iter() {
             if !oriented {
                 tri.swap(1, 2);
@@ -219,8 +269,17 @@ impl Stage {
             let points = tri.map(|v| mesh.positions()[v.pos]);
             let cross = (points[1] - points[0]).cross(points[2] - points[0]);
             let length = cross.magnitude();
-            if !length.is_finite() || length == 0.0 {
+            ensure!(length.is_finite(), "nonfinite triangle area");
+            if length == 0.0 {
+                self.info.degenerate_triangles += 1;
                 continue;
+            }
+            area += length * 0.5;
+            if let Some(triangles) = &mut self.measurement_triangles {
+                let [x, y, z] = self.info.frame.center_mm;
+                // Translate in f64 before either indexing or GPU narrowing.
+                triangles
+                    .push(points.map(|point| Point3::new(point.x - x, point.y - y, point.z - z)));
             }
             let flat = cross / length;
             for (vertex, point) in tri.into_iter().zip(points) {
@@ -247,9 +306,54 @@ impl Stage {
             }
             self.triangle_groups.push(group);
         }
-        self.info.groups[usize::try_from(group)? - 1].polygons += mesh.faces().len();
+        let group = &mut self.info.groups[usize::try_from(group)? - 1];
+        group.polygons += mesh.faces().len();
+        group.surface_area_mm2 += area;
+        self.info.surface_area_mm2 += area;
+        ensure!(
+            self.info.surface_area_mm2.is_finite(),
+            "nonfinite total surface area"
+        );
         self.info.triangles += self.triangle_groups.len() - before;
         Ok(())
+    }
+
+    fn enable_measurement(&mut self, enabled: bool) {
+        self.measurement_triangles = enabled.then(Vec::new);
+    }
+
+    fn measure_against(&mut self, reference: Option<&DistanceReference>) {
+        let Some(reference) = reference else {
+            return;
+        };
+        let Some(triangles) = self.measurement_triangles.take() else {
+            return;
+        };
+        // Distances over incomplete surfaces would conflate holes with fitting
+        // error. Keep coverage and recovery failures separate from this metric.
+        if self.info.status != "complete" {
+            return;
+        }
+        let start = Instant::now();
+        let Some(target) = TriangleSurfaceIndex::new(triangles) else {
+            return;
+        };
+        let Some(source_to_result) = reference
+            .index
+            .sampled_distance_to(&target, reference.samples)
+        else {
+            return;
+        };
+        let Some(result_to_source) =
+            target.sampled_distance_to(&reference.index, reference.samples)
+        else {
+            return;
+        };
+        self.info.surface_deviation = Some(SurfaceDeviation {
+            source_to_result: source_to_result.into(),
+            result_to_source: result_to_source.into(),
+            elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+        });
     }
 
     fn finish(mut self, started: Instant) -> Self {
@@ -272,6 +376,7 @@ struct SourceTessellation {
     face_sources: Vec<StepFaceSource>,
     frame: Frame,
     partial: bool,
+    distance_reference: Option<DistanceReference>,
 }
 
 impl SourceTessellation {
@@ -306,9 +411,10 @@ impl PreviewSession {
         let document = parsed.resolve(StepCoordinateSpace::Millimetres);
         let mut entities = Vec::new();
         let mut bodies = Vec::new();
-        for (section, data) in document.exchange().data.iter().enumerate() {
-            let index = build_index(&data.entities);
-            let section_view = StepSection::new(section, &data.entities, &index);
+        for section in 0..document.exchange().data.len() {
+            let section_view = document
+                .source_section(section)
+                .context("missing indexed source section")?;
             for entity in section_view.iter() {
                 let source = entity.source();
                 let mut references = Vec::new();
@@ -372,9 +478,29 @@ impl PreviewSession {
     #[must_use = "The document summary contains the source reference graph."]
     pub const fn summary(&self) -> &DocumentSummary { &self.summary }
 
+    /// Return the canonical authored Part 21 record for one selected entity.
+    ///
+    /// # Errors
+    /// The source section or entity does not exist.
+    pub fn source_text(&self, section: usize, id: u64) -> Result<String> {
+        let record = self
+            .document
+            .source_section(section)
+            .context("missing DATA section")?
+            .entity(id)
+            .context("missing source entity")?;
+        Ok(record.source_text())
+    }
+
     /// Tessellate a physical source solid. Missing authored faces stay visible
     /// as diagnostics rather than silently counting as successful geometry.
-    pub fn tessellate(&mut self, section: usize, id: u64, tolerance_mm: f64) -> Result<Stage> {
+    pub fn tessellate(
+        &mut self,
+        section: usize,
+        id: u64,
+        tolerance_mm: f64,
+        deviation_samples: Option<NonZeroU32>,
+    ) -> Result<Stage> {
         ensure!(
             tolerance_mm.is_finite() && tolerance_mm > 0.0,
             "invalid tessellation tolerance"
@@ -391,12 +517,14 @@ impl PreviewSession {
             frame,
             face_sources: import.provenance.faces.iter().map(|f| f.source).collect(),
             partial: false,
+            distance_reference: None,
         };
         ensure!(
             source.face_sources.len() == source.shells.iter().map(|s| s.faces.len()).sum::<usize>(),
             "face provenance is not aligned with tessellation"
         );
         let mut stage = Stage::new(key(section, id), frame);
+        stage.enable_measurement(deviation_samples.is_some());
         let lost: usize = import.shell_reports.iter().map(|r| r.total_lost()).sum();
         if lost > 0 {
             stage.partial(format!(
@@ -426,8 +554,21 @@ impl PreviewSession {
             stage.info.topology_faces += 1;
         }
         source.partial = stage.info.status != "complete";
+        let mut stage = stage.finish(start);
+        if let Some(samples) = deviation_samples
+            && let Some(triangles) = stage.measurement_triangles.take()
+            && !source.partial
+        {
+            let started = Instant::now();
+            source.distance_reference = TriangleSurfaceIndex::new(triangles)
+                .map(|index| DistanceReference { index, samples });
+            stage.info.deviation_reference_ms = source
+                .distance_reference
+                .as_ref()
+                .map(|_| started.elapsed().as_secs_f64() * 1000.0);
+        }
         self.source = Some(source);
-        Ok(stage.finish(start))
+        Ok(stage)
     }
 
     /// Recover analytic surfaces strictly from stitched source polygons.
@@ -441,6 +582,7 @@ impl PreviewSession {
         let start = Instant::now();
         let source = self.source.as_ref().context("tessellate a body first")?;
         let mut stage = Stage::new(key(source.section, source.id), source.frame);
+        stage.enable_measurement(source.distance_reference.is_some());
         if source.partial {
             stage.partial("Source import or tessellation is incomplete; coverage applies only to admitted input polygons");
         }
@@ -570,7 +712,9 @@ impl PreviewSession {
                 Err(error) => stage.partial(format!("Shell {shell_index}: {error}")),
             }
         }
-        Ok(stage.finish(start))
+        let mut stage = stage.finish(start);
+        stage.measure_against(source.distance_reference.as_ref());
+        Ok(stage)
     }
 
     /// Recover the selected solid through the native STEP constructive path.
@@ -579,9 +723,10 @@ impl PreviewSession {
         let start = Instant::now();
         let source = self.source.as_ref().context("select a body first")?;
         let kernel = MonstertruckKernel::project_standard();
-        let data = &self.document.exchange().data[source.section];
-        let index = build_index(&data.entities);
-        let source_entity = StepSection::new(source.section, &data.entities, &index)
+        let source_entity = self
+            .document
+            .source_section(source.section)
+            .context("missing indexed source section")?
             .entity(source.id)
             .context("missing selected solid")?
             .source();
@@ -650,8 +795,11 @@ impl PreviewSession {
                 "Constructive fragment not independently verified against the authored boundary",
             );
         }
+        stage.enable_measurement(source.distance_reference.is_some());
         self.replay_native_shape(source, fragment, fragment.root, &mut stage)?;
-        Ok(stage.finish(start))
+        let mut stage = stage.finish(start);
+        stage.measure_against(source.distance_reference.as_ref());
+        Ok(stage)
     }
 
     /// Replay one node of the already recovered constructive graph, in the
@@ -811,14 +959,47 @@ const fn node_label(node: &CadNode) -> &'static str {
 mod tests {
     use super::*;
     #[test]
+    fn nested_constructive_graph_replays_intermediate_solid() -> Result<()> {
+        let bytes = include_bytes!("../../../validation/fixtures/boundary_boss_nested.step");
+        let mut session = PreviewSession::open(bytes)?;
+        let body = session.summary().bodies.first().context("fixture body")?;
+        let section = body.section;
+        let id = body.id.parse()?;
+        let source = session.tessellate(section, id, 0.01, None)?;
+        assert!(source.info.triangles > 0);
+        let native = session.recover_native()?;
+        let root = native.info.root.context("missing recovered root")?;
+        let children = &native.info.nodes[root].children;
+        assert!(
+            !children.is_empty(),
+            "expected a multi-node constructive fixture"
+        );
+        let child = children[0];
+        let replay = session.preview_native_node(child)?;
+        assert_eq!(replay.info.preview_node, Some(child));
+        assert!(replay.info.triangles > 0);
+        assert!(replay.info.native_boundary_verified.is_none());
+        assert_eq!(replay.info.frame.center_mm, source.info.frame.center_mm);
+        assert_ne!(
+            replay.vertices, native.vertices,
+            "intermediate must not substitute final solid"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn actual_step_box_through_three_paths() -> Result<()> {
         let bytes = include_bytes!("../../../validation/fixtures/native_body_corpus_box.step");
         let mut session = PreviewSession::open(bytes)?;
         let body = session.summary().bodies.first().context("fixture body")?;
         let section = body.section;
         let id = body.id.parse()?;
-        let source = session.tessellate(section, id, 0.01)?;
+        let record = session.source_text(section, id)?;
+        assert!(record.starts_with(&format!("#{id}=MANIFOLD_SOLID_BREP(")));
+        assert!(session.source_text(usize::MAX, id).is_err());
+        let source = session.tessellate(section, id, 0.01, NonZeroU32::new(2048))?;
         assert!(source.info.triangles > 0);
+        assert!(source.info.surface_area_mm2 > 0.0);
         assert_eq!(source.vertices.len(), source.triangle_groups.len() * 18);
         assert!(
             source
@@ -830,6 +1011,14 @@ mod tests {
         let native = session.recover_native()?;
         assert!(!native.info.nodes.is_empty());
         assert!(native.info.triangles > 0);
+        let native_distance = native
+            .info
+            .surface_deviation
+            .as_ref()
+            .context("native deviation")?;
+        assert!(native_distance.source_to_result.sampled_max_mm < 1e-8);
+        assert!(native_distance.result_to_source.sampled_max_mm < 1e-8);
+        assert!((native.info.surface_area_mm2 - source.info.surface_area_mm2).abs() < 1e-8);
         let root = native.info.root.context("missing root")?;
         let preview = session.preview_native_node(root)?;
         assert_eq!(preview.info.preview_node, Some(root));
@@ -838,6 +1027,13 @@ mod tests {
         assert!(session.preview_native_node(usize::MAX).is_err());
         let mesh = session.recover_mesh(0.01)?;
         assert!(mesh.info.triangles > 0);
+        let mesh_distance = mesh
+            .info
+            .surface_deviation
+            .as_ref()
+            .context("mesh deviation")?;
+        assert!(mesh_distance.source_to_result.sampled_max_mm < 1e-8);
+        assert!(mesh_distance.result_to_source.sampled_max_mm < 1e-8);
         assert!(
             mesh.info
                 .groups

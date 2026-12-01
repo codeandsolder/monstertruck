@@ -12,7 +12,7 @@ let wireframe = false, active = matchMedia("(max-width:720px)").matches ? 0 : -1
 let worker = null, request = 0, file = null, doc = null, entities = new Map(), incoming = new Map(), currentBody = null;
 let featureStage = null, nativeReady = false;
 let stages = [null,null,null], busy = false, pendingBody = null, reopening = false;
-let selected = new Set(), selectedWhole = false, detail = null;
+let selected = new Set(), selectedWhole = false, detail = null, entitySelection = 0;
 let expanded = new Set(), showAll = false, treeLimit = 800;
 
 function el(tag, cls, value) {
@@ -108,6 +108,7 @@ function nativeControls() {
 }
 function setBusy(value) {
   busy=value;$("cancel").disabled=!busy;$("run").disabled=busy||!currentBody;$("body").disabled=busy||!doc?.bodies.length;nativeControls();if(detail)renderSelection();
+  if(!busy)requestSourceRecord();
 }
 function resetStages() {
   stages=[null,null,null];featureStage=null;nativeReady=false;nativeControls();renderer?.clear();
@@ -121,7 +122,7 @@ function resetDocument() {
   resetStages();
 }
 function newWorker() {
-  worker?.terminate();nativeReady=false;nativeControls();
+  worker?.terminate();if(detail)detail.recordPending=false;nativeReady=false;nativeControls();
   worker=new Worker(new URL("./worker.js",import.meta.url),{type:"module"});
   worker.onmessage=({data})=>onWorker(data);
   worker.onerror=e=>{activity("Worker error: "+e.message);setBusy(false);};
@@ -133,18 +134,37 @@ async function openFile(input) {
   try {await gpuReady;const bytes=await input.arrayBuffer();if(token!==request)return;worker.postMessage({type:"open",request:token,bytes},[bytes]);}
   catch(error){activity(String(error));setBusy(false);}
 }
-async function openSample() {
+const examplesReady=fetch("./examples/index.json").then(response=>{
+  if(!response.ok)throw Error("Example manifest unavailable");
+  return response.json();
+}).then(examples=>{
+  const picker=$("sample");
+  for(const entry of examples){
+    const option=el("option",null,entry.title);option.value=entry.file;picker.append(option);
+  }
+  picker.disabled=false;
+  return examples;
+}).catch(error=>{activity(String(error));return [];});
+async function openSample(name) {
   try {
-    activity("Loading example…");
-    const res=await fetch("./examples/box.step");if(!res.ok)throw Error("Example download failed");
-    await openFile(new File([await res.blob()],"Example · box.step"));
+    const examples=await examplesReady;
+    const entry=name?examples.find(item=>item.file===name):examples[0];
+    if(!entry)throw Error("Example unavailable");
+    activity("Loading "+entry.title+"…");
+    const res=await fetch("./examples/"+entry.file);if(!res.ok)throw Error("Example download failed");
+    await openFile(new File([await res.blob()],"Example · "+entry.title+".step"));
   }catch(error){activity(String(error));}
 }
 function validInputs(){
   const tolerance=Number($("tol").value),chord=Number($("chord").value);
   if(!Number.isFinite(tolerance)||tolerance<=0||!Number.isFinite(chord)||chord<=0){activity("Enter positive finite tolerances in millimetres");return null;}
-  return {tolerance,chord};
+  const deviationSamples=$("deviation").checked?Number($("samples").value):0;
+  if($("deviation").checked&&(!Number.isInteger(deviationSamples)||deviationSamples<1||deviationSamples>1048576)){
+    activity("Choose a sample count between 1 and 1048576");return null;
+  }
+  return {tolerance,chord,deviationSamples};
 }
+$("deviation").onchange=()=>{$("sampleBudget").hidden=!$("deviation").checked;};
 function runComparison() {
   const options=validInputs();if(!currentBody||!options)return;
   const token=++request;resetStages();setBusy(true);
@@ -201,6 +221,14 @@ function onWorker(data) {
       $("scale").textContent="Body extent "+mm(data.info.frame.span_mm);
       renderStats(data.panel);renderRecoveryLists();applySelection();invalidate();break;
     }
+    case "entity-record": {
+      if(data.selection!==entitySelection||detail?.entityKey!==data.key)break;
+      detail.recordPending=false;
+      detail.record=data.text??null;
+      detail.recordError=data.error??null;
+      renderSelection();
+      break;
+    }
     case "feature-working":activity("Replaying constructive node · Computing in WASM worker");break;
     case "feature": {
       if(!data.info.triangles){activity(data.info.notes.join(" · ") || "No solid geometry for this node");break;}
@@ -209,13 +237,13 @@ function onWorker(data) {
       featureStage=data.info.preview_node==null?null:data.info;
       if(!featureStage)stages[1]=data.info;
       state(1,data.info.status,featureStage?(data.info.status==="partial"?"Partial replay":"Intermediate"):undefined);
-      nativeControls();renderStats(1);applySelection();invalidate();
+      nativeControls();renderStats(1);renderRecoveryLists();applySelection();invalidate();
       activity(featureStage?"Intermediate replay · Final body proof does not apply":"Full recovered solid restored");
       break;
     }
     case "feature-error":activity("Feature replay: "+data.error);break;
     case "feature-done":setBusy(false);break;
-    case "stage-error":stages[data.panel]={status:"error",notes:[data.error],groups:[],nodes:[]};state(data.panel,"error");renderStats(data.panel);renderRecoveryLists();break;
+    case "stage-error":stages[data.panel]={status:"error",notes:[data.error],groups:[],nodes:[]};state(data.panel,"error");renderStats(data.panel);renderRecoveryLists();applySelection();break;
     case "done":setBusy(false);activity("Comparison finished · Select geometry or a source entity to inspect correspondence");break;
     case "error":setBusy(false);activity("Error: "+data.error);$("tree").replaceChildren(el("div","note",data.error));break;
   }
@@ -229,7 +257,8 @@ $("body").onchange=()=>{
 };
 $("run").onclick=runComparison;$("cancel").onclick=cancel;
 for(const id of ["open","welcomeOpen"])$(id).onclick=()=>$("file").click();
-for(const id of ["sample","welcomeSample"])$(id).onclick=openSample;
+$("welcomeSample").onclick=()=>openSample();
+$("sample").onchange=()=>{const name=$("sample").value;$("sample").value="";if(name)void openSample(name);};
 $("file").onchange=()=>{const f=$("file").files[0];if(f)void openFile(f);$("file").value="";};
 let dragDepth=0;
 document.addEventListener("dragenter",e=>{if(!e.dataTransfer?.types.includes("Files"))return;e.preventDefault();dragDepth++;document.body.classList.add("drop-active");});
@@ -242,29 +271,44 @@ function closure(keys) {
   while(pending.length){const key=pending.pop();if(seen.has(key))continue;seen.add(key);for(const ref of entities.get(key)?.references??[])if(!seen.has(ref))pending.push(ref);}
   return seen;
 }
-function pickEntity(key) {
-  const e=entities.get(key);if(!e)return;
-  selected=closure([key]);selectedWhole=selected.has(currentBody?.key);
-  // An authored edge, surface, or point may be shared by multiple faces.
-  // Walk only incoming references of the explicitly selected entity; do not
-  // spread to other faces just because its descendants share a vertex.
-  const visited=new Set(),pending=[key];
+function relatedSourceEntities(keys) {
+  const result=closure(keys);
+  const visited=new Set(),pending=[...keys];
   while(pending.length){
     const ref=pending.pop();if(visited.has(ref))continue;visited.add(ref);
     const node=entities.get(ref);
-    if(node?.kinds.some(k=>k==="ADVANCED_FACE"||k==="FACE_SURFACE"||k==="ORIENTED_FACE"))selected.add(ref);
+    if(node?.kinds.some(k=>k==="ADVANCED_FACE"||k==="FACE_SURFACE"||k==="ORIENTED_FACE"))result.add(ref);
     for(const parent of incoming.get(ref)??[])if(!visited.has(parent))pending.push(parent);
   }
-  detail={label:e.kinds.join(" + "),sources:[key],description:e.label||"",refs:e.references};applySelection();
+  return result;
+}
+function pickEntity(key) {
+  const e=entities.get(key);if(!e)return;
+  selected=relatedSourceEntities([key]);selectedWhole=selected.has(currentBody?.key);
+  detail={entityKey:key,label:e.kinds.join(" + "),sources:[key],description:e.label||"",refs:e.references};entitySelection++;applySelection();requestSourceRecord();
+}
+function featureEvidence(keys) {
+  // A body ID is context, not a local face correspondence for a feature.
+  const local=keys.filter(key=>key!==currentBody?.key);
+  const result=relatedSourceEntities(local);
+  for(const key of keys)if(key!==currentBody?.key)result.add(key);
+  return result;
+}
+function requestSourceRecord() {
+  if(busy||!detail?.entityKey||detail.recordPending||detail.record!=null||detail.recordError)return;
+  const entry=entities.get(detail.entityKey);
+  if(!entry||!worker)return;
+  detail.recordPending=true;
+  worker.postMessage({type:"inspect",request,selection:entitySelection,key:entry.key,section:entry.section,id:entry.id});
 }
 function pickGroup(panel,id){
   const g=visibleStage(panel)?.groups.find(g=>g.id===id);if(!g)return;
   selectedWhole=!(panel===1&&featureStage)&&g.sources.includes(currentBody?.key);
-  selected=new Set(g.sources);detail={label:g.label,kind:g.kind,sources:g.sources,description:g.diagnostic||"",faces:g.faces,polygons:g.polygons,inputPolygons:g.input_polygons,parameters:g.parameters};applySelection();
+  selected=panel===1&&featureStage?featureEvidence(g.sources):new Set(g.sources);detail={label:g.label,kind:g.kind,sources:g.sources,description:g.diagnostic||"",faces:g.faces,polygons:g.polygons,inputPolygons:g.input_polygons,surfaceArea:g.surface_area_mm2,parameters:g.parameters};applySelection();
 }
 function pickNode(node) {
   selectedWhole=node.id===stages[1]?.root;
-  selected=new Set(node.sources);detail={nodeId:node.id,label:node.label,kind:node.proof,sources:node.sources,description:node.residual_mm==null?"":"Maximum residual: "+mm(node.residual_mm),parameters:node.parameters};applySelection();
+  selected=selectedWhole?new Set(node.sources):featureEvidence(node.sources);detail={nodeId:node.id,label:node.label,kind:node.proof,sources:node.sources,description:node.residual_mm==null?"":"Maximum residual: "+mm(node.residual_mm),parameters:node.parameters};applySelection();
 }
 function clearSelection(){selected.clear();selectedWhole=false;detail=null;applySelection();}
 $("clear").onclick=clearSelection;
@@ -276,7 +320,22 @@ function applySelection(){
     count+=ids.length;renderer?.select(i,new Uint32Array(ids));
   }
   $("selectionCount").textContent=detail? n(count)+" groups · "+n(selected.size)+" references":"No selection";
-  renderSelection();renderTree();renderRecoveryLists();invalidate();
+  renderSelection();updateSelectionRows();invalidate();
+}
+function updateSelectionRows(){
+  for(const row of $("tree").querySelectorAll("[data-entity-key]")){
+    row.classList.toggle("selected",selected.has(row.dataset.entityKey));
+  }
+  const nodes=stages[1]?.nodes??[];
+  for(const row of $("constructive").querySelectorAll("[data-node-id]")){
+    const node=nodes[Number(row.dataset.nodeId)];
+    row.classList.toggle("selected",!!node&&(detail?.nodeId===node.id||selectedWhole||node.sources.some(key=>selected.has(key))));
+  }
+  const groups=stages[2]?.groups??[];
+  for(const row of $("regions").querySelectorAll("[data-group-id]")){
+    const group=groups[Number(row.dataset.groupId)-1];
+    row.classList.toggle("selected",!!group&&groupSelected(group));
+  }
 }
 function entityRef(key) {
   const b=el("button","ref",key);
@@ -285,7 +344,11 @@ function entityRef(key) {
 }
 function renderSelection(){
   const root=$("selection");root.replaceChildren();
-  if(!detail){root.textContent="Select a face, recovered region, or source entity.";return;}
+  if(!detail){
+    root.textContent="Select a face, recovered region, or source entity.";
+    for(const note of stages[0]?.notes??[])root.append(el("p","note",note));
+    return;
+  }
   root.append(el("strong",null,detail.label));
   if(detail.nodeId!=null) {
     const button=el("button","ref","Isolate this node");
@@ -294,7 +357,20 @@ function renderSelection(){
   }
   if(detail.kind)root.append(el("p",null,detail.kind));
   if(detail.description)root.append(el("p",null,detail.description));
+  if(detail.entityKey){
+    const disclosure=el("details","parameters");disclosure.open=true;
+    disclosure.append(el("summary",null,"Authored Part 21 record"));
+    if(detail.record!=null){
+      const pre=el("pre","source-record",detail.record);
+      disclosure.append(pre);
+      const copy=el("button","ref","Copy record");
+      copy.onclick=async()=>{try{await navigator.clipboard.writeText(detail.record);activity("Source record copied");}catch(error){activity("Clipboard: "+String(error));}};
+      disclosure.append(copy,el("p","small","Canonical reconstruction · original values, not original whitespace."));
+    }else disclosure.append(el("p",null,detail.recordError??(busy?"Available when recovery is idle":"Loading source record…")));
+    root.append(disclosure);
+  }
   if(detail.faces!=null)root.append(el("p",null,n(detail.faces)+" faces · "+n(detail.polygons)+" render polygons"));
+  if(detail.surfaceArea!=null)root.append(el("p",null,"Rendered surface area: "+detail.surfaceArea.toPrecision(6)+" mm²"));
   if(detail.inputPolygons!=null)root.append(el("p",null,n(detail.inputPolygons)+" contributing input polygons"));
   if(detail.parameters){
     const disclosure=el("details","parameters");disclosure.open=true;
@@ -306,7 +382,7 @@ function renderSelection(){
   if(!detail.sources.length)root.append(el("p",null,"No authored correspondence is available."));
 }
 function row(entry,depth,path,cycle){
-  const r=el("div","tree-row");
+  const r=el("div","tree-row");r.dataset.entityKey=entry.key;
   r.style.paddingLeft=(4+Math.min(depth,18)*12)+"px";r.classList.toggle("selected",selected.has(entry.key));
   const arrow=el("button","arrow",cycle?"↻":entry.references.length?(expanded.has(path)?"▾":"▸"):"·");
   arrow.tabIndex=entry.references.length&&!cycle?0:-1;arrow.disabled=cycle||!entry.references.length;
@@ -341,13 +417,32 @@ $("search").oninput=()=>{treeLimit=800;renderTree();};
 $("all").onclick=()=>{showAll=!showAll;$("all").classList.toggle("active",showAll);treeLimit=800;renderTree();};
 function renderStats(panel){
   const root=$("stats").children[panel],s=visibleStage(panel);root.replaceChildren();
-  const rows=[["Triangles",n(s?.triangles)],["Faces",n(s?.topology_faces)],["Time",ms(s?.elapsed_ms)]];
-  if(s?.status && s.status!=="error") {
-    if(panel===0)rows.push(["STEP faces",n(s.groups.length)]);
-    if(panel===1)rows.push(featureStage?["Replay node",n(s.preview_node)]:["CAD nodes",n(s.nodes.length)],["Boundary proof",featureStage?"Not applicable":s.native_boundary_verified?"Verified":"Unverified"]);
-    if(panel===2)rows.push(["Regions",n(s.groups.length)],["Input coverage",s.input_polygons? n(100*s.covered_polygons/s.input_polygons)+"%":"—"]);
+  const valid=s?.status&&s.status!=="error";
+  const deviation=s?.surface_deviation;
+  const sourceArea=stages[0]?.surface_area_mm2;
+  const comparable=panel!==0&&!(panel===1&&featureStage)&&s?.status==="complete"&&stages[0]?.status==="complete"&&sourceArea>0;
+  const areaTip=comparable? "Difference from source tessellation: "+((s.surface_area_mm2/sourceArea-1)*100).toPrecision(4)+"%":"Area of emitted f64 triangles, not exact analytic surface area.";
+  const reference=panel===0&&s?.deviation_reference_ms!=null;
+  const max=deviation?Math.max(deviation.source_to_result.sampled_max_mm,deviation.result_to_source.sampled_max_mm):null;
+  const rms=deviation?Math.hypot(deviation.source_to_result.rms_mm,deviation.result_to_source.rms_mm)/Math.SQRT2:null;
+  const distanceTip=deviation?
+    deviation.source_to_result.samples+" samples each direction · source → result: RMS "+mm(deviation.source_to_result.rms_mm)+", max "+mm(deviation.source_to_result.sampled_max_mm)+" · result → source: RMS "+mm(deviation.result_to_source.rms_mm)+", max "+mm(deviation.result_to_source.sampled_max_mm)+" · measurement "+ms(deviation.elapsed_ms)+". Sampled estimates, not a certified maximum.":
+    reference?"Reference index built in "+ms(s.deviation_reference_ms):"Enable sampling and rerun. Incomplete geometry and intermediate replays do not receive full-body deviation estimates.";
+  const rows=[
+    ["Triangles",n(s?.triangles)],["Faces",n(s?.topology_faces)],["Recovery time",ms(s?.elapsed_ms)],
+    ["Surface area",valid?s.surface_area_mm2.toPrecision(6)+" mm²":"—",areaTip],
+    ["Sampled max",reference?"Reference":max==null?"—":mm(max),distanceTip],
+    ["Sampled RMS",reference?"Reference":rms==null?"—":mm(rms),distanceTip]
+  ];
+  if(panel===0)rows.push(["STEP faces",valid?n(s.groups.length):"—"],["Skipped triangles",n(s?.degenerate_triangles)],["Reference index",ms(s?.deviation_reference_ms)]);
+  if(panel===1)rows.push(featureStage?["Replay node",n(s.preview_node)]:["CAD nodes",valid?n(s.nodes.length):"—"],["Boundary proof",featureStage?"Not applicable":valid?(s.native_boundary_verified?"Verified":"Unverified"):"—"],["Measurement",ms(deviation?.elapsed_ms)]);
+  if(panel===2)rows.push(["Regions",valid?n(s.groups.length):"—"],["Input coverage",s?.input_polygons?n(100*s.covered_polygons/s.input_polygons)+"%":"—"],["Measurement",ms(deviation?.elapsed_ms)]);
+  for(const [label,value,description] of rows){
+    const item=el("div","metric");
+    item.dataset.metric=label;item.title=description||value;
+    item.append(el("small",null,label),el("strong",null,value));
+    root.append(item);
   }
-  for(const [label,value] of rows){const item=el("div","metric");item.append(el("small",null,label),el("strong",null,value));root.append(item);}
 }
 for(let i=0;i<3;i++)renderStats(i);
 function renderRecoveryLists(){
@@ -360,7 +455,7 @@ function renderRecoveryLists(){
     function visit(id,depth){
       const node=nodes.get(id);if(!node)return;
       const repeated=seen.has(id);seen.add(id);
-      const b=el("button","list-row");b.style.paddingLeft=(6+Math.min(depth,14)*10)+"px";
+      const b=el("button","list-row");b.dataset.nodeId=String(node.id);b.style.paddingLeft=(6+Math.min(depth,14)*10)+"px";
       b.classList.toggle("selected",detail?.nodeId===node.id||selectedWhole||node.sources.some(k=>selected.has(k)));
       b.append(el("span",null,(repeated?"↪ ":"")+node.label),el("span","secondary",node.proof??"node "+id));b.onclick=()=>pickNode(node);native.append(b);
       if(!repeated)for(const child of node.children)visit(child,depth+1);
@@ -373,12 +468,11 @@ function renderRecoveryLists(){
   if(!rs)mesh.textContent="Mesh recovery regions appear here.";
   else {
     for(const g of rs.groups){
-      const b=el("button","list-row");b.classList.toggle("selected",groupSelected(g));
+      const b=el("button","list-row");b.dataset.groupId=String(g.id);b.classList.toggle("selected",groupSelected(g));
       b.append(el("span",null,g.label),el("span","secondary"+(g.diagnostic?" warn":""),g.diagnostic?"Unresolved":n(g.faces)+" faces"));
       b.title=g.diagnostic??g.kind;b.onclick=()=>pickGroup(2,g.id);mesh.append(b);
     }
     for(const note of rs.notes??[])mesh.append(el("p","note",note));
   }
-  const original=stages[0];
-  if(original?.notes?.length&&!detail){renderSelection();for(const note of original.notes)$("selection").append(el("p","note",note));}
+
 }

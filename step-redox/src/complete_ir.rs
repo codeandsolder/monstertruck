@@ -717,9 +717,10 @@ pub fn recover_complete_ir_with_kernel_bytes<
     recover_complete_ir_with_kernel_document(&document, kernel, SourceScope::Document)
 }
 
-/// Recover from a previously resolved physical STEP document, reusing its
-/// typed tables and cached native solid imports. Explicit solid selections omit
-/// unrelated body proposals, imports, proofs, and assembly pattern diagnostics.
+/// Recover from a previously resolved physical STEP document.
+///
+/// Reuses typed tables and cached native solid imports. Explicit solid selections
+/// omit unrelated body proposals, imports, proofs, and assembly pattern diagnostics.
 ///
 /// # Errors
 /// Returns the same recovery errors as [`recover_complete_ir_with_kernel_bytes`].
@@ -1488,51 +1489,18 @@ fn recover_complete_ir_build_state<'a>(
                     .is_some_and(|source| scope.includes(source))
             })
             .collect::<Vec<_>>();
-        let section_signatures = cached
-            .and_then(|context| context.surface_signatures)
-            .map_or_else(
-                || {
-                    Cow::Owned(
-                        crate::solid_revolutions::detect_solid_surface_signatures_with_units(
-                            recovery_section.entities,
-                            &recovery_section.index,
-                            units,
-                            &solid_ids,
-                        ),
-                    )
-                },
-                Cow::Borrowed,
-            );
-        for signature in section_signatures.iter().filter(|signature| {
-            matches!(scope, SourceScope::Document) || solid_ids.contains(&signature.solid_id)
-        }) {
-            let source = recovery_section.source_entity(signature.solid_id).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "surface signature refers to missing solid #{} in DATA section {data_section}",
-                    signature.solid_id
-                )
-            })?;
-            signatures.push(SurfaceSignatureSummary::from_source(source, signature));
-        }
-
-        let mut section_candidates = Vec::new();
-        for solid in crate::reduced_brep::physical_step_solids(
-            recovery_section.entities,
-            &recovery_section.index,
+        signatures.extend(section_signature_summaries(
+            &recovery_section,
+            cached,
             units,
             &solid_ids,
-        ) {
-            section_candidates.extend(recover_typed_solid_fragments(&solid)?);
-            if let Some(chain) = crate::periodic_chains::detect_from_reduced(&solid)
-                && chain.read_only_proven
-            {
-                section_candidates.push(crate::cad_recovery::recover_periodic_chain_fragment(
-                    &chain,
-                )?);
-            }
-        }
-        direct_candidates.extend(recovery_section.qualify_fragments(section_candidates)?);
-
+            scope,
+        )?);
+        direct_candidates.extend(section_direct_candidates(
+            &recovery_section,
+            units,
+            &solid_ids,
+        )?);
         if matches!(scope, SourceScope::Document) {
             patterns.extend(
                 crate::patterns::detect_instance_patterns_with_index(
@@ -1581,6 +1549,71 @@ fn recover_complete_ir_build_state<'a>(
         recovery,
         direct_candidates,
     })
+}
+
+fn section_signature_summaries(
+    recovery_section: &RecoverySection<'_>,
+    cached: Option<&SectionEvidence<'_>>,
+    units: &SourceLengthUnits,
+    solid_ids: &[u64],
+    scope: SourceScope<'_>,
+) -> Result<Vec<SurfaceSignatureSummary>> {
+    let mut signatures = Vec::new();
+    let section_signatures = cached
+        .and_then(|context| context.surface_signatures)
+        .map_or_else(
+            || {
+                Cow::Owned(
+                    crate::solid_revolutions::detect_solid_surface_signatures_with_units(
+                        recovery_section.entities,
+                        &recovery_section.index,
+                        units,
+                        solid_ids,
+                    ),
+                )
+            },
+            Cow::Borrowed,
+        );
+    for signature in section_signatures.iter().filter(|signature| {
+        matches!(scope, SourceScope::Document) || solid_ids.contains(&signature.solid_id)
+    }) {
+        let source = recovery_section
+            .source_entity(signature.solid_id)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "surface signature refers to missing solid #{} in DATA section {}",
+                    signature.solid_id,
+                    recovery_section.data_section
+                )
+            })?;
+        signatures.push(SurfaceSignatureSummary::from_source(source, signature));
+    }
+
+    Ok(signatures)
+}
+
+fn section_direct_candidates(
+    recovery_section: &RecoverySection<'_>,
+    units: &SourceLengthUnits,
+    solid_ids: &[u64],
+) -> Result<Vec<SourceCadFragment>> {
+    let mut section_candidates = Vec::new();
+    for solid in crate::reduced_brep::physical_step_solids(
+        recovery_section.entities,
+        &recovery_section.index,
+        units,
+        solid_ids,
+    ) {
+        section_candidates.extend(recover_typed_solid_fragments(&solid)?);
+        if let Some(chain) = crate::periodic_chains::detect_from_reduced(&solid)
+            && chain.read_only_proven
+        {
+            section_candidates.push(crate::cad_recovery::recover_periodic_chain_fragment(
+                &chain,
+            )?);
+        }
+    }
+    recovery_section.qualify_fragments(section_candidates)
 }
 
 type DirectCandidatesBySource = BTreeMap<SourceEntity, Vec<CadFragment>>;

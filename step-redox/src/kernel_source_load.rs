@@ -389,12 +389,13 @@ mod monstertruck_adapter {
                 solids: Vec::new(),
             };
 
-            for (data_section, section) in exchange.data.iter().enumerate() {
+            for data_section in 0..exchange.data.len() {
                 if !scope.includes_section(data_section) {
                     continue;
                 }
-                let index = step_graph::build_index(&section.entities);
-                let source = StepSection::new(data_section, &section.entities, &index);
+                let source = document
+                    .source_section(data_section)
+                    .context("missing indexed source section")?;
                 let table = document.table(data_section).ok_or_else(|| {
                     anyhow::anyhow!("typed source document omitted DATA section {data_section}")
                 })?;

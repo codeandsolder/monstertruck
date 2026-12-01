@@ -117,6 +117,17 @@ impl<'a> StepEntity<'a> {
     #[must_use = "The returned source value carries the requested information."]
     pub const fn source(self) -> SourceEntity { self.source }
 
+    /// Reconstruct the authored record in canonical Part 21 text.
+    ///
+    /// Preserves parameter values, nested lists, typed values and references,
+    /// but not the original whitespace or numeric literal spelling.
+    #[must_use = "The rendered source record is returned for inspection."]
+    pub fn source_text(self) -> String {
+        let mut text = String::new();
+        crate::step::save::source_text::write_entity(self.entity, &mut text);
+        text
+    }
+
     /// Iterate the authored record components without flattening complex entities.
     pub fn records(self) -> impl Iterator<Item = StepRecord<'a>> {
         let records = match self.entity {

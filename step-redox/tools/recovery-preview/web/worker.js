@@ -27,15 +27,22 @@ self.onmessage = async ({data}) => {
       doc = null;
       doc = new RecoveryDocument(new Uint8Array(data.bytes));
       post("document", request, {summary:JSON.parse(doc.summary())});
+    } else if (type === "inspect") {
+      try {
+        if (!doc) throw Error("No document");
+        post("entity-record", request, {selection:data.selection,key:data.key,text:doc.source_text(data.section,data.id)});
+      } catch(error) {
+        post("entity-record", request, {selection:data.selection,key:data.key,error:String(error)});
+      }
     } else if (type === "preview") {
       if (!doc) throw Error("No document");
       stage(request, 1, () => data.node == null ? doc.recover_native() : doc.preview_native_node(data.node), "feature");
       post("feature-done", request);
     } else if (type === "run") {
       if (!doc) throw Error("No document");
-      if (stage(request, 0, () => doc.tessellate(data.section, data.id, data.tolerance))) {
-        stage(request, 2, () => doc.recover_mesh(data.chord));
+      if (stage(request, 0, () => doc.tessellate(data.section, data.id, data.tolerance, data.deviationSamples))) {
         stage(request, 1, () => doc.recover_native());
+        stage(request, 2, () => doc.recover_mesh(data.chord));
       } else {
         for (const panel of [1,2]) post("stage-error", request, {panel,error:"Source tessellation unavailable"});
       }

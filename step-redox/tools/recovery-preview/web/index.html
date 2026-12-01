@@ -12,7 +12,7 @@
 <header class="top">
   <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M4 13 18 5l14 8v14l-14 8-14-8zM4 13l14 8 14-8M18 21v14M11 9l14 8v14"/></svg><div><strong>MONSTERTRUCK</strong><span>RECOVERY LAB</span></div></div>
   <div class="file"><span id="filename">No STEP loaded</span><small id="filemeta">Local geometry inspection</small></div>
-  <div class="top-actions"><button id="sample">Example</button><button class="primary" id="open">Open STEP <span>↗</span></button><input id="file" type="file" accept=".step,.stp,.p21" hidden></div>
+  <div class="top-actions"><select id="sample" aria-label="Open example model" disabled><option value="">Examples…</option></select><button class="primary" id="open">Open STEP <span>↗</span></button><input id="file" type="file" accept=".step,.stp,.p21" hidden></div>
 </header>
 <div class="workspace">
   <aside class="sidebar">
@@ -24,6 +24,8 @@
     <div class="settings">
       <label>Tessellation deflection <span>mm</span><input id="tol" type="number" value="0.01" min="0.000001" step="any"></label>
       <label>Mesh recovery chord budget <span>mm</span><input id="chord" type="number" value="0.01" min="0.000001" step="any"></label>
+      <label class="sample-setting"><input id="deviation" type="checkbox"> Sample surface deviation <span title="Area-stratified f64 triangle-to-triangle sampling; not an exact boundary proof.">?</span></label>
+      <label id="sampleBudget" hidden>Samples per direction<input id="samples" type="number" value="2048" min="1" max="1048576" step="1"></label>
       <button id="run" disabled class="primary full">Run comparison</button>
       <button id="cancel" disabled class="full">Cancel computation</button>
       <p class="muted small">Native recovery uses the source's declared uncertainty and kernel policy. The mesh path sees stitched polygons, not STEP surfaces.</p>
