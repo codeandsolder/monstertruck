@@ -8,16 +8,19 @@ graph and three geometry views in a common physical, body-local coordinate frame
 - Mesh-only analytic recovery (Monstertruck's stitched mesh recovery API).
 
 The worker owns the parsed document and runs tessellation and both recovery
-pipelines. Only the transferable geometry streams and JSON inspection metadata
+pipelines for the selected solid. Native recovery caches the current body report;
+other solids are not imported for recovery. Only the transferable geometry streams and JSON inspection metadata
 reach the UI. Yarugc owns retained WebGPU meshes, camera projection, ray picking,
-shading and selection updates. The application does not implement a second CAD
+shading and selection updates. Picking uses the engine’s shared spatial BVH. The application does not implement a second CAD
 kernel or GPU renderer.
 
 Selection uses section-qualified STEP identities and actual source-face
 provenance, including the polygon journal returned by shell stitching.
 Constructive nodes expose their existing proof and source evidence; the replayed
 native result currently has **whole-solid** selection, not invented face-to-face
-correspondence. No guessed geometry is used to fill failed regions. Native
+correspondence. Select a constructive node and isolate it to replay its
+intermediate geometry without changing the other views. Intermediate replay
+does not inherit the final solid’s boundary proof. No guessed geometry is used to fill failed regions. Native
 recovery and tessellation recovery have distinct tolerance policies. The mesh
 chord budget is explicitly supplied; it is not inferred as a verified bound
 from the nominal tessellator setting.

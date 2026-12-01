@@ -208,7 +208,7 @@ function onWorker(data) {
       catch(error){gpuError(error);activity("Feature upload failed: "+String(error));break;}
       featureStage=data.info.preview_node==null?null:data.info;
       if(!featureStage)stages[1]=data.info;
-      state(1,data.info.status,featureStage?"Intermediate":undefined);
+      state(1,data.info.status,featureStage?(data.info.status==="partial"?"Partial replay":"Intermediate"):undefined);
       nativeControls();renderStats(1);applySelection();invalidate();
       activity(featureStage?"Intermediate replay · Final body proof does not apply":"Full recovered solid restored");
       break;
@@ -367,6 +367,7 @@ function renderRecoveryLists(){
     }
     if(ns.root!=null)visit(ns.root,0);
     for(const note of ns.notes??[])native.append(el("p","note",note));
+    for(const note of featureStage?.notes??[])native.append(el("p","note",note));
     if(!ns.nodes.length&&!ns.notes.length)native.textContent="No constructive nodes recovered.";
   }
   if(!rs)mesh.textContent="Mesh recovery regions appear here.";
