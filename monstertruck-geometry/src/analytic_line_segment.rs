@@ -186,7 +186,9 @@ pub fn bound_nurbs_segment_locus(
 }
 
 /// Fast complete-domain segment bound using the original Bernstein
-/// control hull. Unlike the adaptive measurement API, this never spends
+/// control hull.
+///
+/// Unlike the adaptive measurement API, this never spends
 /// subdivision work on obviously curved source edges. Insufficient
 /// arithmetic precision is reported separately from a large bound.
 #[must_use = "The measured bound is needed for geometric admission."]
