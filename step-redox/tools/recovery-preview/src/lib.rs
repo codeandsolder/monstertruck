@@ -363,7 +363,7 @@ impl PreviewSession {
         })
     }
 
-    #[must_use]
+    #[must_use = "The document summary contains the source reference graph."]
     pub const fn summary(&self) -> &DocumentSummary { &self.summary }
 
     /// Tessellate a physical source solid. Missing authored faces stay visible

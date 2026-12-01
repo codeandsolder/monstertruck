@@ -428,7 +428,7 @@ pub fn stitch_compressed_shell(
 pub struct StitchedShell {
     /// Joined polygon mesh.
     pub mesh: PolygonMesh,
-    /// Compressed shell face index for each polygon in mesh.face_iter() order.
+    /// Compressed shell face index for each polygon in `mesh.face_iter()` order.
     pub polygon_sources: Vec<usize>,
 }
 

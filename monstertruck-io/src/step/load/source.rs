@@ -166,7 +166,7 @@ pub struct StepRecord<'a>(&'a Record);
 
 impl<'a> StepRecord<'a> {
     /// The authored record type name.
-    #[must_use]
+    #[must_use = "The returned source value carries the requested information."]
     pub fn name(self) -> &'a str { &self.0.name }
 
     /// Visit every local entity reference, including nested and typed parameters,
