@@ -1,7 +1,4 @@
-use crate::brep::{
-    self, BSplineSupport, CurveSupport, SplineExtrusionSupport, SurfaceSupport,
-    strict_closed_shell_faces,
-};
+use crate::brep::{self, BSplineSupport, CurveSupport, SurfaceSupport, strict_closed_shell_faces};
 use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
 use crate::step_graph::{build_index, entity_ref_value, simple_record};
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
@@ -32,6 +29,7 @@ pub use spline_strip::coincidence::{
     SplineCapPrecisionWitness, audit_source_spline_cap_precision,
 };
 mod strip_sense;
+pub(crate) use spline_strip::certified_native_sweep_face;
 pub use spline_strip::{SplineCurveKey, SplineStripKey};
 pub use strip_sense::StripFaceSenseRepair;
 pub(crate) use strip_sense::{ReconciledStripBoundary, reconcile_strip_face_senses};
@@ -1567,41 +1565,46 @@ fn spline_profile_is_polynomial(profile: &BSplineSupport) -> bool {
     })
 }
 
-fn oriented_spline_support_key(
+fn oriented_sweep_key(
     face_id: u64,
     surface_id: u64,
     forward: bool,
-    surface: &SplineExtrusionSupport,
+    surface: &SurfaceSupport,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
     cells: &mut BoundaryProofContext,
 ) -> Option<OrientedSupportKey> {
-    let tolerance_mm = cells.tolerance_mm();
-    // A nonconstant polynomial cannot parameterize a circular arc.
-    // Preserve its authored strip when it explains the complete trim;
-    // only then consider a bounded analytic approximation.
-    let polynomial = spline_profile_is_polynomial(&surface.profile);
-    let strip = |cells: &mut BoundaryProofContext| {
-        spline_strip::oriented_key(face_id, surface_id, forward, entities, index, cells)
+    let cylinder = |cells: &mut BoundaryProofContext| {
+        cylinder_certificate_key(
+            surface.certified_swept_cylinder(cells.tolerance_mm())?,
+            forward,
+            cells,
+        )
+    };
+    let Some(profile) = surface.swept_spline_profile() else {
+        return cylinder(cells);
     };
     // A proved opposite trim is a material-orientation contradiction,
-    // not a failure to fit the locus. No alternate carrier may hide
-    // it. Keep the explicit flag-reconciliation path reachable.
+    // not failure to fit the locus. No alternate carrier may hide it.
     if spline_strip::reversed_face_sense_is_proven(
         face_id,
         surface_id,
         forward,
         entities,
         index,
-        tolerance_mm,
+        cells.tolerance_mm(),
         cells.space(),
     ) {
         return None;
     }
-    if polynomial {
-        strip(cells).or_else(|| spline_extrusion_cylinder_key(surface, forward, cells))
+    let strip = |cells: &mut BoundaryProofContext| {
+        spline_strip::oriented_key(face_id, surface_id, forward, entities, index, cells)
+    };
+    // Prefer a complete polynomial strip over an approximate circle.
+    if spline_profile_is_polynomial(profile) {
+        strip(cells).or_else(|| cylinder(cells))
     } else {
-        spline_extrusion_cylinder_key(surface, forward, cells).or_else(|| strip(cells))
+        cylinder(cells).or_else(|| strip(cells))
     }
 }
 
@@ -1702,121 +1705,16 @@ fn oriented_support_key(
             };
             cells.support_with_fit(key, torus.max_residual_mm)
         }
-        SurfaceSupport::SplineExtrusion(surface) => oriented_spline_support_key(
-            face_id, surface_id, forward, &surface, entities, index, cells,
-        ),
+        surface @ (SurfaceSupport::SplineExtrusion(_) | SurfaceSupport::LinearExtrusion(_)) => {
+            oriented_sweep_key(
+                face_id, surface_id, forward, &surface, entities, index, cells,
+            )
+        }
         SurfaceSupport::Other { .. } => {
             spline_strip::oriented_key(face_id, surface_id, forward, entities, index, cells)
         }
-        SurfaceSupport::LinearExtrusion(surface) => oriented_native_sweep_key(
-            face_id, surface_id, forward, &surface, entities, index, cells,
-        ),
         SurfaceSupport::Revolution(_) => None,
     }
-}
-
-fn oriented_native_sweep_key(
-    face_id: u64,
-    surface_id: u64,
-    forward: bool,
-    surface: &brep::LinearExtrusionSupport,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-    cells: &mut BoundaryProofContext,
-) -> Option<OrientedSupportKey> {
-    match &surface.profile {
-        CurveSupport::BSpline(profile) => {
-            if spline_strip::reversed_face_sense_is_proven(
-                face_id,
-                surface_id,
-                forward,
-                entities,
-                index,
-                cells.tolerance_mm(),
-                cells.space(),
-            ) {
-                return None;
-            }
-            let strip = |cells: &mut BoundaryProofContext| {
-                spline_strip::oriented_key(face_id, surface_id, forward, entities, index, cells)
-            };
-            let cylinder = |cells: &mut BoundaryProofContext| {
-                swept_spline_cylinder_key(profile, surface.vector_mm, 0., forward, cells)
-            };
-            if spline_profile_is_polynomial(profile) {
-                strip(cells).or_else(|| cylinder(cells))
-            } else {
-                cylinder(cells).or_else(|| strip(cells))
-            }
-        }
-        CurveSupport::Circle(circle) => {
-            swept_circle_cylinder_key(*circle, surface.vector_mm, forward, cells)
-        }
-        _ => None,
-    }
-}
-
-/// A circular profile's transverse projection is an ellipse with semiaxes
-/// r and r*|n·d|. Its exact worst radial deficit is r*(1-|n·d|).
-/// Compute the deficit using sin²/(1+|cos|) to avoid cancellation at
-/// nearly perpendicular sweeps. The authored chart sense follows n·d.
-fn swept_circle_cylinder_key(
-    circle: brep::CircleSupport,
-    sweep_vector: [f64; 3],
-    forward: bool,
-    cells: &mut BoundaryProofContext,
-) -> Option<OrientedSupportKey> {
-    let sweep = normalize(sweep_vector, 0.)?;
-    let normal = normalize(circle.normal, 0.)?;
-    let alignment = dot(sweep, normal);
-    if alignment.abs() <= DEFAULT_STEP_RECOVERY_TOLERANCES.solid_direction {
-        return None;
-    }
-    let bound = circle.radius_mm * norm(cross(sweep, normal)).powi(2) / (1. + alignment.abs());
-    let (axis, axis_key) = cells.direction(sweep)?;
-    let closest = sub(circle.center_mm, mul(axis, dot(axis, circle.center_mm)));
-    let radius_mm = cells.scalar(CellKind::Radius, circle.radius_mm)?;
-    (radius_mm > 0).then_some(())?;
-    let key = OrientedSupportKey::Cylinder {
-        axis: axis_key,
-        closest_mm: cells.point(closest)?,
-        radius_mm,
-        radial_outward: forward == (alignment > 0.),
-    };
-    cells.support_with_fit(key, bound)
-}
-
-/// A circular transverse projection of a certified affine extrusion is
-/// cylindrical. Propose the circle from the projected profile and certify
-/// the entire original rational curve on its cylinder, including directed
-/// angular coverage. The remaining distance allowance excludes the already
-/// spent affine-extrusion fit error. The proof does not depend on profile
-/// degree, distinct endpoints, a transverse original profile plane, or
-/// derivative samples.
-fn spline_extrusion_cylinder_key(
-    surface: &SplineExtrusionSupport,
-    forward: bool,
-    cells: &mut BoundaryProofContext,
-) -> Option<OrientedSupportKey> {
-    cylinder_certificate_key(
-        surface.certified_cylinder(cells.tolerance_mm())?,
-        forward,
-        cells,
-    )
-}
-
-fn swept_spline_cylinder_key(
-    profile: &BSplineSupport,
-    sweep_vector: [f64; 3],
-    fit_mm: f64,
-    forward: bool,
-    cells: &mut BoundaryProofContext,
-) -> Option<OrientedSupportKey> {
-    cylinder_certificate_key(
-        profile.certified_swept_cylinder(sweep_vector, fit_mm, cells.tolerance_mm())?,
-        forward,
-        cells,
-    )
 }
 
 fn cylinder_certificate_key(
@@ -2428,18 +2326,22 @@ mod tests {
             point[1] *= radius;
             point[2] = 2.0 * point[0] + point[1];
         }
-        let mut surface = SplineExtrusionSupport {
+        let mut surface = brep::SplineExtrusionSupport {
             profile,
             extrusion_mm: [0.0, 0.0, 2.0],
             max_residual_mm: 0.0,
         };
         let mut context = BoundaryProofContext::new(0.01, StepModelSpace::AUTHORED);
-        let key = spline_extrusion_cylinder_key(&surface, true, &mut context);
+        let key = surface
+            .certified_cylinder(context.tolerance_mm())
+            .and_then(|cert| cylinder_certificate_key(cert, true, &mut context));
         assert!(matches!(key, Some(OrientedSupportKey::Cylinder {
             radial_outward: true, radius_mm, ..
         }) if radius_mm == quantize(radius, SCALAR_Q_MM).unwrap_or_default()));
         surface.extrusion_mm = [0.0, 0.0, -2.0];
-        let key = spline_extrusion_cylinder_key(&surface, true, &mut context);
+        let key = surface
+            .certified_cylinder(context.tolerance_mm())
+            .and_then(|cert| cylinder_certificate_key(cert, true, &mut context));
         assert!(matches!(
             key,
             Some(OrientedSupportKey::Cylinder {
@@ -2448,7 +2350,7 @@ mod tests {
             })
         ));
         surface.max_residual_mm = 0.02;
-        assert!(spline_extrusion_cylinder_key(&surface, true, &mut context).is_none());
+        assert!(surface.certified_cylinder(context.tolerance_mm()).is_none());
     }
 
     #[test]

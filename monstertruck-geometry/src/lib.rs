@@ -117,7 +117,9 @@ pub mod t_spline;
 mod analytic_bezier_partition;
 pub use analytic_bezier_partition::{ProofBezierSpan, proof_bezier_spans};
 mod analytic_bezier_refinement;
-pub use analytic_bezier_refinement::subdivide_homogeneous_bezier;
+pub use analytic_bezier_refinement::{
+    MaximumBracket, refine_maximum, subdivide_homogeneous_bezier,
+};
 /// Checked geometric identities and orientation for analytic surface carriers.
 pub mod analytic_carrier;
 /// Continuous exact axial/azimuthal chart for plane-cone hyperbola branches.

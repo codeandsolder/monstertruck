@@ -1,7 +1,9 @@
 //! A literal native sweep's generating profile may lie anywhere along
 //! its axis. Derive finite chart candidates from the actual directed
 //! trim, never from VECTOR magnitude or assumed V=0 placement.
-use super::{BSplineSupport, POINT_Q_MM, certified_bspline_extraction_error_mm};
+use super::{
+    BSplineSupport, POINT_Q_MM, certified_bspline_extraction_error_mm, same_profile_basis,
+};
 use crate::{
     brep::{CurveSupport, FaceLoop, LinearExtrusionSupport, OrientedEdgeUse},
     math3::{add, cross, dot, mul, norm, normalize, sub},
@@ -144,14 +146,12 @@ fn control_points(edge: &OrientedEdgeUse) -> impl Iterator<Item = [f64; 3]> + '_
 /// A plane through two generator endpoints and any noncollinear cap
 /// control point is a chart proposal only. The largest transverse
 /// determinant avoids nearly singular projection onto the plane.
-fn planar_rows(
+fn planar_row(
     profile: &BSplineSupport,
     endpoints: [[f64; 3]; 2],
     edges: &[&OrientedEdgeUse],
     axis: [f64; 3],
-    height: f64,
-    side: usize,
-) -> Option<[BSplineSupport; 2]> {
+) -> Option<BSplineSupport> {
     let [origin, other] = endpoints;
     let chord = sub(other, origin);
     let normal = edges
@@ -168,19 +168,90 @@ fn planar_rows(
         let t = dot(sub(origin, *point), normal) / denominator;
         *point = add(*point, mul(axis, t));
     }
-    let delta = mul(axis, height);
-    Some(if side == 0 {
-        [bounded.clone(), shifted_profile(&bounded, delta)]
-    } else {
-        [shifted_profile(&bounded, mul(delta, -1.)), bounded]
-    })
+    Some(bounded)
 }
 
-/// Propose a finite embedded strip with translated cap curves. Constant
-/// V rows are the first candidate; parallel planar caps, including
-/// oblique planes, are independent affine projections of the same
-/// source generating curve. Every proposal stays on the native swept
-/// carrier. Only the complete directed rational trim proof may select it.
+/// An authored cap with the generating curve's complete rational basis
+/// supplies its axial graph directly, even when it is not planar. The
+/// generated row preserves the source transverse carrier at every pole;
+/// full_trim independently verifies the actual cap geometry.
+fn common_basis_row(
+    profile: &BSplineSupport,
+    edges: &[&OrientedEdgeUse],
+    first_vertex: u64,
+    axis: [f64; 3],
+) -> Option<BSplineSupport> {
+    let [edge] = edges else {
+        return None;
+    };
+    let CurveSupport::BSpline(cap) = &edge.support else {
+        return None;
+    };
+    let mut cap = cap.clone();
+    let direct = (edge.start_vertex == first_vertex) == edge.parameter_forward;
+    if !direct {
+        cap.control_points_mm.reverse();
+        if let Some(weights) = &mut cap.weights {
+            weights.reverse();
+        }
+        let start = *cap.knots.first()?;
+        let end = *cap.knots.last()?;
+        cap.knots.reverse();
+        for knot in &mut cap.knots {
+            *knot = start + (end - *knot);
+        }
+    }
+    if !same_profile_basis(profile, &cap) {
+        return None;
+    }
+    let mut row = profile.clone();
+    for (point, target) in row.control_points_mm.iter_mut().zip(cap.control_points_mm) {
+        *point = add(*point, mul(axis, dot(sub(target, *point), axis)));
+    }
+    Some(row)
+}
+
+/// Collect independent low and high cap chart proposals. Each row is
+/// an actual axial restriction of the original carrier; arbitrary axial
+/// changes at different poles are permitted by a native linear sweep.
+/// The full trim certificate and a positive-height proof select a
+/// bounded strip, not a particular cap fitting heuristic.
+fn cap_candidates(
+    profile: &BSplineSupport,
+    boundary: &FaceLoop,
+    generators: &Generators,
+    ends: [[f64; 3]; 2],
+    axis: [f64; 3],
+    tolerance: f64,
+) -> [Vec<BSplineSupport>; 2] {
+    let mut rows = [Vec::new(), Vec::new()];
+    let stations = generators
+        .stations
+        .map(|row| row.map(|station| station.value));
+    for (side, row) in rows.iter_mut().enumerate() {
+        let [a, b] = stations.map(|s| s[side]);
+        if (a - b).abs() <= tolerance {
+            row.push(shifted_profile(profile, mul(axis, f64::midpoint(a, b))));
+        }
+    }
+    for (side, edges) in cap_runs(boundary, generators) {
+        let endpoints = std::array::from_fn(|i| add(ends[i], mul(axis, stations[i][side])));
+        if let Some(row) = planar_row(profile, endpoints, &edges, axis) {
+            rows[side].push(row);
+        }
+        if let Some(row) =
+            common_basis_row(profile, &edges, generators.stations[0][side].vertex, axis)
+        {
+            rows[side].push(row);
+        }
+    }
+    rows
+}
+
+/// Recover finite cap graphs from the actual trim. Cross-products of
+/// independently proposed rows include constant, oblique, nonparallel and
+/// common-basis nonplanar caps. Only the complete directed rational trim
+/// and noncrossing sweep certificate may select a pair.
 pub(super) fn strip_candidates(
     surface: &LinearExtrusionSupport,
     loops: &[FaceLoop],
@@ -199,27 +270,11 @@ pub(super) fn strip_candidates(
         return None;
     };
     let generators = generators(boundary, ends, axis, tolerance)?;
-    let stations = generators
-        .stations
-        .map(|row| row.map(|station| station.value));
-    let height = stations.map(|[lo, hi]| hi - lo);
-    if (height[0] - height[1]).abs() > tolerance {
-        return None;
-    }
-    let height = f64::midpoint(height[0], height[1]);
+    let [low, high] = cap_candidates(profile, boundary, &generators, ends, axis, tolerance);
     let mut candidates = Vec::new();
-    if (0..2).all(|i| (stations[0][i] - stations[1][i]).abs() <= tolerance) {
-        candidates.push(std::array::from_fn(|i| {
-            shifted_profile(
-                profile,
-                mul(axis, f64::midpoint(stations[0][i], stations[1][i])),
-            )
-        }));
-    }
-    for (side, edges) in cap_runs(boundary, &generators) {
-        let endpoints = std::array::from_fn(|i| add(ends[i], mul(axis, stations[i][side])));
-        if let Some(rows) = planar_rows(profile, endpoints, &edges, axis, height, side) {
-            candidates.push(rows);
+    for a in &low {
+        for b in &high {
+            candidates.push([a.clone(), b.clone()]);
         }
     }
     Some(candidates)

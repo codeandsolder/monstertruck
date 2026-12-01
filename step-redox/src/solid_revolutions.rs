@@ -198,18 +198,16 @@ fn revolution_faces<'a>(
     let mut carrier_fit = 0.0_f64;
     let faces = faces
         .map(|face| {
-            let surface = match &face.surface {
-                SurfaceSupport::SplineExtrusion(spline) => {
-                    spline.certified_cylinder(tolerance_mm).map_or_else(
-                        || face.surface.clone(),
-                        |certificate| {
-                            carrier_fit = carrier_fit.max(certificate.max_residual_mm);
-                            SurfaceSupport::Cylinder(certificate.support)
-                        },
-                    )
-                }
-                _ => face.surface.clone(),
-            };
+            let surface = face
+                .surface
+                .certified_swept_cylinder(tolerance_mm)
+                .map_or_else(
+                    || face.surface.clone(),
+                    |certificate| {
+                        carrier_fit = carrier_fit.max(certificate.max_residual_mm);
+                        SurfaceSupport::Cylinder(certificate.support)
+                    },
+                );
             FaceInfo {
                 surface,
                 loops: brep::normalize_straight_spline_loops(face.loops.clone()),

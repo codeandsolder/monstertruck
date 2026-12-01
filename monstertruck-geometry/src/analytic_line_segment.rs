@@ -185,6 +185,28 @@ pub fn bound_nurbs_segment_locus(
     bound.is_finite().then_some(bound.min(coarse))
 }
 
+/// Fast complete-domain segment bound using the original Bernstein
+/// control hull. Unlike the adaptive measurement API, this never spends
+/// subdivision work on obviously curved source edges. Insufficient
+/// arithmetic precision is reported separately from a large bound.
+#[must_use = "The measured bound is needed for geometric admission."]
+pub fn coarse_nurbs_segment_locus_bound(
+    curve: &NurbsCurve<Vector4>,
+    start: Point3,
+    end: Point3,
+    tolerance: f64,
+) -> Option<f64> {
+    if !tolerance.is_finite() || tolerance <= 0. {
+        return None;
+    }
+    let evidence = segment_evidence(curve, start, end)?;
+    if evidence.floor >= tolerance {
+        return None;
+    }
+    let bound = evidence.upper_bound(evidence.hull);
+    bound.is_finite().then_some(bound)
+}
+
 /// Certify that a complete rational spline and a line segment have point-set
 /// Hausdorff distance no more than the requested geometric tolerance.
 ///
@@ -206,22 +228,10 @@ pub fn certify_nurbs_segment_locus(
     end: Point3,
     tolerance: f64,
 ) -> SegmentLocus {
-    if !tolerance.is_finite() || tolerance <= 0.0 {
-        return SegmentLocus::Unsupported;
-    }
-    let Some(evidence) = segment_evidence(curve, start, end) else {
-        return SegmentLocus::Unsupported;
-    };
-    if evidence.floor >= tolerance {
-        return SegmentLocus::Unsupported;
-    }
-    let bound = evidence.upper_bound(evidence.hull);
-    if !bound.is_finite() {
-        SegmentLocus::Unsupported
-    } else if bound <= tolerance {
-        SegmentLocus::WithinTolerance
-    } else {
-        SegmentLocus::NotProven
+    match coarse_nurbs_segment_locus_bound(curve, start, end, tolerance) {
+        Some(bound) if bound <= tolerance => SegmentLocus::WithinTolerance,
+        Some(_) => SegmentLocus::NotProven,
+        None => SegmentLocus::Unsupported,
     }
 }
 
