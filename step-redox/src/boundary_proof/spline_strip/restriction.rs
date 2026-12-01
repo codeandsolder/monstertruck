@@ -9,6 +9,8 @@ use monstertruck_geometry::prelude::Vector4;
 use num_traits::ToPrimitive;
 use std::collections::BTreeMap;
 
+pub(super) mod parameter;
+
 /// A position on the canonical parent, with its actual topological point.
 /// A knot belongs to the following span at fraction zero; this makes a
 /// parent knot and an edge subdivision join identically.
@@ -153,7 +155,11 @@ fn elevated_controls(controls: &[Vector4], order: usize) -> Option<Vec<Vector4>>
 /// basis using the minimum relative weight and the control-hull radius.
 /// The actual (unrounded) child net is compared with the canonical parent.
 /// Reserve its extraction and subdivision arithmetic error budgets.
-fn restricted_span_error(a: &[Vector4], b: &[Vector4], extraction_mm: f64) -> Option<f64> {
+pub(super) fn restricted_span_error(
+    a: &[Vector4],
+    b: &[Vector4],
+    extraction_mm: f64,
+) -> Option<f64> {
     if a.is_empty()
         || b.is_empty()
         || a.iter()
@@ -385,27 +391,27 @@ fn ordered_graph_restriction(
         .iter()
         .map(span_controls)
         .collect::<Option<Vec<_>>>()?;
-    let flattened = controls.iter().flatten().copied().collect::<Vec<_>>();
-    let direction = span_direction(&flattened)?;
     let locate = |point| {
-        // Canonical knot positions are selected by exact point identity;
-        // the same actual vertex always gets one deterministic parameter.
+        // Registered endpoints and original knot vertices have exact
+        // parameter identity even when the carrier and trim differ.
         if point == parent.ends()[0] {
             return Some((0, 0.));
         }
         if point == parent.ends()[1] {
             return Some((controls.len() - 1, 1.));
         }
-        let mut candidates = controls.iter().enumerate().filter_map(|(i, span)| {
-            let t = span_parameter(span, direction, point, tolerance)?;
-            if t.to_bits() == 1.0_f64.to_bits() && i + 1 < controls.len() {
-                return None;
-            }
-            let error = distance(projected(blossom(span, t, t, 0)), decode(point)?);
-            (error <= tolerance).then_some((i, t))
-        });
-        let result = candidates.next()?;
-        candidates.next().is_none().then_some(result)
+        let mut knots =
+            parent.spans.iter().enumerate().filter_map(|(i, span)| {
+                (span.points_mm.first().copied()? == point).then_some((i, 0.))
+            });
+        if let Some(position) = knots.next() {
+            return knots.next().is_none().then_some(position);
+        }
+        let positions = parameter::parameter_positions(&controls, decode(point)?, tolerance)?;
+        let [position] = positions.as_slice() else {
+            return None;
+        };
+        Some((position.span, position.fraction))
     };
     let (first, lo) = locate(ends[0])?;
     let (last, hi) = locate(ends[1])?;
@@ -436,7 +442,6 @@ fn ordered_graph_restriction(
     let fit = super::coincidence::certified_ordered_span_loci(
         &restricted,
         &piece.controls,
-        direction,
         parent_error,
         piece.extraction_mm,
         tolerance,
