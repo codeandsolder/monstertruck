@@ -206,9 +206,11 @@ impl From<&Axis2Placement3d> for Matrix4 {
         let z = axis
             .axis
             .as_ref()
-            .map_or_else(Vector3::unit_z, Vector3::from);
+            .map_or_else(Vector3::unit_z, |direction| {
+                Vector3::from(direction).normalize()
+            });
         // Pick a fallback reference direction that is not parallel to `z`.
-        let fallback = if z.near(&Vector3::unit_x()) {
+        let fallback = if z.x.abs() > z.y.abs() {
             Vector3::unit_y()
         } else {
             Vector3::unit_x()

@@ -1,3 +1,4 @@
+import {assemblyRows,indexAssembly,occurrenceInfo} from "./assembly.js";
 import {VirtualRows} from "./virtual-list.js";
 import initViewport, {create_viewport} from "./pkg/viewport/yarugc_inspection_web.js";
 const $ = id => document.getElementById(id);
@@ -17,6 +18,7 @@ let selected = new Set(), selectedWhole = false, detail = null, entitySelection 
 let expanded = new Set(), showAll = false, treeLimit = 800;
 let documentIntent = 0, comparisonOptions = null, comparisonBody = null, sourceRoots = [];
 let renderErrors = [null,null,null];
+let assembly=indexAssembly([]),assemblyExpanded=new Set(),sourceMode="step",currentOccurrence=null,assemblyAxes=true;
 
 function el(tag, cls, value) {
   const node = document.createElement(tag);
@@ -51,7 +53,7 @@ async function gpu() {
   try {
     await initViewport();
     renderer=await create_viewport(canvas,3);
-    invalidate();
+    updateOrientation();invalidate();
     activity("WebGPU ready · Open a STEP document");
   } catch(error) { gpuError(error);activity("Geometry inspection available; WebGPU initialization failed"); }
 }
@@ -70,6 +72,30 @@ setView(active);
 $("viewTabs").onclick=e=>{const b=e.target.closest("[data-view]");if(b)setView(Number(b.dataset.view));};
 $("wire").onclick=()=>{wireframe=!wireframe;$("wire").setAttribute("aria-pressed",String(wireframe));invalidate();};
 $("fit").onclick=()=>{camera={yaw:0.65,pitch:0.5,zoom:1.35,x:0,y:0};invalidate();};
+const identityOrientation=[1,0,0,0,1,0,0,0,1];
+function updateOrientation(){
+  const transform=currentOccurrence?.body===currentBody?.key?currentOccurrence?.transform_mm:null;
+  const control=$("assemblyAxes");
+  control.hidden=!transform;control.disabled=!renderer;
+  let applied=!!transform&&assemblyAxes;
+  if(renderer){
+    try{
+      renderer.set_orientation(new Float32Array(applied?transform.slice(0,3).flatMap(row=>row.slice(0,3)):identityOrientation));
+    }catch(error){
+      renderer.set_orientation(new Float32Array(identityOrientation));
+      applied=false;assemblyAxes=false;control.disabled=true;
+      activity("Assembly orientation: "+String(error));
+    }
+  }
+  control.setAttribute("aria-pressed",String(applied));
+  updateScaleLabel();
+  invalidate();
+}
+function updateScaleLabel(){
+  const frame=stages[0]?.frame??stages[1]?.frame??stages[2]?.frame;
+  $("scale").textContent=frame?"Body extent "+mm(frame.span_mm)+($("assemblyAxes").getAttribute("aria-pressed")==="true"?" · assembly axes":""):"";
+}
+$("assemblyAxes").onclick=()=>{assemblyAxes=!assemblyAxes;updateOrientation();};
 
 let drag=null;
 function panelPosition(event) {
@@ -125,6 +151,7 @@ function resetStages() {
 }
 function resetDocument() {
   doc=null;entities=new Map();incoming=new Map();sourceRoots=[];currentBody=null;expanded=new Set();treeLimit=800;
+  assembly=indexAssembly([]);assemblyExpanded=new Set();currentOccurrence=null;assemblyAxes=true;setSourceMode("step",false);$("sourceTabs").hidden=true;updateOrientation();
   $("entityCount").textContent="—";$("body").replaceChildren(el("option",null,"Reading document…"));
   $("bodymeta").textContent="";$("tree").replaceChildren(el("div","empty-note","Parsing original STEP structure…"));
   resetStages();
@@ -207,6 +234,13 @@ function onWorker(data) {
   switch(data.type) {
     case "document": {
       doc=data.summary;entities=new Map(doc.entities.map(e=>[e.key,e]));
+      assembly=indexAssembly(doc.assemblies??[]);
+      $("sourceTabs").hidden=!assembly.roots.length&&!assembly.notes.length;
+      const hasUsages=[...assembly.products.values()].some(product=>product.usages.length);
+      if(!reopening){
+        assemblyExpanded=new Set(assembly.roots);
+        setSourceMode(hasUsages?"assembly":"step",false);
+      }
       incoming=new Map();
       for(const e of doc.entities)for(const child of e.references){
         if(!incoming.has(child))incoming.set(child,[]);
@@ -235,7 +269,8 @@ function onWorker(data) {
         try{renderer.set_mesh(data.panel,data.vertices,data.groups,data.info.groups.length);}
         catch(error){renderErrors[data.panel]=String(error);state(data.panel,"error","GPU error");gpuError(error);}
       }
-      $("scale").textContent="Body extent "+mm(data.info.frame.span_mm);
+      updateScaleLabel();
+      if(data.panel===0&&detail?.occurrence)detail.parameters.center_in_root_mm=occurrenceCenter(detail.occurrence,data.info.frame);
       renderStats(data.panel);renderRecoveryLists();applySelection();invalidate();break;
     }
     case "entity-record": {
@@ -267,10 +302,20 @@ function onWorker(data) {
   }
 }
 function bodyMeta(){
-  $("bodymeta").textContent=currentBody?"Source uncertainty: "+mm(currentBody.uncertainty_mm)+" · body-local frame":"No manifold solid";
+  const root=$("bodymeta");
+  root.replaceChildren();
+  if(!currentBody){root.textContent="No manifold solid";return;}
+  root.append(el("div",null,"Source uncertainty: "+mm(currentBody.uncertainty_mm)+" · body-local frame"));
+  if(currentOccurrence?.body===currentBody.key){
+    const label=el("button","occurrence-context",currentOccurrence.label);
+    label.title="Inspect selected assembly occurrence";label.onclick=()=>inspectOccurrence(currentOccurrence);
+    root.append(label);
+  }
+  updateOrientation();
 }
 $("body").onchange=()=>{
   currentBody=doc.bodies.find(b=>b.key===$("body").value)||null;
+  currentOccurrence=null;updateOrientation();
   expanded=new Set(currentBody?[currentBody.key]:[]);bodyMeta();renderTree();if(!runComparison())resetStages();
 };
 $("run").onclick=runComparison;$("cancel").onclick=cancel;
@@ -282,6 +327,11 @@ $("exportReport").onclick=()=>{
     settings:{tessellation_mm:comparisonOptions.tolerance,mesh_chord_budget_mm:comparisonOptions.chord,deviation_samples_per_direction:comparisonOptions.deviationSamples},
     stages:stages.map((info,panel)=>({panel:titles[panel],info,render_error:renderErrors[panel]})),
     intermediate_preview:featureStage,
+    assembly_occurrence:currentOccurrence?.body===comparisonBody.key?{
+      ...currentOccurrence,
+      displayed_in_assembly_axes:$("assemblyAxes").getAttribute("aria-pressed")==="true",
+      center_in_root_mm:occurrenceCenter(currentOccurrence,stages[0]?.frame),
+    }:null,
   };
   const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)+"\n"],{type:"application/json"}));
   const link=el("a");link.href=url;link.download="recovery-"+comparisonBody.section+"-"+comparisonBody.id+".json";
@@ -351,7 +401,7 @@ function applySelection(){
     count+=ids.length;renderer?.select(i,new Uint32Array(ids));
   }
   $("selectionCount").textContent=detail? n(count)+" groups · "+n(selected.size)+" references":"No selection";
-  renderSelection();updateSelectionRows();invalidate();
+  renderSelection();updateSelectionRows();updateAssemblySelection();invalidate();
 }
 function updateSelectionRows(){
   for(const row of $("tree").querySelectorAll("[data-entity-key]")){
@@ -374,7 +424,7 @@ function updateSelectionRows(){
 }
 function entityRef(key) {
   const b=el("button","ref",key);
-  b.onclick=()=>{if(entities.has(key)){expanded.add(key);pickEntity(key);$("search").value=key;treeLimit=800;renderTree();}};
+  b.onclick=()=>{if(entities.has(key)){setSourceMode("step",false);expanded.add(key);pickEntity(key);$("search").value=key;treeLimit=800;renderTree();}};
   return b;
 }
 function renderSelection(){
@@ -428,8 +478,86 @@ function row(entry,depth,path,cycle){
   r.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();pickEntity(entry.key);}};
   return r;
 }
+function setSourceMode(mode,redraw=true){
+  sourceMode=mode;
+  $("stepMode").setAttribute("aria-pressed",String(mode==="step"));
+  $("assemblyMode").setAttribute("aria-pressed",String(mode==="assembly"));
+  $("all").hidden=mode==="assembly";
+  $("search").placeholder=mode==="assembly"?"Find part, occurrence, #ID…":"Search entities, #IDs…";
+  if(redraw){$("search").value="";treeLimit=800;renderTree();}
+}
+$("stepMode").onclick=()=>setSourceMode("step");
+$("assemblyMode").onclick=()=>setSourceMode("assembly");
+function occurrenceCenter(info,frame){
+  if(!info.transform_mm||!frame)return null;
+  const point=[...frame.center_mm,1];
+  return info.transform_mm.slice(0,3).map(row=>row.reduce((sum,value,i)=>sum+value*point[i],0));
+}
+function inspectOccurrence(info){
+  const refs=[...new Set([...info.path,info.product,info.representation,...(info.body?[info.body]:[])])];
+  selected=new Set(refs);
+  selectedWhole=info.body===currentBody?.key;
+  detail={occurrence:info,label:info.label,kind:info.body?"Solid occurrence · definition-space geometry":"Assembly product",
+    description:info.diagnostics.length?info.diagnostics.join(" · "):"Child-to-root placement. All comparisons are centered on the solid; assembly axes change orientation only.",
+    sources:refs,parameters:{root:info.root,body:info.body,child_to_root_mm:info.transform_mm,center_in_root_mm:occurrenceCenter(info,info.body===comparisonBody?.key?stages[0]?.frame:null)}};
+  applySelection();updateAssemblySelection();
+}
+function selectOccurrence(row){
+  const body=row.body??(row.product.bodies.length===1?row.product.bodies[0]:null);
+  const info=occurrenceInfo(assembly,row.path,body);
+  if(!info)return;
+  if(body){
+    if(busy)return;
+    const next=doc.bodies.find(candidate=>candidate.key===body);
+    if(!next)return;
+    const changed=currentBody?.key!==next.key;
+    currentBody=next;currentOccurrence=info;
+    $("body").value=body;expanded=new Set([body]);bodyMeta();
+    if(changed||!comparisonBody||comparisonBody.key!==body){
+      if(!runComparison())resetStages();
+    }
+  }else if(!assemblyExpanded.has(row.pathKey)){
+    assemblyExpanded.add(row.pathKey);renderTree();
+  }
+  inspectOccurrence(info);
+}
+function updateAssemblySelection(){
+  if(sourceMode!=="assembly")return;
+  const path=currentOccurrence?.path.join("/");
+  for(const row of $("tree").querySelectorAll("[data-occurrence-path]")){
+    row.classList.toggle("selected",!!path&&(row.dataset.occurrencePath===path||row.dataset.occurrencePath===path+"/"+currentOccurrence.body));
+  }
+}
+function renderAssemblyTree(){
+  const root=$("tree"),scroll=root.scrollTop,query=$("search").value.trim().toLowerCase();
+  const result=assemblyRows(assembly,assemblyExpanded,query,treeLimit),fragment=document.createDocumentFragment();
+  for(const item of result.rows){
+    const product=item.product;
+    const r=el("div","tree-row assembly-row");
+    r.dataset.occurrencePath=item.pathKey;
+    if(item.body)r.dataset.bodyKey=item.body;
+    r.style.paddingLeft=(4+Math.min(item.depth,18)*12)+"px";
+    const expandable=!item.body&&(product.bodies.length>0||product.usages.length>0);
+    const open=assemblyExpanded.has(item.pathKey);
+    const arrow=el("button","arrow",expandable?(open||query?"▾":"▸"):"·");
+    arrow.disabled=!expandable;arrow.tabIndex=expandable?0:-1;
+    arrow.setAttribute("aria-label",open?"Collapse assembly":"Expand assembly");
+    arrow.onclick=e=>{e.stopPropagation();if(open)assemblyExpanded.delete(item.pathKey);else assemblyExpanded.add(item.pathKey);renderTree();};
+    const label=item.body?"Solid "+item.body:(item.usage?.name||product.name||product.identifier||product.key);
+    r.append(arrow,el("span","id",item.body??item.usage?.key??product.key),el("span","entity-type",label));
+    r.title=item.body?product.name+" · "+item.body:product.name+" · "+product.key;
+    r.tabIndex=0;r.onclick=()=>selectOccurrence(item);
+    r.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();selectOccurrence(item);}};
+    fragment.append(r);
+  }
+  if(result.more){const more=el("button","tree-more","Show more occurrences");more.onclick=()=>{treeLimit+=800;renderTree();};fragment.append(more);}
+  for(const note of assembly.notes)fragment.append(el("div","note",note));
+  if(!result.rows.length&&!assembly.notes.length)fragment.append(el("div","empty-note","No matching assembly products"));
+  root.replaceChildren(fragment);root.scrollTop=scroll;updateAssemblySelection();
+}
 function renderTree(){
   if(!doc)return;
+  if(sourceMode==="assembly"){renderAssemblyTree();return;}
   const root=$("tree"),scroll=root.scrollTop,query=$("search").value.trim().toLowerCase();
   // Iterate lazily: rendering the first 800 matches need not scan or allocate
   // the remainder of a large STEP document's matching entities.

@@ -235,18 +235,79 @@ impl TryFrom<&ItemDefinedTransformation> for Matrix3 {
         let inv = mat1
             .invert()
             .ok_or("failed to invert transform_item_1 Matrix3")?;
-        Ok(mat2 * inv)
+        let result = mat2 * inv;
+        if (0..4).any(|column| (0..4).any(|row| !result[column][row].is_finite())) {
+            return Err("nonfinite physical placement".into());
+        }
+        Ok(result)
+    }
+}
+
+impl ItemDefinedTransformation {
+    /// Resolve both authored frame origins in their own physical units.
+    ///
+    /// The resulting transform maps frame 1 coordinates to frame 2.
+    /// # Errors
+    /// Invalid or non-invertible placements cannot define a transform.
+    pub fn matrix_in_spaces(
+        &self,
+        first: super::super::StepModelSpace,
+        second: super::super::StepModelSpace,
+    ) -> Result<Matrix4, StepConvertingError> {
+        fn frame(
+            placement: &Axis2Placement,
+            space: super::super::StepModelSpace,
+        ) -> Result<Matrix4, StepConvertingError> {
+            let mut matrix = Matrix4::try_from(placement)?;
+            let [x, y, z] = space
+                .position([matrix.w.x, matrix.w.y, matrix.w.z])
+                .ok_or("nonfinite physical placement origin")?;
+            matrix.w.x = x;
+            matrix.w.y = y;
+            matrix.w.z = z;
+            if (0..4).any(|column| (0..4).any(|row| !matrix[column][row].is_finite())) {
+                return Err("nonfinite placement frame".into());
+            }
+            // AXIS2_PLACEMENT_3D defines an orthonormal, right-handed frame.
+            // Reject invalid axes rather than scaling or reflecting a solid.
+            use monstertruck_core::cgmath64::InnerSpace as _;
+            let [x, y, z] = [
+                matrix.x.truncate(),
+                matrix.y.truncate(),
+                matrix.z.truncate(),
+            ];
+            let error = (x.magnitude2() - 1.0)
+                .abs()
+                .max((y.magnitude2() - 1.0).abs())
+                .max((z.magnitude2() - 1.0).abs())
+                .max(x.dot(y).abs())
+                .max(x.dot(z).abs())
+                .max(y.dot(z).abs())
+                .max((x.cross(y).dot(z) - 1.0).abs());
+            if !error.is_finite() || error > monstertruck_core::tolerance::KERNEL_EPSILON {
+                return Err("nonrigid placement frame".into());
+            }
+            Ok(matrix)
+        }
+        let mat1 = frame(&self.transform_item_1, first)?;
+        let mat2 = frame(&self.transform_item_2, second)?;
+        let inv = mat1
+            .invert()
+            .ok_or("failed to invert transform_item_1 Matrix4")?;
+        let result = mat2 * inv;
+        if (0..4).any(|column| (0..4).any(|row| !result[column][row].is_finite())) {
+            return Err("nonfinite physical placement".into());
+        }
+        Ok(result)
     }
 }
 
 impl TryFrom<&ItemDefinedTransformation> for Matrix4 {
     type Error = StepConvertingError;
     fn try_from(value: &ItemDefinedTransformation) -> Result<Self, Self::Error> {
-        let mat1: Self = (&value.transform_item_1).try_into()?;
-        let mat2: Self = (&value.transform_item_2).try_into()?;
-        let inv = mat1
-            .invert()
-            .ok_or("failed to invert transform_item_1 Matrix4")?;
-        Ok(mat2 * inv)
+        value.matrix_in_spaces(
+            super::super::StepModelSpace::AUTHORED,
+            super::super::StepModelSpace::AUTHORED,
+        )
     }
 }
