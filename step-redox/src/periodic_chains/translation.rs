@@ -635,6 +635,45 @@ mod tests {
     }
 
     #[test]
+    fn linear_extrusion_carrier_uses_direction_not_parameter_scale() -> anyhow::Result<()> {
+        let delta = [3., 4., 5.];
+        let spline = BSplineSupport {
+            degree: 2,
+            control_points_mm: vec![[0., 0., 0.], [1., 1., 0.], [2., 0., 0.]],
+            knots: vec![0., 0., 0., 1., 1., 1.],
+            weights: Some(vec![1., 0.7, 1.]),
+        };
+        let source = LinearExtrusionSupport {
+            profile: CurveSupport::BSpline(spline.clone()),
+            vector_mm: [0., 0., 0.1],
+            swept_curve_id: 1,
+        };
+        let mut profile = spline;
+        profile
+            .control_points_mm
+            .iter_mut()
+            .for_each(|p| *p = add(*p, delta));
+        let mut target = LinearExtrusionSupport {
+            profile: CurveSupport::BSpline(profile.clone()),
+            vector_mm: [0., 0., 100.],
+            swept_curve_id: 2,
+        };
+        let residual = linear_extrusion_residual(&source, &target, [0.; 3], 10., delta)
+            .ok_or_else(|| anyhow::anyhow!("translated linear sweep refused"))?;
+        assert!(residual <= 1e-12);
+        target.vector_mm[2] = -100.;
+        assert!(linear_extrusion_residual(&source, &target, [0.; 3], 10., delta).is_none());
+        target.vector_mm[2] = 100.;
+        profile.control_points_mm[1][1] += 0.1;
+        target.profile = CurveSupport::BSpline(profile);
+        assert!(
+            linear_extrusion_residual(&source, &target, [0.; 3], 10., delta)
+                .is_some_and(|r| r > 0.01)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn rational_curve_certificate_checks_the_entire_domain() -> anyhow::Result<()> {
         let delta = [3., 4., 5.];
         let spline = BSplineSupport {
