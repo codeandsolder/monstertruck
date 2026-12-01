@@ -617,12 +617,16 @@ pub(super) struct ProfilePiece {
     pub fit_mm: f64,
 }
 
-fn generator_piece(parent: [PointKey; 2], edge: &EdgeGeometry, tolerance_mm: f64) -> Option<f64> {
+fn generator_chord_fit(
+    parent: [PointKey; 2],
+    ends: [PointKey; 2],
+    tolerance_mm: f64,
+) -> Option<(f64, [f64; 3])> {
     let [a, b] = parent.map(decode);
     let (a, b) = (a?, b?);
     let delta = sub(b, a);
     let direction = normalize(delta, POINT_Q_MM)?;
-    let [start, end] = [decode(edge.start)?, decode(edge.end)?];
+    let [start, end] = [decode(ends[0])?, decode(ends[1])?];
     let length = crate::math3::norm(delta);
     let lo = dot(sub(start, a), direction);
     let hi = dot(sub(end, a), direction);
@@ -638,6 +642,13 @@ fn generator_piece(parent: [PointKey; 2], edge: &EdgeGeometry, tolerance_mm: f64
     if parent_fit > tolerance_mm {
         return None;
     }
+    Some((parent_fit, direction))
+}
+
+fn generator_piece(parent: [PointKey; 2], edge: &EdgeGeometry, tolerance_mm: f64) -> Option<f64> {
+    let (parent_fit, direction) =
+        generator_chord_fit(parent, [edge.start, edge.end], tolerance_mm)?;
+    let [start, end] = [decode(edge.start)?, decode(edge.end)?];
     let curve_fit = match &edge.support {
         CurveSupport::Line(line) => {
             let axis = normalize(line.direction, 0.)?;
@@ -1031,17 +1042,24 @@ pub(super) fn reversed_face_sense_is_proven(
             .is_some()
 }
 
-pub(super) fn line_on_strip(
-    line: brep::LineSupport,
+/// Associate a finite chord with one of the already-certified generators.
+/// Its exact finite extent matters: a collinear edge extending beyond the
+/// cap is not a boundary of this bounded strip.
+pub(super) fn generator_segment_fit(
+    ends: [PointKey; 2],
     strip: &SplineStripKey,
     tolerance_mm: f64,
-) -> bool {
-    strip.generator_ends(true).is_some_and(|generators| {
-        generators.into_iter().any(|ends| {
-            ends.into_iter()
-                .all(|p| decode(p).is_some_and(|p| bounded::on_line(p, line, tolerance_mm)))
-        })
-    })
+) -> Option<f64> {
+    let generators = strip.generator_ends(true)?;
+    let mut fits = generators.into_iter().filter_map(|mut generator| {
+        if let Some((fit, _)) = generator_chord_fit(generator, ends, tolerance_mm) {
+            return Some(fit);
+        }
+        generator.reverse();
+        generator_chord_fit(generator, ends, tolerance_mm).map(|(fit, _)| fit)
+    });
+    let fit = fits.next()?;
+    fits.next().is_none().then_some(fit)
 }
 
 pub(super) fn certified_edge(

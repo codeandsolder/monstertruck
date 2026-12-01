@@ -1210,64 +1210,6 @@ fn bspline_is_circular_section_of_supports(
     })
 }
 
-/// A point on the single physical cone nappe. Checking a quadratic cone
-/// equation alone would incorrectly identify both nappes as one carrier.
-fn point_lies_on_cone_nappe(point: [f64; 3], locus: &SupportLocusKey, tolerance_mm: f64) -> bool {
-    let SupportLocusKey::Cone {
-        apex_mm,
-        axis,
-        slope,
-        positive_nappe,
-    } = locus
-    else {
-        return false;
-    };
-    let Some((apex, axis, slope)) = dequantize_cone(*apex_mm, *axis, *slope) else {
-        return false;
-    };
-    let delta = sub(point, apex);
-    let axial = dot(delta, axis);
-    let signed_axial = if *positive_nappe { axial } else { -axial };
-    if !signed_axial.is_finite() || signed_axial <= 0.0 {
-        return false;
-    }
-    let radial = sub(delta, mul(axis, axial));
-    signed_axial.mul_add(-slope, norm(radial)).abs() <= tolerance_mm
-}
-
-/// A linear STEP edge is *bounded* by its two topological vertices. For cones,
-/// proving that the infinite line passes through an apex is insufficient:
-/// verify that both endpoints and their midpoint lie on the same nappe, and
-/// that the declared geometric line actually contains those endpoints.
-fn line_segment_lies_on_cone(
-    line: brep::LineSupport,
-    endpoints_mm: [PointKey; 2],
-    locus: &SupportLocusKey,
-    tolerance_mm: f64,
-) -> bool {
-    const ANGULAR_TOLERANCE: f64 = 4.0 * DIRECTION_Q;
-    let Some(start) = dequantize_vector(endpoints_mm[0], POINT_Q_MM) else {
-        return false;
-    };
-    let Some(end) = dequantize_vector(endpoints_mm[1], POINT_Q_MM) else {
-        return false;
-    };
-    let Some(geometric_direction) = normalize(line.direction, 0.0) else {
-        return false;
-    };
-    let Some(chord_direction) = normalize(sub(end, start), POINT_Q_MM) else {
-        return false;
-    };
-    if norm(cross(chord_direction, geometric_direction)) > ANGULAR_TOLERANCE
-        || norm(cross(sub(start, line.origin_mm), geometric_direction)) > tolerance_mm
-    {
-        return false;
-    }
-    point_lies_on_cone_nappe(start, locus, tolerance_mm)
-        && point_lies_on_cone_nappe(end, locus, tolerance_mm)
-        && point_lies_on_cone_nappe(mul(add(start, end), 0.5), locus, tolerance_mm)
-}
-
 fn support_pair_can_intersect(loci: &[SupportLocusKey; 2], tolerance_mm: f64) -> bool {
     const ANGULAR_TOLERANCE: f64 = 4.0 * DIRECTION_Q;
     match (&loci[0], &loci[1]) {
@@ -1341,54 +1283,6 @@ fn support_pair_can_intersect(loci: &[SupportLocusKey; 2], tolerance_mm: f64) ->
             | SupportLocusKey::Torus { .. }
             | SupportLocusKey::SplineStrip { .. },
         ) => loci[0] != loci[1],
-    }
-}
-
-fn line_lies_on_support(
-    line: brep::LineSupport,
-    support: &SupportLocusKey,
-    tolerance_mm: f64,
-) -> bool {
-    const ANGULAR_TOLERANCE: f64 = 4.0 * DIRECTION_Q;
-    let Some(direction) = normalize(line.direction, 0.0) else {
-        return false;
-    };
-    match support {
-        SupportLocusKey::Plane { normal, offset_mm } => {
-            let Some(normal) = dequantize_vector(*normal, DIRECTION_Q) else {
-                return false;
-            };
-            let Some(offset) = dequantize_scalar(*offset_mm) else {
-                return false;
-            };
-            (dot(normal, line.origin_mm) - offset).abs() <= tolerance_mm
-                && dot(normal, direction).abs() <= ANGULAR_TOLERANCE
-        }
-        SupportLocusKey::Cylinder {
-            axis,
-            closest_mm,
-            radius_mm,
-        } => {
-            let Some(axis) = dequantize_vector(*axis, DIRECTION_Q) else {
-                return false;
-            };
-            let Some(closest) = dequantize_vector(*closest_mm, POINT_Q_MM) else {
-                return false;
-            };
-            let Some(radius) = dequantize_scalar(*radius_mm) else {
-                return false;
-            };
-            let delta = sub(line.origin_mm, closest);
-            let radial = sub(delta, mul(axis, dot(delta, axis)));
-            norm(cross(direction, axis)) <= ANGULAR_TOLERANCE
-                && (norm(radial) - radius).abs() <= tolerance_mm
-        }
-        SupportLocusKey::SplineStrip { strip } => {
-            spline_strip::line_on_strip(line, strip, tolerance_mm)
-        }
-        SupportLocusKey::Cone { .. }
-        | SupportLocusKey::Sphere { .. }
-        | SupportLocusKey::Torus { .. } => false,
     }
 }
 
@@ -1960,29 +1854,47 @@ mod tests {
     }
 
     #[test]
-    fn line_carrier_proof_rejects_off_plane_line() {
+    fn bounded_line_carrier_proof_rejects_off_plane_line() {
         let support = SupportLocusKey::Plane {
             normal: [0, 0, 10_000_000_000],
             offset_mm: 0,
         };
-        let on_plane = brep::LineSupport {
-            origin_mm: [0.0, 0.0, 0.0],
-            direction: [1.0, 0.0, 0.0],
+        let tol = TEST_BOUNDARY_TOL_MM;
+        let on_plane = [[0, 0, 0], [10_000_000, 0, 0]];
+        let off_plane = [[0, 0, 10_000], [10_000_000, 0, 10_000]];
+        assert!(bounded::straight_segment_support_fit(on_plane, &support, tol).is_some());
+        assert!(bounded::straight_segment_support_fit(off_plane, &support, tol).is_none());
+    }
+
+    #[test]
+    fn finite_cylinder_ruling_uses_spatial_not_infinite_angular_error() {
+        let cylinder = SupportLocusKey::Cylinder {
+            axis: [0, 0, 10_000_000_000],
+            closest_mm: [0; 3],
+            radius_mm: 10_000_000,
         };
-        let off_plane = brep::LineSupport {
-            origin_mm: [0.0, 0.0, 1.0e-3],
-            direction: [1.0, 0.0, 0.0],
-        };
-        assert!(line_lies_on_support(
-            on_plane,
-            &support,
-            crate::boundary_proof::TEST_BOUNDARY_TOL_MM
-        ));
-        assert!(!line_lies_on_support(
-            off_plane,
-            &support,
-            crate::boundary_proof::TEST_BOUNDARY_TOL_MM
-        ));
+        // Same generator within one micrometre, though not parallel as
+        // infinite lines. The longer segment and a radial chord do not fit.
+        let skew = [[10_000_000, 0, 0], [10_000_000, 10, 100_000]];
+        let fit = bounded::straight_segment_support_fit(skew, &cylinder, 1e-5).unwrap();
+        assert!(fit < 1e-6);
+        assert!(bounded::straight_segment_support_fit(skew, &cylinder, 1e-7).is_none());
+        assert!(
+            bounded::straight_segment_support_fit(
+                [[10_000_000, 0, 0], [0, 10_000_000, 100_000]],
+                &cylinder,
+                0.01
+            )
+            .is_none()
+        );
+        assert!(
+            bounded::straight_segment_support_fit(
+                [[10_000_000, 0, 0], [10_000_000, 100, 0]],
+                &cylinder,
+                0.01
+            )
+            .is_none()
+        );
     }
 
     fn positive_cone() -> SupportLocusKey {
@@ -2060,35 +1972,27 @@ mod tests {
     #[test]
     fn conical_generator_is_bounded_to_one_proven_nappe() {
         let support = positive_cone();
-        let line = brep::LineSupport {
-            origin_mm: [0.0, 0.0, 0.0],
-            direction: [1.0, 0.0, 2.0],
-        };
         let forward = [[10_000_000, 0, 20_000_000], [20_000_000, 0, 40_000_000]];
-        assert!(line_segment_lies_on_cone(
-            line,
-            forward,
-            &support,
-            crate::boundary_proof::TEST_BOUNDARY_TOL_MM
-        ));
-        // Same quadratic cone equation but the segment crosses the singular
-        // apex into the opposite nappe. It must not be accepted.
+        assert!(
+            bounded::straight_segment_support_fit(forward, &support, TEST_BOUNDARY_TOL_MM)
+                .is_some()
+        );
         let crossing = [[10_000_000, 0, 20_000_000], [-10_000_000, 0, -20_000_000]];
-        assert!(!line_segment_lies_on_cone(
-            line,
-            crossing,
-            &support,
-            crate::boundary_proof::TEST_BOUNDARY_TOL_MM
-        ));
-        assert!(!line_segment_lies_on_cone(
-            line,
-            [
-                [10_000_000, 0, 20_000_000],
-                [20_000_000, 10_000_000, 40_000_000]
-            ],
-            &support,
-            crate::boundary_proof::TEST_BOUNDARY_TOL_MM
-        ));
+        assert!(
+            bounded::straight_segment_support_fit(crossing, &support, TEST_BOUNDARY_TOL_MM)
+                .is_none()
+        );
+        assert!(
+            bounded::straight_segment_support_fit(
+                [
+                    [10_000_000, 0, 20_000_000],
+                    [20_000_000, 10_000_000, 40_000_000]
+                ],
+                &support,
+                TEST_BOUNDARY_TOL_MM
+            )
+            .is_none()
+        );
     }
 
     #[test]

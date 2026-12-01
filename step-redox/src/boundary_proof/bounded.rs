@@ -6,7 +6,7 @@ use super::{
     DIRECTION_Q, EdgeGeometry, OrientedSupportKey, POINT_Q_MM, PointKey, SupportLocusKey, brep,
     bspline_line_support, canonical_boundary_direction, circle_lies_on_support,
     circle_section_of_plane_and_support, dequantize_cone, dequantize_scalar, dequantize_vector,
-    line_lies_on_support, line_segment_lies_on_cone, support_locus_key, support_pair_can_intersect,
+    support_locus_key, support_pair_can_intersect,
 };
 use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
 use monstertruck_geometry::{
@@ -261,22 +261,90 @@ pub(super) fn literal_line_fit(edge: &EdgeGeometry, line: brep::LineSupport) -> 
         })
 }
 
-fn line_incidence(
+/// Fit a *finite* source segment to one exact straight ruling. For planes
+/// its affine orthogonal projection is enough. On a cylinder or cone, both
+/// endpoint images use one common radial ray and the original axial
+/// stations. Their affine correspondence bounds the entire interval, not
+/// only the two point-to-surface distances. An infinite-line angular
+/// mismatch has no independent physical significance on a bounded edge.
+pub(super) fn straight_segment_support_fit(
+    ends: [PointKey; 2],
+    locus: &SupportLocusKey,
+    tolerance_mm: f64,
+) -> Option<f64> {
+    if ends[0] == ends[1] {
+        return None;
+    }
+    if let SupportLocusKey::SplineStrip { strip } = locus {
+        return super::spline_strip::generator_segment_fit(ends, strip, tolerance_mm);
+    }
+    let points = [decode(ends[0])?, decode(ends[1])?];
+    let support = analytic_support(locus)?;
+    let fit = match support {
+        AnalyticSupport::Plane { origin, normal } => {
+            let origin: [f64; 3] = origin.into();
+            let normal: [f64; 3] = normal.into();
+            points
+                .map(|p| dot(sub(p, origin), normal).abs())
+                .into_iter()
+                .reduce(f64::max)?
+        }
+        AnalyticSupport::Cylinder {
+            origin,
+            axis,
+            radius,
+        } => ruling_segment_fit(points, origin.into(), axis.into(), |_| Some(radius))?,
+        AnalyticSupport::Cone {
+            apex,
+            axis,
+            slope,
+            positive_nappe,
+        } => {
+            let axis: [f64; 3] = axis.into();
+            let axis = if positive_nappe { axis } else { mul(axis, -1.) };
+            ruling_segment_fit(points, apex.into(), axis, |height| {
+                (height > 0. && slope > 0.).then_some(height * slope)
+            })?
+        }
+        AnalyticSupport::Sphere { .. } | AnalyticSupport::Torus { .. } => return None,
+    };
+    (fit.is_finite() && fit <= tolerance_mm).then_some(fit)
+}
+
+/// Compare equal axial stations of one exact ruling and the actual chord.
+/// The difference is affine, so the endpoint maximum is a global bound.
+fn ruling_segment_fit(
+    points: [[f64; 3]; 2],
+    origin: [f64; 3],
+    axis: [f64; 3],
+    radius_at: impl Fn(f64) -> Option<f64>,
+) -> Option<f64> {
+    let relative = points.map(|p| sub(p, origin));
+    let heights = relative.map(|p| dot(p, axis));
+    let radial = std::array::from_fn::<_, 2, _>(|i| sub(relative[i], mul(axis, heights[i])));
+    let ray = normalize(add(radial[0], radial[1]), 0.)?;
+    let radii = [radius_at(heights[0])?, radius_at(heights[1])?];
+    if radii.into_iter().any(|r| !r.is_finite() || r <= 0.)
+        || heights[0].total_cmp(&heights[1]).is_eq()
+        || radial.into_iter().any(|p| dot(p, ray) <= 0.)
+    {
+        return None;
+    }
+    Some(distance(radial[0], mul(ray, radii[0])).max(distance(radial[1], mul(ray, radii[1]))))
+}
+
+fn chord_incidence_fit(
     edge: &EdgeGeometry,
-    line: brep::LineSupport,
     loci: &[SupportLocusKey; 2],
     tolerance_mm: f64,
-) -> bool {
-    edge.start != edge.end
-        && [edge.start, edge.end]
-            .into_iter()
-            .all(|p| decode(p).is_some_and(|p| on_line(p, line, tolerance_mm)))
-        && loci.iter().all(|locus| match locus {
-            SupportLocusKey::Cone { .. } => {
-                line_segment_lies_on_cone(line, [edge.start, edge.end], locus, tolerance_mm)
-            }
-            _ => line_lies_on_support(line, locus, tolerance_mm),
-        })
+) -> Option<f64> {
+    loci.iter().try_fold(0.0_f64, |fit, locus| {
+        Some(fit.max(straight_segment_support_fit(
+            [edge.start, edge.end],
+            locus,
+            tolerance_mm,
+        )?))
+    })
 }
 
 fn positive_angle(start: [f64; 3], end: [f64; 3], normal: [f64; 3]) -> f64 {
@@ -725,10 +793,13 @@ pub(super) fn classify(
     }
     match curve {
         CurveSupport::Line(line) => {
-            if !line_incidence(edge, *line, loci, tolerance_mm) {
+            let direction = normalize(line.direction, 0.)?;
+            if dot(sub(decode(edge.end)?, decode(edge.start)?), direction) == 0. {
                 return None;
             }
-            cells.record_line_fit([edge.start, edge.end], literal_line_fit(edge, *line)?)?;
+            let fit =
+                literal_line_fit(edge, *line)? + chord_incidence_fit(edge, loci, tolerance_mm)?;
+            cells.record_line_fit([edge.start, edge.end], fit)?;
             Some(BoundedEdge::Line)
         }
         CurveSupport::Circle(circle) => circle_arc(edge, *circle, None, loci, cells),
@@ -741,16 +812,16 @@ pub(super) fn classify(
             {
                 return Some(BoundedEdge::Spline(key));
             }
-            if let Some(line) = bspline_line_support(spline, tolerance_mm)
-                && line_incidence(edge, line, loci, tolerance_mm)
+            if bspline_line_support(spline, tolerance_mm).is_some()
+                && let Some(incidence) = chord_incidence_fit(edge, loci, tolerance_mm)
                 && let Some(bound) = bound_nurbs_segment_locus(
                     &rational,
                     point(decode(edge.start)?),
                     point(decode(edge.end)?),
-                    tolerance_mm,
+                    tolerance_mm - incidence,
                 )
                 && cells
-                    .record_line_fit([edge.start, edge.end], bound)
+                    .record_line_fit([edge.start, edge.end], bound + incidence)
                     .is_some()
             {
                 return Some(BoundedEdge::Line);
