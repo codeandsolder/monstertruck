@@ -1608,8 +1608,8 @@ pub(crate) fn requires_nonplanar_polynomial_carrier(
     })
 }
 
-fn spline_profile_is_polynomial(surface: &SplineExtrusionSupport) -> bool {
-    surface.profile.weights.as_ref().is_none_or(|weights| {
+fn spline_profile_is_polynomial(profile: &BSplineSupport) -> bool {
+    profile.weights.as_ref().is_none_or(|weights| {
         weights
             .windows(2)
             .all(|pair| pair[0].to_bits() == pair[1].to_bits())
@@ -1629,7 +1629,7 @@ fn oriented_spline_support_key(
     // A nonconstant polynomial cannot parameterize a circular arc.
     // Preserve its authored strip when it explains the complete trim;
     // only then consider a bounded analytic approximation.
-    let polynomial = spline_profile_is_polynomial(surface);
+    let polynomial = spline_profile_is_polynomial(&surface.profile);
     let strip = |cells: &mut BoundaryProofContext| {
         spline_strip::oriented_key(face_id, surface_id, forward, entities, index, cells)
     };
@@ -1757,8 +1757,82 @@ fn oriented_support_key(
         SurfaceSupport::Other { .. } => {
             spline_strip::oriented_key(face_id, surface_id, forward, entities, index, cells)
         }
-        SurfaceSupport::Revolution(_) | SurfaceSupport::LinearExtrusion(_) => None,
+        SurfaceSupport::LinearExtrusion(surface) => oriented_native_sweep_key(
+            face_id, surface_id, forward, &surface, entities, index, cells,
+        ),
+        SurfaceSupport::Revolution(_) => None,
     }
+}
+
+fn oriented_native_sweep_key(
+    face_id: u64,
+    surface_id: u64,
+    forward: bool,
+    surface: &brep::LinearExtrusionSupport,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+    cells: &mut BoundaryProofContext,
+) -> Option<OrientedSupportKey> {
+    match &surface.profile {
+        CurveSupport::BSpline(profile) => {
+            if spline_strip::reversed_face_sense_is_proven(
+                face_id,
+                surface_id,
+                forward,
+                entities,
+                index,
+                cells.tolerance_mm(),
+                cells.space(),
+            ) {
+                return None;
+            }
+            let strip = |cells: &mut BoundaryProofContext| {
+                spline_strip::oriented_key(face_id, surface_id, forward, entities, index, cells)
+            };
+            let cylinder = |cells: &mut BoundaryProofContext| {
+                swept_spline_cylinder_key(profile, surface.vector_mm, 0., forward, cells)
+            };
+            if spline_profile_is_polynomial(profile) {
+                strip(cells).or_else(|| cylinder(cells))
+            } else {
+                cylinder(cells).or_else(|| strip(cells))
+            }
+        }
+        CurveSupport::Circle(circle) => {
+            swept_circle_cylinder_key(*circle, surface.vector_mm, forward, cells)
+        }
+        _ => None,
+    }
+}
+
+/// A circular profile's transverse projection is an ellipse with semiaxes
+/// r and r*|n·d|. Its exact worst radial deficit is r*(1-|n·d|).
+/// Compute the deficit using sin²/(1+|cos|) to avoid cancellation at
+/// nearly perpendicular sweeps. The authored chart sense follows n·d.
+fn swept_circle_cylinder_key(
+    circle: brep::CircleSupport,
+    sweep_vector: [f64; 3],
+    forward: bool,
+    cells: &mut BoundaryProofContext,
+) -> Option<OrientedSupportKey> {
+    let sweep = normalize(sweep_vector, 0.)?;
+    let normal = normalize(circle.normal, 0.)?;
+    let alignment = dot(sweep, normal);
+    if alignment.abs() <= DEFAULT_STEP_RECOVERY_TOLERANCES.solid_direction {
+        return None;
+    }
+    let bound = circle.radius_mm * norm(cross(sweep, normal)).powi(2) / (1. + alignment.abs());
+    let (axis, axis_key) = cells.direction(sweep)?;
+    let closest = sub(circle.center_mm, mul(axis, dot(axis, circle.center_mm)));
+    let radius_mm = cells.scalar(CellKind::Radius, circle.radius_mm)?;
+    (radius_mm > 0).then_some(())?;
+    let key = OrientedSupportKey::Cylinder {
+        axis: axis_key,
+        closest_mm: cells.point(closest)?,
+        radius_mm,
+        radial_outward: forward == (alignment > 0.),
+    };
+    cells.support_with_fit(key, bound)
 }
 
 /// A circular transverse projection of a certified affine extrusion is
@@ -1773,26 +1847,42 @@ fn spline_extrusion_cylinder_key(
     forward: bool,
     cells: &mut BoundaryProofContext,
 ) -> Option<OrientedSupportKey> {
+    swept_spline_cylinder_key(
+        &surface.profile,
+        surface.extrusion_mm,
+        surface.max_residual_mm,
+        forward,
+        cells,
+    )
+}
+
+fn swept_spline_cylinder_key(
+    profile: &BSplineSupport,
+    sweep_vector: [f64; 3],
+    fit_mm: f64,
+    forward: bool,
+    cells: &mut BoundaryProofContext,
+) -> Option<OrientedSupportKey> {
     use monstertruck_geometry::{
         analytic_curve_incidence::{
             CircularArcFrame, certify_cylindrical_arc_coverage, propose_circle,
         },
         prelude::{BoundedCurve, Point3, Vector3},
     };
-    let tolerance_mm = cells.tolerance_mm() - surface.max_residual_mm;
-    if !tolerance_mm.is_finite() || tolerance_mm <= 0.0 || surface.max_residual_mm < 0.0 {
+    let tolerance_mm = cells.tolerance_mm() - fit_mm;
+    if !tolerance_mm.is_finite() || tolerance_mm <= 0.0 || fit_mm < 0.0 {
         return None;
     }
-    let raw_axis = normalize(surface.extrusion_mm, 0.0)?;
+    let raw_axis = normalize(sweep_vector, 0.0)?;
     let (axis, axis_key) = cells.direction(raw_axis)?;
-    let profile = surface.profile.rational_curve()?;
+    let mut projected = profile.clone();
+    let profile = profile.rational_curve()?;
     let start = profile.front();
     let origin = [start.x, start.y, start.z];
     let project = |point| {
         let local = sub(point, origin);
         sub(local, mul(axis, dot(local, axis)))
     };
-    let mut projected = surface.profile.clone();
     projected
         .control_points_mm
         .iter_mut()
@@ -1822,7 +1912,7 @@ fn spline_extrusion_cylinder_key(
         radius_mm,
         radial_outward: forward == natural_radial_outward,
     };
-    cells.support_with_fit(key, surface.max_residual_mm + coverage.max_deviation_mm)
+    cells.support_with_fit(key, fit_mm + coverage.max_deviation_mm)
 }
 
 pub(crate) fn bspline_domain(spline: &BSplineSupport) -> Option<(f64, f64)> {

@@ -623,20 +623,98 @@ fn full_trim(
     Some(())
 }
 
-fn canonical_strip(
+/// Recover the finite V interval from the actual end-generator trims.
+/// STEP VECTOR magnitude is a parameter scale, never the sweep height.
+/// The stations are only proposals; full_trim must still certify every
+/// cap coefficient and the complete directed boundary of this rectangle.
+fn native_strip_profiles(
+    surface: &brep::LinearExtrusionSupport,
+    loops: &[brep::FaceLoop],
+    tolerance_mm: f64,
+) -> Option<[BSplineSupport; 2]> {
+    let CurveSupport::BSpline(profile) = &surface.profile else {
+        return None;
+    };
+    certified_bspline_extraction_error_mm(profile)?;
+    let axis = normalize(surface.vector_mm, 0.)?;
+    let ends = [
+        *profile.control_points_mm.first()?,
+        *profile.control_points_mm.last()?,
+    ];
+    let separation = crate::math3::norm(crate::math3::cross(sub(ends[1], ends[0]), axis));
+    if separation <= POINT_Q_MM || !separation.is_finite() {
+        return None;
+    }
+    let [boundary] = loops else { return None };
+    let mut stations = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+    for edge in &boundary.edges {
+        let points = [edge.start_mm, edge.end_mm];
+        // Never identify a generator merely because it lies in the same
+        // source tolerance ball as its neighbor.
+        for (i, end) in ends.into_iter().enumerate() {
+            if points.iter().all(|&point| {
+                let delta = sub(point, end);
+                let error = crate::math3::norm(crate::math3::cross(delta, axis));
+                error <= tolerance_mm && error < separation / 2.
+            }) {
+                for point in points {
+                    let t = dot(sub(point, end), axis);
+                    stations[i][0] = stations[i][0].min(t);
+                    stations[i][1] = stations[i][1].max(t);
+                }
+            }
+        }
+    }
+    if stations.iter().flatten().any(|t| !t.is_finite())
+        || stations.iter().any(|s| s[1] - s[0] <= POINT_Q_MM)
+        || (0..2).any(|i| (stations[0][i] - stations[1][i]).abs() > tolerance_mm)
+    {
+        return None;
+    }
+    Some(std::array::from_fn(|i| {
+        let t = f64::midpoint(stations[0][i], stations[1][i]);
+        let mut bounded = profile.clone();
+        for point in &mut bounded.control_points_mm {
+            *point = crate::math3::add(*point, mul(axis, t));
+        }
+        bounded
+    }))
+}
+
+/// Keep virtual native sweep rows separate from authored B-spline rows:
+/// source recharting and cap repair must not mistake them for STEP poles.
+fn face_strip_profiles(
     surface_id: u64,
-    forward: bool,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    cells: &BoundaryProofContext,
+    loops: &[brep::FaceLoop],
+) -> Option<([BSplineSupport; 2], bool)> {
+    crate::surface_recovery::boundary_strip_profiles(surface_id, entities, index, cells.space())
+        .or_else(|| {
+            let brep::SurfaceSupport::LinearExtrusion(surface) = brep::surface_support(
+                surface_id,
+                entities,
+                index,
+                cells.tolerance_mm(),
+                cells.space(),
+            ) else {
+                return None;
+            };
+            Some((
+                native_strip_profiles(&surface, loops, cells.tolerance_mm())?,
+                false,
+            ))
+        })
+}
+
+fn canonical_strip(
+    profiles: &[BSplineSupport; 2],
+    swapped: bool,
+    forward: bool,
     cells: &mut BoundaryProofContext,
 ) -> Option<([SplineCurveKey; 2], bool)> {
-    let (profiles, swapped) = crate::surface_recovery::boundary_strip_profiles(
-        surface_id,
-        entities,
-        index,
-        cells.space(),
-    )?;
-    let [(a, u_forward), (b, other_forward)] = embedded_translated_profiles(&profiles, cells)?;
+    let [(a, u_forward), (b, other_forward)] = embedded_translated_profiles(profiles, cells)?;
     if u_forward != other_forward || a == b {
         return None;
     }
@@ -648,6 +726,25 @@ fn canonical_strip(
     Some((profiles, forward ^ swapped ^ !u_forward ^ !v_forward))
 }
 
+/// A precise numerical trim assignment takes precedence over an ambiguous
+/// engineering-tolerance assignment. Both paths still certify the entire
+/// boundary; the small radius is for correspondence, not source accuracy.
+fn trim_is_proven(
+    profiles: &[SplineCurveKey; 2],
+    forward: bool,
+    loops: &[brep::FaceLoop],
+    tolerance_mm: f64,
+) -> bool {
+    full_trim(
+        profiles,
+        forward,
+        loops,
+        (4. * POINT_Q_MM).min(tolerance_mm),
+    )
+    .is_some()
+        || full_trim(profiles, forward, loops, tolerance_mm).is_some()
+}
+
 pub(super) fn oriented_key(
     face_id: u64,
     surface_id: u64,
@@ -656,21 +753,12 @@ pub(super) fn oriented_key(
     index: &HashMap<u64, usize>,
     cells: &mut BoundaryProofContext,
 ) -> Option<OrientedSupportKey> {
-    let tolerance_mm = cells.tolerance_mm();
-    let (profiles, outward_positive) =
-        canonical_strip(surface_id, forward, entities, index, cells)?;
-    full_trim(
-        &profiles,
-        outward_positive,
-        &brep::face_loops(face_id, entities, index, cells.space())?,
-        tolerance_mm,
-    )?;
-    let (authored, _) = crate::surface_recovery::boundary_strip_profiles(
-        surface_id,
-        entities,
-        index,
-        cells.space(),
-    )?;
+    let loops = brep::face_loops(face_id, entities, index, cells.space())?;
+    let (authored, swapped) = face_strip_profiles(surface_id, entities, index, cells, &loops)?;
+    let (profiles, outward_positive) = canonical_strip(&authored, swapped, forward, cells)?;
+    if !trim_is_proven(&profiles, outward_positive, &loops, cells.tolerance_mm()) {
+        return None;
+    }
     let extraction = certified_bspline_extraction_error_mm(&authored[0])?
         .max(certified_bspline_extraction_error_mm(&authored[1])?);
     cells.support_with_fit(
@@ -695,20 +783,22 @@ pub(super) fn reversed_face_sense_is_proven(
     tolerance_mm: f64,
     space: StepModelSpace,
 ) -> bool {
-    let Some((profiles, outward_positive)) = canonical_strip(
-        surface_id,
-        forward,
-        entities,
-        index,
-        &mut BoundaryProofContext::new(tolerance_mm, space),
-    ) else {
-        return false;
-    };
+    let mut cells = BoundaryProofContext::new(tolerance_mm, space);
     let Some(loops) = brep::face_loops(face_id, entities, index, space) else {
         return false;
     };
-    full_trim(&profiles, outward_positive, &loops, tolerance_mm).is_none()
-        && full_trim(&profiles, !outward_positive, &loops, tolerance_mm).is_some()
+    let Some((authored, swapped)) =
+        face_strip_profiles(surface_id, entities, index, &cells, &loops)
+    else {
+        return false;
+    };
+    let Some((profiles, outward_positive)) =
+        canonical_strip(&authored, swapped, forward, &mut cells)
+    else {
+        return false;
+    };
+    !trim_is_proven(&profiles, outward_positive, &loops, tolerance_mm)
+        && trim_is_proven(&profiles, !outward_positive, &loops, tolerance_mm)
 }
 
 pub(super) fn line_on_strip(
@@ -757,8 +847,19 @@ pub(super) fn certified_edge(
                         })
                     })
                     .collect::<Vec<_>>();
-                let [piece] = matches.as_slice() else {
-                    return None;
+                let piece = match matches.as_slice() {
+                    [piece] => piece,
+                    [first, second]
+                        if first.fit_mm <= 4. * POINT_Q_MM && second.fit_mm > 4. * POINT_Q_MM =>
+                    {
+                        first
+                    }
+                    [first, second]
+                        if second.fit_mm <= 4. * POINT_Q_MM && first.fit_mm > 4. * POINT_Q_MM =>
+                    {
+                        second
+                    }
+                    _ => return None,
                 };
                 if selected.as_ref().is_some_and(|other| {
                     other.profile != piece.profile || other.interval != piece.interval
@@ -973,14 +1074,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn full_trim_rejects_wrong_curve_interior_wrong_sense_and_extra_loop() -> Result<()> {
-        let low = profile(0.);
-        let high = profile(0.01);
-        let keys = [
-            curve_evidence(&low).context("low")?.key,
-            curve_evidence(&high).context("high")?.key,
-        ];
+    fn strip_loop(low: &BSplineSupport, high: BSplineSupport) -> Result<brep::FaceLoop> {
         let a = low.control_points_mm[0];
         let b = *low.control_points_mm.last().context("end")?;
         let c = high.control_points_mm[0];
@@ -991,7 +1085,7 @@ mod tests {
                 direction: [0., 0., 1.],
             })
         };
-        let mut boundary = brep::FaceLoop {
+        Ok(brep::FaceLoop {
             bound_id: 10,
             loop_id: 11,
             outer: true,
@@ -1002,23 +1096,103 @@ mod tests {
                 edge(d, c, CurveSupport::BSpline(high), false, 3),
                 edge(c, a, line(a), false, 4),
             ],
+        })
+    }
+
+    #[test]
+    fn native_sweep_height_and_orientation_come_from_actual_trim() -> Result<()> {
+        let low = profile(0.);
+        let high = profile(0.001);
+        let boundary = strip_loop(&low, high.clone())?;
+        let loops = [boundary.clone()];
+        let tolerance = 0.01;
+        let mut cells = BoundaryProofContext::new(tolerance, StepModelSpace::AUTHORED);
+        let expected = canonical_strip(&[low, high], false, true, &mut cells)
+            .context("bounded spline strip")?;
+        let mut native = brep::LinearExtrusionSupport {
+            profile: CurveSupport::BSpline(profile(-2.)),
+            vector_mm: [0., 0., 97.],
+            swept_curve_id: 1,
         };
+        let recovered =
+            native_strip_profiles(&native, &loops, tolerance).context("native sweep rows")?;
+        let actual = canonical_strip(&recovered, false, true, &mut cells)
+            .context("native sweep certificate")?;
+        assert_eq!(actual, expected);
+        assert!(trim_is_proven(&actual.0, actual.1, &loops, tolerance));
+        assert!(!trim_is_proven(&actual.0, !actual.1, &loops, tolerance));
+
+        native.vector_mm = [0., 0., -0.003];
+        let recovered =
+            native_strip_profiles(&native, &loops, tolerance).context("reversed sweep rows")?;
+        assert_eq!(
+            canonical_strip(&recovered, false, false, &mut cells),
+            Some(expected)
+        );
+
+        let CurveSupport::BSpline(profile) = &mut native.profile else {
+            anyhow::bail!("expected spline");
+        };
+        profile.control_points_mm[1][1] += 0.1;
+        let recovered = native_strip_profiles(&native, &loops, tolerance)
+            .context("corrupted carrier still has same generator endpoints")?;
+        let (keys, orientation) = canonical_strip(&recovered, false, false, &mut cells)
+            .context("corrupted carrier remains embedded")?;
+        assert!(!trim_is_proven(&keys, orientation, &loops, tolerance));
+        assert!(native_strip_profiles(&native, &[boundary.clone(), boundary], tolerance).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn manufacturer_spline_strips_recharted_as_native_sweeps_preserve_boundary() -> Result<()> {
+        let input = include_bytes!("../../validation/fixtures/native_relief_box_0b5fc9e7.step");
+        let exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
+        let original = &exchange.data[0].entities;
+        let mut recharted = original.clone();
+        let stats = crate::surface_recovery::recover_v_extrusion_surfaces(&mut recharted);
+        eprintln!("native sweep rechart: {stats:?}");
+        assert!(
+            stats.surfaces_recovered >= 98,
+            "expected real authored strips"
+        );
+        let proof = super::super::compare_analytic_boundaries(1202, original, 1202, &recharted);
+        assert!(proof.first.supported, "{:?}", proof.first.reason);
+        assert!(proof.second.supported, "{:?}", proof.second.reason);
+        assert!(
+            proof.equivalent,
+            "whole solid boundary changed under native sweep rechart"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn full_trim_rejects_wrong_curve_interior_wrong_sense_and_extra_loop() -> Result<()> {
+        let low = profile(0.);
+        let high = profile(0.01);
+        let keys = [
+            curve_evidence(&low).context("low")?.key,
+            curve_evidence(&high).context("high")?.key,
+        ];
+        let mut boundary = strip_loop(&low, high)?;
         assert!(
             full_trim(
                 &keys,
                 true,
                 std::slice::from_ref(&boundary),
-                crate::boundary_proof::TEST_BOUNDARY_TOL_MM
+                crate::boundary_proof::TEST_BOUNDARY_TOL_MM,
             )
             .is_some()
         );
         let unpartitioned = boundary.clone();
+        let generator = &boundary.edges[1];
+        let (b, d) = (generator.start_mm, generator.end_mm);
+        let line = generator.support.clone();
         let midpoint = [b[0], b[1], f64::midpoint(b[2], d[2])];
         boundary.edges.splice(
             1..2,
             [
-                edge(b, midpoint, line(b), true, 2),
-                edge(midpoint, d, line(b), true, 5),
+                edge(b, midpoint, line.clone(), true, 2),
+                edge(midpoint, d, line, true, 5),
             ],
         );
         assert!(
