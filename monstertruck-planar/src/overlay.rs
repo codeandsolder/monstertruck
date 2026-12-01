@@ -242,9 +242,11 @@ impl Bounds {
             *points.get(triangle[1])?,
             *points.get(triangle[2])?,
         ];
+        if ![a, b, c].into_iter().all(representable) {
+            return None;
+        }
         let sign = domain::turn(a, b, c);
-        if !a.into_iter().chain(b).chain(c).all(f64::is_finite) || !sign.is_finite() || sign <= 0.0
-        {
+        if !sign.is_finite() || sign <= 0.0 {
             return None;
         }
         Some(Self {
