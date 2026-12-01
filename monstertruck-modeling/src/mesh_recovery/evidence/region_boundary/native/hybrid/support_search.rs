@@ -619,12 +619,12 @@ impl HybridSource<'_> {
         native: &NativeTrimGraph,
         tolerance: f64,
     ) -> Result<CrossingChoices, HybridRecoveryError> {
-        let crossings = native.planar_crossings(partition, graph, tolerance)?;
+        let crossings = native.planar_intersections(partition, graph, tolerance)?;
         let mut choices = BTreeSet::new();
         for region in native
             .regions
             .iter()
-            .filter(|r| matches!(r.faces, Err(NativeTrimError::PlanarTrimCrossing)))
+            .filter(|r| matches!(r.faces, Err(NativeTrimError::PlanarTrimIntersection)))
         {
             let whole = partition
                 .region_by_support

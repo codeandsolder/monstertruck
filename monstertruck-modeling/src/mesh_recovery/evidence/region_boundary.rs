@@ -50,7 +50,7 @@ pub use native::{
     HybridRecoveryError, HybridRefinementOptions, HybridRefinementSeed, HybridSupportSearchOptions,
     HybridSupportSearchRecovery, NativeChartObstacle, NativeFaceObstacle, NativeRegionFace,
     NativeTrimError, NativeTrimGraph, NativeTrimOptions, PatchSupportConflict, PatchSupportLocus,
-    PlanarTrimCrossing, RefinedHybridRecovery,
+    PlanarTrimIntersection, RefinedHybridRecovery,
 };
 pub use partition::{
     SourceSamplingViolation, SurfaceRegionBudget, SurfaceRegionPartition, SurfaceRegionProposal,

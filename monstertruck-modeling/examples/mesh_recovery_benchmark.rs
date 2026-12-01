@@ -203,7 +203,7 @@ struct RegionSummary {
 
 fn planar_crossing_diagnostics(recovery: &RecoveredAnalyticMesh) -> Result<Vec<Value>> {
     let partition = &recovery.reconciled.partition;
-    Ok(recovery.native.planar_crossings(partition,&recovery.trims,monstertruck_modeling::KERNEL_EPSILON*0.1)?
+    Ok(recovery.native.planar_intersections(partition,&recovery.trims,monstertruck_modeling::KERNEL_EPSILON*0.1)?
         .into_iter().map(|crossing| {
             let edges = crossing.edges.map(|(trim,ordinal)| {
                 let t = &recovery.trims.trims[trim];
@@ -381,7 +381,7 @@ fn benchmark(
         "unresolved_contact_pairs":unresolved_contact_pairs,
         "unresolved_trims":unresolved_trims,
         "failed_native_trims":failed_native_trims,
-        "planar_crossings":planar_crossing_diagnostics(&recovery)?,
+        "planar_intersections":planar_crossing_diagnostics(&recovery)?,
         "trim_absolute_tolerance":options.trim_options(&recovery.evidence).absolute_tolerance,
         "trim_relative_tolerance":options.trim_options(&recovery.evidence).relative_tolerance,
         "limited_partition_components":partition.limited_components,
