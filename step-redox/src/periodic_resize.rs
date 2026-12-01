@@ -10,10 +10,8 @@ use crate::instances::StyleRef;
 
 mod graph_editor;
 
-mod chain_weld;
-#[cfg(test)]
-use chain_weld::chain_curve_key;
 mod body;
+mod chain_weld;
 pub use body::{
     PeriodicBodyResizeStats, expand_periodic_body_positive, shrink_periodic_body_positive,
 };
@@ -138,16 +136,57 @@ fn list_params(record: &Record) -> Option<&[Parameter]> {
     }
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-fn quantize_coord(point: [f64; 3]) -> [i64; 3] {
-    [
-        (point[0] / COORD_TOL_MM).round() as i64,
-        (point[1] / COORD_TOL_MM).round() as i64,
-        (point[2] / COORD_TOL_MM).round() as i64,
-    ]
+/// Continuous point correspondence within the numerical weld allowance.
+/// The sorted coordinate is only a spatial index, not an identity key.
+struct VertexLookup {
+    vertices: Vec<([f64; 3], u64)>,
+}
+
+impl VertexLookup {
+    fn new(mut vertices: Vec<([f64; 3], u64)>) -> Self {
+        vertices.sort_unstable_by(|a, b| a.0[0].total_cmp(&b.0[0]).then_with(|| a.1.cmp(&b.1)));
+        Self { vertices }
+    }
+
+    fn from_faces(
+        graph: &graph_editor::GraphEditor<'_>,
+        faces: &HashSet<u64>,
+        aliases: &HashMap<u64, u64>,
+    ) -> Result<Self> {
+        let mut ids = HashSet::new();
+        for &face in faces {
+            ids.extend(
+                graph
+                    .face_vertices(face)?
+                    .into_iter()
+                    .map(|id| aliases.get(&id).copied().unwrap_or(id)),
+            );
+        }
+        let vertices = ids
+            .into_iter()
+            .map(|id| Ok((graph.vertex_coord(id)?, id)))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self::new(vertices))
+    }
+
+    fn find(&self, point: [f64; 3]) -> Result<u64> {
+        let start = self
+            .vertices
+            .partition_point(|entry| entry.0[0] < point[0] - COORD_TOL_MM);
+        let end = self
+            .vertices
+            .partition_point(|entry| entry.0[0] <= point[0] + COORD_TOL_MM);
+        let mut matches = self.vertices[start..end]
+            .iter()
+            .filter(|entry| crate::math3::distance(entry.0, point) <= COORD_TOL_MM);
+        let Some(&(_, id)) = matches.next() else {
+            bail!("no target vertex at {point:?}");
+        };
+        if let Some(&(_, other)) = matches.next() {
+            bail!("ambiguous target vertex at {point:?}: #{id} / #{other}");
+        }
+        Ok(id)
+    }
 }
 
 fn normalize(v: [f64; 3]) -> Option<[f64; 3]> { normalize3(v, 1.0e-15) }

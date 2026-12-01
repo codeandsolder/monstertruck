@@ -646,9 +646,6 @@ pub struct StepRecoveryTolerances {
     /// Scale-dependent sheet geometry comparison.
     /// Unit: dimensionless.
     pub source_sheet_relative_compare: f64,
-    /// Inverse coordinate quantization for periodic graph weld keys.
-    /// Unit: model-coordinate^-1.
-    pub source_periodic_weld_quantization_inv: f64,
     /// Minimum nondegenerate reference area for periodic graph editing.
     /// Unit: mm².
     pub source_periodic_area_min: f64,
@@ -749,7 +746,6 @@ pub const DEFAULT_STEP_RECOVERY_TOLERANCES: StepRecoveryTolerances = StepRecover
     source_periodic_direction_quant: 1.0e-10,
     pattern_inverse_norm_squared: 1.0e-24,
     source_sheet_relative_compare: 1.0e-9,
-    source_periodic_weld_quantization_inv: 1.0e12,
     source_periodic_area_min: 1.0e-12,
     source_sweep_tolerance_slack_mm: 1.0e-15,
     source_cad_arc_angle_slack_rad: 1.0e-9,

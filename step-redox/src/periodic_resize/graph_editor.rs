@@ -506,6 +506,11 @@ impl<'a> GraphEditor<'a> {
         Ok([va, vb])
     }
 
+    pub(super) fn bounded_edge(&self, edge: u64) -> Result<crate::brep::OrientedEdgeUse> {
+        crate::brep::oriented_edge_use(edge, self.entities, &self.index, self.space)
+            .ok_or_else(|| anyhow!("cannot resolve bounded edge #{edge}"))
+    }
+
     pub(super) fn vertex_coord(&self, vertex: u64) -> Result<[f64; 3]> {
         let record = self
             .simple_record(vertex)
