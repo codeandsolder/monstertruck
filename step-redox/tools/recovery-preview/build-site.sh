@@ -19,7 +19,7 @@ fi
 # Optimized deliverables; both compilers still use the host's normal sccache policy.
 (
     cd "$monstertruck"
-    cargo build --locked -p monstertruck-recovery-preview --lib --release --target wasm32-unknown-unknown
+    cargo build --locked -p monstertruck-recovery-preview -p monstertruck-lod-preview --lib --release --target wasm32-unknown-unknown
 )
 (
     cd "$yarugc"
@@ -30,9 +30,10 @@ mkdir -p "$(dirname "$out")"
 staging="$(mktemp -d "$(dirname "$out")/.recovery-preview.XXXXXX")"
 trap 'rm -rf -- "$staging"' EXIT
 cp "$tool/web/"{index.html,style.css,app.js,worker.js,virtual-list.js,assembly.js,viewport.js,lod.html,lod.css,lod.js,lod-worker.js,lod-demo.js} "$staging/"
-mkdir -p "$staging/examples" "$staging/pkg/recovery" "$staging/pkg/viewport"
+mkdir -p "$staging/examples" "$staging/pkg/recovery" "$staging/pkg/viewport" "$staging/pkg/lod"
 node "$tool/copy-examples.mjs" "$monstertruck/step-redox/validation/fixtures" "$staging/examples"
 "$bindgen" --target web --no-typescript --out-dir "$staging/pkg/recovery" "$monstertruck/target/wasm32-unknown-unknown/release/monstertruck_recovery_preview.wasm"
+"$bindgen" --target web --no-typescript --out-dir "$staging/pkg/lod" "$monstertruck/target/wasm32-unknown-unknown/release/monstertruck_lod_preview.wasm"
 "$bindgen" --target web --no-typescript --out-dir "$staging/pkg/viewport" "$yarugc/target/wasm32-unknown-unknown/release/yarugc_inspection_web.wasm"
 mkdir -p "$out"
 cp -R "$staging/." "$out/"

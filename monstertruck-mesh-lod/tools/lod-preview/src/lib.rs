@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 use web_time::Instant;
 
+#[cfg(target_arch = "wasm32")]
+mod wasm;
+
 const SCHEMA: &str = "monstertruck-lod-asset-v1";
 const WEIGHTS: [f32; 13] = [
     0.35, 0.35, 0.35, 0.15, 0.15, 0.12, 0.12, 0.12, 0.08, 0.08, 0.5, 0.02, 0.02,

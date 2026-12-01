@@ -1,4 +1,4 @@
-import init,{LodDocument} from "./pkg/recovery/monstertruck_recovery_preview.js";
+import init,{LodDocument} from "./pkg/lod/monstertruck_lod_preview.js";
 const ready=init();
 let document=null;
 const send=(type,request,extra={})=>self.postMessage({type,request,...extra});

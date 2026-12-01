@@ -16,7 +16,6 @@ web-time.workspace = true
 monstertruck-core.workspace = true
 monstertruck-io = { workspace = true, features = ["step"] }
 monstertruck-mesh.workspace = true
-monstertruck-mesh-lod = { path = "../../../monstertruck-mesh-lod" }
 monstertruck-meshing.workspace = true
 monstertruck-modeling.workspace = true
 step-redox = { path = "../..", features = ["cad-kernel-monstertruck"] }

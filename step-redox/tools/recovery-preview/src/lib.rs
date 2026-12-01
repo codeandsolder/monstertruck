@@ -41,7 +41,6 @@ use step_redox::{
 use web_time::Instant;
 
 mod assembly;
-pub mod lod;
 pub use assembly::{AssemblySection, Product, Usage};
 
 #[cfg(target_arch = "wasm32")]
