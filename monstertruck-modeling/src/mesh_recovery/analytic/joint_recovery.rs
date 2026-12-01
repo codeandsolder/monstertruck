@@ -287,8 +287,8 @@ fn try_fit(
         return Ok(Err(JointFitRejection::Unchanged));
     }
     let boundary = RegionBoundaryIndex::new(evidence)?;
-    if let Some(support) = options.source_chord_violation(&boundary, &candidate.partition) {
-        return Ok(Err(JointFitRejection::SourceChordBudget(support)));
+    if let Some(violation) = options.source_sampling_violation(&boundary, &candidate.partition) {
+        return Ok(Err(JointFitRejection::SourceSampling(violation)));
     }
     let trim = options.trim_options(evidence);
     if !can_improve_trims(assembly, &candidate, &evidence.positions, regions, trim) {

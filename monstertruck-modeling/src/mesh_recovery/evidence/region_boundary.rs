@@ -51,7 +51,9 @@ pub use native::{
     NativeTrimError, NativeTrimGraph, NativeTrimOptions, PatchSupportConflict, PatchSupportLocus,
     PlanarTrimCrossing, RefinedHybridRecovery,
 };
-pub use partition::{SurfaceRegionBudget, SurfaceRegionPartition, SurfaceRegionProposal};
+pub use partition::{
+    SourceSamplingViolation, SurfaceRegionBudget, SurfaceRegionPartition, SurfaceRegionProposal,
+};
 pub use patch_lift::{LiftedRegionPatch, RegionPatchError, RegionPatchOptions};
 pub use reconcile::{ReconciledPartition, ReconciledPlane, ReconciliationOptions};
 pub(in crate::mesh_recovery) use rim_linear::RimLinearOptions;
@@ -132,6 +134,7 @@ pub struct RegionBoundaryIndex<'a> {
     evidence: &'a MeshEvidence,
     incidence: EdgeIncidence,
     source_chord_budget: Option<f64>,
+    source_normal_span: Option<f64>,
 }
 
 impl<'a> RegionBoundaryIndex<'a> {
@@ -154,6 +157,7 @@ impl<'a> RegionBoundaryIndex<'a> {
             evidence,
             incidence: source_edge_incidence(polygons),
             source_chord_budget: None,
+            source_normal_span: None,
         })
     }
 

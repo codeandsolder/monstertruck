@@ -52,7 +52,7 @@ pub use region_boundary::{
     RegionBoundaryEdge, RegionBoundaryError, RegionBoundaryGap, RegionBoundaryIndex,
     RegionContactGraph, RegionContactPath, RegionPatchError, RegionPatchOptions,
     RegionTrimBoundary, RegionTrimLoops, SharedAnalyticTrim, SharedTrimGeometry, SharedTrimGraph,
-    SharedTrimOptions, SharedTrimPiece, SharedTrimSegmentation, SurfaceCarrier,
+    SharedTrimOptions, SharedTrimPiece, SharedTrimSegmentation, SourceSamplingViolation, SurfaceCarrier,
     SurfaceCurveAgreement, SurfaceRegionBudget, SurfaceRegionPartition, SurfaceRegionProposal,
     lift_source_chord,
 };
