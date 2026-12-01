@@ -1757,7 +1757,7 @@ fn oriented_support_key(
         SurfaceSupport::Other { .. } => {
             spline_strip::oriented_key(face_id, surface_id, forward, entities, index, cells)
         }
-        SurfaceSupport::Revolution(_) => None,
+        SurfaceSupport::Revolution(_) | SurfaceSupport::LinearExtrusion(_) => None,
     }
 }
 

@@ -1,4 +1,4 @@
-use crate::math3::{dot, mul, normalize as normalize3, sub};
+use crate::math3::{cross, dot, mul, normalize as normalize3, sub};
 use crate::shape_identity::{manifold_solid_face_ids, resolve_edge_curve_use};
 use crate::step_entities::{
     cartesian_point, direction_components as raw_direction_components, entity_ref,
@@ -130,6 +130,15 @@ pub struct SplineExtrusionSupport {
     pub max_residual_mm: f64,
 }
 
+/// Authored linear sweep. The vector specifies the positive V direction
+/// and parameter scale, not a finite height of the trimmed face.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinearExtrusionSupport {
+    pub profile: CurveSupport,
+    pub vector_mm: [f64; 3],
+    pub swept_curve_id: u64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum SurfaceSupport {
     Plane(PlaneSupport),
@@ -139,6 +148,7 @@ pub enum SurfaceSupport {
     Torus(TorusSupport),
     Revolution(RevolutionSurfaceSupport),
     SplineExtrusion(SplineExtrusionSupport),
+    LinearExtrusion(LinearExtrusionSupport),
     Other { entity_id: u64 },
 }
 
@@ -431,6 +441,48 @@ pub fn surface_support(
                 })();
                 if let Some(support) = support {
                     return SurfaceSupport::Torus(support);
+                }
+            }
+            "SURFACE_OF_LINEAR_EXTRUSION" => {
+                let support = (|| {
+                    let swept_curve_id = entity_ref_value(params.get(1)?)?;
+                    let vector_id = entity_ref_value(params.get(2)?)?;
+                    let vector = named_entity_parameters(vector_id, "VECTOR", entities, index)?;
+                    let direction =
+                        direction_components(entity_ref_value(vector.get(1)?)?, entities, index)?;
+                    let magnitude = space.length(number(vector.get(2)?)?)?;
+                    if !magnitude.is_finite() || magnitude <= 0.0 {
+                        return None;
+                    }
+                    let profile = curve_support(swept_curve_id, entities, index, space);
+                    match &profile {
+                        CurveSupport::Other { .. } => return None,
+                        CurveSupport::Line(line) => {
+                            let normal =
+                                normalize3(cross(line.direction, direction), DIRECTION_TOLERANCE)?;
+                            return Some(SurfaceSupport::Plane(PlaneSupport {
+                                origin_mm: line.origin_mm,
+                                normal,
+                                max_residual_mm: 0.0,
+                            }));
+                        }
+                        CurveSupport::BSpline(spline) => {
+                            spline.rational_curve()?;
+                        }
+                        CurveSupport::Circle(circle) => {
+                            if !circle.radius_mm.is_finite() || circle.radius_mm <= 0.0 {
+                                return None;
+                            }
+                        }
+                    }
+                    Some(SurfaceSupport::LinearExtrusion(LinearExtrusionSupport {
+                        profile,
+                        vector_mm: mul(direction, magnitude),
+                        swept_curve_id,
+                    }))
+                })();
+                if let Some(support) = support {
+                    return support;
                 }
             }
             "SURFACE_OF_REVOLUTION" => {
@@ -1162,6 +1214,47 @@ ENDSEC;
 END-ISO-10303-21;
 "
         )
+    }
+
+    #[test]
+    fn authored_linear_extrusion_preserves_physical_chart() -> anyhow::Result<()> {
+        let source = wrapped(
+            "#1=CARTESIAN_POINT('',(0.,0.,0.));
+             #2=CARTESIAN_POINT('',(1.,1.,0.));
+             #3=CARTESIAN_POINT('',(2.,0.,0.));
+             #4=BEZIER_CURVE('',2,(#1,#2,#3),.UNSPECIFIED.,.F.,.F.);
+             #5=DIRECTION('',(0.,0.,2.));
+             #6=VECTOR('',#5,3.);
+             #7=SURFACE_OF_LINEAR_EXTRUSION('',#4,#6);
+             #8=VECTOR('',#5,-1.);
+             #9=SURFACE_OF_LINEAR_EXTRUSION('',#4,#8);
+             #10=DIRECTION('',(1.,0.,0.));
+             #11=VECTOR('',#10,1.);
+             #12=LINE('',#1,#11);
+             #13=SURFACE_OF_LINEAR_EXTRUSION('',#12,#6);",
+        );
+        let exchange = step_p21::parser::parse(&source)?;
+        let entities = &exchange.data[0].entities;
+        let index = crate::step_graph::build_index(entities);
+        let space = StepModelSpace::new(10.).ok_or_else(|| anyhow::anyhow!("valid scale"))?;
+        let read = |id| surface_support(id, entities, &index, 0.01, space);
+        let SurfaceSupport::LinearExtrusion(surface) = read(7) else {
+            anyhow::bail!("authored sweep was not decoded");
+        };
+        assert_eq!(surface.vector_mm, [0., 0., 30.]);
+        let CurveSupport::BSpline(profile) = surface.profile else {
+            anyhow::bail!("authored profile was lost");
+        };
+        assert_eq!(
+            profile.control_points_mm,
+            vec![[0., 0., 0.], [10., 10., 0.], [20., 0., 0.]]
+        );
+        assert!(matches!(read(9), SurfaceSupport::Other { .. }));
+        let SurfaceSupport::Plane(plane) = read(13) else {
+            anyhow::bail!("linear profile should generate a plane");
+        };
+        assert_eq!(plane.normal, [0., -1., 0.]);
+        Ok(())
     }
 
     #[test]

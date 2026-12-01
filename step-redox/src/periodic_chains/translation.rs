@@ -3,7 +3,9 @@
 //! oriented carriers, complete curve domains, loop cycles and shared topology
 //! under one physical displacement. It does not certify the stretch or end
 //! regions of a complete chain.
-use crate::brep::{BSplineSupport, CurveSupport, FaceLoop, OrientedEdgeUse, SurfaceSupport};
+use crate::brep::{
+    BSplineSupport, CurveSupport, FaceLoop, LinearExtrusionSupport, OrientedEdgeUse, SurfaceSupport,
+};
 use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES as TOL;
@@ -291,6 +293,41 @@ fn axis_origin_residual(
     )
 }
 
+/// Match the entire generating curve and the positive sweep direction.
+fn linear_extrusion_residual(
+    a: &LinearExtrusionSupport,
+    b: &LinearExtrusionSupport,
+    anchor: [f64; 3],
+    extent: f64,
+    delta: [f64; 3],
+) -> Option<f64> {
+    let direction = axis_error(a.vector_mm, b.vector_mm, false)?;
+    let (profile_error, profile_extent) = match (&a.profile, &b.profile) {
+        (CurveSupport::BSpline(a), CurveSupport::BSpline(b)) => (
+            spline_residual(a, b, delta, false)?,
+            a.control_points_mm
+                .iter()
+                .map(|&point| distance(anchor, point))
+                .fold(0., f64::max),
+        ),
+        (CurveSupport::Circle(a), CurveSupport::Circle(b)) => {
+            let normal_error = axis_error(a.normal, b.normal, false)?;
+            // A circular profile's positive angular traversal follows its normal.
+            let error = (2. * a.radius_mm.max(b.radius_mm)).mul_add(
+                normal_error,
+                distance(add(a.center_mm, delta), b.center_mm) + (a.radius_mm - b.radius_mm).abs(),
+            );
+            (error, distance(anchor, a.center_mm) + a.radius_mm)
+        }
+        _ => return None,
+    };
+    // Sweep distance is bounded by the trimmed face extent and the
+    // generating curve's distance from the same reference point. The
+    // authored VECTOR magnitude is a parameter scale, not a trim length.
+    let residual = (extent + profile_extent).mul_add(direction, profile_error);
+    residual.is_finite().then_some(residual)
+}
+
 pub(super) fn carrier_residual(
     a: &ReducedFace,
     b: &ReducedFace,
@@ -348,6 +385,9 @@ pub(super) fn carrier_residual(
             (2. * (a.major_radius_mm + a.minor_radius_mm)).mul_add(direction, center_radius_error)
                 + a.max_residual_mm
                 + b.max_residual_mm
+        }
+        (SurfaceSupport::LinearExtrusion(a), SurfaceSupport::LinearExtrusion(b)) => {
+            linear_extrusion_residual(a, b, anchor, extent, delta)?
         }
         (SurfaceSupport::SplineExtrusion(a), SurfaceSupport::SplineExtrusion(b)) => {
             spline_residual(&a.profile, &b.profile, delta, false)?

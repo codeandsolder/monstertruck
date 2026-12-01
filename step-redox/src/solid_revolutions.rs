@@ -122,6 +122,10 @@ pub enum SolidSurfaceGeometrySignature {
         axis: [f64; 3],
         swept_curve_id: u64,
     },
+    LinearExtrusion {
+        vector_mm: [f64; 3],
+        swept_curve_id: u64,
+    },
     SplineExtrusion {
         extrusion_mm: [f64; 3],
         max_residual_mm: f64,
@@ -1048,6 +1052,12 @@ const fn surface_geometry(surface: &SurfaceSupport) -> SolidSurfaceGeometrySigna
             axis: revolution.axis,
             swept_curve_id: revolution.swept_curve_id,
         },
+        SurfaceSupport::LinearExtrusion(extrusion) => {
+            SolidSurfaceGeometrySignature::LinearExtrusion {
+                vector_mm: extrusion.vector_mm,
+                swept_curve_id: extrusion.swept_curve_id,
+            }
+        }
         SurfaceSupport::SplineExtrusion(spline) => SolidSurfaceGeometrySignature::SplineExtrusion {
             extrusion_mm: spline.extrusion_mm,
             max_residual_mm: spline.max_residual_mm,
@@ -1075,6 +1085,7 @@ const fn surface_kind(surface: &SurfaceSupport) -> &'static str {
         SurfaceSupport::Sphere(_) => "sphere",
         SurfaceSupport::Torus(_) => "torus",
         SurfaceSupport::Revolution(_) => "surface_of_revolution",
+        SurfaceSupport::LinearExtrusion(_) => "surface_of_linear_extrusion",
         SurfaceSupport::SplineExtrusion(_) => "spline_extrusion",
         SurfaceSupport::Other { .. } => "other",
     }

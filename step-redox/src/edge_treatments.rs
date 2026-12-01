@@ -297,6 +297,7 @@ fn detect_face_treatments(solid_id: u64, faces: &[FaceInfo]) -> Vec<EdgeTreatmen
                     ),
                     SurfaceSupport::Sphere(_)
                     | SurfaceSupport::Revolution(_)
+                    | SurfaceSupport::LinearExtrusion(_)
                     | SurfaceSupport::SplineExtrusion(_)
                     | SurfaceSupport::Other { .. } => None,
                 };
@@ -1222,6 +1223,7 @@ fn surface_point_residual(point: [f64; 3], surface: &SurfaceSupport) -> Option<f
             Some(((radial - torus.major_radius_mm).hypot(axial) - torus.minor_radius_mm).abs())
         }
         SurfaceSupport::Revolution(_)
+        | SurfaceSupport::LinearExtrusion(_)
         | SurfaceSupport::SplineExtrusion(_)
         | SurfaceSupport::Other { .. } => None,
     }
@@ -1289,6 +1291,7 @@ fn axisymmetric_meridian_line(
         SurfaceSupport::Sphere(_)
         | SurfaceSupport::Torus(_)
         | SurfaceSupport::Revolution(_)
+        | SurfaceSupport::LinearExtrusion(_)
         | SurfaceSupport::SplineExtrusion(_)
         | SurfaceSupport::Other { .. } => None,
     }
@@ -1346,6 +1349,7 @@ const fn support_name(surface: &SurfaceSupport) -> &'static str {
         SurfaceSupport::Sphere(_) => "sphere",
         SurfaceSupport::Torus(_) => "torus",
         SurfaceSupport::Revolution(_) => "revolution",
+        SurfaceSupport::LinearExtrusion(_) => "linear_extrusion",
         SurfaceSupport::SplineExtrusion(_) => "spline_extrusion",
         SurfaceSupport::Other { .. } => "other",
     }
