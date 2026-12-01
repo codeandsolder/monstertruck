@@ -217,7 +217,7 @@ pub(super) fn on_line(p: [f64; 3], line: brep::LineSupport, tolerance_mm: f64) -
 }
 /// The trimmed literal line joins the two endpoint projections. Matching
 /// those projections at equal segment fraction bounds the complete locus.
-fn literal_line_fit(edge: &EdgeGeometry, line: brep::LineSupport) -> Option<f64> {
+pub(super) fn literal_line_fit(edge: &EdgeGeometry, line: brep::LineSupport) -> Option<f64> {
     let direction = normalize(line.direction, 0.0)?;
     [edge.start, edge.end]
         .into_iter()

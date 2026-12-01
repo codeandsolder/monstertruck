@@ -12,7 +12,7 @@ use crate::{
     math3::{distance, dot, mul, normalize, sub},
 };
 use monstertruck_geometry::{
-    analytic_line_segment::{SegmentLocus, certify_nurbs_segment_locus},
+    analytic_line_segment::coarse_nurbs_segment_locus_bound,
     prelude::{Point3, Vector4},
     proof_bezier_spans,
 };
@@ -556,53 +556,58 @@ pub(super) struct ProfilePiece {
     pub fit_mm: f64,
 }
 
-fn generator_piece(parent: [PointKey; 2], edge: &EdgeGeometry, tolerance_mm: f64) -> Option<()> {
+fn generator_piece(parent: [PointKey; 2], edge: &EdgeGeometry, tolerance_mm: f64) -> Option<f64> {
     let [a, b] = parent.map(decode);
     let (a, b) = (a?, b?);
     let delta = sub(b, a);
     let direction = normalize(delta, POINT_Q_MM)?;
     let [start, end] = [decode(edge.start)?, decode(edge.end)?];
-    let line = brep::LineSupport {
-        origin_mm: a,
-        direction,
-    };
-    if !bounded::on_line(start, line, tolerance_mm) || !bounded::on_line(end, line, tolerance_mm) {
-        return None;
-    }
+    let length = crate::math3::norm(delta);
     let lo = dot(sub(start, a), direction);
     let hi = dot(sub(end, a), direction);
-    if lo < -tolerance_mm || hi > crate::math3::norm(delta) + tolerance_mm || lo >= hi {
+    if lo < -tolerance_mm || hi > length + tolerance_mm || lo >= hi {
         return None;
     }
-    match &edge.support {
+    let distance_to_generator = |point| {
+        let local = sub(point, a);
+        let station = dot(local, direction).clamp(0., length);
+        crate::math3::norm(sub(local, mul(direction, station)))
+    };
+    let parent_fit = distance_to_generator(start).max(distance_to_generator(end));
+    if parent_fit > tolerance_mm {
+        return None;
+    }
+    let curve_fit = match &edge.support {
         CurveSupport::Line(line) => {
-            let directed = dot(sub(end, start), line.direction);
-            (bounded::on_line(start, *line, tolerance_mm)
-                && bounded::on_line(end, *line, tolerance_mm)
-                && (directed > 0.) == edge.parameter_forward)
-                .then_some(())
+            let axis = normalize(line.direction, 0.)?;
+            if (dot(sub(end, start), axis) > 0.) != edge.parameter_forward {
+                return None;
+            }
+            bounded::literal_line_fit(edge, *line)?
         }
         CurveSupport::BSpline(spline) => {
             let rational = spline.rational_curve()?;
-            if certify_nurbs_segment_locus(
+            let fit = coarse_nurbs_segment_locus_bound(
                 &rational,
-                Point3::new(start[0], start[1], start[2]),
-                Point3::new(end[0], end[1], end[2]),
+                Point3::from(start),
+                Point3::from(end),
                 tolerance_mm,
-            ) != SegmentLocus::WithinTolerance
-            {
-                return None;
-            }
+            )?;
             let (evidence, ends) = curve_matches_edge(spline, edge, tolerance_mm)?;
             let direction = if ends[0] == edge.start {
                 direction
             } else {
                 mul(direction, -1.)
             };
-            monotone_profile(&evidence.key, direction).then_some(())
+            if !monotone_profile(&evidence.key, direction) {
+                return None;
+            }
+            fit
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    let fit = parent_fit + curve_fit;
+    (fit.is_finite() && fit <= tolerance_mm).then_some(fit)
 }
 
 /// Verify one complete rectangle in parameter space. The physical boundary
@@ -614,7 +619,7 @@ fn full_trim(
     forward: bool,
     loops: &[brep::FaceLoop],
     tolerance_mm: f64,
-) -> Option<()> {
+) -> Option<f64> {
     let [boundary] = loops else {
         return None;
     };
@@ -632,6 +637,7 @@ fn full_trim(
     }
     let mut generator_covers = [Vec::new(), Vec::new()];
     let mut covers = [Vec::new(), Vec::new()];
+    let mut fit_mm = 0.0_f64;
     for edge in &boundary.edges {
         let ends = [point_key(edge.start_mm)?, point_key(edge.end_mm)?];
         let geometry = EdgeGeometry {
@@ -647,11 +653,12 @@ fn full_trim(
             .iter()
             .enumerate()
             .filter_map(|(i, &generator)| {
-                generator_piece(generator, &geometry, tolerance_mm).map(|()| i)
+                generator_piece(generator, &geometry, tolerance_mm).map(|fit| (i, fit))
             })
             .collect::<Vec<_>>();
         match matching_generators.as_slice() {
-            [i] => {
+            [(i, fit)] => {
+                fit_mm = fit_mm.max(*fit);
                 generator_covers[*i].push(ends);
                 continue;
             }
@@ -666,18 +673,19 @@ fn full_trim(
             .iter()
             .enumerate()
             .filter_map(|(i, parent)| {
-                let interval = profile_piece(parent, &key, actual, tolerance_mm)?.interval;
-                let mut directed = interval.map(|position| position.point);
+                let piece = profile_piece(parent, &key, actual, tolerance_mm)?;
+                let mut directed = piece.interval.map(|position| position.point);
                 if !cap_forward[i] {
                     directed.reverse();
                 }
-                (directed == ends).then_some((i, interval))
+                (directed == ends).then_some((i, piece))
             })
             .collect::<Vec<_>>();
-        let [(i, interval)] = matches.as_slice() else {
+        let [(i, piece)] = matches.as_slice() else {
             return None;
         };
-        covers[*i].push(*interval);
+        fit_mm = fit_mm.max(piece.fit_mm);
+        covers[*i].push(piece.interval);
     }
     for (generator, cover) in generators.into_iter().zip(&generator_covers) {
         complete_directed_cover(generator, cover)?;
@@ -685,10 +693,38 @@ fn full_trim(
     for (parent, cover) in profiles.iter().zip(&covers) {
         complete_profile_cover(parent, cover)?;
     }
-    Some(())
+    Some(fit_mm)
 }
 
-type StripRows = ([BSplineSupport; 2], bool);
+struct StripRows {
+    profiles: [BSplineSupport; 2],
+    swapped: bool,
+    native: bool,
+}
+
+impl StripRows {
+    const fn native(profiles: [BSplineSupport; 2]) -> Self {
+        Self {
+            profiles,
+            swapped: false,
+            native: true,
+        }
+    }
+
+    fn extraction_fit(&self) -> Option<f64> {
+        Some(
+            certified_bspline_extraction_error_mm(&self.profiles[0])?
+                .max(certified_bspline_extraction_error_mm(&self.profiles[1])?),
+        )
+    }
+
+    fn support_fit(&self, trim_fit: f64) -> Option<f64> {
+        // Authored tensor rows are the exact support; their separately
+        // certified edge fit belongs to the boundary chain. Virtual
+        // native restrictions also spend the measured trim allowance.
+        Some(self.extraction_fit()? + if self.native { trim_fit } else { 0. })
+    }
+}
 
 /// Keep virtual native sweep rows separate from authored B-spline rows:
 /// source recharting and cap repair must not mistake them for STEP poles.
@@ -699,10 +735,14 @@ fn face_strip_candidates(
     cells: &BoundaryProofContext,
     loops: &[brep::FaceLoop],
 ) -> Option<Vec<StripRows>> {
-    if let Some(authored) =
+    if let Some((profiles, swapped)) =
         crate::surface_recovery::boundary_strip_profiles(surface_id, entities, index, cells.space())
     {
-        return Some(vec![authored]);
+        return Some(vec![StripRows {
+            profiles,
+            swapped,
+            native: false,
+        }]);
     }
     let brep::SurfaceSupport::LinearExtrusion(surface) = brep::surface_support(
         surface_id,
@@ -716,7 +756,7 @@ fn face_strip_candidates(
     Some(
         native::strip_candidates(&surface, loops, cells.tolerance_mm())?
             .into_iter()
-            .map(|rows| (rows, false))
+            .map(StripRows::native)
             .collect(),
     )
 }
@@ -748,30 +788,57 @@ fn certified_strip_rows<'a>(
     forward: bool,
     loops: &[brep::FaceLoop],
     cells: &BoundaryProofContext,
-) -> Option<&'a StripRows> {
+) -> Option<(&'a StripRows, f64)> {
     let mut scratch = BoundaryProofContext::new(cells.tolerance_mm(), cells.space());
-    let mut physical = None;
-    for candidate @ (rows, swapped) in candidates {
-        let Some((profiles, orientation)) = canonical_strip(rows, *swapped, forward, &mut scratch)
-        else {
+    let mut best: Option<(&StripRows, f64)> = None;
+    for candidate in candidates {
+        let Some((strip, orientation)) = canonical_strip(
+            &candidate.profiles,
+            candidate.swapped,
+            forward,
+            &mut scratch,
+        ) else {
             continue;
         };
         let tolerance = cells.tolerance_mm();
-        if full_trim(
-            &profiles,
-            orientation,
-            loops,
-            (4. * POINT_Q_MM).min(tolerance),
-        )
-        .is_some()
-        {
-            return Some(candidate);
+        let Some(extraction) = candidate.extraction_fit() else {
+            continue;
+        };
+        let available = if candidate.native {
+            tolerance - extraction
+        } else {
+            tolerance
+        };
+        if available <= 0. {
+            continue;
         }
-        if physical.is_none() && full_trim(&profiles, orientation, loops, tolerance).is_some() {
-            physical = Some(candidate);
+        if let Some(fit) = full_trim(&strip, orientation, loops, (4. * POINT_Q_MM).min(available)) {
+            return Some((candidate, candidate.support_fit(fit)?));
+        }
+        if let Some(fit) = full_trim(&strip, orientation, loops, available) {
+            let fit = candidate.support_fit(fit)?;
+            if best.is_none_or(|(_, previous)| fit < previous) {
+                best = Some((candidate, fit));
+            }
         }
     }
-    physical
+    best
+}
+
+/// Reuse the complete native face proof for primitive recognition, without
+/// resolving an AST carrier or rebuilding an independent trim approximation.
+pub(crate) fn certified_native_sweep_face(
+    surface: &brep::LinearExtrusionSupport,
+    loops: &[brep::FaceLoop],
+    forward: bool,
+    tolerance_mm: f64,
+) -> Option<f64> {
+    let candidates = native::strip_candidates(surface, loops, tolerance_mm)?
+        .into_iter()
+        .map(StripRows::native)
+        .collect::<Vec<_>>();
+    let cells = BoundaryProofContext::new(tolerance_mm, StepModelSpace::AUTHORED);
+    certified_strip_rows(&candidates, forward, loops, &cells).map(|(_, fit)| fit)
 }
 
 pub(super) fn oriented_key(
@@ -784,16 +851,15 @@ pub(super) fn oriented_key(
 ) -> Option<OrientedSupportKey> {
     let loops = brep::face_loops(face_id, entities, index, cells.space())?;
     let candidates = face_strip_candidates(surface_id, entities, index, cells, &loops)?;
-    let (authored, swapped) = certified_strip_rows(&candidates, forward, &loops, cells)?;
-    let (profiles, outward_positive) = canonical_strip(authored, *swapped, forward, cells)?;
-    let extraction = certified_bspline_extraction_error_mm(&authored[0])?
-        .max(certified_bspline_extraction_error_mm(&authored[1])?);
+    let (selected, fit_mm) = certified_strip_rows(&candidates, forward, &loops, cells)?;
+    let (profiles, outward_positive) =
+        canonical_strip(&selected.profiles, selected.swapped, forward, cells)?;
     cells.support_with_fit(
         OrientedSupportKey::SplineStrip {
             strip: Box::new(profiles),
             outward_positive,
         },
-        extraction,
+        fit_mm,
     )
 }
 
@@ -1132,10 +1198,10 @@ mod tests {
     ) -> Option<(SplineStripKey, bool)> {
         let candidates = native::strip_candidates(surface, loops, cells.tolerance_mm())?
             .into_iter()
-            .map(|rows| (rows, false))
+            .map(StripRows::native)
             .collect::<Vec<_>>();
-        let (rows, swapped) = certified_strip_rows(&candidates, forward, loops, cells)?;
-        canonical_strip(rows, *swapped, forward, cells)
+        let (selected, _) = certified_strip_rows(&candidates, forward, loops, cells)?;
+        canonical_strip(&selected.profiles, selected.swapped, forward, cells)
     }
 
     #[test]
@@ -1232,6 +1298,61 @@ mod tests {
         high.control_points_mm[1][2] -= 10.;
         let crossing = strip_loop(&low, high)?;
         assert!(native_certificate(&native, &[crossing], false, &mut cells).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn split_ring_native_sweep_carriers_recover_planar_geometry() -> Result<()> {
+        use monstertruck_io::step::load::units::SourceLengthUnits;
+        let input =
+            include_bytes!("../../validation/fixtures/native_split_ring_hollow_cylinder.step");
+        let exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
+        let entities = &exchange.data[0].entities;
+        let index = crate::step_graph::build_index(entities);
+        let units = SourceLengthUnits::new(entities, &index);
+        let space = StepModelSpace::new(units.scale_mm(7849)?).context("physical source units")?;
+        let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, 7849);
+        let faces = brep::solid_face_ids(7849, entities, &index).context("source shell")?;
+        let mut authored = 0;
+        let mut straight_boundary = 0;
+        let mut plane = 0;
+        let mut supported = 0;
+        for face in faces {
+            let surface = brep::face_surface(face, entities, &index).context("face support")?;
+            if !index
+                .get(&surface)
+                .and_then(|&position| crate::step_graph::simple_record(&entities[position]))
+                .is_some_and(|record| record.name == "SURFACE_OF_LINEAR_EXTRUSION")
+            {
+                continue;
+            }
+            authored += 1;
+            let loops =
+                brep::face_loops(face, entities, &index, space).context("native sweep trim")?;
+            let geometry = brep::surface_support(surface, entities, &index, tolerance, space);
+            if loops
+                .iter()
+                .flat_map(|wire| &wire.edges)
+                .all(|edge| matches!(edge.support, CurveSupport::Line(_)))
+            {
+                straight_boundary += 1;
+                assert!(
+                    matches!(geometry, brep::SurfaceSupport::Plane(_)),
+                    "face #{face} has a complete planar generating curve"
+                );
+            }
+            plane += usize::from(matches!(geometry, brep::SurfaceSupport::Plane(_)));
+            let mut cells = BoundaryProofContext::new(tolerance, space);
+            supported += usize::from(
+                super::super::oriented_support_key(face, entities, &index, &mut cells).is_some(),
+            );
+        }
+        eprintln!(
+            "split ring native sweep carrier census: authored={authored}, straight_boundary={straight_boundary}, plane={plane}, supported={supported}"
+        );
+        assert_eq!(authored, 73);
+        assert_eq!(straight_boundary, 17);
+        assert!(plane >= straight_boundary && supported >= plane);
         Ok(())
     }
 

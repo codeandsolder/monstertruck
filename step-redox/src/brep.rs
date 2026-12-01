@@ -265,7 +265,74 @@ pub enum SurfaceSupport {
     Other { entity_id: u64 },
 }
 
+impl LinearExtrusionSupport {
+    /// Analytic cylindrical view of a literal native sweep. A tilted
+    /// circular chart projects to an ellipse; its exact radial deficit
+    /// is r*(1-|n·d|), evaluated without near-parallel cancellation.
+    pub(crate) fn certified_cylinder(&self, tolerance_mm: f64) -> Option<CertifiedSplineCylinder> {
+        if !tolerance_mm.is_finite() || tolerance_mm <= 0. {
+            return None;
+        }
+        match &self.profile {
+            CurveSupport::BSpline(profile) => {
+                profile.certified_swept_cylinder(self.vector_mm, 0., tolerance_mm)
+            }
+            CurveSupport::Circle(circle) => {
+                let axis = normalize3(self.vector_mm, 0.)?;
+                let normal = normalize3(circle.normal, 0.)?;
+                let alignment = dot(axis, normal);
+                if alignment.abs() <= DEFAULT_STEP_RECOVERY_TOLERANCES.solid_direction {
+                    return None;
+                }
+                let bound = circle.radius_mm * crate::math3::norm(cross(axis, normal)).powi(2)
+                    / (1. + alignment.abs());
+                if !bound.is_finite() || bound > tolerance_mm || circle.radius_mm <= 0. {
+                    return None;
+                }
+                let x_direction = normalize3(
+                    sub(circle.x_direction, mul(axis, dot(circle.x_direction, axis))),
+                    DIRECTION_TOLERANCE,
+                )?;
+                Some(CertifiedSplineCylinder {
+                    support: CylinderSupport {
+                        axis_origin_mm: circle.center_mm,
+                        axis,
+                        x_direction,
+                        radius_mm: circle.radius_mm,
+                    },
+                    radial_outward: alignment > 0.,
+                    max_residual_mm: bound,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 impl SurfaceSupport {
+    pub(crate) fn swept_spline_profile(&self) -> Option<&BSplineSupport> {
+        match self {
+            Self::SplineExtrusion(surface) => Some(&surface.profile),
+            Self::LinearExtrusion(surface) => match &surface.profile {
+                CurveSupport::BSpline(profile) => Some(profile),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Shared analytic view, without changing the source carrier.
+    pub(crate) fn certified_swept_cylinder(
+        &self,
+        tolerance_mm: f64,
+    ) -> Option<CertifiedSplineCylinder> {
+        match self {
+            Self::SplineExtrusion(surface) => surface.certified_cylinder(tolerance_mm),
+            Self::LinearExtrusion(surface) => surface.certified_cylinder(tolerance_mm),
+            _ => None,
+        }
+    }
+
     /// Canonical diagnostic spelling, shared by every typed carrier consumer.
     pub(crate) const fn kind(&self) -> &'static str {
         match self {

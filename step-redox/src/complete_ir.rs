@@ -5180,6 +5180,36 @@ END-ISO-10303-21;
             assert!(kernel.summarize(&original).is_single_solid(), "{label}");
 
             let step = kernel.to_step(&original)?;
+            let mut recharted =
+                monstertruck_io::step::load::ParsedStepSource::parse(step.as_bytes())?.exchange;
+            let entities = &mut recharted.data[0].entities;
+            let recovered = crate::surface_recovery::recover_v_extrusion_surfaces(entities);
+            if recovered.surfaces_recovered > 0 {
+                let candidates = crate::solid_extrusions::detect_solid_extrusions(entities);
+                let [candidate] = candidates.as_slice() else {
+                    bail!("{label}: expected one recovered literal native sweep body");
+                };
+                let fragment = crate::cad_recovery::recover_solid_extrusion_fragment(candidate)?;
+                let result = kernel.evaluate(&fragment.model, fragment.root)?;
+                let rebuilt = monstertruck_io::step::load::ParsedStepSource::parse(
+                    kernel.to_step(&result)?.as_bytes(),
+                )?
+                .exchange;
+                let id = *crate::brep::manifold_solid_ids(&rebuilt.data[0].entities)
+                    .first()
+                    .context("rebuilt solid")?;
+                let comparison = crate::boundary_proof::compare_analytic_boundaries(
+                    candidate.solid_id,
+                    entities,
+                    id,
+                    &rebuilt.data[0].entities,
+                );
+                assert!(
+                    comparison.equivalent,
+                    "{label}: native sweep replay mismatch: {:?} {:?}",
+                    comparison.first.reason, comparison.second.reason
+                );
+            }
             let document = kernel.resolve_source_exchange(
                 monstertruck_io::step::load::ParsedStepSource::parse(step.as_bytes())?.exchange,
             )?;
