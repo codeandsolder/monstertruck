@@ -3,8 +3,8 @@
 
 use super::super::{MeshEvidence, meridian::cluster_meridian, spatial::source_meridian_samples};
 use super::{RegionBoundaryError, RegionBoundaryIndex, RegionContactGraph, SurfaceCarrier};
-use crate::mesh_recovery::MeshCarrierEvidence;
 use crate::InnerSpace;
+use crate::mesh_recovery::MeshCarrierEvidence;
 use std::collections::{BTreeMap, VecDeque};
 
 /// A violated caller-declared source sampling constraint.

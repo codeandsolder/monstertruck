@@ -124,13 +124,14 @@ pub use evidence::{
     SeparatedSourceVertex, SharedAnalyticTrim, SharedTrimGeometry, SharedTrimGraph,
     SharedTrimOptions, SharedTrimPiece, SharedTrimSegmentation, SourceCircleObservation,
     SourceForcedPair, SourceMultiplicityMethod, SourceMultiplicityPair,
-    SourceMultiplicityResolution, SourcePlanarCollapse, SourceProvenance, SourceSamplingViolation, SourceSectorPair, SourceTransverseCrossing,
-    SpatialTrackEvidence, SpatialTrackJoinEvidence, StationLinearCandidate,
-    StationMeridianCandidate, StationMeridianDiscovery, SupportBoundaryTopology, SupportInterface,
-    SupportNormalRotationEvidence, SurfaceCarrier, SurfaceCurveAgreement, SurfaceRegionBudget,
-    SurfaceRegionPartition, SurfaceRegionProposal, analyze_mesh_evidence, discover_circle_axes,
-    lift_source_chord, measure_circular_meridian, measure_curvature_spatial,
-    measure_curvature_spatial_join, measure_spatial_support_set, trace_curvature_tracks,
+    SourceMultiplicityResolution, SourcePlanarCollapse, SourceProvenance, SourceSamplingViolation,
+    SourceSectorPair, SourceTransverseCrossing, SpatialTrackEvidence, SpatialTrackJoinEvidence,
+    StationLinearCandidate, StationMeridianCandidate, StationMeridianDiscovery,
+    SupportBoundaryTopology, SupportInterface, SupportNormalRotationEvidence, SurfaceCarrier,
+    SurfaceCurveAgreement, SurfaceRegionBudget, SurfaceRegionPartition, SurfaceRegionProposal,
+    analyze_mesh_evidence, discover_circle_axes, lift_source_chord, measure_circular_meridian,
+    measure_curvature_spatial, measure_curvature_spatial_join, measure_spatial_support_set,
+    trace_curvature_tracks,
 };
 
 /// Source evidence for one reconstructed planar face.
