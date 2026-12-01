@@ -235,8 +235,7 @@ impl<const N: usize> Search<'_, N> {
         let mut cursor = 0;
         while let Some(&face) = region.get(cursor) {
             for &neighbor in self.neighbors[face].iter().flatten() {
-                if !self.assigned[neighbor]
-                    && !(speculative && self.speculated[neighbor])
+                if !(self.assigned[neighbor] || speculative && self.speculated[neighbor])
                     && let Some(next) = fields.include(self.mesh, chart, self.triangles[neighbor])
                 {
                     fields = next;
