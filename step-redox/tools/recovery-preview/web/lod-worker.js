@@ -9,11 +9,15 @@ self.onmessage=async({data})=>{
     if(type==="open"){
       document?.free();document=null;
       document=new LodDocument(new Uint8Array(data.bytes));
+      const defaults=JSON.parse(document.default_config());
+      data.config=data.config??defaults;
+      if(data.planar!=null)data.config.default.planar=data.planar;
+      send("defaults",request,{defaults});
     }
     if(!document)throw Error("No LOD asset");
     if(type==="open"||type==="bake"){
       send("baking",request);
-      const summary=JSON.parse(document.bake(data.planar));
+      const summary=JSON.parse(document.bake(JSON.stringify(data.config)));
       send("summary",request,{summary});
     }
     if(["open","bake","cut"].includes(type)){
