@@ -495,8 +495,9 @@ pub fn propose_source_cap_rechart(
         audit.fully_certified_strip_faces,
         audit.strip_faces
     );
-    let scale = monstertruck_io::step::load::units::source_solid_length_scale_mm(solid_id, source)?;
-    let space = StepModelSpace::new(scale).context("invalid physical source scale")?;
+    let units = monstertruck_io::step::load::units::SourceLengthUnits::new(source, &index);
+    let space = units.model_space(solid_id)?;
+    let scale = space.scale();
     let original_boundary =
         analytic_boundary_diagnostic_at_accuracy(solid_id, source, &index, strict_bound, space);
     let candidates = identify_rechart_cap_candidates(&audit, source, &index, scale)?;

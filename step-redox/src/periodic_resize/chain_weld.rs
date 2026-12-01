@@ -1,46 +1,43 @@
 use super::graph_editor::GraphEditor;
-use super::{entity_ref, entity_ref_list, list_params, numeric_value, quantize_coord};
+use super::{COORD_TOL_MM, entity_ref, entity_ref_list, list_params};
+use crate::brep::OrientedEdgeUse;
 use crate::periodic_chains::PeriodicChainPattern;
+use crate::periodic_chains::coincident_edge_residual;
 use crate::step_graph::entity_ref_value;
 use anyhow::{Result, anyhow, bail};
-use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::{HashMap, HashSet};
-use step_p21::ast::{EntityInstance, Parameter, Record};
+use step_p21::ast::Parameter;
 
-#[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum ChainCurveKey {
-    Line,
-    RationalSingleSpan {
-        degree: i64,
-        poles: Vec<[i64; 3]>,
-        weights: Vec<i64>,
-    },
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct EdgeWeld {
+    pub(super) canonical: u64,
+    reversed: bool,
 }
 
-#[derive(Debug, Clone, Hash, PartialEq, Eq)]
-struct ChainEdgeKey {
-    endpoints: [[i64; 3]; 2],
-    curve: ChainCurveKey,
+#[derive(Debug, Clone, Copy)]
+struct SeamPair {
+    duplicate: u64,
+    weld: EdgeWeld,
 }
 
 pub(super) struct ChainWeldPlan {
-    pub(super) seam_pairs: Vec<(u64, u64)>,
+    pub(super) seam_pairs: usize,
     pub(super) vertex_map: HashMap<u64, u64>,
-    pub(super) edge_map: HashMap<u64, u64>,
+    pub(super) edge_map: HashMap<u64, EdgeWeld>,
 }
 
 impl ChainWeldPlan {
-    fn from_pairs(graph: &GraphEditor<'_>, seam_pairs: Vec<(u64, u64)>) -> Result<Self> {
-        let (vertex_map, edge_map) = chain_build_weld_maps(graph, &seam_pairs)?;
+    fn from_pairs(graph: &GraphEditor<'_>, seam_pairs: &[SeamPair]) -> Result<Self> {
+        let (vertex_map, edge_map) = chain_build_weld_maps(graph, seam_pairs)?;
         Ok(Self {
-            seam_pairs,
+            seam_pairs: seam_pairs.len(),
             vertex_map,
             edge_map,
         })
     }
 
     pub(super) fn seed_prune_roots(&self, prune_roots: &mut HashSet<u64>) {
-        prune_roots.extend(self.seam_pairs.iter().map(|&(_, duplicate)| duplicate));
+        prune_roots.extend(self.edge_map.keys().copied());
         // Welding rewrites duplicate EDGE_CURVE endpoints to canonical vertices.
         // Seed detached duplicate vertices explicitly: after the rewrite they
         // are no longer descendants of duplicate seam-edge roots.
@@ -210,7 +207,7 @@ pub(super) fn plan_chain_expansion_welds(
         )?);
     }
 
-    ChainWeldPlan::from_pairs(graph, seam_pairs)
+    ChainWeldPlan::from_pairs(graph, &seam_pairs)
 }
 
 pub(super) fn plan_chain_shrink_welds(
@@ -306,7 +303,7 @@ pub(super) fn plan_chain_shrink_welds(
         )?);
     }
 
-    ChainWeldPlan::from_pairs(graph, seam_pairs)
+    ChainWeldPlan::from_pairs(graph, &seam_pairs)
 }
 
 fn chain_interface_edges(
@@ -326,268 +323,93 @@ fn chain_interface_edges(
     out
 }
 
-fn chain_edge_curve_id(graph: &GraphEditor<'_>, edge: u64) -> Result<u64> {
-    let record = graph
-        .simple_record(edge)
-        .ok_or_else(|| anyhow!("missing chain seam edge #{edge}"))?;
-    let params = list_params(record).ok_or_else(|| anyhow!("chain edge params invalid"))?;
-    params
-        .get(3)
-        .and_then(entity_ref_value)
-        .ok_or_else(|| anyhow!("chain seam edge #{edge} missing curve support"))
-}
-
-fn chain_complex_record<'a>(records: &'a [Record], name: &str) -> Result<&'a Record> {
-    let mut matches = records.iter().filter(|record| record.name == name);
-    let record = matches
-        .next()
-        .ok_or_else(|| anyhow!("complex seam curve missing {name} record"))?;
-    if matches.next().is_some() {
-        bail!("complex seam curve has duplicate {name} records");
-    }
-    Ok(record)
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-#[expect(
-    clippy::float_cmp,
-    reason = "STEP knot equality is an exact single-span predicate"
-)]
-fn chain_rational_single_span_key(
-    graph: &GraphEditor<'_>,
-    curve: u64,
-    records: &[Record],
-) -> Result<ChainCurveKey> {
-    const EXPECTED: [&str; 7] = [
-        "BOUNDED_CURVE",
-        "B_SPLINE_CURVE",
-        "B_SPLINE_CURVE_WITH_KNOTS",
-        "CURVE",
-        "GEOMETRIC_REPRESENTATION_ITEM",
-        "RATIONAL_B_SPLINE_CURVE",
-        "REPRESENTATION_ITEM",
-    ];
-    let mut actual = records
-        .iter()
-        .map(|record| record.name.as_str())
-        .collect::<Vec<_>>();
-    actual.sort_unstable();
-    let mut expected = EXPECTED.to_vec();
-    expected.sort_unstable();
-    if actual != expected {
-        bail!("complex seam curve #{curve} is not the supported rational single-span form");
-    }
-
-    let bspline = chain_complex_record(records, "B_SPLINE_CURVE")?;
-    let bp = list_params(bspline).ok_or_else(|| anyhow!("B_SPLINE_CURVE params invalid"))?;
-    if bp.len() != 5 {
-        bail!("complex seam curve #{curve} has unexpected B_SPLINE_CURVE arity");
-    }
-    let degree = match bp.first() {
-        Some(Parameter::Integer(value)) if *value >= 1 => *value,
-        _ => bail!("complex seam curve #{curve} has invalid spline degree"),
-    };
-    let poles = bp
-        .get(1)
-        .and_then(entity_ref_list)
-        .ok_or_else(|| anyhow!("complex seam curve #{curve} has invalid pole list"))?;
-    let degree_usize = usize::try_from(degree)
-        .map_err(|_| anyhow!("complex seam curve #{curve} degree is out of range"))?;
-    if poles.len() != degree_usize + 1 {
-        bail!("complex seam curve #{curve} is not a single-span Bezier-equivalent spline");
-    }
-    if !matches!(bp.get(2), Some(Parameter::Enumeration(value)) if value == "UNSPECIFIED")
-        || !matches!(bp.get(3), Some(Parameter::Enumeration(value)) if value == "F")
-        || !matches!(bp.get(4), Some(Parameter::Enumeration(value)) if value == "F")
-    {
-        bail!("complex seam curve #{curve} uses unsupported spline flags");
-    }
-
-    let knots = chain_complex_record(records, "B_SPLINE_CURVE_WITH_KNOTS")?;
-    let kp =
-        list_params(knots).ok_or_else(|| anyhow!("B_SPLINE_CURVE_WITH_KNOTS params invalid"))?;
-    if kp.len() != 3 {
-        bail!("complex seam curve #{curve} has unexpected knot-record arity");
-    }
-    let multiplicities = match kp.first() {
-        Some(Parameter::List(items)) => items
-            .iter()
-            .map(|item| match item {
-                Parameter::Integer(value) => Ok(*value),
-                _ => bail!("complex seam curve #{curve} has non-integer knot multiplicity"),
-            })
-            .collect::<Result<Vec<_>>>()?,
-        _ => bail!("complex seam curve #{curve} has invalid knot multiplicities"),
-    };
-    if multiplicities != [degree + 1, degree + 1] {
-        bail!("complex seam curve #{curve} is not clamped single-span");
-    }
-    let knot_values = match kp.get(1) {
-        Some(Parameter::List(items)) => items
-            .iter()
-            .map(|item| {
-                numeric_value(item)
-                    .filter(|value| value.is_finite())
-                    .ok_or_else(|| anyhow!("complex seam curve #{curve} has invalid knot value"))
-            })
-            .collect::<Result<Vec<_>>>()?,
-        _ => bail!("complex seam curve #{curve} has invalid knot list"),
-    };
-    if knot_values.len() != 2 || knot_values[0] == knot_values[1] {
-        bail!("complex seam curve #{curve} is not a finite single knot span");
-    }
-    if !matches!(kp.get(2), Some(Parameter::Enumeration(value)) if value == "UNSPECIFIED") {
-        bail!("complex seam curve #{curve} uses unsupported knot specification");
-    }
-
-    let rational = chain_complex_record(records, "RATIONAL_B_SPLINE_CURVE")?;
-    let rp =
-        list_params(rational).ok_or_else(|| anyhow!("RATIONAL_B_SPLINE_CURVE params invalid"))?;
-    let weights = match rp {
-        [Parameter::List(items)] => items
-            .iter()
-            .map(|item| {
-                let value = numeric_value(item)
-                    .filter(|value| value.is_finite() && *value > 0.0)
-                    .ok_or_else(|| anyhow!("complex seam curve #{curve} has invalid weight"))?;
-                Ok(
-                    (value * DEFAULT_STEP_RECOVERY_TOLERANCES.source_periodic_weld_quantization_inv)
-                        .round() as i64,
-                )
-            })
-            .collect::<Result<Vec<_>>>()?,
-        _ => bail!("complex seam curve #{curve} has invalid rational weights"),
-    };
-    if weights.len() != poles.len() {
-        bail!("complex seam curve #{curve} has a pole/weight count mismatch");
-    }
-
-    let poles = poles
-        .into_iter()
-        .map(|point| graph.cartesian_point(point).map(quantize_coord))
-        .collect::<Result<Vec<_>>>()?;
-    Ok(ChainCurveKey::RationalSingleSpan {
-        degree,
-        poles,
-        weights,
-    })
-}
-
-pub(super) fn chain_curve_key(graph: &GraphEditor<'_>, edge: u64) -> Result<ChainCurveKey> {
-    let curve = chain_edge_curve_id(graph, edge)?;
-    match graph
-        .entity(curve)
-        .ok_or_else(|| anyhow!("missing chain seam curve #{curve}"))?
-    {
-        EntityInstance::Simple { record, .. } if record.name == "LINE" => Ok(ChainCurveKey::Line),
-        EntityInstance::Complex { subsuper, .. } => {
-            chain_rational_single_span_key(graph, curve, &subsuper.0)
-        }
-        entity @ EntityInstance::Simple { .. } => bail!(
-            "periodic-chain seam edge #{edge} uses unsupported {} curve support",
-            match entity {
-                EntityInstance::Simple { record, .. } => record.name.as_str(),
-                EntityInstance::Complex { .. } => "COMPLEX",
-            }
-        ),
-    }
-}
-
 fn chain_require_supported_seam_edges(
     graph: &GraphEditor<'_>,
     edges: impl IntoIterator<Item = u64>,
 ) -> Result<()> {
-    for edge in edges {
-        chain_curve_key(graph, edge)?;
+    for id in edges {
+        let edge = graph.bounded_edge(id)?;
+        if coincident_edge_residual(&edge, &edge, COORD_TOL_MM).is_none() {
+            bail!("periodic seam edge #{id} lacks bounded curve evidence");
+        }
     }
     Ok(())
 }
 
-fn chain_edge_key(graph: &GraphEditor<'_>, edge: u64) -> Result<ChainEdgeKey> {
-    let [va, vb] = graph.edge_vertices(edge)?;
-    let mut endpoints = [
-        quantize_coord(graph.vertex_coord(va)?),
-        quantize_coord(graph.vertex_coord(vb)?),
-    ];
-    endpoints.sort_unstable();
-    Ok(ChainEdgeKey {
-        endpoints,
-        curve: chain_curve_key(graph, edge)?,
-    })
+/// Compare both directed traversals using the shared bounded curve proof.
+/// The result is a unique orientation mapping, including closed edges whose
+/// endpoint identity alone cannot determine traversal.
+pub(super) fn seam_orientation(a: &OrientedEdgeUse, b: &OrientedEdgeUse) -> Option<bool> {
+    let same = coincident_edge_residual(a, b, COORD_TOL_MM).is_some();
+    let mut reversed = b.clone();
+    std::mem::swap(&mut reversed.start_mm, &mut reversed.end_mm);
+    std::mem::swap(&mut reversed.start_vertex, &mut reversed.end_vertex);
+    reversed.parameter_forward = !reversed.parameter_forward;
+    let opposite = coincident_edge_residual(a, &reversed, COORD_TOL_MM).is_some();
+    match (same, opposite) {
+        (true, false) => Some(false),
+        (false, true) => Some(true),
+        _ => None,
+    }
 }
 
 fn chain_pair_edges_by_geometry(
     graph: &GraphEditor<'_>,
     canonical: &[u64],
     duplicate: &[u64],
-) -> Result<Vec<(u64, u64)>> {
-    let mut a = HashMap::<ChainEdgeKey, Vec<u64>>::new();
-    let mut b = HashMap::<ChainEdgeKey, Vec<u64>>::new();
-    for &edge in canonical {
-        a.entry(chain_edge_key(graph, edge)?)
-            .or_default()
-            .push(edge);
+) -> Result<Vec<SeamPair>> {
+    if canonical.len() != duplicate.len() {
+        bail!("periodic-chain seam edge counts differ");
     }
-    for &edge in duplicate {
-        b.entry(chain_edge_key(graph, edge)?)
-            .or_default()
-            .push(edge);
-    }
-    if a.keys().collect::<HashSet<_>>() != b.keys().collect::<HashSet<_>>() {
-        bail!("periodic-chain seam geometry differs after translation");
-    }
-
-    let mut keys = a.keys().cloned().collect::<Vec<_>>();
-    keys.sort_by(|x, y| {
-        x.endpoints
-            .cmp(&y.endpoints)
-            .then_with(|| x.curve.cmp(&y.curve))
-    });
-    let mut out = Vec::with_capacity(keys.len());
-    for key in keys {
-        let left = &a[&key];
-        let right = &b[&key];
-        if left.len() != 1 || right.len() != 1 {
-            bail!("periodic-chain seam geometry is ambiguous: {left:?} vs {right:?}");
+    let right = duplicate
+        .iter()
+        .map(|&id| graph.bounded_edge(id))
+        .collect::<Result<Vec<_>>>()?;
+    let mut used = HashSet::new();
+    let mut out = Vec::with_capacity(canonical.len());
+    for &id in canonical {
+        let edge = graph.bounded_edge(id)?;
+        let mut matches = right
+            .iter()
+            .filter_map(|other| Some((other.edge_id, seam_orientation(&edge, other)?)));
+        let Some((duplicate, reversed)) = matches.next() else {
+            bail!("periodic-chain seam edge #{id} has no bounded correspondence");
+        };
+        if matches.next().is_some() || !used.insert(duplicate) {
+            bail!("periodic-chain seam edge #{id} has ambiguous correspondence");
         }
-        out.push((left[0], right[0]));
+        out.push(SeamPair {
+            duplicate,
+            weld: EdgeWeld {
+                canonical: id,
+                reversed,
+            },
+        });
     }
     Ok(out)
 }
 
 fn chain_build_weld_maps(
     graph: &GraphEditor<'_>,
-    pairs: &[(u64, u64)],
-) -> Result<(HashMap<u64, u64>, HashMap<u64, u64>)> {
+    pairs: &[SeamPair],
+) -> Result<(HashMap<u64, u64>, HashMap<u64, EdgeWeld>)> {
     let mut vertex_map = HashMap::<u64, u64>::new();
-    let mut edge_map = HashMap::<u64, u64>::new();
-
-    for &(canonical, duplicate) in pairs {
-        edge_map.insert(duplicate, canonical);
-        let canonical_vertices = graph.edge_vertices(canonical)?;
-        let duplicate_vertices = graph.edge_vertices(duplicate)?;
-        let a = canonical_vertices
-            .into_iter()
-            .map(|vertex| Ok((quantize_coord(graph.vertex_coord(vertex)?), vertex)))
-            .collect::<Result<HashMap<_, _>>>()?;
-        let b = duplicate_vertices
-            .into_iter()
-            .map(|vertex| Ok((quantize_coord(graph.vertex_coord(vertex)?), vertex)))
-            .collect::<Result<HashMap<_, _>>>()?;
-        if a.keys().collect::<HashSet<_>>() != b.keys().collect::<HashSet<_>>() {
-            bail!(
-                "periodic-chain seam endpoint mismatch between edges #{canonical} and #{duplicate}"
-            );
+    let mut edge_map = HashMap::<u64, EdgeWeld>::new();
+    for &SeamPair { duplicate, weld } in pairs {
+        if let Some(previous) = edge_map.insert(duplicate, weld)
+            && previous != weld
+        {
+            bail!("conflicting periodic-chain edge weld for #{duplicate}");
         }
-        for (coord, &duplicate_vertex) in &b {
-            let canonical_vertex = a[coord];
+        let mut canonical_vertices = graph.edge_vertices(weld.canonical)?;
+        if weld.reversed {
+            canonical_vertices.reverse();
+        }
+        for (duplicate_vertex, canonical_vertex) in graph
+            .edge_vertices(duplicate)?
+            .into_iter()
+            .zip(canonical_vertices)
+        {
             if let Some(existing) = vertex_map.insert(duplicate_vertex, canonical_vertex)
                 && existing != canonical_vertex
             {
@@ -697,7 +519,7 @@ pub(super) fn chain_apply_weld(
     graph: &mut GraphEditor<'_>,
     faces: &HashSet<u64>,
     vertex_map: &HashMap<u64, u64>,
-    edge_map: &HashMap<u64, u64>,
+    edge_map: &HashMap<u64, EdgeWeld>,
 ) -> Result<()> {
     let mut edges = HashSet::<u64>::new();
     let mut oriented = HashSet::<u64>::new();
@@ -717,26 +539,12 @@ pub(super) fn chain_apply_weld(
 
     for oe in oriented {
         let (old_edge, forward) = chain_oriented_edge_info(graph, oe)?;
-        let Some(&canonical) = edge_map.get(&old_edge) else {
+        let Some(weld) = edge_map.get(&old_edge) else {
             continue;
         };
-        let [ova, ovb] = graph.edge_vertices(old_edge)?;
-        let (mut start, mut end) = if forward { (ova, ovb) } else { (ovb, ova) };
-        start = vertex_map.get(&start).copied().unwrap_or(start);
-        end = vertex_map.get(&end).copied().unwrap_or(end);
-
-        let [mut cva, mut cvb] = graph.edge_vertices(canonical)?;
-        cva = vertex_map.get(&cva).copied().unwrap_or(cva);
-        cvb = vertex_map.get(&cvb).copied().unwrap_or(cvb);
-
-        let new_forward = if (start, end) == (cva, cvb) {
-            true
-        } else if (start, end) == (cvb, cva) {
-            false
-        } else {
-            bail!("ORIENTED_EDGE #{oe} traversal cannot map seam edge #{old_edge} -> #{canonical}");
-        };
-        chain_set_oriented_edge(graph, oe, canonical, new_forward)?;
+        // Use the independently proven traversal mapping rather than
+        // inferring direction from coincident endpoints after mutation.
+        chain_set_oriented_edge(graph, oe, weld.canonical, forward != weld.reversed)?;
     }
     Ok(())
 }

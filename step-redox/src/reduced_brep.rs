@@ -103,7 +103,7 @@ pub fn physical_step_solids<'a>(
 ) -> impl Iterator<Item = ReducedSolid> + 'a {
     let next_virtual_id = next_source_id(entities);
     solid_ids.iter().filter_map(move |&id| {
-        let space = StepModelSpace::new(units.scale_mm(id).ok()?)?;
+        let space = units.model_space(id).ok()?;
         let tolerance = crate::source_accuracy::recovery_tolerance_for_units(units, id);
         ReducedSolid::from_step_with_next_id(
             id,

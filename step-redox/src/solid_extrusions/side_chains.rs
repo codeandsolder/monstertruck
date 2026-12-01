@@ -3,8 +3,8 @@
 //! the number of STEP edges representing them.
 
 use super::{
-    ANGLE_TOL_RAD, DIR_TOL, FaceInfo, OrientedEdgeUse, TAU, add, cross, distance, dot, norm,
-    normalize, raw_loop_is_continuous, side_support_residual, sub,
+    ANGLE_TOL_RAD, DIR_TOL, FaceInfo, OrientedEdgeUse, TAU, add, cross, cylindrical_side_residual,
+    distance, dot, norm, normalize, raw_loop_is_continuous, side_support_residual, sub,
     translated_profile_edge_residual,
 };
 use crate::brep::{CircleSupport, CurveSupport, CylinderSupport, SurfaceSupport};
@@ -264,8 +264,11 @@ fn cylindrical_chains(
         .into_iter()
         .chain(top)
         .try_fold(residual, |maximum, edge| {
-            let value = side_support_residual(side, edge, extrusion)?;
-            (value <= side.tolerance_mm).then_some(maximum.max(value))
+            let CurveSupport::Circle(circle) = &edge.support else {
+                return None;
+            };
+            let value = cylindrical_side_residual(circle, &cylinder, extrusion, side.tolerance_mm)?;
+            Some(maximum.max(value))
         })
 }
 
@@ -346,6 +349,51 @@ fn generator_chain(
     Some(endpoint_residual.max(line_chain(edges, tolerance_mm)?))
 }
 
+/// Native authored sweeps and tensor strips have different chart spellings
+/// but use the same complete bounded-face proof. A curve on an infinite
+/// carrier alone cannot establish that the bounded side is an extrusion.
+fn native_sweep_residual(
+    side: &FaceInfo,
+    runs: &SideRuns<'_>,
+    surface: &crate::brep::LinearExtrusionSupport,
+    extrusion: [f64; 3],
+) -> Option<f64> {
+    let tolerance = side.tolerance_mm;
+    let axis = crate::math3::normalize(surface.vector_mm, 0.)?;
+    let cap_axis = normalize(extrusion)?;
+    let axis_fit = norm(cross(axis, cap_axis)) * norm(extrusion);
+    if axis_fit > tolerance {
+        return None;
+    }
+    if let Some(carrier_fit) = crate::boundary_proof::certified_native_sweep_face(
+        surface,
+        &side.loops,
+        side.surface_forward,
+        tolerance,
+    ) {
+        let cap_fit = translated_chains(&runs.bottom, &runs.top, extrusion, tolerance)?;
+        let fit = axis_fit + carrier_fit + cap_fit;
+        if fit <= tolerance {
+            return Some(fit);
+        }
+    }
+    if crate::boundary_proof::certified_native_sweep_face(
+        surface,
+        &side.loops,
+        !side.surface_forward,
+        tolerance,
+    )
+    .is_some()
+    {
+        return None;
+    }
+    let certificate = surface.certified_cylinder(tolerance - axis_fit)?;
+    let fit = axis_fit
+        + certificate.max_residual_mm
+        + cylindrical_chains(side, runs, certificate.support, extrusion)?;
+    (fit <= tolerance).then_some(fit)
+}
+
 /// Every cap edge is consumed exactly once; every side creates one consistent
 /// bottom/top loop correspondence, independently of cap-edge subdivision.
 pub(super) fn prove_side_face(
@@ -370,6 +418,8 @@ pub(super) fn prove_side_face(
     }
     let mut residual = if let SurfaceSupport::Cylinder(cylinder) = side.surface {
         cylindrical_chains(side, &runs, cylinder, context.extrusion)?
+    } else if let SurfaceSupport::LinearExtrusion(surface) = &side.surface {
+        native_sweep_residual(side, &runs, surface, context.extrusion)?
     } else {
         let residual = translated_chains(
             &runs.bottom,

@@ -4,12 +4,13 @@
 )]
 use super::graph_editor::GraphEditor;
 use super::{
-    chain_curve_key, collect_style_container_parents, entity_ref, list_params,
-    prune_detached_vertex_points, quantize_coord, require_face_only_direct_styles,
+    COORD_TOL_MM, VertexLookup, collect_style_container_parents, entity_ref, list_params,
+    prune_detached_vertex_points, require_face_only_direct_styles,
 };
 use crate::instances::collect_styles_by_target;
 use crate::step_graph::{build_index, entity_id, simple_record};
 use anyhow::{anyhow, bail};
+use monstertruck_io::step::load::StepModelSpace;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter, Record};
 
@@ -79,7 +80,7 @@ fn face_style_clone_and_remove_updates_presentation_containers() -> anyhow::Resu
     require_face_only_direct_styles(&entities, &index, &relevant, &styles)?;
 
     {
-        let mut graph = GraphEditor::new(&mut entities);
+        let mut graph = GraphEditor::new(&mut entities, StepModelSpace::AUTHORED);
         assert_eq!(
             graph.clone_face_styles(&styles, &parents, &HashMap::from([(1, 2)]))?,
             1
@@ -166,7 +167,7 @@ fn clone_descendants_preserves_replica_relative_translation() -> anyhow::Result<
         ),
     ];
 
-    let mut graph = GraphEditor::new(&mut entities);
+    let mut graph = GraphEditor::new(&mut entities, StepModelSpace::AUTHORED);
     let mapping = graph.clone_descendants(&HashSet::from([5]), [10.0, 0.0, 0.0])?;
     assert_eq!(graph.cartesian_point(mapping[&1])?, [10.0, 0.0, 0.0]);
     assert_eq!(graph.cartesian_point(mapping[&2])?, [2.54, 0.0, 0.0]);
@@ -174,15 +175,20 @@ fn clone_descendants_preserves_replica_relative_translation() -> anyhow::Result<
 }
 
 #[test]
-fn quantized_coordinate_is_stable_under_small_noise() {
-    assert_eq!(
-        quantize_coord([1.0, 2.0, 3.0]),
-        quantize_coord([1.0 + 1.0e-9, 2.0 - 1.0e-9, 3.0])
-    );
+fn continuous_vertex_lookup_crosses_cell_boundaries_and_rejects_ambiguity() -> anyhow::Result<()> {
+    let t = COORD_TOL_MM;
+    let lookup = VertexLookup::new(vec![([0.49 * t, 0., 0.], 1), ([0., 2. * t, 0.], 2)]);
+    assert_eq!(lookup.find([0.51 * t, 0., 0.])?, 1);
+    assert!(lookup.find([0., 0., 2. * t]).is_err());
+    let ambiguous = VertexLookup::new(vec![([0., 0., 0.], 1), ([0.9 * t, 0., 0.], 2)]);
+    assert!(ambiguous.find([0.1 * t, 0., 0.]).is_err());
+    let diagonal = VertexLookup::new(vec![([0.9 * t; 3], 1)]);
+    assert!(diagonal.find([0.; 3]).is_err());
+    Ok(())
 }
 
 #[test]
-fn rational_single_span_seam_key_ignores_parameter_interval_noise() -> anyhow::Result<()> {
+fn rational_seam_correspondence_bounds_entire_curve() -> anyhow::Result<()> {
     let simple = |id, name: &str, params: Vec<Parameter>| EntityInstance::Simple {
         id,
         record: Record {
@@ -259,8 +265,8 @@ fn rational_single_span_seam_key_ignores_parameter_interval_noise() -> anyhow::R
             "EDGE_CURVE",
             vec![
                 Parameter::String(String::new()),
-                entity_ref(1),
-                entity_ref(4),
+                entity_ref(5),
+                entity_ref(6),
                 entity_ref(curve),
                 Parameter::Enumeration("T".to_string()),
             ],
@@ -272,17 +278,38 @@ fn rational_single_span_seam_key_ignores_parameter_interval_noise() -> anyhow::R
         point(2, [0.0, 0.2, 0.0]),
         point(3, [0.0, 0.4, 0.1]),
         point(4, [0.0, 0.5, 0.2]),
+        simple(
+            5,
+            "VERTEX_POINT",
+            vec![Parameter::String(String::new()), entity_ref(1)],
+        ),
+        simple(
+            6,
+            "VERTEX_POINT",
+            vec![Parameter::String(String::new()), entity_ref(4)],
+        ),
         curve(10, 6.28318530714962, 7.8539816339151, 0.804737854131298),
         curve(11, 6.28318530715069, 7.8539816339173, 0.8047378541310309),
-        curve(12, 6.28318530714962, 7.8539816339151, 0.8047378543),
+        curve(12, 6.28318530714962, 7.8539816339151, 0.805),
         edge(20, 10),
         edge(21, 11),
         edge(22, 12),
     ];
 
-    let graph = GraphEditor::new(&mut entities);
-    assert_eq!(chain_curve_key(&graph, 20)?, chain_curve_key(&graph, 21)?);
-    assert_ne!(chain_curve_key(&graph, 20)?, chain_curve_key(&graph, 22)?);
+    let graph = GraphEditor::new(&mut entities, StepModelSpace::AUTHORED);
+    let a = graph.bounded_edge(20)?;
+    let b = graph.bounded_edge(21)?;
+    let c = graph.bounded_edge(22)?;
+    assert_eq!(super::chain_weld::seam_orientation(&a, &b), Some(false));
+    assert_eq!(super::chain_weld::seam_orientation(&a, &c), None);
+    let mut reversed = b;
+    std::mem::swap(&mut reversed.start_vertex, &mut reversed.end_vertex);
+    std::mem::swap(&mut reversed.start_mm, &mut reversed.end_mm);
+    reversed.parameter_forward = !reversed.parameter_forward;
+    assert_eq!(
+        super::chain_weld::seam_orientation(&a, &reversed),
+        Some(true)
+    );
     Ok(())
 }
 

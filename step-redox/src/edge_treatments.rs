@@ -235,6 +235,7 @@ fn detect_face_treatments(solid_id: u64, faces: &[FaceInfo]) -> Vec<EdgeTreatmen
                     ),
                     SurfaceSupport::Sphere(_)
                     | SurfaceSupport::Revolution(_)
+                    | SurfaceSupport::LinearExtrusion(_)
                     | SurfaceSupport::SplineExtrusion(_)
                     | SurfaceSupport::Other { .. } => None,
                 };
@@ -895,12 +896,12 @@ fn evidence(
     let mut carriers = [
         EdgeTreatmentCarrier {
             face_id: first.face_id,
-            support: support_name(&first.surface).to_owned(),
+            support: first.surface.kind().to_owned(),
             shared_edge_ids: first_edges.to_vec(),
         },
         EdgeTreatmentCarrier {
             face_id: second.face_id,
-            support: support_name(&second.surface).to_owned(),
+            support: second.surface.kind().to_owned(),
             shared_edge_ids: second_edges.to_vec(),
         },
     ];
@@ -923,7 +924,7 @@ fn evidence(
             }
         },
         carrier_pair_unique: false,
-        treatment_support: support_name(&treatment.surface).to_owned(),
+        treatment_support: treatment.surface.kind().to_owned(),
         carriers,
         inferred_radius_mm,
         inferred_setbacks_mm: None,
@@ -1160,6 +1161,7 @@ fn surface_point_residual(point: [f64; 3], surface: &SurfaceSupport) -> Option<f
             Some(((radial - torus.major_radius_mm).hypot(axial) - torus.minor_radius_mm).abs())
         }
         SurfaceSupport::Revolution(_)
+        | SurfaceSupport::LinearExtrusion(_)
         | SurfaceSupport::SplineExtrusion(_)
         | SurfaceSupport::Other { .. } => None,
     }
@@ -1227,6 +1229,7 @@ fn axisymmetric_meridian_line(
         SurfaceSupport::Sphere(_)
         | SurfaceSupport::Torus(_)
         | SurfaceSupport::Revolution(_)
+        | SurfaceSupport::LinearExtrusion(_)
         | SurfaceSupport::SplineExtrusion(_)
         | SurfaceSupport::Other { .. } => None,
     }
@@ -1274,19 +1277,6 @@ fn parallel(first: [f64; 3], second: [f64; 3]) -> bool {
         return false;
     };
     1.0 - dot(first, second).abs() <= DIR_TOL
-}
-
-const fn support_name(surface: &SurfaceSupport) -> &'static str {
-    match surface {
-        SurfaceSupport::Plane(_) => "plane",
-        SurfaceSupport::Cylinder(_) => "cylinder",
-        SurfaceSupport::Cone(_) => "cone",
-        SurfaceSupport::Sphere(_) => "sphere",
-        SurfaceSupport::Torus(_) => "torus",
-        SurfaceSupport::Revolution(_) => "revolution",
-        SurfaceSupport::SplineExtrusion(_) => "spline_extrusion",
-        SurfaceSupport::Other { .. } => "other",
-    }
 }
 
 #[cfg(test)]

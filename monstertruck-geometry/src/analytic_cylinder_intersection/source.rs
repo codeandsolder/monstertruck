@@ -21,6 +21,9 @@ pub struct SourceIntersectionProposal {
     /// Positive minimum signed transverse branch coordinate over the full
     /// source control hull, including a finite-f64 conditioning allowance.
     pub source_branch_margin: f64,
+    /// Maximum absolute transverse coordinate in the secondary cylinder's
+    /// common-normal direction, bounded by the positive source hull.
+    pub source_transverse_upper: f64,
     pub source_start_residual: f64,
     pub source_end_residual: f64,
     pub angular_arithmetic_margin: f64,
@@ -82,15 +85,34 @@ impl BoundedSourceIntersection {
         if source_root <= 0.0 || !source_root.is_finite() {
             return None;
         }
-        let axial = e * (2.0_f64.mul_add(secondary.radius, e))
-            / ((source_root + arc.min_root) * arc.axis_sine);
+        // A primary radial correction is perpendicular to its axis.
+        // In the secondary radial plane, the common-normal coordinate
+        // changes by at most a, while the other coordinate changes by
+        // at most a*|cos(axis angle)|. Bound the exact quadratic residual
+        // after that correction, rather than charging the full radial
+        // displacement as a change of secondary radius.
+        let b = secondary_deviation.upper;
+        let cosine = primary.axis.dot(secondary.axis).abs() + 64.0 * f64::EPSILON / arc.axis_sine;
+        let transverse_gradient = proposal
+            .source_transverse_upper
+            .hypot((secondary.radius + b) * cosine);
+        let direct_squared_residual = b.mul_add(
+            2.0 * secondary.radius + b,
+            a.mul_add(2.0 * transverse_gradient, a * a),
+        );
+        let coarse_squared_residual = e * (2.0_f64.mul_add(secondary.radius, e));
+        let squared_residual = direct_squared_residual.min(coarse_squared_residual)
+            + arc.arithmetic_margin * (2.0 * (secondary.radius + e) + arc.arithmetic_margin);
+        let axial = squared_residual / ((source_root + arc.min_root) * arc.axis_sine);
         // Angular projection covers the entire directed interval, so the
         // same pointwise correspondence supplies the reverse bound too.
         let speed_bound =
             primary.radius * (1.0 + (1.0 + secondary.radius / arc.min_root) / arc.axis_sine);
         let rounding =
             speed_bound.mul_add(proposal.angular_arithmetic_margin, arc.arithmetic_margin);
-        let separation_upper = a + axial + rounding;
+        // These two corrections are orthogonal in the primary cylinder
+        // chart. Their Euclidean norm is a tighter complete-domain bound.
+        let separation_upper = a.hypot(axial) + rounding;
         let separation_lower = (primary_deviation.lower.max(secondary_deviation.lower)
             - arc.arithmetic_margin)
             .max(0.0);
@@ -279,9 +301,18 @@ impl SourceIntersectionProposal {
         if !source_branch_margin.is_finite() || source_branch_margin <= 0.0 {
             return None;
         }
+        let source_transverse_upper = points
+            .iter()
+            .map(|&point| (point - secondary.origin).dot(arc.normal).abs())
+            .fold(0.0_f64, f64::max)
+            + margin;
+        if !source_transverse_upper.is_finite() {
+            return None;
+        }
         Some(Self {
             arc,
             source_branch_margin,
+            source_transverse_upper,
             source_start_residual,
             source_end_residual,
             angular_arithmetic_margin,

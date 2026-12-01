@@ -1,14 +1,15 @@
 use super::graph_editor::{GraphEditor, SourceLoop};
-use super::{COORD_TOL_MM, SsRow, insert_stretch_edge, list_params, normalize, quantize_coord};
+use super::{COORD_TOL_MM, SsRow, VertexLookup, insert_stretch_edge, list_params, normalize};
 use crate::math3::{add, dot, scale};
 use crate::periodic_bodies::PeriodicBodyPattern;
 use crate::step_graph::entity_ref_value;
 use anyhow::{Result, anyhow, bail};
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::EntityInstance;
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct PeriodicBodyResizeStats {
     pub old_sites: usize,
     pub new_sites: usize,
@@ -18,11 +19,16 @@ pub struct PeriodicBodyResizeStats {
     pub rebuilt_stretch_faces: usize,
     pub new_stretch_edges: usize,
     pub added_entities: usize,
+    /// Independent correspondence of all output faces and directed boundary
+    /// uses with the source-prescribed housing resize.
+    pub boundary_proof: crate::periodic_chains::PeriodicResizeBoundaryProof,
 }
 
 struct BodyResizeContext<'a> {
     graph: GraphEditor<'a>,
     shell: u64,
+    tolerance: f64,
+    source: crate::reduced_brep::ReducedSolid,
     shell_faces: Vec<u64>,
     axis: [f64; 3],
     pitch: f64,
@@ -62,8 +68,15 @@ impl<'a> BodyResizeContext<'a> {
             bail!("periodic body pitch is invalid");
         }
 
-        let graph = GraphEditor::new(entities);
         let solid = body.solid_id;
+        let index = crate::step_graph::build_index(entities);
+        let units = SourceLengthUnits::new(entities, &index);
+        let space = units.model_space(solid)?;
+        let tolerance = monstertruck_core::tolerance::native_step_recovery_mm(
+            units.declared_uncertainties_mm().get(&solid).copied(),
+        );
+        let graph = GraphEditor::new(entities, space);
+        let source = graph.read_closed_solid(solid, tolerance)?;
         let shell = graph
             .simple_record(solid)
             .and_then(|record| {
@@ -144,6 +157,8 @@ impl<'a> BodyResizeContext<'a> {
         Ok(Self {
             graph,
             shell,
+            tolerance,
+            source,
             shell_faces,
             axis,
             pitch,
@@ -198,29 +213,8 @@ impl BodyStretchRewrite<'_> {
         reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
     )]
     fn run(&self, graph: &mut GraphEditor<'_>) -> Result<usize> {
-        let mut coord_vertices = HashMap::<[i64; 3], Vec<u64>>::new();
-        for &face in self.target_patch_faces {
-            for vertex in graph.face_vertices(face)? {
-                coord_vertices
-                    .entry(quantize_coord(graph.vertex_coord(vertex)?))
-                    .or_default()
-                    .push(vertex);
-            }
-        }
-        for vertices in coord_vertices.values_mut() {
-            vertices.sort_unstable();
-            vertices.dedup();
-        }
-
-        let find_vertex = |point: [f64; 3]| -> Result<u64> {
-            let Some(vertices) = coord_vertices.get(&quantize_coord(point)) else {
-                bail!("no target vertex at {point:?}");
-            };
-            if vertices.len() != 1 {
-                bail!("ambiguous target vertex at {point:?}: {vertices:?}");
-            }
-            Ok(vertices[0])
-        };
+        let vertices = VertexLookup::from_faces(graph, self.target_patch_faces, &HashMap::new())?;
+        let find_vertex = |point| vertices.find(point);
 
         let mut stretch_edges = self
             .stretch_faces
@@ -331,15 +325,12 @@ impl BodyStretchRewrite<'_> {
                 .collect::<Vec<_>>();
 
             for row in full {
-                let [mut va, mut vb] = graph.edge_vertices(row.edge)?;
-                let mut pa = graph.vertex_coord(va)?;
-                let mut pb = graph.vertex_coord(vb)?;
-                if dot(pa, self.axis) > dot(pb, self.axis) {
-                    std::mem::swap(&mut va, &mut vb);
-                    std::mem::swap(&mut pa, &mut pb);
-                }
-                let nv = find_vertex(add(pb, self.delta_total))?;
-                let edge = graph.make_edge_like(row.edge, va, nv)?;
+                let edge = graph.extend_positive_edge(
+                    row.edge,
+                    self.axis,
+                    self.delta_total,
+                    &find_vertex,
+                )?;
                 new_stretch_edges += 1;
                 insert_stretch_edge(&mut stretch_edges, pair.0, edge)?;
                 insert_stretch_edge(&mut stretch_edges, pair.1, edge)?;
@@ -446,6 +437,8 @@ pub fn expand_periodic_body_positive(
     let BodyResizeContext {
         mut graph,
         shell,
+        tolerance,
+        source,
         shell_faces,
         axis,
         pitch,
@@ -548,6 +541,9 @@ pub fn expand_periodic_body_positive(
         target_shell_faces.extend(faces.iter().copied());
     }
     graph.set_shell_faces(shell, &target_shell_faces)?;
+    let target = graph.read_closed_solid(body.solid_id, tolerance)?;
+    let boundary_proof =
+        crate::periodic_chains::resize_proof::prove_body_resize(&source, &target, body, new_sites)?;
 
     let added_entities = graph.added_entities();
 
@@ -560,6 +556,7 @@ pub fn expand_periodic_body_positive(
         rebuilt_stretch_faces: body.stretch_face_ids.len(),
         new_stretch_edges,
         added_entities,
+        boundary_proof,
     })
 }
 
@@ -594,6 +591,8 @@ pub fn shrink_periodic_body_positive(
     let BodyResizeContext {
         mut graph,
         shell,
+        tolerance,
+        source,
         shell_faces,
         axis,
         pitch,
@@ -669,6 +668,9 @@ pub fn shrink_periodic_body_positive(
         }
     }
     graph.set_shell_faces(shell, &target_shell_faces)?;
+    let target = graph.read_closed_solid(body.solid_id, tolerance)?;
+    let boundary_proof =
+        crate::periodic_chains::resize_proof::prove_body_resize(&source, &target, body, new_sites)?;
 
     let added_entities = graph.added_entities();
 
@@ -681,5 +683,6 @@ pub fn shrink_periodic_body_positive(
         rebuilt_stretch_faces: body.stretch_face_ids.len(),
         new_stretch_edges,
         added_entities,
+        boundary_proof,
     })
 }

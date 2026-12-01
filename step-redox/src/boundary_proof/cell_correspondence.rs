@@ -376,7 +376,7 @@ fn chain_endpoints(chain: &BoundaryChainKey) -> Result<Option<[PointKey; 2]>, ()
         BoundaryChainKey::Circular { endpoints_mm, .. }
         | BoundaryChainKey::CylinderSection { endpoints_mm, .. }
         | BoundaryChainKey::CylinderIntersection { endpoints_mm, .. } => *endpoints_mm,
-        BoundaryChainKey::Spline { curve, .. } => Some(curve.ends().ok_or(())?),
+        BoundaryChainKey::Spline { curve, .. } => Some(curve.ends()),
     })
 }
 

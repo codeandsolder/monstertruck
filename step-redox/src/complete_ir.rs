@@ -27,7 +27,6 @@ use crate::planar_features::{
 use crate::solid_revolutions::SolidSurfaceSignature;
 use anyhow::{Context, Result, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
-use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -761,7 +760,7 @@ pub fn recover_complete_ir_with_kernel_bytes<
         let units = &source_units[source.data_section];
         let proof = if export {
             SourceRecovery::from_units(source.id, entities, index, kernel, units).or_else(|| {
-                let space = StepModelSpace::new(units.scale_mm(source.id).ok()?)?;
+                let space = units.model_space(source.id).ok()?;
                 SourceRecovery::reconcile_strip_senses(
                     source.id,
                     entities,
@@ -1668,19 +1667,24 @@ fn recover_boundary_feature_composites_for_section(
         }
     }
     let units = SourceLengthUnits::new(entities, initial_index);
-    let mut keyed_targets = BTreeMap::<(u64, crate::shape_identity::ShapeKey), Vec<_>>::new();
+    let mut keyed_targets =
+        BTreeMap::<(u64, Option<u64>, crate::shape_identity::ShapeKey), Vec<_>>::new();
     for face_group in by_face_count.into_values() {
         if let [solid_id] = face_group.as_slice() {
             representative_targets.insert(*solid_id);
             continue;
         }
         for solid_id in face_group {
-            if let Ok(scale) = units.scale_mm(solid_id)
+            if let Ok(space) = units.model_space(solid_id)
                 && let Some(identity) =
                     crate::shape_identity::solid_identity(solid_id, entities, initial_index)
             {
                 keyed_targets
-                    .entry((scale.to_bits(), identity.key.clone()))
+                    .entry((
+                        space.scale().to_bits(),
+                        space.plane_angle_scale_rad().map(f64::to_bits),
+                        identity.key.clone(),
+                    ))
                     .or_default()
                     .push(identity);
             } else {
@@ -1831,22 +1835,20 @@ fn instantiate_boundary_feature_fragment(
     ) else {
         return Ok(None);
     };
-    let (Ok(source_scale), Ok(target_scale)) = (
-        units.scale_mm(source_identity.root),
-        units.scale_mm(target_identity.root),
+    let (Ok(source_space), Ok(target_space)) = (
+        units.model_space(source_identity.root),
+        units.model_space(target_identity.root),
     ) else {
         return Ok(None);
     };
-    if source_scale.to_bits() != target_scale.to_bits() {
+    if source_space != target_space {
         return Ok(None);
     }
-    let Some(translation) = StepModelSpace::new(source_scale).and_then(|space| {
-        space.position(relative_quarter_translation(
-            source_identity.center,
-            target_identity.center,
-            quarter,
-        ))
-    }) else {
+    let Some(translation) = source_space.position(relative_quarter_translation(
+        source_identity.center,
+        target_identity.center,
+        quarter,
+    )) else {
         return Ok(None);
     };
     let mut model = fragment.model.clone();
@@ -5180,6 +5182,36 @@ END-ISO-10303-21;
             assert!(kernel.summarize(&original).is_single_solid(), "{label}");
 
             let step = kernel.to_step(&original)?;
+            let mut recharted =
+                monstertruck_io::step::load::ParsedStepSource::parse(step.as_bytes())?.exchange;
+            let entities = &mut recharted.data[0].entities;
+            let recovered = crate::surface_recovery::recover_v_extrusion_surfaces(entities);
+            if recovered.surfaces_recovered > 0 {
+                let candidates = crate::solid_extrusions::detect_solid_extrusions(entities);
+                let [candidate] = candidates.as_slice() else {
+                    bail!("{label}: expected one recovered literal native sweep body");
+                };
+                let fragment = crate::cad_recovery::recover_solid_extrusion_fragment(candidate)?;
+                let result = kernel.evaluate(&fragment.model, fragment.root)?;
+                let rebuilt = monstertruck_io::step::load::ParsedStepSource::parse(
+                    kernel.to_step(&result)?.as_bytes(),
+                )?
+                .exchange;
+                let id = *crate::brep::manifold_solid_ids(&rebuilt.data[0].entities)
+                    .first()
+                    .context("rebuilt solid")?;
+                let comparison = crate::boundary_proof::compare_analytic_boundaries(
+                    candidate.solid_id,
+                    entities,
+                    id,
+                    &rebuilt.data[0].entities,
+                );
+                assert!(
+                    comparison.equivalent,
+                    "{label}: native sweep replay mismatch: {:?} {:?}",
+                    comparison.first.reason, comparison.second.reason
+                );
+            }
             let document = kernel.resolve_source_exchange(
                 monstertruck_io::step::load::ParsedStepSource::parse(step.as_bytes())?.exchange,
             )?;

@@ -777,8 +777,8 @@ impl Table {
                 return None;
             }
         };
-        match Surface::try_from(&step_surface) {
-            Ok(surface) => Some(space.geometry(surface)),
+        match step_surface.to_surface(space) {
+            Ok(surface) => Some(surface),
             Err(e) => {
                 sink.lost(Cat::Face, Why::SurfaceRefused, id, Some(e.to_string()));
                 None

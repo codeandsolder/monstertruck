@@ -1,0 +1,361 @@
+//! Continuous proposal geometry. These groups are discovery hypotheses;
+//! only the bounded source-surface and topology proof authorizes a repeat.
+use super::{FaceGeom, MIN_FAMILY_INSTANCES, MIN_LATTICE_FAMILY_VOTES, Row, noncartesian_frame};
+use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
+use crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
+use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES as TOL;
+use std::collections::{BTreeMap, HashMap};
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct FaceClass {
+    surface: &'static str,
+    edges: usize,
+    bounds: usize,
+    forward: bool,
+}
+
+impl From<&FaceGeom> for FaceClass {
+    fn from(face: &FaceGeom) -> Self {
+        Self {
+            surface: face.surface_type,
+            edges: face.edges.len(),
+            bounds: face.bounds,
+            forward: face.same_sense,
+        }
+    }
+}
+
+/// A symmetric continuous neighborhood test, not a vertex-identity map.
+/// Unlike sorting rounded local coordinates it tolerates permutations of
+/// nearly equal points, and never drops a face on a quantization boundary.
+fn local_shape_agrees(a: &FaceGeom, b: &FaceGeom, tolerance: f64) -> bool {
+    if distance(a.support_axis, b.support_axis) > TOL.solid_direction {
+        return false;
+    }
+    let within = |a: &[[f64; 3]], b: &[[f64; 3]]| {
+        a.iter()
+            .all(|&point| b.iter().any(|&other| distance(point, other) <= tolerance))
+    };
+    within(&a.local_points, &b.local_points) && within(&b.local_points, &a.local_points)
+}
+
+/// Deterministic complete-link groups: closeness is not transitive, so
+/// never let a chain of individually near observations bridge two distant
+/// shapes or transverse rows. Multiple discovery scales are tried by the
+/// caller; no choice here can authorize an edit.
+fn bounded_groups<T>(
+    observations: impl IntoIterator<Item = T>,
+    compatible: impl Fn(&T, &T) -> bool,
+) -> Vec<Vec<T>> {
+    let mut groups = Vec::<Vec<T>>::new();
+    for observation in observations {
+        if let Some(group) = groups
+            .iter_mut()
+            .find(|group| group.iter().all(|other| compatible(&observation, other)))
+        {
+            group.push(observation);
+        } else {
+            groups.push(vec![observation]);
+        }
+    }
+    groups
+}
+
+pub(super) fn intrinsic_groups<'a>(
+    faces: impl Iterator<Item = &'a FaceGeom>,
+    tolerance: f64,
+) -> Vec<Vec<u64>> {
+    let mut classes = BTreeMap::<FaceClass, Vec<&FaceGeom>>::new();
+    for face in faces {
+        classes.entry(face.into()).or_default().push(face);
+    }
+    let mut groups = Vec::new();
+    for mut faces in classes.into_values() {
+        faces.sort_unstable_by_key(|face| face.id);
+        groups.extend(
+            bounded_groups(faces, |a, b| local_shape_agrees(a, b, tolerance))
+                .into_iter()
+                .filter(|group| group.len() >= MIN_FAMILY_INSTANCES)
+                .map(|group| group.into_iter().map(|face| face.id).collect::<Vec<_>>()),
+        );
+    }
+    groups.sort_unstable();
+    groups
+}
+
+/// A translated bounding box center commutes with the translation in
+/// every frame. Project just these centers for axis voting; only the
+/// selected lattice needs a fully reprojected boundary extent.
+pub(super) fn translation_rows(
+    geoms: &HashMap<u64, FaceGeom>,
+    groups: &[Vec<u64>],
+    frame: [[f64; 3]; 3],
+    tolerance: f64,
+) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for group in groups {
+        let mut points = group
+            .iter()
+            .map(|&id| (id, frame.map(|axis| dot(geoms[&id].center, axis))))
+            .collect::<Vec<_>>();
+        points.sort_unstable_by(|a, b| {
+            a.1[1]
+                .total_cmp(&b.1[1])
+                .then_with(|| a.1[2].total_cmp(&b.1[2]))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        for family in bounded_groups(points, |a, b| {
+            (a.1[1] - b.1[1]).hypot(a.1[2] - b.1[2]) <= tolerance
+        }) {
+            if family.len() < MIN_FAMILY_INSTANCES {
+                continue;
+            }
+            let mut row = family
+                .into_iter()
+                .map(|(id, center)| (center[0], id))
+                .collect::<Row>();
+            row.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            rows.push(row);
+        }
+    }
+    rows.sort_unstable_by_key(|row| row[0].1);
+    rows
+}
+
+#[derive(Clone, Copy)]
+struct Displacement {
+    delta: [f64; 3],
+    length: f64,
+    axis: [f64; 3],
+}
+
+fn canonical_axis(mut axis: [f64; 3]) -> [f64; 3] {
+    if axis
+        .iter()
+        .find(|v| v.abs() > TOL.solid_direction)
+        .is_some_and(|&v| v < 0.)
+    {
+        axis = mul(axis, -1.);
+    }
+    axis
+}
+
+struct AxisVotes {
+    seed: [f64; 3],
+    sum: [f64; 3],
+    count: usize,
+}
+
+// IEEE total order index, preserving every representable coordinate.
+const fn ordered_coordinate(value: f64) -> u64 {
+    let bits = value.to_bits();
+    if value.is_sign_negative() {
+        !bits
+    } else {
+        bits ^ (1 << 63)
+    }
+}
+
+fn collect_displacements(
+    geoms: &HashMap<u64, FaceGeom>,
+    groups: &[Vec<u64>],
+    tolerance: f64,
+) -> Vec<Displacement> {
+    let mut observations = Vec::new();
+    for family in groups {
+        for (i, &first) in family.iter().enumerate() {
+            for second in &family[i + 1..] {
+                let delta = sub(geoms[second].center, geoms[&first].center);
+                let length = norm(delta);
+                if let Some(axis) = normalize(delta, tolerance) {
+                    observations.push(Displacement {
+                        delta,
+                        length,
+                        axis: canonical_axis(axis),
+                    });
+                }
+            }
+        }
+    }
+    observations.sort_unstable_by(|a, b| {
+        b.length
+            .total_cmp(&a.length)
+            .then_with(|| a.axis.map(f64::to_bits).cmp(&b.axis.map(f64::to_bits)))
+    });
+    observations
+}
+
+/// Vote with measured displacement vectors, not quantized angles. Process
+/// longest observations first, since their directions have the smallest
+/// angular uncertainty. A sorted coordinate range only prunes candidates;
+/// the actual test is the transverse error of the original displacement.
+/// Both signs are searched to avoid any hemisphere-boundary discontinuity.
+pub(super) fn proposed_axes(
+    geoms: &HashMap<u64, FaceGeom>,
+    groups: &[Vec<u64>],
+    tolerance: f64,
+) -> Vec<[f64; 3]> {
+    let mut votes = Vec::<AxisVotes>::new();
+    let mut index = BTreeMap::<u64, Vec<usize>>::new();
+    for observation in collect_displacements(geoms, groups, tolerance) {
+        let radius = (2. * tolerance / observation.length).min(2.);
+        let best = [observation.axis[0], -observation.axis[0]]
+            .into_iter()
+            .flat_map(|x| {
+                index.range(ordered_coordinate(x - radius)..=ordered_coordinate(x + radius))
+            })
+            .flat_map(|(_, indices)| indices.iter().copied())
+            .filter_map(|i| {
+                let error = norm(cross(votes[i].seed, observation.delta));
+                (error <= tolerance).then_some((i, error))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        if let Some((i, _)) = best {
+            let vote = &mut votes[i];
+            let sign = if dot(vote.seed, observation.delta) < 0. {
+                -1.
+            } else {
+                1.
+            };
+            vote.sum = add(vote.sum, mul(observation.delta, sign));
+            vote.count += 1;
+        } else {
+            let i = votes.len();
+            index
+                .entry(ordered_coordinate(observation.axis[0]))
+                .or_default()
+                .push(i);
+            votes.push(AxisVotes {
+                seed: observation.axis,
+                sum: mul(observation.axis, observation.length),
+                count: 1,
+            });
+        }
+    }
+    let mut axes = Vec::new();
+    for vote in votes {
+        if vote.count < MIN_LATTICE_FAMILY_VOTES * (MIN_FAMILY_INSTANCES - 1) {
+            continue;
+        }
+        let fitted = normalize(vote.sum, 0.).map(canonical_axis);
+        for axis in std::iter::once(vote.seed).chain(fitted) {
+            if noncartesian_frame(axis).is_some()
+                && !axes
+                    .iter()
+                    .any(|&other| norm(cross(axis, other)) <= TOL.solid_direction)
+            {
+                axes.push(axis);
+            }
+        }
+    }
+    axes
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct GapClass {
+    surface: &'static str,
+    edges: usize,
+}
+
+type Census = BTreeMap<GapClass, Vec<(f64, u64)>>;
+
+fn census(geoms: &HashMap<u64, FaceGeom>, ids: &[u64], axis: usize) -> Census {
+    let mut out = Census::new();
+    for id in ids {
+        let face = &geoms[id];
+        out.entry(GapClass {
+            surface: face.surface_type,
+            edges: face.edges.len(),
+        })
+        .or_default()
+        .push((face.span[axis], *id));
+    }
+    for row in out.values_mut() {
+        row.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    }
+    out
+}
+
+fn same_census(a: &Census, b: &Census, tolerance: f64) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|((ak, av), (bk, bv))| {
+            ak == bk
+                && av.len() == bv.len()
+                && av
+                    .iter()
+                    .zip(bv)
+                    .all(|(a, b)| (a.0 - b.0).abs() <= tolerance)
+        })
+}
+
+/// Pick the most-supported continuous gap census, then select matching
+/// members from every gap. Geometry near the translated source position
+/// wins over unrelated same-span faces. The complete bounded proof still
+/// checks the selected patch, including its shared site seams.
+pub(super) fn gap_membership(
+    geoms: &HashMap<u64, FaceGeom>,
+    candidates: &[Vec<u64>],
+    axis: usize,
+    pitch: f64,
+    tolerance: f64,
+) -> Vec<Vec<u64>> {
+    let censuses = candidates
+        .iter()
+        .map(|ids| census(geoms, ids, axis))
+        .collect::<Vec<_>>();
+    let Some((reference_index, reference)) = censuses.iter().enumerate().max_by_key(|(i, a)| {
+        let votes = censuses
+            .iter()
+            .filter(|b| same_census(a, b, tolerance))
+            .count();
+        let exact = censuses
+            .iter()
+            .filter(|b| same_census(a, b, NUMERICAL_GEOMETRY_TOL_MM))
+            .count();
+        (votes, exact, std::cmp::Reverse(*i))
+    }) else {
+        return Vec::new();
+    };
+    censuses
+        .iter()
+        .enumerate()
+        .map(|(i, target)| {
+            let Some(steps) = crate::numeric::exact_usize_to_f64(i)
+                .zip(crate::numeric::exact_usize_to_f64(reference_index))
+                .map(|(a, b)| a - b)
+            else {
+                return Vec::new();
+            };
+            let mut shift = [0.; 3];
+            shift[axis] = steps * pitch;
+            let mut selected = Vec::new();
+            for (class, source) in reference {
+                let Some(row) = target.get(class) else {
+                    continue;
+                };
+                let mut used = vec![false; row.len()];
+                for &(span, id) in source {
+                    let expected = add(geoms[&id].center, shift);
+                    let candidate = row
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, (other_span, _))| {
+                            !used[*j] && (span - other_span).abs() <= tolerance
+                        })
+                        .min_by(|(_, a), (_, b)| {
+                            distance(expected, geoms[&a.1].center)
+                                .total_cmp(&distance(expected, geoms[&b.1].center))
+                                .then_with(|| (span - a.0).abs().total_cmp(&(span - b.0).abs()))
+                                .then_with(|| a.1.cmp(&b.1))
+                        });
+                    if let Some((j, (_, id))) = candidate {
+                        used[j] = true;
+                        selected.push(*id);
+                    }
+                }
+            }
+            selected.sort_unstable();
+            selected
+        })
+        .collect()
+}

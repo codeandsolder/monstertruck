@@ -4,6 +4,7 @@ use crate::step_graph::{
     ReferenceGraph, build_index, entity_id, entity_ref_value, rewrite_entity_refs, simple_record,
 };
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter};
 
@@ -56,17 +57,25 @@ pub struct GeometricInternStats {
 /// tolerant importers may still retrim an `EDGE_CURVE` differently when its
 /// underlying line is replaced by the same locus with a very remote parameter
 /// origin.
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
 pub fn intern_geometric_supports(entities: &mut Vec<EntityInstance>) -> GeometricInternStats {
+    let index = build_index(entities);
+    let units = SourceLengthUnits::new(entities, &index);
+    let Some(space) = units.maximum_scale_mm().and_then(StepModelSpace::new) else {
+        return GeometricInternStats::default();
+    };
+    intern_geometric_supports_in_space(entities, &index, space)
+}
+
+fn intern_geometric_supports_in_space(
+    entities: &mut Vec<EntityInstance>,
+    index: &HashMap<u64, usize>,
+    space: StepModelSpace,
+) -> GeometricInternStats {
     let mut stats = GeometricInternStats::default();
     if entities.is_empty() {
         return stats;
     }
 
-    let index = build_index(entities);
     let references = ReferenceGraph::new(entities);
     let inbound = references.inbound();
 
@@ -103,13 +112,13 @@ pub fn intern_geometric_supports(entities: &mut Vec<EntityInstance>) -> Geometri
             continue;
         }
 
-        let Some(key) = support_key(id, entities, &index) else {
+        let Some(key) = support_key(id, entities, index, space) else {
             continue;
         };
         if let Some(&canonical) = seen.get(&key) {
             if canonical != id {
                 if record.name == "LINE"
-                    && !line_alias_is_safe(id, canonical, entities, &index, inbound)
+                    && !line_alias_is_safe(id, canonical, entities, index, inbound, space)
                 {
                     continue;
                 }
@@ -180,6 +189,7 @@ fn support_key(
     id: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    space: StepModelSpace,
 ) -> Option<SupportKey> {
     let record = simple_record(&entities[*index.get(&id)?])?;
     match record.name.as_str() {
@@ -187,14 +197,14 @@ fn support_key(
             let axis = nth_ref(&record.parameter, 1)?;
             let (origin, z, _x) = axis3(axis, entities, index)?;
             let n = unit(z)?;
-            let d = dot(n, origin);
+            let d = dot(n, space.position(origin)?);
             Some(SupportKey::Plane {
                 normal: [q(n[0], DIR_TOL), q(n[1], DIR_TOL), q(n[2], DIR_TOL)],
                 offset: q(d, POS_TOL_MM),
             })
         }
         "LINE" => {
-            let (p, d, _magnitude) = line_geometry(id, entities, index)?;
+            let (p, d, _magnitude) = line_geometry(id, entities, index, space)?;
             // Closest point on the infinite line to the global origin.
             let c = sub(p, mul(d, dot(d, p)));
             Some(SupportKey::Line {
@@ -208,9 +218,10 @@ fn support_key(
         }
         "CYLINDRICAL_SURFACE" => {
             let axis = nth_ref(&record.parameter, 1)?;
-            let radius = nth_number(&record.parameter, 2)?;
+            let radius = space.length(nth_number(&record.parameter, 2)?)?;
             let (origin, z, _x) = axis3(axis, entities, index)?;
             let d = unit(z)?;
+            let origin = space.position(origin)?;
             let c = sub(origin, mul(d, dot(d, origin)));
             Some(SupportKey::Cylinder {
                 direction: [q(d[0], DIR_TOL), q(d[1], DIR_TOL), q(d[2], DIR_TOL)],
@@ -232,14 +243,15 @@ fn line_alias_is_safe(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
     inbound: &HashMap<u64, Vec<u64>>,
+    space: StepModelSpace,
 ) -> bool {
     let Some((duplicate_origin, _duplicate_direction, duplicate_magnitude)) =
-        line_geometry(duplicate, entities, index)
+        line_geometry(duplicate, entities, index, space)
     else {
         return false;
     };
     let Some((canonical_origin, canonical_direction, canonical_magnitude)) =
-        line_geometry(canonical, entities, index)
+        line_geometry(canonical, entities, index, space)
     else {
         return false;
     };
@@ -272,7 +284,9 @@ fn line_alias_is_safe(
             let Some(vertex_id) = params.get(vertex_param).and_then(entity_ref_value) else {
                 return false;
             };
-            let Some(point) = vertex_point(vertex_id, entities, index) else {
+            let Some(point) =
+                vertex_point(vertex_id, entities, index).and_then(|point| space.position(point))
+            else {
                 return false;
             };
             if point_line_distance(point, canonical_origin, canonical_direction) > POS_TOL_MM {
@@ -297,6 +311,7 @@ fn line_geometry(
     id: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    space: StepModelSpace,
 ) -> Option<([f64; 3], [f64; 3], f64)> {
     let record = simple_record(&entities[*index.get(&id)?])?;
     if record.name != "LINE" {
@@ -304,14 +319,14 @@ fn line_geometry(
     }
     let point_id = nth_ref(&record.parameter, 1)?;
     let vector_id = nth_ref(&record.parameter, 2)?;
-    let origin = cartesian_point(point_id, entities, index)?;
+    let origin = space.position(cartesian_point(point_id, entities, index)?)?;
     let vector = simple_record(&entities[*index.get(&vector_id)?])?;
     if vector.name != "VECTOR" {
         return None;
     }
     let direction_id = nth_ref(&vector.parameter, 1)?;
     let direction = unit(direction(direction_id, entities, index)?)?;
-    let magnitude = nth_number(&vector.parameter, 2)?;
+    let magnitude = space.length(nth_number(&vector.parameter, 2)?)?;
     magnitude
         .is_finite()
         .then_some((origin, direction, magnitude))
@@ -488,7 +503,9 @@ mod tests {
     #[test]
     fn merges_collinear_lines_when_parameter_origin_stays_local_to_edge() {
         let mut entities = two_collinear_lines(0.5, 0.01);
-        let stats = intern_geometric_supports(&mut entities);
+        let index = build_index(&entities);
+        let stats =
+            intern_geometric_supports_in_space(&mut entities, &index, StepModelSpace::AUTHORED);
         assert_eq!(stats.lines_merged, 1);
         assert!(!build_index(&entities).contains_key(&8));
     }
@@ -496,9 +513,48 @@ mod tests {
     #[test]
     fn rejects_collinear_line_alias_with_distant_parameter_origin() {
         let mut entities = two_collinear_lines(0.7, 0.01);
-        let stats = intern_geometric_supports(&mut entities);
+        let index = build_index(&entities);
+        let stats =
+            intern_geometric_supports_in_space(&mut entities, &index, StepModelSpace::AUTHORED);
         assert_eq!(stats.lines_merged, 0);
         assert!(build_index(&entities).contains_key(&8));
+    }
+
+    #[test]
+    fn metric_alias_tolerance_scales_with_authored_length_units() -> anyhow::Result<()> {
+        let mut entities = two_collinear_lines(0.2, 0.01);
+        let index = build_index(&entities);
+        for id in [2, 14, 15] {
+            let record = crate::step_graph::simple_record_mut(&mut entities[index[&id]])
+                .ok_or_else(|| anyhow::anyhow!("missing point"))?;
+            let Parameter::List(params) = &mut record.parameter else {
+                anyhow::bail!("point parameters");
+            };
+            let Parameter::List(coords) = &mut params[1] else {
+                anyhow::bail!("point coordinates");
+            };
+            coords[1] = Parameter::Real(2e-6);
+        }
+        let space = StepModelSpace::new(10.).ok_or_else(|| anyhow::anyhow!("invalid scale"))?;
+        assert_eq!(
+            intern_geometric_supports_in_space(
+                &mut entities.clone(),
+                &index,
+                StepModelSpace::AUTHORED
+            )
+            .lines_merged,
+            1
+        );
+        assert_eq!(
+            intern_geometric_supports_in_space(&mut entities, &index, space).lines_merged,
+            0
+        );
+        // Unknown context is not silently interpreted as millimetres.
+        assert_eq!(
+            intern_geometric_supports(&mut two_collinear_lines(0.2, 0.01)).lines_merged,
+            0
+        );
+        Ok(())
     }
 
     #[test]
@@ -517,7 +573,9 @@ mod tests {
         };
         coords[1] = Parameter::Real(2.0e-5);
 
-        let stats = intern_geometric_supports(&mut entities);
+        let index = build_index(&entities);
+        let stats =
+            intern_geometric_supports_in_space(&mut entities, &index, StepModelSpace::AUTHORED);
         assert_eq!(stats.lines_merged, 0);
         assert!(build_index(&entities).contains_key(&8));
         Ok(())

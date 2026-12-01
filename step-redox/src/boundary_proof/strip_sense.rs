@@ -134,7 +134,7 @@ mod tests {
     ) -> Option<ReconciledStripBoundary> {
         let units = monstertruck_io::step::load::units::SourceLengthUnits::new(entities, index);
         let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, solid_id);
-        let space = StepModelSpace::new(units.scale_mm(solid_id).ok()?)?;
+        let space = units.model_space(solid_id).ok()?;
         reconcile_strip_face_senses(solid_id, entities, index, tolerance, space)
     }
 
@@ -182,7 +182,7 @@ mod tests {
         let entities = &exchange.data[0].entities;
         let index = build_index(entities);
         let units = monstertruck_io::step::load::units::SourceLengthUnits::new(entities, &index);
-        let space = StepModelSpace::new(units.scale_mm(4138)?).context("physical length scale")?;
+        let space = units.model_space(4138)?;
         assert_eq!(space.scale(), 10.0);
         let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, 4138);
         let repaired = reconcile_strip_face_senses(4138, entities, &index, tolerance, space)
