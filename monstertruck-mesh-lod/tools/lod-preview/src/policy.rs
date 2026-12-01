@@ -55,15 +55,25 @@ impl TargetSize {
     }
 }
 
+/// Independent topology constraints for a numeric simplification target.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct TopologyOptions {
+    /// Preserve geometric boundary vertices.
+    pub lock_border: bool,
+    /// Permit attribute seam collapse subject to the backend error metric.
+    pub permissive: bool,
+    /// Permit removing disconnected components.
+    pub prune: bool,
+}
+
 /// One requested numeric reduction tier. Targets refer to the original mesh.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Target {
     pub size: TargetSize,
     pub error: f32,
     pub absolute: bool,
-    pub lock_border: bool,
-    pub permissive: bool,
-    pub prune: bool,
+    #[serde(flatten)]
+    pub topology: TopologyOptions,
 }
 
 /// Generation settings for a mesh definition, shared by every occurrence.
@@ -109,9 +119,11 @@ impl Policy {
                 size: TargetSize::Fraction(fraction),
                 error,
                 absolute: false,
-                lock_border: false,
-                permissive: relaxed,
-                prune: relaxed,
+                topology: TopologyOptions {
+                    lock_border: false,
+                    permissive: relaxed,
+                    prune: relaxed,
+                },
             })
             .collect();
         Self {
@@ -172,9 +184,9 @@ impl Policy {
             let mut options = SimplifyOptions::EMPTY;
             for (enabled, flag) in [
                 (target.absolute, SimplifyOptions::ERROR_ABSOLUTE),
-                (target.lock_border, SimplifyOptions::LOCK_BORDER),
-                (target.permissive, SimplifyOptions::PERMISSIVE),
-                (target.prune, SimplifyOptions::PRUNE),
+                (target.topology.lock_border, SimplifyOptions::LOCK_BORDER),
+                (target.topology.permissive, SimplifyOptions::PERMISSIVE),
+                (target.topology.prune, SimplifyOptions::PRUNE),
             ] {
                 if enabled {
                     options |= flag;

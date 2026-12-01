@@ -11,7 +11,7 @@ use web_time::Instant;
 mod wasm;
 
 mod policy;
-pub use policy::{BakeConfig, Policy, Target, TargetSize};
+pub use policy::{BakeConfig, Policy, Target, TargetSize, TopologyOptions};
 
 const SCHEMA: &str = "monstertruck-lod-asset-v1";
 const WEIGHTS: [f32; 13] = [
@@ -401,7 +401,7 @@ impl LodSession {
             .unwrap_or(0);
         BakeConfig {
             default: Policy::preset(self.asset.policy == "vessel", max_triangles),
-            overrides: Default::default(),
+            overrides: std::collections::BTreeMap::new(),
         }
     }
 
