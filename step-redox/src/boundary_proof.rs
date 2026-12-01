@@ -234,7 +234,9 @@ pub struct AnalyticBoundaryComparison {
 }
 
 /// A proven correspondence between authored face sets on one oriented
-/// analytic carrier. Face partition may differ; individual disconnected
+/// analytic carrier.
+///
+/// Face partition may differ; individual disconnected
 /// components of a shared carrier are not asserted to correspond one-to-one.
 #[derive(Debug, Clone, Serialize)]
 pub struct BoundaryFaceGroup {
