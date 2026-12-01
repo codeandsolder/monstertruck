@@ -703,7 +703,7 @@ struct StripRows {
 }
 
 impl StripRows {
-    const fn native(candidate: native::NativeStripCandidate) -> Self {
+    fn native(candidate: native::NativeStripCandidate) -> Self {
         Self {
             profiles: candidate.profiles,
             swapped: false,
