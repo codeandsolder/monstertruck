@@ -1851,6 +1851,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "monstertruck-lod-preview"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "console_error_panic_hook",
+ "monstertruck-core",
+ "monstertruck-mesh-lod",
+ "monstertruck-meshing",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "web-time",
+]
+
+[[package]]
 name = "monstertruck-mesh"
 version = "0.4.1"
 dependencies = [

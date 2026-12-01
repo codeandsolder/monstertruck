@@ -1,0 +1,791 @@
+//! Shared LOD inspection inputs and immutable tier comparison.
+use anyhow::{Context, Result, ensure};
+use monstertruck_core::cgmath64::{InnerSpace, Matrix, Matrix3, Point3, SquareMatrix, Vector3};
+use monstertruck_mesh_lod::{
+    CompactMesh, IndexLod, PlanarPrepass,
+    backend::{SimplifyOptions, SimplifySettings, Workspace},
+};
+use monstertruck_meshing::analyzers::TriangleSurfaceIndex;
+use serde::{Deserialize, Serialize};
+use std::{cell::OnceCell, num::NonZeroU32};
+use web_time::Instant;
+
+#[cfg(target_arch = "wasm32")]
+mod wasm;
+
+const SCHEMA: &str = "monstertruck-lod-asset-v1";
+const WEIGHTS: [f32; 13] = [
+    0.35, 0.35, 0.35, 0.15, 0.15, 0.12, 0.12, 0.12, 0.08, 0.08, 0.5, 0.02, 0.02,
+];
+
+#[derive(Deserialize, Serialize)]
+struct ExternalLevel {
+    indices: Vec<u32>,
+    error_m: f32,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Mesh {
+    vertices: Vec<[f32; 16]>,
+    indices: Vec<u32>,
+    #[serde(default)]
+    external_levels: Option<Vec<ExternalLevel>>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Instance {
+    mesh: usize,
+    part: usize,
+    reference: usize,
+    submesh: usize,
+    material: String,
+    transform: [[f32; 4]; 4],
+}
+
+#[derive(Deserialize, Serialize)]
+struct Asset {
+    schema: String,
+    name: String,
+    units: String,
+    policy: String,
+    external_backend: Option<String>,
+    meshes: Vec<Mesh>,
+    instances: Vec<Instance>,
+}
+
+fn validate_indices(indices: &[u32], count: usize) -> Result<()> {
+    ensure!(
+        !indices.is_empty() && indices.len().is_multiple_of(3),
+        "expected nonempty triangles"
+    );
+    ensure!(
+        indices.iter().all(|&id| (id as usize) < count),
+        "invalid mesh index"
+    );
+    Ok(())
+}
+
+impl Mesh {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.vertices.iter().flatten().all(|v| v.is_finite()),
+            "nonfinite vertex attributes"
+        );
+        validate_indices(&self.indices, self.vertices.len())?;
+        let mut previous_count = self.indices.len();
+        let mut previous_error = 0.0;
+        for level in self.external_levels.iter().flatten() {
+            validate_indices(&level.indices, self.vertices.len())?;
+            ensure!(
+                level.indices.len() < previous_count
+                    && level.error_m.is_finite()
+                    && level.error_m >= previous_error,
+                "invalid external LOD sequence"
+            );
+            previous_count = level.indices.len();
+            previous_error = level.error_m;
+        }
+        Ok(())
+    }
+
+    fn bake(&self, vessel: bool, planar: PlanarPrepass) -> Result<Vec<IndexLod>> {
+        // Match KSP's alpha-tested and small-mesh exclusions.
+        if self.indices.len() < if vessel { 6 } else { 96 }
+            || self
+                .indices
+                .iter()
+                .any(|&id| self.vertices[id as usize][13] > 0.0)
+        {
+            return Ok(Vec::new());
+        }
+        let mesh = CompactMesh::<13>::new(&self.vertices, &self.indices, |v| {
+            let (position, attributes) = v.split_at(3);
+            (
+                std::array::from_fn(|i| position[i]),
+                std::array::from_fn(|i| attributes[i]),
+            )
+        })?;
+        Ok(mesh.index_lods(
+            &WEIGHTS,
+            None,
+            planar,
+            settings(self.indices.len(), vessel),
+            &mut Workspace::default(),
+        )?)
+    }
+}
+
+fn settings(index_count: usize, vessel: bool) -> Vec<SimplifySettings> {
+    let mut targets = vec![(2, 0.0025), (4, 0.0125), (8, 0.045)];
+    if vessel {
+        let mut divisor = 16_usize;
+        let mut error = 0.09_f32;
+        loop {
+            targets.push((divisor, error));
+            if index_count / divisor <= 3 {
+                break;
+            }
+            divisor = divisor.saturating_mul(2);
+            error = (error * 2.0).min(2.0);
+        }
+    }
+    targets
+        .into_iter()
+        .map(|(divisor, target_error)| SimplifySettings {
+            target_index_count: (index_count / divisor / 3 * 3).max(3),
+            target_error,
+            options: if vessel && divisor >= 16 {
+                SimplifyOptions::PERMISSIVE | SimplifyOptions::PRUNE
+            } else {
+                SimplifyOptions::EMPTY
+            },
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+struct Placement {
+    linear: Matrix3,
+    normal: Matrix3,
+    translation: Vector3,
+    scale: f64,
+}
+
+impl Placement {
+    fn new(instance: &Instance) -> Result<Self> {
+        let [a, b, c, t] = instance.transform.map(|column| column.map(f64::from));
+        ensure!(
+            instance.transform.iter().flatten().all(|v| v.is_finite())
+                && a[3] == 0.0
+                && b[3] == 0.0
+                && c[3] == 0.0
+                && (t[3] - 1.0).abs() <= f64::EPSILON,
+            "invalid affine instance matrix"
+        );
+        let vector = |column: [f64; 4]| Vector3::new(column[0], column[1], column[2]);
+        let linear = Matrix3::from_cols(vector(a), vector(b), vector(c));
+        ensure!(
+            linear.determinant() > 0.0,
+            "instance must retain positive winding parity"
+        );
+        let normal = linear
+            .invert()
+            .context("singular instance transform")?
+            .transpose();
+        // Gershgorin bound on A^T A: exact for orthogonal columns, safe for shear.
+        let gram = linear.transpose() * linear;
+        let scale = (0..3)
+            .map(|i| (0..3).map(|j| gram[i][j].abs()).sum::<f64>())
+            .fold(0.0, f64::max)
+            .sqrt();
+        ensure!(scale.is_finite() && scale > 0.0, "invalid instance scale");
+        Ok(Self {
+            linear,
+            normal,
+            translation: vector(t),
+            scale,
+        })
+    }
+    fn point(self, vertex: &[f32; 16]) -> Point3 {
+        let p = self.linear
+            * Vector3::new(
+                f64::from(vertex[0]),
+                f64::from(vertex[1]),
+                f64::from(vertex[2]),
+            )
+            + self.translation;
+        Point3::new(p.x, p.y, p.z)
+    }
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct Frame {
+    center_m: [f64; 3],
+    span_m: f64,
+}
+
+impl Frame {
+    fn centered(self, point: Point3) -> Point3 {
+        Point3::new(
+            point.x - self.center_m[0],
+            point.y - self.center_m[1],
+            point.z - self.center_m[2],
+        )
+    }
+
+    fn new(asset: &Asset, placements: &[Placement]) -> Result<Self> {
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for (instance, placement) in asset.instances.iter().zip(placements) {
+            let mesh = &asset.meshes[instance.mesh];
+            for &id in &mesh.indices {
+                let p = placement.point(&mesh.vertices[id as usize]);
+                for i in 0..3 {
+                    min[i] = min[i].min(p[i]);
+                    max[i] = max[i].max(p[i]);
+                }
+            }
+        }
+        let span_m = (0..3).map(|i| max[i] - min[i]).fold(0.0, f64::max);
+        ensure!(
+            span_m.is_finite() && span_m > 0.0,
+            "asset has no finite extent"
+        );
+        Ok(Self {
+            center_m: std::array::from_fn(|i| min[i].midpoint(max[i])),
+            span_m,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Tier {
+    pub triangles: usize,
+    pub error_m: f32,
+}
+
+#[derive(Serialize)]
+struct InstanceInfo<'a> {
+    id: u32,
+    part: usize,
+    reference: usize,
+    submesh: usize,
+    mesh: usize,
+    material: &'a str,
+    scale: f64,
+    source_triangles: usize,
+    current: Vec<Tier>,
+    external: Vec<Tier>,
+}
+
+struct Baked {
+    current: Vec<IndexLod>,
+    external: Vec<IndexLod>,
+}
+
+fn tiers(levels: &[IndexLod]) -> Vec<Tier> {
+    levels
+        .iter()
+        .map(|l| Tier {
+            triangles: l.indices.len() / 3,
+            error_m: l.error,
+        })
+        .collect()
+}
+
+/// A fixed projected-error cut, optionally forced to an explicit tier ordinal.
+#[derive(Clone, Copy, Debug)]
+pub struct Cut {
+    pub extent_px: f64,
+    pub budget_px: f64,
+    pub ordinal: Option<usize>,
+}
+impl Cut {
+    fn valid(self) -> bool {
+        self.extent_px.is_finite()
+            && self.extent_px > 0.0
+            && self.budget_px.is_finite()
+            && self.budget_px >= 0.0
+    }
+}
+
+/// Retained asset definitions and baked tiers. Display transforms do not
+/// affect simplification, and repeated instances share each baked mesh.
+pub struct LodSession {
+    asset: Asset,
+    placements: Vec<Placement>,
+    frame: Frame,
+    baked: Vec<Baked>,
+    source_surface: OnceCell<Option<TriangleSurfaceIndex>>,
+    planar: bool,
+    bake_ms: f64,
+}
+
+#[derive(Serialize)]
+struct Summary<'a> {
+    name: &'a str,
+    policy: &'a str,
+    external_backend: &'a str,
+    frame: Frame,
+    unique_meshes: usize,
+    planar: bool,
+    bake_ms: f64,
+    instances: Vec<InstanceInfo<'a>>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub struct SelectedTier {
+    pub id: u32,
+    pub tier: usize,
+    pub triangles: usize,
+    pub error_px: f64,
+}
+
+#[derive(Serialize)]
+pub struct LodStageInfo {
+    pub triangles: usize,
+    pub degenerate_triangles: usize,
+    pub selected: Vec<SelectedTier>,
+    pub max_error_px: f64,
+    pub sampled_rms_m: Option<f64>,
+    pub sampled_max_m: Option<f64>,
+    pub elapsed_ms: f64,
+}
+
+pub struct LodStage {
+    pub info: LodStageInfo,
+    pub vertices: Vec<f32>,
+    pub groups: Vec<u32>,
+    measurement: Vec<[Point3; 3]>,
+}
+
+impl LodSession {
+    /// Open a local render-mesh bundle, preserving original attributes.
+    /// # Errors
+    /// Malformed schema, topology, transforms or unsupported policy.
+    pub fn open(bytes: &[u8]) -> Result<Self> {
+        let asset: Asset = serde_json::from_slice(bytes)?;
+        Self::from_asset(asset)
+    }
+
+    fn from_asset(asset: Asset) -> Result<Self> {
+        ensure!(
+            asset.schema == SCHEMA
+                && asset.units == "m"
+                && matches!(asset.policy.as_str(), "vessel" | "static"),
+            "unsupported LOD asset schema, units or policy"
+        );
+        for mesh in &asset.meshes {
+            mesh.validate()?;
+            ensure!(
+                mesh.external_levels.is_some() == asset.external_backend.is_some(),
+                "external tiers and backend provenance must agree"
+            );
+        }
+        ensure!(
+            u32::try_from(asset.instances.len()).is_ok(),
+            "too many instances"
+        );
+        let placements = asset
+            .instances
+            .iter()
+            .map(|instance| {
+                ensure!(instance.mesh < asset.meshes.len(), "invalid instance mesh");
+                Placement::new(instance)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let frame = Frame::new(&asset, &placements)?;
+        Ok(Self {
+            asset,
+            placements,
+            frame,
+            baked: Vec::new(),
+            source_surface: OnceCell::new(),
+            planar: false,
+            bake_ms: 0.0,
+        })
+    }
+
+    /// Build all tiers once. An optional exact planar prepass is experimental
+    /// for vessels; KSP normally enables it only for static geometry.
+    /// # Errors
+    /// Invalid simplification inputs or backend failure.
+    pub fn bake(&mut self, planar: bool) -> Result<()> {
+        if self.baked.len() == self.asset.meshes.len() && self.planar == planar {
+            return Ok(());
+        }
+        let start = Instant::now();
+        let vessel = self.asset.policy == "vessel";
+        let mode = if planar {
+            PlanarPrepass::Exact
+        } else {
+            PlanarPrepass::Skip
+        };
+        let baked = self
+            .asset
+            .meshes
+            .iter()
+            .map(|mesh| {
+                let current = mesh.bake(vessel, mode)?;
+                let external = mesh.external_levels.as_ref().map_or_else(
+                    || mesh.bake(vessel, PlanarPrepass::Skip),
+                    |levels| {
+                        Ok(levels
+                            .iter()
+                            .map(|l| IndexLod {
+                                indices: l.indices.clone(),
+                                error: l.error_m,
+                            })
+                            .collect())
+                    },
+                )?;
+                Ok(Baked { current, external })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.baked = baked;
+        self.planar = planar;
+        self.bake_ms = start.elapsed().as_secs_f64() * 1000.0;
+        Ok(())
+    }
+
+    /// Serialize the compact instance/tier catalogue after baking.
+    /// # Errors
+    /// Reports invalid instance identity or serialization failure.
+    pub fn summary(&self) -> Result<String> {
+        ensure!(
+            self.baked.len() == self.asset.meshes.len(),
+            "bake the LOD catalogue first"
+        );
+        let instances = self
+            .asset
+            .instances
+            .iter()
+            .zip(&self.placements)
+            .enumerate()
+            .map(|(i, (instance, placement))| {
+                let mesh = &self.asset.meshes[instance.mesh];
+                let baked = &self.baked[instance.mesh];
+                Ok(InstanceInfo {
+                    id: u32::try_from(i + 1)?,
+                    part: instance.part,
+                    reference: instance.reference,
+                    submesh: instance.submesh,
+                    mesh: instance.mesh,
+                    material: &instance.material,
+                    scale: placement.scale,
+                    source_triangles: mesh.indices.len() / 3,
+                    current: tiers(&baked.current),
+                    external: tiers(&baked.external),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(serde_json::to_string(&Summary {
+            name: &self.asset.name,
+            policy: &self.asset.policy,
+            external_backend: self
+                .asset
+                .external_backend
+                .as_deref()
+                .unwrap_or("meshoptimizer-rs 0.2.20 · no planar prepass"),
+            frame: self.frame,
+            unique_meshes: self.asset.meshes.len(),
+            planar: self.planar,
+            bake_ms: self.bake_ms,
+            instances,
+        })?)
+    }
+
+    /// Build a deterministic orthographic error-budget cut of one tier family.
+    /// # Errors
+    /// Invalid panel, scale, budget or geometry.
+    pub fn stage(&self, panel: u32, cut: Cut, samples: Option<NonZeroU32>) -> Result<LodStage> {
+        ensure!(
+            panel <= 2 && cut.valid(),
+            "invalid LOD comparison parameters"
+        );
+        ensure!(
+            self.baked.len() == self.asset.meshes.len(),
+            "bake the LOD catalogue first"
+        );
+        let start = Instant::now();
+        let mut stage = self.geometry(panel, cut, samples.is_some() && panel != 0)?;
+        if panel != 0
+            && let Some(samples) = samples
+        {
+            let source = self.source_surface.get_or_init(|| self.source_index());
+            if let (Some(a), Some(b)) = (
+                source.as_ref(),
+                TriangleSurfaceIndex::new(std::mem::take(&mut stage.measurement)),
+            ) && let (Some(ab), Some(ba)) = (
+                a.sampled_distance_to(&b, samples),
+                b.sampled_distance_to(a, samples),
+            ) {
+                stage.info.sampled_rms_m = Some(ab.rms.hypot(ba.rms) / 2.0_f64.sqrt());
+                stage.info.sampled_max_m = Some(ab.maximum.max(ba.maximum));
+            }
+        }
+        stage.info.elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        Ok(stage)
+    }
+
+    fn source_index(&self) -> Option<TriangleSurfaceIndex> {
+        TriangleSurfaceIndex::new(self.asset.instances.iter().zip(&self.placements).flat_map(
+            |(instance, placement)| {
+                let mesh = &self.asset.meshes[instance.mesh];
+                mesh.indices.as_chunks::<3>().0.iter().map(|triangle| {
+                    triangle.map(|index| {
+                        self.frame
+                            .centered(placement.point(&mesh.vertices[index as usize]))
+                    })
+                })
+            },
+        ))
+    }
+
+    fn geometry(&self, panel: u32, cut: Cut, measure: bool) -> Result<LodStage> {
+        let mut stage = LodStage {
+            info: LodStageInfo {
+                triangles: 0,
+                degenerate_triangles: 0,
+                selected: Vec::new(),
+                max_error_px: 0.0,
+                sampled_rms_m: None,
+                sampled_max_m: None,
+                elapsed_ms: 0.0,
+            },
+            vertices: Vec::new(),
+            groups: Vec::new(),
+            measurement: Vec::new(),
+        };
+        let pixel_scale = cut.extent_px / self.frame.span_m;
+        ensure!(pixel_scale.is_finite(), "projected scale overflow");
+        for (i, (instance, placement)) in self
+            .asset
+            .instances
+            .iter()
+            .zip(&self.placements)
+            .enumerate()
+        {
+            let mesh = &self.asset.meshes[instance.mesh];
+            let baked = &self.baked[instance.mesh];
+            let levels = match panel {
+                1 => &baked.current[..],
+                2 => &baked.external[..],
+                _ => &[],
+            };
+            let scale = placement.scale * pixel_scale;
+            ensure!(scale.is_finite(), "projected instance scale overflow");
+            let (tier, indices, error) = select(&mesh.indices, levels, scale, cut);
+            ensure!(error.is_finite(), "projected error overflow");
+            let id = u32::try_from(i + 1)?;
+            stage.info.selected.push(SelectedTier {
+                id,
+                tier,
+                triangles: indices.len() / 3,
+                error_px: error,
+            });
+            stage.info.max_error_px = stage.info.max_error_px.max(error);
+            for triangle in indices.as_chunks::<3>().0 {
+                stage.append(mesh, *placement, self.frame, *triangle, id, measure);
+            }
+        }
+        stage.info.triangles = stage.groups.len();
+        Ok(stage)
+    }
+}
+
+fn select<'a>(
+    source: &'a [u32],
+    levels: &'a [IndexLod],
+    scale: f64,
+    cut: Cut,
+) -> (usize, &'a [u32], f64) {
+    if let Some(ordinal) = cut.ordinal {
+        let tier = ordinal.min(levels.len());
+        return tier
+            .checked_sub(1)
+            .and_then(|index| levels.get(index))
+            .map_or((0, source, 0.0), |level| {
+                (
+                    tier,
+                    level.indices.as_slice(),
+                    f64::from(level.error) * scale,
+                )
+            });
+    }
+    let mut selected = (0, source, 0.0);
+    for (i, level) in levels.iter().enumerate() {
+        let error = f64::from(level.error) * scale;
+        if error > cut.budget_px {
+            break;
+        }
+        selected = (i + 1, level.indices.as_slice(), error);
+    }
+    selected
+}
+
+impl LodStage {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "Rendering narrows normalized finite positions and unit normals to f32."
+    )]
+    fn append(
+        &mut self,
+        mesh: &Mesh,
+        placement: Placement,
+        frame: Frame,
+        indices: [u32; 3],
+        id: u32,
+        measure: bool,
+    ) {
+        let points = indices.map(|i| placement.point(&mesh.vertices[i as usize]));
+        let cross = (points[1] - points[0]).cross(points[2] - points[0]);
+        let length = cross.magnitude();
+        if length == 0.0 || !length.is_finite() {
+            self.info.degenerate_triangles += 1;
+            return;
+        }
+        if measure {
+            self.measurement
+                .push(points.map(|point| frame.centered(point)));
+        }
+        for (index, p) in indices.into_iter().zip(points) {
+            let v = &mesh.vertices[index as usize];
+            let normal =
+                placement.normal * Vector3::new(f64::from(v[3]), f64::from(v[4]), f64::from(v[5]));
+            let norm = normal.magnitude();
+            let normal = if norm > 0.0 && norm.is_finite() {
+                normal / norm
+            } else {
+                cross / length
+            };
+            self.vertices
+                .extend((0..3).map(|i| ((p[i] - frame.center_m[i]) / frame.span_m) as f32));
+            self.vertices
+                .extend([normal.x as f32, normal.y as f32, normal.z as f32]);
+        }
+        self.groups.push(id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const TRANSFORM: [[f32; 4]; 4] = [
+        [1., 0., 0., 0.],
+        [0., 1., 0., 0.],
+        [0., 0., 1., 0.],
+        [0., 0., 0., 1.],
+    ];
+
+    fn panel() -> Asset {
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        for y in 0..=8_u16 {
+            for x in 0..=8_u16 {
+                let (u, v) = (f32::from(x) / 8., f32::from(y) / 8.);
+                vertices.push([u, v, 0., 0., 0., 1., u, v, 1., 1., 1., 0., 0., 0., 0., 0.]);
+            }
+        }
+        for y in 0..8 {
+            for x in 0..8 {
+                let a = y * 9 + x;
+                indices.extend([a, a + 1, a + 10, a, a + 10, a + 9]);
+            }
+        }
+        let mut second = TRANSFORM;
+        second[3][0] = 2.;
+        Asset {
+            schema: SCHEMA.to_owned(),
+            name: "Affine panel".to_owned(),
+            units: "m".to_owned(),
+            policy: "static".to_owned(),
+            external_backend: None,
+            meshes: vec![Mesh {
+                vertices,
+                indices,
+                external_levels: None,
+            }],
+            instances: [TRANSFORM, second]
+                .into_iter()
+                .enumerate()
+                .map(|(part, transform)| Instance {
+                    mesh: 0,
+                    part,
+                    reference: 0,
+                    submesh: 0,
+                    material: "Panel".to_owned(),
+                    transform,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn exact_panel_reduction_preserves_shared_instances() -> Result<()> {
+        let mut session = LodSession::open(&serde_json::to_vec(&panel())?)?;
+        session.bake(true)?;
+        let cut = Cut {
+            extent_px: 512.,
+            budget_px: 0.,
+            ordinal: None,
+        };
+        let source = session.stage(0, cut, None)?;
+        let current = session.stage(1, cut, NonZeroU32::new(1024))?;
+        let external = session.stage(2, cut, None)?;
+        assert_eq!(source.info.triangles, 256);
+        assert!(current.info.triangles < source.info.triangles);
+        assert_eq!(current.info.selected.len(), 2);
+        assert!(
+            current
+                .info
+                .selected
+                .iter()
+                .all(|l| l.tier > 0 && l.error_px == 0.)
+        );
+        assert!(current.info.sampled_max_m.context("sampled deviation")? < 1e-9);
+        assert!(external.info.triangles <= source.info.triangles);
+        assert!(current.groups.contains(&1) && current.groups.contains(&2));
+        let ordinal = Cut {
+            ordinal: Some(0),
+            ..cut
+        };
+        assert_eq!(session.stage(1, ordinal, None)?.vertices, source.vertices);
+        let catalogue: serde_json::Value = serde_json::from_str(&session.summary()?)?;
+        assert_eq!(catalogue["unique_meshes"], 1);
+        assert_eq!(
+            catalogue["instances"][0]["current"],
+            catalogue["instances"][1]["current"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn imported_reference_levels_and_scale_are_used() -> Result<()> {
+        let mut asset = panel();
+        asset.external_backend = Some("historical test baseline".to_owned());
+        asset.meshes[0].external_levels = Some(vec![ExternalLevel {
+            indices: vec![0, 8, 80, 0, 80, 72],
+            error_m: 0.01,
+        }]);
+        asset.instances[1].transform[0][0] = 2.;
+        let mut session = LodSession::open(&serde_json::to_vec(&asset)?)?;
+        session.bake(false)?;
+        let cut = Cut {
+            extent_px: session.frame.span_m * 100.,
+            budget_px: 1.5,
+            ordinal: None,
+        };
+        let stage = session.stage(2, cut, None)?;
+        assert_eq!(stage.info.selected[0].tier, 1);
+        assert_eq!(stage.info.selected[1].tier, 0);
+        let forced = session.stage(
+            2,
+            Cut {
+                ordinal: Some(1),
+                ..cut
+            },
+            None,
+        )?;
+        assert_eq!(forced.info.triangles, 4);
+        let summary: serde_json::Value = serde_json::from_str(&session.summary()?)?;
+        assert_eq!(
+            summary["external_backend"],
+            json!("historical test baseline")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_bad_indices_and_mixed_reference_provenance() -> Result<()> {
+        let mut asset = panel();
+        asset.meshes[0].indices[0] = u32::MAX;
+        assert!(LodSession::open(&serde_json::to_vec(&asset)?).is_err());
+        let mut asset = panel();
+        asset.external_backend = Some("missing".to_owned());
+        assert!(LodSession::open(&serde_json::to_vec(&asset)?).is_err());
+        Ok(())
+    }
+}

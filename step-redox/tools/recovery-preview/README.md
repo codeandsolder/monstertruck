@@ -94,3 +94,59 @@ The full authored reference graph includes multiple DATA sections. Files without
 importable manifold solids can still be inspected as a reference graph.
 An unrecovered or partial result is displayed as such, never replaced with
 original geometry. Browser rendering requires WebGPU.
+
+## KSP LOD Lab
+
+The **KSP LOD** tab (`lod.html`) imports local `*.lod.json` bundles. Its
+independent compute module lives in
+`monstertruck-mesh-lod/tools/lod-preview`. Both tabs use the same Yarugc
+viewport, camera, wireframe and selection controller.
+
+- Source geometry, Monstertruck index LODs, and historical external LODs
+  retain the same source vertices, thirteen KSP simplification attributes,
+  immutable mesh identities, and affine placement transforms. No welding
+  across mesh/material boundaries. Repeated placements share baked levels.
+- The equal-budget mode uses a fixed orthographic projected extent and the
+  simplifier's reported error, scaled by a conservative affine norm. It is
+  not a full perspective camera/visibility/hysteresis simulation. Ordinal
+  mode directly steps each mesh's generated tiers, clamping shorter chains
+  at their coarsest level.
+- The current path calls `CompactMesh::index_lods` with KSP's vessel targets
+  and alpha-tested exclusion policy. Certified exact planar reduction can
+  be enabled explicitly; it is experimental for vessels, and appropriate
+  for static geometry. The public demo is entirely procedural. Its
+  meshoptimizer-only baseline uses the same pinned backend without that
+  prepass; imported KSP bundles instead retain the real external
+  `meshoptimizer-rs 0.2.19` tiers from the former application path.
+- Optional area-stratified bidirectional surface sampling is in metres,
+  independent of display normalization. Sample maxima are not certified
+  Hausdorff bounds. The inspector currently displays geometry and normal
+  shading, not original textures or alpha-test rasterization, and compares
+  whole-mesh index tiers, not cluster DAG cuts.
+
+Export a stock craft with the private KSP-native command:
+
+```sh
+ksp-native --export-lod-preview "$KSP_ROOT" "$CRAFT_FILE" "$OUTPUT.lod.json"
+```
+
+Open the file in the LOD tab. The schema
+`monstertruck-lod-asset-v1` has metre-space source meshes (`vertices` as
+16 floats: position XYZ, normal XYZ, primary UV, RGB, secondary UV,
+alpha cutoff, local XZ; `indices` as triangle indices), optional per-mesh
+`external_levels` (original-source indices and `error_m`), and instance
+records (mesh index, part/reference/submesh IDs, material, column-major
+affine transform). Imported external levels must carry consistent
+`external_backend` provenance. Stock game assets and derived bundles stay
+on the local host, never in the published site.
+
+Build output must be absent or empty. The build records the two clean
+source revisions in `build.json` and includes both project license texts.
+
+Drop a STEP model or KSP LOD bundle anywhere in either tab, including on an
+already loaded viewport. The full-page overlay distinguishes file drops from
+camera gestures. Both file pickers accept either format, and the extension
+selects the appropriate inspector. Cross-tab routing uses a single-use
+same-origin IndexedDB handoff; the target consumes and deletes the file record.
+No network upload is involved. Unsupported extensions and multiple simultaneous
+files are rejected without replacing the active model.

@@ -11,8 +11,9 @@
 <body>
 <header class="top">
   <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M4 13 18 5l14 8v14l-14 8-14-8zM4 13l14 8 14-8M18 21v14M11 9l14 8v14"/></svg><div><strong>MONSTERTRUCK</strong><span>RECOVERY LAB</span></div></div>
+  <nav class="lab-tabs" aria-label="Inspection mode"><a href="./" aria-current="page">STEP recovery</a><a href="lod.html">KSP LOD</a></nav>
   <div class="file"><span id="filename">No STEP loaded</span><small id="filemeta">Local geometry inspection</small></div>
-  <div class="top-actions"><select id="sample" aria-label="Open example model" disabled><option value="">Examples…</option></select><button class="primary" id="open">Open STEP <span>↗</span></button><input id="file" type="file" accept=".step,.stp,.p21" hidden></div>
+  <div class="top-actions"><select id="sample" aria-label="Open example model" disabled><option value="">Examples…</option></select><button class="primary" id="open">Open STEP <span>↗</span></button><input id="file" type="file" accept=".step,.stp,.p21,.json,.lod" hidden></div>
 </header>
 <div class="workspace">
   <aside class="sidebar">
@@ -42,17 +43,13 @@
       </div>
       <div class="tools"><button id="assemblyAxes" hidden aria-pressed="false" title="Orient the centered comparison in assembly root axes">Assembly axes</button><button id="wire" aria-pressed="false">Wireframe</button><button id="fit">Fit</button><button id="clear" title="Clear selection">Clear selection</button></div>
     </div>
-    <div class="pane-heads grid-panes" id="paneHeads">
-      <div data-panel="0"><i class="swatch source"></i><div><strong>Original tessellation</strong><small>STEP B-rep → triangles</small></div><span class="status" id="status0">Idle</span></div>
-      <div data-panel="1"><i class="swatch native"></i><div><strong>Native recovery</strong><small id="nativeMode">STEP B-rep → constructive CAD</small></div><span class="status" id="status1">Idle</span></div>
-      <div data-panel="2"><i class="swatch mesh"></i><div><strong>Mesh recovery</strong><small>Triangles → analytic surfaces</small></div><span class="status" id="status2">Idle</span></div>
-    </div>
+    <div class="pane-heads grid-panes" id="paneHeads"></div>
     <div class="viewport" id="viewport">
       <canvas id="canvas" aria-label="Synchronized 3D geometry comparison"></canvas>
       <div id="paneOverlay" class="grid-panes pane-overlay" aria-hidden="true"><div data-panel="0"></div><div data-panel="1"></div><div data-panel="2"></div></div>
-      <div id="welcome" class="welcome"><div class="welcome-icon">◇</div><h1>See what the geometry becomes.</h1><p>Drop a STEP model to compare its original tessellation with two independent recovery paths.</p><button class="primary" id="welcomeOpen">Open a model</button><button id="welcomeSample">Explore an example</button></div>
+      <div id="welcome" class="welcome"><div class="welcome-icon">◇</div><h1>See what the geometry becomes.</h1><p>Drop a STEP model anywhere to compare its original tessellation with two independent recovery paths.</p><button class="primary" id="welcomeOpen">Open a model</button><button id="welcomeSample">Explore an example</button></div>
       <div id="viewportError" class="viewport-error" hidden></div>
-      <div class="viewport-hint"><span>Drag to orbit · Shift-drag to pan · Scroll to zoom · Click to select</span><span id="scale"></span></div>
+      <div class="viewport-hint"><span>Drop files anywhere · Drag to orbit · Scroll to zoom · Click to select</span><span id="scale"></span></div>
     </div>
     <div id="stats" class="stats grid-panes">
       <div data-panel="0"></div><div data-panel="1"></div><div data-panel="2"></div>

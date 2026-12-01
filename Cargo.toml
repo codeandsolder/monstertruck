@@ -17,6 +17,7 @@ members = [
     "monstertruck-gpu",
     "monstertruck-mesh",
     "monstertruck-mesh-lod",
+    "monstertruck-mesh-lod/tools/lod-preview",
     "monstertruck-planar",
     "monstertruck-render",
     "monstertruck-solid",
