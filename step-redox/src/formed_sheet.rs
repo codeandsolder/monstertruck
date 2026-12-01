@@ -6,8 +6,10 @@ use crate::math3::{
 use crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
 use crate::reduced_brep::ReducedSolid;
 use crate::step_graph::build_index;
-use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
-use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+#[cfg(test)]
+use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -22,6 +24,7 @@ pub use reference_skin::{
     SheetReferenceSurface,
 };
 
+#[cfg(test)]
 const GEOM_TOL_MM: f64 = NATIVE_STEP_RECOVERY_MM;
 const DIR_TOL: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.formed_sheet_direction;
 const MIN_COAXIAL_PAIRS: usize = 3;
@@ -127,49 +130,26 @@ struct PlanePairCandidate {
 #[must_use = "The computed detect formed sheet evidence collection is returned and must be retained or inspected."]
 pub fn detect_formed_sheet_evidence(entities: &[EntityInstance]) -> Vec<FormedSheetEvidence> {
     let index = build_index(entities);
-    detect_formed_sheet_evidence_with_index(entities, &index)
-}
-
-pub(crate) fn detect_formed_sheet_evidence_with_index(
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Vec<FormedSheetEvidence> {
-    detect_formed_sheet_evidence_with_min_pairs(
+    detect_formed_sheet_evidence_with_units(
         entities,
-        index,
-        MIN_COAXIAL_PAIRS,
-        MIN_PARALLEL_PLANE_PAIRS,
-        &crate::brep::manifold_solid_ids(entities),
+        &index,
+        &SourceLengthUnits::new(entities, &index),
     )
 }
 
-/// Analyze formed-sheet candidates with caller-selected evidence thresholds.
-///
-/// This keeps the public high-confidence diagnostic policy separate from
-/// constructive recovery, whose own grammar may legitimately prove a body from
-/// a single bend pair plus independent topology/trim evidence.
-#[must_use = "The detected formed-sheet evidence is returned for feature recovery, not stored."]
-pub(crate) fn detect_formed_sheet_evidence_with_min_pairs(
+pub(crate) fn detect_formed_sheet_evidence_with_units(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
-    min_coaxial_pairs: usize,
-    min_parallel_plane_pairs: usize,
-    solid_ids: &[u64],
+    units: &SourceLengthUnits,
 ) -> Vec<FormedSheetEvidence> {
-    if min_coaxial_pairs == 0 || min_parallel_plane_pairs == 0 {
-        return Vec::new();
-    }
-    let tolerances =
-        crate::source_accuracy::source_tolerance_by_representation_item(entities, index);
-    let mut out = solid_ids
-        .iter()
-        .filter_map(|&id| {
-            let tolerance = tolerances.get(&id).copied().unwrap_or(GEOM_TOL_MM);
-            let solid =
-                ReducedSolid::from_step(id, entities, index, StepModelSpace::AUTHORED, tolerance)?;
-            detect_from_reduced(&solid, min_coaxial_pairs, min_parallel_plane_pairs)
-        })
-        .collect::<Vec<_>>();
+    let mut out = crate::reduced_brep::physical_step_solids(
+        entities,
+        index,
+        units,
+        &crate::brep::manifold_solid_ids(entities),
+    )
+    .filter_map(|solid| detect_from_reduced(&solid, MIN_COAXIAL_PAIRS, MIN_PARALLEL_PLANE_PAIRS))
+    .collect::<Vec<_>>();
     out.sort_by(|a, b| {
         b.paired_cylinder_face_ratio
             .total_cmp(&a.paired_cylinder_face_ratio)

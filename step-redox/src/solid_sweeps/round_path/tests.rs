@@ -119,7 +119,7 @@ fn triangular_spine_with_independent_radii_roundtrips() -> anyhow::Result<()> {
     assert!(recovered.closed);
     assert_eq!(recovered.segments.len(), 6);
     let rebuilt = recover_round_sweep_fragment(&recovered)?;
-    let proof = SourceRecovery::new(*id, entities, &index, &kernel)
+    let proof = SourceRecovery::from_physical(*id, entities, &index, &kernel)
         .ok_or_else(|| anyhow::anyhow!("source certificate unavailable"))?;
     let candidate = kernel.evaluate(&rebuilt.model, rebuilt.root)?;
     let candidate_step = kernel.to_step(&candidate)?;

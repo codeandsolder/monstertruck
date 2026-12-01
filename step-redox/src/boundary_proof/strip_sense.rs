@@ -6,8 +6,8 @@
 //! correction. Nothing in the authored geometry or topology may be edited.
 
 use super::{
-    AnalyticBoundaryDiagnostic, BoundaryProofContext, analytic_boundary_diagnostic, brep,
-    oriented_support_key, spline_strip, strict_closed_shell_faces,
+    AnalyticBoundaryDiagnostic, BoundaryProofContext, analytic_boundary_diagnostic_at_accuracy,
+    brep, oriented_support_key, spline_strip, strict_closed_shell_faces,
 };
 use monstertruck_io::step::load::StepModelSpace;
 use serde::{Deserialize, Serialize};
@@ -38,12 +38,12 @@ pub fn reconcile_strip_face_senses(
     solid_id: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    tolerance_mm: f64,
+    space: StepModelSpace,
 ) -> Option<ReconciledStripBoundary> {
     let faces = strict_closed_shell_faces(solid_id, entities, index).ok()?;
     let mut repairs = Vec::new();
-    let tolerance_mm =
-        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index);
-    let mut cells = BoundaryProofContext::new(tolerance_mm, StepModelSpace::AUTHORED);
+    let mut cells = BoundaryProofContext::new(tolerance_mm, space);
     for face_id in faces {
         if oriented_support_key(face_id, entities, index, &mut cells).is_some() {
             continue;
@@ -61,7 +61,7 @@ pub fn reconcile_strip_face_senses(
             entities,
             index,
             tolerance_mm,
-            StepModelSpace::AUTHORED,
+            space,
         ) {
             return None;
         }
@@ -104,7 +104,8 @@ pub fn reconcile_strip_face_senses(
         }
         .clone_into(sense);
     }
-    let diagnostic = analytic_boundary_diagnostic(solid_id, &reconciled, index);
+    let diagnostic =
+        analytic_boundary_diagnostic_at_accuracy(solid_id, &reconciled, index, tolerance_mm, space);
     diagnostic.supported.then_some(ReconciledStripBoundary {
         #[cfg(any(test, feature = "cad-kernel-monstertruck"))]
         entities: reconciled,
@@ -116,6 +117,7 @@ pub fn reconcile_strip_face_senses(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boundary_proof::analytic_boundary_diagnostic;
     use crate::step_graph::{build_index, simple_record_mut};
     use anyhow::{Context, Result};
     use monstertruck_io::step::load::ParsedStepSource;
@@ -125,17 +127,28 @@ mod tests {
     const CONSISTENT: &[u8] =
         include_bytes!("../../validation/fixtures/native_relief_box_0b5fc9e7.step");
 
+    fn reconcile_physical(
+        solid_id: u64,
+        entities: &[EntityInstance],
+        index: &HashMap<u64, usize>,
+    ) -> Option<ReconciledStripBoundary> {
+        let units = monstertruck_io::step::load::units::SourceLengthUnits::new(entities, index);
+        let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, solid_id);
+        let space = StepModelSpace::new(units.scale_mm(solid_id).ok()?)?;
+        reconcile_strip_face_senses(solid_id, entities, index, tolerance, space)
+    }
+
     #[test]
     fn strip_sense_reconciliation_only_changes_the_proven_flags() -> Result<()> {
         let source = ParsedStepSource::parse(HOUSING)?.exchange;
         let entities = &source.data[0].entities;
         let index = build_index(entities);
         assert!(!analytic_boundary_diagnostic(4138, entities, &index).supported);
-        let reconciled = reconcile_strip_face_senses(4138, entities, &index)
-            .context("complete opposite trim proof")?;
+        let reconciled =
+            reconcile_physical(4138, entities, &index).context("complete opposite trim proof")?;
         assert!(reconciled.diagnostic.supported);
         assert_eq!(reconciled.repairs.len(), 10);
-        assert!(reconcile_strip_face_senses(4138, &reconciled.entities, &index).is_none());
+        assert!(reconcile_physical(4138, &reconciled.entities, &index).is_none());
         let mut restored = source.clone();
         restored.data[0].entities = reconciled.entities;
         for repair in reconciled.repairs {
@@ -157,7 +170,46 @@ mod tests {
         );
         let consistent = ParsedStepSource::parse(CONSISTENT)?.exchange;
         let entities = &consistent.data[0].entities;
-        assert!(reconcile_strip_face_senses(1202, entities, &build_index(entities)).is_none());
+        assert!(reconcile_physical(1202, entities, &build_index(entities)).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn strip_sense_reconciliation_respects_physical_space_and_original_budget() -> Result<()> {
+        let source = std::str::from_utf8(HOUSING)?
+            .replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT(.CENTI.,.METRE.)");
+        let exchange = ParsedStepSource::parse(source.as_bytes())?.exchange;
+        let entities = &exchange.data[0].entities;
+        let index = build_index(entities);
+        let units = monstertruck_io::step::load::units::SourceLengthUnits::new(entities, &index);
+        let space = StepModelSpace::new(units.scale_mm(4138)?).context("physical length scale")?;
+        assert_eq!(space.scale(), 10.0);
+        let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, 4138);
+        let repaired = reconcile_strip_face_senses(4138, entities, &index, tolerance, space)
+            .context("physical opposite trim proof")?;
+        assert_eq!(repaired.repairs.len(), 10);
+        assert_eq!(repaired.diagnostic.model_space(), Some(space));
+        assert_eq!(repaired.diagnostic.recovery_tolerance_mm, tolerance);
+        assert!(super::super::compare_diagnostics(
+            &repaired.diagnostic,
+            &analytic_boundary_diagnostic_at_accuracy(
+                4138,
+                &repaired.entities,
+                &index,
+                tolerance,
+                space
+            ),
+        ));
+        assert!(!super::super::compare_diagnostics(
+            &repaired.diagnostic,
+            &analytic_boundary_diagnostic_at_accuracy(
+                4138,
+                &repaired.entities,
+                &index,
+                tolerance,
+                StepModelSpace::AUTHORED
+            ),
+        ));
         Ok(())
     }
 
@@ -181,7 +233,7 @@ mod tests {
             anyhow::bail!("control x-coordinate");
         };
         *x += 0.1;
-        assert!(reconcile_strip_face_senses(4138, &changed, &index).is_none());
+        assert!(reconcile_physical(4138, &changed, &index).is_none());
 
         let mut disconnected = entities.clone();
         // Break a distinct already-supported planar face's ordered loop.
@@ -215,7 +267,7 @@ mod tests {
             anyhow::bail!("coedge sense");
         };
         *sense = if sense == "T" { "F" } else { "T" }.to_owned();
-        assert!(reconcile_strip_face_senses(4138, &disconnected, &index).is_none());
+        assert!(reconcile_physical(4138, &disconnected, &index).is_none());
         Ok(())
     }
 }
