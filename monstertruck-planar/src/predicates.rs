@@ -5,11 +5,15 @@ use robust::{Coord, orient2d};
 
 type Point = Coord<f64>;
 
-pub(super) fn in_bounds(a: Point, b: Point, p: Point) -> bool {
+/// Test the closed axis-aligned bounds of a segment.
+#[must_use = "Use the result when certifying planar geometry"]
+pub fn in_bounds(a: Point, b: Point, p: Point) -> bool {
     p.x >= a.x.min(b.x) && p.x <= a.x.max(b.x) && p.y >= a.y.min(b.y) && p.y <= a.y.max(b.y)
 }
 
-pub(super) fn on_segment(a: Point, b: Point, p: Point) -> bool {
+/// Test exact collinearity and membership in the closed segment.
+#[must_use = "Use the result when certifying planar geometry"]
+pub fn on_segment(a: Point, b: Point, p: Point) -> bool {
     orient2d(a, b, p) == 0.0 && in_bounds(a, b, p)
 }
 
@@ -24,13 +28,17 @@ fn turns(a: Point, b: Point, c: Point, d: Point) -> [f64; 4] {
     ]
 }
 
-pub(super) fn proper_crossing(a: Point, b: Point, c: Point, d: Point) -> bool {
+/// Detect a transverse segment crossing or nonfinite orientation.
+#[must_use = "Use the result when certifying planar geometry"]
+pub fn proper_crossing(a: Point, b: Point, c: Point, d: Point) -> bool {
     let orientation = turns(a, b, c, d);
     orientation.iter().any(|v| !v.is_finite())
         || (opposite(orientation[0], orientation[1]) && opposite(orientation[2], orientation[3]))
 }
 
-pub(super) fn intersects(a: Point, b: Point, c: Point, d: Point) -> bool {
+/// Detect any segment contact, including endpoint and collinear contact.
+#[must_use = "Use the result when certifying planar geometry"]
+pub fn intersects(a: Point, b: Point, c: Point, d: Point) -> bool {
     let orientation = turns(a, b, c, d);
     orientation.iter().any(|v| !v.is_finite())
         || (opposite(orientation[0], orientation[1]) && opposite(orientation[2], orientation[3]))
@@ -42,7 +50,8 @@ pub(super) fn intersects(a: Point, b: Point, c: Point, d: Point) -> bool {
 
 /// Positive-area overlap of two projected triangles. Shared edges or
 /// vertices alone do not overlap. Reject nonfinite arithmetic.
-pub(super) fn triangle_interiors_overlap(a: [Point; 3], b: [Point; 3]) -> bool {
+#[must_use = "Use the result when certifying planar geometry"]
+pub fn triangle_interiors_overlap(a: [Point; 3], b: [Point; 3]) -> bool {
     let sign_a = orient2d(a[0], a[1], a[2]);
     let sign_b = orient2d(b[0], b[1], b[2]);
     if !sign_a.is_finite() || !sign_b.is_finite() {
@@ -66,7 +75,8 @@ pub(super) fn triangle_interiors_overlap(a: [Point; 3], b: [Point; 3]) -> bool {
 /// polygon. Straight-through edges survive; retracing and intersections do
 /// not. The caller supplies the coordinate projection, avoiding a copy of
 /// indexed geometry just to inspect its planar boundary.
-pub(super) fn polygon_sign<T: Copy>(points: &[T], project: impl Fn(T) -> Point) -> Option<bool> {
+#[must_use = "Use the result when certifying planar geometry"]
+pub fn polygon_sign<T: Copy>(points: &[T], project: impl Fn(T) -> Point) -> Option<bool> {
     let count = points.len();
     if count < 3 {
         return None;

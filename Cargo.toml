@@ -16,6 +16,7 @@ members = [
     "monstertruck-modeling",
     "monstertruck-gpu",
     "monstertruck-mesh",
+    "monstertruck-planar",
     "monstertruck-render",
     "monstertruck-solid",
     "monstertruck-topology",
@@ -106,6 +107,7 @@ monstertruck-healing = { version = "0.4.1", path = "monstertruck-healing" }
 # a workspace-inherited dependency cannot have this overridden downstream.
 monstertruck-io = { version = "0.4.1", path = "monstertruck-io", default-features = false }
 monstertruck-mesh = { version = "0.4.1", path = "monstertruck-mesh" }
+monstertruck-planar = { version = "0.4.1", path = "monstertruck-planar" }
 monstertruck-meshing = { version = "0.4.1", path = "monstertruck-meshing" }
 monstertruck-modeling = { version = "0.4.1", path = "monstertruck-modeling" }
 monstertruck-gpu = { version = "0.4.1", path = "monstertruck-gpu" }

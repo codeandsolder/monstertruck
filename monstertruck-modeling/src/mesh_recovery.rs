@@ -86,11 +86,10 @@ mod evidence;
 mod faceted_compression;
 mod interval;
 mod planar_domain;
-mod planar_predicates;
-mod planar_triangulation;
 pub use faceted_compression::{
     FacetedCompression, FacetedCompressionOptions, compress_faceted_shell,
 };
+use monstertruck_planar::{edge_key, trace_oriented_boundary_cycles};
 pub use planar_domain::{PlanarDomainCertificate, certify_projected_planar_domain};
 mod planar_fans;
 pub use planar_fans::{PlanarFanOptions, PlanarFanSimplification, simplify_planar_fan_shell};
@@ -214,14 +213,6 @@ type EdgeKey = [usize; 2];
 type EdgeUse = (usize, bool);
 type EdgeIncidence = HashMap<EdgeKey, Vec<EdgeUse>>;
 type PolygonNeighbors = Vec<Vec<usize>>;
-
-const fn edge_key(a: usize, b: usize) -> (EdgeKey, bool) {
-    if a < b {
-        ([a, b], true)
-    } else {
-        ([b, a], false)
-    }
-}
 
 fn signed_plane_distance(point: Point3, origin: Point3, normal: Vector3) -> f64 {
     (point - origin).dot(normal)
@@ -474,33 +465,6 @@ fn segment_patches(
         patches.push(member_faces);
     }
     (membership, patches)
-}
-
-/// Decompose a one-successor source edge graph into deterministic oriented
-/// cycles. No planar geometry or outer/inner classification is assumed.
-fn trace_oriented_boundary_cycles(mut next: HashMap<usize, usize>) -> Option<Vec<Vec<usize>>> {
-    let mut starts = next.keys().copied().collect::<Vec<_>>();
-    starts.sort_unstable();
-    let mut loops = Vec::new();
-    for start in starts {
-        if !next.contains_key(&start) {
-            continue;
-        }
-        let mut cycle = Vec::new();
-        let mut current = start;
-        loop {
-            cycle.push(current);
-            current = next.remove(&current)?;
-            if current == start {
-                break;
-            }
-        }
-        if cycle.len() < 3 {
-            return None;
-        }
-        loops.push(cycle);
-    }
-    Some(loops)
 }
 
 fn boundary_loops(
