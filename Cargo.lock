@@ -1652,6 +1652,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "meshoptimizer-rs"
+version = "0.2.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66b4c406090c8dc16ed0247482bf6796abd05dbf065520297bb0eed7d779382c"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1857,6 +1866,14 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "monstertruck-mesh-lod"
+version = "0.4.1"
+dependencies = [
+ "meshoptimizer-rs",
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]

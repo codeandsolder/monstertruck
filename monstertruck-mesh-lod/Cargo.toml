@@ -1,0 +1,13 @@
+[package]
+name = "monstertruck-mesh-lod"
+version = "0.4.1"
+edition = "2024"
+description = "Indexed mesh preparation, simplification and cluster LOD for CAD and rendering"
+repository = "https://github.com/codeandsolder/monstertruck"
+license = "Apache-2.0"
+keywords = ["mesh", "lod", "geometry", "graphics"]
+categories = ["graphics", "game-development"]
+
+[dependencies]
+meshoptimizer-rs = { workspace = true }
+rustc-hash = { workspace = true }
