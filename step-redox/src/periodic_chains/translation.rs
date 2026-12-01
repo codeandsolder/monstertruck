@@ -333,38 +333,123 @@ fn axis_origin_residual(
     )
 }
 
-/// Match the entire generating curve and the positive sweep direction.
+/// The geometric carrier is invariant under arbitrary displacement of its
+/// generating profile along the sweep. Project into the plane through the
+/// comparison anchor; do not compare the author's arbitrary V=0 chart.
+fn projected_profile(spline: &BSplineSupport, axis: [f64; 3], anchor: [f64; 3]) -> BSplineSupport {
+    let mut profile = spline.clone();
+    for point in &mut profile.control_points_mm {
+        let local = sub(*point, anchor);
+        *point = sub(local, mul(axis, dot(local, axis)));
+    }
+    profile
+}
+
+/// Symmetric square root of the projected circle's transverse shape
+/// tensor. For unit sweep axis d, projected normal n_t, and cos=|n·d|,
+/// this map is r*(I-dd^T-n_t n_t^T/(1+cos)). Its restriction to the unit
+/// circle in d's plane traces the exact projected ellipse. This avoids
+/// unstable major-axis selection as the ellipse approaches a circle,
+/// and is invariant when the original circle plane is tilted to the
+/// opposite side of the sweep.
+fn projected_circle_map(
+    circle: &crate::brep::CircleSupport,
+    axis: [f64; 3],
+) -> Option<[[f64; 3]; 3]> {
+    let normal = normalize(circle.normal, 0.)?;
+    let alignment = dot(normal, axis);
+    let radius = circle.radius_mm;
+    if alignment.abs() <= TOL.solid_direction || !radius.is_finite() || radius <= 0. {
+        return None;
+    }
+    let transverse = sub(normal, mul(axis, alignment));
+    Some(std::array::from_fn(|i| {
+        let mut unit = [0.; 3];
+        unit[i] = 1.;
+        mul(
+            sub(
+                sub(unit, mul(axis, axis[i])),
+                mul(transverse, transverse[i] / (1. + alignment.abs())),
+            ),
+            radius,
+        )
+    }))
+}
+
+fn projected_circle_residual(
+    a: &crate::brep::CircleSupport,
+    b: &crate::brep::CircleSupport,
+    axes: [[f64; 3]; 2],
+    anchors: [[f64; 3]; 2],
+    direction: f64,
+) -> Option<f64> {
+    let [ax, bx] = axes;
+    let [origin_a, origin_b] = anchors;
+    let center = |p, origin, axis| {
+        let local = sub(p, origin);
+        sub(local, mul(axis, dot(local, axis)))
+    };
+    let center_error = distance(
+        center(a.center_mm, origin_a, ax),
+        center(b.center_mm, origin_b, bx),
+    );
+    let maps = [projected_circle_map(a, ax)?, projected_circle_map(b, bx)?];
+    // Frobenius norm bounds the operator norm of the matrix difference.
+    // The shortest rotation mapping the two unit-axis planes costs at
+    // most |ax-bx| times the maximum singular value of the target map (r).
+    let map_error = maps[0]
+        .into_iter()
+        .zip(maps[1])
+        .map(|(a, b)| distance(a, b))
+        .fold(0.0_f64, f64::hypot);
+    let error = b.radius_mm.mul_add(direction, center_error + map_error);
+    error.is_finite().then_some(error)
+}
+
+/// Match complete transverse generating geometry with the same physical
+/// outward orientation. A reversal of U or V reverses the chart normal;
+/// reversing both preserves it. A common shift of the generating curve
+/// along V, including a different shift at each spline pole, does not
+/// change the carrier at all.
 fn linear_extrusion_residual(
     a: &LinearExtrusionSupport,
     b: &LinearExtrusionSupport,
     anchor: [f64; 3],
     extent: f64,
     delta: [f64; 3],
+    same_sense: bool,
 ) -> Option<f64> {
-    let direction = axis_error(a.vector_mm, b.vector_mm, false)?;
-    let (profile_error, profile_extent) = match (&a.profile, &b.profile) {
-        (CurveSupport::BSpline(a), CurveSupport::BSpline(b)) => (
-            spline_residual(a, b, delta, false)?,
-            a.control_points_mm
-                .iter()
-                .map(|&point| distance(anchor, point))
-                .fold(0., f64::max),
-        ),
+    let ax = normalize(a.vector_mm, 0.)?;
+    let raw_bx = normalize(b.vector_mm, 0.)?;
+    let reverse_axis = dot(ax, raw_bx) < 0.;
+    let bx = if reverse_axis {
+        mul(raw_bx, -1.)
+    } else {
+        raw_bx
+    };
+    let direction = axis_error(ax, bx, false)?;
+    let target_anchor = add(anchor, delta);
+    let profile_error = match (&a.profile, &b.profile) {
+        (CurveSupport::BSpline(a), CurveSupport::BSpline(b)) => {
+            let a = projected_profile(a, ax, anchor);
+            let b = projected_profile(b, bx, target_anchor);
+            spline_residual(&a, &b, [0.; 3], reverse_axis ^ !same_sense)?
+        }
         (CurveSupport::Circle(a), CurveSupport::Circle(b)) => {
-            let normal_error = axis_error(a.normal, b.normal, false)?;
-            // A circular profile's positive angular traversal follows its normal.
-            let error = (2. * a.radius_mm.max(b.radius_mm)).mul_add(
-                normal_error,
-                distance(add(a.center_mm, delta), b.center_mm) + (a.radius_mm - b.radius_mm).abs(),
-            );
-            (error, distance(anchor, a.center_mm) + a.radius_mm)
+            let positive_a = dot(a.normal, ax) > 0.;
+            let positive_b = dot(b.normal, raw_bx) > 0.;
+            if (positive_a == positive_b) != same_sense {
+                return None;
+            }
+            projected_circle_residual(a, b, [ax, bx], [anchor, target_anchor], direction)?
         }
         _ => return None,
     };
-    // Sweep distance is bounded by the trimmed face extent and the
-    // generating curve's distance from the same reference point. The
-    // authored VECTOR magnitude is a parameter scale, not a trim length.
-    let residual = (extent + profile_extent).mul_add(direction, profile_error);
+    // Match the projected profiles at their certified common parameters
+    // and the same physical axial station measured from the anchor. All
+    // bounded face points have |station| <= extent. No authored profile
+    // origin or VECTOR magnitude appears in the carrier-error budget.
+    let residual = extent.mul_add(direction, profile_error);
     residual.is_finite().then_some(residual)
 }
 
@@ -374,11 +459,20 @@ pub(super) fn carrier_residual(
     delta: [f64; 3],
     tolerance: f64,
 ) -> Option<f64> {
-    if a.surface_forward != b.surface_forward {
+    let same_sense = a.surface_forward == b.surface_forward;
+    if !same_sense
+        && !matches!(
+            (&a.surface, &b.surface),
+            (
+                SurfaceSupport::LinearExtrusion(_),
+                SurfaceSupport::LinearExtrusion(_)
+            )
+        )
+    {
         return None;
     }
     let anchor = a.loop_edges().next()?.start_mm;
-    let extent = face_extent(a, anchor);
+    let extent = face_extent(a, anchor).max(face_extent(b, add(anchor, delta)));
     let residual = match (&a.surface, &b.surface) {
         (SurfaceSupport::Plane(a), SurfaceSupport::Plane(b)) => {
             let direction = axis_error(a.normal, b.normal, false)?;
@@ -427,7 +521,7 @@ pub(super) fn carrier_residual(
                 + b.max_residual_mm
         }
         (SurfaceSupport::LinearExtrusion(a), SurfaceSupport::LinearExtrusion(b)) => {
-            linear_extrusion_residual(a, b, anchor, extent, delta)?
+            linear_extrusion_residual(a, b, anchor, extent, delta, same_sense)?
         }
         (SurfaceSupport::SplineExtrusion(a), SurfaceSupport::SplineExtrusion(b)) => {
             spline_residual(&a.profile, &b.profile, delta, false)?
@@ -753,17 +847,87 @@ mod tests {
             vector_mm: [0., 0., 100.],
             swept_curve_id: 2,
         };
-        let residual = linear_extrusion_residual(&source, &target, [0.; 3], 10., delta)
+        let residual = linear_extrusion_residual(&source, &target, [0.; 3], 10., delta, true)
             .ok_or_else(|| anyhow::anyhow!("translated linear sweep refused"))?;
         assert!(residual <= 1e-12);
+        // A different V=0 profile may vary along the sweep at every
+        // pole. It represents the same infinite carrier.
+        for (point, z) in profile.control_points_mm.iter_mut().zip([11., -7., 3.]) {
+            point[2] += z;
+        }
+        target.profile = CurveSupport::BSpline(profile.clone());
+        assert!(
+            linear_extrusion_residual(&source, &target, [0.; 3], 10., delta, true)
+                .is_some_and(|r| r <= 1e-12)
+        );
         target.vector_mm[2] = -100.;
-        assert!(linear_extrusion_residual(&source, &target, [0.; 3], 10., delta).is_none());
+        assert!(
+            linear_extrusion_residual(&source, &target, [0.; 3], 10., delta, true)
+                .is_none_or(|r| r > 0.01)
+        );
+        // Reversing V and FACE_SURFACE.same_sense preserves orientation.
+        assert!(
+            linear_extrusion_residual(&source, &target, [0.; 3], 10., delta, false)
+                .is_some_and(|r| r <= 1e-12)
+        );
+        // Reversing both parameter directions also preserves orientation.
+        let mut reversed = profile.clone();
+        reversed.control_points_mm.reverse();
+        if let Some(weights) = &mut reversed.weights {
+            weights.reverse();
+        }
+        target.profile = CurveSupport::BSpline(reversed);
+        assert!(
+            linear_extrusion_residual(&source, &target, [0.; 3], 10., delta, true)
+                .is_some_and(|r| r <= 1e-12)
+        );
         target.vector_mm[2] = 100.;
         profile.control_points_mm[1][1] += 0.1;
         target.profile = CurveSupport::BSpline(profile);
         assert!(
-            linear_extrusion_residual(&source, &target, [0.; 3], 10., delta)
+            linear_extrusion_residual(&source, &target, [0.; 3], 10., delta, true)
                 .is_some_and(|r| r > 0.01)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn native_circle_sweep_compares_projected_ellipse_not_authored_plane() -> anyhow::Result<()> {
+        let delta = [3., 4., 5.];
+        let circle = CircleSupport {
+            center_mm: [1., 2., 3.],
+            normal: [0.6, 0., 0.8],
+            x_direction: [0., 1., 0.],
+            radius_mm: 2.,
+        };
+        let source = LinearExtrusionSupport {
+            profile: CurveSupport::Circle(circle),
+            vector_mm: [0., 0., 1.],
+            swept_curve_id: 1,
+        };
+        let mut target_circle = circle;
+        target_circle.center_mm = add(add(circle.center_mm, delta), [0., 0., -37.]);
+        target_circle.normal[0] = -0.6;
+        let mut target = LinearExtrusionSupport {
+            profile: CurveSupport::Circle(target_circle),
+            vector_mm: [0., 0., 100.],
+            swept_curve_id: 2,
+        };
+        assert!(
+            linear_extrusion_residual(&source, &target, [0.; 3], 10., delta, true)
+                .is_some_and(|r| r <= 1e-12)
+        );
+        target.vector_mm[2] = -100.;
+        assert!(linear_extrusion_residual(&source, &target, [0.; 3], 10., delta, true).is_none());
+        assert!(
+            linear_extrusion_residual(&source, &target, [0.; 3], 10., delta, false)
+                .is_some_and(|r| r <= 1e-12)
+        );
+        target_circle.normal = [0., 0., 1.];
+        target.profile = CurveSupport::Circle(target_circle);
+        assert!(
+            linear_extrusion_residual(&source, &target, [0.; 3], 10., delta, false)
+                .is_some_and(|r| r >= 0.39)
         );
         Ok(())
     }
