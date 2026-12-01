@@ -368,6 +368,16 @@ mod tests {
                 .ok_or("graph")?,
         )
     }
+    fn discovery_graph(
+        evidence: &MeshEvidence,
+        origin: Point3,
+        axis: Vector3,
+        options: super::super::MeridianGraphOptions,
+    ) -> Option<(usize, Option<super::super::MeridianStationGraph<'_>>)> {
+        let index = super::super::StationSourceIndex::new(evidence)?;
+        super::super::MeridianStationGraph::for_discovery(evidence, origin, axis, options, &index)
+    }
+
     #[test]
     fn packed_transition_membership_matches_original_support_incidence()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -453,8 +463,8 @@ mod tests {
         let options = graph_options();
         let full =
             MeridianStationGraph::new(&evidence, origin, axis, options).ok_or("full graph")?;
-        let (count, fast) = MeridianStationGraph::for_discovery(&evidence, origin, axis, options)
-            .ok_or("discovery graph")?;
+        let (count, fast) =
+            discovery_graph(&evidence, origin, axis, options).ok_or("discovery graph")?;
         let fast = fast.ok_or("sampled graph")?;
         assert_eq!(count, full.stations().len());
         assert_eq!(
@@ -552,8 +562,7 @@ mod tests {
         assert!(full.discover_linear(&boundary).is_empty());
         assert_eq!(full.discover_circular(&boundary).seed_count, 0);
         let (count, screened) =
-            MeridianStationGraph::for_discovery(&evidence, origin, axis, options)
-                .ok_or("screen")?;
+            discovery_graph(&evidence, origin, axis, options).ok_or("screen")?;
         assert_eq!(count, full.stations().len());
         assert!(screened.is_none());
         Ok(())
@@ -569,8 +578,7 @@ mod tests {
         let full = MeridianStationGraph::new(&evidence, origin, axis, graph_options())
             .ok_or("full graph")?;
         let (count, fast) =
-            MeridianStationGraph::for_discovery(&evidence, origin, axis, graph_options())
-                .ok_or("discovery graph")?;
+            discovery_graph(&evidence, origin, axis, graph_options()).ok_or("discovery graph")?;
         assert_eq!(count, full.stations().len());
         let mut ids = (0..count)
             .map(|id| full.station_vertices(id).ok_or("station vertices"))
@@ -587,7 +595,7 @@ mod tests {
         assert!(full.mixed_support_refinement_facets().is_empty());
         assert!(full.discover_linear(&boundary).is_empty());
         assert_eq!(full.discover_circular(&boundary).seed_count, 0);
-        let (count, fast) = MeridianStationGraph::for_discovery(
+        let (count, fast) = discovery_graph(
             &evidence,
             Point3::new(0.0, 0.0, 0.0),
             Vector3::unit_z(),
@@ -813,7 +821,7 @@ mod tests {
         .ok_or("graph")?;
         let split = graph.mixed_support_refinement_facets();
         assert!(!split.is_empty());
-        let (_, fast) = MeridianStationGraph::for_discovery(
+        let (_, fast) = discovery_graph(
             &baseline,
             Point3::new(0.0, 0.0, 0.0),
             Vector3::unit_z(),
