@@ -3,7 +3,8 @@
 use anyhow::{Context, Result, ensure};
 use monstertruck_core::tolerance::{KERNEL_EPSILON, native_step_recovery_mm};
 use monstertruck_io::step::load::{
-    ParsedStepSource, ResolvedStepDocument, StepCoordinateSpace, StepFaceSource,
+    ParsedStepSource, ResolvedStepDocument, ShellLoadReport, StepCoordinateSpace, StepFaceSource,
+    source::StepValue,
 };
 use monstertruck_mesh::{InnerSpace, Point3, PolygonMesh};
 use monstertruck_meshing::{
@@ -204,7 +205,7 @@ pub struct Stage {
 }
 
 impl Stage {
-    fn new(body: String, frame: Frame) -> Self {
+    const fn new(body: String, frame: Frame) -> Self {
         Self {
             info: StageInfo {
                 status: "complete",
@@ -275,7 +276,7 @@ impl Stage {
                 self.info.degenerate_triangles += 1;
                 continue;
             }
-            area += length * 0.5;
+            area = length.mul_add(0.5, area);
             if let Some(triangles) = &mut self.measurement_triangles {
                 let [x, y, z] = self.info.frame.center_mm;
                 // Translate in f64 before either indexing or GPU narrowing.
@@ -431,7 +432,7 @@ impl PreviewSession {
                             .value()
                             .list()
                             .and_then(|values| values.get(0))
-                            .and_then(|value| value.string())
+                            .and_then(StepValue::string)
                             .filter(|value| !value.is_empty())
                             .map(str::to_owned);
                     }
@@ -535,7 +536,11 @@ impl PreviewSession {
         );
         let mut stage = Stage::new(key(section, id), frame);
         stage.enable_measurement(deviation_samples.is_some());
-        let lost: usize = import.shell_reports.iter().map(|r| r.total_lost()).sum();
+        let lost: usize = import
+            .shell_reports
+            .iter()
+            .map(ShellLoadReport::total_lost)
+            .sum();
         if lost > 0 {
             stage.partial(format!(
                 "{lost} source topology items were lost during import"
@@ -611,11 +616,11 @@ impl PreviewSession {
                         .document
                         .source_uncertainty_mm(source.section, source.id)
                         .unwrap_or(0.0),
-                    ..Default::default()
+                    ..EvidenceOptions::default()
                 },
-                ..Default::default()
+                ..AnalyticRecoveryOptions::default()
             },
-            ..Default::default()
+            hybrid: None,
         };
         let mut face_offset = 0;
         for (shell_index, shell) in source.shells.iter().enumerate() {
@@ -754,7 +759,7 @@ impl PreviewSession {
         let source = self.source.as_ref().context("select a body first")?;
         let (identity, report) = self.native.as_ref().context("recover this body first")?;
         ensure!(
-            identity.data_section == source.section && identity.id == source.id,
+            (identity.data_section, identity.id) == (source.section, source.id),
             "native recovery belongs to another body"
         );
         let selected = report
