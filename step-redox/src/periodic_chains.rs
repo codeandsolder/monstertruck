@@ -15,6 +15,14 @@ mod translation;
 pub use resize_proof::PeriodicResizeBoundaryProof;
 pub use translation::PeriodicRepeatBoundaryProof;
 
+pub(crate) fn coincident_edge_residual(
+    a: &brep::OrientedEdgeUse,
+    b: &brep::OrientedEdgeUse,
+    tolerance_mm: f64,
+) -> Option<f64> {
+    translation::edge_residual(a, b, [0.; 3], tolerance_mm)
+}
+
 pub(crate) fn translated_patch_residual(
     solid: &ReducedSolid,
     source: &[u64],

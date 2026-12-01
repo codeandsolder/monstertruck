@@ -62,10 +62,6 @@ impl<'a> GraphEditor<'a> {
         }
     }
 
-    pub(super) fn entity(&self, id: u64) -> Option<&EntityInstance> {
-        self.index.get(&id).map(|&idx| &self.entities[idx])
-    }
-
     pub(super) fn simple_record(&self, id: u64) -> Option<&Record> {
         let idx = *self.index.get(&id)?;
         simple_record(&self.entities[idx])
@@ -504,6 +500,11 @@ impl<'a> GraphEditor<'a> {
         )
         .ok_or_else(|| anyhow!("edge #{edge} end vertex is not a ref"))?;
         Ok([va, vb])
+    }
+
+    pub(super) fn bounded_edge(&self, edge: u64) -> Result<crate::brep::OrientedEdgeUse> {
+        crate::brep::oriented_edge_use(edge, self.entities, &self.index, self.space)
+            .ok_or_else(|| anyhow!("cannot resolve bounded edge #{edge}"))
     }
 
     pub(super) fn vertex_coord(&self, vertex: u64) -> Result<[f64; 3]> {
