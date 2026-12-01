@@ -7,6 +7,8 @@ use crate::InnerSpace;
 use crate::mesh_recovery::MeshCarrierEvidence;
 use std::collections::{BTreeMap, VecDeque};
 
+mod contested;
+
 /// A violated caller-declared source sampling constraint.
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 pub enum SourceSamplingViolation {
@@ -43,6 +45,8 @@ pub struct SurfaceRegionProposal<'a> {
     source_polygons: usize,
     relative_vertex_error: f64,
     relative_chord_bound: f64,
+    vertex_tolerance: f64,
+    approximation: ApproximationBudget,
     independently_tested_profile: bool,
 }
 
@@ -403,6 +407,8 @@ impl<'a> RegionBoundaryIndex<'a> {
             source_polygons: boundary.source_polygon_count,
             relative_vertex_error: vertex_error / vertex_tolerance,
             relative_chord_bound,
+            vertex_tolerance,
+            approximation,
             independently_tested_profile: profile_is_tested(
                 self.evidence,
                 supports,
@@ -740,6 +746,31 @@ fn profile_is_tested(
 
 type Score = [usize; 2];
 
+fn proposal_weight(proposal: &SurfaceRegionProposal<'_>) -> Score {
+    let count = proposal.supports.len();
+    [
+        if proposal.independently_tested_profile {
+            count
+        } else {
+            0
+        },
+        count - 1,
+    ]
+}
+
+impl SurfaceRegionPartition {
+    // The same objective used by the bounded component solver. Preserve
+    // a known feasible incumbent if adding alternatives exhausts search.
+    pub(in crate::mesh_recovery) fn selection_score(
+        &self,
+        proposals: &[SurfaceRegionProposal<'_>],
+    ) -> [usize; 2] {
+        self.selected_proposals.iter().fold([0, 0], |score, &id| {
+            add_score(score, proposal_weight(&proposals[id]))
+        })
+    }
+}
+
 const fn add_score(a: Score, b: Score) -> Score { [a[0] + b[0], a[1] + b[1]] }
 
 fn solve_component(
@@ -771,18 +802,7 @@ fn solve_component(
         .collect::<BTreeMap<_, _>>();
     let weights = component
         .iter()
-        .map(|&id| {
-            let proposal = &proposals[id];
-            let count = proposal.supports.len();
-            [
-                if proposal.independently_tested_profile {
-                    count
-                } else {
-                    0
-                },
-                count - 1,
-            ]
-        })
+        .map(|&id| proposal_weight(&proposals[id]))
         .collect::<Vec<_>>();
     let conflicts = component
         .iter()
