@@ -1076,6 +1076,10 @@ fn face_geometry(face: &ReducedFace, tolerance: f64) -> Option<FaceGeom> {
         SurfaceSupport::Torus(torus) => ("TOROIDAL_SURFACE", torus.axis),
         SurfaceSupport::Revolution(revolution) => ("SURFACE_OF_REVOLUTION", revolution.axis),
         SurfaceSupport::SplineExtrusion(extrusion) => ("SPLINE_EXTRUSION", extrusion.extrusion_mm),
+        SurfaceSupport::LinearExtrusion(extrusion) => (
+            "SURFACE_OF_LINEAR_EXTRUSION",
+            normalize(extrusion.vector_mm, 0.)?,
+        ),
         SurfaceSupport::Other { .. } => return None,
     };
     let mut edges = face

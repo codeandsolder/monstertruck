@@ -9,7 +9,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::EntityInstance;
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct PeriodicBodyResizeStats {
     pub old_sites: usize,
     pub new_sites: usize,
@@ -19,12 +19,16 @@ pub struct PeriodicBodyResizeStats {
     pub rebuilt_stretch_faces: usize,
     pub new_stretch_edges: usize,
     pub added_entities: usize,
+    /// Independent correspondence of all output faces and directed boundary
+    /// uses with the source-prescribed housing resize.
+    pub boundary_proof: crate::periodic_chains::PeriodicResizeBoundaryProof,
 }
 
 struct BodyResizeContext<'a> {
     graph: GraphEditor<'a>,
     shell: u64,
     tolerance: f64,
+    source: crate::reduced_brep::ReducedSolid,
     shell_faces: Vec<u64>,
     axis: [f64; 3],
     pitch: f64,
@@ -73,7 +77,7 @@ impl<'a> BodyResizeContext<'a> {
             units.declared_uncertainties_mm().get(&solid).copied(),
         );
         let graph = GraphEditor::new(entities, space);
-        graph.validate_closed_solid(solid, tolerance)?;
+        let source = graph.read_closed_solid(solid, tolerance)?;
         let shell = graph
             .simple_record(solid)
             .and_then(|record| {
@@ -155,6 +159,7 @@ impl<'a> BodyResizeContext<'a> {
             graph,
             shell,
             tolerance,
+            source,
             shell_faces,
             axis,
             pitch,
@@ -434,6 +439,7 @@ pub fn expand_periodic_body_positive(
         mut graph,
         shell,
         tolerance,
+        source,
         shell_faces,
         axis,
         pitch,
@@ -536,7 +542,9 @@ pub fn expand_periodic_body_positive(
         target_shell_faces.extend(faces.iter().copied());
     }
     graph.set_shell_faces(shell, &target_shell_faces)?;
-    graph.validate_closed_solid(body.solid_id, tolerance)?;
+    let target = graph.read_closed_solid(body.solid_id, tolerance)?;
+    let boundary_proof =
+        crate::periodic_chains::resize_proof::prove_body_resize(&source, &target, body, new_sites)?;
 
     let added_entities = graph.added_entities();
 
@@ -549,6 +557,7 @@ pub fn expand_periodic_body_positive(
         rebuilt_stretch_faces: body.stretch_face_ids.len(),
         new_stretch_edges,
         added_entities,
+        boundary_proof,
     })
 }
 
@@ -584,6 +593,7 @@ pub fn shrink_periodic_body_positive(
         mut graph,
         shell,
         tolerance,
+        source,
         shell_faces,
         axis,
         pitch,
@@ -659,7 +669,9 @@ pub fn shrink_periodic_body_positive(
         }
     }
     graph.set_shell_faces(shell, &target_shell_faces)?;
-    graph.validate_closed_solid(body.solid_id, tolerance)?;
+    let target = graph.read_closed_solid(body.solid_id, tolerance)?;
+    let boundary_proof =
+        crate::periodic_chains::resize_proof::prove_body_resize(&source, &target, body, new_sites)?;
 
     let added_entities = graph.added_entities();
 
@@ -672,5 +684,6 @@ pub fn shrink_periodic_body_positive(
         rebuilt_stretch_faces: body.stretch_face_ids.len(),
         new_stretch_edges,
         added_entities,
+        boundary_proof,
     })
 }

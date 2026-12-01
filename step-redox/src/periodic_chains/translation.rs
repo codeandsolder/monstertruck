@@ -3,12 +3,14 @@
 //! oriented carriers, complete curve domains, loop cycles and shared topology
 //! under one physical displacement. It does not certify the stretch or end
 //! regions of a complete chain.
-use crate::brep::{BSplineSupport, CurveSupport, FaceLoop, OrientedEdgeUse, SurfaceSupport};
+use crate::brep::{
+    BSplineSupport, CurveSupport, FaceLoop, LinearExtrusionSupport, OrientedEdgeUse, SurfaceSupport,
+};
 use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES as TOL;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use super::PeriodicChainPattern;
 
@@ -21,7 +23,7 @@ pub struct PeriodicRepeatBoundaryProof {
     pub max_residual_mm: f64,
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, PartialEq, Eq)]
 pub(super) struct Bijection {
     pub(super) forward: BTreeMap<u64, u64>,
     reverse: BTreeMap<u64, u64>,
@@ -50,19 +52,66 @@ impl Bijection {
 #[derive(Default, Debug)]
 pub(super) struct Correspondence {
     pub(super) faces: Bijection,
+    loops: Bijection,
     pub(super) edges: Bijection,
     pub(super) vertices: Bijection,
     pub(super) residual: f64,
+    endpoint_residual: f64,
 }
 
 impl Correspondence {
     pub(super) fn extend(&mut self, other: Self) -> Option<()> {
         self.faces.extend(other.faces)?;
+        self.loops.extend(other.loops)?;
         self.edges.extend(other.edges)?;
         self.vertices.extend(other.vertices)?;
         self.residual = self.residual.max(other.residual);
+        self.endpoint_residual = self.endpoint_residual.max(other.endpoint_residual);
         Some(())
     }
+
+    fn same_topology(&self, other: &Self) -> bool {
+        self.faces == other.faces
+            && self.loops == other.loops
+            && self.edges == other.edges
+            && self.vertices == other.vertices
+    }
+}
+
+/// Prefer a unique numerical endpoint correspondence among physically
+/// admissible geometric matches. The source fit budget is not a vertex
+/// identity radius: a complete tiny face can lie inside that budget.
+/// Never break ties between distinct numerically coincident topologies.
+pub(super) fn unique_correspondence(
+    matches: impl IntoIterator<Item = Correspondence>,
+) -> Option<Correspondence> {
+    let mut precise = None::<Correspondence>;
+    let mut approximate = None::<Correspondence>;
+    let mut precise_ambiguous = false;
+    let mut approximate_ambiguous = false;
+    for candidate in matches {
+        let (slot, ambiguous) = if candidate.endpoint_residual <= TOL.periodic_resize_mm {
+            (&mut precise, &mut precise_ambiguous)
+        } else {
+            (&mut approximate, &mut approximate_ambiguous)
+        };
+        if let Some(previous) = slot {
+            *ambiguous |= !previous.same_topology(&candidate);
+            // Keep the conservative bound if both paths name the same map.
+            previous.residual = previous.residual.max(candidate.residual);
+        } else {
+            *slot = Some(candidate);
+        }
+    }
+    if precise.is_some() {
+        (!precise_ambiguous).then_some(precise).flatten()
+    } else {
+        (!approximate_ambiguous).then_some(approximate).flatten()
+    }
+}
+
+fn endpoint_residual(a: &OrientedEdgeUse, b: &OrientedEdgeUse, delta: [f64; 3]) -> f64 {
+    distance(add(a.start_mm, delta), b.start_mm).max(distance(add(a.end_mm, delta), b.end_mm))
 }
 
 /// A common affine reparameterization of the entire knot vector preserves
@@ -195,22 +244,16 @@ fn spline_edge_domain(
     edge: &OrientedEdgeUse,
     spline: &BSplineSupport,
     tolerance: f64,
-) -> Option<()> {
-    use monstertruck_geometry::prelude::BoundedCurve;
-    let curve = crate::source_edge_locus::complete_bspline_support(
-        spline.clone(),
+) -> Option<f64> {
+    if edge.start_vertex == edge.end_vertex {
+        return None;
+    }
+    crate::source_edge_locus::directed_spline_trim_residual(
+        spline,
         [edge.start_mm, edge.end_mm],
+        edge.parameter_forward,
         tolerance,
     )
-    .ok()?;
-    let (a, b) = if edge.parameter_forward {
-        (curve.front(), curve.back())
-    } else {
-        (curve.back(), curve.front())
-    };
-    (distance([a.x, a.y, a.z], edge.start_mm) <= tolerance
-        && distance([b.x, b.y, b.z], edge.end_mm) <= tolerance)
-        .then_some(())
 }
 
 pub(super) fn edge_residual(
@@ -219,8 +262,7 @@ pub(super) fn edge_residual(
     delta: [f64; 3],
     tolerance: f64,
 ) -> Option<f64> {
-    let endpoint =
-        distance(add(a.start_mm, delta), b.start_mm).max(distance(add(a.end_mm, delta), b.end_mm));
+    let endpoint = endpoint_residual(a, b, delta);
     if endpoint > tolerance || (a.start_vertex == a.end_vertex) != (b.start_vertex == b.end_vertex)
     {
         return None;
@@ -235,9 +277,9 @@ pub(super) fn edge_residual(
             directed_circle_residual(a, *ca, b, *cb, delta, tolerance)?
         }
         (CurveSupport::BSpline(sa), CurveSupport::BSpline(sb)) => {
-            spline_edge_domain(a, sa, tolerance)?;
-            spline_edge_domain(b, sb, tolerance)?;
-            spline_residual(sa, sb, delta, a.parameter_forward != b.parameter_forward)?
+            let trim_error =
+                spline_edge_domain(a, sa, tolerance)? + spline_edge_domain(b, sb, tolerance)?;
+            spline_residual(sa, sb, delta, a.parameter_forward != b.parameter_forward)? + trim_error
         }
         _ => return None,
     }
@@ -289,6 +331,41 @@ fn axis_origin_residual(
         add(nearest(a, ax, anchor), delta),
         nearest(b, bx, add(anchor, delta)),
     )
+}
+
+/// Match the entire generating curve and the positive sweep direction.
+fn linear_extrusion_residual(
+    a: &LinearExtrusionSupport,
+    b: &LinearExtrusionSupport,
+    anchor: [f64; 3],
+    extent: f64,
+    delta: [f64; 3],
+) -> Option<f64> {
+    let direction = axis_error(a.vector_mm, b.vector_mm, false)?;
+    let (profile_error, profile_extent) = match (&a.profile, &b.profile) {
+        (CurveSupport::BSpline(a), CurveSupport::BSpline(b)) => (
+            spline_residual(a, b, delta, false)?,
+            a.control_points_mm
+                .iter()
+                .map(|&point| distance(anchor, point))
+                .fold(0., f64::max),
+        ),
+        (CurveSupport::Circle(a), CurveSupport::Circle(b)) => {
+            let normal_error = axis_error(a.normal, b.normal, false)?;
+            // A circular profile's positive angular traversal follows its normal.
+            let error = (2. * a.radius_mm.max(b.radius_mm)).mul_add(
+                normal_error,
+                distance(add(a.center_mm, delta), b.center_mm) + (a.radius_mm - b.radius_mm).abs(),
+            );
+            (error, distance(anchor, a.center_mm) + a.radius_mm)
+        }
+        _ => return None,
+    };
+    // Sweep distance is bounded by the trimmed face extent and the
+    // generating curve's distance from the same reference point. The
+    // authored VECTOR magnitude is a parameter scale, not a trim length.
+    let residual = (extent + profile_extent).mul_add(direction, profile_error);
+    residual.is_finite().then_some(residual)
 }
 
 pub(super) fn carrier_residual(
@@ -349,6 +426,9 @@ pub(super) fn carrier_residual(
                 + a.max_residual_mm
                 + b.max_residual_mm
         }
+        (SurfaceSupport::LinearExtrusion(a), SurfaceSupport::LinearExtrusion(b)) => {
+            linear_extrusion_residual(a, b, anchor, extent, delta)?
+        }
         (SurfaceSupport::SplineExtrusion(a), SurfaceSupport::SplineExtrusion(b)) => {
             spline_residual(&a.profile, &b.profile, delta, false)?
                 + distance(a.extrusion_mm, b.extrusion_mm)
@@ -382,14 +462,19 @@ fn loop_correspondence(
     if a.outer != b.outer || a.edges.len() != b.edges.len() || a.edges.is_empty() {
         return None;
     }
+    let (a_id, b_id) = (a.bound_id, b.bound_id);
     let a = oriented_loop(a);
     let b = oriented_loop(b);
-    let mut matches = (0..b.len()).filter_map(|offset| {
+    unique_correspondence((0..b.len()).filter_map(|offset| {
         let mut proof = Correspondence::default();
+        proof.loops.insert(a_id, b_id)?;
         for (i, edge) in a.iter().enumerate() {
             let target = &b[(offset + i) % b.len()];
             let residual = edge_residual(edge, target, delta, tolerance)?;
             proof.residual = proof.residual.max(residual);
+            proof.endpoint_residual = proof
+                .endpoint_residual
+                .max(endpoint_residual(edge, target, delta));
             proof.edges.insert(edge.edge_id, target.edge_id)?;
             proof
                 .vertices
@@ -397,18 +482,7 @@ fn loop_correspondence(
             proof.vertices.insert(edge.end_vertex, target.end_vertex)?;
         }
         Some(proof)
-    });
-    let first = matches.next()?;
-    // A geometrically indistinguishable cycle must still name the same
-    // topological correspondence before it may be used for a repeat unit.
-    for alternative in matches {
-        if alternative.edges.forward != first.edges.forward
-            || alternative.vertices.forward != first.vertices.forward
-        {
-            return None;
-        }
-    }
-    Some(first)
+    }))
 }
 
 fn face_correspondence(
@@ -430,15 +504,13 @@ fn face_correspondence(
         residual: carrier_residual(a, b, delta, tolerance)?,
         ..Default::default()
     };
-    let mut used = HashSet::new();
+    proof.faces.insert(a.id, b.id)?;
     for wire in &a.loops {
-        let mut matches = b.loops.iter().enumerate().filter_map(|(i, target)| {
-            Some((i, loop_correspondence(wire, target, delta, tolerance)?))
-        });
-        let (i, candidate) = matches.next()?;
-        if matches.next().is_some() || !used.insert(i) {
-            return None;
-        }
+        let candidate = unique_correspondence(
+            b.loops
+                .iter()
+                .filter_map(|target| loop_correspondence(wire, target, delta, tolerance)),
+        )?;
         proof.extend(candidate)?;
     }
     Some(proof)
@@ -468,15 +540,10 @@ pub(super) fn match_patch(
     let mut proof = Correspondence::default();
     for &id in a {
         let face = source.face(id)?;
-        let mut matches = b.iter().filter_map(|&id| {
-            let other = target.face(id)?;
-            Some((id, face_correspondence(face, other, delta, tolerance)?))
-        });
-        let (target_id, candidate) = matches.next()?;
-        if matches.next().is_some() {
-            return None;
-        }
-        proof.faces.insert(id, target_id)?;
+        let candidate = unique_correspondence(
+            b.iter()
+                .filter_map(|&id| face_correspondence(face, target.face(id)?, delta, tolerance)),
+        )?;
         proof.extend(candidate)?;
     }
     (proof.faces.forward.len() == a.len()).then_some(proof)
@@ -563,6 +630,74 @@ mod tests {
     }
 
     #[test]
+    fn small_loop_identity_is_not_the_source_fit_allowance() -> anyhow::Result<()> {
+        use crate::brep::LineSupport;
+        let points = [
+            [0., 0., 0.],
+            [0.004, 0., 0.],
+            [0.004, 0.003, 0.],
+            [0., 0.003, 0.],
+        ];
+        let mut edges = Vec::new();
+        for (i, &start) in points.iter().enumerate() {
+            let j = (i + 1) % points.len();
+            let end = points[j];
+            let direction = normalize(sub(end, start), 0.)
+                .ok_or_else(|| anyhow::anyhow!("nonzero test side"))?;
+            let mut item = edge(
+                CurveSupport::Line(LineSupport {
+                    origin_mm: start,
+                    direction,
+                }),
+                start,
+                end,
+                true,
+            );
+            item.edge_id = u64::try_from(i)? + 10;
+            item.start_vertex = u64::try_from(i)? + 20;
+            item.end_vertex = u64::try_from(j)? + 20;
+            edges.push(item);
+        }
+        let source = FaceLoop {
+            bound_id: 1,
+            loop_id: 2,
+            outer: true,
+            orientation: true,
+            edges,
+        };
+        let mut target = source.clone();
+        let delta = [50., 10., 2.];
+        target.bound_id += 100;
+        for item in &mut target.edges {
+            item.edge_id += 100;
+            item.start_vertex += 100;
+            item.end_vertex += 100;
+            item.start_mm = add(item.start_mm, delta);
+            item.end_mm = add(item.end_mm, delta);
+            if let CurveSupport::Line(line) = &mut item.support {
+                line.origin_mm = add(line.origin_mm, delta);
+            }
+        }
+        target.edges.rotate_left(2);
+        let proof = loop_correspondence(&source, &target, delta, 0.01)
+            .ok_or_else(|| anyhow::anyhow!("tiny loop correspondence refused"))?;
+        assert_eq!(proof.edges.forward.get(&10), Some(&110));
+        assert!(proof.endpoint_residual <= 1e-12);
+        let mut other = proof;
+        other
+            .faces
+            .insert(1, 2)
+            .ok_or_else(|| anyhow::anyhow!("first map"))?;
+        let mut conflicting = Correspondence::default();
+        conflicting
+            .faces
+            .insert(1, 3)
+            .ok_or_else(|| anyhow::anyhow!("second map"))?;
+        assert!(unique_correspondence([other, conflicting]).is_none());
+        Ok(())
+    }
+
+    #[test]
     fn directed_arc_certificate_rejects_complementary_semicircle() -> anyhow::Result<()> {
         let delta = [3., 4., 5.];
         let circle = CircleSupport {
@@ -591,6 +726,45 @@ mod tests {
         assert!(residual <= 1e-12);
         b.parameter_forward = false;
         assert!(edge_residual(&a, &b, delta, 0.01).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn linear_extrusion_carrier_uses_direction_not_parameter_scale() -> anyhow::Result<()> {
+        let delta = [3., 4., 5.];
+        let spline = BSplineSupport {
+            degree: 2,
+            control_points_mm: vec![[0., 0., 0.], [1., 1., 0.], [2., 0., 0.]],
+            knots: vec![0., 0., 0., 1., 1., 1.],
+            weights: Some(vec![1., 0.7, 1.]),
+        };
+        let source = LinearExtrusionSupport {
+            profile: CurveSupport::BSpline(spline.clone()),
+            vector_mm: [0., 0., 0.1],
+            swept_curve_id: 1,
+        };
+        let mut profile = spline;
+        profile
+            .control_points_mm
+            .iter_mut()
+            .for_each(|p| *p = add(*p, delta));
+        let mut target = LinearExtrusionSupport {
+            profile: CurveSupport::BSpline(profile.clone()),
+            vector_mm: [0., 0., 100.],
+            swept_curve_id: 2,
+        };
+        let residual = linear_extrusion_residual(&source, &target, [0.; 3], 10., delta)
+            .ok_or_else(|| anyhow::anyhow!("translated linear sweep refused"))?;
+        assert!(residual <= 1e-12);
+        target.vector_mm[2] = -100.;
+        assert!(linear_extrusion_residual(&source, &target, [0.; 3], 10., delta).is_none());
+        target.vector_mm[2] = 100.;
+        profile.control_points_mm[1][1] += 0.1;
+        target.profile = CurveSupport::BSpline(profile);
+        assert!(
+            linear_extrusion_residual(&source, &target, [0.; 3], 10., delta)
+                .is_some_and(|r| r > 0.01)
+        );
         Ok(())
     }
 

@@ -528,20 +528,104 @@ mod tests {
             36,
             crate::CountAnchor::Center,
         )?;
+        verify_header_edit(&result, 36)?;
+        let (index, _) = result
+            .count_parameters
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p.sites == 36 && p.body_grammar_proven && p.instances_per_site == 2)
+            .ok_or_else(|| anyhow::anyhow!("expanded count parameter missing"))?;
+        let restored = crate::resize_count_parameter_bytes_with_anchor(
+            &result.bytes,
+            index,
+            24,
+            crate::CountAnchor::Center,
+        )?;
+        verify_header_edit(&restored, 24)?;
+
+        // Independently certify the round trip in the original physical
+        // placement, without relying on identities in either edit graph.
+        let original_solid = read_header_solid(&source.bytes, body.solid_id)?;
+        let restored_body = restored
+            .periodic_bodies
+            .iter()
+            .find(|b| b.sites == 24)
+            .ok_or_else(|| anyhow::anyhow!("restored housing missing"))?;
+        let restored_solid = read_header_solid(&restored.bytes, restored_body.solid_id)?;
+        let proof = crate::periodic_chains::resize_proof::prove_body_resize(
+            &original_solid,
+            &restored_solid,
+            body,
+            24,
+        )?;
+        assert_eq!(proof.placed_faces + proof.spanning_faces, 810);
+        assert!(proof.max_residual_mm <= 1e-8, "{proof:?}");
+        eprintln!("JLC centered round trip: {proof:?}");
+
+        let mut incomplete = body.clone();
+        assert!(incomplete.fixed_face_ids.pop().is_some());
+        assert!(
+            crate::periodic_chains::resize_proof::prove_body_resize(
+                &original_solid,
+                &restored_solid,
+                &incomplete,
+                24,
+            )
+            .is_err()
+        );
+
+        // Closed topology alone does not establish a correct carrier.
+        // Shift a fixed face support while preserving every edge and ID.
+        let mut faces = restored_solid.faces().cloned().collect::<Vec<_>>();
+        let fixed = faces
+            .iter_mut()
+            .find(|face| {
+                restored_body.fixed_face_ids.contains(&face.id)
+                    && matches!(face.surface, crate::brep::SurfaceSupport::Plane(_))
+            })
+            .ok_or_else(|| anyhow::anyhow!("fixed planar housing face missing"))?;
+        let crate::brep::SurfaceSupport::Plane(ref mut plane) = fixed.surface else {
+            anyhow::bail!("fixed housing carrier is not planar");
+        };
+        plane.origin_mm = crate::math3::add(plane.origin_mm, crate::math3::mul(plane.normal, 0.1));
+        let damaged = ReducedSolid::from_test_faces(restored_body.solid_id, faces);
+        assert!(damaged.validate_closed_topology().is_some());
+        assert!(
+            crate::periodic_chains::resize_proof::prove_body_resize(
+                &original_solid,
+                &damaged,
+                body,
+                24,
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    fn read_header_solid(bytes: &[u8], id: u64) -> anyhow::Result<ReducedSolid> {
+        let exchange = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
+        crate::periodic_chains::resize_proof::read_solid(&exchange.data[0].entities, id)
+    }
+
+    fn verify_header_edit(result: &crate::CountEditOutput, new_sites: usize) -> anyhow::Result<()> {
         let body = result
             .periodic_bodies
             .iter()
-            .find(|b| b.sites == 36)
+            .find(|b| b.sites == new_sites)
             .ok_or_else(|| anyhow::anyhow!("edited housing missing"))?;
+        assert_eq!(result.resize.body_resizes.len(), 2);
+        for stage in &result.resize.body_resizes {
+            let proof = &stage.boundary_proof;
+            assert_eq!(proof.spanning_faces, 8);
+            assert_eq!(proof.placed_faces, 226 + 24 * stage.new_sites);
+            assert!(proof.spanning_edge_uses > 0);
+            assert!(proof.max_residual_mm <= 1e-8, "{proof:?}");
+            eprintln!("JLC {} sites: {proof:?}", stage.new_sites);
+        }
         assert_eq!(body.faces_per_site, 24);
-        assert_eq!(body.repeat_faces, 864);
-        let exchange =
-            monstertruck_io::step::load::ParsedStepSource::parse(&result.bytes)?.exchange;
-        let solid = crate::periodic_chains::resize_proof::read_solid(
-            &exchange.data[0].entities,
-            body.solid_id,
-        )?;
-        assert_eq!(solid.faces().count(), 1098);
+        assert_eq!(body.repeat_faces, 24 * new_sites);
+        let solid = read_header_solid(&result.bytes, body.solid_id)?;
+        assert_eq!(solid.faces().count(), 234 + 24 * new_sites);
         assert!(solid.validate_closed_topology().is_some());
         assert!(crate::periodic_chains::resize_proof::has_oriented_boundary(
             &solid

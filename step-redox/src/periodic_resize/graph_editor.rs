@@ -116,7 +116,11 @@ impl<'a> GraphEditor<'a> {
         Ok(())
     }
 
-    pub(super) fn validate_closed_solid(&self, solid: u64, tolerance: f64) -> Result<()> {
+    pub(super) fn read_closed_solid(
+        &self,
+        solid: u64,
+        tolerance: f64,
+    ) -> Result<crate::reduced_brep::ReducedSolid> {
         let reduced = crate::reduced_brep::ReducedSolid::from_step(
             solid,
             self.entities,
@@ -130,7 +134,7 @@ impl<'a> GraphEditor<'a> {
         {
             bail!("housing #{solid} has an open, disconnected or inconsistently oriented boundary");
         }
-        Ok(())
+        Ok(reduced)
     }
 
     pub(super) fn descendant_closure(&self, seeds: &HashSet<u64>) -> HashSet<u64> {
