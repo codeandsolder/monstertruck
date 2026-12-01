@@ -41,6 +41,16 @@ await runBrowserTest({directory, chromium, webgpu: true, script: `
         check(Number(metrics[0].textContent.replaceAll(",", "")) > 0, "No triangles in stage "+i);
     }
     check($("constructive").querySelector("button"), "No constructive nodes");
+    $("constructive").querySelector("button").click();
+    const isolate = [...$("selection").querySelectorAll("button")].find(b => b.textContent === "Isolate this node");
+    check(isolate && !isolate.disabled, "Missing node isolation control");
+    isolate.click();
+    await until(() => $("activity").textContent.startsWith("Intermediate replay") && !$("nativeReset").disabled, "Node replay");
+    check($("nativeMode").textContent.includes("Intermediate"), "Intermediate mode not labelled");
+    check($("stats").children[1].textContent.includes("Not applicable"), "Intermediate claimed final proof");
+    $("nativeReset").click();
+    await until(() => $("activity").textContent.startsWith("Full recovered solid restored"), "Restore");
+    check($("nativeReset").hidden, "Restore did not reset isolation");
     const region = $("regions").querySelector("button");
     check(region, "No recovered regions");
     region.click();

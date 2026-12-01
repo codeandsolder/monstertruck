@@ -10,6 +10,7 @@ let renderer = null, scheduled = false, drawFailed = false;
 let camera = {yaw:0.65,pitch:0.5,zoom:1.35,x:0,y:0};
 let wireframe = false, active = matchMedia("(max-width:720px)").matches ? 0 : -1;
 let worker = null, request = 0, file = null, doc = null, entities = new Map(), incoming = new Map(), currentBody = null;
+let featureStage = null, nativeReady = false;
 let stages = [null,null,null], busy = false, pendingBody = null, reopening = false;
 let selected = new Set(), selectedWhole = false, detail = null;
 let expanded = new Set(), showAll = false, treeLimit = 800;
@@ -98,11 +99,18 @@ canvas.addEventListener("pointercancel",()=>{drag=null;canvas.classList.remove("
 canvas.addEventListener("contextmenu",e=>e.preventDefault());
 canvas.addEventListener("wheel",e=>{e.preventDefault();camera.zoom=Math.max(.08,Math.min(100,camera.zoom*Math.exp(-e.deltaY*.0015)));invalidate();},{passive:false});
 
+function visibleStage(panel) { return panel === 1 && featureStage ? featureStage : stages[panel]; }
+function nativeControls() {
+  const button = $("nativeReset");
+  button.hidden = !featureStage;
+  button.disabled = busy || !nativeReady;
+  $("nativeMode").textContent=featureStage ? "Isolated node "+featureStage.preview_node+" · Intermediate" : "STEP B-rep → constructive CAD";
+}
 function setBusy(value) {
-  busy=value;$("cancel").disabled=!busy;$("run").disabled=busy||!currentBody;$("body").disabled=busy||!doc?.bodies.length;
+  busy=value;$("cancel").disabled=!busy;$("run").disabled=busy||!currentBody;$("body").disabled=busy||!doc?.bodies.length;nativeControls();if(detail)renderSelection();
 }
 function resetStages() {
-  stages=[null,null,null];renderer?.clear();
+  stages=[null,null,null];featureStage=null;nativeReady=false;nativeControls();renderer?.clear();
   for(let i=0;i<3;i++){state(i,"idle");renderStats(i);}
   clearSelection();renderRecoveryLists();$("scale").textContent="";invalidate();
 }
@@ -113,7 +121,7 @@ function resetDocument() {
   resetStages();
 }
 function newWorker() {
-  worker?.terminate();
+  worker?.terminate();nativeReady=false;nativeControls();
   worker=new Worker(new URL("./worker.js",import.meta.url),{type:"module"});
   worker.onmessage=({data})=>onWorker(data);
   worker.onerror=e=>{activity("Worker error: "+e.message);setBusy(false);};
@@ -153,6 +161,13 @@ async function cancel() {
   try{const bytes=await file.arrayBuffer();if(token!==request)return;worker.postMessage({type:"open",request:token,bytes},[bytes]);}
   catch(error){activity(String(error));setBusy(false);}
 }
+function previewNode(node) {
+  if(busy||!nativeReady)return;
+  const token=++request;
+  setBusy(true);
+  worker.postMessage({type:"preview",request:token,node});
+}
+$("nativeReset").onclick=()=>previewNode(null);
 function onWorker(data) {
   if(data.request!==request)return;
   switch(data.type) {
@@ -177,6 +192,7 @@ function onWorker(data) {
     case "working":state(data.panel,"working");activity(titles[data.panel]+" · Computing in WASM worker");break;
     case "stage": {
       stages[data.panel]=data.info;
+      if(data.panel===1){featureStage=null;nativeReady=data.info.root!=null;nativeControls();}
       state(data.panel,data.info.status);
       if(renderer){
         try{renderer.set_mesh(data.panel,data.vertices,data.groups,data.info.groups.length);}
@@ -185,6 +201,20 @@ function onWorker(data) {
       $("scale").textContent="Body extent "+mm(data.info.frame.span_mm);
       renderStats(data.panel);renderRecoveryLists();applySelection();invalidate();break;
     }
+    case "feature-working":activity("Replaying constructive node · Computing in WASM worker");break;
+    case "feature": {
+      if(!data.info.triangles){activity(data.info.notes.join(" · ") || "No solid geometry for this node");break;}
+      try { renderer?.set_mesh(1,data.vertices,data.groups,data.info.groups.length); }
+      catch(error){gpuError(error);activity("Feature upload failed: "+String(error));break;}
+      featureStage=data.info.preview_node==null?null:data.info;
+      if(!featureStage)stages[1]=data.info;
+      state(1,data.info.status,featureStage?"Intermediate":undefined);
+      nativeControls();renderStats(1);applySelection();invalidate();
+      activity(featureStage?"Intermediate replay · Final body proof does not apply":"Full recovered solid restored");
+      break;
+    }
+    case "feature-error":activity("Feature replay: "+data.error);break;
+    case "feature-done":setBusy(false);break;
     case "stage-error":stages[data.panel]={status:"error",notes:[data.error],groups:[],nodes:[]};state(data.panel,"error");renderStats(data.panel);renderRecoveryLists();break;
     case "done":setBusy(false);activity("Comparison finished · Select geometry or a source entity to inspect correspondence");break;
     case "error":setBusy(false);activity("Error: "+data.error);$("tree").replaceChildren(el("div","note",data.error));break;
@@ -228,13 +258,13 @@ function pickEntity(key) {
   detail={label:e.kinds.join(" + "),sources:[key],description:e.label||"",refs:e.references};applySelection();
 }
 function pickGroup(panel,id){
-  const g=stages[panel]?.groups.find(g=>g.id===id);if(!g)return;
-  selectedWhole=g.sources.includes(currentBody?.key);
+  const g=visibleStage(panel)?.groups.find(g=>g.id===id);if(!g)return;
+  selectedWhole=!(panel===1&&featureStage)&&g.sources.includes(currentBody?.key);
   selected=new Set(g.sources);detail={label:g.label,kind:g.kind,sources:g.sources,description:g.diagnostic||"",faces:g.faces,polygons:g.polygons,inputPolygons:g.input_polygons,parameters:g.parameters};applySelection();
 }
 function pickNode(node) {
   selectedWhole=node.id===stages[1]?.root;
-  selected=new Set(node.sources);detail={label:node.label,kind:node.proof,sources:node.sources,description:node.residual_mm==null?"":"Maximum residual: "+mm(node.residual_mm),parameters:node.parameters};applySelection();
+  selected=new Set(node.sources);detail={nodeId:node.id,label:node.label,kind:node.proof,sources:node.sources,description:node.residual_mm==null?"":"Maximum residual: "+mm(node.residual_mm),parameters:node.parameters};applySelection();
 }
 function clearSelection(){selected.clear();selectedWhole=false;detail=null;applySelection();}
 $("clear").onclick=clearSelection;
@@ -242,7 +272,7 @@ function groupSelected(g){return selectedWhole||g.sources.some(key=>selected.has
 function applySelection(){
   let count=0;
   for(let i=0;i<3;i++) {
-    const ids=(stages[i]?.groups??[]).filter(groupSelected).map(g=>g.id);
+    const ids=(visibleStage(i)?.groups??[]).filter(groupSelected).map(g=>g.id);
     count+=ids.length;renderer?.select(i,new Uint32Array(ids));
   }
   $("selectionCount").textContent=detail? n(count)+" groups · "+n(selected.size)+" references":"No selection";
@@ -257,6 +287,11 @@ function renderSelection(){
   const root=$("selection");root.replaceChildren();
   if(!detail){root.textContent="Select a face, recovered region, or source entity.";return;}
   root.append(el("strong",null,detail.label));
+  if(detail.nodeId!=null) {
+    const button=el("button","ref","Isolate this node");
+    button.disabled=busy||!nativeReady;button.onclick=()=>previewNode(detail.nodeId);
+    root.append(button);
+  }
   if(detail.kind)root.append(el("p",null,detail.kind));
   if(detail.description)root.append(el("p",null,detail.description));
   if(detail.faces!=null)root.append(el("p",null,n(detail.faces)+" faces · "+n(detail.polygons)+" render polygons"));
@@ -305,11 +340,11 @@ function renderTree(){
 $("search").oninput=()=>{treeLimit=800;renderTree();};
 $("all").onclick=()=>{showAll=!showAll;$("all").classList.toggle("active",showAll);treeLimit=800;renderTree();};
 function renderStats(panel){
-  const root=$("stats").children[panel],s=stages[panel];root.replaceChildren();
+  const root=$("stats").children[panel],s=visibleStage(panel);root.replaceChildren();
   const rows=[["Triangles",n(s?.triangles)],["Faces",n(s?.topology_faces)],["Time",ms(s?.elapsed_ms)]];
   if(s?.status && s.status!=="error") {
     if(panel===0)rows.push(["STEP faces",n(s.groups.length)]);
-    if(panel===1)rows.push(["CAD nodes",n(s.nodes.length)],["Boundary proof",s.native_boundary_verified?"Verified":"Unverified"]);
+    if(panel===1)rows.push(featureStage?["Replay node",n(s.preview_node)]:["CAD nodes",n(s.nodes.length)],["Boundary proof",featureStage?"Not applicable":s.native_boundary_verified?"Verified":"Unverified"]);
     if(panel===2)rows.push(["Regions",n(s.groups.length)],["Input coverage",s.input_polygons? n(100*s.covered_polygons/s.input_polygons)+"%":"—"]);
   }
   for(const [label,value] of rows){const item=el("div","metric");item.append(el("small",null,label),el("strong",null,value));root.append(item);}
@@ -326,7 +361,7 @@ function renderRecoveryLists(){
       const node=nodes.get(id);if(!node)return;
       const repeated=seen.has(id);seen.add(id);
       const b=el("button","list-row");b.style.paddingLeft=(6+Math.min(depth,14)*10)+"px";
-      b.classList.toggle("selected",selectedWhole||node.sources.some(k=>selected.has(k)));
+      b.classList.toggle("selected",detail?.nodeId===node.id||selectedWhole||node.sources.some(k=>selected.has(k)));
       b.append(el("span",null,(repeated?"↪ ":"")+node.label),el("span","secondary",node.proof??"node "+id));b.onclick=()=>pickNode(node);native.append(b);
       if(!repeated)for(const child of node.children)visit(child,depth+1);
     }

@@ -38,7 +38,7 @@
     </div>
     <div class="pane-heads grid-panes" id="paneHeads">
       <div data-panel="0"><i class="swatch source"></i><div><strong>Original tessellation</strong><small>STEP B-rep → triangles</small></div><span class="status" id="status0">Idle</span></div>
-      <div data-panel="1"><i class="swatch native"></i><div><strong>Native recovery</strong><small>STEP B-rep → constructive CAD</small></div><span class="status" id="status1">Idle</span></div>
+      <div data-panel="1"><i class="swatch native"></i><div><strong>Native recovery</strong><small id="nativeMode">STEP B-rep → constructive CAD</small></div><span class="status" id="status1">Idle</span></div>
       <div data-panel="2"><i class="swatch mesh"></i><div><strong>Mesh recovery</strong><small>Triangles → analytic surfaces</small></div><span class="status" id="status2">Idle</span></div>
     </div>
     <div class="viewport" id="viewport">
@@ -55,7 +55,7 @@
       <div class="section-title">INSPECTION <span id="selectionCount" class="count">No selection</span></div>
       <div class="inspect-grid">
         <section><h2>Selection &amp; source evidence</h2><div id="selection" class="detail-body muted">Select a face, recovered region, or source entity.</div></section>
-        <section><h2>Constructive recovery graph</h2><div id="constructive" class="detail-body muted">Native recovery nodes appear here.</div></section>
+        <section><h2>Constructive recovery graph <button id="nativeReset" hidden disabled>Restore solid</button></h2><div id="constructive" class="detail-body muted">Native recovery nodes appear here.</div></section>
         <section><h2>Mesh regions &amp; diagnostics</h2><div id="regions" class="detail-body muted">Mesh recovery regions appear here.</div></section>
       </div>
     </section>

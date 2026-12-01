@@ -23,6 +23,7 @@ use step_redox::{
     SourceEntity,
     cad_ir::{CadNode, NodeId, Primitive},
     cad_kernel::{CadKernel, monstertruck::MonstertruckKernel},
+    cad_recovery::CadFragment,
     complete_ir::{CompleteIr, recover_complete_ir_with_kernel_document},
     kernel_source_load::SourceScope,
 };
@@ -141,6 +142,8 @@ pub struct StageInfo {
     pub notes: Vec<String>,
     pub nodes: Vec<ConstructiveNode>,
     pub root: Option<usize>,
+    /// Intermediate replay node; absent for a full-body comparison.
+    pub preview_node: Option<usize>,
     pub frame: Frame,
     pub input_polygons: Option<usize>,
     pub covered_polygons: Option<usize>,
@@ -169,6 +172,7 @@ impl Stage {
                 notes: Vec::new(),
                 nodes: Vec::new(),
                 root: None,
+                preview_node: None,
                 frame,
                 input_polygons: None,
                 covered_polygons: None,
@@ -646,19 +650,79 @@ impl PreviewSession {
                 "Constructive fragment not independently verified against the authored boundary",
             );
         }
+        self.replay_native_shape(source, fragment, fragment.root, &mut stage)?;
+        Ok(stage.finish(start))
+    }
+
+    /// Replay one node of the already recovered constructive graph, in the
+    /// same body-local physical frame. Intermediate operations are not claimed
+    /// to be independently equivalent to the finished source boundary.
+    ///
+    /// # Errors
+    /// Returns an error when recovery is unavailable, belongs to another body,
+    /// or the requested node does not exist.
+    pub fn preview_native_node(&self, node: usize) -> Result<Stage> {
+        let start = Instant::now();
+        let source = self.source.as_ref().context("select a body first")?;
+        let (identity, report) = self.native.as_ref().context("recover this body first")?;
+        ensure!(
+            identity.data_section == source.section && identity.id == source.id,
+            "native recovery belongs to another body"
+        );
+        let selected = report
+            .selected_fragments()
+            .find(|f| f.source_solid == *identity)
+            .context("no admitted constructive fragment")?;
+        let fragment = &selected.fragment;
+        ensure!(
+            fragment.model.nodes.get(node).is_some(),
+            "invalid constructive node"
+        );
+        let mut stage = Stage::new(key(source.section, source.id), source.frame);
+        stage.info.preview_node = Some(node);
+        stage.info.notes.push(
+            "Intermediate constructive replay; final-body boundary proof does not apply".into(),
+        );
+        self.replay_native_shape(source, fragment, NodeId(node), &mut stage)?;
+        Ok(stage.finish(start))
+    }
+
+    fn replay_native_shape(
+        &self,
+        source: &SourceTessellation,
+        fragment: &CadFragment,
+        node: NodeId,
+        stage: &mut Stage,
+    ) -> Result<()> {
         let policy = MonstertruckKernel::standard_mm(native_step_recovery_mm(
             self.document
                 .source_uncertainty_mm(source.section, source.id),
         ));
-        match policy.evaluate(&fragment.model, fragment.root) {
+        match policy.evaluate(&fragment.model, node) {
             Ok(shape) => {
-                let group = stage.add_group(
-                    "Recovered solid".into(),
-                    "Constructive root".into(),
-                    vec![key(source.section, source.id)],
-                    0,
-                    None,
-                )?;
+                let (label, kind, sources) = if stage.info.preview_node.is_some() {
+                    let cad_node = &fragment.model.nodes[node.0];
+                    let sources = fragment
+                        .model
+                        .provenance
+                        .get(&node)
+                        .into_iter()
+                        .flat_map(|provenance| &provenance.source_entity_ids)
+                        .map(|&id| key(source.section, id))
+                        .collect();
+                    (
+                        format!("{} · node {}", node_label(cad_node), node.0),
+                        "Constructive intermediate",
+                        sources,
+                    )
+                } else {
+                    (
+                        "Recovered solid".into(),
+                        "Constructive root",
+                        vec![key(source.section, source.id)],
+                    )
+                };
+                let group = stage.add_group(label, kind.into(), sources, 0, None)?;
                 let tessellated = shape.solid().compress().triangulation(source.tolerance_mm);
                 for face in tessellated.boundaries.iter().flat_map(|shell| &shell.faces) {
                     if let Some(mesh) = &face.surface {
@@ -672,7 +736,7 @@ impl PreviewSession {
             }
             Err(error) => stage.partial(format!("Constructive replay: {error:#}")),
         }
-        Ok(stage.finish(start))
+        Ok(())
     }
 }
 
@@ -766,6 +830,12 @@ mod tests {
         let native = session.recover_native()?;
         assert!(!native.info.nodes.is_empty());
         assert!(native.info.triangles > 0);
+        let root = native.info.root.context("missing root")?;
+        let preview = session.preview_native_node(root)?;
+        assert_eq!(preview.info.preview_node, Some(root));
+        assert!(preview.info.native_boundary_verified.is_none());
+        assert_eq!(preview.vertices, native.vertices);
+        assert!(session.preview_native_node(usize::MAX).is_err());
         let mesh = session.recover_mesh(0.01)?;
         assert!(mesh.info.triangles > 0);
         assert!(
