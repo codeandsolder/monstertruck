@@ -41,6 +41,7 @@ pub use contacts::{RegionContactGraph, RegionContactPath};
 pub use containment::{
     CarrierResidual, MeshCarrierEvidence, SurfaceCarrier, SurfaceCurveAgreement,
 };
+pub(in crate::mesh_recovery) use curve_evidence::measure_path_curves;
 pub use curve_evidence::{ContactCircleEvidence, ContactCurveEvidence, ContactLineEvidence};
 pub use monstertruck_geometry::meridian_carrier::CarrierCoincidenceEvidence;
 pub use native::{
