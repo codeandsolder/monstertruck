@@ -60,18 +60,34 @@ impl FaceLookup {
         let end = self
             .axial
             .partition_point(|entry| entry.0 <= projected + context.tolerance);
-        let mut matches = self.axial[start..end].iter().filter_map(|&(_, target)| {
-            match_patch(
-                context.source,
-                context.target,
-                &[id],
-                &[target],
-                delta,
-                context.tolerance,
-            )
-        });
-        let proof = matches.next()?;
-        matches.next().is_none().then_some(proof)
+        let matches = self.axial[start..end]
+            .iter()
+            .filter_map(|&(_, target)| {
+                match_patch(
+                    context.source,
+                    context.target,
+                    &[id],
+                    &[target],
+                    delta,
+                    context.tolerance,
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut matches = matches.into_iter();
+        let first = matches.next()?;
+        let Some(second) = matches.next() else {
+            return Some(first);
+        };
+        // The source accuracy bound is not an identity tolerance: distinct
+        // small neighboring faces can both fit inside that bound. The edit
+        // copies source geometry, so disambiguate only with a unique
+        // numerical-precision coincidence, never a rounded or nearest key.
+        let mut exact = std::iter::once(first)
+            .chain(std::iter::once(second))
+            .chain(matches)
+            .filter(|proof| proof.residual <= TOL.periodic_resize_mm);
+        let proof = exact.next()?;
+        exact.next().is_none().then_some(proof)
     }
 
     fn match_group(

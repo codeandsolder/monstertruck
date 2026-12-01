@@ -319,7 +319,7 @@ impl ResizeProofContext<'_> {
 /// A closed undirected census alone accepts two identically traversed
 /// uses of a shared edge. Check the effective `FACE_BOUND` orientation as
 /// well as the actual parameter direction of the shared curve.
-pub(crate) fn has_oriented_boundary(solid: &ReducedSolid) -> bool {
+pub fn has_oriented_boundary(solid: &ReducedSolid) -> bool {
     let mut uses = BTreeMap::<u64, Vec<(u64, u64, bool)>>::new();
     for face in solid.faces() {
         for wire in &face.loops {
