@@ -181,6 +181,11 @@ impl MeridianClusters {
 
     pub(super) fn ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ { ranges(&self.ends) }
 
+    pub(super) fn range(&self, id: usize) -> Range<usize> {
+        let start = if id == 0 { 0 } else { self.ends[id - 1] };
+        start..self.ends[id]
+    }
+
     pub(super) fn center(&self, samples: &[(f64, f64)], range: Range<usize>) -> (f64, f64) {
         meridian_center(samples, &self.order[range])
     }
@@ -481,12 +486,32 @@ mod tests {
         ] {
             let graph =
                 MeridianStationGraph::new(&evidence, origin, axis, options).ok_or("graph")?;
+            // Compare each lazy station against eager projection and
+            // centroid measurement, including unsampled singleton/two-point
+            // clusters. Source member order and floating-point results must
+            // not change as a consequence of discovery storage policy.
+            let samples = evidence
+                .positions
+                .iter()
+                .map(|&point| {
+                    let delta = point - origin;
+                    (delta.dot(axis), delta.cross(axis).magnitude())
+                })
+                .collect::<Vec<_>>();
+            let eager = cluster_meridian(&samples, options.station_resolution);
+            assert_eq!(eager.len(), graph.stations().len());
             let mut by_vertex = BTreeMap::new();
-            for id in 0..graph.stations().len() {
-                for &vertex in graph.station_vertices(id).ok_or("station")? {
+            for (id, (range, station)) in eager.ranges().zip(graph.stations()).enumerate() {
+                let (axial, radius) = eager.center(&samples, range.clone());
+                assert_eq!(station.axial.to_bits(), axial.to_bits());
+                assert_eq!(station.radius.to_bits(), radius.to_bits());
+                let members = graph.station_vertices(id).ok_or("station")?;
+                assert_eq!(members, &eager.order[range]);
+                for &vertex in members {
                     assert!(by_vertex.insert(vertex, id).is_none());
                 }
             }
+            assert!(graph.station(eager.len()).is_none());
             assert_eq!(by_vertex.len(), evidence.positions.len());
             let mut expected = BTreeMap::<[usize; 2], Vec<usize>>::new();
             for (id, support) in evidence.planar_supports.iter().enumerate() {
@@ -508,7 +533,9 @@ mod tests {
                 assert_eq!(graph.transition_supports(id), Some(members.as_slice()));
                 let sampled = pair.iter().all(|&id| {
                     graph.station_vertices(id).is_some_and(|v| v.len() >= 3)
-                        && graph.stations()[id].transverse_span > options.station_resolution
+                        && graph
+                            .station(id)
+                            .is_some_and(|s| s.transverse_span > options.station_resolution)
                 });
                 let normal = evidence.planar_supports[members[0]].normal;
                 assert_eq!(transition.sampled, sampled);
@@ -557,8 +584,8 @@ mod tests {
         let fast = fast.ok_or("sampled graph")?;
         assert_eq!(count, full.stations().len());
         assert_eq!(
-            format!("{:?}", full.stations()),
-            format!("{:?}", fast.stations())
+            format!("{:?}", full.stations().collect::<Vec<_>>()),
+            format!("{:?}", fast.stations().collect::<Vec<_>>())
         );
         let mut sampled = 0;
         for (index, transition) in full.transitions().iter().enumerate() {
@@ -703,7 +730,6 @@ mod tests {
         assert_eq!(full.stations().len(), 3);
         assert!(
             full.stations()
-                .iter()
                 .all(|station| station.transverse_span > options.station_resolution)
         );
         assert!(full.transitions().is_empty());
