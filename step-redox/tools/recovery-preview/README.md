@@ -72,7 +72,8 @@ The `Recovery Lab website` workflow is manually dispatched on `master`. Supply
 a full commit SHA from Yarugc main containing the inspection renderer. The
 workflow verifies its ancestry, installs both pinned compilers, uses mandatory
 shared sccache, verifies the locked wasm-bindgen archive against its GitHub
-release digest, and records the two source revisions in `build.json`.
+release digest, validates the built site in Chromium, and records the two source
+revisions in `build.json`.
 
 The default invocation uploads a static site artifact. To publish, enable
 GitHub Actions as the repository Pages source, then dispatch with `publish`
