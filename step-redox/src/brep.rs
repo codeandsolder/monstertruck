@@ -163,6 +163,38 @@ impl SplineExtrusionSupport {
 }
 
 impl BSplineSupport {
+    /// If the complete transverse profile traverses a line segment once,
+    /// its axial sweep is a plane. Retain the actual projected deviation
+    /// and the authored parameter sense; arbitrary axial pole placement
+    /// cannot change either the carrier or its orientation.
+    pub(crate) fn certified_swept_plane(
+        &self,
+        vector_mm: [f64; 3],
+        tolerance_mm: f64,
+    ) -> Option<PlaneSupport> {
+        let axis = normalize3(vector_mm, 0.)?;
+        let origin = *self.control_points_mm.first()?;
+        let mut projected = self.clone();
+        for point in &mut projected.control_points_mm {
+            let local = sub(*point, origin);
+            *point = sub(local, mul(axis, dot(local, axis)));
+        }
+        let start = *projected.control_points_mm.first()?;
+        let end = *projected.control_points_mm.last()?;
+        let (line, max_residual_mm) = crate::source_edge_locus::certified_straight_spline_fit(
+            &projected,
+            start,
+            end,
+            tolerance_mm,
+        )?;
+        let normal = normalize3(cross(line.direction, axis), DIRECTION_TOLERANCE)?;
+        Some(PlaneSupport {
+            origin_mm: origin,
+            normal,
+            max_residual_mm,
+        })
+    }
+
     /// Complete cylindrical incidence and directed coverage of an axial sweep.
     pub(crate) fn certified_swept_cylinder(
         &self,
@@ -646,6 +678,16 @@ pub fn surface_support(
                         }
                         CurveSupport::BSpline(spline) => {
                             spline.rational_curve()?;
+                            // Prefer the exact planar view only for a
+                            // numerical identity; near-planar swept shapes
+                            // remain available to bounded curved recognizers.
+                            if let Some(plane) = spline.certified_swept_plane(
+                                direction,
+                                tolerance_mm
+                                    .min(DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm),
+                            ) {
+                                return Some(SurfaceSupport::Plane(plane));
+                            }
                         }
                         CurveSupport::Circle(circle) => {
                             if !circle.radius_mm.is_finite() || circle.radius_mm <= 0.0 {

@@ -238,7 +238,19 @@ pub(crate) fn certified_straight_spline(
     end: [f64; 3],
     tolerance: f64,
 ) -> Option<LineSupport> {
-    use monstertruck_geometry::analytic_line_segment::{SegmentLocus, certify_nurbs_segment_locus};
+    certified_straight_spline_fit(spline, start, end, tolerance).map(|(line, _)| line)
+}
+
+/// The complete finite-segment certificate with its measured physical bound.
+/// Distinct geometric endpoints are a numerical identity condition, not a
+/// minimum feature size equal to the source fitting allowance.
+pub(crate) fn certified_straight_spline_fit(
+    spline: &BSplineSupport,
+    start: [f64; 3],
+    end: [f64; 3],
+    tolerance: f64,
+) -> Option<(LineSupport, f64)> {
+    use monstertruck_geometry::analytic_line_segment::bound_nurbs_segment_locus;
     let first = *spline.control_points_mm.first()?;
     let last = *spline.control_points_mm.last()?;
     let point = |p: [f64; 3]| Point3::new(p[0], p[1], p[2]);
@@ -260,15 +272,21 @@ pub(crate) fn certified_straight_spline(
         return None;
     }
     let rational = spline.rational_curve()?;
-    if certify_nurbs_segment_locus(&rational, point(start), point(end), tolerance)
-        != SegmentLocus::WithinTolerance
-    {
+    let bound = bound_nurbs_segment_locus(&rational, point(start), point(end), tolerance)?;
+    if bound > tolerance {
         return None;
     }
-    Some(LineSupport {
-        origin_mm: start,
-        direction: crate::math3::normalize(crate::math3::sub(end, start), tolerance)?,
-    })
+    let direction = crate::math3::normalize(
+        crate::math3::sub(end, start),
+        monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm,
+    )?;
+    Some((
+        LineSupport {
+            origin_mm: start,
+            direction,
+        },
+        bound,
+    ))
 }
 
 /// Validate that the geometric B-spline's complete active parameter range
