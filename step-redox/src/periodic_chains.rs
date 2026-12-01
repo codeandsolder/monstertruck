@@ -15,6 +15,21 @@ mod translation;
 pub use resize_proof::PeriodicResizeBoundaryProof;
 pub use translation::PeriodicRepeatBoundaryProof;
 
+pub(crate) fn translated_patch_residual(
+    solid: &ReducedSolid,
+    source: &[u64],
+    target: &[u64],
+    displacement: [f64; 3],
+) -> Option<f64> {
+    translation::patch_correspondence(
+        solid,
+        source,
+        target,
+        displacement,
+        solid.recovery_tolerance_mm(),
+    )
+}
+
 #[cfg(test)]
 const GEOM_TOL_MM: f64 = NATIVE_STEP_RECOVERY_MM;
 const MIN_FAMILY_INSTANCES: usize = 4;

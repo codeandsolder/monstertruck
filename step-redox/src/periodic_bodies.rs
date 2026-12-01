@@ -1,17 +1,16 @@
 use crate::brep::{self, CurveSupport, SurfaceSupport};
-use crate::math3::{canonical_direction, cross, dot, norm, normalize as normalize3};
+use crate::math3::{canonical_direction, cross, dot, norm, normalize as normalize3, scale};
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use crate::step_graph::build_index;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
-use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::EntityInstance;
 
-use crate::patterns::{InstancePattern, linear_pattern_sites};
+use crate::patterns::{InstancePattern, linear_pattern_sites, shape_item_parents};
 
 const GEOM_TOL_MM: f64 = NATIVE_STEP_RECOVERY_MM;
-const DIR_TOL: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.solid_direction;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct PeriodicFaceFamily {
@@ -42,6 +41,7 @@ pub struct PeriodicBodyPattern {
 
 #[derive(Debug, Clone)]
 struct LatticeCandidate {
+    parent_representation: u64,
     axis: [f64; 3],
     pitch: f64,
     sites: usize,
@@ -50,20 +50,18 @@ struct LatticeCandidate {
 
 #[derive(Debug, Clone)]
 struct FaceInfo {
-    id: u64,
     projected: f64,
     span: f64,
+    orthogonal_center: [f64; 2],
     key: FaceKey,
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 struct FaceKey {
-    orthogonal_center: [i64; 2],
-    normal: [i64; 3],
     bounds: usize,
     edges: usize,
     same_sense: bool,
-    local_points: Vec<[i64; 3]>,
+    vertices: usize,
 }
 
 #[must_use = "The computed detect periodic bodies collection is returned and must be retained or inspected."]
@@ -80,10 +78,6 @@ pub fn detect_periodic_bodies(
     reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
 )]
 #[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-#[expect(
     clippy::cast_precision_loss,
     reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
 )]
@@ -97,13 +91,16 @@ pub(crate) fn detect_periodic_bodies_with_index(
         return Vec::new();
     }
 
-    let tolerances =
-        crate::source_accuracy::source_tolerance_by_representation_item(entities, index);
+    let units = SourceLengthUnits::new(entities, index);
+    let parents = shape_item_parents(entities);
     let solids = brep::manifold_solid_ids(entities)
         .into_iter()
         .filter_map(|id| {
-            let tolerance = tolerances.get(&id).copied().unwrap_or(GEOM_TOL_MM);
-            ReducedSolid::from_step(id, entities, index, StepModelSpace::AUTHORED, tolerance)
+            let tolerance = monstertruck_core::tolerance::native_step_recovery_mm(
+                units.declared_uncertainties_mm().get(&id).copied(),
+            );
+            let space = StepModelSpace::new(units.scale_mm(id).ok()?)?;
+            ReducedSolid::from_step(id, entities, index, space, tolerance)
         })
         .collect::<Vec<_>>();
 
@@ -112,18 +109,25 @@ pub(crate) fn detect_periodic_bodies_with_index(
         let Some((v, w)) = orthogonal_basis(candidate.axis) else {
             continue;
         };
-        let pitch_ticks = (candidate.pitch / GEOM_TOL_MM).round() as i64;
-        if pitch_ticks <= 0 {
-            continue;
-        }
-
         for solid in &solids {
+            if !parents
+                .get(&solid.solid_id())
+                .is_some_and(|p| p.contains(&candidate.parent_representation))
+            {
+                continue;
+            }
+            if solid.validate_closed_topology().is_none()
+                || !crate::periodic_chains::resize_proof::has_oriented_boundary(solid)
+            {
+                continue;
+            }
+            let tolerance = solid.recovery_tolerance_mm();
             let face_ids = solid.faces().map(|face| face.id).collect::<Vec<_>>();
             if face_ids.len() < candidate.sites.saturating_mul(4) {
                 continue;
             }
 
-            let mut grouped: HashMap<(FaceKey, i64), Vec<FaceInfo>> = HashMap::new();
+            let mut grouped: HashMap<FaceKey, Vec<(f64, u64)>> = HashMap::new();
             let mut all_face_ids = Vec::with_capacity(face_ids.len());
             let mut analyzable = HashMap::<u64, FaceInfo>::new();
 
@@ -135,12 +139,10 @@ pub(crate) fn detect_periodic_bodies_with_index(
                 else {
                     continue;
                 };
-                let projected_ticks = (info.projected / GEOM_TOL_MM).round() as i64;
-                let phase = projected_ticks.rem_euclid(pitch_ticks);
                 grouped
-                    .entry((info.key.clone(), phase))
+                    .entry(info.key.clone())
                     .or_default()
-                    .push(info.clone());
+                    .push((info.projected, face));
                 analyzable.insert(face, info);
             }
 
@@ -148,51 +150,21 @@ pub(crate) fn detect_periodic_bodies_with_index(
             let mut repeat_set = HashSet::new();
             let mut max_residual = 0.0f64;
 
-            for ((_key, phase_ticks), mut group) in grouped {
-                if group.len() != candidate.sites {
-                    continue;
+            for mut row in grouped.into_values() {
+                row.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                let candidates = translated_families(solid, &row, &analyzable, &candidate);
+                let mut uses = HashMap::<u64, usize>::new();
+                for face in candidates.iter().flat_map(|family| &family.face_ids) {
+                    *uses.entry(*face).or_default() += 1;
                 }
-                group.sort_by(|a, b| a.projected.total_cmp(&b.projected));
-                let start = group[0].projected;
-                let mut residual = 0.0f64;
-                let mut okay = true;
-                for (site, face) in group.iter().enumerate() {
-                    let expected = (site as f64).mul_add(candidate.pitch, start);
-                    let err = (face.projected - expected).abs();
-                    residual = residual.max(err);
-                    if err > GEOM_TOL_MM {
-                        okay = false;
-                        break;
+                for family in candidates {
+                    if family.face_ids.iter().any(|id| uses[id] != 1) {
+                        continue;
                     }
+                    repeat_set.extend(family.face_ids.iter().copied());
+                    max_residual = max_residual.max(family.max_residual_mm);
+                    families.push(family);
                 }
-                if !okay {
-                    continue;
-                }
-
-                let span0 = group[0].span;
-                if group
-                    .iter()
-                    .any(|face| (face.span - span0).abs() > GEOM_TOL_MM)
-                {
-                    continue;
-                }
-
-                let orth = [
-                    group[0].key.orthogonal_center[0] as f64 * GEOM_TOL_MM,
-                    group[0].key.orthogonal_center[1] as f64 * GEOM_TOL_MM,
-                ];
-                let ids = group.iter().map(|face| face.id).collect::<Vec<_>>();
-                repeat_set.extend(ids.iter().copied());
-                max_residual = max_residual.max(residual);
-                families.push(PeriodicFaceFamily {
-                    face_ids: ids,
-                    phase_mm: phase_ticks as f64 * GEOM_TOL_MM,
-                    span_mm: span0,
-                    orthogonal_center_mm: orth,
-                    bounds: group[0].key.bounds,
-                    edges: group[0].key.edges,
-                    max_residual_mm: residual,
-                });
             }
 
             if families.len() < 4 || repeat_set.len() < candidate.sites.saturating_mul(4) {
@@ -203,7 +175,7 @@ pub(crate) fn detect_periodic_bodies_with_index(
             }
 
             let min_stretch =
-                ((candidate.sites.saturating_sub(1)) as f64).mul_add(candidate.pitch, -GEOM_TOL_MM);
+                ((candidate.sites.saturating_sub(1)) as f64).mul_add(candidate.pitch, -tolerance);
             let mut stretch = Vec::new();
             let mut fixed = Vec::new();
             for face in all_face_ids {
@@ -219,6 +191,12 @@ pub(crate) fn detect_periodic_bodies_with_index(
                 fixed.push(face);
             }
 
+            let Some(patch_residual) =
+                prove_repeat_partition(solid, &families, &stretch, &candidate)
+            else {
+                continue;
+            };
+            max_residual = max_residual.max(patch_residual);
             families.sort_by(|a, b| {
                 a.phase_mm
                     .total_cmp(&b.phase_mm)
@@ -261,6 +239,133 @@ pub(crate) fn detect_periodic_bodies_with_index(
     out
 }
 
+/// The sorted axial window is only a spatial index. Membership requires a
+/// bounded translated-face correspondence, not equal rounded coordinates.
+fn translated_families(
+    solid: &ReducedSolid,
+    row: &[(f64, u64)],
+    faces: &HashMap<u64, FaceInfo>,
+    candidate: &LatticeCandidate,
+) -> Vec<PeriodicFaceFamily> {
+    let tolerance = solid.recovery_tolerance_mm();
+    let mut families = Vec::new();
+    for &(position, id) in row {
+        let find = |step: f64| {
+            let shift = step * candidate.pitch;
+            let target = position + shift;
+            let start = row.partition_point(|entry| entry.0 < target - tolerance);
+            let end = row.partition_point(|entry| entry.0 <= target + tolerance);
+            row[start..end].iter().filter_map(move |&(_, other)| {
+                let residual = crate::periodic_chains::translated_patch_residual(
+                    solid,
+                    &[id],
+                    &[other],
+                    scale(candidate.axis, shift),
+                )?;
+                Some((other, residual))
+            })
+        };
+        // A complete family starts at a site with no translated predecessor.
+        if find(-1.0).next().is_some() {
+            continue;
+        }
+        let mut ids = vec![id];
+        let mut residual = 0.0_f64;
+        for site in 1..candidate.sites {
+            let Some(step) = crate::numeric::exact_usize_to_f64(site) else {
+                break;
+            };
+            let mut matches = find(step);
+            let Some((other, error)) = matches.next() else {
+                break;
+            };
+            if matches.next().is_some() || ids.contains(&other) {
+                break;
+            }
+            ids.push(other);
+            residual = residual.max(error);
+        }
+        if ids.len() != candidate.sites {
+            continue;
+        }
+        let Some(next) = crate::numeric::exact_usize_to_f64(candidate.sites) else {
+            continue;
+        };
+        if find(next).next().is_some() {
+            continue;
+        }
+        let first = &faces[&id];
+        families.push(PeriodicFaceFamily {
+            face_ids: ids,
+            phase_mm: position.rem_euclid(candidate.pitch),
+            span_mm: first.span,
+            orthogonal_center_mm: first.orthogonal_center,
+            bounds: first.key.bounds,
+            edges: first.key.edges,
+            max_residual_mm: residual,
+        });
+    }
+    families
+}
+
+/// The housing editor copies independent site patches and reconstructs their
+/// interfaces on spanning faces. Every repeat edge must therefore meet either
+/// its own site or a spanning face, never a fixed face or another site.
+fn prove_repeat_partition(
+    solid: &ReducedSolid,
+    families: &[PeriodicFaceFamily],
+    stretch: &[u64],
+    candidate: &LatticeCandidate,
+) -> Option<f64> {
+    let mut membership = HashMap::new();
+    for family in families {
+        for (site, &face) in family.face_ids.iter().enumerate() {
+            if membership.insert(face, site).is_some() {
+                return None;
+            }
+        }
+    }
+    let stretch = stretch.iter().copied().collect::<HashSet<_>>();
+    let mut edges = HashMap::<u64, Vec<u64>>::new();
+    for face in solid.faces() {
+        for edge in face.loop_edges() {
+            edges.entry(edge.edge_id).or_default().push(face.id);
+        }
+    }
+    for faces in edges.values() {
+        let &[a, b] = faces.as_slice() else {
+            return None;
+        };
+        match (membership.get(&a), membership.get(&b)) {
+            (Some(x), Some(y)) if x == y => {}
+            (Some(_), None) if stretch.contains(&b) => {}
+            (None, Some(_)) if stretch.contains(&a) => {}
+            (None, None) => {}
+            _ => return None,
+        }
+    }
+
+    let reference = families
+        .iter()
+        .map(|family| family.face_ids[0])
+        .collect::<Vec<_>>();
+    let mut residual = 0.0_f64;
+    for site in 1..candidate.sites {
+        let target = families
+            .iter()
+            .map(|family| family.face_ids[site])
+            .collect::<Vec<_>>();
+        let shift = crate::numeric::exact_usize_to_f64(site)? * candidate.pitch;
+        residual = residual.max(crate::periodic_chains::translated_patch_residual(
+            solid,
+            &reference,
+            &target,
+            scale(candidate.axis, shift),
+        )?);
+    }
+    Some(residual)
+}
+
 fn lattice_candidates(patterns: &[InstancePattern]) -> Vec<LatticeCandidate> {
     let mut out = Vec::<LatticeCandidate>::new();
     for (index, pattern) in patterns.iter().enumerate() {
@@ -280,13 +385,15 @@ fn lattice_candidates(patterns: &[InstancePattern]) -> Vec<LatticeCandidate> {
         }
 
         if let Some(existing) = out.iter_mut().find(|existing| {
-            existing.sites == sites
+            existing.parent_representation == pattern.parent_representation
+                && existing.sites == sites
                 && (existing.pitch - pitch).abs() <= GEOM_TOL_MM
                 && parallel(existing.axis, axis)
         }) {
             existing.pattern_indices.push(index);
         } else {
             out.push(LatticeCandidate {
+                parent_representation: pattern.parent_representation,
                 axis,
                 pitch,
                 sites,
@@ -303,10 +410,9 @@ fn analyze_planar_line_face(
     v: [f64; 3],
     w: [f64; 3],
 ) -> Option<FaceInfo> {
-    let SurfaceSupport::Plane(plane) = face.surface else {
+    let SurfaceSupport::Plane(_) = face.surface else {
         return None;
     };
-    let normal_q = quantize_dir(plane.normal)?;
     let mut edge_ids = HashSet::new();
     let mut points = Vec::new();
     let mut vertices = HashSet::new();
@@ -355,30 +461,15 @@ fn analyze_planar_line_face(
     let projected = dot(center, axis);
     let span = max_projected - min_projected;
 
-    let mut local_points = points
-        .iter()
-        .map(|point| {
-            [
-                quantize_mm(point[0] - center[0]),
-                quantize_mm(point[1] - center[1]),
-                quantize_mm(point[2] - center[2]),
-            ]
-        })
-        .collect::<Vec<_>>();
-    local_points.sort_unstable();
-    local_points.dedup();
-
     Some(FaceInfo {
-        id: face.id,
         projected,
         span,
+        orthogonal_center: [dot(center, v), dot(center, w)],
         key: FaceKey {
-            orthogonal_center: [quantize_mm(dot(center, v)), quantize_mm(dot(center, w))],
-            normal: normal_q,
             bounds: face.loops.len(),
             edges: edge_ids.len(),
             same_sense: face.surface_forward,
-            local_points,
+            vertices: points.len(),
         },
     })
 }
@@ -394,28 +485,6 @@ fn orthogonal_basis(axis: [f64; 3]) -> Option<([f64; 3], [f64; 3])> {
     Some((v, w))
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-fn quantize_mm(value: f64) -> i64 { (value / GEOM_TOL_MM).round() as i64 }
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-fn quantize_dir(v: [f64; 3]) -> Option<[i64; 3]> {
-    let mut out = [0i64; 3];
-    for (i, value) in v.into_iter().enumerate() {
-        let q = (value / DIR_TOL).round();
-        if !q.is_finite() {
-            return None;
-        }
-        out[i] = q as i64;
-    }
-    Some(out)
-}
-
 fn parallel(a: [f64; 3], b: [f64; 3]) -> bool {
     norm(cross(a, b)) <= DEFAULT_STEP_RECOVERY_TOLERANCES.source_axis_direction_cosine
 }
@@ -427,6 +496,58 @@ fn normalize(v: [f64; 3]) -> Option<[f64; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manufacturer_header_resize_keeps_complete_housing() -> anyhow::Result<()> {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        flate2::read::GzDecoder::new(
+            &include_bytes!("../validation/fixtures/bundled/jlc-header-2x24-2mm.step.gz")[..],
+        )
+        .read_to_end(&mut bytes)?;
+        assert_eq!(
+            hex::encode(Sha256::digest(&bytes)),
+            "8ea8569dbf2f45128374ce085e694567083335cd36463c8ffa8ea775864a4294"
+        );
+        let mut options = crate::Options::for_profile(crate::OutputProfile::Compact);
+        options.experimental_instance_translated_bspline_curves = false;
+        let source = crate::clean_bytes(&bytes, &options)?;
+        let (index, parameter) = source
+            .count_parameters
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p.sites == 24 && p.body_grammar_proven && p.instances_per_site == 2)
+            .ok_or_else(|| anyhow::anyhow!("source count parameter missing"))?;
+        let body = &source.periodic_bodies[parameter.periodic_bodies[0]];
+        assert_eq!(body.faces_per_site, 24);
+        assert_eq!(body.repeat_faces, 576);
+        let result = crate::resize_count_parameter_bytes_with_anchor(
+            &source.bytes,
+            index,
+            36,
+            crate::CountAnchor::Center,
+        )?;
+        let body = result
+            .periodic_bodies
+            .iter()
+            .find(|b| b.sites == 36)
+            .ok_or_else(|| anyhow::anyhow!("edited housing missing"))?;
+        assert_eq!(body.faces_per_site, 24);
+        assert_eq!(body.repeat_faces, 864);
+        let exchange =
+            monstertruck_io::step::load::ParsedStepSource::parse(&result.bytes)?.exchange;
+        let solid = crate::periodic_chains::resize_proof::read_solid(
+            &exchange.data[0].entities,
+            body.solid_id,
+        )?;
+        assert_eq!(solid.faces().count(), 1098);
+        assert!(solid.validate_closed_topology().is_some());
+        assert!(crate::periodic_chains::resize_proof::has_oriented_boundary(
+            &solid
+        ));
+        Ok(())
+    }
 
     #[test]
     fn canonical_axis_has_stable_sign() {

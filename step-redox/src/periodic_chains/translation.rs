@@ -444,7 +444,7 @@ fn face_correspondence(
     Some(proof)
 }
 
-fn patch_correspondence(
+pub(super) fn patch_correspondence(
     solid: &ReducedSolid,
     a: &[u64],
     b: &[u64],

@@ -4,7 +4,7 @@ use crate::math3::{add, dot, scale};
 use crate::periodic_bodies::PeriodicBodyPattern;
 use crate::step_graph::entity_ref_value;
 use anyhow::{Result, anyhow, bail};
-use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::EntityInstance;
@@ -24,6 +24,7 @@ pub struct PeriodicBodyResizeStats {
 struct BodyResizeContext<'a> {
     graph: GraphEditor<'a>,
     shell: u64,
+    tolerance: f64,
     shell_faces: Vec<u64>,
     axis: [f64; 3],
     pitch: f64,
@@ -63,8 +64,16 @@ impl<'a> BodyResizeContext<'a> {
             bail!("periodic body pitch is invalid");
         }
 
-        let graph = GraphEditor::new(entities, StepModelSpace::AUTHORED);
         let solid = body.solid_id;
+        let index = crate::step_graph::build_index(entities);
+        let units = SourceLengthUnits::new(entities, &index);
+        let space = StepModelSpace::new(units.scale_mm(solid)?)
+            .ok_or_else(|| anyhow!("invalid periodic body length conversion"))?;
+        let tolerance = monstertruck_core::tolerance::native_step_recovery_mm(
+            units.declared_uncertainties_mm().get(&solid).copied(),
+        );
+        let graph = GraphEditor::new(entities, space);
+        graph.validate_closed_solid(solid, tolerance)?;
         let shell = graph
             .simple_record(solid)
             .and_then(|record| {
@@ -145,6 +154,7 @@ impl<'a> BodyResizeContext<'a> {
         Ok(Self {
             graph,
             shell,
+            tolerance,
             shell_faces,
             axis,
             pitch,
@@ -444,6 +454,7 @@ pub fn expand_periodic_body_positive(
     let BodyResizeContext {
         mut graph,
         shell,
+        tolerance,
         shell_faces,
         axis,
         pitch,
@@ -546,6 +557,7 @@ pub fn expand_periodic_body_positive(
         target_shell_faces.extend(faces.iter().copied());
     }
     graph.set_shell_faces(shell, &target_shell_faces)?;
+    graph.validate_closed_solid(body.solid_id, tolerance)?;
 
     let added_entities = graph.added_entities();
 
@@ -592,6 +604,7 @@ pub fn shrink_periodic_body_positive(
     let BodyResizeContext {
         mut graph,
         shell,
+        tolerance,
         shell_faces,
         axis,
         pitch,
@@ -667,6 +680,7 @@ pub fn shrink_periodic_body_positive(
         }
     }
     graph.set_shell_faces(shell, &target_shell_faces)?;
+    graph.validate_closed_solid(body.solid_id, tolerance)?;
 
     let added_entities = graph.added_entities();
 
