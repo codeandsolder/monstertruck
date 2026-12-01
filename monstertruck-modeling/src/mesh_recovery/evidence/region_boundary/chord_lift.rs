@@ -416,20 +416,20 @@ impl ToroidalChord {
 
 fn chord_controls(carrier: SurfaceCarrier, source: [Point3; 2]) -> Option<Vec<Vector4>> {
     match carrier {
-        Self::Plane { origin, normal } => plane(origin, normal, source),
-        Self::LinearRevolution {
+        SurfaceCarrier::Plane { origin, normal } => plane(origin, normal, source),
+        SurfaceCarrier::LinearRevolution {
             origin,
             axis,
             radius_at_origin,
             slope,
         } => linear(origin, axis, radius_at_origin, slope, source),
-        Self::CircularRevolution {
+        SurfaceCarrier::CircularRevolution {
             axial_center,
             radial_center: 0.0,
             profile_radius,
             ..
         } => sphere(axial_center, profile_radius, source),
-        Self::CircularRevolution {
+        SurfaceCarrier::CircularRevolution {
             axial_center,
             axis,
             radial_center,
