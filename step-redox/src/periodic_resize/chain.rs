@@ -11,7 +11,7 @@ use crate::math3::{add, scale};
 use crate::periodic_chains::PeriodicChainPattern;
 use crate::step_graph::{ReferenceGraph, build_index, entity_ref_value};
 use anyhow::{Context, Result, anyhow, bail};
-use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::EntityInstance;
@@ -81,8 +81,7 @@ impl<'a> ChainResizeContext<'a> {
         )?;
 
         let units = SourceLengthUnits::new(entities, &preflight_index);
-        let space = StepModelSpace::new(units.scale_mm(chain.solid_id)?)
-            .context("invalid physical chain source scale")?;
+        let space = units.model_space(chain.solid_id)?;
         let graph = GraphEditor::new(entities, space);
         let shell = graph
             .simple_record(chain.solid_id)

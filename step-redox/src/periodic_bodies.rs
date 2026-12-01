@@ -3,7 +3,7 @@ use crate::math3::{canonical_direction, cross, dot, norm, normalize as normalize
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use crate::step_graph::build_index;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
-use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::EntityInstance;
@@ -99,7 +99,7 @@ pub(crate) fn detect_periodic_bodies_with_index(
             let tolerance = monstertruck_core::tolerance::native_step_recovery_mm(
                 units.declared_uncertainties_mm().get(&id).copied(),
             );
-            let space = StepModelSpace::new(units.scale_mm(id).ok()?)?;
+            let space = units.model_space(id).ok()?;
             ReducedSolid::from_step(id, entities, index, space, tolerance)
         })
         .collect::<Vec<_>>();

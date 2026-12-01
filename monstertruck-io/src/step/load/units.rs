@@ -1,6 +1,6 @@
-//! Shared source representation length-unit resolution.
+//! Shared source representation length and plane-angle unit resolution.
 use super::{
-    LoadError,
+    LoadError, StepModelSpace,
     source::{
         StepRecord, StepSectionView, StepValue, build_index, representation_items_and_context,
         simple_record,
@@ -9,12 +9,53 @@ use super::{
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::EntityInstance;
 
+#[derive(Clone, Copy)]
+enum MeasureKind {
+    Length,
+    PlaneAngle,
+}
+
+impl MeasureKind {
+    const fn unit_record(self) -> &'static str {
+        match self {
+            Self::Length => "LENGTH_UNIT",
+            Self::PlaneAngle => "PLANE_ANGLE_UNIT",
+        }
+    }
+    const fn measure_record(self) -> &'static str {
+        match self {
+            Self::Length => "LENGTH_MEASURE",
+            Self::PlaneAngle => "PLANE_ANGLE_MEASURE",
+        }
+    }
+    const fn with_unit_record(self) -> &'static str {
+        match self {
+            Self::Length => "LENGTH_MEASURE_WITH_UNIT",
+            Self::PlaneAngle => "PLANE_ANGLE_MEASURE_WITH_UNIT",
+        }
+    }
+    const fn si(self) -> (&'static str, f64) {
+        match self {
+            Self::Length => ("METRE", 1000.),
+            Self::PlaneAngle => ("RADIAN", 1.),
+        }
+    }
+}
+
 /// Resolve a STEP length unit to millimetres per source unit.
-///
-/// Supports direct SI length units and `CONVERSION_BASED_UNIT` chains whose
-/// conversion factor is a `LENGTH_MEASURE_WITH_UNIT` / `MEASURE_WITH_UNIT`.
 #[must_use = "Inspect the resolved physical length scale."]
-pub fn length_unit_scale_mm(mut unit_id: u64, section: &StepSectionView<'_>) -> Option<f64> {
+pub fn length_unit_scale_mm(unit_id: u64, section: &StepSectionView<'_>) -> Option<f64> {
+    unit_scale(unit_id, section, MeasureKind::Length)
+}
+
+/// Resolve a STEP plane-angle unit to radians per source unit. Conversion
+/// names are labels, not evidence: the typed measure and unit chain decide.
+#[must_use = "Inspect the resolved physical angular scale."]
+pub fn plane_angle_unit_scale_rad(unit_id: u64, section: &StepSectionView<'_>) -> Option<f64> {
+    unit_scale(unit_id, section, MeasureKind::PlaneAngle)
+}
+
+fn unit_scale(mut unit_id: u64, section: &StepSectionView<'_>, kind: MeasureKind) -> Option<f64> {
     let mut visited = HashSet::new();
     let mut factors = Vec::new();
     let base = loop {
@@ -22,9 +63,9 @@ pub fn length_unit_scale_mm(mut unit_id: u64, section: &StepSectionView<'_>) -> 
             return None;
         }
         let entity = section.entity(unit_id)?;
-        entity.record_named("LENGTH_UNIT")?;
+        entity.record_named(kind.unit_record())?;
         if let Some(record) = entity.record_named("SI_UNIT") {
-            break si_length_unit_scale_mm(record)?;
+            break si_unit_scale(record, kind)?;
         }
         let params = entity
             .record_named("CONVERSION_BASED_UNIT")?
@@ -34,51 +75,53 @@ pub fn length_unit_scale_mm(mut unit_id: u64, section: &StepSectionView<'_>) -> 
             return None;
         }
         let factor_id = params.get(1)?.entity_ref()?;
-        let (factor, next_unit) = conversion_factor(factor_id, section)?;
+        let (factor, next_unit) = conversion_factor(factor_id, section, kind)?;
         factors.push(factor);
         unit_id = next_unit;
     };
-    // Each intermediate unit must itself denote a positive finite length.
     factors.into_iter().rev().try_fold(base, |scale, factor| {
         let scale = scale * factor;
         (scale.is_finite() && scale > 0.0).then_some(scale)
     })
 }
 
-fn conversion_factor(factor_id: u64, section: &StepSectionView<'_>) -> Option<(f64, u64)> {
+fn conversion_factor(
+    factor_id: u64,
+    section: &StepSectionView<'_>,
+    kind: MeasureKind,
+) -> Option<(f64, u64)> {
     let entity = section.entity(factor_id)?;
     let params = entity
-        .record_named("LENGTH_MEASURE_WITH_UNIT")
+        .record_named(kind.with_unit_record())
         .or_else(|| entity.record_named("MEASURE_WITH_UNIT"))?
         .value()
         .list()?;
     if params.len() != 2 {
         return None;
     }
-    let factor = length_measure_value(params.get(0)?)?;
+    let factor = measure_value(params.get(0)?, kind)?;
     (factor.is_finite() && factor > 0.0).then_some((factor, params.get(1)?.entity_ref()?))
 }
 
-fn length_measure_value(parameter: StepValue<'_>) -> Option<f64> {
+fn measure_value(parameter: StepValue<'_>, kind: MeasureKind) -> Option<f64> {
     let (keyword, parameter) = parameter.typed()?;
-    if keyword != "LENGTH_MEASURE" {
+    if keyword != kind.measure_record() {
         return None;
     }
     parameter.number()
 }
 
-fn si_length_unit_scale_mm(record: StepRecord<'_>) -> Option<f64> {
+fn si_unit_scale(record: StepRecord<'_>, kind: MeasureKind) -> Option<f64> {
     let params = record.value().list()?;
     if params.len() != 2 {
         return None;
     }
     let prefix = params.get(0)?;
-    let unit_name = params.get(1)?.enumeration()?;
-    if unit_name != "METRE" {
+    let (unit_name, multiplier) = kind.si();
+    if params.get(1)?.enumeration()? != unit_name {
         return None;
     }
-
-    let metres = if prefix.is_not_provided() {
+    let scale = if prefix.is_not_provided() {
         1.0
     } else {
         match prefix.enumeration()? {
@@ -101,7 +144,7 @@ fn si_length_unit_scale_mm(record: StepRecord<'_>) -> Option<f64> {
             _ => return None,
         }
     };
-    Some(metres * 1000.0)
+    Some(scale * multiplier)
 }
 
 /// Resolve one representation's unique declared length unit. Missing,
@@ -113,6 +156,27 @@ pub fn representation_length_scale_mm(
     context_id: u64,
     section: &StepSectionView<'_>,
 ) -> Result<f64, LoadError> {
+    representation_unit_scale(context_id, section, MeasureKind::Length)?.ok_or_else(|| {
+        format!("representation context #{context_id} has no declared length unit").into()
+    })
+}
+
+/// Resolve an explicitly assigned plane-angle unit, preserving missing units.
+///
+/// # Errors
+/// Invalid or conflicting assigned units are rejected.
+pub fn representation_plane_angle_scale_rad(
+    context_id: u64,
+    section: &StepSectionView<'_>,
+) -> Result<Option<f64>, LoadError> {
+    representation_unit_scale(context_id, section, MeasureKind::PlaneAngle)
+}
+
+fn representation_unit_scale(
+    context_id: u64,
+    section: &StepSectionView<'_>,
+    kind: MeasureKind,
+) -> Result<Option<f64>, LoadError> {
     let params = section
         .entity(context_id)
         .and_then(|entry| entry.record_named("GLOBAL_UNIT_ASSIGNED_CONTEXT"))
@@ -133,20 +197,21 @@ pub fn representation_length_scale_mm(
             .entity_ref()
             .ok_or("malformed assigned unit reference")?;
         let entity = section.entity(unit_id).ok_or("unresolved assigned unit")?;
-        if entity.record_named("LENGTH_UNIT").is_none() {
+        if entity.record_named(kind.unit_record()).is_none() {
             continue;
         }
-        let value = length_unit_scale_mm(unit_id, section)
-            .ok_or_else(|| LoadError::Conversion(format!("unresolvable length unit #{unit_id}")))?;
+        let value = unit_scale(unit_id, section, kind).ok_or_else(|| {
+            LoadError::Conversion(format!("unresolvable {} #{unit_id}", kind.unit_record()))
+        })?;
         if scale.replace(value).is_some() {
-            return Err(
-                format!("representation context #{context_id} has multiple length units").into(),
-            );
+            return Err(format!(
+                "representation context #{context_id} has multiple {} declarations",
+                kind.unit_record()
+            )
+            .into());
         }
     }
-    scale.ok_or_else(|| {
-        format!("representation context #{context_id} has no declared length unit").into()
-    })
+    Ok(scale)
 }
 
 fn context_uncertainty_mm(context_id: u64, section: &StepSectionView<'_>) -> Option<f64> {
@@ -176,7 +241,7 @@ fn uncertainty_measure_mm(id: u64, section: &StepSectionView<'_>) -> Option<f64>
     if params.len() != 4 || params.get(2)?.string().is_none() {
         return None;
     }
-    let value = length_measure_value(params.get(0)?)?;
+    let value = measure_value(params.get(0)?, MeasureKind::Length)?;
     let scale = length_unit_scale_mm(params.get(1)?.entity_ref()?, section)?;
     let result = value * scale;
     (result.is_finite() && result > 0.0).then_some(result)
@@ -188,14 +253,16 @@ fn uncertainty_measure_mm(id: u64, section: &StepSectionView<'_>) -> Option<f64>
 struct RepresentationLengthContext {
     scale_mm: Result<f64, String>,
     uncertainty_mm: Option<f64>,
+    angle_rad: Result<Option<f64>, String>,
 }
 
-/// Unit contexts of all directly represented items in one DATA section.
+/// Length, plane-angle and uncertainty contexts of all directly represented items in one DATA section.
 /// Invalid or conflicting declarations are retained as errors, not dropped.
 #[derive(Debug)]
 pub struct SourceLengthUnits {
     items: HashMap<u64, Result<f64, String>>,
     uncertainties: HashMap<u64, f64>,
+    angles: HashMap<u64, Result<Option<f64>, String>>,
 }
 
 impl SourceLengthUnits {
@@ -207,6 +274,7 @@ impl SourceLengthUnits {
         let mut contexts = HashMap::<u64, RepresentationLengthContext>::new();
         let mut uncertainties = HashMap::<u64, f64>::new();
         let mut items = HashMap::<u64, Result<f64, String>>::new();
+        let mut angles = HashMap::<u64, Result<Option<f64>, String>>::new();
         for entity in entities {
             let Some(record) = simple_record(entity) else {
                 continue;
@@ -223,9 +291,23 @@ impl SourceLengthUnits {
                     scale_mm: representation_length_scale_mm(context, &section)
                         .map_err(|error| error.to_string()),
                     uncertainty_mm: context_uncertainty_mm(context, &section),
+                    angle_rad: representation_plane_angle_scale_rad(context, &section)
+                        .map_err(|error| error.to_string()),
                 });
             let scale = &context.scale_mm;
             for id in owned {
+                angles
+                    .entry(id)
+                    .and_modify(|previous| match (&*previous, &context.angle_rad) {
+                        (Ok(a), Ok(b)) if a.map(f64::to_bits) != b.map(f64::to_bits) => {
+                            *previous = Err(format!(
+                                "item #{id} has conflicting plane angle unit contexts"
+                            ));
+                        }
+                        (_, Err(detail)) => *previous = Err(detail.clone()),
+                        _ => {}
+                    })
+                    .or_insert_with(|| context.angle_rad.clone());
                 if let Some(uncertainty) = context.uncertainty_mm {
                     uncertainties
                         .entry(id)
@@ -250,6 +332,7 @@ impl SourceLengthUnits {
         Self {
             items,
             uncertainties,
+            angles,
         }
     }
 
@@ -273,6 +356,35 @@ impl SourceLengthUnits {
             .values()
             .try_fold(0.0_f64, |scale, item| Some(scale.max(*item.as_ref().ok()?)))?;
         (scale > 0.0).then_some(scale)
+    }
+
+    /// Resolve a source representation's geometric units. Angular measures
+    /// are always converted to radians; authored-coordinate audits retain
+    /// the original Cartesian length scale only.
+    ///
+    /// # Errors
+    /// Invalid or conflicting length/plane-angle declarations are errors.
+    pub fn model_space(&self, item: u64) -> Result<StepModelSpace, LoadError> {
+        let scale = self.scale_mm(item)?;
+        let space = StepModelSpace::new(scale).ok_or("invalid source length conversion")?;
+        self.angular_context(item, space)
+    }
+
+    /// Apply only the source angular context to an explicit length policy.
+    ///
+    /// # Errors
+    /// Invalid or conflicting angular declarations are errors.
+    pub(super) fn angular_context(
+        &self,
+        item: u64,
+        space: StepModelSpace,
+    ) -> Result<StepModelSpace, LoadError> {
+        let angle = match self.angles.get(&item) {
+            Some(Ok(angle)) => *angle,
+            Some(Err(detail)) => return Err(detail.clone().into()),
+            None => None,
+        };
+        Ok(space.with_plane_angle_scale(angle))
     }
 
     /// The unique length scale of an item, in millimetres per authored unit.
@@ -343,6 +455,99 @@ mod tests {
         let conflict = parse_units(&format!("{data} #10=SHAPE_REPRESENTATION('',(#7),#5);"))?;
         assert!(
             source_solid_length_scale_mm(7, &conflict.data.first().context("DATA")?.entities)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn resolves_angular_conversion_chains_without_guessing_from_magnitude() -> Result<()> {
+        let data = "#1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.));
+\
+                    #2=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.));
+\
+                    #3=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.017453292519943295),#2);
+\
+                    #4=(CONVERSION_BASED_UNIT('not a semantic name',#3) NAMED_UNIT(*) PLANE_ANGLE_UNIT());
+\
+                    #5=(NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT(.MILLI.,.RADIAN.));
+\
+                    #6=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#4)) REPRESENTATION_CONTEXT('',''));
+\
+                    #7=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2)) REPRESENTATION_CONTEXT('',''));
+\
+                    #8=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#1)) REPRESENTATION_CONTEXT('',''));
+\
+                    #9=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#1,#2,#4)) REPRESENTATION_CONTEXT('',''));
+\
+                    #10=MANIFOLD_SOLID_BREP('',#20);
+\
+                    #11=SHAPE_REPRESENTATION('',(#10),#6);
+\
+                    #12=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(2.),#13);
+\
+                    #13=(CONVERSION_BASED_UNIT('cycle',#12) NAMED_UNIT(*) PLANE_ANGLE_UNIT());";
+        let exchange = parse_units(data)?;
+        let section = exchange.data.first().context("missing DATA section")?;
+        let index = build_index(&section.entities);
+        let view = StepSectionView::new(&section.entities, &index);
+        let units = SourceLengthUnits::new(&section.entities, &index);
+        let space = units.model_space(10)?;
+        assert!(
+            (space.angle_rad(0.5).context("degree measure")? - 0.5_f64.to_radians()).abs() < 1e-14
+        );
+        assert!(
+            (space.angle_rad(45.).context("degree measure")? - std::f64::consts::FRAC_PI_4).abs()
+                < 1e-14
+        );
+        assert_eq!(representation_plane_angle_scale_rad(7, &view)?, Some(1.));
+        assert_eq!(representation_plane_angle_scale_rad(8, &view)?, None);
+        assert!(representation_plane_angle_scale_rad(9, &view).is_err());
+        assert_eq!(plane_angle_unit_scale_rad(5, &view), Some(0.001));
+        assert_eq!(plane_angle_unit_scale_rad(13, &view), None);
+        let conflict = parse_units(&format!("{data} #14=SHAPE_REPRESENTATION('',(#10),#7);"))?;
+        let section = conflict.data.first().context("DATA")?;
+        let units = SourceLengthUnits::new(&section.entities, &build_index(&section.entities));
+        assert!(units.model_space(10).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn typed_cone_uses_context_even_for_small_degree_angles() -> Result<()> {
+        use crate::step::load::Table;
+        use monstertruck_geometry::prelude::ParametricSurface;
+        use step_p21::tables::PlaceHolder;
+        let exchange = parse_units(
+            "#1=CARTESIAN_POINT('',(0.,0.,0.));
+\
+             #2=DIRECTION('',(0.,0.,1.));
+\
+             #3=DIRECTION('',(1.,0.,0.));
+\
+             #4=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+\
+             #5=CONICAL_SURFACE('',#4,2.,0.5);
+\
+             #6=ADVANCED_FACE('',(),#5,.T.);",
+        )?;
+        let section = exchange.data.first().context("missing DATA section")?;
+        let table = Table::from_data_section(section);
+        let face = table.face_surface.get(&6).context("face")?;
+        let source = face.face_geometry.clone().into_owned(&table)?;
+        let degrees = StepModelSpace::AUTHORED.with_plane_angle_scale(Some(1_f64.to_radians()));
+        let surface = source
+            .to_surface(degrees)
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        let p = surface.evaluate(0., 1.);
+        assert!((p.x.hypot(p.y) - (2. + 0.5_f64.to_radians().tan())).abs() < 1e-12);
+        let radians = source
+            .to_surface(StepModelSpace::AUTHORED)
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        let p = radians.evaluate(0., 1.);
+        assert!((p.x.hypot(p.y) - (2. + 0.5_f64.tan())).abs() < 1e-12);
+        assert!(
+            source
+                .to_surface(StepModelSpace::AUTHORED.with_plane_angle_scale(None))
                 .is_err()
         );
         Ok(())

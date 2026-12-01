@@ -650,21 +650,23 @@ pub fn surface_support(
                     let (reference_origin_mm, axis, x_direction) =
                         axis2_placement_3d(placement, entities, index)?;
                     let reference_radius_mm = space.length(number(params.get(2)?)?)?;
-                    let semi_angle_rad = number(params.get(3)?)?;
+                    let semi_angle_rad = space.angle_rad(number(params.get(3)?)?)?;
                     if !reference_radius_mm.is_finite()
                         || reference_radius_mm < 0.0
                         || !semi_angle_rad.is_finite()
-                        || semi_angle_rad <= 0.0
-                        || semi_angle_rad >= std::f64::consts::FRAC_PI_2
+                        || semi_angle_rad == 0.0
+                        || semi_angle_rad.abs() >= std::f64::consts::FRAC_PI_2
                     {
                         return None;
                     }
                     Some(ConeSupport {
                         reference_origin_mm: space.position(reference_origin_mm)?,
-                        axis,
+                        // Canonical positive slope; the physical increasing-radius
+                        // axis reverses for a negative authored semi-angle.
+                        axis: axis.map(|component| component * semi_angle_rad.signum()),
                         x_direction,
                         reference_radius_mm,
-                        semi_angle_rad,
+                        semi_angle_rad: semi_angle_rad.abs(),
                     })
                 })();
                 if let Some(support) = support {
@@ -1464,6 +1466,25 @@ pub fn toggle_tf(value: &str) -> String {
 mod tests {
     use super::*;
     use crate::step_graph::entity_id;
+
+    #[test]
+    fn manufacturer_cones_use_declared_plane_angle_context() -> anyhow::Result<()> {
+        let input = include_bytes!("../validation/fixtures/native_split_ring_hollow_cylinder.step");
+        let exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
+        let entities = &exchange.data[0].entities;
+        let index = crate::step_graph::build_index(entities);
+        let units = monstertruck_io::step::load::units::SourceLengthUnits::new(entities, &index);
+        let space = units.model_space(7849)?;
+        for id in [3178, 3243] {
+            let SurfaceSupport::Cone(cone) = surface_support(id, entities, &index, 0.01, space)
+            else {
+                anyhow::bail!("source cone #{id} not recognized");
+            };
+            assert!((cone.semi_angle_rad - std::f64::consts::FRAC_PI_4).abs() < 1e-12);
+            assert!((cone.reference_radius_mm - 0.5).abs() < 1e-12);
+        }
+        Ok(())
+    }
 
     #[test]
     fn rational_curve_normalizes_large_homogeneous_weights() -> anyhow::Result<()> {

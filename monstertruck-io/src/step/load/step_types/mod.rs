@@ -151,17 +151,29 @@ pub struct Pcurve {
     reference_to_curve: DefinitionalRepresentation,
 }
 
-impl TryFrom<&Pcurve> for step_geometry::StepParameterCurve {
-    type Error = StepConvertingError;
-    fn try_from(value: &Pcurve) -> Result<Self, Self::Error> {
-        let surface: Surface = (&value.basis_surface).try_into()?;
-        let curve: Curve2D = value
+impl Pcurve {
+    fn to_parameter_curve(
+        &self,
+        space: StepModelSpace,
+    ) -> Result<step_geometry::StepParameterCurve, StepConvertingError> {
+        let surface = self.basis_surface.to_surface(space)?;
+        let curve: Curve2D = self
             .reference_to_curve
             .representation_item
             .first()
             .ok_or("no representation item")?
             .try_into()?;
-        Ok(Self::new(Box::new(curve), Box::new(surface)))
+        Ok(step_geometry::StepParameterCurve::new(
+            Box::new(curve),
+            Box::new(surface),
+        ))
+    }
+}
+
+impl TryFrom<&Pcurve> for step_geometry::StepParameterCurve {
+    type Error = StepConvertingError;
+    fn try_from(value: &Pcurve) -> Result<Self, Self::Error> {
+        value.to_parameter_curve(StepModelSpace::AUTHORED)
     }
 }
 
