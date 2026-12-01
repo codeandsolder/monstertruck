@@ -29,7 +29,7 @@ pub struct RecoveryMeshComponent<'a> {
     pub independently_closed: bool,
 }
 
-fn vertex_groups(vertex_count: usize, polygons: &[Vec<usize>]) -> Vec<Vec<usize>> {
+pub(super) fn vertex_groups(vertex_count: usize, polygons: &[Vec<usize>]) -> Vec<Vec<usize>> {
     let mut groups = Groups::new(polygons.len());
     let mut owner = vec![None; vertex_count];
     for (id, polygon) in polygons.iter().enumerate() {

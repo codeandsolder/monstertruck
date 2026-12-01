@@ -7,6 +7,7 @@
 use super::{
     AnalyticRecoveryError, NativeRecoveryOptions,
     candidate_mesh::assemble,
+    component_partition::vertex_groups,
     edge_key,
     interval::affine_segment_distance,
     planar_triangulation as planar,
@@ -177,7 +178,7 @@ fn proposal(
     })
 }
 
-/// Propose bounded thin-triangle seam normalization on a regular closed mesh.
+/// Propose bounded thin-triangle seam normalization on closed source groups.
 ///
 /// The caller supplies declared positional uncertainty, not a tessellation
 /// chord budget or a fitted scale. Each round replaces disjoint oriented
@@ -185,6 +186,8 @@ fn proposal(
 /// reconsider newly exposed long-edge neighbors, decreasing the number
 /// of narrow triangles until no admissible repair remains. Original
 /// polygon provenance and the cumulative displacement bound are retained.
+/// Exact vertex-connected groups are checked independently; unrelated
+/// open or ambiguous groups retain their complete original incidence.
 /// This is an explicit hypothesis, not a proof of the original CAD intent.
 /// # Errors
 /// Invalid uncertainty, source coordinates or vertex indices.
@@ -236,27 +239,66 @@ fn sliver_round(
     remaining: f64,
 ) -> Result<Option<SourceSliverCandidate>, AnalyticRecoveryError> {
     let (positions, polygons) = welded_source_polygons(mesh)?;
+    let mut faces = Vec::new();
+    let mut repairs = Vec::new();
+    let mut deviation = 0.0_f64;
+    for ids in vertex_groups(positions.len(), &polygons) {
+        let local = ids
+            .iter()
+            .map(|&id| polygons[id].clone())
+            .collect::<Vec<_>>();
+        if let Some(result) = repair_group(&positions, &local, uncertainty, remaining) {
+            deviation = deviation.max(result.deviation);
+            faces.extend(result.faces.into_iter().map(|(ring, id)| (ring, ids[id])));
+            repairs.extend(result.repairs.into_iter().map(|mut repair| {
+                repair.removed_polygon = ids[repair.removed_polygon];
+                repair.subdivided_polygon = ids[repair.subdivided_polygon];
+                repair
+            }));
+        } else {
+            faces.extend(ids.into_iter().zip(local).map(|(id, ring)| (ring, id)));
+        }
+    }
+    if repairs.is_empty() {
+        return Ok(None);
+    }
+    // Disjoint groups and disjoint patches within each round compose by
+    // maximum displacement, not the number of bodies. Keep source order
+    // (including subdivisions) before assembly groups faces by arity.
+    faces.sort_by_key(|(_, id)| *id);
+    let (mesh, polygon_origins) = assemble(&positions, faces);
+    Ok(Some(SourceSliverCandidate {
+        mesh,
+        polygon_origins,
+        repairs,
+        deviation,
+    }))
+}
+
+struct GroupRepair {
+    faces: Vec<(Vec<usize>, usize)>,
+    repairs: Vec<SourceSliverRepair>,
+    deviation: f64,
+}
+
+fn repair_group(
+    positions: &[Point3],
+    polygons: &[Vec<usize>],
+    uncertainty: f64,
+    remaining: f64,
+) -> Option<GroupRepair> {
     if polygons
         .iter()
         .any(|r| r.len() < 3 || r.iter().copied().collect::<FxHashSet<_>>().len() != r.len())
     {
-        return Ok(None);
+        return None;
     }
     let incidence = source_edge_incidence(polygons.iter().map(Vec::as_slice));
     if !regular_closed(&incidence) {
-        return Ok(None);
+        return None;
     }
     let mut proposals = (0..polygons.len())
-        .filter_map(|id| {
-            proposal(
-                &positions,
-                &polygons,
-                &incidence,
-                id,
-                uncertainty,
-                remaining,
-            )
-        })
+        .filter_map(|id| proposal(positions, polygons, &incidence, id, uncertainty, remaining))
         .collect::<Vec<_>>();
     proposals.sort_unstable_by(|a, b| {
         a.evidence
@@ -284,7 +326,7 @@ fn sliver_round(
         repairs.push(p.evidence);
     }
     if repairs.is_empty() {
-        return Ok(None);
+        return None;
     }
     let source = polygons
         .iter()
@@ -292,7 +334,7 @@ fn sliver_round(
         .map(|(i, r)| (r.clone(), i))
         .collect::<Vec<_>>();
     if !manifold_links(&source, &affected) {
-        return Ok(None);
+        return None;
     }
     let mut faces = Vec::new();
     for (ring, id) in source {
@@ -309,15 +351,13 @@ fn sliver_round(
         faces.iter().map(|(r, _)| r.as_slice()),
     )) || !manifold_links(&faces, &affected)
     {
-        return Ok(None);
+        return None;
     }
-    let (mesh, polygon_origins) = assemble(&positions, faces);
-    Ok(Some(SourceSliverCandidate {
-        mesh,
-        polygon_origins,
+    Some(GroupRepair {
+        faces,
         repairs,
         deviation,
-    }))
+    })
 }
 
 #[cfg(test)]
@@ -403,6 +443,56 @@ mod tests {
             assert_eq!(partial.repairs().len(), 1);
             assert!(partial.deviation() <= budget);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn disjoint_regular_groups_repair_without_editing_ambiguous_contact()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let uncertainty = 1e-6;
+        let mut mesh = thin_seam(1e-8, false);
+        let mut second = thin_seam(2e-8, true);
+        for p in second.positions_mut() {
+            p.x += 10.0;
+        }
+        let mut ambiguous = thin_seam(3e-8, false);
+        for p in ambiguous.positions_mut() {
+            p.x += 20.0;
+        }
+        let first = source_sliver_candidate(&mesh, uncertainty)?.ok_or("first repair")?;
+        let other = source_sliver_candidate(&second, uncertainty)?.ok_or("second repair")?;
+        let expected = first.deviation().max(other.deviation());
+        mesh.merge(second);
+        mesh.merge(ambiguous.clone());
+        mesh.merge(ambiguous);
+        let candidate = source_sliver_candidate(&mesh, uncertainty)?.ok_or("local repairs")?;
+        assert_eq!(candidate.repairs().len(), 2);
+        assert!(candidate.repairs().iter().all(|r| r.round == 0));
+        assert_eq!(candidate.repairs()[0].removed_polygon, 1);
+        assert_eq!(candidate.repairs()[1].removed_polygon, 7);
+        assert_eq!(candidate.deviation(), expected);
+        let source_faces = mesh.face_iter().collect::<Vec<_>>();
+        let mut untouched = Vec::new();
+        for (face, &origin) in candidate
+            .mesh()
+            .face_iter()
+            .zip(candidate.polygon_origins())
+        {
+            if origin >= 12 {
+                untouched.push(origin);
+                let before = source_faces[origin]
+                    .iter()
+                    .map(|v| mesh.positions()[v.pos])
+                    .collect::<Vec<_>>();
+                let after = face
+                    .iter()
+                    .map(|v| candidate.mesh().positions()[v.pos])
+                    .collect::<Vec<_>>();
+                assert_eq!(before, after);
+            }
+        }
+        assert_eq!(untouched, (12..24).collect::<Vec<_>>());
+        assert!(source_sliver_candidate(candidate.mesh(), uncertainty)?.is_none());
         Ok(())
     }
 
