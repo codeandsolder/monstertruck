@@ -108,21 +108,43 @@ fn span_parameter(
     Some(f64::midpoint(lo, hi))
 }
 
-/// Convex-hull error between equal-degree rational Bernstein nets under
-/// a common affine chart. Both nets have positive weights. Remove their
+/// Elevate the homogeneous Bernstein net, not its Cartesian poles.
+fn elevated_controls(controls: &[Vector4], order: usize) -> Option<Vec<Vector4>> {
+    let mut result = controls.to_vec();
+    while result.len() < order {
+        let n = result.len().to_f64()?;
+        let mut next = Vec::with_capacity(result.len() + 1);
+        next.push(*result.first()?);
+        for (i, pair) in result.windows(2).enumerate() {
+            let alpha = (i + 1).to_f64()? / n;
+            next.push(pair[0] * alpha + pair[1] * (1. - alpha));
+        }
+        next.push(*result.last()?);
+        result = next;
+    }
+    Some(result)
+}
+
+/// Convex-hull error between rational Bernstein nets under a common affine chart.
+///
+/// Homogeneous degree elevation first makes the two orders identical. Both nets have positive weights. Remove their
 /// independent homogeneous scales, then bound the change in the normalized
 /// basis using the minimum relative weight and the control-hull radius.
 /// The actual (unrounded) child net is compared with the canonical parent.
 /// Reserve its extraction and subdivision arithmetic error budgets.
 fn restricted_span_error(a: &[Vector4], b: &[Vector4], extraction_mm: f64) -> Option<f64> {
-    if a.len() != b.len()
-        || a.is_empty()
+    if a.is_empty()
+        || b.is_empty()
         || a.iter()
             .chain(b)
             .any(|p| p.w <= 0.0 || ![p.x, p.y, p.z, p.w].into_iter().all(f64::is_finite))
     {
         return None;
     }
+    let order = a.len().max(b.len());
+    let a = elevated_controls(a, order)?;
+    let b = elevated_controls(b, order)?;
+    let (a, b) = (a.as_slice(), b.as_slice());
     let scale = |c: &[Vector4]| c.iter().map(|p| p.w).fold(0., f64::max);
     let (sa, sb) = (scale(a), scale(b));
     let mut weight_min = 1.0_f64;
@@ -191,9 +213,6 @@ fn restricted_span(
         let error = restricted_span_error(&span_controls(parent)?, actual, extraction_mm)?;
         return (error <= tolerance_mm).then_some(([0., 1.], error));
     }
-    if parent.points_mm.len() != actual.len() {
-        return None;
-    }
     for axis in 0..3 {
         let minimum = parent.points_mm.iter().map(|p| p[axis]).min()?;
         let maximum = parent.points_mm.iter().map(|p| p[axis]).max()?;
@@ -210,9 +229,6 @@ fn restricted_span(
         }
     }
     let controls = span_controls(parent)?;
-    if controls.len() != actual.len() {
-        return None;
-    }
     let direction = span_direction(&controls)?;
     let lo = span_parameter(
         &controls,
@@ -322,6 +338,71 @@ fn full_profile_interval(parent: &SplineCurveKey) -> Option<[ProfilePosition; 2]
     ])
 }
 
+fn ordered_graph_restriction(
+    parent: &SplineCurveKey,
+    piece: &CurveEvidence,
+    ends: [PointKey; 2],
+    tolerance: f64,
+) -> Option<ProfileRestriction> {
+    let controls = parent
+        .spans
+        .iter()
+        .map(span_controls)
+        .collect::<Option<Vec<_>>>()?;
+    let flattened = controls.iter().flatten().copied().collect::<Vec<_>>();
+    let direction = span_direction(&flattened)?;
+    let locate = |point| {
+        // Canonical knot positions are selected by exact point identity;
+        // the same actual vertex always gets one deterministic parameter.
+        if point == parent.ends()?[1] {
+            return Some((controls.len() - 1, 1.));
+        }
+        let mut candidates = controls.iter().enumerate().filter_map(|(i, span)| {
+            let t = span_parameter(span, direction, point, tolerance)?;
+            if t.to_bits() == 1.0_f64.to_bits() && i + 1 < controls.len() {
+                return None;
+            }
+            let error = distance(projected(blossom(span, t, t, 0)), decode(point)?);
+            (error <= tolerance).then_some((i, t))
+        });
+        let result = candidates.next()?;
+        candidates.next().is_none().then_some(result)
+    };
+    let (first, lo) = locate(ends[0])?;
+    let (last, hi) = locate(ends[1])?;
+    if first > last || (first == last && lo >= hi) {
+        return None;
+    }
+    let restricted = controls[first..=last]
+        .iter()
+        .enumerate()
+        .filter_map(|(i, span)| {
+            let index = first + i;
+            let begin = if index == first { lo } else { 0. };
+            let end = if index == last { hi } else { 1. };
+            (begin < end).then(|| restrict_span(span, begin, end))
+        })
+        .collect::<Vec<_>>();
+    // Original quantized parent poles have at most half a cell diagonal
+    // of error; the overlap routine also includes its arithmetic margin.
+    let parent_error = POINT_Q_MM * 3.0_f64.sqrt() / 2.;
+    let fit = super::coincidence::certified_ordered_span_loci(
+        &restricted,
+        &piece.controls,
+        direction,
+        parent_error,
+        piece.extraction_mm,
+        tolerance,
+    )?;
+    Some(ProfileRestriction {
+        interval: [
+            ProfilePosition::new(first, lo, ends[0]),
+            ProfilePosition::new(last, hi, ends[1]),
+        ],
+        fit_mm: fit,
+    })
+}
+
 pub(super) fn profile_piece(
     parent: &SplineCurveKey,
     piece: &CurveEvidence,
@@ -342,7 +423,9 @@ pub(super) fn profile_piece(
             fit_mm,
         });
     }
-    if let Some(interval) = restriction_in_order(parent, piece, ends, tolerance_mm) {
+    if let Some(interval) = restriction_in_order(parent, piece, ends, tolerance_mm)
+        .or_else(|| ordered_graph_restriction(parent, piece, ends, tolerance_mm))
+    {
         return Some(interval);
     }
     let mut reversed = piece.clone();
@@ -355,6 +438,7 @@ pub(super) fn profile_piece(
     }
     ends.reverse();
     restriction_in_order(parent, &reversed, ends, tolerance_mm)
+        .or_else(|| ordered_graph_restriction(parent, &reversed, ends, tolerance_mm))
 }
 
 /// Exact, ordered coverage of the complete canonical parent. Each
@@ -410,6 +494,98 @@ mod tests {
                 .collect(),
             weights: Some(controls.iter().map(|p| p.w).collect()),
         }
+    }
+
+    #[test]
+    fn independent_degree_and_knot_layout_preserve_directed_restriction() -> Result<()> {
+        let parent = BSplineSupport {
+            degree: 2,
+            control_points_mm: vec![[0., 0., 0.], [0.5, 0.5, 0.], [1., 0., 0.]],
+            knots: vec![0., 0., 0., 1., 1., 1.],
+            weights: Some(vec![1., 2., 1.]),
+        };
+        let original = curve_evidence(&parent).context("parent")?;
+        let controls = span_controls(&original.key.spans[0]).context("controls")?;
+        let elevated = elevated_controls(&controls, 4).context("elevated")?;
+        let child = curve_evidence(&restricted(&elevated, 0., 1.)).context("child")?;
+        let ends = child.key.ends().context("ends")?;
+        let fit =
+            profile_piece(&original.key, &child, ends, 1e-5).context("elevated restriction")?;
+        assert_eq!(
+            fit.interval,
+            full_profile_interval(&original.key).context("full interval")?
+        );
+
+        let line = |weights| BSplineSupport {
+            degree: 2,
+            control_points_mm: vec![[0., 0., 0.], [0.4, 0., 0.], [1., 0., 0.]],
+            knots: vec![0., 0., 0., 1., 1., 1.],
+            weights: Some(weights),
+        };
+        let original = curve_evidence(&line(vec![1., 1., 1.])).context("line parent")?;
+        let child = curve_evidence(&line(vec![1., 3., 1.])).context("different rational speed")?;
+        let ends = child.key.ends().context("line ends")?;
+        let fit = profile_piece(&original.key, &child, ends, 1e-5).context("non-affine speed")?;
+        assert_eq!(
+            fit.interval,
+            full_profile_interval(&original.key).context("line interval")?
+        );
+        let mut backtrack = line(vec![1., 3., 1.]);
+        backtrack.control_points_mm[1][0] = 2.;
+        let bad = curve_evidence(&backtrack).context("backtracking")?;
+        assert!(profile_piece(&original.key, &bad, ends, 1e-5).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn child_span_can_cross_parent_partition_and_stop_at_shared_knot() -> Result<()> {
+        let single = BSplineSupport {
+            degree: 2,
+            control_points_mm: vec![[0., 0., 0.], [0.5, 0.5, 0.], [1., 0., 0.]],
+            knots: vec![0., 0., 0., 1., 1., 1.],
+            weights: None,
+        };
+        let single_evidence = curve_evidence(&single).context("single")?;
+        let controls = span_controls(&single_evidence.key.spans[0]).context("net")?;
+        let left = restrict_span(&controls, 0., 0.5);
+        let right = restrict_span(&controls, 0.5, 1.);
+        let split = BSplineSupport {
+            degree: 2,
+            control_points_mm: left
+                .iter()
+                .chain(right.iter().skip(1))
+                .copied()
+                .map(projected)
+                .collect(),
+            knots: vec![0., 0., 0., 0.5, 0.5, 1., 1., 1.],
+            weights: None,
+        };
+        let parent = curve_evidence(&split).context("partitioned parent")?;
+        let ends = single_evidence.key.ends().context("ends")?;
+        let whole = profile_piece(&parent.key, &single_evidence, ends, 1e-4)
+            .context("cross-partition restriction")?;
+        assert_eq!(
+            whole.interval,
+            full_profile_interval(&parent.key).context("full coverage")?
+        );
+        let left = curve_evidence(&restricted(&controls, 0., 0.5)).context("left")?;
+        let right = curve_evidence(&restricted(&controls, 0.5, 1.)).context("right")?;
+        let a = profile_piece(
+            &parent.key,
+            &left,
+            left.key.ends().context("left ends")?,
+            1e-4,
+        )
+        .context("left restriction")?;
+        let b = profile_piece(
+            &parent.key,
+            &right,
+            right.key.ends().context("right ends")?,
+            1e-4,
+        )
+        .context("right restriction")?;
+        assert!(complete_profile_cover(&parent.key, &[a.interval, b.interval]).is_some());
+        Ok(())
     }
 
     #[test]

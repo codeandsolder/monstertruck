@@ -24,7 +24,6 @@ use step_p21::ast::EntityInstance;
 
 #[cfg(feature = "cad-kernel-monstertruck")]
 mod cap_trim;
-#[cfg(any(test, feature = "cad-kernel-monstertruck"))]
 pub(super) mod coincidence;
 mod embedding;
 mod native;
@@ -1317,6 +1316,7 @@ mod tests {
         let mut straight_boundary = 0;
         let mut plane = 0;
         let mut supported = 0;
+        let mut unresolved = Vec::new();
         for face in faces {
             let surface = brep::face_surface(face, entities, &index).context("face support")?;
             if !index
@@ -1343,16 +1343,21 @@ mod tests {
             }
             plane += usize::from(matches!(geometry, brep::SurfaceSupport::Plane(_)));
             let mut cells = BoundaryProofContext::new(tolerance, space);
-            supported += usize::from(
-                super::super::oriented_support_key(face, entities, &index, &mut cells).is_some(),
-            );
+            if super::super::oriented_support_key(face, entities, &index, &mut cells).is_some() {
+                supported += 1;
+            } else {
+                unresolved.push(face);
+            }
         }
         eprintln!(
-            "split ring native sweep carrier census: authored={authored}, straight_boundary={straight_boundary}, plane={plane}, supported={supported}"
+            "split ring native sweep carrier census: authored={authored}, straight_boundary={straight_boundary}, plane={plane}, supported={supported}, unresolved={unresolved:?}"
         );
         assert_eq!(authored, 73);
         assert_eq!(straight_boundary, 17);
-        assert!(plane >= straight_boundary && supported >= plane);
+        assert!(
+            plane >= 44 && supported >= 66,
+            "previously certified native geometry regressed"
+        );
         Ok(())
     }
 

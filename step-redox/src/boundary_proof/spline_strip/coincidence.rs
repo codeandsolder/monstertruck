@@ -10,9 +10,14 @@
 #[cfg(feature = "cad-kernel-monstertruck")]
 use monstertruck_io::step::load::StepModelSpace;
 
+#[cfg(any(test, feature = "cad-kernel-monstertruck"))]
 use super::{BSplineSupport, certified_bspline_extraction_error_mm};
-use crate::math3::{add, distance, dot, mul, norm, normalize, sub};
-use monstertruck_geometry::{proof_bezier_spans, subdivide_homogeneous_bezier};
+#[cfg(any(test, feature = "cad-kernel-monstertruck"))]
+use crate::math3::normalize;
+use crate::math3::{add, distance, dot, mul, norm, sub};
+#[cfg(any(test, feature = "cad-kernel-monstertruck"))]
+use monstertruck_geometry::proof_bezier_spans;
+use monstertruck_geometry::subdivide_homogeneous_bezier;
 
 const MAX_DEPTH: usize = 32;
 const MAX_COMPARISONS: usize = 262_144;
@@ -105,6 +110,7 @@ impl Span {
     }
 }
 
+#[cfg(any(test, feature = "cad-kernel-monstertruck"))]
 fn spans(spline: &BSplineSupport, axis: [f64; 3]) -> Option<Vec<Span>> {
     let extraction_error_mm = certified_bspline_extraction_error_mm(spline)?;
     let rational = spline.rational_curve()?;
@@ -121,6 +127,7 @@ fn spans(spline: &BSplineSupport, axis: [f64; 3]) -> Option<Vec<Span>> {
     Some(spans)
 }
 
+#[cfg(any(test, feature = "cad-kernel-monstertruck"))]
 fn reverse(mut spans: Vec<Span>, axis: [f64; 3]) -> Option<Vec<Span>> {
     spans.reverse();
     spans
@@ -221,6 +228,7 @@ fn certify_pair(
 /// rounding). Check the exact coefficients before expensive interval
 /// subdivision, including the only equally exact alternative: reversing
 /// every coefficient and reflecting the full authored knot vector.
+#[cfg(any(test, feature = "cad-kernel-monstertruck"))]
 fn exactly_same_bspline(a: &BSplineSupport, b: &BSplineSupport) -> bool {
     if a == b {
         return true;
@@ -259,6 +267,7 @@ fn exactly_same_bspline(a: &BSplineSupport, b: &BSplineSupport) -> bool {
 /// This certificate proves proximity, **not exact identity** or equivalent
 /// occupied material. Keep it separate from strict boundary signatures.
 #[must_use = "The optional certified coincident spline loci outcome must be inspected to distinguish a value from absence."]
+#[cfg(any(test, feature = "cad-kernel-monstertruck"))]
 pub fn certified_coincident_spline_loci(
     a: &BSplineSupport,
     b: &BSplineSupport,
@@ -270,7 +279,7 @@ pub fn certified_coincident_spline_loci(
     let start_a = *a.control_points_mm.first()?;
     let end_a = *a.control_points_mm.last()?;
     let axis = normalize(sub(end_a, start_a), precision_mm)?;
-    let mut aa = spans(a, axis)?;
+    let aa = spans(a, axis)?;
     let mut bb = spans(b, axis)?;
     if exactly_same_bspline(a, b) {
         return Some(0.0);
@@ -285,6 +294,19 @@ pub fn certified_coincident_spline_loci(
         // The source basis may enumerate the same entire curve backward.
         bb = reverse(bb, axis)?;
     }
+    certify_aligned_spans(aa, bb, axis, precision_mm)
+}
+
+/// Bound all pairs sharing a projected coordinate, with the same endpoint
+/// coverage and bounded extension allowance used by the proximity audit.
+fn certify_aligned_spans(
+    mut aa: Vec<Span>,
+    mut bb: Vec<Span>,
+    axis: [f64; 3],
+    precision_mm: f64,
+) -> Option<f64> {
+    let a_start = aa.first()?.end(true)?;
+    let a_end = aa.last()?.end(false)?;
     let za = [dot(a_start, axis), dot(a_end, axis)];
     let zb = [
         dot(bb.first()?.end(true)?, axis),
@@ -356,6 +378,55 @@ pub fn certified_coincident_spline_loci(
         }
     }
     Some(bound + margin)
+}
+
+/// Compare two complete, strictly directed Bernstein span sequences.
+///
+/// A common strictly monotone coordinate makes their geometric correspondence
+/// single-valued and order preserving, independently of degree, knot layout or
+/// rational parameter speed. No proximity-only proof may bypass this condition.
+pub(super) fn certified_ordered_span_loci(
+    parent: &[Vec<monstertruck_geometry::prelude::Vector4>],
+    child: &[Vec<monstertruck_geometry::prelude::Vector4>],
+    axis: [f64; 3],
+    parent_error: f64,
+    child_error: f64,
+    tolerance: f64,
+) -> Option<f64> {
+    let make_spans = |pieces: &[Vec<monstertruck_geometry::prelude::Vector4>], extraction| {
+        let spans = pieces
+            .iter()
+            .map(|controls| {
+                let controls = controls.iter().map(|p| [p.x, p.y, p.z, p.w]).collect();
+                let span = Span::new(controls, axis, 0, extraction)?;
+                let first = span.end(true)?;
+                let last = span.end(false)?;
+                if dot(sub(last, first), axis) <= span.floor {
+                    return None;
+                }
+                // Positive rational basis plus ordered Cartesian coefficients
+                // implies strict progress on every open nonconstant span.
+                for pair in span.controls.windows(2) {
+                    if dot(sub(cartesian(&pair[1])?, cartesian(&pair[0])?), axis) < 0. {
+                        return None;
+                    }
+                }
+                Some(span)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        for pair in spans.windows(2) {
+            if distance(pair[0].end(false)?, pair[1].end(true)?) > pair[0].floor + pair[1].floor {
+                return None;
+            }
+        }
+        Some(spans)
+    };
+    certify_aligned_spans(
+        make_spans(parent, parent_error)?,
+        make_spans(child, child_error)?,
+        axis,
+        tolerance,
+    )
 }
 
 /// Independent finite-precision evidence for one *authored* STEP trim. This
