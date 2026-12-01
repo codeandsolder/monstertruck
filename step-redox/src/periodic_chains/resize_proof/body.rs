@@ -245,7 +245,7 @@ fn expected_shared_edge(
     context: &ResizeProofContext<'_>,
     vertices: &VertexLookup,
     plan: &StretchPlan,
-    edge: OrientedEdgeUse,
+    edge: &OrientedEdgeUse,
     outer: bool,
 ) -> Option<Vec<ExpectedEdge>> {
     plan.get(&edge.edge_id)?
@@ -398,7 +398,7 @@ pub fn prove_body_resize(
         shift,
         |context, face, edges| {
             context.expected_edges(face, edges, |edge, outer| {
-                expected_shared_edge(context, &vertices, &plan, edge, outer)
+                expected_shared_edge(context, &vertices, &plan, &edge, outer)
             })
         },
     )?;

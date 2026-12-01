@@ -1,5 +1,7 @@
 use crate::brep::{self, CircleSupport, CurveSupport, SurfaceSupport};
-use crate::math3::{cross, dot, mul, normalize, sub};
+#[cfg(test)]
+use crate::math3::mul;
+use crate::math3::{cross, dot, normalize, sub};
 use crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use crate::step_graph::build_index;
@@ -273,8 +275,8 @@ fn dense_row_fit(row: &[(f64, u64)], tolerance_mm: f64) -> Option<DenseRowFit> {
         for (j, &(y, _)) in row[i + 1..].iter().enumerate() {
             let steps = crate::numeric::exact_usize_to_f64(j + 1)?;
             let displacement = y - x;
-            lower = lower.max((displacement - 2. * tolerance_mm) / steps);
-            upper = upper.min((displacement + 2. * tolerance_mm) / steps);
+            lower = lower.max(2.0_f64.mul_add(-tolerance_mm, displacement) / steps);
+            upper = upper.min(2.0_f64.mul_add(tolerance_mm, displacement) / steps);
         }
     }
     let least_squares_pitch = numerator / denominator;
@@ -698,10 +700,6 @@ fn overlay_site_alignment(
     Some(best)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
 fn classify_faces(
     geoms: &HashMap<u64, FaceGeom>,
     centers: &[f64],
