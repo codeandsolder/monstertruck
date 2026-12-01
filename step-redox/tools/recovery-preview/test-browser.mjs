@@ -290,7 +290,7 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     const clusterMinimum=clusterInput("Cluster minimum triangles");
     clusterMinimum.value="0";clusterMinimum.dispatchEvent(new lw.Event("input"));
     L("run").click();await lodUntil(()=>!L("run").disabled,"Bake cluster hierarchy");
-    check(L("currentMode").textContent.includes("Cluster DAG"),"Wrong clustered renderer mode");
+    check(L("currentMode").textContent.includes("Cluster DAG"),"Wrong clustered renderer mode: "+L("activity").textContent);
     check(L("selection").textContent.includes("Hierarchy depth"),"Missing hierarchy diagnostics");
     check(L("currentTiers").querySelectorAll(".tier-row").length>=2,"Missing finest cluster cut");
     check(L("stats").children[1].textContent.includes("Drawn clusters"),"No cluster draw statistics");

@@ -63,12 +63,19 @@ impl CutCatalogue {
     /// Terminal sentinel groups are never replaced at a finite physical budget.
     ///
     /// # Errors
-    /// Invalid/nonmonotone DAG tables, inconsistent costs or nontriangle streams.
+    /// Invalid DAG tables, decreasing group errors, inconsistent costs or nontriangle streams. Spatial sphere containment is deliberately not required.
     pub fn from_dag(
         groups: &[FlatDagGroup],
         clusters: &[FlatDagCluster],
     ) -> Result<Self, cut::CutError> {
-        cut::check_monotonic(groups, clusters).map_err(|_| cut::CutError::InvalidTable)?;
+        // Spatial sphere containment is not needed for a fixed raw-error
+        // cut. Validate the same flat table as the actual selector, then
+        // require monotone errors on every producer edge.
+        let mut scratch = vec![0; clusters.len()];
+        cut::select_error_cut(groups, clusters, 0.0, &mut scratch)?;
+        if groups.iter().any(|g| !g.error.is_finite() || g.error < 0.0) {
+            return Err(cut::CutError::InvalidTable);
+        }
         let mut own = vec![CutCost::default(); groups.len()];
         let mut replacement = vec![CutCost::default(); groups.len()];
         let mut finest = CutCost::default();
@@ -83,6 +90,9 @@ impl CutCatalogue {
             let owner = cluster.group as usize;
             own[owner] = own[owner].add(cost)?;
             if let Ok(producer) = usize::try_from(cluster.refined) {
+                if groups[owner].error < groups[producer].error {
+                    return Err(cut::CutError::InvalidTable);
+                }
                 replacement[producer] = replacement[producer].add(cost)?;
             } else {
                 finest = finest.add(cost)?;
@@ -125,7 +135,10 @@ mod tests {
             .map(|id| {
                 let mut group = FlatDagGroup::default();
                 group.error = if id < 2 { 0.5 } else { f32::MAX };
+                // Parent spheres intentionally do not contain the child:
+                // the orthographic selector depends only on errors.
                 group.radius = 1.0;
+                group.center[0] = f32::from(u16::try_from(id).unwrap_or_default()) * 10.0;
                 group.first_cluster = id;
                 group.cluster_count = 1;
                 group

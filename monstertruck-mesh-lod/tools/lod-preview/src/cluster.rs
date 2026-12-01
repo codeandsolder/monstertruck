@@ -120,7 +120,8 @@ impl ClusterMesh {
                 && built.attributes.len() == built.positions.len() * 13,
             "invalid cluster vertex streams"
         );
-        let costs = CutCatalogue::from_dag(&built.groups, &built.clusters)?;
+        let costs = CutCatalogue::from_dag(&built.groups, &built.clusters)
+            .context("invalid fixed-error cluster cost catalogue")?;
         ensure!(
             costs.finest.triangles <= source.indices.len() / 3,
             "cluster finest cut increased source topology"
