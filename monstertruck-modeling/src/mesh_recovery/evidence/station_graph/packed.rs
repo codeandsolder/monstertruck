@@ -43,20 +43,6 @@ impl PackedRows {
         Some(Self { offsets, values })
     }
 
-    pub(super) fn transpose_where(
-        &self,
-        rows: usize,
-        keep: impl Fn(usize) -> bool + Clone,
-    ) -> Option<Self> {
-        Self::from_pairs(
-            rows,
-            self.iter()
-                .enumerate()
-                .flat_map(|(id, row)| row.iter().map(move |&entry| (entry, id)))
-                .filter(move |&(entry, _)| keep(entry)),
-        )
-    }
-
     pub(super) fn get(&self, row: usize) -> Option<&[usize]> {
         self.values
             .get(*self.offsets.get(row)?..*self.offsets.get(row.checked_add(1)?)?)
@@ -80,30 +66,6 @@ impl Index<usize> for PackedRows {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn transpose_preserves_order_duplicates_and_empty_rows()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let mut table = PackedRows::with_capacity(5, 8);
-        for row in [&[2, 0, 2][..], &[], &[4], &[0, 3], &[]] {
-            table.push(row.iter().copied());
-        }
-        let reverse = table.transpose_where(6, |_| true).ok_or("transpose")?;
-        assert_eq!(
-            reverse.iter().collect::<Vec<_>>(),
-            [&[0, 3][..], &[], &[0, 0], &[3], &[2], &[]],
-        );
-        assert_eq!(reverse.get(6), None);
-        let sampled = table
-            .transpose_where(6, |id| id == 0 || id == 2)
-            .ok_or("filtered transpose")?;
-        assert_eq!(
-            sampled.iter().collect::<Vec<_>>(),
-            [&[0, 3][..], &[], &[0, 0], &[], &[], &[]]
-        );
-        assert!(table.transpose_where(4, |_| true).is_none());
-        Ok(())
-    }
 
     #[test]
     fn unordered_pairs_preserve_incidence_iteration_order() -> Result<(), Box<dyn std::error::Error>>

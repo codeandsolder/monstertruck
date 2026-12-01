@@ -3,7 +3,7 @@
 //! retain every failed region; only complete oriented shells are returned
 //! by the explicit shell extraction method.
 
-use super::evidence::RimLinearOptions;
+use super::evidence::{RimLinearOptions, StationSourceIndex};
 use super::{
     CircleAxisOptions, CurvatureGrowthHypothesis, CurvatureGrowthIndex, CurvatureGrowthOptions,
     CurvatureTrack, CurvatureTrackOptions, EvidenceOptions, MeridianGraphOptions,
@@ -18,6 +18,8 @@ use crate::{InnerSpace, KERNEL_EPSILON, Point3, Shell, Vector3};
 use monstertruck_core::tolerance::MESH_RECOVERY_MM;
 use monstertruck_mesh::PolygonMesh;
 use monstertruck_topology::shell::ShellCondition;
+#[cfg(not(target_arch = "wasm32"))]
+use rayon::prelude::*;
 use std::collections::BTreeSet;
 mod coplanar_contacts;
 pub use coplanar_contacts::CoplanarSupportReassignment;
@@ -468,6 +470,48 @@ pub fn discover_analytic_regions(
     })
 }
 
+type AxisGraph<'a> = Option<(usize, Option<MeridianStationGraph<'a>>)>;
+
+fn axis_batch_size() -> usize {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        rayon::current_num_threads().max(1)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        1
+    }
+}
+
+fn axis_graphs<'a>(
+    evidence: &'a MeshEvidence,
+    axes: &[PlacedAxis],
+    cached: &[Option<usize>],
+    options: &AnalyticRecoveryOptions,
+    index: &StationSourceIndex,
+) -> Vec<AxisGraph<'a>> {
+    let build = |(placed, cached): (&PlacedAxis, &Option<usize>)| {
+        if cached.is_some() {
+            return None;
+        }
+        MeridianStationGraph::for_discovery(
+            evidence,
+            placed.origin,
+            placed.axis,
+            graph_options(evidence, placed, options),
+            index,
+        )
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        axes.par_iter().zip(cached).map(build).collect()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        axes.iter().zip(cached).map(build).collect()
+    }
+}
+
 fn refine_and_discover(
     evidence: &MeshEvidence,
     axes: &[PlacedAxis],
@@ -481,41 +525,48 @@ fn refine_and_discover(
     let mut unsampled = vec![None; axes.len()];
     loop {
         let boundary = RegionBoundaryIndex::new(&active)?;
+        let source_index =
+            StationSourceIndex::new(&active).ok_or(AnalyticRecoveryError::InvalidOptions)?;
         let mut split = BTreeSet::new();
         let mut candidates = AxisCandidates::default();
         let coincidence_tolerance = options
             .trim_options(&active)
             .absolute_tolerance
             .min(KERNEL_EPSILON * 0.1);
-        for (placed, cached) in axes.iter().zip(&mut unsampled) {
-            if let Some(count) = *cached {
-                if split.is_empty() {
-                    candidates.record_unsampled(placed, count);
+        // A graph borrows immutable source evidence for one pass. Axis
+        // projections and station construction are independent; only the
+        // ordered refinement and geometry-class insertion are stateful.
+        // Bound in-flight graphs by the active worker count, not axis count.
+        let batch_size = axis_batch_size();
+        for (batch, cached) in axes
+            .chunks(batch_size)
+            .zip(unsampled.chunks_mut(batch_size))
+        {
+            let graphs = axis_graphs(&active, batch, cached, options, &source_index);
+            for ((placed, cached), graph) in batch.iter().zip(cached).zip(graphs) {
+                if let Some(count) = *cached {
+                    if split.is_empty() {
+                        candidates.record_unsampled(placed, count);
+                    }
+                    continue;
                 }
-                continue;
-            }
-            let Some((count, graph)) = MeridianStationGraph::for_discovery(
-                &active,
-                placed.origin,
-                placed.axis,
-                graph_options(&active, placed, options),
-            ) else {
-                continue;
-            };
-            let Some(graph) = graph else {
-                *cached = Some(count);
+                let Some((count, graph)) = graph else {
+                    continue;
+                };
+                let Some(graph) = graph else {
+                    *cached = Some(count);
+                    if split.is_empty() {
+                        candidates.record_unsampled(placed, count);
+                    }
+                    continue;
+                };
+                split.extend(graph.mixed_support_refinement_facets());
+                // Once refinement is requested, all previous proposals
+                // refer to obsolete support IDs. Consume in original axis
+                // order, exactly as with sequential graph construction.
                 if split.is_empty() {
-                    candidates.record_unsampled(placed, count);
+                    candidates.discover(placed, &graph, &boundary, &active, coincidence_tolerance);
                 }
-                continue;
-            };
-            split.extend(graph.mixed_support_refinement_facets());
-            // On the final (unchanged) pass, the exact same graph also
-            // supplies discovery. Once any refinement is requested,
-            // earlier proposals refer to obsolete support IDs and all
-            // subsequent discovery is skipped until the next pass.
-            if split.is_empty() {
-                candidates.discover(placed, &graph, &boundary, &active, coincidence_tolerance);
             }
         }
         passes.push(SupportRefinementPass {
