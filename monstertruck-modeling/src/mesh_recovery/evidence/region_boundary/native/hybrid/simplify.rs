@@ -299,6 +299,7 @@ mod tests {
                 seam_deviation_upper_bound: patch.seam_deviation_upper_bound,
             }],
             lifted_trims: BTreeMap::new(),
+            revolution_crossings: Vec::new(),
             ambiguous_edges: false,
         };
         let report = result.simplify_planar_fans().ok_or("transaction")?;

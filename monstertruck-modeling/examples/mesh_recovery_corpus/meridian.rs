@@ -2,6 +2,7 @@
 //! Labels are never used for graph construction, fitting, or scoring.
 
 use super::{PartitionCarriers, partition_contact_metrics};
+use monstertruck_modeling::mesh_recovery::MeshCarrierEvidence;
 use monstertruck_modeling::mesh_recovery::{
     CircularMeridianEvidence, MeshEvidence, RegionBoundaryIndex, RegionContactGraph,
     SurfaceCarrier, measure_circular_meridian,

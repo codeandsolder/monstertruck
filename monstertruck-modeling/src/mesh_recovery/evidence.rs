@@ -38,6 +38,7 @@ pub use growth::{
 };
 pub use join::{SpatialTrackJoinEvidence, measure_curvature_spatial_join};
 pub use meridian::{CircularMeridianEvidence, measure_circular_meridian};
+pub(in crate::mesh_recovery) use region_boundary::measure_path_curves;
 pub use region_boundary::{
     CarrierCoincidenceEvidence, CarrierResidual, ContactCircleEvidence, ContactConicEvidence,
     ContactCurveEvidence, ContactLineEvidence, ContactLinearSectionEvidence,
@@ -45,15 +46,16 @@ pub use region_boundary::{
     HybridConnectorRelease, HybridCrossingWitness, HybridPatchEvidence, HybridPlanarSimplification,
     HybridPolygonFaces, HybridRecovery, HybridRecoveryError, HybridRefinementOptions,
     HybridRefinementSeed, HybridSupportSearchOptions, HybridSupportSearchRecovery,
-    LiftedRegionPatch, LiftedSourceChord, NativeChartObstacle, NativeFaceObstacle,
-    NativeRegionFace, NativeTrimError, NativeTrimGraph, NativeTrimOptions, OrientedTrim,
-    PatchSupportConflict, PatchSupportLocus, PlanarTrimCrossing, ReconciledPartition,
-    ReconciledPlane, ReconciliationOptions, RefinedHybridRecovery, RegionBoundary,
-    RegionBoundaryEdge, RegionBoundaryError, RegionBoundaryGap, RegionBoundaryIndex,
-    RegionContactGraph, RegionContactPath, RegionPatchError, RegionPatchOptions,
-    RegionTrimBoundary, RegionTrimLoops, SharedAnalyticTrim, SharedTrimGeometry, SharedTrimGraph,
-    SharedTrimOptions, SharedTrimPiece, SharedTrimSegmentation, SurfaceCarrier,
-    SurfaceCurveAgreement, SurfaceRegionBudget, SurfaceRegionPartition, SurfaceRegionProposal,
+    LiftedRegionPatch, LiftedSourceChord, MeshCarrierEvidence, NativeChartObstacle,
+    NativeFaceObstacle, NativeRegionFace, NativeTrimError, NativeTrimGraph, NativeTrimOptions,
+    OrientedTrim, PatchSupportConflict, PatchSupportLocus, PlanarTrimIntersection,
+    ReconciledPartition, ReconciledPlane, ReconciliationOptions, RefinedHybridRecovery,
+    RegionBoundary, RegionBoundaryEdge, RegionBoundaryError, RegionBoundaryGap,
+    RegionBoundaryIndex, RegionContactGraph, RegionContactPath, RegionPatchError,
+    RegionPatchOptions, RegionTrimBoundary, RegionTrimLoops, SharedAnalyticTrim,
+    SharedTrimGeometry, SharedTrimGraph, SharedTrimOptions, SharedTrimPiece,
+    SharedTrimSegmentation, SourceSamplingViolation, SurfaceCarrier, SurfaceCurveAgreement,
+    SurfaceRegionBudget, SurfaceRegionPartition, SurfaceRegionProposal, lift_source_chord,
 };
 pub(in crate::mesh_recovery) use region_boundary::{
     FrozenSourceFit, JointFitCandidate, JointFitContext, JointFitOptions, OwnershipGrowthOptions,
@@ -65,7 +67,7 @@ pub use source_sectors::SourceSectorPair;
 pub use source_sheet::CanceledSourceSheet;
 pub use source_topology::{
     SeparatedSourceVertex, SourceForcedPair, SourceMultiplicityMethod, SourceMultiplicityPair,
-    SourceMultiplicityResolution, SourceTransverseCrossing,
+    SourceMultiplicityResolution, SourcePlanarCollapse, SourceTransverseCrossing,
 };
 pub use spatial::{
     AxialRadialStation, SpatialTrackEvidence, measure_curvature_spatial,
@@ -79,9 +81,13 @@ pub use station_graph::{
 use support::build_support_interfaces;
 pub use support::{SupportBoundaryTopology, SupportInterface};
 
-/// Thresholds only for feature discovery and direction clustering.
+/// Source precision and feature discovery policy.
 #[derive(Clone, Copy, Debug)]
 pub struct EvidenceOptions {
+    /// Declared positional uncertainty in source units. Zero preserves exact
+    /// topology; positive values permit rejecting ambiguous partitions whose
+    /// proposed closed shells can collapse to a plane within this uncertainty.
+    pub source_position_uncertainty: f64,
     /// Source edge is retained when its normal discontinuity exceeds this
     /// angle in radians. Coplanar triangulation edges are suppressed.
     pub min_dihedral_angle_radians: f64,
@@ -96,6 +102,7 @@ pub struct EvidenceOptions {
 impl Default for EvidenceOptions {
     fn default() -> Self {
         Self {
+            source_position_uncertainty: 0.0,
             min_dihedral_angle_radians: 1.0e-6,
             max_parallel_angle_radians: 1.0e-6,
             planar_support: PlanarRecoveryOptions::default(),
@@ -1006,8 +1013,12 @@ pub fn analyze_mesh_evidence(
         source_collapse::required_repairs(&source, &provenance.original_polygon_ids)
     };
     drop(source);
-    let closed =
-        source_topology::separate_closed_components(&mut positions, &mut polygons, &mut provenance);
+    let closed = source_topology::separate_closed_components(
+        &mut positions,
+        &mut polygons,
+        &mut provenance,
+        options.source_position_uncertainty,
+    );
     // A component whose original edge uses already form a closed chain
     // has no T-junctions to repair. Do not split it at another body's
     // coincident geometry, or use its vertices to attach unresolved faces.
@@ -1020,7 +1031,12 @@ pub fn analyze_mesh_evidence(
                 .filter_map(|(p, &closed)| (!closed).then_some(p)),
         );
         // Exact subdivision can reveal additional independently closed chains.
-        source_topology::separate_closed_components(&mut positions, &mut polygons, &mut provenance);
+        source_topology::separate_closed_components(
+            &mut positions,
+            &mut polygons,
+            &mut provenance,
+            options.source_position_uncertainty,
+        );
     }
     source_collapse::verify_repairs(&positions, &polygons, &repairs)?;
     Ok(analyze_welded_evidence(
@@ -1029,7 +1045,9 @@ pub fn analyze_mesh_evidence(
 }
 
 fn validate_evidence_options(options: EvidenceOptions) -> Result<(), MeshRecoveryError> {
-    if !options.min_dihedral_angle_radians.is_finite()
+    if !options.source_position_uncertainty.is_finite()
+        || options.source_position_uncertainty < 0.0
+        || !options.min_dihedral_angle_radians.is_finite()
         || !(0.0..std::f64::consts::PI).contains(&options.min_dihedral_angle_radians)
         || !options.max_parallel_angle_radians.is_finite()
         || !(0.0..std::f64::consts::FRAC_PI_2).contains(&options.max_parallel_angle_radians)

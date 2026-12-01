@@ -4,7 +4,7 @@
 //! checked separately; a small quartic residual alone is insufficient.
 
 use super::{CarrierResidual, residual, unit};
-use crate::{InnerSpace, Point3, Vector3};
+use crate::prelude::*;
 use std::f64::consts::{PI, TAU};
 
 #[derive(Clone, Copy)]
@@ -420,13 +420,13 @@ impl Harmonics {
 
 #[cfg(test)]
 mod tests {
+    use super::super::normal_basis;
     use super::*;
-    use crate::mesh_recovery::sample_fit::normal_basis;
     use std::f64::consts::TAU;
 
     #[test]
     fn toroidal_inner_ring_perimeter_does_not_certify_filled_disk()
-    -> Result<(), Box<dyn std::error::Error>> {
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let center = Point3::new(0.0, 0.0, 0.0);
         let profile = CircularProfile::new(center, Vector3::unit_z(), 2.0, 1.0).ok_or("profile")?;
         let points = (0..64)
@@ -447,7 +447,7 @@ mod tests {
 
     #[test]
     fn filled_facet_bounds_enclose_scattered_toroid_samples()
-    -> Result<(), Box<dyn std::error::Error>> {
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         // All meridian quadrants, nonuniform azimuth/meridian sampling,
         // and a large world-coordinate translation.
         let center = Point3::new(1000.0, -2000.0, 3000.0);
@@ -483,7 +483,7 @@ mod tests {
 
     #[test]
     fn toroidal_parallel_and_meridian_circles_are_contained()
-    -> Result<(), Box<dyn std::error::Error>> {
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let center = Point3::new(100.0, 200.0, -300.0);
         let axis = Vector3::unit_z();
         let profile = CircularProfile::new(center, axis, 4.0, 1.5).ok_or("profile")?;
@@ -518,7 +518,7 @@ mod tests {
 
     #[test]
     fn squared_profile_does_not_silently_accept_wrong_radial_branch()
-    -> Result<(), Box<dyn std::error::Error>> {
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let center = Point3::new(0.0, 0.0, 0.0);
         let axis = Vector3::unit_z();
         let profile = CircularProfile::new(center, axis, 1.0, 2.0).ok_or("profile")?;
@@ -537,7 +537,7 @@ mod tests {
 
     #[test]
     fn arbitrary_circle_and_segment_are_continuously_bounded()
-    -> Result<(), Box<dyn std::error::Error>> {
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let center = Point3::new(1.0, 2.0, 3.0);
         let profile =
             CircularProfile::new(center, Vector3::new(0.2, 0.3, 1.0).normalize(), 2.0, 1.0)
