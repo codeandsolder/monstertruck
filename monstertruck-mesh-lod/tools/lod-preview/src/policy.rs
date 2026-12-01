@@ -56,7 +56,7 @@ impl TargetSize {
 }
 
 /// Independent topology constraints for a numeric simplification target.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct TopologyOptions {
     /// Preserve geometric boundary vertices.
     pub lock_border: bool,
