@@ -5,7 +5,7 @@ const [yarugc, directory, chromium = "chromium"] = process.argv.slice(2);
 if (!yarugc || !directory) throw Error("Usage: node test-browser.mjs YARUGC SITE [CHROMIUM]");
 const { runBrowserTest } = await import(pathToFileURL(resolve(yarugc, ".github/scripts/browser-test.mjs")));
 
-await runBrowserTest({directory, chromium, webgpu: true, script: `
+await runBrowserTest({directory, chromium, webgpu: true, timeoutMs: 200000, script: `
     const check = (condition, message) => { if (!condition) throw Error(message); };
     const iframe = document.createElement("iframe");
     iframe.style.cssText = "width:1440px;height:950px;border:0";
@@ -73,6 +73,23 @@ await runBrowserTest({directory, chromium, webgpu: true, script: `
     check(parseInt($("selectionCount").textContent,10) >= 2, "Source-to-mesh correspondence failed");
     await until(() => $("selection").querySelector(".source-record"), "Authored entity record");
     check($("selection").querySelector(".source-record").textContent.includes("ADVANCED_FACE("), "Wrong canonical record");
+    // Export must reflect the completed run rather than subsequently edited inputs.
+    let exported;
+    const createObjectURL=w.URL.createObjectURL,click=w.HTMLAnchorElement.prototype.click;
+    w.URL.createObjectURL=blob=>{exported=blob;return createObjectURL.call(w.URL,blob);};
+    w.HTMLAnchorElement.prototype.click=function(){};
+    $("tol").value="0.123";
+    check(!$("exportReport").disabled,"Comparison report unavailable");
+    $("exportReport").click();
+    w.URL.createObjectURL=createObjectURL;
+    w.HTMLAnchorElement.prototype.click=click;
+    check(exported,"No report generated");
+    const report=JSON.parse(await exported.text());
+    check(report.settings.tessellation_mm===0.01,"Report used edited rather than executed settings");
+    check(report.settings.deviation_samples_per_direction===2048,"Report lost measurement settings");
+    check(report.stages.every(stage=>stage.info.status==="complete"),"Report lost recovery stages");
+    check(report.stages[1].info.nodes.length>0&&report.stages[2].info.surface_deviation,"Report lost recovery evidence");
+    $("tol").value="0.01";
     $("wire").click();
     check($("wire").getAttribute("aria-pressed") === "true", "Wireframe control failed");
     $("viewTabs").querySelector('[data-view="1"]').click();
@@ -82,5 +99,23 @@ await runBrowserTest({directory, chromium, webgpu: true, script: `
     check($("selectionCount").textContent === "No selection", "Clear failed");
     await sleep(1000);
     check($("viewportError").hidden, $("viewportError").textContent);
+    // Compare a nontrivial constructive graph, then replay an intermediate node.
+    $("deviation").click();
+    $("sample").value="boundary_boss_nested.step";
+    $("sample").dispatchEvent(new w.Event("change"));
+    await until(()=>$("filename").textContent.includes("Nested boss"),"Nested example open");
+    await until(()=>$("activity").textContent.startsWith("Comparison finished")||$("activity").textContent.startsWith("Error:"),"Nested boss recovery");
+    check($("status0").dataset.state==="complete","Nested source tessellation failed");
+    check($("status1").dataset.state==="complete","Nested native recovery failed: "+$("constructive").textContent);
+    const nestedNodes=$("constructive").querySelectorAll("button[data-node-id]");
+    check(nestedNodes.length>1,"Nested fixture did not expose a constructive graph");
+    nestedNodes[1].click();
+    const nestedIsolate=[...$("selection").querySelectorAll("button")].find(b=>b.textContent==="Isolate this node");
+    check(nestedIsolate&&!nestedIsolate.disabled,"No nested intermediate replay");
+    nestedIsolate.click();
+    await until(()=>$("activity").textContent.startsWith("Intermediate replay")&&!$("nativeReset").disabled,"Nested intermediate replay");
+    check($("stats").children[1].textContent.includes("Not applicable"),"Nested intermediate claimed final proof");
+    $("nativeReset").click();
+    await until(()=>$("activity").textContent.startsWith("Full recovered solid restored"),"Nested restore");
 `});
-console.log("Recovery Lab: Chromium/WebGPU worker, three geometry stages, provenance selection and view controls passed");
+console.log("Recovery Lab: Chromium/WebGPU worker, box and nested constructive comparison, deviation, export, provenance selection and view controls passed");

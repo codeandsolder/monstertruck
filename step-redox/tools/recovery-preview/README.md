@@ -24,8 +24,7 @@ intermediate geometry without changing the other views. Intermediate replay
 does not inherit the final solid's boundary proof. Select an authored entity
 to retrieve its canonical Part 21 record on demand, without sending every record's
 parameter text to the UI during loading. No guessed geometry is used to fill
-failed regions. Native
-recovery and tessellation recovery have distinct tolerance policies. The mesh
+failed regions. Native recovery and tessellation recovery have distinct tolerance policies. The mesh
 chord budget is explicitly supplied; it is not inferred as a verified bound
 from the nominal tessellator setting.
 
@@ -40,7 +39,9 @@ or a substitute for the independent native boundary proof. RMS is the equal
 combination of the two directed RMS values. Partial surfaces and intermediate
 replays do not receive full-body deviation estimates. Measurement timing is
 reported separately from recovery. Disable sampling to avoid its index and
-memory costs.
+memory costs. Export report saves the completed comparison settings, physical
+statistics, source and recovery identities, constructive graph, diagnostics, and
+any isolated intermediate replay as JSON; no file content is uploaded.
 
 ## Build and run
 
@@ -56,14 +57,26 @@ uv run --no-project python -m http.server 8080 --bind 127.0.0.1 --directory targ
 
 Open http://127.0.0.1:8080. The output is static and can be served over HTTPS;
 local STEP files are never sent to a server. Generated JS and WASM are build
-artifacts, not committed. Five examples reuse existing repository validation fixtures: box, conical and
-hollow frusta, nested boss, and U-shaped sweep.
+artifacts, not committed. Five examples reuse existing repository validation
+fixtures: box, conical and hollow frusta, nested boss, and U-shaped sweep.
 
 Browser smoke test (requires Chromium and the Yarugc shared browser runner):
 
 ```sh
 node test-browser.mjs /path/to/yarugc ../../../../target/recovery-preview-site
 ```
+
+## Publication
+
+The `Recovery Lab website` workflow is manually dispatched on `master`. Supply
+a full commit SHA from Yarugc main containing the inspection renderer. The
+workflow verifies its ancestry, installs both pinned compilers, uses mandatory
+shared sccache, verifies the locked wasm-bindgen archive against its GitHub
+release digest, and records the two source revisions in `build.json`.
+
+The default invocation uploads a static site artifact. To publish, enable
+GitHub Actions as the repository Pages source, then dispatch with `publish`
+selected. The workflow deploys exactly the generated artifact.
 
 ## Boundaries
 

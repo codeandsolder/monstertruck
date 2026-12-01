@@ -14,6 +14,8 @@ let featureStage = null, nativeReady = false;
 let stages = [null,null,null], busy = false, pendingBody = null, reopening = false;
 let selected = new Set(), selectedWhole = false, detail = null, entitySelection = 0;
 let expanded = new Set(), showAll = false, treeLimit = 800;
+let documentIntent = 0, comparisonOptions = null, comparisonBody = null, sourceRoots = [];
+let renderErrors = [null,null,null];
 
 function el(tag, cls, value) {
   const node = document.createElement(tag);
@@ -71,11 +73,15 @@ $("fit").onclick=()=>{camera={yaw:0.65,pitch:0.5,zoom:1.35,x:0,y:0};invalidate()
 let drag=null;
 function panelPosition(event) {
   const r=canvas.getBoundingClientRect();
-  const x=event.clientX-r.left,y=event.clientY-r.top;
+  const x=(event.clientX-r.left)*canvas.width/r.width;
+  const y=(event.clientY-r.top)*canvas.height/r.height;
   const count=active>=0?1:3;
-  const width=r.width/count;
-  const column=Math.max(0,Math.min(count-1,Math.floor(x/width)));
-  return {panel:active>=0?active:column,aspect:width/r.height,px:(x-column*width)/width*2-1,py:1-y/r.height*2,width,height:r.height};
+  // Match Yarugc's integer framebuffer partition, including odd widths.
+  let column=0;
+  while(column+1<count && x>=Math.floor(canvas.width*(column+1)/count))column++;
+  const left=Math.floor(canvas.width*column/count);
+  const width=Math.max(1,Math.floor(canvas.width*(column+1)/count)-left);
+  return {panel:active>=0?active:column,aspect:width/canvas.height,px:2*(x-left)/width-1,py:1-2*y/canvas.height,width:width*r.width/canvas.width,height:r.height};
 }
 canvas.addEventListener("pointerdown",e=>{
   if(e.button!==0 && e.button!==2)return;
@@ -108,27 +114,29 @@ function nativeControls() {
 }
 function setBusy(value) {
   busy=value;$("cancel").disabled=!busy;$("run").disabled=busy||!currentBody;$("body").disabled=busy||!doc?.bodies.length;nativeControls();if(detail)renderSelection();
+  $("exportReport").disabled=busy||!comparisonBody||!stages.some(Boolean);
   if(!busy)requestSourceRecord();
 }
 function resetStages() {
-  stages=[null,null,null];featureStage=null;nativeReady=false;nativeControls();renderer?.clear();
+  stages=[null,null,null];renderErrors=[null,null,null];comparisonOptions=null;comparisonBody=null;$("exportReport").disabled=true;featureStage=null;nativeReady=false;nativeControls();renderer?.clear();
   for(let i=0;i<3;i++){state(i,"idle");renderStats(i);}
   clearSelection();renderRecoveryLists();$("scale").textContent="";invalidate();
 }
 function resetDocument() {
-  doc=null;entities=new Map();incoming=new Map();currentBody=null;expanded=new Set();treeLimit=800;
+  doc=null;entities=new Map();incoming=new Map();sourceRoots=[];currentBody=null;expanded=new Set();treeLimit=800;
   $("entityCount").textContent="—";$("body").replaceChildren(el("option",null,"Reading document…"));
   $("bodymeta").textContent="";$("tree").replaceChildren(el("div","empty-note","Parsing original STEP structure…"));
   resetStages();
 }
 function newWorker() {
   worker?.terminate();if(detail)detail.recordPending=false;nativeReady=false;nativeControls();
-  worker=new Worker(new URL("./worker.js",import.meta.url),{type:"module"});
-  worker.onmessage=({data})=>onWorker(data);
-  worker.onerror=e=>{activity("Worker error: "+e.message);setBusy(false);};
+  const current=new Worker(new URL("./worker.js",import.meta.url),{type:"module"});
+  worker=current;
+  current.onmessage=({data})=>{if(worker===current)onWorker(data);};
+  current.onerror=e=>{if(worker!==current)return;activity("Worker error: "+e.message);setBusy(false);};
 }
 async function openFile(input) {
-  file=input;const token=++request;pendingBody=null;reopening=false;newWorker();resetDocument();setBusy(true);
+  documentIntent++;file=input;const token=++request;pendingBody=null;reopening=false;newWorker();resetDocument();setBusy(true);
   $("filename").textContent=input.name;$("filemeta").textContent=n(input.size/1024)+" KiB · Local STEP";
   $("welcome").hidden=true;activity("Reading STEP document…");
   try {await gpuReady;const bytes=await input.arrayBuffer();if(token!==request)return;worker.postMessage({type:"open",request:token,bytes},[bytes]);}
@@ -146,18 +154,21 @@ const examplesReady=fetch("./examples/index.json").then(response=>{
   return examples;
 }).catch(error=>{activity(String(error));return [];});
 async function openSample(name) {
+  const intent=++documentIntent;
   try {
     const examples=await examplesReady;
     const entry=name?examples.find(item=>item.file===name):examples[0];
     if(!entry)throw Error("Example unavailable");
+    if(intent!==documentIntent)return;
     activity("Loading "+entry.title+"…");
     const res=await fetch("./examples/"+entry.file);if(!res.ok)throw Error("Example download failed");
-    await openFile(new File([await res.blob()],"Example · "+entry.title+".step"));
-  }catch(error){activity(String(error));}
+    const blob=await res.blob();
+    if(intent===documentIntent)await openFile(new File([blob],"Example · "+entry.title+".step"));
+  }catch(error){if(intent===documentIntent)activity(String(error));}
 }
 function validInputs(){
   const tolerance=Number($("tol").value),chord=Number($("chord").value);
-  if(!Number.isFinite(tolerance)||tolerance<=0||!Number.isFinite(chord)||chord<=0){activity("Enter positive finite tolerances in millimetres");return null;}
+  if(!Number.isFinite(tolerance)||tolerance<Number($("tol").min)||!Number.isFinite(chord)||chord<Number($("chord").min)){activity("Enter finite tolerances at or above the displayed minimum in millimetres");return null;}
   const deviationSamples=$("deviation").checked?Number($("samples").value):0;
   if($("deviation").checked&&(!Number.isInteger(deviationSamples)||deviationSamples<1||deviationSamples>1048576)){
     activity("Choose a sample count between 1 and 1048576");return null;
@@ -166,11 +177,12 @@ function validInputs(){
 }
 $("deviation").onchange=()=>{$("sampleBudget").hidden=!$("deviation").checked;};
 function runComparison() {
-  const options=validInputs();if(!currentBody||!options)return;
-  const token=++request;resetStages();setBusy(true);
+  const options=validInputs();if(!currentBody||!options)return false;
+  const token=++request;resetStages();comparisonOptions=options;comparisonBody={...currentBody};setBusy(true);
   for(let i=0;i<3;i++)state(i,"queued");
   activity("Starting comparison for "+currentBody.key);
   worker.postMessage({type:"run",request:token,section:currentBody.section,id:currentBody.id,...options});
+  return true;
 }
 async function cancel() {
   if(!file)return;
@@ -183,6 +195,7 @@ async function cancel() {
 }
 function previewNode(node) {
   if(busy||!nativeReady)return;
+  if(detail)detail.recordPending=false;
   const token=++request;
   setBusy(true);
   worker.postMessage({type:"preview",request:token,node});
@@ -200,7 +213,10 @@ function onWorker(data) {
       }
       $("entityCount").textContent=n(doc.entities.length);
       $("filemeta").textContent=n(doc.bytes/1024)+" KiB · "+n(doc.bodies.length)+" solids · "+ms(doc.parse_ms)+" parse";
-      $("body").replaceChildren(...doc.bodies.map(b=>{const option=el("option",null,b.key+" "+(entities.get(b.key)?.label??""));option.value=b.key;return option;}));
+      sourceRoots=doc.entities.filter(e=>e.kinds.some(k=>k==="PRODUCT"||k==="SHAPE_DEFINITION_REPRESENTATION"||k==="NEXT_ASSEMBLY_USAGE_OCCURRENCE"));
+      const bodyOptions=document.createDocumentFragment();
+      for(const b of doc.bodies){const option=el("option",null,b.key+" "+(entities.get(b.key)?.label??""));option.value=b.key;bodyOptions.append(option);}
+      $("body").replaceChildren(bodyOptions);
       const wasCancelled=reopening;reopening=false;
       currentBody=doc.bodies.find(b=>b.key===pendingBody)||doc.bodies[0]||null;pendingBody=null;
       if(currentBody){$("body").value=currentBody.key;expanded.add(currentBody.key);}
@@ -216,7 +232,7 @@ function onWorker(data) {
       state(data.panel,data.info.status);
       if(renderer){
         try{renderer.set_mesh(data.panel,data.vertices,data.groups,data.info.groups.length);}
-        catch(error){state(data.panel,"error","GPU error");gpuError(error);}
+        catch(error){renderErrors[data.panel]=String(error);state(data.panel,"error","GPU error");gpuError(error);}
       }
       $("scale").textContent="Body extent "+mm(data.info.frame.span_mm);
       renderStats(data.panel);renderRecoveryLists();applySelection();invalidate();break;
@@ -234,6 +250,7 @@ function onWorker(data) {
       if(!data.info.triangles){activity(data.info.notes.join(" · ") || "No solid geometry for this node");break;}
       try { renderer?.set_mesh(1,data.vertices,data.groups,data.info.groups.length); }
       catch(error){gpuError(error);activity("Feature upload failed: "+String(error));break;}
+      renderErrors[1]=null;
       featureStage=data.info.preview_node==null?null:data.info;
       if(!featureStage)stages[1]=data.info;
       state(1,data.info.status,featureStage?(data.info.status==="partial"?"Partial replay":"Intermediate"):undefined);
@@ -253,9 +270,22 @@ function bodyMeta(){
 }
 $("body").onchange=()=>{
   currentBody=doc.bodies.find(b=>b.key===$("body").value)||null;
-  expanded=new Set(currentBody?[currentBody.key]:[]);bodyMeta();renderTree();runComparison();
+  expanded=new Set(currentBody?[currentBody.key]:[]);bodyMeta();renderTree();if(!runComparison())resetStages();
 };
 $("run").onclick=runComparison;$("cancel").onclick=cancel;
+$("exportReport").onclick=()=>{
+  if(busy||!comparisonBody||!comparisonOptions)return;
+  const report={
+    schema:"monstertruck-recovery-comparison-v1",
+    source:{name:file?.name??null,bytes:doc?.bytes??null,encoding:doc?.encoding??null,body:comparisonBody},
+    settings:{tessellation_mm:comparisonOptions.tolerance,mesh_chord_budget_mm:comparisonOptions.chord,deviation_samples_per_direction:comparisonOptions.deviationSamples},
+    stages:stages.map((info,panel)=>({panel:titles[panel],info,render_error:renderErrors[panel]})),
+    intermediate_preview:featureStage,
+  };
+  const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)+"\n"],{type:"application/json"}));
+  const link=el("a");link.href=url;link.download="recovery-"+comparisonBody.section+"-"+comparisonBody.id+".json";
+  document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
 for(const id of ["open","welcomeOpen"])$(id).onclick=()=>$("file").click();
 $("welcomeSample").onclick=()=>openSample();
 $("sample").onchange=()=>{const name=$("sample").value;$("sample").value="";if(name)void openSample(name);};
@@ -396,8 +426,14 @@ function row(entry,depth,path,cycle){
 function renderTree(){
   if(!doc)return;
   const root=$("tree"),scroll=root.scrollTop,query=$("search").value.trim().toLowerCase();
-  const candidates=query?doc.entities.filter(e=>(e.key+" "+e.kinds.join(" ")+" "+(e.label??"")).toLowerCase().includes(query)):
-    showAll?doc.entities:currentBody?[entities.get(currentBody.key),...doc.entities.filter(e=>e.kinds.some(k=>k==="PRODUCT"||k==="SHAPE_DEFINITION_REPRESENTATION"||k==="NEXT_ASSEMBLY_USAGE_OCCURRENCE"))].filter(Boolean):doc.entities;
+  // Iterate lazily: rendering the first 800 matches need not scan or allocate
+  // the remainder of a large STEP document's matching entities.
+  function* candidates(){
+    if(query){
+      for(const e of doc.entities)if((e.key+" "+e.kinds.join(" ")+" "+(e.label??"")).toLowerCase().includes(query))yield e;
+    }else if(showAll||!currentBody){yield* doc.entities;}
+    else{yield entities.get(currentBody.key);yield* sourceRoots;}
+  }
   const fragment=document.createDocumentFragment();let count=0,truncated=false;
   const visit=(entry,depth,path,ancestors)=>{
     if(!entry)return;
@@ -406,9 +442,9 @@ function renderTree(){
     if(cycle||!expanded.has(path))return;
     if(depth>=64){fragment.append(el("div","empty-note","Further references available through search"));return;}
     const next=new Set(ancestors);next.add(entry.key);
-    entry.references.forEach((key,i)=>visit(entities.get(key),depth+1,path+"/"+i+":"+key,next));
+    for(const [i,key] of entry.references.entries()){if(count>=treeLimit){truncated=true;break;}visit(entities.get(key),depth+1,path+"/"+i+":"+key,next);}
   };
-  for(const e of candidates){if(count>=treeLimit){truncated=true;break;}visit(e,0,e.key,new Set());}
+  for(const e of candidates()){if(count>=treeLimit){truncated=true;break;}if(e)visit(e,0,e.key,new Set());}
   if(truncated){const more=el("button","tree-more","Show more entities");more.onclick=()=>{treeLimit+=800;renderTree();};fragment.append(more);}
   if(!count)fragment.append(el("div","empty-note","No matching entities"));
   root.replaceChildren(fragment);root.scrollTop=scroll;
