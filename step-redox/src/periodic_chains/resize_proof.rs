@@ -346,6 +346,10 @@ fn proof_context<'a>(
     pitch: f64,
 ) -> Result<ResizeProofContext<'a>> {
     ensure!(
+        pitch.is_finite() && pitch > 0. && (norm(axis) - 1.).abs() <= TOL.solid_direction,
+        "invalid physical lattice direction or pitch"
+    );
+    ensure!(
         source.validate_closed_topology().is_some() && target.validate_closed_topology().is_some(),
         "open or disconnected count-edited boundary"
     );

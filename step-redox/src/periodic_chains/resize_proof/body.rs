@@ -302,19 +302,73 @@ fn fixed_placement(
     Some(groups)
 }
 
+fn validate_source_grammar(
+    source: &ReducedSolid,
+    target: &ReducedSolid,
+    body: &PeriodicBodyPattern,
+    new_sites: usize,
+) -> Result<()> {
+    ensure!(
+        source.solid_id() == body.solid_id && body.sites >= 4 && new_sites >= 4,
+        "invalid housing identity or site count"
+    );
+    ensure!(
+        !body.repeat_face_families.is_empty()
+            && body
+                .repeat_face_families
+                .iter()
+                .all(|family| family.face_ids.len() == body.sites),
+        "incomplete housing repeat families"
+    );
+    let mut classified = HashSet::new();
+    for &id in body
+        .fixed_face_ids
+        .iter()
+        .chain(&body.stretch_face_ids)
+        .chain(
+            body.repeat_face_families
+                .iter()
+                .flat_map(|family| &family.face_ids),
+        )
+    {
+        ensure!(
+            source.face(id).is_some() && classified.insert(id),
+            "housing source face #{id} has a missing or overlapping classification"
+        );
+    }
+    ensure!(
+        classified.len() == source.faces().count(),
+        "source housing boundary is not fully classified"
+    );
+    let expected = body
+        .repeat_face_families
+        .len()
+        .checked_mul(new_sites)
+        .and_then(|n| n.checked_add(body.fixed_face_ids.len()))
+        .and_then(|n| n.checked_add(body.stretch_face_ids.len()))
+        .context("housing face count overflow")?;
+    ensure!(
+        expected == target.faces().count(),
+        "output housing face count differs from source grammar"
+    );
+    Ok(())
+}
+
 /// Check every source-prescribed site, terminal patch and spanning trim
 /// against independently recovered output geometry. The output grammar and
 /// face identifiers are not used to derive the expected placement.
+///
+/// # Errors
+/// Returns an error when the source partition is incomplete, the output
+/// topology is inconsistent, or any bounded face lacks a unique geometric
+/// correspondence.
 pub fn prove_body_resize(
     source: &ReducedSolid,
     target: &ReducedSolid,
     body: &PeriodicBodyPattern,
     new_sites: usize,
 ) -> Result<PeriodicResizeBoundaryProof> {
-    ensure!(
-        body.sites >= 4 && new_sites >= 4,
-        "insufficient housing sites"
-    );
+    validate_source_grammar(source, target, body, new_sites)?;
     let mut context = proof_context(source, target, body.axis, body.pitch_mm)?;
     let lookup = FaceLookup::new(target, body.axis).context("cannot index housing faces")?;
     let steps = new_sites.cast_signed() - body.sites.cast_signed();

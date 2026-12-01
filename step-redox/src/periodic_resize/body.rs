@@ -19,6 +19,8 @@ pub struct PeriodicBodyResizeStats {
     pub rebuilt_stretch_faces: usize,
     pub new_stretch_edges: usize,
     pub added_entities: usize,
+    /// Independent correspondence of all output faces and directed boundary
+    /// uses with the source-prescribed housing resize.
     pub boundary_proof: crate::periodic_chains::PeriodicResizeBoundaryProof,
 }
 

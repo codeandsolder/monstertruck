@@ -562,6 +562,18 @@ mod tests {
         assert!(proof.max_residual_mm <= 1e-8, "{proof:?}");
         eprintln!("JLC centered round trip: {proof:?}");
 
+        let mut incomplete = body.clone();
+        incomplete.fixed_face_ids.pop();
+        assert!(
+            crate::periodic_chains::resize_proof::prove_body_resize(
+                &original_solid,
+                &restored_solid,
+                &incomplete,
+                24,
+            )
+            .is_err()
+        );
+
         // Closed topology alone does not establish a correct carrier.
         // Shift a fixed face support while preserving every edge and ID.
         let mut faces = restored_solid.faces().cloned().collect::<Vec<_>>();
