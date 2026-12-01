@@ -2,6 +2,8 @@
 
 use std::{collections::HashMap, hash::BuildHasher};
 
+mod spatial;
+
 /// Affine graph residual certificates.
 pub mod affine;
 /// Oriented domain verification and constrained triangulation.

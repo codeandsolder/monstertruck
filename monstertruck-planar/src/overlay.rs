@@ -4,7 +4,11 @@
 //! intersection of a source and replacement triangle. Its extrema occur
 //! at original vertices or proper crossings of the two edge sets.
 
-use crate::{domain, interval::Interval};
+use crate::{
+    domain,
+    interval::Interval,
+    spatial::{Bounds, Entry, Tree},
+};
 
 type Point = [f64; 2];
 type Vector = [Interval; 2];
@@ -161,7 +165,7 @@ pub fn vertex_error(
     vertex: usize,
     triangle: Triangle,
 ) -> Option<f64> {
-    Bounds::triangle(points, triangle)?;
+    triangle_bounds(points, triangle)?;
     if !contains_vertex(points, vertex, triangle)? {
         return None;
     }
@@ -229,104 +233,20 @@ pub fn crossing_error(
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Bounds {
-    min: Point,
-    max: Point,
-}
-
-impl Bounds {
-    fn triangle(points: &[Point], triangle: Triangle) -> Option<Self> {
-        let [a, b, c] = [
-            *points.get(triangle[0])?,
-            *points.get(triangle[1])?,
-            *points.get(triangle[2])?,
-        ];
-        if ![a, b, c].into_iter().all(representable) {
-            return None;
-        }
-        let sign = domain::turn(a, b, c);
-        if !sign.is_finite() || sign <= 0.0 {
-            return None;
-        }
-        Some(Self {
-            min: std::array::from_fn(|i| a[i].min(b[i]).min(c[i])),
-            max: std::array::from_fn(|i| a[i].max(b[i]).max(c[i])),
-        })
+fn triangle_bounds(points: &[Point], triangle: Triangle) -> Option<Bounds> {
+    let [a, b, c] = [
+        *points.get(triangle[0])?,
+        *points.get(triangle[1])?,
+        *points.get(triangle[2])?,
+    ];
+    if ![a, b, c].into_iter().all(representable) {
+        return None;
     }
-
-    fn union(self, other: Self) -> Self {
-        Self {
-            min: std::array::from_fn(|i| self.min[i].min(other.min[i])),
-            max: std::array::from_fn(|i| self.max[i].max(other.max[i])),
-        }
+    let sign = domain::turn(a, b, c);
+    if !sign.is_finite() || sign <= 0.0 {
+        return None;
     }
-
-    fn intersects(self, other: Self) -> bool {
-        (0..2).all(|i| self.min[i] <= other.max[i] && other.min[i] <= self.max[i])
-    }
-}
-
-struct Face {
-    triangle: Triangle,
-    bounds: Bounds,
-}
-
-enum Node {
-    Leaf(Bounds, Vec<Face>),
-    Branch(Bounds, Box<[Self; 2]>),
-}
-
-impl Node {
-    fn build(mut faces: Vec<Face>) -> Option<Self> {
-        let bounds = faces.iter().map(|face| face.bounds).reduce(Bounds::union)?;
-        if faces.len() <= 8 {
-            return Some(Self::Leaf(bounds, faces));
-        }
-        let extent = std::array::from_fn::<_, 2, _>(|i| bounds.max[i] - bounds.min[i]);
-        let axis = usize::from(extent[1] > extent[0]);
-        let middle = faces.len() / 2;
-        faces.select_nth_unstable_by(middle, |a, b| {
-            a.bounds.min[axis]
-                .midpoint(a.bounds.max[axis])
-                .total_cmp(&b.bounds.min[axis].midpoint(b.bounds.max[axis]))
-                .then_with(|| a.triangle.cmp(&b.triangle))
-        });
-        let right = faces.split_off(middle);
-        Some(Self::Branch(
-            bounds,
-            Box::new([Self::build(faces)?, Self::build(right)?]),
-        ))
-    }
-
-    fn visit(
-        &self,
-        face: &Face,
-        work: &mut usize,
-        visit: &mut impl FnMut(Triangle, Triangle) -> Option<()>,
-    ) -> Option<()> {
-        *work = work.checked_sub(1)?;
-        match self {
-            Self::Leaf(bounds, faces) => {
-                if bounds.intersects(face.bounds) {
-                    for other in faces {
-                        *work = work.checked_sub(1)?;
-                        if other.bounds.intersects(face.bounds) {
-                            visit(face.triangle, other.triangle)?;
-                        }
-                    }
-                }
-            }
-            Self::Branch(bounds, children) => {
-                if bounds.intersects(face.bounds) {
-                    for child in children.as_ref() {
-                        child.visit(face, work, visit)?;
-                    }
-                }
-            }
-        }
-        Some(())
-    }
+    Bounds::from_points([a, b, c])
 }
 
 fn collect_witnesses(
@@ -382,9 +302,9 @@ impl GraphOverlay {
             triangles
                 .iter()
                 .map(|&triangle| {
-                    Some(Face {
-                        triangle,
-                        bounds: Bounds::triangle(points, triangle)?,
+                    Some(Entry {
+                        value: triangle,
+                        bounds: triangle_bounds(points, triangle)?,
                     })
                 })
                 .collect::<Option<Vec<_>>>()
@@ -397,11 +317,11 @@ impl GraphOverlay {
         {
             return None;
         }
-        let tree = Node::build(right_faces)?;
+        let tree = Tree::build(right_faces)?;
         let mut witnesses = Vec::new();
         for face in &left_faces {
-            tree.visit(face, work, &mut |a, b| {
-                collect_witnesses(points, a, b, &mut witnesses)
+            tree.visit(face.bounds, work, &mut |other| {
+                collect_witnesses(points, face.value, other, &mut witnesses)
             })?;
         }
         let mut used: Vec<_> = left.iter().chain(right).flatten().copied().collect();

@@ -38,10 +38,6 @@ fn on_segment(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> bool {
     planar_predicates::on_segment(coord(a), coord(b), coord(p))
 }
 
-fn intersects(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
-    planar_predicates::intersects(coord(a), coord(b), coord(c), coord(d))
-}
-
 fn valid_ring(points: &[[f64; 2]], ring: &[usize]) -> bool {
     ring.len() >= 3
         && ring.iter().all(|&id| {
@@ -96,11 +92,11 @@ pub fn inside_domain(points: &[[f64; 2]], loops: &[Vec<usize>], p: [f64; 2]) -> 
 /// Test whether two rings have no shared or intersecting boundary.
 #[must_use = "Use the planar geometry result"]
 pub fn disjoint(points: &[[f64; 2]], a: &[usize], b: &[usize]) -> bool {
-    valid_ring(points, a)
-        && valid_ring(points, b)
-        && edges(a).all(|(i, j)| {
-            edges(b).all(|(k, l)| !intersects(points[i], points[j], points[k], points[l]))
-        })
+    if !valid_ring(points, a) || !valid_ring(points, b) {
+        return false;
+    }
+    let project = |ring: &[usize]| ring.iter().map(|&id| coord(points[id])).collect::<Vec<_>>();
+    planar_predicates::disjoint_boundaries(&project(a), &project(b))
 }
 
 /// Certify one positive outer loop and disjoint, negatively oriented holes.
