@@ -175,7 +175,7 @@ impl Source {
     fn new(mesh: &PolygonMesh) -> Result<Self, MeshRecoveryError> {
         let (positions, polygons) = welded_source_polygons(mesh)?;
         let incidence = source_edge_incidence(polygons.iter().map(Vec::as_slice));
-        let parts = partition_recovery_mesh(mesh)?;
+        let parts = partition_recovery_mesh(mesh, 0.0)?;
         let mut components = Vec::with_capacity(parts.len());
         let mut volumes = Vec::with_capacity(parts.len());
         let mut owner = vec![usize::MAX; polygons.len()];

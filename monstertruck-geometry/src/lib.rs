@@ -138,6 +138,7 @@ mod analytic_surface;
 pub mod analytic_torus_tensor;
 /// [`DeterministicContentHash`](monstertruck_core::DeterministicContentHash) impls for geometry types.
 mod content_hash_impls;
+pub mod meridian_carrier;
 
 /// Trait for extracting an exact polynomial B-spline surface representation.
 mod bspline_conversion;

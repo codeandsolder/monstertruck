@@ -256,6 +256,20 @@ fn retained_trim_diagnostic(
     if let HybridRecoveryError::RevolutionCrossings(witnesses) = error {
         return json!({"crossings": witnesses.iter().map(|witness| json!({"trims":witness.trims,"source_edges":witness.source_edges.iter().map(|edges| edges.iter().map(|edge|json!({"vertices":edge.vertices,"polygons":[Some(edge.interior_polygon),edge.exterior_polygon]})).collect::<Vec<_>>()).collect::<Vec<_>>() })).collect::<Vec<_>>()});
     }
+    if let HybridRecoveryError::RetainedRegion {
+        region,
+        supports,
+        error,
+        requires_chart_cut,
+        source_paths,
+        vertices,
+    } = error
+    {
+        return json!({"region":region,"supports":supports,"face_error":error.map(|e|e.to_string()),
+            "requires_chart_cut":requires_chart_cut,"paths":source_paths.iter().map(|path|path.iter().map(|edge|json!({
+                "vertices":edge.vertices,"polygons":[Some(edge.interior_polygon),edge.exterior_polygon]
+            })).collect::<Vec<_>>()).collect::<Vec<_>>(),"pinched_vertices":vertices});
+    }
     let HybridRecoveryError::RetainedTrim {
         trim: id,
         source_edges,
@@ -685,6 +699,9 @@ fn search_failure_report(error: &HybridRecoveryError) -> Value {
         } => json!({
             "alternative":search_failure_report(alternative),"primary":search_failure_report(primary),
         }),
+        HybridRecoveryError::SupportLimit { required, limit } => json!({
+            "required_polygons":required,"limit_polygons":limit,
+        }),
         _ => Value::Null,
     }
 }
@@ -723,6 +740,11 @@ fn component_report(part: &NativeComponentReport<'_>, simplify: bool) -> Value {
         if report["error"].is_null() {
             report["error"] = json!("component did not produce a closed, nonsingular native shell");
         }
+        report["baseline_failures"] = json!({
+            "regions":recovery.native.regions.iter().filter_map(|r| r.faces.as_ref().err().map(|e|json!({"region":r.region,"error":e.to_string()}))).collect::<Vec<_>>(),
+            "chart_cuts":recovery.native.regions.iter().filter(|r|r.requires_chart_cut).map(|r|r.region).collect::<Vec<_>>(),
+            "trims":recovery.trims.trims.iter().zip(&recovery.native.trims).enumerate().filter_map(|(id,(trim,native))|native.as_ref().err().map(|e|json!({"trim":id,"error":e.to_string(),"source_edges":trim.source_edges.iter().map(|edge|json!({"vertices":edge.vertices,"polygons":[Some(edge.interior_polygon),edge.exterior_polygon]})).collect::<Vec<_>>()}))).collect::<Vec<_>>(),
+        });
         report["support_source_polygons"] = json!(
             recovery
                 .evidence
@@ -999,11 +1021,29 @@ fn run_component_mode(
         json!({"source":path,"recovery_seconds":totals.recovery_seconds,
         "wall_seconds":start.elapsed().as_secs_f64(),
         "carrier_alternative_trials":totals.carrier_trials,"carrier_alternative_acceptances":totals.carrier_acceptances,
-        "vertex_budget":policy.budget.vertex,"chord_budget":policy.budget.chord,
+        "vertex_budget":policy.budget.vertex,"chord_budget":policy.budget.chord,"source_max_normal_span":policy.analytic.source_max_normal_span,
         "search_budget":{"states":policy.search.states,"trials":policy.search.trials,"scope":"per_component"},
         "hybrid":report})
     );
     Ok(())
+}
+
+fn read_normal_span(arguments: &mut Vec<std::ffi::OsString>) -> Result<Option<f64>> {
+    if let Some(position) = arguments
+        .iter()
+        .position(|arg| arg == "--source-max-normal-span")
+    {
+        let span = arguments
+            .get(position + 1)
+            .context("expected normal span in radians")?
+            .to_str()
+            .context("non-UTF8 normal span")?
+            .parse::<f64>()?;
+        arguments.drain(position..=position + 1);
+        Ok(Some(span))
+    } else {
+        Ok(None)
+    }
 }
 
 fn main() -> Result<()> {
@@ -1019,6 +1059,7 @@ fn main() -> Result<()> {
     let carrier_trials = !arguments.iter().any(|arg| arg == "--no-carrier-trials");
     arguments.retain(|arg| arg != "--simplify-planar-fans" && arg != "--no-carrier-trials");
     let search_budget = read_search_budget(&mut arguments)?;
+    let source_max_normal_span = read_normal_span(&mut arguments)?;
     let mut args = arguments.into_iter();
     let read_budget = |arg: Option<std::ffi::OsString>| -> Result<f64> {
         arg.context("expected explicit approximation budget")?
@@ -1047,12 +1088,13 @@ fn main() -> Result<()> {
             && vertex >= 0.0
             && chord.is_finite()
             && chord > 0.0,
-        "usage: mesh_recovery_patch_diagnostics OBJ VERTEX_BUDGET CHORD_BUDGET [SHELL_JSON] [--release-conflicts|--resolve-crossings|--release-unresolved MAX_POLYGONS] [--simplify-planar-fans] [--no-carrier-trials] [--search-budget STATES,TRIALS]; replay: --replay-supports MAX_POLYGONS ID,ID,..."
+        "usage: mesh_recovery_patch_diagnostics OBJ VERTEX_BUDGET CHORD_BUDGET [SHELL_JSON] [--release-conflicts|--resolve-crossings|--release-unresolved MAX_POLYGONS] [--simplify-planar-fans] [--no-carrier-trials] [--search-budget STATES,TRIALS] [--source-max-normal-span RADIANS]; replay: --replay-supports MAX_POLYGONS ID,ID,..."
     );
     let start = Instant::now();
     let mesh = obj::read(BufReader::new(File::open(&path)?))?;
     let mut options = AnalyticRecoveryOptions {
         source_chord_budget: Some(chord),
+        source_max_normal_span,
         ..AnalyticRecoveryOptions::default()
     };
     if !carrier_trials {
@@ -1101,7 +1143,7 @@ fn main() -> Result<()> {
     };
     println!(
         "{}",
-        json!({"source":path,"recovery_seconds":recovery_seconds,"carrier_alternative_trials":recovery.discovery.carrier_alternative_trials,"carrier_alternative_acceptances":recovery.discovery.carrier_alternative_acceptances,"vertex_budget":budget.vertex,"chord_budget":budget.chord,"search_budget":{"states":search_budget.states,"trials":search_budget.trials},"hybrid":report})
+        json!({"source":path,"recovery_seconds":recovery_seconds,"carrier_alternative_trials":recovery.discovery.carrier_alternative_trials,"carrier_alternative_acceptances":recovery.discovery.carrier_alternative_acceptances,"vertex_budget":budget.vertex,"chord_budget":budget.chord,"source_max_normal_span":options.source_max_normal_span,"search_budget":{"states":search_budget.states,"trials":search_budget.trials},"hybrid":report})
     );
     Ok(())
 }

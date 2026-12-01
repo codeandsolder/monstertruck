@@ -620,6 +620,7 @@ impl<'a> RegionBoundaryIndex<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh_recovery::MeshCarrierEvidence;
     use crate::mesh_recovery::{EvidenceOptions, analyze_mesh_evidence};
     use monstertruck_mesh::{Faces, PolygonMesh, StandardAttributes};
     use std::f64::consts::TAU;

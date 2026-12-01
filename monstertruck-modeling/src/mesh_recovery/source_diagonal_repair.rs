@@ -224,7 +224,9 @@ fn preserve_component_contacts(
     applied: Vec<AppliedFlip>,
 ) -> (Vec<SourceDiagonalFlip>, Vec<EdgeKey>) {
     let mut proof_positions = positions.to_vec();
-    let parts = certified_partition(&mut proof_positions, polygons);
+    // This guard only proves independently closed exact contacts. The
+    // diagonal displacement allowance is not source positional uncertainty.
+    let parts = certified_partition(&mut proof_positions, polygons, 0.0);
     let mut owners = vec![None; polygons.len()];
     for (owner, (ids, closed)) in parts.into_iter().enumerate() {
         if closed {
