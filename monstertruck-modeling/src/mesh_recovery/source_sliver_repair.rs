@@ -20,6 +20,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 /// One source-local seam normalization transaction.
 #[derive(Clone, Debug)]
 pub struct SourceSliverRepair {
+    /// Zero-based normalization round in the original candidate transaction.
+    pub round: usize,
     /// Original narrow triangle ID, removed by the transaction.
     pub removed_polygon: usize,
     /// Original opposite polygon, subdivided using the narrow triangle vertex.
@@ -38,7 +40,7 @@ struct Proposal {
     vertices: Vec<usize>,
 }
 
-/// Explicit normalization of disjoint source seam patches.
+/// Explicit normalization of source seam patches in disjoint rounds.
 #[derive(Debug)]
 pub struct SourceSliverCandidate {
     mesh: PolygonMesh,
@@ -60,7 +62,7 @@ impl SourceSliverCandidate {
     #[must_use = "account for every removed original polygon"]
     pub fn repairs(&self) -> &[SourceSliverRepair] { &self.repairs }
 
-    /// Maximum bound over disjoint source patch replacements.
+    /// Outward-rounded sum of the maximum disjoint replacement bound per round.
     #[must_use = "reserve this bound before further recovery"]
     pub const fn deviation(&self) -> f64 { self.deviation }
 
@@ -81,18 +83,11 @@ fn regular_closed(incidence: &super::EdgeIncidence) -> bool {
         .all(|uses| matches!(uses.as_slice(), [a,b] if a.0 != b.0 && a.1 != b.1))
 }
 
-fn proposal(
-    positions: &[Point3],
-    polygons: &[Vec<usize>],
-    incidence: &super::EdgeIncidence,
-    polygon: usize,
-    uncertainty: f64,
-) -> Option<Proposal> {
-    let ring = &polygons[polygon];
+// The longest edge supplies an interior affine projection for a narrow triangle.
+fn thin_triangle(positions: &[Point3], ring: &[usize]) -> Option<([usize; 3], f64)> {
     if ring.len() != 3 {
         return None;
     }
-    // Use the longest edge, so a valid projection is in its interior.
     let (start, end) = planar::edges(ring).max_by(|&(a, b), &(c, d)| {
         (positions[b] - positions[a])
             .magnitude2()
@@ -103,7 +98,21 @@ fn proposal(
     let delta = b - a;
     let parameter = (c - a).dot(delta) / delta.magnitude2();
     let height = affine_segment_distance(a, b, c, parameter)?;
-    if height > uncertainty {
+    Some(([start, end, vertex], height))
+}
+
+fn proposal(
+    positions: &[Point3],
+    polygons: &[Vec<usize>],
+    incidence: &super::EdgeIncidence,
+    polygon: usize,
+    uncertainty: f64,
+    remaining: f64,
+) -> Option<Proposal> {
+    let ring = &polygons[polygon];
+    let ([start, end, vertex], height) = thin_triangle(positions, ring)?;
+    let [a, b, c] = [start, end, vertex].map(|id| positions[id]);
+    if height > remaining {
         return None;
     }
     let (key, forward) = edge_key(start, end);
@@ -117,14 +126,29 @@ fn proposal(
         neighbor,
         [end, start],
         vertex,
-        uncertainty,
+        remaining,
     )?;
     // The old sliver is within height of its affine collapsed baseline.
     // The replacement subdivided facet is within bound of the original
     // neighbor, including that baseline. This gives a conservative
     // bidirectional union bound without assuming the sliver is zero area.
     let deviation = (height + bound).next_up();
-    if !deviation.is_finite() || deviation > uncertainty {
+    if !deviation.is_finite() || deviation > remaining {
+        return None;
+    }
+    // Every admitted patch strictly decreases the number of source triangles
+    // narrow at the original uncertainty. Use the fixed threshold even as
+    // the remaining displacement allowance shrinks between rounds.
+    let narrow = |ring: &[usize]| {
+        thin_triangle(positions, ring).is_some_and(|(_, height)| height <= uncertainty)
+    };
+    let before_count = 1 + usize::from(narrow(&polygons[neighbor]));
+    if replacement
+        .iter()
+        .filter(|tri| narrow(tri.as_slice()))
+        .count()
+        >= before_count
+    {
         return None;
     }
     // Check identical oriented patch boundary, including the two short
@@ -141,6 +165,7 @@ fn proposal(
     let vertices = ring.iter().chain(&polygons[neighbor]).copied().collect();
     Some(Proposal {
         evidence: SourceSliverRepair {
+            round: 0,
             removed_polygon: polygon,
             subdivided_polygon: neighbor,
             long_edge: [a, b],
@@ -155,9 +180,11 @@ fn proposal(
 /// Propose bounded thin-triangle seam normalization on a regular closed mesh.
 ///
 /// The caller supplies declared positional uncertainty, not a tessellation
-/// chord budget or a fitted scale. Only disjoint, oriented two-facet disks
-/// with preserved external boundaries are replaced. Ambiguous overlapping
-/// transactions remain unchanged and may be reconsidered in another pass.
+/// chord budget or a fitted scale. Each round replaces disjoint oriented
+/// two-facet disks with identical external boundaries. Successive rounds
+/// reconsider newly exposed long-edge neighbors, decreasing the number
+/// of narrow triangles until no admissible repair remains. Original
+/// polygon provenance and the cumulative displacement bound are retained.
 /// This is an explicit hypothesis, not a proof of the original CAD intent.
 /// # Errors
 /// Invalid uncertainty, source coordinates or vertex indices.
@@ -168,6 +195,46 @@ pub fn source_sliver_candidate(
     if !positional_uncertainty.is_finite() || positional_uncertainty <= 0.0 {
         return Err(AnalyticRecoveryError::InvalidOptions);
     }
+    let Some(mut candidate) = sliver_round(mesh, positional_uncertainty, positional_uncertainty)?
+    else {
+        return Ok(None);
+    };
+    let mut round = 1;
+    loop {
+        let remaining = (positional_uncertainty - candidate.deviation).next_down();
+        if remaining <= 0.0 {
+            break;
+        }
+        let Some(mut next) = sliver_round(&candidate.mesh, positional_uncertainty, remaining)?
+        else {
+            break;
+        };
+        let deviation = (candidate.deviation + next.deviation).next_up();
+        if deviation > positional_uncertainty {
+            break;
+        }
+        for origin in &mut next.polygon_origins {
+            *origin = candidate.polygon_origins[*origin];
+        }
+        for repair in &mut next.repairs {
+            repair.round = round;
+            repair.removed_polygon = candidate.polygon_origins[repair.removed_polygon];
+            repair.subdivided_polygon = candidate.polygon_origins[repair.subdivided_polygon];
+        }
+        candidate.repairs.extend(next.repairs);
+        candidate.mesh = next.mesh;
+        candidate.polygon_origins = next.polygon_origins;
+        candidate.deviation = deviation;
+        round += 1;
+    }
+    Ok(Some(candidate))
+}
+
+fn sliver_round(
+    mesh: &PolygonMesh,
+    uncertainty: f64,
+    remaining: f64,
+) -> Result<Option<SourceSliverCandidate>, AnalyticRecoveryError> {
     let (positions, polygons) = welded_source_polygons(mesh)?;
     if polygons
         .iter()
@@ -186,7 +253,8 @@ pub fn source_sliver_candidate(
                 &polygons,
                 &incidence,
                 id,
-                positional_uncertainty,
+                uncertainty,
+                remaining,
             )
         })
         .collect::<Vec<_>>();
@@ -285,6 +353,57 @@ mod tests {
             },
             Faces::from_iter(faces),
         )
+    }
+
+    #[test]
+    fn chained_slivers_compose_original_provenance_and_budget()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mesh = PolygonMesh::new_unchecked(
+            StandardAttributes {
+                positions: vec![
+                    Point3::new(0.0, 0.0, 0.0),
+                    Point3::new(2.0, 0.0, 0.0),
+                    Point3::new(0.0, 1.0, 0.0),
+                    Point3::new(0.0, 0.0, 1.0),
+                    Point3::new(1.0, 0.0, 1e-8),
+                    Point3::new(0.5, 0.0, 1.1e-8),
+                ],
+                ..Default::default()
+            },
+            Faces::from_iter([
+                [0, 2, 1],
+                [0, 1, 4],
+                [0, 4, 5],
+                [0, 5, 3],
+                [5, 4, 3],
+                [4, 1, 3],
+                [0, 3, 2],
+                [1, 2, 3],
+            ]),
+        );
+        let uncertainty = 1e-6;
+        let repaired = source_sliver_candidate(&mesh, uncertainty)?.ok_or("sliver chain")?;
+        assert_eq!(repaired.repairs().len(), 2);
+        assert_eq!(repaired.repairs()[0].round, 0);
+        assert_eq!(repaired.repairs()[1].round, 1);
+        assert_eq!(repaired.repairs()[0].removed_polygon, 1);
+        assert_eq!(repaired.repairs()[1].removed_polygon, 2);
+        assert!(repaired.repairs().iter().all(|r| r.subdivided_polygon == 0));
+        let mut origins = repaired.polygon_origins().to_vec();
+        origins.sort_unstable();
+        assert_eq!(origins, [0, 0, 0, 3, 4, 5, 6, 7]);
+        assert!(
+            repaired.deviation() >= repaired.repairs().iter().map(|r| r.deviation).sum::<f64>()
+        );
+        assert!(repaired.deviation() <= uncertainty);
+        assert_eq!(repaired.mesh().positions(), mesh.positions());
+        assert!(source_sliver_candidate(repaired.mesh(), uncertainty)?.is_none());
+        let budget = repaired.repairs()[0].deviation;
+        if let Some(partial) = source_sliver_candidate(&mesh, budget)? {
+            assert_eq!(partial.repairs().len(), 1);
+            assert!(partial.deviation() <= budget);
+        }
+        Ok(())
     }
 
     #[test]
