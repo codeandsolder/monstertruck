@@ -6,6 +6,8 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+mod planar;
+
 use backend::{
     Attributes, Error, Positions, SimplifyOptions, SimplifySettings, VertexFlags, Workspace,
     clusterlod::v2,
@@ -137,6 +139,47 @@ pub fn indexed_sphere<V>(
     Ok([center[0], center[1], center[2], enclosing_radius(distance)?])
 }
 
+/// Maximum permitted pointwise displacement during planar reduction.
+///
+/// Attribute budgets use the original scalar channel units. Position error
+/// is in source-space distance units, independent of the chosen chart.
+#[derive(Clone, Copy, Debug)]
+pub struct PlanarBudget<const N: usize> {
+    /// Maximum two-sided geometric displacement.
+    pub position: f64,
+    /// Maximum absolute interpolation change per smoothly interpolated channel.
+    pub attributes: [f64; N],
+}
+
+impl<const N: usize> PlanarBudget<N> {
+    /// Exact geometry and interpolation, without a numerical tolerance.
+    pub const EXACT: Self = Self {
+        position: 0.0,
+        attributes: [0.0; N],
+    };
+}
+
+/// Certificate for the reduction of one input triangle stream.
+#[derive(Clone, Copy, Debug)]
+pub struct PlanarReduction<const N: usize> {
+    /// Number of indices removed.
+    pub removed_indices: usize,
+    /// Certified two-sided geometric displacement upper bound.
+    pub position_error: f64,
+    /// Certified maximum channel differences at matching chart coordinates.
+    pub attribute_errors: [f64; N],
+}
+
+impl<const N: usize> Default for PlanarReduction<N> {
+    fn default() -> Self {
+        Self {
+            removed_indices: 0,
+            position_error: 0.0,
+            attribute_errors: [0.0; N],
+        }
+    }
+}
+
 /// Compact referenced vertices, retaining their original index identities.
 ///
 /// Attribute order is defined by the caller. A zero-component mesh is valid.
@@ -236,6 +279,25 @@ impl<const N: usize> CompactMesh<N> {
         Ok(input)
     }
 
+    /// Reduce planar regions within explicit geometry and attribute budgets.
+    ///
+    /// Original vertex arrays and provenance remain available. Flags use
+    /// compact order. Returned error is relative to the input of this call;
+    /// subsequent lossy operations must account for it independently.
+    /// Only smoothly interpolated fields are covered by this certificate.
+    ///
+    /// # Errors
+    /// Rejects invalid flag layouts, budgets or unrepresentable source indices.
+    pub fn reduce_planar(
+        &mut self,
+        flags: Option<&[VertexFlags]>,
+        budget: PlanarBudget<N>,
+    ) -> Result<PlanarReduction<N>, Error> {
+        let (indices, reduction) = planar::reduce(self, flags, budget)?;
+        self.indices = indices;
+        Ok(reduction)
+    }
+
     /// Bake independent index-only levels from the immutable source mesh.
     ///
     /// Relative backend errors are converted to source coordinate units.
@@ -254,6 +316,14 @@ impl<const N: usize> CompactMesh<N> {
         if weights.len() != N || flags.is_some_and(|flags| flags.len() != self.source.len()) {
             return Err(Error::InvalidLayout);
         }
+        let (reduced, _) = planar::reduce(self, flags, PlanarBudget::EXACT)?;
+        let mut levels: Vec<IndexLod> = Vec::new();
+        if reduced.len() < self.indices.len() {
+            levels.push(IndexLod {
+                indices: reduced.iter().map(|&id| self.source[id as usize]).collect(),
+                error: 0.0,
+            });
+        }
         let center = self.bounds.center();
         let centered: Vec<_> = self
             .positions
@@ -264,15 +334,17 @@ impl<const N: usize> CompactMesh<N> {
         let attributes = self.attributes()?;
         let scale = backend::simplify_scale(positions)?;
         if scale == 0.0 {
-            return Ok(Vec::new());
+            return Ok(levels);
         }
-        let mut result = vec![0_u32; self.indices.len()];
-        let mut previous_count = self.indices.len();
-        let mut levels: Vec<IndexLod> = Vec::new();
+        let mut result = vec![0_u32; reduced.len()];
+        let mut previous_count = reduced.len();
         for setting in settings {
+            if setting.target_index_count >= previous_count {
+                continue;
+            }
             let simplified = backend::simplify_with_attributes_into(
                 &mut result,
-                &self.indices,
+                &reduced,
                 positions,
                 attributes,
                 weights,

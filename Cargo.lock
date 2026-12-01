@@ -1873,6 +1873,7 @@ name = "monstertruck-mesh-lod"
 version = "0.4.1"
 dependencies = [
  "meshoptimizer-rs",
+ "monstertruck-planar",
  "rustc-hash 2.1.3",
 ]
 

@@ -12,10 +12,10 @@ type P = [f64; 2];
 type V = [Interval; 2];
 
 fn difference(a: P, b: P) -> V {
-    std::array::from_fn(|i| Interval::point(a[i]).sub(Interval::point(b[i])))
+    std::array::from_fn(|i| Interval::point(a[i]).sub_outward(Interval::point(b[i])))
 }
 
-fn det(a: V, b: V) -> Interval { a[0].mul(b[1]).sub(a[1].mul(b[0])) }
+fn det(a: V, b: V) -> Interval { a[0].mul_outward(b[1]).sub_outward(a[1].mul_outward(b[0])) }
 
 fn center_error(points: &[P], heights: &[f64], center: usize, tri: [usize; 3]) -> Option<f64> {
     let [origin, second, third] = tri.map(|i| points[i]);
@@ -26,16 +26,16 @@ fn center_error(points: &[P], heights: &[f64], center: usize, tri: [usize; 3]) -
     let determinant = det(first_direction, second_direction);
     let unit = Interval::range(0.0, 1.0);
     let first_weight = det(offset, second_direction)
-        .div(determinant)?
+        .checked_div(determinant)?
         .intersection(unit)?;
     let second_weight = det(first_direction, offset)
-        .div(determinant)?
+        .checked_div(determinant)?
         .intersection(unit)?;
     let [ha, hb, hc] = tri.map(|i| Interval::point(heights[i]));
     let delta = ha
-        .sub(Interval::point(heights[center]))
-        .add(hb.sub(ha).mul(first_weight))
-        .add(hc.sub(ha).mul(second_weight));
+        .sub_outward(Interval::point(heights[center]))
+        .add_outward(hb.sub_outward(ha).mul_outward(first_weight))
+        .add_outward(hc.sub_outward(ha).mul_outward(second_weight));
     delta.finite().then_some(delta.magnitude())
 }
 
@@ -69,17 +69,17 @@ fn crossing_error(
     let denominator = det(left_vector, right_vector);
     let unit = Interval::range(0.0, 1.0);
     let left_parameter = det(offset, right_vector)
-        .div(denominator)?
+        .checked_div(denominator)?
         .intersection(unit)?;
     let right_parameter = det(offset, left_vector)
-        .div(denominator)?
+        .checked_div(denominator)?
         .intersection(unit)?;
     let [ha, hb] = left.map(|i| Interval::point(heights[i]));
     let [hc, hd] = right.map(|i| Interval::point(heights[i]));
     let delta = ha
-        .sub(hc)
-        .add(hb.sub(ha).mul(left_parameter))
-        .sub(hd.sub(hc).mul(right_parameter));
+        .sub_outward(hc)
+        .add_outward(hb.sub_outward(ha).mul_outward(left_parameter))
+        .sub_outward(hd.sub_outward(hc).mul_outward(right_parameter));
     delta.finite().then_some(delta.magnitude())
 }
 
