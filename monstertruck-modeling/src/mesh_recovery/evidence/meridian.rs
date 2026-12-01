@@ -253,7 +253,7 @@ impl AxialGrouping {
             // No approximate direction or coordinate comparison is used.
             if (high - low)
                 .partial_cmp(&resolution)
-                .is_none_or(|order| order.is_gt())
+                .is_none_or(std::cmp::Ordering::is_gt)
                 || previous.is_some_and(|anchor| low - anchor <= resolution)
             {
                 return false;
