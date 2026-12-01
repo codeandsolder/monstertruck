@@ -152,6 +152,7 @@ fn missing_or_conflicting_physical_units_do_not_admit_geometry() -> Result<()> {
             .as_deref()
             .is_some_and(|reason| reason.contains("context"))
     );
+    assert_no_physical_recognizers(&missing);
     let mut conflicting = entities.clone();
     let unit = entities
         .iter()
@@ -170,6 +171,7 @@ fn missing_or_conflicting_physical_units_do_not_admit_geometry() -> Result<()> {
         anyhow::bail!("one source section required")
     };
     conflicting.extend(section.entities.iter().cloned());
+    assert_no_physical_recognizers(&conflicting);
     for (first, second) in [(&entities, &conflicting), (&conflicting, &entities)] {
         let comparison = compare_analytic_boundaries(id, first, id, second);
         assert!(!comparison.equivalent);
@@ -186,10 +188,54 @@ fn missing_or_conflicting_physical_units_do_not_admit_geometry() -> Result<()> {
     Ok(())
 }
 
+fn assert_no_physical_recognizers(entities: &[EntityInstance]) {
+    assert!(crate::solid_revolutions::detect_solid_surface_signatures(entities).is_empty());
+    assert!(crate::solid_extrusions::detect_solid_extrusions(entities).is_empty());
+    assert!(crate::solid_revolutions::detect_solid_revolutions(entities).is_empty());
+}
+
+#[test]
+fn metric_recognizers_reject_partial_or_repeated_shell_members() -> Result<()> {
+    use step_p21::ast::Name;
+
+    let (id, original) = cylinder(
+        Unit::Si {
+            scale_mm: 1.0,
+            prefix: ".MILLI.",
+        },
+        0.0,
+    )?;
+    let index = build_index(&original);
+    let shell_id = brep::manifold_shell(id, &original, &index).context("source shell")?;
+    let faces =
+        brep::strict_closed_shell_faces(id, &original, &index).map_err(anyhow::Error::msg)?;
+    let &face = faces.first().context("source face")?;
+    let direction = original
+        .iter()
+        .find(|entity| simple_record(entity).is_some_and(|record| record.name == "DIRECTION"))
+        .map(crate::step_graph::entity_id)
+        .context("source direction")?;
+    for extra in [face, direction] {
+        let mut malformed = original.clone();
+        let shell = crate::step_graph::simple_record_mut(&mut malformed[index[&shell_id]])
+            .context("shell record")?;
+        let Parameter::List(params) = &mut shell.parameter else {
+            anyhow::bail!("shell parameters");
+        };
+        let Some(Parameter::List(members)) = params.get_mut(1) else {
+            anyhow::bail!("shell members");
+        };
+        members.push(Parameter::Ref(Name::Entity(extra)));
+        assert_no_physical_recognizers(&malformed);
+        assert!(!compare_analytic_boundaries(id, &original, id, &malformed).equivalent);
+    }
+    Ok(())
+}
+
 #[test]
 fn shared_typed_solid_proposals_replay_in_physical_units() -> Result<()> {
     use crate::complete_ir::recover_typed_solid_fragments;
-    use crate::reduced_brep::ReducedSolid;
+    use crate::reduced_brep::physical_step_solids;
     use monstertruck_io::step::load::units::SourceLengthUnits;
 
     let kernel = MonstertruckKernel::project_standard();
@@ -211,16 +257,54 @@ fn shared_typed_solid_proposals_replay_in_physical_units() -> Result<()> {
         let (id, entities) = cylinder(unit, 0.)?;
         let index = build_index(&entities);
         let units = SourceLengthUnits::new(&entities, &index);
-        let space = StepModelSpace::new(units.scale_mm(id)?).context("valid unit scale")?;
-        let solid = ReducedSolid::from_step(id, &entities, &index, space, NATIVE_STEP_RECOVERY_MM)
+        let solid = physical_step_solids(&entities, &index, &units, &[id])
+            .next()
             .context("typed physical solid")?;
         solid
             .validate_closed_topology()
             .context("closed source solid")?;
-        let fragments = recover_typed_solid_fragments(&solid)?;
+        let mut fragments = recover_typed_solid_fragments(&solid)?;
         assert!(!fragments.is_empty(), "scale {}", unit.scale_mm());
+        let direct_count = fragments.len();
+        let extrusions = crate::solid_extrusions::detect_solid_extrusions(&entities);
+        let revolutions = crate::solid_revolutions::detect_solid_revolutions(&entities);
+        assert!(
+            !extrusions.is_empty(),
+            "physical extrusion at scale {}",
+            unit.scale_mm()
+        );
+        assert!(
+            !revolutions.is_empty(),
+            "physical revolution at scale {}",
+            unit.scale_mm()
+        );
+        for extrusion in extrusions {
+            assert!((extrusion.height_mm - 8.0).abs() <= NATIVE_STEP_RECOVERY_MM);
+            fragments.push(crate::cad_recovery::recover_solid_extrusion_fragment(
+                &extrusion,
+            )?);
+        }
+        for revolution in revolutions {
+            fragments.push(crate::cad_recovery::recover_solid_revolution_fragment(
+                &revolution,
+            )?);
+        }
+        let census = crate::solid_revolutions::detect_solid_surface_signatures(&entities);
+        let [signature] = census.as_slice() else {
+            anyhow::bail!("one physical signature");
+        };
+        assert!(signature.faces.iter().any(|face| match face.geometry {
+            crate::solid_revolutions::SolidSurfaceGeometrySignature::Cylinder {
+                radius_mm, ..
+            } => (radius_mm - 4.0).abs() <= NATIVE_STEP_RECOVERY_MM,
+            crate::solid_revolutions::SolidSurfaceGeometrySignature::SplineExtrusion {
+                extrusion_mm,
+                ..
+            } => (crate::math3::norm(extrusion_mm) - 8.0).abs() <= NATIVE_STEP_RECOVERY_MM,
+            _ => false,
+        }));
         let mut proven = false;
-        for fragment in fragments {
+        for (i, fragment) in fragments.into_iter().enumerate() {
             let evaluated = kernel.evaluate(&fragment.model, fragment.root)?;
             let rebuilt = ParsedStepSource::parse(kernel.to_step(&evaluated)?.as_bytes())?.exchange;
             let [section] = rebuilt.data.as_slice() else {
@@ -230,8 +314,18 @@ fn shared_typed_solid_proposals_replay_in_physical_units() -> Result<()> {
             let [rebuilt_id] = ids.as_slice() else {
                 anyhow::bail!("one rebuilt solid")
             };
-            proven |= compare_analytic_boundaries(id, &entities, *rebuilt_id, &section.entities)
-                .equivalent;
+            let equivalent =
+                compare_analytic_boundaries(id, &entities, *rebuilt_id, &section.entities)
+                    .equivalent;
+            if i >= direct_count {
+                assert!(
+                    equivalent,
+                    "standalone detector geometry at scale {}",
+                    unit.scale_mm()
+                );
+            } else {
+                proven |= equivalent;
+            }
         }
         assert!(
             proven,

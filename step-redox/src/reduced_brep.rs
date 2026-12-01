@@ -8,6 +8,7 @@ use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 #[cfg(test)]
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
 use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use step_p21::ast::EntityInstance;
 
@@ -91,6 +92,39 @@ struct EndpointEdit {
     new_point: [f64; 3],
 }
 
+/// Load complete source bodies in physical millimetres. Resolve the length
+/// context once per DATA section, not separately for each recognizer or face.
+/// Invalid or ambiguous representation units cannot produce metric geometry.
+pub fn physical_step_solids<'a>(
+    entities: &'a [EntityInstance],
+    index: &'a HashMap<u64, usize>,
+    units: &'a SourceLengthUnits,
+    solid_ids: &'a [u64],
+) -> impl Iterator<Item = ReducedSolid> + 'a {
+    let next_virtual_id = next_source_id(entities);
+    solid_ids.iter().filter_map(move |&id| {
+        let space = StepModelSpace::new(units.scale_mm(id).ok()?)?;
+        let tolerance = crate::source_accuracy::recovery_tolerance_for_units(units, id);
+        ReducedSolid::from_step_with_next_id(
+            id,
+            entities,
+            index,
+            space,
+            tolerance,
+            next_virtual_id?,
+        )
+    })
+}
+
+fn next_source_id(entities: &[EntityInstance]) -> Option<u64> {
+    entities
+        .iter()
+        .map(entity_id)
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)
+}
+
 impl ReducedSolid {
     pub fn from_step(
         solid_id: u64,
@@ -99,10 +133,28 @@ impl ReducedSolid {
         space: StepModelSpace,
         recovery_tolerance_mm: f64,
     ) -> Option<Self> {
+        Self::from_step_with_next_id(
+            solid_id,
+            entities,
+            index,
+            space,
+            recovery_tolerance_mm,
+            next_source_id(entities)?,
+        )
+    }
+
+    fn from_step_with_next_id(
+        solid_id: u64,
+        entities: &[EntityInstance],
+        index: &HashMap<u64, usize>,
+        space: StepModelSpace,
+        recovery_tolerance_mm: f64,
+        next_virtual_id: u64,
+    ) -> Option<Self> {
         if !recovery_tolerance_mm.is_finite() || recovery_tolerance_mm <= 0.0 {
             return None;
         }
-        let face_ids = brep::solid_face_ids(solid_id, entities, index)?;
+        let face_ids = brep::strict_closed_shell_faces(solid_id, entities, index).ok()?;
         let faces = face_ids
             .into_iter()
             .map(|face_id| {
@@ -112,12 +164,6 @@ impl ReducedSolid {
                 ))
             })
             .collect::<Option<BTreeMap<_, _>>>()?;
-        let next_virtual_id = entities
-            .iter()
-            .map(entity_id)
-            .max()
-            .unwrap_or(0)
-            .checked_add(1)?;
         Some(Self {
             solid_id,
             recovery_tolerance_mm,

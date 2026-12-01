@@ -1,4 +1,4 @@
-use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_io::step::load::units::SourceLengthUnits;
 pub(crate) mod round_path;
 pub(crate) mod sheet;
 pub use sheet::{
@@ -99,23 +99,10 @@ pub(crate) fn detect_round_sweeps(
     index: &HashMap<u64, usize>,
     solid_ids: &[u64],
 ) -> Vec<RecoveredRoundSweep> {
-    let mut out = Vec::new();
-
-    for &solid_id in solid_ids {
-        if let Some(sweep) = ReducedSolid::from_step(
-            solid_id,
-            entities,
-            index,
-            StepModelSpace::AUTHORED,
-            crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index),
-        )
-        .as_ref()
-        .and_then(round_path::detect)
-        {
-            out.push(sweep);
-        }
-    }
-
+    let units = SourceLengthUnits::new(entities, index);
+    let mut out = crate::reduced_brep::physical_step_solids(entities, index, &units, solid_ids)
+        .filter_map(|solid| round_path::detect(&solid))
+        .collect::<Vec<_>>();
     out.sort_by_key(|sweep| sweep.solid_id);
     out
 }
@@ -126,21 +113,10 @@ pub(crate) fn detect_revolved_round_tails(
     index: &HashMap<u64, usize>,
     solid_ids: &[u64],
 ) -> Vec<RecoveredRevolvedRoundTail> {
-    let mut out = Vec::new();
-    for &solid_id in solid_ids {
-        if let Some(candidate) = ReducedSolid::from_step(
-            solid_id,
-            entities,
-            index,
-            StepModelSpace::AUTHORED,
-            crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index),
-        )
-        .as_ref()
-        .and_then(detect_one_revolved_round_tail)
-        {
-            out.push(candidate);
-        }
-    }
+    let units = SourceLengthUnits::new(entities, index);
+    let mut out = crate::reduced_brep::physical_step_solids(entities, index, &units, solid_ids)
+        .filter_map(|solid| detect_one_revolved_round_tail(&solid))
+        .collect::<Vec<_>>();
     out.sort_by_key(|candidate| candidate.solid_id);
     out
 }

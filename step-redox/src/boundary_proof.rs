@@ -1,4 +1,7 @@
-use crate::brep::{self, BSplineSupport, CurveSupport, SplineExtrusionSupport, SurfaceSupport};
+use crate::brep::{
+    self, BSplineSupport, CurveSupport, SplineExtrusionSupport, SurfaceSupport,
+    strict_closed_shell_faces,
+};
 use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
 use crate::step_graph::{build_index, entity_ref_value, simple_record};
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
@@ -214,6 +217,12 @@ pub struct AnalyticBoundaryDiagnostic {
     witnesses: Option<std::sync::Arc<BoundaryProofContext>>,
 }
 
+impl AnalyticBoundaryDiagnostic {
+    pub(crate) fn model_space(&self) -> Option<StepModelSpace> {
+        self.witnesses.as_ref().map(|witnesses| witnesses.space())
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AnalyticBoundaryComparison {
     pub equivalent: bool,
@@ -339,7 +348,7 @@ pub fn compare_analytic_boundaries(
 }
 
 /// Resolve the body's physical scale before constructing any geometric cells.
-fn physical_boundary_diagnostic(
+pub(crate) fn physical_boundary_diagnostic(
     solid_id: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
@@ -384,6 +393,7 @@ pub(crate) fn compare_diagnostics(
 }
 
 #[must_use = "The boundary diagnostic is returned for inspection of analytic recovery quality."]
+#[cfg(test)]
 pub(crate) fn analytic_boundary_diagnostic(
     solid_id: u64,
     entities: &[EntityInstance],
@@ -428,67 +438,6 @@ pub(crate) fn analytic_boundary_diagnostic_at_accuracy(
             witnesses: None,
         },
     }
-}
-
-/// The broad shape-inspection helper intentionally skips unknown shell
-/// entries. A semantic boundary proof cannot do that: the shell's *entire*
-/// member list must be a unique, supported set of faces, not a subset obtained
-/// by silently ignoring foreign references or duplicate face instances.
-fn strict_closed_shell_faces(
-    solid_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Result<Vec<u64>, String> {
-    let record = index
-        .get(&solid_id)
-        .and_then(|&position| simple_record(&entities[position]))
-        .ok_or_else(|| format!("solid #{solid_id} has no MANIFOLD_SOLID_BREP record"))?;
-    if record.name != "MANIFOLD_SOLID_BREP" {
-        return Err(format!("solid #{solid_id} is not a MANIFOLD_SOLID_BREP"));
-    }
-    let Parameter::List(params) = &record.parameter else {
-        return Err(format!("solid #{solid_id} has malformed parameters"));
-    };
-    let shell_id = params
-        .get(1)
-        .and_then(entity_ref_value)
-        .ok_or_else(|| format!("solid #{solid_id} has no referenced shell"))?;
-    let shell = index
-        .get(&shell_id)
-        .and_then(|&position| simple_record(&entities[position]))
-        .ok_or_else(|| format!("shell #{shell_id} has no supported record"))?;
-    if shell.name != "CLOSED_SHELL" {
-        return Err(format!("shell #{shell_id} is not a CLOSED_SHELL"));
-    }
-    let Parameter::List(shell_params) = &shell.parameter else {
-        return Err(format!("shell #{shell_id} has malformed parameters"));
-    };
-    let Some(Parameter::List(members)) = shell_params.get(1) else {
-        return Err(format!("shell #{shell_id} has no face member list"));
-    };
-    if members.is_empty() {
-        return Err(format!("shell #{shell_id} is empty"));
-    }
-    let mut faces = Vec::with_capacity(members.len());
-    let mut seen = BTreeSet::new();
-    for member in members {
-        let face_id = entity_ref_value(member)
-            .ok_or_else(|| format!("shell #{shell_id} has a non-reference member"))?;
-        let face = index
-            .get(&face_id)
-            .and_then(|&position| simple_record(&entities[position]))
-            .ok_or_else(|| format!("shell #{shell_id} references absent face #{face_id}"))?;
-        if !matches!(face.name.as_str(), "ADVANCED_FACE" | "FACE_SURFACE") {
-            return Err(format!(
-                "shell #{shell_id} references non-face member #{face_id}"
-            ));
-        }
-        if !seen.insert(face_id) {
-            return Err(format!("shell #{shell_id} repeats face #{face_id}"));
-        }
-        faces.push(face_id);
-    }
-    Ok(faces)
 }
 
 fn analytic_boundary_signature(
@@ -1587,6 +1536,7 @@ pub(crate) fn requires_nonplanar_polynomial_carrier(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
     tolerance_mm: f64,
+    space: StepModelSpace,
 ) -> bool {
     face_ids.iter().any(|&face_id| {
         let Some(surface_id) = brep::face_surface(face_id, entities, index) else {
@@ -1604,6 +1554,7 @@ pub(crate) fn requires_nonplanar_polynomial_carrier(
             entities,
             index,
             tolerance_mm,
+            space,
         )
     })
 }
@@ -1761,68 +1712,25 @@ fn oriented_support_key(
     }
 }
 
-/// A circular transverse projection of a certified affine extrusion is
-/// cylindrical. Propose the circle from the projected profile and certify
-/// the entire original rational curve on its cylinder, including directed
-/// angular coverage. The remaining distance allowance excludes the already
-/// spent affine-extrusion fit error. The proof does not depend on profile
-/// degree, distinct endpoints, a transverse original profile plane, or
-/// derivative samples.
 fn spline_extrusion_cylinder_key(
     surface: &SplineExtrusionSupport,
     forward: bool,
     cells: &mut BoundaryProofContext,
 ) -> Option<OrientedSupportKey> {
-    use monstertruck_geometry::{
-        analytic_curve_incidence::{
-            CircularArcFrame, certify_cylindrical_arc_coverage, propose_circle,
-        },
-        prelude::{BoundedCurve, Point3, Vector3},
-    };
-    let tolerance_mm = cells.tolerance_mm() - surface.max_residual_mm;
-    if !tolerance_mm.is_finite() || tolerance_mm <= 0.0 || surface.max_residual_mm < 0.0 {
-        return None;
-    }
-    let raw_axis = normalize(surface.extrusion_mm, 0.0)?;
-    let (axis, axis_key) = cells.direction(raw_axis)?;
-    let profile = surface.profile.rational_curve()?;
-    let start = profile.front();
-    let origin = [start.x, start.y, start.z];
-    let project = |point| {
-        let local = sub(point, origin);
-        sub(local, mul(axis, dot(local, axis)))
-    };
-    let mut projected = surface.profile.clone();
-    projected
-        .control_points_mm
-        .iter_mut()
-        .for_each(|p| *p = project(*p));
-    let transverse = projected.rational_curve()?;
-    let proposal = propose_circle(transverse.non_rationalized(), tolerance_mm)?;
-    let center = add(
-        origin,
-        [proposal.center.x, proposal.center.y, proposal.center.z],
-    );
-    let radius = proposal.radius;
-    let frame = CircularArcFrame::new(
-        Point3::from(center),
-        Vector3::from(axis),
-        radius,
-        start,
-        tolerance_mm,
-    )?;
-    let coverage = certify_cylindrical_arc_coverage(&profile, frame)?;
-    let natural_radial_outward = coverage.forward == (dot(axis, raw_axis) > 0.0);
+    let certificate = surface.certified_cylinder(cells.tolerance_mm())?;
+    let cylinder = certificate.support;
+    let (axis, axis_key) = cells.direction(cylinder.axis)?;
+    let center = cylinder.axis_origin_mm;
     let closest = sub(center, mul(axis, dot(axis, center)));
-    let radius_mm = cells.scalar(CellKind::Radius, radius)?;
+    let radius_mm = cells.scalar(CellKind::Radius, cylinder.radius_mm)?;
     (radius_mm > 0).then_some(())?;
     let key = OrientedSupportKey::Cylinder {
         axis: axis_key,
         closest_mm: cells.point(closest)?,
         radius_mm,
-        radial_outward: forward == natural_radial_outward,
+        radial_outward: forward == certificate.radial_outward,
     };
-    cells.support_with_fit(key, surface.max_residual_mm + coverage.max_deviation_mm)
+    cells.support_with_fit(key, certificate.max_residual_mm)
 }
 
 pub(crate) fn bspline_domain(spline: &BSplineSupport) -> Option<(f64, f64)> {
