@@ -8,7 +8,7 @@
 
 use super::{MAX_COMPARISONS, Span, cartesian, certify_aligned_spans};
 use crate::boundary_proof::spline_strip::restriction::{
-    monotone_coordinate_parameter, restrict_span,
+    monotone_coordinate_parameter, restrict_span, restricted_span_error, span_direction,
 };
 use crate::math3::{add, distance, dot, mul, norm, normalize, sub};
 use monstertruck_geometry::prelude::Vector4;
@@ -123,6 +123,11 @@ fn pair_fit(a: &Span, b: &Span, axis: Point, tolerance: f64, work: &mut usize) -
     {
         return None;
     }
+    if let Some(fit) = restricted_span_error(&controls(a), &controls(b), a.floor + b.floor)
+        && fit <= tolerance
+    {
+        return Some(fit);
+    }
     certify_aligned_spans(
         vec![rechart(a, axis)?],
         vec![rechart(b, axis)?],
@@ -130,6 +135,29 @@ fn pair_fit(a: &Span, b: &Span, axis: Point, tolerance: f64, work: &mut usize) -
         tolerance,
         work,
     )
+}
+
+fn globally_directed(spans: &VecDeque<Span>, axis: Point) -> Option<Vec<Span>> {
+    spans
+        .iter()
+        .map(|span| {
+            let span = rechart(span, axis)?;
+            if dot(sub(span.end(false)?, span.end(true)?), axis) <= span.floor
+                || increments(&span)?.into_iter().any(|d| dot(d, axis) < 0.)
+            {
+                return None;
+            }
+            Some(span)
+        })
+        .collect()
+}
+
+fn global_fit(parent: &[Vec<Vector4>], walk: &mut OrderedWalk) -> Option<f64> {
+    let flattened = parent.iter().flatten().copied().collect::<Vec<_>>();
+    let axis = span_direction(&flattened)?;
+    let parent = globally_directed(&walk.parent, axis)?;
+    let child = globally_directed(&walk.child, axis)?;
+    certify_aligned_spans(parent, child, axis, walk.tolerance, &mut walk.work)
 }
 
 struct OrderedWalk {
@@ -167,22 +195,36 @@ impl OrderedWalk {
         // knot vertices. Otherwise consume the earlier projected end and
         // restrict the longer span at that same coordinate. Neither curve
         // can jump ahead, omit an interval, or retrace its own parameter.
-        if let Some(fit) = pair_fit(&a, &b, axis, self.tolerance, &mut self.work) {
+        let za = dot(a.end(false)?, axis);
+        let zb = dot(b.end(false)?, axis);
+        let progress_a = za - dot(a.end(true)?, axis);
+        let progress_b = zb - dot(b.end(true)?, axis);
+        let near_joint = (za - zb).abs() <= 0.125 * progress_a.min(progress_b)
+            || (self.parent.is_empty() && self.child.is_empty());
+        if near_joint && let Some(fit) = pair_fit(&a, &b, axis, self.tolerance, &mut self.work) {
             self.record(fit);
             return Some(());
         }
-        let za = dot(a.end(false)?, axis);
-        let zb = dot(b.end(false)?, axis);
         let (short, long, long_queue) = if za < zb {
             (&a, &b, &mut self.child)
         } else {
             (&b, &a, &mut self.parent)
         };
         let value = za.min(zb);
-        let fraction = monotone_coordinate_parameter(&controls(long), axis, value)?;
-        let [first, remaining] = split_at(long, fraction)?;
-        let fit = pair_fit(short, &first, axis, self.tolerance, &mut self.work)?;
-        long_queue.push_front(remaining);
+        let restricted = (|| {
+            let fraction = monotone_coordinate_parameter(&controls(long), axis, value)?;
+            let [first, remaining] = split_at(long, fraction)?;
+            let fit = pair_fit(short, &first, axis, self.tolerance, &mut self.work)?;
+            Some((remaining, fit))
+        })();
+        let fit = if let Some((remaining, fit)) = restricted {
+            long_queue.push_front(remaining);
+            fit
+        } else if !near_joint {
+            pair_fit(&a, &b, axis, self.tolerance, &mut self.work)?
+        } else {
+            return None;
+        };
         self.record(fit);
         Some(())
     }
@@ -211,6 +253,9 @@ pub(in crate::boundary_proof::spline_strip) fn certified_ordered_span_loci(
     };
     if walk.parent.is_empty() || walk.child.is_empty() {
         return None;
+    }
+    if let Some(fit) = global_fit(parent, &mut walk) {
+        return Some(fit);
     }
     while !walk.parent.is_empty() && !walk.child.is_empty() {
         walk.step()?;

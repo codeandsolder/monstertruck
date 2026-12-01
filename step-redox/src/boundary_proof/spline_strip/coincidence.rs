@@ -158,7 +158,7 @@ fn extension(
 /// dehomogenized curve stays in the Euclidean convex hull of the mapped
 /// controls. Subtract a common affine function of the projected coordinate;
 /// the map differences therefore bound every pair at equal projection.
-fn pair_bound(a: &Span, b: &Span, axis: [f64; 3]) -> Option<f64> {
+fn pair_bounds(a: &Span, b: &Span, axis: [f64; 3]) -> Option<[f64; 2]> {
     let (anchor, slope) = [a, b]
         .into_iter()
         .find_map(|span| {
@@ -191,7 +191,25 @@ fn pair_bound(a: &Span, b: &Span, axis: [f64; 3]) -> Option<f64> {
     // The affine residual map has operator norm at most 1+|slope|;
     // propagate both dehomogenization/blossom errors through that map.
     let conditioning = 16.0 * (a.floor + b.floor) * (1.0 + norm(slope));
-    (radius.is_finite() && conditioning.is_finite()).then_some(radius + conditioning)
+    // A separating box in the same affine residual chart is also a
+    // lower bound whenever a common projected coordinate actually exists.
+    // Use this only to reject a disproved fit, never to certify proximity.
+    let gap: [f64; 3] = std::array::from_fn(|i| {
+        let extent = |points: &[[f64; 3]]| {
+            points
+                .iter()
+                .map(|p| p[i])
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), value| {
+                    (lo.min(value), hi.max(value))
+                })
+        };
+        let (alo, ahi) = extent(&aa);
+        let (blo, bhi) = extent(&bb);
+        (alo - bhi).max(blo - ahi).max(0.)
+    });
+    let lower = (norm(gap) - conditioning).max(0.);
+    (radius.is_finite() && conditioning.is_finite() && lower.is_finite())
+        .then_some([lower, radius + conditioning])
 }
 
 fn certify_pair(
@@ -209,7 +227,19 @@ fn certify_pair(
     if end + a.floor + b.floor < begin {
         return Some(());
     }
-    let upper = pair_bound(a, b, axis)?;
+    let [lower, upper] = pair_bounds(a, b, axis)?;
+    if lower > limit {
+        let range = |span: &Span| {
+            let first = dot(span.end(true)?, axis);
+            let last = dot(span.end(false)?, axis);
+            Some([first.min(last) + span.floor, first.max(last) - span.floor])
+        };
+        let [alo, ahi] = range(a)?;
+        let [blo, bhi] = range(b)?;
+        if alo.max(blo) <= ahi.min(bhi) {
+            return None;
+        }
+    }
     if upper <= limit {
         *proven = proven.max(upper);
         return Some(());

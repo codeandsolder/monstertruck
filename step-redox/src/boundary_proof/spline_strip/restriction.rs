@@ -155,7 +155,11 @@ fn elevated_controls(controls: &[Vector4], order: usize) -> Option<Vec<Vector4>>
 /// basis using the minimum relative weight and the control-hull radius.
 /// The actual (unrounded) child net is compared with the canonical parent.
 /// Reserve its extraction and subdivision arithmetic error budgets.
-fn restricted_span_error(a: &[Vector4], b: &[Vector4], extraction_mm: f64) -> Option<f64> {
+pub(super) fn restricted_span_error(
+    a: &[Vector4],
+    b: &[Vector4],
+    extraction_mm: f64,
+) -> Option<f64> {
     if a.is_empty()
         || b.is_empty()
         || a.iter()
