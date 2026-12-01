@@ -9,14 +9,15 @@ use monstertruck_mesh::{InnerSpace, Point3, PolygonMesh};
 use monstertruck_meshing::{
     analyzers::{SampledSurfaceDistance, TriangleSurfaceIndex},
     tessellation::{
-        MeshableShape, TriangulatedCompressedShell, stitch_compressed_shell_with_provenance,
+        MeshableShape, StitchedShell, TriangulatedCompressedShell,
+        stitch_compressed_shell_with_provenance,
     },
 };
 use monstertruck_modeling::{
     Shell,
     mesh_recovery::{
-        AnalyticRecoveryOptions, EvidenceOptions, NativeRecoveryOptions, SurfaceCarrier,
-        recover_native_mesh,
+        AnalyticRecoveryOptions, EvidenceOptions, NativeComponentReport, NativeRecoveryOptions,
+        SurfaceCarrier, recover_native_mesh,
     },
 };
 use serde::Serialize;
@@ -404,6 +405,9 @@ pub struct PreviewSession {
 
 impl PreviewSession {
     /// Decode and index a document; no geometry recovery runs during opening.
+    ///
+    /// # Errors
+    /// Returns an error when the STEP source cannot be parsed or indexed.
     pub fn open(bytes: &[u8]) -> Result<Self> {
         let start = Instant::now();
         let parsed = ParsedStepSource::parse(bytes)?;
@@ -492,8 +496,13 @@ impl PreviewSession {
         Ok(record.source_text())
     }
 
-    /// Tessellate a physical source solid. Missing authored faces stay visible
-    /// as diagnostics rather than silently counting as successful geometry.
+    /// Tessellate a physical source solid.
+    ///
+    /// Missing authored faces remain visible as diagnostics.
+    ///
+    /// # Errors
+    /// Returns an error for invalid tolerances, import failures, inconsistent
+    /// provenance, or non-finite render geometry.
     pub fn tessellate(
         &mut self,
         section: usize,
@@ -501,9 +510,10 @@ impl PreviewSession {
         tolerance_mm: f64,
         deviation_samples: Option<NonZeroU32>,
     ) -> Result<Stage> {
+        self.source = None;
         ensure!(
-            tolerance_mm.is_finite() && tolerance_mm > 0.0,
-            "invalid tessellation tolerance"
+            tolerance_mm.is_finite() && tolerance_mm >= KERNEL_EPSILON,
+            "tessellation tolerance must be finite and at least {KERNEL_EPSILON:e} mm"
         );
         let start = Instant::now();
         let import = self.document.import_solid(section, id)?;
@@ -572,8 +582,13 @@ impl PreviewSession {
     }
 
     /// Recover analytic surfaces strictly from stitched source polygons.
-    /// The caller supplies an explicit chord allowance; no STEP surfaces enter
-    /// recognition. Source IDs are attached afterward using polygon provenance.
+    ///
+    /// The caller supplies a chord allowance. Source IDs are attached afterward
+    /// using polygon provenance; no STEP surfaces enter recognition.
+    ///
+    /// # Errors
+    /// Returns an error for invalid allowances, missing tessellation, or
+    /// inconsistent provenance or render geometry.
     pub fn recover_mesh(&self, chord_budget_mm: f64) -> Result<Stage> {
         ensure!(
             chord_budget_mm.is_finite() && chord_budget_mm > 0.0,
@@ -621,87 +636,7 @@ impl PreviewSession {
                 if observed.is_err() {
                     return;
                 }
-                observed = (|| -> Result<()> {
-                    let recovery = match component.analytic {
-                        Ok(value) => value,
-                        Err(error) => {
-                            stage.partial(format!("Mesh component recognition: {error}"));
-                            return Ok(());
-                        }
-                    };
-                    let partition = &recovery.reconciled.partition;
-                    let mut region_sources = HashMap::<usize, BTreeSet<String>>::new();
-                    let mut region_polygons = HashMap::<usize, BTreeSet<usize>>::new();
-                    ensure!(
-                        partition.region_by_polygon.len()
-                            == recovery.evidence.provenance.original_polygon_ids.len(),
-                        "region provenance length mismatch"
-                    );
-                    for (&region, &local_polygon) in partition
-                        .region_by_polygon
-                        .iter()
-                        .zip(&recovery.evidence.provenance.original_polygon_ids)
-                    {
-                        let polygon = *component
-                            .original_polygons
-                            .get(local_polygon)
-                            .context("missing component provenance")?;
-                        let face = *stitched
-                            .polygon_sources
-                            .get(polygon)
-                            .context("missing stitched provenance")?;
-                        region_polygons.entry(region).or_default().insert(polygon);
-                        region_sources
-                            .entry(region)
-                            .or_default()
-                            .extend(source.group_sources(offset + face));
-                    }
-                    for region in &recovery.native.regions {
-                        let carrier = partition.carriers.get(region.region).copied().flatten();
-                        let (kind, parameters) = carrier_description(carrier);
-                        let input_polygons = region_polygons
-                            .remove(&region.region)
-                            .map_or(0, |ids| ids.len());
-                        let sources = region_sources
-                            .remove(&region.region)
-                            .unwrap_or_default()
-                            .into_iter()
-                            .collect();
-                        let faces = region.faces.as_ref().map_or(0, Vec::len);
-                        let diagnostic = region.faces.as_ref().err().map(ToString::to_string);
-                        let group = stage.add_group(
-                            format!("{kind} · region {}", region.region),
-                            kind.into(),
-                            sources,
-                            faces,
-                            diagnostic.clone(),
-                        )?;
-                        if let Some(group_info) = stage.info.groups.last_mut() {
-                            group_info.parameters = parameters;
-                            group_info.input_polygons = Some(input_polygons);
-                        }
-                        if let Some(error) = diagnostic {
-                            stage.partial(error);
-                        }
-                        if let Ok(faces) = &region.faces {
-                            let region_shell: Shell = faces.iter().cloned().collect();
-                            let tessellated =
-                                region_shell.compress().triangulation(source.tolerance_mm);
-                            for face in &tessellated.faces {
-                                if let Some(mesh) = &face.surface {
-                                    stage.add_mesh(mesh, face.orientation, group)?;
-                                } else {
-                                    stage.partial("Recovered face tessellation refused");
-                                }
-                            }
-                            stage.info.topology_faces += faces.len();
-                            if let Some(covered) = &mut stage.info.covered_polygons {
-                                *covered += input_polygons;
-                            }
-                        }
-                    }
-                    Ok(())
-                })();
+                observed = add_mesh_component(&mut stage, source, &stitched, offset, &component);
             });
             observed?;
             match result {
@@ -718,7 +653,12 @@ impl PreviewSession {
     }
 
     /// Recover the selected solid through the native STEP constructive path.
+    ///
     /// Recovery uses the resolved source document, never the source polygon mesh.
+    ///
+    /// # Errors
+    /// Returns an error if no body is selected, source recovery cannot run,
+    /// or the admitted fragment produces invalid render geometry.
     pub fn recover_native(&mut self) -> Result<Stage> {
         let start = Instant::now();
         let source = self.source.as_ref().context("select a body first")?;
@@ -873,7 +813,9 @@ impl PreviewSession {
                 let group = stage.add_group(label, kind.into(), sources, 0, None)?;
                 let tessellated = shape.solid().compress().triangulation(source.tolerance_mm);
                 for face in tessellated.boundaries.iter().flat_map(|shell| &shell.faces) {
-                    if let Some(mesh) = &face.surface {
+                    if let Some(mesh) = &face.surface
+                        && !mesh.faces().is_empty()
+                    {
                         stage.add_mesh(mesh, face.orientation, group)?;
                     } else {
                         stage.partial("Recovered solid face tessellation refused");
@@ -886,6 +828,106 @@ impl PreviewSession {
         }
         Ok(())
     }
+}
+
+#[derive(Default)]
+struct RegionEvidence {
+    sources: BTreeSet<String>,
+    polygons: BTreeSet<usize>,
+}
+
+fn region_evidence(
+    source: &SourceTessellation,
+    stitched: &StitchedShell,
+    offset: usize,
+    component_polygons: &[usize],
+    region_by_polygon: &[usize],
+    original_polygon_ids: &[usize],
+) -> Result<HashMap<usize, RegionEvidence>> {
+    let mut regions = HashMap::<usize, RegionEvidence>::new();
+    ensure!(
+        region_by_polygon.len() == original_polygon_ids.len(),
+        "region provenance length mismatch"
+    );
+    for (&region, &local_polygon) in region_by_polygon.iter().zip(original_polygon_ids) {
+        let polygon = *component_polygons
+            .get(local_polygon)
+            .context("missing component provenance")?;
+        let face = *stitched
+            .polygon_sources
+            .get(polygon)
+            .context("missing stitched provenance")?;
+        let evidence = regions.entry(region).or_default();
+        evidence.polygons.insert(polygon);
+        evidence.sources.extend(source.group_sources(offset + face));
+    }
+    Ok(regions)
+}
+
+fn add_mesh_component(
+    stage: &mut Stage,
+    source: &SourceTessellation,
+    stitched: &StitchedShell,
+    offset: usize,
+    component: &NativeComponentReport<'_>,
+) -> Result<()> {
+    let recovery = match component.analytic {
+        Ok(value) => value,
+        Err(error) => {
+            stage.partial(format!("Mesh component recognition: {error}"));
+            return Ok(());
+        }
+    };
+    let partition = &recovery.reconciled.partition;
+    let mut regions = region_evidence(
+        source,
+        stitched,
+        offset,
+        component.original_polygons,
+        &partition.region_by_polygon,
+        &recovery.evidence.provenance.original_polygon_ids,
+    )?;
+    for region in &recovery.native.regions {
+        let carrier = partition.carriers.get(region.region).copied().flatten();
+        let (kind, parameters) = carrier_description(carrier);
+        let evidence = regions.remove(&region.region).unwrap_or_default();
+        let input_polygons = evidence.polygons.len();
+        let sources = evidence.sources.into_iter().collect();
+        let faces = region.faces.as_ref().map_or(0, Vec::len);
+        let diagnostic = region.faces.as_ref().err().map(ToString::to_string);
+        let group = stage.add_group(
+            format!("{kind} · region {}", region.region),
+            kind.into(),
+            sources,
+            faces,
+            diagnostic.clone(),
+        )?;
+        if let Some(group_info) = stage.info.groups.last_mut() {
+            group_info.parameters = parameters;
+            group_info.input_polygons = Some(input_polygons);
+        }
+        if let Some(error) = diagnostic {
+            stage.partial(error);
+        }
+        if let Ok(faces) = &region.faces {
+            let region_shell: Shell = faces.iter().cloned().collect();
+            let tessellated = region_shell.compress().triangulation(source.tolerance_mm);
+            for face in &tessellated.faces {
+                if let Some(mesh) = &face.surface
+                    && !mesh.faces().is_empty()
+                {
+                    stage.add_mesh(mesh, face.orientation, group)?;
+                } else {
+                    stage.partial("Recovered face tessellation refused");
+                }
+            }
+            stage.info.topology_faces += faces.len();
+            if let Some(covered) = &mut stage.info.covered_polygons {
+                *covered += input_polygons;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn carrier_description(
@@ -1042,6 +1084,13 @@ mod tests {
         );
         assert_eq!(source.info.frame.center_mm, native.info.frame.center_mm);
         assert_eq!(source.info.frame.center_mm, mesh.info.frame.center_mm);
+        assert!(
+            session
+                .tessellate(section, id, KERNEL_EPSILON / 2.0, None)
+                .is_err()
+        );
+        assert!(session.recover_mesh(0.01).is_err());
+        assert!(session.recover_native().is_err());
         Ok(())
     }
 }

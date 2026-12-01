@@ -129,9 +129,11 @@ impl TriangleSurfaceIndex {
         let mut maximum = 0.0_f64;
         for index in 0..samples.get() {
             let stratum = (f64::from(index) + 0.5) / count * self.area;
-            while cumulative < stratum {
-                triangle = triangles.next()?;
-                cumulative += triangle.area;
+            if cumulative < stratum {
+                triangle = triangles.by_ref().find(|next| {
+                    cumulative += next.area;
+                    cumulative >= stratum
+                })?;
             }
             let distance2 = target.distance2(triangle.sample(index + 1))?;
             sum += distance2 / count;
