@@ -16,6 +16,7 @@ members = [
     "monstertruck-modeling",
     "monstertruck-gpu",
     "monstertruck-mesh",
+    "monstertruck-mesh-lod",
     "monstertruck-planar",
     "monstertruck-render",
     "monstertruck-solid",
@@ -59,6 +60,7 @@ itertools = "0.15"
 js-sys = "0.3"
 log = "0.4"
 matext4cgmath = "0.1"
+meshoptimizer-rs = { version = "=0.2.19", features = ["clusterlod"] }
 num-traits = "0.2"
 naga = { version = "30", features = ["wgsl-in"] }
 parking_lot = "0.13"
