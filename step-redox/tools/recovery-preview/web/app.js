@@ -1,16 +1,13 @@
 import {assemblyRows,indexAssembly,occurrenceInfo} from "./assembly.js";
 import {VirtualRows} from "./virtual-list.js";
-import initViewport, {create_viewport} from "./pkg/viewport/yarugc_inspection_web.js";
+import {inspectionView} from "./viewport.js";
 const $ = id => document.getElementById(id);
 const fmt = new Intl.NumberFormat(undefined, {maximumFractionDigits:2});
 const n = value => value == null ? "—" : fmt.format(value);
 const mm = value => value == null ? "unknown" : Number(value).toPrecision(4) + " mm";
 const ms = value => value == null ? "—" : value < 1000 ? n(value)+" ms" : n(value/1000)+" s";
 const titles = ["Original tessellation","Native recovery","Mesh recovery"];
-const canvas = $("canvas");
-let renderer = null, scheduled = false, drawFailed = false;
-let camera = {yaw:0.65,pitch:0.5,zoom:1.35,x:0,y:0};
-let wireframe = false, active = matchMedia("(max-width:720px)").matches ? 0 : -1;
+let renderer=null;
 let worker = null, request = 0, file = null, doc = null, entities = new Map(), incoming = new Map(), currentBody = null;
 let featureStage = null, nativeReady = false;
 let stages = [null,null,null], busy = false, pendingBody = null, reopening = false;
@@ -33,45 +30,14 @@ function state(panel, value, message) {
 }
 function activity(text) { $("activity").textContent=text; }
 function gpuError(error) { $("viewportError").hidden=false; $("viewportError").textContent="WebGPU: "+String(error); }
-function invalidate() {
-  if(scheduled || !renderer) return;
-  scheduled = true;
-  requestAnimationFrame(() => {
-    scheduled = false;
-    const rect=canvas.getBoundingClientRect();
-    const dpr=Math.min(devicePixelRatio || 1,2);
-    const w=Math.max(1,Math.round(rect.width*dpr)),h=Math.max(1,Math.round(rect.height*dpr));
-    if(canvas.width!==w) canvas.width=w;
-    if(canvas.height!==h) canvas.height=h;
-    try {
-      renderer.render(w,h,new Float32Array([camera.yaw,camera.pitch,camera.zoom,camera.x,camera.y]),wireframe,active);
-      if(drawFailed) { $("viewportError").hidden=true; drawFailed=false; }
-    } catch(error) { drawFailed=true;gpuError(error); }
-  });
-}
-async function gpu() {
-  try {
-    await initViewport();
-    renderer=await create_viewport(canvas,3);
-    updateOrientation();invalidate();
-    activity("WebGPU ready · Open a STEP document");
-  } catch(error) { gpuError(error);activity("Geometry inspection available; WebGPU initialization failed"); }
-}
-new ResizeObserver(invalidate).observe($("viewport"));
-const gpuReady = gpu();
-function setView(index) {
-  active=index;
-  for(const id of ["paneHeads","paneOverlay","stats"]) {
-    $(id).classList.toggle("single",active>=0);
-    for(const node of $(id).children) node.hidden=active>=0 && Number(node.dataset.panel)!==active;
-  }
-  for(const b of $("viewTabs").children) b.classList.toggle("active",Number(b.dataset.view)===active);
-  invalidate();
-}
-setView(active);
-$("viewTabs").onclick=e=>{const b=e.target.closest("[data-view]");if(b)setView(Number(b.dataset.view));};
-$("wire").onclick=()=>{wireframe=!wireframe;$("wire").setAttribute("aria-pressed",String(wireframe));invalidate();};
-$("fit").onclick=()=>{camera={yaw:0.65,pitch:0.5,zoom:1.35,x:0,y:0};invalidate();};
+const view=inspectionView({
+  canvas:$("canvas"),viewport:$("viewport"),viewTabs:$("viewTabs"),paneHeads:$("paneHeads"),
+  paneOverlay:$("paneOverlay"),stats:$("stats"),wire:$("wire"),fit:$("fit"),
+  onPick:(panel,group)=>group?pickGroup(panel,group):clearSelection(),
+  onError:gpuError,onRestored:()=>{$("viewportError").hidden=true;},
+  onReady:value=>{renderer=value;updateOrientation();activity(value?"WebGPU ready · Open a STEP document":"Geometry inspection available; WebGPU initialization failed");}
+});
+const gpuReady=view.ready,invalidate=view.invalidate;
 const identityOrientation=[1,0,0,0,1,0,0,0,1];
 function updateOrientation(){
   const transform=currentOccurrence?.body===currentBody?.key?currentOccurrence?.transform_mm:null;
@@ -96,41 +62,6 @@ function updateScaleLabel(){
   $("scale").textContent=frame?"Body extent "+mm(frame.span_mm)+($("assemblyAxes").getAttribute("aria-pressed")==="true"?" · assembly axes":""):"";
 }
 $("assemblyAxes").onclick=()=>{assemblyAxes=!assemblyAxes;updateOrientation();};
-
-let drag=null;
-function panelPosition(event) {
-  const r=canvas.getBoundingClientRect();
-  const x=(event.clientX-r.left)*canvas.width/r.width;
-  const y=(event.clientY-r.top)*canvas.height/r.height;
-  const count=active>=0?1:3;
-  // Match Yarugc's integer framebuffer partition, including odd widths.
-  let column=0;
-  while(column+1<count && x>=Math.floor(canvas.width*(column+1)/count))column++;
-  const left=Math.floor(canvas.width*column/count);
-  const width=Math.max(1,Math.floor(canvas.width*(column+1)/count)-left);
-  return {panel:active>=0?active:column,aspect:width/canvas.height,px:2*(x-left)/width-1,py:1-2*y/canvas.height,width:width*r.width/canvas.width,height:r.height};
-}
-canvas.addEventListener("pointerdown",e=>{
-  if(e.button!==0 && e.button!==2)return;
-  drag={id:e.pointerId,x:e.clientX,y:e.clientY,startX:e.clientX,startY:e.clientY,pan:e.shiftKey||e.button===2};
-  canvas.setPointerCapture(e.pointerId);canvas.classList.add("dragging");
-});
-canvas.addEventListener("pointermove",e=>{
-  if(!drag||drag.id!==e.pointerId)return;
-  const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.x=e.clientX;drag.y=e.clientY;
-  if(drag.pan){const p=panelPosition(e);camera.x+=2*dx/p.width;camera.y-=2*dy/p.height;}
-  else {camera.yaw+=dx*0.008;camera.pitch=Math.max(-1.55,Math.min(1.55,camera.pitch+dy*0.008));}
-  invalidate();
-});
-canvas.addEventListener("pointerup",e=>{
-  if(!drag||drag.id!==e.pointerId)return;
-  const click=!drag.pan && Math.hypot(e.clientX-drag.startX,e.clientY-drag.startY)<4;
-  drag=null;canvas.classList.remove("dragging");
-  if(click&&renderer){const p=panelPosition(e);const group=renderer.pick(p.panel,p.aspect,p.px,p.py,new Float32Array([camera.yaw,camera.pitch,camera.zoom,camera.x,camera.y]));if(group)pickGroup(p.panel,group);else clearSelection();}
-});
-canvas.addEventListener("pointercancel",()=>{drag=null;canvas.classList.remove("dragging");});
-canvas.addEventListener("contextmenu",e=>e.preventDefault());
-canvas.addEventListener("wheel",e=>{e.preventDefault();camera.zoom=Math.max(.08,Math.min(100,camera.zoom*Math.exp(-e.deltaY*.0015)));invalidate();},{passive:false});
 
 function visibleStage(panel) { return panel === 1 && featureStage ? featureStage : stages[panel]; }
 function nativeControls() {

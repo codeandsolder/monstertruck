@@ -1947,6 +1947,7 @@ dependencies = [
  "monstertruck-core",
  "monstertruck-io",
  "monstertruck-mesh",
+ "monstertruck-mesh-lod",
  "monstertruck-meshing",
  "monstertruck-modeling",
  "serde",

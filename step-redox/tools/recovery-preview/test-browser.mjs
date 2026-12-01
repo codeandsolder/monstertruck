@@ -195,6 +195,44 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
         }
         check($("viewportError").hidden,$("viewportError").textContent);
     }
+    const lodFrame=document.createElement("iframe");
+    lodFrame.style.cssText="width:1440px;height:950px;border:0";
+    const lodLoaded=new Promise(resolve=>lodFrame.addEventListener("load",resolve,{once:true}));
+    lodFrame.src="/lod.html";document.body.append(lodFrame);await lodLoaded;
+    const ld=lodFrame.contentDocument,lw=lodFrame.contentWindow,L=id=>ld.getElementById(id);
+    async function lodUntil(predicate,description){
+      const deadline=performance.now()+90000;
+      while(!predicate()){
+        if(performance.now()>deadline||L("activity").textContent.startsWith("Error:"))throw Error(description+": "+L("activity").textContent);
+        await sleep(50);
+      }
+    }
+    await lodUntil(()=>!L("welcomeSample").disabled,"LOD demo ready");
+    L("welcomeSample").click();
+    await lodUntil(()=>L("activity").textContent.startsWith("Comparison finished"),"LOD demo comparison");
+    check(L("viewportError").hidden,L("viewportError").textContent);
+    check(L("meshCount").textContent==="2"&&L("instanceCount").textContent==="3","LOD sharing lost");
+    check(L("status0").dataset.state==="complete"&&L("status1").dataset.state==="complete"&&L("status2").dataset.state==="complete","LOD panel failed");
+    L("instances").querySelector('[data-instance="1"]').click();
+    check(L("selectionCount").textContent==="Instance #1","LOD selection failed");
+    check(L("currentTiers").querySelectorAll(".tier-row").length>1,"No exact planar tier");
+    L("mode").value="tier";L("tier").value="0";L("mode").dispatchEvent(new lw.Event("change"));
+    await lodUntil(()=>!L("run").disabled,"LOD source ordinal");
+    const triangleCount=panel=>L("stats").children[panel].querySelector(".metric strong").textContent;
+    check(triangleCount(0)===triangleCount(1)&&triangleCount(0)===triangleCount(2),"Ordinal zero differs from source");
+    L("tier").value="1";L("tier").dispatchEvent(new lw.Event("change"));
+    await lodUntil(()=>!L("run").disabled,"LOD first ordinal");
+    check(triangleCount(1)!==triangleCount(0),"First tier did not reduce geometry");
+    check(L("currentTiers").querySelector(".tier-row.selected")?.textContent.startsWith("LOD 1"),"LOD tier highlight stale");
+    let lodExport;const lodURL=lw.URL.createObjectURL,lodClick=lw.HTMLAnchorElement.prototype.click;
+    lw.URL.createObjectURL=blob=>{lodExport=blob;return lodURL.call(lw.URL,blob);};lw.HTMLAnchorElement.prototype.click=function(){};
+    L("exportReport").click();lw.URL.createObjectURL=lodURL;lw.HTMLAnchorElement.prototype.click=lodClick;
+    check(JSON.parse(await lodExport.text()).settings.ordinal===1,"LOD report lost executed tier");
+    for(const [width,height] of [[390,844],[320,568]]){
+      lodFrame.style.width=width+"px";lodFrame.style.height=height+"px";await sleep(250);
+      check(ld.documentElement.scrollWidth<=ld.documentElement.clientWidth+1,"LOD mobile overflow at "+width);
+    }
+    lodFrame.remove();
     // A large metadata list must not allocate a DOM node for every row.
     const {VirtualRows}=await import("/virtual-list.js");
     const css=document.createElement("link");css.rel="stylesheet";css.href="/style.css";
@@ -223,4 +261,4 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     host.remove();css.remove();
 
 `});
-console.log("Recovery Lab: Chromium/WebGPU worker, box and nested constructive comparison, certified native selection, deviation, assembly placements, export, responsive controls and 100000-row virtualization passed");
+console.log("Recovery Lab: Chromium/WebGPU worker, box and nested constructive comparison, certified native selection, deviation, assembly placements, export, responsive controls, LOD comparison and 100000-row virtualization passed");
