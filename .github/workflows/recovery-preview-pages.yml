@@ -90,6 +90,13 @@ jobs:
           echo "$PWD/wasm-bindgen-$version-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
       - name: Build website
         run: step-redox/tools/recovery-preview/build-site.sh target/recovery-preview-deps/yarugc target/recovery-preview-site
+      # The hosted runner has no hardware GPU. Use Mesa Vulkan (lavapipe)
+      # for the real canvas swapchain test, rather than ANGLE SwiftShader.
+      - name: Install software Vulkan driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers vulkan-tools
+          vulkaninfo --summary
       - name: Validate built website in Chromium
         run: |
           node step-redox/tools/recovery-preview/test-browser.mjs target/recovery-preview-deps/yarugc target/recovery-preview-site "$(command -v google-chrome)"

@@ -5,7 +5,7 @@ const [yarugc, directory, chromium = "chromium"] = process.argv.slice(2);
 if (!yarugc || !directory) throw Error("Usage: node test-browser.mjs YARUGC SITE [CHROMIUM]");
 const { runBrowserTest } = await import(pathToFileURL(resolve(yarugc, ".github/scripts/browser-test.mjs")));
 
-await runBrowserTest({directory, chromium, webgpu: true, timeoutMs: 200000, script: `
+await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, script: `
     const check = (condition, message) => { if (!condition) throw Error(message); };
     const iframe = document.createElement("iframe");
     iframe.style.cssText = "width:1440px;height:950px;border:0";
