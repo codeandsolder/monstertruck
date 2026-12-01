@@ -624,8 +624,8 @@ fn full_trim(
         return None;
     };
     let profiles = &strip.profiles;
-    let [[a, c], [b, d]] = strip.generator_ends()?;
-    let mut generators = [[b, d], [c, a]];
+    let [[first_start, second_start], [first_end, second_end]] = strip.generator_ends()?;
+    let mut generators = [[first_end, second_end], [second_start, first_start]];
     let cap_forward = [
         forward == boundary.orientation,
         (forward != boundary.orientation) ^ strip.opposed_profile_directions,
@@ -827,7 +827,7 @@ fn certified_strip_rows<'a>(
 
 /// Reuse the complete native face proof for primitive recognition, without
 /// resolving an AST carrier or rebuilding an independent trim approximation.
-pub(crate) fn certified_native_sweep_face(
+pub fn certified_native_sweep_face(
     surface: &brep::LinearExtrusionSupport,
     loops: &[brep::FaceLoop],
     forward: bool,

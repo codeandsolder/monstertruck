@@ -310,7 +310,7 @@ impl LinearExtrusionSupport {
 }
 
 impl SurfaceSupport {
-    pub(crate) fn swept_spline_profile(&self) -> Option<&BSplineSupport> {
+    pub(crate) const fn swept_spline_profile(&self) -> Option<&BSplineSupport> {
         match self {
             Self::SplineExtrusion(surface) => Some(&surface.profile),
             Self::LinearExtrusion(surface) => match &surface.profile {

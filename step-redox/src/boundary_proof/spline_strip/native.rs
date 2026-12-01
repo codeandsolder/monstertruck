@@ -174,7 +174,7 @@ fn planar_row(
 /// An authored cap with the generating curve's complete rational basis
 /// supplies its axial graph directly, even when it is not planar. The
 /// generated row preserves the source transverse carrier at every pole;
-/// full_trim independently verifies the actual cap geometry.
+/// `full_trim` independently verifies the actual cap geometry.
 fn common_basis_row(
     profile: &BSplineSupport,
     edges: &[&OrientedEdgeUse],

@@ -334,8 +334,8 @@ fn axis_origin_residual(
 }
 
 /// Symmetric square root of the projected circle's transverse shape
-/// tensor. For unit sweep axis d, projected normal n_t, and cos=|n·d|,
-/// this map is r*(I-dd^T-n_t n_t^T/(1+cos)). Its restriction to the unit
+/// tensor. For unit sweep axis `d`, projected normal `n_t`, and `cos=|n·d|`,
+/// this map is `r*(I-dd^T-n_t n_t^T/(1+cos))`. Its restriction to the unit
 /// circle in d's plane traces the exact projected ellipse. This avoids
 /// unstable major-axis selection as the ellipse approaches a circle,
 /// and is invariant when the original circle plane is tilted to the
