@@ -41,13 +41,19 @@ mod candidate_mesh;
 mod carrier_identity;
 mod source_boundary_completion;
 mod source_diagonal_repair;
+mod source_sliver_repair;
 pub use source_boundary_completion::{
-    BoundaryCompletionCandidate, BoundaryCompletionEvidence, BoundaryCompletionOptions,
-    BoundaryCompletionReport, BoundaryPolygonOrigin, source_boundary_completion_candidates,
+    AnnularCompletionCandidate, AnnularCompletionReport, BoundaryCompletionCandidate,
+    BoundaryCompletionEvidence, BoundaryCompletionOptions, BoundaryCompletionReport,
+    BoundaryPolygonOrigin, source_annular_completion_candidates,
+    source_boundary_completion_candidates,
 };
 pub use source_diagonal_repair::{
     DiagonalPolygonOrigin, SourceDiagonalFlip, SourceDiagonalRepair, SourceDiagonalRepairOptions,
     repair_source_diagonals,
+};
+pub use source_sliver_repair::{
+    SourceSliverCandidate, SourceSliverRepair, source_sliver_candidate,
 };
 mod collapsed_aperture;
 pub use collapsed_aperture::{
@@ -108,23 +114,24 @@ pub use evidence::{
     HybridPlanarSimplification, HybridPolygonFaces, HybridRecovery, HybridRecoveryError,
     HybridRefinementOptions, HybridRefinementSeed, HybridSupportSearchOptions,
     HybridSupportSearchRecovery, LiftedRegionPatch, LiftedSourceChord, MeridianGraphOptions,
-    MeridianStation, MeridianStationGraph, MeridianTransition, MeshEvidence, NativeChartObstacle,
-    NativeFaceObstacle, NativeRegionFace, NativeTrimError, NativeTrimGraph, NativeTrimOptions,
-    OrientedTrim, ParallelBundle, ParallelPlacement, PatchSupportConflict, PatchSupportLocus,
-    PlanarSupport, PlanarTrimCrossing, ReconciledPartition, ReconciledPlane, ReconciliationOptions,
-    RefinedHybridRecovery, RegionBoundary, RegionBoundaryEdge, RegionBoundaryError,
-    RegionBoundaryGap, RegionBoundaryIndex, RegionContactGraph, RegionContactPath,
-    RegionPatchError, RegionPatchOptions, RegionTrimBoundary, RegionTrimLoops,
+    MeridianStation, MeridianStationGraph, MeridianTransition, MeshCarrierEvidence, MeshEvidence,
+    NativeChartObstacle, NativeFaceObstacle, NativeRegionFace, NativeTrimError, NativeTrimGraph,
+    NativeTrimOptions, OrientedTrim, ParallelBundle, ParallelPlacement, PatchSupportConflict,
+    PatchSupportLocus, PlanarSupport, PlanarTrimIntersection, ReconciledPartition, ReconciledPlane,
+    ReconciliationOptions, RefinedHybridRecovery, RegionBoundary, RegionBoundaryEdge,
+    RegionBoundaryError, RegionBoundaryGap, RegionBoundaryIndex, RegionContactGraph,
+    RegionContactPath, RegionPatchError, RegionPatchOptions, RegionTrimBoundary, RegionTrimLoops,
     SeparatedSourceVertex, SharedAnalyticTrim, SharedTrimGeometry, SharedTrimGraph,
     SharedTrimOptions, SharedTrimPiece, SharedTrimSegmentation, SourceCircleObservation,
     SourceForcedPair, SourceMultiplicityMethod, SourceMultiplicityPair,
-    SourceMultiplicityResolution, SourceProvenance, SourceSectorPair, SourceTransverseCrossing,
-    SpatialTrackEvidence, SpatialTrackJoinEvidence, StationLinearCandidate,
-    StationMeridianCandidate, StationMeridianDiscovery, SupportBoundaryTopology, SupportInterface,
-    SupportNormalRotationEvidence, SurfaceCarrier, SurfaceCurveAgreement, SurfaceRegionBudget,
-    SurfaceRegionPartition, SurfaceRegionProposal, analyze_mesh_evidence, discover_circle_axes,
-    measure_circular_meridian, measure_curvature_spatial, measure_curvature_spatial_join,
-    measure_spatial_support_set, trace_curvature_tracks,
+    SourceMultiplicityResolution, SourcePlanarCollapse, SourceProvenance, SourceSamplingViolation,
+    SourceSectorPair, SourceTransverseCrossing, SpatialTrackEvidence, SpatialTrackJoinEvidence,
+    StationLinearCandidate, StationMeridianCandidate, StationMeridianDiscovery,
+    SupportBoundaryTopology, SupportInterface, SupportNormalRotationEvidence, SurfaceCarrier,
+    SurfaceCurveAgreement, SurfaceRegionBudget, SurfaceRegionPartition, SurfaceRegionProposal,
+    analyze_mesh_evidence, discover_circle_axes, lift_source_chord, measure_circular_meridian,
+    measure_curvature_spatial, measure_curvature_spatial_join, measure_spatial_support_set,
+    trace_curvature_tracks,
 };
 
 /// Source evidence for one reconstructed planar face.

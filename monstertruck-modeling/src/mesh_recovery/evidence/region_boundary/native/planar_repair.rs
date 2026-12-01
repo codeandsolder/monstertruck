@@ -121,7 +121,7 @@ impl RegionBoundaryIndex<'_> {
     /// free circular trims. Exact source chords are permitted only on
     /// planar carriers; independently determined curved intersections are
     /// never replaced here.
-    pub(in crate::mesh_recovery) fn repair_planar_crossings(
+    pub(in crate::mesh_recovery) fn repair_planar_intersections(
         &self,
         partition: &SurfaceRegionPartition,
         positions: &[Point3],
@@ -130,7 +130,7 @@ impl RegionBoundaryIndex<'_> {
         options: NativeTrimOptions,
     ) -> Result<usize, NativeTrimError> {
         let crossings =
-            native.planar_crossings(partition, graph, options.intersection_tolerance)?;
+            native.planar_intersections(partition, graph, options.intersection_tolerance)?;
         let ids = crossings
             .iter()
             .flat_map(|w| w.edges.map(|(id, _)| id))
@@ -215,7 +215,7 @@ mod tests {
         let mut native =
             index.construct_native_trims(&partition, &graph, &evidence.positions, options)?;
         let witnesses =
-            native.planar_crossings(&partition, &graph, options.intersection_tolerance)?;
+            native.planar_intersections(&partition, &graph, options.intersection_tolerance)?;
         assert!(
             !witnesses.is_empty(),
             "expected crossing of unsupported free arc"
@@ -226,7 +226,7 @@ mod tests {
             .flat_map(|t| t.source_edges.iter().map(|e| e.vertices))
             .collect::<BTreeSet<_>>();
         assert_eq!(
-            index.repair_planar_crossings(
+            index.repair_planar_intersections(
                 &partition,
                 &evidence.positions,
                 &mut graph,
@@ -251,7 +251,7 @@ mod tests {
                 .collect()
         );
         assert_eq!(
-            index.repair_planar_crossings(
+            index.repair_planar_intersections(
                 &partition,
                 &evidence.positions,
                 &mut graph,

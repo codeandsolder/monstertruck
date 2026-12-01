@@ -7,8 +7,8 @@
 
 use super::super::patch_lift::{junction_roundoff, lift_native_source_edge};
 use super::{
-    NativeChartObstacle, NativeRegionFace, NativeSourceLocus, NativeTrimError, NativeTrimGraph,
-    NativeTrimOptions, RegionAssembly, RegionAssemblyInput, RevolutionCrossing, SectionBranch,
+    NativeChartObstacle, NativeFaceObstacle, NativeRegionFace, NativeSourceLocus, NativeTrimError,
+    NativeTrimGraph, NativeTrimOptions, RegionAssembly, RegionAssemblyInput, SectionBranch,
     SharedTrimGeometry, SharedTrimGraph, SurfaceCarrier, SurfaceRegionPartition, TrimInterval,
     build_trim, geometry_constraints, junction_candidates, trim_intervals,
 };
@@ -87,6 +87,9 @@ pub struct HybridRecovery {
     /// Original trim IDs replaced by bounded single-carrier source paths.
     /// The value is the maximum deviation from any original source chord.
     pub lifted_trims: BTreeMap<usize, f64>,
+    // Positive crossings already present in a refined strict baseline
+    // must still be compared against the original, unsplit baseline.
+    revolution_crossings: Vec<HybridCrossingWitness>,
     ambiguous_edges: bool,
 }
 
@@ -117,7 +120,7 @@ impl HybridRecovery {
 }
 
 /// A positive native crossing witness with original source interval provenance.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct HybridCrossingWitness {
     /// Both trim IDs in the transaction's current partition.
     pub trims: [usize; 2],
@@ -150,6 +153,18 @@ pub enum HybridRecoveryError {
     /// Newly exposed shared junctions whose retained constraints could not be reconciled.
     #[error("unresolved hybrid source junctions {0:?}")]
     UnresolvedJunctions(Box<[usize]>),
+    /// A selected approximate patch has several boundary sectors at original vertices.
+    #[error("pinched hybrid patch boundary at source vertices {vertices:?}")]
+    PinchedPatchBoundary {
+        /// Original canonical source vertices, rather than refined region IDs.
+        vertices: Box<[usize]>,
+        /// For each pinched patch sector, alternative complete sets of original
+        /// exterior supports that could connect the selected source fans.
+        gap_choices: Box<[Vec<Vec<usize>>]>,
+    },
+    /// An interior patch vertex is also owned by a different native patch or retained face.
+    #[error("conflicting hybrid patch ownership of source vertex {0}")]
+    PatchVertexOwnership(usize),
     /// A source segment could not be lifted within the selected budgets.
     #[error("hybrid trim {trim} source edge {edge:?} could not be lifted")]
     LiftedEdge {
@@ -236,19 +251,89 @@ pub enum HybridRecoveryError {
     },
     /// A previously valid retained analytic region would fail or require
     /// a previously unnecessary chart decomposition.
-    #[error("hybrid recovery would invalidate retained region {region}")]
+    #[error(
+        "hybrid recovery would invalidate retained region {region}: {error:?}, pending chart {requires_chart_cut}"
+    )]
     RetainedRegion {
         /// Region in the current partition.
         region: usize,
         /// Original supports of this retained fragment.
         supports: Box<[usize]>,
+        /// Face construction failure, if any.
+        error: Option<NativeTrimError>,
+        /// Native chart planning remained unresolved.
+        requires_chart_cut: bool,
+        /// Original source paths implicated by face/periodic-chart witnesses.
+        source_paths: Box<[Box<[RegionBoundaryEdge]>]>,
+        /// Original vertices implicated by a pinched boundary.
+        vertices: Box<[usize]>,
     },
+}
+
+// A refined region or trim identifier is transaction-local. Translate all
+// localized face/chart witnesses to stable original source provenance here.
+fn retained_region_error(
+    region: &NativeRegionFace,
+    partition: &SurfaceRegionPartition,
+    graph: &SharedTrimGraph,
+    selected: &BTreeSet<usize>,
+) -> HybridRecoveryError {
+    let mut trims = BTreeSet::new();
+    let mut vertices = BTreeSet::new();
+    for obstacle in &region.face_obstacles {
+        match *obstacle {
+            NativeFaceObstacle::PinchedVertex(vertex) => {
+                vertices.insert(vertex);
+            }
+            NativeFaceObstacle::SharedEdge { trim, .. } => {
+                trims.insert(trim);
+            }
+        }
+    }
+    for obstacle in &region.chart_obstacles {
+        if let Some(edges) = obstacle.edges() {
+            trims.extend(edges.map(|(trim, _)| trim));
+        }
+    }
+    // Some domain errors are not localized (e.g. ambiguous loop ordering).
+    // Only the patch-facing boundary is a new trim hypothesis in that case.
+    if trims.is_empty() && vertices.is_empty() {
+        trims.extend(graph.trims.iter().enumerate().filter_map(|(id, trim)| {
+            let (a, b) = trim.regions;
+            ((a == region.region && b.is_some_and(|b| selected.contains(&b)))
+                || (b == Some(region.region) && selected.contains(&a)))
+            .then_some(id)
+        }));
+    }
+    HybridRecoveryError::RetainedRegion {
+        region: region.region,
+        supports: partition
+            .region_by_support
+            .iter()
+            .enumerate()
+            .filter_map(|(id, &owner)| (owner == region.region).then_some(id))
+            .collect(),
+        error: region.faces.as_ref().err().copied(),
+        requires_chart_cut: region.requires_chart_cut,
+        source_paths: trims
+            .into_iter()
+            .filter_map(|id| graph.trims.get(id))
+            .map(|trim| trim.source_edges.clone().into_boxed_slice())
+            .collect(),
+        vertices: vertices.into_iter().collect(),
+    }
 }
 
 #[derive(Clone, Copy)]
 enum TrimPolicy {
     Retained,
     Lifted(Option<SurfaceCarrier>),
+}
+
+struct PatchTopology {
+    groups: Vec<Vec<usize>>,
+    by_region: BTreeMap<usize, usize>,
+    polygons: Vec<Vec<usize>>,
 }
 
 struct HybridPlan {
@@ -491,6 +576,7 @@ impl HybridInput<'_> {
 
     fn assemble(&self) -> Result<HybridRecovery, HybridRecoveryError> {
         self.validate()?;
+        let topology = self.patch_topology()?;
         let plan = self.plan()?;
         let vertices = self.vertices(&plan)?;
         let HybridEdges {
@@ -531,9 +617,17 @@ impl HybridInput<'_> {
             lifted_deviations: &deviations,
         }
         .assemble(&mut trims)?;
+        let revolution_crossings = revolution_crossings
+            .into_iter()
+            .map(|pair| HybridCrossingWitness {
+                trims: pair.map(|(id, _)| id),
+                source_edges: pair.map(|reference| plan.source_interval(reference).into()),
+            })
+            .collect::<Vec<_>>();
         self.check_retained(&plan, &trims, &regions, &revolution_crossings)?;
         let mut patch_regions = Vec::new();
-        let patches = self.assemble_patches(&plan, &lifted_originals, &mut patch_regions)?;
+        let patches =
+            self.assemble_patches(topology, &plan, &lifted_originals, &mut patch_regions)?;
         subdivisions::propagate(&mut patch_regions, &lifted_originals, &trims)?;
         regions.extend(patch_regions);
         regions.sort_unstable_by_key(|r| r.region);
@@ -551,6 +645,7 @@ impl HybridInput<'_> {
             },
             patches,
             lifted_trims,
+            revolution_crossings,
             ambiguous_edges: !self.graph.ambiguous_edges.is_empty(),
         })
     }
@@ -560,20 +655,17 @@ impl HybridInput<'_> {
         plan: &HybridPlan,
         trims: &[Result<Vec<Edge>, NativeTrimError>],
         regions: &[NativeRegionFace],
-        crossings: &[RevolutionCrossing],
+        crossings: &[HybridCrossingWitness],
     ) -> Result<(), HybridRecoveryError> {
         let new_crossings = crossings
             .iter()
             .filter(|pair| {
-                pair.iter().any(|&(id, _)| {
+                pair.trims.iter().any(|&id| {
                     matches!(plan.policy[id], TrimPolicy::Lifted(_))
                         || self.baseline.trims[id].is_ok()
                 })
             })
-            .map(|&pair| HybridCrossingWitness {
-                trims: pair.map(|(id, _)| id),
-                source_edges: pair.map(|reference| plan.source_interval(reference).into()),
-            })
+            .cloned()
             .collect::<Vec<_>>();
         if !new_crossings.is_empty() {
             return Err(HybridRecoveryError::RevolutionCrossings(
@@ -606,16 +698,12 @@ impl HybridInput<'_> {
                 && (region.faces.is_err()
                     || (!before.requires_chart_cut && region.requires_chart_cut))
             {
-                return Err(HybridRecoveryError::RetainedRegion {
-                    region: region.region,
-                    supports: self
-                        .partition
-                        .region_by_support
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(id, &owner)| (owner == region.region).then_some(id))
-                        .collect(),
-                });
+                return Err(retained_region_error(
+                    region,
+                    self.partition,
+                    &plan.graph,
+                    &self.selected,
+                ));
             }
         }
         Ok(())
@@ -827,12 +915,9 @@ impl HybridInput<'_> {
         Ok(HybridEdges { trims, bounds })
     }
 
-    fn assemble_patches(
-        &self,
-        plan: &HybridPlan,
-        originals: &BTreeMap<usize, Vec<Edge>>,
-        regions: &mut Vec<NativeRegionFace>,
-    ) -> Result<Vec<HybridPatchEvidence>, HybridRecoveryError> {
+    // Source topology is independent of every fitted curve and moved vertex.
+    // Reject invalid ownership before spending work on native geometry.
+    fn patch_topology(&self) -> Result<PatchTopology, HybridRecoveryError> {
         let groups = self
             .partition
             .connected_region_groups(&self.selected.iter().copied().collect::<Vec<_>>())?;
@@ -854,13 +939,17 @@ impl HybridInput<'_> {
                 supports[group].push(support);
             }
         }
+        let mut pinches = BTreeSet::new();
+        let mut gap_choices = Vec::new();
         let boundaries = supports
             .iter()
             .map(|group| {
                 let boundary = index.boundary(group)?;
                 if !boundary.pinched_vertices.is_empty() {
-                    return Err(HybridRecoveryError::Native(
-                        NativeTrimError::InvalidBoundary,
+                    pinches.extend(boundary.pinched_vertices.iter().copied());
+                    gap_choices.extend(refinement::patch_gap_choices(
+                        &boundary.pinched_vertices,
+                        &index.pinch_gaps(&boundary),
                     ));
                 }
                 Ok(boundary
@@ -870,8 +959,33 @@ impl HybridInput<'_> {
                     .flat_map(|edge| edge.vertices)
                     .collect::<BTreeSet<_>>())
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, RegionBoundaryError>>()?;
+        if !pinches.is_empty() {
+            return Err(HybridRecoveryError::PinchedPatchBoundary {
+                vertices: pinches.into_iter().collect(),
+                gap_choices: gap_choices.into_boxed_slice(),
+            });
+        }
         self.validate_patch_vertices(&by_region, &boundaries)?;
+        Ok(PatchTopology {
+            groups,
+            by_region,
+            polygons,
+        })
+    }
+
+    fn assemble_patches(
+        &self,
+        topology: PatchTopology,
+        plan: &HybridPlan,
+        originals: &BTreeMap<usize, Vec<Edge>>,
+        regions: &mut Vec<NativeRegionFace>,
+    ) -> Result<Vec<HybridPatchEvidence>, HybridRecoveryError> {
+        let PatchTopology {
+            groups,
+            by_region,
+            polygons,
+        } = topology;
         let mut prescribed = vec![Vec::new(); groups.len()];
         for (id, trim) in plan.graph.trims.iter().enumerate() {
             if !matches!(plan.policy[id], TrimPolicy::Lifted(_)) {
@@ -925,7 +1039,7 @@ impl HybridInput<'_> {
                         .insert(vertex, group)
                         .is_some_and(|old| old != group)
                 {
-                    return Err(NativeTrimError::InvalidBoundary.into());
+                    return Err(HybridRecoveryError::PatchVertexOwnership(vertex));
                 }
             }
         }
@@ -938,7 +1052,7 @@ impl HybridInput<'_> {
                 if let Some(owner) = interior.get(vertex)
                     && by_region.get(region) != Some(owner)
                 {
-                    return Err(NativeTrimError::InvalidBoundary.into());
+                    return Err(HybridRecoveryError::PatchVertexOwnership(*vertex));
                 }
             }
         }
