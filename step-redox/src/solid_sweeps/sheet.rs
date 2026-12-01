@@ -11,7 +11,7 @@ use crate::math3::{
 use crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
 use crate::reduced_brep::ReducedSolid;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
-use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::EntityInstance;
@@ -73,16 +73,9 @@ pub fn detect_open_rectangular_sweeps(
     index: &HashMap<u64, usize>,
     solid_ids: &[u64],
 ) -> Vec<RecoveredOpenRectangularSweep> {
-    let tolerances =
-        crate::source_accuracy::source_tolerance_by_representation_item(entities, index);
-    let mut out = solid_ids
-        .iter()
-        .filter_map(|&id| {
-            let tolerance = tolerances.get(&id).copied().unwrap_or(SHEET_TOL_MM);
-            let solid =
-                ReducedSolid::from_step(id, entities, index, StepModelSpace::AUTHORED, tolerance)?;
-            detect_from_reduced(&solid)
-        })
+    let units = SourceLengthUnits::new(entities, index);
+    let mut out = crate::reduced_brep::physical_step_solids(entities, index, &units, solid_ids)
+        .filter_map(|solid| detect_from_reduced(&solid))
         .collect::<Vec<_>>();
     out.sort_by_key(|sweep| sweep.solid_id);
     out

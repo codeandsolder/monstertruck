@@ -2,9 +2,9 @@ use crate::brep::{self, CurveSupport, SurfaceSupport};
 use crate::math3::{
     add, canonical_direction, cross, dot, mul, norm, normalize, point_to_unit_line_distance, sub,
 };
-use crate::step_graph::{build_index, entity_id, simple_record};
+use crate::step_graph::build_index;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
-use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::EntityInstance;
@@ -91,6 +91,7 @@ pub fn detect_edge_treatment_evidence(entities: &[EntityInstance]) -> Vec<EdgeTr
     detect_edge_treatment_evidence_with_index(entities, &index, None)
 }
 
+#[cfg(all(test, feature = "cad-kernel-monstertruck"))]
 pub(crate) fn detect_edge_treatment_evidence_for_solids_with_index(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
@@ -104,25 +105,19 @@ fn detect_edge_treatment_evidence_with_index(
     index: &HashMap<u64, usize>,
     solid_ids: Option<&HashSet<u64>>,
 ) -> Vec<EdgeTreatmentEvidence> {
-    let mut out = Vec::new();
-    for entity in entities {
-        let Some(record) = simple_record(entity) else {
-            continue;
-        };
-        if record.name != "MANIFOLD_SOLID_BREP" {
-            continue;
-        }
-        let solid_id = entity_id(entity);
-        if solid_ids.is_some_and(|ids| !ids.contains(&solid_id)) {
-            continue;
-        }
-        let Some(face_ids) = brep::solid_face_ids(solid_id, entities, index) else {
-            continue;
-        };
-        out.extend(detect_solid_edge_treatments(
-            solid_id, &face_ids, entities, index,
-        ));
-    }
+    let units = SourceLengthUnits::new(entities, index);
+    let ids = brep::manifold_solid_ids(entities)
+        .into_iter()
+        .filter(|id| solid_ids.is_none_or(|selected| selected.contains(id)))
+        .collect::<Vec<_>>();
+    let mut out = crate::reduced_brep::physical_step_solids(entities, index, &units, &ids)
+        .flat_map(|solid| detect_reduced_edge_treatments(&solid))
+        .collect::<Vec<_>>();
+    canonicalize_treatment_evidence(&mut out);
+    out
+}
+
+fn canonicalize_treatment_evidence(out: &mut Vec<EdgeTreatmentEvidence>) {
     out.sort_by(|a, b| {
         (
             a.solid_id,
@@ -145,68 +140,11 @@ fn detect_edge_treatment_evidence_with_index(
             && a.kind == b.kind
             && a.carriers == b.carriers
     });
-    mark_unique_carrier_pairs(&mut out);
-    out
+    mark_unique_carrier_pairs(out);
 }
 
-/// Return faces with exactly one treatment carrier-pair interpretation.
-///
-/// This helper is for conservative rejection, not positive semantic recovery.
-/// In particular, continuation-candidate chamfers remain non-admission-grade:
-/// refusing such a face as a sharp extrusion-core cap can only drop a candidate.
-pub(crate) fn unique_treatment_face_ids_for_solid(
-    solid_id: u64,
-    face_ids: &[u64],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Vec<u64> {
-    let mut evidence = detect_solid_edge_treatments(solid_id, face_ids, entities, index);
-    mark_unique_carrier_pairs(&mut evidence);
-    let mut face_ids = evidence
-        .into_iter()
-        .filter(|evidence| evidence.carrier_pair_unique)
-        .map(|evidence| evidence.treatment_face_id)
-        .collect::<Vec<_>>();
-    face_ids.sort_unstable();
-    face_ids.dedup();
-    face_ids
-}
-
-fn detect_solid_edge_treatments(
-    solid_id: u64,
-    face_ids: &[u64],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Vec<EdgeTreatmentEvidence> {
-    let tolerance_mm =
-        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index);
-    let Some(faces) = face_ids
-        .iter()
-        .copied()
-        .map(|face_id| {
-            let face = crate::reduced_brep::ReducedFace::from_step(
-                face_id,
-                entities,
-                index,
-                tolerance_mm,
-                StepModelSpace::AUTHORED,
-            )?;
-            Some(FaceInfo {
-                face_id,
-                surface: face.surface,
-                loops: face.loops,
-            })
-        })
-        .collect::<Option<Vec<_>>>()
-    else {
-        return Vec::new();
-    };
-
-    detect_face_treatments(solid_id, &faces)
-}
-
-/// Redetect features on the current native B-rep, not stale STEP boundaries.
-pub(crate) fn detect_native_edge_treatments(
+/// Recognize treatments on the current typed B-rep, whether source or edited.
+pub(crate) fn detect_reduced_edge_treatments(
     solid: &crate::reduced_brep::ReducedSolid,
 ) -> Vec<EdgeTreatmentEvidence> {
     let faces = solid
@@ -218,7 +156,7 @@ pub(crate) fn detect_native_edge_treatments(
         })
         .collect::<Vec<_>>();
     let mut evidence = detect_face_treatments(solid.solid_id(), &faces);
-    mark_unique_carrier_pairs(&mut evidence);
+    canonicalize_treatment_evidence(&mut evidence);
     evidence
 }
 

@@ -5,10 +5,10 @@ use crate::math3::{
     normalize as normalize3, point_to_unit_line_distance, sub,
 };
 use crate::profile_curves::RecoveredProfileCurve;
-use crate::reduced_brep::{ReducedFace, ReducedSolid};
-use crate::step_graph::{build_index, entity_id, simple_record};
+use crate::reduced_brep::ReducedSolid;
+use crate::step_graph::build_index;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
-use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::EntityInstance;
@@ -185,32 +185,44 @@ struct FaceInfo {
     loops: Vec<brep::FaceLoop>,
 }
 
-/// Load source STEP face support and boundary uses in caller-specified face
-/// order. The same representation feeds diagnostics, complete solids and
-/// selected-face recovery; a malformed face invalidates the entire selection.
-fn source_face_infos(
-    face_ids: &[u64],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+/// Reduce only the analytic view. Charge the worst carrier error once,
+/// reserving the remainder for the meridian and its reconstructed boundary.
+fn revolution_faces<'a>(
+    faces: impl Iterator<Item = &'a crate::reduced_brep::ReducedFace>,
     tolerance_mm: f64,
-) -> Option<Vec<FaceInfo>> {
-    face_ids
-        .iter()
-        .copied()
-        .map(|id| {
-            let face = ReducedFace::from_step(
-                id,
-                entities,
-                index,
-                tolerance_mm,
-                StepModelSpace::AUTHORED,
-            )?;
-            Some(FaceInfo {
-                surface: face.surface,
-                loops: face.loops,
-            })
+) -> (Vec<FaceInfo>, f64) {
+    let mut carrier_fit = 0.0_f64;
+    let faces = faces
+        .map(|face| {
+            let surface = match &face.surface {
+                SurfaceSupport::SplineExtrusion(spline) => {
+                    spline.certified_cylinder(tolerance_mm).map_or_else(
+                        || face.surface.clone(),
+                        |certificate| {
+                            carrier_fit = carrier_fit.max(certificate.max_residual_mm);
+                            SurfaceSupport::Cylinder(certificate.support)
+                        },
+                    )
+                }
+                _ => face.surface.clone(),
+            };
+            FaceInfo {
+                surface,
+                loops: brep::normalize_straight_spline_loops(face.loops.clone()),
+            }
         })
-        .collect()
+        .collect();
+    (faces, carrier_fit)
+}
+
+fn account_carrier_fit(
+    mut recovered: RecoveredSolidRevolution,
+    carrier_fit: f64,
+    tolerance_mm: f64,
+) -> Option<RecoveredSolidRevolution> {
+    recovered.max_residual_mm += carrier_fit;
+    recovered.source_tolerance_mm = tolerance_mm;
+    (recovered.max_residual_mm <= tolerance_mm).then_some(recovered)
 }
 
 /// Collect oriented edge *uses*, never unique face owners. A periodic seam
@@ -281,33 +293,30 @@ pub(crate) fn detect_solid_surface_signatures_with_index(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Vec<SolidSurfaceSignature> {
-    let mut out = Vec::new();
-    let source_tolerances =
-        crate::source_accuracy::source_tolerance_by_representation_item(entities, index);
-    for entity in entities {
-        let Some(record) = simple_record(entity) else {
-            continue;
-        };
-        if record.name != "MANIFOLD_SOLID_BREP" {
-            continue;
-        }
-        let solid_id = entity_id(entity);
-        let Some(face_ids) = brep::solid_face_ids(solid_id, entities, index) else {
-            continue;
-        };
-        let tolerance_mm = source_tolerances
-            .get(&solid_id)
-            .copied()
-            .unwrap_or(GEOM_TOL_MM);
-        let Some(faces) = source_face_infos(&face_ids, entities, index, tolerance_mm) else {
-            continue;
-        };
+    detect_solid_surface_signatures_with_units(
+        entities,
+        index,
+        &SourceLengthUnits::new(entities, index),
+    )
+}
 
+pub(crate) fn detect_solid_surface_signatures_with_units(
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+    units: &SourceLengthUnits,
+) -> Vec<SolidSurfaceSignature> {
+    let mut out = Vec::new();
+    for solid in crate::reduced_brep::physical_step_solids(
+        entities,
+        index,
+        units,
+        &brep::manifold_solid_ids(entities),
+    ) {
         let mut support_counts = BTreeMap::new();
-        let mut signatures = Vec::with_capacity(faces.len());
+        let mut signatures = Vec::new();
         let mut edge_faces = HashMap::<u64, Vec<usize>>::new();
         let mut edge_use_count = 0_usize;
-        for (face_index, (&face_id, face)) in face_ids.iter().zip(&faces).enumerate() {
+        for (face_index, face) in solid.faces().enumerate() {
             let support = surface_kind(&face.surface).to_owned();
             *support_counts.entry(support.clone()).or_insert(0) += 1;
             let loop_signatures = face
@@ -330,7 +339,7 @@ pub(crate) fn detect_solid_surface_signatures_with_index(
                 })
                 .collect();
             signatures.push(SolidFaceSignature {
-                face_id,
+                face_id: face.id,
                 support,
                 geometry: surface_geometry(&face.surface),
                 loops: loop_signatures,
@@ -338,10 +347,10 @@ pub(crate) fn detect_solid_surface_signatures_with_index(
         }
 
         let closed_two_manifold = edge_faces.values().all(|attached| attached.len() == 2)
-            && shell_faces_connected(faces.len(), &edge_faces);
+            && shell_faces_connected(signatures.len(), &edge_faces);
         out.push(SolidSurfaceSignature {
-            solid_id,
-            face_count: face_ids.len(),
+            solid_id: solid.solid_id(),
+            face_count: signatures.len(),
             support_counts,
             faces: signatures,
             unique_edge_count: edge_faces.len(),
@@ -363,118 +372,66 @@ pub(crate) fn detect_solid_revolutions_with_index(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Vec<RecoveredSolidRevolution> {
-    let source_tolerances =
-        crate::source_accuracy::source_tolerance_by_representation_item(entities, index);
-    detect_solid_revolutions_with_tolerances(
+    detect_solid_revolutions_with_units(
         entities,
         index,
-        &source_tolerances,
+        &SourceLengthUnits::new(entities, index),
         &brep::manifold_solid_ids(entities),
     )
 }
 
-/// Preserve source uncertainty semantics while allowing compound analyses to
-/// reuse the proven representation context for both revolution detectors.
-pub(crate) fn detect_solid_revolutions_with_tolerances(
+pub(crate) fn detect_solid_revolutions_with_units(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
-    source_tolerances: &HashMap<u64, f64>,
+    units: &SourceLengthUnits,
     solid_ids: &[u64],
 ) -> Vec<RecoveredSolidRevolution> {
-    let mut out = Vec::new();
-    for &solid_id in solid_ids {
-        let source_tolerance_mm = source_tolerances
-            .get(&solid_id)
-            .copied()
-            .unwrap_or(REVOLUTION_SOURCE_SUPPORT_TOL_MM);
-        if let Some(candidate) = detect_one_solid(solid_id, entities, index, source_tolerance_mm) {
-            out.push(candidate);
-        }
-    }
+    let mut out = crate::reduced_brep::physical_step_solids(entities, index, units, solid_ids)
+        .filter_map(|solid| detect_solid_revolution_from_reduced(&solid))
+        .collect::<Vec<_>>();
     out.sort_by_key(|candidate| candidate.solid_id);
     out
 }
 
-#[must_use = "The computed detect radial slot revolutions collection is returned and must be retained or inspected."]
+#[must_use = "The computed radial slot revolutions are returned for inspection."]
 pub fn detect_radial_slot_revolutions(
     entities: &[EntityInstance],
 ) -> Vec<RecoveredRadialSlotRevolution> {
     let index = build_index(entities);
-    detect_radial_slot_revolutions_with_index(entities, &index)
-}
-
-pub(crate) fn detect_radial_slot_revolutions_with_index(
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Vec<RecoveredRadialSlotRevolution> {
-    let source_tolerances =
-        crate::source_accuracy::source_tolerance_by_representation_item(entities, index);
-    detect_radial_slot_revolutions_with_tolerances(
+    detect_radial_slot_revolutions_with_units(
         entities,
-        index,
-        &source_tolerances,
+        &index,
+        &SourceLengthUnits::new(entities, &index),
         &brep::manifold_solid_ids(entities),
     )
 }
 
-pub(crate) fn detect_radial_slot_revolutions_with_tolerances(
+pub(crate) fn detect_radial_slot_revolutions_with_units(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
-    source_tolerances: &HashMap<u64, f64>,
+    units: &SourceLengthUnits,
     solid_ids: &[u64],
 ) -> Vec<RecoveredRadialSlotRevolution> {
-    let mut out = Vec::new();
-    for &solid_id in solid_ids {
-        let source_tolerance_mm = source_tolerances
-            .get(&solid_id)
-            .copied()
-            .unwrap_or(REVOLUTION_SOURCE_SUPPORT_TOL_MM);
-        if let Some(candidate) = ReducedSolid::from_step(
-            solid_id,
-            entities,
-            index,
-            StepModelSpace::AUTHORED,
-            source_tolerance_mm,
-        )
-        .as_ref()
-        .and_then(detect_radial_slot_from_reduced)
-        {
-            out.push(candidate);
-        }
-    }
+    let mut out = crate::reduced_brep::physical_step_solids(entities, index, units, solid_ids)
+        .filter_map(|solid| detect_radial_slot_from_reduced(&solid))
+        .collect::<Vec<_>>();
     out.sort_by_key(|candidate| candidate.base.solid_id);
     out
-}
-
-fn detect_one_solid(
-    solid_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-    source_tolerance_mm: f64,
-) -> Option<RecoveredSolidRevolution> {
-    let solid = ReducedSolid::from_step(
-        solid_id,
-        entities,
-        index,
-        StepModelSpace::AUTHORED,
-        source_tolerance_mm,
-    )?;
-    detect_solid_revolution_from_reduced(&solid)
 }
 
 pub(crate) fn detect_solid_revolution_from_reduced(
     solid: &ReducedSolid,
 ) -> Option<RecoveredSolidRevolution> {
     let face_ids = solid.faces().map(|face| face.id).collect::<Vec<_>>();
-    let faces = solid
-        .faces()
-        .map(|face| FaceInfo {
-            surface: face.surface.clone(),
-            loops: face.loops.clone(),
-        })
-        .collect::<Vec<_>>();
-    let source_tolerance_mm = solid.recovery_tolerance_mm();
-    detect_one_solid_from_faces(solid.solid_id(), face_ids, &faces, source_tolerance_mm)
+    let tolerance_mm = solid.recovery_tolerance_mm();
+    let (faces, carrier_fit) = revolution_faces(solid.faces(), tolerance_mm);
+    let recovered = detect_one_solid_from_faces(
+        solid.solid_id(),
+        face_ids,
+        &faces,
+        tolerance_mm - carrier_fit,
+    )?;
+    account_carrier_fit(recovered, carrier_fit, tolerance_mm)
 }
 
 fn detect_one_solid_from_faces(
@@ -575,16 +532,11 @@ pub(crate) fn recover_axisymmetric_subbody_with_circular_cap(
     }
     let solid_id = solid.solid_id();
     let source_tolerance_mm = solid.recovery_tolerance_mm();
-    let faces = selected_face_ids
+    let selected = selected_face_ids
         .iter()
-        .map(|&id| {
-            let face = solid.face(id)?;
-            Some(FaceInfo {
-                surface: face.surface.clone(),
-                loops: face.loops.clone(),
-            })
-        })
+        .map(|&id| solid.face(id))
         .collect::<Option<Vec<_>>>()?;
+    let (faces, carrier_fit) = revolution_faces(selected.into_iter(), source_tolerance_mm);
     let edge_faces = face_edge_uses(&faces)?;
     if !selected_faces_connected(faces.len(), &edge_faces) {
         return None;
@@ -662,8 +614,10 @@ pub(crate) fn recover_axisymmetric_subbody_with_circular_cap(
         axis_origin_mm,
         axis_direction,
     ));
-    recovered.source_tolerance_mm = source_tolerance_mm;
-    Some((recovered, interface_circle))
+    Some((
+        account_carrier_fit(recovered, carrier_fit, source_tolerance_mm)?,
+        interface_circle,
+    ))
 }
 
 #[expect(
@@ -676,13 +630,9 @@ pub(crate) fn detect_radial_slot_from_reduced(
     let solid_id = solid.solid_id();
     let source_tolerance_mm = solid.recovery_tolerance_mm();
     let face_ids = solid.faces().map(|face| face.id).collect::<Vec<_>>();
-    let faces = solid
-        .faces()
-        .map(|face| FaceInfo {
-            surface: face.surface.clone(),
-            loops: face.loops.clone(),
-        })
-        .collect::<Vec<_>>();
+    let (faces, carrier_fit) = revolution_faces(solid.faces(), source_tolerance_mm);
+    let total_tolerance_mm = source_tolerance_mm;
+    let source_tolerance_mm = total_tolerance_mm - carrier_fit;
 
     let edge_faces = closed_shell_edge_uses(&faces)?;
     let context = TopologyContext {
@@ -998,6 +948,7 @@ pub(crate) fn detect_radial_slot_from_reduced(
     let mut side_face_ids = [face_ids[*side_a], face_ids[*side_b]];
     side_face_ids.sort_unstable();
 
+    let base = account_carrier_fit(base, carrier_fit, total_tolerance_mm)?;
     Some(RecoveredRadialSlotRevolution {
         base,
         slot_face_ids: [
@@ -2070,6 +2021,14 @@ fn cylinder_profile_segment_with_angular_trims(
                 if !plane_t.is_finite() {
                     return None;
                 }
+                certify_meridian_circle(
+                    edge,
+                    axis_origin,
+                    axis,
+                    plane_t,
+                    cylinder.radius_mm,
+                    source_tolerance_mm,
+                )?;
                 push_unique_scalar(&mut boundary_t, plane_t);
                 for point in [edge.start_mm, edge.end_mm] {
                     source_support_residual = source_support_residual
@@ -2804,7 +2763,6 @@ fn plane_profile_segment_with_angular_trims(
                     }
                 }
                 CurveSupport::BSpline(_) => {
-                    only_circles = false;
                     let neighbor =
                         unique_neighbor_face(face_index, edge.edge_id, context.edge_faces)?;
                     let neighbor_face = context.faces.get(neighbor)?;
@@ -2849,6 +2807,14 @@ fn plane_profile_segment_with_angular_trims(
                     if !expected_radius.is_finite() || expected_radius < -GEOM_TOL_MM {
                         return None;
                     }
+                    certify_meridian_circle(
+                        edge,
+                        axis_origin,
+                        axis,
+                        t,
+                        expected_radius,
+                        source_tolerance_mm,
+                    )?;
                     for point in [edge.start_mm, edge.end_mm] {
                         source_support_residual = source_support_residual.max(
                             (point_to_unit_line_distance(point, axis_origin, axis)
@@ -2856,7 +2822,7 @@ fn plane_profile_segment_with_angular_trims(
                                 .abs(),
                         );
                     }
-                    push_unique_scalar(&mut support_radii, expected_radius.max(0.0));
+                    push_unique_scalar(&mut support_radii, expected_radius);
                 }
                 CurveSupport::Other { .. } => return None,
             }
@@ -2908,6 +2874,26 @@ fn plane_profile_segment_with_angular_trims(
         },
         geometry_residual.max(source_support_residual),
     ))
+}
+
+/// A spline-encoded rim is circular only if its complete bounded locus
+/// and directed angular coverage agree with the independent meridian support.
+fn certify_meridian_circle(
+    edge: &brep::OrientedEdgeUse,
+    axis_origin: [f64; 3],
+    axis: [f64; 3],
+    station: f64,
+    radius: f64,
+    tolerance_mm: f64,
+) -> Option<()> {
+    let circle = brep::CircleSupport {
+        center_mm: add(axis_origin, mul(axis, station)),
+        normal: axis,
+        x_direction: radial_basis(axis)?,
+        radius_mm: radius,
+    };
+    crate::circular_edges::normalize_circular_edge(edge, Some(circle), tolerance_mm)?;
+    Some(())
 }
 
 fn radial_basis(axis: [f64; 3]) -> Option<[f64; 3]> {

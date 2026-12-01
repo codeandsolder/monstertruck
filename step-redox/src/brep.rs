@@ -1,4 +1,4 @@
-use crate::math3::{dot, mul, normalize as normalize3, sub};
+use crate::math3::{add, dot, mul, normalize as normalize3, sub};
 use crate::shape_identity::{manifold_solid_face_ids, resolve_edge_curve_use};
 use crate::step_entities::{
     cartesian_point, direction_components as raw_direction_components, entity_ref,
@@ -130,6 +130,75 @@ pub struct SplineExtrusionSupport {
     pub max_residual_mm: f64,
 }
 
+/// Analytic view of an affine spline extrusion. Keep the authored spline
+/// intact for callers that need its exact chart.
+#[derive(Debug, Clone, Copy)]
+pub struct CertifiedSplineCylinder {
+    pub support: CylinderSupport,
+    pub radial_outward: bool,
+    pub max_residual_mm: f64,
+}
+
+impl SplineExtrusionSupport {
+    /// A circular transverse projection of a certified affine extrusion is
+    /// cylindrical. Propose the circle from the projected profile and certify
+    /// the entire original rational curve on its cylinder, including directed
+    /// angular coverage. The remaining distance allowance excludes the already
+    /// spent affine-extrusion fit error. The proof does not depend on profile
+    /// degree, distinct endpoints, a transverse original profile plane, or
+    /// derivative samples.
+    pub(crate) fn certified_cylinder(&self, tolerance_mm: f64) -> Option<CertifiedSplineCylinder> {
+        use monstertruck_geometry::{
+            analytic_curve_incidence::{
+                CircularArcFrame, certify_cylindrical_arc_coverage, propose_circle,
+            },
+            prelude::{BoundedCurve, Point3, Vector3},
+        };
+        let tolerance_mm = tolerance_mm - self.max_residual_mm;
+        if !tolerance_mm.is_finite() || tolerance_mm <= 0.0 || self.max_residual_mm < 0.0 {
+            return None;
+        }
+        let axis = normalize3(self.extrusion_mm, 0.0)?;
+        let profile = self.profile.rational_curve()?;
+        let start = profile.front();
+        let origin = [start.x, start.y, start.z];
+        let project = |point| {
+            let local = sub(point, origin);
+            sub(local, mul(axis, dot(local, axis)))
+        };
+        let mut projected = self.profile.clone();
+        projected
+            .control_points_mm
+            .iter_mut()
+            .for_each(|p| *p = project(*p));
+        let transverse = projected.rational_curve()?;
+        let proposal = propose_circle(transverse.non_rationalized(), tolerance_mm)?;
+        let center = add(
+            origin,
+            [proposal.center.x, proposal.center.y, proposal.center.z],
+        );
+        let radius = proposal.radius;
+        let frame = CircularArcFrame::new(
+            Point3::from(center),
+            Vector3::from(axis),
+            radius,
+            start,
+            tolerance_mm,
+        )?;
+        let coverage = certify_cylindrical_arc_coverage(&profile, frame)?;
+        Some(CertifiedSplineCylinder {
+            support: CylinderSupport {
+                axis_origin_mm: center,
+                axis,
+                x_direction: normalize3(sub(origin, center), 0.0)?,
+                radius_mm: radius,
+            },
+            radial_outward: coverage.forward,
+            max_residual_mm: self.max_residual_mm + coverage.max_deviation_mm,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum SurfaceSupport {
     Plane(PlaneSupport),
@@ -187,6 +256,24 @@ pub struct FaceLoop {
     pub edges: Vec<OrientedEdgeUse>,
 }
 
+/// Both native and STEP-backed recognition consume the same canonical
+/// edge geometry. Keep the original B-rep untouched for boundary proof.
+pub fn normalize_straight_spline_loops(mut loops: Vec<FaceLoop>) -> Vec<FaceLoop> {
+    for edge in loops.iter_mut().flat_map(|wire| &mut wire.edges) {
+        if let CurveSupport::BSpline(spline) = &edge.support
+            && let Some(line) = crate::source_edge_locus::certified_straight_spline(
+                spline,
+                edge.start_mm,
+                edge.end_mm,
+                DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm,
+            )
+        {
+            edge.support = CurveSupport::Line(line);
+        }
+    }
+    loops
+}
+
 /// Enumerate eligible manifold bodies once in source entity order.
 pub fn manifold_solid_ids(entities: &[EntityInstance]) -> Vec<u64> {
     entities
@@ -204,6 +291,67 @@ pub fn solid_face_ids(
     index: &HashMap<u64, usize>,
 ) -> Option<Vec<u64>> {
     manifold_solid_face_ids(solid_id, entities, index)
+}
+
+/// The broad shape-inspection helper intentionally skips unknown shell
+/// entries. A semantic boundary proof cannot do that: the shell's *entire*
+/// member list must be a unique, supported set of faces, not a subset obtained
+/// by silently ignoring foreign references or duplicate face instances.
+pub fn strict_closed_shell_faces(
+    solid_id: u64,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+) -> Result<Vec<u64>, String> {
+    let record = index
+        .get(&solid_id)
+        .and_then(|&position| simple_record(&entities[position]))
+        .ok_or_else(|| format!("solid #{solid_id} has no MANIFOLD_SOLID_BREP record"))?;
+    if record.name != "MANIFOLD_SOLID_BREP" {
+        return Err(format!("solid #{solid_id} is not a MANIFOLD_SOLID_BREP"));
+    }
+    let Parameter::List(params) = &record.parameter else {
+        return Err(format!("solid #{solid_id} has malformed parameters"));
+    };
+    let shell_id = params
+        .get(1)
+        .and_then(entity_ref_value)
+        .ok_or_else(|| format!("solid #{solid_id} has no referenced shell"))?;
+    let shell = index
+        .get(&shell_id)
+        .and_then(|&position| simple_record(&entities[position]))
+        .ok_or_else(|| format!("shell #{shell_id} has no supported record"))?;
+    if shell.name != "CLOSED_SHELL" {
+        return Err(format!("shell #{shell_id} is not a CLOSED_SHELL"));
+    }
+    let Parameter::List(shell_params) = &shell.parameter else {
+        return Err(format!("shell #{shell_id} has malformed parameters"));
+    };
+    let Some(Parameter::List(members)) = shell_params.get(1) else {
+        return Err(format!("shell #{shell_id} has no face member list"));
+    };
+    if members.is_empty() {
+        return Err(format!("shell #{shell_id} is empty"));
+    }
+    let mut faces = Vec::with_capacity(members.len());
+    let mut seen = HashSet::new();
+    for member in members {
+        let face_id = entity_ref_value(member)
+            .ok_or_else(|| format!("shell #{shell_id} has a non-reference member"))?;
+        let face = index
+            .get(&face_id)
+            .and_then(|&position| simple_record(&entities[position]))
+            .ok_or_else(|| format!("shell #{shell_id} references absent face #{face_id}"))?;
+        if !matches!(face.name.as_str(), "ADVANCED_FACE" | "FACE_SURFACE") {
+            return Err(format!(
+                "shell #{shell_id} references non-face member #{face_id}"
+            ));
+        }
+        if !seen.insert(face_id) {
+            return Err(format!("shell #{shell_id} repeats face #{face_id}"));
+        }
+        faces.push(face_id);
+    }
+    Ok(faces)
 }
 
 pub fn face_loops(
