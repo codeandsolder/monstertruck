@@ -245,10 +245,6 @@ fn on_circle(p: [f64; 3], circle: brep::CircleSupport, tolerance_mm: f64) -> boo
     let radial = norm(sub(delta, mul(circle.normal, axial)));
     axial.hypot(radial - circle.radius_mm) <= tolerance_mm
 }
-pub(super) fn on_line(p: [f64; 3], line: brep::LineSupport, tolerance_mm: f64) -> bool {
-    normalize(line.direction, 0.)
-        .is_some_and(|direction| norm(cross(sub(p, line.origin_mm), direction)) <= tolerance_mm)
-}
 /// The trimmed literal line joins the two endpoint projections. Matching
 /// those projections at equal segment fraction bounds the complete locus.
 pub(super) fn literal_line_fit(edge: &EdgeGeometry, line: brep::LineSupport) -> Option<f64> {

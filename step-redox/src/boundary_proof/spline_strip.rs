@@ -630,7 +630,7 @@ fn generator_chord_fit(
     let length = crate::math3::norm(delta);
     let lo = dot(sub(start, a), direction);
     let hi = dot(sub(end, a), direction);
-    if lo < -tolerance_mm || hi > length + tolerance_mm || lo >= hi {
+    if lo < -tolerance_mm || hi > length + tolerance_mm || lo.max(0.) >= hi.min(length) {
         return None;
     }
     let distance_to_generator = |point| {
