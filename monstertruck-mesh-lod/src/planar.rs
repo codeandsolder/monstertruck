@@ -4,6 +4,7 @@ use super::{CompactMesh, Error, PlanarBudget, PlanarReduction, VertexFlags};
 use monstertruck_planar::{
     affine::{AffineGraph, ResidualEnvelope},
     domain, edge_key,
+    overlay::GraphOverlay,
 };
 use rustc_hash::FxHashMap;
 
@@ -98,11 +99,32 @@ impl<const N: usize> Fields<N> {
         Some(self)
     }
 
-    fn record(self, reduction: &mut PlanarReduction<N>) {
-        reduction.position_error = reduction.position_error.max(self.position.bound());
-        for (bound, envelope) in reduction.attribute_errors.iter_mut().zip(self.attributes) {
-            *bound = bound.max(envelope.bound());
+    fn bounds(self) -> PlanarReduction<N> {
+        PlanarReduction {
+            removed_indices: 0,
+            position_error: self.position.bound(),
+            attribute_errors: self.attributes.map(ResidualEnvelope::bound),
         }
+    }
+}
+
+fn fits<const N: usize>(bounds: PlanarReduction<N>, budget: PlanarBudget<N>) -> bool {
+    bounds.position_error <= budget.position
+        && bounds
+            .attribute_errors
+            .into_iter()
+            .zip(budget.attributes)
+            .all(|(error, limit)| error <= limit)
+}
+
+fn record<const N: usize>(reduction: &mut PlanarReduction<N>, bounds: PlanarReduction<N>) {
+    reduction.position_error = reduction.position_error.max(bounds.position_error);
+    for (accumulated, bound) in reduction
+        .attribute_errors
+        .iter_mut()
+        .zip(bounds.attribute_errors)
+    {
+        *accumulated = accumulated.max(bound);
     }
 }
 
@@ -143,51 +165,171 @@ fn adjacency(triangles: &[Triangle]) -> Vec<[Option<usize>; 3]> {
     neighbors
 }
 
-fn replacement<const N: usize>(
-    mesh: &CompactMesh<N>,
-    chart: Chart,
-    triangles: &[Triangle],
-    region: &[usize],
-    vertex_uses: &[usize],
-    flags: Option<&[VertexFlags]>,
-) -> Option<Vec<Triangle>> {
-    let mut map = FxHashMap::<usize, usize>::default();
-    let mut source = Vec::new();
-    let mut points = Vec::new();
-    let mut counts = Vec::<usize>::new();
-    let mut local = Vec::with_capacity(region.len());
-    for &face in region {
-        local.push(triangles[face].map(|id| {
-            let index = *map.entry(id).or_insert_with(|| {
-                let next = source.len();
-                source.push(id);
-                points.push(chart.project(mesh.positions[id]));
-                counts.push(0);
-                next
-            });
-            counts[index] += 1;
-            index
-        }));
+struct Search<'a, const N: usize> {
+    mesh: &'a CompactMesh<N>,
+    triangles: &'a [Triangle],
+    neighbors: &'a [[Option<usize>; 3]],
+    vertex_uses: &'a [usize],
+    flags: Option<&'a [VertexFlags]>,
+    assigned: Vec<bool>,
+    speculated: Vec<bool>,
+}
+
+struct Patch {
+    source: Vec<usize>,
+    points: Vec<[f64; 2]>,
+    original: Vec<Triangle>,
+    retained: Vec<usize>,
+}
+
+impl Patch {
+    fn tighten<const N: usize>(
+        &self,
+        mesh: &CompactMesh<N>,
+        chart: Chart,
+        replacement: &[Triangle],
+        bounds: &mut PlanarReduction<N>,
+        work: &mut usize,
+    ) {
+        if *work == 0
+            || (bounds.position_error == 0.0
+                && bounds.attribute_errors.into_iter().all(|v| v == 0.0))
+        {
+            return;
+        }
+        let Some(overlay) = GraphOverlay::new(&self.points, &self.original, replacement, work)
+        else {
+            return;
+        };
+        let mut values = Vec::with_capacity(self.source.len());
+        let mut tighten = |bound: &mut f64, field: &dyn Fn(usize) -> f32| {
+            if *bound > 0.0 {
+                values.clear();
+                values.extend(self.source.iter().map(|&id| f64::from(field(id))));
+                if let Some(error) = overlay.bound(&values) {
+                    *bound = bound.min(error);
+                }
+            }
+        };
+        tighten(&mut bounds.position_error, &|id| {
+            mesh.positions[id][chart.height]
+        });
+        for (i, bound) in bounds.attribute_errors.iter_mut().enumerate() {
+            tighten(bound, &|id| mesh.attributes[id][i]);
+        }
     }
-    // Keep vertices referenced outside this patch and every caller-protected
-    // identity as explicit triangulation vertices, rather than discarding
-    // an otherwise reducible region.
-    let retained: Vec<_> = source
-        .iter()
-        .enumerate()
-        .filter_map(|(local, &id)| {
-            (counts[local] != vertex_uses[id]
-                || flags.is_some_and(|flags| flags[id] != VertexFlags::EMPTY))
-            .then_some(local)
+}
+
+impl<const N: usize> Search<'_, N> {
+    fn grow(
+        &mut self,
+        chart: Chart,
+        seed: usize,
+        budget: PlanarBudget<N>,
+        speculative: bool,
+        region: &mut Vec<usize>,
+    ) -> Option<Fields<N>> {
+        let mut fields = Fields::new(self.mesh, chart, budget)?;
+        self.assigned[seed] = true;
+        region.push(seed);
+        let mut cursor = 0;
+        while let Some(&face) = region.get(cursor) {
+            for &neighbor in self.neighbors[face].iter().flatten() {
+                if !self.assigned[neighbor]
+                    && !(speculative && self.speculated[neighbor])
+                    && let Some(next) = fields.include(self.mesh, chart, self.triangles[neighbor])
+                {
+                    fields = next;
+                    self.assigned[neighbor] = true;
+                    region.push(neighbor);
+                }
+            }
+            cursor += 1;
+        }
+        Some(fields)
+    }
+
+    fn patch(&self, chart: Chart, region: &[usize]) -> Patch {
+        let mut map = FxHashMap::<usize, usize>::default();
+        let mut source = Vec::new();
+        let mut points = Vec::new();
+        let mut counts = Vec::<usize>::new();
+        let mut original = Vec::with_capacity(region.len());
+        for &face in region {
+            original.push(self.triangles[face].map(|id| {
+                let index = *map.entry(id).or_insert_with(|| {
+                    let next = source.len();
+                    source.push(id);
+                    points.push(chart.project(self.mesh.positions[id]));
+                    counts.push(0);
+                    next
+                });
+                counts[index] += 1;
+                index
+            }));
+        }
+        // Keep external and explicitly protected vertices as constraints.
+        let retained = source
+            .iter()
+            .enumerate()
+            .filter_map(|(local, &id)| {
+                (counts[local] != self.vertex_uses[id]
+                    || self
+                        .flags
+                        .is_some_and(|flags| flags[id] != VertexFlags::EMPTY))
+                .then_some(local)
+            })
+            .collect();
+        Patch {
+            source,
+            points,
+            original,
+            retained,
+        }
+    }
+
+    fn replacement(
+        &self,
+        chart: Chart,
+        region: &[usize],
+        fields: Fields<N>,
+        budget: PlanarBudget<N>,
+        work: &mut usize,
+    ) -> Option<(Vec<Triangle>, PlanarReduction<N>)> {
+        if region.len() <= 2 {
+            return None;
+        }
+        let patch = self.patch(chart, region);
+        let result = domain::retriangulate_patch(&patch.points, &patch.original, &patch.retained)?;
+        let mut bounds = fields.bounds();
+        patch.tighten(self.mesh, chart, &result, &mut bounds, work);
+        fits(bounds, budget).then(|| {
+            (
+                result
+                    .into_iter()
+                    .map(|tri| tri.map(|id| patch.source[id]))
+                    .collect(),
+                bounds,
+            )
         })
-        .collect();
-    let result = domain::retriangulate_patch(&points, &local, &retained)?;
-    Some(
-        result
-            .into_iter()
-            .map(|tri| tri.map(|id| source[id]))
-            .collect(),
-    )
+    }
+
+    fn undo_speculation(&mut self, region: &mut Vec<usize>) {
+        for face in region.drain(..) {
+            self.assigned[face] = false;
+            self.speculated[face] = true;
+        }
+    }
+}
+
+fn append_indices(
+    output: &mut Vec<u32>,
+    triangles: impl IntoIterator<Item = Triangle>,
+) -> Result<(), Error> {
+    for id in triangles.into_iter().flatten() {
+        output.push(u32::try_from(id).map_err(|_| Error::IndexOverflow)?);
+    }
+    Ok(())
 }
 
 #[expect(
@@ -220,49 +362,60 @@ pub(super) fn reduce<const N: usize>(
     for &id in &mesh.indices {
         vertex_uses[id as usize] += 1;
     }
-    let mut assigned = vec![false; triangles.len()];
+    let mut search = Search {
+        mesh,
+        triangles: &triangles,
+        neighbors: &neighbors,
+        vertex_uses: &vertex_uses,
+        flags,
+        assigned: vec![false; triangles.len()],
+        speculated: vec![false; triangles.len()],
+    };
     let mut output = Vec::with_capacity(mesh.indices.len());
     let mut region = Vec::new();
     let mut reduction = PlanarReduction::default();
+    let mut work = budget.overlay_work_limit;
+    // A broad attempt permits arbitrary variation in nonzero-budget fields.
+    // Only the final certified overlay (or sufficient residual envelope)
+    // can accept it. Each face participates in at most one broad attempt.
+    let relax = |limit: f64| if limit > 0.0 { f64::MAX } else { 0.0 };
+    let broad = PlanarBudget {
+        position: relax(budget.position),
+        attributes: budget.attributes.map(relax),
+        overlay_work_limit: 0,
+    };
+    let lossy = budget.position > 0.0 || budget.attributes.into_iter().any(|limit| limit > 0.0);
     for (seed, &triangle) in triangles.iter().enumerate() {
-        if assigned[seed] {
+        if search.assigned[seed] {
             continue;
         }
-        assigned[seed] = true;
         region.clear();
-        region.push(seed);
-        if let Some(chart) = Chart::new(&mesh.positions, triangle)
-            && let Some(mut fields) = Fields::new(mesh, chart, budget)
-        {
-            let mut cursor = 0;
-            while let Some(&face) = region.get(cursor) {
-                for &neighbor in neighbors[face].iter().flatten() {
-                    if !assigned[neighbor]
-                        && let Some(next) = fields.include(mesh, chart, triangles[neighbor])
-                    {
-                        fields = next;
-                        assigned[neighbor] = true;
-                        region.push(neighbor);
-                    }
+        if let Some(chart) = Chart::new(&mesh.positions, triangle) {
+            if lossy && work > 0 && !search.speculated[seed] {
+                if let Some(fields) = search.grow(chart, seed, broad, true, &mut region)
+                    && let Some((replacement, bounds)) =
+                        search.replacement(chart, &region, fields, budget, &mut work)
+                {
+                    record(&mut reduction, bounds);
+                    append_indices(&mut output, replacement)?;
+                    continue;
                 }
-                cursor += 1;
+                search.undo_speculation(&mut region);
             }
-            if region.len() > 2
-                && let Some(reduced) =
-                    replacement(mesh, chart, &triangles, &region, &vertex_uses, flags)
+            if let Some(fields) = search.grow(chart, seed, budget, false, &mut region)
+                && let Some((replacement, bounds)) =
+                    search.replacement(chart, &region, fields, budget, &mut work)
             {
-                fields.record(&mut reduction);
-                for &id in reduced.iter().flatten() {
-                    output.push(u32::try_from(id).map_err(|_| Error::IndexOverflow)?);
-                }
+                record(&mut reduction, bounds);
+                append_indices(&mut output, replacement)?;
                 continue;
             }
         }
-        for &face in &region {
-            for &id in &triangles[face] {
-                output.push(u32::try_from(id).map_err(|_| Error::IndexOverflow)?);
-            }
+        if region.is_empty() {
+            search.assigned[seed] = true;
+            region.push(seed);
         }
+        append_indices(&mut output, region.iter().map(|&face| triangles[face]))?;
     }
     // Preserve original triangle order when there was no certified reduction.
     if output.len() == mesh.indices.len() {
@@ -422,6 +575,7 @@ mod tests {
             PlanarBudget {
                 position: 0.26,
                 attributes: [0.52, 0.],
+                overlay_work_limit: 0,
             },
         )?;
         assert_eq!(
@@ -447,6 +601,7 @@ mod tests {
             PlanarBudget {
                 position: 0.26,
                 attributes: [0.1, 0.],
+                overlay_work_limit: 0,
             },
         )?;
         assert_eq!(
@@ -459,6 +614,7 @@ mod tests {
             PlanarBudget {
                 position: 0.1,
                 attributes: [1., 0.],
+                overlay_work_limit: 0,
             },
         )?;
         assert_eq!(
@@ -470,11 +626,73 @@ mod tests {
                 None,
                 PlanarBudget {
                     position: f64::NAN,
-                    attributes: [0.; 2]
+                    attributes: [0.; 2],
+                    overlay_work_limit: 0,
                 }
             )
             .is_err(),
             "invalid budget rejected"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn overlay_accepts_bounded_patch_that_exceeds_seed_residual_width() -> Result<(), Error> {
+        let points = [
+            [0., 0., 0.],
+            [2., 0., 0.],
+            [2., 2., 0.],
+            [0., 2., 0.],
+            [1., 1., 0.125],
+        ];
+        let create = || CompactMesh::new(&points, &FAN, |p| (*p, [p[2] * 2., p[0]]));
+        let budget = PlanarBudget {
+            position: 0.13,
+            attributes: [0.26, 0.],
+            overlay_work_limit: 0,
+        };
+        let mut mesh = create()?;
+        assert_eq!(
+            mesh.reduce_planar(None, budget)?.removed_indices,
+            0,
+            "seed residual width alone is insufficient"
+        );
+        let mut mesh = create()?;
+        let report = mesh.reduce_planar(
+            None,
+            PlanarBudget {
+                overlay_work_limit: 10_000,
+                ..budget
+            },
+        )?;
+        assert_eq!(
+            report.removed_indices, 6,
+            "overlay should accept the same patch with its true smaller error"
+        );
+        assert!(
+            (0.125..0.13).contains(&report.position_error),
+            "tight bound on the center height"
+        );
+        assert!(
+            (0.25..0.26).contains(&report.attribute_errors[0]),
+            "tight attribute bound"
+        );
+        assert_eq!(
+            report.attribute_errors[1].to_bits(),
+            0.0_f64.to_bits(),
+            "zero-budget affine channel remains exact"
+        );
+        let mut mesh = create()?;
+        let report = mesh.reduce_planar(
+            None,
+            PlanarBudget {
+                overlay_work_limit: 1,
+                ..budget
+            },
+        )?;
+        assert_eq!(
+            report.removed_indices, 0,
+            "work exhaustion cannot accept uncertified approximation"
         );
         Ok(())
     }

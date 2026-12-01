@@ -8,6 +8,8 @@ pub mod affine;
 pub mod domain;
 /// Outward-rounded interval arithmetic for geometry certificates.
 pub mod interval;
+/// Overlay witnesses for two triangulations of a common domain.
+pub mod overlay;
 /// Robust planar orientation and intersection predicates.
 pub mod predicates;
 

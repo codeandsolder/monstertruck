@@ -149,6 +149,9 @@ pub struct PlanarBudget<const N: usize> {
     pub position: f64,
     /// Maximum absolute interpolation change per smoothly interpolated channel.
     pub attributes: [f64; N],
+    /// Total spatial-tree and candidate comparisons allowed for tighter overlay proofs.
+    /// Zero uses only affine residual envelopes.
+    pub overlay_work_limit: usize,
 }
 
 impl<const N: usize> PlanarBudget<N> {
@@ -156,6 +159,7 @@ impl<const N: usize> PlanarBudget<N> {
     pub const EXACT: Self = Self {
         position: 0.0,
         attributes: [0.0; N],
+        overlay_work_limit: 0,
     };
 }
 
