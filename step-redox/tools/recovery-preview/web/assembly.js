@@ -64,29 +64,40 @@ function matchingProducts(model,query){
   return {matches,usageMatches};
 }
 
-export function assemblyRows(model,expanded,query,limit){
-  const rows=[],pending=[];
-  const filter=query?matchingProducts(model,query):null;
-  for(let i=model.roots.length-1;i>=0;i--){
-    const key=model.roots[i];
-    if(!filter||filter.matches.has(key))pending.push({key,path:[key],depth:0,matched:false});
+// Iterator stacks bound the pending traversal by depth, not sibling count.
+function* rootRows(model,filter){
+  for(const key of model.roots){
+    if(!filter||filter.matches.has(key))yield {key,path:[key],depth:0,matched:false};
   }
-  while(pending.length&&rows.length<limit){
-    const row=pending.pop(),product=model.products.get(row.key);
+}
+function* childRows(row,product,filter){
+  for(const body of product.bodies)yield {key:row.key,path:row.path,depth:row.depth+1,body};
+  for(const usage of product.usages){
+    const matched=row.matched||filter?.usageMatches.has(usage.key);
+    if(!filter||matched||filter.matches.has(usage.child))
+      yield {key:usage.child,path:[...row.path,usage.key],depth:row.depth+1,usage,matched};
+  }
+}
+function* visibleRows(model,expanded,filter){
+  const stack=[rootRows(model,filter)];
+  while(stack.length){
+    const next=stack.at(-1).next();
+    if(next.done){stack.pop();continue;}
+    const row=next.value,product=model.products.get(row.key);
     if(!product)continue;
     const pathKey=row.path.join("/");
-    if(row.body){rows.push({...row,product,pathKey:pathKey+"/"+row.body});continue;}
-    rows.push({...row,product,pathKey});
-    if(!expanded.has(pathKey)&&!filter)continue;
-    for(let i=product.usages.length-1;i>=0;i--){
-      const usage=product.usages[i];
-      const matched=row.matched||filter?.usageMatches.has(usage.key);
-      if(!filter||matched||filter.matches.has(usage.child))
-        pending.push({key:usage.child,path:[...row.path,usage.key],depth:row.depth+1,usage,matched});
-    }
-    for(let i=product.bodies.length-1;i>=0;i--){
-      pending.push({key:row.key,path:row.path,depth:row.depth+1,body:product.bodies[i]});
-    }
+    if(row.body){yield {...row,product,pathKey:pathKey+"/"+row.body};continue;}
+    yield {...row,product,pathKey};
+    if(expanded.has(pathKey)||filter)stack.push(childRows(row,product,filter));
   }
-  return {rows,more:pending.length>0};
+}
+export function assemblyRows(model,expanded,query,limit){
+  const filter=query?matchingProducts(model,query):null;
+  const iterator=visibleRows(model,expanded,filter),rows=[];
+  while(rows.length<limit){
+    const next=iterator.next();
+    if(next.done)return {rows,more:false};
+    rows.push(next.value);
+  }
+  return {rows,more:!iterator.next().done};
 }

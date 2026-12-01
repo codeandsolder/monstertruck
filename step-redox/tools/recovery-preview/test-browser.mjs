@@ -175,6 +175,11 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     const products=Array.from({length:51},(_,i)=>({key:String(i),name:i===50?"leaf":"part",identifier:"",representation:"",bodies:i===50?["body"]:[],usages:i===50?[]:[{key:"a"+i,child:String(i+1),name:""},{key:"b"+i,child:String(i+1),name:""}]}));
     const huge=assemblyRows(indexAssembly([{products,roots:["0"],notes:[]}]),new Set(),"leaf",800);
     check(huge.rows.length===800&&huge.more,"Repeated DAG search failed to honor row limit");
+    let visited=0;
+    const wide={key:"wide",bodies:[],usages:{*[Symbol.iterator](){for(let i=0;i<1000000;i++){visited++;yield {key:String(i),child:"child",name:""};}}}};
+    const wideModel=indexAssembly([{products:[wide,{key:"child",bodies:[],usages:[]}],roots:["wide"],notes:[]}]);
+    const limited=assemblyRows(wideModel,new Set(["wide"]),"",800);
+    check(limited.rows.length===800&&limited.more&&visited===800,"Wide assembly eagerly traversed siblings");
     // On both phone orientations, the document controls must remain reachable.
     for (const [width,height] of [[390,844],[844,390],[320,568]]) {
         iframe.style.width=width+"px";iframe.style.height=height+"px";
