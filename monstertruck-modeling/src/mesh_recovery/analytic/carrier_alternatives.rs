@@ -115,7 +115,7 @@ impl CarrierAlternatives {
                 Err(
                     AnalyticRecoveryError::Boundary(_)
                     | AnalyticRecoveryError::Native(_)
-                    | AnalyticRecoveryError::SourceChordBudget(_),
+                    | AnalyticRecoveryError::SourceSampling(_),
                 ) => {
                     rejected.insert(variant.id);
                     continue;

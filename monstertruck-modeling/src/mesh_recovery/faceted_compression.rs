@@ -2,8 +2,9 @@
 //!
 //! Replace disjoint complete interior vertex stars by a triangulation of
 //! their unchanged boundary. A common oriented coordinate projection proves
-//! both domains have winding one; a height interval bounds their two-sided
-//! distance. Curved faces and non-triangular faces are never rewritten.
+//! both domains have winding one; an interval proof over their common
+//! triangulation overlay bounds the two-sided distance. Curved faces and
+//! non-triangular faces are never rewritten.
 
 use super::{edge_key, interval::Interval};
 use crate::{
@@ -14,6 +15,8 @@ use monstertruck_planar::domain as planar;
 use monstertruck_topology::shell::ShellCondition;
 use rustc_hash::FxHashMap;
 use std::ops::Range;
+
+mod overlay;
 
 /// Explicit additional approximation allowance, in model units.
 #[derive(Clone, Copy, Debug)]
@@ -160,15 +163,11 @@ impl Star {
         let ring = (0..self.boundary.len()).collect::<Vec<_>>();
         let mut best = None::<(Vec<[usize; 3]>, f64)>;
         for axis in 0..3 {
-            for reverse in [false, true] {
-                let Some((triangles, bound)) =
-                    self.project(shell, &points, &ring, axis, reverse, limit)
-                else {
-                    continue;
-                };
-                if best.as_ref().is_none_or(|(_, previous)| bound < *previous) {
-                    best = Some((triangles, bound));
-                }
+            let Some((triangles, bound)) = self.project(shell, &points, &ring, axis, limit) else {
+                continue;
+            };
+            if best.as_ref().is_none_or(|(_, previous)| bound < *previous) {
+                best = Some((triangles, bound));
             }
         }
         let (triangles, bound) = best?;
@@ -186,18 +185,21 @@ impl Star {
         points: &[Point3],
         ring: &[usize],
         axis: usize,
-        reverse: bool,
         limit: f64,
     ) -> Option<(Vec<[usize; 3]>, f64)> {
-        let projected = points
+        let mut projected = points
             .iter()
             .map(|&p| {
                 let p = coordinates(p);
-                let pair = [p[(axis + 1) % 3], p[(axis + 2) % 3]];
-                if reverse { [pair[1], pair[0]] } else { pair }
+                [p[(axis + 1) % 3], p[(axis + 2) % 3]]
             })
             .collect::<Vec<_>>();
         let center = ring.len();
+        if planar::turn(projected[center], projected[0], projected[1]) < 0.0 {
+            for point in &mut projected {
+                point.swap(0, 1);
+            }
+        }
         if planar::orientation(&projected, ring) != Some(true)
             || !planar::edges(ring).all(|(a, b)| {
                 let turn = planar::turn(projected[center], projected[a], projected[b]);
@@ -209,6 +211,45 @@ impl Star {
         // Every old triangle projects positively; the shared internal
         // spokes cancel. A simple positive boundary therefore proves
         // multiplicity one throughout the interior of the projected disk.
+        let heights = points
+            .iter()
+            .map(|&p| coordinates(p)[axis])
+            .collect::<Vec<_>>();
+        let direct = planar::triangulate(&projected, &[ring.to_vec()]).and_then(|triangles| {
+            if triangles.len() + 2 != self.faces.len() {
+                return None;
+            }
+            let error = overlay::height_error(&projected, &heights, &triangles)
+                .or_else(|| self.reference_width(points, axis))?;
+            (error <= limit).then_some((triangles, error))
+        });
+        let (triangles, graph_error) =
+            direct.or_else(|| overlay::bounded_triangulation(&projected, &heights, limit))?;
+        let input_error = self.faces.iter().try_fold(0.0_f64, |max, &id| {
+            let Surface::Plane(plane) = shell[id].oriented_surface() else {
+                return None;
+            };
+            let vertices = shell[id]
+                .vertex_iter()
+                .map(|v| v.point())
+                .collect::<Vec<_>>();
+            let points: [Point3; 3] = vertices.try_into().ok()?;
+            Some(max.max(carrier_height_error(plane, points, axis)?))
+        })?;
+        let output_error = triangles.iter().try_fold(0.0_f64, |max, tri| {
+            let [a, b, c] = tri.map(|id| points[id]);
+            Some(max.max(carrier_height_error(Plane::new(a, b, c), [a, b, c], axis)?))
+        })?;
+        let bound = Interval::point(graph_error)
+            .add(Interval::point(input_error))
+            .add(Interval::point(output_error))
+            .hi;
+        (bound.is_finite() && bound <= limit).then_some((triangles, bound))
+    }
+
+    // A reference affine residual range is also a valid (coarser) bound
+    // when an overlay intersection cannot be resolved by interval arithmetic.
+    fn reference_width(&self, points: &[Point3], axis: usize) -> Option<f64> {
         let normal = self
             .boundary
             .iter()
@@ -244,33 +285,7 @@ impl Star {
                 })
             })
             .reduce(Interval::union)?;
-        if !heights.finite() || heights.width() > limit {
-            return None;
-        }
-        let triangles = planar::triangulate(&projected, &[ring.to_vec()])?;
-        if triangles.len() + 2 != self.faces.len() {
-            return None;
-        }
-        let input_error = self.faces.iter().try_fold(0.0_f64, |max, &id| {
-            let Surface::Plane(plane) = shell[id].oriented_surface() else {
-                return None;
-            };
-            let vertices = shell[id]
-                .vertex_iter()
-                .map(|v| v.point())
-                .collect::<Vec<_>>();
-            let points: [Point3; 3] = vertices.try_into().ok()?;
-            Some(max.max(carrier_height_error(plane, points, axis)?))
-        })?;
-        let output_error = triangles.iter().try_fold(0.0_f64, |max, tri| {
-            let [a, b, c] = tri.map(|id| points[id]);
-            Some(max.max(carrier_height_error(Plane::new(a, b, c), [a, b, c], axis)?))
-        })?;
-        let bound = Interval::point(heights.width())
-            .add(Interval::point(input_error))
-            .add(Interval::point(output_error))
-            .hi;
-        (bound.is_finite() && bound <= limit).then_some((triangles, bound))
+        heights.finite().then_some(heights.width())
     }
 
     fn assemble(&self, triangles: &[[usize; 3]]) -> Option<Vec<Face>> {
@@ -534,6 +549,42 @@ mod tests {
             assert_eq!(result.shell.len(), 3);
             assert_eq!(boundary_uses(&result.shell), boundary_uses(&shell));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn saddle_compression_uses_local_overlay_instead_of_global_height_range()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ring = [
+            Point3::new(-1., -1., 0.02),
+            Point3::new(1., -1., -0.02),
+            Point3::new(1., 1., 0.02),
+            Point3::new(-1., 1., -0.02),
+        ];
+        let input = patch(&ring, Point3::new(0.5, 0., 0.009), false)?;
+        let center = input
+            .iter()
+            .flat_map(Face::vertex_iter)
+            .find(|v| v.point() == Point3::new(0.5, 0., 0.009))
+            .ok_or("center")?;
+        let ids = (0..input.len()).collect::<Vec<_>>();
+        let star = Star::new(&input, &ids, &center).ok_or("triangle star")?;
+        assert!(
+            star.reference_width(&star.points(), 2)
+                .ok_or("reference bound")?
+                > 0.03
+        );
+        let result = compress_faceted_shell(
+            &input,
+            FacetedCompressionOptions {
+                max_additional_deviation: 0.02,
+            },
+        )
+        .ok_or("overlay compression")?;
+        assert_eq!(result.removed_vertices, 1);
+        assert_eq!(result.shell.len(), 2);
+        assert!(result.deviation_upper_bound < 0.02);
+        assert_eq!(boundary_uses(&result.shell), boundary_uses(&input));
         Ok(())
     }
 

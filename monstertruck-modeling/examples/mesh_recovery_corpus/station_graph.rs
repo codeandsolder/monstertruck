@@ -1,6 +1,7 @@
 //! Measure direct projected-station recovery independently of strip unions.
 
 use super::{PartitionCarriers, partition_contact_metrics};
+use monstertruck_modeling::mesh_recovery::MeshCarrierEvidence;
 
 use monstertruck_modeling::mesh_recovery::{
     AnalyticRecoveryOptions, CurvatureGrowthHypothesis, CurvatureTrack, MeshEvidence,
