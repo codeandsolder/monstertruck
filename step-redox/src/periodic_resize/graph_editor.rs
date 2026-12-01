@@ -62,10 +62,6 @@ impl<'a> GraphEditor<'a> {
         }
     }
 
-    pub(super) fn entity(&self, id: u64) -> Option<&EntityInstance> {
-        self.index.get(&id).map(|&idx| &self.entities[idx])
-    }
-
     pub(super) fn simple_record(&self, id: u64) -> Option<&Record> {
         let idx = *self.index.get(&id)?;
         simple_record(&self.entities[idx])
