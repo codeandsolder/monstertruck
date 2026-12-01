@@ -297,6 +297,7 @@ pub(crate) fn detect_solid_surface_signatures_with_index(
         entities,
         index,
         &SourceLengthUnits::new(entities, index),
+        &brep::manifold_solid_ids(entities),
     )
 }
 
@@ -304,14 +305,10 @@ pub(crate) fn detect_solid_surface_signatures_with_units(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
     units: &SourceLengthUnits,
+    solid_ids: &[u64],
 ) -> Vec<SolidSurfaceSignature> {
     let mut out = Vec::new();
-    for solid in crate::reduced_brep::physical_step_solids(
-        entities,
-        index,
-        units,
-        &brep::manifold_solid_ids(entities),
-    ) {
+    for solid in crate::reduced_brep::physical_step_solids(entities, index, units, solid_ids) {
         let mut support_counts = BTreeMap::new();
         let mut signatures = Vec::new();
         let mut edge_faces = HashMap::<u64, Vec<usize>>::new();

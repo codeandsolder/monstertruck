@@ -20,9 +20,11 @@ use monstertruck_modeling::{
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
 use step_redox::{
+    SourceEntity,
     cad_ir::{CadNode, NodeId, Primitive},
     cad_kernel::{CadKernel, monstertruck::MonstertruckKernel},
     complete_ir::{CompleteIr, recover_complete_ir_with_kernel_document},
+    kernel_source_load::SourceScope,
 };
 use web_time::Instant;
 
@@ -288,7 +290,7 @@ pub struct PreviewSession {
     document: ResolvedStepDocument,
     summary: DocumentSummary,
     source: Option<SourceTessellation>,
-    native: Option<CompleteIr>,
+    native: Option<(SourceEntity, CompleteIr)>,
 }
 
 impl PreviewSession {
@@ -573,13 +575,26 @@ impl PreviewSession {
         let start = Instant::now();
         let source = self.source.as_ref().context("select a body first")?;
         let kernel = MonstertruckKernel::project_standard();
-        if self.native.is_none() {
-            self.native = Some(recover_complete_ir_with_kernel_document(
+        let data = &self.document.exchange().data[source.section];
+        let index = build_index(&data.entities);
+        let source_entity = StepSection::new(source.section, &data.entities, &index)
+            .entity(source.id)
+            .context("missing selected solid")?
+            .source();
+        if self
+            .native
+            .as_ref()
+            .is_none_or(|(cached, _)| *cached != source_entity)
+        {
+            let targets = BTreeSet::from([source_entity]);
+            let report = recover_complete_ir_with_kernel_document(
                 &self.document,
                 &kernel,
-            )?);
+                SourceScope::Solids(&targets),
+            )?;
+            self.native = Some((source_entity, report));
         }
-        let report = self.native.as_ref().context("missing native report")?;
+        let (_, report) = self.native.as_ref().context("missing native report")?;
         let mut stage = Stage::new(key(source.section, source.id), source.frame);
         let Some(selected) = report.selected_fragments().find(|f| {
             f.source_solid.data_section == source.section && f.source_solid.id == source.id

@@ -119,6 +119,7 @@ impl AnalysisSession {
                             entities,
                             index,
                             cache.units(entities),
+                            &crate::brep::manifold_solid_ids(entities),
                         ),
                     );
                     section_ranges.push(start..signatures.len());
