@@ -105,7 +105,8 @@ enum Branch {
     Joins(Vec<[usize; 2]>),
 }
 
-struct Search<'a> {
+struct Search<'a, F> {
+    accept: F,
     constraints: &'a [Constraint],
     classes: &'a [usize],
     unique_classes: BTreeSet<usize>,
@@ -114,7 +115,7 @@ struct Search<'a> {
     remaining: usize,
 }
 
-impl Search<'_> {
+impl<F: FnMut(&[usize], &mut usize) -> Option<bool>> Search<'_, F> {
     fn branch(&mut self, state: &State) -> Option<Branch> {
         let mut best = None::<Vec<[usize; 2]>>;
         for constraint in self.constraints {
@@ -166,6 +167,9 @@ impl Search<'_> {
                 Some(())
             }
             Branch::Complete => {
+                if !(self.accept)(&state.roots, &mut self.remaining)? {
+                    return Some(());
+                }
                 // A completely duplicated shell has no independent source
                 // witness for its body multiplicity. Distinct noninterchangeable
                 // fragments must anchor every resulting shell.
@@ -198,6 +202,7 @@ pub(super) fn solve(
     classes: &[usize],
     graph: &ClassGraph,
     joins: &[[usize; 2]],
+    accept: impl FnMut(&[usize], &mut usize) -> Option<bool>,
 ) -> Option<Solution> {
     let mut state = State::new(classes.len(), constraints, graph)?;
     for &[a, b] in joins {
@@ -211,6 +216,7 @@ pub(super) fn solve(
     }
     let unique_classes = graph.anchors().map(|id| graph.labels[id]).collect();
     let mut search = Search {
+        accept,
         constraints,
         classes,
         unique_classes,
@@ -231,7 +237,7 @@ mod tests {
 
     fn solve(constraints: &[Constraint], classes: &[usize]) -> Option<Solution> {
         let graph = ClassGraph::new(constraints, classes, &[])?;
-        super::solve(constraints, classes, &graph, &[])
+        super::solve(constraints, classes, &graph, &[], |_, _| Some(true))
     }
 
     #[test]
