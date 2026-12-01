@@ -3,15 +3,15 @@
 //! weight rational Bernstein control nets, ordered spans, and actual trims.
 
 use super::{
-    BSplineSupport, BoundaryProofContext, CurveSupport, DIRECTION_Q, EdgeGeometry,
-    OrientedSupportKey, POINT_Q_MM, PointKey, SupportLocusKey, bounded, dequantize_scalar,
-    dequantize_vector, point_key,
+    BSplineSupport, BoundaryProofContext, CurveSupport, EdgeGeometry, OrientedSupportKey,
+    POINT_Q_MM, PointKey, SupportLocusKey, bounded, dequantize_vector, point_key,
 };
 use crate::{
     brep,
     math3::{distance, dot, mul, normalize, sub},
 };
 use monstertruck_geometry::{
+    analytic_curve_incidence::certify_nurbs_curve_on_support,
     analytic_line_segment::coarse_nurbs_segment_locus_bound,
     prelude::{Point3, Vector4},
     proof_bezier_spans,
@@ -1057,6 +1057,21 @@ pub(super) fn certified_edge(
         return None;
     }
     let (key, actual) = curve_matches_edge(spline, edge, tolerance_mm)?;
+    // The source edge must lie on both incident carriers. Reserve the
+    // measured analytic incidence error before associating a strip cap:
+    // the canonical cap's displacement and the source curve's analytic
+    // residual compose, rather than receiving separate full allowances.
+    let mut analytic_fit = 0.0_f64;
+    for locus in loci {
+        if matches!(locus, SupportLocusKey::SplineStrip { .. }) {
+            continue;
+        }
+        let support = bounded::analytic_support(locus)?;
+        let fit = certify_nurbs_curve_on_support(&spline.rational_curve()?, support, tolerance_mm)
+            .deviation_mm()?;
+        analytic_fit = analytic_fit.max(fit);
+    }
+    let remaining = tolerance_mm - analytic_fit;
     let mut selected: Option<ProfilePiece> = None;
     for locus in loci {
         match locus {
@@ -1065,7 +1080,7 @@ pub(super) fn certified_edge(
                     .profiles
                     .iter()
                     .filter_map(|parent| {
-                        let restriction = profile_piece(parent, &key, actual, tolerance_mm)?;
+                        let restriction = profile_piece(parent, &key, actual, remaining)?;
                         Some(ProfilePiece {
                             profile: Box::new(parent.clone()),
                             interval: restriction.interval,
@@ -1098,27 +1113,76 @@ pub(super) fn certified_edge(
                 }
                 selected = Some(piece);
             }
-            SupportLocusKey::Plane { normal, offset_mm } => {
-                let normal = dequantize_vector(*normal, DIRECTION_Q)?;
-                let offset = dequantize_scalar(*offset_mm)?;
-                if spline
-                    .control_points_mm
-                    .iter()
-                    .any(|&p| (dot(p, normal) - offset).abs() > tolerance_mm)
-                {
-                    return None;
-                }
-            }
-            _ => return None,
+            _ => {}
         }
     }
-    selected
+    let mut piece = selected?;
+    piece.fit_mm += analytic_fit;
+    (piece.fit_mm <= tolerance_mm).then_some(piece)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use anyhow::{Context, Result};
+
+    #[test]
+    fn strip_cap_requires_full_domain_incidence_on_neighboring_analytic_carrier() -> Result<()> {
+        use super::super::{DIRECTION_Q, SCALAR_Q_MM, quantize, vector_key};
+
+        let cap = BSplineSupport {
+            degree: 2,
+            control_points_mm: vec![[1., 0., 0.], [1., 1., 0.2], [0., 1., 0.]],
+            knots: vec![0., 0., 0., 1., 1., 1.],
+            weights: Some(vec![1., std::f64::consts::FRAC_1_SQRT_2, 1.]),
+        };
+        let mut high = cap.clone();
+        for point in &mut high.control_points_mm {
+            point[2] += 1.;
+        }
+        let cylinder = |radius| -> Option<SupportLocusKey> {
+            Some(SupportLocusKey::Cylinder {
+                axis: vector_key([0., 0., 1.], DIRECTION_Q)?,
+                closest_mm: point_key([0.; 3])?,
+                radius_mm: quantize(radius, SCALAR_Q_MM)?,
+            })
+        };
+        let edge_on = |spline: &BSplineSupport| -> Option<EdgeGeometry> {
+            Some(EdgeGeometry {
+                start: point_key(*spline.control_points_mm.first()?)?,
+                end: point_key(*spline.control_points_mm.last()?)?,
+                start_vertex: 1,
+                end_vertex: 2,
+                parameter_forward: true,
+                curve_id: 3,
+                support: CurveSupport::BSpline(spline.clone()),
+            })
+        };
+        let certify = |low: &BSplineSupport, upper: &BSplineSupport, radius, tolerance| {
+            let strip = SplineStripKey {
+                profiles: [curve_evidence(low)?.key, curve_evidence(upper)?.key],
+                opposed_profile_directions: false,
+            };
+            let edge = edge_on(low)?;
+            certified_edge(
+                &edge,
+                low,
+                &[
+                    SupportLocusKey::SplineStrip {
+                        strip: Box::new(strip),
+                    },
+                    cylinder(radius)?,
+                ],
+                tolerance,
+            )
+        };
+        assert!(certify(&cap, &high, 1., 1e-5).is_some());
+        assert!(certify(&cap, &high, 1.1, 1e-5).is_none());
+        let mut displaced = cap;
+        displaced.control_points_mm[1][0] += 0.1;
+        assert!(certify(&displaced, &high, 1., 1e-5).is_none());
+        Ok(())
+    }
 
     #[test]
     fn original_relief_box_has_certified_spline_strips() -> Result<()> {

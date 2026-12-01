@@ -5,7 +5,7 @@ use super::{
     BSplineSupport, BoundaryChainKey, BoundaryProofContext, CellKind, CircleLocusKey, CurveSupport,
     DIRECTION_Q, EdgeGeometry, OrientedSupportKey, POINT_Q_MM, PointKey, SupportLocusKey, brep,
     bspline_line_support, canonical_boundary_direction, circle_lies_on_support,
-    circle_section_of_plane_and_support, dequantize_scalar, dequantize_vector,
+    circle_section_of_plane_and_support, dequantize_cone, dequantize_scalar, dequantize_vector,
     line_lies_on_support, line_segment_lies_on_cone, support_locus_key, support_pair_can_intersect,
 };
 use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
@@ -34,8 +34,42 @@ const fn point(p: [f64; 3]) -> Point3 { Point3::new(p[0], p[1], p[2]) }
 const fn vector(v: [f64; 3]) -> Vector3 { Vector3::new(v[0], v[1], v[2]) }
 fn decode(p: PointKey) -> Option<[f64; 3]> { dequantize_vector(p, POINT_Q_MM) }
 
-fn sphere_or_torus(support: &SupportLocusKey) -> Option<AnalyticSupport> {
+/// Decode the canonical support used by the boundary graph into the
+/// shared whole-domain analytic incidence representation.
+pub(super) fn analytic_support(support: &SupportLocusKey) -> Option<AnalyticSupport> {
     match support {
+        SupportLocusKey::Plane { normal, offset_mm } => {
+            let raw = dequantize_vector(*normal, DIRECTION_Q)?;
+            let length = norm(raw);
+            let normal = normalize(raw, 0.)?;
+            Some(AnalyticSupport::Plane {
+                origin: point(mul(normal, dequantize_scalar(*offset_mm)? / length)),
+                normal: vector(normal),
+            })
+        }
+        SupportLocusKey::Cylinder {
+            axis,
+            closest_mm,
+            radius_mm,
+        } => Some(AnalyticSupport::Cylinder {
+            origin: point(decode(*closest_mm)?),
+            axis: vector(normalize(dequantize_vector(*axis, DIRECTION_Q)?, 0.)?),
+            radius: dequantize_scalar(*radius_mm)?,
+        }),
+        SupportLocusKey::Cone {
+            apex_mm,
+            axis,
+            slope,
+            positive_nappe,
+        } => {
+            let (apex, axis, slope) = dequantize_cone(*apex_mm, *axis, *slope)?;
+            Some(AnalyticSupport::Cone {
+                apex: point(apex),
+                axis: vector(normalize(axis, 0.)?),
+                slope,
+                positive_nappe: *positive_nappe,
+            })
+        }
         SupportLocusKey::Sphere {
             center_mm,
             radius_mm,
@@ -195,7 +229,7 @@ pub(super) fn circle_on_curved_support(
             }) {
                 return true;
             }
-            sphere_or_torus(support)
+            analytic_support(support)
                 .zip(full_circle(circle))
                 .is_some_and(|(support, curve)| {
                     certify_nurbs_curve_on_support(&curve, support, tolerance_mm).is_proven()
