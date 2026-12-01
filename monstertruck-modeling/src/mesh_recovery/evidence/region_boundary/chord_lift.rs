@@ -720,15 +720,15 @@ mod tests {
             Point3::new(0.5 + angle.cos(), 0.0, -angle.sin()),
         ];
         assert!(
-            spindle
-                .lift_source_chord(
-                    endpoints,
-                    SurfaceRegionBudget {
-                        vertex: 1.0e-8,
-                        chord: 3.0
-                    }
-                )
-                .is_none()
+            lift_source_chord(
+                spindle,
+                endpoints,
+                SurfaceRegionBudget {
+                    vertex: 1.0e-8,
+                    chord: 3.0
+                }
+            )
+            .is_none()
         );
     }
 }
