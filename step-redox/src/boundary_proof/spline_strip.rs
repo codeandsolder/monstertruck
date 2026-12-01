@@ -763,6 +763,7 @@ fn full_trim(
     Some(fit_mm)
 }
 
+#[derive(Clone)]
 struct StripRows {
     profiles: [BSplineSupport; 2],
     swapped: bool,
@@ -821,23 +822,27 @@ impl StripRows {
 
 /// Keep virtual native sweep rows separate from authored B-spline rows:
 /// source recharting and cap repair must not mistake them for STEP poles.
-fn face_strip_candidates(
+fn certified_face_strip_rows(
     surface_id: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
     cells: &BoundaryProofContext,
     loops: &[brep::FaceLoop],
-) -> Option<Vec<StripRows>> {
+    forward: bool,
+) -> Option<(StripRows, f64)> {
     if let Some((profiles, swapped)) =
         crate::surface_recovery::boundary_strip_profiles(surface_id, entities, index, cells.space())
     {
-        return Some(vec![StripRows {
+        let candidate = StripRows {
             profiles,
             swapped,
             native: false,
             carrier_fit_mm: 0.,
             corners: None,
-        }]);
+        };
+        let (_, fit) =
+            certified_strip_rows(std::slice::from_ref(&candidate), forward, loops, cells)?;
+        return Some((candidate, fit));
     }
     let brep::SurfaceSupport::LinearExtrusion(surface) = brep::surface_support(
         surface_id,
@@ -848,12 +853,7 @@ fn face_strip_candidates(
     ) else {
         return None;
     };
-    Some(
-        native::strip_candidates(&surface, loops, cells.tolerance_mm())?
-            .into_iter()
-            .map(StripRows::native)
-            .collect(),
-    )
+    certified_native_rows(&surface, loops, forward, cells)
 }
 
 fn canonical_strip(
@@ -943,6 +943,33 @@ fn certified_strip_rows<'a>(
     best
 }
 
+fn certified_native_rows(
+    surface: &brep::LinearExtrusionSupport,
+    loops: &[brep::FaceLoop],
+    forward: bool,
+    cells: &BoundaryProofContext,
+) -> Option<(StripRows, f64)> {
+    let candidates = native::NativeCandidates::new(surface, loops, cells.tolerance_mm())?;
+    // Most authored faces need only the cheap analytic cap chart. Only
+    // unresolved faces pay for adaptive independent-height construction.
+    let rows = candidates
+        .basic()
+        .map(StripRows::native)
+        .collect::<Vec<_>>();
+    if let Some((selected, fit)) = certified_strip_rows(&rows, forward, loops, cells) {
+        return Some((selected.clone(), fit));
+    }
+    for candidate in candidates.lifted() {
+        let row = StripRows::native(candidate);
+        if let Some((_, fit)) =
+            certified_strip_rows(std::slice::from_ref(&row), forward, loops, cells)
+        {
+            return Some((row, fit));
+        }
+    }
+    None
+}
+
 /// Reuse the complete native face proof for primitive recognition, without
 /// resolving an AST carrier or rebuilding an independent trim approximation.
 pub fn certified_native_sweep_face(
@@ -951,12 +978,8 @@ pub fn certified_native_sweep_face(
     forward: bool,
     tolerance_mm: f64,
 ) -> Option<f64> {
-    let candidates = native::strip_candidates(surface, loops, tolerance_mm)?
-        .into_iter()
-        .map(StripRows::native)
-        .collect::<Vec<_>>();
     let cells = BoundaryProofContext::new(tolerance_mm, StepModelSpace::AUTHORED);
-    certified_strip_rows(&candidates, forward, loops, &cells).map(|(_, fit)| fit)
+    certified_native_rows(surface, loops, forward, &cells).map(|(_, fit)| fit)
 }
 
 pub(super) fn oriented_key(
@@ -968,8 +991,8 @@ pub(super) fn oriented_key(
     cells: &mut BoundaryProofContext,
 ) -> Option<OrientedSupportKey> {
     let loops = brep::face_loops(face_id, entities, index, cells.space())?;
-    let candidates = face_strip_candidates(surface_id, entities, index, cells, &loops)?;
-    let (selected, fit_mm) = certified_strip_rows(&candidates, forward, &loops, cells)?;
+    let (selected, fit_mm) =
+        certified_face_strip_rows(surface_id, entities, index, cells, &loops, forward)?;
     let (profiles, outward_positive) = canonical_strip(
         &selected.profiles,
         selected.swapped,
@@ -1003,12 +1026,9 @@ pub(super) fn reversed_face_sense_is_proven(
     let Some(loops) = brep::face_loops(face_id, entities, index, space) else {
         return false;
     };
-    let Some(candidates) = face_strip_candidates(surface_id, entities, index, &cells, &loops)
-    else {
-        return false;
-    };
-    certified_strip_rows(&candidates, forward, &loops, &cells).is_none()
-        && certified_strip_rows(&candidates, !forward, &loops, &cells).is_some()
+    certified_face_strip_rows(surface_id, entities, index, &cells, &loops, forward).is_none()
+        && certified_face_strip_rows(surface_id, entities, index, &cells, &loops, !forward)
+            .is_some()
 }
 
 pub(super) fn line_on_strip(
@@ -1319,11 +1339,7 @@ mod tests {
         forward: bool,
         cells: &mut BoundaryProofContext,
     ) -> Option<(SplineStripKey, bool)> {
-        let candidates = native::strip_candidates(surface, loops, cells.tolerance_mm())?
-            .into_iter()
-            .map(StripRows::native)
-            .collect::<Vec<_>>();
-        let (selected, _) = certified_strip_rows(&candidates, forward, loops, cells)?;
+        let (selected, _) = certified_native_rows(surface, loops, forward, cells)?;
         canonical_strip(
             &selected.profiles,
             selected.swapped,
@@ -1504,6 +1520,47 @@ mod tests {
     }
 
     #[test]
+    fn native_sweep_lifts_independent_nonplanar_cap_heights() -> Result<()> {
+        let generating = BSplineSupport {
+            degree: 2,
+            control_points_mm: vec![[0., 0., 0.], [1., 1., 0.], [2., 0., 0.]],
+            knots: vec![0., 0., 0., 1., 1., 1.],
+            weights: None,
+        };
+        let cap = |heights: [f64; 4]| BSplineSupport {
+            degree: 3,
+            control_points_mm: vec![
+                [0., 0., heights[0]],
+                [2. / 3., 2. / 3., heights[1]],
+                [4. / 3., 2. / 3., heights[2]],
+                [2., 0., heights[3]],
+            ],
+            knots: vec![0., 0., 0., 0., 1., 1., 1., 1.],
+            weights: None,
+        };
+        let low = cap([0., 0.4, -0.3, 0.]);
+        let high = cap([0.2, 0.6, -0.1, 0.2]);
+        let boundary = strip_loop(&low, high)?;
+        let native = brep::LinearExtrusionSupport {
+            profile: CurveSupport::BSpline(generating),
+            vector_mm: [0., 0., 1.],
+            swept_curve_id: 1,
+        };
+        let tolerance = 0.001;
+        let cells = BoundaryProofContext::new(tolerance, StepModelSpace::AUTHORED);
+        let loops = [boundary];
+        let proposals = native::NativeCandidates::new(&native, &loops, tolerance)
+            .context("carrier proposals")?;
+        let basic = proposals.basic().map(StripRows::native).collect::<Vec<_>>();
+        assert!(certified_strip_rows(&basic, true, &loops, &cells).is_none());
+        let (selected, fit) = certified_native_rows(&native, &loops, true, &cells)
+            .context("nonplanar independent cap lift")?;
+        assert!(fit <= tolerance);
+        assert!(selected.profiles[0].control_points_mm.len() > 3);
+        Ok(())
+    }
+
+    #[test]
     fn split_ring_native_sweep_carriers_recover_planar_geometry() -> Result<()> {
         use monstertruck_io::step::load::units::SourceLengthUnits;
         let input =
@@ -1557,9 +1614,10 @@ mod tests {
         );
         assert_eq!(authored, 73);
         assert_eq!(straight_boundary, 17);
-        assert!(
-            plane >= 44 && supported >= 68,
-            "previously certified native geometry regressed"
+        assert_eq!(plane, 44);
+        assert_eq!(
+            supported, authored,
+            "previously certified native geometry regressed: {unresolved:?}"
         );
         Ok(())
     }

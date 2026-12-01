@@ -15,7 +15,7 @@ const MAX_PARAMETER_DEPTH: usize = 48;
 pub(in crate::boundary_proof::spline_strip) struct Position {
     pub(in crate::boundary_proof::spline_strip) span: usize,
     pub(in crate::boundary_proof::spline_strip) fraction: f64,
-    residual_mm: f64,
+    pub(in crate::boundary_proof::spline_strip) residual_mm: f64,
 }
 
 impl Position {
@@ -33,6 +33,22 @@ impl Position {
                 residual_mm,
             }
         }
+    }
+
+    pub(in crate::boundary_proof::spline_strip) const fn first() -> Self {
+        Self {
+            span: 0,
+            fraction: 0.,
+            residual_mm: 0.,
+        }
+    }
+
+    pub(in crate::boundary_proof::spline_strip) fn last(count: usize) -> Option<Self> {
+        Some(Self {
+            span: count.checked_sub(1)?,
+            fraction: 1.,
+            residual_mm: 0.,
+        })
     }
 
     pub(in crate::boundary_proof::spline_strip) fn cmp(self, other: Self) -> std::cmp::Ordering {
@@ -145,4 +161,34 @@ pub(in crate::boundary_proof::spline_strip) fn parameter_positions(
         positions.retain(|p| p.residual_mm <= POINT_Q_MM / 4.);
     }
     (!positions.is_empty()).then_some(search.positions)
+}
+
+pub(in crate::boundary_proof::spline_strip) fn restriction_controls(
+    spans: &[Vec<Vector4>],
+    first: Position,
+    last: Position,
+) -> Option<Vec<Vec<Vector4>>> {
+    if !first.cmp(last).is_lt() {
+        return None;
+    }
+    let pieces = spans
+        .get(first.span..=last.span)?
+        .iter()
+        .enumerate()
+        .filter_map(|(i, span)| {
+            let index = first.span + i;
+            let lo = if index == first.span {
+                first.fraction
+            } else {
+                0.
+            };
+            let hi = if index == last.span {
+                last.fraction
+            } else {
+                1.
+            };
+            (lo < hi).then(|| restrict_span(span, lo, hi))
+        })
+        .collect::<Vec<_>>();
+    (!pieces.is_empty()).then_some(pieces)
 }

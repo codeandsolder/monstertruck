@@ -445,6 +445,7 @@ fn ordered_graph_restriction(
         parent_error,
         piece.extraction_mm,
         tolerance,
+        None,
     )?;
     Some(ProfileRestriction {
         interval: [
