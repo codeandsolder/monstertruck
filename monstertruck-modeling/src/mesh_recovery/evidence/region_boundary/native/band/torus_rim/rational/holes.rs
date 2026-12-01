@@ -7,7 +7,11 @@ fn signed_area(pieces: &[super::Piece], origin: f64) -> Interval {
     // parameter is normalized to [0,1], so its rate bounds integrate
     // directly. The translation by origin improves cancellation.
     pieces.iter().fold(Interval::point(0.0), |sum, p| {
-        sum.add(p.bounds[0].sub(Interval::point(origin)).mul(p.rates[1]))
+        sum.add_outward(
+            p.bounds[0]
+                .sub_outward(Interval::point(origin))
+                .mul_outward(p.rates[1]),
+        )
     })
 }
 
