@@ -453,6 +453,7 @@ pub(super) fn reduce<const N: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PlanarPrepass;
     use crate::backend::{SimplifyOptions, SimplifySettings, Workspace};
 
     const FAN: [u32; 12] = [0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4];
@@ -467,7 +468,13 @@ mod tests {
     #[test]
     fn affine_tilted_patch_reduces_at_zero_error() -> Result<(), Error> {
         let mesh = CompactMesh::new(&POINTS, &FAN, |p| (*p, [p[0], p[1], p[2] * 2.]))?;
-        let lods = mesh.index_lods(&[1.; 3], None, [], &mut Workspace::default())?;
+        let lods = mesh.index_lods(
+            &[1.; 3],
+            None,
+            PlanarPrepass::Exact,
+            [],
+            &mut Workspace::default(),
+        )?;
         assert_eq!(
             lods.len(),
             1,
@@ -723,11 +730,30 @@ mod tests {
     }
 
     #[test]
+    fn skipping_planar_prepass_leaves_exact_source_stream() -> Result<(), Error> {
+        let mesh = CompactMesh::<0>::new(&POINTS, &FAN, |p| (*p, []))?;
+        let tiers = mesh.index_lods(
+            &[],
+            None,
+            PlanarPrepass::Skip,
+            [],
+            &mut Workspace::default(),
+        )?;
+        assert!(
+            tiers.is_empty(),
+            "no implicit exact-affine tier when prepass is disabled"
+        );
+        assert_eq!(mesh.indices().len(), FAN.len(), "source remains unchanged");
+        Ok(())
+    }
+
+    #[test]
     fn numeric_simplification_can_follow_certified_reduction() -> Result<(), Error> {
         let mesh = CompactMesh::<0>::new(&POINTS, &FAN, |p| (*p, []))?;
         let lods = mesh.index_lods(
             &[],
             None,
+            PlanarPrepass::Exact,
             [SimplifySettings {
                 target_index_count: 3,
                 target_error: 0.01,

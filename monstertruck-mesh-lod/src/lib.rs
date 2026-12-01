@@ -307,6 +307,7 @@ impl<const N: usize> CompactMesh<N> {
     /// Relative backend errors are converted to source coordinate units.
     /// Returned levels strictly decrease in index count and their error is
     /// monotonically nondecreasing. Flags, if present, use compact order.
+    /// The caller explicitly selects whether to attempt a zero-error tier.
     ///
     /// # Errors
     /// Reports invalid settings, flags, attributes or numerical results.
@@ -314,13 +315,19 @@ impl<const N: usize> CompactMesh<N> {
         &self,
         weights: &[f32],
         flags: Option<&[VertexFlags]>,
+        planar: PlanarPrepass,
         settings: impl IntoIterator<Item = SimplifySettings>,
         workspace: &mut Workspace,
     ) -> Result<Vec<IndexLod>, Error> {
         if weights.len() != N || flags.is_some_and(|flags| flags.len() != self.source.len()) {
             return Err(Error::InvalidLayout);
         }
-        let (reduced, _) = planar::reduce(self, flags, PlanarBudget::EXACT)?;
+        let reduced = match planar {
+            PlanarPrepass::Skip => std::borrow::Cow::Borrowed(self.indices.as_slice()),
+            PlanarPrepass::Exact => {
+                std::borrow::Cow::Owned(planar::reduce(self, flags, PlanarBudget::EXACT)?.0)
+            }
+        };
         let mut levels: Vec<IndexLod> = Vec::new();
         if reduced.len() < self.indices.len() {
             levels.push(IndexLod {
@@ -393,6 +400,15 @@ impl<const N: usize> CompactMesh<N> {
         }
         Ok(levels)
     }
+}
+
+/// Explicit policy for the optional zero-error planar LOD tier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanarPrepass {
+    /// Bake numeric LODs directly from the source stream.
+    Skip,
+    /// Attempt certified exact-affine retriangulation first.
+    Exact,
 }
 
 /// One index-only level of detail referring to the original source vertices.
@@ -660,7 +676,13 @@ mod tests {
             target_error: 0.05,
             options: SimplifyOptions::EMPTY,
         });
-        let levels = mesh.index_lods(&[], None, settings, &mut Workspace::default())?;
+        let levels = mesh.index_lods(
+            &[],
+            None,
+            PlanarPrepass::Exact,
+            settings,
+            &mut Workspace::default(),
+        )?;
         assert!(!levels.is_empty(), "planar geometry must simplify");
         let mut previous = (indices.len(), 0.0);
         for level in levels {
