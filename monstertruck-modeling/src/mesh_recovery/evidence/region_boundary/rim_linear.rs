@@ -9,67 +9,7 @@ use super::{
 use crate::{InnerSpace, Point3, Vector3};
 use std::collections::{BTreeSet, VecDeque};
 
-#[derive(Clone, Copy)]
-struct Profile {
-    origin: Point3,
-    axis: Vector3,
-    radius: f64,
-    slope: f64,
-}
-
-impl Profile {
-    const fn from_carrier(carrier: SurfaceCarrier) -> Option<Self> {
-        let SurfaceCarrier::LinearRevolution {
-            origin,
-            axis,
-            radius_at_origin,
-            slope,
-        } = carrier
-        else {
-            return None;
-        };
-        Some(Self {
-            origin,
-            axis,
-            radius: radius_at_origin,
-            slope,
-        })
-    }
-
-    fn sample(self, point: Point3) -> (f64, Vector3) {
-        let delta = point - self.origin;
-        let z = delta.dot(self.axis);
-        (z, delta - self.axis * z)
-    }
-
-    const fn expected(self, z: f64) -> f64 { self.slope.mul_add(z, self.radius) }
-
-    const fn carrier(self) -> SurfaceCarrier {
-        SurfaceCarrier::LinearRevolution {
-            origin: self.origin,
-            axis: self.axis,
-            radius_at_origin: self.radius,
-            slope: self.slope,
-        }
-    }
-}
-
-fn azimuth_direction(angles: &mut [f64], u: Vector3, v: Vector3) -> Option<Vector3> {
-    angles.sort_unstable_by(f64::total_cmp);
-    angles.first().zip(angles.last()).map(|(&first, &last)| {
-        let mut gap = first + std::f64::consts::TAU - last;
-        let mut start = first;
-        for pair in angles.windows(2) {
-            if pair[1] - pair[0] > gap {
-                gap = pair[1] - pair[0];
-                start = pair[1];
-            }
-        }
-        let midpoint = (std::f64::consts::TAU - gap).mul_add(0.5, start);
-        let (sin, cos) = midpoint.sin_cos();
-        (u * cos + v * sin).normalize()
-    })
-}
+use monstertruck_geometry::meridian_carrier::{LinearMeridian, azimuth_direction};
 
 // A linear radial profile admits a bound on the entire filled facet.
 // For p = sum(w_i p_i) in its convex hull, r(p) = sum(w_i r_i).
@@ -86,7 +26,7 @@ pub(super) fn facet_bound(
     tolerance: f64,
     fraction: f64,
 ) -> Option<f64> {
-    let profile = Profile::from_carrier(carrier)?;
+    let profile = LinearMeridian::from_carrier(carrier)?;
     let (u, v) = normal_basis(profile.axis);
     let mut maximum = 0.0_f64;
     for &polygon in &evidence.planar_supports.get(support)?.source_face_indices {
@@ -146,57 +86,11 @@ pub(super) fn absolute_facet_admissible(
             .iter()
             .map(|&id| evidence.positions.get(id).copied())
             .collect::<Option<Vec<_>>>()?;
-        if absolute_polygon_bound(&points, carrier)? > budget {
+        if LinearMeridian::from_carrier(carrier)?.absolute_polygon_bound(&points)? > budget {
             return None;
         }
     }
     Some(())
-}
-
-// A common convex-hull bound for a complete source facet or a proposed
-// replacement facet. Keep the correct apex-ray branch for affine profiles.
-pub(super) fn absolute_polygon_bound(points: &[Point3], carrier: SurfaceCarrier) -> Option<f64> {
-    let profile = Profile::from_carrier(carrier)?;
-    let scale = profile.slope.hypot(1.0);
-    if points.len() < 3 || !scale.is_finite() {
-        return None;
-    }
-    let (u, v) = normal_basis(profile.axis);
-    let mut angles = Vec::with_capacity(points.len());
-    let mut samples = Vec::with_capacity(points.len());
-    let mut above = 0.0_f64;
-    let mut max_expected = 0.0_f64;
-    let mut apex = 0.0_f64;
-    for &point in points {
-        let (z, radial) = profile.sample(point);
-        let expected = profile.expected(z);
-        let rho = radial.magnitude();
-        if !expected.is_finite() || !rho.is_finite() {
-            return None;
-        }
-        if profile.slope == 0.0 {
-            if expected < 0.0 {
-                return None;
-            }
-        } else if (rho * profile.slope).mul_add(profile.slope, expected) < 0.0 {
-            apex = apex.max(rho.hypot(expected / profile.slope));
-        }
-        if rho > 0.0 {
-            angles.push(radial.dot(v).atan2(radial.dot(u)));
-        }
-        above = above.max(rho - expected);
-        max_expected = max_expected.max(expected);
-        samples.push((radial, expected));
-    }
-    let below = azimuth_direction(&mut angles, u, v).map_or(max_expected, |direction| {
-        samples
-            .into_iter()
-            .map(|(radial, expected)| expected - radial.dot(direction))
-            .fold(0.0_f64, f64::max)
-            .min(max_expected)
-    });
-    let bound = (above.max(below) / scale).max(apex);
-    bound.is_finite().then_some(bound)
 }
 
 #[derive(Clone, Copy)]
@@ -247,7 +141,7 @@ impl<'a> LocalGrowth<'a> {
         seeds
     }
 
-    fn orientation(&self, profile: Profile, id: usize, tolerance: f64) -> Option<bool> {
+    fn orientation(&self, profile: LinearMeridian, id: usize, tolerance: f64) -> Option<bool> {
         let support = &self.evidence.planar_supports[id];
         let ids = support.source_vertices();
         let mut low = f64::INFINITY;
@@ -308,7 +202,7 @@ impl<'a> LocalGrowth<'a> {
         orientation
     }
 
-    fn grow(&self, profile: Profile, seed: usize, tolerance: f64) -> Vec<usize> {
+    fn grow(&self, profile: LinearMeridian, seed: usize, tolerance: f64) -> Vec<usize> {
         let Some(sign) = self.orientation(profile, seed, tolerance) else {
             return Vec::new();
         };
@@ -334,7 +228,7 @@ impl<'a> LocalGrowth<'a> {
     // resolution of a single generator has no resolved lateral normal.
     // The placed profile is fixed independently; its affine generator
     // bounds every convex combination of the original vertices.
-    fn unresolved_ruling(&self, profile: Profile, support: usize, tolerance: f64) -> bool {
+    fn unresolved_ruling(&self, profile: LinearMeridian, support: usize, tolerance: f64) -> bool {
         let ids = self.evidence.planar_supports[support].source_vertices();
         let tolerance = tolerance.min(crate::KERNEL_EPSILON);
         let Some((_, radial)) = ids
@@ -361,7 +255,7 @@ impl<'a> LocalGrowth<'a> {
     fn complete_ruling_gaps(
         &self,
         index: &RegionBoundaryIndex<'a>,
-        profile: Profile,
+        profile: LinearMeridian,
         mut supports: Vec<usize>,
         tolerance: f64,
     ) -> Option<Vec<usize>> {
@@ -426,7 +320,7 @@ impl<'a> LocalGrowth<'a> {
     // A ruling edge is an observation independent of the circle used
     // to place the axis. It must connect two distinct axial positions
     // at the same azimuth (or the independently fitted cone apex).
-    fn has_ruling(&self, profile: Profile, supports: &[usize], tolerance: f64) -> bool {
+    fn has_ruling(&self, profile: LinearMeridian, supports: &[usize], tolerance: f64) -> bool {
         supports.iter().any(|&support| {
             self.evidence.planar_supports[support]
                 .source_vertices()
@@ -458,8 +352,8 @@ impl<'a> LocalGrowth<'a> {
         &self,
         circle: &SourceCircleObservation,
         seed: usize,
-    ) -> Option<(Profile, usize, f64)> {
-        let mut profile = Profile {
+    ) -> Option<(LinearMeridian, usize, f64)> {
+        let mut profile = LinearMeridian {
             origin: circle.center,
             axis: circle.normal,
             radius: circle.radius,
@@ -492,7 +386,7 @@ impl<'a> LocalGrowth<'a> {
         index: &RegionBoundaryIndex<'a>,
         circle: &SourceCircleObservation,
         seed: usize,
-        (profile, slope_sample, tolerance): (Profile, usize, f64),
+        (profile, slope_sample, tolerance): (LinearMeridian, usize, f64),
     ) -> Option<SurfaceRegionProposal<'a>> {
         let supports = self.grow(profile, seed, tolerance);
         if supports.len() < 2 {
@@ -588,7 +482,7 @@ impl<'a> LocalGrowth<'a> {
 // and affine profile even on a triangulation without explicit ruling edges.
 fn has_independent_section(
     evidence: &MeshEvidence,
-    profile: Profile,
+    profile: LinearMeridian,
     ids: &[usize],
     tolerance: f64,
 ) -> bool {
@@ -634,7 +528,7 @@ fn has_independent_section(
 // modified Gram-Schmidt to measure rank without squaring conditioning.
 fn independent_profile_rank(
     evidence: &MeshEvidence,
-    profile: Profile,
+    profile: LinearMeridian,
     ids: &[usize],
     tolerance: f64,
 ) -> bool {
@@ -732,7 +626,7 @@ impl<'a> RegionBoundaryIndex<'a> {
         candidates
             .iter()
             .filter_map(|candidate| {
-                let profile = Profile::from_carrier(candidate.carrier)?;
+                let profile = LinearMeridian::from_carrier(candidate.carrier)?;
                 let seed = *candidate.supports.first()?;
                 let (low, high, radius) = candidate
                     .supports
@@ -824,6 +718,7 @@ impl<'a> RegionBoundaryIndex<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh_recovery::MeshCarrierEvidence;
     use crate::mesh_recovery::{
         CircleAxisOptions, EvidenceOptions, analyze_mesh_evidence, discover_circle_axes,
     };
@@ -1111,7 +1006,7 @@ mod tests {
             let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
             let index = RegionBoundaryIndex::new(&evidence)?;
             let growth = LocalGrowth::new(&index, options());
-            let profile = Profile {
+            let profile = LinearMeridian {
                 origin: Point3::new(0.0, 0.0, 0.0),
                 axis: Vector3::new(0.0, 0.0, 1.0),
                 radius: 0.0,
@@ -1248,7 +1143,7 @@ mod tests {
         };
         assert!(axis.cross(Vector3::unit_z()).magnitude() < 1e-9);
         assert!((slope.abs() - 0.2).abs() < 1e-9);
-        let profile = Profile::from_carrier(proposal.carrier()).ok_or("profile")?;
+        let profile = LinearMeridian::from_carrier(proposal.carrier()).ok_or("profile")?;
         let growth = LocalGrowth::new(&index, options());
         assert!(!growth.has_ruling(profile, proposal.supports(), 1e-8));
         Ok(())

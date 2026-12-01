@@ -4,7 +4,7 @@
 //! checked separately; a small quartic residual alone is insufficient.
 
 use super::{CarrierResidual, residual, unit};
-use crate::{InnerSpace, Point3, Vector3};
+use crate::prelude::*;
 use std::f64::consts::{PI, TAU};
 
 #[derive(Clone, Copy)]
@@ -420,8 +420,8 @@ impl Harmonics {
 
 #[cfg(test)]
 mod tests {
+    use super::super::normal_basis;
     use super::*;
-    use crate::mesh_recovery::sample_fit::normal_basis;
     use std::f64::consts::TAU;
 
     #[test]

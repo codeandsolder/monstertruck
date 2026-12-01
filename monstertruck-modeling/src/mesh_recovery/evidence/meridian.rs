@@ -384,6 +384,7 @@ pub(super) fn circular_profile_normal(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh_recovery::MeshCarrierEvidence;
     use crate::mesh_recovery::{
         EvidenceOptions, MeridianGraphOptions, MeridianStationGraph, RegionBoundaryIndex,
         analyze_mesh_evidence,

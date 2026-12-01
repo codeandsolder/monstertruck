@@ -14,6 +14,7 @@ use super::{
     SurfaceRegionProposal, analyze_mesh_evidence, discover_circle_axes, measure_curvature_spatial,
     trace_curvature_tracks,
 };
+use crate::mesh_recovery::MeshCarrierEvidence;
 use crate::{InnerSpace, KERNEL_EPSILON, Point3, Shell, Vector3};
 use monstertruck_core::tolerance::MESH_RECOVERY_MM;
 use monstertruck_mesh::PolygonMesh;

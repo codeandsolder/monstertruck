@@ -3,6 +3,7 @@
 
 use super::super::{MeshEvidence, meridian::cluster_meridian, spatial::source_meridian_samples};
 use super::{RegionBoundaryError, RegionBoundaryIndex, RegionContactGraph, SurfaceCarrier};
+use crate::mesh_recovery::MeshCarrierEvidence;
 use std::collections::{BTreeMap, VecDeque};
 
 /// Explicit source approximation budgets, not a claim about the native CAD.

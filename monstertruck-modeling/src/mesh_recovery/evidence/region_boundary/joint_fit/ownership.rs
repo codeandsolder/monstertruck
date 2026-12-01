@@ -7,6 +7,7 @@ use super::{
     Neighborhood, Point3, SurfaceCarrier, SurfaceRegionPartition, fixed_sample_position,
     plane_from_junctions, preserves_polygon_orientation, satisfies,
 };
+use crate::mesh_recovery::MeshCarrierEvidence;
 use crate::{InnerSpace, KERNEL_EPSILON};
 use std::collections::BTreeSet;
 mod growth;

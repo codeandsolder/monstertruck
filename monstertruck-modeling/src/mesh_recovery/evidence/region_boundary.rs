@@ -9,7 +9,6 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 mod chord_lift;
 mod circular_growth;
-mod coincidence;
 mod conic;
 mod contacts;
 mod containment;
@@ -38,10 +37,12 @@ mod trim;
 mod trim_graph;
 mod trim_intersections;
 mod trim_locus;
-pub use coincidence::CarrierCoincidenceEvidence;
 pub use contacts::{RegionContactGraph, RegionContactPath};
-pub use containment::{CarrierResidual, SurfaceCarrier, SurfaceCurveAgreement};
+pub use containment::{
+    CarrierResidual, MeshCarrierEvidence, SurfaceCarrier, SurfaceCurveAgreement,
+};
 pub use curve_evidence::{ContactCircleEvidence, ContactCurveEvidence, ContactLineEvidence};
+pub use monstertruck_geometry::meridian_carrier::CarrierCoincidenceEvidence;
 pub use native::{
     HybridConnectorOptions, HybridConnectorRecovery, HybridConnectorRelease, HybridCrossingWitness,
     HybridPatchEvidence, HybridPlanarSimplification, HybridPolygonFaces, HybridRecovery,

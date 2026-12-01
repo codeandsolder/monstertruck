@@ -1,8 +1,8 @@
 //! Distinguish common trim containment from common surface identity.
 //! Compare carriers in a source-local domain, not at arbitrary world origins.
 
-use super::SurfaceCarrier;
-use crate::{InnerSpace, Point3, Vector3};
+use super::{SurfaceCarrier, unit};
+use crate::prelude::*;
 
 /// Difference between two same-family carrier residual functions over a
 /// source-local ball.
@@ -59,8 +59,8 @@ impl SurfaceCarrier {
                     origin: second,
                     normal: second_normal,
                 },
-            ) if super::containment::unit(first_normal)
-                && super::containment::unit(second_normal)
+            ) if unit(first_normal)
+                && unit(second_normal)
                 && finite_point(first)
                 && finite_point(second) =>
             {
@@ -90,8 +90,8 @@ impl SurfaceCarrier {
                     radius_at_origin: second_radius,
                     slope: second_slope,
                 },
-            ) if super::containment::unit(first_axis)
-                && super::containment::unit(second_axis)
+            ) if unit(first_axis)
+                && unit(second_axis)
                 && finite_point(first)
                 && finite_point(second)
                 && [first_radius, second_radius, first_slope, second_slope]
@@ -158,8 +158,8 @@ fn compare_circular(
     reference: Point3,
     extent: f64,
 ) -> Option<CarrierCoincidenceEvidence> {
-    if !super::containment::unit(first_axis)
-        || !super::containment::unit(second_axis)
+    if !unit(first_axis)
+        || !unit(second_axis)
         || !finite_point(first)
         || !finite_point(second)
         || ![first_radial, second_radial, first_radius, second_radius]
