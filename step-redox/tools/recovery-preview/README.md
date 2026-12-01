@@ -17,9 +17,14 @@ a second CAD kernel or GPU renderer.
 
 Selection uses section-qualified STEP identities and actual source-face
 provenance, including the polygon journal returned by shell stitching.
-Constructive nodes expose their existing proof and source evidence; the replayed
-native result currently has **whole-solid** selection, not invented face-to-face
-correspondence. Select a constructive node and isolate it to replay its
+Constructive nodes expose their existing proof and source evidence. Native
+boundary selection reuses the full oriented analytic boundary proof's support
+bijection and the STEP exporter's exact topology occurrence journal. Faces on
+the same oriented carrier form a many-to-many group, so merged/split face
+partitions are not assigned invented one-to-one identities. Disconnected
+patches sharing a carrier remain grouped. Where the authored boundary proof is
+unavailable, individual replayed faces are locally selectable with no claimed
+source correspondence. Select a constructive node and isolate it to replay its
 intermediate geometry without changing the other views. Intermediate replay
 does not inherit the final solid's boundary proof. Select an authored entity
 to retrieve its canonical Part 21 record on demand, without sending every record's

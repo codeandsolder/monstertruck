@@ -48,6 +48,12 @@ await runBrowserTest({directory, chromium, webgpu: true, timeoutMs: 200000, scri
         const metric = $("stats").children[panel].querySelector('[data-metric="Sampled max"] strong');
         check(metric.textContent.includes("mm") && parseFloat(metric.textContent) < 1e-8, "Unexpected box deviation: "+metric.textContent);
     }
+    const nativeGroups=$("constructive").querySelectorAll("[data-group-id]");
+    check(nativeGroups.length===6,"Box should have six certified native carrier groups");
+    nativeGroups[0].click();
+    check($("selection").textContent.includes("Certified native carrier group"),"Native carrier group missing");
+    check(parseInt($("selectionCount").textContent,10)===3,"Box native cross-selection must select exactly one face in each panel");
+    check($("stats").children[1].querySelector('[data-metric="Matched faces"] strong').textContent==="6 / 6","Missing certified face coverage");
     check($("constructive").querySelector("button"), "No constructive nodes");
     $("constructive").querySelector("button").click();
     const isolate = [...$("selection").querySelectorAll("button")].find(b => b.textContent === "Isolate this node");

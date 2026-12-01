@@ -121,7 +121,7 @@ mod tests {
             "#5=LABEL('quote '' slash \\ Ł');",
             r"#5=LABEL('\X2\0141\X0\ \X4\0001F600\X0\ \\');",
             "#5=LABEL('');",
-            "#5=LABEL();",
+            "#5=LABEL('''');",
         ] {
             let text_record: EntityInstance = source.parse()?;
             let mut text = String::new();

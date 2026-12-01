@@ -28,8 +28,12 @@ use std::{
 };
 use step_redox::{
     SourceEntity,
+    boundary_proof::{OrientedSupportKey, compare_analytic_boundaries},
     cad_ir::{CadNode, NodeId, Primitive},
-    cad_kernel::{CadKernel, monstertruck::MonstertruckKernel},
+    cad_kernel::{
+        CadKernel,
+        monstertruck::{EvaluatedShape, MonstertruckKernel},
+    },
     cad_recovery::CadFragment,
     complete_ir::{CompleteIr, recover_complete_ir_with_kernel_document},
     kernel_source_load::SourceScope,
@@ -191,6 +195,8 @@ pub struct StageInfo {
     pub input_polygons: Option<usize>,
     pub covered_polygons: Option<usize>,
     pub native_boundary_verified: Option<bool>,
+    /// Number of displayed native topology faces with certified source correspondence.
+    pub native_correspondence_faces: Option<usize>,
 }
 
 /// Triangle stream: 3 vertices per group ID; 6 f32 values per vertex.
@@ -226,6 +232,7 @@ impl Stage {
                 input_polygons: None,
                 covered_polygons: None,
                 native_boundary_verified: None,
+                native_correspondence_faces: None,
             },
             vertices: Vec::new(),
             triangle_groups: Vec::new(),
@@ -793,7 +800,8 @@ impl PreviewSession {
         ));
         match policy.evaluate(&fragment.model, node) {
             Ok(shape) => {
-                let (label, kind, sources) = if stage.info.preview_node.is_some() {
+                let tessellated = shape.solid().compress().triangulation(source.tolerance_mm);
+                let mut groups = if stage.info.preview_node.is_some() {
                     let cad_node = &fragment.model.nodes[node.0];
                     let sources = fragment
                         .model
@@ -803,21 +811,26 @@ impl PreviewSession {
                         .flat_map(|provenance| &provenance.source_entity_ids)
                         .map(|&id| key(source.section, id))
                         .collect();
-                    (
+                    let group = stage.add_group(
                         format!("{} · node {}", node_label(cad_node), node.0),
-                        "Constructive intermediate",
+                        "Constructive intermediate".into(),
                         sources,
-                    )
+                        tessellated
+                            .boundaries
+                            .iter()
+                            .map(|shell| shell.faces.len())
+                            .sum(),
+                        None,
+                    )?;
+                    vec![group; stage.info.groups[0].faces].into_iter()
                 } else {
-                    (
-                        "Recovered solid".into(),
-                        "Constructive root",
-                        vec![key(source.section, source.id)],
-                    )
+                    self.native_face_groups(source, &policy, &shape, stage)?
+                        .into_iter()
                 };
-                let group = stage.add_group(label, kind.into(), sources, 0, None)?;
-                let tessellated = shape.solid().compress().triangulation(source.tolerance_mm);
                 for face in tessellated.boundaries.iter().flat_map(|shell| &shell.faces) {
+                    let group = groups
+                        .next()
+                        .context("missing native face selection group")?;
                     if let Some(mesh) = &face.surface
                         && !mesh.faces().is_empty()
                     {
@@ -827,11 +840,176 @@ impl PreviewSession {
                     }
                     stage.info.topology_faces += 1;
                 }
-                stage.info.groups[0].faces = stage.info.topology_faces;
+                ensure!(groups.next().is_none(), "unused native face groups");
             }
             Err(error) => stage.partial(format!("Constructive replay: {error:#}")),
         }
         Ok(())
+    }
+
+    /// Build a complete selection journal before emitting geometry. If the
+    /// proof is unavailable, individual native faces remain locally selectable
+    /// without attaching invented source identities.
+    fn native_face_groups(
+        &self,
+        source: &SourceTessellation,
+        policy: &MonstertruckKernel,
+        shape: &EvaluatedShape,
+        stage: &mut Stage,
+    ) -> Result<Vec<u32>> {
+        let faces = shape
+            .solid()
+            .boundaries()
+            .iter()
+            .map(|shell| shell.len())
+            .sum();
+        let correspondence = if stage.info.native_boundary_verified == Some(true) {
+            self.certified_face_groups(source, policy, shape)
+        } else {
+            Err(anyhow::anyhow!("No verified final-body boundary"))
+        };
+        match correspondence {
+            Ok(plan) => {
+                let mut ids = Vec::with_capacity(plan.groups.len());
+                for group in plan.groups {
+                    let kind = support_kind(&group.support);
+                    let label = format!(
+                        "{kind} · {} source / {} native faces",
+                        group.sources.len(),
+                        group.faces
+                    );
+                    ids.push(stage.add_group(
+                        label,
+                        "Certified native carrier group".into(),
+                        group.sources,
+                        group.faces,
+                        None,
+                    )?);
+                }
+                stage.info.native_correspondence_faces = Some(faces);
+                Ok(plan
+                    .occurrences
+                    .into_iter()
+                    .map(|index| ids[index])
+                    .collect())
+            }
+            Err(error) => {
+                stage.info.native_correspondence_faces = Some(0);
+                stage.info.notes.push(format!(
+                    "Native face cross-selection unavailable: {error:#}"
+                ));
+                (0..faces)
+                    .map(|face| {
+                        stage.add_group(
+                            format!("Native face {}", face + 1),
+                            "Native face · local only".into(),
+                            Vec::new(),
+                            1,
+                            None,
+                        )
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    fn certified_face_groups(
+        &self,
+        source: &SourceTessellation,
+        policy: &MonstertruckKernel,
+        shape: &EvaluatedShape,
+    ) -> Result<NativeSelectionPlan> {
+        let (step, layout) = policy.step_with_topology(shape)?;
+        let rebuilt = ParsedStepSource::parse(step.as_bytes())?.exchange;
+        let [section] = rebuilt.data.as_slice() else {
+            anyhow::bail!("Native STEP projection must have one DATA section");
+        };
+        let authored = self
+            .document
+            .exchange()
+            .data
+            .get(source.section)
+            .context("missing source DATA section")?;
+        let proof = compare_analytic_boundaries(
+            source.id,
+            &authored.entities,
+            u64::try_from(layout.root)?,
+            &section.entities,
+        );
+        ensure!(
+            proof.equivalent,
+            "Authored and replayed boundary correspondence is not certified"
+        );
+        NativeSelectionPlan::new(source.section, layout, proof.face_groups)
+    }
+}
+
+struct NativeSelectionGroup {
+    support: OrientedSupportKey,
+    sources: Vec<String>,
+    faces: usize,
+}
+
+struct NativeSelectionPlan {
+    groups: Vec<NativeSelectionGroup>,
+    occurrences: Vec<usize>,
+}
+
+impl NativeSelectionPlan {
+    fn new(
+        section: usize,
+        layout: monstertruck_io::step::save::StepModelEntityIds,
+        proof: Vec<step_redox::boundary_proof::BoundaryFaceGroup>,
+    ) -> Result<Self> {
+        let mut group_by_face = HashMap::new();
+        let mut groups = Vec::with_capacity(proof.len());
+        for group in proof {
+            let index = groups.len();
+            for &face in &group.second_faces {
+                ensure!(
+                    group_by_face.insert(face, index).is_none(),
+                    "native face appears in multiple proof groups"
+                );
+            }
+            groups.push(NativeSelectionGroup {
+                support: group.support,
+                sources: group
+                    .first_faces
+                    .into_iter()
+                    .map(|id| key(section, id))
+                    .collect(),
+                faces: group.second_faces.len(),
+            });
+        }
+        let occurrences = layout
+            .shells
+            .into_iter()
+            .flat_map(|shell| shell.faces)
+            .map(|face| {
+                group_by_face
+                    .remove(&u64::try_from(face)?)
+                    .context("exported face omitted from certified correspondence")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(
+            group_by_face.is_empty(),
+            "proof contains a face outside the export layout"
+        );
+        Ok(Self {
+            groups,
+            occurrences,
+        })
+    }
+}
+
+const fn support_kind(support: &OrientedSupportKey) -> &'static str {
+    match support {
+        OrientedSupportKey::Plane { .. } => "Plane",
+        OrientedSupportKey::Cylinder { .. } => "Cylinder",
+        OrientedSupportKey::Cone { .. } => "Cone",
+        OrientedSupportKey::Sphere { .. } => "Sphere",
+        OrientedSupportKey::Torus { .. } => "Torus",
+        OrientedSupportKey::SplineStrip { .. } => "Spline strip",
     }
 }
 
@@ -1034,6 +1212,22 @@ mod tests {
         Ok(())
     }
 
+    fn group_bounds(stage: &Stage, group: u32) -> ([f32; 3], [f32; 3]) {
+        let mut minimum = [f32::INFINITY; 3];
+        let mut maximum = [f32::NEG_INFINITY; 3];
+        for (triangle, &id) in stage.vertices.chunks_exact(18).zip(&stage.triangle_groups) {
+            if id == group {
+                for vertex in triangle.chunks_exact(6) {
+                    for axis in 0..3 {
+                        minimum[axis] = minimum[axis].min(vertex[axis]);
+                        maximum[axis] = maximum[axis].max(vertex[axis]);
+                    }
+                }
+            }
+        }
+        (minimum, maximum)
+    }
+
     #[test]
     fn actual_step_box_through_three_paths() -> Result<()> {
         let bytes = include_bytes!("../../../validation/fixtures/native_body_corpus_box.step");
@@ -1058,6 +1252,30 @@ mod tests {
         let native = session.recover_native()?;
         assert!(!native.info.nodes.is_empty());
         assert!(native.info.triangles > 0);
+        assert_eq!(native.info.native_correspondence_faces, Some(6));
+        assert_eq!(native.info.groups.len(), 6);
+        for group in &native.info.groups {
+            assert_eq!(group.faces, 1);
+            assert_eq!(group.sources.len(), 1);
+            let original = source
+                .info
+                .groups
+                .iter()
+                .find(|original| original.sources == group.sources)
+                .context("native carrier lost its authored face")?;
+            let (native_min, native_max) = group_bounds(&native, group.id);
+            let (source_min, source_max) = group_bounds(&source, original.id);
+            for (actual, expected) in native_min
+                .into_iter()
+                .chain(native_max)
+                .zip(source_min.into_iter().chain(source_max))
+            {
+                assert!(
+                    (actual - expected).abs() <= f32::EPSILON,
+                    "native face is not on its authored carrier"
+                );
+            }
+        }
         let native_distance = native
             .info
             .surface_deviation

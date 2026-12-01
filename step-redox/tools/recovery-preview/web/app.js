@@ -334,7 +334,7 @@ function requestSourceRecord() {
 function pickGroup(panel,id){
   const g=visibleStage(panel)?.groups.find(g=>g.id===id);if(!g)return;
   selectedWhole=!(panel===1&&featureStage)&&g.sources.includes(currentBody?.key);
-  selected=panel===1&&featureStage?featureEvidence(g.sources):new Set(g.sources);detail={label:g.label,kind:g.kind,sources:g.sources,description:g.diagnostic||"",faces:g.faces,polygons:g.polygons,inputPolygons:g.input_polygons,surfaceArea:g.surface_area_mm2,parameters:g.parameters};applySelection();
+  selected=panel===1&&featureStage?featureEvidence(g.sources):new Set(g.sources);detail={groupStage:visibleStage(panel),groupId:id,label:g.label,kind:g.kind,sources:g.sources,description:g.diagnostic||"",faces:g.faces,polygons:g.polygons,inputPolygons:g.input_polygons,surfaceArea:g.surface_area_mm2,parameters:g.parameters};applySelection();
 }
 function pickNode(node) {
   selectedWhole=node.id===stages[1]?.root;
@@ -342,11 +342,11 @@ function pickNode(node) {
 }
 function clearSelection(){selected.clear();selectedWhole=false;detail=null;applySelection();}
 $("clear").onclick=clearSelection;
-function groupSelected(g){return selectedWhole||g.sources.some(key=>selected.has(key));}
+function groupSelected(g,panel){return selectedWhole||(detail?.groupStage===visibleStage(panel)&&detail.groupId===g.id)||g.sources.some(key=>selected.has(key));}
 function applySelection(){
   let count=0;
   for(let i=0;i<3;i++) {
-    const ids=(visibleStage(i)?.groups??[]).filter(groupSelected).map(g=>g.id);
+    const ids=(visibleStage(i)?.groups??[]).filter(g=>groupSelected(g,i)).map(g=>g.id);
     count+=ids.length;renderer?.select(i,new Uint32Array(ids));
   }
   $("selectionCount").textContent=detail? n(count)+" groups · "+n(selected.size)+" references":"No selection";
@@ -361,10 +361,12 @@ function updateSelectionRows(){
     const node=nodes[Number(row.dataset.nodeId)];
     row.classList.toggle("selected",!!node&&(detail?.nodeId===node.id||selectedWhole||node.sources.some(key=>selected.has(key))));
   }
-  const groups=stages[2]?.groups??[];
-  for(const row of $("regions").querySelectorAll("[data-group-id]")){
-    const group=groups[Number(row.dataset.groupId)-1];
-    row.classList.toggle("selected",!!group&&groupSelected(group));
+  for(const [panel,root] of [[1,$("constructive")],[2,$("regions")]]){
+    const groups=visibleStage(panel)?.groups??[];
+    for(const row of root.querySelectorAll("[data-group-id]")){
+      const group=groups[Number(row.dataset.groupId)-1];
+      row.classList.toggle("selected",!!group&&groupSelected(group,panel));
+    }
   }
 }
 function entityRef(key) {
@@ -471,7 +473,7 @@ function renderStats(panel){
     ["Sampled RMS",reference?"Reference":rms==null?"—":mm(rms),distanceTip]
   ];
   if(panel===0)rows.push(["STEP faces",valid?n(s.groups.length):"—"],["Skipped triangles",n(s?.degenerate_triangles)],["Reference index",ms(s?.deviation_reference_ms)]);
-  if(panel===1)rows.push(featureStage?["Replay node",n(s.preview_node)]:["CAD nodes",valid?n(s.nodes.length):"—"],["Boundary proof",featureStage?"Not applicable":valid?(s.native_boundary_verified?"Verified":"Unverified"):"—"],["Measurement",ms(deviation?.elapsed_ms)]);
+  if(panel===1)rows.push(featureStage?["Replay node",n(s.preview_node)]:["CAD nodes",valid?n(s.nodes.length):"—"],["Boundary proof",featureStage?"Not applicable":valid?(s.native_boundary_verified?"Verified":"Unverified"):"—"],featureStage?["Replay faces",n(s?.topology_faces)]:["Matched faces",s?.native_correspondence_faces==null?"—":n(s.native_correspondence_faces)+" / "+n(s.topology_faces),"Faces participating in the certified oriented-carrier correspondence. A group can contain multiple faces on either side."]);
   if(panel===2)rows.push(["Regions",valid?n(s.groups.length):"—"],["Input coverage",s?.input_polygons?n(100*s.covered_polygons/s.input_polygons)+"%":"—"],["Measurement",ms(deviation?.elapsed_ms)]);
   for(const [label,value,description] of rows){
     const item=el("div","metric");
@@ -497,6 +499,17 @@ function renderRecoveryLists(){
       if(!repeated)for(const child of node.children)visit(child,depth+1);
     }
     if(ns.root!=null)visit(ns.root,0);
+    if(!featureStage && ns.groups.length){
+      const section=el("details","parameters native-groups");section.open=true;
+      section.append(el("summary",null,"Native boundary groups ("+n(ns.groups.length)+")"));
+      for(const group of ns.groups) {
+        const b=el("button","list-row");b.dataset.groupId=String(group.id);
+        b.classList.toggle("selected",groupSelected(group,1));
+        b.append(el("span",null,group.label),el("span","secondary",group.sources.length?"Certified":"Local"));
+        b.title=group.kind;b.onclick=()=>pickGroup(1,group.id);section.append(b);
+      }
+      native.append(section);
+    }
     for(const note of ns.notes??[])native.append(el("p","note",note));
     for(const note of featureStage?.notes??[])native.append(el("p","note",note));
     if(!ns.nodes.length&&!ns.notes.length)native.textContent="No constructive nodes recovered.";
@@ -504,7 +517,7 @@ function renderRecoveryLists(){
   if(!rs)mesh.textContent="Mesh recovery regions appear here.";
   else {
     for(const g of rs.groups){
-      const b=el("button","list-row");b.dataset.groupId=String(g.id);b.classList.toggle("selected",groupSelected(g));
+      const b=el("button","list-row");b.dataset.groupId=String(g.id);b.classList.toggle("selected",groupSelected(g,2));
       b.append(el("span",null,g.label),el("span","secondary"+(g.diagnostic?" warn":""),g.diagnostic?"Unresolved":n(g.faces)+" faces"));
       b.title=g.diagnostic??g.kind;b.onclick=()=>pickGroup(2,g.id);mesh.append(b);
     }
