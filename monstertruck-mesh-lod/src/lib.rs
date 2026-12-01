@@ -6,6 +6,8 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+mod planar;
+
 use backend::{
     Attributes, Error, Positions, SimplifyOptions, SimplifySettings, VertexFlags, Workspace,
     clusterlod::v2,
@@ -236,6 +238,22 @@ impl<const N: usize> CompactMesh<N> {
         Ok(input)
     }
 
+    /// Reduce exact planar affine regions in the compact index stream.
+    ///
+    /// All original vertex arrays and provenance remain available, including
+    /// unused vertices. Flags use compact order and protect vertex identities.
+    /// Returns the number of removed indices; geometry and interpolated
+    /// attributes are unchanged in exact arithmetic.
+    ///
+    /// # Errors
+    /// Reports an invalid flag layout or an unrepresentable source index.
+    pub fn reduce_planar(&mut self, flags: Option<&[VertexFlags]>) -> Result<usize, Error> {
+        let indices = planar::reduce(self, flags)?;
+        let removed = self.indices.len() - indices.len();
+        self.indices = indices;
+        Ok(removed)
+    }
+
     /// Bake independent index-only levels from the immutable source mesh.
     ///
     /// Relative backend errors are converted to source coordinate units.
@@ -254,6 +272,14 @@ impl<const N: usize> CompactMesh<N> {
         if weights.len() != N || flags.is_some_and(|flags| flags.len() != self.source.len()) {
             return Err(Error::InvalidLayout);
         }
+        let reduced = planar::reduce(self, flags)?;
+        let mut levels: Vec<IndexLod> = Vec::new();
+        if reduced.len() < self.indices.len() {
+            levels.push(IndexLod {
+                indices: reduced.iter().map(|&id| self.source[id as usize]).collect(),
+                error: 0.0,
+            });
+        }
         let center = self.bounds.center();
         let centered: Vec<_> = self
             .positions
@@ -264,15 +290,17 @@ impl<const N: usize> CompactMesh<N> {
         let attributes = self.attributes()?;
         let scale = backend::simplify_scale(positions)?;
         if scale == 0.0 {
-            return Ok(Vec::new());
+            return Ok(levels);
         }
-        let mut result = vec![0_u32; self.indices.len()];
-        let mut previous_count = self.indices.len();
-        let mut levels: Vec<IndexLod> = Vec::new();
+        let mut result = vec![0_u32; reduced.len()];
+        let mut previous_count = reduced.len();
         for setting in settings {
+            if setting.target_index_count >= previous_count {
+                continue;
+            }
             let simplified = backend::simplify_with_attributes_into(
                 &mut result,
-                &self.indices,
+                &reduced,
                 positions,
                 attributes,
                 weights,

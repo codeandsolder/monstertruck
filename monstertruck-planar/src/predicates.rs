@@ -126,3 +126,29 @@ pub fn polygon_sign<T: Copy>(points: &[T], project: impl Fn(T) -> Point) -> Opti
     );
     (t.is_finite() && t != 0.0).then_some(t > 0.0)
 }
+
+/// Test exact affine dependence of f32 samples over a planar chart.
+///
+/// The first three points must define a nondegenerate projected triangle.
+/// Conversion to f64 is exact; products in the adaptive 3-D orientation
+/// predicate are within the f64 exponent range for finite f32 inputs.
+#[must_use = "Use the affine certificate before changing interpolation topology"]
+pub fn affine_samples(reference: [[f32; 3]; 3], sample: [f32; 3]) -> bool {
+    use robust::{Coord3D, orient3d};
+    let lift = |[x, y, z]: [f32; 3]| Coord3D {
+        x: f64::from(x),
+        y: f64::from(y),
+        z: f64::from(z),
+    };
+    if !reference
+        .iter()
+        .flatten()
+        .copied()
+        .chain(sample)
+        .all(f32::is_finite)
+    {
+        return false;
+    }
+    let [a, b, c] = reference.map(lift);
+    orient3d(a, b, c, lift(sample)).abs() == 0.0
+}
