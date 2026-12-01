@@ -1,6 +1,7 @@
 use crate::brep::{self, BSplineSupport, CurveSupport, SurfaceSupport, strict_closed_shell_faces};
 use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
 use crate::step_graph::{build_index, entity_ref_value, simple_record};
+use crate::step_identity::ExactSourceClosure;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
 use monstertruck_io::step::load::StepModelSpace;
 use num_traits::ToPrimitive;
@@ -213,6 +214,8 @@ pub struct AnalyticBoundaryDiagnostic {
     // immutable and reused for all candidate comparisons, never serialized.
     #[serde(skip)]
     witnesses: Option<std::sync::Arc<BoundaryProofContext>>,
+    #[serde(skip)]
+    exact_source: Option<std::sync::Arc<ExactSourceClosure>>,
 }
 
 impl AnalyticBoundaryDiagnostic {
@@ -364,6 +367,7 @@ pub(crate) fn physical_boundary_diagnostic(
             reason: Some(error.to_string()),
             signature: None,
             witnesses: None,
+            exact_source: None,
         },
     }
 }
@@ -381,8 +385,18 @@ pub(crate) fn compare_diagnostics(
         &second.witnesses,
     ) {
         (Some(a), Some(b), Some(raw_a), Some(raw_b)) => {
-            cell_correspondence::compare(a, b, first.recovery_tolerance_mm, raw_a, raw_b)
-                .unwrap_or(false)
+            // Equal canonical carriers can hide independent approximations
+            // on opposite sides of the same ideal intersection. Only exact
+            // original graph identity cancels both approximation budgets.
+            (a == b
+                && raw_a.space() == raw_b.space()
+                && first
+                    .exact_source
+                    .as_ref()
+                    .zip(second.exact_source.as_ref())
+                    .is_some_and(|(left, right)| left.equivalent(right)))
+                || cell_correspondence::compare(a, b, first.recovery_tolerance_mm, raw_a, raw_b)
+                    .unwrap_or(false)
         }
         _ => false,
     }
@@ -424,6 +438,8 @@ pub(crate) fn analytic_boundary_diagnostic_at_accuracy(
             reason: None,
             signature: Some(signature),
             witnesses: Some(std::sync::Arc::new(witnesses)),
+            exact_source: ExactSourceClosure::new(solid_id, entities, index)
+                .map(std::sync::Arc::new),
         },
         Err(reason) => AnalyticBoundaryDiagnostic {
             solid_id,
@@ -432,6 +448,7 @@ pub(crate) fn analytic_boundary_diagnostic_at_accuracy(
             reason: Some(reason),
             signature: None,
             witnesses: None,
+            exact_source: None,
         },
     }
 }
@@ -1768,6 +1785,49 @@ mod tests {
             }
         }
         shifted
+    }
+
+    #[test]
+    fn split_ring_exact_boundary_survives_renumbering() -> anyhow::Result<()> {
+        use crate::step_graph::{entity_id, rewrite_entity_refs};
+
+        let input = include_bytes!("../validation/fixtures/native_split_ring_hollow_cylinder.step");
+        let original = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
+        let [section] = original.data.as_slice() else {
+            anyhow::bail!("expected one DATA section");
+        };
+        let solid = 7849;
+        let aliases: HashMap<_, _> = section
+            .entities
+            .iter()
+            .map(|entity| (entity_id(entity), entity_id(entity) + 100_000))
+            .collect();
+        let mut renamed = section.entities.clone();
+        for entity in &mut renamed {
+            rewrite_entity_refs(entity, &aliases);
+            match entity {
+                EntityInstance::Simple { id, .. } | EntityInstance::Complex { id, .. } => {
+                    *id = aliases[id];
+                }
+            }
+        }
+        renamed.reverse();
+        let comparison =
+            compare_analytic_boundaries(solid, &section.entities, aliases[&solid], &renamed);
+        assert!(comparison.first.supported, "{:?}", comparison.first.reason);
+        assert!(
+            comparison.second.supported,
+            "{:?}",
+            comparison.second.reason
+        );
+        assert_eq!(comparison.first.signature, comparison.second.signature);
+        assert!(comparison.equivalent);
+        // Independent source fits can each be near the full budget. The
+        // exact witness must not substitute for approximate correspondence.
+        let mut altered = comparison.second.clone();
+        altered.exact_source = None;
+        assert!(!compare_diagnostics(&comparison.first, &altered));
+        Ok(())
     }
 
     #[test]

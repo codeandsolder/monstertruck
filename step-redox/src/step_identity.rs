@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use step_p21::ast::{Name, Parameter};
+use step_p21::ast::{EntityInstance, Name, Parameter, Record};
 
 #[derive(Debug)]
 pub enum IndexBucket {
@@ -169,6 +169,101 @@ pub fn resolve_alias(alias: &HashMap<u64, u64>, mut id: u64) -> u64 {
     id
 }
 
+/// Complete, ordered, rooted STEP reference graph, with local identifiers
+/// replaced by first-visit ordinals. Unlike geometric keys this retains
+/// every authored scalar exactly, as well as reference sharing and cycles.
+/// Only closed local graphs can establish this identity.
+#[derive(Debug)]
+pub(crate) struct ExactSourceClosure(Vec<EntityInstance>);
+
+impl ExactSourceClosure {
+    pub(crate) fn new(
+        root: u64,
+        entities: &[EntityInstance],
+        index: &HashMap<u64, usize>,
+    ) -> Option<Self> {
+        use crate::step_graph::{entity_id, rewrite_entity_refs, visit_entity_refs};
+
+        // An ambiguous entity namespace cannot establish exact identity.
+        if index.len() != entities.len() {
+            return None;
+        }
+        let mut order = vec![root];
+        let mut aliases = HashMap::from([(root, 0)]);
+        let mut closure = Vec::new();
+        let mut cursor = 0;
+        while let Some(&id) = order.get(cursor) {
+            let entity = entities.get(*index.get(&id)?)?;
+            if entity_id(entity) != id || !closed_finite_entity(entity) {
+                return None;
+            }
+            visit_entity_refs(entity, &mut |child| {
+                aliases.entry(child).or_insert_with(|| {
+                    let ordinal = order.len() as u64;
+                    order.push(child);
+                    ordinal
+                });
+            });
+            closure.push(entity.clone());
+            cursor += 1;
+        }
+        for (ordinal, entity) in closure.iter_mut().enumerate() {
+            rewrite_entity_refs(entity, &aliases);
+            match entity {
+                EntityInstance::Simple { id, .. } | EntityInstance::Complex { id, .. } => {
+                    *id = ordinal as u64;
+                }
+            }
+        }
+        Some(Self(closure))
+    }
+
+    /// Compare complete records, not a hash or a quantized geometric key.
+    pub(crate) fn equivalent(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self
+                .0
+                .iter()
+                .zip(&other.0)
+                .all(|(left, right)| match (left, right) {
+                    (
+                        EntityInstance::Simple { record: a, .. },
+                        EntityInstance::Simple { record: b, .. },
+                    ) => records_equivalent(a, b),
+                    (
+                        EntityInstance::Complex { subsuper: a, .. },
+                        EntityInstance::Complex { subsuper: b, .. },
+                    ) => {
+                        a.0.len() == b.0.len()
+                            && a.0.iter().zip(&b.0).all(|(a, b)| records_equivalent(a, b))
+                    }
+                    _ => false,
+                })
+    }
+}
+
+fn records_equivalent(left: &Record, right: &Record) -> bool {
+    left.name == right.name && parameters_equivalent(&left.parameter, &right.parameter)
+}
+
+fn closed_finite_entity(entity: &EntityInstance) -> bool {
+    fn valid(param: &Parameter) -> bool {
+        match param {
+            Parameter::Real(value) => value.is_finite(),
+            Parameter::Ref(name) => matches!(name, Name::Entity(_)),
+            Parameter::List(items) => items.iter().all(valid),
+            Parameter::Typed { parameter, .. } => valid(parameter),
+            _ => true,
+        }
+    }
+    match entity {
+        EntityInstance::Simple { record, .. } => valid(&record.parameter),
+        EntityInstance::Complex { subsuper, .. } => {
+            subsuper.0.iter().all(|record| valid(&record.parameter))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -178,6 +273,78 @@ mod tests {
         let mut hasher = DefaultHasher::new();
         hash_parameter(param, &mut hasher);
         hasher.finish()
+    }
+
+    #[test]
+    fn exact_closure_preserves_values_sharing_and_cycles() -> anyhow::Result<()> {
+        use crate::step_graph::build_index;
+
+        let entity = |id, name: &str, parameter| EntityInstance::Simple {
+            id,
+            record: Record {
+                name: name.into(),
+                parameter,
+            },
+        };
+        let reference = |id| Parameter::Ref(Name::Entity(id));
+        let authored = |root, child, value| {
+            vec![
+                entity(
+                    root,
+                    "ROOT",
+                    Parameter::List(vec![reference(child), reference(child)]),
+                ),
+                entity(
+                    child,
+                    "CHILD",
+                    Parameter::List(vec![reference(root), Parameter::Real(value)]),
+                ),
+            ]
+        };
+        let original = authored(123, 456, 1.0);
+        let mut renamed = authored(2, 1, 1.0);
+        renamed.reverse();
+        renamed.push(entity(99, "UNRELATED", Parameter::Omitted));
+        let witness = ExactSourceClosure::new(123, &original, &build_index(&original))
+            .ok_or_else(|| anyhow::anyhow!("source graph"))?;
+        let closure = |root, entities: &[EntityInstance]| {
+            ExactSourceClosure::new(root, entities, &build_index(entities))
+        };
+        let copy = closure(2, &renamed).ok_or_else(|| anyhow::anyhow!("renamed graph"))?;
+        assert!(witness.equivalent(&copy));
+        let changed = authored(123, 456, 1.0 + f64::EPSILON);
+        assert!(
+            !witness.equivalent(
+                &closure(123, &changed).ok_or_else(|| anyhow::anyhow!("changed graph"))?
+            )
+        );
+        let mut split = original.clone();
+        split[0] = entity(
+            123,
+            "ROOT",
+            Parameter::List(vec![reference(456), reference(789)]),
+        );
+        split.push(entity(
+            789,
+            "CHILD",
+            Parameter::List(vec![reference(123), Parameter::Real(1.0)]),
+        ));
+        assert!(
+            !witness.equivalent(
+                &closure(123, &split).ok_or_else(|| anyhow::anyhow!("unshared graph"))?
+            )
+        );
+        assert!(closure(123, &original[..1]).is_none());
+        assert!(closure(123, &authored(123, 456, f64::INFINITY)).is_none());
+        let external = [entity(1, "ROOT", Parameter::Ref(Name::Value(1)))];
+        assert!(closure(1, &external).is_none());
+        let duplicate = [
+            original[0].clone(),
+            original[0].clone(),
+            original[1].clone(),
+        ];
+        assert!(closure(123, &duplicate).is_none());
+        Ok(())
     }
 
     #[test]
