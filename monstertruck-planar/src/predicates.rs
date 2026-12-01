@@ -1,4 +1,5 @@
 //! Shared exact-orientation predicates for polygonal planar source evidence.
+//!
 //! Use robust predicates for the actual projected coordinates; no geometric
 //! tolerance is hidden in winding, crossing or orientation decisions.
 use robust::{Coord, orient2d};
@@ -48,8 +49,10 @@ pub fn intersects(a: Point, b: Point, c: Point, d: Point) -> bool {
         || (orientation[3] == 0.0 && in_bounds(c, d, b))
 }
 
-/// Positive-area overlap of two projected triangles. Shared edges or
-/// vertices alone do not overlap. Reject nonfinite arithmetic.
+/// Positive-area overlap of two projected triangles.
+///
+/// Shared edges or vertices alone do not overlap. Reject nonfinite
+/// arithmetic.
 #[must_use = "Use the result when certifying planar geometry"]
 pub fn triangle_interiors_overlap(a: [Point; 3], b: [Point; 3]) -> bool {
     let sign_a = orient2d(a[0], a[1], a[2]);
@@ -72,9 +75,11 @@ pub fn triangle_interiors_overlap(a: [Point; 3], b: [Point; 3]) -> bool {
 }
 
 /// Exact signed orientation at a lexicographic extreme vertex of a simple
-/// polygon. Straight-through edges survive; retracing and intersections do
-/// not. The caller supplies the coordinate projection, avoiding a copy of
-/// indexed geometry just to inspect its planar boundary.
+/// polygon.
+///
+/// Straight-through edges survive; retracing and intersections do not. The
+/// caller supplies the coordinate projection, avoiding a copy of indexed
+/// geometry just to inspect its planar boundary.
 #[must_use = "Use the result when certifying planar geometry"]
 pub fn polygon_sign<T: Copy>(points: &[T], project: impl Fn(T) -> Point) -> Option<bool> {
     let count = points.len();

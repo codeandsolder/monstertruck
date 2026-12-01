@@ -1,4 +1,5 @@
 //! Constrained triangulation of planar domains with unchanged boundary IDs.
+//!
 //! Reject intersecting, touching or incompletely recovered constraint loops.
 use crate::{edge_key, predicates as planar_predicates, trace_oriented_boundary_cycles};
 use robust::{Coord, orient2d};

@@ -1,6 +1,6 @@
 //! Robust polygonal planar charts, without CAD or render dependencies.
 
-use rustc_hash::FxHashMap;
+use std::{collections::HashMap, hash::BuildHasher};
 
 /// Oriented domain verification and constrained triangulation.
 pub mod domain;
@@ -18,10 +18,12 @@ pub const fn edge_key(a: usize, b: usize) -> ([usize; 2], bool) {
 }
 
 /// Decompose a one-successor source edge graph into deterministic oriented
-/// cycles. No planar geometry or outer/inner classification is assumed.
+/// cycles.
+///
+/// No planar geometry or outer/inner classification is assumed.
 #[must_use = "Use the ordered boundary cycles only when tracing succeeds"]
-pub fn trace_oriented_boundary_cycles(
-    mut next: FxHashMap<usize, usize>,
+pub fn trace_oriented_boundary_cycles<S: BuildHasher>(
+    mut next: HashMap<usize, usize, S>,
 ) -> Option<Vec<Vec<usize>>> {
     let mut starts = next.keys().copied().collect::<Vec<_>>();
     starts.sort_unstable();
