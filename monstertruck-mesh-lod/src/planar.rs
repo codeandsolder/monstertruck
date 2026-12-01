@@ -40,7 +40,7 @@ impl Chart {
 
     fn project(self, p: [f32; 3]) -> [f64; 2] { self.axes.map(|axis| f64::from(p[axis])) }
 
-    fn sample(self, position: [f32; 3], field: f32) -> [f32; 3] {
+    const fn sample(self, position: [f32; 3], field: f32) -> [f32; 3] {
         [position[self.axes[0]], position[self.axes[1]], field]
     }
 
