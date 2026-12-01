@@ -121,20 +121,19 @@ fn replacement<const N: usize>(
             index
         }));
     }
-    let result = domain::retriangulate_patch(&points, &local)?;
-    let mut retained = vec![false; source.len()];
-    for &id in result.iter().flatten() {
-        retained[id] = true;
-    }
-    // A vertex that belongs to another region or is caller-protected is
-    // not removable, even when it is interior in this projected patch.
-    if source.iter().enumerate().any(|(local, &id)| {
-        !retained[local]
-            && (counts[local] != vertex_uses[id]
+    // Keep vertices referenced outside this patch and every caller-protected
+    // identity as explicit triangulation vertices, rather than discarding
+    // an otherwise reducible region.
+    let retained: Vec<_> = source
+        .iter()
+        .enumerate()
+        .filter_map(|(local, &id)| {
+            (counts[local] != vertex_uses[id]
                 || flags.is_some_and(|flags| flags[id] != VertexFlags::EMPTY))
-    }) {
-        return None;
-    }
+            .then_some(local)
+        })
+        .collect();
+    let result = domain::retriangulate_patch(&points, &local, &retained)?;
     Some(
         result
             .into_iter()
@@ -289,6 +288,49 @@ mod tests {
             mesh.reduce_planar(None)?,
             0,
             "vertex incident on another region must survive"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn protected_interior_vertex_does_not_prevent_reducing_dense_patch() -> Result<(), Error> {
+        let points: Vec<_> = (0_u16..5)
+            .flat_map(|y| {
+                (0_u16..5).map(move |x| {
+                    let (x, y) = (f32::from(x), f32::from(y));
+                    [x, y, x + y]
+                })
+            })
+            .collect();
+        let indices: Vec<_> = (0_u32..4)
+            .flat_map(|y| {
+                (0_u32..4).flat_map(move |x| {
+                    let a = y * 5 + x;
+                    [a, a + 1, a + 6, a, a + 6, a + 5]
+                })
+            })
+            .collect();
+        let mut mesh = CompactMesh::new(&points, &indices, |p| (*p, [p[0], p[1]]))?;
+        let mut flags = vec![VertexFlags::EMPTY; mesh.positions.len()];
+        let center = mesh
+            .source_indices()
+            .iter()
+            .position(|&id| id == 12)
+            .ok_or(Error::InvalidTopology)?;
+        flags[center] = VertexFlags::LOCK;
+        let removed = mesh.reduce_planar(Some(&flags))?;
+        assert_eq!(
+            removed, 48,
+            "32 triangles become 16 with boundary and center retained"
+        );
+        assert_eq!(
+            mesh.indices().len(),
+            48,
+            "all unlocked interior vertices can disappear"
+        );
+        assert!(
+            mesh.indices().iter().any(|&id| id as usize == center),
+            "protected interior vertex must survive"
         );
         Ok(())
     }
