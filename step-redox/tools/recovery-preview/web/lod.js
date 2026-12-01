@@ -1,3 +1,4 @@
+import {installFileDrop} from "./file-drop.js";
 import {inspectionView} from "./viewport.js";
 import {VirtualRows} from "./virtual-list.js";
 import {demoAsset} from "./lod-demo.js";
@@ -140,11 +141,10 @@ for(const id of ["extent","tier","budget","mode","measure","planar"])$(id).oncha
 $("run").onclick=update;
 $("cancel").onclick=()=>{++request;worker?.terminate();worker=null;busy=false;summary=null;rerun=false;controls();activity("Cancelled · Update comparison to reopen the asset");};
 for(const id of ["open","welcomeOpen"])$(id).onclick=()=>$("file").click();
-$("file").onchange=()=>{const input=$("file").files[0];$("file").value="";if(input)void openFile(input,false);};
+
 function sample(){void openFile(new File([JSON.stringify(demoAsset())],"Procedural tank and panels.lod.json",{type:"application/json"}),true);}
 for(const id of ["sample","welcomeSample"]){$(id).disabled=false;$(id).onclick=sample;}
-document.addEventListener("dragover",e=>{if(e.dataTransfer?.types.includes("Files"))e.preventDefault();});
-document.addEventListener("drop",e=>{e.preventDefault();const input=e.dataTransfer?.files[0];if(input)void openFile(input,false);});
+installFileDrop({mode:"lod",input:$("file"),open:input=>openFile(input,false),onError:activity});
 $("exportReport").onclick=()=>{
   if(busy||!completed||!summary||!stages.every(Boolean))return;
   const report={schema:"monstertruck-lod-report-v1",summary,settings,stages:stages.map((info,panel)=>({info,render_error:renderErrors[panel]}))};

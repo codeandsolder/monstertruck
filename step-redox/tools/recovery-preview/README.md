@@ -142,3 +142,11 @@ on the local host, never in the published site.
 
 Build output must be absent or empty. The build records the two clean
 source revisions in `build.json` and includes both project license texts.
+
+Drop a STEP model or KSP LOD bundle anywhere in either tab, including on an
+already loaded viewport. The full-page overlay distinguishes file drops from
+camera gestures. Both file pickers accept either format, and the extension
+selects the appropriate inspector. Cross-tab routing uses a single-use
+same-origin IndexedDB handoff; the target consumes and deletes the file record.
+No network upload is involved. Unsupported extensions and multiple simultaneous
+files are rejected without replacing the active model.

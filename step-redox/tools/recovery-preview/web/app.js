@@ -1,3 +1,4 @@
+import {installFileDrop} from "./file-drop.js";
 import {assemblyRows,indexAssembly,occurrenceInfo} from "./assembly.js";
 import {VirtualRows} from "./virtual-list.js";
 import {inspectionView} from "./viewport.js";
@@ -271,12 +272,7 @@ $("exportReport").onclick=()=>{
 for(const id of ["open","welcomeOpen"])$(id).onclick=()=>$("file").click();
 $("welcomeSample").onclick=()=>openSample();
 $("sample").onchange=()=>{const name=$("sample").value;$("sample").value="";if(name)void openSample(name);};
-$("file").onchange=()=>{const f=$("file").files[0];if(f)void openFile(f);$("file").value="";};
-let dragDepth=0;
-document.addEventListener("dragenter",e=>{if(!e.dataTransfer?.types.includes("Files"))return;e.preventDefault();dragDepth++;document.body.classList.add("drop-active");});
-document.addEventListener("dragover",e=>{if(e.dataTransfer?.types.includes("Files"))e.preventDefault();});
-document.addEventListener("dragleave",()=>{if(--dragDepth<=0){dragDepth=0;document.body.classList.remove("drop-active");}});
-document.addEventListener("drop",e=>{e.preventDefault();dragDepth=0;document.body.classList.remove("drop-active");const f=e.dataTransfer?.files[0];if(f)void openFile(f);});
+installFileDrop({mode:"step",input:$("file"),open:openFile,onError:activity});
 
 function closure(keys) {
   const seen=new Set(),pending=[...keys];

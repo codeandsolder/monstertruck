@@ -232,6 +232,50 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
       lodFrame.style.width=width+"px";lodFrame.style.height=height+"px";await sleep(250);
       check(ld.documentElement.scrollWidth<=ld.documentElement.clientWidth+1,"LOD mobile overflow at "+width);
     }
+    // Actual file drag events, including drops on loaded viewports and tabs.
+    function dropFiles(frame,files){
+      const win=frame.contentWindow,doc=frame.contentDocument;
+      const transfer=new win.DataTransfer();
+      for(const file of files)transfer.items.add(file);
+      const canvas=doc.getElementById("canvas");
+      for(const type of ["dragenter","dragover"]){
+        check(!canvas.dispatchEvent(new win.DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:transfer})),"File drag not accepted");
+      }
+      check(!doc.getElementById("fileDropOverlay").hidden,"Missing file drop overlay");
+      check(!canvas.dispatchEvent(new win.DragEvent("drop",{bubbles:true,cancelable:true,dataTransfer:transfer})),"Drop would navigate browser");
+    }
+    const {demoAsset}=await import("/lod-demo.js");
+    const lodBytes=JSON.stringify(demoAsset());
+    dropFiles(lodFrame,[new lw.File(["not a model"],"notes.txt")]);
+    check(!L("fileDropError").hidden&&L("fileDropOverlay").hidden,"Unsupported-file feedback missing");
+    check(L("filename").textContent.includes("Procedural tank"),"Unsupported drop replaced loaded asset");
+    dropFiles(lodFrame,[new lw.File([lodBytes],"one.lod.json"),new lw.File([lodBytes],"two.lod.json")]);
+    check(L("fileDropError").textContent.includes("one model"),"Multiple files were silently discarded");
+    dropFiles(lodFrame,[new lw.File([lodBytes],"Dropped vessel.LOD.JSON")]);
+    await lodUntil(()=>L("activity").textContent.startsWith("Comparison finished")&&L("filename").textContent==="Dropped vessel.LOD.JSON","LOD file drop");
+    check(L("fileDropOverlay").hidden&&L("fileDropError").hidden,"Drop feedback did not reset");
+    const stepBytes=await (await fetch("/examples/native_body_corpus_box.step")).arrayBuffer();
+    const transferred=()=>lodFrame.contentDocument.getElementById("filename")?.textContent;
+    const complete=()=>lodFrame.contentDocument.getElementById("activity")?.textContent.startsWith("Comparison finished");
+    dropFiles(lodFrame,[new lw.File([stepBytes],"Dropped box.STP")]);
+    await until(()=>lodFrame.contentWindow.location.pathname.endsWith("/index.html")&&transferred()==="Dropped box.STP"&&complete(),"Cross-tab STEP drop");
+    check(!lodFrame.contentWindow.location.hash,"Handoff token not consumed");
+    const stepWin=lodFrame.contentWindow;
+    dropFiles(lodFrame,[new stepWin.File([lodBytes],"Returned vessel.lod.json")]);
+    await until(()=>lodFrame.contentWindow.location.pathname.endsWith("/lod.html")&&transferred()==="Returned vessel.lod.json"&&complete(),"Cross-tab LOD drop");
+    check(!lodFrame.contentWindow.location.hash,"LOD handoff token not consumed");
+    // All consumed handoffs must have been removed from the local database.
+    const empty=await new Promise((resolve,reject)=>{
+      const req=lodFrame.contentWindow.indexedDB.open("monstertruck-file-handoff",1);
+      req.onerror=()=>reject(req.error);
+      req.onsuccess=()=>{
+        const db=req.result,tx=db.transaction("files","readonly");
+        const count=tx.objectStore("files").count();
+        count.onsuccess=()=>resolve(count.result===0);
+        count.onerror=()=>reject(count.error);tx.oncomplete=()=>db.close();
+      };
+    });
+    check(empty,"Consumed handoff retained local file data");
     lodFrame.remove();
     // A large metadata list must not allocate a DOM node for every row.
     const {VirtualRows}=await import("/virtual-list.js");
@@ -261,4 +305,4 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     host.remove();css.remove();
 
 `});
-console.log("Recovery Lab: Chromium/WebGPU worker, box and nested constructive comparison, certified native selection, deviation, assembly placements, export, responsive controls, LOD comparison and 100000-row virtualization passed");
+console.log("Recovery Lab: Chromium/WebGPU worker, box and nested constructive comparison, certified native selection, deviation, assembly placements, export, responsive controls, LOD comparison, cross-tab file drops and 100000-row virtualization passed");
