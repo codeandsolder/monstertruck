@@ -246,6 +246,12 @@ pub(in crate::mesh_recovery) fn separate_closed_components(
         &mut provenance.separated_vertices,
     );
     let mut closed = components.iter().map(Option::is_some).collect::<Vec<_>>();
+    // A complete globally constrained contact partition takes precedence
+    // over a locally closed subset. Near-coincident, differently sampled
+    // caps can give a sign-certified sector chain with tiny nonzero volume
+    // even though selecting it destroys the unique full partition.
+    resolve_multiplicity(positions, polygons, provenance, uncertainty, &mut closed);
+    let unresolved_before_local = closed.iter().filter(|&&flag| !flag).count();
     if closed.contains(&false) {
         let incidence = source_edge_incidence(polygons.iter().map(|p| p.vertices.as_slice()));
         let selected =
@@ -294,27 +300,42 @@ pub(in crate::mesh_recovery) fn separate_closed_components(
             }
         }
     }
-    if closed.contains(&false) {
-        let incidence = source_edge_incidence(polygons.iter().map(|p| p.vertices.as_slice()));
-        let selected = multiplicity::select_components(
-            positions,
-            polygons,
-            &incidence,
-            &closed,
-            provenance,
-            uncertainty,
-        );
-        separate_components(
-            positions,
-            polygons,
-            &selected,
-            &mut provenance.separated_vertices,
-        );
-        for (flag, component) in closed.iter_mut().zip(selected) {
-            *flag |= component.is_some();
-        }
+    if closed.iter().filter(|&&flag| !flag).count() < unresolved_before_local {
+        // Local separation changes the residual contact graph. Only retry
+        // the global proof if that graph has actually changed.
+        resolve_multiplicity(positions, polygons, provenance, uncertainty, &mut closed);
     }
     closed
+}
+
+fn resolve_multiplicity(
+    positions: &mut Vec<Point3>,
+    polygons: &mut [InputPolygon],
+    provenance: &mut SourceProvenance,
+    uncertainty: f64,
+    closed: &mut [bool],
+) {
+    if !closed.contains(&false) {
+        return;
+    }
+    let incidence = source_edge_incidence(polygons.iter().map(|p| p.vertices.as_slice()));
+    let selected = multiplicity::select_components(
+        positions,
+        polygons,
+        &incidence,
+        closed,
+        provenance,
+        uncertainty,
+    );
+    separate_components(
+        positions,
+        polygons,
+        &selected,
+        &mut provenance.separated_vertices,
+    );
+    for (flag, component) in closed.iter_mut().zip(selected) {
+        *flag |= component.is_some();
+    }
 }
 
 fn sector_candidates(
@@ -448,10 +469,89 @@ fn separate_components(
 mod tests {
     use crate::Point3;
     use crate::mesh_recovery::{
-        AnalyticRecoveryOptions, analyze_mesh_evidence, recover_analytic_mesh,
+        AnalyticRecoveryOptions, analyze_mesh_evidence, partition_recovery_mesh,
+        recover_analytic_mesh,
     };
     use monstertruck_mesh::{Faces, PolygonMesh, StandardAttributes};
     use monstertruck_topology::shell::ShellCondition;
+
+    #[test]
+    fn complete_contact_partition_precedes_locally_closed_warped_cap_pair()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Two different triangulations of a slightly warped common cap
+        // can form a spurious nonzero-volume local shell. A second shared
+        // edge [1, 6] has both orientations in each body core, so joining
+        // the two cores is impossible. The complete directed incidence
+        // system therefore forces each cap onto its own core.
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 1.0e-8),
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(0.5, 0.5, 1.0),
+            Point3::new(0.5, 0.5, -1.0),
+            Point3::new(0.6, 0.9, 1.0e-4),
+        ];
+        let original = [
+            [0, 2, 1],
+            [0, 3, 2],
+            [0, 1, 6],
+            [1, 4, 6],
+            [4, 0, 6],
+            [1, 2, 4],
+            [2, 3, 4],
+            [3, 0, 4],
+            [0, 1, 3],
+            [1, 2, 3],
+            [1, 0, 5],
+            [2, 1, 6],
+            [1, 5, 6],
+            [5, 2, 6],
+            [3, 2, 5],
+            [0, 3, 5],
+        ];
+        for reversed in [false, true] {
+            for shuffled in [false, true] {
+                let mut ids = (0..original.len()).collect::<Vec<_>>();
+                if shuffled {
+                    ids.rotate_left(5);
+                    ids.reverse();
+                }
+                let mesh = PolygonMesh::new(
+                    StandardAttributes {
+                        positions: positions.clone(),
+                        ..Default::default()
+                    },
+                    Faces::from_iter(ids.iter().map(|&id| {
+                        let mut face = original[id];
+                        if reversed {
+                            face.reverse();
+                        }
+                        face
+                    })),
+                )?;
+                for uncertainty in [0.0, 1.0e-5] {
+                    let partitions = partition_recovery_mesh(&mesh, uncertainty)?;
+                    assert_eq!(partitions.len(), 2);
+                    let mut owners = Vec::new();
+                    for part in partitions {
+                        assert!(part.independently_closed);
+                        assert_eq!(part.original_polygons.len(), 8);
+                        let mut original_ids = part
+                            .original_polygons
+                            .iter()
+                            .map(|&id| ids[id])
+                            .collect::<Vec<_>>();
+                        original_ids.sort_unstable();
+                        owners.push(original_ids);
+                    }
+                    owners.sort_unstable();
+                    assert_eq!(owners, [(0..8).collect::<Vec<_>>(), (8..16).collect()]);
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn independent_closed_tetrahedra_keep_distinct_coincident_edges()
