@@ -3,7 +3,10 @@
 //! source support connectivity is retained separately from the projection.
 
 use super::super::sample_fit::fit_circle_2d;
-use super::meridian::{MeridianClusters, circular_profile_normal, cluster_meridian};
+use super::meridian::{
+    AxialGrouping, MeridianClusters, circular_profile_normal, cluster_meridian,
+    cluster_meridian_with_hint,
+};
 use super::{
     CarrierResidual, CircularMeridianEvidence, MeshEvidence, RegionBoundaryIndex, SurfaceCarrier,
     measure_circular_meridian,
@@ -148,10 +151,38 @@ pub struct MeridianStationGraph<'a> {
     station_vertices: Vec<usize>,
     transitions: Vec<MeridianTransition>,
     transition_supports: PackedRows,
-    supports: PackedRows,
+    // Only exact two-station supports can form station transitions.
+    // Arbitrary whole-support station membership is read from the original
+    // vertex map when a connected growth or refit actually needs it.
+    support_intervals: Vec<Option<[usize; 2]>>,
     supports_by_station: PackedRows,
     mixed_supports: Vec<usize>,
     adjacency: PackedRows,
+}
+
+/// Axis-independent source incidence reused across one support refinement pass.
+pub(in crate::mesh_recovery) struct StationSourceIndex {
+    by_vertex: PackedRows,
+}
+
+impl StationSourceIndex {
+    pub(in crate::mesh_recovery) fn new(evidence: &MeshEvidence) -> Option<Self> {
+        Some(Self {
+            by_vertex: PackedRows::from_pairs(
+                evidence.positions.len(),
+                evidence
+                    .planar_supports
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(support, plane)| {
+                        plane
+                            .source_vertices()
+                            .iter()
+                            .map(move |&vertex| (vertex, support))
+                    }),
+            )?,
+        })
+    }
 }
 
 impl<'a> MeridianStationGraph<'a> {
@@ -164,7 +195,7 @@ impl<'a> MeridianStationGraph<'a> {
         axis: Vector3,
         options: MeridianGraphOptions,
     ) -> Option<Self> {
-        Self::build(evidence, origin, axis, options, false)?.1
+        Self::build(evidence, origin, axis, options, None, None)?.1
     }
 
     // Discovery requires a source interval between independently sampled
@@ -174,8 +205,10 @@ impl<'a> MeridianStationGraph<'a> {
         origin: Point3,
         axis: Vector3,
         options: MeridianGraphOptions,
+        source_index: &StationSourceIndex,
+        hint: Option<&mut Option<AxialGrouping>>,
     ) -> Option<(usize, Option<Self>)> {
-        Self::build(evidence, origin, axis, options, true)
+        Self::build(evidence, origin, axis, options, Some(source_index), hint)
     }
 
     fn build(
@@ -183,34 +216,25 @@ impl<'a> MeridianStationGraph<'a> {
         origin: Point3,
         axis: Vector3,
         options: MeridianGraphOptions,
-        skip_unsampled: bool,
+        source_index: Option<&StationSourceIndex>,
+        hint: Option<&mut Option<AxialGrouping>>,
     ) -> Option<(usize, Option<Self>)> {
+        let skip_unsampled = source_index.is_some();
         if !options.valid()
             || !(0.0..=64.0 * f64::EPSILON).contains(&(axis.magnitude2() - 1.0).abs())
         {
             return None;
         }
-        let samples = evidence
-            .positions
-            .iter()
-            .map(|&point| {
-                let delta = point - origin;
-                (delta.dot(axis), delta.cross(axis).magnitude())
-            })
-            .collect::<Vec<_>>();
-        if samples
-            .iter()
-            .any(|&(z, r)| !z.is_finite() || !r.is_finite())
-        {
-            return None;
-        }
-        let clusters = cluster_meridian(&samples, options.station_resolution);
-        let count = clusters.clusters.len();
+        let samples = project_samples(evidence, origin, axis)?;
+        let clusters = hint.map_or_else(
+            || cluster_meridian(&samples, options.station_resolution),
+            |hint| cluster_meridian_with_hint(&samples, options.station_resolution, hint),
+        );
+        let count = clusters.len();
         if skip_unsampled
             && clusters
-                .clusters
-                .iter()
-                .filter(|c| c.members.len() >= 3)
+                .ranges()
+                .filter(|range| range.len() >= 3)
                 .take(2)
                 .count()
                 < 2
@@ -218,31 +242,51 @@ impl<'a> MeridianStationGraph<'a> {
             return Some((count, None));
         }
         let mut station_by_vertex = vec![usize::MAX; evidence.positions.len()];
-        if skip_unsampled
-            && !has_sampled_source_interval(
+        let candidate_supports = if let Some(index) = source_index {
+            let Some(supports) = sampled_source_supports(
                 evidence,
                 origin,
                 axis,
                 &clusters,
                 options.station_resolution,
                 &mut station_by_vertex,
-            )
-        {
-            return Some((count, None));
-        }
-        let (stations, station_vertices) =
-            index_stations(evidence, origin, axis, clusters, &mut station_by_vertex);
+                index,
+            ) else {
+                return Some((count, None));
+            };
+            Some(supports)
+        } else {
+            None
+        };
+        let (stations, station_vertices) = index_stations(
+            evidence,
+            origin,
+            axis,
+            &samples,
+            clusters,
+            &mut station_by_vertex,
+        );
         let station_mask = stations
             .iter()
             .map(|station| station_is_sampled(station, options.station_resolution))
             .collect::<Vec<_>>();
         let SupportIncidence {
-            supports,
+            intervals: support_intervals,
             by_station: supports_by_station,
             mixed: mixed_supports,
-        } = index_supports(evidence, &station_by_vertex, &station_mask, skip_unsampled)?;
-        let (transitions, transition_supports) =
-            build_transitions(evidence, &station_mask, &supports, options, skip_unsampled);
+        } = index_supports(
+            evidence,
+            &station_by_vertex,
+            &station_mask,
+            candidate_supports.as_deref(),
+        )?;
+        let (transitions, transition_supports) = build_transitions(
+            evidence,
+            &station_mask,
+            &support_intervals,
+            options,
+            skip_unsampled,
+        );
         let adjacency = PackedRows::from_pairs(
             stations.len(),
             transitions
@@ -266,7 +310,7 @@ impl<'a> MeridianStationGraph<'a> {
                 station_vertices,
                 transitions,
                 transition_supports,
-                supports,
+                support_intervals,
                 supports_by_station,
                 mixed_supports,
                 adjacency,
@@ -549,11 +593,11 @@ impl<'a> MeridianStationGraph<'a> {
         let mut cores = eligible
             .iter()
             .filter(|&(&id, orientation)| {
-                let ids = &self.supports[id];
                 orientation.within_sample_span
-                    && ids.len() == 2
-                    && ids.iter().all(|id| stations.binary_search(id).is_ok())
-                    && self.adjacency[ids[0]].contains(&ids[1])
+                    && self.support_intervals[id].is_some_and(|ids| {
+                        ids.iter().all(|id| stations.binary_search(id).is_ok())
+                            && self.adjacency[ids[0]].contains(&ids[1])
+                    })
             })
             .map(|(&id, orientation)| (id, orientation.positive))
             .collect::<BTreeMap<_, _>>();
@@ -577,8 +621,8 @@ impl<'a> MeridianStationGraph<'a> {
     fn local_repeated_station_count(&self, core: &[usize]) -> usize {
         let mut pairs = BTreeMap::<[usize; 2], Vec<usize>>::new();
         for &id in core {
-            if let [a, b] = &self.supports[id] {
-                pairs.entry([*a, *b]).or_default().push(id);
+            if let Some(pair) = self.support_intervals[id] {
+                pairs.entry(pair).or_default().push(id);
             }
         }
         let mut adjacency = BTreeMap::<usize, Vec<usize>>::new();
@@ -680,7 +724,11 @@ impl<'a> MeridianStationGraph<'a> {
 
     fn support_orientation(&self, id: usize, profile: Profile) -> Option<OrientationEvidence> {
         let support = &self.evidence.planar_supports[id];
-        if self.supports[id].len() < 2
+        let first = self.station_by_vertex[*support.source_vertices().first()?];
+        if !support
+            .source_vertices()
+            .iter()
+            .any(|&v| self.station_by_vertex[v] != first)
             || support
                 .source_vertices()
                 .iter()
@@ -773,10 +821,9 @@ impl<'a> MeridianStationGraph<'a> {
                 return None;
             }
             orientation = Some(measured.positive);
-            let ids = &self.supports[id];
             if measured.within_sample_span
-                && ids.len() == 2
-                && self.adjacency[ids[0]].contains(&ids[1])
+                && self.support_intervals[id]
+                    .is_some_and(|ids| self.adjacency[ids[0]].contains(&ids[1]))
             {
                 cores.insert(id, measured.positive);
             }
@@ -845,7 +892,12 @@ impl<'a> MeridianStationGraph<'a> {
         // giving each resolved station equal weight.
         let ids = supports
             .iter()
-            .flat_map(|&id| self.supports[id].iter().copied())
+            .flat_map(|&id| {
+                self.evidence.planar_supports[id]
+                    .source_vertices()
+                    .iter()
+                    .map(|&vertex| self.station_by_vertex[vertex])
+            })
             .collect::<BTreeSet<_>>();
         let first = &self.stations[*ids.first()?];
         let count = crate::usize_to_f64(ids.len());
@@ -1006,62 +1058,97 @@ fn transverse_span(
 // Therefore the absence of such a polygon rules out every sampled transition
 // and refinement, even after subsequent connected support subdivision.
 // This test is source-only and preserves the exact seed-anchored clustering.
-fn has_sampled_source_interval(
+fn project_samples(
+    evidence: &MeshEvidence,
+    origin: Point3,
+    axis: Vector3,
+) -> Option<Vec<(f64, f64)>> {
+    let samples = evidence
+        .positions
+        .iter()
+        .map(|&point| {
+            let delta = point - origin;
+            (delta.dot(axis), delta.cross(axis).magnitude())
+        })
+        .collect::<Vec<_>>();
+    samples
+        .iter()
+        .all(|&(z, r)| z.is_finite() && r.is_finite())
+        .then_some(samples)
+}
+
+fn sampled_source_supports(
     evidence: &MeshEvidence,
     origin: Point3,
     axis: Vector3,
     clusters: &MeridianClusters,
     resolution: f64,
     sampled_by_vertex: &mut [usize],
-) -> bool {
+    source_index: &StationSourceIndex,
+) -> Option<Vec<usize>> {
     let mut sampled = 0;
-    for (id, cluster) in clusters.clusters.iter().enumerate() {
-        let members = &clusters.order[cluster.members.clone()];
+    let mut supports = rustc_hash::FxHashSet::default();
+    for (id, range) in clusters.ranges().enumerate() {
+        let members = &clusters.order[range];
         if members.len() >= 3 && transverse_span(evidence, origin, axis, members) > resolution {
             sampled += 1;
             for &vertex in members {
                 sampled_by_vertex[vertex] = id;
+                supports.extend(source_index.by_vertex[vertex].iter().copied());
             }
         }
     }
     if sampled < 2 {
-        return false;
+        return None;
     }
-    (0..evidence.source_planar_support.len()).any(|polygon| {
-        let Some(vertices) = evidence.source_polygon_vertices(polygon) else {
-            return false;
-        };
-        // Most vertices of an irrelevant axis are unsampled. Reject on
-        // the first vertex before inspecting the rest of the polygon.
-        vertices
-            .first()
-            .is_some_and(|&id| sampled_by_vertex[id] != usize::MAX)
-            && two_station_ids(vertices, sampled_by_vertex)
-                .is_some_and(|[_, high]| high != usize::MAX)
-    })
+    // A polygon with two sampled stations necessarily belongs to a
+    // support touched by sampled vertices. Screen only this indexed set,
+    // preserving the exact original polygon/vertex predicate.
+    let has_interval = supports.iter().any(|&support| {
+        evidence.planar_supports[support]
+            .source_face_indices
+            .iter()
+            .any(|&polygon| {
+                let Some(vertices) = evidence.source_polygon_vertices(polygon) else {
+                    return false;
+                };
+                vertices
+                    .first()
+                    .is_some_and(|&id| sampled_by_vertex[id] != usize::MAX)
+                    && two_station_ids(vertices, sampled_by_vertex)
+                        .is_some_and(|[_, high]| high != usize::MAX)
+            })
+    });
+    if !has_interval {
+        return None;
+    }
+    let mut supports = supports.into_iter().collect::<Vec<_>>();
+    supports.sort_unstable();
+    Some(supports)
 }
 
 fn index_stations(
     evidence: &MeshEvidence,
     origin: Point3,
     axis: Vector3,
+    samples: &[(f64, f64)],
     clusters: MeridianClusters,
     by_vertex: &mut [usize],
 ) -> (Vec<MeridianStation>, Vec<usize>) {
     let stations = clusters
-        .clusters
-        .into_iter()
+        .ranges()
         .enumerate()
-        .map(|(id, cluster)| {
-            let members = &clusters.order[cluster.members.clone()];
+        .map(|(id, range)| {
+            let members = &clusters.order[range.clone()];
+            let (axial, radius) = clusters.center(samples, range.clone());
             let span = transverse_span(evidence, origin, axis, members);
             for &vertex in members {
                 by_vertex[vertex] = id;
             }
             MeridianStation {
-                axial: cluster.center.0,
-                radius: cluster.center.1,
-                vertices: cluster.members,
+                axial,
+                radius,
+                vertices: range,
                 transverse_span: span,
             }
         })
@@ -1070,7 +1157,7 @@ fn index_stations(
 }
 
 struct SupportIncidence {
-    supports: PackedRows,
+    intervals: Vec<Option<[usize; 2]>>,
     by_station: PackedRows,
     mixed: Vec<usize>,
 }
@@ -1079,41 +1166,48 @@ fn index_supports(
     evidence: &MeshEvidence,
     by_vertex: &[usize],
     sampled: &[bool],
-    discovery_only: bool,
+    candidates: Option<&[usize]>,
 ) -> Option<SupportIncidence> {
-    let membership_capacity = evidence
-        .planar_supports
-        .iter()
-        .map(|support| support.source_vertices().len())
-        .sum();
-    let mut supports =
-        PackedRows::with_capacity(evidence.planar_supports.len(), membership_capacity);
+    let mut reverse = Vec::new();
+    let mut intervals = vec![None; evidence.planar_supports.len()];
     let mut stations = Vec::new();
     let mut mixed = Vec::new();
-    for (id, support) in evidence.planar_supports.iter().enumerate() {
+    let discovery = candidates.is_some();
+    // In discovery mode, only supports incident to sampled stations can
+    // seed a core or mixed refinement. Unrelated supports remain available
+    // to lazy connected growth through the original vertex map.
+    let ids = candidates.map_or(
+        itertools::Either::Left(0..evidence.planar_supports.len()),
+        |ids| itertools::Either::Right(ids.iter().copied()),
+    );
+    for id in ids {
+        let support = &evidence.planar_supports[id];
+        let vertices = support.source_vertices();
         stations.clear();
-        for &vertex in support.source_vertices() {
-            stations.push(*by_vertex.get(vertex)?);
+        for &vertex in vertices {
+            let station = *by_vertex.get(vertex)?;
+            if !discovery || *sampled.get(station)? {
+                stations.push(station);
+            }
         }
         stations.sort_unstable();
         stations.dedup();
-        // Keep full forward membership for arbitrary source-connected
-        // growth and profile refits. Mixed refinements, however, require
-        // two sampled stations within a member polygon of a mixed support.
-        if stations.len() > 2
+        reverse.extend(stations.iter().map(|&station| (station, id)));
+        if stations.len() < 2 {
+            continue;
+        }
+        let pair = two_station_ids(vertices, by_vertex);
+        if pair.is_none()
             && support.source_face_indices.len() >= 2
             && stations.iter().filter(|&&id| sampled[id]).take(2).count() == 2
         {
             mixed.push(id);
         }
-        supports.push(stations.iter().copied());
+        intervals[id] = pair;
     }
-    // Only sampled stations participate in adjacency or profile seeds.
-    // The full diagnostic graph still retains all reverse incidences.
-    let by_station =
-        supports.transpose_where(sampled.len(), |id| !discovery_only || sampled[id])?;
+    let by_station = PackedRows::from_pairs(sampled.len(), reverse.iter().copied())?;
     Some(SupportIncidence {
-        supports,
+        intervals,
         by_station,
         mixed,
     })
@@ -1122,7 +1216,7 @@ fn index_supports(
 fn build_transitions(
     evidence: &MeshEvidence,
     sampled: &[bool],
-    supports: &PackedRows,
+    supports: &[Option<[usize; 2]>],
     options: MeridianGraphOptions,
     discovery_only: bool,
 ) -> (Vec<MeridianTransition>, PackedRows) {
@@ -1132,9 +1226,7 @@ fn build_transitions(
         .iter()
         .enumerate()
         .filter_map(|(id, row)| {
-            let &[a, b] = row else {
-                return None;
-            };
+            let [a, b] = (*row)?;
             (!discovery_only || (sampled[a] && sampled[b])).then_some(([a, b], id))
         })
         .collect::<Vec<_>>();
@@ -1215,4 +1307,101 @@ fn polygon_orientation(
         positive: dot > 0.0,
         within_sample_span: deviation <= span + angle_tolerance,
     })
+}
+
+#[cfg(test)]
+mod incidence_tests {
+    use super::*;
+    use crate::mesh_recovery::{EvidenceOptions, analyze_mesh_evidence};
+    use monstertruck_mesh::{Faces, PolygonMesh, StandardAttributes};
+
+    #[test]
+    fn sampled_reverse_incidence_and_intervals_equal_dense_membership()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // The first two triangles form a connected planar support;
+        // the others sample disconnected source supports.
+        let positions = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(2.0, 0.0, 0.0),
+            Point3::new(3.0, 0.0, 0.0),
+            Point3::new(3.0, 1.0, 0.0),
+            Point3::new(4.0, 0.0, 0.0),
+            Point3::new(5.0, 0.0, 0.0),
+            Point3::new(5.0, 1.0, 0.0),
+            Point3::new(6.0, 0.0, 0.0),
+            Point3::new(7.0, 0.0, 0.0),
+            Point3::new(7.0, 1.0, 0.0),
+        ];
+        let mesh = PolygonMesh::new(
+            StandardAttributes {
+                positions,
+                ..Default::default()
+            },
+            Faces::from_iter([[0, 1, 2], [0, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11, 12]]),
+        )?;
+        let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
+        let by_vertex = [0, 1, 2, 2, 0, 0, 1, 2, 2, 3, 3, 3, 3];
+        let sampled = [true, true, false, false];
+        let mut dense = Vec::new();
+        for support in &evidence.planar_supports {
+            let ids = support
+                .source_vertices()
+                .iter()
+                .map(|&v| by_vertex[v])
+                .collect::<BTreeSet<_>>();
+            dense.push(ids);
+        }
+        for discovery in [false, true] {
+            let candidates = dense
+                .iter()
+                .enumerate()
+                .filter_map(|(id, stations)| {
+                    stations
+                        .iter()
+                        .any(|&station| sampled[station])
+                        .then_some(id)
+                })
+                .collect::<Vec<_>>();
+            let incidence = index_supports(
+                &evidence,
+                &by_vertex,
+                &sampled,
+                discovery.then_some(candidates.as_slice()),
+            )
+            .ok_or("incidence")?;
+            for (id, stations) in dense.iter().enumerate() {
+                let pair = if discovery && !stations.iter().all(|&station| sampled[station]) {
+                    None
+                } else {
+                    stations.iter().copied().collect::<Vec<_>>().try_into().ok()
+                };
+                assert_eq!(incidence.intervals[id], pair);
+            }
+            for (station, &is_sampled) in sampled.iter().enumerate() {
+                let expected = dense
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(id, stations)| {
+                        ((!discovery || is_sampled) && stations.contains(&station)).then_some(id)
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(incidence.by_station[station], expected);
+            }
+            let mixed = dense
+                .iter()
+                .enumerate()
+                .filter_map(|(id, stations)| {
+                    (stations.len() > 2
+                        && evidence.planar_supports[id].source_face_indices.len() >= 2
+                        && stations.iter().filter(|&&s| sampled[s]).count() >= 2)
+                        .then_some(id)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(incidence.mixed, mixed);
+        }
+        Ok(())
+    }
 }

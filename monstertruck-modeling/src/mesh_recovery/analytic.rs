@@ -3,22 +3,24 @@
 //! retain every failed region; only complete oriented shells are returned
 //! by the explicit shell extraction method.
 
-use super::evidence::RimLinearOptions;
+use super::evidence::{RimLinearOptions, StationSourceIndex};
 use super::{
     CircleAxisOptions, CurvatureGrowthHypothesis, CurvatureGrowthIndex, CurvatureGrowthOptions,
-    CurvatureTrack, CurvatureTrackOptions, EvidenceOptions, MeridianGraphOptions,
-    MeridianStationGraph, MeshEvidence, MeshRecoveryError, NativeTrimError, NativeTrimGraph,
-    NativeTrimOptions, ReconciledPartition, ReconciliationOptions, RegionBoundaryError,
-    RegionBoundaryIndex, SharedTrimGraph, SharedTrimOptions, SourceCircleObservation,
-    SpatialTrackEvidence, StationLinearCandidate, StationMeridianCandidate, SurfaceCarrier,
-    SurfaceRegionBudget, SurfaceRegionPartition, SurfaceRegionProposal, analyze_mesh_evidence,
-    discover_circle_axes, measure_curvature_spatial, trace_curvature_tracks,
+    CurvatureTrack, CurvatureTrackOptions, EvidenceOptions, MeridianGraphOptions, MeshEvidence,
+    MeshRecoveryError, NativeTrimError, NativeTrimGraph, NativeTrimOptions, ReconciledPartition,
+    ReconciliationOptions, RegionBoundaryError, RegionBoundaryIndex, SharedTrimGraph,
+    SharedTrimOptions, SourceCircleObservation, SpatialTrackEvidence, StationLinearCandidate,
+    StationMeridianCandidate, SurfaceCarrier, SurfaceRegionBudget, SurfaceRegionPartition,
+    SurfaceRegionProposal, analyze_mesh_evidence, discover_circle_axes, measure_curvature_spatial,
+    trace_curvature_tracks,
 };
 use crate::{InnerSpace, KERNEL_EPSILON, Point3, Shell, Vector3};
 use monstertruck_core::tolerance::MESH_RECOVERY_MM;
 use monstertruck_mesh::PolygonMesh;
 use monstertruck_topology::shell::ShellCondition;
 use std::collections::BTreeSet;
+mod axis_discovery;
+use axis_discovery::{AxisObservation, axis_groups, observe_axes};
 mod coplanar_contacts;
 pub use coplanar_contacts::CoplanarSupportReassignment;
 mod joint_recovery;
@@ -479,43 +481,51 @@ fn refine_and_discover(
     // Axes lacking a source interval between sampled stations remain
     // impossible on every later connected support refinement pass.
     let mut unsampled = vec![None; axes.len()];
+    let groups = axis_groups(axes, options.axis_relative_resolution);
     loop {
         let boundary = RegionBoundaryIndex::new(&active)?;
+        let source_index =
+            StationSourceIndex::new(&active).ok_or(AnalyticRecoveryError::InvalidOptions)?;
         let mut split = BTreeSet::new();
         let mut candidates = AxisCandidates::default();
         let coincidence_tolerance = options
             .trim_options(&active)
             .absolute_tolerance
             .min(KERNEL_EPSILON * 0.1);
-        for (placed, cached) in axes.iter().zip(&mut unsampled) {
-            if let Some(count) = *cached {
-                if split.is_empty() {
-                    candidates.record_unsampled(placed, count);
+        let observations = observe_axes(
+            &active,
+            &boundary,
+            axes,
+            &groups,
+            &unsampled,
+            options,
+            &source_index,
+        );
+        for (id, observation) in observations {
+            match observation {
+                AxisObservation::Unavailable => {}
+                AxisObservation::Unsampled(count) => {
+                    unsampled[id] = Some(count);
+                    candidates.record_unsampled(&axes[id], count);
                 }
-                continue;
-            }
-            let Some((count, graph)) = MeridianStationGraph::for_discovery(
-                &active,
-                placed.origin,
-                placed.axis,
-                graph_options(&active, placed, options),
-            ) else {
-                continue;
-            };
-            let Some(graph) = graph else {
-                *cached = Some(count);
-                if split.is_empty() {
-                    candidates.record_unsampled(placed, count);
+                AxisObservation::Sampled { facets, proposals } => {
+                    split.extend(facets);
+                    if let Some(proposals) = proposals {
+                        if let Some(summary) = proposals.summary {
+                            candidates.axes.push(summary);
+                        }
+                        for candidate in proposals.linear {
+                            candidates
+                                .linear
+                                .insert(candidate, &active, coincidence_tolerance);
+                        }
+                        for candidate in proposals.circular {
+                            candidates
+                                .circular
+                                .insert(candidate, &active, coincidence_tolerance);
+                        }
+                    }
                 }
-                continue;
-            };
-            split.extend(graph.mixed_support_refinement_facets());
-            // On the final (unchanged) pass, the exact same graph also
-            // supplies discovery. Once any refinement is requested,
-            // earlier proposals refer to obsolete support IDs and all
-            // subsequent discovery is skipped until the next pass.
-            if split.is_empty() {
-                candidates.discover(placed, &graph, &boundary, &active, coincidence_tolerance);
             }
         }
         passes.push(SupportRefinementPass {
@@ -927,58 +937,6 @@ impl AxisCandidates {
                 seed_count: 0,
                 profile_count: 0,
             });
-        }
-    }
-
-    fn discover(
-        &mut self,
-        placed: &PlacedAxis,
-        graph: &MeridianStationGraph<'_>,
-        boundary: &RegionBoundaryIndex<'_>,
-        evidence: &MeshEvidence,
-        tolerance: f64,
-    ) {
-        let linear_candidates = graph.discover_linear(boundary);
-        let linear_count = linear_candidates.len();
-        for candidate in linear_candidates {
-            self.linear.insert(candidate, evidence, tolerance);
-        }
-        if !placed.circular_seed {
-            if linear_count > 0 {
-                self.axes.push(AxisDiscoverySummary {
-                    source_track: placed.source_track,
-                    source_circle_group: placed.source_circle_group,
-                    axis: placed.axis,
-                    origin: placed.origin,
-                    stations: graph.stations().len(),
-                    linear_candidates: linear_count,
-                    circular_candidates: 0,
-                    repeated_transitions: 0,
-                    seed_count: 0,
-                    profile_count: 0,
-                });
-            }
-            return;
-        }
-        let found = graph.discover_circular(boundary);
-        self.axes.push(AxisDiscoverySummary {
-            source_track: placed.source_track,
-            source_circle_group: placed.source_circle_group,
-            axis: placed.axis,
-            origin: placed.origin,
-            stations: graph.stations().len(),
-            repeated_transitions: graph
-                .transitions()
-                .iter()
-                .filter(|transition| transition.repeated)
-                .count(),
-            seed_count: found.seed_count,
-            profile_count: found.profile_count,
-            circular_candidates: found.candidates.len(),
-            linear_candidates: linear_count,
-        });
-        for candidate in found.candidates {
-            self.circular.insert(candidate, evidence, tolerance);
         }
     }
 

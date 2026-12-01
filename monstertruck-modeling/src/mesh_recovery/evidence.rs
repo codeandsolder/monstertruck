@@ -71,6 +71,7 @@ pub use spatial::{
     AxialRadialStation, SpatialTrackEvidence, measure_curvature_spatial,
     measure_spatial_support_set,
 };
+pub(in crate::mesh_recovery) use station_graph::StationSourceIndex;
 pub use station_graph::{
     MeridianGraphOptions, MeridianStation, MeridianStationGraph, MeridianTransition,
     StationLinearCandidate, StationMeridianCandidate, StationMeridianDiscovery,
