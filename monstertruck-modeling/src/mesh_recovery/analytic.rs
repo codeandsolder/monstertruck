@@ -6,21 +6,22 @@
 use super::evidence::{RimLinearOptions, StationSourceIndex};
 use super::{
     CircleAxisOptions, CurvatureGrowthHypothesis, CurvatureGrowthIndex, CurvatureGrowthOptions,
-    CurvatureTrack, CurvatureTrackOptions, EvidenceOptions, MeridianGraphOptions,
-    MeridianStationGraph, MeshEvidence, MeshRecoveryError, NativeTrimError, NativeTrimGraph,
-    NativeTrimOptions, ReconciledPartition, ReconciliationOptions, RegionBoundaryError,
-    RegionBoundaryIndex, SharedTrimGraph, SharedTrimOptions, SourceCircleObservation,
-    SpatialTrackEvidence, StationLinearCandidate, StationMeridianCandidate, SurfaceCarrier,
-    SurfaceRegionBudget, SurfaceRegionPartition, SurfaceRegionProposal, analyze_mesh_evidence,
-    discover_circle_axes, measure_curvature_spatial, trace_curvature_tracks,
+    CurvatureTrack, CurvatureTrackOptions, EvidenceOptions, MeridianGraphOptions, MeshEvidence,
+    MeshRecoveryError, NativeTrimError, NativeTrimGraph, NativeTrimOptions, ReconciledPartition,
+    ReconciliationOptions, RegionBoundaryError, RegionBoundaryIndex, SharedTrimGraph,
+    SharedTrimOptions, SourceCircleObservation, SourceSamplingViolation, SpatialTrackEvidence,
+    StationLinearCandidate, StationMeridianCandidate, SurfaceCarrier, SurfaceRegionBudget,
+    SurfaceRegionPartition, SurfaceRegionProposal, analyze_mesh_evidence, discover_circle_axes,
+    measure_curvature_spatial, trace_curvature_tracks,
 };
+use crate::mesh_recovery::MeshCarrierEvidence;
 use crate::{InnerSpace, KERNEL_EPSILON, Point3, Shell, Vector3};
 use monstertruck_core::tolerance::MESH_RECOVERY_MM;
 use monstertruck_mesh::PolygonMesh;
 use monstertruck_topology::shell::ShellCondition;
-#[cfg(not(target_arch = "wasm32"))]
-use rayon::prelude::*;
 use std::collections::BTreeSet;
+mod axis_discovery;
+use axis_discovery::{AxisObservation, axis_groups, observe_axes};
 mod coplanar_contacts;
 pub use coplanar_contacts::CoplanarSupportReassignment;
 mod joint_recovery;
@@ -58,6 +59,11 @@ pub struct AnalyticRecoveryOptions {
     /// is not a kernel tolerance or a claim about the trimmed-face domain.
     /// None means no declared source deflection is available.
     pub source_chord_budget: Option<f64>,
+    /// Optional maximum angle in radians between defined candidate carrier
+    /// normals at any two original vertices of one source polygon. This is
+    /// an explicit sampling constraint, not a nominal tessellator setting
+    /// or a guarantee about unknown geometry between the vertices.
+    pub source_max_normal_span: Option<f64>,
     /// Search-node budget per overlapping region proposal component.
     pub max_partition_search_nodes: usize,
     /// Maximum source intervals tested by mixed-trim segmentation.
@@ -65,9 +71,6 @@ pub struct AnalyticRecoveryOptions {
     /// Maximum additional source-supported displacement in joint reconstruction.
     /// Zero disables this local recovery stage. Not a native incidence tolerance.
     pub max_reconstruction_adjustment: f64,
-    /// Known positional uncertainty of the input, when supplied by the caller.
-    /// Zero uses local source evidence alone.
-    pub source_position_uncertainty: f64,
     /// Maximum failed-contact neighborhood transactions to consider.
     pub max_joint_fit_trials: usize,
     /// Maximum alternative-carrier native assembly trials per starting partition.
@@ -97,10 +100,10 @@ impl Default for AnalyticRecoveryOptions {
             // A quarter-turn circular chord has this relative sagitta.
             max_circular_relative_chord_error: 1.0 - std::f64::consts::FRAC_1_SQRT_2,
             source_chord_budget: None,
+            source_max_normal_span: None,
             max_partition_search_nodes: 100_000,
             max_trim_interval_edges: 128,
             max_reconstruction_adjustment: MESH_RECOVERY_MM,
-            source_position_uncertainty: 0.0,
             max_joint_fit_trials: 8,
             max_carrier_trials: 8,
             max_planar_displacement: 0.0,
@@ -126,10 +129,13 @@ impl AnalyticRecoveryOptions {
             || self
                 .source_chord_budget
                 .is_some_and(|budget| !budget.is_finite() || budget <= 0.0)
+            || self
+                .source_max_normal_span
+                .is_some_and(|span| !span.is_finite() || span <= 0.0 || span > std::f64::consts::PI)
             || !self.max_reconstruction_adjustment.is_finite()
             || self.max_reconstruction_adjustment < 0.0
-            || !self.source_position_uncertainty.is_finite()
-            || self.source_position_uncertainty < 0.0
+            || !self.evidence.source_position_uncertainty.is_finite()
+            || self.evidence.source_position_uncertainty < 0.0
             || !self.max_planar_displacement.is_finite()
             || self.max_planar_displacement < 0.0
             || !self.max_planar_normal_angle.is_finite()
@@ -143,13 +149,16 @@ impl AnalyticRecoveryOptions {
         Ok(())
     }
 
-    fn source_chord_violation(
+    fn source_sampling_violation(
         &self,
         boundary: &RegionBoundaryIndex<'_>,
         partition: &SurfaceRegionPartition,
-    ) -> Option<usize> {
-        self.source_chord_budget
-            .and_then(|budget| boundary.source_chord_violation(partition, budget))
+    ) -> Option<SourceSamplingViolation> {
+        boundary.source_sampling_violation(
+            partition,
+            self.source_chord_budget,
+            self.source_max_normal_span,
+        )
     }
 
     /// Shared trim budget derived from the same source extent and relative
@@ -179,10 +188,9 @@ pub enum AnalyticRecoveryError {
     /// Invalid numerical options or inconsistent supplied discovery evidence.
     #[error("invalid analytic recovery options or source references")]
     InvalidOptions,
-    /// The original source support cannot be certified against the declared
-    /// filled-facet approximation allowance after partition construction.
-    #[error("source support {0} exceeds its declared chord budget")]
-    SourceChordBudget(usize),
+    /// A declared source sampling constraint is violated after partition construction.
+    #[error(transparent)]
+    SourceSampling(#[from] SourceSamplingViolation),
     /// Invalid source geometry.
     #[error(transparent)]
     Source(#[from] MeshRecoveryError),
@@ -428,8 +436,8 @@ pub fn discover_analytic_regions(
     let mut axes = independent_axes(evidence, spatial, tracks, options);
     let (circle_axes, circles) = extend_with_circle_axes(evidence, &mut axes, options);
     let (active, refinement_passes, candidates) = refine_and_discover(evidence, &axes, options)?;
-    let boundary =
-        RegionBoundaryIndex::new(&active)?.with_source_chord_budget(options.source_chord_budget);
+    let boundary = RegionBoundaryIndex::new(&active)?
+        .with_source_sampling_budgets(options.source_chord_budget, options.source_max_normal_span);
     let selection = choose_partition(
         &active,
         evidence,
@@ -470,48 +478,6 @@ pub fn discover_analytic_regions(
     })
 }
 
-type AxisGraph<'a> = Option<(usize, Option<MeridianStationGraph<'a>>)>;
-
-fn axis_batch_size() -> usize {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        rayon::current_num_threads().max(1)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        1
-    }
-}
-
-fn axis_graphs<'a>(
-    evidence: &'a MeshEvidence,
-    axes: &[PlacedAxis],
-    cached: &[Option<usize>],
-    options: &AnalyticRecoveryOptions,
-    index: &StationSourceIndex,
-) -> Vec<AxisGraph<'a>> {
-    let build = |(placed, cached): (&PlacedAxis, &Option<usize>)| {
-        if cached.is_some() {
-            return None;
-        }
-        MeridianStationGraph::for_discovery(
-            evidence,
-            placed.origin,
-            placed.axis,
-            graph_options(evidence, placed, options),
-            index,
-        )
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        axes.par_iter().zip(cached).map(build).collect()
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        axes.iter().zip(cached).map(build).collect()
-    }
-}
-
 fn refine_and_discover(
     evidence: &MeshEvidence,
     axes: &[PlacedAxis],
@@ -523,6 +489,7 @@ fn refine_and_discover(
     // Axes lacking a source interval between sampled stations remain
     // impossible on every later connected support refinement pass.
     let mut unsampled = vec![None; axes.len()];
+    let groups = axis_groups(axes, options.axis_relative_resolution);
     loop {
         let boundary = RegionBoundaryIndex::new(&active)?;
         let source_index =
@@ -533,39 +500,39 @@ fn refine_and_discover(
             .trim_options(&active)
             .absolute_tolerance
             .min(KERNEL_EPSILON * 0.1);
-        // A graph borrows immutable source evidence for one pass. Axis
-        // projections and station construction are independent; only the
-        // ordered refinement and geometry-class insertion are stateful.
-        // Bound in-flight graphs by the active worker count, not axis count.
-        let batch_size = axis_batch_size();
-        for (batch, cached) in axes
-            .chunks(batch_size)
-            .zip(unsampled.chunks_mut(batch_size))
-        {
-            let graphs = axis_graphs(&active, batch, cached, options, &source_index);
-            for ((placed, cached), graph) in batch.iter().zip(cached).zip(graphs) {
-                if let Some(count) = *cached {
-                    if split.is_empty() {
-                        candidates.record_unsampled(placed, count);
-                    }
-                    continue;
+        let observations = observe_axes(
+            &active,
+            &boundary,
+            axes,
+            &groups,
+            &unsampled,
+            options,
+            &source_index,
+        );
+        for (id, observation) in observations {
+            match observation {
+                AxisObservation::Unavailable => {}
+                AxisObservation::Unsampled(count) => {
+                    unsampled[id] = Some(count);
+                    candidates.record_unsampled(&axes[id], count);
                 }
-                let Some((count, graph)) = graph else {
-                    continue;
-                };
-                let Some(graph) = graph else {
-                    *cached = Some(count);
-                    if split.is_empty() {
-                        candidates.record_unsampled(placed, count);
+                AxisObservation::Sampled { facets, proposals } => {
+                    split.extend(facets);
+                    if let Some(proposals) = proposals {
+                        if let Some(summary) = proposals.summary {
+                            candidates.axes.push(summary);
+                        }
+                        for candidate in proposals.linear {
+                            candidates
+                                .linear
+                                .insert(candidate, &active, coincidence_tolerance);
+                        }
+                        for candidate in proposals.circular {
+                            candidates
+                                .circular
+                                .insert(candidate, &active, coincidence_tolerance);
+                        }
                     }
-                    continue;
-                };
-                split.extend(graph.mixed_support_refinement_facets());
-                // Once refinement is requested, all previous proposals
-                // refer to obsolete support IDs. Consume in original axis
-                // order, exactly as with sequential graph construction.
-                if split.is_empty() {
-                    candidates.discover(placed, &graph, &boundary, &active, coincidence_tolerance);
                 }
             }
         }
@@ -659,7 +626,7 @@ pub fn construct_analytic_recovery(
         joint_fit_rejections.insert(0, rejection);
     }
     let trim = options.trim_options(&evidence);
-    RegionBoundaryIndex::new(&evidence)?.repair_planar_crossings(
+    RegionBoundaryIndex::new(&evidence)?.repair_planar_intersections(
         &assembly.reconciled.partition,
         &assembly.reconciled.positions,
         &mut assembly.trims,
@@ -717,8 +684,8 @@ fn assemble_native(
             rejected: 0,
         }
     };
-    if let Some(support) = options.source_chord_violation(&boundary, &reconciled.partition) {
-        return Err(AnalyticRecoveryError::SourceChordBudget(support));
+    if let Some(violation) = options.source_sampling_violation(&boundary, &reconciled.partition) {
+        return Err(violation.into());
     }
     let trims =
         boundary.assemble_shared_trims(&reconciled.partition, &reconciled.positions, trim)?;
@@ -978,58 +945,6 @@ impl AxisCandidates {
                 seed_count: 0,
                 profile_count: 0,
             });
-        }
-    }
-
-    fn discover(
-        &mut self,
-        placed: &PlacedAxis,
-        graph: &MeridianStationGraph<'_>,
-        boundary: &RegionBoundaryIndex<'_>,
-        evidence: &MeshEvidence,
-        tolerance: f64,
-    ) {
-        let linear_candidates = graph.discover_linear(boundary);
-        let linear_count = linear_candidates.len();
-        for candidate in linear_candidates {
-            self.linear.insert(candidate, evidence, tolerance);
-        }
-        if !placed.circular_seed {
-            if linear_count > 0 {
-                self.axes.push(AxisDiscoverySummary {
-                    source_track: placed.source_track,
-                    source_circle_group: placed.source_circle_group,
-                    axis: placed.axis,
-                    origin: placed.origin,
-                    stations: graph.stations().len(),
-                    linear_candidates: linear_count,
-                    circular_candidates: 0,
-                    repeated_transitions: 0,
-                    seed_count: 0,
-                    profile_count: 0,
-                });
-            }
-            return;
-        }
-        let found = graph.discover_circular(boundary);
-        self.axes.push(AxisDiscoverySummary {
-            source_track: placed.source_track,
-            source_circle_group: placed.source_circle_group,
-            axis: placed.axis,
-            origin: placed.origin,
-            stations: graph.stations().len(),
-            repeated_transitions: graph
-                .transitions()
-                .iter()
-                .filter(|transition| transition.repeated)
-                .count(),
-            seed_count: found.seed_count,
-            profile_count: found.profile_count,
-            circular_candidates: found.candidates.len(),
-            linear_candidates: linear_count,
-        });
-        for candidate in found.candidates {
-            self.circular.insert(candidate, evidence, tolerance);
         }
     }
 
@@ -1397,6 +1312,44 @@ mod tests {
             cylinder.complete_shell().ok_or("bounded cylinder")?.len(),
             4
         );
+        Ok(())
+    }
+
+    #[test]
+    fn declared_normal_span_discriminates_cocircular_facets_at_equal_chord_budget()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let options = AnalyticRecoveryOptions {
+            source_chord_budget: Some(0.2),
+            ..Default::default()
+        };
+        let coarse = sampled_prism(8)?;
+        let unbounded = recover_analytic_mesh(&coarse, &options)?;
+        assert_eq!(unbounded.discovery.selected.len(), 1);
+        let constrained = AnalyticRecoveryOptions {
+            source_max_normal_span: Some(0.6),
+            ..options
+        };
+        let index = RegionBoundaryIndex::new(&unbounded.evidence)?;
+        assert!(matches!(
+            constrained.source_sampling_violation(&index, &unbounded.reconciled.partition),
+            Some(SourceSamplingViolation::NormalSpan(_))
+        ));
+        let bounded = recover_analytic_mesh(&coarse, &constrained)?;
+        assert!(bounded.discovery.selected.is_empty());
+        assert_eq!(bounded.complete_shell().ok_or("closed prism")?.len(), 10);
+        let dense = recover_analytic_mesh(&sampled_cylinder_mesh()?, &constrained)?;
+        assert_eq!(dense.discovery.selected.len(), 1);
+        assert_eq!(dense.complete_shell().ok_or("closed cylinder")?.len(), 4);
+        for span in [0.0, -0.5, f64::NAN, f64::INFINITY, std::f64::consts::TAU] {
+            let invalid = AnalyticRecoveryOptions {
+                source_max_normal_span: Some(span),
+                ..constrained.clone()
+            };
+            assert!(matches!(
+                invalid.validate(),
+                Err(AnalyticRecoveryError::InvalidOptions)
+            ));
+        }
         Ok(())
     }
 

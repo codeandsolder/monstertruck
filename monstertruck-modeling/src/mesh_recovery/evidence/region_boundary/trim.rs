@@ -424,7 +424,13 @@ fn accepts_circle(
     }
     carriers.iter().all(|carrier| {
         carrier
-            .measure_circle_arc(&circle, first)
+            .measure_circle_arc(
+                circle.center,
+                circle.normal,
+                circle.radius,
+                first,
+                circle.signed_sweep_radians,
+            )
             .is_some_and(|r| r.upper_bound <= tolerance)
     })
 }
@@ -573,6 +579,7 @@ mod tests {
     use super::super::RegionBoundaryEdge;
     use super::*;
     use crate::Vector3;
+    use crate::mesh_recovery::MeshCarrierEvidence;
 
     fn path(count: usize, closed: bool) -> RegionContactPath {
         RegionContactPath {
@@ -944,7 +951,13 @@ mod tests {
             assert!(full.upper_bound > 0.1);
             assert!(
                 torus
-                    .measure_circle_arc(&circle, points[ids[0]])
+                    .measure_circle_arc(
+                        circle.center,
+                        circle.normal,
+                        circle.radius,
+                        points[ids[0]],
+                        circle.signed_sweep_radians
+                    )
                     .ok_or("finite arc")?
                     .upper_bound
                     < 1.0e-8
@@ -964,7 +977,13 @@ mod tests {
         .ok_or("crossing circle")?;
         assert!(
             torus
-                .measure_circle_arc(&circle, crossing[0])
+                .measure_circle_arc(
+                    circle.center,
+                    circle.normal,
+                    circle.radius,
+                    crossing[0],
+                    circle.signed_sweep_radians
+                )
                 .ok_or("crossing arc")?
                 .witnessed_max
                 > 0.1

@@ -71,9 +71,9 @@ pub enum NativeTrimError {
     /// Kernel topology construction rejected the oriented shared wires.
     #[error("invalid native face topology")]
     FaceTopology,
-    /// A continuous projected native planar trim crosses another trim.
-    #[error("self-crossing planar native trim domain")]
-    PlanarTrimCrossing,
+    /// A native planar trim crosses or exactly overlaps another trim.
+    #[error("intersecting planar native trim domain")]
+    PlanarTrimIntersection,
     /// Shared trims cross on a locally injective revolution chart.
     #[error("crossing shared trim on linear revolution")]
     RevolutionTrimCrossing,
@@ -169,9 +169,9 @@ pub struct NativeTrimGraph {
     pub max_vertex_displacement: f64,
 }
 
-/// A witnessed pair of crossing native edge intervals in a planar region.
+/// A witnessed pair of intersecting native edge intervals in a planar region.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PlanarTrimCrossing {
+pub struct PlanarTrimIntersection {
     /// Region in the current partition.
     pub region: usize,
     /// Two (shared trim ID, native edge ordinal) references.
@@ -180,17 +180,17 @@ pub struct PlanarTrimCrossing {
 
 impl NativeTrimGraph {
     /// Identify native edge pairs responsible for previously rejected
-    /// planar domains. The same positive transverse proof as face assembly
+    /// planar domains. The same positive intersection evidence as face assembly
     /// is used; absence of a witness is not a simplicity certificate.
     /// # Errors
     /// The supplied source graph and partition must describe this native graph.
-    #[must_use = "crossing pairs identify the offending shared native intervals"]
-    pub fn planar_crossings(
+    #[must_use = "intersection pairs identify the offending shared native intervals"]
+    pub fn planar_intersections(
         &self,
         partition: &SurfaceRegionPartition,
         graph: &SharedTrimGraph,
         tolerance: f64,
-    ) -> Result<Vec<PlanarTrimCrossing>, NativeTrimError> {
+    ) -> Result<Vec<PlanarTrimIntersection>, NativeTrimError> {
         if self.trims.len() != graph.trims.len() || !tolerance.is_finite() || tolerance <= 0.0 {
             return Err(NativeTrimError::InvalidSource);
         }
@@ -198,7 +198,7 @@ impl NativeTrimGraph {
             .regions
             .iter()
             .filter_map(|r| {
-                matches!(r.faces, Err(NativeTrimError::PlanarTrimCrossing)).then_some(r.region)
+                matches!(r.faces, Err(NativeTrimError::PlanarTrimIntersection)).then_some(r.region)
             })
             .collect::<std::collections::BTreeSet<_>>();
         if failed.is_empty() {
@@ -239,9 +239,9 @@ impl NativeTrimGraph {
                 .map(|(i, (_, edge))| (i, *edge))
                 .collect::<Vec<_>>();
             for [a, b] in
-                planar_domain::planar_crossing_pairs(&indexed, *origin, *normal, tolerance)
+                planar_domain::planar_intersection_pairs(&indexed, *origin, *normal, tolerance)
             {
-                crossings.push(PlanarTrimCrossing {
+                crossings.push(PlanarTrimIntersection {
                     region: region.region,
                     edges: [references[a].0, references[b].0],
                 });
@@ -584,14 +584,14 @@ impl FaceAssembly<'_> {
             wires.push(Wire::from(edges));
         }
         if let SurfaceCarrier::Plane { origin, normal } = carrier
-            && planar_domain::has_crossing(
+            && planar_domain::has_intersection(
                 &wires,
                 origin,
                 normal,
                 self.options.intersection_tolerance,
             )
         {
-            return Err(NativeTrimError::PlanarTrimCrossing);
+            return Err(NativeTrimError::PlanarTrimIntersection);
         }
         Ok(RegionWires {
             wires,
