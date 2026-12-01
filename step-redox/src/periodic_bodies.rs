@@ -563,7 +563,7 @@ mod tests {
         eprintln!("JLC centered round trip: {proof:?}");
 
         let mut incomplete = body.clone();
-        incomplete.fixed_face_ids.pop();
+        assert!(incomplete.fixed_face_ids.pop().is_some());
         assert!(
             crate::periodic_chains::resize_proof::prove_body_resize(
                 &original_solid,
