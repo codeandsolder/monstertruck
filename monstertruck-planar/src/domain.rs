@@ -318,7 +318,7 @@ fn triangulate_retaining(
     let mut conflict = false;
     let cdt = ConstrainedDelaunayTriangulation::<Point2<f64>>::try_bulk_load_cdt(
         vertices,
-        constraints.iter().copied(),
+        constraints.clone(),
         |_| conflict = true,
     )
     .ok()?;
