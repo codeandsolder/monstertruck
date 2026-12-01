@@ -117,5 +117,20 @@ await runBrowserTest({directory, chromium, webgpu: true, timeoutMs: 200000, scri
     check($("stats").children[1].textContent.includes("Not applicable"),"Nested intermediate claimed final proof");
     $("nativeReset").click();
     await until(()=>$("activity").textContent.startsWith("Full recovered solid restored"),"Nested restore");
+    // On both phone orientations, the document controls must remain reachable.
+    for (const [width,height] of [[390,844],[844,390],[320,568]]) {
+        iframe.style.width=width+"px";iframe.style.height=height+"px";
+        await sleep(250);
+        const overflow=[...d.querySelectorAll("body *")].filter(el=>el.getBoundingClientRect().right>d.documentElement.clientWidth+1).slice(0,8).map(el=>el.tagName+"#"+el.id+"."+el.className+"="+Math.round(el.getBoundingClientRect().right));
+        check(d.documentElement.scrollWidth<=d.documentElement.clientWidth+1,"Horizontal overflow at "+width+"x"+height+": "+overflow.join(", "));
+        for (const id of ["body","tol","run","exportReport"]) {
+            const control=$(id);control.scrollIntoView({block:"center"});
+            await sleep(50);
+            const r=control.getBoundingClientRect();
+            const hit=d.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+            check(hit===control||control.contains(hit),"Unreachable "+id+" at "+width+"x"+height);
+        }
+        check($("viewportError").hidden,$("viewportError").textContent);
+    }
 `});
 console.log("Recovery Lab: Chromium/WebGPU worker, box and nested constructive comparison, deviation, export, provenance selection and view controls passed");
