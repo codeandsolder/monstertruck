@@ -78,14 +78,40 @@ pub fn write_param(param: &Parameter, out: &mut String) {
 
 /// Reserialize a parsed string body. The parser unescapes doubled
 /// apostrophes but retains Part 21 control directives and reverse solidi.
-/// Preserve those directives verbatim instead of encoding their syntax.
+/// Preserve directive syntax and normalize raw Unicode to Part 21 escapes.
 fn write_step_string(s: &str, out: &mut String) {
     out.push('\'');
-    for segment in s.split_inclusive('\'') {
-        out.push_str(segment);
-        if segment.ends_with('\'') {
-            out.push('\'');
+    let mut width = 0;
+    for ch in s.chars() {
+        let next_width = if ch.is_ascii_graphic() || ch == ' ' {
+            0
+        } else if u32::from(ch) <= 0xFFFF {
+            4
+        } else {
+            8
+        };
+        if width != next_width {
+            if width != 0 {
+                out.push_str("\\X0\\");
+            }
+            if next_width == 4 {
+                out.push_str("\\X2\\");
+            } else if next_width == 8 {
+                out.push_str("\\X4\\");
+            }
+            width = next_width;
         }
+        if width == 0 {
+            out.push(ch);
+            if ch == '\'' {
+                out.push('\'');
+            }
+        } else {
+            let _ = write!(out, "{:0width$X}", u32::from(ch));
+        }
+    }
+    if width != 0 {
+        out.push_str("\\X0\\");
     }
     out.push('\'');
 }
@@ -118,7 +144,6 @@ mod tests {
         assert!(text.contains("#9007199254740993"));
         assert_eq!(text.parse::<EntityInstance>()?, authored);
         for source in [
-            "#5=LABEL('quote '' slash \\ Ł');",
             r"#5=LABEL('\X2\0141\X0\ \X4\0001F600\X0\ \\');",
             "#5=LABEL('');",
             "#5=LABEL('''');",
@@ -129,6 +154,22 @@ mod tests {
             assert_eq!(text, source);
             assert_eq!(text.parse::<EntityInstance>()?, text_record);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn canonical_strings_normalize_unicode_without_reencoding_directives() -> anyhow::Result<()> {
+        let authored: EntityInstance =
+            r"#5=LABEL('quote '' slash \\ Ł任何😀\X2\0041\X0\');".parse()?;
+        let expected =
+            r"#5=LABEL('quote '' slash \\ \X2\01414EFB4F55\X0\\X4\0001F600\X0\\X2\0041\X0\');";
+        let mut text = String::new();
+        write_entity(&authored, &mut text);
+        assert_eq!(text, expected);
+        let canonical: EntityInstance = text.parse()?;
+        let mut again = String::new();
+        write_entity(&canonical, &mut again);
+        assert_eq!(again, expected);
         Ok(())
     }
 }
