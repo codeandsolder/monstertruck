@@ -1,3 +1,4 @@
+import {budgetCurve,budgetFor,BudgetPlot} from "./lod-budget.js";
 import {PolicyEditor} from "./lod-policy.js";
 import {installFileDrop} from "./file-drop.js";
 import {inspectionView} from "./viewport.js";
@@ -8,7 +9,7 @@ const fmt=new Intl.NumberFormat(undefined,{maximumFractionDigits:2});
 const n=v=>v==null?"—":fmt.format(v);
 const precise=v=>v==null?"—":Number(v).toPrecision(4);
 const el=(tag,cls,value)=>{const item=document.createElement(tag);if(cls)item.className=cls;if(value!=null)item.textContent=value;return item;};
-let worker=null,request=0,file=null,summary=null,busy=false,selected=0,stages=[null,null,null],settings=null,rerun=false,completed=false,renderErrors=[null,null,null],thresholds=[0];
+let worker=null,request=0,file=null,summary=null,busy=false,selected=0,stages=[null,null,null],settings=null,rerun=false,completed=false,renderErrors=[null,null,null],thresholds=[0],curve=null,curveSignature=null;
 const activity=value=>{$("activity").textContent=value;};
 const gpuError=error=>{$("viewportError").hidden=false;$("viewportError").textContent="WebGPU: "+String(error);};
 const view=inspectionView({
@@ -25,18 +26,47 @@ const editor=new PolicyEditor($("policyEditor"),$("policyStatus"),()=>{
   $("exportReport").disabled=true;
   $("run").textContent="Apply LOD settings";
 });
+const plot=new BudgetPlot($("budgetCurve"),$("budgetCaption"),budget=>applyBudget(budget));
+function applyBudget(budget){
+  if(busy||!summary)return;
+  $("mode").value="budget";$("budget").value=String(budget);labels();update();
+}
 function refreshThresholds(){
   if(!summary)return;
   const scale=2**Number($("extent").value)/summary.frame.span_m;
-  const values=new Set([0]);
-  for(const instance of summary.instances)for(const level of [...instance.current,...instance.external])values.add(Math.fround(level.error_m)*(instance.scale*scale));
-  thresholds=[...values].filter(Number.isFinite).sort((a,b)=>a-b);
+  const scope=$("curveScope").value==="selected"&&selected?selected:0;
+  if(curveSignature?.summary!==summary||curveSignature.scale!==scale||curveSignature.scope!==scope){
+    const previous=curveSignature;
+    const whole=previous?.summary===summary&&previous.scale===scale?previous.whole:budgetCurve(summary.instances,scale);
+    thresholds=whole.points.map(p=>p.error);
+    curve=scope?budgetCurve(summary.instances.filter(i=>i.id===scope),scale):whole;
+    curveSignature={summary,scale,scope,whole};
+    plot.setCurve(curve);
+    $("triangleBudget").max=String(curve.source);
+    if(previous?.summary!==summary||previous.scope!==scope){
+      $("triangleBudget").value=String(Math.max(1,Math.round(curve.source/2)));
+      $("triangleBudgetStatus").textContent="";
+    }
+  }
   const slider=$("budgetSlider");slider.max=String(thresholds.length-1);
   const budget=Number($("budget").value);
   let index=0;while(index+1<thresholds.length&&thresholds[index+1]<=budget)index++;
   slider.value=String(index);
   $("budgetLabel").textContent=thresholds.length+" cuts · "+precise(thresholds.at(-1))+" px max";
   $("modelScale").textContent="Model extent "+precise(summary.frame.span_m)+" m · "+precise(scale)+" px/m";
+  plot.setBudget(Number.isFinite(budget)&&budget>=0?budget:0,!busy&&$("mode").value==="budget");
+}
+function fitTriangleBudget(panel){
+  if(busy||!curve)return;
+  const count=Number($("triangleBudget").value);
+  if(!Number.isSafeInteger(count)||count<1){$("triangleBudgetStatus").textContent="Enter a positive integer triangle count.";return;}
+  const point=budgetFor(curve,panel,count);
+  if(!point){
+    $("triangleBudgetStatus").textContent="Unreachable with baked tiers. Minimum "+n(curve.points.at(-1)[panel])+" triangles; edit generation targets.";
+    return;
+  }
+  $("triangleBudgetStatus").textContent="First feasible cut: "+n(point[panel])+" tris at "+precise(point.error)+" px.";
+  applyBudget(point.error);
 }
 function state(panel,value,label){const node=$("status"+panel);node.dataset.state=value;node.textContent=label??value;}
 function controls(){
@@ -44,9 +74,13 @@ function controls(){
   $("exportReport").disabled=busy||!completed||!summary||!stages.every(Boolean);
   for(const id of ["mode","extent","budget","tier","measure","budgetSlider"])$(id).disabled=busy||!summary;
   editor.setBusy(busy);
+  for(const id of ["curveScope","triangleBudget","findCurrent","findExternal"])$(id).disabled=busy||!curve;
+  $("curveScope").options[1].disabled=!selected;
+  if(!selected)$("curveScope").value="all";
+  if(curve)plot.setBudget(Number($("budget").value)||0,!busy&&$("mode").value==="budget");
 }
 function reset(){
-  summary=null;stages=[null,null,null];selected=0;settings=null;editor.reset();$("search").value="";$("modelScale").textContent="";$("budgetLabel").textContent="—";completed=false;renderErrors=[null,null,null];view.renderer?.clear();
+  summary=null;stages=[null,null,null];selected=0;settings=null;curve=null;curveSignature=null;plot.setCurve(null);$("curveScope").value="all";$("triangleBudget").value="";$("triangleBudgetStatus").textContent="";editor.reset();$("search").value="";$("modelScale").textContent="";$("budgetLabel").textContent="—";completed=false;renderErrors=[null,null,null];view.renderer?.clear();
   for(let i=0;i<3;i++){state(i,"idle","Idle");renderStats(i);}
   filterInstances();renderSelection();view.invalidate();
 }
@@ -137,7 +171,7 @@ function filterInstances(){
   const query=$("search").value.trim().toLowerCase();
   rows.setRows((summary?.instances??[]).filter(i=>[i.id,i.part+1,i.mesh,i.material].join(" ").toLowerCase().includes(query)),true);
 }
-function selectInstance(id){selected=id;editor.select(summary?.instances.find(i=>i.id===id)?.mesh??null);applySelection();}
+function selectInstance(id){selected=id;editor.select(summary?.instances.find(i=>i.id===id)?.mesh??null);controls();refreshThresholds();applySelection();}
 function applySelection(){
   for(let i=0;i<3;i++)view.renderer?.select(i,new Uint32Array(selected?[selected]:[]));
   for(const row of $("instances").querySelectorAll("[data-instance]"))row.classList.toggle("selected",Number(row.dataset.instance)===selected);
@@ -165,7 +199,12 @@ $("search").oninput=filterInstances;
 $("clear").onclick=()=>selectInstance(0);
 for(const id of ["extent","tier"])$(id).oninput=labels;
 for(const id of ["extent","tier","budget","mode","measure"])$(id).onchange=()=>{labels();update();};
-$("budgetSlider").oninput=()=>{$("budget").value=String(thresholds[Number($("budgetSlider").value)]??0);};
+$("budgetSlider").oninput=()=>{$("budget").value=String(thresholds[Number($("budgetSlider").value)]??0);refreshThresholds();};
+$("budget").oninput=refreshThresholds;
+$("curveScope").onchange=refreshThresholds;
+$("triangleBudget").oninput=()=>{$("triangleBudgetStatus").textContent="";};
+$("findCurrent").onclick=()=>fitTriangleBudget("current");
+$("findExternal").onclick=()=>fitTriangleBudget("external");
 $("budgetSlider").onchange=update;
 $("run").onclick=update;
 $("cancel").onclick=()=>{++request;worker?.terminate();worker=null;busy=false;summary=null;rerun=false;controls();activity("Cancelled · Update comparison to reopen the asset");};

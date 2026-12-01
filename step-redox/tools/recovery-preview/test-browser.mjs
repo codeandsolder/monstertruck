@@ -1,5 +1,6 @@
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
+import "./test-budget.mjs";
 
 const [yarugc, directory, chromium = "chromium"] = process.argv.slice(2);
 if (!yarugc || !directory) throw Error("Usage: node test-browser.mjs YARUGC SITE [CHROMIUM]");
@@ -258,6 +259,27 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     check(triangleCount(1)===beforeConfig[1]&&triangleCount(2)===beforeConfig[2],"Restoring defaults changed original policy");
     check(Number(L("budgetSlider").max)>0,"Error threshold slider was not derived from model");
     L("generation").open=false;
+    // Find a feasible triangle target using the actual baked transition curve.
+    L("mode").value="budget";L("mode").dispatchEvent(new lw.Event("change"));
+    await lodUntil(()=>!L("run").disabled,"Switch to projected budget");
+    const plotRoot=L("budgetCurve");
+    check(plotRoot.querySelectorAll("path.budget-series").length===2,"Missing cost/error curves");
+    L("curveScope").value="selected";L("curveScope").dispatchEvent(new lw.Event("change"));
+    check(Number(L("triangleBudget").max)===512,"Plot does not reflect selected mesh instance");
+    L("triangleBudget").value="512";L("findCurrent").click();
+    await lodUntil(()=>!L("run").disabled,"Solve feasible triangle budget");
+    check(L("triangleBudgetStatus").textContent.includes("First feasible cut"),"Triangle budget inverse missing");
+    check(Number(L("budget").value)===0,"Source-sized target should choose zero error");
+    L("triangleBudget").value="1";L("findExternal").click();
+    check(L("triangleBudgetStatus").textContent.includes("Unreachable"),"Unreachable triangle budget was not reported");
+    L("curveScope").value="all";L("curveScope").dispatchEvent(new lw.Event("change"));
+    check(Number(L("triangleBudget").max)===2048,"Whole-model triangle count not restored");
+    const pr=plotRoot.getBoundingClientRect();
+    plotRoot.dispatchEvent(new lw.PointerEvent("pointerdown",{bubbles:true,button:0,clientX:pr.right-2,clientY:pr.top+20}));
+    await lodUntil(()=>!L("run").disabled,"Click error/cost curve");
+    check(Number(L("budget").value)>0,"Plot click did not select a transition");
+    L("mode").value="tier";L("tier").value="1";L("mode").dispatchEvent(new lw.Event("change"));
+    await lodUntil(()=>!L("run").disabled,"Restore ordinal mode");
     let lodExport;const lodURL=lw.URL.createObjectURL,lodClick=lw.HTMLAnchorElement.prototype.click;
     lw.URL.createObjectURL=blob=>{lodExport=blob;return lodURL.call(lw.URL,blob);};lw.HTMLAnchorElement.prototype.click=function(){};
     L("exportReport").click();lw.URL.createObjectURL=lodURL;lw.HTMLAnchorElement.prototype.click=lodClick;
@@ -341,4 +363,4 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     host.remove();css.remove();
 
 `});
-console.log("Recovery Lab: Chromium/WebGPU worker, box and nested constructive comparison, certified native selection, deviation, assembly placements, export, responsive controls, LOD comparison, model-specific policy edits, cross-tab file drops and 100000-row virtualization passed");
+console.log("Recovery Lab: Chromium/WebGPU worker, box and nested constructive comparison, certified native selection, deviation, assembly placements, export, responsive controls, LOD comparison, model-specific policy edits, error/cost curves, cross-tab file drops and 100000-row virtualization passed");

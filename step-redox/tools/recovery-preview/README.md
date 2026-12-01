@@ -167,3 +167,17 @@ preset. Click **Apply & compare** to commit edits. Only changed effective
 policies rebake; imported historical tiers and source geometry stay immutable.
 The budget slider snaps to the actual projected tier transitions of both
 catalogues at the selected extent. Reports include the executed configuration.
+
+### Error / triangle tradeoff
+
+The LOD sidebar plots exact changes in indexed triangle count over the union
+of reported projected-error thresholds from both baked catalogues. Its
+horizontal axis uses a log-like scale including zero; the displayed paths
+are quantized to subpixel bins, while selection and inverse budget searches
+retain every transition. Choose whole model or selected instance. Clicking
+the plot selects the nearest threshold. **Fit current** and **Fit external**
+find the lowest shared error budget meeting a requested triangle count for
+that catalogue; unreachable requests report the coarsest available count.
+Counts describe indexed triangles before degenerate filtering, not sampled
+surface error or a hard rendering cost guarantee. Neither search rebakes
+geometry. The pure transition sweep regression is included in the browser test.

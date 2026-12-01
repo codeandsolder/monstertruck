@@ -26,6 +26,17 @@
       <label id="tierSetting" hidden>LOD ordinal <output id="tierLabel">0</output><input id="tier" type="range" min="0" max="0" value="0" step="1"></label>
       <p class="muted small" id="modelScale"></p>
       <label id="budgetSliderSetting">Available error thresholds <output id="budgetLabel">—</output><input id="budgetSlider" type="range" min="0" max="0" step="1" value="0" disabled></label>
+      <details class="budget-plot" id="budgetPlot" open>
+        <summary>Error / triangle tradeoff</summary>
+        <svg id="budgetCurve" role="img" aria-label="Triangle count versus projected error for both LOD catalogues" preserveAspectRatio="none"></svg>
+        <div class="budget-legend"><span>Monstertruck</span><span>External</span></div>
+        <p id="budgetCaption" class="small muted">Load a model to inspect its error/cost curve.</p>
+        <label>Plot scope<select id="curveScope" disabled><option value="all">Whole model</option><option value="selected">Selected instance</option></select></label>
+        <label>Target triangles<input id="triangleBudget" type="number" min="1" step="1" disabled></label>
+        <div class="budget-actions"><button id="findCurrent" disabled>Fit current</button><button id="findExternal" disabled>Fit external</button></div>
+        <p class="small muted" id="triangleBudgetStatus"></p>
+        <p class="small muted">Reported error vs. indexed triangles, before degenerate-triangle filtering. Both curves use the same projected scale.</p>
+      </details>
       <label class="sample-setting"><input id="measure" type="checkbox"> Sample surface deviation</label>
       <button id="run" class="primary full" disabled>Apply &amp; compare</button>
       <button id="cancel" class="full" disabled>Cancel</button>
