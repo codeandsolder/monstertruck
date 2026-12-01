@@ -8,10 +8,10 @@ use super::{
 use crate::{
     InnerSpace, KERNEL_EPSILON, Point3, Vector3,
     mesh_recovery::{
-        AnalyticRecoveryError, ContactCircleEvidence, NativeRecoveryOptions, RecoveredAnalyticMesh,
-        SurfaceCarrier, candidate_mesh::assemble, edge_key, evidence::measure_path_curves,
-        input_polygon_from_ids, planar_predicates, planar_triangulation as planar,
-        sample_fit::normal_basis,
+        AnalyticRecoveryError, ContactCircleEvidence, MeshCarrierEvidence, NativeRecoveryOptions,
+        RecoveredAnalyticMesh, SurfaceCarrier, candidate_mesh::assemble, edge_key,
+        evidence::measure_path_curves, input_polygon_from_ids, planar_predicates,
+        planar_triangulation as planar, sample_fit::normal_basis,
     },
 };
 use monstertruck_mesh::PolygonMesh;
