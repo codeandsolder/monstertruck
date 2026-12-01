@@ -11,6 +11,7 @@ use crate::{interval::Interval, predicates::affine_samples};
 pub struct AffineGraph {
     reference: [[f32; 3]; 3],
     slopes: [f64; 2],
+    constant: Option<f32>,
 }
 
 impl AffineGraph {
@@ -38,7 +39,13 @@ impl AffineGraph {
         } else {
             [0.; 2]
         };
-        Some(Self { reference, slopes })
+        let constant =
+            ((a[2] - b[2]).abs() == 0.0 && (a[2] - c[2]).abs() == 0.0).then_some(reference[0][2]);
+        Some(Self {
+            reference,
+            slopes,
+            constant,
+        })
     }
 
     /// Enclose the residual at a vertex of either triangulation.
@@ -58,7 +65,15 @@ impl AffineGraph {
 
     /// Test exact affine membership using an adaptive orientation predicate.
     #[must_use = "Use exact membership for a zero-error budget"]
-    pub fn exact(self, sample: [f32; 3]) -> bool { affine_samples(self.reference, sample) }
+    pub fn exact(self, sample: [f32; 3]) -> bool {
+        self.constant.map_or_else(
+            || affine_samples(self.reference, sample),
+            |constant| {
+                sample.into_iter().all(f32::is_finite)
+                    && (f64::from(sample[2]) - f64::from(constant)).abs() == 0.0
+            },
+        )
+    }
 }
 
 /// Accumulated residual envelope for one piecewise-affine field.
@@ -83,8 +98,12 @@ impl ResidualEnvelope {
             range: None,
             exact: true,
         };
-        for sample in graph.reference {
-            envelope = envelope.extend(sample)?;
+        // The nondegenerate reference triangle defines the exact graph.
+        // Nonzero budgets additionally require the rounded residual interval.
+        if budget > 0.0 {
+            for sample in graph.reference {
+                envelope = envelope.extend(sample)?;
+            }
         }
         Some(envelope)
     }

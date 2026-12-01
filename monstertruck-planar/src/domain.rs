@@ -38,10 +38,6 @@ fn on_segment(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> bool {
     planar_predicates::on_segment(coord(a), coord(b), coord(p))
 }
 
-fn intersects(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
-    planar_predicates::intersects(coord(a), coord(b), coord(c), coord(d))
-}
-
 fn valid_ring(points: &[[f64; 2]], ring: &[usize]) -> bool {
     ring.len() >= 3
         && ring.iter().all(|&id| {
@@ -96,11 +92,11 @@ pub fn inside_domain(points: &[[f64; 2]], loops: &[Vec<usize>], p: [f64; 2]) -> 
 /// Test whether two rings have no shared or intersecting boundary.
 #[must_use = "Use the planar geometry result"]
 pub fn disjoint(points: &[[f64; 2]], a: &[usize], b: &[usize]) -> bool {
-    valid_ring(points, a)
-        && valid_ring(points, b)
-        && edges(a).all(|(i, j)| {
-            edges(b).all(|(k, l)| !intersects(points[i], points[j], points[k], points[l]))
-        })
+    if !valid_ring(points, a) || !valid_ring(points, b) {
+        return false;
+    }
+    let project = |ring: &[usize]| ring.iter().map(|&id| coord(points[id])).collect::<Vec<_>>();
+    planar_predicates::disjoint_boundaries(&project(a), &project(b))
 }
 
 /// Certify one positive outer loop and disjoint, negatively oriented holes.
@@ -236,6 +232,49 @@ pub fn triangulate(points: &[[f64; 2]], loops: &[Vec<usize>]) -> Option<Vec<[usi
     triangulate_retaining(points, loops, &[])
 }
 
+// Every oriented constraint has the filled domain on its left, including
+// clockwise hole boundaries. Traverse the dual graph without crossing a
+// constraint. This classifies all faces in linear time after the CDT;
+// no rounded centroid is needed, even for arbitrarily thin triangles.
+fn interior_faces(
+    cdt: &ConstrainedDelaunayTriangulation<Point2<f64>>,
+    constraints: &[[usize; 2]],
+) -> Option<Vec<bool>> {
+    let mut remaining: FxHashSet<_> = constraints.iter().copied().collect();
+    let mut inside = vec![false; cdt.num_all_faces()];
+    let mut queue = Vec::new();
+    let mut outside = Vec::with_capacity(constraints.len());
+    for edge in cdt
+        .directed_edges()
+        .filter(|edge| edge.is_constraint_edge())
+    {
+        let pair = [edge.from().index(), edge.to().index()];
+        if remaining.remove(&pair) {
+            let face = edge.face().as_inner()?;
+            outside.push(edge.rev().face().index());
+            if !inside[face.index()] {
+                inside[face.index()] = true;
+                queue.push(face);
+            }
+        }
+    }
+    if !remaining.is_empty() {
+        return None;
+    }
+    while let Some(face) = queue.pop() {
+        for edge in face.adjacent_edges() {
+            if !edge.is_constraint_edge() {
+                let other = edge.rev().face().as_inner()?;
+                if !inside[other.index()] {
+                    inside[other.index()] = true;
+                    queue.push(other);
+                }
+            }
+        }
+    }
+    outside.iter().all(|&id| !inside[id]).then_some(inside)
+}
+
 fn triangulate_retaining(
     points: &[[f64; 2]],
     loops: &[Vec<usize>],
@@ -245,11 +284,10 @@ fn triangulate_retaining(
         return None;
     }
     let boundary_ids: FxHashSet<_> = loops.iter().flatten().copied().collect();
-    if retained.iter().any(|id| {
-        !boundary_ids.contains(id)
-            && !points
-                .get(*id)
-                .is_some_and(|&point| inside_domain(points, loops, point))
+    if retained.iter().any(|&id| {
+        !points
+            .get(id)
+            .is_some_and(|point| point.iter().all(|v| v.is_finite()))
     }) {
         return None;
     }
@@ -276,31 +314,23 @@ fn triangulate_retaining(
     let mut conflict = false;
     let cdt = ConstrainedDelaunayTriangulation::<Point2<f64>>::try_bulk_load_cdt(
         vertices,
-        constraints,
+        constraints.clone(),
         |_| conflict = true,
     )
     .ok()?;
     if conflict || cdt.num_constraints() != count || cdt.num_vertices() != ids.len() {
         return None;
     }
+    let inside = interior_faces(&cdt, &constraints)?;
     let mut triangles = Vec::new();
-    for face in cdt.inner_faces() {
-        let mut tri = face.vertices().map(|v| ids[v.index()]);
+    for face in cdt.inner_faces().filter(|face| inside[face.index()]) {
+        let tri = face.vertices().map(|v| ids[v.index()]);
         let [a, b, c] = tri.map(|id| points[id]);
-        let centroid = [
-            a[0] + ((b[0] - a[0]) + (c[0] - a[0])) / 3.0,
-            a[1] + ((b[1] - a[1]) + (c[1] - a[1])) / 3.0,
-        ];
-        if inside_domain(points, loops, centroid) {
-            let sign = turn(a, b, c);
-            if !sign.is_finite() || sign == 0.0 {
-                return None;
-            }
-            if sign < 0.0 {
-                tri.swap(1, 2);
-            }
-            triangles.push(tri);
+        let sign = turn(a, b, c);
+        if !sign.is_finite() || sign <= 0.0 {
+            return None;
         }
+        triangles.push(tri);
     }
     let recovered = boundary(triangles.iter().map(<[usize; 3]>::as_slice))?;
     if boundary_edges(&recovered) != boundary_edges(loops) {
@@ -346,6 +376,24 @@ pub fn retriangulate_patch(
     if retained.iter().any(|id| !used.contains(id)) {
         return None;
     }
+    // A connected triangulation with B boundary vertices, I retained
+    // interior vertices and H holes has B + 2I + 2H - 2 faces by Euler's
+    // formula. Avoid expensive polygon certification and CDT when even
+    // this required face count cannot improve the source.
+    let boundary_ids: FxHashSet<_> = loops.iter().flatten().copied().collect();
+    let interior: FxHashSet<_> = retained
+        .iter()
+        .copied()
+        .filter(|id| !boundary_ids.contains(id))
+        .collect();
+    let required = boundary_ids
+        .len()
+        .checked_add(interior.len().checked_mul(2)?)?
+        .checked_add(loops.len().checked_sub(1)?.checked_mul(2)?)?
+        .checked_sub(2)?;
+    if required >= triangles.len() {
+        return None;
+    }
     let replacement = triangulate_retaining(points, &loops, retained)?;
     (replacement.len() < triangles.len()).then_some(replacement)
 }
@@ -353,6 +401,77 @@ pub fn retriangulate_patch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dual_graph_respects_concavity_holes_and_exterior_retained_points() {
+        // Concave U-shaped domain with two holes in its arms. The holes
+        // and outer constraints can appear in arbitrary loop order.
+        let points = [
+            [0., 0.],
+            [8., 0.],
+            [8., 8.],
+            [5., 8.],
+            [5., 3.],
+            [3., 3.],
+            [3., 8.],
+            [0., 8.],
+            [1., 4.],
+            [1., 6.],
+            [2., 6.],
+            [2., 4.],
+            [6., 4.],
+            [6., 6.],
+            [7., 6.],
+            [7., 4.],
+            [4., 6.],
+            [1.5, 5.],
+            [4., 1.],
+        ];
+        let loops = vec![
+            vec![8, 9, 10, 11],
+            vec![0, 1, 2, 3, 4, 5, 6, 7],
+            vec![12, 13, 14, 15],
+        ];
+        let replacement =
+            triangulate_retaining(&points, &loops, &[18]).expect("valid interior retained point");
+        assert_eq!(
+            replacement.len(),
+            20,
+            "Euler face count includes both holes and retained vertex"
+        );
+        assert!(
+            replacement.iter().flatten().any(|&id| id == 18),
+            "retained interior identity"
+        );
+        let actual =
+            boundary(replacement.iter().map(<[usize; 3]>::as_slice)).expect("oriented boundary");
+        assert_eq!(
+            boundary_edges(&actual),
+            boundary_edges(&loops),
+            "all directed constraints survive"
+        );
+        assert!(
+            triangulate_retaining(&points, &loops, &[16]).is_none(),
+            "concave exterior point cannot be retained"
+        );
+        assert!(
+            triangulate_retaining(&points, &loops, &[17]).is_none(),
+            "hole point cannot be retained"
+        );
+    }
+
+    #[test]
+    fn adjacent_float_coordinates_need_no_representable_interior_centroid() {
+        let next = 1.0_f64.next_up();
+        let points = [[1., 1.], [next, 1.], [next, next], [1., next]];
+        let result = triangulate(&points, &[vec![0, 1, 2, 3]])
+            .expect("positive-area square of adjacent f64 coordinates");
+        assert_eq!(
+            result.len(),
+            2,
+            "topological classification does not require an interior floating-point sample"
+        );
+    }
 
     #[test]
     fn interior_vertex_removal_preserves_directed_square_boundary() {
