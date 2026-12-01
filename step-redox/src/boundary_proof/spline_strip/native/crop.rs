@@ -9,8 +9,8 @@ use super::{BSplineSupport, FaceLoop, POINT_Q_MM, generator_edge};
 use crate::boundary_proof::spline_strip::{
     certified_bspline_extraction_error_mm,
     restriction::{
-        parameter::{MAX_PARAMETER_SUBDIVISIONS, Position, parameter_positions},
-        projected, restrict_span,
+        parameter::{MAX_PARAMETER_SUBDIVISIONS, parameter_positions, restriction_controls},
+        projected,
     },
 };
 use crate::math3::{distance, dot, mul, norm, sub};
@@ -48,12 +48,16 @@ fn generator_targets(boundary: &FaceLoop, axis: [f64; 3], tolerance: f64) -> Opt
     targets.try_into().ok()
 }
 
-fn transverse(point: [f64; 3], anchor: [f64; 3], axis: [f64; 3]) -> [f64; 3] {
+pub(super) fn transverse(point: [f64; 3], anchor: [f64; 3], axis: [f64; 3]) -> [f64; 3] {
     let local = sub(point, anchor);
     sub(local, mul(axis, dot(local, axis)))
 }
 
-fn transverse_controls(controls: &[Vector4], anchor: [f64; 3], axis: [f64; 3]) -> Vec<Vector4> {
+pub(super) fn transverse_controls(
+    controls: &[Vector4],
+    anchor: [f64; 3],
+    axis: [f64; 3],
+) -> Vec<Vector4> {
     controls
         .iter()
         .map(|&p| {
@@ -63,39 +67,9 @@ fn transverse_controls(controls: &[Vector4], anchor: [f64; 3], axis: [f64; 3]) -
         .collect()
 }
 
-fn restriction_controls(
-    spans: &[Vec<Vector4>],
-    first: Position,
-    last: Position,
-) -> Option<Vec<Vec<Vector4>>> {
-    if !first.cmp(last).is_lt() {
-        return None;
-    }
-    let pieces = spans
-        .get(first.span..=last.span)?
-        .iter()
-        .enumerate()
-        .filter_map(|(i, span)| {
-            let index = first.span + i;
-            let lo = if index == first.span {
-                first.fraction
-            } else {
-                0.
-            };
-            let hi = if index == last.span {
-                last.fraction
-            } else {
-                1.
-            };
-            (lo < hi).then(|| restrict_span(span, lo, hi))
-        })
-        .collect::<Vec<_>>();
-    (!pieces.is_empty()).then_some(pieces)
-}
-
 /// Join positive rational Bernstein pieces at their original knot vertices.
 /// A common homogeneous weight scaling does not change a span's locus.
-fn reassemble(
+pub(super) fn reassemble(
     source: &BSplineSupport,
     pieces: Vec<Vec<Vector4>>,
     extraction: f64,
@@ -165,6 +139,22 @@ fn reassemble(
     Some(CroppedProfile { profile, fit_mm })
 }
 
+/// Extract original positive rational Bernstein spans from the native chart.
+pub(super) fn bezier_controls(source: &BSplineSupport) -> Option<Vec<Vec<Vector4>>> {
+    let curve = source.rational_curve()?;
+    Some(
+        proof_bezier_spans(curve.non_rationalized())?
+            .into_iter()
+            .map(|span| {
+                span.controls
+                    .into_iter()
+                    .map(|p| Vector4::new(p[0], p[1], p[2], p[3]))
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
 /// Candidate finite generating curves, retaining every original knot span
 /// between the two observed axial generators.
 pub(super) fn profiles(
@@ -175,16 +165,7 @@ pub(super) fn profiles(
 ) -> Option<Vec<CroppedProfile>> {
     let extraction = certified_bspline_extraction_error_mm(source)?;
     let targets = generator_targets(boundary, axis, tolerance)?;
-    let curve = source.rational_curve()?;
-    let spans = proof_bezier_spans(curve.non_rationalized())?
-        .into_iter()
-        .map(|span| {
-            span.controls
-                .into_iter()
-                .map(|p| Vector4::new(p[0], p[1], p[2], p[3]))
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
+    let spans = bezier_controls(source)?;
     let anchor = *source.control_points_mm.first()?;
     let projected_spans = spans
         .iter()

@@ -16,6 +16,33 @@ use std::collections::VecDeque;
 
 type Point = [f64; 3];
 
+#[derive(Clone, Copy)]
+enum Projection {
+    Spatial,
+    Transverse(Point),
+}
+
+impl Projection {
+    fn vector(self, vector: Point) -> Point {
+        match self {
+            Self::Spatial => vector,
+            Self::Transverse(axis) => sub(vector, mul(axis, dot(vector, axis))),
+        }
+    }
+
+    fn direction(self, vector: Point) -> Option<Point> { normalize(self.vector(vector), 0.) }
+
+    fn controls(self, controls: &[Vector4]) -> Vec<Vector4> {
+        controls
+            .iter()
+            .map(|p| {
+                let [x, y, z] = self.vector([p.x, p.y, p.z]);
+                Vector4::new(x, y, z, p.w)
+            })
+            .collect()
+    }
+}
+
 fn controls(span: &Span) -> Vec<Vector4> {
     span.controls
         .iter()
@@ -58,13 +85,13 @@ fn increments(span: &Span) -> Option<Vec<Point>> {
 /// not a proof: both complete positive-weight control nets must be ordered
 /// on the chosen coordinate, with strictly separated endpoint values.
 /// Subdivision handles turns and narrow cones not resolved by these seeds.
-fn common_direction(a: &Span, b: &Span) -> Option<Point> {
+fn common_direction(a: &Span, b: &Span, projection: Projection) -> Option<Point> {
     let aa = increments(a)?;
     let bb = increments(b)?;
     let chord_a = sub(a.end(false)?, a.end(true)?);
     let chord_b = sub(b.end(false)?, b.end(true)?);
-    let unit_a = normalize(chord_a, 0.)?;
-    let unit_b = normalize(chord_b, 0.)?;
+    let unit_a = projection.direction(chord_a)?;
+    let unit_b = projection.direction(chord_b)?;
     let score = |axis| dot(unit_a, axis).min(dot(unit_b, axis));
     [
         [1., 0., 0.],
@@ -77,7 +104,7 @@ fn common_direction(a: &Span, b: &Span) -> Option<Point> {
     .into_iter()
     .chain(aa.iter().copied())
     .chain(bb.iter().copied())
-    .filter_map(|axis| normalize(axis, 0.))
+    .filter_map(|axis| projection.direction(axis))
     .flat_map(|axis| [axis, mul(axis, -1.)])
     .filter(|&axis| {
         dot(chord_a, axis) > a.floor
@@ -117,13 +144,21 @@ fn subdivide_front(queue: &mut VecDeque<Span>, span: &Span) -> Option<()> {
     Some(())
 }
 
-fn pair_fit(a: &Span, b: &Span, axis: Point, tolerance: f64, work: &mut usize) -> Option<f64> {
+fn pair_fit(
+    a: &Span,
+    b: &Span,
+    axis: Point,
+    tolerance: f64,
+    work: &mut usize,
+    projection: Projection,
+) -> Option<f64> {
     if distance(a.end(true)?, b.end(true)?) > tolerance
         || distance(a.end(false)?, b.end(false)?) > tolerance
     {
         return None;
     }
-    if let Some(fit) = restricted_span_error(&controls(a), &controls(b), a.floor + b.floor)
+    if matches!(projection, Projection::Spatial)
+        && let Some(fit) = restricted_span_error(&controls(a), &controls(b), a.floor + b.floor)
         && fit <= tolerance
     {
         return Some(fit);
@@ -154,7 +189,9 @@ fn globally_directed(spans: &VecDeque<Span>, axis: Point) -> Option<Vec<Span>> {
 
 fn global_fit(parent: &[Vec<Vector4>], walk: &mut OrderedWalk) -> Option<f64> {
     let flattened = parent.iter().flatten().copied().collect::<Vec<_>>();
-    let axis = span_direction(&flattened)?;
+    let axis = walk
+        .projection
+        .direction(span_direction(&walk.projection.controls(&flattened))?)?;
     let parent = globally_directed(&walk.parent, axis)?;
     let child = globally_directed(&walk.child, axis)?;
     certify_aligned_spans(parent, child, axis, walk.tolerance, &mut walk.work)
@@ -166,6 +203,7 @@ struct OrderedWalk {
     tolerance: f64,
     work: usize,
     maximum: f64,
+    projection: Projection,
 }
 
 impl OrderedWalk {
@@ -178,7 +216,7 @@ impl OrderedWalk {
         if distance(a.end(true)?, b.end(true)?) > self.tolerance {
             return None;
         }
-        let Some(axis) = common_direction(&a, &b) else {
+        let Some(axis) = common_direction(&a, &b, self.projection) else {
             // A turning interval may need a finer local chart. Preserve
             // both complete parameter domains, including the deferred half.
             if length_bound(&a)? >= length_bound(&b)? {
@@ -201,7 +239,16 @@ impl OrderedWalk {
         let progress_b = zb - dot(b.end(true)?, axis);
         let near_joint = (za - zb).abs() <= 0.125 * progress_a.min(progress_b)
             || (self.parent.is_empty() && self.child.is_empty());
-        if near_joint && let Some(fit) = pair_fit(&a, &b, axis, self.tolerance, &mut self.work) {
+        if near_joint
+            && let Some(fit) = pair_fit(
+                &a,
+                &b,
+                axis,
+                self.tolerance,
+                &mut self.work,
+                self.projection,
+            )
+        {
             self.record(fit);
             return Some(());
         }
@@ -214,14 +261,28 @@ impl OrderedWalk {
         let restricted = (|| {
             let fraction = monotone_coordinate_parameter(&controls(long), axis, value)?;
             let [first, remaining] = split_at(long, fraction)?;
-            let fit = pair_fit(short, &first, axis, self.tolerance, &mut self.work)?;
+            let fit = pair_fit(
+                short,
+                &first,
+                axis,
+                self.tolerance,
+                &mut self.work,
+                self.projection,
+            )?;
             Some((remaining, fit))
         })();
         let fit = if let Some((remaining, fit)) = restricted {
             long_queue.push_front(remaining);
             fit
         } else if !near_joint {
-            pair_fit(&a, &b, axis, self.tolerance, &mut self.work)?
+            pair_fit(
+                &a,
+                &b,
+                axis,
+                self.tolerance,
+                &mut self.work,
+                self.projection,
+            )?
         } else {
             return None;
         };
@@ -240,6 +301,7 @@ pub(in crate::boundary_proof::spline_strip) fn certified_ordered_span_loci(
     parent_error: f64,
     child_error: f64,
     tolerance: f64,
+    transverse_axis: Option<Point>,
 ) -> Option<f64> {
     if !tolerance.is_finite() || 16. * (parent_error + child_error) >= tolerance {
         return None;
@@ -250,6 +312,10 @@ pub(in crate::boundary_proof::spline_strip) fn certified_ordered_span_loci(
         tolerance,
         work: MAX_COMPARISONS,
         maximum: 0.,
+        projection: match transverse_axis {
+            Some(axis) => Projection::Transverse(normalize(axis, 0.)?),
+            None => Projection::Spatial,
+        },
     };
     if walk.parent.is_empty() || walk.child.is_empty() {
         return None;
@@ -290,20 +356,20 @@ mod tests {
                 [(0., 0.21), (0.21, 0.68), (0.68, 1.)].map(|(a, b)| restrict_span(span, a, b))
             })
             .collect::<Vec<_>>();
-        let bound = certified_ordered_span_loci(&parent, &child, 0., 0., 1e-4)
+        let bound = certified_ordered_span_loci(&parent, &child, 0., 0., 1e-4, None)
             .context("complete turning curve")?;
         assert!(bound <= 1e-4);
         let mut incomplete = child.clone();
         incomplete.remove(4);
-        assert!(certified_ordered_span_loci(&parent, &incomplete, 0., 0., 1e-4).is_none());
+        assert!(certified_ordered_span_loci(&parent, &incomplete, 0., 0., 1e-4, None).is_none());
         let mut retraced = child.clone();
         let mut backward = retraced[3].clone();
         backward.reverse();
         retraced.splice(4..4, [backward, retraced[3].clone()]);
-        assert!(certified_ordered_span_loci(&parent, &retraced, 0., 0., 1e-4).is_none());
+        assert!(certified_ordered_span_loci(&parent, &retraced, 0., 0., 1e-4, None).is_none());
         let mut displaced = child;
         displaced[4][1].z += 0.1;
-        assert!(certified_ordered_span_loci(&parent, &displaced, 0., 0., 1e-4).is_none());
+        assert!(certified_ordered_span_loci(&parent, &displaced, 0., 0., 1e-4, None).is_none());
         Ok(())
     }
 }

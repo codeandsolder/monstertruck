@@ -10,6 +10,7 @@ use crate::{
 };
 
 mod crop;
+mod graph;
 
 pub(super) struct NativeStripCandidate {
     pub(super) profiles: [BSplineSupport; 2],
@@ -302,72 +303,152 @@ fn cap_candidates(
     rows
 }
 
-fn rows_for_profile(
-    profile: &BSplineSupport,
-    boundary: &FaceLoop,
-    axis: [f64; 3],
-    tolerance: f64,
+struct FiniteProfile {
+    profile: BSplineSupport,
     carrier_fit_mm: f64,
-) -> Option<Vec<NativeStripCandidate>> {
-    let ends = [
-        *profile.control_points_mm.first()?,
-        *profile.control_points_mm.last()?,
-    ];
-    let generators = generators(boundary, ends, axis, tolerance)?;
-    let [low, high] = cap_candidates(profile, boundary, &generators, ends, axis, tolerance);
-    let corners = std::array::from_fn(|side| generators.stations.map(|row| row[side].point));
-    let mut ids = generators
-        .stations
-        .map(|row| row.map(|station| station.vertex))
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
-    ids.sort_unstable();
-    ids.dedup();
-    if ids.len() != 4 {
-        return None;
-    }
-    let mut candidates = Vec::new();
-    for a in &low {
-        for b in &high {
-            candidates.push(NativeStripCandidate {
-                profiles: [a.clone(), b.clone()],
-                carrier_fit_mm,
-                corners,
-            });
-        }
-    }
-    Some(candidates)
+    generators: Generators,
+    ends: [[f64; 3]; 2],
+    corners: [[[f64; 3]; 2]; 2],
 }
 
-/// Recover finite cap graphs from the actual trim.
-///
-/// The authored generating curve need not end at either boundary generator.
-/// Try the original chart and exact restrictions between observed generators;
-/// complete directed rational trim and noncrossing proofs select the pair.
-pub(super) fn strip_candidates(
-    surface: &LinearExtrusionSupport,
-    loops: &[FaceLoop],
-    tolerance: f64,
-) -> Option<Vec<NativeStripCandidate>> {
-    let CurveSupport::BSpline(profile) = &surface.profile else {
-        return None;
-    };
-    certified_bspline_extraction_error_mm(profile)?;
-    let axis = normalize(surface.vector_mm, 0.)?;
-    let [boundary] = loops else {
-        return None;
-    };
-    let mut candidates =
-        rows_for_profile(profile, boundary, axis, tolerance, 0.).unwrap_or_default();
-    if let Some(crops) = crop::profiles(profile, boundary, axis, tolerance) {
-        for cropped in crops {
-            if let Some(rows) =
-                rows_for_profile(&cropped.profile, boundary, axis, tolerance, cropped.fit_mm)
-            {
-                candidates.extend(rows);
+impl FiniteProfile {
+    fn new(
+        profile: BSplineSupport,
+        carrier_fit_mm: f64,
+        boundary: &FaceLoop,
+        axis: [f64; 3],
+        tolerance: f64,
+    ) -> Option<Self> {
+        let ends = [
+            *profile.control_points_mm.first()?,
+            *profile.control_points_mm.last()?,
+        ];
+        let generators = generators(boundary, ends, axis, tolerance)?;
+        let corners = std::array::from_fn(|side| generators.stations.map(|row| row[side].point));
+        let mut ids = generators
+            .stations
+            .map(|row| row.map(|station| station.vertex))
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.len() != 4 {
+            return None;
+        }
+        Some(Self {
+            profile,
+            carrier_fit_mm,
+            generators,
+            ends,
+            corners,
+        })
+    }
+
+    fn basic_candidates(
+        &self,
+        boundary: &FaceLoop,
+        axis: [f64; 3],
+        tolerance: f64,
+    ) -> Vec<NativeStripCandidate> {
+        let [low, high] = cap_candidates(
+            &self.profile,
+            boundary,
+            &self.generators,
+            self.ends,
+            axis,
+            tolerance,
+        );
+        let mut candidates = Vec::new();
+        for a in &low {
+            for b in &high {
+                candidates.push(NativeStripCandidate {
+                    profiles: [a.clone(), b.clone()],
+                    carrier_fit_mm: self.carrier_fit_mm,
+                    corners: self.corners,
+                });
             }
         }
+        candidates
     }
-    Some(candidates)
+
+    fn graph_candidate(
+        &self,
+        boundary: &FaceLoop,
+        axis: [f64; 3],
+        tolerance: f64,
+    ) -> Option<NativeStripCandidate> {
+        let rows = graph::lift_rows(
+            &self.profile,
+            boundary,
+            &self.generators,
+            axis,
+            tolerance - self.carrier_fit_mm,
+        )?;
+        let [low, high] = rows;
+        Some(NativeStripCandidate {
+            carrier_fit_mm: self.carrier_fit_mm + low.fit_mm.max(high.fit_mm),
+            profiles: [low.profile, high.profile],
+            corners: self.corners,
+        })
+    }
+}
+
+/// The authored generating curve need not end at either boundary generator.
+/// Retain the original basis and every exact restriction proposed by the
+/// observed generator intersections. Reuse those immutable carrier inputs
+/// for all cap chart candidates.
+pub(super) struct NativeCandidates<'a> {
+    boundary: &'a FaceLoop,
+    axis: [f64; 3],
+    tolerance: f64,
+    profiles: Vec<FiniteProfile>,
+}
+
+impl<'a> NativeCandidates<'a> {
+    pub(super) fn new(
+        surface: &LinearExtrusionSupport,
+        loops: &'a [FaceLoop],
+        tolerance: f64,
+    ) -> Option<Self> {
+        let CurveSupport::BSpline(profile) = &surface.profile else {
+            return None;
+        };
+        certified_bspline_extraction_error_mm(profile)?;
+        let axis = normalize(surface.vector_mm, 0.)?;
+        let [boundary] = loops else {
+            return None;
+        };
+        let mut profiles = Vec::new();
+        profiles.extend(FiniteProfile::new(
+            profile.clone(),
+            0.,
+            boundary,
+            axis,
+            tolerance,
+        ));
+        if let Some(crops) = crop::profiles(profile, boundary, axis, tolerance) {
+            profiles.extend(crops.into_iter().filter_map(|crop| {
+                FiniteProfile::new(crop.profile, crop.fit_mm, boundary, axis, tolerance)
+            }));
+        }
+        Some(Self {
+            boundary,
+            axis,
+            tolerance,
+            profiles,
+        })
+    }
+
+    pub(super) fn basic(&self) -> impl Iterator<Item = NativeStripCandidate> + '_ {
+        self.profiles
+            .iter()
+            .flat_map(|profile| profile.basic_candidates(self.boundary, self.axis, self.tolerance))
+    }
+
+    pub(super) fn lifted(&self) -> impl Iterator<Item = NativeStripCandidate> + '_ {
+        self.profiles
+            .iter()
+            .filter_map(|profile| profile.graph_candidate(self.boundary, self.axis, self.tolerance))
+    }
 }
