@@ -29,9 +29,15 @@ impl TargetSize {
 
     #[expect(
         clippy::cast_precision_loss,
+        reason = "The triangle count is addressable in memory; f64 precision is sufficient for fractional LOD targets."
+    )]
+    #[expect(
         clippy::cast_possible_truncation,
+        reason = "The validated fractional target is rounded down to a whole triangle."
+    )]
+    #[expect(
         clippy::cast_sign_loss,
-        reason = "A validated fraction of an addressable triangle count is rounded down to a whole triangle."
+        reason = "A positive validated fraction times a nonnegative triangle count cannot be negative."
     )]
     fn count(self, source: usize) -> usize {
         match self {
