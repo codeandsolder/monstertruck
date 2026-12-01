@@ -5,7 +5,9 @@
 //! lifted edge cannot fix that. Release only the adjacent observed support
 //! (if explicitly permitted), not the whole independently fitted region.
 
-use super::{HybridInput, HybridRecovery, HybridRecoveryError, HybridSource};
+use super::{
+    HybridInput, HybridRecovery, HybridRecoveryError, HybridSource, retained_region_error,
+};
 use crate::mesh_recovery::{
     MeshEvidence, NativeTrimOptions, RecoveredAnalyticMesh, RegionBoundaryEdge,
     RegionBoundaryError, RegionBoundaryIndex, RegionPatchOptions, SharedTrimGraph,
@@ -264,6 +266,96 @@ impl<'a> ReleaseContext<'a> {
         choices
     }
 
+    // A reversed native facet can result from interacting constraints at
+    // several corners. Releasing one carrier at one junction may leave the
+    // other end of the same collapsed edge pinned. Propose restoring all
+    // affected original corners together. This is a geometric hypothesis,
+    // not a necessary release: preserve ordinary localized repair choices.
+    pub(super) fn facet_restoration(
+        &self,
+        error: &HybridRecoveryError,
+        selected: &[usize],
+    ) -> Vec<Vec<Vec<usize>>> {
+        use crate::{InnerSpace, Point3, Vector3, mesh_recovery::BoundaryPatchError};
+        let HybridRecoveryError::Patch {
+            error:
+                BoundaryPatchError::Facet {
+                    source_vertex_ids,
+                    input,
+                    ..
+                },
+            ..
+        } = error
+        else {
+            return Vec::new();
+        };
+        let normal = |points: &[Point3]| {
+            let origin = points[0];
+            points
+                .iter()
+                .zip(points.iter().cycle().skip(1))
+                .map(|(&a, &b)| (a - origin).cross(b - origin))
+                .sum::<Vector3>()
+        };
+        if input.source.len() < 3
+            || input.source.len() != input.native.len()
+            || source_vertex_ids.len() != input.source.len()
+            || source_vertex_ids
+                .iter()
+                .zip(&input.source)
+                .any(|(&id, point)| self.evidence.positions.get(id) != Some(point))
+        {
+            return Vec::new();
+        }
+        let agreement = normal(&input.source).dot(normal(&input.native));
+        if !agreement.is_finite() || agreement > 0.0 {
+            return Vec::new();
+        }
+        let tolerance = self
+            .options
+            .patch
+            .intersection_tolerance
+            .min(self.options.strict.intersection_tolerance);
+        let mut blockers = BTreeSet::new();
+        let mut incident = BTreeSet::new();
+        for ((&vertex, &source), &native) in source_vertex_ids
+            .iter()
+            .zip(&input.source)
+            .zip(&input.native)
+        {
+            if (source - native).magnitude() <= tolerance {
+                continue;
+            }
+            for &support in &self.vertex_supports[vertex] {
+                if selected.binary_search(&support).is_ok() {
+                    continue;
+                }
+                incident.insert(support);
+                let parent = self.partition.region_by_support[support];
+                let Some(carrier) = self.partition.carriers[parent] else {
+                    continue;
+                };
+                if vertex_distance_witness(carrier, source)
+                    .is_some_and(|distance| distance > tolerance)
+                {
+                    blockers.insert(support);
+                }
+            }
+        }
+        let mut alternatives = [blockers, incident]
+            .into_iter()
+            .filter(|set| !set.is_empty() && set.iter().all(|id| self.permitted.contains(id)))
+            .map(|set| set.into_iter().collect::<Vec<_>>())
+            .collect::<Vec<_>>();
+        alternatives.sort_unstable();
+        alternatives.dedup();
+        if alternatives.is_empty() {
+            Vec::new()
+        } else {
+            vec![alternatives]
+        }
+    }
+
     pub(super) fn repair_choices(
         &self,
         error: &HybridRecoveryError,
@@ -300,7 +392,24 @@ impl<'a> ReleaseContext<'a> {
                 source_polygon: Some(polygon),
                 ..
             } => vec![self.facet_choices(*polygon, selected)],
-            HybridRecoveryError::RetainedRegion { supports, .. } => vec![vec![supports.to_vec()]],
+            HybridRecoveryError::RetainedRegion {
+                supports,
+                source_paths,
+                vertices,
+                ..
+            } => {
+                let mut alternatives = vec![supports.to_vec()];
+                for path in source_paths {
+                    alternatives.extend(self.contact_choices(path, selected));
+                    for vertex in path.iter().flat_map(|edge| edge.vertices) {
+                        alternatives.extend(self.junction_choices(vertex, selected));
+                    }
+                }
+                for &vertex in vertices {
+                    alternatives.extend(self.junction_choices(vertex, selected));
+                }
+                vec![alternatives]
+            }
             _ => Vec::new(),
         };
         for alternatives in &mut choices {
@@ -531,6 +640,30 @@ fn split_partition(
     })
 }
 
+// A retained face may fail because a crossing was already present
+// in the newly split baseline, not because a patch changed either trim.
+// Preserve the actual pair instead of charging an unrelated face incident
+// to one of the crossing trims.
+fn original_crossing_witnesses(
+    region: usize,
+    graph: &SharedTrimGraph,
+    result: &HybridRecovery,
+) -> Vec<super::HybridCrossingWitness> {
+    result
+        .revolution_crossings
+        .iter()
+        .filter(|witness| {
+            witness.trims.iter().any(|&id| {
+                graph
+                    .trims
+                    .get(id)
+                    .is_some_and(|trim| trim.regions.0 == region || trim.regions.1 == Some(region))
+            })
+        })
+        .cloned()
+        .collect()
+}
+
 fn check_original_retention(
     original: &HybridSource<'_>,
     refined: &RefinedPartition,
@@ -557,16 +690,22 @@ fn check_original_retention(
         if before.faces.is_ok()
             && (region.faces.is_err() || (!before.requires_chart_cut && region.requires_chart_cut))
         {
-            return Err(HybridRecoveryError::RetainedRegion {
-                region: region.region,
-                supports: refined
-                    .partition
-                    .region_by_support
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(id, &owner)| (owner == region.region).then_some(id))
-                    .collect(),
-            });
+            if region.faces.as_ref().err()
+                == Some(&crate::mesh_recovery::NativeTrimError::RevolutionTrimCrossing)
+            {
+                let witnesses = original_crossing_witnesses(region.region, graph, result);
+                if !witnesses.is_empty() {
+                    return Err(HybridRecoveryError::RevolutionCrossings(
+                        witnesses.into_boxed_slice(),
+                    ));
+                }
+            }
+            return Err(retained_region_error(
+                region,
+                &refined.partition,
+                graph,
+                &selected,
+            ));
         }
     }
     // Original valid retained-retained contacts cannot disappear or become
@@ -1009,6 +1148,50 @@ mod tests {
     }
 
     #[test]
+    fn retained_region_repair_keeps_local_source_paths_and_whole_fallback()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::mesh_recovery::NativeTrimError;
+        let (evidence, partition, _, _) = spherical_fixture()?;
+        let interface = evidence
+            .support_interfaces
+            .first()
+            .ok_or("source interface")?;
+        let [left, right] = interface.supports;
+        let [a, b] = interface.source_polygon_pairs[0];
+        let edge = RegionBoundaryEdge {
+            vertices: interface.source_edges[0],
+            interior_polygon: a,
+            exterior_polygon: Some(b),
+        };
+        let permitted = (0..evidence.planar_supports.len()).collect::<Vec<_>>();
+        let context = ReleaseContext::new(&evidence, &partition, &permitted, options(0.25, 100))?;
+        let whole = permitted
+            .iter()
+            .copied()
+            .filter(|&id| id != left)
+            .collect::<Vec<_>>();
+        let error = HybridRecoveryError::RetainedRegion {
+            region: usize::MAX,
+            supports: whole.clone().into_boxed_slice(),
+            error: Some(NativeTrimError::FaceGeometry),
+            requires_chart_cut: false,
+            source_paths: Box::new([Box::new([edge])]),
+            vertices: Box::new([]),
+        };
+        let choices = context.repair_choices(&error, &[left]);
+        assert_eq!(choices.len(), 1);
+        assert!(choices[0].contains(&vec![right]));
+        assert!(choices[0].contains(&whole));
+        assert!(choices[0].iter().all(|ids| !ids.contains(&left)));
+        let limited = ReleaseContext::new(&evidence, &partition, &[right], options(0.25, 100))?;
+        assert_eq!(
+            limited.repair_choices(&error, &[left]),
+            vec![vec![vec![right]]]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn failed_facet_repair_considers_the_actual_adjacent_supports()
     -> Result<(), Box<dyn std::error::Error>> {
         let (evidence, partition, _, _) = spherical_fixture()?;
@@ -1032,6 +1215,70 @@ mod tests {
                     .iter()
                     .any(|id| source.contains(id))
         }));
+        Ok(())
+    }
+
+    #[test]
+    fn reversed_facet_restoration_combines_moved_corner_constraints()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::mesh_recovery::{BoundaryFacetError, BoundaryFacetInput, BoundaryPatchError};
+        let (evidence, partition, _, _) = spherical_fixture()?;
+        let polygon = 0;
+        let support = evidence.source_planar_support[polygon];
+        let vertices = evidence
+            .source_polygon_vertices(polygon)
+            .ok_or("source facet")?
+            .to_vec();
+        let source = vertices
+            .iter()
+            .map(|&id| evidence.positions[id])
+            .collect::<Vec<_>>();
+        let mut native = source.clone();
+        native.reverse();
+        let failure = |native| HybridRecoveryError::Patch {
+            region: partition.region_by_support[support],
+            source_polygon: Some(polygon),
+            error: BoundaryPatchError::Facet {
+                polygon: 0,
+                error: BoundaryFacetError::InvalidBoundary,
+                source_vertex_ids: vertices.clone(),
+                input: Box::new(BoundaryFacetInput {
+                    source: source.clone(),
+                    native,
+                    curves: Vec::new(),
+                    budget: 0.25,
+                }),
+            },
+        };
+        let allowed = (0..evidence.planar_supports.len()).collect::<Vec<_>>();
+        let context = ReleaseContext::new(&evidence, &partition, &allowed, options(0.25, 100))?;
+        let expected = vertices
+            .iter()
+            .zip(source.iter().zip(&native))
+            .filter(|&(_, (a, b))| a != b)
+            .flat_map(|(&id, _)| context.vertex_supports[id].iter().copied())
+            .filter(|&id| id != support)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        assert!(!expected.is_empty());
+        let alternatives = context.facet_restoration(&failure(native), &[support]);
+        assert_eq!(alternatives.len(), 1);
+        assert!(alternatives[0].contains(&expected));
+        assert!(
+            context
+                .facet_restoration(&failure(source.clone()), &[support])
+                .is_empty()
+        );
+        let restricted =
+            ReleaseContext::new(&evidence, &partition, &[support], options(0.25, 100))?;
+        let mut reversed = source.clone();
+        reversed.reverse();
+        assert!(
+            restricted
+                .facet_restoration(&failure(reversed), &[support])
+                .is_empty()
+        );
         Ok(())
     }
 
