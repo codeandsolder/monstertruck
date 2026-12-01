@@ -20,11 +20,12 @@
   <aside class="sidebar">
     <div class="section-title">LOD POLICY <span id="meshCount" class="count">—</span></div>
     <div class="settings">
-      <label>Comparison mode<select id="mode"><option value="budget">Equal projected error budget</option><option value="tier">Direct tier ordinal</option></select></label>
-      <label>Projected model extent <output id="extentLabel">512 px</output><input id="extent" type="range" min="1" max="14" value="9" step="0.25"></label>
+      <label>Comparison mode<select id="mode"><option value="live">Live camera · projected error</option><option value="budget">Fixed projected extent</option><option value="tier">Direct tier ordinal</option></select></label>
+      <label>Projected model extent <output id="extentLabel">—</output><input id="extent" type="range" min="1" max="14" value="9" step="0.25"></label>
       <label id="budgetSetting">Maximum reported error <span>px</span><input id="budget" type="number" value="1" min="0" step="any"></label>
       <label id="tierSetting" hidden>LOD ordinal <output id="tierLabel">0</output><input id="tier" type="range" min="0" max="0" value="0" step="1"></label>
       <p class="muted small" id="modelScale"></p>
+      <p class="small muted" id="liveStatus" role="status">Zoom to change the LOD cuts at the configured pixel error budget.</p>
       <label id="budgetSliderSetting">Available error thresholds <output id="budgetLabel">—</output><input id="budgetSlider" type="range" min="0" max="0" step="1" value="0" disabled></label>
       <details class="budget-plot" id="budgetPlot" open>
         <summary>Error / triangle tradeoff</summary>
@@ -56,7 +57,7 @@
       <div class="view-tabs" id="viewTabs" role="group" aria-label="Viewport layout">
         <button data-view="-1">Compare</button><button data-view="0">Source</button><button data-view="1">Monstertruck</button><button data-view="2">External</button>
       </div>
-      <div class="tools"><button id="wire" aria-pressed="false">Wireframe</button><button id="fit">Fit</button><button id="clear">Clear selection</button></div>
+      <div class="tools"><button id="wire" aria-pressed="false">Wireframe</button><button id="zoomOut" aria-label="Zoom out">−</button><button id="zoomIn" aria-label="Zoom in">+</button><button id="fit">Fit</button><button id="clear">Clear selection</button></div>
     </div>
     <div class="pane-heads grid-panes" id="paneHeads"></div>
     <div class="viewport" id="viewport">
@@ -77,6 +78,6 @@
     </section>
   </main>
 </div>
-<footer><span id="activity" role="status">Ready · Open an asset</span><span>Monstertruck × Yarugc · Local data · Fixed error-budget inspection</span></footer>
+<footer><span id="activity" role="status">Ready · Open an asset</span><span>Monstertruck × Yarugc · Local data · Live projected-error inspection</span></footer>
 </body>
 </html>

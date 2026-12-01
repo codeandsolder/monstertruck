@@ -1,3 +1,4 @@
+import {projectedExtent} from "./live-cut.js";
 import initViewport,{create_viewport} from "./pkg/viewport/yarugc_inspection_web.js";
 
 const fitted=()=>({yaw:0.65,pitch:0.5,zoom:1.35,x:0,y:0});
@@ -18,24 +19,38 @@ function renderPaneHeads(root,panels){
   }));
 }
 
-export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOverlay,stats,wire,fit,onPick,onError,onReady,onRestored}){
+export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOverlay,stats,wire,fit,onPick,onError,onReady,onRestored,onProjection,zoomIn,zoomOut}){
   renderPaneHeads(paneHeads,panels);
-  let renderer=null,scheduled=false,drawFailed=false,drag=null;
+  let renderer=null,scheduled=false,drawFailed=false,drag=null,lastExtent=null;
   let camera=fitted(),wireframe=false,active=matchMedia("(max-width:720px)").matches?0:-1;
   const cameraState=()=>new Float32Array([camera.yaw,camera.pitch,camera.zoom,camera.x,camera.y]);
+  function frameSize(){
+    const rect=canvas.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2);
+    return {w:Math.max(1,Math.round(rect.width*dpr)),h:Math.max(1,Math.round(rect.height*dpr))};
+  }
+  const extent=()=>{
+    const {w,h}=frameSize();
+    return projectedExtent(camera.zoom,w,h,active>=0?1:3);
+  };
+  function changeZoom(factor){
+    camera.zoom=Math.max(.08,Math.min(100,camera.zoom*factor));invalidate();
+  }
   function invalidate(){
-    if(scheduled||!renderer)return;
+    if(scheduled||(!renderer&&!onProjection))return;
     scheduled=true;
     requestAnimationFrame(()=>{
       scheduled=false;
-      const rect=canvas.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2);
-      const w=Math.max(1,Math.round(rect.width*dpr)),h=Math.max(1,Math.round(rect.height*dpr));
+      const {w,h}=frameSize();
       if(canvas.width!==w)canvas.width=w;
       if(canvas.height!==h)canvas.height=h;
       try{
-        renderer.render(w,h,cameraState(),wireframe,active);
+        renderer?.render(w,h,cameraState(),wireframe,active);
         if(drawFailed){drawFailed=false;onRestored();}
       }catch(error){drawFailed=true;onError(error);}
+      if(onProjection){
+        const next=projectedExtent(camera.zoom,w,h,active>=0?1:3);
+        if(next!==lastExtent){lastExtent=next;onProjection(next);}
+      }
     });
   }
   function setView(index){
@@ -79,7 +94,13 @@ export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOv
   });
   canvas.addEventListener("pointercancel",()=>{drag=null;canvas.classList.remove("dragging");});
   canvas.addEventListener("contextmenu",e=>e.preventDefault());
-  canvas.addEventListener("wheel",e=>{e.preventDefault();camera.zoom=Math.max(.08,Math.min(100,camera.zoom*Math.exp(-e.deltaY*.0015)));invalidate();},{passive:false});
+  canvas.addEventListener("wheel",e=>{
+    e.preventDefault();
+    const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?canvas.clientHeight:1);
+    changeZoom(Math.exp(-delta*.0015));
+  },{passive:false});
+  if(zoomIn)zoomIn.onclick=()=>changeZoom(1.5);
+  if(zoomOut)zoomOut.onclick=()=>changeZoom(1/1.5);
   new ResizeObserver(invalidate).observe(viewport);
   viewTabs.onclick=e=>{const b=e.target.closest("[data-view]");if(b)setView(Number(b.dataset.view));};
   wire.onclick=()=>{wireframe=!wireframe;wire.setAttribute("aria-pressed",String(wireframe));invalidate();};
@@ -89,5 +110,5 @@ export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOv
     try{await initViewport();renderer=await create_viewport(canvas,3);onReady(renderer);invalidate();}
     catch(error){onError(error);onReady(null);}
   })();
-  return {ready,invalidate,setView,get renderer(){return renderer;}};
+  return {ready,invalidate,setView,get projectedExtent(){return extent();},get renderer(){return renderer;}};
 }

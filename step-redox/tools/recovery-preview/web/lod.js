@@ -1,3 +1,4 @@
+import {reprojectUnchanged} from "./live-cut.js";
 import {budgetCurve,budgetFor,BudgetPlot} from "./lod-budget.js";
 import {PolicyEditor} from "./lod-policy.js";
 import {installFileDrop} from "./file-drop.js";
@@ -9,7 +10,7 @@ const fmt=new Intl.NumberFormat(undefined,{maximumFractionDigits:2});
 const n=v=>v==null?"—":fmt.format(v);
 const precise=v=>v==null?"—":Number(v).toPrecision(4);
 const el=(tag,cls,value)=>{const item=document.createElement(tag);if(cls)item.className=cls;if(value!=null)item.textContent=value;return item;};
-let worker=null,request=0,file=null,summary=null,busy=false,selected=0,stages=[null,null,null],settings=null,rerun=false,completed=false,renderErrors=[null,null,null],thresholds=[0],curve=null,curveSignature=null;
+let worker=null,request=0,file=null,summary=null,busy=false,selected=0,stages=[null,null,null],settings=null,rerun=false,completed=false,renderErrors=[null,null,null],thresholds=[0],curve=null,curveSignature=null,projectionTimer=null,liveUpdates=0,retainedUpdates=0;
 const activity=value=>{$("activity").textContent=value;};
 const gpuError=error=>{$("viewportError").hidden=false;$("viewportError").textContent="WebGPU: "+String(error);};
 const view=inspectionView({
@@ -19,6 +20,7 @@ const view=inspectionView({
     {title:"External baseline",subtitle:"Historical whole-mesh LOD",subtitleId:"baseline"}
   ],
   paneOverlay:$("paneOverlay"),stats:$("stats"),wire:$("wire"),fit:$("fit"),
+  zoomIn:$("zoomIn"),zoomOut:$("zoomOut"),onProjection:projectionChanged,
   onPick:(_panel,id)=>selectInstance(id),onError:gpuError,onRestored:()=>{$("viewportError").hidden=true;},
   onReady:renderer=>{activity(renderer?"WebGPU ready · Open an asset":"Geometry statistics available; GPU initialization failed");}
 });
@@ -27,13 +29,35 @@ const editor=new PolicyEditor($("policyEditor"),$("policyStatus"),()=>{
   $("run").textContent="Apply LOD settings";
 });
 const plot=new BudgetPlot($("budgetCurve"),$("budgetCaption"),budget=>applyBudget(budget));
+const isLive=()=>$("mode").value==="live";
+const extentNow=()=>isLive()?view.projectedExtent:2**Number($("extent").value);
+const policyDirty=()=>!!summary&&JSON.stringify(editor.config)!==JSON.stringify(summary.config);
+function updateExtentLabel(){
+  const extent=extentNow();
+  $("extentLabel").textContent=n(extent)+" px";
+  $("scale").textContent=isLive()?n(extent)+" px projected":"";
+  if(summary)$("modelScale").textContent="Model extent "+precise(summary.frame.span_m)+" m · "+precise(extent/summary.frame.span_m)+" px/m";
+}
+function projectionChanged(){
+  if(!isLive())return;
+  updateExtentLabel();
+  if(!summary)return;
+  // Expensive chart layout is independent of the immediate cut selection.
+  // Never apply a stale curve to the newly projected camera.
+  plot.setBudget(Number($("budget").value)||0,false);
+  $("budgetCaption").textContent="Updating projected error curve…";
+  clearTimeout(projectionTimer);
+  projectionTimer=setTimeout(()=>{projectionTimer=null;refreshThresholds();controls();},100);
+  controls();
+  if(!busy)update({liveOnly:true});
+}
 function applyBudget(budget){
   if(busy||!summary)return;
-  $("mode").value="budget";$("budget").value=String(budget);labels();update();
+  if($("mode").value==="tier")$("mode").value="budget";$("budget").value=String(budget);labels();update();
 }
 function refreshThresholds(){
   if(!summary)return;
-  const scale=2**Number($("extent").value)/summary.frame.span_m;
+  const scale=extentNow()/summary.frame.span_m;
   const scope=$("curveScope").value==="selected"&&selected?selected:0;
   if(curveSignature?.summary!==summary||curveSignature.scale!==scale||curveSignature.scope!==scope){
     const previous=curveSignature;
@@ -50,14 +74,14 @@ function refreshThresholds(){
   }
   const slider=$("budgetSlider");slider.max=String(thresholds.length-1);
   const budget=Number($("budget").value);
-  let index=0;while(index+1<thresholds.length&&thresholds[index+1]<=budget)index++;
+  let index=0,hi=thresholds.length;while(index+1<hi){const mid=index+Math.floor((hi-index)/2);if(thresholds[mid]<=budget)index=mid;else hi=mid;}
   slider.value=String(index);
   $("budgetLabel").textContent=thresholds.length+" cuts · "+precise(thresholds.at(-1))+" px max";
-  $("modelScale").textContent="Model extent "+precise(summary.frame.span_m)+" m · "+precise(scale)+" px/m";
-  plot.setBudget(Number.isFinite(budget)&&budget>=0?budget:0,!busy&&$("mode").value==="budget");
+  updateExtentLabel();
+  plot.setBudget(Number.isFinite(budget)&&budget>=0?budget:0,!busy&&$("mode").value!=="tier");
 }
 function fitTriangleBudget(panel){
-  if(busy||!curve)return;
+  if(busy||!curve||projectionTimer)return;
   const count=Number($("triangleBudget").value);
   if(!Number.isSafeInteger(count)||count<1){$("triangleBudgetStatus").textContent="Enter a positive integer triangle count.";return;}
   const point=budgetFor(curve,panel,count);
@@ -71,15 +95,17 @@ function fitTriangleBudget(panel){
 function state(panel,value,label){const node=$("status"+panel);node.dataset.state=value;node.textContent=label??value;}
 function controls(){
   $("run").disabled=busy||!file;$("cancel").disabled=!busy;
-  $("exportReport").disabled=busy||!completed||!summary||!stages.every(Boolean);
+  $("exportReport").disabled=busy||!completed||!summary||!stages.every(Boolean)||policyDirty();
   for(const id of ["mode","extent","budget","tier","measure","budgetSlider"])$(id).disabled=busy||!summary;
+  $("extent").disabled=busy||!summary||isLive();$("budgetSlider").disabled=busy||!summary||!!projectionTimer;
   editor.setBusy(busy);
-  for(const id of ["curveScope","triangleBudget","findCurrent","findExternal"])$(id).disabled=busy||!curve;
+  for(const id of ["curveScope","triangleBudget","findCurrent","findExternal"])$(id).disabled=busy||!curve||!!projectionTimer;
   $("curveScope").options[1].disabled=!selected;
   if(!selected)$("curveScope").value="all";
-  if(curve)plot.setBudget(Number($("budget").value)||0,!busy&&$("mode").value==="budget");
+  if(curve&&!projectionTimer)plot.setBudget(Number($("budget").value)||0,!busy&&$("mode").value!=="tier");
 }
 function reset(){
+  clearTimeout(projectionTimer);projectionTimer=null;liveUpdates=0;retainedUpdates=0;rerun=false;
   summary=null;stages=[null,null,null];selected=0;settings=null;curve=null;curveSignature=null;plot.setCurve(null);$("curveScope").value="all";$("triangleBudget").value="";$("triangleBudgetStatus").textContent="";editor.reset();$("search").value="";$("modelScale").textContent="";$("budgetLabel").textContent="—";completed=false;renderErrors=[null,null,null];view.renderer?.clear();
   for(let i=0;i<3;i++){state(i,"idle","Idle");renderStats(i);}
   filterInstances();renderSelection();view.invalidate();
@@ -91,19 +117,21 @@ function newWorker(){
   current.onerror=e=>{if(worker===current){activity("Worker error: "+e.message);busy=false;controls();}};
 }
 function readSettings(){
-  const budget=Number($("budget").value),extent=2**Number($("extent").value);
+  const budget=Number($("budget").value),extent=extentNow();
   if(!Number.isFinite(budget)||budget<0||!Number.isFinite(extent)||extent<=0){activity("Enter finite nonnegative error and positive extent.");return null;}
-  return {extent,budget,samples:$("measure").checked?2048:0,ordinal:$("mode").value==="tier"?Number($("tier").value):null};
+  return {mode:$("mode").value,extent,budget,samples:$("measure").checked?2048:0,ordinal:$("mode").value==="tier"?Number($("tier").value):null};
 }
 function labels(){
-  $("extentLabel").textContent=n(2**Number($("extent").value))+" px";
+  updateExtentLabel();
+  $("extent").hidden=isLive();$("liveStatus").hidden=!isLive();
+  if(!isLive()){clearTimeout(projectionTimer);projectionTimer=null;$("liveStatus").textContent="";}else showLiveStatus();
   $("tierLabel").textContent=$("tier").value;
   $("tierSetting").hidden=$("mode").value!=="tier";
   $("budgetSetting").hidden=$("mode").value==="tier";$("budgetSliderSetting").hidden=$("mode").value==="tier";refreshThresholds();
 }
 async function openFile(input,planar=null,config=null){
   const token=++request;
-  if(file!==input){$("mode").value="budget";$("extent").value="9";$("budget").value="1";$("tier").value="0";$("generation").open=false;}
+  if(file!==input){$("mode").value="live";$("extent").value="9";$("budget").value="1";$("tier").value="0";$("generation").open=false;}
   newWorker();file=input;reset();busy=true;labels();controls();
   $("filename").textContent=input.name;$("filemeta").textContent=n(input.size/1024)+" KiB · Local asset";
   $("welcome").hidden=true;$("viewportError").hidden=true;activity("Reading immutable mesh definitions…");
@@ -115,15 +143,42 @@ async function openFile(input,planar=null,config=null){
     worker.postMessage({type:"open",request:token,bytes,...settings,planar,config,panels:[0,1,2]},[bytes]);
   }catch(error){if(token===request){activity(String(error));busy=false;controls();}}
 }
-function update(){
+function showLiveStatus(){
+  if(!isLive())return;
+  $("liveStatus").textContent="Live · "+liveUpdates+" cut updates · "+retainedUpdates+" unchanged projections (retained GPU geometry)"+(busy?" · updating":"");
+}
+function update({applyPolicy=false,liveOnly=false}={}){
   if(!file)return;
-  if(busy){rerun=true;return;}
-  if(!summary){void openFile(file,null,editor.config);return;}
-  const invalid=editor.validate();if(invalid){activity(invalid);return;}
+  if(busy){if(!liveOnly)rerun=true;return;}
+  if(!summary){if(!liveOnly)void openFile(file,null,editor.config);return;}
+  if(applyPolicy){const invalid=editor.validate();if(invalid){activity(invalid);return;}}
   const next=readSettings();if(!next)return;
-  const config=structuredClone(editor.config),bake=JSON.stringify(config)!==JSON.stringify(summary.config);
-  settings=next;busy=true;completed=false;controls();
-  worker.postMessage({type:bake?"bake":"cut",request:++request,...settings,config,panels:stages[0]?[1,2]:[0,1,2]});
+  const config=structuredClone(applyPolicy?editor.config:summary.config);
+  const bake=JSON.stringify(config)!==JSON.stringify(summary.config);
+  const previous=settings;
+  let panels=stages[0]?[1,2]:[0,1,2];
+  // Camera movement only selects cuts from the already applied catalogue.
+  // Compare exact tier identities, not aggregate triangle counts.
+  if(!bake&&isLive()&&completed&&previous?.samples===next.samples&&panels.length===2){
+    if(previous.mode==="live"&&previous.extent===next.extent&&previous.budget===next.budget){
+      if(applyPolicy){$("run").textContent="Apply & compare";controls();}
+      return;
+    }
+    const scale=next.extent/summary.frame.span_m,changed=[];
+    for(const [panel,key] of [[1,"current"],[2,"external"]]){
+      const retained=reprojectUnchanged(stages[panel],summary.instances,key,scale,next.budget);
+      if(retained){stages[panel]=retained;}
+      else changed.push(panel);
+    }
+    settings=next;
+    for(const panel of panels)if(!changed.includes(panel))renderStats(panel);
+    panels=changed;
+    if(!panels.length){
+      retainedUpdates++;showLiveStatus();controls();return;
+    }
+  }
+  settings=next;busy=true;completed=false;if(isLive()){liveUpdates++;showLiveStatus();}controls();
+  worker.postMessage({type:bake?"bake":"cut",request:++request,...settings,config,panels});
 }
 function onWorker(data){
   switch(data.type){
@@ -146,8 +201,10 @@ function onWorker(data){
       catch(error){renderErrors[data.panel]=String(error);state(data.panel,"error","GPU error");gpuError(error);}
       renderStats(data.panel);applySelection();view.invalidate();break;
     case "done":
-      busy=false;completed=true;controls();$("run").textContent="Apply & compare";activity("Comparison finished · Select a part to inspect every tier");
-      if(rerun){rerun=false;update();}break;
+      busy=false;completed=true;showLiveStatus();controls();$("run").textContent=policyDirty()?"Apply LOD settings":"Apply & compare";activity("Comparison finished · Select a part to inspect every tier");
+      if(rerun){rerun=false;update();}
+      else if(isLive())update({liveOnly:true});
+      break;
     case "error":
       busy=false;controls();activity("Error: "+data.error);break;
   }
@@ -202,16 +259,16 @@ function renderSelection(){
 $("search").oninput=filterInstances;
 $("clear").onclick=()=>selectInstance(0);
 for(const id of ["extent","tier"])$(id).oninput=labels;
-for(const id of ["extent","tier","budget","mode","measure"])$(id).onchange=()=>{labels();update();};
+for(const id of ["extent","tier","budget","mode","measure"])$(id).onchange=()=>{labels();update();controls();};
 $("budgetSlider").oninput=()=>{$("budget").value=String(thresholds[Number($("budgetSlider").value)]??0);refreshThresholds();};
 $("budget").oninput=refreshThresholds;
 $("curveScope").onchange=refreshThresholds;
 $("triangleBudget").oninput=()=>{$("triangleBudgetStatus").textContent="";};
 $("findCurrent").onclick=()=>fitTriangleBudget("current");
 $("findExternal").onclick=()=>fitTriangleBudget("external");
-$("budgetSlider").onchange=update;
-$("run").onclick=update;
-$("cancel").onclick=()=>{++request;worker?.terminate();worker=null;busy=false;summary=null;rerun=false;controls();activity("Cancelled · Update comparison to reopen the asset");};
+$("budgetSlider").onchange=()=>update();
+$("run").onclick=()=>update({applyPolicy:true});
+$("cancel").onclick=()=>{clearTimeout(projectionTimer);projectionTimer=null;++request;worker?.terminate();worker=null;busy=false;summary=null;rerun=false;controls();activity("Cancelled · Update comparison to reopen the asset");};
 for(const id of ["open","welcomeOpen"])$(id).onclick=()=>$("file").click();
 
 function sample(){void openFile(new File([JSON.stringify(demoAsset())],"Procedural tank and panels.lod.json",{type:"application/json"}),true);}
