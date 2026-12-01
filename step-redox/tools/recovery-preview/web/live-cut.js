@@ -32,15 +32,19 @@ export function selectedTier(levels,instance,pixelsPerMetre,budget){
 // Keep the original buffers and deviation samples if all identities match.
 export function reprojectUnchanged(stage,instances,key,scale,budget){
   if(!stage||stage.selected.length!==instances.length)return null;
-  let max=0;
-  const selected=[];
+  // Check all identities before mutating retained metadata.
+
   for(let i=0;i<instances.length;i++){
     const instance=instances[i],previous=stage.selected[i];
     const tier=selectedTier(instance[key],instance,scale,budget);
     if(previous.id!==instance.id||previous.tier!==tier)return null;
-    const error_px=tier?projectedError(instance[key][tier-1],instance,scale):0;
-    max=Math.max(max,error_px);
-    selected.push({...previous,error_px});
   }
-  return {...stage,selected,max_error_px:max};
+  let max=0;
+  for(let i=0;i<instances.length;i++){
+    const instance=instances[i],previous=stage.selected[i];
+    previous.error_px=previous.tier?projectedError(instance[key][previous.tier-1],instance,scale):0;
+    max=Math.max(max,previous.error_px);
+  }
+  stage.max_error_px=max;
+  return stage;
 }

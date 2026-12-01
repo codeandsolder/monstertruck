@@ -7,6 +7,7 @@ use monstertruck_planar::{
     overlay::GraphOverlay,
 };
 use rustc_hash::FxHashMap;
+use std::borrow::Cow;
 
 type Triangle = [usize; 3];
 
@@ -360,11 +361,11 @@ fn append_indices(
     clippy::redundant_pub_crate,
     reason = "Reduction is internal to CompactMesh; the private module must not export an unreachable public API."
 )]
-pub(super) fn reduce<const N: usize>(
-    mesh: &CompactMesh<N>,
+pub(super) fn reduce<'a, const N: usize>(
+    mesh: &'a CompactMesh<N>,
     flags: Option<&[VertexFlags]>,
     budget: PlanarBudget<N>,
-) -> Result<(Vec<u32>, PlanarReduction<N>), Error> {
+) -> Result<(Cow<'a, [u32]>, PlanarReduction<N>), Error> {
     if !std::iter::once(budget.position)
         .chain(budget.attributes)
         .all(|value| value.is_finite() && value >= 0.0)
@@ -444,10 +445,10 @@ pub(super) fn reduce<const N: usize>(
     }
     // Preserve original triangle order when there was no certified reduction.
     if output.len() == mesh.indices.len() {
-        return Ok((mesh.indices.clone(), reduction));
+        return Ok((Cow::Borrowed(&mesh.indices), reduction));
     }
     reduction.removed_indices = mesh.indices.len() - output.len();
-    Ok((output, reduction))
+    Ok((Cow::Owned(output), reduction))
 }
 
 #[cfg(test)]
@@ -464,6 +465,18 @@ mod tests {
         [0., 2., 2.],
         [1., 1., 2.],
     ];
+
+    #[test]
+    fn unchanged_planar_prepass_retains_original_index_allocation() -> Result<(), Error> {
+        let mut mesh = CompactMesh::new(&POINTS, &FAN, |p| (*p, [p[0] * p[1]]))?;
+        let original = mesh.indices.as_ptr();
+        let indices = mesh.indices.clone();
+        let reduction = mesh.reduce_planar(None, PlanarBudget::EXACT)?;
+        assert_eq!(reduction.removed_indices, 0);
+        assert_eq!(mesh.indices.as_ptr(), original);
+        assert_eq!(mesh.indices, indices);
+        Ok(())
+    }
 
     #[test]
     fn affine_tilted_patch_reduces_at_zero_error() -> Result<(), Error> {

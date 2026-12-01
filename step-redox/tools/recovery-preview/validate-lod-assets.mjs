@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 const [site,...files]=process.argv.slice(2);
 if(!site||!files.length)throw Error("Usage: node validate-lod-assets.mjs SITE ASSET.lod.json ...");
 const {budgetCurve,cutAt}=await import(pathToFileURL(resolve(site,"lod-budget.js")));
+const {resolveCatalogue}=await import(pathToFileURL(resolve(site,"lod-catalogue.js")));
 const modulePath=resolve(site,"pkg/lod/monstertruck_lod_preview.js");
 const {initSync,LodDocument}=await import(pathToFileURL(modulePath));
 initSync({module:await readFile(resolve(site,"pkg/lod/monstertruck_lod_preview_bg.wasm"))});
@@ -14,14 +15,14 @@ for(const filename of files){
   const doc=new LodDocument(await readFile(filename));
   try{
     const config=JSON.parse(doc.default_config());
-    const numeric=JSON.parse(doc.bake(JSON.stringify(config)));
+    const numeric=resolveCatalogue(JSON.parse(doc.bake(JSON.stringify(config))));
     const extent=512;
     const stage=(panel,budget,ordinal,samples=0)=>{
       const result=doc.stage(panel,extent,budget,samples,ordinal);
       try{return JSON.parse(result.info());}finally{result.free();}
     };
     const source=stage(0,0,0),reference=stage(2,1),original=stage(1,1);
-    const clustered=JSON.parse(doc.bake(JSON.stringify({...config,cluster:numeric.cluster_defaults})));
+    const clustered=resolveCatalogue(JSON.parse(doc.bake(JSON.stringify({...config,cluster:numeric.cluster_defaults}))));
     const curve=budgetCurve(clustered.instances,extent/clustered.frame.span_m);
     assert.deepEqual(clustered.instances.map(i=>i.external),numeric.instances.map(i=>i.external));
     const exact=stage(1,0,0);

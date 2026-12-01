@@ -1,3 +1,4 @@
+import {resolveCatalogue} from "./lod-catalogue.js";
 import {reprojectUnchanged} from "./live-cut.js";
 import {budgetCurve,budgetFor,BudgetPlot} from "./lod-budget.js";
 import {PolicyEditor} from "./lod-policy.js";
@@ -25,13 +26,13 @@ const view=inspectionView({
   onReady:renderer=>{activity(renderer?"WebGPU ready · Open an asset":"Geometry statistics available; GPU initialization failed");}
 });
 const editor=new PolicyEditor($("policyEditor"),$("policyStatus"),()=>{
-  $("exportReport").disabled=true;
-  $("run").textContent="Apply LOD settings";
+  controls();
+  $("run").textContent=editor.dirty?"Apply LOD settings":"Apply & compare";
 });
 const plot=new BudgetPlot($("budgetCurve"),$("budgetCaption"),budget=>applyBudget(budget));
 const isLive=()=>$("mode").value==="live";
 const extentNow=()=>isLive()?view.projectedExtent:2**Number($("extent").value);
-const policyDirty=()=>!!summary&&JSON.stringify(editor.config)!==JSON.stringify(summary.config);
+const policyDirty=()=>!!summary&&editor.dirty;
 function updateExtentLabel(){
   const extent=extentNow();
   $("extentLabel").textContent=n(extent)+" px";
@@ -153,8 +154,7 @@ function update({applyPolicy=false,liveOnly=false}={}){
   if(!summary){if(!liveOnly)void openFile(file,null,editor.config);return;}
   if(applyPolicy){const invalid=editor.validate();if(invalid){activity(invalid);return;}}
   const next=readSettings();if(!next)return;
-  const config=structuredClone(applyPolicy?editor.config:summary.config);
-  const bake=JSON.stringify(config)!==JSON.stringify(summary.config);
+  const bake=applyPolicy&&editor.dirty;
   const previous=settings;
   let panels=stages[0]?[1,2]:[0,1,2];
   // Camera movement only selects cuts from the already applied catalogue.
@@ -178,14 +178,14 @@ function update({applyPolicy=false,liveOnly=false}={}){
     }
   }
   settings=next;busy=true;completed=false;if(isLive()){liveUpdates++;showLiveStatus();}controls();
-  worker.postMessage({type:bake?"bake":"cut",request:++request,...settings,config,panels});
+  worker.postMessage({type:bake?"bake":"cut",request:++request,...settings,...(bake?{config:editor.config}:{}),panels});
 }
 function onWorker(data){
   switch(data.type){
     case "defaults":editor.reset(data.defaults,data.defaults);break;
     case "baking":activity("Baking reusable LOD catalogues…");break;
     case "summary":{
-      summary=data.summary;editor.load(summary);editor.select(summary.instances.find(i=>i.id===selected)?.mesh??null);
+      summary=resolveCatalogue(data.summary);editor.load(summary);editor.select(summary.instances.find(i=>i.id===selected)?.mesh??null);
       $("filemeta").textContent=n(summary.unique_meshes)+" unique meshes · "+n(summary.instances.length)+" instances · "+n(summary.bake_ms)+" ms bake · "+summary.rebaked_meshes+" rebaked";
       $("meshCount").textContent=n(summary.unique_meshes);$("instanceCount").textContent=n(summary.instances.length);
       $("baseline").textContent=summary.external_backend;
@@ -276,7 +276,7 @@ for(const id of ["sample","welcomeSample"]){$(id).disabled=false;$(id).onclick=s
 installFileDrop({mode:"lod",input:$("file"),open:input=>openFile(input),onError:activity});
 $("exportReport").onclick=()=>{
   if(busy||!completed||!summary||!stages.every(Boolean))return;
-  const report={schema:"monstertruck-lod-report-v1",summary,settings,stages:stages.map((info,panel)=>({info,render_error:renderErrors[panel]}))};
+  const report={schema:"monstertruck-lod-report-v2",summary,settings,stages:stages.map((info,panel)=>({info,render_error:renderErrors[panel]}))};
   const link=el("a");const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)+"\n"],{type:"application/json"}));
   link.href=url;link.download="lod-comparison.json";document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 };
