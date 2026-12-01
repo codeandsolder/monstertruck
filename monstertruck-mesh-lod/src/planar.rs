@@ -143,6 +143,10 @@ fn replacement<const N: usize>(
     )
 }
 
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "Reduction is internal to CompactMesh; the private module must not export an unreachable public API."
+)]
 pub(super) fn reduce<const N: usize>(
     mesh: &CompactMesh<N>,
     flags: Option<&[VertexFlags]>,
@@ -159,7 +163,7 @@ pub(super) fn reduce<const N: usize>(
         .collect();
     let neighbors = adjacency(&triangles);
     let mut vertex_uses = vec![0_usize; mesh.positions.len()];
-    for &id in mesh.indices.iter() {
+    for &id in &mesh.indices {
         vertex_uses[id as usize] += 1;
     }
     let mut assigned = vec![false; triangles.len()];
