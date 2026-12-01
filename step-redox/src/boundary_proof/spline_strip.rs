@@ -83,9 +83,20 @@ impl SplineCurveKey {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct SplineStripKey {
     profiles: [SplineCurveKey; 2],
+    opposed_profile_directions: bool,
 }
 
 impl SplineStripKey {
+    fn generator_ends(&self) -> Option<[[PointKey; 2]; 2]> {
+        let [a, b] = self.profiles[0].ends()?;
+        let mut second = self.profiles[1].ends()?;
+        if self.opposed_profile_directions {
+            second.reverse();
+        }
+        let [c, d] = second;
+        Some([[a, c], [b, d]])
+    }
+
     pub(super) fn map_points(&mut self, mut map: impl FnMut(&mut PointKey)) {
         for profile in &mut self.profiles {
             profile.map_points(&mut map);
@@ -361,17 +372,12 @@ fn monotone_profile(key: &SplineCurveKey, direction: [f64; 3]) -> bool {
 
 type DirectedProfile = (SplineCurveKey, bool);
 
-fn translated_geometry(
-    profiles: &[BSplineSupport; 2],
-    cells: &mut BoundaryProofContext,
-) -> Option<([DirectedProfile; 2], [f64; 3], [f64; 3])> {
-    let tolerance_mm = cells.tolerance_mm();
-    let [first, second] = profiles;
+fn same_profile_basis(first: &BSplineSupport, second: &BSplineSupport) -> bool {
     if first.degree != second.degree
         || first.knots != second.knots
         || first.control_points_mm.len() != second.control_points_mm.len()
     {
-        return None;
+        return false;
     }
     let weights = |s: &BSplineSupport| {
         weight_ratios(
@@ -380,7 +386,57 @@ fn translated_geometry(
                 .unwrap_or_else(|| vec![1.; s.control_points_mm.len()]),
         )
     };
-    if weights(first)? != weights(second)? {
+    weights(first)
+        .zip(weights(second))
+        .is_some_and(|(a, b)| a == b)
+}
+
+/// The height function has the same positive rational basis as both
+/// profiles. Prove strict positivity over *every* original span; negative
+/// control heights alone are not a crossing certificate. Arithmetic
+/// separation is independent of the source's physical fitting tolerance.
+fn positive_sweep_height(profiles: &[BSplineSupport; 2], axis: [f64; 3]) -> Option<()> {
+    let [first, second] = profiles;
+    let heights = first
+        .control_points_mm
+        .iter()
+        .zip(&second.control_points_mm)
+        .map(|(&a, &b)| dot(sub(b, a), axis))
+        .collect::<Vec<_>>();
+    let maximum = heights.iter().copied().reduce(f64::max)?;
+    let floor = POINT_Q_MM
+        + certified_bspline_extraction_error_mm(first)?
+        + certified_bspline_extraction_error_mm(second)?;
+    if !maximum.is_finite() || maximum <= floor {
+        return None;
+    }
+    if heights.iter().all(|&h| h > floor) {
+        return Some(());
+    }
+    let scalar = BSplineSupport {
+        degree: first.degree,
+        control_points_mm: heights.into_iter().map(|h| [h, 0., 0.]).collect(),
+        knots: first.knots.clone(),
+        weights: first.weights.clone(),
+    };
+    let curve = scalar.rational_curve()?;
+    let spans = proof_bezier_spans(curve.non_rationalized())?;
+    let bracket = monstertruck_geometry::refine_maximum(spans, floor, |controls| {
+        let deficit = |p: &[f64; 4]| (maximum - p[0] / p[3]).max(0.);
+        let lower = deficit(controls.first()?).max(deficit(controls.last()?));
+        let upper = controls.iter().map(deficit).fold(lower, f64::max);
+        Some((lower, upper))
+    })?;
+    (maximum - bracket.upper > floor).then_some(())
+}
+
+fn swept_geometry(
+    profiles: &[BSplineSupport; 2],
+    cells: &mut BoundaryProofContext,
+) -> Option<([DirectedProfile; 2], [f64; 3], [f64; 3])> {
+    let tolerance_mm = cells.tolerance_mm();
+    let [first, second] = profiles;
+    if !same_profile_basis(first, second) {
         return None;
     }
     let delta = sub(
@@ -388,14 +444,26 @@ fn translated_geometry(
         *first.control_points_mm.first()?,
     );
     let axis = normalize(delta, POINT_Q_MM)?;
-    if first
+    let displacements = first
         .control_points_mm
         .iter()
         .zip(&second.control_points_mm)
-        .any(|(&a, &b)| distance(sub(b, a), delta) > tolerance_mm)
+        .map(|(&a, &b)| sub(b, a));
+    // Preserve the established affine-translation fit. A variable-height
+    // pair must additionally have the same transverse chart, up to the
+    // numerical representation margin, rather than a loosely fitted skew
+    // ruled surface. The actual row geometry remains in the proof key.
+    let translated = displacements
+        .clone()
+        .all(|d| distance(d, delta) <= tolerance_mm);
+    if !translated
+        && displacements
+            .map(|d| crate::math3::norm(crate::math3::cross(d, axis)))
+            .any(|error| error > POINT_Q_MM.min(tolerance_mm))
     {
         return None;
     }
+    positive_sweep_height(profiles, axis)?;
     let chord = sub(
         *first.control_points_mm.last()?,
         *first.control_points_mm.first()?,
@@ -414,11 +482,11 @@ fn translated_geometry(
     Some((keys, axis, chord))
 }
 
-fn translated_profiles(
+fn monotone_sweep_profiles(
     profiles: &[BSplineSupport; 2],
     cells: &mut BoundaryProofContext,
 ) -> Option<[DirectedProfile; 2]> {
-    let (keys, axis, chord) = translated_geometry(profiles, cells)?;
+    let (keys, axis, chord) = swept_geometry(profiles, cells)?;
     [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], chord]
         .into_iter()
         .filter_map(|e| normalize(sub(e, mul(axis, dot(axis, e))), 0.0))
@@ -430,12 +498,12 @@ fn translated_profiles(
 /// The global monotonicity check is a cheap certificate for most profiles.
 /// For turning profiles prove each span injective and every projected
 /// span pair separated, rather than weakening the monotonicity inequalities.
-fn embedded_translated_profiles(
+fn embedded_sweep_profiles(
     profiles: &[BSplineSupport; 2],
     cells: &mut BoundaryProofContext,
 ) -> Option<[DirectedProfile; 2]> {
-    translated_profiles(profiles, cells).or_else(|| {
-        let (keys, axis, _) = translated_geometry(profiles, cells)?;
+    monotone_sweep_profiles(profiles, cells).or_else(|| {
+        let (keys, axis, _) = swept_geometry(profiles, cells)?;
         keys.iter()
             .all(|(key, _)| embedding::is_embedded(key, axis))
             .then_some(keys)
@@ -542,7 +610,7 @@ fn generator_piece(parent: [PointKey; 2], edge: &EdgeGeometry, tolerance_mm: f64
 /// once in the sense of its oriented surface; holes, partial trims, and
 /// unrelated curves sharing only endpoints cannot establish this certificate.
 fn full_trim(
-    profiles: &[SplineCurveKey; 2],
+    strip: &SplineStripKey,
     forward: bool,
     loops: &[brep::FaceLoop],
     tolerance_mm: f64,
@@ -550,12 +618,12 @@ fn full_trim(
     let [boundary] = loops else {
         return None;
     };
-    let [first_start, first_end] = profiles[0].ends()?;
-    let [second_start, second_end] = profiles[1].ends()?;
-    let mut generators = [[first_end, second_end], [second_start, first_start]];
+    let profiles = &strip.profiles;
+    let [[a, c], [b, d]] = strip.generator_ends()?;
+    let mut generators = [[b, d], [c, a]];
     let cap_forward = [
         forward == boundary.orientation,
-        forward != boundary.orientation,
+        (forward != boundary.orientation) ^ strip.opposed_profile_directions,
     ];
     if forward != boundary.orientation {
         for ends in &mut generators {
@@ -658,17 +726,18 @@ fn canonical_strip(
     swapped: bool,
     forward: bool,
     cells: &mut BoundaryProofContext,
-) -> Option<([SplineCurveKey; 2], bool)> {
-    let [(a, u_forward), (b, other_forward)] = embedded_translated_profiles(profiles, cells)?;
-    if u_forward != other_forward || a == b {
+) -> Option<(SplineStripKey, bool)> {
+    let [(a, u_forward), (b, other_forward)] = embedded_sweep_profiles(profiles, cells)?;
+    if a == b {
         return None;
     }
-    let mut profiles = [a, b];
-    let v_forward = profiles[0] < profiles[1];
-    if !v_forward {
-        profiles.reverse();
-    }
-    Some((profiles, forward ^ swapped ^ !u_forward ^ !v_forward))
+    let v_forward = a < b;
+    let first_u_forward = if v_forward { u_forward } else { other_forward };
+    let strip = SplineStripKey {
+        profiles: if v_forward { [a, b] } else { [b, a] },
+        opposed_profile_directions: u_forward != other_forward,
+    };
+    Some((strip, forward ^ swapped ^ !first_u_forward ^ !v_forward))
 }
 
 /// Select the first completely certified precise chart, or a chart
@@ -721,7 +790,7 @@ pub(super) fn oriented_key(
         .max(certified_bspline_extraction_error_mm(&authored[1])?);
     cells.support_with_fit(
         OrientedSupportKey::SplineStrip {
-            strip: Box::new(SplineStripKey { profiles }),
+            strip: Box::new(profiles),
             outward_positive,
         },
         extraction,
@@ -758,15 +827,11 @@ pub(super) fn line_on_strip(
     strip: &SplineStripKey,
     tolerance_mm: f64,
 ) -> bool {
-    let Some([a, b]) = strip.profiles[0].ends() else {
-        return false;
-    };
-    let Some([c, d]) = strip.profiles[1].ends() else {
-        return false;
-    };
-    [[a, c], [b, d]].into_iter().any(|ends| {
-        ends.into_iter()
-            .all(|p| decode(p).is_some_and(|p| bounded::on_line(p, line, tolerance_mm)))
+    strip.generator_ends().is_some_and(|generators| {
+        generators.into_iter().any(|ends| {
+            ends.into_iter()
+                .all(|p| decode(p).is_some_and(|p| bounded::on_line(p, line, tolerance_mm)))
+        })
     })
 }
 
@@ -962,22 +1027,28 @@ mod tests {
     }
 
     #[test]
-    fn strip_requires_translated_positive_weight_monotone_profiles() {
+    fn strip_requires_shared_positive_weight_basis_and_positive_height() {
         let mut profiles = [profile(0.), profile(0.01)];
-        assert!(translated_profiles(&profiles, &mut BoundaryProofContext::default()).is_some());
+        assert!(monotone_sweep_profiles(&profiles, &mut BoundaryProofContext::default()).is_some());
         profiles[0].weights = Some(vec![1., 2., 2., 1.]);
         profiles[1].weights = Some(vec![2., 4., 4., 2.]);
-        assert!(translated_profiles(&profiles, &mut BoundaryProofContext::default()).is_some());
+        assert!(monotone_sweep_profiles(&profiles, &mut BoundaryProofContext::default()).is_some());
         profiles[1].weights = Some(vec![2., 4., 3., 2.]);
-        assert!(translated_profiles(&profiles, &mut BoundaryProofContext::default()).is_none());
+        assert!(monotone_sweep_profiles(&profiles, &mut BoundaryProofContext::default()).is_none());
         profiles[1].weights = Some(vec![2., 4., 4., 2.]);
         profiles[1].control_points_mm[1][2] += 0.001;
-        assert!(translated_profiles(&profiles, &mut BoundaryProofContext::default()).is_none());
+        assert!(monotone_sweep_profiles(&profiles, &mut BoundaryProofContext::default()).is_some());
+        // A nonpositive Bernstein pole may still describe a positive height.
+        profiles[1].control_points_mm[1][2] = -0.001;
+        assert!(positive_sweep_height(&profiles, [0., 0., 1.]).is_some());
+        profiles[1].control_points_mm[1][2] = -0.1;
+        assert!(positive_sweep_height(&profiles, [0., 0., 1.]).is_none());
+        profiles[1].control_points_mm[1][2] = 0.011;
         for p in &mut profiles {
             p.control_points_mm[1] = [2., 0., p.control_points_mm[0][2]];
             p.control_points_mm[2] = [-1., 0., p.control_points_mm[0][2]];
         }
-        assert!(translated_profiles(&profiles, &mut BoundaryProofContext::default()).is_none());
+        assert!(monotone_sweep_profiles(&profiles, &mut BoundaryProofContext::default()).is_none());
     }
 
     #[test]
@@ -997,12 +1068,12 @@ mod tests {
             weights: None,
         };
         let mut profiles = [profile(0.), profile(0.01)];
-        assert!(translated_profiles(&profiles, &mut BoundaryProofContext::default()).is_some());
+        assert!(monotone_sweep_profiles(&profiles, &mut BoundaryProofContext::default()).is_some());
         for p in &mut profiles {
             p.control_points_mm[1][1] = -0.0001;
             p.control_points_mm[5][1] = 1.0001;
         }
-        assert!(translated_profiles(&profiles, &mut BoundaryProofContext::default()).is_none());
+        assert!(monotone_sweep_profiles(&profiles, &mut BoundaryProofContext::default()).is_none());
     }
 
     fn edge(
@@ -1058,7 +1129,7 @@ mod tests {
         loops: &[brep::FaceLoop],
         forward: bool,
         cells: &mut BoundaryProofContext,
-    ) -> Option<([SplineCurveKey; 2], bool)> {
+    ) -> Option<(SplineStripKey, bool)> {
         let candidates = native::strip_candidates(surface, loops, cells.tolerance_mm())?
             .into_iter()
             .map(|rows| (rows, false))
@@ -1138,10 +1209,29 @@ mod tests {
             native_certificate(&native, std::slice::from_ref(&boundary), false, &mut cells),
             Some(expected)
         );
-        // A cap with varying height is not a translated-profile strip.
-        high.control_points_mm[3][2] += 0.5;
-        let nonparallel = strip_loop(&low, high)?;
-        assert!(native_certificate(&native, &[nonparallel], false, &mut cells).is_none());
+        // Varying cap height is valid while all generators remain positive.
+        for point in &mut high.control_points_mm {
+            point[2] += 0.5 * point[0];
+        }
+        let nonparallel = strip_loop(&low, high.clone())?;
+        let expected = canonical_strip(&[low.clone(), high.clone()], false, true, &mut cells)
+            .context("nonparallel cap reference")?;
+        assert_eq!(
+            native_certificate(&native, &[nonparallel], false, &mut cells),
+            Some(expected)
+        );
+        // A nonplanar positive cap with a matching common basis is valid too.
+        high.control_points_mm[1][2] += 0.7;
+        let nonplanar = strip_loop(&low, high.clone())?;
+        let expected = canonical_strip(&[low.clone(), high.clone()], false, true, &mut cells)
+            .context("nonplanar cap reference")?;
+        assert_eq!(
+            native_certificate(&native, &[nonplanar], false, &mut cells),
+            Some(expected)
+        );
+        high.control_points_mm[1][2] -= 10.;
+        let crossing = strip_loop(&low, high)?;
+        assert!(native_certificate(&native, &[crossing], false, &mut cells).is_none());
         Ok(())
     }
 
@@ -1171,10 +1261,13 @@ mod tests {
     fn full_trim_rejects_wrong_curve_interior_wrong_sense_and_extra_loop() -> Result<()> {
         let low = profile(0.);
         let high = profile(0.01);
-        let keys = [
-            curve_evidence(&low).context("low")?.key,
-            curve_evidence(&high).context("high")?.key,
-        ];
+        let keys = SplineStripKey {
+            profiles: [
+                curve_evidence(&low).context("low")?.key,
+                curve_evidence(&high).context("high")?.key,
+            ],
+            opposed_profile_directions: false,
+        };
         let mut boundary = strip_loop(&low, high)?;
         assert!(
             full_trim(
