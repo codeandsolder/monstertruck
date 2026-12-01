@@ -181,7 +181,7 @@ fn span_plan(
         // gap must have the same directed bounded geometry at its station.
         for (i, (_, edge)) in gaps.iter().enumerate() {
             let delta = context.signed_delta(i.cast_signed())?;
-            super::edge_residual(exemplar, edge, delta, context.tolerance)?;
+            edge_residual(exemplar, edge, delta, context.tolerance)?;
         }
         place(
             &mut plan,
