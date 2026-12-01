@@ -193,4 +193,22 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn representation_graph_follows_only_nontransforming_relationships() -> Result<()> {
+        let text = include_str!("../../../validation/fixtures/native_repeated_box_assembly.step")
+            .replace("#10 = ADVANCED_BREP_SHAPE_REPRESENTATION('',(#11,#15),#345);", "#10 = SHAPE_REPRESENTATION('',(#11),#345);")
+            .replace("ENDSEC;\nEND-ISO-10303-21;", "#460 = SHAPE_REPRESENTATION('',(#11),#345);\n#461 = ADVANCED_BREP_SHAPE_REPRESENTATION('',(#11,#15),#345);\n#462 = SHAPE_REPRESENTATION_RELATIONSHIP('','',#10,#460);\n#463 = SHAPE_REPRESENTATION_RELATIONSHIP('','',#460,#461);\n#464 = SHAPE_REPRESENTATION_RELATIONSHIP('','',#461,#10);\n#465 = SHAPE_REPRESENTATION_RELATIONSHIP('','',#460,#999999);\nENDSEC;\nEND-ISO-10303-21;");
+        let doc =
+            ParsedStepSource::parse(text.as_bytes())?.resolve(StepCoordinateSpace::Millimetres);
+        let table = doc.table(0).context("data section")?;
+        let graph = table.representation_graph();
+        let (bodies, report) = graph.solids(10);
+        assert_eq!(bodies.into_iter().collect::<Vec<_>>(), [15]);
+        assert_eq!(
+            report.lost_for(LossReason::RelatedRepresentationUnresolved),
+            1
+        );
+        assert!(graph.solids(366).0.is_empty());
+        Ok(())
+    }
 }

@@ -134,6 +134,47 @@ await runBrowserTest({directory, chromium, webgpu: true, timeoutMs: 200000, scri
     check($("stats").children[1].textContent.includes("Not applicable"),"Nested intermediate claimed final proof");
     $("nativeReset").click();
     await until(()=>$("activity").textContent.startsWith("Full recovered solid restored"),"Nested restore");
+    // Distinct repeated occurrences retain the same recovered definition and
+    // have independent root-space positions and orientations.
+    $("sample").value="native_repeated_box_assembly.step";
+    $("sample").dispatchEvent(new w.Event("change"));
+    await until(()=>$("filename").textContent.includes("Repeated box assembly"),"Assembly example open");
+    await until(()=>$("activity").textContent.startsWith("Comparison finished"),"Assembly recovery");
+    check($("assemblyMode").getAttribute("aria-pressed")==="true","Assembly hierarchy not selected");
+    const assemblyStats=$("stats").textContent;
+    const occurrence=path=>$("tree").querySelector('[data-occurrence-path="'+path+'"]');
+    occurrence("0:#363/0:#440").querySelector(".arrow").click();
+    occurrence("0:#363/0:#440/0:#420").click();
+    const placement=()=>JSON.parse($("selection").querySelector(".parameters pre").textContent);
+    const first=placement();
+    const close=(actual,expected)=>actual.every((v,i)=>Math.abs(v-expected[i])<1e-8);
+    check(close(first.child_to_root_mm.slice(0,3).map(row=>row[3]),[100,220,300]),"Wrong physical occurrence placement");
+    check($("assemblyAxes").getAttribute("aria-pressed")==="true","Assembly axes not applied");
+    $("assemblyAxes").click();
+    check($("assemblyAxes").getAttribute("aria-pressed")==="false","Definition axes toggle failed");
+    $("assemblyAxes").click();
+    occurrence("0:#363/0:#450").querySelector(".arrow").click();
+    occurrence("0:#363/0:#450/0:#430").click();
+    const second=placement();
+    check(close(second.child_to_root_mm.slice(0,3).map(row=>row[3]),[-60,200,300]),"Reversed relationship placement failed");
+    check($("stats").textContent===assemblyStats,"Repeated occurrence recomputed definition");
+    $("search").value="0:#15";
+    $("search").dispatchEvent(new w.Event("input"));
+    check($("tree").querySelectorAll('[data-body-key="0:#15"]').length===4,"Repeated body paths were collapsed");
+    $("search").value="";$("search").dispatchEvent(new w.Event("input"));
+    exported=null;
+    w.URL.createObjectURL=blob=>{exported=blob;return createObjectURL.call(w.URL,blob);};
+    w.HTMLAnchorElement.prototype.click=function(){};
+    $("exportReport").click();
+    w.URL.createObjectURL=createObjectURL;w.HTMLAnchorElement.prototype.click=click;
+    const assemblyReport=JSON.parse(await exported.text());
+    check(assemblyReport.assembly_occurrence.path.join("/")==="0:#363/0:#450/0:#430","Export lost occurrence identity");
+    check(assemblyReport.assembly_occurrence.displayed_in_assembly_axes,"Export lost selected axes");
+    check(assemblyReport.assembly_occurrence.center_in_root_mm.every(Number.isFinite),"Missing physical occurrence center");
+    const {indexAssembly,assemblyRows}=await import("/assembly.js");
+    const products=Array.from({length:51},(_,i)=>({key:String(i),name:i===50?"leaf":"part",identifier:"",representation:"",bodies:i===50?["body"]:[],usages:i===50?[]:[{key:"a"+i,child:String(i+1),name:""},{key:"b"+i,child:String(i+1),name:""}]}));
+    const huge=assemblyRows(indexAssembly([{products,roots:["0"],notes:[]}]),new Set(),"leaf",800);
+    check(huge.rows.length===800&&huge.more,"Repeated DAG search failed to honor row limit");
     // On both phone orientations, the document controls must remain reachable.
     for (const [width,height] of [[390,844],[844,390],[320,568]]) {
         iframe.style.width=width+"px";iframe.style.height=height+"px";
@@ -177,4 +218,4 @@ await runBrowserTest({directory, chromium, webgpu: true, timeoutMs: 200000, scri
     host.remove();css.remove();
 
 `});
-console.log("Recovery Lab: Chromium/WebGPU worker, box and nested constructive comparison, certified native selection, deviation, export, responsive controls and 100000-row virtualization passed");
+console.log("Recovery Lab: Chromium/WebGPU worker, box and nested constructive comparison, certified native selection, deviation, assembly placements, export, responsive controls and 100000-row virtualization passed");
