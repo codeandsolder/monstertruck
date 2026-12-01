@@ -587,9 +587,15 @@ pub mod monstertruck {
         Ok(exported)
     }
 
-    /// Opaque wrapper: Monstertruck topology does not escape the backend module.
+    /// Native evaluated shape; generic CAD clients retain the opaque backend boundary.
     pub struct EvaluatedShape {
         solid: Solid,
+    }
+
+    impl EvaluatedShape {
+        /// Borrow the evaluated native solid for in-memory geometry consumers.
+        #[must_use]
+        pub const fn solid(&self) -> &Solid { &self.solid }
     }
 
     // Evaluating a node under an override must not reuse an object evaluated

@@ -1939,6 +1939,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "monstertruck-recovery-preview"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "console_error_panic_hook",
+ "monstertruck-core",
+ "monstertruck-io",
+ "monstertruck-mesh",
+ "monstertruck-meshing",
+ "monstertruck-modeling",
+ "serde",
+ "serde_json",
+ "step-redox",
+ "wasm-bindgen",
+ "web-time",
+]
+
+[[package]]
 name = "monstertruck-render"
 version = "0.4.1"
 dependencies = [

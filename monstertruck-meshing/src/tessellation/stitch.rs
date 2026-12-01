@@ -297,6 +297,7 @@ struct Assembly {
     attributes: StandardAttributes,
     faces: Faces,
     incidence: Incidence,
+    face_sources: Option<[Vec<usize>; 3]>,
 }
 
 impl Assembly {
@@ -374,6 +375,15 @@ impl Assembly {
                 return Err(MeshStitchError::BoundaryMismatch(index));
             }
             add_polygon(&mut actual, &converted);
+            if let Some(sources) = &mut self.face_sources {
+                // Faces stores triangles, quads and other polygons separately.
+                sources[match converted.len() {
+                    3 => 0,
+                    4 => 1,
+                    _ => 2,
+                }]
+                .push(index);
+            }
             self.faces.push(converted);
         }
         if self.faces.len() == initial_count {
@@ -410,6 +420,38 @@ pub fn stitch_compressed_shell(
     shell: &CompressedShell<Point3, PolylineCurve, Option<PolygonMesh>>,
     tolerance: f64,
 ) -> Result<PolygonMesh, MeshStitchError> {
+    stitch(shell, tolerance, false).map(|(mesh, _)| mesh)
+}
+
+/// A stitched mesh with exact polygon-to-source-face correspondence.
+#[derive(Debug)]
+pub struct StitchedShell {
+    /// Joined polygon mesh.
+    pub mesh: PolygonMesh,
+    /// Compressed shell face index for each polygon in mesh.face_iter() order.
+    pub polygon_sources: Vec<usize>,
+}
+
+/// Stitch using native edge identities and retain polygon provenance.
+///
+/// # Errors
+/// Returns the same typed refusals as [`stitch_compressed_shell`].
+pub fn stitch_compressed_shell_with_provenance(
+    shell: &CompressedShell<Point3, PolylineCurve, Option<PolygonMesh>>,
+    tolerance: f64,
+) -> Result<StitchedShell, MeshStitchError> {
+    let (mesh, polygon_sources) = stitch(shell, tolerance, true)?;
+    Ok(StitchedShell {
+        mesh,
+        polygon_sources,
+    })
+}
+
+fn stitch(
+    shell: &CompressedShell<Point3, PolylineCurve, Option<PolygonMesh>>,
+    tolerance: f64,
+    provenance: bool,
+) -> Result<(PolygonMesh, Vec<usize>), MeshStitchError> {
     let SampleTable { positions, edges } = SampleTable::new(shell, tolerance)?;
     let mut assembly = Assembly {
         attributes: StandardAttributes {
@@ -418,6 +460,7 @@ pub fn stitch_compressed_shell(
         },
         faces: Faces::default(),
         incidence: Incidence::new(),
+        face_sources: provenance.then(Default::default),
     };
     for (index, face) in shell.faces.iter().enumerate() {
         let samples = FaceSamples::new(face, &shell.edges, &edges, &assembly.attributes.positions)
@@ -427,8 +470,15 @@ pub fn stitch_compressed_shell(
     if !regular(&assembly.incidence) || !manifold_links(&assembly.faces) {
         return Err(MeshStitchError::InvalidShell);
     }
-    PolygonMesh::new(assembly.attributes, assembly.faces)
-        .map_err(|_| MeshStitchError::InvalidSource)
+    let mesh = PolygonMesh::new(assembly.attributes, assembly.faces)
+        .map_err(|_| MeshStitchError::InvalidSource)?;
+    let sources = assembly
+        .face_sources
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    Ok((mesh, sources))
 }
 
 #[cfg(test)]
@@ -501,6 +551,27 @@ mod tests {
             edge_stable_ids: None,
             face_stable_ids: None,
         })
+    }
+
+    #[test]
+    fn stitched_provenance_tracks_face_reordering() -> Result<(), Box<dyn std::error::Error>> {
+        let mut shell = two_triangles()?;
+        shell.faces[0].surface = Some(PolygonMesh::new(
+            StandardAttributes {
+                positions: vec![
+                    shell.vertices[0],
+                    shell.vertices[1],
+                    Point3::new(0.5, 0.5, 0.0),
+                    shell.vertices[2],
+                ],
+                ..Default::default()
+            },
+            Faces::from_iter([[0, 1, 2, 3]]),
+        )?);
+        let stitched = stitch_compressed_shell_with_provenance(&shell, 1.0e-9)?;
+        assert_eq!(stitched.polygon_sources, [1, 1, 0]);
+        assert_eq!(stitched.mesh.face_iter().count(), 3);
+        Ok(())
     }
 
     #[test]

@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Build the static browser application against two explicit source checkouts.
+set -euo pipefail
+tool="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+monstertruck="$(git -C "$tool" rev-parse --show-toplevel)"
+yarugc="$(realpath "${1:?Usage: build-site.sh /path/to/yarugc [output-directory] [wasm-bindgen-cli]}")"
+out="$(realpath -m "${2:-$monstertruck/target/recovery-preview-site}")"
+bindgen_version="$(sed -n '/^name = "wasm-bindgen"$/ {n;s/version = "\(.*\)"/\1/p;}' "$monstertruck/Cargo.lock")"
+yarugc_bindgen="$(sed -n '/^name = "wasm-bindgen"$/ {n;s/version = "\(.*\)"/\1/p;}' "$yarugc/Cargo.lock")"
+if [[ "$bindgen_version" != "$yarugc_bindgen" ]]; then
+    echo "WASM binding versions differ between repositories" >&2
+    exit 1
+fi
+bindgen="${3:-wasm-bindgen}"
+if ! command -v "$bindgen" >/dev/null || [[ "$("$bindgen" --version)" != "wasm-bindgen $bindgen_version" ]]; then
+    echo "Install wasm-bindgen-cli $bindgen_version, or add its executable to PATH" >&2
+    exit 1
+fi
+# Optimized deliverables; both compilers still use the host's normal sccache policy.
+(
+    cd "$monstertruck"
+    cargo build --locked -p monstertruck-recovery-preview --lib --release --target wasm32-unknown-unknown
+)
+(
+    cd "$yarugc"
+    cargo build --locked -p yarugc-inspection-web --lib --release --target wasm32-unknown-unknown
+)
+# Stage a complete static site so failed builds cannot replace an existing site.
+mkdir -p "$(dirname "$out")"
+staging="$(mktemp -d "$(dirname "$out")/.recovery-preview.XXXXXX")"
+trap 'rm -rf -- "$staging"' EXIT
+cp "$tool/web/"{index.html,style.css,app.js,worker.js} "$staging/"
+mkdir -p "$staging/examples" "$staging/pkg/recovery" "$staging/pkg/viewport"
+cp "$monstertruck/step-redox/validation/fixtures/native_body_corpus_box.step" "$staging/examples/box.step"
+"$bindgen" --target web --no-typescript --out-dir "$staging/pkg/recovery" "$monstertruck/target/wasm32-unknown-unknown/release/monstertruck_recovery_preview.wasm"
+"$bindgen" --target web --no-typescript --out-dir "$staging/pkg/viewport" "$yarugc/target/wasm32-unknown-unknown/release/yarugc_inspection_web.wasm"
+mkdir -p "$out"
+cp -R "$staging/." "$out/"
+printf 'Static site: %s\n' "$out"

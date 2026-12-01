@@ -1,0 +1,766 @@
+//! Interactive, provenance-bearing recovery inspection. This layer composes the
+//! existing kernels without changing their geometric acceptance policy.
+use anyhow::{Context, Result, ensure};
+use monstertruck_core::tolerance::{KERNEL_EPSILON, native_step_recovery_mm};
+use monstertruck_io::step::load::{
+    ParsedStepSource, ResolvedStepDocument, StepCoordinateSpace, StepFaceSource,
+    source::{StepSection, build_index},
+};
+use monstertruck_mesh::{InnerSpace, Point3, PolygonMesh};
+use monstertruck_meshing::tessellation::{
+    MeshableShape, TriangulatedCompressedShell, stitch_compressed_shell_with_provenance,
+};
+use monstertruck_modeling::{
+    Shell,
+    mesh_recovery::{
+        AnalyticRecoveryOptions, EvidenceOptions, NativeRecoveryOptions, SurfaceCarrier,
+        recover_native_mesh,
+    },
+};
+use serde::Serialize;
+use std::collections::{BTreeSet, HashMap};
+use step_redox::{
+    cad_ir::{CadNode, NodeId, Primitive},
+    cad_kernel::{CadKernel, monstertruck::MonstertruckKernel},
+    complete_ir::{CompleteIr, recover_complete_ir_with_kernel_document},
+};
+use web_time::Instant;
+
+#[cfg(target_arch = "wasm32")]
+mod wasm;
+
+/// STEP IDs remain strings on the wire, avoiding JavaScript's integer rounding.
+fn key(section: usize, id: u64) -> String { format!("{section}:#{id}") }
+
+#[derive(Debug, Serialize)]
+pub struct SourceEntry {
+    pub key: String,
+    pub section: usize,
+    pub id: String,
+    pub kinds: Vec<String>,
+    pub label: Option<String>,
+    pub references: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Body {
+    pub key: String,
+    pub section: usize,
+    pub id: String,
+    pub uncertainty_mm: Option<f64>,
+    pub units_mm: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentSummary {
+    pub bytes: usize,
+    pub encoding: &'static str,
+    pub entities: Vec<SourceEntry>,
+    pub bodies: Vec<Body>,
+    pub parse_ms: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SelectionGroup {
+    pub id: u32,
+    pub label: String,
+    pub kind: String,
+    /// Authored entity references, not geometric nearest-neighbor guesses.
+    pub sources: Vec<String>,
+    pub polygons: usize,
+    pub faces: usize,
+    pub diagnostic: Option<String>,
+    pub parameters: Option<serde_json::Value>,
+    pub input_polygons: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Frame {
+    pub center_mm: [f64; 3],
+    pub span_mm: f64,
+}
+
+impl Frame {
+    fn from_shells(shells: &[TriangulatedCompressedShell]) -> Result<Self> {
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for point in shells
+            .iter()
+            .flat_map(|shell| shell.faces.iter())
+            .filter_map(|face| face.surface.as_ref())
+            .flat_map(PolygonMesh::positions)
+            .chain(shells.iter().flat_map(|shell| shell.vertices.iter()))
+        {
+            for axis in 0..3 {
+                ensure!(point[axis].is_finite(), "nonfinite source geometry");
+                min[axis] = min[axis].min(point[axis]);
+                max[axis] = max[axis].max(point[axis]);
+            }
+        }
+        let span_mm = (0..3).map(|i| max[i] - min[i]).fold(0.0, f64::max);
+        ensure!(
+            span_mm.is_finite() && span_mm > 0.0,
+            "source has no finite spatial extent"
+        );
+        Ok(Self {
+            center_mm: std::array::from_fn(|i| f64::midpoint(min[i], max[i])),
+            span_mm,
+        })
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "center in f64 before converting normalized render geometry to f32"
+    )]
+    fn point(self, point: Point3) -> [f32; 3] {
+        std::array::from_fn(|i| ((point[i] - self.center_mm[i]) / self.span_mm) as f32)
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ConstructiveNode {
+    pub id: usize,
+    pub label: String,
+    pub children: Vec<usize>,
+    pub sources: Vec<String>,
+    pub proof: Option<String>,
+    pub residual_mm: Option<f64>,
+    pub parameters: CadNode,
+}
+
+#[derive(Debug, Serialize)]
+pub struct StageInfo {
+    pub status: &'static str,
+    pub body: String,
+    pub elapsed_ms: f64,
+    pub triangles: usize,
+    pub topology_faces: usize,
+    pub groups: Vec<SelectionGroup>,
+    pub notes: Vec<String>,
+    pub nodes: Vec<ConstructiveNode>,
+    pub root: Option<usize>,
+    pub frame: Frame,
+    pub input_polygons: Option<usize>,
+    pub covered_polygons: Option<usize>,
+    pub native_boundary_verified: Option<bool>,
+}
+
+/// Triangle stream: 3 vertices per group ID; 6 f32 values per vertex.
+/// Positions share one body-centered physical frame across all stages.
+#[derive(Debug)]
+pub struct Stage {
+    pub info: StageInfo,
+    pub vertices: Vec<f32>,
+    pub triangle_groups: Vec<u32>,
+}
+
+impl Stage {
+    fn new(body: String, frame: Frame) -> Self {
+        Self {
+            info: StageInfo {
+                status: "complete",
+                body,
+                elapsed_ms: 0.0,
+                triangles: 0,
+                topology_faces: 0,
+                groups: Vec::new(),
+                notes: Vec::new(),
+                nodes: Vec::new(),
+                root: None,
+                frame,
+                input_polygons: None,
+                covered_polygons: None,
+                native_boundary_verified: None,
+            },
+            vertices: Vec::new(),
+            triangle_groups: Vec::new(),
+        }
+    }
+
+    fn add_group(
+        &mut self,
+        label: String,
+        kind: String,
+        sources: Vec<String>,
+        faces: usize,
+        diagnostic: Option<String>,
+    ) -> Result<u32> {
+        let id = u32::try_from(self.info.groups.len() + 1)?;
+        self.info.groups.push(SelectionGroup {
+            id,
+            label,
+            kind,
+            sources,
+            polygons: 0,
+            faces,
+            diagnostic,
+            parameters: None,
+            input_polygons: None,
+        });
+        Ok(id)
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "unit surface normals are narrowed only for the GPU presentation stream"
+    )]
+    fn add_mesh(&mut self, mesh: &PolygonMesh, oriented: bool, group: u32) -> Result<()> {
+        let before = self.triangle_groups.len();
+        for mut tri in mesh.faces().triangle_iter() {
+            if !oriented {
+                tri.swap(1, 2);
+            }
+            let points = tri.map(|v| mesh.positions()[v.pos]);
+            let cross = (points[1] - points[0]).cross(points[2] - points[0]);
+            let length = cross.magnitude();
+            if !length.is_finite() || length == 0.0 {
+                continue;
+            }
+            let flat = cross / length;
+            for (vertex, point) in tri.into_iter().zip(points) {
+                let normal = vertex
+                    .nor
+                    .and_then(|i| mesh.normals().get(i))
+                    .copied()
+                    .filter(|n| n.magnitude2().is_finite() && n.magnitude2() > 0.0)
+                    .map_or(flat, |n| {
+                        if oriented {
+                            n.normalize()
+                        } else {
+                            -n.normalize()
+                        }
+                    });
+                let pos = self.info.frame.point(point);
+                let normal = [normal.x as f32, normal.y as f32, normal.z as f32];
+                ensure!(
+                    pos.into_iter().chain(normal).all(f32::is_finite),
+                    "nonfinite render vertex"
+                );
+                self.vertices.extend(pos);
+                self.vertices.extend(normal);
+            }
+            self.triangle_groups.push(group);
+        }
+        self.info.groups[usize::try_from(group)? - 1].polygons += mesh.faces().len();
+        self.info.triangles += self.triangle_groups.len() - before;
+        Ok(())
+    }
+
+    fn finish(mut self, started: Instant) -> Self {
+        self.info.elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        self
+    }
+
+    fn partial(&mut self, reason: impl Into<String>) {
+        self.info.status = "partial";
+        self.info.notes.push(reason.into());
+    }
+}
+
+#[derive(Debug)]
+struct SourceTessellation {
+    section: usize,
+    id: u64,
+    tolerance_mm: f64,
+    shells: Vec<TriangulatedCompressedShell>,
+    face_sources: Vec<StepFaceSource>,
+    frame: Frame,
+    partial: bool,
+}
+
+impl SourceTessellation {
+    fn group_sources(&self, face: usize) -> Vec<String> {
+        self.face_sources
+            .get(face)
+            .into_iter()
+            .flat_map(|source| [source.face_surface_id, source.shell_member_id])
+            .flatten()
+            .map(|id| key(self.section, id))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+}
+
+/// One document owns its typed STEP resolver and cached source tessellation.
+/// The native constructive report does not consume any tessellated geometry.
+pub struct PreviewSession {
+    document: ResolvedStepDocument,
+    summary: DocumentSummary,
+    source: Option<SourceTessellation>,
+    native: Option<CompleteIr>,
+}
+
+impl PreviewSession {
+    /// Decode and index a document; no geometry recovery runs during opening.
+    pub fn open(bytes: &[u8]) -> Result<Self> {
+        let start = Instant::now();
+        let parsed = ParsedStepSource::parse(bytes)?;
+        let encoding = parsed.input_encoding;
+        let document = parsed.resolve(StepCoordinateSpace::Millimetres);
+        let mut entities = Vec::new();
+        let mut bodies = Vec::new();
+        for (section, data) in document.exchange().data.iter().enumerate() {
+            let index = build_index(&data.entities);
+            let section_view = StepSection::new(section, &data.entities, &index);
+            for entity in section_view.iter() {
+                let source = entity.source();
+                let mut references = Vec::new();
+                let mut kinds = Vec::new();
+                let mut label = None;
+                for record in entity.records() {
+                    kinds.push(record.name().to_owned());
+                    if label.is_none() {
+                        label = record
+                            .value()
+                            .list()
+                            .and_then(|values| values.get(0))
+                            .and_then(|value| value.string())
+                            .filter(|value| !value.is_empty())
+                            .map(str::to_owned);
+                    }
+                    record.visit_entity_refs(|id| references.push(key(section, id)));
+                }
+                entities.push(SourceEntry {
+                    key: key(section, source.id),
+                    section,
+                    id: source.id.to_string(),
+                    kinds,
+                    label,
+                    references,
+                });
+            }
+            if let Some(table) = document.table(section) {
+                let mut ids = table
+                    .manifold_solid_brep
+                    .keys()
+                    .copied()
+                    .collect::<Vec<_>>();
+                ids.sort_unstable();
+                for id in ids {
+                    bodies.push(Body {
+                        key: key(section, id),
+                        section,
+                        id: id.to_string(),
+                        uncertainty_mm: document.source_uncertainty_mm(section, id),
+                        units_mm: document.source_length_scale_mm(section, id).ok(),
+                    });
+                }
+            }
+        }
+        let summary = DocumentSummary {
+            bytes: bytes.len(),
+            encoding,
+            entities,
+            bodies,
+            parse_ms: start.elapsed().as_secs_f64() * 1000.0,
+        };
+        Ok(Self {
+            document,
+            summary,
+            source: None,
+            native: None,
+        })
+    }
+
+    #[must_use]
+    pub const fn summary(&self) -> &DocumentSummary { &self.summary }
+
+    /// Tessellate a physical source solid. Missing authored faces stay visible
+    /// as diagnostics rather than silently counting as successful geometry.
+    pub fn tessellate(&mut self, section: usize, id: u64, tolerance_mm: f64) -> Result<Stage> {
+        ensure!(
+            tolerance_mm.is_finite() && tolerance_mm > 0.0,
+            "invalid tessellation tolerance"
+        );
+        let start = Instant::now();
+        let import = self.document.import_solid(section, id)?;
+        let meshed = import.solid.triangulation(tolerance_mm);
+        let frame = Frame::from_shells(&meshed.boundaries)?;
+        let mut source = SourceTessellation {
+            section,
+            id,
+            tolerance_mm,
+            shells: meshed.boundaries,
+            frame,
+            face_sources: import.provenance.faces.iter().map(|f| f.source).collect(),
+            partial: false,
+        };
+        ensure!(
+            source.face_sources.len() == source.shells.iter().map(|s| s.faces.len()).sum::<usize>(),
+            "face provenance is not aligned with tessellation"
+        );
+        let mut stage = Stage::new(key(section, id), frame);
+        let lost: usize = import.shell_reports.iter().map(|r| r.total_lost()).sum();
+        if lost > 0 {
+            stage.partial(format!(
+                "{lost} source topology items were lost during import"
+            ));
+        }
+        for (index, face) in source.shells.iter().flat_map(|s| &s.faces).enumerate() {
+            let sources = source.group_sources(index);
+            let label = sources
+                .first()
+                .cloned()
+                .unwrap_or_else(|| format!("Imported face {index}"));
+            let missing = face.surface.as_ref().is_none_or(|m| m.faces().is_empty());
+            let group = stage.add_group(
+                label,
+                "STEP face".into(),
+                sources,
+                1,
+                missing.then(|| "Face tessellation refused".into()),
+            )?;
+            if let Some(mesh) = &face.surface {
+                stage.add_mesh(mesh, face.orientation, group)?;
+            }
+            if missing {
+                stage.partial(format!("Face {index} produced no mesh"));
+            }
+            stage.info.topology_faces += 1;
+        }
+        source.partial = stage.info.status != "complete";
+        self.source = Some(source);
+        Ok(stage.finish(start))
+    }
+
+    /// Recover analytic surfaces strictly from stitched source polygons.
+    /// The caller supplies an explicit chord allowance; no STEP surfaces enter
+    /// recognition. Source IDs are attached afterward using polygon provenance.
+    pub fn recover_mesh(&self, chord_budget_mm: f64) -> Result<Stage> {
+        ensure!(
+            chord_budget_mm.is_finite() && chord_budget_mm > 0.0,
+            "invalid mesh chord allowance"
+        );
+        let start = Instant::now();
+        let source = self.source.as_ref().context("tessellate a body first")?;
+        let mut stage = Stage::new(key(source.section, source.id), source.frame);
+        if source.partial {
+            stage.partial("Source import or tessellation is incomplete; coverage applies only to admitted input polygons");
+        }
+        stage.info.input_polygons = Some(0);
+        stage.info.covered_polygons = Some(0);
+        let options = NativeRecoveryOptions {
+            analytic: AnalyticRecoveryOptions {
+                source_chord_budget: Some(chord_budget_mm),
+                evidence: EvidenceOptions {
+                    source_position_uncertainty: self
+                        .document
+                        .source_uncertainty_mm(source.section, source.id)
+                        .unwrap_or(0.0),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut face_offset = 0;
+        for (shell_index, shell) in source.shells.iter().enumerate() {
+            let offset = face_offset;
+            face_offset += shell.faces.len();
+            let stitched = match stitch_compressed_shell_with_provenance(shell, KERNEL_EPSILON) {
+                Ok(value) => value,
+                Err(error) => {
+                    stage.partial(format!("Shell {shell_index}: {error}"));
+                    continue;
+                }
+            };
+            let mut observed = Ok(());
+            if let Some(count) = &mut stage.info.input_polygons {
+                *count += stitched.polygon_sources.len();
+            }
+            let result = recover_native_mesh(&stitched.mesh, &options, |component| {
+                if observed.is_err() {
+                    return;
+                }
+                observed = (|| -> Result<()> {
+                    let recovery = match component.analytic {
+                        Ok(value) => value,
+                        Err(error) => {
+                            stage.partial(format!("Mesh component recognition: {error}"));
+                            return Ok(());
+                        }
+                    };
+                    let partition = &recovery.reconciled.partition;
+                    let mut region_sources = HashMap::<usize, BTreeSet<String>>::new();
+                    let mut region_polygons = HashMap::<usize, BTreeSet<usize>>::new();
+                    ensure!(
+                        partition.region_by_polygon.len()
+                            == recovery.evidence.provenance.original_polygon_ids.len(),
+                        "region provenance length mismatch"
+                    );
+                    for (&region, &local_polygon) in partition
+                        .region_by_polygon
+                        .iter()
+                        .zip(&recovery.evidence.provenance.original_polygon_ids)
+                    {
+                        let polygon = *component
+                            .original_polygons
+                            .get(local_polygon)
+                            .context("missing component provenance")?;
+                        let face = *stitched
+                            .polygon_sources
+                            .get(polygon)
+                            .context("missing stitched provenance")?;
+                        region_polygons.entry(region).or_default().insert(polygon);
+                        region_sources
+                            .entry(region)
+                            .or_default()
+                            .extend(source.group_sources(offset + face));
+                    }
+                    for region in &recovery.native.regions {
+                        let carrier = partition.carriers.get(region.region).copied().flatten();
+                        let (kind, parameters) = carrier_description(carrier);
+                        let input_polygons = region_polygons
+                            .remove(&region.region)
+                            .map_or(0, |ids| ids.len());
+                        let sources = region_sources
+                            .remove(&region.region)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .collect();
+                        let faces = region.faces.as_ref().map_or(0, Vec::len);
+                        let diagnostic = region.faces.as_ref().err().map(ToString::to_string);
+                        let group = stage.add_group(
+                            format!("{kind} · region {}", region.region),
+                            kind.into(),
+                            sources,
+                            faces,
+                            diagnostic.clone(),
+                        )?;
+                        if let Some(group_info) = stage.info.groups.last_mut() {
+                            group_info.parameters = parameters;
+                            group_info.input_polygons = Some(input_polygons);
+                        }
+                        if let Some(error) = diagnostic {
+                            stage.partial(error);
+                        }
+                        if let Ok(faces) = &region.faces {
+                            let region_shell: Shell = faces.iter().cloned().collect();
+                            let tessellated =
+                                region_shell.compress().triangulation(source.tolerance_mm);
+                            for face in &tessellated.faces {
+                                if let Some(mesh) = &face.surface {
+                                    stage.add_mesh(mesh, face.orientation, group)?;
+                                } else {
+                                    stage.partial("Recovered face tessellation refused");
+                                }
+                            }
+                            stage.info.topology_faces += faces.len();
+                            if let Some(covered) = &mut stage.info.covered_polygons {
+                                *covered += input_polygons;
+                            }
+                        }
+                    }
+                    Ok(())
+                })();
+            });
+            observed?;
+            match result {
+                Ok(recovery) if recovery.shell.is_some() => {}
+                Ok(_) => stage.partial(format!(
+                    "Shell {shell_index}: incomplete closed native reconstruction"
+                )),
+                Err(error) => stage.partial(format!("Shell {shell_index}: {error}")),
+            }
+        }
+        Ok(stage.finish(start))
+    }
+
+    /// Recover the selected solid through the native STEP constructive path.
+    /// Recovery uses the resolved source document, never the source polygon mesh.
+    pub fn recover_native(&mut self) -> Result<Stage> {
+        let start = Instant::now();
+        let source = self.source.as_ref().context("select a body first")?;
+        let kernel = MonstertruckKernel::project_standard();
+        if self.native.is_none() {
+            self.native = Some(recover_complete_ir_with_kernel_document(
+                &self.document,
+                &kernel,
+            )?);
+        }
+        let report = self.native.as_ref().context("missing native report")?;
+        let mut stage = Stage::new(key(source.section, source.id), source.frame);
+        let Some(selected) = report.selected_fragments().find(|f| {
+            f.source_solid.data_section == source.section && f.source_solid.id == source.id
+        }) else {
+            stage.info.status = "unrecovered";
+            stage
+                .info
+                .notes
+                .push("No admitted constructive recovery for this body".into());
+            for failure in report
+                .kernel_recovery_failures
+                .iter()
+                .filter(|f| f.source.data_section == source.section && f.source.id == source.id)
+            {
+                stage.info.notes.push(failure.error.clone());
+            }
+            return Ok(stage.finish(start));
+        };
+        let fragment = &selected.fragment;
+        stage.info.root = Some(fragment.root.0);
+        stage.info.nodes = fragment
+            .model
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| {
+                let provenance = fragment.model.provenance.get(&NodeId(index));
+                ConstructiveNode {
+                    id: index,
+                    label: node_label(node).into(),
+                    children: node.children().into_iter().map(|child| child.0).collect(),
+                    sources: provenance
+                        .into_iter()
+                        .flat_map(|p| &p.source_entity_ids)
+                        .map(|&id| key(source.section, id))
+                        .collect(),
+                    proof: provenance.map(|p| format!("{:?}", p.proof)),
+                    residual_mm: provenance.and_then(|p| p.max_residual_mm),
+                    parameters: node.clone(),
+                }
+            })
+            .collect();
+        let verified = report
+            .source_boundary_verified_solids
+            .contains(&selected.source_solid);
+        stage.info.native_boundary_verified = Some(verified);
+        if !verified {
+            stage.partial(
+                "Constructive fragment not independently verified against the authored boundary",
+            );
+        }
+        let policy = MonstertruckKernel::standard_mm(native_step_recovery_mm(
+            self.document
+                .source_uncertainty_mm(source.section, source.id),
+        ));
+        match policy.evaluate(&fragment.model, fragment.root) {
+            Ok(shape) => {
+                let group = stage.add_group(
+                    "Recovered solid".into(),
+                    "Constructive root".into(),
+                    vec![key(source.section, source.id)],
+                    0,
+                    None,
+                )?;
+                let tessellated = shape.solid().compress().triangulation(source.tolerance_mm);
+                for face in tessellated.boundaries.iter().flat_map(|shell| &shell.faces) {
+                    if let Some(mesh) = &face.surface {
+                        stage.add_mesh(mesh, face.orientation, group)?;
+                    } else {
+                        stage.partial("Recovered solid face tessellation refused");
+                    }
+                    stage.info.topology_faces += 1;
+                }
+                stage.info.groups[0].faces = stage.info.topology_faces;
+            }
+            Err(error) => stage.partial(format!("Constructive replay: {error:#}")),
+        }
+        Ok(stage.finish(start))
+    }
+}
+
+fn carrier_description(
+    carrier: Option<SurfaceCarrier>,
+) -> (&'static str, Option<serde_json::Value>) {
+    use serde_json::json;
+    match carrier {
+        Some(SurfaceCarrier::Plane { origin, normal }) => (
+            "Plane",
+            Some(json!({
+                "origin_mm": [origin.x,origin.y,origin.z],
+                "normal": [normal.x,normal.y,normal.z]
+            })),
+        ),
+        Some(SurfaceCarrier::LinearRevolution {
+            origin,
+            axis,
+            radius_at_origin,
+            slope,
+        }) => (
+            if slope == 0.0 { "Cylinder" } else { "Cone" },
+            Some(json!({
+                "axis_origin_mm":[origin.x,origin.y,origin.z],
+                "axis":[axis.x,axis.y,axis.z],
+                "radius_at_origin_mm":radius_at_origin,
+                "slope":slope
+            })),
+        ),
+        Some(SurfaceCarrier::CircularRevolution {
+            axial_center,
+            axis,
+            radial_center,
+            profile_radius,
+        }) => (
+            if radial_center == 0.0 {
+                "Sphere"
+            } else {
+                "Toroidal carrier"
+            },
+            Some(json!({
+                "axial_center_mm":[axial_center.x,axial_center.y,axial_center.z],
+                "axis":[axis.x,axis.y,axis.z],
+                "radial_center_mm":radial_center,
+                "profile_radius_mm":profile_radius
+            })),
+        ),
+        None => ("Unresolved", None),
+    }
+}
+
+const fn node_label(node: &CadNode) -> &'static str {
+    match node {
+        CadNode::Primitive(Primitive::Box { .. }) => "Box",
+        CadNode::Primitive(Primitive::Cylinder { .. }) => "Cylinder",
+        CadNode::Primitive(Primitive::Sphere { .. }) => "Sphere",
+        CadNode::Extrude { .. } => "Extrusion",
+        CadNode::Revolve { .. } => "Revolution",
+        CadNode::Sweep { .. } => "Sweep",
+        CadNode::Loft { .. } => "Loft",
+        CadNode::Boolean { .. } => "Boolean",
+        CadNode::EdgeTreatment { .. } => "Edge treatment",
+        CadNode::Transform { .. } => "Transform",
+        CadNode::SolverTolerance { .. } => "Solver tolerance",
+        CadNode::Pattern { .. } => "Pattern",
+        CadNode::Assembly { .. } => "Assembly",
+        CadNode::PeriodicChain(_) => "Periodic chain",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn actual_step_box_through_three_paths() -> Result<()> {
+        let bytes = include_bytes!("../../../validation/fixtures/native_body_corpus_box.step");
+        let mut session = PreviewSession::open(bytes)?;
+        let body = session.summary().bodies.first().context("fixture body")?;
+        let section = body.section;
+        let id = body.id.parse()?;
+        let source = session.tessellate(section, id, 0.01)?;
+        assert!(source.info.triangles > 0);
+        assert_eq!(source.vertices.len(), source.triangle_groups.len() * 18);
+        assert!(
+            source
+                .info
+                .groups
+                .iter()
+                .all(|group| !group.sources.is_empty())
+        );
+        let native = session.recover_native()?;
+        assert!(!native.info.nodes.is_empty());
+        assert!(native.info.triangles > 0);
+        let mesh = session.recover_mesh(0.01)?;
+        assert!(mesh.info.triangles > 0);
+        assert!(
+            mesh.info
+                .groups
+                .iter()
+                .all(|group| !group.sources.is_empty())
+        );
+        assert_eq!(source.info.frame.center_mm, native.info.frame.center_mm);
+        assert_eq!(source.info.frame.center_mm, mesh.info.frame.center_mm);
+        Ok(())
+    }
+}

@@ -714,6 +714,20 @@ pub fn recover_complete_ir_with_kernel_bytes<
 ) -> Result<CompleteIr> {
     let exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
     let document = kernel.resolve_source_exchange(exchange)?;
+    recover_complete_ir_with_kernel_document(&document, kernel)
+}
+
+/// Recover from a previously resolved physical STEP document, reusing its
+/// typed tables and cached native solid imports.
+///
+/// # Errors
+/// Returns the same recovery errors as [`recover_complete_ir_with_kernel_bytes`].
+pub fn recover_complete_ir_with_kernel_document<
+    K: CadKernel + SourceStepLoadInspector + SourceTopologyEditor,
+>(
+    document: &K::Document,
+    kernel: &K,
+) -> Result<CompleteIr> {
     let exchange = document.as_ref();
     // Reuse the same section-local evidence for the initial parser proposal
     // pass and every independent proof provider, including multi-DATA inputs.
@@ -742,7 +756,7 @@ pub fn recover_complete_ir_with_kernel_bytes<
         ReducedBrepMutationMode::KernelOwned,
         Some(&sections),
     )?;
-    let source_load = kernel.inspect_source_document(&document)?;
+    let source_load = kernel.inspect_source_document(document)?;
     let mut failures = Vec::new();
     let export = kernel.supports_step_export();
     // All candidates for one source share immutable boundary evidence.
@@ -782,7 +796,7 @@ pub fn recover_complete_ir_with_kernel_bytes<
                 mode: ReplayMode::General,
             },
             &source_load,
-            &document,
+            document,
             kernel,
             index,
         ));

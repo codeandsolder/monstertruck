@@ -23,6 +23,7 @@ members = [
     "monstertruck-topology",
     "step-redox",
     "step-redox/tools/step-viewer",
+    "step-redox/tools/recovery-preview",
 ]
 # Experimental and verification workspaces are independently resolved.
 # They share this Git repository but are not production Cargo packages.
