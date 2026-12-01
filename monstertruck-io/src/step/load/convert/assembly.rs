@@ -84,7 +84,7 @@ impl TryFrom<&NodeMatrix> for Matrix3 {
         match value {
             NodeMatrix::Identity => Ok(Self::identity()),
             NodeMatrix::Transform(placement) => {
-                let matrix = Matrix3::try_from(&placement.operator)?;
+                let matrix = Self::try_from(&placement.operator)?;
                 if placement.reversed {
                     matrix
                         .invert()

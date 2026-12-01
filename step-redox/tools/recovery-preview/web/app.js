@@ -151,7 +151,7 @@ function resetStages() {
 }
 function resetDocument() {
   doc=null;entities=new Map();incoming=new Map();sourceRoots=[];currentBody=null;expanded=new Set();treeLimit=800;
-  assembly=indexAssembly([]);assemblyExpanded=new Set();currentOccurrence=null;assemblyAxes=true;setSourceMode("step",false);$("sourceTabs").hidden=true;updateOrientation();
+  assembly=indexAssembly([]);assemblyExpanded=new Set();currentOccurrence=null;assemblyAxes=true;setSourceMode("step",false);$("search").value="";$("sourceTabs").hidden=true;updateOrientation();
   $("entityCount").textContent="—";$("body").replaceChildren(el("option",null,"Reading document…"));
   $("bodymeta").textContent="";$("tree").replaceChildren(el("div","empty-note","Parsing original STEP structure…"));
   resetStages();

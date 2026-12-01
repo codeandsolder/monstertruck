@@ -236,7 +236,7 @@ impl TryFrom<&ItemDefinedTransformation> for Matrix3 {
             .invert()
             .ok_or("failed to invert transform_item_1 Matrix3")?;
         let result = mat2 * inv;
-        if (0..4).any(|column| (0..4).any(|row| !result[column][row].is_finite())) {
+        if (0..3).any(|column| (0..3).any(|row| !result[column][row].is_finite())) {
             return Err("nonfinite physical placement".into());
         }
         Ok(result)
@@ -258,6 +258,7 @@ impl ItemDefinedTransformation {
             placement: &Axis2Placement,
             space: super::super::StepModelSpace,
         ) -> Result<Matrix4, StepConvertingError> {
+            use monstertruck_core::cgmath64::InnerSpace as _;
             let mut matrix = Matrix4::try_from(placement)?;
             let [x, y, z] = space
                 .position([matrix.w.x, matrix.w.y, matrix.w.z])
@@ -270,7 +271,6 @@ impl ItemDefinedTransformation {
             }
             // AXIS2_PLACEMENT_3D defines an orthonormal, right-handed frame.
             // Reject invalid axes rather than scaling or reflecting a solid.
-            use monstertruck_core::cgmath64::InnerSpace as _;
             let [x, y, z] = [
                 matrix.x.truncate(),
                 matrix.y.truncate(),
