@@ -1,8 +1,6 @@
 //! Continuous proposal geometry. These groups are discovery hypotheses;
 //! only the bounded source-surface and topology proof authorizes a repeat.
-use super::{
-    FaceGeom, MIN_FAMILY_INSTANCES, MIN_LATTICE_FAMILY_VOTES, Row, noncartesian_frame, other_axes,
-};
+use super::{FaceGeom, MIN_FAMILY_INSTANCES, MIN_LATTICE_FAMILY_VOTES, Row, noncartesian_frame};
 use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
 use crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES as TOL;
@@ -45,19 +43,19 @@ fn local_shape_agrees(a: &FaceGeom, b: &FaceGeom, tolerance: f64) -> bool {
 /// never let a chain of individually near observations bridge two distant
 /// shapes or transverse rows. Multiple discovery scales are tried by the
 /// caller; no choice here can authorize an edit.
-fn bounded_groups<'a>(
-    faces: impl IntoIterator<Item = &'a FaceGeom>,
-    compatible: impl Fn(&FaceGeom, &FaceGeom) -> bool,
-) -> Vec<Vec<&'a FaceGeom>> {
-    let mut groups = Vec::<Vec<&FaceGeom>>::new();
-    for face in faces {
+fn bounded_groups<T>(
+    observations: impl IntoIterator<Item = T>,
+    compatible: impl Fn(&T, &T) -> bool,
+) -> Vec<Vec<T>> {
+    let mut groups = Vec::<Vec<T>>::new();
+    for observation in observations {
         if let Some(group) = groups
             .iter_mut()
-            .find(|group| group.iter().all(|other| compatible(face, other)))
+            .find(|group| group.iter().all(|other| compatible(&observation, other)))
         {
-            group.push(face);
+            group.push(observation);
         } else {
-            groups.push(vec![face]);
+            groups.push(vec![observation]);
         }
     }
     groups
@@ -85,32 +83,36 @@ pub(super) fn intrinsic_groups<'a>(
     groups
 }
 
+/// A translated bounding box center commutes with the translation in
+/// every frame. Project just these centers for axis voting; only the
+/// selected lattice needs a fully reprojected boundary extent.
 pub(super) fn translation_rows(
     geoms: &HashMap<u64, FaceGeom>,
     groups: &[Vec<u64>],
-    axis: usize,
+    frame: [[f64; 3]; 3],
     tolerance: f64,
 ) -> Vec<Row> {
-    let other = other_axes(axis);
     let mut rows = Vec::new();
     for group in groups {
-        let mut faces = group.iter().map(|id| &geoms[id]).collect::<Vec<_>>();
-        faces.sort_unstable_by(|a, b| {
-            a.center[other[0]]
-                .total_cmp(&b.center[other[0]])
-                .then_with(|| a.center[other[1]].total_cmp(&b.center[other[1]]))
-                .then_with(|| a.id.cmp(&b.id))
+        let mut points = group
+            .iter()
+            .map(|&id| (id, frame.map(|axis| dot(geoms[&id].center, axis))))
+            .collect::<Vec<_>>();
+        points.sort_unstable_by(|a, b| {
+            a.1[1]
+                .total_cmp(&b.1[1])
+                .then_with(|| a.1[2].total_cmp(&b.1[2]))
+                .then_with(|| a.0.cmp(&b.0))
         });
-        for family in bounded_groups(faces, |a, b| {
-            (a.center[other[0]] - b.center[other[0]]).hypot(a.center[other[1]] - b.center[other[1]])
-                <= tolerance
+        for family in bounded_groups(points, |a, b| {
+            (a.1[1] - b.1[1]).hypot(a.1[2] - b.1[2]) <= tolerance
         }) {
             if family.len() < MIN_FAMILY_INSTANCES {
                 continue;
             }
             let mut row = family
                 .into_iter()
-                .map(|face| (face.center[axis], face.id))
+                .map(|(id, center)| (center[0], id))
                 .collect::<Row>();
             row.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
             rows.push(row);
