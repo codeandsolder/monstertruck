@@ -9,11 +9,11 @@ use crate::{
     source_edge_healing::{HyperbolaHealingCandidate, unique_original_face_edge_use},
     step_entities::{enumeration_bool, named_entity_parameters, vertex_point},
     step_graph::{build_index, entity_id, entity_ref_value},
-    step_io::format_real,
 };
 use anyhow::{Result, anyhow, bail};
 use monstertruck_geometry::prelude::{InnerSpace, Point3};
 use monstertruck_io::step::save::StepDisplay;
+use monstertruck_io::step::save::source_text::format_real;
 use serde::Serialize;
 use step_p21::ast::EntityInstance;
 

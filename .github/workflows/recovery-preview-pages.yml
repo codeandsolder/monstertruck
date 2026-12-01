@@ -1,0 +1,129 @@
+name: Recovery Lab website
+
+on:
+  workflow_dispatch:
+    inputs:
+      yarugc_revision:
+        description: Full commit SHA of Yarugc main containing the inspection renderer
+        required: true
+        type: string
+      publish:
+        description: Publish to GitHub Pages (otherwise upload a static-site artifact)
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recovery-preview-website
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Validate renderer revision
+        env:
+          REVISION: ${{ inputs.yarugc_revision }}
+        run: |
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || { echo 'A full lowercase commit SHA is required'; exit 1; }
+      - name: Checkout renderer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: codeandsolder/yarugc-rs
+          ref: ${{ inputs.yarugc_revision }}
+          path: target/recovery-preview-deps/yarugc
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify renderer revision belongs to main
+        working-directory: target/recovery-preview-deps/yarugc
+        env:
+          REVISION: ${{ inputs.yarugc_revision }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          git merge-base --is-ancestor HEAD origin/main
+      - name: Resolve Monstertruck compiler
+        id: monstertruck-compiler
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@e1bd1451f64d5e6d4c0ee555b3e8ffd67391eb85 # main
+      - name: Resolve Yarugc compiler
+        id: yarugc-compiler
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@e1bd1451f64d5e6d4c0ee555b3e8ffd67391eb85 # main
+        with:
+          repository-path: target/recovery-preview-deps/yarugc
+      - name: Install Monstertruck compiler
+        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@e1bd1451f64d5e6d4c0ee555b3e8ffd67391eb85 # main
+        with:
+          toolchain: ${{ steps.monstertruck-compiler.outputs.channel }}
+          targets: wasm32-unknown-unknown
+      - name: Install Yarugc compiler
+        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@e1bd1451f64d5e6d4c0ee555b3e8ffd67391eb85 # main
+        with:
+          toolchain: ${{ steps.yarugc-compiler.outputs.channel }}
+          targets: wasm32-unknown-unknown
+      - name: Setup mandatory sccache
+        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@e1bd1451f64d5e6d4c0ee555b3e8ffd67391eb85 # main
+        with:
+          rust-toolchain: ${{ steps.monstertruck-compiler.outputs.channel }}
+          cache-scope: recovery-preview-website
+      - name: Install locked wasm-bindgen CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n '/^name = "wasm-bindgen"$/ {n;s/version = "\(.*\)"/\1/p;}' Cargo.lock)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          archive="wasm-bindgen-$version-x86_64-unknown-linux-musl.tar.gz"
+          digest="$(gh release view "$version" --repo wasm-bindgen/wasm-bindgen --json assets --jq ".assets[] | select(.name == \"$archive\") | .digest")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          mkdir -p "$RUNNER_TEMP/recovery-preview-tools"
+          cd "$RUNNER_TEMP/recovery-preview-tools"
+          gh release download "$version" --repo wasm-bindgen/wasm-bindgen --pattern "$archive"
+          printf '%s  %s\n' "${digest#sha256:}" "$archive" | sha256sum --check
+          tar -xzf "$archive"
+          echo "$PWD/wasm-bindgen-$version-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
+      - name: Build website
+        run: step-redox/tools/recovery-preview/build-site.sh target/recovery-preview-deps/yarugc target/recovery-preview-site
+      - name: Validate built website in Chromium
+        run: |
+          node step-redox/tools/recovery-preview/test-browser.mjs target/recovery-preview-deps/yarugc target/recovery-preview-site "$(command -v google-chrome)"
+      - name: Record source revisions
+        run: |
+          printf '{"monstertruck":"%s","yarugc":"%s"}\n' "$(git rev-parse HEAD)" "$(git -C target/recovery-preview-deps/yarugc rev-parse HEAD)" > target/recovery-preview-site/build.json
+      - name: Finalize mandatory sccache
+        if: always()
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@e1bd1451f64d5e6d4c0ee555b3e8ffd67391eb85 # main
+      - name: Upload static site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: recovery-preview-site
+          path: target/recovery-preview-site
+          if-no-files-found: error
+      - name: Upload Pages artifact
+        if: inputs.publish
+        uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0
+        with:
+          path: target/recovery-preview-site
+
+  deploy:
+    if: inputs.publish && github.ref == 'refs/heads/master'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy Recovery Lab
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5

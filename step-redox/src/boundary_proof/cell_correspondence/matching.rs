@@ -362,17 +362,35 @@ struct Decision {
     applied: Option<Applied>,
 }
 
+/// A complete admissible support bijection, not merely a boolean proof.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum SupportMatch {
+    Identity,
+    Mapped(Vec<usize>),
+    Different,
+}
+
 /// Exact constrained matching, with an explicit work budget for ambiguous
 /// alternatives rather than a geometry-size cutoff. Forced matches never
 /// consume this budget; the iterative stack avoids recursion on large shells.
-fn solve(options: &[Vec<Match>], supports: usize, endpoints: usize) -> Option<bool> {
+fn solve(options: &[Vec<Match>], supports: usize, endpoints: usize) -> Option<SupportMatch> {
     const MAX_AMBIGUOUS_BRANCHES: usize = 1 << 20;
     let mut search = Search::new(options.len(), supports, endpoints);
     let mut stack = Vec::<Decision>::new();
     let mut branches = 0;
     loop {
         let Some((source, choices)) = search.next_choice(options) else {
-            return Some(search.complete());
+            return Some(if search.complete() {
+                SupportMatch::Mapped(
+                    search
+                        .supports
+                        .forward
+                        .into_iter()
+                        .collect::<Option<Vec<_>>>()?,
+                )
+            } else {
+                SupportMatch::Different
+            });
         };
         stack.push(Decision {
             source,
@@ -382,7 +400,7 @@ fn solve(options: &[Vec<Match>], supports: usize, endpoints: usize) -> Option<bo
         });
         loop {
             let Some(decision) = stack.last_mut() else {
-                return Some(false);
+                return Some(SupportMatch::Different);
             };
             if let Some(applied) = decision.applied.take() {
                 search.undo(decision.source, applied);
@@ -403,11 +421,11 @@ fn solve(options: &[Vec<Match>], supports: usize, endpoints: usize) -> Option<bo
     }
 }
 
-pub(super) fn compare(
+pub(super) fn match_supports(
     a: &AnalyticBoundarySignature,
     b: &AnalyticBoundarySignature,
     metric: &Metric<'_>,
-) -> Option<bool> {
+) -> Option<SupportMatch> {
     if a == b
         && a.supports
             .iter()
@@ -418,7 +436,7 @@ pub(super) fn compare(
                 && metric.chain_matches(a, b, false)
         })
     {
-        return Some(true);
+        return Some(SupportMatch::Identity);
     }
     let target = Boundary::new(a)?;
     let source = Boundary::new(b)?;
@@ -432,7 +450,7 @@ pub(super) fn compare(
                 .any(|&other| metric.fits(point_cell(other), point_cell(point)))
         })
     {
-        return Some(false);
+        return Some(SupportMatch::Different);
     }
     let options = candidates(&target, &source, metric);
     solve(&options, source.supports.len(), source.points.len())
@@ -463,7 +481,7 @@ mod tests {
                 3,
                 0
             ),
-            Some(true),
+            Some(SupportMatch::Mapped(vec![1, 0, 2])),
         );
     }
 
@@ -479,12 +497,18 @@ mod tests {
             supports: first.supports,
             endpoints: Some([(1, 2), (2, 1)]),
         };
-        assert_eq!(solve(&[vec![first], vec![second]], 2, 3), Some(false));
+        assert_eq!(
+            solve(&[vec![first], vec![second]], 2, 3),
+            Some(SupportMatch::Different)
+        );
         let consistent = Match {
             endpoints: Some([(1, 1), (2, 2)]),
             ..second
         };
-        assert_eq!(solve(&[vec![first], vec![consistent]], 2, 3), Some(true));
+        assert_eq!(
+            solve(&[vec![first], vec![consistent]], 2, 3),
+            Some(SupportMatch::Mapped(vec![0, 1]))
+        );
     }
 
     #[test]
@@ -508,7 +532,7 @@ mod tests {
         };
         assert_eq!(
             solve(&[vec![first, alternative], vec![second]], 3, 0),
-            Some(true)
+            Some(SupportMatch::Mapped(vec![1, 0, 2]))
         );
         let inconsistent = Match {
             supports: [(0, 0), (2, 2)],
@@ -516,7 +540,7 @@ mod tests {
         };
         assert_eq!(
             solve(&[vec![first, alternative], vec![inconsistent]], 3, 0),
-            Some(false)
+            Some(SupportMatch::Different)
         );
     }
 }

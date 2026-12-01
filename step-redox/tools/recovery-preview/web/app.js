@@ -1,0 +1,580 @@
+import {VirtualRows} from "./virtual-list.js";
+import initViewport, {create_viewport} from "./pkg/viewport/yarugc_inspection_web.js";
+const $ = id => document.getElementById(id);
+const fmt = new Intl.NumberFormat(undefined, {maximumFractionDigits:2});
+const n = value => value == null ? "—" : fmt.format(value);
+const mm = value => value == null ? "unknown" : Number(value).toPrecision(4) + " mm";
+const ms = value => value == null ? "—" : value < 1000 ? n(value)+" ms" : n(value/1000)+" s";
+const titles = ["Original tessellation","Native recovery","Mesh recovery"];
+const canvas = $("canvas");
+let renderer = null, scheduled = false, drawFailed = false;
+let camera = {yaw:0.65,pitch:0.5,zoom:1.35,x:0,y:0};
+let wireframe = false, active = matchMedia("(max-width:720px)").matches ? 0 : -1;
+let worker = null, request = 0, file = null, doc = null, entities = new Map(), incoming = new Map(), currentBody = null;
+let featureStage = null, nativeReady = false;
+let stages = [null,null,null], busy = false, pendingBody = null, reopening = false;
+let selected = new Set(), selectedWhole = false, detail = null, entitySelection = 0;
+let expanded = new Set(), showAll = false, treeLimit = 800;
+let documentIntent = 0, comparisonOptions = null, comparisonBody = null, sourceRoots = [];
+let renderErrors = [null,null,null];
+
+function el(tag, cls, value) {
+  const node = document.createElement(tag);
+  if(cls) node.className = cls;
+  if(value != null) node.textContent = value;
+  return node;
+}
+function state(panel, value, message) {
+  const s=$("status"+panel);
+  s.dataset.state=value;
+  s.textContent=message ?? ({idle:"Idle",working:"Running",complete:"Complete",partial:"Partial",unrecovered:"Unrecovered",error:"Error",queued:"Queued"}[value] || value);
+}
+function activity(text) { $("activity").textContent=text; }
+function gpuError(error) { $("viewportError").hidden=false; $("viewportError").textContent="WebGPU: "+String(error); }
+function invalidate() {
+  if(scheduled || !renderer) return;
+  scheduled = true;
+  requestAnimationFrame(() => {
+    scheduled = false;
+    const rect=canvas.getBoundingClientRect();
+    const dpr=Math.min(devicePixelRatio || 1,2);
+    const w=Math.max(1,Math.round(rect.width*dpr)),h=Math.max(1,Math.round(rect.height*dpr));
+    if(canvas.width!==w) canvas.width=w;
+    if(canvas.height!==h) canvas.height=h;
+    try {
+      renderer.render(w,h,new Float32Array([camera.yaw,camera.pitch,camera.zoom,camera.x,camera.y]),wireframe,active);
+      if(drawFailed) { $("viewportError").hidden=true; drawFailed=false; }
+    } catch(error) { drawFailed=true;gpuError(error); }
+  });
+}
+async function gpu() {
+  try {
+    await initViewport();
+    renderer=await create_viewport(canvas,3);
+    invalidate();
+    activity("WebGPU ready · Open a STEP document");
+  } catch(error) { gpuError(error);activity("Geometry inspection available; WebGPU initialization failed"); }
+}
+new ResizeObserver(invalidate).observe($("viewport"));
+const gpuReady = gpu();
+function setView(index) {
+  active=index;
+  for(const id of ["paneHeads","paneOverlay","stats"]) {
+    $(id).classList.toggle("single",active>=0);
+    for(const node of $(id).children) node.hidden=active>=0 && Number(node.dataset.panel)!==active;
+  }
+  for(const b of $("viewTabs").children) b.classList.toggle("active",Number(b.dataset.view)===active);
+  invalidate();
+}
+setView(active);
+$("viewTabs").onclick=e=>{const b=e.target.closest("[data-view]");if(b)setView(Number(b.dataset.view));};
+$("wire").onclick=()=>{wireframe=!wireframe;$("wire").setAttribute("aria-pressed",String(wireframe));invalidate();};
+$("fit").onclick=()=>{camera={yaw:0.65,pitch:0.5,zoom:1.35,x:0,y:0};invalidate();};
+
+let drag=null;
+function panelPosition(event) {
+  const r=canvas.getBoundingClientRect();
+  const x=(event.clientX-r.left)*canvas.width/r.width;
+  const y=(event.clientY-r.top)*canvas.height/r.height;
+  const count=active>=0?1:3;
+  // Match Yarugc's integer framebuffer partition, including odd widths.
+  let column=0;
+  while(column+1<count && x>=Math.floor(canvas.width*(column+1)/count))column++;
+  const left=Math.floor(canvas.width*column/count);
+  const width=Math.max(1,Math.floor(canvas.width*(column+1)/count)-left);
+  return {panel:active>=0?active:column,aspect:width/canvas.height,px:2*(x-left)/width-1,py:1-2*y/canvas.height,width:width*r.width/canvas.width,height:r.height};
+}
+canvas.addEventListener("pointerdown",e=>{
+  if(e.button!==0 && e.button!==2)return;
+  drag={id:e.pointerId,x:e.clientX,y:e.clientY,startX:e.clientX,startY:e.clientY,pan:e.shiftKey||e.button===2};
+  canvas.setPointerCapture(e.pointerId);canvas.classList.add("dragging");
+});
+canvas.addEventListener("pointermove",e=>{
+  if(!drag||drag.id!==e.pointerId)return;
+  const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.x=e.clientX;drag.y=e.clientY;
+  if(drag.pan){const p=panelPosition(e);camera.x+=2*dx/p.width;camera.y-=2*dy/p.height;}
+  else {camera.yaw+=dx*0.008;camera.pitch=Math.max(-1.55,Math.min(1.55,camera.pitch+dy*0.008));}
+  invalidate();
+});
+canvas.addEventListener("pointerup",e=>{
+  if(!drag||drag.id!==e.pointerId)return;
+  const click=!drag.pan && Math.hypot(e.clientX-drag.startX,e.clientY-drag.startY)<4;
+  drag=null;canvas.classList.remove("dragging");
+  if(click&&renderer){const p=panelPosition(e);const group=renderer.pick(p.panel,p.aspect,p.px,p.py,new Float32Array([camera.yaw,camera.pitch,camera.zoom,camera.x,camera.y]));if(group)pickGroup(p.panel,group);else clearSelection();}
+});
+canvas.addEventListener("pointercancel",()=>{drag=null;canvas.classList.remove("dragging");});
+canvas.addEventListener("contextmenu",e=>e.preventDefault());
+canvas.addEventListener("wheel",e=>{e.preventDefault();camera.zoom=Math.max(.08,Math.min(100,camera.zoom*Math.exp(-e.deltaY*.0015)));invalidate();},{passive:false});
+
+function visibleStage(panel) { return panel === 1 && featureStage ? featureStage : stages[panel]; }
+function nativeControls() {
+  const button = $("nativeReset");
+  button.hidden = !featureStage;
+  button.disabled = busy || !nativeReady;
+  $("nativeMode").textContent=featureStage ? "Isolated node "+featureStage.preview_node+" · Intermediate" : "STEP B-rep → constructive CAD";
+}
+function setBusy(value) {
+  busy=value;$("cancel").disabled=!busy;$("run").disabled=busy||!currentBody;$("body").disabled=busy||!doc?.bodies.length;nativeControls();if(detail)renderSelection();
+  $("exportReport").disabled=busy||!comparisonBody||!stages.some(Boolean);
+  if(!busy)requestSourceRecord();
+}
+function resetStages() {
+  stages=[null,null,null];renderErrors=[null,null,null];comparisonOptions=null;comparisonBody=null;$("exportReport").disabled=true;featureStage=null;nativeReady=false;nativeControls();renderer?.clear();
+  for(let i=0;i<3;i++){state(i,"idle");renderStats(i);}
+  clearSelection();renderRecoveryLists();$("scale").textContent="";invalidate();
+}
+function resetDocument() {
+  doc=null;entities=new Map();incoming=new Map();sourceRoots=[];currentBody=null;expanded=new Set();treeLimit=800;
+  $("entityCount").textContent="—";$("body").replaceChildren(el("option",null,"Reading document…"));
+  $("bodymeta").textContent="";$("tree").replaceChildren(el("div","empty-note","Parsing original STEP structure…"));
+  resetStages();
+}
+function newWorker() {
+  worker?.terminate();if(detail)detail.recordPending=false;nativeReady=false;nativeControls();
+  const current=new Worker(new URL("./worker.js",import.meta.url),{type:"module"});
+  worker=current;
+  current.onmessage=({data})=>{if(worker===current)onWorker(data);};
+  current.onerror=e=>{if(worker!==current)return;activity("Worker error: "+e.message);setBusy(false);};
+}
+async function openFile(input) {
+  documentIntent++;file=input;const token=++request;pendingBody=null;reopening=false;newWorker();resetDocument();setBusy(true);
+  $("filename").textContent=input.name;$("filemeta").textContent=n(input.size/1024)+" KiB · Local STEP";
+  $("welcome").hidden=true;activity("Reading STEP document…");
+  try {await gpuReady;const bytes=await input.arrayBuffer();if(token!==request)return;worker.postMessage({type:"open",request:token,bytes},[bytes]);}
+  catch(error){activity(String(error));setBusy(false);}
+}
+const examplesReady=fetch("./examples/index.json").then(response=>{
+  if(!response.ok)throw Error("Example manifest unavailable");
+  return response.json();
+}).then(examples=>{
+  const picker=$("sample");
+  for(const entry of examples){
+    const option=el("option",null,entry.title);option.value=entry.file;picker.append(option);
+  }
+  picker.disabled=false;
+  return examples;
+}).catch(error=>{activity(String(error));return [];});
+async function openSample(name) {
+  const intent=++documentIntent;
+  try {
+    const examples=await examplesReady;
+    const entry=name?examples.find(item=>item.file===name):examples[0];
+    if(!entry)throw Error("Example unavailable");
+    if(intent!==documentIntent)return;
+    activity("Loading "+entry.title+"…");
+    const res=await fetch("./examples/"+entry.file);if(!res.ok)throw Error("Example download failed");
+    const blob=await res.blob();
+    if(intent===documentIntent)await openFile(new File([blob],"Example · "+entry.title+".step"));
+  }catch(error){if(intent===documentIntent)activity(String(error));}
+}
+function validInputs(){
+  const tolerance=Number($("tol").value),chord=Number($("chord").value);
+  if(!Number.isFinite(tolerance)||tolerance<Number($("tol").min)||!Number.isFinite(chord)||chord<Number($("chord").min)){activity("Enter finite tolerances at or above the displayed minimum in millimetres");return null;}
+  const deviationSamples=$("deviation").checked?Number($("samples").value):0;
+  if($("deviation").checked&&(!Number.isInteger(deviationSamples)||deviationSamples<1||deviationSamples>1048576)){
+    activity("Choose a sample count between 1 and 1048576");return null;
+  }
+  return {tolerance,chord,deviationSamples};
+}
+$("deviation").onchange=()=>{$("sampleBudget").hidden=!$("deviation").checked;};
+function runComparison() {
+  const options=validInputs();if(!currentBody||!options)return false;
+  const token=++request;resetStages();comparisonOptions=options;comparisonBody={...currentBody};setBusy(true);
+  for(let i=0;i<3;i++)state(i,"queued");
+  activity("Starting comparison for "+currentBody.key);
+  worker.postMessage({type:"run",request:token,section:currentBody.section,id:currentBody.id,...options});
+  return true;
+}
+async function cancel() {
+  if(!file)return;
+  const body=currentBody?.key;
+  const token=++request;newWorker();setBusy(true);pendingBody=body;reopening=true;
+  activity("Computation cancelled · Reopening source index");
+  for(let i=0;i<3;i++)if(!stages[i])state(i,"idle","Cancelled");
+  try{const bytes=await file.arrayBuffer();if(token!==request)return;worker.postMessage({type:"open",request:token,bytes},[bytes]);}
+  catch(error){activity(String(error));setBusy(false);}
+}
+function previewNode(node) {
+  if(busy||!nativeReady)return;
+  if(detail)detail.recordPending=false;
+  const token=++request;
+  setBusy(true);
+  worker.postMessage({type:"preview",request:token,node});
+}
+$("nativeReset").onclick=()=>previewNode(null);
+function onWorker(data) {
+  if(data.request!==request)return;
+  switch(data.type) {
+    case "document": {
+      doc=data.summary;entities=new Map(doc.entities.map(e=>[e.key,e]));
+      incoming=new Map();
+      for(const e of doc.entities)for(const child of e.references){
+        if(!incoming.has(child))incoming.set(child,[]);
+        incoming.get(child).push(e.key);
+      }
+      $("entityCount").textContent=n(doc.entities.length);
+      $("filemeta").textContent=n(doc.bytes/1024)+" KiB · "+n(doc.bodies.length)+" solids · "+ms(doc.parse_ms)+" parse";
+      sourceRoots=doc.entities.filter(e=>e.kinds.some(k=>k==="PRODUCT"||k==="SHAPE_DEFINITION_REPRESENTATION"||k==="NEXT_ASSEMBLY_USAGE_OCCURRENCE"));
+      const bodyOptions=document.createDocumentFragment();
+      for(const b of doc.bodies){const option=el("option",null,b.key+" "+(entities.get(b.key)?.label??""));option.value=b.key;bodyOptions.append(option);}
+      $("body").replaceChildren(bodyOptions);
+      const wasCancelled=reopening;reopening=false;
+      currentBody=doc.bodies.find(b=>b.key===pendingBody)||doc.bodies[0]||null;pendingBody=null;
+      if(currentBody){$("body").value=currentBody.key;expanded.add(currentBody.key);}
+      bodyMeta();renderTree();setBusy(false);
+      if(!currentBody){activity("No supported manifold solid in this document; STEP graph remains available");return;}
+      if(wasCancelled)activity("Cancelled · Run comparison to restart");else runComparison();
+      break;
+    }
+    case "working":state(data.panel,"working");activity(titles[data.panel]+" · Computing in WASM worker");break;
+    case "stage": {
+      stages[data.panel]=data.info;
+      if(data.panel===1){featureStage=null;nativeReady=data.info.root!=null;nativeControls();}
+      state(data.panel,data.info.status);
+      if(renderer){
+        try{renderer.set_mesh(data.panel,data.vertices,data.groups,data.info.groups.length);}
+        catch(error){renderErrors[data.panel]=String(error);state(data.panel,"error","GPU error");gpuError(error);}
+      }
+      $("scale").textContent="Body extent "+mm(data.info.frame.span_mm);
+      renderStats(data.panel);renderRecoveryLists();applySelection();invalidate();break;
+    }
+    case "entity-record": {
+      if(data.selection!==entitySelection||detail?.entityKey!==data.key)break;
+      detail.recordPending=false;
+      detail.record=data.text??null;
+      detail.recordError=data.error??null;
+      renderSelection();
+      break;
+    }
+    case "feature-working":activity("Replaying constructive node · Computing in WASM worker");break;
+    case "feature": {
+      if(!data.info.triangles){activity(data.info.notes.join(" · ") || "No solid geometry for this node");break;}
+      try { renderer?.set_mesh(1,data.vertices,data.groups,data.info.groups.length); }
+      catch(error){gpuError(error);activity("Feature upload failed: "+String(error));break;}
+      renderErrors[1]=null;
+      featureStage=data.info.preview_node==null?null:data.info;
+      if(!featureStage)stages[1]=data.info;
+      state(1,data.info.status,featureStage?(data.info.status==="partial"?"Partial replay":"Intermediate"):undefined);
+      nativeControls();renderStats(1);renderRecoveryLists();applySelection();invalidate();
+      activity(featureStage?"Intermediate replay · Final body proof does not apply":"Full recovered solid restored");
+      break;
+    }
+    case "feature-error":activity("Feature replay: "+data.error);break;
+    case "feature-done":setBusy(false);break;
+    case "stage-error":stages[data.panel]={status:"error",notes:[data.error],groups:[],nodes:[]};state(data.panel,"error");renderStats(data.panel);renderRecoveryLists();applySelection();break;
+    case "done":setBusy(false);activity("Comparison finished · Select geometry or a source entity to inspect correspondence");break;
+    case "error":setBusy(false);activity("Error: "+data.error);$("tree").replaceChildren(el("div","note",data.error));break;
+  }
+}
+function bodyMeta(){
+  $("bodymeta").textContent=currentBody?"Source uncertainty: "+mm(currentBody.uncertainty_mm)+" · body-local frame":"No manifold solid";
+}
+$("body").onchange=()=>{
+  currentBody=doc.bodies.find(b=>b.key===$("body").value)||null;
+  expanded=new Set(currentBody?[currentBody.key]:[]);bodyMeta();renderTree();if(!runComparison())resetStages();
+};
+$("run").onclick=runComparison;$("cancel").onclick=cancel;
+$("exportReport").onclick=()=>{
+  if(busy||!comparisonBody||!comparisonOptions)return;
+  const report={
+    schema:"monstertruck-recovery-comparison-v1",
+    source:{name:file?.name??null,bytes:doc?.bytes??null,encoding:doc?.encoding??null,body:comparisonBody},
+    settings:{tessellation_mm:comparisonOptions.tolerance,mesh_chord_budget_mm:comparisonOptions.chord,deviation_samples_per_direction:comparisonOptions.deviationSamples},
+    stages:stages.map((info,panel)=>({panel:titles[panel],info,render_error:renderErrors[panel]})),
+    intermediate_preview:featureStage,
+  };
+  const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)+"\n"],{type:"application/json"}));
+  const link=el("a");link.href=url;link.download="recovery-"+comparisonBody.section+"-"+comparisonBody.id+".json";
+  document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+for(const id of ["open","welcomeOpen"])$(id).onclick=()=>$("file").click();
+$("welcomeSample").onclick=()=>openSample();
+$("sample").onchange=()=>{const name=$("sample").value;$("sample").value="";if(name)void openSample(name);};
+$("file").onchange=()=>{const f=$("file").files[0];if(f)void openFile(f);$("file").value="";};
+let dragDepth=0;
+document.addEventListener("dragenter",e=>{if(!e.dataTransfer?.types.includes("Files"))return;e.preventDefault();dragDepth++;document.body.classList.add("drop-active");});
+document.addEventListener("dragover",e=>{if(e.dataTransfer?.types.includes("Files"))e.preventDefault();});
+document.addEventListener("dragleave",()=>{if(--dragDepth<=0){dragDepth=0;document.body.classList.remove("drop-active");}});
+document.addEventListener("drop",e=>{e.preventDefault();dragDepth=0;document.body.classList.remove("drop-active");const f=e.dataTransfer?.files[0];if(f)void openFile(f);});
+
+function closure(keys) {
+  const seen=new Set(),pending=[...keys];
+  while(pending.length){const key=pending.pop();if(seen.has(key))continue;seen.add(key);for(const ref of entities.get(key)?.references??[])if(!seen.has(ref))pending.push(ref);}
+  return seen;
+}
+function relatedSourceEntities(keys) {
+  const result=closure(keys);
+  const visited=new Set(),pending=[...keys];
+  while(pending.length){
+    const ref=pending.pop();if(visited.has(ref))continue;visited.add(ref);
+    const node=entities.get(ref);
+    if(node?.kinds.some(k=>k==="ADVANCED_FACE"||k==="FACE_SURFACE"||k==="ORIENTED_FACE"))result.add(ref);
+    for(const parent of incoming.get(ref)??[])if(!visited.has(parent))pending.push(parent);
+  }
+  return result;
+}
+function pickEntity(key) {
+  const e=entities.get(key);if(!e)return;
+  selected=relatedSourceEntities([key]);selectedWhole=selected.has(currentBody?.key);
+  detail={entityKey:key,label:e.kinds.join(" + "),sources:[key],description:e.label||"",refs:e.references};entitySelection++;applySelection();requestSourceRecord();
+}
+function featureEvidence(keys) {
+  // A body ID is context, not a local face correspondence for a feature.
+  const local=keys.filter(key=>key!==currentBody?.key);
+  const result=relatedSourceEntities(local);
+  for(const key of keys)if(key!==currentBody?.key)result.add(key);
+  return result;
+}
+function requestSourceRecord() {
+  if(busy||!detail?.entityKey||detail.recordPending||detail.record!=null||detail.recordError)return;
+  const entry=entities.get(detail.entityKey);
+  if(!entry||!worker)return;
+  detail.recordPending=true;
+  worker.postMessage({type:"inspect",request,selection:entitySelection,key:entry.key,section:entry.section,id:entry.id});
+}
+function pickGroup(panel,id){
+  const g=visibleStage(panel)?.groups.find(g=>g.id===id);if(!g)return;
+  selectedWhole=!(panel===1&&featureStage)&&g.sources.includes(currentBody?.key);
+  selected=panel===1&&featureStage?featureEvidence(g.sources):new Set(g.sources);detail={groupStage:visibleStage(panel),groupId:id,label:g.label,kind:g.kind,sources:g.sources,description:g.diagnostic||"",faces:g.faces,polygons:g.polygons,inputPolygons:g.input_polygons,surfaceArea:g.surface_area_mm2,parameters:g.parameters};applySelection();
+}
+function pickNode(node) {
+  selectedWhole=node.id===stages[1]?.root;
+  selected=selectedWhole?new Set(node.sources):featureEvidence(node.sources);detail={nodeId:node.id,label:node.label,kind:node.proof,sources:node.sources,description:node.residual_mm==null?"":"Maximum residual: "+mm(node.residual_mm),parameters:node.parameters};applySelection();
+}
+function clearSelection(){selected.clear();selectedWhole=false;detail=null;applySelection();}
+$("clear").onclick=clearSelection;
+function groupSelected(g,panel){return selectedWhole||(detail&&detail.groupStage===visibleStage(panel)&&detail.groupId===g.id)||g.sources.some(key=>selected.has(key));}
+function applySelection(){
+  let count=0;
+  for(let i=0;i<3;i++) {
+    const ids=(visibleStage(i)?.groups??[]).filter(g=>groupSelected(g,i)).map(g=>g.id);
+    count+=ids.length;renderer?.select(i,new Uint32Array(ids));
+  }
+  $("selectionCount").textContent=detail? n(count)+" groups · "+n(selected.size)+" references":"No selection";
+  renderSelection();updateSelectionRows();invalidate();
+}
+function updateSelectionRows(){
+  for(const row of $("tree").querySelectorAll("[data-entity-key]")){
+    row.classList.toggle("selected",selected.has(row.dataset.entityKey));
+  }
+  for(const panel of [1,2]){
+    const state=recoveryLists[panel];
+    if(state.linked){filterRecoveryRows(panel,false);continue;}
+    const nodes=stages[1]?.nodes??[];
+    const groups=visibleStage(panel)?.groups??[];
+    for(const row of state.root.querySelectorAll("[data-node-id]")){
+      const node=nodes[Number(row.dataset.nodeId)];
+      row.classList.toggle("selected",!!node&&nodeSelected(node));
+    }
+    for(const row of state.root.querySelectorAll("[data-group-id]")){
+      const group=groups[Number(row.dataset.groupId)-1];
+      row.classList.toggle("selected",!!group&&groupSelected(group,panel));
+    }
+  }
+}
+function entityRef(key) {
+  const b=el("button","ref",key);
+  b.onclick=()=>{if(entities.has(key)){expanded.add(key);pickEntity(key);$("search").value=key;treeLimit=800;renderTree();}};
+  return b;
+}
+function renderSelection(){
+  const root=$("selection");root.replaceChildren();
+  if(!detail){
+    root.textContent="Select a face, recovered region, or source entity.";
+    for(const note of stages[0]?.notes??[])root.append(el("p","note",note));
+    return;
+  }
+  root.append(el("strong",null,detail.label));
+  if(detail.nodeId!=null) {
+    const button=el("button","ref","Isolate this node");
+    button.disabled=busy||!nativeReady;button.onclick=()=>previewNode(detail.nodeId);
+    root.append(button);
+  }
+  if(detail.kind)root.append(el("p",null,detail.kind));
+  if(detail.description)root.append(el("p",null,detail.description));
+  if(detail.entityKey){
+    const disclosure=el("details","parameters");disclosure.open=true;
+    disclosure.append(el("summary",null,"Authored Part 21 record"));
+    if(detail.record!=null){
+      const pre=el("pre","source-record",detail.record);
+      disclosure.append(pre);
+      const copy=el("button","ref","Copy record");
+      copy.onclick=async()=>{try{await navigator.clipboard.writeText(detail.record);activity("Source record copied");}catch(error){activity("Clipboard: "+String(error));}};
+      disclosure.append(copy,el("p","small","Canonical reconstruction · original values, not original whitespace."));
+    }else disclosure.append(el("p",null,detail.recordError??(busy?"Available when recovery is idle":"Loading source record…")));
+    root.append(disclosure);
+  }
+  if(detail.faces!=null)root.append(el("p",null,n(detail.faces)+" faces · "+n(detail.polygons)+" render polygons"));
+  if(detail.surfaceArea!=null)root.append(el("p",null,"Rendered surface area: "+detail.surfaceArea.toPrecision(6)+" mm²"));
+  if(detail.inputPolygons!=null)root.append(el("p",null,n(detail.inputPolygons)+" contributing input polygons"));
+  if(detail.parameters){
+    const disclosure=el("details","parameters");disclosure.open=true;
+    disclosure.append(el("summary",null,"Physical parameters"),el("pre",null,JSON.stringify(detail.parameters,null,2)));
+    root.append(disclosure);
+  }
+  if(detail.sources.length){root.append(el("p",null,"Authored source references"));for(const key of detail.sources)root.append(entityRef(key));}
+  if(detail.refs?.length){root.append(el("p",null,"Outgoing references"));for(const key of detail.refs.slice(0,100))root.append(entityRef(key));}
+  if(!detail.sources.length)root.append(el("p",null,"No authored correspondence is available."));
+}
+function row(entry,depth,path,cycle){
+  const r=el("div","tree-row");r.dataset.entityKey=entry.key;
+  r.style.paddingLeft=(4+Math.min(depth,18)*12)+"px";r.classList.toggle("selected",selected.has(entry.key));
+  const arrow=el("button","arrow",cycle?"↻":entry.references.length?(expanded.has(path)?"▾":"▸"):"·");
+  arrow.tabIndex=entry.references.length&&!cycle?0:-1;arrow.disabled=cycle||!entry.references.length;
+  arrow.setAttribute("aria-label",expanded.has(path)?"Collapse references":"Expand references");
+  arrow.onclick=e=>{e.stopPropagation();if(expanded.has(path))expanded.delete(path);else expanded.add(path);renderTree();};
+  r.append(arrow,el("span","id","#"+entry.id),el("span","entity-type",entry.kinds.join(" + ")+(entry.label?" · "+entry.label:"")));
+  r.title=entry.key+" "+entry.kinds.join(" + ");r.onclick=()=>pickEntity(entry.key);r.tabIndex=0;
+  r.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();pickEntity(entry.key);}};
+  return r;
+}
+function renderTree(){
+  if(!doc)return;
+  const root=$("tree"),scroll=root.scrollTop,query=$("search").value.trim().toLowerCase();
+  // Iterate lazily: rendering the first 800 matches need not scan or allocate
+  // the remainder of a large STEP document's matching entities.
+  function* candidates(){
+    if(query){
+      for(const e of doc.entities)if((e.key+" "+e.kinds.join(" ")+" "+(e.label??"")).toLowerCase().includes(query))yield e;
+    }else if(showAll||!currentBody){yield* doc.entities;}
+    else{yield entities.get(currentBody.key);yield* sourceRoots;}
+  }
+  const fragment=document.createDocumentFragment();let count=0,truncated=false;
+  const visit=(entry,depth,path,ancestors)=>{
+    if(!entry)return;
+    if(count>=treeLimit){truncated=true;return;}
+    const cycle=ancestors.has(entry.key);fragment.append(row(entry,depth,path,cycle));count++;
+    if(cycle||!expanded.has(path))return;
+    if(depth>=64){fragment.append(el("div","empty-note","Further references available through search"));return;}
+    const next=new Set(ancestors);next.add(entry.key);
+    for(const [i,key] of entry.references.entries()){if(count>=treeLimit){truncated=true;break;}visit(entities.get(key),depth+1,path+"/"+i+":"+key,next);}
+  };
+  for(const e of candidates()){if(count>=treeLimit){truncated=true;break;}if(e)visit(e,0,e.key,new Set());}
+  if(truncated){const more=el("button","tree-more","Show more entities");more.onclick=()=>{treeLimit+=800;renderTree();};fragment.append(more);}
+  if(!count)fragment.append(el("div","empty-note","No matching entities"));
+  root.replaceChildren(fragment);root.scrollTop=scroll;
+}
+$("search").oninput=()=>{treeLimit=800;renderTree();};
+$("all").onclick=()=>{showAll=!showAll;$("all").classList.toggle("active",showAll);treeLimit=800;renderTree();};
+function renderStats(panel){
+  const root=$("stats").children[panel],s=visibleStage(panel);root.replaceChildren();
+  const valid=s?.status&&s.status!=="error";
+  const deviation=s?.surface_deviation;
+  const sourceArea=stages[0]?.surface_area_mm2;
+  const comparable=panel!==0&&!(panel===1&&featureStage)&&s?.status==="complete"&&stages[0]?.status==="complete"&&sourceArea>0;
+  const areaTip=comparable? "Difference from source tessellation: "+((s.surface_area_mm2/sourceArea-1)*100).toPrecision(4)+"%":"Area of emitted f64 triangles, not exact analytic surface area.";
+  const reference=panel===0&&s?.deviation_reference_ms!=null;
+  const max=deviation?Math.max(deviation.source_to_result.sampled_max_mm,deviation.result_to_source.sampled_max_mm):null;
+  const rms=deviation?Math.hypot(deviation.source_to_result.rms_mm,deviation.result_to_source.rms_mm)/Math.SQRT2:null;
+  const distanceTip=deviation?
+    deviation.source_to_result.samples+" samples each direction · source → result: RMS "+mm(deviation.source_to_result.rms_mm)+", max "+mm(deviation.source_to_result.sampled_max_mm)+" · result → source: RMS "+mm(deviation.result_to_source.rms_mm)+", max "+mm(deviation.result_to_source.sampled_max_mm)+" · measurement "+ms(deviation.elapsed_ms)+". Sampled estimates, not a certified maximum.":
+    reference?"Reference index built in "+ms(s.deviation_reference_ms):"Enable sampling and rerun. Incomplete geometry and intermediate replays do not receive full-body deviation estimates.";
+  const rows=[
+    ["Triangles",n(s?.triangles)],["Faces",n(s?.topology_faces)],["Recovery time",ms(s?.elapsed_ms)],
+    ["Surface area",valid?s.surface_area_mm2.toPrecision(6)+" mm²":"—",areaTip],
+    ["Sampled max",reference?"Reference":max==null?"—":mm(max),distanceTip],
+    ["Sampled RMS",reference?"Reference":rms==null?"—":mm(rms),distanceTip]
+  ];
+  if(panel===0)rows.push(["STEP faces",valid?n(s.groups.length):"—"],["Skipped triangles",n(s?.degenerate_triangles)],["Reference index",ms(s?.deviation_reference_ms)]);
+  if(panel===1)rows.push(featureStage?["Replay node",n(s.preview_node)]:["CAD nodes",valid?n(s.nodes.length):"—"],["Boundary proof",featureStage?"Not applicable":valid?(s.native_boundary_verified?"Verified":"Unverified"):"—"],featureStage?["Replay faces",n(s?.topology_faces)]:["Matched faces",s?.native_correspondence_faces==null?"—":n(s.native_correspondence_faces)+" / "+n(s.topology_faces),"Faces participating in the certified oriented-carrier correspondence. A group can contain multiple faces on either side."]);
+  if(panel===2)rows.push(["Regions",valid?n(s.groups.length):"—"],["Input coverage",s?.input_polygons?n(100*s.covered_polygons/s.input_polygons)+"%":"—"],["Measurement",ms(deviation?.elapsed_ms)]);
+  for(const [label,value,description] of rows){
+    const item=el("div","metric");
+    item.dataset.metric=label;item.title=description||value;
+    item.append(el("small",null,label),el("strong",null,value));
+    root.append(item);
+  }
+}
+for(let i=0;i<3;i++)renderStats(i);
+function nodeSelected(node){
+  return detail?.nodeId===node.id||selectedWhole||node.sources.some(key=>selected.has(key));
+}
+function recoveryRowSelected(row,panel){
+  if(row.node)return nodeSelected(row.node);
+  if(row.group)return groupSelected(row.group,panel);
+  return false;
+}
+function renderRecoveryRow(row,panel){
+  if(row.heading||row.empty)return el("div",row.heading?"virtual-heading":"virtual-empty",row.label);
+  const button=el("button","list-row virtual-row");
+  button.title=row.description||row.label;
+  button.classList.toggle("selected",recoveryRowSelected(row,panel));
+  if(row.node){
+    button.dataset.nodeId=String(row.node.id);
+    button.style.paddingLeft=(6+Math.min(row.depth,14)*10)+"px";
+    button.onclick=()=>pickNode(row.node);
+  }else if(row.group){
+    button.dataset.groupId=String(row.group.id);
+    button.onclick=()=>pickGroup(panel,row.group.id);
+  }else{
+    button.onclick=()=>{
+      selected.clear();selectedWhole=false;
+      detail={label:"Recovery diagnostic",kind:titles[panel],description:row.description,sources:[]};
+      applySelection();
+    };
+  }
+  button.append(el("span","virtual-label",row.label),el("span","secondary"+(row.warning?" warn":""),row.secondary??""));
+  return button;
+}
+function buildRecoveryRows(panel){
+  const stage=stages[panel];
+  if(!stage)return [{empty:true,label:panel===1?"Native recovery nodes appear here.":"Mesh recovery regions appear here."}];
+  const rows=[];
+  if(panel===1){
+    const nodes=new Map(stage.nodes.map(node=>[node.id,node]));
+    const seen=new Set(),pending=stage.root==null?[]:[{id:stage.root,depth:0}];
+    while(pending.length){
+      const {id,depth}=pending.pop(),node=nodes.get(id);
+      if(!node)continue;
+      const repeated=seen.has(id);seen.add(id);
+      rows.push({node,depth,label:(repeated?"↪ ":"")+node.label,secondary:node.proof??"node "+id,sources:node.sources});
+      if(!repeated)for(let i=node.children.length-1;i>=0;i--)pending.push({id:node.children[i],depth:depth+1});
+    }
+    if(!featureStage&&stage.groups.length)rows.push({heading:true,label:"Native boundary groups ("+n(stage.groups.length)+")"});
+  }
+  if(panel!==1||!featureStage){
+    for(const group of stage.groups){
+      rows.push({group,label:group.label,secondary:panel===1?(group.sources.length?"Certified":"Local"):(group.diagnostic?"Unresolved":n(group.faces)+" faces"),
+        sources:group.sources,description:group.diagnostic??group.kind,warning:!!group.diagnostic});
+    }
+  }
+  for(const note of [...(stage.notes??[]),...(panel===1?featureStage?.notes??[]:[])]){
+    rows.push({label:note,description:note,secondary:"Diagnostic",warning:true});
+  }
+  if(!rows.length)rows.push({empty:true,label:"No recovered geometry."});
+  return rows;
+}
+const recoveryLists=[null,...[[1,"constructive","nativeSearch","nativeLinked"],[2,"regions","meshSearch","meshLinked"]].map(([panel,id,search,linked])=>{
+  const root=$(id);
+  const state={root,search:$(search),button:$(linked),linked:false,rows:[],stage:undefined,feature:undefined};
+  state.view=new VirtualRows(root,row=>renderRecoveryRow(row,panel));
+  state.search.oninput=()=>filterRecoveryRows(panel,true);
+  state.button.onclick=()=>{
+    state.linked=!state.linked;state.button.setAttribute("aria-pressed",String(state.linked));
+    filterRecoveryRows(panel,true);
+  };
+  return state;
+})];
+function filterRecoveryRows(panel,resetScroll){
+  const state=recoveryLists[panel],query=state.search.value.trim().toLowerCase();
+  let rows=state.rows;
+  if(query||state.linked){
+    rows=rows.filter(row=>!row.heading&&!row.empty
+      &&(!state.linked||recoveryRowSelected(row,panel))
+      &&(!query||[row.label,row.secondary,row.description].some(text=>text?.toLowerCase().includes(query))
+        ||row.sources?.some(key=>key.toLowerCase().includes(query))));
+  }
+  if(!rows.length)rows=[{empty:true,label:state.linked?"No linked recovery rows":"No matching recovery rows"}];
+  state.view.setRows(rows,resetScroll);
+}
+function renderRecoveryLists(){
+  for(const panel of [1,2]){
+    const state=recoveryLists[panel],stage=stages[panel],feature=panel===1?featureStage:null;
+    if(state.stage===stage&&state.feature===feature)continue;
+    const newStage=state.stage!==stage;
+    state.stage=stage;state.feature=feature;
+    state.rows=buildRecoveryRows(panel);
+    filterRecoveryRows(panel,newStage);
+  }
+}
+renderRecoveryLists();

@@ -1,0 +1,96 @@
+# Monstertruck Recovery Lab
+
+Browser-native inspection of STEP recovery, with the original authored reference
+graph and three geometry views in a common physical, body-local coordinate frame:
+
+- Original B-rep tessellation (per imported STEP face occurrence).
+- Native STEP constructive recovery (step-redox kernel-backed recovery graph).
+- Mesh-only analytic recovery (Monstertruck's stitched mesh recovery API).
+
+The worker owns the indexed, resolved document and runs tessellation and both
+recovery pipelines for the selected solid. Native recovery caches the current
+body report; other solids are not imported for recovery. Only transferable
+geometry streams and JSON inspection metadata reach the UI. Yarugc owns retained
+WebGPU meshes, camera projection, ray picking, shading and selection updates.
+Picking uses the engine's shared spatial BVH. The application does not implement
+a second CAD kernel or GPU renderer. Recovery graph, carrier and region lists
+use fixed-height DOM virtualization with source-reference search and a linked
+selection filter. The browser test exercises a 100,000-row list independently
+of CAD computation.
+
+Selection uses section-qualified STEP identities and actual source-face
+provenance, including the polygon journal returned by shell stitching.
+Constructive nodes expose their existing proof and source evidence. Native
+boundary selection reuses the full oriented analytic boundary proof's support
+bijection and the STEP exporter's exact topology occurrence journal. Faces on
+the same oriented carrier form a many-to-many group, so merged/split face
+partitions are not assigned invented one-to-one identities. Disconnected
+patches sharing a carrier remain grouped. Where the authored boundary proof is
+unavailable, individual replayed faces are locally selectable with no claimed
+source correspondence. Select a constructive node and isolate it to replay its
+intermediate geometry without changing the other views. Intermediate replay
+does not inherit the final solid's boundary proof. Select an authored entity
+to retrieve its canonical Part 21 record on demand, without sending every record's
+parameter text to the UI during loading. No guessed geometry is used to fill
+failed regions. Native recovery and tessellation recovery have distinct tolerance policies. The mesh
+chord budget is explicitly supplied; it is not inferred as a verified bound
+from the nominal tessellator setting.
+
+## Physical comparison statistics
+
+Surface areas are accumulated from the original f64 triangles before GPU
+normalization. Optional deviation measurement constructs Monstertruck triangle
+surface indexes in a common translated millimetre frame. Equal-area strata and
+deterministic low-discrepancy barycentric samples measure both directions to the
+actual target triangles. The maximum is over samples only, not a Hausdorff bound
+or a substitute for the independent native boundary proof. RMS is the equal
+combination of the two directed RMS values. Partial surfaces and intermediate
+replays do not receive full-body deviation estimates. Measurement timing is
+reported separately from recovery. Disable sampling to avoid its index and
+memory costs. Export report saves the completed comparison settings, physical
+statistics, source and recovery identities, constructive graph, diagnostics, and
+any isolated intermediate replay as JSON; no file content is uploaded.
+
+## Build and run
+
+Requires the repositories' pinned Rust toolchains and wasm32-unknown-unknown
+target, wasm-bindgen-cli matching the locked binding version (both workspaces),
+Node.js for copying the curated fixture manifest, and an up-to-date browser with WebGPU.
+
+```sh
+./build-site.sh /path/to/yarugc
+cd ../../../..
+uv run --no-project python -m http.server 8080 --bind 127.0.0.1 --directory target/recovery-preview-site
+```
+
+Open http://127.0.0.1:8080. The output is static and can be served over HTTPS;
+local STEP files are never sent to a server. Generated JS and WASM are build
+artifacts, not committed. Five examples reuse existing repository validation
+fixtures: box, conical and hollow frusta, nested boss, and U-shaped sweep.
+
+Browser smoke test (requires Chromium and the Yarugc shared browser runner):
+
+```sh
+node test-browser.mjs /path/to/yarugc ../../../../target/recovery-preview-site
+```
+
+## Publication
+
+The `Recovery Lab website` workflow is manually dispatched on `master`. Supply
+a full commit SHA from Yarugc main containing the inspection renderer. The
+workflow verifies its ancestry, installs both pinned compilers, uses mandatory
+shared sccache, verifies the locked wasm-bindgen archive against its GitHub
+release digest, validates the built site in Chromium, and records the two source
+revisions in `build.json`.
+
+The default invocation uploads a static site artifact. To publish, enable
+GitHub Actions as the repository Pages source, then dispatch with `publish`
+selected. The workflow deploys exactly the generated artifact.
+
+## Boundaries
+
+STEP solids are inspected individually (no assembly occurrence transforms yet).
+The full authored reference graph includes multiple DATA sections. Files without
+importable manifold solids can still be inspected as a reference graph.
+An unrecovered or partial result is displayed as such, never replaced with
+original geometry. Browser rendering requires WebGPU.

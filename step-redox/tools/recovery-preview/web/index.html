@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Monstertruck · Recovery Lab</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M4 13 18 5l14 8v14l-14 8-14-8zM4 13l14 8 14-8M18 21v14M11 9l14 8v14"/></svg><div><strong>MONSTERTRUCK</strong><span>RECOVERY LAB</span></div></div>
+  <div class="file"><span id="filename">No STEP loaded</span><small id="filemeta">Local geometry inspection</small></div>
+  <div class="top-actions"><select id="sample" aria-label="Open example model" disabled><option value="">Examples…</option></select><button class="primary" id="open">Open STEP <span>↗</span></button><input id="file" type="file" accept=".step,.stp,.p21" hidden></div>
+</header>
+<div class="workspace">
+  <aside class="sidebar">
+    <div class="section-title">SOURCE DOCUMENT <span id="entityCount" class="count">—</span></div>
+    <div class="body-picker"><label for="body">Active solid</label><select id="body" disabled><option>Open a file first</option></select><div id="bodymeta" class="muted small"></div></div>
+    <div class="search-wrap"><input id="search" type="search" placeholder="Search entities, #IDs…" aria-label="Search STEP entities"><button id="all" title="Toggle all entities">All</button></div>
+    <div id="tree" class="tree" aria-label="STEP entity graph"><div class="empty-note">The original STEP reference graph will appear here.</div></div>
+    <div class="section-title divider">RECOVERY SETTINGS</div>
+    <div class="settings">
+      <label>Tessellation deflection <span>mm</span><input id="tol" type="number" value="0.01" min="0.000001" step="any"></label>
+      <label>Mesh recovery chord budget <span>mm</span><input id="chord" type="number" value="0.01" min="0.000001" step="any"></label>
+      <label class="sample-setting"><input id="deviation" type="checkbox"> Sample surface deviation <span title="Area-stratified f64 triangle-to-triangle sampling; not an exact boundary proof.">?</span></label>
+      <label id="sampleBudget" hidden>Samples per direction<input id="samples" type="number" value="2048" min="1" max="1048576" step="1"></label>
+      <button id="run" disabled class="primary full">Run comparison</button>
+      <button id="cancel" disabled class="full">Cancel computation</button>
+      <button id="exportReport" disabled class="full" title="Save settings, source identities, provenance, diagnostics and comparison statistics as JSON">Export report</button>
+      <p class="muted small">Native recovery uses the source's declared uncertainty and kernel policy. The mesh path sees stitched polygons, not STEP surfaces.</p>
+    </div>
+  </aside>
+  <main>
+    <div class="toolbar">
+      <div class="view-tabs" id="viewTabs" role="group" aria-label="Viewport layout">
+        <button data-view="-1" class="active">Compare</button><button data-view="0">Source</button><button data-view="1">Native</button><button data-view="2">Mesh</button>
+      </div>
+      <div class="tools"><button id="wire" aria-pressed="false">Wireframe</button><button id="fit">Fit</button><button id="clear" title="Clear selection">Clear selection</button></div>
+    </div>
+    <div class="pane-heads grid-panes" id="paneHeads">
+      <div data-panel="0"><i class="swatch source"></i><div><strong>Original tessellation</strong><small>STEP B-rep → triangles</small></div><span class="status" id="status0">Idle</span></div>
+      <div data-panel="1"><i class="swatch native"></i><div><strong>Native recovery</strong><small id="nativeMode">STEP B-rep → constructive CAD</small></div><span class="status" id="status1">Idle</span></div>
+      <div data-panel="2"><i class="swatch mesh"></i><div><strong>Mesh recovery</strong><small>Triangles → analytic surfaces</small></div><span class="status" id="status2">Idle</span></div>
+    </div>
+    <div class="viewport" id="viewport">
+      <canvas id="canvas" aria-label="Synchronized 3D geometry comparison"></canvas>
+      <div id="paneOverlay" class="grid-panes pane-overlay" aria-hidden="true"><div data-panel="0"></div><div data-panel="1"></div><div data-panel="2"></div></div>
+      <div id="welcome" class="welcome"><div class="welcome-icon">◇</div><h1>See what the geometry becomes.</h1><p>Drop a STEP model to compare its original tessellation with two independent recovery paths.</p><button class="primary" id="welcomeOpen">Open a model</button><button id="welcomeSample">Explore an example</button></div>
+      <div id="viewportError" class="viewport-error" hidden></div>
+      <div class="viewport-hint"><span>Drag to orbit · Shift-drag to pan · Scroll to zoom · Click to select</span><span id="scale"></span></div>
+    </div>
+    <div id="stats" class="stats grid-panes">
+      <div data-panel="0"></div><div data-panel="1"></div><div data-panel="2"></div>
+    </div>
+    <section class="inspector">
+      <div class="section-title">INSPECTION <span id="selectionCount" class="count">No selection</span></div>
+      <div class="inspect-grid">
+        <section><h2>Selection &amp; source evidence</h2><div id="selection" class="detail-body muted">Select a face, recovered region, or source entity.</div></section>
+        <section><h2>Constructive recovery graph <button id="nativeReset" hidden disabled>Restore solid</button></h2><div class="recovery-filter"><input id="nativeSearch" type="search" placeholder="Filter graph &amp; faces…" aria-label="Filter native recovery"><button id="nativeLinked" aria-pressed="false" title="Only show selected and linked recovery rows">Linked</button></div><div id="constructive" class="detail-body recovery-list muted">Native recovery nodes appear here.</div></section>
+        <section><h2>Mesh regions &amp; diagnostics</h2><div class="recovery-filter"><input id="meshSearch" type="search" placeholder="Filter regions…" aria-label="Filter mesh recovery"><button id="meshLinked" aria-pressed="false" title="Only show selected and linked recovery rows">Linked</button></div><div id="regions" class="detail-body recovery-list muted">Mesh recovery regions appear here.</div></section>
+      </div>
+    </section>
+  </main>
+</div>
+<footer><span id="activity" role="status">Ready · Open a STEP document</span><span>Monstertruck × Yarugc · WebAssembly / WebGPU · Body-local comparison</span></footer>
+</body>
+</html>

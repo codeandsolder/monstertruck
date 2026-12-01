@@ -1,0 +1,7 @@
+[
+  {"file":"native_body_corpus_box.step","title":"Box"},
+  {"file":"native_conical_frustum.step","title":"Conical frustum"},
+  {"file":"native_hollow_conical_frustum.step","title":"Hollow frustum"},
+  {"file":"boundary_boss_nested.step","title":"Nested boss"},
+  {"file":"native_rational_u_sweep.step","title":"U-shaped sweep"}
+]

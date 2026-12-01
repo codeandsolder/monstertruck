@@ -497,8 +497,14 @@ pub fn propose_source_cap_rechart(
     );
     let scale = monstertruck_io::step::load::units::source_solid_length_scale_mm(solid_id, source)?;
     let space = StepModelSpace::new(scale).context("invalid physical source scale")?;
-    let original_boundary =
-        analytic_boundary_diagnostic_at_accuracy(solid_id, source, &index, strict_bound, space);
+    let original_boundary = analytic_boundary_diagnostic_at_accuracy(
+        solid_id,
+        source,
+        &index,
+        strict_bound,
+        space,
+        false,
+    );
     let candidates = identify_rechart_cap_candidates(&audit, source, &index, scale)?;
     let (patches, generated) =
         construct_private_cap_curves(source, &index, &candidates, scale, solid_id)?;
@@ -511,6 +517,7 @@ pub fn propose_source_cap_rechart(
         &proof_index,
         strict_bound,
         space,
+        false,
     );
     let reconciliation = if cap_boundary.supported {
         None
