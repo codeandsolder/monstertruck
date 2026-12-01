@@ -10,11 +10,11 @@ use crate::{
     mesh_recovery::{
         AnalyticRecoveryError, ContactCircleEvidence, MeshCarrierEvidence, NativeRecoveryOptions,
         RecoveredAnalyticMesh, SurfaceCarrier, candidate_mesh::assemble, edge_key,
-        evidence::measure_path_curves, input_polygon_from_ids, planar_predicates,
-        planar_triangulation as planar, sample_fit::normal_basis,
+        evidence::measure_path_curves, input_polygon_from_ids, sample_fit::normal_basis,
     },
 };
 use monstertruck_mesh::PolygonMesh;
+use monstertruck_planar::{domain as planar, predicates as planar_predicates};
 use rustc_hash::FxHashSet;
 use std::collections::{BTreeMap, BTreeSet};
 
