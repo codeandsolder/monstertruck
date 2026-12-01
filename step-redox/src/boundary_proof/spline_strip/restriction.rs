@@ -37,7 +37,7 @@ impl ProfilePosition {
     }
 }
 
-fn blossom(controls: &[Vector4], lo: f64, hi: f64, right: usize) -> Vector4 {
+pub(super) fn blossom(controls: &[Vector4], lo: f64, hi: f64, right: usize) -> Vector4 {
     let degree = controls.len() - 1;
     let mut work = controls.to_vec();
     for round in 0..degree {
@@ -69,7 +69,7 @@ fn span_controls(span: &BernsteinSpanKey) -> Option<Vec<Vector4>> {
         .collect()
 }
 
-fn projected(p: Vector4) -> [f64; 3] { [p.x / p.w, p.y / p.w, p.z / p.w] }
+pub(super) fn projected(p: Vector4) -> [f64; 3] { [p.x / p.w, p.y / p.w, p.z / p.w] }
 
 /// Locate endpoints on a monotone Bernstein span. The coordinate is only a
 /// parameter proposal; full restricted coefficient equality below is the
@@ -95,11 +95,32 @@ fn span_parameter(
     if value <= start || value >= end {
         return None;
     }
+    monotone_coordinate_parameter(controls, direction, value)
+}
+
+/// Invert a monotone Bernstein coordinate over its complete local interval.
+/// The caller independently checks the recovered three-dimensional point.
+pub(super) fn monotone_coordinate_parameter(
+    controls: &[Vector4],
+    direction: [f64; 3],
+    value: f64,
+) -> Option<f64> {
+    let start = dot(projected(*controls.first()?), direction);
+    let end = dot(projected(*controls.last()?), direction);
+    if !value.is_finite() || !start.is_finite() || !end.is_finite() || start >= end {
+        return None;
+    }
+    if value <= start {
+        return Some(0.);
+    }
+    if value >= end {
+        return Some(1.);
+    }
     let (mut lo, mut hi) = (0., 1.);
     for _ in 0..48 {
         let t = f64::midpoint(lo, hi);
-        let p = blossom(controls, t, t, 0);
-        if dot(projected(p), direction) < value {
+        let point = blossom(controls, t, t, 0);
+        if dot(projected(point), direction) < value {
             lo = t;
         } else {
             hi = t;
@@ -181,7 +202,7 @@ fn restricted_span_error(a: &[Vector4], b: &[Vector4], extraction_mm: f64) -> Op
 /// Pick one deterministic monotone coordinate for the parent span, never
 /// a different parameter estimator for each incident piece. The largest
 /// chord projection avoids poorly conditioned nearly-stationary axes.
-fn span_direction(controls: &[Vector4]) -> Option<[f64; 3]> {
+pub(super) fn span_direction(controls: &[Vector4]) -> Option<[f64; 3]> {
     let chord = sub(projected(*controls.last()?), projected(*controls.first()?));
     [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], chord]
         .into_iter()
@@ -370,6 +391,14 @@ fn ordered_graph_restriction(
     };
     let (first, lo) = locate(ends[0])?;
     let (last, hi) = locate(ends[1])?;
+    let endpoint_fit = [(first, lo, ends[0]), (last, hi, ends[1])]
+        .into_iter()
+        .try_fold(0.0_f64, |maximum, (span, t, point)| {
+            Some(maximum.max(distance(
+                projected(blossom(controls.get(span)?, t, t, 0)),
+                decode(point)?,
+            )))
+        })?;
     if first > last || (first == last && lo >= hi) {
         return None;
     }
@@ -399,7 +428,7 @@ fn ordered_graph_restriction(
             ProfilePosition::new(first, lo, ends[0]),
             ProfilePosition::new(last, hi, ends[1]),
         ],
-        fit_mm: fit,
+        fit_mm: fit.max(endpoint_fit),
     })
 }
 

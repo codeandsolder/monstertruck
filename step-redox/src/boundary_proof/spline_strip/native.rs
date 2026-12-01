@@ -9,6 +9,13 @@ use crate::{
     math3::{add, cross, dot, mul, norm, normalize, sub},
 };
 
+mod crop;
+
+pub(super) struct NativeStripCandidate {
+    pub(super) profiles: [BSplineSupport; 2],
+    pub(super) carrier_fit_mm: f64,
+}
+
 #[derive(Clone, Copy)]
 struct Station {
     value: f64,
@@ -248,33 +255,58 @@ fn cap_candidates(
     rows
 }
 
-/// Recover finite cap graphs from the actual trim. Cross-products of
-/// independently proposed rows include constant, oblique, nonparallel and
-/// common-basis nonplanar caps. Only the complete directed rational trim
-/// and noncrossing sweep certificate may select a pair.
-pub(super) fn strip_candidates(
-    surface: &LinearExtrusionSupport,
-    loops: &[FaceLoop],
+fn rows_for_profile(
+    profile: &BSplineSupport,
+    boundary: &FaceLoop,
+    axis: [f64; 3],
     tolerance: f64,
-) -> Option<Vec<[BSplineSupport; 2]>> {
-    let CurveSupport::BSpline(profile) = &surface.profile else {
-        return None;
-    };
-    certified_bspline_extraction_error_mm(profile)?;
-    let axis = normalize(surface.vector_mm, 0.)?;
+    carrier_fit_mm: f64,
+) -> Option<Vec<NativeStripCandidate>> {
     let ends = [
         *profile.control_points_mm.first()?,
         *profile.control_points_mm.last()?,
     ];
-    let [boundary] = loops else {
-        return None;
-    };
     let generators = generators(boundary, ends, axis, tolerance)?;
     let [low, high] = cap_candidates(profile, boundary, &generators, ends, axis, tolerance);
     let mut candidates = Vec::new();
     for a in &low {
         for b in &high {
-            candidates.push([a.clone(), b.clone()]);
+            candidates.push(NativeStripCandidate {
+                profiles: [a.clone(), b.clone()],
+                carrier_fit_mm,
+            });
+        }
+    }
+    Some(candidates)
+}
+
+/// Recover finite cap graphs from the actual trim.
+///
+/// The authored generating curve need not end at either boundary generator.
+/// Try the original chart and exact restrictions between observed generators;
+/// complete directed rational trim and noncrossing proofs select the pair.
+pub(super) fn strip_candidates(
+    surface: &LinearExtrusionSupport,
+    loops: &[FaceLoop],
+    tolerance: f64,
+) -> Option<Vec<NativeStripCandidate>> {
+    let CurveSupport::BSpline(profile) = &surface.profile else {
+        return None;
+    };
+    certified_bspline_extraction_error_mm(profile)?;
+    let axis = normalize(surface.vector_mm, 0.)?;
+    let [boundary] = loops else {
+        return None;
+    };
+    let mut candidates =
+        rows_for_profile(profile, boundary, axis, tolerance, 0.).unwrap_or_default();
+    if let Some(crops) = crop::profiles(profile, boundary, axis, tolerance) {
+        for cropped in crops {
+            if let Some(rows) =
+                rows_for_profile(&cropped.profile, boundary, axis, tolerance, cropped.fit_mm)
+            {
+                candidates.extend(rows);
+            }
         }
     }
     Some(candidates)
