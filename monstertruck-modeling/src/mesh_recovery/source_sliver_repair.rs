@@ -10,12 +10,12 @@ use super::{
     component_partition::vertex_groups,
     edge_key,
     interval::affine_segment_distance,
-    planar_triangulation as planar,
     source_boundary_completion::{manifold_links, subdivide_observed_facet},
     source_edge_incidence, welded_source_polygons,
 };
 use crate::{InnerSpace, Point3};
 use monstertruck_mesh::PolygonMesh;
+use monstertruck_planar::domain as planar;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// One source-local seam normalization transaction.

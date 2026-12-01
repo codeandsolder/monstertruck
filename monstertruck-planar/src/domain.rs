@@ -1,0 +1,424 @@
+//! Constrained triangulation of planar domains with unchanged boundary IDs.
+//!
+//! Reject intersecting, touching or incompletely recovered constraint loops.
+use crate::{edge_key, predicates as planar_predicates, trace_oriented_boundary_cycles};
+use robust::{Coord, orient2d};
+use rustc_hash::FxHashMap;
+use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
+
+const fn coord([x, y]: [f64; 2]) -> Coord<f64> { Coord { x, y } }
+
+/// Robust signed orientation of three projected points.
+#[must_use = "Use the planar geometry result"]
+pub fn turn(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 { orient2d(coord(a), coord(b), coord(c)) }
+
+/// Iterate directed cyclic edges of a ring, retaining original IDs.
+#[must_use = "Use the planar geometry result"]
+pub fn edges(ring: &[usize]) -> impl Iterator<Item = (usize, usize)> + '_ {
+    ring.iter()
+        .copied()
+        .zip(ring.iter().copied().cycle().skip(1))
+}
+
+/// Twice the signed polygon area, for measurement rather than certification.
+///
+/// Returns NaN for invalid rings or coordinates.
+#[must_use = "Use the planar geometry result"]
+pub fn area_twice(points: &[[f64; 2]], ring: &[usize]) -> f64 {
+    if !valid_ring(points, ring) {
+        return f64::NAN;
+    }
+    let p = points[ring[0]];
+    edges(ring)
+        .map(|(a, b)| turn(p, points[a], points[b]))
+        .sum()
+}
+
+fn on_segment(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> bool {
+    planar_predicates::on_segment(coord(a), coord(b), coord(p))
+}
+
+fn intersects(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+    planar_predicates::intersects(coord(a), coord(b), coord(c), coord(d))
+}
+
+fn valid_ring(points: &[[f64; 2]], ring: &[usize]) -> bool {
+    ring.len() >= 3
+        && ring.iter().all(|&id| {
+            points
+                .get(id)
+                .is_some_and(|p| p.iter().all(|v| v.is_finite()))
+        })
+}
+
+/// Certify a simple ring and return its positive or negative winding.
+#[must_use = "Use the planar geometry result"]
+pub fn orientation(points: &[[f64; 2]], ring: &[usize]) -> Option<bool> {
+    if !valid_ring(points, ring) {
+        return None;
+    }
+    planar_predicates::polygon_sign(ring, |id| coord(points[id]))
+}
+
+fn winding(points: &[[f64; 2]], ring: &[usize], p: [f64; 2]) -> Option<i32> {
+    if !valid_ring(points, ring) || !p.into_iter().all(f64::is_finite) {
+        return None;
+    }
+    let mut count = 0_i32;
+    for (a, b) in edges(ring) {
+        let [a, b] = [points[a], points[b]];
+        if on_segment(a, b, p) {
+            return None;
+        }
+        let sign = turn(a, b, p);
+        if !sign.is_finite() {
+            return None;
+        }
+        if a[1] <= p[1] && p[1] < b[1] && sign > 0.0 {
+            count = count.checked_add(1)?;
+        }
+        if b[1] <= p[1] && p[1] < a[1] && sign < 0.0 {
+            count = count.checked_sub(1)?;
+        }
+    }
+    Some(count)
+}
+
+/// Test strict membership in the oriented outer-minus-holes domain.
+#[must_use = "Use the planar geometry result"]
+pub fn inside_domain(points: &[[f64; 2]], loops: &[Vec<usize>], p: [f64; 2]) -> bool {
+    loops
+        .iter()
+        .try_fold(0_i32, |n, ring| n.checked_add(winding(points, ring, p)?))
+        == Some(1)
+}
+
+/// Test whether two rings have no shared or intersecting boundary.
+#[must_use = "Use the planar geometry result"]
+pub fn disjoint(points: &[[f64; 2]], a: &[usize], b: &[usize]) -> bool {
+    valid_ring(points, a)
+        && valid_ring(points, b)
+        && edges(a).all(|(i, j)| {
+            edges(b).all(|(k, l)| !intersects(points[i], points[j], points[k], points[l]))
+        })
+}
+
+/// Certify one positive outer loop and disjoint, negatively oriented holes.
+#[must_use = "Use the planar geometry result"]
+pub fn valid_domain(points: &[[f64; 2]], loops: &[Vec<usize>]) -> bool {
+    let Some(orientations) = loops
+        .iter()
+        .map(|r| orientation(points, r))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    let mut positive = orientations
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &s)| s.then_some(i));
+    let Some(outer) = positive.next() else {
+        return false;
+    };
+    if positive.next().is_some() {
+        return false;
+    }
+    loops
+        .iter()
+        .enumerate()
+        .all(|(i, r)| i == outer || winding(points, &loops[outer], points[r[0]]) == Some(1))
+        && loops.iter().enumerate().all(|(i, r)| {
+            loops.iter().enumerate().skip(i + 1).all(|(j, s)| {
+                disjoint(points, r, s)
+                    && (i == outer
+                        || j == outer
+                        || (winding(points, r, points[s[0]]) == Some(0)
+                            && winding(points, s, points[r[0]]) == Some(0)))
+            })
+        })
+}
+
+// For a simple disk, a segment with no proper boundary crossing can still
+// exit through a reflex corner. Split at every exactly incident ring vertex
+// and test each interval. Boundary-following intervals remain admissible.
+/// Test whether a segment lies entirely within a certified simple disk.
+#[must_use = "Use the planar geometry result"]
+pub fn segment_in_disk(points: &[[f64; 2]], ring: &[usize], a: [f64; 2], b: [f64; 2]) -> bool {
+    if !valid_ring(points, ring) || !a.into_iter().chain(b).all(f64::is_finite) {
+        return false;
+    }
+    let contains = |p| {
+        matches!(winding(points, ring, p), Some(1))
+            || edges(ring).any(|(i, j)| on_segment(points[i], points[j], p))
+    };
+    if !contains(a) || !contains(b) {
+        return false;
+    }
+    let delta = [b[0] - a[0], b[1] - a[1]];
+    let axis = usize::from(delta[1].abs() > delta[0].abs());
+    if delta[axis] == 0.0 {
+        return true;
+    }
+    let mut cuts = vec![a, b];
+    for (i, j) in edges(ring) {
+        let [c, d] = [points[i], points[j]];
+        if planar_predicates::proper_crossing(coord(a), coord(b), coord(c), coord(d)) {
+            return false;
+        }
+        if on_segment(a, b, c) {
+            cuts.push(c);
+        }
+    }
+    cuts.sort_by(|x, y| x[axis].total_cmp(&y[axis]));
+    cuts.dedup_by(|x, y| (x[axis] - y[axis]).abs() == 0.0);
+    cuts.windows(2).all(|pair| {
+        let [a, b] = [pair[0], pair[1]];
+        edges(ring).any(|(i, j)| {
+            on_segment(points[i], points[j], a) && on_segment(points[i], points[j], b)
+        }) || contains([a[0].midpoint(b[0]), a[1].midpoint(b[1])])
+    })
+}
+
+// Oriented chain boundary with exactly two opposite uses for each
+// interior edge. Vertices are not merged or simplified.
+/// Extract oriented boundary loops by cancelling opposite interior edge uses.
+#[must_use = "Use the planar geometry result"]
+pub fn boundary<'a>(polygons: impl Iterator<Item = &'a [usize]>) -> Option<Vec<Vec<usize>>> {
+    let mut incidence = FxHashMap::<[usize; 2], (usize, i32)>::default();
+    for polygon in polygons {
+        if polygon.len() < 3 {
+            return None;
+        }
+        for (a, b) in edges(polygon) {
+            if a == b {
+                return None;
+            }
+            let (key, forward) = edge_key(a, b);
+            let record = incidence.entry(key).or_default();
+            record.0 = record.0.checked_add(1)?;
+            if record.0 > 2 {
+                return None;
+            }
+            record.1 += if forward { 1 } else { -1 };
+        }
+    }
+    let mut next = FxHashMap::default();
+    let mut incoming = FxHashMap::default();
+    for ([a, b], (count, sign)) in incidence {
+        let (a, b) = match (count, sign) {
+            (2, 0) => continue,
+            (1, 1) => (a, b),
+            (1, -1) => (b, a),
+            _ => return None,
+        };
+        if next.insert(a, b).is_some() || incoming.insert(b, a).is_some() {
+            return None;
+        }
+    }
+    if next.len() != incoming.len() || next.keys().any(|id| !incoming.contains_key(id)) {
+        return None;
+    }
+    trace_oriented_boundary_cycles(next)
+}
+
+fn boundary_edges(loops: &[Vec<usize>]) -> Vec<(usize, usize)> {
+    let mut result = loops
+        .iter()
+        .flat_map(|ring| edges(ring))
+        .collect::<Vec<_>>();
+    result.sort_unstable();
+    result
+}
+
+/// Triangulate a certified polygonal domain with exactly the original boundary IDs.
+#[must_use = "Use the planar geometry result"]
+pub fn triangulate(points: &[[f64; 2]], loops: &[Vec<usize>]) -> Option<Vec<[usize; 3]>> {
+    if !valid_domain(points, loops) {
+        return None;
+    }
+    let mut ids = loops.iter().flatten().copied().collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids.dedup();
+    let local = ids
+        .iter()
+        .enumerate()
+        .map(|(i, &id)| (id, i))
+        .collect::<FxHashMap<_, _>>();
+    let vertices = ids
+        .iter()
+        .map(|&id| Point2::new(points[id][0], points[id][1]))
+        .collect::<Vec<_>>();
+    let constraints = loops
+        .iter()
+        .flat_map(|ring| edges(ring).map(|(a, b)| [local[&a], local[&b]]))
+        .collect::<Vec<_>>();
+    let count = constraints.len();
+    let mut conflict = false;
+    let cdt = ConstrainedDelaunayTriangulation::<Point2<f64>>::try_bulk_load_cdt(
+        vertices,
+        constraints,
+        |_| conflict = true,
+    )
+    .ok()?;
+    if conflict || cdt.num_constraints() != count || cdt.num_vertices() != ids.len() {
+        return None;
+    }
+    let mut triangles = Vec::new();
+    for face in cdt.inner_faces() {
+        let mut tri = face.vertices().map(|v| ids[v.index()]);
+        let [a, b, c] = tri.map(|id| points[id]);
+        let centroid = [
+            a[0] + ((b[0] - a[0]) + (c[0] - a[0])) / 3.0,
+            a[1] + ((b[1] - a[1]) + (c[1] - a[1])) / 3.0,
+        ];
+        if inside_domain(points, loops, centroid) {
+            let sign = turn(a, b, c);
+            if !sign.is_finite() || sign == 0.0 {
+                return None;
+            }
+            if sign < 0.0 {
+                tri.swap(1, 2);
+            }
+            triangles.push(tri);
+        }
+    }
+    let recovered = boundary(triangles.iter().map(<[usize; 3]>::as_slice))?;
+    (boundary_edges(&recovered) == boundary_edges(loops)).then_some(triangles)
+}
+
+/// Retriangulate an already identified, oriented planar triangle patch.
+///
+/// Positive input orientation and a valid directed boundary imply unit
+/// winding over the domain and zero winding outside it. Thus the original
+/// triangles cover the same planar region as the replacement, without
+/// overlap of positive area. No 3-D carrier or attribute claim is implied.
+/// Only boundary vertex identities are retained; callers must separately
+/// prove that removing interior vertices preserves their attributes.
+///
+/// Returns None for invalid, nonmanifold, or non-reducing input.
+#[must_use = "Use a replacement only after verifying 3-D geometry and attributes"]
+pub fn retriangulate_patch(
+    points: &[[f64; 2]],
+    triangles: &[[usize; 3]],
+) -> Option<Vec<[usize; 3]>> {
+    if triangles.is_empty()
+        || !triangles.iter().all(|triangle| {
+            valid_ring(points, triangle) && {
+                let [a, b, c] = triangle.map(|id| points[id]);
+                let sign = turn(a, b, c);
+                sign.is_finite() && sign > 0.0
+            }
+        })
+    {
+        return None;
+    }
+    let loops = boundary(triangles.iter().map(<[usize; 3]>::as_slice))?;
+    let replacement = triangulate(points, &loops)?;
+    (replacement.len() < triangles.len()).then_some(replacement)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interior_vertex_removal_preserves_directed_square_boundary() {
+        let points = [[0., 0.], [2., 0.], [2., 2.], [0., 2.], [1., 1.]];
+        let source = [[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]];
+        let replacement = retriangulate_patch(&points, &source).expect("certified planar fan");
+        assert_eq!(replacement.len(), 2, "interior vertex should be removable");
+        let loops =
+            boundary(replacement.iter().map(<[usize; 3]>::as_slice)).expect("replacement boundary");
+        assert_eq!(
+            loops,
+            vec![vec![0, 1, 2, 3]],
+            "boundary must preserve winding and IDs"
+        );
+        assert!(
+            replacement.iter().flatten().all(|&id| id != 4),
+            "only original boundary IDs survive"
+        );
+    }
+
+    #[test]
+    fn triangulated_annulus_keeps_hole_and_boundary_ids() {
+        let points = [
+            [0., 0.],
+            [4., 0.],
+            [4., 4.],
+            [0., 4.],
+            [1., 1.],
+            [1., 3.],
+            [3., 3.],
+            [3., 1.],
+        ];
+        let loops = vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7]];
+        let source = triangulate(&points, &loops).expect("valid annulus");
+        let mut refined_points = points.to_vec();
+        let mut refined = Vec::new();
+        for [a, b, c] in source {
+            let id = refined_points.len();
+            refined_points.push(std::array::from_fn(|axis| {
+                (points[a][axis] + points[b][axis] + points[c][axis]) / 3.
+            }));
+            refined.extend([[a, b, id], [b, c, id], [c, a, id]]);
+        }
+        let replacement =
+            retriangulate_patch(&refined_points, &refined).expect("certified annulus");
+        assert_eq!(
+            replacement.len(),
+            8,
+            "annulus without interior vertices has eight triangles"
+        );
+        assert_eq!(
+            boundary(replacement.iter().map(<[usize; 3]>::as_slice)),
+            Some(loops),
+            "hole orientation and constraints must survive"
+        );
+        assert!(
+            !inside_domain(&points, &[vec![0, 1, 2, 3], vec![4, 5, 6, 7]], [2., 2.]),
+            "hole must stay empty"
+        );
+    }
+
+    #[test]
+    fn malformed_or_overlapping_domains_do_not_certify() {
+        let points = [[0., 0.], [2., 0.], [2., 2.], [0., 2.], [1., 1.]];
+        assert!(
+            retriangulate_patch(&points, &[[0, 1, 4], [1, 4, 2]]).is_none(),
+            "reversed triangle"
+        );
+        assert!(
+            retriangulate_patch(&points, &[[0, 1, 4], [0, 1, 4]]).is_none(),
+            "duplicate positive triangle"
+        );
+        assert!(
+            retriangulate_patch(&points, &[[0, 1, 99]]).is_none(),
+            "invalid vertex ID"
+        );
+        assert!(
+            retriangulate_patch(&points, &[[0, 1, 2], [0, 2, 3]]).is_none(),
+            "no smaller replacement"
+        );
+        assert!(
+            !valid_domain(&points, &[vec![0, 2, 1, 3]]),
+            "self-crossing ring"
+        );
+        assert!(
+            !valid_domain(&points, &[vec![0, 1, 99]]),
+            "invalid boundary ID"
+        );
+        assert!(
+            !valid_domain(&points, &[vec![0, 1, 2, 3], vec![0, 3, 4]]),
+            "hole touching outer boundary"
+        );
+        assert!(
+            !inside_domain(&points, &[vec![0, 1, 2, 3]], [f64::NAN, 0.]),
+            "invalid query"
+        );
+        assert!(
+            boundary([&[0, 0, 1][..]].into_iter()).is_none(),
+            "degenerate edge"
+        );
+    }
+}
