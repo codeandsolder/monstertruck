@@ -280,6 +280,33 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     check(Number(L("budget").value)>0,"Plot click did not select a transition");
     L("mode").value="tier";L("tier").value="1";L("mode").dispatchEvent(new lw.Event("change"));
     await lodUntil(()=>!L("run").disabled,"Restore ordinal mode");
+    // Build the real snapped cluster hierarchy and inspect both its finest and coarse cuts.
+    L("generation").open=true;
+    L("lodAlgorithm").value="cluster";L("lodAlgorithm").dispatchEvent(new lw.Event("change"));
+    const clusterInput=label=>[...editorRoot.querySelectorAll("label")].find(l=>l.textContent===label)?.querySelector("input");
+    const clusterCapacity=clusterInput("Max triangles per cluster");
+    check(clusterCapacity,"Cluster build settings missing");
+    clusterCapacity.value="32";clusterCapacity.dispatchEvent(new lw.Event("input"));
+    const clusterMinimum=clusterInput("Cluster minimum triangles");
+    clusterMinimum.value="0";clusterMinimum.dispatchEvent(new lw.Event("input"));
+    L("run").click();await lodUntil(()=>!L("run").disabled,"Bake cluster hierarchy");
+    check(L("currentMode").textContent.includes("Cluster DAG"),"Wrong clustered renderer mode");
+    check(L("selection").textContent.includes("Hierarchy depth"),"Missing hierarchy diagnostics");
+    check(L("currentTiers").querySelectorAll(".tier-row").length>=2,"Missing finest cluster cut");
+    check(L("stats").children[1].textContent.includes("Drawn clusters"),"No cluster draw statistics");
+    check(triangleCount(0)===beforeConfig[0]&&triangleCount(2)===beforeConfig[2],"Cluster build changed original or historical cut");
+    L("tier").value="0";L("tier").dispatchEvent(new lw.Event("change"));
+    await lodUntil(()=>!L("run").disabled,"Cluster exact source");
+    check(triangleCount(1)===triangleCount(0),"Explicit cluster source level lost exact geometry");
+    L("tier").value=L("tier").max;L("tier").dispatchEvent(new lw.Event("change"));
+    await lodUntil(()=>!L("run").disabled,"Coarse DAG cut");
+    check(Number(triangleCount(1).replaceAll(",",""))<Number(triangleCount(0).replaceAll(",","")),"Cluster DAG did not reduce geometry");
+    const backToNumeric=L("lodAlgorithm");backToNumeric.value="numeric";backToNumeric.dispatchEvent(new lw.Event("change"));
+    L("run").click();await lodUntil(()=>!L("run").disabled,"Return to numeric tiers");
+    L("tier").value="1";L("tier").dispatchEvent(new lw.Event("change"));
+    await lodUntil(()=>!L("run").disabled,"Restore numeric comparison");
+    check(triangleCount(1)===beforeConfig[1]&&triangleCount(2)===beforeConfig[2],"Switching algorithm failed to restore numeric settings");
+    L("generation").open=false;
     let lodExport;const lodURL=lw.URL.createObjectURL,lodClick=lw.HTMLAnchorElement.prototype.click;
     lw.URL.createObjectURL=blob=>{lodExport=blob;return lodURL.call(lw.URL,blob);};lw.HTMLAnchorElement.prototype.click=function(){};
     L("exportReport").click();lw.URL.createObjectURL=lodURL;lw.HTMLAnchorElement.prototype.click=lodClick;
@@ -363,4 +390,4 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     host.remove();css.remove();
 
 `});
-console.log("Recovery Lab: Chromium/WebGPU worker, box and nested constructive comparison, certified native selection, deviation, assembly placements, export, responsive controls, LOD comparison, model-specific policy edits, error/cost curves, cross-tab file drops and 100000-row virtualization passed");
+console.log("Recovery Lab: Chromium/WebGPU worker, box and nested constructive comparison, certified native selection, deviation, assembly placements, export, responsive controls, LOD comparison, model-specific policy edits, error/cost curves, cluster DAG cuts, cross-tab file drops and 100000-row virtualization passed");

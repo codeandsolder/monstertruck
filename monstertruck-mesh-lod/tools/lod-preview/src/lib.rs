@@ -10,6 +10,9 @@ use web_time::Instant;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
+mod cluster;
+pub use cluster::ClusterPolicy;
+use cluster::{ClusterInfo, ClusterMesh};
 mod policy;
 pub use policy::{BakeConfig, Policy, Target, TargetSize, TopologyOptions};
 
@@ -104,15 +107,18 @@ impl Mesh {
         })?)
     }
 
+    fn excluded(&self, policy: &Policy) -> bool {
+        self.indices.len() / 3 < policy.minimum_triangles
+            || (policy.preserve_alpha_tested && self.has_alpha_test())
+    }
+
     fn bake(
         &self,
         mesh: &CompactMesh<13>,
         policy: &Policy,
         workspace: &mut Workspace,
     ) -> Result<Vec<IndexLod>> {
-        if self.indices.len() / 3 < policy.minimum_triangles
-            || (policy.preserve_alpha_tested && self.has_alpha_test())
-        {
+        if self.excluded(policy) {
             return Ok(Vec::new());
         }
         Ok(mesh.index_lods(
@@ -224,6 +230,8 @@ impl Frame {
 pub struct Tier {
     pub triangles: usize,
     pub error_m: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clusters: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -238,10 +246,29 @@ struct InstanceInfo<'a> {
     source_triangles: usize,
     current: Vec<Tier>,
     external: Vec<Tier>,
+    cluster: Option<ClusterInfo>,
 }
 
+enum Current {
+    Numeric(Vec<IndexLod>),
+    Cluster(Option<Box<ClusterMesh>>),
+}
+impl Current {
+    fn tiers(&self) -> Vec<Tier> {
+        match self {
+            Self::Numeric(levels) => tiers(levels),
+            Self::Cluster(mesh) => mesh.as_ref().map_or_else(Vec::new, |m| m.tiers.clone()),
+        }
+    }
+    fn cluster_info(&self) -> Option<ClusterInfo> {
+        match self {
+            Self::Cluster(Some(mesh)) => Some(mesh.info),
+            _ => None,
+        }
+    }
+}
 struct Baked {
-    current: Vec<IndexLod>,
+    current: Current,
     external: Vec<IndexLod>,
 }
 
@@ -251,6 +278,7 @@ fn tiers(levels: &[IndexLod]) -> Vec<Tier> {
         .map(|l| Tier {
             triangles: l.indices.len() / 3,
             error_m: l.error,
+            clusters: None,
         })
         .collect()
 }
@@ -303,6 +331,7 @@ struct Summary<'a> {
     frame: Frame,
     unique_meshes: usize,
     config: &'a BakeConfig,
+    cluster_defaults: ClusterPolicy,
     mesh_catalogue: Vec<MeshInfo>,
     rebaked_meshes: usize,
     bake_ms: f64,
@@ -315,12 +344,15 @@ pub struct SelectedTier {
     pub tier: usize,
     pub triangles: usize,
     pub error_px: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clusters: Option<usize>,
 }
 
 #[derive(Serialize)]
 pub struct LodStageInfo {
     pub triangles: usize,
     pub degenerate_triangles: usize,
+    pub selected_clusters: usize,
     pub selected: Vec<SelectedTier>,
     pub max_error_px: f64,
     pub sampled_rms_m: Option<f64>,
@@ -400,6 +432,7 @@ impl LodSession {
             .max()
             .unwrap_or(0);
         BakeConfig {
+            cluster: None,
             default: Policy::preset(self.asset.policy == "vessel", max_triangles),
             overrides: std::collections::BTreeMap::new(),
         }
@@ -424,14 +457,19 @@ impl LodSession {
                 policy
                     .validate_for_mesh(mesh.indices.len() / 3)
                     .with_context(|| format!("Mesh definition {id}"))?;
-                if self
-                    .config
-                    .as_ref()
-                    .is_some_and(|previous| previous.policy(id) == policy)
-                {
+                if self.config.as_ref().is_some_and(|previous| {
+                    previous.policy(id) == policy && previous.cluster == config.cluster
+                }) {
                     return Ok(None);
                 }
-                Ok(Some(mesh.bake(prepared, policy, &mut workspace)?))
+                let current = if let Some(cluster) = &config.cluster {
+                    Current::Cluster(
+                        ClusterMesh::bake(mesh, prepared, policy, cluster)?.map(Box::new),
+                    )
+                } else {
+                    Current::Numeric(mesh.bake(prepared, policy, &mut workspace)?)
+                };
+                Ok(Some(current))
             })
             .collect::<Result<Vec<_>>>()?;
         let rebaked_meshes = changes.iter().filter(|change| change.is_some()).count();
@@ -533,7 +571,8 @@ impl LodSession {
                     material: &instance.material,
                     scale: placement.scale,
                     source_triangles: mesh.indices.len() / 3,
-                    current: tiers(&baked.current),
+                    current: baked.current.tiers(),
+                    cluster: baked.current.cluster_info(),
                     external: tiers(&baked.external),
                 })
             })
@@ -549,6 +588,7 @@ impl LodSession {
             frame: self.frame,
             unique_meshes: self.asset.meshes.len(),
             config: self.config.as_ref().context("missing bake configuration")?,
+            cluster_defaults: ClusterPolicy::default(),
             mesh_catalogue: self.mesh_catalogue(),
             rebaked_meshes: self.rebaked_meshes,
             bake_ms: self.bake_ms,
@@ -608,6 +648,7 @@ impl LodSession {
             info: LodStageInfo {
                 triangles: 0,
                 degenerate_triangles: 0,
+                selected_clusters: 0,
                 selected: Vec::new(),
                 max_error_px: 0.0,
                 sampled_rms_m: None,
@@ -629,25 +670,31 @@ impl LodSession {
         {
             let mesh = &self.asset.meshes[instance.mesh];
             let baked = &self.baked[instance.mesh];
-            let levels = match panel {
-                1 => &baked.current[..],
-                2 => &baked.external[..],
-                _ => &[],
-            };
             let scale = placement.scale * pixel_scale;
             ensure!(scale.is_finite(), "projected instance scale overflow");
+            let id = u32::try_from(i + 1)?;
+            let draw = DrawContext {
+                placement: *placement,
+                frame: self.frame,
+                id,
+                measure,
+            };
+            if panel == 1
+                && let Current::Cluster(Some(cluster)) = &baked.current
+                && stage.append_cluster(cluster, &draw, cut, scale)?
+            {
+                continue;
+            }
+            let levels = match (panel, &baked.current) {
+                (1, Current::Numeric(levels)) => levels.as_slice(),
+                (2, _) => &baked.external,
+                _ => &[],
+            };
             let (tier, indices, error) = select(&mesh.indices, levels, scale, cut);
             ensure!(error.is_finite(), "projected error overflow");
-            let id = u32::try_from(i + 1)?;
-            stage.info.selected.push(SelectedTier {
-                id,
-                tier,
-                triangles: indices.len() / 3,
-                error_px: error,
-            });
-            stage.info.max_error_px = stage.info.max_error_px.max(error);
+            stage.record_selection(id, tier, indices.len() / 3, error, None);
             for triangle in indices.as_chunks::<3>().0 {
-                stage.append(mesh, *placement, self.frame, *triangle, id, measure);
+                stage.append(&mesh.vertices, *triangle, &draw);
             }
         }
         stage.info.triangles = stage.groups.len();
@@ -685,21 +732,87 @@ fn select<'a>(
     selected
 }
 
+#[derive(Clone, Copy)]
+struct DrawContext {
+    placement: Placement,
+    frame: Frame,
+    id: u32,
+    measure: bool,
+}
+
 impl LodStage {
+    fn append_cluster(
+        &mut self,
+        cluster: &ClusterMesh,
+        draw: &DrawContext,
+        cut: Cut,
+        scale: f64,
+    ) -> Result<bool> {
+        let tier = cut.ordinal.map_or_else(
+            || {
+                cluster
+                    .tiers
+                    .partition_point(|level| f64::from(level.error_m) * scale <= cut.budget_px)
+            },
+            |ordinal| ordinal.min(cluster.tiers.len()),
+        );
+        let Some(level) = tier
+            .checked_sub(1)
+            .and_then(|index| cluster.tiers.get(index))
+        else {
+            return Ok(false);
+        };
+        let error = f64::from(level.error_m) * scale;
+        ensure!(error.is_finite(), "projected cluster error overflow");
+        let mut selected = Vec::new();
+        cluster.select(tier - 1, &mut selected)?;
+        let mut actual_triangles = 0;
+        for &cluster_id in &selected {
+            let indices = cluster.indices(cluster_id)?;
+            actual_triangles += indices.len() / 3;
+            for triangle in indices.as_chunks::<3>().0 {
+                self.append(&cluster.vertices, *triangle, draw);
+            }
+        }
+        ensure!(
+            actual_triangles == level.triangles && level.clusters == Some(selected.len()),
+            "cluster cut disagrees with catalogue"
+        );
+        self.info.selected_clusters += selected.len();
+        self.record_selection(draw.id, tier, actual_triangles, error, Some(selected.len()));
+        Ok(true)
+    }
+
+    fn record_selection(
+        &mut self,
+        id: u32,
+        tier: usize,
+        triangles: usize,
+        error_px: f64,
+        clusters: Option<usize>,
+    ) {
+        self.info.selected.push(SelectedTier {
+            id,
+            tier,
+            triangles,
+            error_px,
+            clusters,
+        });
+        self.info.max_error_px = self.info.max_error_px.max(error_px);
+    }
+
     #[expect(
         clippy::cast_possible_truncation,
         reason = "Rendering narrows normalized finite positions and unit normals to f32."
     )]
-    fn append(
-        &mut self,
-        mesh: &Mesh,
-        placement: Placement,
-        frame: Frame,
-        indices: [u32; 3],
-        id: u32,
-        measure: bool,
-    ) {
-        let points = indices.map(|i| placement.point(&mesh.vertices[i as usize]));
+    fn append(&mut self, vertices: &[[f32; 16]], indices: [u32; 3], draw: &DrawContext) {
+        let DrawContext {
+            placement,
+            frame,
+            id,
+            measure,
+        } = *draw;
+        let points = indices.map(|i| placement.point(&vertices[i as usize]));
         let cross = (points[1] - points[0]).cross(points[2] - points[0]);
         let length = cross.magnitude();
         if length == 0.0 || !length.is_finite() {
@@ -711,7 +824,7 @@ impl LodStage {
                 .push(points.map(|point| frame.centered(point)));
         }
         for (index, p) in indices.into_iter().zip(points) {
-            let v = &mesh.vertices[index as usize];
+            let v = &vertices[index as usize];
             let normal =
                 placement.normal * Vector3::new(f64::from(v[3]), f64::from(v[4]), f64::from(v[5]));
             let norm = normal.magnitude();
@@ -891,8 +1004,8 @@ mod tests {
         config.overrides.insert(0, override_policy);
         session.bake(config.clone())?;
         assert_eq!(session.rebaked_meshes, 1);
-        assert!(session.baked[0].current.is_empty());
-        assert!(!session.baked[1].current.is_empty());
+        assert!(session.baked[0].current.tiers().is_empty());
+        assert!(!session.baked[1].current.tiers().is_empty());
         assert_eq!(
             session.baked[0]
                 .external
@@ -905,7 +1018,71 @@ mod tests {
         assert_eq!(session.rebaked_meshes, 0);
         config.overrides.insert(99, config.default.clone());
         assert!(session.bake(config).is_err());
-        assert!(session.baked[0].current.is_empty());
+        assert!(session.baked[0].current.tiers().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn cluster_catalogue_cuts_match_selected_geometry_and_keep_reference() -> Result<()> {
+        let mut session = LodSession::from_asset(panel())?;
+        let mut config = session.default_config();
+        config.default.planar = false;
+        session.bake(config.clone())?;
+        let baseline = session.baked[0]
+            .external
+            .iter()
+            .map(|l| l.indices.clone())
+            .collect::<Vec<_>>();
+        config.cluster = Some(ClusterPolicy {
+            max_triangles: 16,
+            minimum_triangles: 0,
+            lock_boundaries: false,
+            ..ClusterPolicy::default()
+        });
+        session.bake(config)?;
+        let Current::Cluster(Some(mesh)) = &session.baked[0].current else {
+            anyhow::bail!("missing cluster hierarchy")
+        };
+        assert!(mesh.info.groups > 0 && mesh.info.clusters > 0);
+        let mut previous = 128;
+        for (index, tier) in mesh.tiers.iter().enumerate() {
+            let stage = session.stage(
+                1,
+                Cut {
+                    extent_px: 512.,
+                    budget_px: 0.,
+                    ordinal: Some(index + 1),
+                },
+                None,
+            )?;
+            assert_eq!(stage.info.selected[0].triangles, tier.triangles);
+            assert_eq!(stage.info.selected[1].triangles, tier.triangles);
+            assert_eq!(
+                stage.info.selected_clusters,
+                2 * tier.clusters.context("missing cluster count")?
+            );
+            assert!(tier.triangles <= previous);
+            previous = tier.triangles;
+        }
+        assert!(previous < 128);
+        assert_eq!(
+            session.baked[0]
+                .external
+                .iter()
+                .map(|l| l.indices.clone())
+                .collect::<Vec<_>>(),
+            baseline
+        );
+        let exact = session.stage(
+            1,
+            Cut {
+                extent_px: 512.,
+                budget_px: 0.,
+                ordinal: Some(0),
+            },
+            None,
+        )?;
+        assert_eq!(exact.info.triangles, 256);
         Ok(())
     }
 

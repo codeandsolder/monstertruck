@@ -181,3 +181,29 @@ that catalogue; unreachable requests report the coarsest available count.
 Counts describe indexed triangles before degenerate filtering, not sampled
 surface error or a hard rendering cost guarantee. Neither search rebakes
 geometry. The pure transition sweep regression is included in the browser test.
+
+### Cluster hierarchy comparison
+
+In **LOD generation**, select **Cluster hierarchy (experimental)** to compare
+the actual retained MDAG builder and cut selector with the immutable historical
+whole-mesh tiers. The default hierarchy configuration follows KSP scenery
+(128 triangles per cluster, 24-bit quantization, 256 minimum source triangles,
+protected open/nonmanifold boundaries and UV seams). The existing planar,
+alpha-test and per-definition size policy also applies. Cluster-specific
+settings are global; whole-mesh numeric targets are retained when switching.
+Excluded definitions render their exact source geometry.
+
+Ordinal zero is always the exact original; ordinal one is the finest snapped
+cluster cut, followed by the complete DAG's coarsening transitions. These
+are error transitions, not homogeneous hierarchy depths. The comparison uses
+fixed orthographic projected scale, so each transition can be enumerated
+without duplicating its geometry. A reusable Monstertruck cut-cost sweep
+processes tied group replacements atomically; the actual backend cut selector
+is checked against the catalogue whenever geometry is emitted. A reported
+error floor includes maximum measured vertex snap displacement, not a
+continuous Hausdorff certificate. The instance inspector shows hierarchy
+depth, groups, pinned groups, stored triangles, snapped vertices and
+cluster counts. The existing sampled deviation mode independently compares
+the rendered cuts with the authored geometry. Vessel use is experimental;
+this is not KSP's live scenery eligibility, perspective visibility,
+streaming or GPU cluster rendering implementation.

@@ -134,7 +134,7 @@ function onWorker(data){
       $("filemeta").textContent=n(summary.unique_meshes)+" unique meshes · "+n(summary.instances.length)+" instances · "+n(summary.bake_ms)+" ms bake · "+summary.rebaked_meshes+" rebaked";
       $("meshCount").textContent=n(summary.unique_meshes);$("instanceCount").textContent=n(summary.instances.length);
       $("baseline").textContent=summary.external_backend;
-      $("currentMode").textContent=Object.keys(summary.config.overrides).length?"Custom per-mesh LOD policies":summary.config.default.planar?"Exact planar + numeric tiers":"Numeric index-only tiers";
+      $("currentMode").textContent=summary.config.cluster?"Cluster DAG · experimental":Object.keys(summary.config.overrides).length?"Custom per-mesh LOD policies":summary.config.default.planar?"Exact planar + numeric tiers":"Numeric index-only tiers";
       $("policyNote").textContent=summary.policy==="vessel"?"Vessel defaults preserve alpha-tested and tiny meshes. Exact planar prepass is experimental for vessels.":"Static geometry defaults enable certified exact planar reduction. Edit generation settings to compare alternatives.";
       let max=0;for(const i of summary.instances)max=Math.max(max,i.current.length,i.external.length);
       $("tier").max=String(max);labels();filterInstances();renderSelection();break;
@@ -158,6 +158,7 @@ function renderStats(panel){
   if(!stage)return;
   const count=stages[0]?.triangles;
   root.append(metric("Triangles",n(stage.triangles)),metric("Source retained",count?n(100*stage.triangles/count)+"%":"—"),metric("Max reported error",precise(stage.max_error_px)+" px"));
+  if(panel===1&&summary?.config.cluster)root.append(metric("Drawn clusters",n(stage.selected_clusters)));
   if(panel!==0&&settings?.samples)root.append(metric("Sampled RMS",precise(stage.sampled_rms_m)+" m"),metric("Sampled max",precise(stage.sampled_max_m)+" m"),metric("Cut + sampling",n(stage.elapsed_ms)+" ms"));
 }
 const rows=new VirtualRows($("instances"),instance=>{
@@ -184,13 +185,16 @@ function renderSelection(){
   if(!instance){root.textContent="Select geometry or a mesh instance to inspect its complete LOD sequence.";return;}
   const meshInfo=summary.mesh_catalogue[instance.mesh];
   const fields={Part:instance.part+1,"Mesh definition":instance.mesh,"Submesh":instance.submesh,"Material":instance.material,"Source triangles":n(instance.source_triangles),"Mesh extent":precise(meshInfo.extent_m)+" m","Referenced vertices":n(meshInfo.referenced_vertices),"Shared instances":meshInfo.instances,"Instance scale bound":precise(instance.scale),"Policy":Object.hasOwn(summary.config.overrides,instance.mesh)?"Custom mesh override":"Global defaults"};
+  if(instance.cluster)Object.assign(fields,{"Hierarchy depth":instance.cluster.levels,"Stored clusters":n(instance.cluster.clusters),"Hierarchy groups":n(instance.cluster.groups),"Pinned groups":n(instance.cluster.pinned),"Stored triangles":n(instance.cluster.stored_triangles),"Snapped vertices":n(instance.cluster.snapped_vertices),"Max snap displacement":precise(instance.cluster.snap_error_m)+" m"});
+  else if(summary.config.cluster)fields["Cluster hierarchy"]="Excluded by generation policy";
   const dl=el("dl");for(const [key,value] of Object.entries(fields))dl.append(el("dt",null,key),el("dd",null,value));root.append(dl);
   for(const [panel,key,id] of [[1,"current","currentTiers"],[2,"external","externalTiers"]]){
     const target=$(id),chosen=stages[panel]?.selected.find(i=>i.id===selected)?.tier;
     const levels=[{triangles:instance.source_triangles,error_m:0},...instance[key]];
     levels.forEach((level,i)=>{
       const row=el("button","list-row tier-row"+(i===chosen?" selected":""));
-      row.append(el("span",null,"LOD "+i),el("span",null,n(level.triangles)+" tris"),el("span",null,precise(level.error_m)+" m"));
+      const name=panel===1&&summary.config.cluster?(i===0?"Source":i===1?"Finest":"Cut "+(i-1)):"LOD "+i;
+      row.append(el("span",null,name),el("span",null,n(level.triangles)+" tris"+(level.clusters==null?"":" · "+n(level.clusters)+" cl.")),el("span",null,precise(level.error_m)+" m"));
       row.onclick=()=>{if(busy)return;$("mode").value="tier";$("tier").value=String(i);labels();update();};target.append(row);
     });
   }
