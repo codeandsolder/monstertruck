@@ -206,13 +206,19 @@ mod tests {
         let graph = ClassGraph::new(&constraints, &classes, &[[10, 30]]).expect("valid exclusions");
         let solution = solve(&graph).expect("necessary compatible partition");
         assert_eq!(solution.roots, [0, 1, 1, 0]);
-        let searched = super::super::search::solve(&constraints, &classes, &graph, &[])
-            .expect("same exhaustive partition");
+        let searched =
+            super::super::search::solve(&constraints, &classes, &graph, &[], |_, _| Some(true))
+                .expect("same exhaustive partition");
         assert_eq!(searched.roots, solution.roots);
         let impossible = ClassGraph::new(&constraints, &classes, &[[10, 30], [10, 40]])
             .expect("valid exclusions");
         assert!(solve(&impossible).is_none());
-        assert!(super::super::search::solve(&constraints, &classes, &impossible, &[]).is_none());
+        assert!(
+            super::super::search::solve(&constraints, &classes, &impossible, &[], |_, _| Some(
+                true
+            ))
+            .is_none()
+        );
     }
 
     #[test]

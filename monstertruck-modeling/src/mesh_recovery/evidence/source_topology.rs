@@ -16,7 +16,7 @@ mod multiplicity;
 pub use forced::SourceForcedPair;
 pub use multiplicity::{
     SourceMultiplicityMethod, SourceMultiplicityPair, SourceMultiplicityResolution,
-    SourceTransverseCrossing,
+    SourcePlanarCollapse, SourceTransverseCrossing,
 };
 
 /// A distinct topological copy of an exactly coincident source position.
@@ -235,6 +235,7 @@ pub(in crate::mesh_recovery) fn separate_closed_components(
     positions: &mut Vec<Point3>,
     polygons: &mut [InputPolygon],
     provenance: &mut SourceProvenance,
+    uncertainty: f64,
 ) -> Vec<bool> {
     let incidence = source_edge_incidence(polygons.iter().map(|p| p.vertices.as_slice()));
     let components = closed_components(positions, polygons, &incidence, [], None);
@@ -295,8 +296,14 @@ pub(in crate::mesh_recovery) fn separate_closed_components(
     }
     if closed.contains(&false) {
         let incidence = source_edge_incidence(polygons.iter().map(|p| p.vertices.as_slice()));
-        let selected =
-            multiplicity::select_components(positions, polygons, &incidence, &closed, provenance);
+        let selected = multiplicity::select_components(
+            positions,
+            polygons,
+            &incidence,
+            &closed,
+            provenance,
+            uncertainty,
+        );
         separate_components(
             positions,
             polygons,

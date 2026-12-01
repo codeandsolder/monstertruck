@@ -55,6 +55,7 @@ fn vertex_groups(vertex_count: usize, polygons: &[Vec<usize>]) -> Vec<Vec<usize>
 pub(super) fn certified_partition(
     positions: &mut Vec<Point3>,
     polygons: &[Vec<usize>],
+    uncertainty: f64,
 ) -> Vec<(Vec<usize>, bool)> {
     let mut measured = Vec::new();
     let mut provenance = SourceProvenance::empty(polygons.len());
@@ -72,7 +73,7 @@ pub(super) fn certified_partition(
             Err(_) => unresolved.extend(ids),
         }
     }
-    let closed = separate_closed_components(positions, &mut measured, &mut provenance);
+    let closed = separate_closed_components(positions, &mut measured, &mut provenance, uncertainty);
     let normalized = measured
         .into_iter()
         .map(|polygon| polygon.vertices)
@@ -137,15 +138,22 @@ fn compact_mesh(positions: &[Point3], polygons: &[Vec<usize>], ids: &[usize]) ->
 /// ordinary source normalization proof, not tolerance welding or CAD labels.
 /// Unresolved, degenerate and zero-volume source groups stay together for
 /// source repair. Disconnected native shells need not be material solids.
+/// Positive positional uncertainty constrains competing shell assignments;
+/// zero uses exact-coordinate proofs only.
 ///
 /// # Errors
 /// Returns the original source-ingestion error for nonfinite coordinates or
-/// invalid source position indices.
+/// invalid source position indices, or an invalid uncertainty.
 pub fn partition_recovery_mesh(
     mesh: &PolygonMesh,
+    source_position_uncertainty: f64,
 ) -> Result<Vec<RecoveryMeshComponent<'_>>, MeshRecoveryError> {
+    if !source_position_uncertainty.is_finite() || source_position_uncertainty < 0.0 {
+        return Err(MeshRecoveryError::InvalidTolerance);
+    }
     let (mut positions, polygons) = welded_source_polygons(mesh)?;
-    let mut partitions = certified_partition(&mut positions, &polygons);
+    let mut partitions =
+        certified_partition(&mut positions, &polygons, source_position_uncertainty);
     if partitions.len() == 1 {
         let (original_polygons, independently_closed) = partitions.remove(0);
         return Ok(vec![RecoveryMeshComponent {
@@ -200,7 +208,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let mut mesh = tetrahedron(0.0, false);
         mesh.merge(tetrahedron(3.0, true));
-        let parts = partition_recovery_mesh(&mesh)?;
+        let parts = partition_recovery_mesh(&mesh, 0.0)?;
         assert_eq!(parts.len(), 2);
         let mut shell = Shell::new();
         let original = mesh.face_iter().collect::<Vec<_>>();
@@ -238,7 +246,7 @@ mod tests {
             p.z = -p.z;
         }
         mesh.merge(other);
-        let parts = partition_recovery_mesh(&mesh)?;
+        let parts = partition_recovery_mesh(&mesh, 0.0)?;
         assert_eq!(parts.len(), 2);
         assert!(parts.iter().all(|part| part.independently_closed));
         assert_eq!(parts[0].original_polygons, [0, 1, 2, 3]);
@@ -262,7 +270,7 @@ mod tests {
             Faces::from_iter([[0, 1, 2]]),
         ));
         mesh.merge(tetrahedron(3.0, false));
-        let parts = partition_recovery_mesh(&mesh)?;
+        let parts = partition_recovery_mesh(&mesh, 0.0)?;
         assert_eq!(parts.len(), 2);
         assert!(parts[0].independently_closed);
         assert_eq!(parts[0].original_polygons, [5, 6, 7, 8]);
@@ -276,7 +284,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let mut touching = tetrahedron(0.0, false);
         touching.merge(tetrahedron(1.0, false));
-        let parts = partition_recovery_mesh(&touching)?;
+        let parts = partition_recovery_mesh(&touching, 0.0)?;
         assert_eq!(parts.len(), 2);
         assert!(parts.iter().all(|part| part.independently_closed));
         assert!(parts.iter().all(|part| part.original_polygons.len() == 4));
@@ -296,7 +304,7 @@ mod tests {
         };
         mixed.merge(open(4.));
         mixed.merge(open(8.));
-        let parts = partition_recovery_mesh(&mixed)?;
+        let parts = partition_recovery_mesh(&mixed, 0.0)?;
         assert_eq!(parts.len(), 2);
         assert!(parts[0].independently_closed);
         assert!(!parts[1].independently_closed);

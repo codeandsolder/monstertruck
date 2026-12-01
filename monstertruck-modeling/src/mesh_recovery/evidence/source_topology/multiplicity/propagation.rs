@@ -114,8 +114,8 @@ mod tests {
         let joins = necessary_joins(&constraints, &[[0, 1], [1, 2], [2, 3]], &graph);
         let result = complete(&constraints, &graph, &joins).expect("global closure");
         assert_eq!(result.roots, [0, 0, 0, 1, 1, 1]);
-        let exhaustive =
-            search::solve(&constraints, &classes, &graph, &[]).expect("unique partition");
+        let exhaustive = search::solve(&constraints, &classes, &graph, &[], |_, _| Some(true))
+            .expect("unique partition");
         for (i, &root) in result.roots.iter().enumerate() {
             for (j, &other) in result.roots.iter().enumerate() {
                 assert_eq!(root == other, exhaustive.roots[i] == exhaustive.roots[j]);

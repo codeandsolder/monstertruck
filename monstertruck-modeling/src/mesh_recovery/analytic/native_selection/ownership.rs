@@ -191,7 +191,7 @@ fn fit_partition(
 ) -> Result<Result<(NativeAssembly, OwnershipTrial), JointFitAttempt>, AnalyticRecoveryError> {
     let policy = JointFitOptions {
         maximum_adjustment: options.max_reconstruction_adjustment,
-        declared_uncertainty: options.source_position_uncertainty,
+        declared_uncertainty: options.evidence.source_position_uncertainty,
         angular_resolution: options.axis_relative_resolution,
     };
     let (candidate, frozen) = match fit_ownership_junctions(

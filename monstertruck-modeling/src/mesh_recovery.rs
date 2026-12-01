@@ -118,7 +118,7 @@ pub use evidence::{
     SeparatedSourceVertex, SharedAnalyticTrim, SharedTrimGeometry, SharedTrimGraph,
     SharedTrimOptions, SharedTrimPiece, SharedTrimSegmentation, SourceCircleObservation,
     SourceForcedPair, SourceMultiplicityMethod, SourceMultiplicityPair,
-    SourceMultiplicityResolution, SourceProvenance, SourceSamplingViolation, SourceSectorPair, SourceTransverseCrossing,
+    SourceMultiplicityResolution, SourcePlanarCollapse, SourceProvenance, SourceSamplingViolation, SourceSectorPair, SourceTransverseCrossing,
     SpatialTrackEvidence, SpatialTrackJoinEvidence, StationLinearCandidate,
     StationMeridianCandidate, StationMeridianDiscovery, SupportBoundaryTopology, SupportInterface,
     SupportNormalRotationEvidence, SurfaceCarrier, SurfaceCurveAgreement, SurfaceRegionBudget,
