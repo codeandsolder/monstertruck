@@ -699,21 +699,24 @@ struct StripRows {
     profiles: [BSplineSupport; 2],
     swapped: bool,
     native: bool,
+    carrier_fit_mm: f64,
 }
 
 impl StripRows {
-    const fn native(profiles: [BSplineSupport; 2]) -> Self {
+    fn native(candidate: native::NativeStripCandidate) -> Self {
         Self {
-            profiles,
+            profiles: candidate.profiles,
             swapped: false,
             native: true,
+            carrier_fit_mm: candidate.carrier_fit_mm,
         }
     }
 
     fn extraction_fit(&self) -> Option<f64> {
         Some(
             certified_bspline_extraction_error_mm(&self.profiles[0])?
-                .max(certified_bspline_extraction_error_mm(&self.profiles[1])?),
+                .max(certified_bspline_extraction_error_mm(&self.profiles[1])?)
+                + self.carrier_fit_mm,
         )
     }
 
@@ -741,6 +744,7 @@ fn face_strip_candidates(
             profiles,
             swapped,
             native: false,
+            carrier_fit_mm: 0.,
         }]);
     }
     let brep::SurfaceSupport::LinearExtrusion(surface) = brep::surface_support(
@@ -1297,6 +1301,40 @@ mod tests {
         high.control_points_mm[1][2] -= 10.;
         let crossing = strip_loop(&low, high)?;
         assert!(native_certificate(&native, &[crossing], false, &mut cells).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn native_sweep_is_restricted_to_interior_generators() -> Result<()> {
+        let generating = BSplineSupport {
+            degree: 2,
+            control_points_mm: vec![[0., 0., -2.], [1., 1., 7.], [2., 0., -4.]],
+            knots: vec![0., 0., 0., 1., 1., 1.],
+            weights: None,
+        };
+        // Exact quadratic restriction on t in [1/4,3/4].
+        let low = BSplineSupport {
+            control_points_mm: vec![[0.5, 0.375, 0.], [1., 0.625, 0.], [1.5, 0.375, 0.]],
+            ..generating.clone()
+        };
+        let mut high = low.clone();
+        for point in &mut high.control_points_mm {
+            point[2] = 0.1;
+        }
+        let boundary = strip_loop(&low, high.clone())?;
+        let native = brep::LinearExtrusionSupport {
+            profile: CurveSupport::BSpline(generating),
+            vector_mm: [0., 0., 97.],
+            swept_curve_id: 1,
+        };
+        let mut cells = BoundaryProofContext::new(0.01, StepModelSpace::AUTHORED);
+        let expected = canonical_strip(&[low, high], false, true, &mut cells)
+            .context("expected restricted strip")?;
+        assert_eq!(
+            native_certificate(&native, std::slice::from_ref(&boundary), true, &mut cells),
+            Some(expected)
+        );
+        assert!(native_certificate(&native, &[boundary], false, &mut cells).is_none());
         Ok(())
     }
 

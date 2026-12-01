@@ -393,6 +393,11 @@ pub(super) fn certified_ordered_span_loci(
     child_error: f64,
     tolerance: f64,
 ) -> Option<f64> {
+    // The overlap error includes at least sixteen times the fixed input
+    // extraction margins. Subdivision cannot make that term smaller.
+    if !tolerance.is_finite() || 16. * (parent_error + child_error) >= tolerance {
+        return None;
+    }
     let make_spans = |pieces: &[Vec<monstertruck_geometry::prelude::Vector4>], extraction| {
         let spans = pieces
             .iter()
