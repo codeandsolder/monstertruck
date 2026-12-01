@@ -76,34 +76,17 @@ pub fn write_param(param: &Parameter, out: &mut String) {
     }
 }
 
-/// Append a Part 21 string literal with Unicode escapes.
+/// Reserialize a parsed string body. The parser unescapes doubled
+/// apostrophes but retains Part 21 control directives and reverse solidi.
+/// Preserve those directives verbatim instead of encoding their syntax.
 fn write_step_string(s: &str, out: &mut String) {
     out.push('\'');
-
-    let flush_non_ascii = |buf: &mut String, out: &mut String| {
-        if buf.is_empty() {
-            return;
-        }
-        out.push_str("\\X2\\");
-        for unit in buf.encode_utf16() {
-            let _ = write!(out, "{unit:04X}");
-        }
-        out.push_str("\\X0\\");
-        buf.clear();
-    };
-
-    let mut non_ascii = String::new();
-    for ch in s.chars() {
-        if (ch.is_ascii_graphic() || ch == ' ') && !matches!(ch, '\'' | '\\') {
-            flush_non_ascii(&mut non_ascii, out);
-            out.push(ch);
-        } else {
-            // Encode literal apostrophes, backslashes and control characters
-            // too, rather than treating them as Part 21 syntax.
-            non_ascii.push(ch);
+    for segment in s.split_inclusive('\'') {
+        out.push_str(segment);
+        if segment.ends_with('\'') {
+            out.push('\'');
         }
     }
-    flush_non_ascii(&mut non_ascii, out);
     out.push('\'');
 }
 
@@ -134,16 +117,18 @@ mod tests {
         write_entity(&authored, &mut text);
         assert!(text.contains("#9007199254740993"));
         assert_eq!(text.parse::<EntityInstance>()?, authored);
-        let text_record = EntityInstance::Simple {
-            id: 5,
-            record: Record {
-                name: "LABEL".into(),
-                parameter: Parameter::List(vec![Parameter::String("quote ' slash \\ Ł".into())]),
-            },
-        };
-        let mut text = String::new();
-        write_entity(&text_record, &mut text);
-        assert_eq!(text.parse::<EntityInstance>()?, text_record);
+        for source in [
+            "#5=LABEL('quote '' slash \\ Ł');",
+            r"#5=LABEL('\X2\0141\X0\ \X4\0001F600\X0\ \\');",
+            "#5=LABEL('');",
+            "#5=LABEL();",
+        ] {
+            let text_record: EntityInstance = source.parse()?;
+            let mut text = String::new();
+            write_entity(&text_record, &mut text);
+            assert_eq!(text, source);
+            assert_eq!(text.parse::<EntityInstance>()?, text_record);
+        }
         Ok(())
     }
 }
