@@ -127,13 +127,36 @@ impl IntersectionChart {
         curve: &NurbsCurve<Vector4>,
         tolerance_mm: f64,
     ) -> Option<BoundedEdge> {
-        let bound = BoundedSourceIntersection::from_spline(
-            self.primary.carrier,
-            self.secondary.carrier,
-            curve,
-            tolerance_mm,
-            tolerance_mm / 64.0,
-        )?;
+        // Most exact intersections need only the coarse radial bracket.
+        // Refine that numerical bracket when a near-limit source may still
+        // fit. This does not change the physical tolerance or branch.
+        let mut gap = tolerance_mm / 64.;
+        for _ in 0..3 {
+            let bound = BoundedSourceIntersection::from_spline(
+                self.primary.carrier,
+                self.secondary.carrier,
+                curve,
+                tolerance_mm,
+                gap,
+            )?;
+            if bound.separation_lower > tolerance_mm {
+                return None;
+            }
+            if let Some(certified) = self.certify_registered(edge, curve, bound, tolerance_mm) {
+                return Some(certified);
+            }
+            gap /= 8.;
+        }
+        None
+    }
+
+    fn certify_registered(
+        &self,
+        edge: &EdgeGeometry,
+        curve: &NurbsCurve<Vector4>,
+        bound: BoundedSourceIntersection,
+        tolerance_mm: f64,
+    ) -> Option<BoundedEdge> {
         // The bidirectional separation includes the amplification of both
         // carrier deviations by the transverse intersection conditioning.
         // Independent incidence within tolerance_mm alone is not enough near tangency.
@@ -334,6 +357,71 @@ mod tests {
             bail!("analytical crossing-cylinder locus was not certified");
         };
         Ok((branch, arc))
+    }
+
+    #[test]
+    fn manufacturer_intersection_edges_fit_original_physical_precision() -> Result<()> {
+        use crate::boundary_proof::oriented_support_key;
+        use crate::brep;
+        use monstertruck_io::step::load::{ParsedStepSource, units::SourceLengthUnits};
+
+        let input =
+            include_bytes!("../../../validation/fixtures/native_split_ring_hollow_cylinder.step");
+        let exchange = ParsedStepSource::parse(input)?.exchange;
+        let entities = &exchange.data.first().context("DATA section")?.entities;
+        let index = crate::step_graph::build_index(entities);
+        let units = SourceLengthUnits::new(entities, &index);
+        let space = units.model_space(7849)?;
+        let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, 7849);
+        let faces =
+            brep::strict_closed_shell_faces(7849, entities, &index).map_err(anyhow::Error::msg)?;
+        let mut cells = BoundaryProofContext::new(tolerance, space);
+        let mut shared = std::collections::BTreeMap::new();
+        for face_id in faces {
+            let loops = brep::face_loops(face_id, entities, &index, space).context("face trim")?;
+            for edge in loops.into_iter().flat_map(|boundary| boundary.edges) {
+                if ![4055, 5470].contains(&edge.edge_id) {
+                    continue;
+                }
+                let support = oriented_support_key(face_id, entities, &index, &mut cells)
+                    .context("incident cylinder")?;
+                let entries: &mut Vec<_> = shared.entry(edge.edge_id).or_default();
+                entries.push((edge, support_locus_key(&support)));
+            }
+        }
+        assert_eq!(shared.len(), 2);
+        for (id, uses) in shared {
+            let [(source, a), (_, b)] = uses.as_slice() else {
+                bail!("edge #{id} needs two incident carriers");
+            };
+            let edge = EdgeGeometry {
+                start: point_key(source.start_mm).context("start key")?,
+                end: point_key(source.end_mm).context("end key")?,
+                start_vertex: source.start_vertex,
+                end_vertex: source.end_vertex,
+                parameter_forward: source.parameter_forward,
+                curve_id: source.curve_id,
+                support: source.support.clone(),
+            };
+            let CurveSupport::BSpline(spline) = &source.support else {
+                bail!("edge #{id} source spline");
+            };
+            let curve = spline.rational_curve().context("positive rational curve")?;
+            let mut loci = [a.clone(), b.clone()];
+            loci.sort_unstable();
+            let Some(BoundedEdge::CylinderIntersection(_, arc)) =
+                certify_crossing_cylinders(&edge, &curve, &loci, tolerance)
+            else {
+                bail!("manufacturer edge #{id} lacks whole-locus intersection proof");
+            };
+            assert!(arc.fit_mm <= tolerance);
+            eprintln!(
+                "manufacturer cylinder intersection #{id}: certified fit {:.9} mm",
+                arc.fit_mm
+            );
+            assert!(certify_crossing_cylinders(&edge, &curve, &loci, tolerance * 0.9).is_none());
+        }
+        Ok(())
     }
 
     #[test]
