@@ -54,6 +54,7 @@ pub use region_boundary::{
     RegionTrimBoundary, RegionTrimLoops, SharedAnalyticTrim, SharedTrimGeometry, SharedTrimGraph,
     SharedTrimOptions, SharedTrimPiece, SharedTrimSegmentation, SurfaceCarrier,
     SurfaceCurveAgreement, SurfaceRegionBudget, SurfaceRegionPartition, SurfaceRegionProposal,
+    lift_source_chord,
 };
 pub(in crate::mesh_recovery) use region_boundary::{
     FrozenSourceFit, JointFitCandidate, JointFitContext, JointFitOptions, OwnershipGrowthOptions,

@@ -12,7 +12,7 @@ mod circular_growth;
 mod conic;
 mod contacts;
 mod containment;
-pub use chord_lift::LiftedSourceChord;
+pub use chord_lift::{LiftedSourceChord, lift_source_chord};
 pub use conic::ContactConicEvidence;
 mod curve_evidence;
 mod joint_fit;

@@ -414,99 +414,97 @@ impl ToroidalChord {
     }
 }
 
-impl SurfaceCarrier {
-    fn chord_controls(self, source: [Point3; 2]) -> Option<Vec<Vector4>> {
-        match self {
-            Self::Plane { origin, normal } => plane(origin, normal, source),
-            Self::LinearRevolution {
-                origin,
-                axis,
-                radius_at_origin,
-                slope,
-            } => linear(origin, axis, radius_at_origin, slope, source),
-            Self::CircularRevolution {
-                axial_center,
-                radial_center: 0.0,
-                profile_radius,
-                ..
-            } => sphere(axial_center, profile_radius, source),
-            Self::CircularRevolution {
-                axial_center,
-                axis,
-                radial_center,
-                profile_radius,
-            } => torus(axial_center, axis, radial_center, profile_radius, source),
-        }
+fn chord_controls(carrier: SurfaceCarrier, source: [Point3; 2]) -> Option<Vec<Vector4>> {
+    match carrier {
+        Self::Plane { origin, normal } => plane(origin, normal, source),
+        Self::LinearRevolution {
+            origin,
+            axis,
+            radius_at_origin,
+            slope,
+        } => linear(origin, axis, radius_at_origin, slope, source),
+        Self::CircularRevolution {
+            axial_center,
+            radial_center: 0.0,
+            profile_radius,
+            ..
+        } => sphere(axial_center, profile_radius, source),
+        Self::CircularRevolution {
+            axial_center,
+            axis,
+            radial_center,
+            profile_radius,
+        } => torus(axial_center, axis, radial_center, profile_radius, source),
     }
+}
 
-    /// Lift one finite source segment onto this carrier using exact
-    /// rational chart paths. The source endpoints are projected first;
-    /// each must respect the vertex budget independently of the continuous
-    /// chord-deviation budget. Antipodal and singular chart branches that
-    /// the two samples cannot resolve are rejected. A regular toroidal
-    /// path may use multiple quartic spans with certified source deviation.
-    ///
-    /// This is explicit approximation evidence, not a claim that the
-    /// original CAD edge was the returned path.
-    #[must_use = "the returned curve and bound certify the chord lift"]
-    pub fn lift_source_chord(
-        self,
-        source: [Point3; 2],
-        budget: SurfaceRegionBudget,
-    ) -> Option<LiftedSourceChord> {
-        self.lift_source_chord_from_junctions(source, source, budget, budget.vertex)
+/// Lift one finite source segment onto this carrier using exact
+/// rational chart paths. The source endpoints are projected first;
+/// each must respect the vertex budget independently of the continuous
+/// chord-deviation budget. Antipodal and singular chart branches that
+/// the two samples cannot resolve are rejected. A regular toroidal
+/// path may use multiple quartic spans with certified source deviation.
+///
+/// This is explicit approximation evidence, not a claim that the
+/// original CAD edge was the returned path.
+#[must_use = "the returned curve and bound certify the chord lift"]
+pub fn lift_source_chord(
+    carrier: SurfaceCarrier,
+    source: [Point3; 2],
+    budget: SurfaceRegionBudget,
+) -> Option<LiftedSourceChord> {
+    lift_source_chord_from_junctions(carrier, source, source, budget, budget.vertex)
+}
+
+pub(super) fn lift_source_chord_from_junctions(
+    carrier: SurfaceCarrier,
+    source: [Point3; 2],
+    junctions: [Point3; 2],
+    budget: SurfaceRegionBudget,
+    junction_tolerance: f64,
+) -> Option<LiftedSourceChord> {
+    if !source.into_iter().chain(junctions).all(finite)
+        || !budget.vertex.is_finite()
+        || budget.vertex < 0.0
+        || !budget.chord.is_finite()
+        || budget.chord <= 0.0
+        || !junction_tolerance.is_finite()
+        || junction_tolerance < 0.0
+        || (source[1] - source[0]).magnitude() <= 0.0
+    {
+        return None;
     }
-
-    pub(super) fn lift_source_chord_from_junctions(
-        self,
-        source: [Point3; 2],
-        junctions: [Point3; 2],
-        budget: SurfaceRegionBudget,
-        junction_tolerance: f64,
-    ) -> Option<LiftedSourceChord> {
-        if !source.into_iter().chain(junctions).all(finite)
-            || !budget.vertex.is_finite()
-            || budget.vertex < 0.0
-            || !budget.chord.is_finite()
-            || budget.chord <= 0.0
-            || !junction_tolerance.is_finite()
-            || junction_tolerance < 0.0
-            || (source[1] - source[0]).magnitude() <= 0.0
-        {
-            return None;
-        }
-        let controls = self.chord_controls(junctions)?;
-        let endpoints = [cartesian(*controls.first()?), cartesian(*controls.last()?)];
-        let vertex_displacement = (endpoints[0] - source[0])
-            .magnitude()
-            .max((endpoints[1] - source[1]).magnitude());
-        if !vertex_displacement.is_finite()
-            || vertex_displacement > budget.vertex
-            || endpoints
-                .iter()
-                .zip(junctions)
-                .any(|(&p, q)| (p - q).magnitude() > junction_tolerance)
-            || (endpoints[1] - endpoints[0]).magnitude() <= 0.0
-        {
-            return None;
-        }
-        let mut curve = bezier(controls)?;
-        let mut chord_deviation_upper_bound =
+    let controls = chord_controls(carrier, junctions)?;
+    let endpoints = [cartesian(*controls.first()?), cartesian(*controls.last()?)];
+    let vertex_displacement = (endpoints[0] - source[0])
+        .magnitude()
+        .max((endpoints[1] - source[1]).magnitude());
+    if !vertex_displacement.is_finite()
+        || vertex_displacement > budget.vertex
+        || endpoints
+            .iter()
+            .zip(junctions)
+            .any(|(&p, q)| (p - q).magnitude() > junction_tolerance)
+        || (endpoints[1] - endpoints[0]).magnitude() <= 0.0
+    {
+        return None;
+    }
+    let mut curve = bezier(controls)?;
+    let mut chord_deviation_upper_bound =
+        bound_nurbs_segment_locus(&curve, source[0], source[1], budget.chord)?;
+    if chord_deviation_upper_bound > budget.chord {
+        curve = ToroidalChord::new(carrier, junctions, budget.chord)?.curve(source, junctions)?;
+        // Certify the assembled rational spline, not merely its
+        // individual pieces, against the entire original segment.
+        chord_deviation_upper_bound =
             bound_nurbs_segment_locus(&curve, source[0], source[1], budget.chord)?;
-        if chord_deviation_upper_bound > budget.chord {
-            curve = ToroidalChord::new(self, junctions, budget.chord)?.curve(source, junctions)?;
-            // Certify the assembled rational spline, not merely its
-            // individual pieces, against the entire original segment.
-            chord_deviation_upper_bound =
-                bound_nurbs_segment_locus(&curve, source[0], source[1], budget.chord)?;
-        }
-        (chord_deviation_upper_bound <= budget.chord).then_some(LiftedSourceChord {
-            curve,
-            endpoints,
-            vertex_displacement,
-            chord_deviation_upper_bound,
-        })
     }
+    (chord_deviation_upper_bound <= budget.chord).then_some(LiftedSourceChord {
+        curve,
+        endpoints,
+        vertex_displacement,
+        chord_deviation_upper_bound,
+    })
 }
 
 #[cfg(test)]
@@ -515,15 +513,15 @@ mod tests {
     use crate::ParametricCurve;
 
     fn check(carrier: SurfaceCarrier, source: [Point3; 2], max_degree: usize) {
-        let result = carrier
-            .lift_source_chord(
-                source,
-                SurfaceRegionBudget {
-                    vertex: 0.001,
-                    chord: 0.5,
-                },
-            )
-            .expect("regular lifted chord");
+        let result = lift_source_chord(
+            carrier,
+            source,
+            SurfaceRegionBudget {
+                vertex: 0.001,
+                chord: 0.5,
+            },
+        )
+        .expect("regular lifted chord");
         assert!(result.curve.non_rationalized().degree() <= max_degree);
         assert!(result.vertex_displacement <= 0.001);
         for i in 0..=100 {
@@ -631,7 +629,7 @@ mod tests {
                 > budget.chord
         );
         for source in [source, [source[1], source[0]]] {
-            let lifted = carrier.lift_source_chord(source, budget).unwrap();
+            let lifted = lift_source_chord(carrier, source, budget).unwrap();
             assert!(lifted.curve.control_points().len() > 5);
             assert!(lifted.chord_deviation_upper_bound <= budget.chord);
             assert!(lifted.vertex_displacement <= budget.vertex);
@@ -641,15 +639,15 @@ mod tests {
             }
         }
         assert!(
-            carrier
-                .lift_source_chord(
-                    source,
-                    SurfaceRegionBudget {
-                        chord: 0.006,
-                        ..budget
-                    }
-                )
-                .is_none()
+            lift_source_chord(
+                carrier,
+                source,
+                SurfaceRegionBudget {
+                    chord: 0.006,
+                    ..budget
+                }
+            )
+            .is_none()
         );
     }
 
@@ -665,48 +663,48 @@ mod tests {
         let a = Point3::new(1.0, 0.0, 0.0);
         let b = Point3::new(0.0, 1.0, 0.0);
         assert!(
-            carrier
-                .lift_source_chord(
-                    [a, b],
-                    SurfaceRegionBudget {
-                        vertex: 1.0e-8,
-                        chord: 0.2
-                    }
-                )
-                .is_none()
+            lift_source_chord(
+                carrier,
+                [a, b],
+                SurfaceRegionBudget {
+                    vertex: 1.0e-8,
+                    chord: 0.2
+                }
+            )
+            .is_none()
         );
         assert!(
-            carrier
-                .lift_source_chord(
-                    [a, b],
-                    SurfaceRegionBudget {
-                        vertex: 1.0e-8,
-                        chord: 0.3
-                    }
-                )
-                .is_some()
+            lift_source_chord(
+                carrier,
+                [a, b],
+                SurfaceRegionBudget {
+                    vertex: 1.0e-8,
+                    chord: 0.3
+                }
+            )
+            .is_some()
         );
         assert!(
-            carrier
-                .lift_source_chord(
-                    [a, Point3::new(-1.0, 0.0, 0.0)],
-                    SurfaceRegionBudget {
-                        vertex: 1.0e-8,
-                        chord: 2.0
-                    }
-                )
-                .is_none()
+            lift_source_chord(
+                carrier,
+                [a, Point3::new(-1.0, 0.0, 0.0)],
+                SurfaceRegionBudget {
+                    vertex: 1.0e-8,
+                    chord: 2.0
+                }
+            )
+            .is_none()
         );
         assert!(
-            carrier
-                .lift_source_chord(
-                    [a, Point3::new(0.0, 1.1, 0.0)],
-                    SurfaceRegionBudget {
-                        vertex: 0.01,
-                        chord: 1.0
-                    }
-                )
-                .is_none()
+            lift_source_chord(
+                carrier,
+                [a, Point3::new(0.0, 1.1, 0.0)],
+                SurfaceRegionBudget {
+                    vertex: 0.01,
+                    chord: 1.0
+                }
+            )
+            .is_none()
         );
         // Both endpoints lie on the positive-radius sheet of a spindle,
         // but the shorter meridian arc through cos(v)=-1 crosses its axis.

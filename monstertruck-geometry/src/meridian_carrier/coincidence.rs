@@ -218,7 +218,7 @@ mod tests {
 
     #[test]
     fn cone_origin_translation_and_axis_reversal_preserve_identity()
-    -> Result<(), Box<dyn std::error::Error>> {
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let origin = Point3::new(100.0, -200.0, 50.0);
         let axis = Vector3::unit_z();
         let first = SurfaceCarrier::LinearRevolution {
@@ -242,7 +242,7 @@ mod tests {
 
     #[test]
     fn same_circle_does_not_make_different_cone_slopes_coincident()
-    -> Result<(), Box<dyn std::error::Error>> {
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let origin = Point3::new(0.0, 0.0, 0.0);
         let axis = Vector3::unit_z();
         let first = SurfaceCarrier::LinearRevolution {
@@ -272,7 +272,7 @@ mod tests {
 
     #[test]
     fn tilted_axis_comparison_bounds_both_residual_functions()
-    -> Result<(), Box<dyn std::error::Error>> {
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let origin = Point3::new(2.0, 3.0, 4.0);
         let other_origin = origin + Vector3::new(0.2, 0.3, -1.0);
         let first_axis = Vector3::unit_z();
