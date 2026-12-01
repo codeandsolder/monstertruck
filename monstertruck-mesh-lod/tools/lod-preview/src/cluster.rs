@@ -13,7 +13,7 @@ use monstertruck_mesh_lod::{
 use serde::{Deserialize, Serialize};
 
 /// Experimental clustered generation policy, using the KSP scenery defaults.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ClusterPolicy {
     /// Maximum triangles in each raster cluster.
     pub max_triangles: usize,
@@ -52,7 +52,7 @@ impl ClusterPolicy {
 }
 
 #[derive(Clone, Copy, Serialize)]
-pub(super) struct ClusterInfo {
+pub struct ClusterInfo {
     pub groups: usize,
     pub clusters: usize,
     pub levels: i32,
@@ -61,7 +61,7 @@ pub(super) struct ClusterInfo {
     pub snapped_vertices: usize,
     pub snap_error_m: f32,
 }
-pub(super) struct ClusterMesh {
+pub struct ClusterMesh {
     groups: Vec<FlatDagGroup>,
     clusters: Vec<FlatDagCluster>,
     indices: Vec<u32>,
