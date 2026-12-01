@@ -7,7 +7,7 @@ use monstertruck_mesh_lod::{
 };
 use monstertruck_meshing::analyzers::TriangleSurfaceIndex;
 use serde::{Deserialize, Serialize};
-use std::num::NonZeroU32;
+use std::{cell::OnceCell, num::NonZeroU32};
 use web_time::Instant;
 
 #[cfg(target_arch = "wasm32")]
@@ -205,6 +205,14 @@ struct Frame {
 }
 
 impl Frame {
+    fn centered(self, point: Point3) -> Point3 {
+        Point3::new(
+            point.x - self.center_m[0],
+            point.y - self.center_m[1],
+            point.z - self.center_m[2],
+        )
+    }
+
     fn new(asset: &Asset, placements: &[Placement]) -> Result<Self> {
         let mut min = [f64::INFINITY; 3];
         let mut max = [f64::NEG_INFINITY; 3];
@@ -288,6 +296,7 @@ pub struct LodSession {
     placements: Vec<Placement>,
     frame: Frame,
     baked: Vec<Baked>,
+    source_surface: OnceCell<Option<TriangleSurfaceIndex>>,
     planar: bool,
     bake_ms: f64,
 }
@@ -371,6 +380,7 @@ impl LodSession {
             placements,
             frame,
             baked: Vec::new(),
+            source_surface: OnceCell::new(),
             planar: false,
             bake_ms: 0.0,
         })
@@ -482,13 +492,13 @@ impl LodSession {
         if panel != 0
             && let Some(samples) = samples
         {
-            let source = self.geometry(0, cut, true)?;
+            let source = self.source_surface.get_or_init(|| self.source_index());
             if let (Some(a), Some(b)) = (
-                TriangleSurfaceIndex::new(source.measurement),
+                source.as_ref(),
                 TriangleSurfaceIndex::new(std::mem::take(&mut stage.measurement)),
             ) && let (Some(ab), Some(ba)) = (
                 a.sampled_distance_to(&b, samples),
-                b.sampled_distance_to(&a, samples),
+                b.sampled_distance_to(a, samples),
             ) {
                 stage.info.sampled_rms_m = Some(ab.rms.hypot(ba.rms) / 2.0_f64.sqrt());
                 stage.info.sampled_max_m = Some(ab.maximum.max(ba.maximum));
@@ -496,6 +506,20 @@ impl LodSession {
         }
         stage.info.elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
         Ok(stage)
+    }
+
+    fn source_index(&self) -> Option<TriangleSurfaceIndex> {
+        TriangleSurfaceIndex::new(self.asset.instances.iter().zip(&self.placements).flat_map(
+            |(instance, placement)| {
+                let mesh = &self.asset.meshes[instance.mesh];
+                mesh.indices.as_chunks::<3>().0.iter().map(|triangle| {
+                    triangle.map(|index| {
+                        self.frame
+                            .centered(placement.point(&mesh.vertices[index as usize]))
+                    })
+                })
+            },
+        ))
     }
 
     fn geometry(&self, panel: u32, cut: Cut, measure: bool) -> Result<LodStage> {
@@ -532,6 +556,7 @@ impl LodSession {
             let scale = placement.scale * pixel_scale;
             ensure!(scale.is_finite(), "projected instance scale overflow");
             let (tier, indices, error) = select(&mesh.indices, levels, scale, cut);
+            ensure!(error.is_finite(), "projected error overflow");
             let id = u32::try_from(i + 1)?;
             stage.info.selected.push(SelectedTier {
                 id,
@@ -557,8 +582,9 @@ fn select<'a>(
 ) -> (usize, &'a [u32], f64) {
     if let Some(ordinal) = cut.ordinal {
         let tier = ordinal.min(levels.len());
-        return levels
-            .get(tier.wrapping_sub(1))
+        return tier
+            .checked_sub(1)
+            .and_then(|index| levels.get(index))
             .map_or((0, source, 0.0), |level| {
                 (
                     tier,
@@ -600,13 +626,8 @@ impl LodStage {
             return;
         }
         if measure {
-            self.measurement.push(points.map(|p| {
-                Point3::new(
-                    p.x - frame.center_m[0],
-                    p.y - frame.center_m[1],
-                    p.z - frame.center_m[2],
-                )
-            }));
+            self.measurement
+                .push(points.map(|point| frame.centered(point)));
         }
         for (index, p) in indices.into_iter().zip(points) {
             let v = &mesh.vertices[index as usize];

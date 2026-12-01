@@ -5,6 +5,8 @@ on:
     branches: [master]
     paths:
       - 'step-redox/tools/recovery-preview/**'
+      - 'monstertruck-mesh-lod/**'
+      - 'monstertruck-planar/**'
       - '.github/workflows/recovery-preview-pages.yml'
   workflow_dispatch:
     inputs:
@@ -109,9 +111,6 @@ jobs:
       - name: Validate built website in Chromium
         run: |
           node step-redox/tools/recovery-preview/test-browser.mjs target/recovery-preview-deps/yarugc target/recovery-preview-site "$(command -v google-chrome)"
-      - name: Record source revisions
-        run: |
-          printf '{"monstertruck":"%s","yarugc":"%s"}\n' "$(git rev-parse HEAD)" "$(git -C target/recovery-preview-deps/yarugc rev-parse HEAD)" > target/recovery-preview-site/build.json
       - name: Finalize mandatory sccache
         if: always()
         uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@e1bd1451f64d5e6d4c0ee555b3e8ffd67391eb85 # main

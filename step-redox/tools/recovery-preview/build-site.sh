@@ -5,6 +5,23 @@ tool="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 monstertruck="$(git -C "$tool" rev-parse --show-toplevel)"
 yarugc="$(realpath "${1:?Usage: build-site.sh /path/to/yarugc [output-directory] [wasm-bindgen-cli]}")"
 out="$(realpath -m "${2:-$monstertruck/target/recovery-preview-site}")"
+# Never overlay stale JS/WASM or examples from a previous build.
+if [[ -e "$out" ]]; then
+    if [[ ! -d "$out" || -n "$(find "$out" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+        echo "Output must be absent or empty: $out" >&2
+        exit 1
+    fi
+fi
+source_revision() {
+    local repository="$1"
+    if ! git -C "$repository" diff --quiet HEAD --; then
+        echo "Commit tracked source changes before building: $repository" >&2
+        return 1
+    fi
+    git -C "$repository" rev-parse HEAD
+}
+monstertruck_revision="$(source_revision "$monstertruck")"
+yarugc_revision="$(source_revision "$yarugc")"
 bindgen_version="$(sed -n '/^name = "wasm-bindgen"$/ {n;s/version = "\(.*\)"/\1/p;}' "$monstertruck/Cargo.lock")"
 yarugc_bindgen="$(sed -n '/^name = "wasm-bindgen"$/ {n;s/version = "\(.*\)"/\1/p;}' "$yarugc/Cargo.lock")"
 if [[ "$bindgen_version" != "$yarugc_bindgen" ]]; then
@@ -25,6 +42,10 @@ fi
     cd "$yarugc"
     cargo build --locked -p yarugc-inspection-web --lib --release --target wasm32-unknown-unknown
 )
+[[ "$(source_revision "$monstertruck")" == "$monstertruck_revision" && "$(source_revision "$yarugc")" == "$yarugc_revision" ]] || {
+    echo "Source revisions changed during build" >&2
+    exit 1
+}
 # Stage a complete static site so failed builds cannot replace an existing site.
 mkdir -p "$(dirname "$out")"
 staging="$(mktemp -d "$(dirname "$out")/.recovery-preview.XXXXXX")"
@@ -35,6 +56,9 @@ node "$tool/copy-examples.mjs" "$monstertruck/step-redox/validation/fixtures" "$
 "$bindgen" --target web --no-typescript --out-dir "$staging/pkg/recovery" "$monstertruck/target/wasm32-unknown-unknown/release/monstertruck_recovery_preview.wasm"
 "$bindgen" --target web --no-typescript --out-dir "$staging/pkg/lod" "$monstertruck/target/wasm32-unknown-unknown/release/monstertruck_lod_preview.wasm"
 "$bindgen" --target web --no-typescript --out-dir "$staging/pkg/viewport" "$yarugc/target/wasm32-unknown-unknown/release/yarugc_inspection_web.wasm"
-mkdir -p "$out"
-cp -R "$staging/." "$out/"
+printf '{"monstertruck":"%s","yarugc":"%s"}\n' "$monstertruck_revision" "$yarugc_revision" > "$staging/build.json"
+cp "$monstertruck/LICENSE" "$staging/LICENSE-Monstertruck"
+cp "$yarugc/LICENSE" "$staging/LICENSE-Yarugc"
+if [[ -d "$out" ]]; then rmdir "$out"; fi
+mv -T -- "$staging" "$out"
 printf 'Static site: %s\n' "$out"

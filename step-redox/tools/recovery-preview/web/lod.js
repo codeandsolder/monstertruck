@@ -6,7 +6,7 @@ const fmt=new Intl.NumberFormat(undefined,{maximumFractionDigits:2});
 const n=v=>v==null?"—":fmt.format(v);
 const precise=v=>v==null?"—":Number(v).toPrecision(4);
 const el=(tag,cls,value)=>{const item=document.createElement(tag);if(cls)item.className=cls;if(value!=null)item.textContent=value;return item;};
-let worker=null,request=0,file=null,summary=null,busy=false,selected=0,stages=[null,null,null],settings=null,rerun=false;
+let worker=null,request=0,file=null,summary=null,busy=false,selected=0,stages=[null,null,null],settings=null,rerun=false,completed=false,renderErrors=[null,null,null];
 const activity=value=>{$("activity").textContent=value;};
 const gpuError=error=>{$("viewportError").hidden=false;$("viewportError").textContent="WebGPU: "+String(error);};
 const view=inspectionView({
@@ -17,11 +17,11 @@ const view=inspectionView({
 function state(panel,value,label){const node=$("status"+panel);node.dataset.state=value;node.textContent=label??value;}
 function controls(){
   $("run").disabled=busy||!file;$("cancel").disabled=!busy;
-  $("exportReport").disabled=busy||!summary||!stages.every(Boolean);
+  $("exportReport").disabled=busy||!completed||!summary||!stages.every(Boolean);
   for(const id of ["planar","mode","extent","budget","tier","measure"])$(id).disabled=busy;
 }
 function reset(){
-  summary=null;stages=[null,null,null];selected=0;settings=null;view.renderer?.clear();
+  summary=null;stages=[null,null,null];selected=0;settings=null;completed=false;renderErrors=[null,null,null];view.renderer?.clear();
   for(let i=0;i<3;i++){state(i,"idle","Idle");renderStats(i);}
   filterInstances();renderSelection();view.invalidate();
 }
@@ -62,7 +62,7 @@ function update(){
   if(!summary){void openFile(file,$("planar").checked);return;}
   const next=readSettings();if(!next)return;
   const bake=next.planar!==summary.planar;
-  settings=next;busy=true;controls();
+  settings=next;busy=true;completed=false;controls();
   worker.postMessage({type:bake?"bake":"cut",request:++request,...settings,panels:stages[0]?[1,2]:[0,1,2]});
 }
 function onWorker(data){
@@ -80,12 +80,12 @@ function onWorker(data){
     }
     case "working":state(data.panel,"working","Running");activity("Building comparison cut…");break;
     case "stage":
-      stages[data.panel]=data.info;
+      stages[data.panel]=data.info;renderErrors[data.panel]=null;
       try{view.renderer?.set_mesh(data.panel,data.vertices,data.groups,summary.instances.length);state(data.panel,"complete","Complete");}
-      catch(error){state(data.panel,"error","GPU error");gpuError(error);}
+      catch(error){renderErrors[data.panel]=String(error);state(data.panel,"error","GPU error");gpuError(error);}
       renderStats(data.panel);applySelection();view.invalidate();break;
     case "done":
-      busy=false;controls();activity("Comparison finished · Select a part to inspect every tier");
+      busy=false;completed=true;controls();activity("Comparison finished · Select a part to inspect every tier");
       if(rerun){rerun=false;update();}break;
     case "error":
       busy=false;controls();activity("Error: "+data.error);break;
@@ -108,7 +108,7 @@ const rows=new VirtualRows($("instances"),instance=>{
 });
 function filterInstances(){
   const query=$("search").value.trim().toLowerCase();
-  rows.setRows((summary?.instances??[]).filter(i=>[i.id,i.part+1,i.mesh,i.material].join(" ").toLowerCase().includes(query)));
+  rows.setRows((summary?.instances??[]).filter(i=>[i.id,i.part+1,i.mesh,i.material].join(" ").toLowerCase().includes(query)),true);
 }
 function selectInstance(id){selected=id;applySelection();}
 function applySelection(){
@@ -146,8 +146,8 @@ for(const id of ["sample","welcomeSample"]){$(id).disabled=false;$(id).onclick=s
 document.addEventListener("dragover",e=>{if(e.dataTransfer?.types.includes("Files"))e.preventDefault();});
 document.addEventListener("drop",e=>{e.preventDefault();const input=e.dataTransfer?.files[0];if(input)void openFile(input,false);});
 $("exportReport").onclick=()=>{
-  if(busy||!summary||!stages.every(Boolean))return;
-  const report={schema:"monstertruck-lod-report-v1",summary,settings,stages};
+  if(busy||!completed||!summary||!stages.every(Boolean))return;
+  const report={schema:"monstertruck-lod-report-v1",summary,settings,stages:stages.map((info,panel)=>({info,render_error:renderErrors[panel]}))};
   const link=el("a");const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)+"\n"],{type:"application/json"}));
   link.href=url;link.download="lod-comparison.json";document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 };
