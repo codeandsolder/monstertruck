@@ -516,7 +516,7 @@ mod tests {
     fn typed_cone_uses_context_even_for_small_degree_angles() -> Result<()> {
         use crate::step::load::Table;
         use monstertruck_geometry::prelude::ParametricSurface;
-        use step_p21::tables::PlaceHolder;
+        use step_p21::tables::IntoOwned;
         let exchange = parse_units(
             "#1=CARTESIAN_POINT('',(0.,0.,0.));
 \

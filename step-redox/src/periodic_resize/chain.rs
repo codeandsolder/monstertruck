@@ -10,7 +10,7 @@ use crate::instances::{StyleRef, collect_styles_by_target};
 use crate::math3::{add, scale};
 use crate::periodic_chains::PeriodicChainPattern;
 use crate::step_graph::{ReferenceGraph, build_index, entity_ref_value};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
