@@ -519,6 +519,22 @@ fn first_component_chart_ignores_disconnected_shells_without_iteration_cutoff() 
     }));
     let mesh = Tnurcc::new(points, faces)?;
     verify_topology(&mesh);
-    assert_eq!(mesh.to_tmesh(0)?.control_points().len(), 8);
+    let reference = make_cube()?.to_tmesh(0)?;
+    let chart = mesh.to_tmesh(0)?;
+    assert_eq!(
+        chart.control_points().len(),
+        reference.control_points().len()
+    );
+    for (point, expected) in chart
+        .control_points()
+        .iter()
+        .zip(reference.control_points())
+    {
+        assert_eq!(point.read().point(), expected.read().point());
+        assert_eq!(
+            point.read().knot_coordinates(),
+            expected.read().knot_coordinates()
+        );
+    }
     Ok(())
 }

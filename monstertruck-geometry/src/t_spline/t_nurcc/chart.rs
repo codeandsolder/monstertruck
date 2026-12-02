@@ -1,293 +1,223 @@
-//! Extract a first-component parametric chart. Each face is scheduled once;
-//! the first embedding of a shared vertex wins at unavoidable closed-mesh seams.
+//! Extract a rectangular parametric patch from a closed control mesh.
+//! Complete face strips extend the patch until topology, intervals, or
+//! previously included faces prevent further growth. A closed surface
+//! needs seams: the same source vertex may occur at distinct chart vertices.
 
-use super::super::{Arc, RwLock, TmeshControlPoint, TmeshDirection};
 use super::{
     ControlPoint, Error, Result, Tmesh,
     topology::{EdgeUse, Topology},
 };
-use monstertruck_core::tolerance::{Origin, Tolerance};
-use std::collections::VecDeque;
+use monstertruck_core::tolerance::Origin;
+use std::collections::{HashSet, VecDeque};
 
+const BOTTOM: usize = 0;
+const RIGHT: usize = 1;
+const TOP: usize = 2;
+const LEFT: usize = 3;
+
+const fn opposite(side: usize) -> usize { (side + 2) % 4 }
+
+fn same_interval(first: f64, second: f64) -> bool {
+    let scale = first.max(second);
+    scale == 0.0 || ((first - second) / scale).so_small()
+}
+
+#[derive(Clone, Copy)]
 struct Quad {
+    face: usize,
     edges: [EdgeUse; 4],
     vertices: [usize; 4],
     intervals: [f64; 4],
 }
 
 impl Quad {
-    fn new(topology: &Topology, face: usize) -> Result<Self> {
-        let edges: [EdgeUse; 4] = topology
-            .face(face)
-            .try_into()
-            .map_err(|_| Error::TmeshMalformedMesh)?;
-        Ok(Self {
+    fn new(topology: &Topology, face: usize, rotation: usize) -> Option<Self> {
+        let mut edges: [EdgeUse; 4] = topology.face(face).try_into().ok()?;
+        edges.rotate_left(rotation);
+        let intervals = edges.map(|usage| topology.edges[usage.index].segment.interval);
+        if !same_interval(intervals[BOTTOM], intervals[TOP])
+            || !same_interval(intervals[RIGHT], intervals[LEFT])
+        {
+            return None;
+        }
+        Some(Self {
+            face,
             vertices: edges.map(|usage| topology.endpoints(usage)[0]),
-            intervals: edges.map(|usage| topology.edges[usage.index].segment.interval),
+            intervals,
             edges,
         })
     }
 
-    fn known_edge(&self, coordinates: &[Option<[f64; 2]>]) -> Option<(usize, [f64; 2], [f64; 2])> {
-        let mut known = (0..4).filter_map(|side| {
-            let from = coordinates[self.vertices[side]]?;
-            let to = coordinates[self.vertices[(side + 1) % 4]]?;
-            Some((side, from, to))
-        });
-        let first = known.next()?;
-        // A collapsed edge does not determine a direction. Prefer a known
-        // nonzero edge, otherwise retain the orientation of the parent face.
-        if first.1 != first.2 {
-            Some(first)
-        } else {
-            known.find(|(_, from, to)| from != to).or(Some(first))
-        }
-    }
-
-    fn assign(&self, coordinates: &mut [Option<[f64; 2]>], hint: usize) -> Result<usize> {
-        let (side, from, to) = self
-            .known_edge(coordinates)
-            .ok_or(Error::TmeshMalformedMesh)?;
-        let delta = std::array::from_fn::<_, 2, _>(|axis| to[axis] - from[axis]);
-        let direction = if delta == [0.0; 2] {
-            (hint + side) % 4
-        } else if delta[0].abs() > delta[1].abs() {
-            if delta[0] > 0.0 { 0 } else { 2 }
-        } else if delta[1] > 0.0 {
-            1
-        } else {
-            3
-        };
-        let perpendicular =
-            [[1.0_f64, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]][(direction + 1) % 4];
-        let far = [
-            std::array::from_fn(|axis| {
-                perpendicular[axis].mul_add(self.intervals[(side + 1) % 4], to[axis])
-            }),
-            std::array::from_fn(|axis| {
-                perpendicular[axis].mul_add(self.intervals[(side + 3) % 4], from[axis])
-            }),
-        ];
-        for (offset, point) in far.into_iter().enumerate() {
-            if point.iter().any(|coordinate| !coordinate.is_finite()) {
-                return Err(Error::TmeshMalformedMesh);
-            }
-            coordinates[self.vertices[(side + offset + 2) % 4]].get_or_insert(point);
-        }
-        Ok((direction + 4 - side) % 4)
-    }
-}
-
-struct Unfold<'a> {
-    topology: &'a Topology,
-    coordinates: Vec<Option<[f64; 2]>>,
-    discovered: Vec<bool>,
-    queue: VecDeque<(usize, usize)>,
-}
-
-impl<'a> Unfold<'a> {
-    fn new(topology: &'a Topology) -> Self {
-        Self {
-            topology,
-            coordinates: vec![None; topology.vertices.len()],
-            discovered: vec![false; topology.face_count()],
-            queue: VecDeque::new(),
-        }
-    }
-
-    fn enqueue_neighbors(&mut self, quad: &Quad, rotation: usize) -> Result<()> {
-        for (side, usage) in quad.edges.iter().copied().enumerate() {
-            let neighbor = self.topology.adjacent_face(usage);
-            if self.discovered[neighbor] {
-                continue;
-            }
-            let neighbor_side = self
-                .topology
-                .face(neighbor)
-                .iter()
-                .position(|edge| edge.index == usage.index)
-                .ok_or(Error::TmeshMalformedMesh)?;
-            if self.topology.face(neighbor).len() != 4 {
-                return Err(Error::TmeshMalformedMesh);
-            }
-            let hint = (rotation + side + 6 - neighbor_side) % 4;
-            self.discovered[neighbor] = true;
-            self.queue.push_back((neighbor, hint));
-        }
-        Ok(())
-    }
-
-    fn unfold(mut self) -> Result<Chart> {
-        if self.topology.face_count() == 0 {
-            return Err(Error::TmeshMalformedMesh);
-        }
-        let seed = Quad::new(self.topology, 0)?;
-        let [width, height, _, _] = seed.intervals;
-        for (vertex, position) in seed.vertices.into_iter().zip([
-            [0.0, 0.0],
-            [width, 0.0],
-            [width, height],
-            [0.0, height],
-        ]) {
-            self.coordinates[vertex] = Some(position);
-        }
-        self.discovered[0] = true;
-        self.enqueue_neighbors(&seed, 0)?;
-        while let Some((face, hint)) = self.queue.pop_front() {
-            let quad = Quad::new(self.topology, face)?;
-            let rotation = quad.assign(&mut self.coordinates, hint)?;
-            self.enqueue_neighbors(&quad, rotation)?;
-        }
-        Chart::normalize(self.coordinates, [width, height])
-    }
-}
-
-struct Chart {
-    coordinates: Vec<Option<[f64; 2]>>,
-    ranges: [f64; 2],
-    seed_weights: [f64; 2],
-}
-
-impl Chart {
-    fn normalize(mut coordinates: Vec<Option<[f64; 2]>>, seed: [f64; 2]) -> Result<Self> {
-        let (minimum, maximum) = coordinates.iter().flatten().fold(
-            ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
-            |(minimum, maximum), position| {
-                (
-                    std::array::from_fn(|axis| minimum[axis].min(position[axis])),
-                    std::array::from_fn(|axis| maximum[axis].max(position[axis])),
-                )
-            },
-        );
-        let ranges = std::array::from_fn(|axis| maximum[axis] - minimum[axis]);
-        if ranges
+    fn neighbor(self, topology: &Topology, side: usize) -> Option<Self> {
+        let edge = self.edges[side];
+        let face = topology.adjacent_face(edge);
+        let index = topology
+            .face(face)
             .iter()
-            .any(|range| !range.is_finite() || *range < 0.0)
-        {
-            return Err(Error::TmeshMalformedMesh);
-        }
-        for position in coordinates.iter_mut().flatten() {
-            *position = std::array::from_fn(|axis| {
-                if ranges[axis] == 0.0 {
-                    0.5
-                } else {
-                    (position[axis] - minimum[axis]) / ranges[axis]
-                }
-            });
-        }
-        let seed_weights = std::array::from_fn(|axis| {
-            if ranges[axis] == 0.0 {
-                0.1
-            } else {
-                seed[axis] / ranges[axis]
-            }
-        });
+            .position(|usage| usage.index == edge.index)?;
+        let rotation = (index + 4 - opposite(side)) % 4;
+        Self::new(topology, face, rotation)
+    }
+
+    fn joins(self, other: Self, side: usize) -> bool {
+        self.edges[side].index == other.edges[opposite(side)].index
+            && self.edges[side].reversed != other.edges[opposite(side)].reversed
+    }
+}
+
+struct Patch<'a> {
+    topology: &'a Topology,
+    rows: VecDeque<VecDeque<Quad>>,
+    included: Vec<bool>,
+}
+
+impl<'a> Patch<'a> {
+    fn new(topology: &'a Topology) -> Result<Self> {
+        let seed = Quad::new(topology, 0, 0).ok_or(Error::TmeshMalformedMesh)?;
+        let mut included = vec![false; topology.face_count()];
+        included[seed.face] = true;
         Ok(Self {
-            coordinates,
-            ranges,
-            seed_weights,
+            topology,
+            rows: VecDeque::from([VecDeque::from([seed])]),
+            included,
         })
     }
 
-    fn connection(&self, endpoints: [usize; 2], interval: f64) -> Option<(TmeshDirection, f64)> {
-        let [from, to] = endpoints.map(|vertex| self.coordinates[vertex]);
-        let (from, to) = (from?, to?);
-        let delta = std::array::from_fn::<_, 2, _>(|axis| to[axis] - from[axis]);
-        let axis = usize::from(delta[1].abs() > delta[0].abs());
-        if delta[axis].so_small() || !delta[1 - axis].so_small() || self.ranges[axis] == 0.0 {
-            return None;
-        }
-        let weight = delta[axis].abs();
-        // A closed surface cannot always be unfolded without cutting edges.
-        // Do not turn a conflicting chart placement into a different knot length.
-        if !weight.near(&(interval / self.ranges[axis])) {
-            return None;
-        }
-        let direction = match (axis, delta[axis] > 0.0) {
-            (0, true) => TmeshDirection::Right,
-            (0, false) => TmeshDirection::Left,
-            (_, true) => TmeshDirection::Up,
-            (_, false) => TmeshDirection::Down,
+    fn strip(&self, side: usize) -> Option<Vec<Quad>> {
+        let horizontal = side == BOTTOM || side == TOP;
+        let border: Vec<_> = if horizontal {
+            let row = if side == BOTTOM {
+                self.rows.front()?
+            } else {
+                self.rows.back()?
+            };
+            row.iter().copied().collect()
+        } else {
+            self.rows
+                .iter()
+                .map(|row| {
+                    if side == LEFT {
+                        row.front().copied()
+                    } else {
+                        row.back().copied()
+                    }
+                })
+                .collect::<Option<_>>()?
         };
-        Some((direction, weight))
-    }
-}
-
-type ChartPoint<P> = Arc<RwLock<TmeshControlPoint<P>>>;
-
-fn link<P>(from: &ChartPoint<P>, to: &ChartPoint<P>, direction: TmeshDirection, weight: f64) {
-    let mut origin = from.write();
-    let mut destination = to.write();
-    let origin_slot = &mut origin.connections[direction as usize];
-    let destination_slot = &mut destination.connections[direction.flip() as usize];
-    // Chart seams can compete for a directional slot. Commit both ends or
-    // neither; a one-sided link is never a valid T-mesh connection.
-    if origin_slot
-        .as_ref()
-        .is_some_and(|connection| connection.0.is_none())
-        && destination_slot
-            .as_ref()
-            .is_some_and(|connection| connection.0.is_none())
-    {
-        *origin_slot = Some((Some(Arc::clone(to)), weight));
-        *destination_slot = Some((Some(Arc::clone(from)), weight));
-    }
-}
-
-fn boundary_weights<P>(points: &[ChartPoint<P>], seed: [f64; 2]) {
-    for point in points {
-        let mut point = point.write();
-        for direction in TmeshDirection::iter() {
-            let index = direction as usize;
-            if !point.connections[index]
-                .as_ref()
-                .is_some_and(|connection| connection.0.is_none() && connection.1 == 0.0)
+        let strip = border
+            .iter()
+            .map(|quad| quad.neighbor(self.topology, side))
+            .collect::<Option<Vec<_>>>()?;
+        let mut distinct = HashSet::with_capacity(strip.len());
+        let along = if horizontal { RIGHT } else { TOP };
+        let thickness = strip.first()?.intervals[along];
+        for quad in &strip {
+            if self.included[quad.face]
+                || !distinct.insert(quad.face)
+                || !same_interval(thickness, quad.intervals[along])
             {
-                continue;
+                return None;
             }
-            let weight = [
-                direction.flip(),
-                direction.clockwise(),
-                direction.anti_clockwise(),
-            ]
-            .into_iter()
-            .find_map(|other| {
-                point.connections[other as usize]
-                    .as_ref()
-                    .and_then(|connection| connection.0.is_some().then_some(connection.1))
-            })
-            .unwrap_or(seed[usize::from(!direction.horizontal())]);
-            point.connections[index] = Some((None, weight));
         }
+        if strip.windows(2).any(|pair| !pair[0].joins(pair[1], along)) {
+            return None;
+        }
+        Some(strip)
     }
+
+    fn extend(&mut self, side: usize) -> bool {
+        let Some(strip) = self.strip(side) else {
+            return false;
+        };
+        for quad in &strip {
+            self.included[quad.face] = true;
+        }
+        match side {
+            BOTTOM => self.rows.push_front(strip.into()),
+            TOP => self.rows.push_back(strip.into()),
+            LEFT => {
+                for (row, quad) in self.rows.iter_mut().zip(strip) {
+                    row.push_front(quad);
+                }
+            }
+            _ => {
+                for (row, quad) in self.rows.iter_mut().zip(strip) {
+                    row.push_back(quad);
+                }
+            }
+        }
+        true
+    }
+
+    fn grow(mut self) -> Self {
+        // Each successful strip adds at least one new face. An unsuccessful
+        // strip cannot become admissible by extending the other sides:
+        // its frontier is unchanged or a superset of the failed frontier.
+        let mut open = [true; 4];
+        while open.iter().any(|&value| value) {
+            for (side, available) in open.iter_mut().enumerate() {
+                if *available {
+                    *available = self.extend(side);
+                }
+            }
+        }
+        self
+    }
+
+    fn vertex(&self, column: usize, row: usize) -> usize {
+        let last_row = self.rows.len() - 1;
+        let last_column = self.rows[0].len() - 1;
+        let corner = match (column > last_column, row > last_row) {
+            (false, false) => 0,
+            (true, false) => 1,
+            (true, true) => 2,
+            (false, true) => 3,
+        };
+        self.rows[row.min(last_row)][column.min(last_column)].vertices[corner]
+    }
+
+    fn mesh<P: ControlPoint<f64>>(&self, points: &[P]) -> Result<Tmesh<P>> {
+        let horizontal = normalize_axis(self.rows[0].iter().map(|quad| quad.intervals[BOTTOM]))?;
+        let vertical = normalize_axis(self.rows.iter().map(|row| row[0].intervals[LEFT]))?;
+        let controls = (0..horizontal.len()).flat_map(|column| {
+            (0..vertical.len()).map(move |row| points[self.vertex(column, row)])
+        });
+        Tmesh::from_rectangular_grid(controls, &horizontal, &vertical)
+    }
+}
+
+/// Normalize cumulative knot positions without overflowing their sum.
+/// Reject positive intervals that cannot be represented in the unit chart.
+fn normalize_axis(intervals: impl Iterator<Item = f64> + Clone) -> Result<Vec<f64>> {
+    let scale = intervals.clone().fold(0.0, f64::max);
+    if scale == 0.0 {
+        return Err(Error::TmeshMalformedMesh);
+    }
+    let mut positions = vec![0.0];
+    let mut position = 0.0;
+    for interval in intervals.clone() {
+        let next = position + interval / scale;
+        if interval > 0.0 && next <= position {
+            return Err(Error::TmeshMalformedMesh);
+        }
+        positions.push(next);
+        position = next;
+    }
+    for value in &mut positions {
+        *value /= position;
+    }
+    if intervals
+        .zip(positions.windows(2))
+        .any(|(interval, pair)| interval > 0.0 && pair[1] <= pair[0])
+    {
+        return Err(Error::TmeshMalformedMesh);
+    }
+    Ok(positions)
 }
 
 pub(super) fn extract<P: ControlPoint<f64>>(points: &[P], topology: &Topology) -> Result<Tmesh<P>> {
-    let chart = Unfold::new(topology).unfold()?;
-    let indexed = points
-        .iter()
-        .zip(&chart.coordinates)
-        .map(|(&position, coordinates)| {
-            coordinates.map(|[s, t]| {
-                let mut point = TmeshControlPoint::new(position, 0.0);
-                point.knot_coordinates = (s, t);
-                Arc::new(RwLock::new(point))
-            })
-        })
-        .collect::<Vec<_>>();
-    for edge in &topology.edges {
-        let endpoints = edge.segment.endpoints;
-        let [from, to] = endpoints.map(|vertex| indexed[vertex].as_ref());
-        if let (Some(from), Some(to), Some((direction, weight))) =
-            (from, to, chart.connection(endpoints, edge.segment.interval))
-        {
-            link(from, to, direction, weight);
-        }
+    if topology.face_count() == 0 {
+        return Err(Error::TmeshMalformedMesh);
     }
-    let control_points = indexed.into_iter().flatten().collect::<Vec<_>>();
-    boundary_weights(&control_points, chart.seed_weights);
-    Ok(Tmesh {
-        control_points,
-        knot_vectors: RwLock::new(None),
-    })
+    Patch::new(topology)?.grow().mesh(points)
 }
