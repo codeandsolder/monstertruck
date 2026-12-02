@@ -192,39 +192,6 @@ impl<C: ParametricCurve3D + BoundedCurve> SearchNearestParameter<SurfaceParamete
     }
 }
 
-impl<P, C> v2::SearchParameter<v2::SurfaceParameter<f64>> for ExtrusionSurface<C, P::Diff>
-where
-    P: EuclideanSpace<Scalar = f64> + MetricSpace<Metric = f64> + Tolerance,
-    P::Diff: SearchParameterVector<Point = P>,
-    C: ParametricCurveTrait<Point = P, Vector = P::Diff> + BoundedCurve,
-{
-    type Point = P;
-    #[inline]
-    fn search_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
-        &self,
-        pt: P,
-        hint: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        SearchParameter::<SurfaceParameter>::search_parameter(self, pt, hint, trials)
-    }
-}
-
-impl<C: ParametricCurve3D + BoundedCurve> v2::SearchNearestParameter<v2::SurfaceParameter<f64>>
-    for ExtrusionSurface<C, Vector3>
-{
-    type Point = Point3;
-    #[inline]
-    fn search_nearest_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
-        &self,
-        pt: Point3,
-        hint: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        SearchNearestParameter::<SurfaceParameter>::search_nearest_parameter(self, pt, hint, trials)
-    }
-}
-
 impl<C: Invertible> Invertible for ExtrusionSurface<C, Vector3> {
     #[inline]
     fn invert(&mut self) { self.curve.invert(); }

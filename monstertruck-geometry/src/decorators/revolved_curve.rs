@@ -219,36 +219,6 @@ impl<C: ParametricCurve3D + BoundedCurve> v2::ParametricSurface3D for Revolution
     fn normal(&self, u: f64, v: f64) -> Vector3 { ParametricSurface3D::normal(self, u, v) }
 }
 
-impl<C: ParametricCurve3D + BoundedCurve> v2::SearchParameter<v2::SurfaceParameter<f64>>
-    for RevolutionSurface<C>
-{
-    type Point = Point3;
-    #[inline]
-    fn search_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
-        &self,
-        pt: Point3,
-        hint: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        SearchParameter::<SurfaceParameter>::search_parameter(self, pt, hint, trials)
-    }
-}
-
-impl<C: ParametricCurve3D + BoundedCurve> v2::SearchNearestParameter<v2::SurfaceParameter<f64>>
-    for RevolutionSurface<C>
-{
-    type Point = Point3;
-    #[inline]
-    fn search_nearest_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
-        &self,
-        pt: Point3,
-        hint: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        SearchNearestParameter::<SurfaceParameter>::search_nearest_parameter(self, pt, hint, trials)
-    }
-}
-
 impl<C: Clone> Invertible for RevolutionSurface<C> {
     #[inline]
     fn invert(&mut self) { self.revolution.invert(); }

@@ -107,41 +107,6 @@ macro_rules! impl_v2_circle {
 impl_v2_circle!(Point2, Vector2);
 impl_v2_circle!(Point3, Vector3);
 
-macro_rules! impl_v2_circle_search {
-    ($point:ty) => {
-        impl v2::SearchNearestParameter<v2::CurveParameter<f64>> for UnitCircle<$point> {
-            type Point = $point;
-            #[inline]
-            fn search_nearest_parameter<H: Into<v2::SearchParameterHint1D<f64>>>(
-                &self,
-                pt: $point,
-                hint: H,
-                _: usize,
-            ) -> Option<f64> {
-                SearchNearestParameter::<CurveParameter>::search_nearest_parameter(
-                    self, pt, hint, 0,
-                )
-            }
-        }
-
-        impl v2::SearchParameter<v2::CurveParameter<f64>> for UnitCircle<$point> {
-            type Point = $point;
-            #[inline]
-            fn search_parameter<H: Into<v2::SearchParameterHint1D<f64>>>(
-                &self,
-                pt: $point,
-                hint: H,
-                _: usize,
-            ) -> Option<f64> {
-                SearchParameter::<CurveParameter>::search_parameter(self, pt, hint, 0)
-            }
-        }
-    };
-}
-
-impl_v2_circle_search!(Point2);
-impl_v2_circle_search!(Point3);
-
 impl<P> ParameterDivision1D for UnitCircle<P>
 where Self: ParametricCurve<Point = P>
 {

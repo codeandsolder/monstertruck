@@ -1,3 +1,6 @@
+use super::SurfaceParameterRange;
+use monstertruck_core::scalar::NumericScalar;
+
 /// Parameter-space dimension marker used by [`SearchParameter`] /
 /// [`SearchNearestParameter`].
 ///
@@ -6,39 +9,43 @@
 pub trait SearchParameterDimension {
     /// Number of parameter axes (`1` for a curve, `2` for a surface).
     const DIM: usize;
-    /// The parameter tuple: `f64` for a curve, `(f64, f64)` for a surface.
+    /// Scalar used by the parameter domain.
+    type Scalar: NumericScalar;
+    /// A scalar for a curve or a pair for a surface.
     type Parameter;
     /// The hint payload: [`SearchParameterHint1D`] for a curve,
     /// [`SearchParameterHint2D`] for a surface.
     type Hint;
 }
 
-/// Parameter-space marker for curve geometry (`t: f64`).
+/// Parameter-space marker for curve geometry (`t: T`).
 ///
 /// Used as the dimension type parameter of [`SearchParameter`] and
 /// [`SearchNearestParameter`] on [`ParametricCurve`](crate::ParametricCurve)
 /// implementors.
 #[derive(Clone, Copy, Debug)]
-pub struct CurveParameter(core::convert::Infallible);
+pub struct CurveParameter<T = f64>(core::convert::Infallible, core::marker::PhantomData<T>);
 
-impl SearchParameterDimension for CurveParameter {
+impl<T: NumericScalar> SearchParameterDimension for CurveParameter<T> {
     const DIM: usize = 1;
-    type Parameter = f64;
-    type Hint = SearchParameterHint1D;
+    type Scalar = T;
+    type Parameter = T;
+    type Hint = SearchParameterHint1D<T>;
 }
 
-/// Parameter-space marker for surface geometry (`(u, v): (f64, f64)`).
+/// Parameter-space marker for surface geometry (`(u, v): (T, T)`).
 ///
 /// Used as the dimension type parameter of [`SearchParameter`] and
 /// [`SearchNearestParameter`] on [`ParametricSurface`](crate::ParametricSurface)
 /// implementors.
 #[derive(Clone, Copy, Debug)]
-pub struct SurfaceParameter(core::convert::Infallible);
+pub struct SurfaceParameter<T = f64>(core::convert::Infallible, core::marker::PhantomData<T>);
 
-impl SearchParameterDimension for SurfaceParameter {
+impl<T: NumericScalar> SearchParameterDimension for SurfaceParameter<T> {
     const DIM: usize = 2;
-    type Parameter = (f64, f64);
-    type Hint = SearchParameterHint2D;
+    type Scalar = T;
+    type Parameter = (T, T);
+    type Hint = SearchParameterHint2D<T>;
 }
 
 /// Search hint in a one-dimensional parameter domain, for either scalar family.
@@ -52,17 +59,17 @@ pub enum SearchParameterHint1D<T = f64> {
     None,
 }
 
-impl<T> From<T> for SearchParameterHint1D<T> {
+impl<T: NumericScalar> From<T> for SearchParameterHint1D<T> {
     #[inline]
     fn from(parameter: T) -> Self { Self::Parameter(parameter) }
 }
 
-impl<T> From<(T, T)> for SearchParameterHint1D<T> {
+impl<T: NumericScalar> From<(T, T)> for SearchParameterHint1D<T> {
     #[inline]
     fn from(range: (T, T)) -> Self { Self::Range(range.0, range.1) }
 }
 
-impl<T> From<Option<T>> for SearchParameterHint1D<T> {
+impl<T: NumericScalar> From<Option<T>> for SearchParameterHint1D<T> {
     #[inline]
     fn from(parameter: Option<T>) -> Self { parameter.map_or(Self::None, Self::Parameter) }
 }
@@ -97,17 +104,17 @@ pub enum SearchParameterHint2D<T = f64> {
     None,
 }
 
-impl<T> From<(T, T)> for SearchParameterHint2D<T> {
+impl<T: NumericScalar> From<(T, T)> for SearchParameterHint2D<T> {
     #[inline]
     fn from(parameter: (T, T)) -> Self { Self::Parameter(parameter.0, parameter.1) }
 }
 
-impl<T> From<((T, T), (T, T))> for SearchParameterHint2D<T> {
+impl<T: NumericScalar> From<((T, T), (T, T))> for SearchParameterHint2D<T> {
     #[inline]
     fn from(ranges: ((T, T), (T, T))) -> Self { Self::Range(ranges.0, ranges.1) }
 }
 
-impl<T> From<Option<(T, T)>> for SearchParameterHint2D<T> {
+impl<T: NumericScalar> From<Option<(T, T)>> for SearchParameterHint2D<T> {
     #[inline]
     fn from(parameter: Option<(T, T)>) -> Self { parameter.map_or(Self::None, Into::into) }
 }
@@ -119,8 +126,8 @@ impl<T> SearchParameterHint2D<T> {
     #[must_use = "The resolved parameter pair is the initial seed for the search."]
     pub fn resolve(
         self,
-        natural_range: impl FnOnce() -> ((T, T), (T, T)),
-        search: impl FnOnce(((T, T), (T, T))) -> (T, T),
+        natural_range: impl FnOnce() -> SurfaceParameterRange<T>,
+        search: impl FnOnce(SurfaceParameterRange<T>) -> (T, T),
     ) -> (T, T) {
         match self {
             Self::Parameter(first, second) => (first, second),

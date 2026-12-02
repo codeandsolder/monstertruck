@@ -867,58 +867,6 @@ where
 
 impl v2::ParametricSurface3D for NurbsSurface<Vector4> {}
 
-impl<V> v2::SearchNearestParameter<v2::SurfaceParameter<f64>> for NurbsSurface<V>
-where
-    V: HasScalar<Scalar = f64>
-        + Homogeneous<Scalar = f64>
-        + ControlPoint<f64, Diff = V>
-        + Clone
-        + PartialEq
-        + 'static,
-    Self: ParametricSurface<Point = V::Point, Vector = <V::Point as EuclideanSpace>::Diff>,
-    V::Point:
-        EuclideanSpace<Scalar = f64> + MetricSpace<Metric = f64> + Bounded<Scalar = f64> + 'static,
-    <V::Point as EuclideanSpace>::Diff: SearchNearestParameterVector<Point = V::Point>,
-{
-    type Point = V::Point;
-    #[inline]
-    fn search_nearest_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
-        &self,
-        pt: V::Point,
-        hint: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        SearchNearestParameter::<SurfaceParameter>::search_nearest_parameter(self, pt, hint, trials)
-    }
-}
-
-impl<V> v2::SearchParameter<v2::SurfaceParameter<f64>> for NurbsSurface<V>
-where
-    V: HasScalar<Scalar = f64>
-        + Homogeneous<Scalar = f64>
-        + ControlPoint<f64, Diff = V>
-        + Clone
-        + PartialEq
-        + 'static,
-    V::Point: ControlPoint<f64, Diff = <V::Point as EuclideanSpace>::Diff>
-        + MetricSpace<Metric = f64>
-        + Bounded<Scalar = f64>
-        + Tolerance
-        + 'static,
-    <V::Point as EuclideanSpace>::Diff: SearchParameterVector<Point = V::Point>,
-{
-    type Point = V::Point;
-    #[inline]
-    fn search_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
-        &self,
-        pt: V::Point,
-        hint: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        SearchParameter::<SurfaceParameter>::search_parameter(self, pt, hint, trials)
-    }
-}
-
 // A NURBS surface retains its optimized exact-search trait and cached
 // presearch policy, unlike the direct B-spline Newton search.
 fn include_nurbs_curve<V, C>(
