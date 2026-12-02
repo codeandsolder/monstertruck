@@ -43,6 +43,7 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
       check(wire.getAttribute("aria-pressed")===before,"Modal leaked gameplay shortcut");
       send("Escape");
       check(button.getAttribute("aria-pressed")==="false","Escape did not close settings");
+      check(doc.activeElement===button,"Closing settings did not restore focus");
       canvas.focus();
       check(doc.activeElement===canvas,"Viewport keyboard focus missing");
       send("KeyW");

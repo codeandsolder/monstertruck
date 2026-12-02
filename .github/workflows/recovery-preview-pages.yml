@@ -34,8 +34,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: recovery-preview-website
-  cancel-in-progress: false
+  group: recovery-preview-website-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:

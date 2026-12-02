@@ -131,7 +131,7 @@ export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOv
     const modifiers=(e.shiftKey?1:0)|(e.ctrlKey?2:0)|(e.altKey?4:0)|(e.metaKey?8:0)|(e.getModifierState("AltGraph")?16:0);
     const action=renderer.keyboard(e.code,e.key,pressed,e.repeat,modifiers);
     if(modal||action){e.preventDefault();e.stopPropagation();}
-    if(modal){syncModal();invalidate();return;}
+    if(modal){if(!syncModal())settingsButton.focus({preventScroll:true});invalidate();return;}
     switch(action){
       case "fit":fit.click();break;
       case "wire":wire.click();break;
