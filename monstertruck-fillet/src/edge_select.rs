@@ -185,11 +185,11 @@ fn visit_surviving_fragments(
 fn sampled_curve_surface_max_distance(
     curve: &Curve,
     surface: &NurbsSurface<Vector4>,
-    sample_count: usize,
+    sample_count: u32,
 ) -> f64 {
     let (t0, t1) = curve.range_tuple();
     (0..=sample_count)
-        .map(|i| t0 + (t1 - t0) * crate::count_as_f64(i) / crate::count_as_f64(sample_count))
+        .map(|i| t0 + (t1 - t0) * f64::from(i) / f64::from(sample_count))
         .map(|t| curve.evaluate(t))
         .filter_map(|point| {
             surface
@@ -728,7 +728,9 @@ fn validate_selection(
                 .edge_iter()
                 .find(|edge| edge.id() == id)
                 .ok_or(FilletError::EdgeNotFound)?;
-            if approximate_edge_length(&edge, 16) < 2.0 * effective_radius {
+            if approximate_edge_length(&edge, 16)
+                .is_none_or(|length| length < 2.0 * effective_radius)
+            {
                 return Err(FilletError::DegenerateEdge);
             }
         }

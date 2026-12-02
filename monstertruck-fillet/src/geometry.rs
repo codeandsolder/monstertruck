@@ -1,3 +1,4 @@
+use monstertruck_core::scalar::{exact_i64_to_f64, exact_usize_to_f64};
 use monstertruck_geometry::prelude::*;
 use std::f64::consts::PI;
 
@@ -117,11 +118,12 @@ fn interpolate_bezier(points: &[Vector4]) -> Option<BsplineCurve<Vector4>> {
     if n == 0 {
         return None;
     }
+    let denominator = exact_usize_to_f64(n)?;
     let parameter_points = points
         .iter()
         .enumerate()
-        .map(|(i, p)| (crate::count_as_f64(i) / crate::count_as_f64(n), *p))
-        .collect::<Vec<_>>();
+        .map(|(index, point)| Some((exact_usize_to_f64(index)? / denominator, *point)))
+        .collect::<Option<Vec<_>>>()?;
     BsplineCurve::interpolate(KnotVector::bezier_knot(n), parameter_points).ok()
 }
 
@@ -130,13 +132,14 @@ pub fn composite_line_bezier(
     surface: &NurbsSurface<Vector4>,
 ) -> Option<BsplineCurve<Vector4>> {
     let curve = ParameterCurve::new(line, surface.non_rationalized());
-    let degree = surface.udegree() + surface.vdegree();
+    let degree = surface.udegree().checked_add(surface.vdegree())?;
     if degree == 0 {
         return None;
     }
+    let denominator = exact_usize_to_f64(degree)?;
     let points = (0..=degree)
-        .map(|i| curve.evaluate(crate::count_as_f64(i) / crate::count_as_f64(degree)))
-        .collect::<Vec<_>>();
+        .map(|index| Some(curve.evaluate(exact_usize_to_f64(index)? / denominator)))
+        .collect::<Option<Vec<_>>>()?;
     interpolate_bezier(&points)
 }
 
@@ -267,25 +270,32 @@ fn sample_relays(
     if divisions == 0 {
         return None;
     }
-    let denominator = crate::count_as_f64(sampling.divisions);
+    let denominator = exact_usize_to_f64(sampling.divisions)?;
     let delta = 0.25 / denominator;
     let range = if sampling.extend {
         -1..=divisions.checked_add(1)?
     } else {
         0..=divisions
     };
-    range
-        .map(|index| {
-            let a = crate::signed_index_as_f64(index) / denominator;
-            [0.0, -delta, delta, -2.0 * delta, 2.0 * delta]
-                .into_iter()
-                .find_map(|offset| {
-                    let b = a + offset;
-                    let t = b.mul_add(t1, (1.0 - b) * t0);
-                    contact(t, b.clamp(0.0, 1.0))
-                })
-        })
-        .collect()
+    // Validate the entire extended station range before invoking contacts.
+    exact_i64_to_f64(i64::try_from(*range.end()).ok()?)?;
+    let capacity = sampling
+        .divisions
+        .checked_add(if sampling.extend { 3 } else { 1 })?;
+    let mut relays = Vec::new();
+    relays.try_reserve_exact(capacity).ok()?;
+    for index in range {
+        let a = exact_i64_to_f64(i64::try_from(index).ok()?)? / denominator;
+        let relay = [0.0, -delta, delta, -2.0 * delta, 2.0 * delta]
+            .into_iter()
+            .find_map(|offset| {
+                let b = a + offset;
+                let t = b.mul_add(t1, (1.0 - b) * t0);
+                contact(t, b.clamp(0.0, 1.0))
+            })?;
+        relays.push(relay);
+    }
+    Some(relays)
 }
 
 /// Build contact sections for one profile, independent of surface assembly.
@@ -353,22 +363,31 @@ fn expand_profile_segments(
         BsplineCurve::syncro_degree(&mut bezier0, &mut bezier1);
 
         let (cpts0, cpts1) = (bezier0.control_points(), bezier1.control_points());
+        if cpts0.len() != cpts1.len() {
+            return None;
+        }
+        let count = cpts0.len().checked_sub(1)?;
+        if count == 0 {
+            return None;
+        }
+        let denominator = exact_usize_to_f64(count)?;
+        let offset = exact_usize_to_f64(n)?;
         let cross_sections = cpts0
             .iter()
             .zip(cpts1)
             .enumerate()
             .map(|(i, (p0, p1))| {
-                let t = crate::count_as_f64(i) / crate::count_as_f64(cpts0.len() - 1);
-                section(p0, p1, transit_line.evaluate(t)).destruct().1
+                let t = exact_usize_to_f64(i)? / denominator;
+                Some(section(p0, p1, transit_line.evaluate(t)).destruct().1)
             })
-            .collect();
+            .collect::<Option<_>>()?;
         let homo_surface = BsplineSurface::new_unchecked(
             (bezier0.knot_vector().clone(), cross_section_knots.clone()),
             cross_sections,
         );
         for (i, collector) in collectors.iter_mut().enumerate() {
             let mut curve = homo_surface.curve_u(i);
-            curve.knot_translate(crate::count_as_f64(n));
+            curve.knot_translate(offset);
             collector.try_concat(&curve).ok()?;
         }
     }
@@ -589,7 +608,12 @@ mod profile_assembly_tests {
     #[test]
     fn relay_sampling_rejects_unrepresentable_divisions() {
         let curve = Line(Point3::origin(), Point3::new(1.0, 0.0, 0.0));
-        for divisions in [0, usize::MAX, isize::MAX.cast_unsigned()] {
+        let mut invalid = vec![0, usize::MAX, isize::MAX.cast_unsigned()];
+        // 2^53 itself is representable, but its positive extension is not.
+        if let Ok(count) = usize::try_from(1_u64 << 53) {
+            invalid.push(count);
+        }
+        for divisions in invalid {
             let sampling = RelaySampling {
                 divisions,
                 extend: true,

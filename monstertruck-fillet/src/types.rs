@@ -35,20 +35,40 @@ pub fn squared_distance(a: Point3, b: Point3) -> f64 {
     d.z.mul_add(d.z, d.y.mul_add(d.y, d.x * d.x))
 }
 
-pub fn approximate_edge_length(edge: &Edge, sample_count: usize) -> f64 {
+/// Approximate arc length using uniformly spaced parameter samples.
+/// Reject nonfinite geometry rather than allowing it to pass a radius check.
+pub fn approximate_edge_length(edge: &Edge, sample_count: u32) -> Option<f64> {
     if sample_count == 0 {
-        return 0.0;
+        return None;
     }
     let curve = edge.curve();
     let (t0, t1) = curve.range_tuple();
-    let points: Vec<_> = (0..=sample_count)
-        .map(|i| t0 + (t1 - t0) * (crate::count_as_f64(i)) / (crate::count_as_f64(sample_count)))
-        .map(|t| curve.evaluate(t))
-        .collect();
-    points
-        .windows(2)
-        .map(|window| squared_distance(window[0], window[1]).sqrt())
-        .sum()
+    if !t0.is_finite() || !(t1 - t0).is_finite() {
+        return None;
+    }
+    let mut previous = curve.evaluate(t0);
+    if ![previous.x, previous.y, previous.z]
+        .into_iter()
+        .all(f64::is_finite)
+    {
+        return None;
+    }
+    (1..=sample_count).try_fold(0.0, |length, index| {
+        let parameter = t0 + (t1 - t0) * f64::from(index) / f64::from(sample_count);
+        let point = curve.evaluate(parameter);
+        let displacement = point - previous;
+        let squared = squared_distance(previous, point);
+        // Keep the usual fast path, but do not confuse intermediate square
+        // overflow or underflow with an unrepresentable physical length.
+        let distance = if squared.is_finite() && squared > 0.0 {
+            squared.sqrt()
+        } else {
+            displacement.x.hypot(displacement.y).hypot(displacement.z)
+        };
+        previous = point;
+        let length = length + distance;
+        length.is_finite().then_some(length)
+    })
 }
 
 /// Trait alias for curves usable in fillet operations.
@@ -87,5 +107,36 @@ impl NotStrictlyCut for Edge {
             return None;
         }
         Some(self.pre_cut(vertex, curve0, t))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn linear_edge(start: Point3, end: Point3) -> Edge {
+        let curve = Curve::Nurbs(NurbsCurve::from(BsplineCurve::new_unchecked(
+            KnotVector::bezier_knot(1),
+            vec![start, end],
+        )));
+        Edge::new_unchecked(&Vertex::new(start), &Vertex::new(end), curve)
+    }
+
+    #[test]
+    fn sampled_length_is_orientation_independent_and_rejects_nonfinite_geometry() {
+        let mut edge = linear_edge(Point3::origin(), Point3::new(3.0, 4.0, 0.0));
+        assert_eq!(approximate_edge_length(&edge, 1), Some(5.0));
+        assert_eq!(approximate_edge_length(&edge, 0), None);
+        edge.invert();
+        assert_eq!(approximate_edge_length(&edge, 1), Some(5.0));
+        for length in [1.0e200, 1.0e-200] {
+            let extreme = linear_edge(Point3::origin(), Point3::new(length, 0.0, 0.0));
+            assert_eq!(approximate_edge_length(&extreme, 1), Some(length));
+        }
+        let overflowing = linear_edge(
+            Point3::new(-1.0e308, 0.0, 0.0),
+            Point3::new(1.0e308, 0.0, 0.0),
+        );
+        assert_eq!(approximate_edge_length(&overflowing, 1), None);
     }
 }

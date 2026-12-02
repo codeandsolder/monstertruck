@@ -631,12 +631,11 @@ impl AssemblyPlan {
         if source_reps.is_empty() {
             return None;
         }
-        let (map_to_source, map_to_origin) =
-            discover_instance_representation_maps(entities, &source_reps);
-        if map_to_source.is_empty() {
+        let representation_maps = discover_instance_representation_maps(entities, &source_reps);
+        if representation_maps.is_empty() {
             return None;
         }
-        let mapped_info = discover_instance_mapped_items(entities, &map_to_source);
+        let mapped_info = discover_instance_mapped_items(entities, &representation_maps);
         if mapped_info.is_empty() {
             return None;
         }
@@ -659,21 +658,18 @@ impl AssemblyPlan {
             })
             .collect::<HashSet<_>>();
 
-        let inbound = references.inbound();
+        let discovery = AssemblyDiscovery {
+            entities,
+            index: &index,
+            inbound: references.inbound(),
+            styles_by_target: &styles_by_target,
+            mapped_info: &mapped_info,
+            representation_maps: &representation_maps,
+        };
         let mut tops = Vec::with_capacity(top_reps.len());
         let mut used_maps = HashSet::new();
         for top_rep in top_reps {
-            let top = discover_assembly_top_plan(
-                top_rep,
-                entities,
-                &index,
-                inbound,
-                &styles_by_target,
-                &mapped_info,
-                &mapped_ids,
-                &map_to_source,
-                &map_to_origin,
-            )?;
+            let top = discovery.top_plan(top_rep)?;
             used_maps.extend(top.families.iter().map(|family| family.map));
             tops.push(top);
         }
@@ -708,12 +704,17 @@ fn discover_instance_source_representations(entities: &[EntityInstance]) -> Hash
         .collect()
 }
 
+#[derive(Clone, Copy)]
+struct RepresentationMap {
+    source: u64,
+    origin: u64,
+}
+
 fn discover_instance_representation_maps(
     entities: &[EntityInstance],
     source_reps: &HashSet<u64>,
-) -> (HashMap<u64, u64>, HashMap<u64, u64>) {
-    let mut map_to_source = HashMap::new();
-    let mut map_to_origin = HashMap::new();
+) -> HashMap<u64, RepresentationMap> {
+    let mut maps = HashMap::new();
     for entity in entities {
         let id = entity_id(entity);
         let Some(record) = simple_record(entity) else {
@@ -735,16 +736,15 @@ fn discover_instance_representation_maps(
             continue;
         };
         if source_reps.contains(&source) {
-            map_to_source.insert(id, source);
-            map_to_origin.insert(id, origin);
+            maps.insert(id, RepresentationMap { source, origin });
         }
     }
-    (map_to_source, map_to_origin)
+    maps
 }
 
 fn discover_instance_mapped_items(
     entities: &[EntityInstance],
-    map_to_source: &HashMap<u64, u64>,
+    maps: &HashMap<u64, RepresentationMap>,
 ) -> HashMap<u64, (u64, u64)> {
     let mut mapped_info = HashMap::new();
     for entity in entities {
@@ -767,7 +767,7 @@ fn discover_instance_mapped_items(
         let Some(axis) = entity_ref_value(axis_param) else {
             continue;
         };
-        if map_to_source.contains_key(&map) {
+        if maps.contains_key(&map) {
             mapped_info.insert(id, (map, axis));
         }
     }
@@ -824,75 +824,68 @@ fn mapped_items_have_unique_top_owner(
         .all(|id| ownership.get(id).copied() == Some(1))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "assembly planning needs the immutable indexes discovered once for the whole conversion"
-)]
-fn discover_assembly_top_plan(
-    top_rep: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-    inbound: &HashMap<u64, Vec<u64>>,
-    styles_by_target: &HashMap<u64, Vec<StyleRef>>,
-    mapped_info: &HashMap<u64, (u64, u64)>,
-    mapped_ids: &HashSet<u64>,
-    map_to_source: &HashMap<u64, u64>,
-    map_to_origin: &HashMap<u64, u64>,
-) -> Option<AssemblyTopPlan> {
-    let &top_rep_index = index.get(&top_rep)?;
-    let (top_items, context_id) = representation_items_and_context(&entities[top_rep_index])?;
-    let local_mapped = top_items
-        .iter()
-        .copied()
-        .filter(|item| mapped_ids.contains(item))
-        .collect::<Vec<_>>();
-    if local_mapped.is_empty() {
-        return None;
-    }
+/// The indexes describe one immutable source graph and are reused by every
+/// top-level representation and its mapped families.
+struct AssemblyDiscovery<'a> {
+    entities: &'a [EntityInstance],
+    index: &'a HashMap<u64, usize>,
+    inbound: &'a HashMap<u64, Vec<u64>>,
+    styles_by_target: &'a HashMap<u64, Vec<StyleRef>>,
+    mapped_info: &'a HashMap<u64, (u64, u64)>,
+    representation_maps: &'a HashMap<u64, RepresentationMap>,
+}
 
-    let product = discover_assembly_product_context(top_rep, entities, index, inbound)?;
-    let residual_items = top_items
-        .iter()
-        .copied()
-        .filter(|item| !mapped_ids.contains(item))
-        .collect::<Vec<_>>();
-
-    let mut root_axes = Vec::new();
-    let mut seen_axes = HashSet::new();
-    let mut local_by_map = HashMap::<u64, Vec<(u64, u64)>>::new();
-    for mapped in local_mapped {
-        let &(map, axis) = mapped_info.get(&mapped)?;
-        if seen_axes.insert(axis) {
-            root_axes.push(axis);
+impl AssemblyDiscovery<'_> {
+    fn top_plan(&self, top_rep: u64) -> Option<AssemblyTopPlan> {
+        let entities = self.entities;
+        let index = self.index;
+        let &top_rep_index = index.get(&top_rep)?;
+        let (top_items, context_id) = representation_items_and_context(&entities[top_rep_index])?;
+        let local_mapped = top_items
+            .iter()
+            .copied()
+            .filter(|item| self.mapped_info.contains_key(item))
+            .collect::<Vec<_>>();
+        if local_mapped.is_empty() {
+            return None;
         }
-        local_by_map.entry(map).or_default().push((mapped, axis));
-    }
 
-    let mut local_by_map = local_by_map.into_iter().collect::<Vec<_>>();
-    local_by_map.sort_by_key(|(map, _)| *map);
-    let mut families = Vec::with_capacity(local_by_map.len());
-    for (map, mut occurrences) in local_by_map {
-        occurrences.sort_by_key(|(mapped, _)| *mapped);
-        families.push(discover_assembly_family_plan(
-            map,
-            occurrences,
-            entities,
-            index,
-            styles_by_target,
-            map_to_source,
-            map_to_origin,
-        )?);
-    }
+        let product = discover_assembly_product_context(top_rep, entities, index, self.inbound)?;
+        let residual_items = top_items
+            .iter()
+            .copied()
+            .filter(|item| !self.mapped_info.contains_key(item))
+            .collect::<Vec<_>>();
 
-    Some(AssemblyTopPlan {
-        top_rep,
-        top_rep_index,
-        context_id,
-        residual_items,
-        root_axes,
-        product,
-        families,
-    })
+        let mut root_axes = Vec::new();
+        let mut seen_axes = HashSet::new();
+        let mut local_by_map = HashMap::<u64, Vec<(u64, u64)>>::new();
+        for mapped in local_mapped {
+            let &(map, axis) = self.mapped_info.get(&mapped)?;
+            if seen_axes.insert(axis) {
+                root_axes.push(axis);
+            }
+            local_by_map.entry(map).or_default().push((mapped, axis));
+        }
+
+        let mut local_by_map = local_by_map.into_iter().collect::<Vec<_>>();
+        local_by_map.sort_by_key(|(map, _)| *map);
+        let mut families = Vec::with_capacity(local_by_map.len());
+        for (map, mut occurrences) in local_by_map {
+            occurrences.sort_by_key(|(mapped, _)| *mapped);
+            families.push(self.family_plan(map, occurrences)?);
+        }
+
+        Some(AssemblyTopPlan {
+            top_rep,
+            top_rep_index,
+            context_id,
+            residual_items,
+            root_axes,
+            product,
+            families,
+        })
+    }
 }
 
 fn discover_assembly_product_context(
@@ -962,72 +955,88 @@ fn discover_assembly_product_context(
     })
 }
 
-fn discover_assembly_family_plan(
-    map: u64,
-    occurrences: Vec<(u64, u64)>,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-    styles_by_target: &HashMap<u64, Vec<StyleRef>>,
-    map_to_source: &HashMap<u64, u64>,
-    map_to_origin: &HashMap<u64, u64>,
-) -> Option<AssemblyFamilyPlan> {
-    let source_rep = *map_to_source.get(&map)?;
-    let source_origin = *map_to_origin.get(&map)?;
-    let &source_index = index.get(&source_rep)?;
-    let (source_items, _) = representation_items_and_context(&entities[source_index])?;
-    let source_solids = source_items
-        .iter()
-        .copied()
-        .filter(|id| {
-            index
-                .get(id)
-                .and_then(|idx| simple_record(&entities[*idx]))
-                .is_some_and(|record| record.name == "MANIFOLD_SOLID_BREP")
-        })
-        .collect::<Vec<_>>();
-    let [canonical_solid] = source_solids.as_slice() else {
-        return None;
-    };
+impl AssemblyDiscovery<'_> {
+    fn family_plan(&self, map: u64, occurrences: Vec<(u64, u64)>) -> Option<AssemblyFamilyPlan> {
+        let RepresentationMap {
+            source: source_rep,
+            origin: source_origin,
+        } = *self.representation_maps.get(&map)?;
+        let entities = self.entities;
+        let index = self.index;
+        let styles_by_target = self.styles_by_target;
+        let &source_index = index.get(&source_rep)?;
+        let (source_items, _) = representation_items_and_context(&entities[source_index])?;
+        let source_solids = source_items
+            .iter()
+            .copied()
+            .filter(|id| {
+                index
+                    .get(id)
+                    .and_then(|idx| simple_record(&entities[*idx]))
+                    .is_some_and(|record| record.name == "MANIFOLD_SOLID_BREP")
+            })
+            .collect::<Vec<_>>();
+        let [canonical_solid] = source_solids.as_slice() else {
+            return None;
+        };
 
-    let first_mapped = occurrences.first()?.0;
-    let mapped_styles = styles_by_target.get(&first_mapped)?;
-    if mapped_styles.len() != 1 || mapped_styles[0].assignments.is_empty() {
-        return None;
-    }
-    let inherited_style = mapped_styles[0].assignments.clone();
-    if occurrences.iter().any(|(mapped, _)| {
-        styles_by_target
-            .get(mapped)
-            .is_none_or(|styles| styles.len() != 1 || styles[0].assignments != inherited_style)
-    }) {
-        return None;
-    }
-
-    let mut canonical_style_indices = Vec::new();
-    if let Some(root_styles) = styles_by_target.get(canonical_solid) {
-        canonical_style_indices.reserve(root_styles.len());
-        for style in root_styles {
-            let &style_index = index.get(&style.id)?;
-            let record = simple_record(&entities[style_index])?;
-            let Parameter::List(params) = &record.parameter else {
-                return None;
-            };
-            if record.name != "STYLED_ITEM" || params.len() != 3 {
-                return None;
-            }
-            canonical_style_indices.push(style_index);
+        let first_mapped = occurrences.first()?.0;
+        let mapped_styles = styles_by_target.get(&first_mapped)?;
+        if mapped_styles.len() != 1 || mapped_styles[0].assignments.is_empty() {
+            return None;
         }
-    }
+        let inherited_style = mapped_styles[0].assignments.clone();
+        if occurrences.iter().any(|(mapped, _)| {
+            styles_by_target
+                .get(mapped)
+                .is_none_or(|styles| styles.len() != 1 || styles[0].assignments != inherited_style)
+        }) {
+            return None;
+        }
 
-    Some(AssemblyFamilyPlan {
-        map,
-        source_rep,
-        source_origin,
-        canonical_solid: *canonical_solid,
-        inherited_style,
-        canonical_style_indices,
-        occurrences,
-    })
+        let mut canonical_style_indices = Vec::new();
+        if let Some(root_styles) = styles_by_target.get(canonical_solid) {
+            canonical_style_indices.reserve(root_styles.len());
+            for style in root_styles {
+                let &style_index = index.get(&style.id)?;
+                let record = simple_record(&entities[style_index])?;
+                let Parameter::List(params) = &record.parameter else {
+                    return None;
+                };
+                if record.name != "STYLED_ITEM" || params.len() != 3 {
+                    return None;
+                }
+                canonical_style_indices.push(style_index);
+            }
+        }
+
+        Some(AssemblyFamilyPlan {
+            map,
+            source_rep,
+            source_origin,
+            canonical_solid: *canonical_solid,
+            inherited_style,
+            canonical_style_indices,
+            occurrences,
+        })
+    }
+}
+
+impl AssemblyTopPlan {
+    fn emitted_entity_count(&self) -> Option<usize> {
+        // Six origin-support entities and a new root representation.
+        let fixed: usize = if self.residual_items.is_empty() {
+            7
+        } else {
+            17
+        };
+        self.families.iter().try_fold(fixed, |count, family| {
+            let child =
+                5_usize.checked_add(usize::from(family.canonical_style_indices.is_empty()))?;
+            let occurrences = family.occurrences.len().checked_mul(5)?;
+            count.checked_add(child)?.checked_add(occurrences)
+        })
+    }
 }
 
 struct AssemblyEmitter<'a> {
@@ -1045,13 +1054,23 @@ struct AssemblyEmissionContext {
 }
 
 impl<'a> AssemblyEmitter<'a> {
-    fn new(entities: &'a mut Vec<EntityInstance>) -> Self {
-        let next_id = entities.iter().map(entity_id).max().unwrap_or(0) + 1;
-        Self {
+    fn new(entities: &'a mut Vec<EntityInstance>, tops: &[AssemblyTopPlan]) -> Option<Self> {
+        let count = tops.iter().try_fold(0_usize, |count, top| {
+            count.checked_add(top.emitted_entity_count()?)
+        })?;
+        let next_id = entities
+            .iter()
+            .map(entity_id)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)?;
+        next_id.checked_add(u64::try_from(count).ok()?)?;
+        entities.try_reserve(count).ok()?;
+        Some(Self {
             entities,
             next_id,
             new_style_ids: Vec::new(),
-        }
+        })
     }
 
     fn emit_top(&mut self, rep_ordinal: usize, top: AssemblyTopPlan) -> bool {
@@ -1188,12 +1207,16 @@ impl<'a> AssemblyEmitter<'a> {
         push_assembly_occurrence(
             self.entities,
             &mut self.next_id,
-            context.parent_pd,
-            residual_pd,
-            top_rep,
-            context.root_rep,
-            residual_origin,
-            root_origin,
+            AssemblyEndpoint {
+                product_definition: context.parent_pd,
+                representation: context.root_rep,
+                axis: root_origin,
+            },
+            AssemblyEndpoint {
+                product_definition: residual_pd,
+                representation: top_rep,
+                axis: residual_origin,
+            },
             &format!("residual-{rep_ordinal}"),
         );
     }
@@ -1246,12 +1269,16 @@ impl<'a> AssemblyEmitter<'a> {
             push_assembly_occurrence(
                 self.entities,
                 &mut self.next_id,
-                context.parent_pd,
-                child_pd,
-                family.source_rep,
-                context.root_rep,
-                family.source_origin,
-                *axis,
+                AssemblyEndpoint {
+                    product_definition: context.parent_pd,
+                    representation: context.root_rep,
+                    axis: *axis,
+                },
+                AssemblyEndpoint {
+                    product_definition: child_pd,
+                    representation: family.source_rep,
+                    axis: family.source_origin,
+                },
                 &format!("instance-{rep_ordinal}-{family_ordinal}-{occurrence_ordinal}"),
             );
         }
@@ -1271,7 +1298,9 @@ fn convert_z90_mapped_items_to_assembly(entities: &mut Vec<EntityInstance>) -> b
     } = plan;
 
     let new_style_ids = {
-        let mut emitter = AssemblyEmitter::new(entities);
+        let Some(mut emitter) = AssemblyEmitter::new(entities, &tops) else {
+            return false;
+        };
         for (rep_ordinal, top) in tops.into_iter().enumerate() {
             if !emitter.emit_top(rep_ordinal, top) {
                 return false;
@@ -1420,19 +1449,18 @@ fn push_child_product(
     pd
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "STEP assembly emission naturally carries the linked entity identifiers as separate arguments"
-)]
+#[derive(Clone, Copy)]
+struct AssemblyEndpoint {
+    product_definition: u64,
+    representation: u64,
+    axis: u64,
+}
+
 fn push_assembly_occurrence(
     entities: &mut Vec<EntityInstance>,
     next_id: &mut u64,
-    parent_pd: u64,
-    child_pd: u64,
-    child_rep: u64,
-    root_rep: u64,
-    source_axis: u64,
-    target_axis: u64,
+    parent: AssemblyEndpoint,
+    child: AssemblyEndpoint,
     name: &str,
 ) {
     let transform = push_simple(
@@ -1442,8 +1470,8 @@ fn push_assembly_occurrence(
         vec![
             Parameter::String(String::new()),
             Parameter::String(String::new()),
-            entity_ref(source_axis),
-            entity_ref(target_axis),
+            entity_ref(child.axis),
+            entity_ref(parent.axis),
         ],
     );
 
@@ -1457,8 +1485,8 @@ fn push_assembly_occurrence(
                 parameter: Parameter::List(vec![
                     Parameter::String(String::new()),
                     Parameter::String(String::new()),
-                    entity_ref(child_rep),
-                    entity_ref(root_rep),
+                    entity_ref(child.representation),
+                    entity_ref(parent.representation),
                 ]),
             },
             Record {
@@ -1480,8 +1508,8 @@ fn push_assembly_occurrence(
             Parameter::String(name.to_string()),
             Parameter::String(name.to_string()),
             Parameter::String(String::new()),
-            entity_ref(parent_pd),
-            entity_ref(child_pd),
+            entity_ref(parent.product_definition),
+            entity_ref(child.product_definition),
             Parameter::NotProvided,
         ],
     );
