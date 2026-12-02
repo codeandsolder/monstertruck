@@ -290,37 +290,37 @@ fn sample_relays(
 
 /// Build contact sections for one profile, independent of surface assembly.
 pub fn profile_contacts(
-    surfaces: [&NurbsSurface<Vector4>; 2],
+    carriers: [&NurbsSurface<Vector4>; 2],
     curve: &impl FilletCurve,
     sampling: RelaySampling,
     profile: &FilletProfile,
     radius: Option<&dyn Fn(f64) -> f64>,
 ) -> Option<Vec<RelaySphere>> {
-    let [surface0, surface1] = surfaces;
-    match profile {
-        FilletProfile::AsymmetricChamfer {
-            first_setback_mm,
-            second_setback_mm,
-        } => sample_relays(curve, sampling, |t, _| {
+    if let FilletProfile::AsymmetricChamfer {
+        first_setback_mm,
+        second_setback_mm,
+    } = profile
+    {
+        sample_relays(curve, sampling, |t, _| {
             asymmetric_contact(
-                surfaces,
+                carriers,
                 (curve.evaluate(t), curve.derivative(t)),
                 [*first_setback_mm, *second_setback_mm],
                 sampling.flip_side,
             )
-        }),
-        _ => {
-            let radius = radius?;
-            sample_relays(curve, sampling, |t, normalized| {
-                RelaySphere::generate(
-                    (curve.evaluate(t), curve.derivative(t)),
-                    surface0,
-                    surface1,
-                    radius(normalized),
-                    sampling.flip_side,
-                )
-            })
-        }
+        })
+    } else {
+        let radius = radius?;
+        let [surface0, surface1] = carriers;
+        sample_relays(curve, sampling, |t, normalized| {
+            RelaySphere::generate(
+                (curve.evaluate(t), curve.derivative(t)),
+                surface0,
+                surface1,
+                radius(normalized),
+                sampling.flip_side,
+            )
+        })
     }
 }
 
@@ -404,12 +404,12 @@ fn expand_fillet(
 }
 
 fn asymmetric_contact(
-    surfaces: [&NurbsSurface<Vector4>; 2],
+    carriers: [&NurbsSurface<Vector4>; 2],
     point_on_curve: (Point3, Vector3),
     setbacks_mm: [f64; 2],
     flip_side: bool,
 ) -> Option<RelaySphere> {
-    let [surface0, surface1] = surfaces;
+    let [surface0, surface1] = carriers;
     let [first_setback_mm, second_setback_mm] = setbacks_mm;
     let point = point_on_curve.0;
     let reference = RelaySphere::generate(

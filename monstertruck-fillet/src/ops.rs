@@ -298,7 +298,7 @@ pub fn fillet_along_wire(shell: &mut Shell, wire: &Wire, options: &FilletOptions
 
 /// The optional radius callback uses each surviving edge's own parameter,
 /// already mapped back to the original selection by the caller.
-pub(super) fn fillet_along_wire_with_radius(
+pub fn fillet_along_wire_with_radius(
     shell: &mut Shell,
     wire: &Wire,
     options: &FilletOptions,

@@ -292,12 +292,16 @@ pub fn fillet_surfaces_along_wire(
     fillet_division: usize,
     profile: &FilletProfile,
 ) -> Option<Vec<NurbsSurface<Vector4>>> {
-    if !profile.uses_radius() || wire.is_empty() || adjacent_faces.len() != wire.len() {
+    if !profile.uses_radius() {
+        return None;
+    }
+    let edge_count = wire.len();
+    if edge_count == 0 || adjacent_faces.len() != edge_count {
         return None;
     }
     let surface0 = &shell[shared_face_index.face].oriented_surface();
     let closed = wire.is_closed();
-    let last_index = wire.len() - 1;
+    let last_index = edge_count - 1;
     let wire_faces_iter = wire.edge_iter().zip(adjacent_faces).enumerate();
     let create_fillet_surface =
         |(edge_index, (edge, face_index)): (usize, (&Edge, &BoundaryLocation))| {
