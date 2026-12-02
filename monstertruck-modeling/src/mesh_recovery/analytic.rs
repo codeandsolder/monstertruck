@@ -1034,32 +1034,15 @@ fn choose_partition(
         coincidence_tolerance,
         options.max_partition_search_nodes,
     )?;
-    let selected_for = |partition: &SurfaceRegionPartition| {
-        partition
-            .selected_proposals
-            .iter()
-            .map(|&id| SelectedSurfaceProposal::from_measured(&proposals[id]))
-            .collect::<Vec<_>>()
-    };
-    let chosen = selected_for(&partition);
-    let core_alternative = if partition
-        .selected_proposals
-        .iter()
-        .any(|&id| id >= core_count)
-    {
-        let core = boundary.select_surface_partition(
-            &proposals[..core_count],
-            planar_baseline,
-            options.max_partition_search_nodes,
-        )?;
-        let selected = selected_for(&core);
-        Some(PartitionAlternative {
-            partition: core,
-            selected,
-        })
-    } else {
-        None
-    };
+    let chosen = selected_proposals(&partition, &proposals);
+    let core_alternative = select_core_alternative(
+        &partition,
+        &proposals,
+        core_count,
+        boundary,
+        planar_baseline,
+        options.max_partition_search_nodes,
+    )?;
     let selected_curved = chosen
         .iter()
         .filter(|proposal| matches!(proposal.carrier, SurfaceCarrier::CircularRevolution { .. }))
@@ -1082,6 +1065,44 @@ fn choose_partition(
             - contested_circular,
         selected_curved,
     })
+}
+
+fn selected_proposals(
+    partition: &SurfaceRegionPartition,
+    proposals: &[SurfaceRegionProposal<'_>],
+) -> Vec<SelectedSurfaceProposal> {
+    partition
+        .selected_proposals
+        .iter()
+        .map(|&id| SelectedSurfaceProposal::from_measured(&proposals[id]))
+        .collect()
+}
+
+fn select_core_alternative(
+    partition: &SurfaceRegionPartition,
+    proposals: &[SurfaceRegionProposal<'_>],
+    core_count: usize,
+    boundary: &RegionBoundaryIndex<'_>,
+    planar_baseline: &MeshEvidence,
+    search_nodes: usize,
+) -> Result<Option<PartitionAlternative>, AnalyticRecoveryError> {
+    if partition
+        .selected_proposals
+        .iter()
+        .all(|&id| id < core_count)
+    {
+        return Ok(None);
+    }
+    let core = boundary.select_surface_partition(
+        &proposals[..core_count],
+        planar_baseline,
+        search_nodes,
+    )?;
+    let selected = selected_proposals(&core, proposals);
+    Ok(Some(PartitionAlternative {
+        partition: core,
+        selected,
+    }))
 }
 
 /// Expand competing fixed-carrier proposals without losing a feasible
