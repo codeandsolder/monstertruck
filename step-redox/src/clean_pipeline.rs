@@ -2,19 +2,16 @@ use super::{CleanOutput, Options, Stats, audit_exchange_compatibility, detect_ex
 use crate::normalization::{
     consolidate_presentation, dense_renumber, intern_section, minify_placeholder_names,
 };
+use crate::numeric::exact_usize_to_f64;
 use crate::{
     bezier_recovery, curve_replicas, face_coalesce, geometric_intern, instances, line_recovery,
     partition_recovery, planar_features, spherical_caps, surface_recovery, surface_replicas,
     write_exchange,
 };
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use monstertruck_io::step::load::ParsedStepSource;
 use step_p21::ast::Exchange;
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
-)]
 pub fn clean_bytes(input: &[u8], options: &Options) -> Result<CleanOutput> {
     let parsed = ParsedStepSource::parse(input)?;
     let input_encoding = parsed.input_encoding;
@@ -51,7 +48,10 @@ pub fn clean_bytes(input: &[u8], options: &Options) -> Result<CleanOutput> {
     let output = write_exchange(&exchange)?;
     stats.output_entities = exchange.data.iter().map(|d| d.entities.len()).sum();
     stats.output_bytes = output.len();
-    stats.byte_ratio = stats.output_bytes as f64 / input.len().max(1) as f64;
+    stats.byte_ratio = exact_usize_to_f64(stats.output_bytes)
+        .ok_or_else(|| anyhow!("output byte count exceeds exact binary64 range"))?
+        / exact_usize_to_f64(input.len().max(1))
+            .ok_or_else(|| anyhow!("input byte count exceeds exact binary64 range"))?;
 
     Ok(CleanOutput {
         bytes: output.into_bytes(),

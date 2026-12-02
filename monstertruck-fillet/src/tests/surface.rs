@@ -38,8 +38,18 @@ fn create_fillet_surface() {
             Point3::new(0.2, 0.0, 0.0),
         ],
     );
-    let surface =
-        rolling_ball_fillet_surface(&surface0, &surface1, &curve, 5, |_| 0.3, true, false).unwrap();
+    let surface = fillet_surface(
+        [&surface0, &surface1],
+        &curve,
+        RelaySampling {
+            divisions: 5,
+            extend: true,
+            flip_side: false,
+        },
+        &FilletProfile::Round,
+        Some(&|_| 0.3),
+    )
+    .unwrap();
     let _poly = StructuredMesh::from_surface(&surface, ((0.0, 1.0), (0.0, 1.0)), 0.01).destruct();
     dump_surface_step("fillet", &surface);
 }

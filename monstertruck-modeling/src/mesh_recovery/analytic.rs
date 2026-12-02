@@ -307,6 +307,8 @@ pub struct AnalyticDiscoveryStats {
     pub direct_linear_proposals: usize,
     /// Additional local circle-rim linear proposals.
     pub rim_linear_proposals: usize,
+    /// Remeasured connected remainders of selected overlapping carrier proposals.
+    pub contested_proposals: usize,
     /// Measured local circle-rim hypotheses, including alternatives whose
     /// incident trims are not yet reconstructable.
     pub rim_linear_candidates: Vec<SelectedSurfaceProposal>,
@@ -351,6 +353,7 @@ struct ProposalSelection {
     expanded_linear_proposals: usize,
     direct_linear_proposals: usize,
     rim_linear_proposals: usize,
+    contested_proposals: usize,
     rim_linear_candidates: Vec<SelectedSurfaceProposal>,
     core_alternative: Option<PartitionAlternative>,
     carrier_alternatives: CarrierAlternatives,
@@ -461,6 +464,7 @@ pub fn discover_analytic_regions(
         linear_proposals: selection.linear_proposals,
         direct_linear_proposals: selection.direct_linear_proposals,
         rim_linear_proposals: selection.rim_linear_proposals,
+        contested_proposals: selection.contested_proposals,
         rim_linear_candidates: selection.rim_linear_candidates,
         compared_native_neighborhoods: 0,
         expanded_native_neighborhoods: 0,
@@ -1022,37 +1026,23 @@ fn choose_partition(
     );
     let rim_linear_count =
         proposals.len() - core_count - expanded_circular_count - expanded_linear_count;
-    let partition = boundary.select_surface_partition(
+    let (partition, contested_count, contested_circular) = select_with_contested_remainders(
+        evidence,
+        planar_baseline,
+        boundary,
+        &mut proposals,
+        coincidence_tolerance,
+        options.max_partition_search_nodes,
+    )?;
+    let chosen = selected_proposals(&partition, &proposals);
+    let core_alternative = select_core_alternative(
+        &partition,
         &proposals,
+        core_count,
+        boundary,
         planar_baseline,
         options.max_partition_search_nodes,
     )?;
-    let selected_for = |partition: &SurfaceRegionPartition| {
-        partition
-            .selected_proposals
-            .iter()
-            .map(|&id| SelectedSurfaceProposal::from_measured(&proposals[id]))
-            .collect::<Vec<_>>()
-    };
-    let chosen = selected_for(&partition);
-    let core_alternative = if partition
-        .selected_proposals
-        .iter()
-        .any(|&id| id >= core_count)
-    {
-        let core = boundary.select_surface_partition(
-            &proposals[..core_count],
-            planar_baseline,
-            options.max_partition_search_nodes,
-        )?;
-        let selected = selected_for(&core);
-        Some(PartitionAlternative {
-            partition: core,
-            selected,
-        })
-    } else {
-        None
-    };
     let selected_curved = chosen
         .iter()
         .filter(|proposal| matches!(proposal.carrier, SurfaceCarrier::CircularRevolution { .. }))
@@ -1060,17 +1050,94 @@ fn choose_partition(
     Ok(ProposalSelection {
         partition,
         selected: chosen,
-        curved_proposals: curved_count + expanded_circular_count,
+        curved_proposals: curved_count + expanded_circular_count + contested_circular,
         expanded_circular_proposals: expanded_circular_count,
         expanded_linear_proposals: expanded_linear_count,
         direct_linear_proposals: direct_linear_count,
         rim_linear_proposals: rim_linear_count,
+        contested_proposals: contested_count,
         rim_linear_candidates,
         core_alternative,
         carrier_alternatives: CarrierAlternatives::new(&proposals),
-        linear_proposals: proposals.len() - curved_count - expanded_circular_count,
+        linear_proposals: proposals.len()
+            - curved_count
+            - expanded_circular_count
+            - contested_circular,
         selected_curved,
     })
+}
+
+fn selected_proposals(
+    partition: &SurfaceRegionPartition,
+    proposals: &[SurfaceRegionProposal<'_>],
+) -> Vec<SelectedSurfaceProposal> {
+    partition
+        .selected_proposals
+        .iter()
+        .map(|&id| SelectedSurfaceProposal::from_measured(&proposals[id]))
+        .collect()
+}
+
+fn select_core_alternative(
+    partition: &SurfaceRegionPartition,
+    proposals: &[SurfaceRegionProposal<'_>],
+    core_count: usize,
+    boundary: &RegionBoundaryIndex<'_>,
+    planar_baseline: &MeshEvidence,
+    search_nodes: usize,
+) -> Result<Option<PartitionAlternative>, AnalyticRecoveryError> {
+    if partition
+        .selected_proposals
+        .iter()
+        .all(|&id| id < core_count)
+    {
+        return Ok(None);
+    }
+    let core = boundary.select_surface_partition(
+        &proposals[..core_count],
+        planar_baseline,
+        search_nodes,
+    )?;
+    let selected = selected_proposals(&core, proposals);
+    Ok(Some(PartitionAlternative {
+        partition: core,
+        selected,
+    }))
+}
+
+/// Expand competing fixed-carrier proposals without losing a feasible
+/// incumbent when the bounded partition search cannot improve its score.
+fn select_with_contested_remainders<'a>(
+    evidence: &MeshEvidence,
+    planar_baseline: &MeshEvidence,
+    boundary: &RegionBoundaryIndex<'a>,
+    proposals: &mut Vec<SurfaceRegionProposal<'a>>,
+    coincidence_tolerance: f64,
+    search_nodes: usize,
+) -> Result<(SurfaceRegionPartition, usize, usize), AnalyticRecoveryError> {
+    let initial = boundary.select_surface_partition(proposals, planar_baseline, search_nodes)?;
+    let before_contested = proposals.len();
+    let remainders = boundary.contested_remainders(proposals, &initial, coincidence_tolerance);
+    if !remainders.is_empty() {
+        append_distinct_proposals(evidence, remainders, coincidence_tolerance, proposals);
+    }
+    let contested_count = proposals.len() - before_contested;
+    let contested_circular = proposals[before_contested..]
+        .iter()
+        .filter(|p| matches!(p.carrier(), SurfaceCarrier::CircularRevolution { .. }))
+        .count();
+    let partition = if contested_count == 0 {
+        initial
+    } else {
+        let revised =
+            boundary.select_surface_partition(proposals, planar_baseline, search_nodes)?;
+        if revised.selection_score(proposals) > initial.selection_score(proposals) {
+            revised
+        } else {
+            initial
+        }
+    };
+    Ok((partition, contested_count, contested_circular))
 }
 
 fn append_station_linear_proposals<'a, 'b>(

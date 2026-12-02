@@ -1,6 +1,6 @@
 use super::{
-    Adjacency, FaceNormal, Faces, InnerSpace, MetricSpace, Point3, PolygonMesh, StandardAttributes,
-    Vector3, Vertex, nonpositive_tolerance,
+    Adjacency, Faces, InnerSpace, MetricSpace, Point3, PolygonMesh, StandardAttributes, Vector3,
+    Vertex, face_normal, nonpositive_tolerance,
 };
 use std::f64::consts::PI;
 
@@ -275,7 +275,7 @@ fn get_components(adjacency: &[Vec<usize>]) -> Vec<Vec<usize>> {
 }
 
 fn is_in_the_plane(positions: &[Point3], normals: &[Vector3], face: &[Vertex], tol2: f64) -> bool {
-    let Some(normal) = FaceNormal::new(positions, face, 0).map(|face| face.normal) else {
+    let Some(normal) = face_normal(positions, face) else {
         return false;
     };
     face.iter().any(|vertex| {

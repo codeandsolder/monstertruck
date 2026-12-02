@@ -101,7 +101,7 @@ impl TryFrom<Curve> for NurbsCurve<Vector4> {
     type Error = ();
     fn try_from(curve: Curve) -> std::result::Result<Self, ()> {
         match curve {
-            Curve::NurbsCurve(c) => Ok(c),
+            Curve::Nurbs(c) => Ok(c),
             _ => Err(()),
         }
     }
@@ -118,7 +118,7 @@ pub fn convert_shell_in<C: FilletableCurve, S: FilletableSurface>(
     let internal_shell: InternalShell = shell
         .try_mapped(
             |p| Some(*p),
-            |c| c.to_nurbs_curve().map(Curve::NurbsCurve),
+            |c| c.to_nurbs_curve().map(Curve::Nurbs),
             FilletableSurface::to_nurbs_surface,
         )
         .ok_or(FilletError::UnsupportedGeometry {
@@ -162,9 +162,9 @@ pub fn convert_shell_out<C: FilletableCurve, S: FilletableSurface>(
             |p| Some(*p),
             |c| {
                 Some(match c {
-                    Curve::NurbsCurve(nc) => C::from(nc.clone()),
-                    Curve::ParameterCurve(pc) => C::from(pc.clone()),
-                    Curve::IntersectionCurve(ic) => C::from(ic.clone()),
+                    Curve::Nurbs(nc) => C::from(nc.clone()),
+                    Curve::Parameter(pc) => C::from(pc.clone()),
+                    Curve::Intersection(ic) => C::from(ic.clone()),
                 })
             },
             |s| Some(S::from(s.clone())),
@@ -194,7 +194,7 @@ mod tests {
             Edge::new_unchecked(
                 &vertices[i],
                 &vertices[j],
-                Curve::NurbsCurve(NurbsCurve::from(curve)),
+                Curve::Nurbs(NurbsCurve::from(curve)),
             )
         };
         let first = make_edge(0, 1);
