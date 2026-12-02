@@ -2,6 +2,32 @@ use crate::SourceEntity;
 use anyhow::Result;
 use serde::Serialize;
 
+/// Select whole-document analysis or an explicit set of authored solid identities.
+/// A solid is qualified by DATA section and entity ordinal, never just raw ID.
+#[derive(Clone, Copy, Debug)]
+pub enum SourceScope<'a> {
+    /// All authored solids, including assembly-wide diagnostics.
+    Document,
+    /// Only these solids; section-wide representation contexts remain available.
+    Solids(&'a std::collections::BTreeSet<SourceEntity>),
+}
+
+impl SourceScope<'_> {
+    pub(crate) fn includes_section(self, section: usize) -> bool {
+        match self {
+            Self::Document => true,
+            Self::Solids(sources) => sources.iter().any(|source| source.data_section == section),
+        }
+    }
+
+    pub(crate) fn includes(self, source: SourceEntity) -> bool {
+        match self {
+            Self::Document => true,
+            Self::Solids(sources) => sources.contains(&source),
+        }
+    }
+}
+
 /// Parser-neutral source-load diagnostics exposed by a CAD-kernel adapter.
 ///
 /// This boundary deliberately owns its vocabulary in Step Redox. Backend-native
@@ -31,6 +57,7 @@ pub trait SourceStepLoadInspector {
     fn inspect_source_document(
         &self,
         document: &Self::Document,
+        scope: SourceScope<'_>,
     ) -> Result<KernelSourceLoadEvidence>;
 }
 
@@ -294,7 +321,7 @@ mod monstertruck_adapter {
         KernelLoadCategoryCount, KernelLoadLoss, KernelLoadLossReason, KernelLoadTally,
         KernelSourceLoadEvidence, KernelSourceSectionLoadEvidence, KernelSourceSolidLoadEvidence,
         KernelSourceSolidLoadFailure, KernelTopologyEntityProvenance, KernelTopologyId,
-        KernelTopologyProvenance, SourceEntity, SourceStepLoadInspector,
+        KernelTopologyProvenance, SourceEntity, SourceScope, SourceStepLoadInspector,
     };
     use crate::brep::{
         self, CircleSupport, ConeSupport, CurveSupport, CylinderSupport, FaceLoop, LineSupport,
@@ -354,6 +381,7 @@ mod monstertruck_adapter {
         fn inspect_source_document(
             &self,
             document: &Self::Document,
+            scope: SourceScope<'_>,
         ) -> Result<KernelSourceLoadEvidence> {
             let exchange = document.exchange();
             let mut evidence = KernelSourceLoadEvidence {
@@ -361,9 +389,13 @@ mod monstertruck_adapter {
                 solids: Vec::new(),
             };
 
-            for (data_section, section) in exchange.data.iter().enumerate() {
-                let index = step_graph::build_index(&section.entities);
-                let source = StepSection::new(data_section, &section.entities, &index);
+            for data_section in 0..exchange.data.len() {
+                if !scope.includes_section(data_section) {
+                    continue;
+                }
+                let source = document
+                    .source_section(data_section)
+                    .context("missing indexed source section")?;
                 let table = document.table(data_section).ok_or_else(|| {
                     anyhow::anyhow!("typed source document omitted DATA section {data_section}")
                 })?;
@@ -378,6 +410,9 @@ mod monstertruck_adapter {
                     .filter(|entity| entity.record_named("MANIFOLD_SOLID_BREP").is_some())
                 {
                     let source_entity = entity.source();
+                    if !scope.includes(source_entity) {
+                        continue;
+                    }
                     if !table.manifold_solid_brep.contains_key(&source_entity.id) {
                         evidence.solids.push(KernelSourceSolidLoadEvidence {
                             source: source_entity,
@@ -1720,7 +1755,10 @@ mod monstertruck_adapter {
             let kernel = MonstertruckKernel::project_standard();
             let document =
                 kernel.resolve_source_exchange(ParsedStepSource::parse(input)?.exchange)?;
-            kernel.inspect_source_document(&document)
+            kernel.inspect_source_document(
+                &document,
+                crate::kernel_source_load::SourceScope::Document,
+            )
         }
 
         #[test]
@@ -1875,7 +1913,10 @@ mod monstertruck_adapter {
             let kernel = MonstertruckKernel::project_standard();
             let document =
                 kernel.resolve_source_exchange(ParsedStepSource::parse(input)?.exchange)?;
-            let evidence = kernel.inspect_source_document(&document)?;
+            let evidence = kernel.inspect_source_document(
+                &document,
+                crate::kernel_source_load::SourceScope::Document,
+            )?;
             let source = evidence
                 .solids
                 .first()

@@ -104,8 +104,14 @@ pub fn reconcile_strip_face_senses(
         }
         .clone_into(sense);
     }
-    let diagnostic =
-        analytic_boundary_diagnostic_at_accuracy(solid_id, &reconciled, index, tolerance_mm, space);
+    let diagnostic = analytic_boundary_diagnostic_at_accuracy(
+        solid_id,
+        &reconciled,
+        index,
+        tolerance_mm,
+        space,
+        false,
+    );
     diagnostic.supported.then_some(ReconciledStripBoundary {
         #[cfg(any(test, feature = "cad-kernel-monstertruck"))]
         entities: reconciled,
@@ -197,7 +203,8 @@ mod tests {
                 &repaired.entities,
                 &index,
                 tolerance,
-                space
+                space,
+                false,
             ),
         ));
         assert!(!super::super::compare_diagnostics(
@@ -207,7 +214,8 @@ mod tests {
                 &repaired.entities,
                 &index,
                 tolerance,
-                StepModelSpace::AUTHORED
+                StepModelSpace::AUTHORED,
+                false,
             ),
         ));
         Ok(())

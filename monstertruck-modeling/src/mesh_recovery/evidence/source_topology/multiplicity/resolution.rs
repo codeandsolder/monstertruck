@@ -3,7 +3,8 @@
 //! thickness is not resolvable under the declared position uncertainty.
 //! It is not a volume cutoff, a geometry edit, or a claim of exact overlap.
 use super::{InputPolygon, SourcePlanarCollapse};
-use crate::{Point3, mesh_recovery::interval::Interval};
+use crate::Point3;
+use monstertruck_planar::interval::Interval;
 use std::collections::BTreeMap;
 
 pub(super) struct Filter<'a> {
@@ -95,7 +96,7 @@ fn collapse(
     let normal = [first.normal.x, first.normal.y, first.normal.z].map(Interval::point);
     let norm = normal
         .iter()
-        .fold(Interval::point(0.0), |sum, n| sum.add(n.square()))
+        .fold(Interval::point(0.0), |sum, n| sum.add_outward(n.square()))
         .sqrt()?;
     if norm.lo <= 0.0 {
         return None;
@@ -111,7 +112,7 @@ fn collapse(
                 .zip(anchor)
                 .zip(normal)
                 .fold(Interval::point(0.0), |sum, ((value, base), n)| {
-                    sum.add(value.sub(base).mul(n))
+                    sum.add_outward(value.sub_outward(base).mul_outward(n))
                 });
             if !projection.finite() {
                 return None;
@@ -119,7 +120,10 @@ fn collapse(
             slab = slab.union(projection);
         }
     }
-    let bound = Interval::point(slab.width()).scale(0.5).div(norm)?.hi;
+    let bound = Interval::point(slab.width())
+        .scale(0.5)
+        .checked_div(norm)?
+        .hi;
     (bound <= uncertainty).then_some(bound)
 }
 
