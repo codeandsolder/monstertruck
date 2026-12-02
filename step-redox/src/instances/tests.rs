@@ -855,6 +855,41 @@ fn z90_assembly_converts_source_backed_repetition() -> anyhow::Result<()> {
 }
 
 #[test]
+fn z90_assembly_preflights_exact_emission_count_and_id_capacity() -> anyhow::Result<()> {
+    let mut mapped = repeated_native_solid_fixture()?;
+    assert_eq!(instance_z90_solids(&mut mapped).groups, 1);
+    let plan =
+        AssemblyPlan::discover(&mapped).ok_or_else(|| anyhow::anyhow!("expected assembly plan"))?;
+    let count = plan
+        .tops
+        .iter()
+        .try_fold(0_usize, |count, top| {
+            count.checked_add(top.emitted_entity_count()?)
+        })
+        .ok_or_else(|| anyhow::anyhow!("invalid assembly entity count"))?;
+    let before_len = mapped.len();
+    let mut exhausted = mapped.clone();
+    exhausted.push(EntityInstance::Simple {
+        id: u64::MAX - u64::try_from(count)?,
+        record: Record {
+            name: "DIRECTION".to_string(),
+            parameter: Parameter::List(Vec::new()),
+        },
+    });
+    let original = exhausted.clone();
+    assert!(!convert_z90_mapped_items_to_assembly(&mut exhausted));
+    assert_eq!(exhausted, original);
+
+    let mut emitter = AssemblyEmitter::new(&mut mapped, &plan.tops)
+        .ok_or_else(|| anyhow::anyhow!("valid emission budget rejected"))?;
+    for (ordinal, top) in plan.tops.into_iter().enumerate() {
+        assert!(emitter.emit_top(ordinal, top));
+    }
+    assert_eq!(mapped.len() - before_len, count);
+    Ok(())
+}
+
+#[test]
 fn z90_assembly_rejects_unsupported_product_tree_atomically() -> anyhow::Result<()> {
     let mut entities = repeated_native_solid_fixture()?;
     // The geometric instancing stage must still find the three exact copies.

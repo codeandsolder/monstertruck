@@ -120,12 +120,11 @@ macro_rules! prelude {
 }
 #[doc(hidden)]
 pub mod empty_geometries {
-    #![expect(
-        missing_debug_implementations,
-        reason = "empty marker geometries intentionally carry no state worth formatting"
-    )]
+    #[derive(Debug)]
     pub struct Point;
+    #[derive(Debug)]
     pub struct Curve;
+    #[derive(Debug)]
     pub struct Surface;
 }
 #[doc(hidden)]
