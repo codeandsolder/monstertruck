@@ -97,7 +97,7 @@ pub(crate) fn detect_periodic_bodies_with_index(
 
     let mut out = Vec::new();
     for candidate in candidates {
-        let Some((v, w)) = orthogonal_basis(candidate.axis) else {
+        let Some(basis) = orthogonal_basis(candidate.axis) else {
             continue;
         };
         let Some(pitch_ticks) = quantize_mm(candidate.pitch).filter(|&ticks| ticks > 0) else {
@@ -106,7 +106,7 @@ pub(crate) fn detect_periodic_bodies_with_index(
         out.extend(
             solids
                 .iter()
-                .filter_map(|solid| detect_body(solid, &candidate, [v, w], pitch_ticks)),
+                .filter_map(|solid| detect_body(solid, &candidate, basis.into(), pitch_ticks)),
         );
     }
 

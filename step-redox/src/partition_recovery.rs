@@ -448,8 +448,8 @@ fn keyed_edge_vertices(
     Some(KeyedEndpoints { ids, keys })
 }
 
-/// A circle's parameter grows around its placement axis. EDGE_CURVE's
-/// same_sense flag specifies whether the topological traversal agrees.
+/// A circle's parameter grows around its placement axis. `EDGE_CURVE`'s
+/// `same_sense` flag specifies whether the topological traversal agrees.
 fn circle_travel_axis(
     edge: u64,
     entities: &[EntityInstance],
@@ -511,7 +511,7 @@ fn oriented_edge_updates(
 
     // Work out ORIENTED_EDGE replacements against the old edge endpoints.
     let mut oe_updates = HashMap::<u64, (u64, bool)>::new();
-    for entity in entities.iter() {
+    for entity in entities {
         let id = entity_id(entity);
         if !retained_oes.contains(&id) {
             continue;

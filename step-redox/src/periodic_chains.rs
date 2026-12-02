@@ -960,6 +960,51 @@ fn face_geometry(face: &ReducedFace, tolerance: f64) -> Option<FaceGeom> {
     if edges.is_empty() {
         return None;
     }
+    let coords = face_coordinates(face, tolerance)?;
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for point in &coords {
+        for axis in 0..3 {
+            lo[axis] = lo[axis].min(point[axis]);
+            hi[axis] = hi[axis].max(point[axis]);
+        }
+    }
+    let center = std::array::from_fn(|i| f64::midpoint(lo[i], hi[i]));
+    let span = std::array::from_fn(|i| hi[i] - lo[i]);
+    if span.iter().any(|value| !value.is_finite()) {
+        return None;
+    }
+    let mut local_points = coords
+        .iter()
+        .map(|point| {
+            Some([
+                quantize_mm(point[0] - center[0], tolerance)?,
+                quantize_mm(point[1] - center[1], tolerance)?,
+                quantize_mm(point[2] - center[2], tolerance)?,
+            ])
+        })
+        .collect::<Option<Vec<_>>>()?;
+    local_points.sort_unstable();
+    local_points.dedup();
+    Some(FaceGeom {
+        id: face.id,
+        lo,
+        hi,
+        center,
+        span,
+        surface_type,
+        edges,
+        bounds: face.loops.len(),
+        same_sense: face.surface_forward,
+        support_axis: quantize_vec3(
+            support_axis,
+            DEFAULT_STEP_RECOVERY_TOLERANCES.source_periodic_direction_quant,
+        )?,
+        local_points,
+    })
+}
+
+fn face_coordinates(face: &ReducedFace, tolerance: f64) -> Option<Vec<[f64; 3]>> {
     let mut coords = face
         .loop_edges()
         .flat_map(|edge| [edge.start_mm, edge.end_mm])
@@ -1009,47 +1054,7 @@ fn face_geometry(face: &ReducedFace, tolerance: f64) -> Option<FaceGeom> {
     if coords.len() < 2 || coords.iter().flatten().any(|value| !value.is_finite()) {
         return None;
     }
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for point in &coords {
-        for axis in 0..3 {
-            lo[axis] = lo[axis].min(point[axis]);
-            hi[axis] = hi[axis].max(point[axis]);
-        }
-    }
-    let center = std::array::from_fn(|i| f64::midpoint(lo[i], hi[i]));
-    let span = std::array::from_fn(|i| hi[i] - lo[i]);
-    if span.iter().any(|value| !value.is_finite()) {
-        return None;
-    }
-    let mut local_points = coords
-        .iter()
-        .map(|point| {
-            Some([
-                quantize_mm(point[0] - center[0], tolerance)?,
-                quantize_mm(point[1] - center[1], tolerance)?,
-                quantize_mm(point[2] - center[2], tolerance)?,
-            ])
-        })
-        .collect::<Option<Vec<_>>>()?;
-    local_points.sort_unstable();
-    local_points.dedup();
-    Some(FaceGeom {
-        id: face.id,
-        lo,
-        hi,
-        center,
-        span,
-        surface_type,
-        edges,
-        bounds: face.loops.len(),
-        same_sense: face.surface_forward,
-        support_axis: quantize_vec3(
-            support_axis,
-            DEFAULT_STEP_RECOVERY_TOLERANCES.source_periodic_direction_quant,
-        )?,
-        local_points,
-    })
+    Some(coords)
 }
 
 fn coarse_key(geom: &FaceGeom, axis: usize, tolerance: f64) -> Option<CoarseFaceKey> {
