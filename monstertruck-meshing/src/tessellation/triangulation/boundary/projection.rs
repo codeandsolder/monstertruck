@@ -1070,6 +1070,75 @@ mod numerical_projection_tests {
     }
 
     #[test]
+    fn streamed_projection_preserves_restart_order_and_rejects_failed_loops() -> anyhow::Result<()>
+    {
+        let surface = Plane::xy();
+        let boundary = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+        ];
+        let project = |_: &Plane, point: Point3, _: Option<(f64, f64)>| Some((point.x, point.y));
+        let projected = PolyBoundaryPiece::project_loop(
+            &surface,
+            &boundary,
+            &project,
+            1,
+            Some((1.0, 0.0)),
+            1.0e-6,
+            "test",
+        )
+        .ok_or_else(|| anyhow::anyhow!("valid planar loop failed"))?;
+        let expected = [boundary[1], boundary[2], boundary[0], boundary[1]];
+        assert_eq!(
+            projected
+                .iter()
+                .map(|sample| sample.point)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        for sample in projected {
+            monstertruck_geometry::prelude::assert_near!(
+                surface.evaluate(sample.uv.x, sample.uv.y),
+                sample.point
+            );
+        }
+        let reject = |_: &Plane, point: Point3, _: Option<(f64, f64)>| {
+            if point.y > 0.0 {
+                Some((f64::NAN, 0.0))
+            } else {
+                Some((point.x, point.y))
+            }
+        };
+        assert!(
+            PolyBoundaryPiece::project_loop(&surface, &boundary, &reject, 0, None, 1.0e-6, "test",)
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn streamed_projection_retains_certified_collapsed_side_exit() -> anyhow::Result<()> {
+        let knots = KnotVector::bezier_knot(1);
+        let surface = BsplineSurface::new(
+            (knots.clone(), knots),
+            vec![
+                vec![Point3::origin(), Point3::origin()],
+                vec![Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 1.0, 0.0)],
+            ],
+        )?;
+        let exit =
+            PolyBoundaryPiece::pole_exit(&surface, Some((0.0, 0.2)), Point2::new(0.5, 0.8), 1.0e-6)
+                .ok_or_else(|| anyhow::anyhow!("collapsed side exit missing"))?;
+        monstertruck_geometry::prelude::assert_near!(exit.uv, Point2::new(0.0, 0.8));
+        monstertruck_geometry::prelude::assert_near!(exit.point, Point3::origin());
+        assert!(
+            PolyBoundaryPiece::pole_exit(&surface, None, Point2::new(0.5, 0.8), 1.0e-6).is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn projector_clamp_respects_native_uv_scale_and_rejects_invalid_periods() {
         let projection = PolyBoundaryPiece::normalize_axis;
         assert_eq!(
