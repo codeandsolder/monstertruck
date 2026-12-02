@@ -319,73 +319,148 @@ mod seed_index;
 #[must_use = "The computed inv or zero quantity is reported through this return value."]
 pub const fn inv_or_zero(delta: f64) -> f64 { if delta == 0.0 { 0.0 } else { 1.0 / delta } }
 
-// This code is modified version of https://the-algorithms.com/algorithm/gaussian-elimination?lang=rust
 mod gaussian_elimination {
+    use super::ControlPoint;
     use monstertruck_core::cgmath64::cgmath::BaseFloat;
 
-    // Gaussian Elimination of Quadratic Matrices
-    // Takes an augmented matrix as input, returns vector of results
-    // Wikipedia reference: augmented matrix: https://en.wikipedia.org/wiki/Augmented_matrix
-    // Wikipedia reference: algorithm: https://en.wikipedia.org/wiki/Gaussian_elimination
-
-    pub fn gaussian_elimination<S: BaseFloat>(matrix: &mut [Vec<S>]) -> Option<Vec<S>> {
+    /// Solve a square augmented system using Gaussian elimination with partial
+    /// pivoting, overwriting the appended right-hand sides with the solutions.
+    /// Singular systems and malformed/nonfinite input return None.
+    /// No absolute pivot cutoff is imposed: a small but nonzero pivot can be
+    /// valid for a well-scaled equation with small coefficients.
+    fn solve_augmented<S: BaseFloat>(matrix: &mut [Vec<S>]) -> Option<()> {
         let size = matrix.len();
-        if size != matrix[0].len() - 1 {
+        let width = matrix.first()?.len();
+        if width <= size
+            || matrix
+                .iter()
+                .any(|row| row.len() != width || row.iter().any(|value| !value.is_finite()))
+        {
             return None;
         }
 
-        for i in 0..size - 1 {
-            for j in i..size - 1 {
-                echelon(matrix, i, j);
-            }
-        }
-
-        for i in (1..size).rev() {
-            eliminate(matrix, i);
-        }
-
-        // Disable cargo clippy warnings about needless range loops.
-        // Checking the diagonal like this is simpler than any alternative.
-        #[expect(
-            clippy::needless_range_loop,
-            reason = "diagonal singularity detection is clearer when indexed by the matrix coordinate"
-        )]
-        for i in 0..size {
-            if matrix[i][i].is_zero() {
-                return None;
-            }
-        }
-
-        Some((0..size).map(|i| matrix[i][size] / matrix[i][i]).collect())
-    }
-
-    fn echelon<S: BaseFloat>(matrix: &mut [Vec<S>], i: usize, j: usize) {
-        let size = matrix.len();
-        // The second test skips a row operation whose multiplier is zero. That
-        // operation is a no-op on finite input, so this is work avoided rather
-        // than a result changed.
-        if matrix[i][i] != S::zero() && matrix[j + 1][i] != S::zero() {
-            let factor = matrix[j + 1][i] / matrix[i][i];
-            (i..=size).for_each(|k| {
-                matrix[j + 1][k] = matrix[j + 1][k] - factor * matrix[i][k];
-            });
-        }
-    }
-
-    fn eliminate<S: BaseFloat>(matrix: &mut [Vec<S>], i: usize) {
-        let size = matrix.len();
-        if matrix[i][i] != S::zero() {
-            for j in (1..=i).rev() {
-                if matrix[j - 1][i] != S::zero() {
-                    let factor = matrix[j - 1][i] / matrix[i][i];
-                    // `i`, not `0`. Columns left of `i` were already driven to
-                    // zero by `echelon`, so back-substitution has no business
-                    // writing them -- and one of them is `j - 1`, the pivot
-                    // this row is divided by on the way out.
-                    for k in (i..=size).rev() {
-                        matrix[j - 1][k] = matrix[j - 1][k] - factor * matrix[i][k];
+        for column in 0..size {
+            let pivot = select_pivot(matrix, column)?;
+            matrix.swap(column, pivot);
+            let (processed, remaining) = matrix.split_at_mut(column + 1);
+            let pivot_row = &processed[column];
+            let diagonal = pivot_row[column];
+            for row in remaining {
+                if row[column].is_zero() {
+                    continue;
+                }
+                let factor = row[column] / diagonal;
+                row[column] = S::zero();
+                for (target, &source) in row[column + 1..].iter_mut().zip(&pivot_row[column + 1..])
+                {
+                    *target = (-factor).mul_add(source, *target);
+                    if !target.is_finite() {
+                        return None;
                     }
                 }
+            }
+        }
+
+        back_substitute(matrix)
+    }
+
+    fn select_pivot<S: BaseFloat>(matrix: &[Vec<S>], column: usize) -> Option<usize> {
+        let mut pivot = column;
+        let mut magnitude = matrix[column][column].abs();
+        for (index, row) in matrix.iter().enumerate().skip(column + 1) {
+            let candidate = row[column].abs();
+            if candidate > magnitude {
+                pivot = index;
+                magnitude = candidate;
+            }
+        }
+        (magnitude.is_finite() && !magnitude.is_zero()).then_some(pivot)
+    }
+
+    /// Share the coefficient elimination across all control-point coordinates.
+    pub fn solve_control_points<P: ControlPoint<f64>>(mut matrix: Vec<Vec<f64>>) -> Option<Vec<P>> {
+        let size = matrix.len();
+        if matrix.first()?.len().checked_sub(size)? != P::DIM {
+            return None;
+        }
+        solve_augmented(&mut matrix)?;
+        Some(
+            matrix
+                .into_iter()
+                .map(|row| {
+                    let mut point = P::origin();
+                    for (coordinate, &value) in row[size..].iter().enumerate() {
+                        point[coordinate] = value;
+                    }
+                    point
+                })
+                .collect(),
+        )
+    }
+
+    fn back_substitute<S: BaseFloat>(matrix: &mut [Vec<S>]) -> Option<()> {
+        let size = matrix.len();
+        for index in (0..size).rev() {
+            let (remaining, solved) = matrix.split_at_mut(index + 1);
+            let (coefficients, rhs) = remaining[index].split_at_mut(size);
+            for (coordinate, value) in rhs.iter_mut().enumerate() {
+                let mut residual = *value;
+                for (&coefficient, solved_row) in
+                    coefficients[index + 1..].iter().zip(solved.iter()).rev()
+                {
+                    residual = (-coefficient).mul_add(solved_row[size + coordinate], residual);
+                }
+                let solution = residual / coefficients[index];
+                if !solution.is_finite() {
+                    return None;
+                }
+                *value = solution;
+            }
+        }
+        Some(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn pivoting_solves_reordered_and_small_coefficient_systems() {
+            for mut matrix in [
+                [vec![0.0, 2.0, 6.0], vec![1.0, 1.0, 5.0]],
+                [vec![1.0e-20, 2.0, 6.0], vec![1.0, 1.0, 5.0]],
+                [vec![1.0e-20, 0.0, 2.0e-20], vec![0.0, 1.0e-20, 3.0e-20]],
+            ] {
+                solve_augmented(&mut matrix).unwrap();
+                assert!((matrix[0][2] - 2.0_f64).abs() < 1e-12);
+                assert!((matrix[1][2] - 3.0_f64).abs() < 1e-12);
+            }
+        }
+
+        #[test]
+        fn shared_pivots_solve_independent_coordinates() {
+            let mut matrix = [
+                vec![0.0, 2.0, 6.0, -4.0, 8.0],
+                vec![1.0, 1.0, 5.0, -1.0, 3.0],
+            ];
+            solve_augmented(&mut matrix).unwrap();
+            assert_eq!(matrix[0][2..], [2.0, 1.0, -1.0]);
+            assert_eq!(matrix[1][2..], [3.0, -2.0, 4.0]);
+        }
+
+        #[test]
+        fn rejects_malformed_singular_and_nonfinite_systems() {
+            for mut matrix in [
+                vec![],
+                vec![vec![]],
+                vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0]],
+                vec![vec![1.0, 2.0, 3.0], vec![2.0, 4.0, 6.0]],
+                vec![vec![f64::NAN, 1.0]],
+                vec![vec![1.0, f64::INFINITY]],
+                vec![vec![1.0, 2.0, f64::NAN]],
+                vec![vec![1.0e-300, 1.0e300]],
+            ] {
+                assert!(solve_augmented(&mut matrix).is_none());
             }
         }
     }

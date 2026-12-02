@@ -1,27 +1,6 @@
-//! Tests for the two `gaussian_elimination` callers.
-//!
-//! Both `BsplineCurve::try_interpolate` and `BsplineCurve::least_square` reach
-//! the same private dense solver in `nurbs::mod`, and before this file neither
-//! had a test -- only doc examples, whose tolerances are loose by design (the
-//! `least_square` example asserts `< 0.2`). That left the solver pinned by
-//! nothing, which matters because it carries no pivoting: its accuracy is a
-//! property of the matrices it happens to be handed, not something the code
-//! defends.
-//!
-//! So these assert the two defining properties at a tolerance tight enough to
-//! move if the solver does, plus both documented refusal paths -- a refusal
-//! that silently became an answer would otherwise be invisible. Every bar below
-//! sits within ~3 orders of the value actually measured, not the 3-to-5 orders
-//! of slack a round number invites.
-//!
-//! What these do NOT constrain, stated so nobody assumes otherwise: they do not
-//! pin the zero-multiplier guards or the back-substitution bound ported from
-//! upstream `a696134f`. Reverting that hunk in full leaves all of them green.
-//! That is not a gap in the tests -- 4,808 probes through this API (degrees 2-7,
-//! random and equispaced parameters, near-duplicate separations of one ulp,
-//! 5e-17, 1e-16, 1e-15, and exact duplicates) produce an identical
-//! refuse/answer outcome on both variants. No input reachable through this
-//! surface distinguishes them, so no test here can.
+//! Numerical regression tests for shared, pivoted B-spline interpolation and
+//! curve/surface least-squares fitting. Known exact solutions, noisy samples,
+//! and singular systems exercise the actual geometry APIs.
 
 use monstertruck_geometry::prelude::*;
 
@@ -251,4 +230,32 @@ fn interpolation_holds_across_degrees_and_a_dense_bezier_basis() {
             "dense Bernstein degree {degree} interpolant misses its points by {worst:.3e}"
         );
     }
+}
+
+#[test]
+fn interpolation_failure_preserves_every_sample_coordinate() {
+    let mut points = [
+        (0.0, Point3::new(1.0, 2.0, 3.0)),
+        (0.5, Point3::new(4.0, 5.0, f64::NAN)),
+        (1.0, Point3::new(7.0, 8.0, 9.0)),
+    ];
+    let original = points;
+    assert!(BsplineCurve::try_interpolate(KnotVector::bezier_knot(2), &mut points).is_err());
+    for ((parameter, point), (expected_parameter, expected)) in points.into_iter().zip(original) {
+        assert_eq!(parameter.to_bits(), expected_parameter.to_bits());
+        assert_eq!(point.x.to_bits(), expected.x.to_bits());
+        assert_eq!(point.y.to_bits(), expected.y.to_bits());
+        assert_eq!(point.z.to_bits(), expected.z.to_bits());
+    }
+}
+
+#[test]
+fn least_square_rejects_invalid_degree_and_nonfinite_parameters() {
+    let samples = [(f64::NAN, Point3::new(0.0, 1.0, 2.0))];
+    assert!(BsplineCurve::least_square(KnotVector::bezier_knot(2), 2, &samples).is_err());
+    assert!(BsplineCurve::least_square(KnotVector::bezier_knot(2), 6, &samples).is_err());
+    let surface_samples = [((0.5, f64::INFINITY), samples[0].1)];
+    let knots = (KnotVector::bezier_knot(2), KnotVector::bezier_knot(2));
+    assert!(BsplineSurface::least_square(knots.clone(), (2, 2), &surface_samples).is_err());
+    assert!(BsplineSurface::least_square(knots, (2, 6), &surface_samples).is_err());
 }
