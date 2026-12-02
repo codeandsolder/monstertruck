@@ -524,8 +524,7 @@ where V::Point: MetricSpace<Metric = f64> + Bounded<Scalar = f64> + Copy + 'stat
         trials: usize,
         refine: impl FnOnce(&Self, V::Point, (f64, f64), usize) -> Option<(f64, f64)>,
     ) -> Option<(f64, f64)> {
-        let hint = super::presearch_grid::resolve_hint(
-            hint,
+        let hint = hint.resolve(
             || self.range_tuple(),
             |range| self.presearch_separable(point, range, PRESEARCH_DIVISION),
         );
@@ -886,10 +885,10 @@ where
     fn search_nearest_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
         &self,
         pt: V::Point,
-        _: H,
+        hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        SearchNearestParameter::<SurfaceParameter>::search_nearest_parameter(self, pt, None, trials)
+        SearchNearestParameter::<SurfaceParameter>::search_nearest_parameter(self, pt, hint, trials)
     }
 }
 
@@ -913,10 +912,10 @@ where
     fn search_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
         &self,
         pt: V::Point,
-        _: H,
+        hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        SearchParameter::<SurfaceParameter>::search_parameter(self, pt, None, trials)
+        SearchParameter::<SurfaceParameter>::search_parameter(self, pt, hint, trials)
     }
 }
 

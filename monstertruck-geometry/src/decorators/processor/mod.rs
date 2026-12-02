@@ -448,10 +448,10 @@ where
     fn search_parameter<H: Into<v2::SearchParameterHint1D<f64>>>(
         &self,
         pt: Self::Point,
-        _: H,
+        hint: H,
         trials: usize,
     ) -> Option<f64> {
-        SearchParameter::<CurveParameter>::search_parameter(self, pt, None, trials)
+        SearchParameter::<CurveParameter>::search_parameter(self, pt, hint, trials)
     }
 }
 
@@ -467,10 +467,10 @@ where
     fn search_nearest_parameter<H: Into<v2::SearchParameterHint1D<f64>>>(
         &self,
         pt: P,
-        _: H,
+        hint: H,
         trials: usize,
     ) -> Option<f64> {
-        SearchNearestParameter::<CurveParameter>::search_nearest_parameter(self, pt, None, trials)
+        SearchNearestParameter::<CurveParameter>::search_nearest_parameter(self, pt, hint, trials)
     }
 }
 
@@ -485,10 +485,10 @@ where
     fn search_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
         &self,
         pt: E::Point,
-        _: H,
+        hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        SearchParameter::<SurfaceParameter>::search_parameter(self, pt, None, trials)
+        SearchParameter::<SurfaceParameter>::search_parameter(self, pt, hint, trials)
     }
 }
 
@@ -504,10 +504,10 @@ where
     fn search_nearest_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
         &self,
         pt: P,
-        _: H,
+        hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        SearchNearestParameter::<SurfaceParameter>::search_nearest_parameter(self, pt, None, trials)
+        SearchNearestParameter::<SurfaceParameter>::search_nearest_parameter(self, pt, hint, trials)
     }
 }
 
@@ -743,13 +743,7 @@ const fn processor_surface_hint(
     if orientation {
         return hint;
     }
-    match hint {
-        // An inverted surface is evaluated as `entity(v, u)`, so its caller's
-        // `(u, v)` hint must be expressed as `(v, u)` before entering the entity.
-        SearchParameterHint2D::Parameter(u, v) => SearchParameterHint2D::Parameter(v, u),
-        SearchParameterHint2D::Range(u, v) => SearchParameterHint2D::Range(v, u),
-        SearchParameterHint2D::None => SearchParameterHint2D::None,
-    }
+    hint.swapped_axes()
 }
 
 impl<E, T> SearchParameter<SurfaceParameter> for Processor<E, T>

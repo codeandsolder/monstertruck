@@ -170,10 +170,10 @@ impl v2::SearchNearestParameter<v2::SurfaceParameter<f64>> for Sphere {
     fn search_nearest_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
         &self,
         pt: Point3,
-        _: H,
+        hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        SearchNearestParameter::<SurfaceParameter>::search_nearest_parameter(self, pt, None, trials)
+        SearchNearestParameter::<SurfaceParameter>::search_nearest_parameter(self, pt, hint, trials)
     }
 }
 
@@ -183,10 +183,10 @@ impl v2::SearchParameter<v2::SurfaceParameter<f64>> for Sphere {
     fn search_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
         &self,
         pt: Point3,
-        _: H,
+        hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        SearchParameter::<SurfaceParameter>::search_parameter(self, pt, None, trials)
+        SearchParameter::<SurfaceParameter>::search_parameter(self, pt, hint, trials)
     }
 }
 

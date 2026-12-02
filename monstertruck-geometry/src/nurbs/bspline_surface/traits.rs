@@ -123,10 +123,10 @@ where
     fn search_nearest_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
         &self,
         pt: P,
-        _: H,
+        hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        SearchNearestParameter::<SurfaceParameter>::search_nearest_parameter(self, pt, None, trials)
+        SearchNearestParameter::<SurfaceParameter>::search_nearest_parameter(self, pt, hint, trials)
     }
 }
 
@@ -146,10 +146,10 @@ where
     fn search_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
         &self,
         pt: P,
-        _: H,
+        hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        SearchParameter::<SurfaceParameter>::search_parameter(self, pt, None, trials)
+        SearchParameter::<SurfaceParameter>::search_parameter(self, pt, hint, trials)
     }
 }
 
@@ -190,8 +190,7 @@ where
         hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        let hint = super::super::presearch_grid::resolve_hint(
-            hint.into(),
+        let hint = hint.into().resolve(
             || self.range_tuple(),
             |range| self.presearch_separable(point, range),
         );
@@ -215,8 +214,7 @@ where
         hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        let hint = super::super::presearch_grid::resolve_hint(
-            hint.into(),
+        let hint = hint.into().resolve(
             || self.range_tuple(),
             |range| self.presearch_separable(point, range),
         );

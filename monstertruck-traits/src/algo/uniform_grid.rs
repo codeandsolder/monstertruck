@@ -6,7 +6,8 @@ use num_traits::Float;
 
 /// Include the exact authored endpoints, including descending ranges and
 /// signed zero. A zero-division grid evaluates only its start.
-fn axis_samples<S: Float>(range: (S, S), division: usize) -> impl Iterator<Item = S> + Clone {
+#[must_use = "The generated axis samples must be consumed to evaluate the grid."]
+pub fn axis_samples<S: Float>(range: (S, S), division: usize) -> impl Iterator<Item = S> + Clone {
     let (start, end) = range;
     let denominator = S::from(division).filter(|value| value.is_finite() && *value > S::zero());
     (0..=division).filter_map(move |index| {
@@ -21,24 +22,31 @@ fn axis_samples<S: Float>(range: (S, S), division: usize) -> impl Iterator<Item 
     })
 }
 
-/// Select the first strict minimum, ignoring non-finite distances. When
-/// every evaluation is unusable, return the actual domain start, never an
-/// unrelated zero parameter.
+/// Select the first sample with minimum finite distance, in iteration order.
+/// Returns absence when no finite distance exists.
+#[must_use = "The selected sample is the result of the distance search."]
+pub fn minimum_finite_sample<S: Float, P>(
+    samples: impl IntoIterator<Item = P>,
+    mut distance: impl FnMut(&P) -> S,
+) -> Option<P> {
+    let mut best = None;
+    let mut minimum = S::infinity();
+    for sample in samples {
+        let residual = distance(&sample);
+        if residual.is_finite() && residual < minimum {
+            minimum = residual;
+            best = Some(sample);
+        }
+    }
+    best
+}
+
 fn nearest_sample<S: Float, P: Copy>(
     samples: impl IntoIterator<Item = P>,
     start: P,
     mut distance: impl FnMut(P) -> S,
 ) -> P {
-    let mut best = start;
-    let mut minimum = S::infinity();
-    for parameter in samples {
-        let residual = distance(parameter);
-        if residual.is_finite() && residual < minimum {
-            minimum = residual;
-            best = parameter;
-        }
-    }
-    best
+    minimum_finite_sample(samples, |&parameter| distance(parameter)).unwrap_or(start)
 }
 
 pub fn nearest_curve_parameter<S: Float>(
@@ -61,6 +69,36 @@ pub fn nearest_surface_parameter<S: Float>(
     let samples = axis_samples(first_range, division)
         .flat_map(move |first| second_axis.clone().map(move |second| (first, second)));
     nearest_sample(samples, (first_range.0, second_range.0), distance)
+}
+
+/// Search a uniform surface grid whose expensive factors depend separately
+/// on each axis. Evaluate each factor once per axis node, then compare the
+/// cross product in the same order as the ordinary surface presearch.
+///
+/// The distance callback combines the two factors without reevaluating
+/// either. Invalid distances return the authored start if all are unusable.
+#[must_use = "The selected parameter pair is the seed of the subsequent search."]
+pub fn separable_surface_presearch<S: Float, A, B>(
+    (first_range, second_range): ((S, S), (S, S)),
+    division: usize,
+    mut first_factor: impl FnMut(S) -> A,
+    mut second_factor: impl FnMut(S) -> B,
+    mut distance: impl FnMut(&A, &B) -> S,
+) -> (S, S) {
+    charge_presearch_nodes(presearch_nodes(division));
+    let first_axis: Vec<_> = axis_samples(first_range, division)
+        .map(|parameter| (parameter, first_factor(parameter)))
+        .collect();
+    let second_axis: Vec<_> = axis_samples(second_range, division)
+        .map(|parameter| (parameter, second_factor(parameter)))
+        .collect();
+    let samples = first_axis
+        .iter()
+        .flat_map(|first| second_axis.iter().map(move |second| (first, second)));
+    minimum_finite_sample(samples, |(first, second)| distance(&first.1, &second.1))
+        .map_or((first_range.0, second_range.0), |(first, second)| {
+            (first.0, second.0)
+        })
 }
 
 #[cfg(test)]
@@ -94,6 +132,51 @@ mod tests {
             }),
             (2.0, 4.5)
         );
+    }
+
+    #[test]
+    fn separable_grid_matches_generic_and_evaluates_factors_once() {
+        let first_count = Cell::new(0);
+        let second_count = Cell::new(0);
+        let distance_count = Cell::new(0);
+        let ranges = ((3.0_f64, -1.0), (4.0, 7.0));
+        for division in [0, 4, 17] {
+            first_count.set(0);
+            second_count.set(0);
+            distance_count.set(0);
+            let measure = |first: f64, second: f64| (first - 1.0).abs() + (second - 5.0).abs();
+            let expected = nearest_surface_parameter(ranges, division, |(first, second)| {
+                measure(first, second)
+            });
+            let actual = separable_surface_presearch(
+                ranges,
+                division,
+                |first| {
+                    first_count.set(first_count.get() + 1);
+                    first
+                },
+                |second| {
+                    second_count.set(second_count.get() + 1);
+                    second
+                },
+                |&first, &second| {
+                    distance_count.set(distance_count.get() + 1);
+                    measure(first, second)
+                },
+            );
+            assert_eq!(actual, expected);
+            assert_eq!(first_count.get(), division + 1);
+            assert_eq!(second_count.get(), division + 1);
+            assert_eq!(distance_count.get(), (division + 1).pow(2));
+        }
+        let invalid = separable_surface_presearch(
+            ranges,
+            4,
+            std::convert::identity,
+            std::convert::identity,
+            |_, _| f64::NAN,
+        );
+        assert_eq!(invalid, (3.0, 4.0));
     }
 
     #[test]

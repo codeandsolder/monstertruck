@@ -23,3 +23,4 @@ pub mod curve;
 pub mod surface;
 
 pub(crate) mod uniform_grid;
+pub use uniform_grid::{axis_samples, minimum_finite_sample, separable_surface_presearch};

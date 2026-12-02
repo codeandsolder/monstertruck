@@ -165,15 +165,10 @@ where
         hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        let hint = match hint.into() {
-            SearchParameterHint2D::Parameter(x, y) => (x, y),
-            SearchParameterHint2D::Range(range0, range1) => {
-                algo::surface::presearch(self, point, (range0, range1), PRESEARCH_DIVISION)
-            }
-            SearchParameterHint2D::None => {
-                algo::surface::presearch(self, point, self.range_tuple(), PRESEARCH_DIVISION)
-            }
-        };
+        let hint = hint.into().resolve(
+            || self.range_tuple(),
+            |range| algo::surface::presearch(self, point, range, PRESEARCH_DIVISION),
+        );
         algo::surface::search_parameter(self, point, hint, trials)
     }
 }
@@ -189,15 +184,10 @@ impl<C: ParametricCurve3D + BoundedCurve> SearchNearestParameter<SurfaceParamete
         hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        let hint = match hint.into() {
-            SearchParameterHint2D::Parameter(x, y) => (x, y),
-            SearchParameterHint2D::Range(range0, range1) => {
-                algo::surface::presearch(self, point, (range0, range1), PRESEARCH_DIVISION)
-            }
-            SearchParameterHint2D::None => {
-                algo::surface::presearch(self, point, self.range_tuple(), PRESEARCH_DIVISION)
-            }
-        };
+        let hint = hint.into().resolve(
+            || self.range_tuple(),
+            |range| algo::surface::presearch(self, point, range, PRESEARCH_DIVISION),
+        );
         algo::surface::search_nearest_parameter(self, point, hint, trials)
     }
 }
@@ -213,10 +203,10 @@ where
     fn search_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
         &self,
         pt: P,
-        _: H,
+        hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        SearchParameter::<SurfaceParameter>::search_parameter(self, pt, None, trials)
+        SearchParameter::<SurfaceParameter>::search_parameter(self, pt, hint, trials)
     }
 }
 
@@ -228,10 +218,10 @@ impl<C: ParametricCurve3D + BoundedCurve> v2::SearchNearestParameter<v2::Surface
     fn search_nearest_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
         &self,
         pt: Point3,
-        _: H,
+        hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        SearchNearestParameter::<SurfaceParameter>::search_nearest_parameter(self, pt, None, trials)
+        SearchNearestParameter::<SurfaceParameter>::search_nearest_parameter(self, pt, hint, trials)
     }
 }
 

@@ -30,27 +30,7 @@ pub enum SurfaceParameter<T> {
 /// Scalar-generic parameter range.
 pub type ParameterRange<T> = (Bound<T>, Bound<T>);
 
-/// Hint for searching a 1D parameter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SearchParameterHint1D<T> {
-    /// A parameter near the answer.
-    Parameter(T),
-    /// The range of parameter including the answer.
-    Range(T, T),
-    /// No hint available.
-    None,
-}
-
-/// Hint for searching a 2D parameter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SearchParameterHint2D<T> {
-    /// A parameter near the answer.
-    Parameter(T, T),
-    /// The range of parameter including the answer.
-    Range((T, T), (T, T)),
-    /// No hint available.
-    None,
-}
+pub use crate::{SearchParameterHint1D, SearchParameterHint2D};
 
 impl<T: NumericScalar> SearchParameterDimension for CurveParameter<T> {
     type Scalar = T;

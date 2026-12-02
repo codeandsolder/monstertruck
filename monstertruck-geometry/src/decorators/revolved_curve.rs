@@ -227,10 +227,10 @@ impl<C: ParametricCurve3D + BoundedCurve> v2::SearchParameter<v2::SurfaceParamet
     fn search_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
         &self,
         pt: Point3,
-        _: H,
+        hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        SearchParameter::<SurfaceParameter>::search_parameter(self, pt, None, trials)
+        SearchParameter::<SurfaceParameter>::search_parameter(self, pt, hint, trials)
     }
 }
 
@@ -242,10 +242,10 @@ impl<C: ParametricCurve3D + BoundedCurve> v2::SearchNearestParameter<v2::Surface
     fn search_nearest_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
         &self,
         pt: Point3,
-        _: H,
+        hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        SearchNearestParameter::<SurfaceParameter>::search_nearest_parameter(self, pt, None, trials)
+        SearchNearestParameter::<SurfaceParameter>::search_nearest_parameter(self, pt, hint, trials)
     }
 }
 
@@ -428,15 +428,10 @@ impl<C: ParametricCurve3D + BoundedCurve> SearchParameter<CurveParameter> for Pr
         hint: H,
         trials: usize,
     ) -> Option<f64> {
-        let hint = match hint.into() {
-            SearchParameterHint1D::Parameter(t) => t,
-            SearchParameterHint1D::Range(x, y) => {
-                algo::curve::presearch(self, point, (x, y), PRESEARCH_DIVISION)
-            }
-            SearchParameterHint1D::None => {
-                algo::curve::presearch(self, point, self.range_tuple(), PRESEARCH_DIVISION)
-            }
-        };
+        let hint = hint.into().resolve(
+            || self.range_tuple(),
+            |range| algo::curve::presearch(self, point, range, PRESEARCH_DIVISION),
+        );
         algo::curve::search_parameter(self, point, hint, trials)
     }
 }
@@ -451,15 +446,10 @@ impl<C: ParametricCurve3D + BoundedCurve> SearchNearestParameter<CurveParameter>
         hint: H,
         trials: usize,
     ) -> Option<f64> {
-        let hint = match hint.into() {
-            SearchParameterHint1D::Parameter(t) => t,
-            SearchParameterHint1D::Range(x, y) => {
-                algo::curve::presearch(self, point, (x, y), PRESEARCH_DIVISION)
-            }
-            SearchParameterHint1D::None => {
-                algo::curve::presearch(self, point, self.range_tuple(), PRESEARCH_DIVISION)
-            }
-        };
+        let hint = hint.into().resolve(
+            || self.range_tuple(),
+            |range| algo::curve::presearch(self, point, range, PRESEARCH_DIVISION),
+        );
         algo::curve::search_nearest_parameter(self, point, hint, trials)
     }
 }
@@ -520,6 +510,28 @@ impl<C: ParametricCurve3D + BoundedCurve> RevolutionSurface<C> {
     pub fn is_back_fixed(&self) -> bool { self.revolution.contains(self.curve.back()) }
 }
 
+/// At a fixed pole every rotation has the same world point. Choose the
+/// explicitly requested angle or the corresponding angular interval end.
+const fn pole_angle(hint: SearchParameterHint2D, front: bool) -> f64 {
+    match hint.second_axis() {
+        SearchParameterHint1D::Parameter(angle) => angle,
+        SearchParameterHint1D::Range(start, end) => {
+            if front {
+                start
+            } else {
+                end
+            }
+        }
+        SearchParameterHint1D::None => {
+            if front {
+                0.0
+            } else {
+                2.0 * PI
+            }
+        }
+    }
+}
+
 impl<C: ParametricCurve3D + BoundedCurve> SearchParameter<SurfaceParameter>
     for RevolutionSurface<C>
 {
@@ -533,30 +545,16 @@ impl<C: ParametricCurve3D + BoundedCurve> SearchParameter<SurfaceParameter>
         let hint = hint.into();
         let (t0, t1) = self.curve.range_tuple();
         if self.is_front_fixed() && self.curve.front().near(&point) {
-            match hint {
-                SearchParameterHint2D::Parameter(_, y)
-                | SearchParameterHint2D::Range((_, y), _) => Some((t0, y)),
-                SearchParameterHint2D::None => Some((t0, 0.0)),
-            }
+            Some((t0, pole_angle(hint, true)))
         } else if self.is_back_fixed() && self.curve.back().near(&point) {
-            match hint {
-                SearchParameterHint2D::Parameter(_, y)
-                | SearchParameterHint2D::Range(_, (_, y)) => Some((t1, y)),
-                SearchParameterHint2D::None => Some((t1, 2.0 * PI)),
-            }
+            Some((t1, pole_angle(hint, false)))
         } else {
             let proj_curve = ProjectedCurve {
                 curve: &self.curve,
                 revolution: self.revolution,
             };
             let p = self.revolution.proj_point(point);
-            let hint0 = match hint {
-                SearchParameterHint2D::Parameter(x, _) => SearchParameterHint1D::Parameter(x),
-                SearchParameterHint2D::Range((x0, _), (x1, _)) => {
-                    SearchParameterHint1D::Range(x0, x1)
-                }
-                SearchParameterHint2D::None => SearchParameterHint1D::None,
-            };
+            let hint0 = hint.first_axis();
             let t = proj_curve.search_parameter(p, hint0, trials)?;
             let p = self.curve.evaluate(t);
             let ang = nearest_periodic_angle(
@@ -589,30 +587,16 @@ impl<C: ParametricCurve3D + BoundedCurve> SearchNearestParameter<SurfaceParamete
             op.cross(self.revolution.axis).so_small() && op.dot(normal) >= 0.0
         };
         if self.is_front_fixed() && on_axis(self.curve.front(), self.normal(t0, 0.0)) {
-            match hint {
-                SearchParameterHint2D::Parameter(_, y)
-                | SearchParameterHint2D::Range((_, y), _) => Some((t0, y)),
-                SearchParameterHint2D::None => Some((t0, 0.0)),
-            }
+            Some((t0, pole_angle(hint, true)))
         } else if self.is_back_fixed() && on_axis(self.curve.back(), self.normal(t1, 0.0)) {
-            match hint {
-                SearchParameterHint2D::Parameter(_, y)
-                | SearchParameterHint2D::Range(_, (_, y)) => Some((t1, y)),
-                SearchParameterHint2D::None => Some((t1, 2.0 * PI)),
-            }
+            Some((t1, pole_angle(hint, false)))
         } else {
             let proj_curve = ProjectedCurve {
                 curve: &self.curve,
                 revolution: self.revolution,
             };
             let p = self.revolution.proj_point(point);
-            let hint0 = match hint {
-                SearchParameterHint2D::Parameter(x, _) => SearchParameterHint1D::Parameter(x),
-                SearchParameterHint2D::Range((x0, _), (x1, _)) => {
-                    SearchParameterHint1D::Range(x0, x1)
-                }
-                SearchParameterHint2D::None => SearchParameterHint1D::None,
-            };
+            let hint0 = hint.first_axis();
             let t = proj_curve.search_nearest_parameter(p, hint0, trials)?;
             let p = self.curve.evaluate(t);
             Some((
@@ -786,6 +770,72 @@ use crate::prelude::{KnotVector, assert_near};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pole_search_honors_angular_range_in_both_trait_families() -> anyhow::Result<()> {
+        use crate::prelude::Line;
+
+        let range = SearchParameterHint2D::Range((0.0, 1.0), (3.0, 4.0));
+        let axis_point = Point3::origin();
+        let other_point = Point3::new(1.0, 0.0, 1.0);
+        for (profile, expected) in [
+            (Line(axis_point, other_point), (0.0, 3.0)),
+            (Line(other_point, axis_point), (1.0, 4.0)),
+        ] {
+            let surface =
+                RevolutionSurface::by_revolution(profile, Point3::origin(), Vector3::unit_z());
+            let legacy = SearchParameter::<SurfaceParameter>::search_parameter(
+                &surface, axis_point, range, 10,
+            )
+            .ok_or_else(|| anyhow::anyhow!("fixed pole must have an exact inverse"))?;
+            let generic = v2::SearchParameter::<v2::SurfaceParameter<f64>>::search_parameter(
+                &surface, axis_point, range, 10,
+            )
+            .ok_or_else(|| anyhow::anyhow!("generic inverse must preserve the supplied hint"))?;
+            let nearest =
+                v2::SearchNearestParameter::<v2::SurfaceParameter<f64>>::search_nearest_parameter(
+                    &surface, axis_point, range, 10,
+                )
+                .ok_or_else(|| anyhow::anyhow!("nearest pole must preserve the angular hint"))?;
+            assert_eq!(legacy, expected);
+            assert_eq!(generic, expected);
+            assert_eq!(nearest, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn scalar_generic_revolution_search_preserves_distant_periodic_hint() -> anyhow::Result<()> {
+        use crate::prelude::Line;
+
+        let surface = RevolutionSurface::by_revolution(
+            Line(Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 0.0, 1.0)),
+            Point3::origin(),
+            Vector3::unit_z(),
+        );
+        let angle = 20.0f64.mul_add(PI, 0.2);
+        let point = surface.evaluate(0.35, angle);
+        let exact = v2::SearchParameter::<v2::SurfaceParameter<f64>>::search_parameter(
+            &surface,
+            point,
+            (0.35, angle),
+            10,
+        )
+        .ok_or_else(|| anyhow::anyhow!("hinted exact parameter"))?;
+        let nearest =
+            v2::SearchNearestParameter::<v2::SurfaceParameter<f64>>::search_nearest_parameter(
+                &surface,
+                point,
+                (0.35, angle),
+                10,
+            )
+            .ok_or_else(|| anyhow::anyhow!("hinted nearest parameter"))?;
+        assert_near!(exact.0, 0.35);
+        assert_near!(exact.1, angle);
+        assert_near!(nearest.0, 0.35);
+        assert_near!(nearest.1, angle);
+        Ok(())
+    }
 
     #[test]
     fn projected_curve_third_derivative_matches_finite_difference() {

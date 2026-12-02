@@ -545,10 +545,10 @@ where
     fn search_nearest_parameter<H: Into<v2::SearchParameterHint1D<f64>>>(
         &self,
         pt: P,
-        _: H,
+        hint: H,
         trials: usize,
     ) -> Option<f64> {
-        SearchNearestParameter::<CurveParameter>::search_nearest_parameter(self, pt, None, trials)
+        SearchNearestParameter::<CurveParameter>::search_nearest_parameter(self, pt, hint, trials)
     }
 }
 
@@ -566,10 +566,10 @@ where
     fn search_parameter<H: Into<v2::SearchParameterHint1D<f64>>>(
         &self,
         pt: P,
-        _: H,
+        hint: H,
         trials: usize,
     ) -> Option<f64> {
-        SearchParameter::<CurveParameter>::search_parameter(self, pt, None, trials)
+        SearchParameter::<CurveParameter>::search_parameter(self, pt, hint, trials)
     }
 }
 

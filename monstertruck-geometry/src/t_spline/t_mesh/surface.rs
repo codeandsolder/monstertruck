@@ -394,15 +394,10 @@ impl SearchParameter<SurfaceParameter> for Tmesh<Point3> {
         hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        let hint = match hint.into() {
-            SearchParameterHint2D::Parameter(u, v) => (u, v),
-            SearchParameterHint2D::Range(x, y) => {
-                algo::surface::presearch(self, point, (x, y), 100)
-            }
-            SearchParameterHint2D::None => {
-                algo::surface::presearch(self, point, self.range_tuple(), 100)
-            }
-        };
+        let hint = hint.into().resolve(
+            || self.range_tuple(),
+            |range| algo::surface::presearch(self, point, range, 100),
+        );
         algo::surface::search_parameter(self, point, hint, trials)
     }
 }
@@ -415,15 +410,10 @@ impl SearchNearestParameter<SurfaceParameter> for Tmesh<Point3> {
         hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        let hint = match hint.into() {
-            SearchParameterHint2D::Parameter(u, v) => (u, v),
-            SearchParameterHint2D::Range(x, y) => {
-                algo::surface::presearch(self, point, (x, y), 100)
-            }
-            SearchParameterHint2D::None => {
-                algo::surface::presearch(self, point, self.range_tuple(), 100)
-            }
-        };
+        let hint = hint.into().resolve(
+            || self.range_tuple(),
+            |range| algo::surface::presearch(self, point, range, 100),
+        );
         algo::surface::search_nearest_parameter(self, point, hint, trials)
     }
 }

@@ -89,11 +89,11 @@ macro_rules! impl_v2_hyperbola_search {
             fn search_nearest_parameter<H: Into<v2::SearchParameterHint1D<f64>>>(
                 &self,
                 pt: $point,
-                _: H,
+                hint: H,
                 _: usize,
             ) -> Option<f64> {
                 SearchNearestParameter::<CurveParameter>::search_nearest_parameter(
-                    self, pt, None, 0,
+                    self, pt, hint, 0,
                 )
             }
         }
@@ -104,10 +104,10 @@ macro_rules! impl_v2_hyperbola_search {
             fn search_parameter<H: Into<v2::SearchParameterHint1D<f64>>>(
                 &self,
                 pt: $point,
-                _: H,
+                hint: H,
                 _: usize,
             ) -> Option<f64> {
-                SearchParameter::<CurveParameter>::search_parameter(self, pt, None, 0)
+                SearchParameter::<CurveParameter>::search_parameter(self, pt, hint, 0)
             }
         }
     };

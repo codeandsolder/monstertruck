@@ -266,15 +266,10 @@ where
         hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        let hint = match hint.into() {
-            SearchParameterHint2D::Parameter(x, y) => (x, y),
-            SearchParameterHint2D::Range(range0, range1) => {
-                algo::surface::presearch(self, point, (range0, range1), PRESEARCH_DIVISION)
-            }
-            SearchParameterHint2D::None => {
-                algo::surface::presearch(self, point, self.range_tuple(), PRESEARCH_DIVISION)
-            }
-        };
+        let hint = hint.into().resolve(
+            || self.range_tuple(),
+            |range| algo::surface::presearch(self, point, range, PRESEARCH_DIVISION),
+        );
         algo::surface::search_nearest_parameter(self, point, hint, trials)
     }
 }
@@ -296,15 +291,10 @@ where
         hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        let hint = match hint.into() {
-            SearchParameterHint2D::Parameter(x, y) => (x, y),
-            SearchParameterHint2D::Range(range0, range1) => {
-                algo::surface::presearch(self, point, (range0, range1), PRESEARCH_DIVISION)
-            }
-            SearchParameterHint2D::None => {
-                algo::surface::presearch(self, point, self.range_tuple(), PRESEARCH_DIVISION)
-            }
-        };
+        let hint = hint.into().resolve(
+            || self.range_tuple(),
+            |range| algo::surface::presearch(self, point, range, PRESEARCH_DIVISION),
+        );
         algo::surface::search_parameter(self, point, hint, trials)
     }
 }

@@ -8,9 +8,8 @@
     reason = "paired U/V ranges and basis windows follow tensor-product notation"
 )]
 use super::{
-    BasisWindow, Bounded, BsplineSurface, ControlPoint, MetricSpace, ParametricSurface,
-    SearchParameterHint2D, SurfaceParameterRange, Zero, algo, presearch_trace,
-    seed_index::SeedSpatialIndex,
+    Bounded, BsplineSurface, ControlPoint, MetricSpace, ParametricSurface, SurfaceParameterRange,
+    Zero, algo, presearch_trace, seed_index::SeedSpatialIndex,
 };
 use std::{
     any::Any,
@@ -53,19 +52,6 @@ const fn identical_parameter_ranges(
         && lhs.1.1.to_bits() == rhs.1.1.to_bits()
 }
 
-/// Resolve a search hint without scanning when a parameter is already known.
-pub(super) fn resolve_hint(
-    hint: SearchParameterHint2D,
-    full_range: impl FnOnce() -> SurfaceParameterRange,
-    search: impl FnOnce(SurfaceParameterRange) -> (f64, f64),
-) -> (f64, f64) {
-    match hint {
-        SearchParameterHint2D::Parameter(u, v) => (u, v),
-        SearchParameterHint2D::Range(u, v) => search((u, v)),
-        SearchParameterHint2D::None => search(full_range()),
-    }
-}
-
 /// Return the same discrete seed as the uniform generic scan. The const
 /// mapping kind distinguishes polynomial coordinates from homogeneous ones
 /// even when their underlying control-point types happen to coincide.
@@ -96,19 +82,11 @@ where
     // the unit would read lower purely because a surface took the fast path.
     // (The degenerate early return above delegates and is charged there.)
     algo::surface::charge_presearch_nodes(algo::surface::presearch_nodes(division));
-    // Preserve the original u-major/v-minor traversal and strict-<
-    // first-minimum rule, including ties and NaNs.
+    // Use the exact same finite-distance comparison and first-minimum
+    // policy as the generic sampler, including its domain-start fallback.
     let nearest = |samples: &[(f64, f64, S::Point)]| {
-        let mut res = (0.0, 0.0);
-        let mut min = f64::INFINITY;
-        for &(u, v, position) in samples {
-            let dist = position.distance2(point);
-            if dist < min {
-                min = dist;
-                res = (u, v);
-            }
-        }
-        res
+        algo::minimum_finite_sample(samples.iter().copied(), |sample| sample.2.distance2(point))
+            .map_or((urange.0, vrange.0), |(first, second, _)| (first, second))
     };
     if let Some((result, indexed, built)) = PRESEARCH_GRIDS.with(|grids| {
         grids.borrow().iter().rev().find_map(|entry| {
@@ -141,24 +119,20 @@ where
         return result;
     }
 
-    let ((u0, u1), (v0, v1)) = (urange, vrange);
-    let vbasis: Vec<BasisWindow> = (0..=division)
-        .map(|j| {
-            let q = crate::usize_to_f64(j) / crate::usize_to_f64(division);
-            let v = f64::mul_add(v1, q, v0 * (1.0 - q));
-            knot_v.bspline_basis_functions_unchecked(degree1, 0, v)
+    let second_basis: Vec<_> = algo::axis_samples(vrange, division)
+        .map(|parameter| {
+            (
+                parameter,
+                knot_v.bspline_basis_functions_unchecked(degree1, 0, parameter),
+            )
         })
         .collect();
-    let mut samples = Vec::with_capacity(vbasis.len().saturating_mul(vbasis.len()));
-    for i in 0..=division {
-        let p = crate::usize_to_f64(i) / crate::usize_to_f64(division);
-        let u = f64::mul_add(u1, p, u0 * (1.0 - p));
-        let ubasis = knot_u.bspline_basis_functions_unchecked(degree0, 0, u);
-        for (j, vb) in vbasis.iter().enumerate() {
-            let q = crate::usize_to_f64(j) / crate::usize_to_f64(division);
-            let v = f64::mul_add(v1, q, v0 * (1.0 - q));
-            let position = convert(C::from_vec(bsp.combine_basis(&ubasis, vb)));
-            samples.push((u, v, position));
+    let mut samples = Vec::with_capacity(second_basis.len().saturating_mul(second_basis.len()));
+    for first in algo::axis_samples(urange, division) {
+        let first_basis = knot_u.bspline_basis_functions_unchecked(degree0, 0, first);
+        for (second, basis) in &second_basis {
+            let position = convert(C::from_vec(bsp.combine_basis(&first_basis, basis)));
+            samples.push((first, *second, position));
         }
     }
     let result = nearest(&samples);
@@ -246,7 +220,9 @@ mod tests {
         // Nonfinite queries retain the original scan's default result.
         check(&surface, Point3::new(f64::NAN, 0., 0.), full, 50);
         // Range, resolution and geometry are independent cache-key dimensions.
-        check(&surface, point, ((0.2, 0.7), (0.1, 0.6)), 50);
+        let subdomain = ((0.2, 0.7), (0.1, 0.6));
+        check(&surface, point, subdomain, 50);
+        check(&surface, Point3::new(f64::NAN, 0., 0.), subdomain, 50);
         check(&surface, point, full, 12);
         let mut changed = surface.clone();
         changed.control_points[1][0].y += 0.07;
