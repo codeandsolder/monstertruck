@@ -8,20 +8,27 @@ on:
       - 'monstertruck-mesh-lod/**'
       - 'monstertruck-planar/**'
       - '.github/workflows/recovery-preview-pages.yml'
+  pull_request:
+    branches: [master]
+    paths:
+      - 'step-redox/tools/recovery-preview/**'
+      - 'monstertruck-mesh-lod/**'
+      - 'monstertruck-planar/**'
+      - '.github/workflows/recovery-preview-pages.yml'
   workflow_dispatch:
     inputs:
       yarugc_revision:
         description: Full commit SHA of Yarugc main containing the inspection renderer
         required: true
         type: string
-        default: 3441915d171d0b9a722b4687754dd209f2891824
+        default: a9649d68e4ab251bf272c0c4459099a1ee46a3ea
       publish:
         description: Publish to GitHub Pages (otherwise upload a static-site artifact)
         default: false
         type: boolean
 
 env:
-  RECOVERY_RENDERER_REVISION: ${{ inputs.yarugc_revision || '3441915d171d0b9a722b4687754dd209f2891824' }}
+  RECOVERY_RENDERER_REVISION: ${{ inputs.yarugc_revision || 'a9649d68e4ab251bf272c0c4459099a1ee46a3ea' }}
 
 permissions:
   contents: read
@@ -32,7 +39,6 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -54,6 +60,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Verify renderer revision belongs to main
+        if: github.event_name != 'pull_request'
         working-directory: target/recovery-preview-deps/yarugc
         env:
           REVISION: ${{ env.RECOVERY_RENDERER_REVISION }}
