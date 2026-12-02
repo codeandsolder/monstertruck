@@ -18,11 +18,10 @@ use crate::solid_extrusions::{
     source_cap_extrusion_proposal_at_station,
 };
 use anyhow::Result;
-use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
-use std::collections::{HashMap, HashSet};
-use step_p21::ast::EntityInstance;
+use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
+use std::collections::HashSet;
 
-const LENGTH: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.solid_geometry_mm;
+const LENGTH: f64 = NATIVE_STEP_RECOVERY_MM;
 const DIRECTION: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.solid_direction;
 
 struct BendGroup<'a> {
@@ -65,12 +64,7 @@ fn face_station(face: &ReducedFace, axis: [f64; 3]) -> Option<[f64; 2]> {
     (high >= low).then_some([low, high])
 }
 
-fn group_cap(
-    solid: &ReducedSolid,
-    group: &BendGroup<'_>,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<RecoveredSourceCapExtrusion> {
+fn group_cap(solid: &ReducedSolid, group: &BendGroup<'_>) -> Option<RecoveredSourceCapExtrusion> {
     let axis = group.axis;
     let face_ids = group
         .pairs
@@ -130,14 +124,9 @@ fn group_cap(
         if !edge_sets.iter().all(|edges| !edges.is_disjoint(&cap_edges)) {
             continue;
         }
-        let Some(cap) = source_cap_extrusion_proposal_at_station(
-            solid.solid_id(),
-            face.id,
-            inward,
-            high - low,
-            entities,
-            index,
-        ) else {
+        let Some(cap) =
+            source_cap_extrusion_proposal_at_station(solid, face.id, inward, high - low)
+        else {
             continue;
         };
         let area = signed_area_curves(&cap.profile_curves).abs()
@@ -163,8 +152,6 @@ fn remaining_plane_caps(
     solid: &ReducedSolid,
     evidence: &FormedSheetEvidence,
     bend_caps: &[RecoveredSourceCapExtrusion],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
 ) -> Option<Vec<RecoveredSourceCapExtrusion>> {
     let mut caps = Vec::new();
     for pair in &evidence.plane_pairs {
@@ -182,12 +169,10 @@ fn remaining_plane_caps(
         }
         let inward = normalize(pair.normal, DIRECTION)?;
         let cap = source_cap_extrusion_proposal_at_station(
-            solid.solid_id(),
+            solid,
             negative.id,
             inward,
             pair.separation_mm,
-            entities,
-            index,
         )?;
         caps.push(cap);
     }
@@ -197,8 +182,6 @@ fn remaining_plane_caps(
 fn recover_caps(
     evidence: &FormedSheetEvidence,
     solid: &ReducedSolid,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
 ) -> Option<Vec<RecoveredSourceCapExtrusion>> {
     let mut groups = groups(evidence)?;
     if evidence.paired_cylindrical_faces != evidence.cylindrical_faces
@@ -211,9 +194,9 @@ fn recover_caps(
     groups.sort_by_key(|g| g.pairs.len());
     let mut bend_caps = groups
         .iter()
-        .map(|g| group_cap(solid, g, entities, index))
+        .map(|g| group_cap(solid, g))
         .collect::<Option<Vec<_>>>()?;
-    let planar = remaining_plane_caps(solid, evidence, &bend_caps, entities, index)?;
+    let planar = remaining_plane_caps(solid, evidence, &bend_caps)?;
     let remaining = bend_caps.split_off(1);
     bend_caps.extend(planar);
     bend_caps.extend(remaining);
@@ -257,33 +240,20 @@ pub(super) fn recover<K: CadKernel>(
     source: &SourceRecovery<'_, K>,
     ceiling: Option<u64>,
 ) -> Result<Option<CadFragment>> {
-    let SourceRecovery {
-        solid_id,
-        entities,
-        index,
-        ..
-    } = *source;
-    let Some(evidence) = formed_sheet::detect_formed_sheet_evidence_with_min_pairs(
-        entities,
-        index,
-        2,
-        1,
-        &[solid_id],
-    )
-    .into_iter()
-    .find(|e| e.solid_id == solid_id) else {
+    let solid_id = source.solid_id;
+    let Some(solid) = source.reduced_solid() else {
         return Ok(None);
     };
-    let Some(solid) = ReducedSolid::from_step(solid_id, entities, index) else {
+    let Some(evidence) = formed_sheet::detect_from_reduced(solid, 2, 1) else {
         return Ok(None);
     };
     if solid.validate_closed_topology().is_none() {
         return Ok(None);
     }
-    let Some(caps) = recover_caps(&evidence, &solid, entities, index) else {
+    let Some(caps) = recover_caps(&evidence, solid) else {
         return Ok(None);
     };
-    let frame = assembly_frame(&caps, &solid);
+    let frame = assembly_frame(&caps, solid);
     let mut selected = None;
     for frame in std::iter::once(None).chain(frame.map(Some)) {
         if let Some((model, root)) = proven_cap_assembly(&caps, frame, source, ceiling)? {
@@ -294,7 +264,7 @@ pub(super) fn recover<K: CadKernel>(
     let Some((mut model, root)) = selected else {
         return Ok(None);
     };
-    let face_ids = super::set_proven_source_boundary(&mut model, root, &solid)?;
+    let face_ids = super::set_proven_source_boundary(&mut model, root, solid)?;
     Ok(Some(CadFragment {
         source: CadFragmentSource::FormedSheetExtrusionUnion {
             solid_id,

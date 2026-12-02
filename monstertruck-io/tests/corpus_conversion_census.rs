@@ -29,6 +29,7 @@
 //!     -E 'test(corpus_conversion_census)' --no-capture
 //! ```
 
+use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::{SurfaceAny, Table, step_geometry::Surface};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -594,7 +595,7 @@ fn assembly_depth(
             .map(|(_, wires)| wires)
             .sum::<usize>();
 
-        match catching(|| table.to_compressed_shell(&shell)) {
+        match catching(|| table.to_compressed_shell(&shell, StepModelSpace::AUTHORED)) {
             Err(panic) => {
                 depth.panicked += 1;
                 *depth

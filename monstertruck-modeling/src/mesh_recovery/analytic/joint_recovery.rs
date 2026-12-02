@@ -6,7 +6,7 @@ use super::{
     coplanar_contacts::{failed_edges, valid_regions},
 };
 use crate::{
-    InnerSpace, KERNEL_EPSILON,
+    InnerSpace, KERNEL_EPSILON, Point3,
     mesh_recovery::{
         MeshEvidence,
         evidence::{
@@ -218,6 +218,7 @@ pub(super) fn native_displacement(
 fn can_improve_trims(
     assembly: &NativeAssembly,
     candidate: &JointFitCandidate,
+    source: &[Point3],
     regions: &[usize],
     options: super::SharedTrimOptions,
 ) -> bool {
@@ -238,7 +239,7 @@ fn can_improve_trims(
             .filter_map(|id| candidate.partition.carriers[id])
             .collect::<Vec<_>>();
         let Some(segmentation) =
-            path.segment_analytic_trims(&candidate.positions, &carriers, options)
+            path.segment_analytic_trims(&candidate.positions, source, &carriers, options)
         else {
             continue;
         };
@@ -286,11 +287,11 @@ fn try_fit(
         return Ok(Err(JointFitRejection::Unchanged));
     }
     let boundary = RegionBoundaryIndex::new(evidence)?;
-    if let Some(support) = options.source_chord_violation(&boundary, &candidate.partition) {
-        return Ok(Err(JointFitRejection::SourceChordBudget(support)));
+    if let Some(violation) = options.source_sampling_violation(&boundary, &candidate.partition) {
+        return Ok(Err(JointFitRejection::SourceSampling(violation)));
     }
     let trim = options.trim_options(evidence);
-    if !can_improve_trims(assembly, &candidate, regions, trim) {
+    if !can_improve_trims(assembly, &candidate, &evidence.positions, regions, trim) {
         return Ok(Err(JointFitRejection::TrimPreflight));
     }
     let trims = boundary.assemble_shared_trims(&candidate.partition, &candidate.positions, trim)?;
@@ -386,7 +387,7 @@ pub(super) fn repair(
     }
     let policy = JointFitOptions {
         maximum_adjustment: options.max_reconstruction_adjustment,
-        declared_uncertainty: options.source_position_uncertainty,
+        declared_uncertainty: options.evidence.source_position_uncertainty,
         angular_resolution: options.axis_relative_resolution,
     };
     let partition = &assembly.reconciled.partition;

@@ -3,21 +3,25 @@
 //! retain every failed region; only complete oriented shells are returned
 //! by the explicit shell extraction method.
 
-use super::evidence::RimLinearOptions;
+use super::evidence::{RimLinearOptions, StationSourceIndex};
 use super::{
     CircleAxisOptions, CurvatureGrowthHypothesis, CurvatureGrowthIndex, CurvatureGrowthOptions,
-    CurvatureTrack, CurvatureTrackOptions, EvidenceOptions, MeridianGraphOptions,
-    MeridianStationGraph, MeshEvidence, MeshRecoveryError, NativeTrimError, NativeTrimGraph,
-    NativeTrimOptions, ReconciledPartition, ReconciliationOptions, RegionBoundaryError,
-    RegionBoundaryIndex, SharedTrimGraph, SharedTrimOptions, SourceCircleObservation,
-    SpatialTrackEvidence, StationLinearCandidate, StationMeridianCandidate, SurfaceCarrier,
-    SurfaceRegionBudget, SurfaceRegionPartition, SurfaceRegionProposal, analyze_mesh_evidence,
-    discover_circle_axes, measure_curvature_spatial, trace_curvature_tracks,
+    CurvatureTrack, CurvatureTrackOptions, EvidenceOptions, MeridianGraphOptions, MeshEvidence,
+    MeshRecoveryError, NativeTrimError, NativeTrimGraph, NativeTrimOptions, ReconciledPartition,
+    ReconciliationOptions, RegionBoundaryError, RegionBoundaryIndex, SharedTrimGraph,
+    SharedTrimOptions, SourceCircleObservation, SourceSamplingViolation, SpatialTrackEvidence,
+    StationLinearCandidate, StationMeridianCandidate, SurfaceCarrier, SurfaceRegionBudget,
+    SurfaceRegionPartition, SurfaceRegionProposal, analyze_mesh_evidence, discover_circle_axes,
+    measure_curvature_spatial, trace_curvature_tracks,
 };
+use crate::mesh_recovery::MeshCarrierEvidence;
 use crate::{InnerSpace, KERNEL_EPSILON, Point3, Shell, Vector3};
+use monstertruck_core::tolerance::MESH_RECOVERY_MM;
 use monstertruck_mesh::PolygonMesh;
 use monstertruck_topology::shell::ShellCondition;
 use std::collections::BTreeSet;
+mod axis_discovery;
+use axis_discovery::{AxisObservation, axis_groups, observe_axes};
 mod coplanar_contacts;
 pub use coplanar_contacts::CoplanarSupportReassignment;
 mod joint_recovery;
@@ -55,6 +59,11 @@ pub struct AnalyticRecoveryOptions {
     /// is not a kernel tolerance or a claim about the trimmed-face domain.
     /// None means no declared source deflection is available.
     pub source_chord_budget: Option<f64>,
+    /// Optional maximum angle in radians between defined candidate carrier
+    /// normals at any two original vertices of one source polygon. This is
+    /// an explicit sampling constraint, not a nominal tessellator setting
+    /// or a guarantee about unknown geometry between the vertices.
+    pub source_max_normal_span: Option<f64>,
     /// Search-node budget per overlapping region proposal component.
     pub max_partition_search_nodes: usize,
     /// Maximum source intervals tested by mixed-trim segmentation.
@@ -62,9 +71,6 @@ pub struct AnalyticRecoveryOptions {
     /// Maximum additional source-supported displacement in joint reconstruction.
     /// Zero disables this local recovery stage. Not a native incidence tolerance.
     pub max_reconstruction_adjustment: f64,
-    /// Known positional uncertainty of the input, when supplied by the caller.
-    /// Zero uses local source evidence alone.
-    pub source_position_uncertainty: f64,
     /// Maximum failed-contact neighborhood transactions to consider.
     pub max_joint_fit_trials: usize,
     /// Maximum alternative-carrier native assembly trials per starting partition.
@@ -94,10 +100,10 @@ impl Default for AnalyticRecoveryOptions {
             // A quarter-turn circular chord has this relative sagitta.
             max_circular_relative_chord_error: 1.0 - std::f64::consts::FRAC_1_SQRT_2,
             source_chord_budget: None,
+            source_max_normal_span: None,
             max_partition_search_nodes: 100_000,
             max_trim_interval_edges: 128,
-            max_reconstruction_adjustment: 0.01,
-            source_position_uncertainty: 0.0,
+            max_reconstruction_adjustment: MESH_RECOVERY_MM,
             max_joint_fit_trials: 8,
             max_carrier_trials: 8,
             max_planar_displacement: 0.0,
@@ -108,7 +114,7 @@ impl Default for AnalyticRecoveryOptions {
 }
 
 impl AnalyticRecoveryOptions {
-    fn validate(&self) -> Result<(), AnalyticRecoveryError> {
+    pub(super) fn validate(&self) -> Result<(), AnalyticRecoveryError> {
         let positive = [
             self.relative_surface_tolerance,
             self.axis_relative_resolution,
@@ -123,10 +129,13 @@ impl AnalyticRecoveryOptions {
             || self
                 .source_chord_budget
                 .is_some_and(|budget| !budget.is_finite() || budget <= 0.0)
+            || self
+                .source_max_normal_span
+                .is_some_and(|span| !span.is_finite() || span <= 0.0 || span > std::f64::consts::PI)
             || !self.max_reconstruction_adjustment.is_finite()
             || self.max_reconstruction_adjustment < 0.0
-            || !self.source_position_uncertainty.is_finite()
-            || self.source_position_uncertainty < 0.0
+            || !self.evidence.source_position_uncertainty.is_finite()
+            || self.evidence.source_position_uncertainty < 0.0
             || !self.max_planar_displacement.is_finite()
             || self.max_planar_displacement < 0.0
             || !self.max_planar_normal_angle.is_finite()
@@ -140,13 +149,16 @@ impl AnalyticRecoveryOptions {
         Ok(())
     }
 
-    fn source_chord_violation(
+    fn source_sampling_violation(
         &self,
         boundary: &RegionBoundaryIndex<'_>,
         partition: &SurfaceRegionPartition,
-    ) -> Option<usize> {
-        self.source_chord_budget
-            .and_then(|budget| boundary.source_chord_violation(partition, budget))
+    ) -> Option<SourceSamplingViolation> {
+        boundary.source_sampling_violation(
+            partition,
+            self.source_chord_budget,
+            self.source_max_normal_span,
+        )
     }
 
     /// Shared trim budget derived from the same source extent and relative
@@ -165,6 +177,7 @@ impl AnalyticRecoveryOptions {
             absolute_tolerance: extent * self.axis_relative_resolution * 8.0,
             relative_tolerance: self.relative_surface_tolerance,
             max_interval_edges: self.max_trim_interval_edges,
+            source_chord_budget: self.source_chord_budget,
         }
     }
 }
@@ -175,10 +188,9 @@ pub enum AnalyticRecoveryError {
     /// Invalid numerical options or inconsistent supplied discovery evidence.
     #[error("invalid analytic recovery options or source references")]
     InvalidOptions,
-    /// The original source support cannot be certified against the declared
-    /// filled-facet approximation allowance after partition construction.
-    #[error("source support {0} exceeds its declared chord budget")]
-    SourceChordBudget(usize),
+    /// A declared source sampling constraint is violated after partition construction.
+    #[error(transparent)]
+    SourceSampling(#[from] SourceSamplingViolation),
     /// Invalid source geometry.
     #[error(transparent)]
     Source(#[from] MeshRecoveryError),
@@ -233,8 +245,10 @@ pub struct AxisDiscoverySummary {
 pub struct SupportRefinementPass {
     /// Number of supports before splitting.
     pub support_count: usize,
-    /// Supports split into original polygons.
+    /// Number of parent planar supports affected.
     pub split_supports: usize,
+    /// Number of individually requested original facets.
+    pub split_facets: usize,
 }
 
 /// Evidence from a selected independently measured surface proposal.
@@ -293,6 +307,8 @@ pub struct AnalyticDiscoveryStats {
     pub direct_linear_proposals: usize,
     /// Additional local circle-rim linear proposals.
     pub rim_linear_proposals: usize,
+    /// Remeasured connected remainders of selected overlapping carrier proposals.
+    pub contested_proposals: usize,
     /// Measured local circle-rim hypotheses, including alternatives whose
     /// incident trims are not yet reconstructable.
     pub rim_linear_candidates: Vec<SelectedSurfaceProposal>,
@@ -337,6 +353,7 @@ struct ProposalSelection {
     expanded_linear_proposals: usize,
     direct_linear_proposals: usize,
     rim_linear_proposals: usize,
+    contested_proposals: usize,
     rim_linear_candidates: Vec<SelectedSurfaceProposal>,
     core_alternative: Option<PartitionAlternative>,
     carrier_alternatives: CarrierAlternatives,
@@ -422,8 +439,8 @@ pub fn discover_analytic_regions(
     let mut axes = independent_axes(evidence, spatial, tracks, options);
     let (circle_axes, circles) = extend_with_circle_axes(evidence, &mut axes, options);
     let (active, refinement_passes, candidates) = refine_and_discover(evidence, &axes, options)?;
-    let boundary =
-        RegionBoundaryIndex::new(&active)?.with_source_chord_budget(options.source_chord_budget);
+    let boundary = RegionBoundaryIndex::new(&active)?
+        .with_source_sampling_budgets(options.source_chord_budget, options.source_max_normal_span);
     let selection = choose_partition(
         &active,
         evidence,
@@ -447,6 +464,7 @@ pub fn discover_analytic_regions(
         linear_proposals: selection.linear_proposals,
         direct_linear_proposals: selection.direct_linear_proposals,
         rim_linear_proposals: selection.rim_linear_proposals,
+        contested_proposals: selection.contested_proposals,
         rim_linear_candidates: selection.rim_linear_candidates,
         compared_native_neighborhoods: 0,
         expanded_native_neighborhoods: 0,
@@ -472,56 +490,71 @@ fn refine_and_discover(
     let mut active = evidence.clone();
     let mut passes = Vec::new();
     // Refinement changes support membership, never source vertex positions.
-    // Axes lacking two sampled stations remain impossible on every later pass.
+    // Axes lacking a source interval between sampled stations remain
+    // impossible on every later connected support refinement pass.
     let mut unsampled = vec![None; axes.len()];
+    let groups = axis_groups(axes, options.axis_relative_resolution);
     loop {
         let boundary = RegionBoundaryIndex::new(&active)?;
+        let source_index =
+            StationSourceIndex::new(&active).ok_or(AnalyticRecoveryError::InvalidOptions)?;
         let mut split = BTreeSet::new();
         let mut candidates = AxisCandidates::default();
         let coincidence_tolerance = options
             .trim_options(&active)
             .absolute_tolerance
             .min(KERNEL_EPSILON * 0.1);
-        for (placed, cached) in axes.iter().zip(&mut unsampled) {
-            if let Some(count) = *cached {
-                if split.is_empty() {
-                    candidates.record_unsampled(placed, count);
+        let observations = observe_axes(
+            &active,
+            &boundary,
+            axes,
+            &groups,
+            &unsampled,
+            options,
+            &source_index,
+        );
+        for (id, observation) in observations {
+            match observation {
+                AxisObservation::Unavailable => {}
+                AxisObservation::Unsampled(count) => {
+                    unsampled[id] = Some(count);
+                    candidates.record_unsampled(&axes[id], count);
                 }
-                continue;
-            }
-            let Some((count, graph)) = MeridianStationGraph::for_discovery(
-                &active,
-                placed.origin,
-                placed.axis,
-                graph_options(&active, placed, options),
-            ) else {
-                continue;
-            };
-            let Some(graph) = graph else {
-                *cached = Some(count);
-                if split.is_empty() {
-                    candidates.record_unsampled(placed, count);
+                AxisObservation::Sampled { facets, proposals } => {
+                    split.extend(facets);
+                    if let Some(proposals) = proposals {
+                        if let Some(summary) = proposals.summary {
+                            candidates.axes.push(summary);
+                        }
+                        for candidate in proposals.linear {
+                            candidates
+                                .linear
+                                .insert(candidate, &active, coincidence_tolerance);
+                        }
+                        for candidate in proposals.circular {
+                            candidates
+                                .circular
+                                .insert(candidate, &active, coincidence_tolerance);
+                        }
+                    }
                 }
-                continue;
-            };
-            split.extend(graph.mixed_support_refinements());
-            // On the final (unchanged) pass, the exact same graph also
-            // supplies discovery. Once any refinement is requested,
-            // earlier proposals refer to obsolete support IDs and all
-            // subsequent discovery is skipped until the next pass.
-            if split.is_empty() {
-                candidates.discover(placed, &graph, &boundary, &active, coincidence_tolerance);
             }
         }
         passes.push(SupportRefinementPass {
             support_count: active.planar_supports.len(),
-            split_supports: split.len(),
+            split_supports: split
+                .iter()
+                .map(|&id| active.source_planar_support[id])
+                .collect::<BTreeSet<_>>()
+                .len(),
+            split_facets: split.len(),
         });
         if split.is_empty() {
             return Ok((active, passes, candidates.finish()));
         }
-        // Monotone, finite refinement: each split makes original singletons.
-        active = active.refine_planar_supports(&split.into_iter().collect::<Vec<_>>())?;
+        // Monotone, finite refinement: each request isolates a facet from
+        // a nonsingleton support. Unaffected connected planar domains survive.
+        active = active.refine_source_facets(&split.into_iter().collect::<Vec<_>>())?;
     }
 }
 
@@ -597,7 +630,7 @@ pub fn construct_analytic_recovery(
         joint_fit_rejections.insert(0, rejection);
     }
     let trim = options.trim_options(&evidence);
-    RegionBoundaryIndex::new(&evidence)?.repair_planar_crossings(
+    RegionBoundaryIndex::new(&evidence)?.repair_planar_intersections(
         &assembly.reconciled.partition,
         &assembly.reconciled.positions,
         &mut assembly.trims,
@@ -655,8 +688,8 @@ fn assemble_native(
             rejected: 0,
         }
     };
-    if let Some(support) = options.source_chord_violation(&boundary, &reconciled.partition) {
-        return Err(AnalyticRecoveryError::SourceChordBudget(support));
+    if let Some(violation) = options.source_sampling_violation(&boundary, &reconciled.partition) {
+        return Err(violation.into());
     }
     let trims =
         boundary.assemble_shared_trims(&reconciled.partition, &reconciled.positions, trim)?;
@@ -919,58 +952,6 @@ impl AxisCandidates {
         }
     }
 
-    fn discover(
-        &mut self,
-        placed: &PlacedAxis,
-        graph: &MeridianStationGraph<'_>,
-        boundary: &RegionBoundaryIndex<'_>,
-        evidence: &MeshEvidence,
-        tolerance: f64,
-    ) {
-        let linear_candidates = graph.discover_linear(boundary);
-        let linear_count = linear_candidates.len();
-        for candidate in linear_candidates {
-            self.linear.insert(candidate, evidence, tolerance);
-        }
-        if !placed.circular_seed {
-            if linear_count > 0 {
-                self.axes.push(AxisDiscoverySummary {
-                    source_track: placed.source_track,
-                    source_circle_group: placed.source_circle_group,
-                    axis: placed.axis,
-                    origin: placed.origin,
-                    stations: graph.stations().len(),
-                    linear_candidates: linear_count,
-                    circular_candidates: 0,
-                    repeated_transitions: 0,
-                    seed_count: 0,
-                    profile_count: 0,
-                });
-            }
-            return;
-        }
-        let found = graph.discover_circular(boundary);
-        self.axes.push(AxisDiscoverySummary {
-            source_track: placed.source_track,
-            source_circle_group: placed.source_circle_group,
-            axis: placed.axis,
-            origin: placed.origin,
-            stations: graph.stations().len(),
-            repeated_transitions: graph
-                .transitions()
-                .iter()
-                .filter(|transition| transition.repeated)
-                .count(),
-            seed_count: found.seed_count,
-            profile_count: found.profile_count,
-            circular_candidates: found.candidates.len(),
-            linear_candidates: linear_count,
-        });
-        for candidate in found.candidates {
-            self.circular.insert(candidate, evidence, tolerance);
-        }
-    }
-
     fn finish(self) -> CandidateDiscovery {
         let mut circular = self.circular.into_candidates();
         circular.sort_unstable_by(|a, b| {
@@ -1045,37 +1026,23 @@ fn choose_partition(
     );
     let rim_linear_count =
         proposals.len() - core_count - expanded_circular_count - expanded_linear_count;
-    let partition = boundary.select_surface_partition(
+    let (partition, contested_count, contested_circular) = select_with_contested_remainders(
+        evidence,
+        planar_baseline,
+        boundary,
+        &mut proposals,
+        coincidence_tolerance,
+        options.max_partition_search_nodes,
+    )?;
+    let chosen = selected_proposals(&partition, &proposals);
+    let core_alternative = select_core_alternative(
+        &partition,
         &proposals,
+        core_count,
+        boundary,
         planar_baseline,
         options.max_partition_search_nodes,
     )?;
-    let selected_for = |partition: &SurfaceRegionPartition| {
-        partition
-            .selected_proposals
-            .iter()
-            .map(|&id| SelectedSurfaceProposal::from_measured(&proposals[id]))
-            .collect::<Vec<_>>()
-    };
-    let chosen = selected_for(&partition);
-    let core_alternative = if partition
-        .selected_proposals
-        .iter()
-        .any(|&id| id >= core_count)
-    {
-        let core = boundary.select_surface_partition(
-            &proposals[..core_count],
-            planar_baseline,
-            options.max_partition_search_nodes,
-        )?;
-        let selected = selected_for(&core);
-        Some(PartitionAlternative {
-            partition: core,
-            selected,
-        })
-    } else {
-        None
-    };
     let selected_curved = chosen
         .iter()
         .filter(|proposal| matches!(proposal.carrier, SurfaceCarrier::CircularRevolution { .. }))
@@ -1083,17 +1050,94 @@ fn choose_partition(
     Ok(ProposalSelection {
         partition,
         selected: chosen,
-        curved_proposals: curved_count + expanded_circular_count,
+        curved_proposals: curved_count + expanded_circular_count + contested_circular,
         expanded_circular_proposals: expanded_circular_count,
         expanded_linear_proposals: expanded_linear_count,
         direct_linear_proposals: direct_linear_count,
         rim_linear_proposals: rim_linear_count,
+        contested_proposals: contested_count,
         rim_linear_candidates,
         core_alternative,
         carrier_alternatives: CarrierAlternatives::new(&proposals),
-        linear_proposals: proposals.len() - curved_count - expanded_circular_count,
+        linear_proposals: proposals.len()
+            - curved_count
+            - expanded_circular_count
+            - contested_circular,
         selected_curved,
     })
+}
+
+fn selected_proposals(
+    partition: &SurfaceRegionPartition,
+    proposals: &[SurfaceRegionProposal<'_>],
+) -> Vec<SelectedSurfaceProposal> {
+    partition
+        .selected_proposals
+        .iter()
+        .map(|&id| SelectedSurfaceProposal::from_measured(&proposals[id]))
+        .collect()
+}
+
+fn select_core_alternative(
+    partition: &SurfaceRegionPartition,
+    proposals: &[SurfaceRegionProposal<'_>],
+    core_count: usize,
+    boundary: &RegionBoundaryIndex<'_>,
+    planar_baseline: &MeshEvidence,
+    search_nodes: usize,
+) -> Result<Option<PartitionAlternative>, AnalyticRecoveryError> {
+    if partition
+        .selected_proposals
+        .iter()
+        .all(|&id| id < core_count)
+    {
+        return Ok(None);
+    }
+    let core = boundary.select_surface_partition(
+        &proposals[..core_count],
+        planar_baseline,
+        search_nodes,
+    )?;
+    let selected = selected_proposals(&core, proposals);
+    Ok(Some(PartitionAlternative {
+        partition: core,
+        selected,
+    }))
+}
+
+/// Expand competing fixed-carrier proposals without losing a feasible
+/// incumbent when the bounded partition search cannot improve its score.
+fn select_with_contested_remainders<'a>(
+    evidence: &MeshEvidence,
+    planar_baseline: &MeshEvidence,
+    boundary: &RegionBoundaryIndex<'a>,
+    proposals: &mut Vec<SurfaceRegionProposal<'a>>,
+    coincidence_tolerance: f64,
+    search_nodes: usize,
+) -> Result<(SurfaceRegionPartition, usize, usize), AnalyticRecoveryError> {
+    let initial = boundary.select_surface_partition(proposals, planar_baseline, search_nodes)?;
+    let before_contested = proposals.len();
+    let remainders = boundary.contested_remainders(proposals, &initial, coincidence_tolerance);
+    if !remainders.is_empty() {
+        append_distinct_proposals(evidence, remainders, coincidence_tolerance, proposals);
+    }
+    let contested_count = proposals.len() - before_contested;
+    let contested_circular = proposals[before_contested..]
+        .iter()
+        .filter(|p| matches!(p.carrier(), SurfaceCarrier::CircularRevolution { .. }))
+        .count();
+    let partition = if contested_count == 0 {
+        initial
+    } else {
+        let revised =
+            boundary.select_surface_partition(proposals, planar_baseline, search_nodes)?;
+        if revised.selection_score(proposals) > initial.selection_score(proposals) {
+            revised
+        } else {
+            initial
+        }
+    };
+    Ok((partition, contested_count, contested_circular))
 }
 
 fn append_station_linear_proposals<'a, 'b>(
@@ -1335,6 +1379,44 @@ mod tests {
             cylinder.complete_shell().ok_or("bounded cylinder")?.len(),
             4
         );
+        Ok(())
+    }
+
+    #[test]
+    fn declared_normal_span_discriminates_cocircular_facets_at_equal_chord_budget()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let options = AnalyticRecoveryOptions {
+            source_chord_budget: Some(0.2),
+            ..Default::default()
+        };
+        let coarse = sampled_prism(8)?;
+        let unbounded = recover_analytic_mesh(&coarse, &options)?;
+        assert_eq!(unbounded.discovery.selected.len(), 1);
+        let constrained = AnalyticRecoveryOptions {
+            source_max_normal_span: Some(0.6),
+            ..options
+        };
+        let index = RegionBoundaryIndex::new(&unbounded.evidence)?;
+        assert!(matches!(
+            constrained.source_sampling_violation(&index, &unbounded.reconciled.partition),
+            Some(SourceSamplingViolation::NormalSpan(_))
+        ));
+        let bounded = recover_analytic_mesh(&coarse, &constrained)?;
+        assert!(bounded.discovery.selected.is_empty());
+        assert_eq!(bounded.complete_shell().ok_or("closed prism")?.len(), 10);
+        let dense = recover_analytic_mesh(&sampled_cylinder_mesh()?, &constrained)?;
+        assert_eq!(dense.discovery.selected.len(), 1);
+        assert_eq!(dense.complete_shell().ok_or("closed cylinder")?.len(), 4);
+        for span in [0.0, -0.5, f64::NAN, f64::INFINITY, std::f64::consts::TAU] {
+            let invalid = AnalyticRecoveryOptions {
+                source_max_normal_span: Some(span),
+                ..constrained.clone()
+            };
+            assert!(matches!(
+                invalid.validate(),
+                Err(AnalyticRecoveryError::InvalidOptions)
+            ));
+        }
         Ok(())
     }
 

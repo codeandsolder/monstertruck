@@ -14,6 +14,7 @@ mod brep;
 pub mod cad_ir;
 pub mod cad_kernel;
 pub mod cad_recovery;
+mod circular_edges;
 mod clean_pipeline;
 pub mod compatibility;
 pub mod complete_ir;
@@ -27,6 +28,7 @@ mod instances;
 pub(crate) mod inverse_edge_treatment;
 pub mod kernel_source_load;
 pub mod kernel_topology;
+mod line_edges;
 mod line_recovery;
 mod math2;
 mod math3;
@@ -59,12 +61,12 @@ pub mod solid_extrusions;
 mod solid_lofts;
 pub mod solid_revolutions;
 pub mod solid_sweeps;
+mod source_accuracy;
 #[cfg(feature = "cad-kernel-monstertruck")]
 pub mod source_edge_healing;
 pub mod source_edge_locus;
 mod spherical_caps;
-mod step_document;
-pub use step_document::SourceEntity;
+pub use monstertruck_io::step::load::source::SourceEntity;
 mod step_entities;
 mod step_graph;
 mod step_identity;
@@ -79,7 +81,7 @@ pub use surface_recovery::{
     propose_source_cap_rechart,
 };
 mod surface_replicas;
-mod units;
+mod translated_replicas;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputProfile {
@@ -526,16 +528,14 @@ pub fn detect_formed_sheet_evidence_bytes(
         .collect())
 }
 
-/// Compare two closed analytic solid boundaries after collapsing representational partitions.
+/// Compare two closed analytic solid boundaries in physical millimetres.
 ///
-/// This is fail-closed proof evidence, not Complete IR admission by itself. The
-/// comparator accepts only plane/cylinder carriers, requires every physical
-/// boundary edge to be proven on the exact intersection locus of its two
-/// carriers, collapses same-support face partitions and degree-two edge splits,
-/// then compares the resulting oriented support-adjacency chains. Rational
-/// quadratic spline-extrusion cylinders are accepted only after a whole-span
-/// homogeneous polynomial circle certificate.
-///
+/// This is fail-closed proof evidence, not Complete IR admission by itself.
+/// The original source's physical precision sets the comparison budget.
+/// Each solid must have a valid, unambiguous representation length context.
+/// Analytic supports, spline control points and bounded edge geometry are
+/// converted before fitting and quantization; source parameters and topology
+/// are not changed.
 /// # Errors
 /// Returns an error if either STEP exchange cannot be parsed or does not contain
 /// exactly one DATA section.

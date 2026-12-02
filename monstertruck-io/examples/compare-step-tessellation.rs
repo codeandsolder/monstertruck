@@ -5,6 +5,7 @@
 
 use anyhow::Result;
 use clap::Parser;
+use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::Table;
 use monstertruck_mesh::{InnerSpace, Point3, PolygonMesh};
 use monstertruck_meshing::{analyzers::CalcVolume, tessellation::MeshableShape};
@@ -132,7 +133,7 @@ fn main() -> Result<()> {
     let table = Table::from_step(&std::fs::read_to_string(&args.step)?)?;
     let mut imported = BTreeMap::<Signature, Vec<FaceRecord>>::new();
     for (&id, shell) in &table.shell {
-        let shell = table.to_compressed_trimmed_shell(shell)?;
+        let shell = table.to_compressed_trimmed_shell(shell, StepModelSpace::AUTHORED)?;
         for (signature, records) in records(
             &shell.triangulation(args.tolerance),
             Some(id),

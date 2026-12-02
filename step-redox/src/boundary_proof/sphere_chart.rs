@@ -5,6 +5,8 @@
 //! are eligible. Never rewrite pcurves, other users of a surface, or any
 //! occupied geometry to make an external comparator pass.
 
+use monstertruck_io::step::load::StepModelSpace;
+
 use super::{DIRECTION_Q, compare_analytic_boundaries, strict_closed_shell_faces};
 use crate::brep::{self, CircleSupport, CurveSupport, SphereSupport, SurfaceSupport};
 use crate::math3::{add, canonical_direction, cross, dot, mul, norm, normalize, sub};
@@ -65,7 +67,7 @@ fn circles_for_faces(
 ) -> Option<BTreeMap<u64, CircleSupport>> {
     let mut circles = BTreeMap::new();
     for &face in faces {
-        for boundary in brep::face_loops(face, entities, index)? {
+        for boundary in brep::face_loops(face, entities, index, StepModelSpace::AUTHORED)? {
             for edge in boundary.edges {
                 // A CIRCLE has no surface-chart dependency. In particular,
                 // do not unwrap a SURFACE_CURVE or a SEAM_CURVE here.
@@ -101,7 +103,12 @@ fn aligned_chart(
     let mut parallels = Vec::new();
     let mut meridians = Vec::new();
     for (&edge, &circle) in circles {
-        if !super::bounded::circle_on_sphere(circle, sphere.center_mm, sphere.radius_mm) {
+        if !super::bounded::circle_on_sphere(
+            circle,
+            sphere.center_mm,
+            sphere.radius_mm,
+            super::ANALYTIC_BOUNDARY_PROOF_TOL_MM,
+        ) {
             return None;
         }
         let offset = norm(sub(circle.center_mm, sphere.center_mm));
@@ -207,7 +214,7 @@ fn great_circle_triangle_chart(
     let [face] = faces else {
         return None;
     };
-    let loops = brep::face_loops(*face, entities, index)?;
+    let loops = brep::face_loops(*face, entities, index, StepModelSpace::AUTHORED)?;
     let [wire] = loops.as_slice() else {
         return None;
     };
@@ -316,7 +323,13 @@ fn plan_chart(
     let placement =
         named_entity_parameters(original_placement_id, "AXIS2_PLACEMENT_3D", entities, index)?;
     let center_id = entity_ref_value(placement.get(1)?)?;
-    let SurfaceSupport::Sphere(sphere) = brep::surface_support(surface_id, entities, index) else {
+    let SurfaceSupport::Sphere(sphere) = brep::surface_support(
+        surface_id,
+        entities,
+        index,
+        monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+        StepModelSpace::AUTHORED,
+    ) else {
         return None;
     };
     let circles = circles_for_faces(&faces, entities, index)?;
@@ -629,15 +642,22 @@ mod geodesic_regressions {
             assert!(plan.change.latitude_edge_ids.is_empty());
             assert!(plan.change.meridian_edge_ids.is_empty());
             assert_eq!(plan.change.geodesic_edge_ids.len(), 3);
-            let SurfaceSupport::Sphere(sphere) = brep::surface_support(surface, entities, &index)
-            else {
+            let SurfaceSupport::Sphere(sphere) = brep::surface_support(
+                surface,
+                entities,
+                &index,
+                monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+                StepModelSpace::AUTHORED,
+            ) else {
                 anyhow::bail!("sphere carrier not found");
             };
             let circles = circles_for_faces(&[face], entities, &index)
                 .context("missing source 3-D circles")?;
             let chart = great_circle_triangle_chart(sphere, &[face], entities, &index, &circles)
                 .context("no safe hemisphere")?;
-            for wire in brep::face_loops(face, entities, &index).context("face loops")? {
+            for wire in brep::face_loops(face, entities, &index, StepModelSpace::AUTHORED)
+                .context("face loops")?
+            {
                 for edge in wire.edges {
                     let v = normalize(sub(edge.start_mm, sphere.center_mm), DIRECTION_Q)
                         .context("sphere vertex")?;
@@ -650,9 +670,13 @@ mod geodesic_regressions {
             assert_eq!(change.geodesic_edge_ids.len(), 3);
             assert_eq!(revised.len(), entities.len() + 3);
             let revised_index = build_index(&revised);
-            let SurfaceSupport::Sphere(recharted) =
-                brep::surface_support(surface, &revised, &revised_index)
-            else {
+            let SurfaceSupport::Sphere(recharted) = brep::surface_support(
+                surface,
+                &revised,
+                &revised_index,
+                monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+                StepModelSpace::AUTHORED,
+            ) else {
                 anyhow::bail!("recharted surface missing");
             };
             assert_eq!(sphere.center_mm, recharted.center_mm);
@@ -675,7 +699,13 @@ mod geodesic_regressions {
         let source = ParsedStepSource::parse(DRAFTED_ROUND)?.exchange;
         let entities = &source.data[0].entities;
         let index = build_index(entities);
-        let SurfaceSupport::Sphere(sphere) = brep::surface_support(2999, entities, &index) else {
+        let SurfaceSupport::Sphere(sphere) = brep::surface_support(
+            2999,
+            entities,
+            &index,
+            monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+            StepModelSpace::AUTHORED,
+        ) else {
             anyhow::bail!("source sphere missing");
         };
         let face = 2316;
@@ -697,7 +727,7 @@ mod geodesic_regressions {
         set_false(&mut changed, face, 3)?;
         assert!(great_circle_triangle_chart(sphere, &[face], &changed, &index, &circles).is_none());
         // Reversing both the face and bound keeps the convex material side.
-        let bound = brep::face_loops(face, entities, &index)
+        let bound = brep::face_loops(face, entities, &index, StepModelSpace::AUTHORED)
             .and_then(|loops| loops.first().map(|wire| wire.bound_id))
             .context("missing source bound")?;
         set_false(&mut changed, bound, 2)?;
@@ -711,8 +741,13 @@ mod geodesic_regressions {
         let entities = &source.data[0].entities;
         let index = build_index(entities);
         let surface = 2999;
-        let SurfaceSupport::Sphere(sphere) = brep::surface_support(surface, entities, &index)
-        else {
+        let SurfaceSupport::Sphere(sphere) = brep::surface_support(
+            surface,
+            entities,
+            &index,
+            monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+            StepModelSpace::AUTHORED,
+        ) else {
             anyhow::bail!("source sphere missing");
         };
         let circles =
@@ -721,7 +756,8 @@ mod geodesic_regressions {
         // Swapping only EDGE_CURVE.same_sense selects the complementary
         // >180-degree arc without changing endpoints or 3-D circle carrier.
         // Such a long arc cannot be justified by the vertex convex hull.
-        let source_edges = brep::face_loops(2316, entities, &index).context("source face loops")?;
+        let source_edges = brep::face_loops(2316, entities, &index, StepModelSpace::AUTHORED)
+            .context("source face loops")?;
         let before = source_edges[0].edges[0].parameter_forward;
         let edge_id = source_edges[0].edges[0].edge_id;
         let mut long_arc = entities.to_vec();
@@ -736,7 +772,8 @@ mod geodesic_regressions {
             Parameter::Enumeration(v) if v == "F" => Parameter::Enumeration("T".to_string()),
             _ => anyhow::bail!("unexpected EDGE_CURVE orientation"),
         };
-        let altered = brep::face_loops(2316, &long_arc, &index).context("altered loops")?;
+        let altered = brep::face_loops(2316, &long_arc, &index, StepModelSpace::AUTHORED)
+            .context("altered loops")?;
         assert_ne!(altered[0].edges[0].parameter_forward, before);
         assert!(
             great_circle_triangle_chart(sphere, &[2316], &long_arc, &index, &circles).is_none()

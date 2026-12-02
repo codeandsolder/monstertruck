@@ -86,7 +86,7 @@ impl WithPointCloud for PolygonMesh {
 }
 
 // https://iquilezles.org/www/articles/distfunctions/distfunctions.htm
-fn distance2_point_triangle(point: Point3, triangle: [Point3; 3]) -> f64 {
+pub(super) fn distance2_point_triangle(point: Point3, triangle: [Point3; 3]) -> f64 {
     let ab = triangle[1] - triangle[0];
     let ap = point - triangle[0];
     let bc = triangle[2] - triangle[1];
@@ -98,13 +98,14 @@ fn distance2_point_triangle(point: Point3, triangle: [Point3; 3]) -> f64 {
     let coef = f64::signum(ab.cross(nor).dot(ap))
         + f64::signum(bc.cross(nor).dot(bp))
         + f64::signum(ca.cross(nor).dot(cp));
-    if coef < 2.0 || nor.magnitude().so_small() {
+    let normal_squared = nor.magnitude2();
+    if coef < 2.0 || normal_squared == 0.0 {
         let a = point_segment_distance2(point, triangle[0], triangle[1]);
         let b = point_segment_distance2(point, triangle[1], triangle[2]);
         let c = point_segment_distance2(point, triangle[2], triangle[0]);
         f64::min(f64::min(a, b), c)
     } else {
-        nor.dot(ap) * nor.dot(ap) / nor.magnitude2()
+        nor.dot(ap) * nor.dot(ap) / normal_squared
     }
 }
 

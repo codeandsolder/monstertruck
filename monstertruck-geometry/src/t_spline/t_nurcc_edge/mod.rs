@@ -69,13 +69,7 @@ impl<P> TnurccEdge<P> {
         &self,
         p: &Arc<RwLock<TnurccControlPoint<P>>>,
     ) -> Option<Arc<RwLock<Self>>> {
-        // Determine which end the point is connected to on incoming_edge.
-        let dir = match self.point_end(p)? {
-            TnurccVertexEnd::Origin => TnurccConnection::LeftCw,
-            TnurccVertexEnd::Dest => TnurccConnection::RightCw,
-        };
-
-        self.connection(dir)
+        self.acw_edge_from_end(self.point_end(p)?)
     }
 
     /// Returns the next clockwise edge around `self`'s vertex `p`.
@@ -88,13 +82,7 @@ impl<P> TnurccEdge<P> {
         &self,
         p: &Arc<RwLock<TnurccControlPoint<P>>>,
     ) -> Option<Arc<RwLock<Self>>> {
-        // Determine which end the point is connected to on incoming_edge.
-        let dir = match self.point_end(p)? {
-            TnurccVertexEnd::Origin => TnurccConnection::RightAcw,
-            TnurccVertexEnd::Dest => TnurccConnection::LeftAcw,
-        };
-
-        self.connection(dir)
+        self.cw_edge_from_end(self.point_end(p)?)
     }
 
     /// Returns the `n`th anti-clockwise edge around `e`'s vertex `p`.
@@ -159,10 +147,6 @@ impl<P> TnurccEdge<P> {
     }
 
     /// Returns the next clockwise edge around `self`'s vertex `end`.
-    #[expect(
-        dead_code,
-        reason = "retained as part of the complete T-NURCC adjacency traversal API"
-    )]
     pub fn cw_edge_from_end(&self, end: TnurccVertexEnd) -> Option<Arc<RwLock<Self>>> {
         // Determine which end the point is connected to on incoming_edge.
         let dir = match end {
@@ -179,38 +163,8 @@ impl<P> TnurccEdge<P> {
     /// - `None` if `f` is not on either side of `self`.
     ///
     /// - `Some(edge)` otherwise.
-    #[expect(
-        dead_code,
-        reason = "retained as part of the complete T-NURCC adjacency traversal API"
-    )]
     pub fn acw_edge_from_face(&self, f: &Arc<RwLock<TnurccFace<P>>>) -> Option<Arc<RwLock<Self>>> {
-        // Determine which side the face is connected to.
-        let dir = match self.face_side(f)? {
-            TnurccFaceSide::Left => TnurccConnection::LeftAcw,
-            TnurccFaceSide::Right => TnurccConnection::RightAcw,
-        };
-
-        self.connection(dir)
-    }
-
-    /// Returns the next clockwise edge around `self`'s face `f`.
-    ///
-    /// # Returns
-    /// - `None` if `f` is not on either side of `self`.
-    ///
-    /// - `Some(edge)` otherwise.
-    #[expect(
-        dead_code,
-        reason = "retained as part of the complete T-NURCC adjacency traversal API"
-    )]
-    pub fn cw_edge_from_face(&self, f: &Arc<RwLock<TnurccFace<P>>>) -> Option<Arc<RwLock<Self>>> {
-        // Determine which side the face is connected to.
-        let dir = match self.face_side(f)? {
-            TnurccFaceSide::Left => TnurccConnection::LeftCw,
-            TnurccFaceSide::Right => TnurccConnection::RightCw,
-        };
-
-        self.connection(dir)
+        self.acw_edge_from_side(self.face_side(f)?)
     }
 
     /// Returns the next anti-clockwise edge around `self`'s face `side`.
@@ -219,21 +173,6 @@ impl<P> TnurccEdge<P> {
         let dir = match side {
             TnurccFaceSide::Left => TnurccConnection::LeftAcw,
             TnurccFaceSide::Right => TnurccConnection::RightAcw,
-        };
-
-        self.connection(dir)
-    }
-
-    /// Returns the next clockwise edge around `self`'s face `side`.
-    #[expect(
-        dead_code,
-        reason = "retained as part of the complete T-NURCC adjacency traversal API"
-    )]
-    pub fn cw_edge_from_side(&self, side: TnurccFaceSide) -> Option<Arc<RwLock<Self>>> {
-        // Determine which end the point is connected to on incoming_edge.
-        let dir = match side {
-            TnurccFaceSide::Left => TnurccConnection::LeftCw,
-            TnurccFaceSide::Right => TnurccConnection::RightCw,
         };
 
         self.connection(dir)
@@ -309,13 +248,7 @@ impl<P> TnurccEdge<P> {
     ///
     /// # Panics
     /// Panics if `self` has been incorrectly configured with `None` connections.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "retained as part of the complete T-NURCC adjacency traversal API"
-        )
-    )]
+    #[cfg(test)]
     pub fn connection_orientation(&self, other: &Arc<RwLock<Self>>) -> Vec<TnurccConnection> {
         self.connections
             .iter()

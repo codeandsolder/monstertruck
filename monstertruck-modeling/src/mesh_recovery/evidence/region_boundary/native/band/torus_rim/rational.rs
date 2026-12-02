@@ -1,21 +1,28 @@
 //! Continuous certificate for the actual rational native rim, including
 //! polynomial approximations of regular analytic intersection branches.
+//! At shared native vertices, enclose both the original rational curve and
+//! its endpoint-aligned reference within the existing physical kernel
+//! incidence allowance. No actual edge geometry or source budget changes.
 //! No tensor-circle assumption is made for a general section spline.
+mod cap;
 mod controls;
+mod halfspace;
+pub(in super::super::super) use halfspace::{curve_inside_halfspace, point_inside_halfspace};
 mod holes;
 pub(in super::super) use holes::hole_bounds;
-mod interval;
 mod paired;
+mod rim;
 mod simplicity;
 #[cfg(test)]
 mod tests;
 
 use super::{BandContext, Ring, signed_delta};
 use crate::mesh_recovery::SurfaceCarrier;
+use crate::mesh_recovery::interval::angle;
 use crate::{Edge, InnerSpace, ParametricCurve, Point3, Vector3};
 use controls::{Control, Controls};
-use interval::{Interval, angle};
 use monstertruck_geometry::prelude::TryIntoHomogeneousBsplineCurve;
+use monstertruck_planar::interval::Interval;
 use std::f64::consts::{PI, TAU};
 
 const MAX_PIECES: usize = 8192;
@@ -64,7 +71,9 @@ impl Frame {
             height_resolution,
         })
     }
-    const fn periodic_height(self) -> bool { self.major.is_some() }
+    const fn periodic_height(self) -> bool {
+        matches!(self.major, Some(major) if major > crate::KERNEL_EPSILON)
+    }
     const fn tolerance(self, axis: usize) -> f64 {
         if axis == 0 {
             self.resolution
@@ -72,6 +81,26 @@ impl Frame {
             self.height_resolution
         }
     }
+    // The aligned reference curves share an exact topological vertex.
+    // The actual curves are enclosed by the same intervals. A chart
+    // resolution limits numerical branch selection, not the physical
+    // endpoint discrepancy (which was checked in world coordinates).
+    fn junction(self, a: [Interval; 2], b: [Interval; 2], shift: f64) -> bool {
+        (0..2).all(|i| {
+            let other = if i == 0 {
+                b[i].add_outward(Interval::point(shift))
+            } else {
+                b[i]
+            };
+            let gap = a[i].sub_outward(other);
+            let resolution = self.tolerance(i);
+            gap.finite()
+                && gap.lo <= resolution
+                && gap.hi >= -resolution
+                && (!(i == 0 || self.periodic_height()) || gap.width() < PI * 0.5)
+        })
+    }
+
     fn unwrap(self, axis: usize, value: Interval, reference: f64) -> Interval {
         if axis == 0 || self.periodic_height() {
             near(value, reference)
@@ -81,12 +110,12 @@ impl Frame {
     }
     fn local(self, value: Control) -> Control {
         let centered: [Interval; 3] =
-            std::array::from_fn(|i| value[i].sub(value[3].scale(self.center[i])));
+            std::array::from_fn(|i| value[i].sub_outward(value[3].scale(self.center[i])));
         let mut result = value;
         for (i, basis) in self.basis.iter().enumerate() {
             result[i] = (0..3)
                 .map(|j| centered[j].scale(basis[j]))
-                .fold(Interval::point(0.0), Interval::add);
+                .fold(Interval::point(0.0), Interval::add_outward);
         }
         result
     }
@@ -98,10 +127,10 @@ impl Frame {
     }
     fn endpoint(self, control: Control) -> Option<[Interval; 2]> {
         let [x, y, z, w] = control;
-        let [x, y, z] = [x.div(w)?, y.div(w)?, z.div(w)?];
-        let rho = x.square().add(y.square()).sqrt()?;
+        let [x, y, z] = [x.checked_div(w)?, y.checked_div(w)?, z.checked_div(w)?];
+        let rho = x.square().add_outward(y.square()).sqrt()?;
         let height = match self.major {
-            Some(major) => angle(rho.sub(Interval::point(major)), z)?,
+            Some(major) => angle(rho.sub_outward(Interval::point(major)), z)?,
             None => z,
         };
         Some(self.orient([angle(x, y)?, height]))
@@ -116,37 +145,50 @@ impl Frame {
         let derivative = |i: usize| {
             controls
                 .windows(2)
-                .map(|p| p[1][i].sub(p[0][i]).scale(degree))
+                .map(|p| p[1][i].sub_outward(p[0][i]).scale(degree))
                 .reduce(Interval::union)
         };
         let weight_rate = derivative(3)?;
         let cartesian = |i: usize| -> Option<Interval> {
-            let mut bounds = controls.first()?.get(i)?.div(controls.first()?[3])?;
+            let mut bounds = controls
+                .first()?
+                .get(i)?
+                .checked_div(controls.first()?[3])?;
             for point in &controls[1..] {
-                bounds = bounds.union(point[i].div(point[3])?);
+                bounds = bounds.union(point[i].checked_div(point[3])?);
             }
             Some(bounds)
         };
         let [x, y, z] = [cartesian(0)?, cartesian(1)?, cartesian(2)?];
-        let rate = |i: usize, p: Interval| derivative(i)?.sub(p.mul(weight_rate)).div(weight);
+        let rate = |i: usize, p: Interval| {
+            derivative(i)?
+                .sub_outward(p.mul_outward(weight_rate))
+                .checked_div(weight)
+        };
         let [dx, dy, dz] = [rate(0, x)?, rate(1, y)?, rate(2, z)?];
-        let radius_squared = x.square().add(y.square());
+        let radius_squared = x.square().add_outward(y.square());
         let radius = radius_squared.sqrt()?;
         if radius.lo <= self.resolution {
             return None;
         }
-        let angular_rate = x.mul(dy).sub(y.mul(dx)).div(radius_squared)?;
+        let angular_rate = x
+            .mul_outward(dy)
+            .sub_outward(y.mul_outward(dx))
+            .checked_div(radius_squared)?;
         let height_rate = if let Some(major) = self.major {
-            let radial_rate = x.mul(dx).add(y.mul(dy)).div(radius)?;
-            let profile_radial = radius.sub(Interval::point(major));
-            let meridian2 = profile_radial.square().add(z.square());
+            let radial_rate = x
+                .mul_outward(dx)
+                .add_outward(y.mul_outward(dy))
+                .checked_div(radius)?;
+            let profile_radial = radius.sub_outward(Interval::point(major));
+            let meridian2 = profile_radial.square().add_outward(z.square());
             if meridian2.lo <= self.resolution * self.resolution {
                 return None;
             }
             profile_radial
-                .mul(dz)
-                .sub(z.mul(radial_rate))
-                .div(meridian2)?
+                .mul_outward(dz)
+                .sub_outward(z.mul_outward(radial_rate))
+                .checked_div(meridian2)?
         } else {
             dz
         };
@@ -158,7 +200,7 @@ impl Frame {
 // uses absolute angular lifts rather than summing approximate increments.
 fn near(angle: Interval, reference: f64) -> Interval {
     let shift = ((reference - angle.mid()) / TAU).round() * TAU;
-    angle.add(Interval::point(shift))
+    angle.add_outward(Interval::point(shift))
 }
 
 struct Piece {
@@ -186,14 +228,16 @@ impl Piece {
         }
         let raw_start = frame.endpoint(*controls.values.first()?)?;
         let start = std::array::from_fn(|i| frame.unwrap(i, raw_start[i], reference[i].mid()));
-        if (0..2).any(|i| start[i].sub(reference[i]).magnitude() > frame.tolerance(i)) {
+        if !frame.junction(start, reference, 0.0) {
             return None;
         }
         let raw_end = frame.endpoint(*controls.values.last()?)?;
         let end = std::array::from_fn(|i| frame.unwrap(i, raw_end[i], start[i].mid()));
         let extent = |i: usize| {
             let step = Interval::point(0.0).union(rates[i]);
-            start[i].add(step).intersection(end[i].sub(step))
+            start[i]
+                .add_outward(step)
+                .intersection(end[i].sub_outward(step))
         };
         let bounds = [extent(0)?, extent(1)?];
         Some(Self {
@@ -206,7 +250,10 @@ impl Piece {
         })
     }
     fn shifted_bounds(&self, shift: f64) -> [Interval; 2] {
-        [self.bounds[0].add(Interval::point(shift)), self.bounds[1]]
+        [
+            self.bounds[0].add_outward(Interval::point(shift)),
+            self.bounds[1],
+        ]
     }
     fn split(&self, frame: Frame) -> Option<[Self; 2]> {
         let [a, b] = self.controls.split();
@@ -256,7 +303,8 @@ fn unique_cut(pieces: &[Piece], index: usize, angle: f64, resolution: f64) -> bo
             return true;
         }
         let phase = near(Interval::point(angle), p.bounds[0].mid());
-        p.bounds[0].sub(phase).lo > resolution || p.bounds[0].sub(phase).hi < -resolution
+        p.bounds[0].sub_outward(phase).lo > resolution
+            || p.bounds[0].sub_outward(phase).hi < -resolution
     })
 }
 
@@ -270,11 +318,46 @@ pub(in super::super) enum Rejection {
     Invalid,
 }
 
+// Keep the original rational Bernstein endpoint AND its topological
+// counterpart inside one interval. With positive weights, replacing the
+// endpoint numerator by vertex * weight is a continuous local reference
+// correction bounded by the endpoint's world-space displacement. The
+// derivatives and all chart boxes below enclose both curves and their
+// control-point homotopy, including the complete interior of each span.
+fn enclose_endpoint(control: &mut Control, vertex: Point3) -> Option<()> {
+    let weight = control[3];
+    if !weight.finite() || weight.lo <= 0.0 {
+        return None;
+    }
+    let mut distance = Interval::point(0.0);
+    for i in 0..3 {
+        let residual = control[i]
+            .checked_div(weight)?
+            .sub_outward(Interval::point(vertex[i]));
+        distance = distance.add_outward(residual.square());
+    }
+    if distance.sqrt()?.hi > crate::KERNEL_EPSILON {
+        return None;
+    }
+    for i in 0..3 {
+        control[i] = control[i].union(weight.scale(vertex[i]));
+    }
+    Some(())
+}
+
 fn lift_cycle(
     frame: Frame,
     rim: &[Edge],
     first: [Interval; 2],
 ) -> Result<(Vec<Piece>, [Interval; 2]), Rejection> {
+    if rim.is_empty()
+        || rim
+            .iter()
+            .zip(rim.iter().cycle().skip(1))
+            .any(|(a, b)| a.back() != b.front())
+    {
+        return Err(Rejection::Invalid);
+    }
     let mut reference = first;
     let mut pieces = Vec::new();
     for (edge_id, edge) in rim.iter().enumerate() {
@@ -282,7 +365,18 @@ fn lift_cycle(
             .oriented_curve()
             .try_into_homogeneous_bspline_curve()
             .ok_or(Rejection::Span(edge_id))?;
-        for mut span in controls::spans(&curve).ok_or(Rejection::Span(edge_id))? {
+        let mut spans = controls::spans(&curve).ok_or(Rejection::Span(edge_id))?;
+        let first = spans
+            .first_mut()
+            .and_then(|span| span.values.first_mut())
+            .ok_or(Rejection::Span(edge_id))?;
+        enclose_endpoint(first, edge.front().point()).ok_or(Rejection::Span(edge_id))?;
+        let last = spans
+            .last_mut()
+            .and_then(|span| span.values.last_mut())
+            .ok_or(Rejection::Span(edge_id))?;
+        enclose_endpoint(last, edge.back().point()).ok_or(Rejection::Span(edge_id))?;
+        for mut span in spans {
             for control in &mut span.values {
                 *control = frame.local(*control);
             }
@@ -310,19 +404,13 @@ pub(super) fn prove(
     ];
     let (pieces, reference) = lift_cycle(frame, rim, first)?;
     let resolution = frame.resolution;
-    if reference[0]
-        .sub(first[0])
-        .sub(Interval::point(TAU))
-        .magnitude()
-        > resolution
-        || reference[1].sub(first[1]).magnitude() > resolution
-    {
+    if !frame.junction(reference, first, TAU) {
         return Err(Rejection::Winding);
     }
     let height_origin = side * ring.fixed;
     let mut extent = 0.0_f64;
     for piece in &pieces {
-        let height = piece.bounds[1].sub(Interval::point(height_origin));
+        let height = piece.bounds[1].sub_outward(Interval::point(height_origin));
         if height.lo <= resolution || height.hi >= TAU - resolution {
             return Err(Rejection::Ring(piece.edge));
         }

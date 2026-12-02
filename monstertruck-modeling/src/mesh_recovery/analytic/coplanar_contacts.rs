@@ -158,7 +158,10 @@ pub(super) fn repair(
     }
     let index = RegionBoundaryIndex::new(evidence)?;
     let partition = index.repartition_connected(&labels, |label| original.carriers[label])?;
-    if options.source_chord_violation(&index, &partition).is_some() {
+    if options
+        .source_sampling_violation(&index, &partition)
+        .is_some()
+    {
         return Ok(Vec::new());
     }
     let trims = index.assemble_shared_trims(&partition, &assembly.reconciled.positions, trim)?;
@@ -261,7 +264,7 @@ mod tests {
         )?;
         let options = AnalyticRecoveryOptions::default();
         let original = analyze_mesh_evidence(&mesh, options.evidence)?;
-        let evidence = original.refine_planar_supports(&[original.source_planar_support[chord]])?;
+        let evidence = original.refine_source_facets(&[chord])?;
         let wrong = evidence.source_planar_support[chord];
         let plane = evidence.source_planar_support[chord + 1];
         assert_ne!(wrong, plane);

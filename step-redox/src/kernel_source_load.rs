@@ -2,6 +2,32 @@ use crate::SourceEntity;
 use anyhow::Result;
 use serde::Serialize;
 
+/// Select whole-document analysis or an explicit set of authored solid identities.
+/// A solid is qualified by DATA section and entity ordinal, never just raw ID.
+#[derive(Clone, Copy, Debug)]
+pub enum SourceScope<'a> {
+    /// All authored solids, including assembly-wide diagnostics.
+    Document,
+    /// Only these solids; section-wide representation contexts remain available.
+    Solids(&'a std::collections::BTreeSet<SourceEntity>),
+}
+
+impl SourceScope<'_> {
+    pub(crate) fn includes_section(self, section: usize) -> bool {
+        match self {
+            Self::Document => true,
+            Self::Solids(sources) => sources.iter().any(|source| source.data_section == section),
+        }
+    }
+
+    pub(crate) fn includes(self, source: SourceEntity) -> bool {
+        match self {
+            Self::Document => true,
+            Self::Solids(sources) => sources.contains(&source),
+        }
+    }
+}
+
 /// Parser-neutral source-load diagnostics exposed by a CAD-kernel adapter.
 ///
 /// This boundary deliberately owns its vocabulary in Step Redox. Backend-native
@@ -16,7 +42,9 @@ pub trait SourceStepLoadInspector {
     /// One parsed exchange and its kernel-owned typed entity tables.
     type Document: AsRef<step_p21::ast::Exchange>;
 
-    /// Build the typed resolution graph once per source document.
+    /// Build the typed resolution graph once per source document. Native geometry
+    /// and topology patches use physical millimetres; the exchange retains its
+    /// original authored coordinates and entity identities.
     ///
     /// # Errors
     /// Returns an error if the backend cannot initialize the source document.
@@ -29,6 +57,7 @@ pub trait SourceStepLoadInspector {
     fn inspect_source_document(
         &self,
         document: &Self::Document,
+        scope: SourceScope<'_>,
     ) -> Result<KernelSourceLoadEvidence>;
 }
 
@@ -292,7 +321,7 @@ mod monstertruck_adapter {
         KernelLoadCategoryCount, KernelLoadLoss, KernelLoadLossReason, KernelLoadTally,
         KernelSourceLoadEvidence, KernelSourceSectionLoadEvidence, KernelSourceSolidLoadEvidence,
         KernelSourceSolidLoadFailure, KernelTopologyEntityProvenance, KernelTopologyId,
-        KernelTopologyProvenance, SourceEntity, SourceStepLoadInspector,
+        KernelTopologyProvenance, SourceEntity, SourceScope, SourceStepLoadInspector,
     };
     use crate::brep::{
         self, CircleSupport, ConeSupport, CurveSupport, CylinderSupport, FaceLoop, LineSupport,
@@ -306,7 +335,6 @@ mod monstertruck_adapter {
         KernelTopologyPatch, SourceTopologyEditor,
     };
     use crate::reduced_brep::{ReducedFace, ReducedSolid};
-    use crate::step_document::StepSection;
     use crate::step_graph;
     use anyhow::{Context, Result};
     use monstertruck_geometry::analytic_carrier::{AnalyticCarrier, AnalyticSupport};
@@ -316,6 +344,7 @@ mod monstertruck_adapter {
     use monstertruck_geometry::prelude::UnitHyperbola;
     use monstertruck_io::step::load::ParsedStepSource;
     use monstertruck_io::step::load::convert::StepCompressedTrimmedSolid;
+    use monstertruck_io::step::load::source::StepSection;
     use monstertruck_io::step::load::step_geometry::{
         BsplineSurface, Conic3D, Curve3D, DEFAULT_NUMERICAL_TOLERANCES, ElementarySurface,
         ExactParameterBoundary2D, KERNEL_EPSILON, Line, Matrix4, Point3, Processor, Surface,
@@ -343,12 +372,16 @@ mod monstertruck_adapter {
             &self,
             exchange: step_p21::ast::Exchange,
         ) -> Result<Self::Document> {
-            Ok(ResolvedStepDocument::from_exchange(exchange))
+            Ok(ResolvedStepDocument::from_exchange(
+                exchange,
+                monstertruck_io::step::load::StepCoordinateSpace::Millimetres,
+            ))
         }
 
         fn inspect_source_document(
             &self,
             document: &Self::Document,
+            scope: SourceScope<'_>,
         ) -> Result<KernelSourceLoadEvidence> {
             let exchange = document.exchange();
             let mut evidence = KernelSourceLoadEvidence {
@@ -356,9 +389,13 @@ mod monstertruck_adapter {
                 solids: Vec::new(),
             };
 
-            for (data_section, section) in exchange.data.iter().enumerate() {
-                let index = step_graph::build_index(&section.entities);
-                let source = StepSection::new(data_section, &section.entities, &index);
+            for data_section in 0..exchange.data.len() {
+                if !scope.includes_section(data_section) {
+                    continue;
+                }
+                let source = document
+                    .source_section(data_section)
+                    .context("missing indexed source section")?;
                 let table = document.table(data_section).ok_or_else(|| {
                     anyhow::anyhow!("typed source document omitted DATA section {data_section}")
                 })?;
@@ -373,6 +410,9 @@ mod monstertruck_adapter {
                     .filter(|entity| entity.record_named("MANIFOLD_SOLID_BREP").is_some())
                 {
                     let source_entity = entity.source();
+                    if !scope.includes(source_entity) {
+                        continue;
+                    }
                     if !table.manifold_solid_brep.contains_key(&source_entity.id) {
                         evidence.solids.push(KernelSourceSolidLoadEvidence {
                             source: source_entity,
@@ -472,7 +512,7 @@ mod monstertruck_adapter {
                                     "STEP face provenance references missing entity #{source_id}"
                                 )
                             })
-                            .map(crate::step_document::StepEntity::source)
+                            .map(monstertruck_io::step::load::source::StepEntity::source)
                     })
                     .transpose()
                 };
@@ -648,7 +688,7 @@ mod monstertruck_adapter {
     /// A positive-weight B-spline lies exactly in a plane when every one of
     /// its Euclidean control points lies in that plane. Preserve the U x V
     /// normal rather than canonicalizing away the native chart orientation.
-    fn native_planar_net(net: &BsplineSurface<Vector4>) -> Option<PlaneSupport> {
+    fn native_planar_net(net: &BsplineSurface<Vector4>, tolerance_mm: f64) -> Option<PlaneSupport> {
         let rows = net.control_points();
         let first = rows.first()?;
         let origin = native_net_point(*first.first()?)?;
@@ -670,7 +710,7 @@ mod monstertruck_adapter {
         for pole in rows.iter().flatten() {
             let point = native_net_point(*pole)?;
             let residual = (point - origin).dot(normal).abs();
-            if !residual.is_finite() || residual > 1.0e-7 {
+            if !residual.is_finite() || residual > tolerance_mm {
                 return None;
             }
             max_residual_mm = max_residual_mm.max(residual);
@@ -685,7 +725,10 @@ mod monstertruck_adapter {
     /// Recognize exact ruled spline surfaces independently of which parameter
     /// runs along the profile. The native B-rep lets us transpose this *view*
     /// without modifying STEP parameter curves or their trims.
-    fn native_spline_extrusion(net: &BsplineSurface<Vector4>) -> Option<SplineExtrusionSupport> {
+    fn native_spline_extrusion(
+        net: &BsplineSurface<Vector4>,
+        tolerance_mm: f64,
+    ) -> Option<SplineExtrusionSupport> {
         let control = net.control_points();
         let (profile_degree, profile_knots, sweep_knots, rows) = if net.vdegree() == 1
             && net.udegree() > 0
@@ -748,7 +791,7 @@ mod monstertruck_adapter {
             }
             if let Some(expected) = sweep {
                 let residual = (delta - expected).magnitude();
-                if residual > 1.0e-7 {
+                if residual > tolerance_mm {
                     return None;
                 }
                 max_residual_mm = max_residual_mm.max(residual);
@@ -818,7 +861,7 @@ mod monstertruck_adapter {
 
     /// Convert full checked analytic carriers from the edited native B-rep.
     /// Unknown geometry stays unknown, with no fitted or sampled replacement.
-    fn native_surface_support(surface: &Surface, id: u64) -> SurfaceSupport {
+    fn native_surface_support(surface: &Surface, id: u64, tolerance_mm: f64) -> SurfaceSupport {
         if let Some(support) = native_exact_sweep_surface(surface) {
             return support;
         }
@@ -883,15 +926,39 @@ mod monstertruck_adapter {
                 x_direction: native_radial_direction(axis),
                 major_radius_mm: major_radius,
                 minor_radius_mm: minor_radius,
+                chart_outward: certificate.is_some_and(AnalyticCarrier::positive_orientation),
+                max_residual_mm: 0.0,
             }),
             None => {
                 let Some(net) = surface.try_into_homogeneous_bspline_surface() else {
                     return SurfaceSupport::Other { entity_id: id };
                 };
-                if let Some(plane) = native_planar_net(&net) {
+                let extrusion = native_spline_extrusion(&net, tolerance_mm);
+                if let Some(plane) = native_planar_net(&net, tolerance_mm)
+                    && extrusion.as_ref().is_none_or(|strip| {
+                        plane.max_residual_mm <= strip.max_residual_mm + KERNEL_EPSILON
+                    })
+                {
                     return SurfaceSupport::Plane(plane);
                 }
-                native_spline_extrusion(&net).map_or(
+                if surface.homogeneous_net_covers_domain()
+                    && let Some(chart) =
+                        monstertruck_geometry::analytic_torus_tensor::certified_toroidal_tensor(
+                            &net,
+                            tolerance_mm,
+                        )
+                {
+                    return SurfaceSupport::Torus(TorusSupport {
+                        center_mm: [chart.center.x, chart.center.y, chart.center.z],
+                        axis: [chart.axis.x, chart.axis.y, chart.axis.z],
+                        x_direction: [chart.radial.x, chart.radial.y, chart.radial.z],
+                        major_radius_mm: chart.major_radius,
+                        minor_radius_mm: chart.minor_radius,
+                        chart_outward: chart.outward,
+                        max_residual_mm: chart.max_deviation_mm,
+                    });
+                }
+                extrusion.map_or(
                     SurfaceSupport::Other { entity_id: id },
                     SurfaceSupport::SplineExtrusion,
                 )
@@ -979,6 +1046,7 @@ mod monstertruck_adapter {
     /// downstream consumer explicitly requests a STEP snapshot.
     pub struct MonstertruckEditedSource {
         source: SourceEntity,
+        recovery_tolerance_mm: f64,
         imported: StepSolidImport<StepCompressedTrimmedSolid>,
         source_topology: KernelTopologyProvenance,
     }
@@ -1063,6 +1131,11 @@ mod monstertruck_adapter {
             let source_topology = map_topology_provenance(&imported.provenance, section_source)?;
             let mut edited = MonstertruckEditedSource {
                 source,
+                recovery_tolerance_mm: crate::source_accuracy::source_recovery_tolerance_mm(
+                    source.id,
+                    &section.entities,
+                    &index,
+                ),
                 imported,
                 source_topology,
             };
@@ -1129,7 +1202,11 @@ mod monstertruck_adapter {
                     .context("missing face StableIds")?;
                 for (face, stable_id) in shell.faces.iter().zip(face_ids) {
                     let face_id = stable_id.raw();
-                    let surface = native_surface_support(&face.surface, face_id);
+                    let surface = native_surface_support(
+                        &face.surface,
+                        face_id,
+                        edited.recovery_tolerance_mm,
+                    );
                     let loops = face
                         .boundaries
                         .iter()
@@ -1189,7 +1266,11 @@ mod monstertruck_adapter {
                     });
                 }
             }
-            Ok(ReducedSolid::from_native_faces(edited.source.id, faces))
+            Ok(ReducedSolid::from_native_faces(
+                edited.source.id,
+                faces,
+                edited.recovery_tolerance_mm,
+            ))
         }
 
         fn inspect_edited_source(
@@ -1269,7 +1350,7 @@ mod monstertruck_adapter {
             let view = StepSection::new(0, &section.entities, &index);
             let entity = |id: usize| -> Result<SourceEntity> {
                 view.entity(u64::try_from(id)?)
-                    .map(crate::step_document::StepEntity::source)
+                    .map(monstertruck_io::step::load::source::StepEntity::source)
                     .context("native projection omitted a scheduled STEP entity")
             };
             let mut topology = KernelTopologyProvenance {
@@ -1599,7 +1680,7 @@ mod monstertruck_adapter {
             first_source: tally
                 .first_id
                 .and_then(|id| source.entity(id))
-                .map(crate::step_document::StepEntity::source),
+                .map(monstertruck_io::step::load::source::StepEntity::source),
             first_detail: tally.first_detail.clone(),
         }
     }
@@ -1674,7 +1755,10 @@ mod monstertruck_adapter {
             let kernel = MonstertruckKernel::project_standard();
             let document =
                 kernel.resolve_source_exchange(ParsedStepSource::parse(input)?.exchange)?;
-            kernel.inspect_source_document(&document)
+            kernel.inspect_source_document(
+                &document,
+                crate::kernel_source_load::SourceScope::Document,
+            )
         }
 
         #[test]
@@ -1740,7 +1824,11 @@ mod monstertruck_adapter {
             let circle_wall = Surface::Sweep(SweepSurface::ExtrusionSurface(
                 StepExtrusionSurface::by_extrusion(circle, Vector3::new(0.0, 0.0, 4.0)),
             ));
-            let SurfaceSupport::Cylinder(cylinder) = native_surface_support(&circle_wall, 1) else {
+            let SurfaceSupport::Cylinder(cylinder) = native_surface_support(
+                &circle_wall,
+                1,
+                monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+            ) else {
                 anyhow::bail!("native radius-three circular sweep did not become a cylinder");
             };
             assert!((cylinder.radius_mm - 3.0).abs() < 1.0e-12);
@@ -1753,7 +1841,11 @@ mod monstertruck_adapter {
                 ),
             ));
             assert!(matches!(
-                native_surface_support(&plane_wall, 2),
+                native_surface_support(
+                    &plane_wall,
+                    2,
+                    monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+                ),
                 SurfaceSupport::Plane(_)
             ));
 
@@ -1770,9 +1862,11 @@ mod monstertruck_adapter {
                     .map(|point| vec![*point, *point + Vector3::new(0.0, 0.0, 4.0)])
                     .collect(),
             )?;
-            let SurfaceSupport::SplineExtrusion(polynomial) =
-                native_surface_support(&Surface::Bspline(polynomial_net), 3)
-            else {
+            let SurfaceSupport::SplineExtrusion(polynomial) = native_surface_support(
+                &Surface::Bspline(polynomial_net),
+                3,
+                monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+            ) else {
                 anyhow::bail!("polynomial native net did not supply spline extrusion support");
             };
             assert_eq!(polynomial.profile.degree, 2);
@@ -1801,9 +1895,11 @@ mod monstertruck_adapter {
                     })
                     .collect(),
             )?;
-            let SurfaceSupport::SplineExtrusion(rational) =
-                native_surface_support(&Surface::Nurbs(NurbsSurface::new(rational_net)), 4)
-            else {
+            let SurfaceSupport::SplineExtrusion(rational) = native_surface_support(
+                &Surface::Nurbs(NurbsSurface::new(rational_net)),
+                4,
+                monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+            ) else {
                 anyhow::bail!("rational native net did not supply spline extrusion support");
             };
             assert_eq!(rational.profile.weights, Some(vec![1.0, 0.75, 1.0]));
@@ -1817,7 +1913,10 @@ mod monstertruck_adapter {
             let kernel = MonstertruckKernel::project_standard();
             let document =
                 kernel.resolve_source_exchange(ParsedStepSource::parse(input)?.exchange)?;
-            let evidence = kernel.inspect_source_document(&document)?;
+            let evidence = kernel.inspect_source_document(
+                &document,
+                crate::kernel_source_load::SourceScope::Document,
+            )?;
             let source = evidence
                 .solids
                 .first()
@@ -1827,7 +1926,10 @@ mod monstertruck_adapter {
             let snapshot = kernel.edited_source_to_step(&edited)?;
             let exchange = ParsedStepSource::parse(snapshot.as_bytes())?.exchange;
             assert_eq!(exchange.data.len(), 1);
-            let document = ResolvedStepDocument::from_exchange(exchange);
+            let document = ResolvedStepDocument::from_exchange(
+                exchange,
+                monstertruck_io::step::load::StepCoordinateSpace::Millimetres,
+            );
             let section = document
                 .table(0)
                 .ok_or_else(|| anyhow::anyhow!("kernel-edited STEP omitted DATA section 0"))?;

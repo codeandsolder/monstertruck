@@ -22,7 +22,6 @@ use std::f64::consts::PI;
 use std::result::Result;
 use step_p21::{Holder, ast::Name, primitive::Logical, tables::PlaceHolder};
 
-use super::Table;
 use super::step_geometry::{
     self, BsplineCurve, BsplineSurface, Conic2D, Conic3D, Curve2D, Curve3D, ElementarySurface,
     EuclideanSpace, Homogeneous, InnerSpace, IntersectionCurve, Invertible, KERNEL_EPSILON,
@@ -32,6 +31,7 @@ use super::step_geometry::{
     Tolerance, Torus, Transform, Transformed, TrimmedCurve, UnitCircle, UnitHyperbola,
     UnitParabola, Vector2, Vector3, Vector4, Zero,
 };
+use super::{StepModelSpace, Table};
 
 mod curve;
 mod placement;

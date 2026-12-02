@@ -7,6 +7,7 @@ use super::{
     RegionBoundaryError, RegionBoundaryIndex, SharedTrimGeometry, SharedTrimOptions,
     SurfaceCarrier, SurfaceRegionPartition, trim_intersections::supplied_circles,
 };
+use crate::mesh_recovery::MeshCarrierEvidence;
 use crate::{InnerSpace, Point3, Vector3};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -453,6 +454,7 @@ impl RegionBoundaryIndex<'_> {
         if !preserves_contact_geometry(
             result,
             (&partition, &positions),
+            &self.evidence.positions,
             &old_regions,
             &touched,
             region,
@@ -515,6 +517,7 @@ struct ContactQuality {
 fn contact_quality(
     partition: &SurfaceRegionPartition,
     points: &[Point3],
+    source: &[Point3],
     regions: &BTreeSet<usize>,
     vertices: &BTreeSet<usize>,
     trim: SharedTrimOptions,
@@ -534,7 +537,7 @@ fn contact_quality(
             .chain(path.regions.1)
             .filter_map(|id| partition.carriers[id])
             .collect::<Vec<_>>();
-        if let Some(fit) = path.segment_analytic_trims(points, &carriers, trim) {
+        if let Some(fit) = path.segment_analytic_trims(points, source, &carriers, trim) {
             for piece in fit.pieces {
                 let target = match piece.geometry {
                     SharedTrimGeometry::Unresolved => &mut quality.unresolved,
@@ -562,6 +565,7 @@ fn contact_quality(
 fn preserves_contact_geometry(
     before: &ReconciledPartition,
     after: (&SurfaceRegionPartition, &[Point3]),
+    source: &[Point3],
     regions: &BTreeSet<usize>,
     vertices: &BTreeSet<usize>,
     new_region: usize,
@@ -570,6 +574,7 @@ fn preserves_contact_geometry(
     let old = contact_quality(
         &before.partition,
         &before.positions,
+        source,
         regions,
         vertices,
         trim,
@@ -577,6 +582,7 @@ fn preserves_contact_geometry(
     let new = contact_quality(
         after.0,
         after.1,
+        source,
         &BTreeSet::from([new_region]),
         vertices,
         trim,

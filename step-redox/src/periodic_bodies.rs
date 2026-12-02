@@ -1,14 +1,17 @@
+use crate::brep::{self, CurveSupport, SurfaceSupport};
 use crate::math3::{canonical_direction, cross, dot, norm, normalize as normalize3};
-use crate::step_entities::{cartesian_point, direction_components, named_entity_parameters};
-use crate::step_graph::{build_index, entity_id, entity_ref_value, simple_record};
-use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use crate::numeric::{exact_i64_to_f64, exact_usize_to_f64, quantize_vec3, rounded_f64_to_i64};
+use crate::reduced_brep::{ReducedFace, ReducedSolid};
+use crate::step_graph::build_index;
+use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
+use monstertruck_io::step::load::StepModelSpace;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
-use step_p21::ast::{EntityInstance, Parameter, Record};
+use step_p21::ast::EntityInstance;
 
 use crate::patterns::{InstancePattern, linear_pattern_sites};
 
-const GEOM_TOL_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.periodic_geometry_mm;
+const GEOM_TOL_MM: f64 = NATIVE_STEP_RECOVERY_MM;
 const DIR_TOL: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.solid_direction;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -46,12 +49,11 @@ struct LatticeCandidate {
     pattern_indices: Vec<usize>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct FaceInfo {
     id: u64,
     projected: f64,
     span: f64,
-    key: FaceKey,
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -73,18 +75,6 @@ pub fn detect_periodic_bodies(
     detect_periodic_bodies_with_index(entities, &index, instance_patterns)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
-)]
 pub(crate) fn detect_periodic_bodies_with_index(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
@@ -95,153 +85,29 @@ pub(crate) fn detect_periodic_bodies_with_index(
         return Vec::new();
     }
 
-    let solids = entities
-        .iter()
-        .filter_map(|entity| {
-            let record = simple_record(entity)?;
-            (record.name == "MANIFOLD_SOLID_BREP").then_some(entity_id(entity))
+    let tolerances =
+        crate::source_accuracy::source_tolerance_by_representation_item(entities, index);
+    let solids = brep::manifold_solid_ids(entities)
+        .into_iter()
+        .filter_map(|id| {
+            let tolerance = tolerances.get(&id).copied().unwrap_or(GEOM_TOL_MM);
+            ReducedSolid::from_step(id, entities, index, StepModelSpace::AUTHORED, tolerance)
         })
         .collect::<Vec<_>>();
 
     let mut out = Vec::new();
     for candidate in candidates {
-        let Some((v, w)) = orthogonal_basis(candidate.axis) else {
+        let Some(basis) = orthogonal_basis(candidate.axis) else {
             continue;
         };
-        let pitch_ticks = (candidate.pitch / GEOM_TOL_MM).round() as i64;
-        if pitch_ticks <= 0 {
+        let Some(pitch_ticks) = quantize_mm(candidate.pitch).filter(|&ticks| ticks > 0) else {
             continue;
-        }
-
-        for &solid in &solids {
-            let Some(face_ids) = solid_faces(solid, entities, index) else {
-                continue;
-            };
-            if face_ids.len() < candidate.sites.saturating_mul(4) {
-                continue;
-            }
-
-            let mut grouped: HashMap<(FaceKey, i64), Vec<FaceInfo>> = HashMap::new();
-            let mut all_face_ids = Vec::with_capacity(face_ids.len());
-            let mut analyzable = HashMap::<u64, FaceInfo>::new();
-
-            for face in face_ids.iter().copied() {
-                all_face_ids.push(face);
-                let Some(info) =
-                    analyze_planar_line_face(face, candidate.axis, v, w, entities, index)
-                else {
-                    continue;
-                };
-                let projected_ticks = (info.projected / GEOM_TOL_MM).round() as i64;
-                let phase = projected_ticks.rem_euclid(pitch_ticks);
-                grouped
-                    .entry((info.key.clone(), phase))
-                    .or_default()
-                    .push(info.clone());
-                analyzable.insert(face, info);
-            }
-
-            let mut families = Vec::new();
-            let mut repeat_set = HashSet::new();
-            let mut max_residual = 0.0f64;
-
-            for ((_key, phase_ticks), mut group) in grouped {
-                if group.len() != candidate.sites {
-                    continue;
-                }
-                group.sort_by(|a, b| a.projected.total_cmp(&b.projected));
-                let start = group[0].projected;
-                let mut residual = 0.0f64;
-                let mut okay = true;
-                for (site, face) in group.iter().enumerate() {
-                    let expected = (site as f64).mul_add(candidate.pitch, start);
-                    let err = (face.projected - expected).abs();
-                    residual = residual.max(err);
-                    if err > GEOM_TOL_MM {
-                        okay = false;
-                        break;
-                    }
-                }
-                if !okay {
-                    continue;
-                }
-
-                let span0 = group[0].span;
-                if group
-                    .iter()
-                    .any(|face| (face.span - span0).abs() > GEOM_TOL_MM)
-                {
-                    continue;
-                }
-
-                let orth = [
-                    group[0].key.orthogonal_center[0] as f64 * GEOM_TOL_MM,
-                    group[0].key.orthogonal_center[1] as f64 * GEOM_TOL_MM,
-                ];
-                let ids = group.iter().map(|face| face.id).collect::<Vec<_>>();
-                repeat_set.extend(ids.iter().copied());
-                max_residual = max_residual.max(residual);
-                families.push(PeriodicFaceFamily {
-                    face_ids: ids,
-                    phase_mm: phase_ticks as f64 * GEOM_TOL_MM,
-                    span_mm: span0,
-                    orthogonal_center_mm: orth,
-                    bounds: group[0].key.bounds,
-                    edges: group[0].key.edges,
-                    max_residual_mm: residual,
-                });
-            }
-
-            if families.len() < 4 || repeat_set.len() < candidate.sites.saturating_mul(4) {
-                continue;
-            }
-            if repeat_set.len() % candidate.sites != 0 {
-                continue;
-            }
-
-            let min_stretch =
-                ((candidate.sites.saturating_sub(1)) as f64).mul_add(candidate.pitch, -GEOM_TOL_MM);
-            let mut stretch = Vec::new();
-            let mut fixed = Vec::new();
-            for face in all_face_ids {
-                if repeat_set.contains(&face) {
-                    continue;
-                }
-                if let Some(info) = analyzable.get(&face)
-                    && info.span >= min_stretch
-                {
-                    stretch.push(face);
-                    continue;
-                }
-                fixed.push(face);
-            }
-
-            families.sort_by(|a, b| {
-                a.phase_mm
-                    .total_cmp(&b.phase_mm)
-                    .then_with(|| a.orthogonal_center_mm[0].total_cmp(&b.orthogonal_center_mm[0]))
-                    .then_with(|| a.orthogonal_center_mm[1].total_cmp(&b.orthogonal_center_mm[1]))
-                    .then_with(|| a.span_mm.total_cmp(&b.span_mm))
-            });
-            stretch.sort_unstable();
-            fixed.sort_unstable();
-
-            let repeat_faces = repeat_set.len();
-            out.push(PeriodicBodyPattern {
-                solid_id: solid,
-                axis: candidate.axis,
-                pitch_mm: candidate.pitch,
-                sites: candidate.sites,
-                coupled_instance_patterns: candidate.pattern_indices.clone(),
-                repeat_face_families: families,
-                repeat_faces,
-                faces_per_site: repeat_faces / candidate.sites,
-                stretch_face_ids: stretch,
-                fixed_face_ids: fixed,
-                repeat_coverage_ratio: repeat_faces as f64 / face_ids.len().max(1) as f64,
-                max_residual_mm: max_residual,
-            });
-        }
+        };
+        out.extend(
+            solids
+                .iter()
+                .filter_map(|solid| detect_body(solid, &candidate, basis.into(), pitch_ticks)),
+        );
     }
 
     out.sort_by(|a, b| {
@@ -256,6 +122,131 @@ pub(crate) fn detect_periodic_bodies_with_index(
             && parallel(a.axis, b.axis)
     });
     out
+}
+
+/// Accept a complete face family only if its actual continuous projections
+/// and spans agree with the proposed lattice, not just its rounded keys.
+fn qualify_face_family(
+    key: &FaceKey,
+    phase_ticks: i64,
+    mut group: Vec<FaceInfo>,
+    candidate: &LatticeCandidate,
+) -> Option<PeriodicFaceFamily> {
+    if group.len() != candidate.sites {
+        return None;
+    }
+    group.sort_by(|a, b| a.projected.total_cmp(&b.projected));
+    let first = *group.first()?;
+    let mut residual = 0.0_f64;
+    for (site, face) in group.iter().enumerate() {
+        let expected = exact_usize_to_f64(site)?.mul_add(candidate.pitch, first.projected);
+        let error = (face.projected - expected).abs();
+        if !error.is_finite()
+            || error > GEOM_TOL_MM
+            || !face.span.is_finite()
+            || (face.span - first.span).abs() > GEOM_TOL_MM
+        {
+            return None;
+        }
+        residual = residual.max(error);
+    }
+    let orthogonal_center_mm = [
+        exact_i64_to_f64(key.orthogonal_center[0])? * GEOM_TOL_MM,
+        exact_i64_to_f64(key.orthogonal_center[1])? * GEOM_TOL_MM,
+    ];
+    Some(PeriodicFaceFamily {
+        face_ids: group.into_iter().map(|face| face.id).collect(),
+        phase_mm: exact_i64_to_f64(phase_ticks)? * GEOM_TOL_MM,
+        span_mm: first.span,
+        orthogonal_center_mm,
+        bounds: key.bounds,
+        edges: key.edges,
+        max_residual_mm: residual,
+    })
+}
+
+fn detect_body(
+    solid: &ReducedSolid,
+    candidate: &LatticeCandidate,
+    transverse: [[f64; 3]; 2],
+    pitch_ticks: i64,
+) -> Option<PeriodicBodyPattern> {
+    let face_ids = solid.faces().map(|face| face.id).collect::<Vec<_>>();
+    let minimum_repeated_faces = candidate.sites.checked_mul(4)?;
+    if candidate.sites == 0 || face_ids.len() < minimum_repeated_faces {
+        return None;
+    }
+
+    let mut grouped: HashMap<(FaceKey, i64), Vec<FaceInfo>> = HashMap::new();
+    let mut spans = HashMap::<u64, f64>::new();
+    for face in solid.faces() {
+        let Some((key, info)) =
+            analyze_planar_line_face(face, candidate.axis, transverse[0], transverse[1])
+        else {
+            continue;
+        };
+        spans.insert(face.id, info.span);
+        let Some(projected_ticks) = quantize_mm(info.projected) else {
+            continue;
+        };
+        let phase = projected_ticks.rem_euclid(pitch_ticks);
+        grouped.entry((key, phase)).or_default().push(info);
+    }
+
+    let mut families = grouped
+        .into_iter()
+        .filter_map(|((key, phase), group)| qualify_face_family(&key, phase, group, candidate))
+        .collect::<Vec<_>>();
+    let repeat_set = families
+        .iter()
+        .flat_map(|family| family.face_ids.iter().copied())
+        .collect::<HashSet<_>>();
+    let repeat_faces = repeat_set.len();
+    if families.len() < 4
+        || repeat_faces < minimum_repeated_faces
+        || !repeat_faces.is_multiple_of(candidate.sites)
+    {
+        return None;
+    }
+
+    let min_stretch =
+        exact_usize_to_f64(candidate.sites.checked_sub(1)?)?.mul_add(candidate.pitch, -GEOM_TOL_MM);
+    if !min_stretch.is_finite() {
+        return None;
+    }
+    let (mut stretch, mut fixed): (Vec<_>, Vec<_>) = face_ids
+        .iter()
+        .copied()
+        .filter(|face| !repeat_set.contains(face))
+        .partition(|face| spans.get(face).is_some_and(|&span| span >= min_stretch));
+    families.sort_by(|a, b| {
+        a.phase_mm
+            .total_cmp(&b.phase_mm)
+            .then_with(|| a.orthogonal_center_mm[0].total_cmp(&b.orthogonal_center_mm[0]))
+            .then_with(|| a.orthogonal_center_mm[1].total_cmp(&b.orthogonal_center_mm[1]))
+            .then_with(|| a.span_mm.total_cmp(&b.span_mm))
+    });
+    stretch.sort_unstable();
+    fixed.sort_unstable();
+    let max_residual_mm = families
+        .iter()
+        .map(|family| family.max_residual_mm)
+        .fold(0.0_f64, f64::max);
+    Some(PeriodicBodyPattern {
+        solid_id: solid.solid_id(),
+        axis: candidate.axis,
+        pitch_mm: candidate.pitch,
+        sites: candidate.sites,
+        coupled_instance_patterns: candidate.pattern_indices.clone(),
+        repeat_face_families: families,
+        repeat_faces,
+        faces_per_site: repeat_faces / candidate.sites,
+        stretch_face_ids: stretch,
+        fixed_face_ids: fixed,
+        repeat_coverage_ratio: exact_usize_to_f64(repeat_faces)?
+            / exact_usize_to_f64(face_ids.len())?,
+        max_residual_mm,
+    })
 }
 
 fn lattice_candidates(patterns: &[InstancePattern]) -> Vec<LatticeCandidate> {
@@ -294,77 +285,38 @@ fn lattice_candidates(patterns: &[InstancePattern]) -> Vec<LatticeCandidate> {
     out
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
 fn analyze_planar_line_face(
-    face: u64,
+    face: &ReducedFace,
     axis: [f64; 3],
     v: [f64; 3],
     w: [f64; 3],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<FaceInfo> {
-    let record = simple_record(entities.get(*index.get(&face)?)?)?;
-    if record.name != "ADVANCED_FACE" {
-        return None;
-    }
-    let Parameter::List(params) = &record.parameter else {
+) -> Option<(FaceKey, FaceInfo)> {
+    let SurfaceSupport::Plane(plane) = face.surface else {
         return None;
     };
-    let bounds = match params.get(1)? {
-        Parameter::List(items) => items.len(),
-        _ => return None,
-    };
-    let surface = entity_ref_value(params.get(2)?)?;
-    let same_sense = matches!(params.get(3)?, Parameter::Enumeration(value) if value == "T");
-
-    let surface_record = simple_record(entities.get(*index.get(&surface)?)?)?;
-    if surface_record.name != "PLANE" {
-        return None;
-    }
-    let normal = plane_normal(surface_record, entities, index)?;
-    let normal_q = quantize_dir(normal)?;
-
-    let edge_ids = face_edges(face, entities, index)?;
-    if edge_ids.is_empty() {
-        return None;
-    }
-    let mut point_ids = HashSet::new();
-    for &edge in &edge_ids {
-        let edge_record = simple_record(entities.get(*index.get(&edge)?)?)?;
-        if edge_record.name != "EDGE_CURVE" {
+    let normal_q = quantize_vec3(plane.normal, DIR_TOL)?;
+    let mut edge_ids = HashSet::new();
+    let mut points = Vec::new();
+    let mut vertices = HashSet::new();
+    for edge in face.loop_edges() {
+        if !matches!(edge.support, CurveSupport::Line(_)) {
             return None;
         }
-        let Parameter::List(edge_params) = &edge_record.parameter else {
-            return None;
-        };
-        let start = entity_ref_value(edge_params.get(1)?)?;
-        let end = entity_ref_value(edge_params.get(2)?)?;
-        let curve = entity_ref_value(edge_params.get(3)?)?;
-        let curve_record = simple_record(entities.get(*index.get(&curve)?)?)?;
-        if curve_record.name != "LINE" {
-            return None;
-        }
-        for vertex in [start, end] {
-            let vertex_record = simple_record(entities.get(*index.get(&vertex)?)?)?;
-            if vertex_record.name != "VERTEX_POINT" {
-                return None;
+        edge_ids.insert(edge.edge_id);
+        for (id, point) in [
+            (edge.start_vertex, edge.start_mm),
+            (edge.end_vertex, edge.end_mm),
+        ] {
+            if vertices.insert(id) {
+                points.push(point);
             }
-            let Parameter::List(vertex_params) = &vertex_record.parameter else {
-                return None;
-            };
-            point_ids.insert(entity_ref_value(vertex_params.get(1)?)?);
         }
     }
-    if point_ids.len() < 3 {
+    if edge_ids.is_empty()
+        || points.len() < 3
+        || points.iter().flatten().any(|value| !value.is_finite())
+    {
         return None;
-    }
-
-    let mut points = Vec::with_capacity(point_ids.len());
-    for point in point_ids {
-        points.push(cartesian_point(point, entities, index)?);
     }
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
@@ -379,134 +331,45 @@ fn analyze_planar_line_face(
         f64::midpoint(lo[1], hi[1]),
         f64::midpoint(lo[2], hi[2]),
     ];
-    let projected_values = points
-        .iter()
-        .map(|&point| dot(point, axis))
-        .collect::<Vec<_>>();
-    let min_projected = projected_values
-        .iter()
-        .copied()
-        .fold(f64::INFINITY, f64::min);
-    let max_projected = projected_values
-        .iter()
-        .copied()
-        .fold(f64::NEG_INFINITY, f64::max);
+    let mut min_projected = f64::INFINITY;
+    let mut max_projected = f64::NEG_INFINITY;
+    for &point in &points {
+        let station = dot(point, axis);
+        if !station.is_finite() {
+            return None;
+        }
+        min_projected = min_projected.min(station);
+        max_projected = max_projected.max(station);
+    }
     let projected = dot(center, axis);
     let span = max_projected - min_projected;
+    if !projected.is_finite() || !span.is_finite() {
+        return None;
+    }
 
     let mut local_points = points
         .iter()
-        .map(|point| {
-            [
-                quantize_mm(point[0] - center[0]),
-                quantize_mm(point[1] - center[1]),
-                quantize_mm(point[2] - center[2]),
-            ]
-        })
-        .collect::<Vec<_>>();
+        .map(|point| quantize_vec3(crate::math3::sub(*point, center), GEOM_TOL_MM))
+        .collect::<Option<Vec<_>>>()?;
     local_points.sort_unstable();
     local_points.dedup();
 
-    Some(FaceInfo {
-        id: face,
-        projected,
-        span,
-        key: FaceKey {
-            orthogonal_center: [quantize_mm(dot(center, v)), quantize_mm(dot(center, w))],
-            normal: normal_q,
-            bounds,
-            edges: edge_ids.len(),
-            same_sense,
-            local_points,
+    let key = FaceKey {
+        orthogonal_center: [quantize_mm(dot(center, v))?, quantize_mm(dot(center, w))?],
+        normal: normal_q,
+        bounds: face.loops.len(),
+        edges: edge_ids.len(),
+        same_sense: face.surface_forward,
+        local_points,
+    };
+    Some((
+        key,
+        FaceInfo {
+            id: face.id,
+            projected,
+            span,
         },
-    })
-}
-
-fn solid_faces(
-    solid: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<Vec<u64>> {
-    let record = simple_record(entities.get(*index.get(&solid)?)?)?;
-    let Parameter::List(params) = &record.parameter else {
-        return None;
-    };
-    let shell = entity_ref_value(params.get(1)?)?;
-    let shell_record = simple_record(entities.get(*index.get(&shell)?)?)?;
-    if shell_record.name != "CLOSED_SHELL" {
-        return None;
-    }
-    let Parameter::List(shell_params) = &shell_record.parameter else {
-        return None;
-    };
-    let Parameter::List(face_refs) = shell_params.get(1)? else {
-        return None;
-    };
-    face_refs.iter().map(entity_ref_value).collect()
-}
-
-fn face_edges(
-    face: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<Vec<u64>> {
-    let record = simple_record(entities.get(*index.get(&face)?)?)?;
-    let Parameter::List(params) = &record.parameter else {
-        return None;
-    };
-    let Parameter::List(bound_refs) = params.get(1)? else {
-        return None;
-    };
-    let mut edges = HashSet::new();
-    for bound_ref in bound_refs {
-        let bound = entity_ref_value(bound_ref)?;
-        let bound_record = simple_record(entities.get(*index.get(&bound)?)?)?;
-        if bound_record.name != "FACE_BOUND" && bound_record.name != "FACE_OUTER_BOUND" {
-            return None;
-        }
-        let Parameter::List(bound_params) = &bound_record.parameter else {
-            return None;
-        };
-        let loop_id = entity_ref_value(bound_params.get(1)?)?;
-        let loop_record = simple_record(entities.get(*index.get(&loop_id)?)?)?;
-        if loop_record.name != "EDGE_LOOP" {
-            return None;
-        }
-        let Parameter::List(loop_params) = &loop_record.parameter else {
-            return None;
-        };
-        let Parameter::List(oriented_refs) = loop_params.get(1)? else {
-            return None;
-        };
-        for oriented_ref in oriented_refs {
-            let oriented = entity_ref_value(oriented_ref)?;
-            let oriented_record = simple_record(entities.get(*index.get(&oriented)?)?)?;
-            if oriented_record.name != "ORIENTED_EDGE" {
-                return None;
-            }
-            let Parameter::List(oriented_params) = &oriented_record.parameter else {
-                return None;
-            };
-            edges.insert(entity_ref_value(oriented_params.get(3)?)?);
-        }
-    }
-    let mut edges = edges.into_iter().collect::<Vec<_>>();
-    edges.sort_unstable();
-    Some(edges)
-}
-
-fn plane_normal(
-    plane: &Record,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<[f64; 3]> {
-    let Parameter::List(params) = &plane.parameter else {
-        return None;
-    };
-    let placement = entity_ref_value(params.get(1)?)?;
-    let place_params = named_entity_parameters(placement, "AXIS2_PLACEMENT_3D", entities, index)?;
-    let direction = entity_ref_value(place_params.get(2)?)?;
-    normalize(direction_components(direction, entities, index)?)
+    ))
 }
 
 fn orthogonal_basis(axis: [f64; 3]) -> Option<([f64; 3], [f64; 3])> {
@@ -520,27 +383,7 @@ fn orthogonal_basis(axis: [f64; 3]) -> Option<([f64; 3], [f64; 3])> {
     Some((v, w))
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-fn quantize_mm(value: f64) -> i64 { (value / GEOM_TOL_MM).round() as i64 }
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-fn quantize_dir(v: [f64; 3]) -> Option<[i64; 3]> {
-    let mut out = [0i64; 3];
-    for (i, value) in v.into_iter().enumerate() {
-        let q = (value / DIR_TOL).round();
-        if !q.is_finite() {
-            return None;
-        }
-        out[i] = q as i64;
-    }
-    Some(out)
-}
+fn quantize_mm(value: f64) -> Option<i64> { rounded_f64_to_i64(value / GEOM_TOL_MM) }
 
 fn parallel(a: [f64; 3], b: [f64; 3]) -> bool {
     norm(cross(a, b)) <= DEFAULT_STEP_RECOVERY_TOLERANCES.source_axis_direction_cosine
@@ -553,6 +396,44 @@ fn normalize(v: [f64; 3]) -> Option<[f64; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn body_identity_quantization_rejects_nonfinite_and_overflowing_values() {
+        assert_eq!(quantize_mm(GEOM_TOL_MM), Some(1));
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.0e30, -1.0e30] {
+            assert!(quantize_mm(value).is_none());
+        }
+    }
+
+    #[test]
+    fn face_family_requires_continuous_lattice_evidence() {
+        let key = FaceKey {
+            orthogonal_center: [0; 2],
+            normal: [0, 0, 1],
+            bounds: 1,
+            edges: 4,
+            same_sense: true,
+            local_points: Vec::new(),
+        };
+        let candidate = LatticeCandidate {
+            axis: [1.0, 0.0, 0.0],
+            pitch: 2.0,
+            sites: 4,
+            pattern_indices: Vec::new(),
+        };
+        let mut group = (0_u32..4)
+            .map(|site| FaceInfo {
+                id: u64::from(site),
+                projected: f64::from(site) * candidate.pitch,
+                span: 1.0,
+            })
+            .collect::<Vec<_>>();
+        assert!(qualify_face_family(&key, 0, group.clone(), &candidate).is_some());
+        group[2].projected += 2.0 * GEOM_TOL_MM;
+        assert!(qualify_face_family(&key, 0, group.clone(), &candidate).is_none());
+        group[2].projected = f64::NAN;
+        assert!(qualify_face_family(&key, 0, group, &candidate).is_none());
+    }
 
     #[test]
     fn canonical_axis_has_stable_sign() {

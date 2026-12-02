@@ -1,6 +1,6 @@
 use super::{
-    FaceNormal, Faces, InnerSpace, Point3, PolygonMesh, PolygonMeshEditor, StandardAttributes,
-    Tolerance, Vector3, Vertex, Zero,
+    Faces, InnerSpace, Point3, PolygonMesh, PolygonMeshEditor, StandardAttributes, Tolerance,
+    Vector3, Vertex, Zero, face_normal,
 };
 use rustc_hash::FxHashMap as HashMap;
 
@@ -225,8 +225,7 @@ impl NormalFilters for PolygonMesh {
                         .and_then(|idx| normals.get(idx).copied())
                         .unwrap_or_else(Vector3::zero)
             });
-            let Some(face_normal) = FaceNormal::new(positions, face, 0).map(|face| face.normal)
-            else {
+            let Some(face_normal) = face_normal(positions, face) else {
                 continue;
             };
             if normal.dot(face_normal) < 0.0 {
@@ -246,8 +245,7 @@ impl NormalFilters for PolygonMesh {
             ..
         } = &mut mesh;
         for face in faces.face_iter_mut() {
-            let Some(face_normal) = FaceNormal::new(positions, face, 0).map(|face| face.normal)
-            else {
+            let Some(face_normal) = face_normal(positions, face) else {
                 continue;
             };
             for vertex in face.iter_mut() {
@@ -278,7 +276,7 @@ impl NormalFilters for PolygonMesh {
             normals.clear();
         }
         for face in faces.face_iter_mut() {
-            let Some(normal) = FaceNormal::new(positions, face, 0).map(|face| face.normal) else {
+            let Some(normal) = face_normal(positions, face) else {
                 continue;
             };
             let mut added = false;
@@ -349,6 +347,12 @@ impl SubNormalFilter for PolygonMesh {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct FaceNormal {
+    face_id: usize,
+    normal: Vector3,
+}
+
 fn add_face_normal(
     positions: &[Point3],
     face_id: usize,
@@ -356,9 +360,10 @@ fn add_face_normal(
     vnmap: &mut HashMap<usize, Vec<Vec<FaceNormal>>>,
     inf: f64,
 ) {
-    let Some(face_normal) = FaceNormal::new(positions, face, face_id) else {
+    let Some(normal) = face_normal(positions, face) else {
         return;
     };
+    let face_normal = FaceNormal { face_id, normal };
     for vertex in face {
         add_to_vnmap(vertex.pos, face_normal, vnmap, inf);
     }

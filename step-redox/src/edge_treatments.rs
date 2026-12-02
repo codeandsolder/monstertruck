@@ -2,8 +2,9 @@ use crate::brep::{self, CurveSupport, SurfaceSupport};
 use crate::math3::{
     add, canonical_direction, cross, dot, mul, norm, normalize, point_to_unit_line_distance, sub,
 };
-use crate::step_graph::{build_index, entity_id, simple_record};
+use crate::step_graph::build_index;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::EntityInstance;
@@ -90,6 +91,7 @@ pub fn detect_edge_treatment_evidence(entities: &[EntityInstance]) -> Vec<EdgeTr
     detect_edge_treatment_evidence_with_index(entities, &index, None)
 }
 
+#[cfg(all(test, feature = "cad-kernel-monstertruck"))]
 pub(crate) fn detect_edge_treatment_evidence_for_solids_with_index(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
@@ -103,25 +105,19 @@ fn detect_edge_treatment_evidence_with_index(
     index: &HashMap<u64, usize>,
     solid_ids: Option<&HashSet<u64>>,
 ) -> Vec<EdgeTreatmentEvidence> {
-    let mut out = Vec::new();
-    for entity in entities {
-        let Some(record) = simple_record(entity) else {
-            continue;
-        };
-        if record.name != "MANIFOLD_SOLID_BREP" {
-            continue;
-        }
-        let solid_id = entity_id(entity);
-        if solid_ids.is_some_and(|ids| !ids.contains(&solid_id)) {
-            continue;
-        }
-        let Some(face_ids) = brep::solid_face_ids(solid_id, entities, index) else {
-            continue;
-        };
-        out.extend(detect_solid_edge_treatments(
-            solid_id, &face_ids, entities, index,
-        ));
-    }
+    let units = SourceLengthUnits::new(entities, index);
+    let ids = brep::manifold_solid_ids(entities)
+        .into_iter()
+        .filter(|id| solid_ids.is_none_or(|selected| selected.contains(id)))
+        .collect::<Vec<_>>();
+    let mut out = crate::reduced_brep::physical_step_solids(entities, index, &units, &ids)
+        .flat_map(|solid| detect_reduced_edge_treatments(&solid))
+        .collect::<Vec<_>>();
+    canonicalize_treatment_evidence(&mut out);
+    out
+}
+
+fn canonicalize_treatment_evidence(out: &mut Vec<EdgeTreatmentEvidence>) {
     out.sort_by(|a, b| {
         (
             a.solid_id,
@@ -144,60 +140,11 @@ fn detect_edge_treatment_evidence_with_index(
             && a.kind == b.kind
             && a.carriers == b.carriers
     });
-    mark_unique_carrier_pairs(&mut out);
-    out
+    mark_unique_carrier_pairs(out);
 }
 
-/// Return faces with exactly one treatment carrier-pair interpretation.
-///
-/// This helper is for conservative rejection, not positive semantic recovery.
-/// In particular, continuation-candidate chamfers remain non-admission-grade:
-/// refusing such a face as a sharp extrusion-core cap can only drop a candidate.
-pub(crate) fn unique_treatment_face_ids_for_solid(
-    solid_id: u64,
-    face_ids: &[u64],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Vec<u64> {
-    let mut evidence = detect_solid_edge_treatments(solid_id, face_ids, entities, index);
-    mark_unique_carrier_pairs(&mut evidence);
-    let mut face_ids = evidence
-        .into_iter()
-        .filter(|evidence| evidence.carrier_pair_unique)
-        .map(|evidence| evidence.treatment_face_id)
-        .collect::<Vec<_>>();
-    face_ids.sort_unstable();
-    face_ids.dedup();
-    face_ids
-}
-
-fn detect_solid_edge_treatments(
-    solid_id: u64,
-    face_ids: &[u64],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Vec<EdgeTreatmentEvidence> {
-    let Some(faces) = face_ids
-        .iter()
-        .copied()
-        .map(|face_id| {
-            let surface_id = brep::face_surface(face_id, entities, index)?;
-            Some(FaceInfo {
-                face_id,
-                surface: brep::surface_support(surface_id, entities, index),
-                loops: brep::face_loops(face_id, entities, index)?,
-            })
-        })
-        .collect::<Option<Vec<_>>>()
-    else {
-        return Vec::new();
-    };
-
-    detect_face_treatments(solid_id, &faces)
-}
-
-/// Redetect features on the current native B-rep, not stale STEP boundaries.
-pub(crate) fn detect_native_edge_treatments(
+/// Recognize treatments on the current typed B-rep, whether source or edited.
+pub(crate) fn detect_reduced_edge_treatments(
     solid: &crate::reduced_brep::ReducedSolid,
 ) -> Vec<EdgeTreatmentEvidence> {
     let faces = solid
@@ -209,7 +156,7 @@ pub(crate) fn detect_native_edge_treatments(
         })
         .collect::<Vec<_>>();
     let mut evidence = detect_face_treatments(solid.solid_id(), &faces);
-    mark_unique_carrier_pairs(&mut evidence);
+    canonicalize_treatment_evidence(&mut evidence);
     evidence
 }
 
@@ -239,16 +186,25 @@ fn detect_face_treatments(solid_id: u64, faces: &[FaceInfo]) -> Vec<EdgeTreatmen
                 let first = &faces[*first_face_index];
                 let second = &faces[*second_face_index];
                 let treatment = &faces[treatment_index];
+                let proof = TreatmentProof {
+                    solid_id,
+                    treatment,
+                    carriers: [
+                        CarrierBoundary {
+                            face: first,
+                            edges: first_edges,
+                        },
+                        CarrierBoundary {
+                            face: second,
+                            edges: second_edges,
+                        },
+                    ],
+                    edge_geometry: &edge_geometry,
+                };
                 let evidence = match &treatment.surface {
                     SurfaceSupport::Cylinder(cylinder) => prove_cylindrical_fillet(
-                        solid_id,
-                        treatment,
+                        &proof,
                         *cylinder,
-                        first,
-                        first_edges,
-                        second,
-                        second_edges,
-                        &edge_geometry,
                         strip_terminal_planes(
                             treatment,
                             faces,
@@ -256,36 +212,9 @@ fn detect_face_treatments(solid_id: u64, faces: &[FaceInfo]) -> Vec<EdgeTreatmen
                             [first_index, second_index],
                         ),
                     ),
-                    SurfaceSupport::Plane(plane) => prove_planar_chamfer(
-                        solid_id,
-                        treatment,
-                        *plane,
-                        first,
-                        first_edges,
-                        second,
-                        second_edges,
-                        &edge_geometry,
-                    ),
-                    SurfaceSupport::Torus(torus) => prove_toroidal_fillet(
-                        solid_id,
-                        treatment,
-                        *torus,
-                        first,
-                        first_edges,
-                        second,
-                        second_edges,
-                        &edge_geometry,
-                    ),
-                    SurfaceSupport::Cone(cone) => prove_conical_chamfer(
-                        solid_id,
-                        treatment,
-                        *cone,
-                        first,
-                        first_edges,
-                        second,
-                        second_edges,
-                        &edge_geometry,
-                    ),
+                    SurfaceSupport::Plane(plane) => prove_planar_chamfer(&proof, *plane),
+                    SurfaceSupport::Torus(torus) => prove_toroidal_fillet(&proof, *torus),
+                    SurfaceSupport::Cone(cone) => prove_conical_chamfer(&proof, *cone),
                     SurfaceSupport::Sphere(_)
                     | SurfaceSupport::Revolution(_)
                     | SurfaceSupport::SplineExtrusion(_)
@@ -452,21 +381,58 @@ fn neighbor_shared_edges(
     neighbors
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "proof helpers keep carrier evidence explicit"
-)]
-fn prove_cylindrical_fillet(
+#[derive(Clone, Copy)]
+struct CarrierBoundary<'a> {
+    face: &'a FaceInfo,
+    edges: &'a [u64],
+}
+
+struct TreatmentProof<'a> {
     solid_id: u64,
-    treatment: &FaceInfo,
+    treatment: &'a FaceInfo,
+    carriers: [CarrierBoundary<'a>; 2],
+    edge_geometry: &'a HashMap<u64, brep::OrientedEdgeUse>,
+}
+
+#[derive(Clone, Copy)]
+enum BoundaryKind {
+    Line,
+    Circle,
+}
+
+impl TreatmentProof<'_> {
+    fn boundary_residual(&self, axis: [f64; 3], kind: BoundaryKind) -> Option<f64> {
+        self.carriers.iter().try_fold(0.0_f64, |maximum, carrier| {
+            let residual = prove_boundary(
+                carrier.edges,
+                self.edge_geometry,
+                axis,
+                &self.treatment.surface,
+                &carrier.face.surface,
+                kind,
+            )?;
+            Some(maximum.max(residual))
+        })
+    }
+}
+
+fn prove_cylindrical_fillet(
+    proof: &TreatmentProof<'_>,
     cylinder: brep::CylinderSupport,
-    first: &FaceInfo,
-    first_edges: &[u64],
-    second: &FaceInfo,
-    second_edges: &[u64],
-    edge_geometry: &HashMap<u64, brep::OrientedEdgeUse>,
     terminal_planes: Option<[brep::PlaneSupport; 2]>,
 ) -> Option<EdgeTreatmentEvidence> {
+    let [
+        CarrierBoundary {
+            face: first,
+            edges: first_edges,
+        },
+        CarrierBoundary {
+            face: second,
+            edges: second_edges,
+        },
+    ] = proof.carriers;
+    let edge_geometry = proof.edge_geometry;
+
     let (SurfaceSupport::Plane(first_plane), SurfaceSupport::Plane(second_plane)) =
         (&first.surface, &second.surface)
     else {
@@ -497,25 +463,16 @@ fn prove_cylindrical_fillet(
     .abs()
         - cylinder.radius_mm)
         .abs();
+    if !first_tangent_residual.is_finite() || !second_tangent_residual.is_finite() {
+        return None;
+    }
     let mut max_boundary_residual_mm = first_tangent_residual.max(second_tangent_residual);
     if !crate::numeric::near_imported_feature_mm(max_boundary_residual_mm) {
         return None;
     }
 
-    max_boundary_residual_mm = max_boundary_residual_mm.max(prove_line_boundary(
-        first_edges,
-        edge_geometry,
-        axis,
-        &treatment.surface,
-        &first.surface,
-    )?);
-    max_boundary_residual_mm = max_boundary_residual_mm.max(prove_line_boundary(
-        second_edges,
-        edge_geometry,
-        axis,
-        &treatment.surface,
-        &second.surface,
-    )?);
+    max_boundary_residual_mm =
+        max_boundary_residual_mm.max(proof.boundary_residual(axis, BoundaryKind::Line)?);
     if !crate::numeric::near_imported_feature_mm(max_boundary_residual_mm) {
         return None;
     }
@@ -533,14 +490,8 @@ fn prove_cylindrical_fillet(
         )?
     };
 
-    Some(evidence(
-        solid_id,
-        treatment,
+    Some(proof.evidence(
         EdgeTreatmentKind::CylindricalFillet,
-        first,
-        first_edges,
-        second,
-        second_edges,
         Some(cylinder.radius_mm),
         None,
         plane_angle(first_normal, second_normal),
@@ -694,20 +645,23 @@ fn is_complete_planar_chamfer_strip(
             || runs == [0, 1, 0, 2])
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "proof helpers keep carrier evidence explicit"
-)]
 fn prove_planar_chamfer(
-    solid_id: u64,
-    treatment: &FaceInfo,
+    proof: &TreatmentProof<'_>,
     treatment_plane: brep::PlaneSupport,
-    first: &FaceInfo,
-    first_edges: &[u64],
-    second: &FaceInfo,
-    second_edges: &[u64],
-    edge_geometry: &HashMap<u64, brep::OrientedEdgeUse>,
 ) -> Option<EdgeTreatmentEvidence> {
+    let [
+        CarrierBoundary {
+            face: first,
+            edges: first_edges,
+        },
+        CarrierBoundary {
+            face: second,
+            edges: second_edges,
+        },
+    ] = proof.carriers;
+    let edge_geometry = proof.edge_geometry;
+    let treatment = proof.treatment;
+
     let (SurfaceSupport::Plane(first_plane), SurfaceSupport::Plane(second_plane)) =
         (&first.surface, &second.surface)
     else {
@@ -724,20 +678,8 @@ fn prove_planar_chamfer(
         return None;
     }
 
-    let mut max_boundary_residual_mm = prove_line_boundary(
-        first_edges,
-        edge_geometry,
-        virtual_direction,
-        &treatment.surface,
-        &first.surface,
-    )?;
-    max_boundary_residual_mm = max_boundary_residual_mm.max(prove_line_boundary(
-        second_edges,
-        edge_geometry,
-        virtual_direction,
-        &treatment.surface,
-        &second.surface,
-    )?);
+    let max_boundary_residual_mm =
+        proof.boundary_residual(virtual_direction, BoundaryKind::Line)?;
     if !crate::numeric::near_imported_feature_mm(max_boundary_residual_mm) {
         return None;
     }
@@ -762,14 +704,8 @@ fn prove_planar_chamfer(
         edge_geometry,
     )?;
 
-    let mut result = evidence(
-        solid_id,
-        treatment,
+    let mut result = proof.evidence(
         EdgeTreatmentKind::PlanarChamfer,
-        first,
-        first_edges,
-        second,
-        second_edges,
         None,
         Some(plane_angle(treatment_normal, first_normal)),
         plane_angle(first_normal, second_normal),
@@ -789,20 +725,12 @@ fn prove_planar_chamfer(
     Some(result)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "proof helpers keep carrier evidence explicit"
-)]
 fn prove_toroidal_fillet(
-    solid_id: u64,
-    treatment: &FaceInfo,
+    proof: &TreatmentProof<'_>,
     torus: brep::TorusSupport,
-    first: &FaceInfo,
-    first_edges: &[u64],
-    second: &FaceInfo,
-    second_edges: &[u64],
-    edge_geometry: &HashMap<u64, brep::OrientedEdgeUse>,
 ) -> Option<EdgeTreatmentEvidence> {
+    let [first, second] = proof.carriers.map(|carrier| carrier.face);
+
     let axis = canonical_direction(normalize(torus.axis, DIR_TOL)?);
     let first_line = axisymmetric_meridian_line(&first.surface, torus.center_mm, axis)?;
     let second_line = axisymmetric_meridian_line(&second.surface, torus.center_mm, axis)?;
@@ -815,6 +743,9 @@ fn prove_toroidal_fillet(
         meridian_point_line_distance([0.0, torus.major_radius_mm], first_line);
     let second_tangent_residual =
         meridian_point_line_distance([0.0, torus.major_radius_mm], second_line);
+    if !first_tangent_residual.is_finite() || !second_tangent_residual.is_finite() {
+        return None;
+    }
     let mut max_boundary_residual_mm = (first_tangent_residual - torus.minor_radius_mm)
         .abs()
         .max((second_tangent_residual - torus.minor_radius_mm).abs());
@@ -822,20 +753,8 @@ fn prove_toroidal_fillet(
         return None;
     }
 
-    max_boundary_residual_mm = max_boundary_residual_mm.max(prove_circle_boundary(
-        first_edges,
-        edge_geometry,
-        axis,
-        &treatment.surface,
-        &first.surface,
-    )?);
-    max_boundary_residual_mm = max_boundary_residual_mm.max(prove_circle_boundary(
-        second_edges,
-        edge_geometry,
-        axis,
-        &treatment.surface,
-        &second.surface,
-    )?);
+    max_boundary_residual_mm =
+        max_boundary_residual_mm.max(proof.boundary_residual(axis, BoundaryKind::Circle)?);
     if !crate::numeric::near_imported_feature_mm(max_boundary_residual_mm) {
         return None;
     }
@@ -845,14 +764,8 @@ fn prove_toroidal_fillet(
         radius_mm: virtual_radius,
     };
 
-    Some(evidence(
-        solid_id,
-        treatment,
+    Some(proof.evidence(
         EdgeTreatmentKind::ToroidalFillet,
-        first,
-        first_edges,
-        second,
-        second_edges,
         Some(torus.minor_radius_mm),
         None,
         meridian_line_angle(first_line, second_line),
@@ -861,20 +774,13 @@ fn prove_toroidal_fillet(
     ))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "proof helpers keep carrier evidence explicit"
-)]
 fn prove_conical_chamfer(
-    solid_id: u64,
-    treatment: &FaceInfo,
+    proof: &TreatmentProof<'_>,
     cone: brep::ConeSupport,
-    first: &FaceInfo,
-    first_edges: &[u64],
-    second: &FaceInfo,
-    second_edges: &[u64],
-    edge_geometry: &HashMap<u64, brep::OrientedEdgeUse>,
 ) -> Option<EdgeTreatmentEvidence> {
+    let [first, second] = proof.carriers.map(|carrier| carrier.face);
+    let treatment = proof.treatment;
+
     let axis = canonical_direction(normalize(cone.axis, DIR_TOL)?);
     let origin = cone.reference_origin_mm;
     let treatment_line = axisymmetric_meridian_line(&treatment.surface, origin, axis)?;
@@ -888,20 +794,7 @@ fn prove_conical_chamfer(
         return None;
     }
 
-    let mut max_boundary_residual_mm = prove_circle_boundary(
-        first_edges,
-        edge_geometry,
-        axis,
-        &treatment.surface,
-        &first.surface,
-    )?;
-    max_boundary_residual_mm = max_boundary_residual_mm.max(prove_circle_boundary(
-        second_edges,
-        edge_geometry,
-        axis,
-        &treatment.surface,
-        &second.surface,
-    )?);
+    let max_boundary_residual_mm = proof.boundary_residual(axis, BoundaryKind::Circle)?;
     if !crate::numeric::near_imported_feature_mm(max_boundary_residual_mm) {
         return None;
     }
@@ -911,14 +804,8 @@ fn prove_conical_chamfer(
         radius_mm: virtual_radius,
     };
 
-    Some(evidence(
-        solid_id,
-        treatment,
+    Some(proof.evidence(
         EdgeTreatmentKind::ConicalChamfer,
-        first,
-        first_edges,
-        second,
-        second_edges,
         None,
         Some(cone.semi_angle_rad),
         meridian_line_angle(first_line, second_line),
@@ -927,64 +814,50 @@ fn prove_conical_chamfer(
     ))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "proof helpers keep carrier evidence explicit"
-)]
-fn evidence(
-    solid_id: u64,
-    treatment: &FaceInfo,
-    kind: EdgeTreatmentKind,
-    first: &FaceInfo,
-    first_edges: &[u64],
-    second: &FaceInfo,
-    second_edges: &[u64],
-    inferred_radius_mm: Option<f64>,
-    inferred_angle_rad: Option<f64>,
-    carrier_angle_rad: f64,
-    virtual_edge: EdgeTreatmentVirtualEdge,
-    max_boundary_residual_mm: f64,
-) -> EdgeTreatmentEvidence {
-    let mut carriers = [
-        EdgeTreatmentCarrier {
-            face_id: first.face_id,
-            support: support_name(&first.surface).to_owned(),
-            shared_edge_ids: first_edges.to_vec(),
-        },
-        EdgeTreatmentCarrier {
-            face_id: second.face_id,
-            support: support_name(&second.surface).to_owned(),
-            shared_edge_ids: second_edges.to_vec(),
-        },
-    ];
-    carriers.sort_by_key(|carrier| carrier.face_id);
-    EdgeTreatmentEvidence {
-        solid_id,
-        treatment_face_id: treatment.face_id,
-        kind,
-        strength: match kind {
-            EdgeTreatmentKind::CylindricalFillet | EdgeTreatmentKind::ToroidalFillet
-                if max_boundary_residual_mm > crate::numeric::NUMERICAL_GEOMETRY_TOL_MM =>
-            {
-                EdgeTreatmentEvidenceStrength::FittedTangency
-            }
-            EdgeTreatmentKind::CylindricalFillet | EdgeTreatmentKind::ToroidalFillet => {
-                EdgeTreatmentEvidenceStrength::AnalyticTangency
-            }
-            EdgeTreatmentKind::PlanarChamfer | EdgeTreatmentKind::ConicalChamfer => {
-                EdgeTreatmentEvidenceStrength::ContinuationCandidate
-            }
-        },
-        carrier_pair_unique: false,
-        treatment_support: support_name(&treatment.surface).to_owned(),
-        carriers,
-        inferred_radius_mm,
-        inferred_setbacks_mm: None,
-        first_setback_carrier_normal: None,
-        inferred_angle_rad,
-        carrier_angle_rad,
-        virtual_edge,
-        max_boundary_residual_mm,
+impl TreatmentProof<'_> {
+    fn evidence(
+        &self,
+        kind: EdgeTreatmentKind,
+        inferred_radius_mm: Option<f64>,
+        inferred_angle_rad: Option<f64>,
+        carrier_angle_rad: f64,
+        virtual_edge: EdgeTreatmentVirtualEdge,
+        max_boundary_residual_mm: f64,
+    ) -> EdgeTreatmentEvidence {
+        let mut carriers = self.carriers.map(|carrier| EdgeTreatmentCarrier {
+            face_id: carrier.face.face_id,
+            support: support_name(&carrier.face.surface).to_owned(),
+            shared_edge_ids: carrier.edges.to_vec(),
+        });
+        carriers.sort_by_key(|carrier| carrier.face_id);
+        EdgeTreatmentEvidence {
+            solid_id: self.solid_id,
+            treatment_face_id: self.treatment.face_id,
+            kind,
+            strength: match kind {
+                EdgeTreatmentKind::CylindricalFillet | EdgeTreatmentKind::ToroidalFillet
+                    if max_boundary_residual_mm > crate::numeric::NUMERICAL_GEOMETRY_TOL_MM =>
+                {
+                    EdgeTreatmentEvidenceStrength::FittedTangency
+                }
+                EdgeTreatmentKind::CylindricalFillet | EdgeTreatmentKind::ToroidalFillet => {
+                    EdgeTreatmentEvidenceStrength::AnalyticTangency
+                }
+                EdgeTreatmentKind::PlanarChamfer | EdgeTreatmentKind::ConicalChamfer => {
+                    EdgeTreatmentEvidenceStrength::ContinuationCandidate
+                }
+            },
+            carrier_pair_unique: false,
+            treatment_support: support_name(&self.treatment.surface).to_owned(),
+            carriers,
+            inferred_radius_mm,
+            inferred_setbacks_mm: None,
+            first_setback_carrier_normal: None,
+            inferred_angle_rad,
+            carrier_angle_rad,
+            virtual_edge,
+            max_boundary_residual_mm,
+        }
     }
 }
 
@@ -1120,12 +993,13 @@ fn three_plane_intersection(
     Some(mul(numerator, determinant.recip()))
 }
 
-fn prove_line_boundary(
+fn prove_boundary(
     edge_ids: &[u64],
     edge_geometry: &HashMap<u64, brep::OrientedEdgeUse>,
     expected_direction: [f64; 3],
     first_surface: &SurfaceSupport,
     second_surface: &SurfaceSupport,
+    kind: BoundaryKind,
 ) -> Option<f64> {
     if edge_ids.is_empty() {
         return None;
@@ -1133,45 +1007,22 @@ fn prove_line_boundary(
     let mut max_residual = 0.0_f64;
     for edge_id in edge_ids {
         let edge = edge_geometry.get(edge_id)?;
-        let CurveSupport::Line(line) = edge.support else {
-            return None;
+        let direction = match (kind, &edge.support) {
+            (BoundaryKind::Line, CurveSupport::Line(line)) => line.direction,
+            (BoundaryKind::Circle, CurveSupport::Circle(circle)) => circle.normal,
+            _ => return None,
         };
-        let direction = normalize(line.direction, DIR_TOL)?;
-        if !parallel(direction, expected_direction) {
+        if !parallel(normalize(direction, DIR_TOL)?, expected_direction) {
             return None;
         }
         for point in [edge.start_mm, edge.end_mm] {
-            max_residual = max_residual
-                .max(surface_point_residual(point, first_surface)?)
-                .max(surface_point_residual(point, second_surface)?);
-        }
-    }
-    Some(max_residual)
-}
-
-fn prove_circle_boundary(
-    edge_ids: &[u64],
-    edge_geometry: &HashMap<u64, brep::OrientedEdgeUse>,
-    axis: [f64; 3],
-    first_surface: &SurfaceSupport,
-    second_surface: &SurfaceSupport,
-) -> Option<f64> {
-    if edge_ids.is_empty() {
-        return None;
-    }
-    let mut max_residual = 0.0_f64;
-    for edge_id in edge_ids {
-        let edge = edge_geometry.get(edge_id)?;
-        let CurveSupport::Circle(circle) = edge.support else {
-            return None;
-        };
-        if !parallel(normalize(circle.normal, DIR_TOL)?, axis) {
-            return None;
-        }
-        for point in [edge.start_mm, edge.end_mm] {
-            max_residual = max_residual
-                .max(surface_point_residual(point, first_surface)?)
-                .max(surface_point_residual(point, second_surface)?);
+            for surface in [first_surface, second_surface] {
+                let residual = surface_point_residual(point, surface)?;
+                if !residual.is_finite() {
+                    return None;
+                }
+                max_residual = max_residual.max(residual);
+            }
         }
     }
     Some(max_residual)
@@ -1356,6 +1207,59 @@ mod tests {
             "source face #268 has both a 12-edge external boundary and a circular hole; it cannot be one removable chamfer strip"
         );
         Ok(())
+    }
+
+    #[test]
+    fn boundary_proof_requires_finite_residuals_and_matching_curve_kind() {
+        let plane = SurfaceSupport::Plane(brep::PlaneSupport {
+            origin_mm: [0.0; 3],
+            normal: [0.0, 0.0, 1.0],
+            max_residual_mm: 0.0,
+        });
+        let invalid_plane = SurfaceSupport::Plane(brep::PlaneSupport {
+            origin_mm: [f64::NAN, 0.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            max_residual_mm: 0.0,
+        });
+        let axis = [1.0, 0.0, 0.0];
+        let edge = brep::OrientedEdgeUse {
+            oriented_edge_id: 1,
+            edge_id: 2,
+            curve_id: 3,
+            curve_same_sense: true,
+            parameter_forward: true,
+            start_vertex: 4,
+            end_vertex: 5,
+            start_mm: [0.0; 3],
+            end_mm: axis,
+            support: CurveSupport::Line(brep::LineSupport {
+                origin_mm: [0.0; 3],
+                direction: axis,
+            }),
+        };
+        let mut edges = HashMap::from([(edge.edge_id, edge)]);
+        assert_eq!(
+            prove_boundary(&[2], &edges, axis, &plane, &plane, BoundaryKind::Line),
+            Some(0.0)
+        );
+        assert!(
+            prove_boundary(
+                &[2],
+                &edges,
+                axis,
+                &plane,
+                &invalid_plane,
+                BoundaryKind::Line
+            )
+            .is_none()
+        );
+        assert!(prove_boundary(&[2], &edges, axis, &plane, &plane, BoundaryKind::Circle).is_none());
+        assert!(prove_boundary(&[], &edges, axis, &plane, &plane, BoundaryKind::Line).is_none());
+        assert!(prove_boundary(&[9], &edges, axis, &plane, &plane, BoundaryKind::Line).is_none());
+        if let Some(edge) = edges.get_mut(&2) {
+            edge.end_mm[0] = f64::NAN;
+        }
+        assert!(prove_boundary(&[2], &edges, axis, &plane, &plane, BoundaryKind::Line).is_none());
     }
 
     #[test]

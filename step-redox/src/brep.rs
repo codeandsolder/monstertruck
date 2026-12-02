@@ -1,4 +1,4 @@
-use crate::math3::{dot, mul, normalize as normalize3, sub};
+use crate::math3::{add, dot, mul, normalize as normalize3, sub};
 use crate::shape_identity::{manifold_solid_face_ids, resolve_edge_curve_use};
 use crate::step_entities::{
     cartesian_point, direction_components as raw_direction_components, entity_ref,
@@ -8,6 +8,9 @@ use crate::step_entities::{
 use crate::step_graph::{entity_ref_value, simple_record, simple_record_mut};
 use crate::surface_recovery;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+#[cfg(test)]
+use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
+use monstertruck_io::step::load::StepModelSpace;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter, Record, SubSuperRecord};
@@ -53,6 +56,10 @@ pub struct TorusSupport {
     pub x_direction: [f64; 3],
     pub major_radius_mm: f64,
     pub minor_radius_mm: f64,
+    /// Whether the authored surface chart has outward radial orientation.
+    pub chart_outward: bool,
+    /// Authored chart approximation error, zero for literal toroidal surfaces.
+    pub max_residual_mm: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -60,6 +67,7 @@ pub struct RevolutionSurfaceSupport {
     pub axis_origin_mm: [f64; 3],
     pub axis: [f64; 3],
     pub swept_curve_id: u64,
+    pub swept_line: Option<LineSupport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -87,12 +95,25 @@ impl BSplineSupport {
         {
             return None;
         }
+        // A common positive homogeneous scale leaves the rational curve
+        // unchanged. Normalize before multiplying Cartesian poles by weights,
+        // so finite but very large authored weights cannot overflow controls.
+        let weight_scale = match &self.weights {
+            Some(weights) => weights.iter().copied().max_by(f64::total_cmp)?,
+            None => 1.0,
+        };
+        if !weight_scale.is_finite() || weight_scale <= 0.0 {
+            return None;
+        }
         let controls = self
             .control_points_mm
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                let w = self.weights.as_ref().map_or(1.0, |weights| weights[i]);
+                let w = self
+                    .weights
+                    .as_ref()
+                    .map_or(1.0, |weights| weights[i] / weight_scale);
                 (w.is_finite() && w > 0.0 && p.iter().all(|v| v.is_finite()))
                     .then(|| Vector4::new(p[0] * w, p[1] * w, p[2] * w, w))
             })
@@ -107,6 +128,75 @@ pub struct SplineExtrusionSupport {
     pub profile: BSplineSupport,
     pub extrusion_mm: [f64; 3],
     pub max_residual_mm: f64,
+}
+
+/// Analytic view of an affine spline extrusion. Keep the authored spline
+/// intact for callers that need its exact chart.
+#[derive(Debug, Clone, Copy)]
+pub struct CertifiedSplineCylinder {
+    pub support: CylinderSupport,
+    pub radial_outward: bool,
+    pub max_residual_mm: f64,
+}
+
+impl SplineExtrusionSupport {
+    /// A circular transverse projection of a certified affine extrusion is
+    /// cylindrical. Propose the circle from the projected profile and certify
+    /// the entire original rational curve on its cylinder, including directed
+    /// angular coverage. The remaining distance allowance excludes the already
+    /// spent affine-extrusion fit error. The proof does not depend on profile
+    /// degree, distinct endpoints, a transverse original profile plane, or
+    /// derivative samples.
+    pub(crate) fn certified_cylinder(&self, tolerance_mm: f64) -> Option<CertifiedSplineCylinder> {
+        use monstertruck_geometry::{
+            analytic_curve_incidence::{
+                CircularArcFrame, certify_cylindrical_arc_coverage, propose_circle,
+            },
+            prelude::{BoundedCurve, Point3, Vector3},
+        };
+        let tolerance_mm = tolerance_mm - self.max_residual_mm;
+        if !tolerance_mm.is_finite() || tolerance_mm <= 0.0 || self.max_residual_mm < 0.0 {
+            return None;
+        }
+        let axis = normalize3(self.extrusion_mm, 0.0)?;
+        let profile = self.profile.rational_curve()?;
+        let start = profile.front();
+        let origin = [start.x, start.y, start.z];
+        let project = |point| {
+            let local = sub(point, origin);
+            sub(local, mul(axis, dot(local, axis)))
+        };
+        let mut projected = self.profile.clone();
+        projected
+            .control_points_mm
+            .iter_mut()
+            .for_each(|p| *p = project(*p));
+        let transverse = projected.rational_curve()?;
+        let proposal = propose_circle(transverse.non_rationalized(), tolerance_mm)?;
+        let center = add(
+            origin,
+            [proposal.center.x, proposal.center.y, proposal.center.z],
+        );
+        let radius = proposal.radius;
+        let frame = CircularArcFrame::new(
+            Point3::from(center),
+            Vector3::from(axis),
+            radius,
+            start,
+            tolerance_mm,
+        )?;
+        let coverage = certify_cylindrical_arc_coverage(&profile, frame)?;
+        Some(CertifiedSplineCylinder {
+            support: CylinderSupport {
+                axis_origin_mm: center,
+                axis,
+                x_direction: normalize3(sub(origin, center), 0.0)?,
+                radius_mm: radius,
+            },
+            radial_outward: coverage.forward,
+            max_residual_mm: self.max_residual_mm + coverage.max_deviation_mm,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -166,6 +256,24 @@ pub struct FaceLoop {
     pub edges: Vec<OrientedEdgeUse>,
 }
 
+/// Both native and STEP-backed recognition consume the same canonical
+/// edge geometry. Keep the original B-rep untouched for boundary proof.
+pub fn normalize_straight_spline_loops(mut loops: Vec<FaceLoop>) -> Vec<FaceLoop> {
+    for edge in loops.iter_mut().flat_map(|wire| &mut wire.edges) {
+        if let CurveSupport::BSpline(spline) = &edge.support
+            && let Some(line) = crate::source_edge_locus::certified_straight_spline(
+                spline,
+                edge.start_mm,
+                edge.end_mm,
+                DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm,
+            )
+        {
+            edge.support = CurveSupport::Line(line);
+        }
+    }
+    loops
+}
+
 /// Enumerate eligible manifold bodies once in source entity order.
 pub fn manifold_solid_ids(entities: &[EntityInstance]) -> Vec<u64> {
     entities
@@ -185,10 +293,72 @@ pub fn solid_face_ids(
     manifold_solid_face_ids(solid_id, entities, index)
 }
 
+/// The broad shape-inspection helper intentionally skips unknown shell
+/// entries. A semantic boundary proof cannot do that: the shell's *entire*
+/// member list must be a unique, supported set of faces, not a subset obtained
+/// by silently ignoring foreign references or duplicate face instances.
+pub fn strict_closed_shell_faces(
+    solid_id: u64,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+) -> Result<Vec<u64>, String> {
+    let record = index
+        .get(&solid_id)
+        .and_then(|&position| simple_record(&entities[position]))
+        .ok_or_else(|| format!("solid #{solid_id} has no MANIFOLD_SOLID_BREP record"))?;
+    if record.name != "MANIFOLD_SOLID_BREP" {
+        return Err(format!("solid #{solid_id} is not a MANIFOLD_SOLID_BREP"));
+    }
+    let Parameter::List(params) = &record.parameter else {
+        return Err(format!("solid #{solid_id} has malformed parameters"));
+    };
+    let shell_id = params
+        .get(1)
+        .and_then(entity_ref_value)
+        .ok_or_else(|| format!("solid #{solid_id} has no referenced shell"))?;
+    let shell = index
+        .get(&shell_id)
+        .and_then(|&position| simple_record(&entities[position]))
+        .ok_or_else(|| format!("shell #{shell_id} has no supported record"))?;
+    if shell.name != "CLOSED_SHELL" {
+        return Err(format!("shell #{shell_id} is not a CLOSED_SHELL"));
+    }
+    let Parameter::List(shell_params) = &shell.parameter else {
+        return Err(format!("shell #{shell_id} has malformed parameters"));
+    };
+    let Some(Parameter::List(members)) = shell_params.get(1) else {
+        return Err(format!("shell #{shell_id} has no face member list"));
+    };
+    if members.is_empty() {
+        return Err(format!("shell #{shell_id} is empty"));
+    }
+    let mut faces = Vec::with_capacity(members.len());
+    let mut seen = HashSet::new();
+    for member in members {
+        let face_id = entity_ref_value(member)
+            .ok_or_else(|| format!("shell #{shell_id} has a non-reference member"))?;
+        let face = index
+            .get(&face_id)
+            .and_then(|&position| simple_record(&entities[position]))
+            .ok_or_else(|| format!("shell #{shell_id} references absent face #{face_id}"))?;
+        if !matches!(face.name.as_str(), "ADVANCED_FACE" | "FACE_SURFACE") {
+            return Err(format!(
+                "shell #{shell_id} references non-face member #{face_id}"
+            ));
+        }
+        if !seen.insert(face_id) {
+            return Err(format!("shell #{shell_id} repeats face #{face_id}"));
+        }
+        faces.push(face_id);
+    }
+    Ok(faces)
+}
+
 pub fn face_loops(
     face_id: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    space: StepModelSpace,
 ) -> Option<Vec<FaceLoop>> {
     let record = simple_record(&entities[*index.get(&face_id)?])?;
     if record.name != "ADVANCED_FACE" && record.name != "FACE_SURFACE" {
@@ -202,7 +372,7 @@ pub fn face_loops(
     };
     bounds
         .iter()
-        .map(|bound| ordered_bound_loop(entity_ref_value(bound)?, entities, index))
+        .map(|bound| ordered_bound_loop(entity_ref_value(bound)?, entities, index, space))
         .collect()
 }
 
@@ -210,6 +380,7 @@ pub fn ordered_bound_loop(
     bound_id: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    space: StepModelSpace,
 ) -> Option<FaceLoop> {
     let record = simple_record(&entities[*index.get(&bound_id)?])?;
     let outer = match record.name.as_str() {
@@ -236,7 +407,7 @@ pub fn ordered_bound_loop(
 
     let edges = oriented_edges
         .iter()
-        .map(|oriented| oriented_edge_use(entity_ref_value(oriented)?, entities, index))
+        .map(|oriented| oriented_edge_use(entity_ref_value(oriented)?, entities, index, space))
         .collect::<Option<Vec<_>>>()?;
 
     Some(FaceLoop {
@@ -252,6 +423,7 @@ pub fn oriented_edge_use(
     oriented_edge_id: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    space: StepModelSpace,
 ) -> Option<OrientedEdgeUse> {
     let (edge_id, forward) = resolve_edge_curve_use(oriented_edge_id, entities, index)?;
 
@@ -260,8 +432,8 @@ pub fn oriented_edge_use(
     let raw_end = entity_ref_value(edge_params.get(2)?)?;
     let curve_id = entity_ref_value(edge_params.get(3)?)?;
     let curve_same_sense = enumeration_bool(edge_params.get(4)?)?;
-    let raw_start_mm = vertex_point(raw_start, entities, index)?;
-    let raw_end_mm = vertex_point(raw_end, entities, index)?;
+    let raw_start_mm = space.position(vertex_point(raw_start, entities, index)?)?;
+    let raw_end_mm = space.position(vertex_point(raw_end, entities, index)?)?;
 
     let (start_vertex, end_vertex, start_mm, end_mm) = if forward {
         (raw_start, raw_end, raw_start_mm, raw_end_mm)
@@ -283,7 +455,7 @@ pub fn oriented_edge_use(
         end_vertex,
         start_mm,
         end_mm,
-        support: curve_support(curve_id, entities, index),
+        support: curve_support(curve_id, entities, index, space),
     })
 }
 
@@ -295,6 +467,8 @@ pub fn surface_support(
     surface_id: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    tolerance_mm: f64,
+    space: StepModelSpace,
 ) -> SurfaceSupport {
     if let Some(record) = index
         .get(&surface_id)
@@ -307,7 +481,7 @@ pub fn surface_support(
                     let placement = entity_ref_value(params.get(1)?)?;
                     let (origin_mm, normal, _) = axis2_placement_3d(placement, entities, index)?;
                     Some(PlaneSupport {
-                        origin_mm,
+                        origin_mm: space.position(origin_mm)?,
                         normal,
                         max_residual_mm: 0.0,
                     })
@@ -322,10 +496,10 @@ pub fn surface_support(
                     let (axis_origin_mm, axis, x_direction) =
                         axis2_placement_3d(placement, entities, index)?;
                     Some(CylinderSupport {
-                        axis_origin_mm,
+                        axis_origin_mm: space.position(axis_origin_mm)?,
                         axis,
                         x_direction,
-                        radius_mm: number(params.get(2)?)?,
+                        radius_mm: space.length(number(params.get(2)?)?)?,
                     })
                 })();
                 if let Some(support) = support {
@@ -337,7 +511,7 @@ pub fn surface_support(
                     let placement = entity_ref_value(params.get(1)?)?;
                     let (reference_origin_mm, axis, x_direction) =
                         axis2_placement_3d(placement, entities, index)?;
-                    let reference_radius_mm = number(params.get(2)?)?;
+                    let reference_radius_mm = space.length(number(params.get(2)?)?)?;
                     let semi_angle_rad = number(params.get(3)?)?;
                     if !reference_radius_mm.is_finite()
                         || reference_radius_mm < 0.0
@@ -348,7 +522,7 @@ pub fn surface_support(
                         return None;
                     }
                     Some(ConeSupport {
-                        reference_origin_mm,
+                        reference_origin_mm: space.position(reference_origin_mm)?,
                         axis,
                         x_direction,
                         reference_radius_mm,
@@ -364,12 +538,12 @@ pub fn surface_support(
                     let placement = entity_ref_value(params.get(1)?)?;
                     let (center_mm, axis, x_direction) =
                         axis2_placement_3d(placement, entities, index)?;
-                    let radius_mm = number(params.get(2)?)?;
+                    let radius_mm = space.length(number(params.get(2)?)?)?;
                     if !radius_mm.is_finite() || radius_mm <= 0.0 {
                         return None;
                     }
                     Some(SphereSupport {
-                        center_mm,
+                        center_mm: space.position(center_mm)?,
                         axis,
                         x_direction,
                         radius_mm,
@@ -384,8 +558,8 @@ pub fn surface_support(
                     let placement = entity_ref_value(params.get(1)?)?;
                     let (center_mm, axis, x_direction) =
                         axis2_placement_3d(placement, entities, index)?;
-                    let major_radius_mm = number(params.get(2)?)?;
-                    let minor_radius_mm = number(params.get(3)?)?;
+                    let major_radius_mm = space.length(number(params.get(2)?)?)?;
+                    let minor_radius_mm = space.length(number(params.get(3)?)?)?;
                     if !major_radius_mm.is_finite()
                         || major_radius_mm <= 0.0
                         || !minor_radius_mm.is_finite()
@@ -394,11 +568,13 @@ pub fn surface_support(
                         return None;
                     }
                     Some(TorusSupport {
-                        center_mm,
+                        center_mm: space.position(center_mm)?,
                         axis,
                         x_direction,
                         major_radius_mm,
                         minor_radius_mm,
+                        chart_outward: true,
+                        max_residual_mm: 0.0,
                     })
                 })();
                 if let Some(support) = support {
@@ -411,9 +587,13 @@ pub fn surface_support(
                     let placement = entity_ref_value(params.get(2)?)?;
                     let (axis_origin_mm, axis) = axis1_placement(placement, entities, index)?;
                     Some(RevolutionSurfaceSupport {
-                        axis_origin_mm,
+                        axis_origin_mm: space.position(axis_origin_mm)?,
                         axis,
                         swept_curve_id,
+                        swept_line: match curve_support(swept_curve_id, entities, index, space) {
+                            CurveSupport::Line(line) => Some(line),
+                            _ => None,
+                        },
                     })
                 })();
                 if let Some(support) = support {
@@ -428,7 +608,8 @@ pub fn surface_support(
         surface_id,
         entities,
         index,
-        DEFAULT_STEP_RECOVERY_TOLERANCES.source_feature_incidence_mm,
+        tolerance_mm,
+        space,
     ) {
         return SurfaceSupport::SplineExtrusion(SplineExtrusionSupport {
             profile: BSplineSupport {
@@ -441,17 +622,19 @@ pub fn surface_support(
             max_residual_mm: evidence.max_residual_mm,
         });
     }
-    if let Some(evidence) = surface_recovery::analyze_planar_surface(
-        surface_id,
-        entities,
-        index,
-        DEFAULT_STEP_RECOVERY_TOLERANCES.source_feature_incidence_mm,
-    ) {
+    if let Some(evidence) =
+        surface_recovery::analyze_planar_surface(surface_id, entities, index, tolerance_mm, space)
+    {
         return SurfaceSupport::Plane(PlaneSupport {
             origin_mm: evidence.origin_mm,
             normal: evidence.normal,
             max_residual_mm: evidence.max_residual_mm,
         });
+    }
+    if let Some(torus) =
+        surface_recovery::analyze_toroidal_surface(surface_id, entities, index, tolerance_mm, space)
+    {
+        return SurfaceSupport::Torus(torus);
     }
     SurfaceSupport::Other {
         entity_id: surface_id,
@@ -462,8 +645,9 @@ pub fn curve_support(
     curve_id: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    space: StepModelSpace,
 ) -> CurveSupport {
-    curve_support_inner(curve_id, entities, index, 0, true)
+    curve_support_inner(curve_id, entities, index, 0, true, space)
 }
 
 /// Read the geometry independently of a STEP author's simplicity flags.
@@ -473,8 +657,9 @@ pub fn curve_geometry_for_incidence_proof(
     curve_id: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    space: StepModelSpace,
 ) -> CurveSupport {
-    curve_support_inner(curve_id, entities, index, 0, false)
+    curve_support_inner(curve_id, entities, index, 0, false, space)
 }
 
 fn curve_support_inner(
@@ -483,6 +668,7 @@ fn curve_support_inner(
     index: &HashMap<u64, usize>,
     wrapper_depth: usize,
     require_simple: bool,
+    space: StepModelSpace,
 ) -> CurveSupport {
     if wrapper_depth >= 8 {
         return CurveSupport::Other {
@@ -511,6 +697,7 @@ fn curve_support_inner(
             index,
             wrapper_depth + 1,
             require_simple,
+            space,
         );
     }
 
@@ -536,7 +723,7 @@ fn curve_support_inner(
                         index,
                     )?;
                     Some(LineSupport {
-                        origin_mm,
+                        origin_mm: space.position(origin_mm)?,
                         direction,
                     })
                 })();
@@ -551,10 +738,10 @@ fn curve_support_inner(
                     let (center_mm, normal, x_direction) =
                         axis2_placement_3d(entity_ref_value(params.get(1)?)?, entities, index)?;
                     Some(CircleSupport {
-                        center_mm,
+                        center_mm: space.position(center_mm)?,
                         normal,
                         x_direction,
-                        radius_mm: number(params.get(2)?)?,
+                        radius_mm: space.length(number(params.get(2)?)?)?,
                     })
                 })();
                 return support
@@ -564,7 +751,8 @@ fn curve_support_inner(
                     });
             }
             "BEZIER_CURVE" | "B_SPLINE_CURVE_WITH_KNOTS" => {
-                if let Some(spline) = parse_simple_bspline(record, entities, index, require_simple)
+                if let Some(spline) =
+                    parse_simple_bspline(record, entities, index, require_simple, space)
                 {
                     return CurveSupport::BSpline(spline);
                 }
@@ -573,7 +761,7 @@ fn curve_support_inner(
         }
     } else if let EntityInstance::Complex { subsuper, .. } = entity
         && let Some(spline) =
-            parse_complex_rational_bspline(subsuper, entities, index, require_simple)
+            parse_complex_rational_bspline(subsuper, entities, index, require_simple, space)
     {
         return CurveSupport::BSpline(spline);
     }
@@ -588,6 +776,7 @@ fn parse_simple_bspline(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
     require_simple: bool,
+    space: StepModelSpace,
 ) -> Option<BSplineSupport> {
     let Parameter::List(params) = &record.parameter else {
         return None;
@@ -599,7 +788,7 @@ fn parse_simple_bspline(
             }
             let degree = positive_degree(params.get(1)?)?;
             let order = degree.checked_add(1)?;
-            let control_points_mm = control_points_3d(params.get(2)?, entities, index)?;
+            let control_points_mm = control_points_3d(params.get(2)?, entities, index, space)?;
             if control_points_mm.len() != order
                 || !valid_spline_flag(params.get(4)?, require_simple)
                 || !valid_spline_flag(params.get(5)?, require_simple)
@@ -620,7 +809,7 @@ fn parse_simple_bspline(
                 return None;
             }
             let degree = positive_degree(params.get(1)?)?;
-            let control_points_mm = control_points_3d(params.get(2)?, entities, index)?;
+            let control_points_mm = control_points_3d(params.get(2)?, entities, index, space)?;
             if !valid_spline_flag(params.get(4)?, require_simple)
                 || !valid_spline_flag(params.get(5)?, require_simple)
             {
@@ -650,6 +839,7 @@ fn parse_complex_rational_bspline(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
     require_simple: bool,
+    space: StepModelSpace,
 ) -> Option<BSplineSupport> {
     const REQUIRED: &[&str] = &[
         "BOUNDED_CURVE",
@@ -681,7 +871,7 @@ fn parse_complex_rational_bspline(
         return None;
     }
     let degree = positive_degree(base.first()?)?;
-    let control_points_mm = control_points_3d(base.get(1)?, entities, index)?;
+    let control_points_mm = control_points_3d(base.get(1)?, entities, index, space)?;
     if !valid_spline_flag(base.get(3)?, require_simple)
         || !valid_spline_flag(base.get(4)?, require_simple)
     {
@@ -744,13 +934,14 @@ fn control_points_3d(
     parameter: &Parameter,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    space: StepModelSpace,
 ) -> Option<Vec<[f64; 3]>> {
     let Parameter::List(items) = parameter else {
         return None;
     };
     let points = items
         .iter()
-        .map(|item| cartesian_point(entity_ref_value(item)?, entities, index))
+        .map(|item| space.position(cartesian_point(entity_ref_value(item)?, entities, index)?))
         .collect::<Option<Vec<_>>>()?;
     (!points.is_empty()
         && points
@@ -977,7 +1168,7 @@ pub fn bound_loop_edges(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<(u64, HashSet<u64>, String)> {
-    let loop_ = ordered_bound_loop(bound_id, entities, index)?;
+    let loop_ = ordered_bound_loop(bound_id, entities, index, StepModelSpace::AUTHORED)?;
     Some((
         loop_.loop_id,
         loop_.edges.iter().map(|edge| edge.edge_id).collect(),
@@ -1084,6 +1275,27 @@ mod tests {
     use super::*;
     use crate::step_graph::entity_id;
 
+    #[test]
+    fn rational_curve_normalizes_large_homogeneous_weights() -> anyhow::Result<()> {
+        use monstertruck_geometry::prelude::ParametricCurve;
+        let scale = 1.0e100;
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let spline = BSplineSupport {
+            degree: 2,
+            control_points_mm: vec![[scale, 0., 0.], [scale, scale, 0.], [0., scale, 0.]],
+            knots: vec![0., 0., 0., 1., 1., 1.],
+            weights: Some(vec![1.0e300, half * 1.0e300, 1.0e300]),
+        };
+        let curve = spline
+            .rational_curve()
+            .ok_or_else(|| anyhow::anyhow!("valid rational curve"))?;
+        let point = curve.evaluate(0.5);
+        let expected = half * scale;
+        assert!((point.x - expected).abs() / scale < 1.0e-14);
+        assert!((point.y - expected).abs() / scale < 1.0e-14);
+        Ok(())
+    }
+
     fn wrapped(data: &str) -> String {
         format!(
             "ISO-10303-21;
@@ -1115,7 +1327,9 @@ END-ISO-10303-21;
         let entities = &exchange.data[0].entities;
         let index = crate::step_graph::build_index(entities);
         for curve_id in [3, 4, 5] {
-            let CurveSupport::BSpline(curve) = curve_support(curve_id, entities, &index) else {
+            let CurveSupport::BSpline(curve) =
+                curve_support(curve_id, entities, &index, StepModelSpace::AUTHORED)
+            else {
                 anyhow::bail!("wrapper #{curve_id} did not preserve its 3D B-spline");
             };
             assert_eq!(curve.degree, 1);
@@ -1126,7 +1340,7 @@ END-ISO-10303-21;
         }
         for bad in [6, 7] {
             assert!(matches!(
-                curve_support(bad, entities, &index),
+                curve_support(bad, entities, &index, StepModelSpace::AUTHORED),
                 CurveSupport::Other { .. }
             ));
         }
@@ -1156,7 +1370,13 @@ END-ISO-10303-21;
             .map(|(index, entity)| (entity_id(entity), index))
             .collect::<HashMap<_, _>>();
 
-        let SurfaceSupport::Cone(cone) = surface_support(5, entities, &index) else {
+        let SurfaceSupport::Cone(cone) = surface_support(
+            5,
+            entities,
+            &index,
+            NATIVE_STEP_RECOVERY_MM,
+            StepModelSpace::AUTHORED,
+        ) else {
             anyhow::bail!("expected cone support");
         };
         assert_eq!(cone.reference_origin_mm, [1.0, 2.0, 3.0]);
@@ -1164,20 +1384,38 @@ END-ISO-10303-21;
         assert_eq!(cone.reference_radius_mm, 2.0);
         assert_eq!(cone.semi_angle_rad, 0.25);
 
-        let SurfaceSupport::Sphere(sphere) = surface_support(6, entities, &index) else {
+        let SurfaceSupport::Sphere(sphere) = surface_support(
+            6,
+            entities,
+            &index,
+            NATIVE_STEP_RECOVERY_MM,
+            StepModelSpace::AUTHORED,
+        ) else {
             anyhow::bail!("expected sphere support");
         };
         assert_eq!(sphere.center_mm, [1.0, 2.0, 3.0]);
         assert_eq!(sphere.radius_mm, 4.0);
 
-        let SurfaceSupport::Torus(torus) = surface_support(7, entities, &index) else {
+        let SurfaceSupport::Torus(torus) = surface_support(
+            7,
+            entities,
+            &index,
+            NATIVE_STEP_RECOVERY_MM,
+            StepModelSpace::AUTHORED,
+        ) else {
             anyhow::bail!("expected torus support");
         };
         assert_eq!(torus.center_mm, [1.0, 2.0, 3.0]);
         assert_eq!(torus.major_radius_mm, 5.0);
         assert_eq!(torus.minor_radius_mm, 1.0);
 
-        let SurfaceSupport::Revolution(revolution) = surface_support(11, entities, &index) else {
+        let SurfaceSupport::Revolution(revolution) = surface_support(
+            11,
+            entities,
+            &index,
+            NATIVE_STEP_RECOVERY_MM,
+            StepModelSpace::AUTHORED,
+        ) else {
             anyhow::bail!("expected surface-of-revolution support");
         };
         assert_eq!(revolution.axis_origin_mm, [1.0, 2.0, 3.0]);
@@ -1225,7 +1463,13 @@ END-ISO-10303-21;
             .map(|(index, entity)| (entity_id(entity), index))
             .collect::<HashMap<_, _>>();
         assert!(matches!(
-            surface_support(10, entities, &index),
+            surface_support(
+                10,
+                entities,
+                &index,
+                NATIVE_STEP_RECOVERY_MM,
+                StepModelSpace::AUTHORED
+            ),
             SurfaceSupport::SplineExtrusion(_)
         ));
         Ok(())
@@ -1249,7 +1493,13 @@ END-ISO-10303-21;
             .enumerate()
             .map(|(index, entity)| (entity_id(entity), index))
             .collect::<HashMap<_, _>>();
-        let SurfaceSupport::Plane(plane) = surface_support(10, entities, &index) else {
+        let SurfaceSupport::Plane(plane) = surface_support(
+            10,
+            entities,
+            &index,
+            NATIVE_STEP_RECOVERY_MM,
+            StepModelSpace::AUTHORED,
+        ) else {
             anyhow::bail!("expected planar fallback");
         };
         assert!((plane.origin_mm[2] - 3.0).abs() <= 1.0e-12);
@@ -1280,7 +1530,7 @@ END-ISO-10303-21;
             .map(|(index, entity)| (entity_id(entity), index))
             .collect::<HashMap<_, _>>();
 
-        let loop_ = ordered_bound_loop(10, entities, &index)
+        let loop_ = ordered_bound_loop(10, entities, &index, StepModelSpace::AUTHORED)
             .ok_or_else(|| anyhow::anyhow!("expected direct EDGE_CURVE loop"))?;
         assert_eq!(loop_.edges.len(), 1);
         let edge = &loop_.edges[0];
@@ -1314,14 +1564,14 @@ END-ISO-10303-21;
             .map(|(index, entity)| (entity_id(entity), index))
             .collect::<HashMap<_, _>>();
 
-        let edge = oriented_edge_use(10, entities, &index)
+        let edge = oriented_edge_use(10, entities, &index, StepModelSpace::AUTHORED)
             .ok_or_else(|| anyhow::anyhow!("expected nested oriented edge"))?;
         assert_eq!(edge.edge_id, 8);
         assert_eq!(edge.start_vertex, 6);
         assert_eq!(edge.end_vertex, 7);
         assert!(edge.parameter_forward);
 
-        let reversed = oriented_edge_use(9, entities, &index)
+        let reversed = oriented_edge_use(9, entities, &index, StepModelSpace::AUTHORED)
             .ok_or_else(|| anyhow::anyhow!("expected single reversal"))?;
         assert_eq!(reversed.start_vertex, 7);
         assert_eq!(reversed.end_vertex, 6);

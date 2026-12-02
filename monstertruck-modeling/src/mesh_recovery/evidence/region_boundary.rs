@@ -9,11 +9,10 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 mod chord_lift;
 mod circular_growth;
-mod coincidence;
 mod conic;
 mod contacts;
 mod containment;
-pub use chord_lift::LiftedSourceChord;
+pub use chord_lift::{LiftedSourceChord, lift_source_chord};
 pub use conic::ContactConicEvidence;
 mod curve_evidence;
 mod joint_fit;
@@ -37,19 +36,25 @@ pub use toroidal_section::ContactToroidalSectionEvidence;
 mod trim;
 mod trim_graph;
 mod trim_intersections;
-pub use coincidence::CarrierCoincidenceEvidence;
+mod trim_locus;
 pub use contacts::{RegionContactGraph, RegionContactPath};
-pub use containment::{CarrierResidual, SurfaceCarrier, SurfaceCurveAgreement};
+pub use containment::{
+    CarrierResidual, MeshCarrierEvidence, SurfaceCarrier, SurfaceCurveAgreement,
+};
+pub(in crate::mesh_recovery) use curve_evidence::measure_path_curves;
 pub use curve_evidence::{ContactCircleEvidence, ContactCurveEvidence, ContactLineEvidence};
+pub use monstertruck_geometry::meridian_carrier::CarrierCoincidenceEvidence;
 pub use native::{
     HybridConnectorOptions, HybridConnectorRecovery, HybridConnectorRelease, HybridCrossingWitness,
     HybridPatchEvidence, HybridPlanarSimplification, HybridPolygonFaces, HybridRecovery,
     HybridRecoveryError, HybridRefinementOptions, HybridRefinementSeed, HybridSupportSearchOptions,
-    HybridSupportSearchRecovery, NativeChartObstacle, NativeRegionFace, NativeTrimError,
-    NativeTrimGraph, NativeTrimOptions, PatchSupportConflict, PatchSupportLocus,
-    PlanarTrimCrossing, RefinedHybridRecovery,
+    HybridSupportSearchRecovery, NativeChartObstacle, NativeFaceObstacle, NativeRegionFace,
+    NativeTrimError, NativeTrimGraph, NativeTrimOptions, PatchSupportConflict, PatchSupportLocus,
+    PlanarTrimIntersection, RefinedHybridRecovery,
 };
-pub use partition::{SurfaceRegionBudget, SurfaceRegionPartition, SurfaceRegionProposal};
+pub use partition::{
+    SourceSamplingViolation, SurfaceRegionBudget, SurfaceRegionPartition, SurfaceRegionProposal,
+};
 pub use patch_lift::{LiftedRegionPatch, RegionPatchError, RegionPatchOptions};
 pub use reconcile::{ReconciledPartition, ReconciledPlane, ReconciliationOptions};
 pub(in crate::mesh_recovery) use rim_linear::RimLinearOptions;
@@ -130,6 +135,7 @@ pub struct RegionBoundaryIndex<'a> {
     evidence: &'a MeshEvidence,
     incidence: EdgeIncidence,
     source_chord_budget: Option<f64>,
+    source_normal_span: Option<f64>,
 }
 
 impl<'a> RegionBoundaryIndex<'a> {
@@ -152,6 +158,7 @@ impl<'a> RegionBoundaryIndex<'a> {
             evidence,
             incidence: source_edge_incidence(polygons),
             source_chord_budget: None,
+            source_normal_span: None,
         })
     }
 
@@ -347,35 +354,77 @@ impl<'a> RegionBoundaryIndex<'a> {
             .collect()
     }
 
+    /// Partition the selected source fans at every pinched vertex into
+    /// complete interior sectors. A sector is traced by the original edge
+    /// incidence, not the ordering of geometric directions.
+    #[must_use = "interior sectors identify localized boundary repair candidates"]
+    pub fn pinch_interior_sectors(&self, boundary: &RegionBoundary) -> Vec<RegionBoundaryGap> {
+        boundary
+            .loops
+            .iter()
+            .flatten()
+            .filter(|edge| {
+                boundary
+                    .pinched_vertices
+                    .binary_search(&edge.vertices[1])
+                    .is_ok()
+            })
+            .filter_map(|edge| {
+                self.walk_sector(edge.vertices[1], edge.interior_polygon, |support| {
+                    boundary.support_indices.binary_search(&support).is_err()
+                })
+                .map(|(sector, _)| sector)
+            })
+            .collect()
+    }
+
     fn bounded_gap(
         &self,
         edge: &RegionBoundaryEdge,
         selected: &[usize],
     ) -> Option<RegionBoundaryGap> {
-        let vertex = edge.vertices[0];
-        let mut polygon = edge.exterior_polygon?;
+        let (sector, exit) =
+            self.walk_sector(edge.vertices[0], edge.exterior_polygon?, |support| {
+                selected.binary_search(&support).is_ok()
+            })?;
+        (exit.is_some() && exit != Some(edge.interior_polygon)).then_some(sector)
+    }
+
+    fn walk_sector(
+        &self,
+        vertex: usize,
+        first_polygon: usize,
+        outside: impl Fn(usize) -> bool,
+    ) -> Option<(RegionBoundaryGap, Option<usize>)> {
+        let mut polygon = Some(first_polygon);
         let mut source_polygons = Vec::new();
-        for _ in 0..self.evidence.source_planar_support.len() {
-            let support = *self.evidence.source_planar_support.get(polygon)?;
-            if selected.binary_search(&support).is_ok() {
-                if source_polygons.is_empty() || polygon == edge.interior_polygon {
-                    return None;
+        for _ in 0..=self.evidence.source_planar_support.len() {
+            if let Some(id) = polygon {
+                let support = *self.evidence.source_planar_support.get(id)?;
+                if !outside(support) {
+                    source_polygons.push(id);
+                    let directed = self.outgoing_edge(id, vertex).ok()?;
+                    polygon = self.opposite_polygon(id, directed).ok()?;
+                    continue;
                 }
-                let mut added_support_indices = source_polygons
-                    .iter()
-                    .map(|&id| self.evidence.source_planar_support[id])
-                    .collect::<Vec<_>>();
-                added_support_indices.sort_unstable();
-                added_support_indices.dedup();
-                return Some(RegionBoundaryGap {
+            }
+            if source_polygons.is_empty() {
+                return None;
+            }
+            let mut added_support_indices = source_polygons
+                .iter()
+                .map(|&id| self.evidence.source_planar_support[id])
+                .collect::<Vec<_>>();
+            added_support_indices.sort_unstable();
+            added_support_indices.dedup();
+            return Some((
+                RegionBoundaryGap {
                     vertex,
                     source_polygons,
                     added_support_indices,
-                });
-            }
-            source_polygons.push(polygon);
-            let directed = self.outgoing_edge(polygon, vertex).ok()?;
-            polygon = self.opposite_polygon(polygon, directed).ok()??;
+                },
+                polygon,
+            ));
         }
         None
     }
@@ -512,6 +561,21 @@ mod tests {
             evidence.source_planar_support[3],
         ];
         let region = index.boundary(&selected)?;
+        let sectors = index.pinch_interior_sectors(&region);
+        let mut inside = sectors
+            .iter()
+            .map(|s| s.source_polygons.clone())
+            .collect::<Vec<_>>();
+        inside.sort_unstable();
+        assert_eq!(inside, vec![vec![0], vec![3]]);
+        for sector in sectors {
+            let remaining = selected
+                .iter()
+                .copied()
+                .filter(|id| !sector.added_support_indices.contains(id))
+                .collect::<Vec<_>>();
+            assert!(index.boundary(&remaining)?.pinched_vertices.is_empty());
+        }
         let gaps = index.pinch_gaps(&region);
         assert_eq!(gaps.len(), 2);
         assert_eq!(region.pinched_vertices.len(), 1);

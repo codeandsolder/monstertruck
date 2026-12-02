@@ -1,7 +1,7 @@
 use crate::{
-    Adjacency, BoundingBox, EuclideanSpace, FaceNormal, Faces, InnerSpace, KERNEL_EPSILON,
+    Adjacency, BoundingBox, EuclideanSpace, Faces, InnerSpace, KERNEL_EPSILON,
     KERNEL_EPSILON_SQUARED, Matrix3, MetricSpace, Origin, Point3, PolygonMesh, PolylineCurve,
-    SquareMatrix, StandardAttributes, StandardVertex, Vector3, Vector4, Vertex, hash,
+    SquareMatrix, StandardAttributes, StandardVertex, Vector3, Vector4, Vertex, face_normal, hash,
     nonpositive_tolerance,
 };
 use std::cmp::Ordering;
@@ -89,6 +89,7 @@ mod collision;
 mod in_out_judge;
 mod point_cloud;
 mod splitting;
+mod surface_distance;
 mod topology;
 mod volume;
 
@@ -98,5 +99,6 @@ pub use monstertruck_topology::shell::ShellCondition;
 pub use point_cloud::{ProjectionNeighborhood, WithPointCloud};
 pub use splitting::ExperimentalSplitters;
 pub use splitting::Splitting;
+pub use surface_distance::{SampledSurfaceDistance, TriangleSurfaceIndex};
 pub use topology::Topology;
 pub use volume::CalcVolume;

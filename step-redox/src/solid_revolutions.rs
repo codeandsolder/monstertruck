@@ -6,12 +6,12 @@ use crate::math3::{
 };
 use crate::profile_curves::RecoveredProfileCurve;
 use crate::reduced_brep::ReducedSolid;
-use crate::step_entities::{parameter_number, representation_items_and_context};
-use crate::step_graph::{build_index, entity_id, entity_ref_value, simple_record};
-use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use crate::step_graph::build_index;
+use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use step_p21::ast::{EntityInstance, Parameter, Record};
+use step_p21::ast::EntityInstance;
 
 mod profile_graph;
 use profile_graph::{
@@ -22,14 +22,10 @@ use profile_graph::{
 mod meridian;
 use meridian::{MeridianArc, MeridianCurve, MeridianLine, MeridianProfile};
 
-const GEOM_TOL_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.solid_geometry_mm;
-/// Default source-evidence tolerance when STEP provides no trusted uncertainty context.
+const NUMERICAL_GEOMETRY_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm;
+const GEOM_TOL_MM: f64 = NATIVE_STEP_RECOVERY_MM;
+/// Native source fitting budget, independent of the exporter uncertainty.
 pub(crate) const REVOLUTION_SOURCE_SUPPORT_TOL_MM: f64 = GEOM_TOL_MM;
-/// Hard ceiling for source-declared length uncertainty used by revolution recovery.
-/// This is 10 nm / 100x the strict default: enough for known exporter roundoff,
-/// still far below any dimension we want to approximate semantically.
-pub(crate) const MAX_REVOLUTION_SOURCE_UNCERTAINTY_MM: f64 =
-    DEFAULT_STEP_RECOVERY_TOLERANCES.revolution_max_source_uncertainty_mm;
 const DIR_TOL: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.revolution_direction;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -47,10 +43,7 @@ pub struct RecoveredSolidRevolution {
     /// Worst observed disagreement between source trim evidence and the recovered
     /// analytic/profile geometry.
     pub max_residual_mm: f64,
-    /// Maximum source-evidence residual admitted for this recovery. Exact/legacy
-    /// paths use `GEOM_TOL_MM`; a straight analytic path may inherit a larger,
-    /// explicitly declared representation-context uncertainty, capped by
-    /// `MAX_REVOLUTION_SOURCE_UNCERTAINTY_MM`.
+    /// Maximum source fitting residual admitted by the project accuracy policy.
     pub source_tolerance_mm: f64,
 }
 
@@ -192,28 +185,44 @@ struct FaceInfo {
     loops: Vec<brep::FaceLoop>,
 }
 
-/// Load source STEP face support and boundary uses in caller-specified face
-/// order. The same representation feeds diagnostics, complete solids and
-/// selected-face recovery; a malformed face invalidates the entire selection.
-fn source_face_infos(
-    face_ids: &[u64],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<Vec<FaceInfo>> {
-    face_ids
-        .iter()
-        .copied()
-        .map(|id| {
-            Some(FaceInfo {
-                surface: brep::surface_support(
-                    brep::face_surface(id, entities, index)?,
-                    entities,
-                    index,
-                ),
-                loops: brep::face_loops(id, entities, index)?,
-            })
+/// Reduce only the analytic view. Charge the worst carrier error once,
+/// reserving the remainder for the meridian and its reconstructed boundary.
+fn revolution_faces<'a>(
+    faces: impl Iterator<Item = &'a crate::reduced_brep::ReducedFace>,
+    tolerance_mm: f64,
+) -> (Vec<FaceInfo>, f64) {
+    let mut carrier_fit = 0.0_f64;
+    let faces = faces
+        .map(|face| {
+            let surface = match &face.surface {
+                SurfaceSupport::SplineExtrusion(spline) => {
+                    spline.certified_cylinder(tolerance_mm).map_or_else(
+                        || face.surface.clone(),
+                        |certificate| {
+                            carrier_fit = carrier_fit.max(certificate.max_residual_mm);
+                            SurfaceSupport::Cylinder(certificate.support)
+                        },
+                    )
+                }
+                _ => face.surface.clone(),
+            };
+            FaceInfo {
+                surface,
+                loops: brep::normalize_straight_spline_loops(face.loops.clone()),
+            }
         })
-        .collect()
+        .collect();
+    (faces, carrier_fit)
+}
+
+fn account_carrier_fit(
+    mut recovered: RecoveredSolidRevolution,
+    carrier_fit: f64,
+    tolerance_mm: f64,
+) -> Option<RecoveredSolidRevolution> {
+    recovered.max_residual_mm += carrier_fit;
+    recovered.source_tolerance_mm = tolerance_mm;
+    (recovered.max_residual_mm <= tolerance_mm).then_some(recovered)
 }
 
 /// Collect oriented edge *uses*, never unique face owners. A periodic seam
@@ -246,8 +255,6 @@ fn closed_shell_edge_uses(faces: &[FaceInfo]) -> Option<HashMap<u64, Vec<usize>>
 struct TopologyContext<'a> {
     faces: &'a [FaceInfo],
     edge_faces: &'a HashMap<u64, Vec<usize>>,
-    entities: &'a [EntityInstance],
-    index: &'a HashMap<u64, usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -276,126 +283,6 @@ impl<'ctx, 'data> ProfileSegmentContext<'ctx, 'data> {
     }
 }
 
-/// Effective recovery tolerance: an authored uncertainty smaller than the
-/// kernel's geometric proof quantum does not tighten the existing source
-/// construction path. Do not use this floored value as a claim about what
-/// the file itself declares.
-pub(crate) fn source_tolerance_by_representation_item(
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> HashMap<u64, f64> {
-    source_uncertainty_by_representation_item(entities, index, GEOM_TOL_MM)
-}
-
-/// Literal author-declared length uncertainty (including unit conversion),
-/// without any fallback to the kernel's own recovery geometry tolerance.
-pub(crate) fn declared_source_uncertainty_by_representation_item(
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> HashMap<u64, f64> {
-    source_uncertainty_by_representation_item(entities, index, 0.0)
-}
-
-fn source_uncertainty_by_representation_item(
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-    floor_mm: f64,
-) -> HashMap<u64, f64> {
-    let mut context_cache = HashMap::<u64, Option<f64>>::new();
-    let mut out = HashMap::<u64, f64>::new();
-
-    for entity in entities {
-        let Some(record) = simple_record(entity) else {
-            continue;
-        };
-        if record.name != "ADVANCED_BREP_SHAPE_REPRESENTATION" {
-            continue;
-        }
-        let Some((items, context_id)) = representation_items_and_context(entity) else {
-            continue;
-        };
-        let tolerance = *context_cache.entry(context_id).or_insert_with(|| {
-            representation_context_length_uncertainty_mm(context_id, entities, index)
-        });
-        let Some(tolerance) = tolerance else {
-            continue;
-        };
-        let tolerance = tolerance.max(floor_mm);
-
-        for item in items {
-            out.entry(item)
-                .and_modify(|existing| *existing = existing.min(tolerance))
-                .or_insert(tolerance);
-        }
-    }
-
-    out
-}
-
-fn representation_context_length_uncertainty_mm(
-    context_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<f64> {
-    let entity = entities.get(*index.get(&context_id)?)?;
-    let record = entity_record_named(entity, "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT")?;
-    let Parameter::List(params) = &record.parameter else {
-        return None;
-    };
-    let [Parameter::List(uncertainties)] = params.as_slice() else {
-        return None;
-    };
-
-    let [uncertainty] = uncertainties.as_slice() else {
-        return None;
-    };
-    let uncertainty_id = entity_ref_value(uncertainty)?;
-    let value = uncertainty_measure_mm(uncertainty_id, entities, index)?;
-    if !value.is_finite() || value <= 0.0 || value > MAX_REVOLUTION_SOURCE_UNCERTAINTY_MM {
-        return None;
-    }
-    Some(value)
-}
-
-fn uncertainty_measure_mm(
-    uncertainty_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<f64> {
-    let entity = entities.get(*index.get(&uncertainty_id)?)?;
-    let record = entity_record_named(entity, "UNCERTAINTY_MEASURE_WITH_UNIT")?;
-    let Parameter::List(params) = &record.parameter else {
-        return None;
-    };
-    let [
-        Parameter::Typed { keyword, parameter },
-        unit,
-        Parameter::String(name),
-        _,
-    ] = params.as_slice()
-    else {
-        return None;
-    };
-    if keyword.as_ref() != "LENGTH_MEASURE" || name != "distance_accuracy_value" {
-        return None;
-    }
-    let value = parameter_number(parameter)?;
-    let unit_id = entity_ref_value(unit)?;
-    let section = crate::step_document::StepSectionView::new(entities, index);
-    let scale_mm = crate::units::length_unit_scale_mm(unit_id, &section)?;
-    let result = value * scale_mm;
-    result.is_finite().then_some(result)
-}
-
-fn entity_record_named<'a>(entity: &'a EntityInstance, name: &str) -> Option<&'a Record> {
-    match entity {
-        EntityInstance::Simple { record, .. } => (record.name == name).then_some(record),
-        EntityInstance::Complex { subsuper, .. } => {
-            subsuper.0.iter().find(|record| record.name == name)
-        }
-    }
-}
-
 #[must_use = "The computed detect solid surface signatures collection is returned and must be retained or inspected."]
 pub fn detect_solid_surface_signatures(entities: &[EntityInstance]) -> Vec<SolidSurfaceSignature> {
     let index = build_index(entities);
@@ -406,27 +293,27 @@ pub(crate) fn detect_solid_surface_signatures_with_index(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Vec<SolidSurfaceSignature> {
-    let mut out = Vec::new();
-    for entity in entities {
-        let Some(record) = simple_record(entity) else {
-            continue;
-        };
-        if record.name != "MANIFOLD_SOLID_BREP" {
-            continue;
-        }
-        let solid_id = entity_id(entity);
-        let Some(face_ids) = brep::solid_face_ids(solid_id, entities, index) else {
-            continue;
-        };
-        let Some(faces) = source_face_infos(&face_ids, entities, index) else {
-            continue;
-        };
+    detect_solid_surface_signatures_with_units(
+        entities,
+        index,
+        &SourceLengthUnits::new(entities, index),
+        &brep::manifold_solid_ids(entities),
+    )
+}
 
+pub(crate) fn detect_solid_surface_signatures_with_units(
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+    units: &SourceLengthUnits,
+    solid_ids: &[u64],
+) -> Vec<SolidSurfaceSignature> {
+    let mut out = Vec::new();
+    for solid in crate::reduced_brep::physical_step_solids(entities, index, units, solid_ids) {
         let mut support_counts = BTreeMap::new();
-        let mut signatures = Vec::with_capacity(faces.len());
+        let mut signatures = Vec::new();
         let mut edge_faces = HashMap::<u64, Vec<usize>>::new();
         let mut edge_use_count = 0_usize;
-        for (face_index, (&face_id, face)) in face_ids.iter().zip(&faces).enumerate() {
+        for (face_index, face) in solid.faces().enumerate() {
             let support = surface_kind(&face.surface).to_owned();
             *support_counts.entry(support.clone()).or_insert(0) += 1;
             let loop_signatures = face
@@ -449,7 +336,7 @@ pub(crate) fn detect_solid_surface_signatures_with_index(
                 })
                 .collect();
             signatures.push(SolidFaceSignature {
-                face_id,
+                face_id: face.id,
                 support,
                 geometry: surface_geometry(&face.surface),
                 loops: loop_signatures,
@@ -457,10 +344,10 @@ pub(crate) fn detect_solid_surface_signatures_with_index(
         }
 
         let closed_two_manifold = edge_faces.values().all(|attached| attached.len() == 2)
-            && shell_faces_connected(faces.len(), &edge_faces);
+            && shell_faces_connected(signatures.len(), &edge_faces);
         out.push(SolidSurfaceSignature {
-            solid_id,
-            face_count: face_ids.len(),
+            solid_id: solid.solid_id(),
+            face_count: signatures.len(),
             support_counts,
             faces: signatures,
             unique_edge_count: edge_faces.len(),
@@ -482,139 +369,72 @@ pub(crate) fn detect_solid_revolutions_with_index(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Vec<RecoveredSolidRevolution> {
-    let source_tolerances = source_tolerance_by_representation_item(entities, index);
-    detect_solid_revolutions_with_tolerances(
+    detect_solid_revolutions_with_units(
         entities,
         index,
-        &source_tolerances,
+        &SourceLengthUnits::new(entities, index),
         &brep::manifold_solid_ids(entities),
     )
 }
 
-/// Preserve source uncertainty semantics while allowing compound analyses to
-/// reuse the proven representation context for both revolution detectors.
-pub(crate) fn detect_solid_revolutions_with_tolerances(
+pub(crate) fn detect_solid_revolutions_with_units(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
-    source_tolerances: &HashMap<u64, f64>,
+    units: &SourceLengthUnits,
     solid_ids: &[u64],
 ) -> Vec<RecoveredSolidRevolution> {
-    let mut out = Vec::new();
-    for &solid_id in solid_ids {
-        let source_tolerance_mm = source_tolerances
-            .get(&solid_id)
-            .copied()
-            .unwrap_or(REVOLUTION_SOURCE_SUPPORT_TOL_MM);
-        if let Some(candidate) = detect_one_solid(solid_id, entities, index, source_tolerance_mm) {
-            out.push(candidate);
-        }
-    }
+    let mut out = crate::reduced_brep::physical_step_solids(entities, index, units, solid_ids)
+        .filter_map(|solid| detect_solid_revolution_from_reduced(&solid))
+        .collect::<Vec<_>>();
     out.sort_by_key(|candidate| candidate.solid_id);
     out
 }
 
-#[must_use = "The computed detect radial slot revolutions collection is returned and must be retained or inspected."]
+#[must_use = "The computed radial slot revolutions are returned for inspection."]
 pub fn detect_radial_slot_revolutions(
     entities: &[EntityInstance],
 ) -> Vec<RecoveredRadialSlotRevolution> {
     let index = build_index(entities);
-    detect_radial_slot_revolutions_with_index(entities, &index)
-}
-
-pub(crate) fn detect_radial_slot_revolutions_with_index(
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Vec<RecoveredRadialSlotRevolution> {
-    let source_tolerances = source_tolerance_by_representation_item(entities, index);
-    detect_radial_slot_revolutions_with_tolerances(
+    detect_radial_slot_revolutions_with_units(
         entities,
-        index,
-        &source_tolerances,
+        &index,
+        &SourceLengthUnits::new(entities, &index),
         &brep::manifold_solid_ids(entities),
     )
 }
 
-pub(crate) fn detect_radial_slot_revolutions_with_tolerances(
+pub(crate) fn detect_radial_slot_revolutions_with_units(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
-    source_tolerances: &HashMap<u64, f64>,
+    units: &SourceLengthUnits,
     solid_ids: &[u64],
 ) -> Vec<RecoveredRadialSlotRevolution> {
-    let mut out = Vec::new();
-    for &solid_id in solid_ids {
-        let source_tolerance_mm = source_tolerances
-            .get(&solid_id)
-            .copied()
-            .unwrap_or(REVOLUTION_SOURCE_SUPPORT_TOL_MM);
-        if let Some(candidate) =
-            detect_one_radial_slot(solid_id, entities, index, source_tolerance_mm)
-        {
-            out.push(candidate);
-        }
-    }
+    let mut out = crate::reduced_brep::physical_step_solids(entities, index, units, solid_ids)
+        .filter_map(|solid| detect_radial_slot_from_reduced(&solid))
+        .collect::<Vec<_>>();
     out.sort_by_key(|candidate| candidate.base.solid_id);
     out
 }
 
-fn detect_one_solid(
-    solid_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-    source_tolerance_mm: f64,
-) -> Option<RecoveredSolidRevolution> {
-    let face_ids = brep::solid_face_ids(solid_id, entities, index)?;
-    let faces = source_face_infos(&face_ids, entities, index)?;
-    detect_one_solid_from_faces(
-        solid_id,
-        face_ids,
-        &faces,
-        entities,
-        index,
-        source_tolerance_mm,
-    )
-}
-
 pub(crate) fn detect_solid_revolution_from_reduced(
     solid: &ReducedSolid,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
 ) -> Option<RecoveredSolidRevolution> {
     let face_ids = solid.faces().map(|face| face.id).collect::<Vec<_>>();
-    let faces = solid
-        .faces()
-        .map(|face| FaceInfo {
-            surface: face.surface.clone(),
-            loops: face.loops.clone(),
-        })
-        .collect::<Vec<_>>();
-    let source_tolerance_mm = source_tolerance_by_representation_item(entities, index)
-        .get(&solid.solid_id())
-        .copied()
-        .unwrap_or(REVOLUTION_SOURCE_SUPPORT_TOL_MM);
-    detect_one_solid_from_faces(
+    let tolerance_mm = solid.recovery_tolerance_mm();
+    let (faces, carrier_fit) = revolution_faces(solid.faces(), tolerance_mm);
+    let recovered = detect_one_solid_from_faces(
         solid.solid_id(),
         face_ids,
         &faces,
-        entities,
-        index,
-        source_tolerance_mm,
-    )
-}
-
-/// Recover a native edited solid without requiring a serialized STEP source
-/// table. The default geometry tolerance applies to these new topology IDs.
-pub(crate) fn detect_native_solid_revolution_from_reduced(
-    solid: &ReducedSolid,
-) -> Option<RecoveredSolidRevolution> {
-    detect_solid_revolution_from_reduced(solid, &[], &HashMap::new())
+        tolerance_mm - carrier_fit,
+    )?;
+    account_carrier_fit(recovered, carrier_fit, tolerance_mm)
 }
 
 fn detect_one_solid_from_faces(
     solid_id: u64,
     face_ids: Vec<u64>,
     faces: &[FaceInfo],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
     source_tolerance_mm: f64,
 ) -> Option<RecoveredSolidRevolution> {
     // Closed two-manifold proof. A STEP seam may occur twice on one face; counting
@@ -623,20 +443,18 @@ fn detect_one_solid_from_faces(
     let context = TopologyContext {
         faces,
         edge_faces: &edge_faces,
-        entities,
-        index,
     };
 
-    if let Some(torus) = detect_full_ring_torus(solid_id, &face_ids, faces) {
+    if let Some(mut torus) = detect_full_ring_torus(solid_id, &face_ids, faces) {
+        torus.source_tolerance_mm = source_tolerance_mm;
         return Some(torus);
     }
-    if let Some(cap) = detect_spherical_cap(solid_id, &face_ids, faces) {
+    if let Some(mut cap) = detect_spherical_cap(solid_id, &face_ids, faces) {
+        cap.source_tolerance_mm = source_tolerance_mm;
         return Some(cap);
     }
-    if let Some(end) = detect_hemispherical_end(solid_id, &face_ids, faces, &context) {
-        return Some(end);
-    }
-    if let Some(mixed) = detect_mixed_curved_revolution(solid_id, &face_ids, faces, &context) {
+    if let Some(mut mixed) = detect_mixed_curved_revolution(solid_id, &face_ids, faces, &context) {
+        mixed.source_tolerance_mm = source_tolerance_mm;
         return Some(mixed);
     }
     if face_ids.len() < 3 {
@@ -703,15 +521,19 @@ fn same_circle_support(a: brep::CircleSupport, b: brep::CircleSupport) -> bool {
 /// remaining feature leaves exactly one circular interface. The missing interface
 /// is capped only in constructive meridian space; source topology remains untouched.
 pub(crate) fn recover_axisymmetric_subbody_with_circular_cap(
-    solid_id: u64,
+    solid: &ReducedSolid,
     selected_face_ids: &[u64],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
 ) -> Option<(RecoveredSolidRevolution, brep::CircleSupport)> {
     if selected_face_ids.len() < 3 {
         return None;
     }
-    let faces = source_face_infos(selected_face_ids, entities, index)?;
+    let solid_id = solid.solid_id();
+    let source_tolerance_mm = solid.recovery_tolerance_mm();
+    let selected = selected_face_ids
+        .iter()
+        .map(|&id| solid.face(id))
+        .collect::<Option<Vec<_>>>()?;
+    let (faces, carrier_fit) = revolution_faces(selected.into_iter(), source_tolerance_mm);
     let edge_faces = face_edge_uses(&faces)?;
     if !selected_faces_connected(faces.len(), &edge_faces) {
         return None;
@@ -763,7 +585,7 @@ pub(crate) fn recover_axisymmetric_subbody_with_circular_cap(
         || point_to_unit_line_distance(interface_circle.center_mm, axis_origin_mm, axis_direction)
             > GEOM_TOL_MM
         || !interface_circle.radius_mm.is_finite()
-        || interface_circle.radius_mm <= GEOM_TOL_MM
+        || interface_circle.radius_mm <= NUMERICAL_GEOMETRY_MM
     {
         return None;
     }
@@ -776,13 +598,7 @@ pub(crate) fn recover_axisymmetric_subbody_with_circular_cap(
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &edge_faces,
-        entities,
-        index,
     };
-    let source_tolerance_mm = source_tolerance_by_representation_item(entities, index)
-        .get(&solid_id)
-        .copied()
-        .unwrap_or(REVOLUTION_SOURCE_SUPPORT_TOL_MM);
     let mut recovered = detect_mixed_curved_revolution_with_synthetic(
         solid_id,
         selected_face_ids,
@@ -795,29 +611,30 @@ pub(crate) fn recover_axisymmetric_subbody_with_circular_cap(
         axis_origin_mm,
         axis_direction,
     ));
-    recovered.source_tolerance_mm = source_tolerance_mm;
-    Some((recovered, interface_circle))
+    Some((
+        account_carrier_fit(recovered, carrier_fit, source_tolerance_mm)?,
+        interface_circle,
+    ))
 }
 
 #[expect(
     clippy::too_many_lines,
     reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
 )]
-fn detect_one_radial_slot(
-    solid_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-    source_tolerance_mm: f64,
+pub(crate) fn detect_radial_slot_from_reduced(
+    solid: &ReducedSolid,
 ) -> Option<RecoveredRadialSlotRevolution> {
-    let face_ids = brep::solid_face_ids(solid_id, entities, index)?;
-    let faces = source_face_infos(&face_ids, entities, index)?;
+    let solid_id = solid.solid_id();
+    let source_tolerance_mm = solid.recovery_tolerance_mm();
+    let face_ids = solid.faces().map(|face| face.id).collect::<Vec<_>>();
+    let (faces, carrier_fit) = revolution_faces(solid.faces(), source_tolerance_mm);
+    let total_tolerance_mm = source_tolerance_mm;
+    let source_tolerance_mm = total_tolerance_mm - carrier_fit;
 
     let edge_faces = closed_shell_edge_uses(&faces)?;
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &edge_faces,
-        entities,
-        index,
     };
 
     let (axis_reference_origin_mm, axis_reference_direction) =
@@ -1128,6 +945,7 @@ fn detect_one_radial_slot(
     let mut side_face_ids = [face_ids[*side_a], face_ids[*side_b]];
     side_face_ids.sort_unstable();
 
+    let base = account_carrier_fit(base, carrier_fit, total_tolerance_mm)?;
     Some(RecoveredRadialSlotRevolution {
         base,
         slot_face_ids: [
@@ -1220,8 +1038,8 @@ fn detect_full_ring_torus(
     };
     if !first.major_radius_mm.is_finite()
         || !first.minor_radius_mm.is_finite()
-        || first.minor_radius_mm <= GEOM_TOL_MM
-        || first.major_radius_mm <= first.minor_radius_mm + GEOM_TOL_MM
+        || first.minor_radius_mm <= NUMERICAL_GEOMETRY_MM
+        || first.major_radius_mm <= first.minor_radius_mm
     {
         return None;
     }
@@ -1326,7 +1144,7 @@ fn detect_spherical_cap(
     }
     let (plane_face, plane) = plane_face?;
     let (_, first_sphere) = *sphere_faces.first()?;
-    if !first_sphere.radius_mm.is_finite() || first_sphere.radius_mm <= GEOM_TOL_MM {
+    if !first_sphere.radius_mm.is_finite() || first_sphere.radius_mm <= NUMERICAL_GEOMETRY_MM {
         return None;
     }
 
@@ -1468,290 +1286,6 @@ fn detect_spherical_cap(
     })
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
-#[expect(
-    clippy::float_cmp,
-    reason = "signum is compared to the exact discrete sphere side ±1"
-)]
-fn detect_hemispherical_end(
-    solid_id: u64,
-    face_ids: &[u64],
-    faces: &[FaceInfo],
-    context: &TopologyContext<'_>,
-) -> Option<RecoveredSolidRevolution> {
-    if faces.len() != 5 {
-        return None;
-    }
-
-    let mut sphere_faces = Vec::new();
-    let mut cylinder_faces = Vec::new();
-    let mut plane_face = None;
-    for (face_index, face) in faces.iter().enumerate() {
-        match face.surface {
-            SurfaceSupport::Sphere(sphere) => sphere_faces.push((face_index, face, sphere)),
-            SurfaceSupport::Cylinder(cylinder) => {
-                cylinder_faces.push((face_index, face, cylinder));
-            }
-            SurfaceSupport::Plane(plane) if plane_face.is_none() => {
-                plane_face = Some((face_index, face, plane));
-            }
-            _ => return None,
-        }
-    }
-    let [
-        (sphere_index_a, sphere_face_a, first_sphere),
-        (sphere_index_b, sphere_face_b, sphere_b),
-    ] = sphere_faces.as_slice()
-    else {
-        return None;
-    };
-    let [
-        (cylinder_index_a, cylinder_face_a, first_cylinder),
-        (cylinder_index_b, cylinder_face_b, cylinder_b),
-    ] = cylinder_faces.as_slice()
-    else {
-        return None;
-    };
-    let (plane_index, plane_face, plane) = plane_face?;
-
-    if !first_sphere.radius_mm.is_finite()
-        || first_sphere.radius_mm <= GEOM_TOL_MM
-        || !first_cylinder.radius_mm.is_finite()
-        || first_cylinder.radius_mm <= GEOM_TOL_MM
-    {
-        return None;
-    }
-
-    let axis_direction = canonical_direction(normalize(first_cylinder.axis)?);
-    let axis_origin_mm =
-        closest_point_on_unit_line_to_origin(first_sphere.center_mm, axis_direction);
-    let radial_direction = radial_basis(axis_direction)?;
-    let center_t = axial_coordinate(first_sphere.center_mm, axis_origin_mm, axis_direction);
-    let plane_t = axial_coordinate(plane.origin_mm, axis_origin_mm, axis_direction);
-    if (plane_t - center_t).abs() <= GEOM_TOL_MM || !parallel(plane.normal, axis_direction) {
-        return None;
-    }
-
-    let radius_mm = first_sphere.radius_mm;
-    let mut max_residual_mm = plane
-        .max_residual_mm
-        .max((first_cylinder.radius_mm - radius_mm).abs())
-        .max(norm(sub(sphere_b.center_mm, first_sphere.center_mm)))
-        .max((sphere_b.radius_mm - radius_mm).abs())
-        .max(point_to_unit_line_distance(
-            first_sphere.center_mm,
-            axis_origin_mm,
-            axis_direction,
-        ))
-        .max(point_to_unit_line_distance(
-            first_cylinder.axis_origin_mm,
-            axis_origin_mm,
-            axis_direction,
-        ))
-        .max(point_to_unit_line_distance(
-            cylinder_b.axis_origin_mm,
-            axis_origin_mm,
-            axis_direction,
-        ))
-        .max((cylinder_b.radius_mm - radius_mm).abs());
-    if !parallel(first_cylinder.axis, axis_direction)
-        || !parallel(cylinder_b.axis, axis_direction)
-        || max_residual_mm > GEOM_TOL_MM
-    {
-        return None;
-    }
-
-    let segment_context = ProfileSegmentContext::without_angular_trims(
-        context,
-        axis_origin_mm,
-        axis_direction,
-        REVOLUTION_SOURCE_SUPPORT_TOL_MM,
-    );
-    let (plane_segment, plane_residual) =
-        linear_profile_segment(plane_index, plane_face, segment_context)?;
-    max_residual_mm = max_residual_mm.max(plane_residual);
-    let plane_radii = [plane_segment.a[0], plane_segment.b[0]];
-    if (plane_segment.a[1] - plane_t).abs() > GEOM_TOL_MM
-        || (plane_segment.b[1] - plane_t).abs() > GEOM_TOL_MM
-        || !plane_radii.iter().any(|radius| radius.abs() <= GEOM_TOL_MM)
-        || !plane_radii
-            .iter()
-            .any(|radius| (*radius - radius_mm).abs() <= GEOM_TOL_MM)
-    {
-        return None;
-    }
-
-    for (face_index, face) in [
-        (*cylinder_index_a, *cylinder_face_a),
-        (*cylinder_index_b, *cylinder_face_b),
-    ] {
-        let (segment, residual) = linear_profile_segment(face_index, face, segment_context)?;
-        max_residual_mm = max_residual_mm.max(residual);
-        let axial = [segment.a[1], segment.b[1]];
-        if (segment.a[0] - radius_mm).abs() > GEOM_TOL_MM
-            || (segment.b[0] - radius_mm).abs() > GEOM_TOL_MM
-            || !axial
-                .iter()
-                .any(|value| (*value - center_t).abs() <= GEOM_TOL_MM)
-            || !axial
-                .iter()
-                .any(|value| (*value - plane_t).abs() <= GEOM_TOL_MM)
-        {
-            return None;
-        }
-    }
-
-    let plane_side = if plane_t > center_t { 1_i8 } else { -1_i8 };
-    let sphere_side = -plane_side;
-    let pole_t = f64::from(sphere_side).mul_add(radius_mm, center_t);
-    let mut reached_pole = false;
-    let mut sphere_cylinder_edges = 0_usize;
-    let mut plane_cylinder_edges = 0_usize;
-
-    for (face_index, face, _sphere) in [
-        (*sphere_index_a, *sphere_face_a, *first_sphere),
-        (*sphere_index_b, *sphere_face_b, *sphere_b),
-    ] {
-        if face.loops.len() != 1 {
-            return None;
-        }
-        for edge in &face.loops[0].edges {
-            let CurveSupport::Circle(circle) = edge.support else {
-                return None;
-            };
-            max_residual_mm = max_residual_mm.max(sphere_circle_residual(circle, *first_sphere)?);
-            let neighbor = unique_neighbor_face(face_index, edge.edge_id, context.edge_faces)?;
-            match faces.get(neighbor)?.surface {
-                SurfaceSupport::Sphere(neighbor_sphere) => {
-                    max_residual_mm = max_residual_mm
-                        .max(norm(sub(neighbor_sphere.center_mm, first_sphere.center_mm)))
-                        .max((neighbor_sphere.radius_mm - radius_mm).abs());
-                }
-                SurfaceSupport::Cylinder(neighbor_cylinder) => {
-                    max_residual_mm = max_residual_mm
-                        .max((neighbor_cylinder.radius_mm - radius_mm).abs())
-                        .max(cap_circle_residual(
-                            circle,
-                            axis_origin_mm,
-                            axis_direction,
-                            center_t,
-                            radius_mm,
-                        )?);
-                    sphere_cylinder_edges += 1;
-                }
-                _ => return None,
-            }
-
-            for point in [edge.start_mm, edge.end_mm] {
-                max_residual_mm = max_residual_mm
-                    .max(circle_point_residual(point, circle))
-                    .max(sphere_point_residual(point, *first_sphere));
-                let signed = axial_coordinate(point, axis_origin_mm, axis_direction) - center_t;
-                if signed.abs() > GEOM_TOL_MM && signed.signum() != f64::from(sphere_side) {
-                    return None;
-                }
-                if (axial_coordinate(point, axis_origin_mm, axis_direction) - pole_t).abs()
-                    <= GEOM_TOL_MM
-                    && point_to_unit_line_distance(point, axis_origin_mm, axis_direction)
-                        <= GEOM_TOL_MM
-                {
-                    reached_pole = true;
-                }
-            }
-        }
-    }
-
-    for (face_index, face, _) in [
-        (*cylinder_index_a, *cylinder_face_a, *first_cylinder),
-        (*cylinder_index_b, *cylinder_face_b, *cylinder_b),
-    ] {
-        for edge in &face.loops[0].edges {
-            let neighbor = unique_neighbor_face(face_index, edge.edge_id, context.edge_faces)?;
-            match faces.get(neighbor)?.surface {
-                SurfaceSupport::Cylinder(_) => {
-                    if !matches!(edge.support, CurveSupport::Line(_)) {
-                        return None;
-                    }
-                }
-                SurfaceSupport::Sphere(_) => {
-                    let CurveSupport::Circle(circle) = edge.support else {
-                        return None;
-                    };
-                    max_residual_mm = max_residual_mm.max(cap_circle_residual(
-                        circle,
-                        axis_origin_mm,
-                        axis_direction,
-                        center_t,
-                        radius_mm,
-                    )?);
-                }
-                SurfaceSupport::Plane(_) => {
-                    let CurveSupport::Circle(circle) = edge.support else {
-                        return None;
-                    };
-                    max_residual_mm = max_residual_mm.max(cap_circle_residual(
-                        circle,
-                        axis_origin_mm,
-                        axis_direction,
-                        plane_t,
-                        radius_mm,
-                    )?);
-                    plane_cylinder_edges += 1;
-                }
-                _ => return None,
-            }
-        }
-    }
-
-    if sphere_cylinder_edges == 0
-        || plane_cylinder_edges == 0
-        || !reached_pole
-        || max_residual_mm > GEOM_TOL_MM
-    {
-        return None;
-    }
-
-    let cap_angle = f64::from(sphere_side) * std::f64::consts::FRAC_PI_2;
-    let profile_curves = MeridianProfile::closed(
-        vec![
-            MeridianCurve::Line(MeridianLine {
-                start: [0.0, plane_t],
-                end: [radius_mm, plane_t],
-            }),
-            MeridianCurve::Line(MeridianLine {
-                start: [radius_mm, plane_t],
-                end: [radius_mm, center_t],
-            }),
-            MeridianCurve::Arc(MeridianArc {
-                source_edge_ids: Vec::new(),
-                center: [0.0, center_t],
-                radius: radius_mm,
-                start_angle: 0.0,
-                end_angle: cap_angle,
-            }),
-            MeridianCurve::Line(MeridianLine {
-                start: [0.0, pole_t],
-                end: [0.0, plane_t],
-            }),
-        ],
-        GEOM_TOL_MM,
-    )?
-    .into_recovered();
-    Some(RecoveredSolidRevolution {
-        solid_id,
-        face_ids: face_ids.to_vec(),
-        profile_curves,
-        axis_origin_mm,
-        axis_direction,
-        radial_direction,
-        max_residual_mm,
-        source_tolerance_mm: REVOLUTION_SOURCE_SUPPORT_TOL_MM,
-    })
-}
-
 fn detect_mixed_curved_revolution(
     solid_id: u64,
     face_ids: &[u64],
@@ -1835,8 +1369,8 @@ fn detect_mixed_curved_revolution_with_synthetic(
     for (face_index, torus) in torus_faces {
         if !torus.major_radius_mm.is_finite()
             || !torus.minor_radius_mm.is_finite()
-            || torus.minor_radius_mm <= GEOM_TOL_MM
-            || torus.major_radius_mm <= GEOM_TOL_MM
+            || torus.minor_radius_mm <= NUMERICAL_GEOMETRY_MM
+            || torus.major_radius_mm <= NUMERICAL_GEOMETRY_MM
             || !parallel(torus.axis, axis_direction)
             || point_to_unit_line_distance(torus.center_mm, axis_origin_mm, axis_direction)
                 > GEOM_TOL_MM
@@ -1858,7 +1392,7 @@ fn detect_mixed_curved_revolution_with_synthetic(
     let mut sphere_supports = Vec::<brep::SphereSupport>::new();
     for (face_index, sphere) in sphere_faces {
         if !sphere.radius_mm.is_finite()
-            || sphere.radius_mm <= GEOM_TOL_MM
+            || sphere.radius_mm <= NUMERICAL_GEOMETRY_MM
             || point_to_unit_line_distance(sphere.center_mm, axis_origin_mm, axis_direction)
                 > GEOM_TOL_MM
         {
@@ -1947,7 +1481,7 @@ fn sphere_profile_arc(
 ) -> Option<(MeridianCurve, f64)> {
     if face_indices.is_empty()
         || !sphere.radius_mm.is_finite()
-        || sphere.radius_mm <= GEOM_TOL_MM
+        || sphere.radius_mm <= NUMERICAL_GEOMETRY_MM
         || point_to_unit_line_distance(sphere.center_mm, axis_origin_mm, axis_direction)
             > GEOM_TOL_MM
     {
@@ -2081,7 +1615,7 @@ fn sphere_parallel_boundary_point(
     axis_origin_mm: [f64; 3],
     axis_direction: [f64; 3],
 ) -> Option<([f64; 2], f64)> {
-    if !parallel(circle.normal, axis_direction) || circle.radius_mm <= GEOM_TOL_MM {
+    if !parallel(circle.normal, axis_direction) || circle.radius_mm <= NUMERICAL_GEOMETRY_MM {
         return None;
     }
     let axial = axial_coordinate(circle.center_mm, axis_origin_mm, axis_direction);
@@ -2134,8 +1668,8 @@ fn torus_profile_arc(
     edge_faces: &HashMap<u64, Vec<usize>>,
 ) -> Option<(MeridianCurve, f64)> {
     if face_indices.is_empty()
-        || torus.major_radius_mm <= GEOM_TOL_MM
-        || torus.minor_radius_mm <= GEOM_TOL_MM
+        || torus.major_radius_mm <= NUMERICAL_GEOMETRY_MM
+        || torus.minor_radius_mm <= NUMERICAL_GEOMETRY_MM
     {
         return None;
     }
@@ -2262,7 +1796,7 @@ fn torus_parallel_boundary_point(
     axis_origin_mm: [f64; 3],
     axis_direction: [f64; 3],
 ) -> Option<([f64; 2], f64)> {
-    if !parallel(circle.normal, axis_direction) || circle.radius_mm <= GEOM_TOL_MM {
+    if !parallel(circle.normal, axis_direction) || circle.radius_mm <= NUMERICAL_GEOMETRY_MM {
         return None;
     }
     let axial = axial_coordinate(circle.center_mm, axis_origin_mm, axis_direction);
@@ -2404,9 +1938,10 @@ fn cylinder_profile_segment_with_angular_trims(
     } = segment_context;
     if face.loops.len() != 1
         || !parallel(cylinder.axis, axis)
-        || point_to_unit_line_distance(cylinder.axis_origin_mm, axis_origin, axis) > GEOM_TOL_MM
+        || point_to_unit_line_distance(cylinder.axis_origin_mm, axis_origin, axis)
+            > source_tolerance_mm
         || !cylinder.radius_mm.is_finite()
-        || cylinder.radius_mm <= GEOM_TOL_MM
+        || cylinder.radius_mm <= NUMERICAL_GEOMETRY_MM
     {
         return None;
     }
@@ -2483,6 +2018,14 @@ fn cylinder_profile_segment_with_angular_trims(
                 if !plane_t.is_finite() {
                     return None;
                 }
+                certify_meridian_circle(
+                    edge,
+                    axis_origin,
+                    axis,
+                    plane_t,
+                    cylinder.radius_mm,
+                    source_tolerance_mm,
+                )?;
                 push_unique_scalar(&mut boundary_t, plane_t);
                 for point in [edge.start_mm, edge.end_mm] {
                     source_support_residual = source_support_residual
@@ -2571,7 +2114,8 @@ fn cone_profile_segment_with_angular_trims_inner(
     } = segment_context;
     if face.loops.len() != 1
         || !parallel(cone.axis, axis)
-        || point_to_unit_line_distance(cone.reference_origin_mm, axis_origin, axis) > GEOM_TOL_MM
+        || point_to_unit_line_distance(cone.reference_origin_mm, axis_origin, axis)
+            > source_tolerance_mm
         || !cone.reference_radius_mm.is_finite()
         || cone.reference_radius_mm < 0.0
         || !cone.semi_angle_rad.is_finite()
@@ -2669,7 +2213,7 @@ fn cone_profile_segment_with_angular_trims_inner(
             }
             CurveSupport::Circle(circle) => {
                 if !circle.radius_mm.is_finite()
-                    || circle.radius_mm <= GEOM_TOL_MM
+                    || circle.radius_mm <= NUMERICAL_GEOMETRY_MM
                     || !parallel(circle.normal, axis)
                     || point_to_unit_line_distance(circle.center_mm, axis_origin, axis)
                         > GEOM_TOL_MM
@@ -2707,7 +2251,7 @@ fn cone_profile_segment_with_angular_trims_inner(
                                     axis,
                                 ) > GEOM_TOL_MM
                                 || !cylinder.radius_mm.is_finite()
-                                || cylinder.radius_mm <= GEOM_TOL_MM
+                                || cylinder.radius_mm <= NUMERICAL_GEOMETRY_MM
                             {
                                 return None;
                             }
@@ -2847,7 +2391,7 @@ fn cone_profile_segment_with_angular_trims_inner(
     for sample in &boundary_samples {
         profile_residual = profile_residual.max((sample[0] - radius_at(sample[1])).abs());
     }
-    if profile_residual > GEOM_TOL_MM {
+    if profile_residual > source_tolerance_mm {
         return None;
     }
 
@@ -2939,13 +2483,7 @@ fn revolution_line_profile_segment(
     if face.loops.len() != 1 {
         return None;
     }
-    let (support, mut max_residual) = revolution_linear_support(
-        revolution,
-        axis_origin,
-        axis,
-        context.entities,
-        context.index,
-    )?;
+    let (support, mut max_residual) = revolution_linear_support(revolution, axis_origin, axis)?;
 
     let mut min_t = f64::INFINITY;
     let mut max_t = f64::NEG_INFINITY;
@@ -3036,18 +2574,13 @@ fn revolution_linear_support(
     revolution: brep::RevolutionSurfaceSupport,
     axis_origin: [f64; 3],
     axis: [f64; 3],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
 ) -> Option<(LinearMeridianSupport, f64)> {
     if !parallel(revolution.axis, axis)
         || point_to_unit_line_distance(revolution.axis_origin_mm, axis_origin, axis) > GEOM_TOL_MM
     {
         return None;
     }
-    let CurveSupport::Line(line) = brep::curve_support(revolution.swept_curve_id, entities, index)
-    else {
-        return None;
-    };
+    let line = revolution.swept_line?;
     let support = linear_meridian_support(line, axis_origin, axis)?;
     Some((
         support,
@@ -3167,7 +2700,7 @@ fn plane_profile_segment_with_angular_trims(
             match &edge.support {
                 CurveSupport::Circle(circle) => {
                     if !circle.radius_mm.is_finite()
-                        || circle.radius_mm <= GEOM_TOL_MM
+                        || circle.radius_mm <= NUMERICAL_GEOMETRY_MM
                         || !parallel(circle.normal, axis)
                         || point_to_unit_line_distance(circle.center_mm, axis_origin, axis)
                             > GEOM_TOL_MM
@@ -3227,7 +2760,6 @@ fn plane_profile_segment_with_angular_trims(
                     }
                 }
                 CurveSupport::BSpline(_) => {
-                    only_circles = false;
                     let neighbor =
                         unique_neighbor_face(face_index, edge.edge_id, context.edge_faces)?;
                     let neighbor_face = context.faces.get(neighbor)?;
@@ -3262,13 +2794,8 @@ fn plane_profile_segment_with_angular_trims(
                             segment_radius_at_axial(segment, t)?
                         }
                         SurfaceSupport::Revolution(revolution) => {
-                            let (support, residual) = revolution_linear_support(
-                                revolution,
-                                axis_origin,
-                                axis,
-                                context.entities,
-                                context.index,
-                            )?;
+                            let (support, residual) =
+                                revolution_linear_support(revolution, axis_origin, axis)?;
                             geometry_residual = geometry_residual.max(residual);
                             linear_radius_at(support, t)?
                         }
@@ -3277,6 +2804,14 @@ fn plane_profile_segment_with_angular_trims(
                     if !expected_radius.is_finite() || expected_radius < -GEOM_TOL_MM {
                         return None;
                     }
+                    certify_meridian_circle(
+                        edge,
+                        axis_origin,
+                        axis,
+                        t,
+                        expected_radius,
+                        source_tolerance_mm,
+                    )?;
                     for point in [edge.start_mm, edge.end_mm] {
                         source_support_residual = source_support_residual.max(
                             (point_to_unit_line_distance(point, axis_origin, axis)
@@ -3284,14 +2819,14 @@ fn plane_profile_segment_with_angular_trims(
                                 .abs(),
                         );
                     }
-                    push_unique_scalar(&mut support_radii, expected_radius.max(0.0));
+                    push_unique_scalar(&mut support_radii, expected_radius);
                 }
                 CurveSupport::Other { .. } => return None,
             }
         }
     }
 
-    if geometry_residual > GEOM_TOL_MM || source_support_residual > source_tolerance_mm {
+    if geometry_residual > source_tolerance_mm || source_support_residual > source_tolerance_mm {
         return None;
     }
 
@@ -3336,6 +2871,26 @@ fn plane_profile_segment_with_angular_trims(
         },
         geometry_residual.max(source_support_residual),
     ))
+}
+
+/// A spline-encoded rim is circular only if its complete bounded locus
+/// and directed angular coverage agree with the independent meridian support.
+fn certify_meridian_circle(
+    edge: &brep::OrientedEdgeUse,
+    axis_origin: [f64; 3],
+    axis: [f64; 3],
+    station: f64,
+    radius: f64,
+    tolerance_mm: f64,
+) -> Option<()> {
+    let circle = brep::CircleSupport {
+        center_mm: add(axis_origin, mul(axis, station)),
+        normal: axis,
+        x_direction: radial_basis(axis)?,
+        radius_mm: radius,
+    };
+    crate::circular_edges::normalize_circular_edge(edge, Some(circle), tolerance_mm)?;
+    Some(())
 }
 
 fn radial_basis(axis: [f64; 3]) -> Option<[f64; 3]> {

@@ -1,6 +1,10 @@
 use super::graph_editor::{GraphEditor, SourceLoop};
-use super::{COORD_TOL_MM, SsRow, insert_stretch_edge, list_params, normalize, quantize_coord};
+use super::{
+    COORD_TOL_MM, CoordinateVertices, SsRow, insert_stretch_edge, lattice_distance, list_params,
+    normalize,
+};
 use crate::math3::{add, dot, scale};
+use crate::numeric::exact_usize_to_f64;
 use crate::periodic_bodies::PeriodicBodyPattern;
 use crate::step_graph::entity_ref_value;
 use anyhow::{Result, anyhow, bail};
@@ -41,13 +45,10 @@ impl<'a> BodyResizeContext<'a> {
         clippy::too_many_lines,
         reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
     )]
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
-    )]
     fn new(entities: &'a mut Vec<EntityInstance>, body: &PeriodicBodyPattern) -> Result<Self> {
         let old_sites = body.sites;
-        if body.repeat_face_families.is_empty()
+        if old_sites < 2
+            || body.repeat_face_families.is_empty()
             || body
                 .repeat_face_families
                 .iter()
@@ -62,7 +63,7 @@ impl<'a> BodyResizeContext<'a> {
             bail!("periodic body pitch is invalid");
         }
 
-        let graph = GraphEditor::new(entities);
+        let graph = GraphEditor::new(entities)?;
         let solid = body.solid_id;
         let shell = graph
             .simple_record(solid)
@@ -107,21 +108,32 @@ impl<'a> BodyResizeContext<'a> {
         let site_projection = site_faces
             .iter()
             .map(|faces| -> Result<f64> {
-                let total = faces
-                    .iter()
-                    .map(|face| graph.face_center(*face).map(|center| dot(center, axis)))
-                    .collect::<Result<Vec<_>>>()?
-                    .into_iter()
-                    .sum::<f64>();
-                Ok(total / faces.len().max(1) as f64)
+                let count = exact_usize_to_f64(faces.len())
+                    .filter(|&count| count > 0.0)
+                    .ok_or_else(|| anyhow!("invalid periodic face count"))?;
+                let total = faces.iter().try_fold(0.0, |sum, &face| -> Result<f64> {
+                    let projection = dot(graph.face_center(face)?, axis);
+                    let total = sum + projection;
+                    if !total.is_finite() {
+                        bail!("nonfinite periodic site projection");
+                    }
+                    Ok(total)
+                })?;
+                Ok(total / count)
             })
             .collect::<Result<Vec<_>>>()?;
         let right_threshold = pitch.mul_add(0.5, site_projection[old_sites - 1]);
+        if !right_threshold.is_finite() {
+            bail!("nonfinite periodic cap threshold");
+        }
 
         let mut right_fixed = HashSet::new();
         let mut left_fixed = HashSet::new();
         for &face in &fixed_faces {
             let projected = dot(graph.face_center(face)?, axis);
+            if !projected.is_finite() {
+                bail!("nonfinite fixed face projection");
+            }
             if projected > right_threshold - COORD_TOL_MM {
                 right_fixed.insert(face);
             } else {
@@ -193,34 +205,9 @@ impl BodyStretchRewrite<'_> {
         clippy::too_many_lines,
         reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
     )]
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
-    )]
     fn run(&self, graph: &mut GraphEditor<'_>) -> Result<usize> {
-        let mut coord_vertices = HashMap::<[i64; 3], Vec<u64>>::new();
-        for &face in self.target_patch_faces {
-            for vertex in graph.face_vertices(face)? {
-                coord_vertices
-                    .entry(quantize_coord(graph.vertex_coord(vertex)?))
-                    .or_default()
-                    .push(vertex);
-            }
-        }
-        for vertices in coord_vertices.values_mut() {
-            vertices.sort_unstable();
-            vertices.dedup();
-        }
-
-        let find_vertex = |point: [f64; 3]| -> Result<u64> {
-            let Some(vertices) = coord_vertices.get(&quantize_coord(point)) else {
-                bail!("no target vertex at {point:?}");
-            };
-            if vertices.len() != 1 {
-                bail!("ambiguous target vertex at {point:?}: {vertices:?}");
-            }
-            Ok(vertices[0])
-        };
+        let coord_vertices =
+            CoordinateVertices::from_faces(graph, self.target_patch_faces, |vertex| vertex)?;
 
         let mut stretch_edges = self
             .stretch_faces
@@ -316,9 +303,9 @@ impl BodyStretchRewrite<'_> {
         }
 
         let mut new_stretch_edges = 0usize;
+        let full_threshold = lattice_distance(self.old_sites - 1, self.pitch)?;
         for (pair, mut rows) in ss_pairs {
             rows.sort_by(|a, b| a.center.total_cmp(&b.center));
-            let full_threshold = self.old_sites.saturating_sub(1) as f64 * self.pitch;
             let full = rows
                 .iter()
                 .copied()
@@ -338,7 +325,7 @@ impl BodyStretchRewrite<'_> {
                     std::mem::swap(&mut va, &mut vb);
                     std::mem::swap(&mut pa, &mut pb);
                 }
-                let nv = find_vertex(add(pb, self.delta_total))?;
+                let nv = coord_vertices.find(add(pb, self.delta_total))?;
                 let edge = graph.make_edge_like(row.edge, va, nv)?;
                 new_stretch_edges += 1;
                 insert_stretch_edge(&mut stretch_edges, pair.0, edge)?;
@@ -372,10 +359,10 @@ impl BodyStretchRewrite<'_> {
                         .copied()
                         .ok_or_else(|| anyhow!("stretch grammar contains no inter-site gap"))?;
                     for step in 1..=extra {
-                        let delta = scale(self.axis, step as f64 * self.pitch);
+                        let delta = scale(self.axis, lattice_distance(step, self.pitch)?);
                         let [va, vb] = graph.edge_vertices(prototype.edge)?;
-                        let nva = find_vertex(add(graph.vertex_coord(va)?, delta))?;
-                        let nvb = find_vertex(add(graph.vertex_coord(vb)?, delta))?;
+                        let nva = coord_vertices.find(add(graph.vertex_coord(va)?, delta))?;
+                        let nvb = coord_vertices.find(add(graph.vertex_coord(vb)?, delta))?;
                         let edge = graph.make_edge_like(prototype.edge, nva, nvb)?;
                         new_stretch_edges += 1;
                         insert_stretch_edge(&mut stretch_edges, pair.0, edge)?;
@@ -391,8 +378,8 @@ impl BodyStretchRewrite<'_> {
             }
 
             let [va, vb] = graph.edge_vertices(right_end.edge)?;
-            let nva = find_vertex(add(graph.vertex_coord(va)?, self.delta_total))?;
-            let nvb = find_vertex(add(graph.vertex_coord(vb)?, self.delta_total))?;
+            let nva = coord_vertices.find(add(graph.vertex_coord(va)?, self.delta_total))?;
+            let nvb = coord_vertices.find(add(graph.vertex_coord(vb)?, self.delta_total))?;
             let edge = graph.make_edge_like(right_end.edge, nva, nvb)?;
             new_stretch_edges += 1;
             insert_stretch_edge(&mut stretch_edges, pair.0, edge)?;
@@ -426,10 +413,6 @@ impl BodyStretchRewrite<'_> {
     clippy::too_many_lines,
     reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
 )]
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
-)]
 pub fn expand_periodic_body_positive(
     entities: &mut Vec<EntityInstance>,
     body: &PeriodicBodyPattern,
@@ -459,9 +442,23 @@ pub fn expand_periodic_body_positive(
         source_loops,
     } = BodyResizeContext::new(entities, body)?;
     let extra = new_sites - old_sites;
-    let delta_total = scale(axis, extra as f64 * pitch);
+    lattice_distance(new_sites - 1, pitch)?;
+    let delta_total = scale(axis, lattice_distance(extra, pitch)?);
     let canonical_site = old_sites / 2;
-    let canonical_faces = site_faces[canonical_site].clone();
+    let canonical_faces = &site_faces[canonical_site];
+    let cloned_repeat_faces = extra
+        .checked_mul(canonical_faces.len())
+        .ok_or_else(|| anyhow!("periodic face count overflow"))?;
+    let target_face_count = shell_faces
+        .len()
+        .checked_add(cloned_repeat_faces)
+        .ok_or_else(|| anyhow!("periodic shell face count overflow"))?;
+    let mut target_shell_faces = Vec::new();
+    target_shell_faces.try_reserve_exact(target_face_count)?;
+    let mut site_maps = Vec::<HashMap<u64, u64>>::new();
+    site_maps.try_reserve_exact(extra)?;
+    let mut new_site_faces = Vec::<Vec<u64>>::new();
+    new_site_faces.try_reserve_exact(extra)?;
 
     let cap_map = graph.clone_descendants(&right_fixed, delta_total)?;
     let new_right_fixed = right_fixed
@@ -475,13 +472,8 @@ pub fn expand_periodic_body_positive(
         .collect::<Result<HashSet<_>>>()?;
 
     let canonical_face_set = canonical_faces.iter().copied().collect::<HashSet<_>>();
-    let mut site_maps = Vec::<HashMap<u64, u64>>::with_capacity(extra);
-    let mut new_site_faces = Vec::<Vec<u64>>::with_capacity(extra);
     for site in old_sites..new_sites {
-        let delta = scale(
-            axis,
-            (site.cast_signed() - canonical_site.cast_signed()) as f64 * pitch,
-        );
+        let delta = scale(axis, lattice_distance(site - canonical_site, pitch)?);
         let mapping = graph.clone_descendants(&canonical_face_set, delta)?;
         let faces = canonical_faces
             .iter()
@@ -530,8 +522,6 @@ pub fn expand_periodic_body_positive(
 
     // Replace positive fixed faces in the shell, keep everything else, append
     // the newly-created repeat faces.
-    let mut target_shell_faces =
-        Vec::with_capacity(shell_faces.len() + extra * body.faces_per_site);
     for face in shell_faces {
         if right_fixed.contains(&face) {
             target_shell_faces.push(
@@ -555,7 +545,7 @@ pub fn expand_periodic_body_positive(
         old_sites,
         new_sites,
         canonical_site,
-        cloned_repeat_faces: extra * canonical_faces.len(),
+        cloned_repeat_faces,
         cloned_positive_fixed_faces: right_fixed.len(),
         rebuilt_stretch_faces: body.stretch_face_ids.len(),
         new_stretch_edges,
@@ -572,10 +562,6 @@ pub fn expand_periodic_body_positive(
 ///
 /// # Errors
 /// Returns an error if the periodic-body proof is incomplete, the requested shrink is invalid, or the STEP graph cannot be rewritten safely.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
-)]
 pub fn shrink_periodic_body_positive(
     entities: &mut Vec<EntityInstance>,
     body: &PeriodicBodyPattern,
@@ -607,7 +593,8 @@ pub fn shrink_periodic_body_positive(
         source_loops,
     } = BodyResizeContext::new(entities, body)?;
     let removed = old_sites - new_sites;
-    let delta_total = scale(axis, -(removed as f64) * pitch);
+    lattice_distance(old_sites - 1, pitch)?;
+    let delta_total = scale(axis, -lattice_distance(removed, pitch)?);
     let canonical_site = new_sites / 2;
 
     let cap_map = graph.clone_descendants(&right_fixed, delta_total)?;

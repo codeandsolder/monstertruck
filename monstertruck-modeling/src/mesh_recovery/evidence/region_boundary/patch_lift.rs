@@ -328,7 +328,8 @@ pub(super) fn lift_native_source_edge(
         return None;
     }
     let (edge, bound) = if let Some(carrier) = carrier {
-        let lifted = carrier.lift_source_chord_from_junctions(
+        let lifted = super::chord_lift::lift_source_chord_from_junctions(
+            carrier,
             source,
             [front.point(), back.point()],
             options.budget,

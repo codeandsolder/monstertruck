@@ -1,6 +1,7 @@
 //! Dependency-ordered recovery across native boundary-feature and treatment
 //! transactions. STEP projections are read-only analytic recognizer inputs;
 //! every edit is applied to the same backend-owned solid.
+
 use super::{
     CadFragment, CadFragmentSource, CadKernel, RecoveredBoundaryFeatureFamily,
     compose_boundary_feature_fragment, prepare_native_boundary_pass, recognize_native_edited_host,
@@ -18,6 +19,7 @@ use crate::{
     reduced_brep::ReducedSolid,
 };
 use anyhow::{Context, Result, ensure};
+use monstertruck_io::step::load::StepModelSpace;
 use std::{cell::RefCell, collections::BTreeSet};
 
 enum ReplayStep {
@@ -259,6 +261,9 @@ fn peel_projected_features<K: CadKernel + SourceTopologyEditor>(
         .context("missing native projection DATA section")?
         .entities;
     let index = crate::step_graph::build_index(&entities);
+    let units = monstertruck_io::step::load::units::SourceLengthUnits::new(&entities, &index);
+    let space = StepModelSpace::new(units.scale_mm(source.id)?)
+        .context("invalid projected physical scale")?;
     let old_ids = treatment_layers::original_face_ids(original)?;
     let mut families = Vec::new();
     let mut native = kernel.edited_source_reduced_brep(edited)?;
@@ -278,6 +283,7 @@ fn peel_projected_features<K: CadKernel + SourceTopologyEditor>(
             &entities,
             &index,
             &projection.topology,
+            space,
         )?;
         let mut expected = native.faces().map(|face| face.id).collect::<BTreeSet<_>>();
         for id in &prepared.patch.remove_faces {
@@ -324,6 +330,7 @@ fn retain_native_wires(
     entities: &[step_p21::ast::EntityInstance],
     index: &std::collections::HashMap<u64, usize>,
     topology: &KernelTopologyProvenance,
+    space: StepModelSpace,
 ) -> Result<()> {
     for edit in &prepared.plan.host_bound_removals {
         let id = topology
@@ -333,7 +340,7 @@ fn retain_native_wires(
             .faces()
             .find(|face| face.id == id.raw())
             .context("projected feature host is missing from current topology")?;
-        let snapshot_loops = face_loops(edit.host_face_id, entities, index)
+        let snapshot_loops = face_loops(edit.host_face_id, entities, index, space)
             .context("projected feature host has unreadable bounds")?;
         ensure!(
             snapshot_loops.len() == face.loops.len(),
@@ -404,7 +411,8 @@ mod tests {
         KernelTopologyProvenance,
         treatment_layers::PeelOutcome<K::EditedSource>,
     )> {
-        let load = kernel.inspect_source_document(document)?;
+        let load = kernel
+            .inspect_source_document(document, crate::kernel_source_load::SourceScope::Document)?;
         let [solid] = load.solids.as_slice() else {
             anyhow::bail!("expected one source body");
         };
@@ -413,11 +421,7 @@ mod tests {
             .topology_provenance
             .clone()
             .context("missing original identity journal")?;
-        let section = &document.as_ref().data[source.data_section];
-        let index = crate::step_graph::build_index(&section.entities);
-        let evidence =
-            super::super::replayable_source_treatments(&section.entities, &index, source.id);
-        let outcome = treatment_layers::peel(kernel, document, source, &provenance, &evidence)?;
+        let outcome = treatment_layers::peel(kernel, document, source, &provenance)?;
         Ok((source, provenance, outcome))
     }
 
@@ -454,18 +458,14 @@ mod tests {
         )?;
         let index = crate::step_graph::build_index(entities);
         let ids = tools.iter().map(|tool| tool.solid_id).collect::<Vec<_>>();
-        let tolerances =
-            crate::solid_revolutions::source_tolerance_by_representation_item(entities, &index);
-        let candidates = super::super::recover_constructive_fragments_with_tolerances(
-            entities,
-            &index,
-            &tolerances,
-            &ids,
+        let units = monstertruck_io::step::load::units::SourceLengthUnits::new(entities, &index);
+        let candidates = super::super::recover_constructive_fragments_with_units(
+            entities, &index, &units, &ids,
         )?;
         let mut proven = BTreeSet::new();
         for candidate in &candidates {
             let id = super::super::source_solid_id(&candidate.source);
-            if let Some(proof) = SourceRecovery::new(id, entities, &index, &kernel)
+            if let Some(proof) = SourceRecovery::from_physical(id, entities, &index, &kernel)
                 && proof.proves(&candidate.model, candidate.root, None)?
             {
                 proven.insert(id);
@@ -578,7 +578,7 @@ mod tests {
         ));
         let section = &document.as_ref().data[source.data_section];
         let index = crate::step_graph::build_index(&section.entities);
-        let proof = SourceRecovery::new(source.id, &section.entities, &index, &kernel)
+        let proof = SourceRecovery::from_physical(source.id, &section.entities, &index, &kernel)
             .context("treated boss has no source proof")?;
         let rebuilt = kernel.evaluate(&candidate.model, candidate.root)?;
         assert!(proof.matches_evaluated_boundary(&rebuilt)?);

@@ -271,6 +271,7 @@ mod tests {
                 faces: Ok(patch.shell[range.clone()].to_vec()),
                 requires_chart_cut: false,
                 chart_obstacles: Vec::new(),
+                face_obstacles: Vec::new(),
                 chart_seams: 0,
             })
             .collect();
@@ -298,6 +299,7 @@ mod tests {
                 seam_deviation_upper_bound: patch.seam_deviation_upper_bound,
             }],
             lifted_trims: BTreeMap::new(),
+            revolution_crossings: Vec::new(),
             ambiguous_edges: false,
         };
         let report = result.simplify_planar_fans().ok_or("transaction")?;

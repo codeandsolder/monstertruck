@@ -151,11 +151,7 @@ fn add_vertex_edge(
 
 #[derive(Clone, Copy, Debug)]
 enum VertexBoundaryCondition {
-    #[expect(
-        dead_code,
-        reason = "corner classification remains part of the subdivision boundary model for alternate filters"
-    )]
-    Corner(usize, usize),
+    Corner,
     Boundary(usize, usize),
     Inner,
 }
@@ -173,7 +169,7 @@ impl VertexBoundaryCondition {
         }
         Some(if let (Some(x), Some(y)) = binfo {
             if adjacency.len() == 2 {
-                Self::Corner(x, y)
+                Self::Corner
             } else {
                 Self::Boundary(x, y)
             }
@@ -196,7 +192,7 @@ fn calc_new_position(
     }
     Some(
         match VertexBoundaryCondition::new(v, adjacency, edge_map)? {
-            Corner(_, _) => point,
+            Corner => point,
             Boundary(w0, w1) => {
                 point + ((*positions.get(w0)? - point) + (*positions.get(w1)? - point)) / 8.0
             }
@@ -246,10 +242,10 @@ fn edge_positions(
                                         / 4.0
                             }
                             Inner => 0.5,
-                            Corner(_, _) => return None,
+                            Corner => return None,
                         }
                     }
-                    Corner(_, _) => return None,
+                    Corner => return None,
                 };
                 p0 + (p1 - p0) * gamma
                     + (*positions.get(first_wing)? - p0) / 8.0

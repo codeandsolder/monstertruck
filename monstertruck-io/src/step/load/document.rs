@@ -4,7 +4,12 @@
 //! editing use the same stable-ID-bearing import, but edits operate on a clone.
 //! Neither the original entity graph nor the original imported solid is mutated.
 
-use super::{LoadError, StepSolidImport, Table, convert::StepCompressedTrimmedSolid};
+use super::{
+    LoadError, StepModelSpace, StepSolidImport, Table,
+    convert::StepCompressedTrimmedSolid,
+    source::{StepSection, build_index},
+    units::SourceLengthUnits,
+};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -42,8 +47,8 @@ impl ParsedStepSource {
 
     /// Consume the parsed exchange and build a typed CAD source document.
     #[must_use = "The resolved typed STEP document is returned; the parsed exchange is consumed."]
-    pub fn resolve(self) -> ResolvedStepDocument {
-        ResolvedStepDocument::from_exchange(self.exchange)
+    pub fn resolve(self, coordinates: StepCoordinateSpace) -> ResolvedStepDocument {
+        ResolvedStepDocument::from_exchange(self.exchange, coordinates)
     }
 }
 
@@ -67,11 +72,24 @@ pub fn decode_step_input(input: &[u8]) -> (Cow<'_, str>, &'static str) {
     )
 }
 
+/// Coordinate policy of one immutable resolved source document.
+/// Imports cached under different policies cannot be mixed accidentally.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepCoordinateSpace {
+    /// Preserve the source lengths for explicitly authored-coordinate audits.
+    Authored,
+    /// Resolve each solid's representation unit and import in millimetres.
+    Millimetres,
+}
+
 /// Parsed STEP records, typed entity references and lazily imported B-reps,
 /// scoped independently to each DATA section.
 #[derive(Debug)]
 pub struct ResolvedStepDocument {
     exchange: Exchange,
+    coordinates: StepCoordinateSpace,
+    units: Vec<SourceLengthUnits>,
+    indexes: Vec<HashMap<u64, usize>>,
     tables: Vec<Table>,
     imports: Vec<HashMap<u64, CachedImport>>,
 }
@@ -79,7 +97,18 @@ pub struct ResolvedStepDocument {
 impl ResolvedStepDocument {
     /// Resolve every DATA section exactly once.
     #[must_use = "The newly constructed value is returned rather than retained by this constructor."]
-    pub fn from_exchange(exchange: Exchange) -> Self {
+    pub fn from_exchange(exchange: Exchange, coordinates: StepCoordinateSpace) -> Self {
+        let indexes: Vec<_> = exchange
+            .data
+            .iter()
+            .map(|section| build_index(&section.entities))
+            .collect();
+        let units = exchange
+            .data
+            .iter()
+            .zip(&indexes)
+            .map(|(section, index)| SourceLengthUnits::new(&section.entities, index))
+            .collect();
         let tables: Vec<Table> = exchange.data.iter().map(Table::from_data_section).collect();
         let imports = tables
             .iter()
@@ -93,6 +122,9 @@ impl ResolvedStepDocument {
             .collect();
         Self {
             exchange,
+            coordinates,
+            units,
+            indexes,
             tables,
             imports,
         }
@@ -102,9 +134,110 @@ impl ResolvedStepDocument {
     #[must_use = "The exchange accessor exposes its value only through the returned reference."]
     pub const fn exchange(&self) -> &Exchange { &self.exchange }
 
+    /// Borrow an indexed source section without rebuilding the record lookup.
+    #[must_use = "The source section retains authored entity identities."]
+    pub fn source_section(&self, data_section: usize) -> Option<StepSection<'_>> {
+        Some(StepSection::new(
+            data_section,
+            &self.exchange.data.get(data_section)?.entities,
+            self.indexes.get(data_section)?,
+        ))
+    }
+
     /// The typed resolver for one DATA section, if present.
     #[must_use = "The optional table outcome must be inspected to distinguish a value from absence."]
     pub fn table(&self, data_section: usize) -> Option<&Table> { self.tables.get(data_section) }
+
+    /// Resolve a representation's declared physical length scale.
+    ///
+    /// # Errors
+    /// The representation, its context, or its length unit is unresolved.
+    pub fn representation_scale_mm(
+        &self,
+        section: usize,
+        representation: u64,
+    ) -> Result<f64, LoadError> {
+        use super::{Name, PlaceHolder};
+        let table = self.table(section).ok_or("missing assembly DATA section")?;
+        let representation = table
+            .shape_representation
+            .get(&representation)
+            .ok_or("missing assembly representation")?;
+        let PlaceHolder::Ref(Name::Entity(context)) = &representation.context_of_items else {
+            return Err("assembly representation lacks a referenced context".into());
+        };
+        self.units
+            .get(section)
+            .ok_or("missing assembly unit index")?
+            .context_scale_mm(*context)
+    }
+
+    /// Convert a loaded child-to-parent assembly placement to millimetres.
+    ///
+    /// # Errors
+    /// Missing units or invalid placement frames.
+    pub fn physical_placement(
+        &self,
+        section: usize,
+        matrix: &super::convert::NodeMatrix,
+    ) -> Result<super::Matrix4, LoadError> {
+        use super::{SquareMatrix, convert::NodeMatrix};
+        match matrix {
+            NodeMatrix::Identity => Ok(super::Matrix4::identity()),
+            NodeMatrix::Transform(placement) => {
+                let [first, second] = placement.representations;
+                let space = |id| {
+                    StepModelSpace::new(self.representation_scale_mm(section, id)?)
+                        .ok_or_else(|| LoadError::from("invalid representation scale"))
+                };
+                Ok(placement.matrix_in_spaces([space(first)?, space(second)?])?)
+            }
+        }
+    }
+
+    /// The physical scale of the authored solid, in millimetres per source unit.
+    ///
+    /// # Errors
+    /// The DATA section or the solid's length context is missing or ambiguous.
+    pub fn source_length_scale_mm(
+        &self,
+        data_section: usize,
+        solid_id: u64,
+    ) -> Result<f64, LoadError> {
+        self.units
+            .get(data_section)
+            .ok_or_else(|| LoadError::Conversion(format!("missing DATA section {data_section}")))?
+            .scale_mm(solid_id)
+    }
+
+    /// Author-declared length uncertainty in millimetres, independent of
+    /// the selected model-space policy or any application fitting allowance.
+    #[must_use = "Use the physical source precision when choosing a recovery budget."]
+    pub fn source_uncertainty_mm(&self, data_section: usize, solid_id: u64) -> Option<f64> {
+        self.units
+            .get(data_section)?
+            .declared_uncertainties_mm()
+            .get(&solid_id)
+            .copied()
+    }
+
+    /// The model-space conversion used for this solid by the immutable import cache.
+    ///
+    /// # Errors
+    /// Physical import requires a valid, unambiguous representation length scale.
+    pub fn model_space(
+        &self,
+        data_section: usize,
+        solid_id: u64,
+    ) -> Result<StepModelSpace, LoadError> {
+        match self.coordinates {
+            StepCoordinateSpace::Authored => Ok(StepModelSpace::AUTHORED),
+            StepCoordinateSpace::Millimetres => {
+                StepModelSpace::new(self.source_length_scale_mm(data_section, solid_id)?)
+                    .ok_or_else(|| "invalid source length conversion".into())
+            }
+        }
+    }
 
     /// Import a source solid at most once, keeping its retained stable IDs and
     /// load-loss report available to all later read-only or editing operations.
@@ -135,8 +268,11 @@ impl ResolvedStepDocument {
             ))
         })?;
         match slot.get_or_init(|| {
+            let space = self
+                .model_space(data_section, solid_id)
+                .map_err(|error| error.to_string())?;
             table
-                .to_compressed_trimmed_solid_import(solid)
+                .to_compressed_trimmed_solid_import(solid, space)
                 .map_err(|error| error.to_string())
         }) {
             Ok(import) => Ok(import),
@@ -182,7 +318,10 @@ mod tests {
     #[test]
     fn section_local_namespaces_are_independent() {
         let text = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('x'),'1');\nFILE_NAME('a','b',(''),(''),'x','y','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n#1=CARTESIAN_POINT('',(1.,2.,3.));\nENDSEC;\nDATA;\n#1=CARTESIAN_POINT('',(4.,5.,6.));\nENDSEC;\nEND-ISO-10303-21;";
-        let document = ResolvedStepDocument::from_exchange(parse(text).unwrap());
+        let document = ResolvedStepDocument::from_exchange(
+            parse(text).unwrap(),
+            StepCoordinateSpace::Authored,
+        );
         assert_eq!(document.len(), 2);
         assert_eq!(document.exchange().data.len(), 2);
         assert!(document.table(0).unwrap().cartesian_point.contains_key(&1));
@@ -191,12 +330,82 @@ mod tests {
     }
 
     #[test]
+    fn physical_document_import_uses_declared_scale_and_caches_provenance() -> anyhow::Result<()> {
+        use step_p21::ast::{EntityInstance, Parameter};
+        let source = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../resources/step/occt-cube.step"
+        ));
+        let mut exchange = parse(source)?;
+        let section = exchange
+            .data
+            .first_mut()
+            .ok_or_else(|| anyhow::anyhow!("source section"))?;
+        let mut changed = 0;
+        for entity in &mut section.entities {
+            let EntityInstance::Complex { subsuper, .. } = entity else {
+                continue;
+            };
+            if !subsuper.0.iter().any(|record| record.name == "LENGTH_UNIT") {
+                continue;
+            }
+            for record in &mut subsuper.0 {
+                if record.name != "SI_UNIT" {
+                    continue;
+                }
+                let Parameter::List(params) = &mut record.parameter else {
+                    continue;
+                };
+                if let [prefix, Parameter::Enumeration(name)] = params.as_mut_slice()
+                    && name.as_str() == "METRE"
+                {
+                    *prefix = Parameter::Enumeration("CENTI".into());
+                    changed += 1;
+                }
+            }
+        }
+        assert!(changed > 0);
+        let authored =
+            ResolvedStepDocument::from_exchange(exchange.clone(), StepCoordinateSpace::Authored);
+        let physical =
+            ResolvedStepDocument::from_exchange(exchange, StepCoordinateSpace::Millimetres);
+        let id = *physical
+            .table(0)
+            .and_then(|table| table.manifold_solid_brep.keys().next())
+            .ok_or_else(|| anyhow::anyhow!("source solid"))?;
+        assert_eq!(physical.source_length_scale_mm(0, id)?, 10.0);
+        assert_eq!(physical.source_uncertainty_mm(0, id), Some(1.0e-6));
+        assert_eq!(physical.model_space(0, id)?.scale(), 10.0);
+        let original = authored.import_solid(0, id)?;
+        let normalized = physical.import_solid(0, id)?;
+        assert!(std::ptr::eq(normalized, physical.import_solid(0, id)?));
+        assert_eq!(original.provenance, normalized.provenance);
+        for (a, b) in original
+            .solid
+            .boundaries
+            .iter()
+            .zip(&normalized.solid.boundaries)
+        {
+            assert_eq!(a.vertices.len(), b.vertices.len());
+            for (&p, &q) in a.vertices.iter().zip(&b.vertices) {
+                use crate::step::load::step_geometry::MetricSpace;
+                assert!(physical.model_space(0, id)?.point(p).distance(q) <= 1e-8);
+            }
+        }
+        assert!(physical.model_space(0, u64::MAX).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn one_import_is_reused_without_changing_stable_identity() {
         let source = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../resources/step/occt-cube.step",
         ));
-        let document = ResolvedStepDocument::from_exchange(parse(source).unwrap());
+        let document = ResolvedStepDocument::from_exchange(
+            parse(source).unwrap(),
+            StepCoordinateSpace::Millimetres,
+        );
         let solid_id = *document
             .table(0)
             .unwrap()

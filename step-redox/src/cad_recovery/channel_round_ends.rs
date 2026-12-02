@@ -12,12 +12,14 @@ use crate::{
     reduced_brep::{ReducedFace, ReducedSolid},
     solid_extrusions::{RecoveredSolidExtrusion, source_boundary_edge_witness_points},
 };
-use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
+#[cfg(test)]
+use monstertruck_io::step::load::StepModelSpace;
 use std::collections::BTreeSet;
 
 mod model;
 
-const LENGTH: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.solid_geometry_mm;
+const LENGTH: f64 = NATIVE_STEP_RECOVERY_MM;
 const DIRECTION: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.solid_direction;
 
 #[derive(Debug, Clone, Copy)]
@@ -395,9 +397,18 @@ mod tests {
             .into_iter()
             .find(|p| p.interval == CapInterval::Void && p.prism.cap_face_ids == [391, 429])
             .context("source channel absent")?;
-        let solid =
-            ReducedSolid::from_step(channel.prism.solid_id, entities, &build_index(entities))
-                .context("source topology absent")?;
+        let solid = ReducedSolid::from_step(
+            channel.prism.solid_id,
+            entities,
+            &build_index(entities),
+            StepModelSpace::AUTHORED,
+            crate::source_accuracy::source_recovery_tolerance_mm(
+                channel.prism.solid_id,
+                entities,
+                &build_index(entities),
+            ),
+        )
+        .context("source topology absent")?;
         Ok(detect(&solid, &channel.prism))
     }
 
