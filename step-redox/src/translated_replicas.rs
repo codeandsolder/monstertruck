@@ -19,7 +19,7 @@ struct Translation {
     delta: [f64; 3],
 }
 
-pub(super) struct TranslationCache {
+pub struct TranslationCache {
     tolerance: f64,
     next_id: Option<u64>,
     buckets: HashMap<TranslationKey, IndexBucket>,
@@ -114,13 +114,13 @@ impl TranslationCache {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum ReplicaKind {
+pub enum ReplicaKind {
     Curve,
     Surface,
 }
 
 #[derive(Default)]
-pub(super) struct ReplicaEdits {
+pub struct ReplicaEdits {
     replacements: HashMap<u64, EntityInstance>,
     aliases: HashMap<u64, u64>,
     candidates: HashSet<u64>,

@@ -40,7 +40,7 @@ pub fn rounded_f64_to_i64(value: f64) -> Option<i64> {
 
 /// Quantize all components without allowing saturation, nonfinite values, or
 /// a nonpositive quantum to become a false geometric identity.
-pub(super) fn quantize_vec3(vector: [f64; 3], quantum: f64) -> Option<[i64; 3]> {
+pub fn quantize_vec3(vector: [f64; 3], quantum: f64) -> Option<[i64; 3]> {
     if !quantum.is_finite() || quantum <= 0.0 {
         return None;
     }
