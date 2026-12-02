@@ -198,28 +198,8 @@ pub fn instance_translated_bspline_curves(entities: &mut Vec<EntityInstance>) ->
     let mut candidate: HashSet<u64> = old_points;
     candidate.extend(aliases.keys().copied());
 
-    let references = ReferenceGraph::new(entities);
-    let inbound = references.inbound();
-    let mut delete: HashSet<u64> = aliases.keys().copied().collect();
-
-    loop {
-        let mut changed = false;
-        for &id in &candidate {
-            if delete.contains(&id) {
-                continue;
-            }
-            let all_dead = inbound
-                .get(&id)
-                .is_none_or(|parents| parents.iter().all(|p| delete.contains(p)));
-            if all_dead {
-                delete.insert(id);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
+    let delete = ReferenceGraph::new(entities)
+        .collect_detached_candidates(&candidate, aliases.keys().copied().collect());
 
     stats.entities_removed = delete.len();
     entities.retain(|entity| !delete.contains(&entity_id(entity)));

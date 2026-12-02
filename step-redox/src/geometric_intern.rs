@@ -1,7 +1,12 @@
 use crate::math3::{dot, mul, norm, sub};
-use crate::step_entities::{cartesian_point, direction_components as direction, number};
+use crate::numeric::rounded_f64_to_i64;
+use crate::step_entities::{
+    cartesian_point, direction_components as direction, nth_entity_ref as nth_ref, number,
+    vertex_point,
+};
 use crate::step_graph::{
     ReferenceGraph, build_index, entity_id, entity_ref_value, rewrite_entity_refs, simple_record,
+    visit_entity_refs,
 };
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::{HashMap, HashSet};
@@ -56,10 +61,6 @@ pub struct GeometricInternStats {
 /// tolerant importers may still retrim an `EDGE_CURVE` differently when its
 /// underlying line is replaced by the same locus with a very remote parameter
 /// origin.
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
 pub fn intern_geometric_supports(entities: &mut Vec<EntityInstance>) -> GeometricInternStats {
     let mut stats = GeometricInternStats::default();
     if entities.is_empty() {
@@ -78,28 +79,7 @@ pub fn intern_geometric_supports(entities: &mut Vec<EntityInstance>) -> Geometri
         let Some(record) = simple_record(entity) else {
             continue;
         };
-        let safe_parent = match record.name.as_str() {
-            "PLANE" | "CYLINDRICAL_SURFACE" => inbound.get(&id).is_some_and(|parents| {
-                !parents.is_empty()
-                    && parents.iter().all(|parent| {
-                        index
-                            .get(parent)
-                            .and_then(|&i| simple_record(&entities[i]))
-                            .is_some_and(|r| r.name == "ADVANCED_FACE")
-                    })
-            }),
-            "LINE" => inbound.get(&id).is_some_and(|parents| {
-                !parents.is_empty()
-                    && parents.iter().all(|parent| {
-                        index
-                            .get(parent)
-                            .and_then(|&i| simple_record(&entities[i]))
-                            .is_some_and(|r| r.name == "EDGE_CURVE")
-                    })
-            }),
-            _ => false,
-        };
-        if !safe_parent {
+        if !has_only_topological_support_parents(id, &record.name, entities, &index, inbound) {
             continue;
         }
 
@@ -115,11 +95,10 @@ pub fn intern_geometric_supports(entities: &mut Vec<EntityInstance>) -> Geometri
                 }
                 alias.insert(id, canonical);
                 stats.supports_merged += 1;
-                match record.name.as_str() {
-                    "PLANE" => stats.planes_merged += 1,
-                    "LINE" => stats.lines_merged += 1,
-                    "CYLINDRICAL_SURFACE" => stats.cylinders_merged += 1,
-                    _ => {}
+                match key {
+                    SupportKey::Plane { .. } => stats.planes_merged += 1,
+                    SupportKey::Line { .. } => stats.lines_merged += 1,
+                    SupportKey::Cylinder { .. } => stats.cylinders_merged += 1,
                 }
             }
         } else {
@@ -131,49 +110,60 @@ pub fn intern_geometric_supports(entities: &mut Vec<EntityInstance>) -> Geometri
         return stats;
     }
 
-    // Only descendants of duplicate support roots are eligible for GC.
-    let duplicate_roots: HashSet<u64> = alias.keys().copied().collect();
-    let mut candidate = duplicate_roots.clone();
-    let mut stack: Vec<u64> = duplicate_roots.iter().copied().collect();
-    while let Some(id) = stack.pop() {
-        for &child in references.refs(id) {
-            if index.contains_key(&child) && candidate.insert(child) {
-                stack.push(child);
-            }
-        }
-    }
-
+    // The eligibility closure is from the ORIGINAL graph. The rewritten
+    // graph decides whether a descendant still has a live parent.
+    let duplicate_roots: HashSet<_> = alias.keys().copied().collect();
+    let candidates = references.descendant_closure(&index, &duplicate_roots);
     for entity in entities.iter_mut() {
         rewrite_entity_refs(entity, &alias);
     }
-
-    let rewritten_references = ReferenceGraph::new(entities);
-    let rewritten_inbound = rewritten_references.inbound();
-    let mut delete = duplicate_roots;
-
-    // Fixed-point orphan collection within the duplicate support closures.
-    loop {
-        let mut changed = false;
-        for &id in &candidate {
-            if delete.contains(&id) {
-                continue;
-            }
-            let all_dead = rewritten_inbound
-                .get(&id)
-                .is_none_or(|parents| parents.iter().all(|p| delete.contains(p)));
-            if all_dead {
-                delete.insert(id);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-
+    let delete =
+        ReferenceGraph::new(entities).collect_detached_candidates(&candidates, duplicate_roots);
     stats.entities_removed = delete.len();
     entities.retain(|entity| !delete.contains(&entity_id(entity)));
     stats
+}
+
+/// A parent type alone is insufficient: the reference must occur in the
+/// actual geometry slot, and nowhere else in that record.
+fn has_only_topological_support_parents(
+    id: u64,
+    support_name: &str,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+    inbound: &HashMap<u64, Vec<u64>>,
+) -> bool {
+    let (parent_name, geometry_slot) = match support_name {
+        "PLANE" | "CYLINDRICAL_SURFACE" => ("ADVANCED_FACE", 2),
+        "LINE" => ("EDGE_CURVE", 3),
+        _ => return false,
+    };
+    inbound.get(&id).is_some_and(|parents| {
+        !parents.is_empty()
+            && parents.iter().all(|parent| {
+                let Some(entity) = index
+                    .get(parent)
+                    .and_then(|&position| entities.get(position))
+                else {
+                    return false;
+                };
+                let Some(record) = simple_record(entity) else {
+                    return false;
+                };
+                if record.name != parent_name
+                    || nth_ref(&record.parameter, geometry_slot) != Some(id)
+                {
+                    return false;
+                }
+                let mut occurrences = 0;
+                visit_entity_refs(entity, &mut |child| {
+                    if child == id {
+                        occurrences += 1;
+                    }
+                });
+                occurrences == 1
+            })
+    })
 }
 
 fn support_key(
@@ -189,8 +179,8 @@ fn support_key(
             let n = unit(z)?;
             let d = dot(n, origin);
             Some(SupportKey::Plane {
-                normal: [q(n[0], DIR_TOL), q(n[1], DIR_TOL), q(n[2], DIR_TOL)],
-                offset: q(d, POS_TOL_MM),
+                normal: quantized_vector(n, DIR_TOL)?,
+                offset: rounded_f64_to_i64(d / POS_TOL_MM)?,
             })
         }
         "LINE" => {
@@ -198,12 +188,8 @@ fn support_key(
             // Closest point on the infinite line to the global origin.
             let c = sub(p, mul(d, dot(d, p)));
             Some(SupportKey::Line {
-                direction: [q(d[0], DIR_TOL), q(d[1], DIR_TOL), q(d[2], DIR_TOL)],
-                closest: [
-                    q(c[0], POS_TOL_MM),
-                    q(c[1], POS_TOL_MM),
-                    q(c[2], POS_TOL_MM),
-                ],
+                direction: quantized_vector(d, DIR_TOL)?,
+                closest: quantized_vector(c, POS_TOL_MM)?,
             })
         }
         "CYLINDRICAL_SURFACE" => {
@@ -213,13 +199,9 @@ fn support_key(
             let d = unit(z)?;
             let c = sub(origin, mul(d, dot(d, origin)));
             Some(SupportKey::Cylinder {
-                direction: [q(d[0], DIR_TOL), q(d[1], DIR_TOL), q(d[2], DIR_TOL)],
-                closest: [
-                    q(c[0], POS_TOL_MM),
-                    q(c[1], POS_TOL_MM),
-                    q(c[2], POS_TOL_MM),
-                ],
-                radius: q(radius, SCALAR_TOL_MM),
+                direction: quantized_vector(d, DIR_TOL)?,
+                closest: quantized_vector(c, POS_TOL_MM)?,
+                radius: rounded_f64_to_i64(radius / SCALAR_TOL_MM)?,
             })
         }
         _ => None,
@@ -317,18 +299,6 @@ fn line_geometry(
         .then_some((origin, direction, magnitude))
 }
 
-fn vertex_point(
-    id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<[f64; 3]> {
-    let record = simple_record(&entities[*index.get(&id)?])?;
-    if record.name != "VERTEX_POINT" {
-        return None;
-    }
-    cartesian_point(nth_ref(&record.parameter, 1)?, entities, index)
-}
-
 fn point_line_distance(point: [f64; 3], origin: [f64; 3], direction: [f64; 3]) -> f64 {
     let delta = sub(point, origin);
     let axial = dot(direction, delta);
@@ -350,13 +320,6 @@ fn axis3(
     Some((origin, z, x))
 }
 
-fn nth_ref(parameter: &Parameter, idx: usize) -> Option<u64> {
-    let Parameter::List(params) = parameter else {
-        return None;
-    };
-    entity_ref_value(params.get(idx)?)
-}
-
 fn nth_number(parameter: &Parameter, idx: usize) -> Option<f64> {
     let Parameter::List(params) = parameter else {
         return None;
@@ -364,11 +327,13 @@ fn nth_number(parameter: &Parameter, idx: usize) -> Option<f64> {
     number(params.get(idx)?)
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-fn q(v: f64, tol: f64) -> i64 { (v / tol).round() as i64 }
+fn quantized_vector(vector: [f64; 3], tolerance: f64) -> Option<[i64; 3]> {
+    Some([
+        rounded_f64_to_i64(vector[0] / tolerance)?,
+        rounded_f64_to_i64(vector[1] / tolerance)?,
+        rounded_f64_to_i64(vector[2] / tolerance)?,
+    ])
+}
 
 fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
     let n = dot(v, v).sqrt();
@@ -491,6 +456,41 @@ mod tests {
         let stats = intern_geometric_supports(&mut entities);
         assert_eq!(stats.lines_merged, 1);
         assert!(!build_index(&entities).contains_key(&8));
+    }
+
+    #[test]
+    fn preserves_support_with_non_geometry_reference_in_topological_record() {
+        let mut entities = two_collinear_lines(0.5, 0.01);
+        // EDGE_CURVE is an otherwise supported parent type, but its edge_start
+        // is not a geometry slot. The additional reference forbids aliasing.
+        entities.push(edge(19, 8, 12, 7));
+        let stats = intern_geometric_supports(&mut entities);
+        assert_eq!(stats.lines_merged, 0);
+        assert!(build_index(&entities).contains_key(&8));
+    }
+
+    #[test]
+    fn shared_descendants_survive_support_aliasing() {
+        let mut entities = two_collinear_lines(0.5, 0.01);
+        entities.push(vector(19, 4, 2.0));
+        let stats = intern_geometric_supports(&mut entities);
+        let index = build_index(&entities);
+        assert_eq!(stats.lines_merged, 1);
+        assert!(!index.contains_key(&8));
+        assert!(!index.contains_key(&6));
+        assert!(index.contains_key(&4));
+        assert!(index.contains_key(&19));
+    }
+
+    #[test]
+    fn support_keys_reject_nonfinite_and_out_of_range_coordinates() {
+        for value in [f64::NAN, f64::INFINITY, 1.0e30, -1.0e30] {
+            assert!(quantized_vector([0.0, value, 0.0], POS_TOL_MM).is_none());
+        }
+        let mut entities = two_collinear_lines(0.5, 0.01);
+        entities.extend([point(19, [0.0, 1.0e30, 0.0]), line(20, 19, 5)]);
+        let index = build_index(&entities);
+        assert!(support_key(20, &entities, &index).is_none());
     }
 
     #[test]
