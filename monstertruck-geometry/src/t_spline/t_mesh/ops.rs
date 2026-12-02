@@ -1,8 +1,3 @@
-#![expect(
-    clippy::similar_names,
-    reason = "paired S/T coordinates and U/V degree names mirror the T-spline algorithms"
-)]
-
 use super::basis::basis_function;
 use super::{
     Arc, BsplineSurface, ControlPoint, Debug, Error, KnotVector, Origin, Result, RwLock, Tmesh,
