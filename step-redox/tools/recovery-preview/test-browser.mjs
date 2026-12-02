@@ -30,6 +30,27 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     check($("viewportError").hidden, $("viewportError").textContent);
     await sleep(500);
     check($("viewportError").hidden, "Initial render: "+$("viewportError").textContent);
+    async function checkViewportSettings(doc, win, get) {
+      const button=get("graphicsSettings"), canvas=get("canvas"), wire=get("wire");
+      check(!button.disabled,"Settings unavailable after GPU initialization");
+      const send=code=>canvas.dispatchEvent(new win.KeyboardEvent("keydown",{code,key:code==="Escape"?"Escape":"w",bubbles:true,cancelable:true}));
+      const before=wire.getAttribute("aria-pressed");
+      button.click();
+      check(button.getAttribute("aria-pressed")==="true","Native settings did not open");
+      await sleep(500);
+      check(get("viewportError").hidden,"Settings overlay render failed: "+get("viewportError").textContent);
+      send("KeyW");
+      check(wire.getAttribute("aria-pressed")===before,"Modal leaked gameplay shortcut");
+      send("Escape");
+      check(button.getAttribute("aria-pressed")==="false","Escape did not close settings");
+      canvas.focus();
+      check(doc.activeElement===canvas,"Viewport keyboard focus missing");
+      send("KeyW");
+      check(wire.getAttribute("aria-pressed")!==before,"Viewport keybinding did not toggle wireframe");
+      send("KeyW");
+      check(wire.getAttribute("aria-pressed")===before,"Viewport keybinding did not restore wireframe");
+    }
+    await checkViewportSettings(d,w,$);
     $("deviation").click();
     await until(() => !$("sample").disabled, "Example manifest");
     check($("sample").options.length >= 5, "Missing curated examples");
@@ -211,6 +232,7 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     L("welcomeSample").click();
     await lodUntil(()=>L("activity").textContent.startsWith("Comparison finished"),"LOD demo comparison");
     check(L("viewportError").hidden,L("viewportError").textContent);
+    await checkViewportSettings(ld,lw,L);
     check(L("meshCount").textContent==="2"&&L("instanceCount").textContent==="3","LOD sharing lost");
     check(L("status0").dataset.state==="complete"&&L("status1").dataset.state==="complete"&&L("status2").dataset.state==="complete","LOD panel failed");
     L("instances").querySelector('[data-instance="1"]').click();
