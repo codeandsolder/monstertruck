@@ -120,27 +120,15 @@ fn plan_presentation_merges(entities: &[EntityInstance]) -> Vec<PresentationMerg
             continue;
         };
         let key = root.key_hash();
-        let matching = groups.get(&key).and_then(|candidates| {
-            candidates.find(|candidate| {
-                PresentationRoot::read(&entities[candidate])
-                    .is_some_and(|other| root.equivalent(&other))
-            })
-        });
-        if let Some(into) = matching {
+        if let Some(into) = IndexBucket::find_or_insert(&mut groups, key, index, |candidate| {
+            PresentationRoot::read(&entities[candidate])
+                .is_some_and(|other| root.equivalent(&other))
+        }) {
             merges.push(PresentationMerge {
                 into,
                 from: index,
                 kind: root.kind,
             });
-        } else {
-            match groups.entry(key) {
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(IndexBucket::one(index));
-                }
-                std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    entry.get_mut().push(index);
-                }
-            }
         }
     }
     merges
@@ -276,20 +264,12 @@ fn acyclic_aliases(entities: &[EntityInstance], internable: &[bool]) -> Option<H
         for &index in &level {
             let entity = &entities[index];
             let hash = entity_structural_hash(entity, &alias);
-            match seen.entry(hash) {
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(IndexBucket::one(index));
-                }
-                std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    if let Some(canonical) = entry
-                        .get()
-                        .find(|i| entities_equivalent(entity, &entities[i], &alias))
-                    {
-                        alias.insert(entity_id(entity), entity_id(&entities[canonical]));
-                    } else {
-                        entry.get_mut().push(index);
-                    }
-                }
+            if let Some(canonical) =
+                IndexBucket::find_or_insert(&mut seen, hash, index, |candidate| {
+                    entities_equivalent(entity, &entities[candidate], &alias)
+                })
+            {
+                alias.insert(entity_id(entity), entity_id(&entities[canonical]));
             }
             processed += 1;
             let mut link = heads[index];
@@ -365,22 +345,14 @@ fn cyclic_aliases(entities: &[EntityInstance], internable: &[bool]) -> HashMap<u
                 continue;
             }
             let hash = hashes[index].unwrap_or_else(|| entity_structural_hash(entity, &alias));
-            match seen.entry(hash) {
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(IndexBucket::one(index));
-                }
-                std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    if let Some(canonical_index) = entry.get().find(|candidate_index| {
-                        entities_equivalent(entity, &entities[candidate_index], &alias)
-                    }) {
-                        let canonical =
-                            resolve_alias(&alias, entity_id(&entities[canonical_index]));
-                        if canonical != id {
-                            pending.push((id, canonical));
-                        }
-                    } else {
-                        entry.get_mut().push(index);
-                    }
+            if let Some(canonical_index) =
+                IndexBucket::find_or_insert(&mut seen, hash, index, |candidate| {
+                    entities_equivalent(entity, &entities[candidate], &alias)
+                })
+            {
+                let canonical = resolve_alias(&alias, entity_id(&entities[canonical_index]));
+                if canonical != id {
+                    pending.push((id, canonical));
                 }
             }
         }

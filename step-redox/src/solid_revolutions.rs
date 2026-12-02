@@ -19,6 +19,9 @@ use profile_graph::{
     shell_faces_connected, unique_neighbor_face,
 };
 
+mod circular_meridian;
+use circular_meridian::CircularMeridianGroups;
+
 mod meridian;
 use meridian::{MeridianArc, MeridianCurve, MeridianLine, MeridianProfile};
 
@@ -1295,10 +1298,6 @@ fn detect_mixed_curved_revolution(
     detect_mixed_curved_revolution_with_synthetic(solid_id, face_ids, faces, context, &[])
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
 fn detect_mixed_curved_revolution_with_synthetic(
     solid_id: u64,
     face_ids: &[u64],
@@ -1336,8 +1335,7 @@ fn detect_mixed_curved_revolution_with_synthetic(
 
     let mut max_residual_mm = 0.0_f64;
     let mut segments = Vec::new();
-    let mut torus_faces = Vec::<(usize, brep::TorusSupport)>::new();
-    let mut sphere_faces = Vec::<(usize, brep::SphereSupport)>::new();
+    let mut circular_groups = CircularMeridianGroups::default();
     let segment_context = ProfileSegmentContext::without_angular_trims(
         context,
         axis_origin_mm,
@@ -1355,8 +1353,14 @@ fn detect_mixed_curved_revolution_with_synthetic(
                 max_residual_mm = max_residual_mm.max(residual);
                 push_unique_segment(&mut segments, segment);
             }
-            SurfaceSupport::Torus(torus) => torus_faces.push((face_index, torus)),
-            SurfaceSupport::Sphere(sphere) => sphere_faces.push((face_index, sphere)),
+            SurfaceSupport::Torus(_) | SurfaceSupport::Sphere(_) => {
+                circular_groups.insert(
+                    face_index,
+                    &face.surface,
+                    axis_origin_mm,
+                    axis_direction,
+                )?;
+            }
             _ => return None,
         }
     }
@@ -1364,73 +1368,9 @@ fn detect_mixed_curved_revolution_with_synthetic(
         return None;
     }
 
-    let mut torus_groups = Vec::<Vec<usize>>::new();
-    let mut torus_supports = Vec::<brep::TorusSupport>::new();
-    for (face_index, torus) in torus_faces {
-        if !torus.major_radius_mm.is_finite()
-            || !torus.minor_radius_mm.is_finite()
-            || torus.minor_radius_mm <= NUMERICAL_GEOMETRY_MM
-            || torus.major_radius_mm <= NUMERICAL_GEOMETRY_MM
-            || !parallel(torus.axis, axis_direction)
-            || point_to_unit_line_distance(torus.center_mm, axis_origin_mm, axis_direction)
-                > GEOM_TOL_MM
-        {
-            return None;
-        }
-        if let Some(group_index) = torus_supports
-            .iter()
-            .position(|existing| same_torus_support(*existing, torus, axis_direction))
-        {
-            torus_groups[group_index].push(face_index);
-        } else {
-            torus_supports.push(torus);
-            torus_groups.push(vec![face_index]);
-        }
-    }
-
-    let mut sphere_groups = Vec::<Vec<usize>>::new();
-    let mut sphere_supports = Vec::<brep::SphereSupport>::new();
-    for (face_index, sphere) in sphere_faces {
-        if !sphere.radius_mm.is_finite()
-            || sphere.radius_mm <= NUMERICAL_GEOMETRY_MM
-            || point_to_unit_line_distance(sphere.center_mm, axis_origin_mm, axis_direction)
-                > GEOM_TOL_MM
-        {
-            return None;
-        }
-        if let Some(group_index) = sphere_supports
-            .iter()
-            .position(|existing| same_sphere_support(*existing, sphere))
-        {
-            sphere_groups[group_index].push(face_index);
-        } else {
-            sphere_supports.push(sphere);
-            sphere_groups.push(vec![face_index]);
-        }
-    }
-
-    let mut arcs = Vec::with_capacity(torus_groups.len() + sphere_groups.len());
-    for (group, torus) in torus_groups.iter().zip(&torus_supports) {
-        let (arc, residual) = torus_profile_arc(
-            group,
-            *torus,
-            axis_origin_mm,
-            axis_direction,
-            faces,
-            context.edge_faces,
-        )?;
-        max_residual_mm = max_residual_mm.max(residual);
-        arcs.push(arc);
-    }
-    for (group, sphere) in sphere_groups.iter().zip(&sphere_supports) {
-        let (arc, residual) = sphere_profile_arc(
-            group,
-            *sphere,
-            axis_origin_mm,
-            axis_direction,
-            faces,
-            context.edge_faces,
-        )?;
+    let recovered_arcs = circular_groups.recover(context)?;
+    let mut arcs = Vec::with_capacity(recovered_arcs.len());
+    for (arc, residual) in recovered_arcs {
         max_residual_mm = max_residual_mm.max(residual);
         arcs.push(arc);
     }
@@ -1460,153 +1400,6 @@ fn detect_mixed_curved_revolution_with_synthetic(
         max_residual_mm,
         source_tolerance_mm: REVOLUTION_SOURCE_SUPPORT_TOL_MM,
     })
-}
-
-fn same_sphere_support(a: brep::SphereSupport, b: brep::SphereSupport) -> bool {
-    norm(sub(a.center_mm, b.center_mm)) <= GEOM_TOL_MM
-        && (a.radius_mm - b.radius_mm).abs() <= GEOM_TOL_MM
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
-fn sphere_profile_arc(
-    face_indices: &[usize],
-    sphere: brep::SphereSupport,
-    axis_origin_mm: [f64; 3],
-    axis_direction: [f64; 3],
-    faces: &[FaceInfo],
-    edge_faces: &HashMap<u64, Vec<usize>>,
-) -> Option<(MeridianCurve, f64)> {
-    if face_indices.is_empty()
-        || !sphere.radius_mm.is_finite()
-        || sphere.radius_mm <= NUMERICAL_GEOMETRY_MM
-        || point_to_unit_line_distance(sphere.center_mm, axis_origin_mm, axis_direction)
-            > GEOM_TOL_MM
-    {
-        return None;
-    }
-
-    let center_t = axial_coordinate(sphere.center_mm, axis_origin_mm, axis_direction);
-    let center_mm = [0.0, center_t];
-    let mut boundary_points = Vec::<[f64; 2]>::new();
-    let mut witness_points = Vec::<[f64; 2]>::new();
-    let mut source_edge_ids = Vec::<u64>::new();
-    let mut max_residual_mm =
-        point_to_unit_line_distance(sphere.center_mm, axis_origin_mm, axis_direction);
-
-    for &face_index in face_indices {
-        let face = faces.get(face_index)?;
-        let SurfaceSupport::Sphere(face_sphere) = face.surface else {
-            return None;
-        };
-        if !same_sphere_support(sphere, face_sphere) || face.loops.len() != 1 {
-            return None;
-        }
-        for edge in &face.loops[0].edges {
-            let CurveSupport::Circle(circle) = edge.support else {
-                return None;
-            };
-            source_edge_ids.push(edge.edge_id);
-            for point in [edge.start_mm, edge.end_mm] {
-                max_residual_mm = max_residual_mm
-                    .max(circle_point_residual(point, circle))
-                    .max(sphere_point_residual(point, sphere));
-            }
-            let neighbor = unique_neighbor_face(face_index, edge.edge_id, edge_faces)?;
-            match faces.get(neighbor)?.surface {
-                SurfaceSupport::Sphere(neighbor_sphere)
-                    if same_sphere_support(sphere, neighbor_sphere) =>
-                {
-                    max_residual_mm = max_residual_mm.max(sphere_meridian_circle_residual(
-                        circle,
-                        sphere,
-                        axis_origin_mm,
-                        axis_direction,
-                    )?);
-                    let midpoint = circle_trim_midpoint(edge, circle)?;
-                    max_residual_mm = max_residual_mm.max(sphere_point_residual(midpoint, sphere));
-                    push_unique_point(
-                        &mut witness_points,
-                        [
-                            point_to_unit_line_distance(midpoint, axis_origin_mm, axis_direction),
-                            axial_coordinate(midpoint, axis_origin_mm, axis_direction),
-                        ],
-                    );
-                }
-                _ => {
-                    let (point, residual) = sphere_parallel_boundary_point(
-                        circle,
-                        sphere,
-                        axis_origin_mm,
-                        axis_direction,
-                    )?;
-                    max_residual_mm = max_residual_mm.max(residual);
-                    push_unique_point(&mut boundary_points, point);
-                }
-            }
-        }
-    }
-
-    if boundary_points.is_empty()
-        || boundary_points.len() > 2
-        || witness_points.is_empty()
-        || max_residual_mm > GEOM_TOL_MM
-    {
-        return None;
-    }
-
-    let angle_tol = (GEOM_TOL_MM / sphere.radius_mm).max(1.0e-12);
-    let mut candidates = Vec::<(f64, f64)>::new();
-    let start = meridian::angle(boundary_points[0], center_mm, sphere.radius_mm, GEOM_TOL_MM)?;
-    if boundary_points.len() == 1 {
-        candidates.push((start, std::f64::consts::FRAC_PI_2));
-        candidates.push((start, -std::f64::consts::FRAC_PI_2));
-    } else {
-        let end = meridian::angle(boundary_points[1], center_mm, sphere.radius_mm, GEOM_TOL_MM)?;
-        let counterclockwise_delta = meridian::positive_angle_delta(start, end);
-        let clockwise_delta = std::f64::consts::TAU - counterclockwise_delta;
-        if counterclockwise_delta <= angle_tol || clockwise_delta <= angle_tol {
-            return None;
-        }
-        candidates.push((start, start + counterclockwise_delta));
-        candidates.push((start, start - clockwise_delta));
-    }
-
-    let valid = candidates
-        .into_iter()
-        .filter(|&(arc_start, arc_end)| {
-            let curve = MeridianCurve::Arc(MeridianArc {
-                source_edge_ids: Vec::new(),
-                center: center_mm,
-                radius: sphere.radius_mm,
-                start_angle: arc_start,
-                end_angle: arc_end,
-            });
-            curve.min_radius(GEOM_TOL_MM) >= -GEOM_TOL_MM
-                && witness_points.iter().all(|point| {
-                    meridian::angle(*point, center_mm, sphere.radius_mm, GEOM_TOL_MM).is_some_and(
-                        |angle| meridian::angle_on_arc(angle, arc_start, arc_end, angle_tol),
-                    )
-                })
-        })
-        .collect::<Vec<_>>();
-    let [(start_angle, end_angle)] = valid.as_slice() else {
-        return None;
-    };
-    source_edge_ids.sort_unstable();
-    source_edge_ids.dedup();
-    Some((
-        MeridianCurve::Arc(MeridianArc {
-            source_edge_ids,
-            center: center_mm,
-            radius: sphere.radius_mm,
-            start_angle: *start_angle,
-            end_angle: *end_angle,
-        }),
-        max_residual_mm,
-    ))
 }
 
 fn sphere_parallel_boundary_point(
@@ -1645,149 +1438,6 @@ fn sphere_meridian_circle_residual(
         .max((circle.radius_mm - sphere.radius_mm).abs())
         .max(plane_residual);
     (residual <= GEOM_TOL_MM).then_some(residual)
-}
-
-fn same_torus_support(a: brep::TorusSupport, b: brep::TorusSupport, axis: [f64; 3]) -> bool {
-    parallel(a.axis, axis)
-        && parallel(b.axis, axis)
-        && norm(sub(a.center_mm, b.center_mm)) <= GEOM_TOL_MM
-        && (a.major_radius_mm - b.major_radius_mm).abs() <= GEOM_TOL_MM
-        && (a.minor_radius_mm - b.minor_radius_mm).abs() <= GEOM_TOL_MM
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
-fn torus_profile_arc(
-    face_indices: &[usize],
-    torus: brep::TorusSupport,
-    axis_origin_mm: [f64; 3],
-    axis_direction: [f64; 3],
-    faces: &[FaceInfo],
-    edge_faces: &HashMap<u64, Vec<usize>>,
-) -> Option<(MeridianCurve, f64)> {
-    if face_indices.is_empty()
-        || torus.major_radius_mm <= NUMERICAL_GEOMETRY_MM
-        || torus.minor_radius_mm <= NUMERICAL_GEOMETRY_MM
-    {
-        return None;
-    }
-    let center_t = axial_coordinate(torus.center_mm, axis_origin_mm, axis_direction);
-    let center_mm = [torus.major_radius_mm, center_t];
-    let mut boundary_points = Vec::<[f64; 2]>::new();
-    let mut witness_points = Vec::<[f64; 2]>::new();
-    let mut source_edge_ids = Vec::<u64>::new();
-    let mut max_residual_mm =
-        point_to_unit_line_distance(torus.center_mm, axis_origin_mm, axis_direction);
-
-    for &face_index in face_indices {
-        let face = faces.get(face_index)?;
-        let SurfaceSupport::Torus(face_torus) = face.surface else {
-            return None;
-        };
-        if !same_torus_support(torus, face_torus, axis_direction) || face.loops.len() != 1 {
-            return None;
-        }
-        for edge in &face.loops[0].edges {
-            let CurveSupport::Circle(circle) = edge.support else {
-                return None;
-            };
-            source_edge_ids.push(edge.edge_id);
-            for point in [edge.start_mm, edge.end_mm] {
-                max_residual_mm = max_residual_mm
-                    .max(circle_point_residual(point, circle))
-                    .max(torus_point_residual(point, torus, axis_direction));
-            }
-            let neighbor = unique_neighbor_face(face_index, edge.edge_id, edge_faces)?;
-            match faces.get(neighbor)?.surface {
-                SurfaceSupport::Torus(neighbor_torus)
-                    if same_torus_support(torus, neighbor_torus, axis_direction) =>
-                {
-                    max_residual_mm = max_residual_mm.max(torus_meridian_circle_residual(
-                        circle,
-                        torus,
-                        axis_origin_mm,
-                        axis_direction,
-                    )?);
-                    let midpoint = circle_trim_midpoint(edge, circle)?;
-                    max_residual_mm =
-                        max_residual_mm.max(torus_point_residual(midpoint, torus, axis_direction));
-                    push_unique_point(
-                        &mut witness_points,
-                        [
-                            point_to_unit_line_distance(midpoint, axis_origin_mm, axis_direction),
-                            axial_coordinate(midpoint, axis_origin_mm, axis_direction),
-                        ],
-                    );
-                }
-                _ => {
-                    let (point, residual) = torus_parallel_boundary_point(
-                        circle,
-                        torus,
-                        axis_origin_mm,
-                        axis_direction,
-                    )?;
-                    max_residual_mm = max_residual_mm.max(residual);
-                    push_unique_point(&mut boundary_points, point);
-                }
-            }
-        }
-    }
-
-    let [start, end] = boundary_points.as_slice() else {
-        return None;
-    };
-    if witness_points.is_empty() || max_residual_mm > GEOM_TOL_MM {
-        return None;
-    }
-    let start_angle = meridian::angle(*start, center_mm, torus.minor_radius_mm, GEOM_TOL_MM)?;
-    let end_angle = meridian::angle(*end, center_mm, torus.minor_radius_mm, GEOM_TOL_MM)?;
-    let counterclockwise_delta = meridian::positive_angle_delta(start_angle, end_angle);
-    let clockwise_delta = std::f64::consts::TAU - counterclockwise_delta;
-    let angle_tol = (GEOM_TOL_MM / torus.minor_radius_mm).max(1.0e-12);
-    if counterclockwise_delta <= angle_tol || clockwise_delta <= angle_tol {
-        return None;
-    }
-    let candidates = [
-        (start_angle, start_angle + counterclockwise_delta),
-        (start_angle, start_angle - clockwise_delta),
-    ];
-    let valid = candidates
-        .into_iter()
-        .filter(|&(arc_start, arc_end)| {
-            let curve = MeridianCurve::Arc(MeridianArc {
-                source_edge_ids: Vec::new(),
-                center: center_mm,
-                radius: torus.minor_radius_mm,
-                start_angle: arc_start,
-                end_angle: arc_end,
-            });
-            curve.min_radius(GEOM_TOL_MM) >= -GEOM_TOL_MM
-                && witness_points.iter().all(|point| {
-                    meridian::angle(*point, center_mm, torus.minor_radius_mm, GEOM_TOL_MM)
-                        .is_some_and(|angle| {
-                            meridian::angle_on_arc(angle, arc_start, arc_end, angle_tol)
-                        })
-                })
-        })
-        .collect::<Vec<_>>();
-    let [(start_angle, end_angle)] = valid.as_slice() else {
-        return None;
-    };
-
-    source_edge_ids.sort_unstable();
-    source_edge_ids.dedup();
-    Some((
-        MeridianCurve::Arc(MeridianArc {
-            source_edge_ids,
-            center: center_mm,
-            radius: torus.minor_radius_mm,
-            start_angle: *start_angle,
-            end_angle: *end_angle,
-        }),
-        max_residual_mm,
-    ))
 }
 
 fn torus_parallel_boundary_point(

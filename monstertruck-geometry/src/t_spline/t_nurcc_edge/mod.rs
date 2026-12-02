@@ -234,7 +234,7 @@ impl<P> TnurccEdge<P> {
         incidence_key(self.vertex_incidence(), point)
     }
 
-    fn vertex_incidence(&self) -> Incidences<'_, TnurccVertexEnd, TnurccControlPoint<P>> {
+    const fn vertex_incidence(&self) -> Incidences<'_, TnurccVertexEnd, TnurccControlPoint<P>> {
         [
             (TnurccVertexEnd::Origin, Some(&self.origin)),
             (TnurccVertexEnd::Dest, Some(&self.dest)),
@@ -262,7 +262,7 @@ impl<P> TnurccEdge<P> {
         incidence_key(self.face_incidence(), face)
     }
 
-    fn face_ref(&self, side: TnurccFaceSide) -> Option<&Arc<RwLock<TnurccFace<P>>>> {
+    const fn face_ref(&self, side: TnurccFaceSide) -> Option<&Arc<RwLock<TnurccFace<P>>>> {
         match side {
             TnurccFaceSide::Left => self.face_left.as_ref(),
             TnurccFaceSide::Right => self.face_right.as_ref(),
