@@ -716,7 +716,7 @@ mod numerical_period_tests {
         for fixed_width in [0.25, 0.5, 1.0, 3.5] {
             for moving_width in [0.25, 0.5, 1.0, 3.5] {
                 for quarter in -31..=31 {
-                    let fixed = (0.0_f64, fixed_width);
+                    let fixed: (f64, f64) = (0.0, fixed_width);
                     let start = f64::from(quarter) / 4.0;
                     let moving = (start, start + moving_width);
                     let width =
