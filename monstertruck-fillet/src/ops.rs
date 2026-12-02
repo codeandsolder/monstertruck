@@ -5,8 +5,8 @@ use super::error::FilletError;
 use super::geometry::{RelaySampling, fillet_surface};
 use super::params::{FilletOptions, FilletProfile, RadiusSpec, RuntimeRadiusValidation};
 use super::topology::{
-    FaceBoundaryEdgeIndex, concat_fillet_surface, create_free_edge, create_new_side,
-    create_pcurve_edge, cut_face_by_bezier, cut_face_by_last_bezier, enumerate_adjacent_faces,
+    BoundaryLocation, concat_fillet_surface, create_free_edge, create_new_side, create_pcurve_edge,
+    cut_face_by_bezier, cut_face_by_last_bezier, enumerate_adjacent_faces,
     fillet_surfaces_along_wire, find_adjacent_edge, find_shared_face_with_front_edge,
     wire_edge_starts_and_spans,
 };
@@ -375,8 +375,8 @@ fn validate_closed_radius(start: f64, end: f64) -> Result<()> {
 fn build_wire_surfaces(
     shell: &Shell,
     wire: &Wire,
-    shared_face: FaceBoundaryEdgeIndex,
-    adjacent_faces: &[FaceBoundaryEdgeIndex],
+    shared_face: BoundaryLocation,
+    adjacent_faces: &[BoundaryLocation],
     options: &FilletOptions,
     radius_override: Option<&dyn Fn(usize, f64) -> f64>,
 ) -> Result<Vec<NurbsSurface<Vector4>>> {
@@ -485,256 +485,253 @@ fn create_fillet_pcurve_edge(
     Some(Edge::new_unchecked(front, back, pcurve.into()))
 }
 
-/// Open-wire fillet face construction (original logic).
-#[expect(
-    clippy::too_many_lines,
-    reason = "open-wire reconstruction must keep first/interior/last fillet faces and the shared-face boundary rewrite synchronized"
-)]
+/// Surface parameters for the transverse seam at each rail end.
+/// The first coordinate is the shared carrier's parameter, the second is
+/// the adjacent carrier's search hint.
+const INTERIOR_SEAMS: [(f64, f64); 2] = [(1.0, 1.0), (2.0, 2.0)];
+
+fn assemble_wire_fillet_face(
+    surface: NurbsSurface<Vector4>,
+    shared_rail: &Edge,
+    adjacent_rail: &Edge,
+    seams: [(f64, f64); 2],
+) -> Result<Face> {
+    let [(front_start, front_hint), (back_start, back_hint)] = seams;
+    let front = create_fillet_pcurve_edge(
+        &surface,
+        shared_rail.front(),
+        adjacent_rail.back(),
+        (0.0, front_start),
+        (1.0, front_hint),
+    )
+    .ok_or(FilletError::GeometryFailed {
+        context: "construct front fillet seam",
+    })?;
+    let back = create_fillet_pcurve_edge(
+        &surface,
+        shared_rail.back(),
+        adjacent_rail.front(),
+        (0.0, back_start),
+        (1.0, back_hint),
+    )
+    .ok_or(FilletError::GeometryFailed {
+        context: "construct back fillet seam",
+    })?;
+    let boundary = [
+        shared_rail.inverse(),
+        front,
+        adjacent_rail.inverse(),
+        back.inverse(),
+    ]
+    .into();
+    Ok(Face::new_unchecked(vec![boundary], surface))
+}
+
+/// The same three-surface interior construction applies to both an open
+/// chain's interior and a closed chain's extended-rail junction.
+fn create_interior_fillet_face(
+    shell: &mut Shell,
+    adjacent: BoundaryLocation,
+    surfaces: [&NurbsSurface<Vector4>; 3],
+) -> Result<Face> {
+    let surface = concat_fillet_surface(&surfaces).ok_or(FilletError::GeometryFailed {
+        context: "concat interior fillet surface",
+    })?;
+    let shared_rail = create_free_edge(surfaces[1].curve_v(0).into());
+    let adjacent_rail =
+        cut_face_by_last_bezier(shell, adjacent, &surface).ok_or(FilletError::GeometryFailed {
+            context: "cut adjacent interior fillet carrier",
+        })?;
+    assemble_wire_fillet_face(surface, &shared_rail, &adjacent_rail, INTERIOR_SEAMS)
+}
+
+#[derive(Clone, Copy)]
+enum OpenWireEnd {
+    First,
+    Last,
+}
+
+/// The endpoint rail uses one extended segment and its single neighboring
+/// segment, with the exposed end trimmed against the original carrier edge.
+fn create_open_end_fillet(
+    shell: &mut Shell,
+    selected: EdgeId,
+    shared: BoundaryLocation,
+    adjacent: BoundaryLocation,
+    surfaces: [&NurbsSurface<Vector4>; 2],
+    end: OpenWireEnd,
+) -> Result<Face> {
+    let (front, back) =
+        find_adjacent_edge(&shell[shared.face], selected).ok_or(FilletError::GeometryFailed {
+            context: "find adjacent carrier edge at wire end",
+        })?;
+    let (mut rail, neighbor, hint) = match end {
+        OpenWireEnd::First => (surfaces[0].curve_v(0), front, (0.0, 1.0)),
+        OpenWireEnd::Last => (surfaces[1].curve_v(0), back, (1.0, 2.0)),
+    };
+    let (parameter, _) = search_closest_parameter(&rail, &neighbor.oriented_curve(), hint, 100)
+        .ok_or(FilletError::GeometryFailed {
+            context: "trim exposed fillet rail",
+        })?;
+    let tail = rail.cut(parameter);
+    if matches!(end, OpenWireEnd::First) {
+        rail = tail;
+    }
+    let shared_rail = create_free_edge(rail.into());
+    let surface = concat_fillet_surface(&surfaces).ok_or(FilletError::GeometryFailed {
+        context: "concat wire-end fillet surface",
+    })?;
+    let adjacent_rail =
+        cut_face_by_last_bezier(shell, adjacent, &surface).ok_or(FilletError::GeometryFailed {
+            context: "cut adjacent wire-end fillet carrier",
+        })?;
+    let (start, finish) = shared_rail.curve().range_tuple();
+    let seams = match end {
+        OpenWireEnd::First => [(start, 0.0), (1.0, 1.0)],
+        OpenWireEnd::Last => [(1.0, 1.0), (finish + 1.0, 2.0)],
+    };
+    assemble_wire_fillet_face(surface, &shared_rail, &adjacent_rail, seams)
+}
+
+/// Replace the shared carrier's selected run and trim the two remaining
+/// boundary neighbors. A single neighbor can span both open ends.
+fn rebuild_open_carrier(
+    shell: &mut Shell,
+    wire: &Wire,
+    shared_face_index: BoundaryLocation,
+    fillet_faces: &Shell,
+) -> Result<()> {
+    let mut previous_vertex = None;
+    let mut new_wire = fillet_faces
+        .face_iter()
+        .map(|face| {
+            let edge = &face.boundaries()[0][0];
+            let v0 = Vertex::new(edge.front().point());
+            let v1 = previous_vertex
+                .as_ref()
+                .map_or_else(|| Vertex::new(edge.back().point()), Vertex::clone);
+            let new_edge = Edge::new_unchecked(&v0, &v1, edge.oriented_curve());
+            previous_vertex = Some(v0);
+            new_edge.inverse()
+        })
+        .collect::<Wire>();
+
+    let shared_face = &mut shell[shared_face_index.face];
+    let (front_edge, _) =
+        find_adjacent_edge(shared_face, wire[0].id()).ok_or(FilletError::GeometryFailed {
+            context: "find front edge on shared face",
+        })?;
+    let (_, back_edge) = find_adjacent_edge(shared_face, wire[wire.len() - 1].id()).ok_or(
+        FilletError::GeometryFailed {
+            context: "find back edge on shared face",
+        },
+    )?;
+
+    let mut boundaries = shared_face.boundaries();
+    let front_vertex = new_wire.front_vertex().ok_or(FilletError::GeometryFailed {
+        context: "front vertex of reconstructed wire",
+    })?;
+    let back_vertex = new_wire.back_vertex().ok_or(FilletError::GeometryFailed {
+        context: "back vertex of reconstructed wire",
+    })?;
+
+    if front_edge == back_edge {
+        let pre_new_edge = front_edge
+            .not_strictly_cut(front_vertex)
+            .ok_or(FilletError::GeometryFailed {
+                context: "cut front edge (same as back)",
+            })?
+            .0;
+        let new_edge = pre_new_edge
+            .not_strictly_cut(back_vertex)
+            .ok_or(FilletError::GeometryFailed {
+                context: "cut back edge (same as front)",
+            })?
+            .1;
+        new_wire.push_front(new_edge);
+    } else {
+        let new_front_edge = front_edge
+            .not_strictly_cut(front_vertex)
+            .ok_or(FilletError::GeometryFailed {
+                context: "cut front edge",
+            })?
+            .0;
+        let new_back_edge = back_edge
+            .not_strictly_cut(back_vertex)
+            .ok_or(FilletError::GeometryFailed {
+                context: "cut back edge",
+            })?
+            .1;
+        new_wire.push_front(new_front_edge);
+        new_wire.push_back(new_back_edge);
+
+        let boundary = &boundaries[shared_face_index.boundary];
+        let len =
+            boundary
+                .len()
+                .checked_sub(new_wire.len())
+                .ok_or(FilletError::GeometryFailed {
+                    context: "reconstructed wire exceeds carrier boundary",
+                })?;
+        let top_index = shared_face_index.edge + new_wire.len() - 1;
+        (0..len).for_each(|i| {
+            new_wire.push_back(boundary[(top_index + i) % boundary.len()].clone());
+        });
+    }
+    boundaries[shared_face_index.boundary] = new_wire;
+    *shared_face = Face::new_unchecked(boundaries, shared_face.oriented_surface());
+
+    Ok(())
+}
+
 fn fillet_along_wire_open(
     shell: &mut Shell,
     wire: &Wire,
-    shared_face_index: FaceBoundaryEdgeIndex,
-    adjacent_faces: &[FaceBoundaryEdgeIndex],
+    shared_face_index: BoundaryLocation,
+    adjacent_faces: &[BoundaryLocation],
     fillet_surfaces: &[NurbsSurface<Vector4>],
 ) -> Result<()> {
-    type CffTuple<'a> = (&'a [NurbsSurface<Vector4>], &'a FaceBoundaryEdgeIndex);
-    let create_fillet_face = |(surfaces, face_index): CffTuple<'_>| {
-        let fillet_surface = concat_fillet_surface(surfaces)?;
-        let edge0 = create_free_edge(surfaces[1].curve_v(0).into());
-
-        let edge1 = cut_face_by_last_bezier(shell, *face_index, &fillet_surface)?;
-
-        let edge2 = create_fillet_pcurve_edge(
-            &fillet_surface,
-            edge0.front(),
-            edge1.back(),
-            (0.0, 1.0),
-            (1.0, 1.0),
-        )?;
-
-        let edge3 = create_fillet_pcurve_edge(
-            &fillet_surface,
-            edge0.back(),
-            edge1.front(),
-            (0.0, 2.0),
-            (1.0, 2.0),
-        )?;
-
-        let boundary = [edge0.inverse(), edge2, edge1.inverse(), edge3.inverse()].into();
-        Some(Face::new_unchecked(vec![boundary], fillet_surface))
-    };
-
-    let mut fillet_faces = fillet_surfaces
-        .windows(3)
-        .zip(adjacent_faces.iter().skip(1))
-        .map(create_fillet_face)
-        .collect::<Option<Shell>>()
-        .ok_or(FilletError::GeometryFailed {
-            context: "create fillet faces",
-        })?;
-
-    let first_fillet = {
-        let fillet_surface =
-            concat_fillet_surface(&fillet_surfaces[0..=1]).ok_or(FilletError::GeometryFailed {
-                context: "concat first fillet surface",
-            })?;
-
-        let (front_edge, _) =
-            find_adjacent_edge(&shell[shared_face_index.face_index], wire[0].id()).ok_or(
-                FilletError::GeometryFailed {
-                    context: "find front edge for first fillet",
-                },
-            )?;
-
-        let edge0 = {
-            let mut bezier = fillet_surfaces[0].curve_v(0);
-            let curve = front_edge.oriented_curve();
-            let (t0, _) = search_closest_parameter(&bezier, &curve, (0.0, 1.0), 100).ok_or(
-                FilletError::GeometryFailed {
-                    context: "search closest parameter for first fillet edge0",
-                },
-            )?;
-            bezier = bezier.cut(t0);
-            let v0 = Vertex::new(bezier.front());
-            let v1 = Vertex::new(bezier.back());
-            Edge::new_unchecked(&v0, &v1, bezier.into())
-        };
-
-        let edge1 = cut_face_by_last_bezier(shell, adjacent_faces[0], &fillet_surface).ok_or(
-            FilletError::GeometryFailed {
-                context: "cut face by last bezier for first fillet",
-            },
-        )?;
-
-        let t0 = edge0.curve().range_tuple().0;
-        let edge2 = create_fillet_pcurve_edge(
-            &fillet_surface,
-            edge0.front(),
-            edge1.back(),
-            (0.0, t0),
-            (1.0, 0.0),
-        )
-        .ok_or(FilletError::GeometryFailed {
-            context: "search parameter for first fillet edge2",
-        })?;
-
-        let edge3 = create_fillet_pcurve_edge(
-            &fillet_surface,
-            edge0.back(),
-            edge1.front(),
-            (0.0, 1.0),
-            (1.0, 1.0),
-        )
-        .ok_or(FilletError::GeometryFailed {
-            context: "search parameter for first fillet edge3",
-        })?;
-
-        let wire = [edge0.inverse(), edge2, edge1.inverse(), edge3.inverse()].into();
-        Face::new_unchecked(vec![wire], fillet_surface)
-    };
-    fillet_faces.insert(0, first_fillet);
-
-    let last_fillet = {
-        let len = wire.len();
-
-        let (_, last_edge) =
-            find_adjacent_edge(&shell[shared_face_index.face_index], wire[len - 1].id()).ok_or(
-                FilletError::GeometryFailed {
-                    context: "find last edge for last fillet",
-                },
-            )?;
-
-        let edge0 = {
-            let mut bezier = fillet_surfaces[len - 1].curve_v(0);
-            let curve = last_edge.oriented_curve();
-            let (t0, _) = search_closest_parameter(&bezier, &curve, (1.0, 2.0), 100).ok_or(
-                FilletError::GeometryFailed {
-                    context: "search closest parameter for last fillet edge0",
-                },
-            )?;
-            let _ = bezier.cut(t0);
-            let v0 = Vertex::new(bezier.front());
-            let v1 = Vertex::new(bezier.back());
-            Edge::new_unchecked(&v0, &v1, bezier.into())
-        };
-
-        let fillet_surface = concat_fillet_surface(&fillet_surfaces[len - 2..len]).ok_or(
-            FilletError::GeometryFailed {
-                context: "concat last fillet surface",
-            },
-        )?;
-
-        let edge1 = cut_face_by_last_bezier(shell, adjacent_faces[len - 1], &fillet_surface)
-            .ok_or(FilletError::GeometryFailed {
-                context: "cut face by last bezier for last fillet",
-            })?;
-
-        let edge2 = create_fillet_pcurve_edge(
-            &fillet_surface,
-            edge0.front(),
-            edge1.back(),
-            (0.0, 1.0),
-            (1.0, 1.0),
-        )
-        .ok_or(FilletError::GeometryFailed {
-            context: "search parameter for last fillet edge2",
-        })?;
-
-        let t0 = edge0.curve().range_tuple().1;
-        let edge3 = create_fillet_pcurve_edge(
-            &fillet_surface,
-            edge0.back(),
-            edge1.front(),
-            (0.0, t0 + 1.0),
-            (1.0, 2.0),
-        )
-        .ok_or(FilletError::GeometryFailed {
-            context: "search parameter for last fillet edge3",
-        })?;
-
-        let wire = [edge0.inverse(), edge2, edge1.inverse(), edge3.inverse()].into();
-        Face::new_unchecked(vec![wire], fillet_surface)
-    };
-    fillet_faces.push(last_fillet);
-
+    let len = wire.len();
+    let mut fillet_faces = Shell::new();
+    for (index, adjacent) in adjacent_faces
+        .iter()
+        .copied()
+        .enumerate()
+        .take(len - 1)
+        .skip(1)
     {
-        let mut previous_vertex = None;
-        let mut new_wire = fillet_faces
-            .face_iter()
-            .map(|face| {
-                let edge = &face.boundaries()[0][0];
-                let v0 = Vertex::new(edge.front().point());
-                let v1 = previous_vertex
-                    .as_ref()
-                    .map_or_else(|| Vertex::new(edge.back().point()), Vertex::clone);
-                let new_edge = Edge::new_unchecked(&v0, &v1, edge.oriented_curve());
-                previous_vertex = Some(v0);
-                new_edge.inverse()
-            })
-            .collect::<Wire>();
-
-        let shared_face = &mut shell[shared_face_index.face_index];
-        let (front_edge, _) =
-            find_adjacent_edge(shared_face, wire[0].id()).ok_or(FilletError::GeometryFailed {
-                context: "find front edge on shared face",
-            })?;
-        let (_, back_edge) = find_adjacent_edge(shared_face, wire[wire.len() - 1].id()).ok_or(
-            FilletError::GeometryFailed {
-                context: "find back edge on shared face",
-            },
-        )?;
-
-        let mut boundaries = shared_face.boundaries();
-        let front_vertex = new_wire.front_vertex().ok_or(FilletError::GeometryFailed {
-            context: "front vertex of reconstructed wire",
-        })?;
-        let back_vertex = new_wire.back_vertex().ok_or(FilletError::GeometryFailed {
-            context: "back vertex of reconstructed wire",
-        })?;
-
-        if front_edge == back_edge {
-            let pre_new_edge = front_edge
-                .not_strictly_cut(front_vertex)
-                .ok_or(FilletError::GeometryFailed {
-                    context: "cut front edge (same as back)",
-                })?
-                .0;
-            let new_edge = pre_new_edge
-                .not_strictly_cut(back_vertex)
-                .ok_or(FilletError::GeometryFailed {
-                    context: "cut back edge (same as front)",
-                })?
-                .1;
-            new_wire.push_front(new_edge);
-        } else {
-            let new_front_edge = front_edge
-                .not_strictly_cut(front_vertex)
-                .ok_or(FilletError::GeometryFailed {
-                    context: "cut front edge",
-                })?
-                .0;
-            let new_back_edge = back_edge
-                .not_strictly_cut(back_vertex)
-                .ok_or(FilletError::GeometryFailed {
-                    context: "cut back edge",
-                })?
-                .1;
-            new_wire.push_front(new_front_edge);
-            new_wire.push_back(new_back_edge);
-
-            let boundary = &boundaries[shared_face_index.boundary_index];
-            let len = boundary.len() - new_wire.len();
-            let top_index = shared_face_index.edge_index + new_wire.len() - 1;
-            (0..len).for_each(|i| {
-                new_wire.push_back(boundary[(top_index + i) % boundary.len()].clone());
-            });
-        }
-        boundaries[shared_face_index.boundary_index] = new_wire;
-        *shared_face = Face::new_unchecked(boundaries, shared_face.oriented_surface());
+        fillet_faces.push(create_interior_fillet_face(
+            shell,
+            adjacent,
+            [
+                &fillet_surfaces[index - 1],
+                &fillet_surfaces[index],
+                &fillet_surfaces[index + 1],
+            ],
+        )?);
     }
-
+    // Preserve the topology-edit order: interior carriers first, then the
+    // exposed start and end carriers, then reconstruct the shared boundary.
+    let first = create_open_end_fillet(
+        shell,
+        wire[0].id(),
+        shared_face_index,
+        adjacent_faces[0],
+        [&fillet_surfaces[0], &fillet_surfaces[1]],
+        OpenWireEnd::First,
+    )?;
+    fillet_faces.insert(0, first);
+    let last = create_open_end_fillet(
+        shell,
+        wire[len - 1].id(),
+        shared_face_index,
+        adjacent_faces[len - 1],
+        [&fillet_surfaces[len - 2], &fillet_surfaces[len - 1]],
+        OpenWireEnd::Last,
+    )?;
+    fillet_faces.push(last);
+    rebuild_open_carrier(shell, wire, shared_face_index, &fillet_faces)?;
     shell.extend(fillet_faces);
-
     Ok(())
 }
 
@@ -745,14 +742,14 @@ fn fillet_along_wire_open(
 fn fillet_along_wire_closed(
     shell: &mut Shell,
     wire: &Wire,
-    shared_face_index: FaceBoundaryEdgeIndex,
-    adjacent_faces: &[FaceBoundaryEdgeIndex],
+    shared_face_index: BoundaryLocation,
+    adjacent_faces: &[BoundaryLocation],
     fillet_surfaces: &[NurbsSurface<Vector4>],
 ) -> Result<()> {
     if let Some(reconstructed) = closed_wire::reconstruct(
         shell,
         wire,
-        shared_face_index.face_index,
+        shared_face_index.face,
         adjacent_faces,
         fillet_surfaces,
     ) {
@@ -768,47 +765,15 @@ fn fillet_along_wire_closed(
     for i in 0..n {
         let prev = (i + n - 1) % n;
         let next = (i + 1) % n;
-        let surfaces = [
-            fillet_surfaces[prev].clone(),
-            fillet_surfaces[i].clone(),
-            fillet_surfaces[next].clone(),
-        ];
-        let fillet_surface =
-            concat_fillet_surface(&surfaces).ok_or(FilletError::GeometryFailed {
-                context: "concat closed fillet surface",
-            })?;
-        let edge0 = create_free_edge(surfaces[1].curve_v(0).into());
-
-        let edge1 = cut_face_by_last_bezier(shell, adjacent_faces[i], &fillet_surface).ok_or(
-            FilletError::GeometryFailed {
-                context: "cut face by last bezier for closed fillet",
-            },
-        )?;
-
-        let edge2 = create_fillet_pcurve_edge(
-            &fillet_surface,
-            edge0.front(),
-            edge1.back(),
-            (0.0, 1.0),
-            (1.0, 1.0),
-        )
-        .ok_or(FilletError::GeometryFailed {
-            context: "search parameter for closed fillet edge2",
-        })?;
-
-        let edge3 = create_fillet_pcurve_edge(
-            &fillet_surface,
-            edge0.back(),
-            edge1.front(),
-            (0.0, 2.0),
-            (1.0, 2.0),
-        )
-        .ok_or(FilletError::GeometryFailed {
-            context: "search parameter for closed fillet edge3",
-        })?;
-
-        let boundary = [edge0.inverse(), edge2, edge1.inverse(), edge3.inverse()].into();
-        fillet_faces.push(Face::new_unchecked(vec![boundary], fillet_surface));
+        fillet_faces.push(create_interior_fillet_face(
+            shell,
+            adjacent_faces[i],
+            [
+                &fillet_surfaces[prev],
+                &fillet_surfaces[i],
+                &fillet_surfaces[next],
+            ],
+        )?);
     }
 
     // Rebuild the shared face boundary: replace the entire boundary with
@@ -836,9 +801,9 @@ fn fillet_along_wire_closed(
 
         let new_wire: Wire = wire_edges.into();
 
-        let shared_face = &mut shell[shared_face_index.face_index];
+        let shared_face = &mut shell[shared_face_index.face];
         let mut boundaries = shared_face.boundaries();
-        boundaries[shared_face_index.boundary_index] = new_wire;
+        boundaries[shared_face_index.boundary] = new_wire;
         *shared_face = Face::new_unchecked(boundaries, shared_face.oriented_surface());
     }
 

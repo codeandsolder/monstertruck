@@ -49,6 +49,17 @@ fn build_edge_face_map(shell: &Shell) -> HashMap<EdgeId, FaceList> {
     map
 }
 
+/// A projection is admissible only when its evaluated point lies on the
+/// source curve within the kernel tolerance.
+fn project_curve_parameter(source: &Curve, point: Point3) -> Option<f64> {
+    let parameter = source.search_nearest_parameter(point, None, 100)?;
+    if !parameter.is_finite() {
+        return None;
+    }
+    let distance_squared = squared_distance(source.evaluate(parameter), point);
+    (distance_squared < KERNEL_EPSILON * KERNEL_EPSILON).then_some(parameter)
+}
+
 /// Project a surviving edge onto the original curve. The projected samples
 /// must follow one monotone interval; a loop, reversal, or deviation must not
 /// accidentally classify an unrelated edge as one of its descendants.
@@ -56,33 +67,21 @@ fn curve_interval_on_original(original: &Curve, candidate: &Curve) -> Option<(f6
     let (candidate_start, candidate_end) = candidate.range_tuple();
     let (original_start, original_end) = original.range_tuple();
     let interval_epsilon = (original_end - original_start).abs() * KERNEL_EPSILON;
-    let mut previous = None;
-    let mut projected = Vec::with_capacity(5);
-    for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
-        let t = (candidate_end - candidate_start).mul_add(fraction, candidate_start);
-        let point = candidate.evaluate(t);
-        let u = original.search_nearest_parameter(point, None, 100)?;
-        if !u.is_finite()
-            || squared_distance(original.evaluate(u), point) >= KERNEL_EPSILON * KERNEL_EPSILON
-        {
-            return None;
-        }
-        if let Some(previous) = previous {
-            projected.push(u - previous);
-        }
-        previous = Some(u);
+    let mut projected = [0.0; 5];
+    for (sample, fraction) in projected.iter_mut().zip([0.0, 0.25, 0.5, 0.75, 1.0]) {
+        let parameter = (candidate_end - candidate_start).mul_add(fraction, candidate_start);
+        *sample = project_curve_parameter(original, candidate.evaluate(parameter))?;
     }
-    let direction = projected.iter().sum::<f64>();
-    if direction.abs() <= interval_epsilon
-        || projected
-            .iter()
-            .any(|&step| step * direction < -interval_epsilon * direction.abs())
+    let steps = || projected.windows(2).map(|pair| pair[1] - pair[0]);
+    let direction = steps().sum::<f64>();
+    if !direction.is_finite()
+        || direction.abs() <= interval_epsilon
+        || steps().any(|step| step * direction < -interval_epsilon * direction.abs())
     {
         return None;
     }
-    let first =
-        original.search_nearest_parameter(candidate.evaluate(candidate_start), None, 100)?;
-    let last = previous?;
+    let first = projected[0];
+    let last = projected[4];
     Some((first.min(last), first.max(last)))
 }
 
@@ -402,7 +401,15 @@ fn original_edge_spans(
 struct ActiveEdgeRadius<'a> {
     original: &'a OriginalEdgeSpan,
     radius: &'a dyn Fn(f64) -> f64,
-    projection: Option<CurveProjection>,
+    domain: RadiusDomain,
+}
+
+/// Identical topology can be mapped exactly, including reversed traversal.
+/// Only a distinct surviving curve needs geometric projection.
+enum RadiusDomain {
+    Direct,
+    Reversed,
+    Projected(Box<CurveProjection>),
 }
 
 struct CurveProjection {
@@ -431,14 +438,7 @@ impl CurveProjection {
         let (source_start, source_end) = self.source_range;
         let parameter = (fragment_end - fragment_start).mul_add(t, fragment_start);
         let point = self.fragment.evaluate(parameter);
-        let source_parameter = self.source.search_nearest_parameter(point, None, 100)?;
-        let distance_squared = squared_distance(self.source.evaluate(source_parameter), point);
-        if !source_parameter.is_finite()
-            || !distance_squared.is_finite()
-            || distance_squared >= KERNEL_EPSILON * KERNEL_EPSILON
-        {
-            return None;
-        }
+        let source_parameter = project_curve_parameter(&self.source, point)?;
         let normalized = (source_parameter - source_start) / (source_end - source_start);
         normalized.is_finite().then_some(normalized)
     }
@@ -450,32 +450,35 @@ impl<'a> ActiveEdgeRadius<'a> {
         original: &'a OriginalEdgeSpan,
         radius: &'a dyn Fn(f64) -> f64,
     ) -> Result<Self> {
-        // Unchanged topology and orientation need no geometric projection.
-        let projection = if edge == &original.source_edge {
-            None
+        let domain = if edge == &original.source_edge {
+            RadiusDomain::Direct
+        } else if edge.is_same(&original.source_edge) {
+            RadiusDomain::Reversed
         } else {
-            Some(CurveProjection::new(
+            RadiusDomain::Projected(Box::new(CurveProjection::new(
                 original.source_edge.oriented_curve(),
                 edge.oriented_curve(),
-            )?)
+            )?))
         };
         Ok(Self {
             original,
             radius,
-            projection,
+            domain,
         })
     }
 
     fn evaluate(&self, t: f64) -> f64 {
-        let parameter = if let Some(projection) = &self.projection {
-            let Some(parameter) = projection.normalized_parameter(t) else {
-                // A failed projection is a hard radius error. Do not send NaN
-                // to a user callback that might inadvertently accept it.
-                return f64::NAN;
-            };
-            parameter
-        } else {
-            t
+        let parameter = match &self.domain {
+            RadiusDomain::Direct => t,
+            RadiusDomain::Reversed => 1.0 - t,
+            RadiusDomain::Projected(projection) => {
+                let Some(parameter) = projection.normalized_parameter(t) else {
+                    // A failed projection is a hard radius error. Do not send
+                    // NaN to a callback that might inadvertently accept it.
+                    return f64::NAN;
+                };
+                parameter
+            }
         };
         let global = self
             .original
@@ -1057,7 +1060,7 @@ mod rematch_tests {
     use monstertruck_topology::{Face, Vertex};
 
     fn line(start: Point3, end: Point3) -> Curve {
-        Curve::NurbsCurve(NurbsCurve::from(BsplineCurve::new_unchecked(
+        Curve::Nurbs(NurbsCurve::from(BsplineCurve::new_unchecked(
             KnotVector::bezier_knot(1),
             vec![start, end],
         )))
@@ -1306,7 +1309,7 @@ mod rematch_tests {
             start: 0.2,
             span: 0.3,
         };
-        let nonlinear = Curve::NurbsCurve(NurbsCurve::from(BsplineCurve::new_unchecked(
+        let nonlinear = Curve::Nurbs(NurbsCurve::from(BsplineCurve::new_unchecked(
             KnotVector::bezier_knot(2),
             vec![
                 Point3::new(0.25, 0.0, 0.0),
@@ -1343,7 +1346,7 @@ mod rematch_tests {
         };
         let original_first = make_edge(0, 1);
         let original_second = make_edge(1, 2);
-        let shortened = make_edge(3, 1);
+        let shortened = make_edge(1, 3);
         let reversed = original_second.inverse();
         let options = FilletOptions::variable(|t| t);
         let plan = SelectionPlan {
@@ -1383,21 +1386,24 @@ mod rematch_tests {
         };
         // Reorder and reverse a source edge in the active carrier traversal.
         let wire: Wire = [reversed, shortened].into_iter().collect();
+        assert!(wire.is_continuous());
         let mapped = plan.wire_radius_mapping(&wire, &resolved).unwrap().unwrap();
+        assert!(matches!(mapped[0].domain, RadiusDomain::Reversed));
+        assert!(matches!(mapped[1].domain, RadiusDomain::Projected(_)));
         for (index, t, expected) in [
             (0, 0.0, 1.0),
             (0, 0.5, 2.0 / 3.0),
             (0, 1.0, 1.0 / 3.0),
-            (1, 0.0, 1.0 / 6.0),
+            (1, 0.0, 1.0 / 3.0),
             (1, 0.5, 0.25),
-            (1, 1.0, 1.0 / 3.0),
+            (1, 1.0, 1.0 / 6.0),
         ] {
             assert!((mapped[index].evaluate(t) - expected).abs() < 1e-5);
         }
         let unchanged =
             ActiveEdgeRadius::new(&original_first, &plan.spans[&original_first.id()], &|t| t)
                 .unwrap();
-        assert!(unchanged.projection.is_none());
+        assert!(matches!(unchanged.domain, RadiusDomain::Direct));
         assert!((unchanged.evaluate(0.75) - 0.25).abs() < 1e-12);
     }
 
@@ -1420,7 +1426,7 @@ mod rematch_tests {
         let a = Point3::new(0.0, 0.0, 0.0);
         let b = Point3::new(1.0, 0.0, 0.0);
         let original = line(a, b);
-        let different = Curve::NurbsCurve(NurbsCurve::from(BsplineCurve::new_unchecked(
+        let different = Curve::Nurbs(NurbsCurve::from(BsplineCurve::new_unchecked(
             KnotVector::bezier_knot(3),
             vec![
                 a,

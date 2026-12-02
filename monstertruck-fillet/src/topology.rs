@@ -182,7 +182,7 @@ pub fn create_new_side(
         })
         .collect();
     let side_surface = Box::new(side.oriented_surface());
-    let Curve::ParameterCurve(fillet_curve) = fillet_edge.curve() else {
+    let Curve::Parameter(fillet_curve) = fillet_edge.curve() else {
         return None;
     };
     let fillet_surface = Box::new(fillet_curve.surface().clone());
@@ -196,30 +196,23 @@ pub fn create_new_side(
 }
 
 #[derive(Clone, Copy, Debug)]
-#[expect(
-    clippy::struct_field_names,
-    reason = "the face/boundary/edge index suffix distinguishes all three coordinates from the topology objects they index"
-)]
-pub struct FaceBoundaryEdgeIndex {
-    pub(super) face_index: usize,
-    pub(super) boundary_index: usize,
-    pub(super) edge_index: usize,
+pub struct BoundaryLocation {
+    pub(super) face: usize,
+    pub(super) boundary: usize,
+    pub(super) edge: usize,
 }
 
-impl From<(usize, usize, usize)> for FaceBoundaryEdgeIndex {
+impl From<(usize, usize, usize)> for BoundaryLocation {
     fn from((face_index, boundary_index, edge_index): (usize, usize, usize)) -> Self {
         Self {
-            face_index,
-            boundary_index,
-            edge_index,
+            face: face_index,
+            boundary: boundary_index,
+            edge: edge_index,
         }
     }
 }
 
-pub fn find_shared_face_with_front_edge(
-    shell: &Shell,
-    wire: &Wire,
-) -> Option<FaceBoundaryEdgeIndex> {
+pub fn find_shared_face_with_front_edge(shell: &Shell, wire: &Wire) -> Option<BoundaryLocation> {
     let mut selected = wire.edge_iter();
     let first = selected.next()?;
     let second = selected.next()?;
@@ -241,11 +234,11 @@ pub fn find_shared_face_with_front_edge(
 pub fn enumerate_adjacent_faces(
     shell: &Shell,
     wire: &Wire,
-    shared_face: FaceBoundaryEdgeIndex,
-) -> Option<Vec<FaceBoundaryEdgeIndex>> {
+    shared_face: BoundaryLocation,
+) -> Option<Vec<BoundaryLocation>> {
     let iter = wire.edge_iter().map(|edge0| {
         shell.iter().enumerate().find_map(|(face_idx, face)| {
-            if face_idx == shared_face.face_index {
+            if face_idx == shared_face.face {
                 return None;
             }
             let mut boundary_iter = face.boundary_iters().into_iter().enumerate();
@@ -293,8 +286,8 @@ pub fn wire_edge_starts_and_spans(wire: &Wire) -> Option<(Vec<f64>, Vec<f64>)> {
 pub fn fillet_surfaces_along_wire(
     shell: &Shell,
     wire: &Wire,
-    shared_face_index: FaceBoundaryEdgeIndex,
-    adjacent_faces: &[FaceBoundaryEdgeIndex],
+    shared_face_index: BoundaryLocation,
+    adjacent_faces: &[BoundaryLocation],
     radius: impl Fn(usize, f64) -> f64,
     fillet_division: usize,
     profile: &FilletProfile,
@@ -302,13 +295,13 @@ pub fn fillet_surfaces_along_wire(
     if !profile.uses_radius() || wire.is_empty() || adjacent_faces.len() != wire.len() {
         return None;
     }
-    let surface0 = &shell[shared_face_index.face_index].oriented_surface();
+    let surface0 = &shell[shared_face_index.face].oriented_surface();
     let closed = wire.is_closed();
     let last_index = wire.len() - 1;
     let wire_faces_iter = wire.edge_iter().zip(adjacent_faces).enumerate();
     let create_fillet_surface =
-        |(edge_index, (edge, face_index)): (usize, (&Edge, &FaceBoundaryEdgeIndex))| {
-            let surface1 = &shell[face_index.face_index].oriented_surface();
+        |(edge_index, (edge, face_index)): (usize, (&Edge, &BoundaryLocation))| {
+            let surface1 = &shell[face_index.face].oriented_surface();
             let curve = &edge.oriented_curve();
             let radius_on_edge = |edge_t| radius(edge_index, edge_t);
             let first_wire = !closed && edge_index == 0;
@@ -336,11 +329,17 @@ pub fn fillet_surfaces_along_wire(
     wire_faces_iter.map(create_fillet_surface).collect()
 }
 
-pub fn concat_fillet_surface(surfaces: &[NurbsSurface<Vector4>]) -> Option<NurbsSurface<Vector4>> {
-    if surfaces.is_empty() {
+pub fn concat_fillet_surface(surfaces: &[&NurbsSurface<Vector4>]) -> Option<NurbsSurface<Vector4>> {
+    let first = surfaces.first()?;
+    let len = first.control_points().len();
+    if len == 0
+        || surfaces.iter().any(|surface| {
+            surface.control_points().len() != len
+                || surface.knot_vector_u() != first.knot_vector_u()
+        })
+    {
         return None;
     }
-    let len = surfaces[0].control_points().len();
     let concat_beziers = |i: usize| -> Option<NurbsCurve<Vector4>> {
         let mut collector = CurveCollector::<NurbsCurve<Vector4>>::Singleton;
         for (n, surface) in surfaces.iter().enumerate() {
@@ -352,7 +351,7 @@ pub fn concat_fillet_surface(surfaces: &[NurbsSurface<Vector4>]) -> Option<Nurbs
     };
     let long_beziers = (0..len).map(concat_beziers).collect::<Option<Vec<_>>>()?;
 
-    let knot_vector_u = surfaces[0].knot_vector_u().clone();
+    let knot_vector_u = first.knot_vector_u().clone();
     let knot_vector_v = long_beziers[0].knot_vector().clone();
     let destruct_bezier = |bezier: NurbsCurve<Vector4>| BsplineCurve::from(bezier).destruct().1;
     let control_points = long_beziers.into_iter().map(destruct_bezier).collect();
@@ -370,15 +369,15 @@ pub fn create_free_edge(curve: Curve) -> Edge {
 
 pub fn cut_face_by_last_bezier(
     shell: &mut Shell,
-    face_index: FaceBoundaryEdgeIndex,
+    face_index: BoundaryLocation,
     fillet_surface: &NurbsSurface<Vector4>,
 ) -> Option<Edge> {
     let len = fillet_surface.control_points().len();
     let last_long_bezier = fillet_surface.curve_v(len - 1);
-    let face = &shell[face_index.face_index];
-    let filleted_edge = &face.boundaries()[face_index.boundary_index][face_index.edge_index];
+    let face = &shell[face_index.face];
+    let filleted_edge = &face.boundaries()[face_index.boundary][face_index.edge];
     let (trimmed_face, edge1) =
         cut_face_by_bezier(face, last_long_bezier.inverse(), filleted_edge.id())?;
-    shell[face_index.face_index] = trimmed_face;
+    shell[face_index.face] = trimmed_face;
     Some(edge1)
 }
