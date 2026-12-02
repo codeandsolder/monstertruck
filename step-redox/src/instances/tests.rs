@@ -161,8 +161,10 @@ fn z90_signature_ignores_quarter_turn_and_translation() {
         .iter()
         .map(|p| [10.0 - p[1], -4.0 + p[0], 2.0 + p[2]])
         .collect();
-    let (ka, _) = canonical_z90_points(&a, centroid(&a));
-    let (kb, _) = canonical_z90_points(&b, centroid(&b));
+    let (ka, _) =
+        canonical_z90_points(&a, centroid(&a).expect("valid centroid")).expect("valid shape key");
+    let (kb, _) =
+        canonical_z90_points(&b, centroid(&b).expect("valid centroid")).expect("valid shape key");
     assert_eq!(ka, kb);
 }
 
@@ -196,7 +198,10 @@ fn centroid_is_independent_of_input_order() {
     ];
     let mut b = a.clone();
     b.reverse();
-    assert_eq!(centroid(&a), centroid(&b));
+    assert_eq!(
+        centroid(&a).expect("valid centroid"),
+        centroid(&b).expect("valid centroid")
+    );
 }
 
 #[test]
@@ -368,8 +373,10 @@ END-ISO-10303-21;
 fn z90_signature_rejects_shape_change() {
     let a = vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
     let b = vec![[0.0, 0.0, 0.0], [2.1, 0.0, 0.0], [0.0, 1.0, 0.0]];
-    let (ka, _) = canonical_z90_points(&a, centroid(&a));
-    let (kb, _) = canonical_z90_points(&b, centroid(&b));
+    let (ka, _) =
+        canonical_z90_points(&a, centroid(&a).expect("valid centroid")).expect("valid shape key");
+    let (kb, _) =
+        canonical_z90_points(&b, centroid(&b).expect("valid centroid")).expect("valid shape key");
     assert_ne!(ka, kb);
 }
 
@@ -803,6 +810,32 @@ fn z90_instancing_emits_all_proven_repeated_occurrences() -> anyhow::Result<()> 
         1,
         "redundant original B-rep copies must be unreachable"
     );
+    Ok(())
+}
+
+#[test]
+fn z90_mapping_id_exhaustion_leaves_source_unchanged() -> anyhow::Result<()> {
+    let mut entities = repeated_native_solid_fixture()?;
+    entities.push(EntityInstance::Simple {
+        id: u64::MAX - 4,
+        record: Record {
+            name: "DIRECTION".to_string(),
+            parameter: Parameter::List(vec![
+                Parameter::String(String::new()),
+                Parameter::List(vec![
+                    Parameter::Real(0.0),
+                    Parameter::Real(0.0),
+                    Parameter::Real(1.0),
+                ]),
+            ]),
+        },
+    });
+    let plan = plan_z90_instances(&entities);
+    assert!(!plan.is_empty());
+    let original = entities.clone();
+    let stats = apply_z90_instances(&mut entities, plan);
+    assert_eq!(stats.groups, 0);
+    assert_eq!(entities, original);
     Ok(())
 }
 
