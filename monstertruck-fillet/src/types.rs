@@ -56,7 +56,15 @@ pub fn approximate_edge_length(edge: &Edge, sample_count: u32) -> Option<f64> {
     (1..=sample_count).try_fold(0.0, |length, index| {
         let parameter = t0 + (t1 - t0) * f64::from(index) / f64::from(sample_count);
         let point = curve.evaluate(parameter);
-        let distance = squared_distance(previous, point).sqrt();
+        let displacement = point - previous;
+        let squared = squared_distance(previous, point);
+        // Keep the usual fast path, but do not confuse intermediate square
+        // overflow or underflow with an unrepresentable physical length.
+        let distance = if squared.is_finite() && squared > 0.0 {
+            squared.sqrt()
+        } else {
+            displacement.x.hypot(displacement.y).hypot(displacement.z)
+        };
         previous = point;
         let length = length + distance;
         length.is_finite().then_some(length)
@@ -121,7 +129,14 @@ mod tests {
         assert_eq!(approximate_edge_length(&edge, 0), None);
         edge.invert();
         assert_eq!(approximate_edge_length(&edge, 1), Some(5.0));
-        let overflowing = linear_edge(Point3::origin(), Point3::new(1.0e200, 0.0, 0.0));
+        for length in [1.0e200, 1.0e-200] {
+            let extreme = linear_edge(Point3::origin(), Point3::new(length, 0.0, 0.0));
+            assert_eq!(approximate_edge_length(&extreme, 1), Some(length));
+        }
+        let overflowing = linear_edge(
+            Point3::new(-1.0e308, 0.0, 0.0),
+            Point3::new(1.0e308, 0.0, 0.0),
+        );
         assert_eq!(approximate_edge_length(&overflowing, 1), None);
     }
 }
