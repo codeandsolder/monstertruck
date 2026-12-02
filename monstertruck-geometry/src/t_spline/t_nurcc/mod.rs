@@ -4,6 +4,8 @@ use super::{
 };
 use crate::errors::Error;
 
+mod topology;
+
 /// One quadrilateral T-NURCC face specification: each corner index is paired
 /// with the directed knot-interval chain leading to the next corner.
 pub type TnurccFaceSpec = [(usize, Vec<(usize, f64)>); 4];
@@ -63,177 +65,10 @@ where P: Debug
     /// - `TnurccEdgeTripleFace` if any edge lies between three faces.
     ///
     /// - `TnurccIncompleteFaceEdge` if any edge is comprised of less than 2 points.
+    /// - An error for inconsistent winding, intervals, open boundaries, or nonmanifold vertices.
     ///
-    #[expect(
-        clippy::too_many_lines,
-        reason = "topology construction validates and wires each face in one transaction-like scope"
-    )]
     pub fn new(points: Vec<P>, faces: Vec<TnurccFaceSpec>) -> Result<Self> {
-        let mut control_points = Vec::with_capacity(points.len());
-
-        for (index, point) in points.into_iter().enumerate() {
-            control_points.push(Arc::new(RwLock::new(TnurccControlPoint::new(index, point))));
-        }
-
-        let mut tnurcc_faces = Vec::new();
-        let mut edges: Vec<Arc<RwLock<TnurccEdge<P>>>> = Vec::new();
-        for face in faces {
-            if face.iter().any(|(_, connections)| connections.is_empty()) {
-                return Err(Error::TnurccIncompleteFaceEdge);
-            }
-            if face.iter().any(|(origin, connections)| {
-                *origin >= control_points.len()
-                    || connections
-                        .iter()
-                        .any(|(index, _)| *index >= control_points.len())
-            }) {
-                return Err(Error::TnurccMalformedFace);
-            }
-
-            // Verify that the face has the same knot interval on opposing faces by summing interval for each side
-            let dimensions: Vec<f64> = face
-                .iter()
-                .map(|e| e.1.iter().fold(0.0, |s, p| s + p.1))
-                .collect();
-
-            // Subtract opposing side's knot intervals
-            if !(dimensions[0] - dimensions[2] + dimensions[1] - dimensions[3]).so_small() {
-                return Err(Error::TnurccNonRectangularFace);
-            }
-
-            // Produce a vector containing all the point indices in the face, in order, such that any two adjacent element
-            // in the vector should be connected, and a vector containing each connection's weight.
-            let (mut connections, knot_intervals) = face
-                .into_iter()
-                // Convert the format of the side into an array of all points in the side. Remember that sides must,
-                // in addition to specifying the initial point, specify the last point in agreement with the first
-                // point of the next anti-clockwise side. Thus, we can ignore the initial point, since it is contained
-                // in the previous edge's connections vector.
-                .flat_map(|e| e.1)
-                .collect::<(Vec<_>, Vec<_>)>();
-
-            // The last connection is between the first and last element, which is included in this by adding the
-            // first control point to the end of the vector so that a window will pick it up
-            connections.push(connections[0]);
-
-            // Collect all edges described by face (This is such a painfully O(N*M) algorithm I don't
-            // want to think about it but I'm currently at a loss for what else to do about it...)
-            let mut existing_edges: Vec<_> = {
-                let map_closure = |c: &[usize]| {
-                    edges
-                        .iter()
-                        .find(|e| {
-                            let (origin, dest) = {
-                                let edge = e.read();
-                                (Arc::clone(&edge.origin), Arc::clone(&edge.dest))
-                            };
-                            let origin_index = origin.read().index;
-                            let dest_index = dest.read().index;
-
-                            c.contains(&origin_index) && c.contains(&dest_index)
-                        })
-                        .map(Arc::clone)
-                };
-
-                connections.windows(2).map(map_closure).collect()
-            };
-
-            let face = Arc::new(RwLock::new(TnurccFace {
-                index: tnurcc_faces.len(),
-                edge: None,
-                corners: [const { None }; 4],
-            }));
-            for con_index in 0..existing_edges.len() {
-                if let Some(edge) = existing_edges[con_index].as_ref() {
-                    if edge.read().face_right.is_some() {
-                        return Err(Error::TnurccEdgeTripleFace);
-                    }
-
-                    edge.write().face_right = Some(Arc::clone(&face));
-                    if face.read().edge.is_none() {
-                        face.write().edge = Some(Arc::clone(edge));
-                    }
-
-                    // Connect the current edge to the previous edge in the loop
-                    if con_index > 0 {
-                        let con_res = TnurccEdge::connect(
-                            edge,
-                            existing_edges[con_index - 1]
-                                .as_ref()
-                                .ok_or(Error::TnurccMalformedFace)?,
-                        );
-                        // Map success types
-                        con_res?;
-                    }
-                } else {
-                    let from = connections[con_index];
-                    let to = connections[con_index + 1];
-                    let index = edges.len();
-                    let edge = TnurccEdge::new(
-                        index,
-                        knot_intervals[con_index],
-                        Arc::clone(&control_points[from]),
-                        Arc::clone(&control_points[to]),
-                    );
-
-                    edge.write().face_left = Some(Arc::clone(&face));
-                    if face.read().edge.is_none() {
-                        face.write().edge = Some(Arc::clone(&edge));
-                    }
-
-                    if con_index > 0 {
-                        let con_res = TnurccEdge::connect(
-                            &edge,
-                            existing_edges[con_index - 1]
-                                .as_ref()
-                                .ok_or(Error::TnurccMalformedFace)?,
-                        );
-                        // Map success types
-                        con_res?;
-                    }
-                    edges.push(Arc::clone(&edge));
-                    existing_edges[con_index].replace(Arc::clone(&edge));
-                }
-            }
-
-            let first_edge = existing_edges
-                .first()
-                .and_then(Option::as_ref)
-                .map(Arc::clone)
-                .ok_or(Error::TnurccMalformedFace)?;
-
-            let last_edge = existing_edges
-                .last()
-                .and_then(Option::as_ref)
-                .map(Arc::clone)
-                .ok_or(Error::TnurccMalformedFace)?;
-
-            // Connect the first and the last edge
-            let con_res = TnurccEdge::connect(&first_edge, &last_edge);
-            // Map success types
-            con_res?;
-
-            tnurcc_faces.push(face);
-        }
-        for e in &edges {
-            if e.read().face_left.is_none() || e.read().face_right.is_none() {
-                return Err(Error::TnurccMissingFace);
-            }
-        }
-
-        // Collect all extraordinary points (points with valence )
-        let extraordinary_control_points = control_points
-            .iter()
-            .filter(|p| p.read().valence != 4)
-            .map(Arc::clone)
-            .collect();
-
-        Ok(Self {
-            edges,
-            control_points,
-            extraordinary_control_points,
-            faces: tnurcc_faces,
-        })
+        topology::TopologyPlan::new(points.len(), faces).map(|plan| plan.materialize(points))
     }
 
     /// Creates a new `Tnurcc` from a quad mesh. All knot intervals are set to 1.0.

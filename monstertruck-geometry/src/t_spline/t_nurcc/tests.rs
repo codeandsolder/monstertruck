@@ -12,8 +12,7 @@ use crate::{
 
 /// Creates a T-NURCC cube with sides of lenth `1`, lower front left point at `(0, 0, 0)`,
 /// and all verticies in the first octant.
-fn make_cube() -> Result<Tnurcc<Point3>> {
-    use crate::prelude::Point3;
+fn cube_spec() -> (Vec<Point3>, Vec<TnurccFaceSpec>) {
     let points = vec![
         Point3::from((0.0, 0.0, 0.0)), // 0
         Point3::from((0.0, 0.0, 1.0)), // 1
@@ -70,6 +69,11 @@ fn make_cube() -> Result<Tnurcc<Point3>> {
         ],
     ];
 
+    (points, faces)
+}
+
+fn make_cube() -> Result<Tnurcc<Point3>> {
+    let (points, faces) = cube_spec();
     Tnurcc::new(points, faces)
 }
 
@@ -245,6 +249,145 @@ fn verify_tnurcc_faces(t: &Tnurcc<Point3>) {
             face_edge.read().index,
         );
     }
+}
+
+#[test]
+fn indexed_constructor_preserves_nonuniform_segment_weights() -> Result<()> {
+    let (mut points, mut faces) = cube_spec();
+    // Distinct knot lengths in all three coordinate directions distinguish
+    // the authored interval from the next interval in a boundary.
+    for face in &mut faces {
+        for (origin, chain) in face {
+            let mut from = points[*origin];
+            for (to, interval) in chain {
+                let dest = points[*to];
+                let delta = dest - from;
+                *interval = delta
+                    .x
+                    .abs()
+                    .mul_add(2.0, delta.y.abs().mul_add(3.0, 5.0 * delta.z.abs()));
+                from = dest;
+            }
+        }
+    }
+    // Segment a shared edge on both incident faces. The two pieces have
+    // different intervals and form one complete side of each rectangle.
+    let inserted = points.len();
+    points.push(Point3::new(0.25, 0.0, 0.0));
+    faces[0][0].1 = vec![(inserted, 0.5), (3, 1.5)];
+    faces[5][3].1 = vec![(inserted, 1.5), (0, 0.5)];
+    let mesh = Tnurcc::new(points, faces)?;
+    assert_eq!(mesh.edges.len(), 13);
+    assert_eq!(mesh.control_points[inserted].read().valence, 2);
+    for edge in &mesh.edges {
+        let edge = edge.read();
+        let delta = edge.dest.read().point - edge.origin.read().point;
+        let expected = delta
+            .x
+            .abs()
+            .mul_add(2.0, delta.y.abs().mul_add(3.0, 5.0 * delta.z.abs()));
+        assert_near!(edge.knot_interval, expected);
+    }
+    verify_tnurcc_control_points(&mesh);
+    verify_tnurcc_faces(&mesh);
+    Ok(())
+}
+
+#[test]
+fn indexed_constructor_rejects_malformed_face_and_shared_edge_evidence() {
+    let (points, faces) = cube_spec();
+    let mut invalid = faces.clone();
+    // Opposing side errors cancel in the old four-term comparison.
+    invalid[0][0].1[0].1 = 2.0;
+    invalid[0][3].1[0].1 = 2.0;
+    assert!(matches!(
+        Tnurcc::new(points.clone(), invalid),
+        Err(Error::TnurccNonRectangularFace)
+    ));
+
+    let mut invalid = faces.clone();
+    invalid[0][0].1[0].0 = 2;
+    assert!(matches!(
+        Tnurcc::new(points.clone(), invalid),
+        Err(Error::TnurccMalformedFace)
+    ));
+    for interval in [-1.0, f64::NAN, f64::INFINITY] {
+        let mut invalid = faces.clone();
+        invalid[0][0].1[0].1 = interval;
+        assert!(matches!(
+            Tnurcc::new(points.clone(), invalid),
+            Err(Error::TnurccMalformedFace)
+        ));
+    }
+    let mut invalid = faces.clone();
+    invalid[0][0].1[0].1 = 2.0;
+    invalid[0][2].1[0].1 = 2.0;
+    assert!(matches!(
+        Tnurcc::new(points.clone(), invalid),
+        Err(Error::TnurccMalformedFace)
+    ));
+
+    let mut invalid = faces.clone();
+    invalid[1] = invalid[0].clone();
+    assert!(matches!(
+        Tnurcc::new(points.clone(), invalid),
+        Err(Error::TnurccMalformedFace)
+    ));
+
+    let mut invalid = faces;
+    invalid.push(invalid[0].clone());
+    assert!(matches!(
+        Tnurcc::new(points, invalid),
+        Err(Error::TnurccEdgeTripleFace)
+    ));
+}
+
+#[test]
+fn indexed_constructor_rejects_disconnected_vertex_fans() {
+    let (mut points, mut faces) = cube_spec();
+    let (second_points, second_faces) = cube_spec();
+    // Both cubes have closed manifold edges but share just vertex zero.
+    let offset = points.len() - 1;
+    points.extend(second_points.into_iter().skip(1));
+    faces.extend(second_faces.into_iter().map(|face| {
+        face.map(|(origin, chain)| {
+            let remap = |index| if index == 0 { 0 } else { index + offset };
+            (
+                remap(origin),
+                chain
+                    .into_iter()
+                    .map(|(index, interval)| (remap(index), interval))
+                    .collect(),
+            )
+        })
+    }));
+    assert!(matches!(
+        Tnurcc::new(points, faces),
+        Err(Error::TnurccMalformedFace)
+    ));
+}
+
+#[test]
+fn failed_topology_preflight_does_not_leak_control_points() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[derive(Debug)]
+    struct DropProbe(Arc<AtomicUsize>);
+    impl Drop for DropProbe {
+        fn drop(&mut self) { self.0.fetch_add(1, Ordering::Relaxed); }
+    }
+    let (points, mut faces) = cube_spec();
+    let count = points.len();
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let probes = points
+        .into_iter()
+        .map(|_| DropProbe(Arc::clone(&dropped)))
+        .collect();
+    faces.pop();
+    assert!(matches!(
+        Tnurcc::new(probes, faces),
+        Err(Error::TnurccMissingFace)
+    ));
+    assert_eq!(dropped.load(Ordering::Relaxed), count);
 }
 
 #[test]
