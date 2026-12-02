@@ -89,16 +89,12 @@ pub fn measure_circular_meridian(
     }
     let samples = source_meridian_samples(evidence, support_ids, origin, axis)?;
     let projection = cluster_meridian(&samples, resolution);
-    let clusters = &projection.clusters;
-    let reference = clusters.first()?.center;
-    let local = clusters
-        .iter()
-        .map(|cluster| {
-            (
-                cluster.center.0 - reference.0,
-                cluster.center.1 - reference.1,
-            )
-        })
+    let mut centers = projection
+        .ranges()
+        .map(|range| projection.center(&samples, range));
+    let reference = centers.next()?;
+    let local = std::iter::once((0.0, 0.0))
+        .chain(centers.map(|center| (center.0 - reference.0, center.1 - reference.1)))
         .collect::<Vec<_>>();
     let ([axial, radial], profile_radius) = fit_circle_2d(&local)?;
     let (observed_meridian_span, linear_profile_residual_lower_bound) =
@@ -121,7 +117,7 @@ pub fn measure_circular_meridian(
         profile_radius,
         observed_meridian_span,
         linear_profile_residual_lower_bound,
-        resolved_meridian_samples: clusters.len(),
+        resolved_meridian_samples: projection.len(),
         source_vertices: samples.len(),
         max_vertex_residual: maximum,
         rms_vertex_residual: (sum_squares / crate::usize_to_f64(samples.len())).sqrt(),
@@ -171,62 +167,158 @@ fn meridian_extent(samples: &[(f64, f64)], local: &[(f64, f64)]) -> (f64, f64) {
     )
 }
 
-/// Seed-anchored projected clusters, retaining exact sample provenance.
-pub(super) struct MeridianCluster {
-    pub center: (f64, f64),
-    pub members: Range<usize>,
-}
-
+/// Seed-anchored projected clusters retaining exact sample provenance.
+/// Membership is independent of centroid fitting. Discovery commonly
+/// rejects axes with many singleton stations; store just the ordered
+/// vertex indices and cluster end offsets until centers are requested.
 pub(super) struct MeridianClusters {
     pub order: Vec<usize>,
-    pub clusters: Vec<MeridianCluster>,
+    ends: Vec<usize>,
 }
 
-pub(super) fn cluster_meridian(samples: &[(f64, f64)], resolution: f64) -> MeridianClusters {
-    let mut order = (0..samples.len()).collect::<Vec<_>>();
-    // The radial sort below canonicalizes every axial group, including
-    // axial ties. Sorting by radius or ID here would repeat that work.
-    order.sort_unstable_by(|&a, &b| samples[a].0.total_cmp(&samples[b].0));
-    let mut result = Vec::new();
-    let mut axial_begin = 0;
-    while axial_begin < order.len() {
-        let anchor = samples[order[axial_begin]].0;
-        let axial_end = axial_begin
-            + order[axial_begin..]
+impl MeridianClusters {
+    pub(super) const fn len(&self) -> usize { self.ends.len() }
+
+    pub(super) fn ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ { ranges(&self.ends) }
+
+    pub(super) fn range(&self, id: usize) -> Range<usize> {
+        let start = if id == 0 { 0 } else { self.ends[id - 1] };
+        start..self.ends[id]
+    }
+
+    pub(super) fn center(&self, samples: &[(f64, f64)], range: Range<usize>) -> (f64, f64) {
+        meridian_center(samples, &self.order[range])
+    }
+}
+
+fn meridian_center(samples: &[(f64, f64)], members: &[usize]) -> (f64, f64) {
+    let reference = samples[members[0]];
+    if members.len() == 1 {
+        // Preserve the original centroid arithmetic's canonical zero.
+        return (reference.0 + 0.0, reference.1 + 0.0);
+    }
+    let (axial, radial) = members.iter().fold((0.0, 0.0), |(za, ra), &id| {
+        (
+            za + samples[id].0 - reference.0,
+            ra + samples[id].1 - reference.1,
+        )
+    });
+    let count = crate::usize_to_f64(members.len());
+    (reference.0 + axial / count, reference.1 + radial / count)
+}
+
+// A hint retains only the axial grouping. Axes in the same approximate
+// direction bucket may have different placements, scales and floating-point
+// projections. Verify the actual projected extrema of every group before
+// reusing it. The radial ordering and membership are always recomputed.
+pub(in crate::mesh_recovery) struct AxialGrouping {
+    order: Vec<usize>,
+    ends: Vec<usize>,
+}
+
+fn ranges(ends: &[usize]) -> impl Iterator<Item = Range<usize>> + '_ {
+    std::iter::once(0)
+        .chain(ends.iter().copied())
+        .zip(ends.iter().copied())
+        .map(|(start, end)| start..end)
+}
+
+impl AxialGrouping {
+    fn new(samples: &[(f64, f64)], resolution: f64) -> Self {
+        let mut order = (0..samples.len()).collect::<Vec<_>>();
+        order.sort_unstable_by(|&a, &b| samples[a].0.total_cmp(&samples[b].0));
+        let mut ends = Vec::new();
+        let mut begin = 0;
+        while begin < order.len() {
+            let anchor = samples[order[begin]].0;
+            begin += order[begin..]
                 .iter()
                 .take_while(|&&id| samples[id].0 - anchor <= resolution)
                 .count();
-        let group = &mut order[axial_begin..axial_end];
+            ends.push(begin);
+        }
+        Self { order, ends }
+    }
+
+    fn matches(&self, samples: &[(f64, f64)], resolution: f64) -> bool {
+        if self.order.len() != samples.len() {
+            return false;
+        }
+        let mut previous = None;
+        for range in ranges(&self.ends) {
+            let (low, high) = self.order[range].iter().fold(
+                (f64::INFINITY, f64::NEG_INFINITY),
+                |(low, high), &id| {
+                    let z = samples[id].0;
+                    (low.min(z), high.max(z))
+                },
+            );
+            // An exact seed-anchored group is uniquely characterized by
+            // this span and separation from the previous group's minimum.
+            // No approximate direction or coordinate comparison is used.
+            if (high - low)
+                .partial_cmp(&resolution)
+                .is_none_or(std::cmp::Ordering::is_gt)
+                || previous.is_some_and(|anchor| low - anchor <= resolution)
+            {
+                return false;
+            }
+            previous = Some(low);
+        }
+        true
+    }
+}
+
+pub(super) fn cluster_meridian(samples: &[(f64, f64)], resolution: f64) -> MeridianClusters {
+    let groups = AxialGrouping::new(samples, resolution);
+    radial_clusters(samples, resolution, groups.order, &groups.ends)
+}
+
+pub(super) fn cluster_meridian_with_hint(
+    samples: &[(f64, f64)],
+    resolution: f64,
+    hint: &mut Option<AxialGrouping>,
+) -> MeridianClusters {
+    if hint
+        .as_ref()
+        .is_none_or(|groups| !groups.matches(samples, resolution))
+    {
+        *hint = Some(AxialGrouping::new(samples, resolution));
+    }
+    // A group is independent of radial positions. The copied order is
+    // canonicalized by radius and source ID in each group.
+    match hint {
+        Some(groups) => radial_clusters(samples, resolution, groups.order.clone(), &groups.ends),
+        None => cluster_meridian(samples, resolution),
+    }
+}
+
+fn radial_clusters(
+    samples: &[(f64, f64)],
+    resolution: f64,
+    mut order: Vec<usize>,
+    axial_ends: &[usize],
+) -> MeridianClusters {
+    let mut ends = Vec::new();
+    for range in ranges(axial_ends) {
+        let axial_begin = range.start;
+        let group = &mut order[range];
+        if group.len() == 1 {
+            ends.push(axial_begin + 1);
+            continue;
+        }
         group.sort_unstable_by(|&a, &b| samples[a].1.total_cmp(&samples[b].1).then(a.cmp(&b)));
         let mut radial_begin = 0;
         while radial_begin < group.len() {
             let anchor = samples[group[radial_begin]].1;
-            let radial_end = radial_begin
-                + group[radial_begin..]
-                    .iter()
-                    .take_while(|&&id| samples[id].1 - anchor <= resolution)
-                    .count();
-            let members = &group[radial_begin..radial_end];
-            let reference = samples[members[0]];
-            let (axial, radial) = members.iter().fold((0.0, 0.0), |(za, ra), &id| {
-                (
-                    za + samples[id].0 - reference.0,
-                    ra + samples[id].1 - reference.1,
-                )
-            });
-            let count = crate::usize_to_f64(members.len());
-            result.push(MeridianCluster {
-                center: (reference.0 + axial / count, reference.1 + radial / count),
-                members: axial_begin + radial_begin..axial_begin + radial_end,
-            });
-            radial_begin = radial_end;
+            radial_begin += group[radial_begin..]
+                .iter()
+                .take_while(|&&id| samples[id].1 - anchor <= resolution)
+                .count();
+            ends.push(axial_begin + radial_begin);
         }
-        axial_begin = axial_end;
     }
-    MeridianClusters {
-        order,
-        clusters: result,
-    }
+    MeridianClusters { order, ends }
 }
 
 #[derive(Default)]
@@ -292,6 +384,7 @@ pub(super) fn circular_profile_normal(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh_recovery::MeshCarrierEvidence;
     use crate::mesh_recovery::{
         EvidenceOptions, MeridianGraphOptions, MeridianStationGraph, RegionBoundaryIndex,
         analyze_mesh_evidence,
@@ -368,6 +461,165 @@ mod tests {
                 .ok_or("graph")?,
         )
     }
+    fn discovery_graph(
+        evidence: &MeshEvidence,
+        origin: Point3,
+        axis: Vector3,
+        options: super::super::MeridianGraphOptions,
+    ) -> Option<(usize, Option<super::super::MeridianStationGraph<'_>>)> {
+        let index = super::super::StationSourceIndex::new(evidence)?;
+        super::super::MeridianStationGraph::for_discovery(
+            evidence, origin, axis, options, &index, None,
+        )
+    }
+
+    #[test]
+    fn packed_transition_membership_matches_original_support_incidence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::collections::{BTreeMap, BTreeSet};
+        let evidence = analyze_mesh_evidence(&mesh(5)?, EvidenceOptions::default())?;
+        let options = graph_options();
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        for axis in [
+            Vector3::unit_z(),
+            Vector3::unit_x(),
+            Vector3::new(1.0, 2.0, 3.0).normalize(),
+        ] {
+            let graph =
+                MeridianStationGraph::new(&evidence, origin, axis, options).ok_or("graph")?;
+            // Compare each lazy station against eager projection and
+            // centroid measurement, including unsampled singleton/two-point
+            // clusters. Source member order and floating-point results must
+            // not change as a consequence of discovery storage policy.
+            let samples = evidence
+                .positions
+                .iter()
+                .map(|&point| {
+                    let delta = point - origin;
+                    (delta.dot(axis), delta.cross(axis).magnitude())
+                })
+                .collect::<Vec<_>>();
+            let eager = cluster_meridian(&samples, options.station_resolution);
+            assert_eq!(eager.len(), graph.stations().len());
+            let mut by_vertex = BTreeMap::new();
+            for (id, (range, station)) in eager.ranges().zip(graph.stations()).enumerate() {
+                let (axial, radius) = eager.center(&samples, range.clone());
+                assert_eq!(station.axial.to_bits(), axial.to_bits());
+                assert_eq!(station.radius.to_bits(), radius.to_bits());
+                let members = graph.station_vertices(id).ok_or("station")?;
+                assert_eq!(members, &eager.order[range]);
+                for &vertex in members {
+                    assert!(by_vertex.insert(vertex, id).is_none());
+                }
+            }
+            assert!(graph.station(eager.len()).is_none());
+            assert_eq!(by_vertex.len(), evidence.positions.len());
+            let mut expected = BTreeMap::<[usize; 2], Vec<usize>>::new();
+            for (id, support) in evidence.planar_supports.iter().enumerate() {
+                let stations = support
+                    .source_vertices()
+                    .iter()
+                    .map(|vertex| by_vertex[vertex])
+                    .collect::<BTreeSet<_>>();
+                let stations = stations.into_iter().collect::<Vec<_>>();
+                if let [a, b] = stations.as_slice() {
+                    expected.entry([*a, *b]).or_default().push(id);
+                }
+            }
+            assert_eq!(graph.transitions().len(), expected.len());
+            for (id, (transition, (pair, members))) in
+                graph.transitions().iter().zip(expected).enumerate()
+            {
+                assert_eq!(transition.stations, pair);
+                assert_eq!(graph.transition_supports(id), Some(members.as_slice()));
+                let sampled = pair.iter().all(|&id| {
+                    graph.station_vertices(id).is_some_and(|v| v.len() >= 3)
+                        && graph
+                            .station(id)
+                            .is_some_and(|s| s.transverse_span > options.station_resolution)
+                });
+                let normal = evidence.planar_supports[members[0]].normal;
+                assert_eq!(transition.sampled, sampled);
+                assert_eq!(
+                    transition.repeated,
+                    sampled
+                        && members.iter().any(|&id| normal
+                            .cross(evidence.planar_supports[id].normal)
+                            .magnitude()
+                            > options.normal_tolerance_radians.sin())
+                );
+            }
+            assert!(
+                graph
+                    .transition_supports(graph.transitions().len())
+                    .is_none()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn discovery_incidence_omits_only_unsampled_intervals() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut source = mesh(5)?;
+        source.merge(PolygonMesh::new(
+            StandardAttributes {
+                positions: vec![
+                    Point3::new(20.0, 0.0, 10.0),
+                    Point3::new(0.0, 20.0, 10.0),
+                    Point3::new(21.0, 0.0, 11.0),
+                ],
+                ..Default::default()
+            },
+            Faces::from_iter([[0, 1, 2]]),
+        )?);
+        let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default())?;
+        let boundary = RegionBoundaryIndex::new(&evidence)?;
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        let axis = Vector3::unit_z();
+        let options = graph_options();
+        let full =
+            MeridianStationGraph::new(&evidence, origin, axis, options).ok_or("full graph")?;
+        let (count, fast) =
+            discovery_graph(&evidence, origin, axis, options).ok_or("discovery graph")?;
+        let fast = fast.ok_or("sampled graph")?;
+        assert_eq!(count, full.stations().len());
+        assert_eq!(
+            format!("{:?}", full.stations().collect::<Vec<_>>()),
+            format!("{:?}", fast.stations().collect::<Vec<_>>())
+        );
+        let mut sampled = 0;
+        for (index, transition) in full.transitions().iter().enumerate() {
+            if transition.sampled {
+                let actual = &fast.transitions()[sampled];
+                assert_eq!(actual.stations, transition.stations);
+                assert_eq!(actual.repeated, transition.repeated);
+                assert_eq!(
+                    fast.transition_supports(sampled),
+                    full.transition_supports(index)
+                );
+                sampled += 1;
+            }
+        }
+        assert!(sampled < full.transitions().len());
+        assert_eq!(fast.transitions().len(), sampled);
+        let full_circular = full.discover_circular(&boundary);
+        assert!(!full_circular.candidates.is_empty());
+        assert_eq!(
+            format!("{full_circular:?}"),
+            format!("{:?}", fast.discover_circular(&boundary))
+        );
+        assert_eq!(
+            format!("{:?}", full.discover_linear(&boundary)),
+            format!("{:?}", fast.discover_linear(&boundary))
+        );
+        assert_eq!(
+            full.mixed_support_refinement_facets(),
+            fast.mixed_support_refinement_facets()
+        );
+        Ok(())
+    }
+
     #[test]
     fn cluster_ranges_preserve_seed_anchored_membership_and_order() {
         let samples = [
@@ -382,15 +634,115 @@ mod tests {
         ];
         let projection = cluster_meridian(&samples, 1.0);
         let members = projection
-            .clusters
-            .iter()
-            .map(|c| &projection.order[c.members.clone()])
+            .ranges()
+            .map(|range| &projection.order[range])
             .collect::<Vec<_>>();
         // Neither axial nor radial clustering chains through later samples.
         assert_eq!(members, [&[1, 4, 5, 2][..], &[0], &[3, 6], &[7]]);
-        assert!((projection.clusters[0].center.0 - 0.325).abs() < 1.0e-15);
-        assert!((projection.clusters[0].center.1 - 1.05).abs() < 1.0e-15);
-        assert!(cluster_meridian(&[], 1.0).clusters.is_empty());
+        let first = projection.center(&samples, 0..4);
+        assert!((first.0 - 0.325).abs() < 1.0e-15);
+        assert!((first.1 - 1.05).abs() < 1.0e-15);
+        assert_eq!(cluster_meridian(&[], 1.0).len(), 0);
+    }
+
+    #[test]
+    fn axial_hint_is_exact_across_reordered_samples_and_changed_resolution() {
+        let original = [
+            (0.0, 2.0),
+            (0.5, 1.0),
+            (0.8, 1.2),
+            (1.2, 0.0),
+            (2.3, 1.0),
+            (-0.0, 1.0),
+        ];
+        let mut hint = None;
+        for (samples, resolution, can_reuse) in [
+            (original, 1.0, false),
+            (
+                [
+                    (0.7, 3.0),
+                    (0.0, 2.0),
+                    (0.2, 1.1),
+                    (1.2, 0.0),
+                    (2.3, 4.0),
+                    (-0.0, 1.0),
+                ],
+                1.0,
+                true,
+            ),
+            (
+                [
+                    (0.7, 3.0),
+                    (0.0, 2.0),
+                    (1.1, 1.1),
+                    (1.2, 0.0),
+                    (2.3, 4.0),
+                    (-0.0, 1.0),
+                ],
+                1.0,
+                false,
+            ),
+            (original, 0.25, false),
+        ] {
+            assert_eq!(
+                hint.as_ref()
+                    .is_some_and(|g: &AxialGrouping| g.matches(&samples, resolution)),
+                can_reuse
+            );
+            let fresh = cluster_meridian(&samples, resolution);
+            let reused = cluster_meridian_with_hint(&samples, resolution, &mut hint);
+            assert_eq!(fresh.order, reused.order);
+            assert_eq!(fresh.ends, reused.ends);
+            for range in fresh.ranges() {
+                assert_eq!(
+                    fresh.center(&samples, range.clone()).0.to_bits(),
+                    reused.center(&samples, range.clone()).0.to_bits()
+                );
+                assert_eq!(
+                    fresh.center(&samples, range.clone()).1.to_bits(),
+                    reused.center(&samples, range).1.to_bits()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn disconnected_sampled_stations_do_not_form_a_source_interval()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut positions = Vec::new();
+        for z in [0.0, 1.0, 2.0] {
+            for (x, y) in [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {
+                positions.push(Point3::new(x, y, z));
+            }
+        }
+        let source = PolygonMesh::new(
+            StandardAttributes {
+                positions,
+                ..Default::default()
+            },
+            Faces::from_iter([[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]]),
+        )?;
+        let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default())?;
+        let options = graph_options();
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        let axis = Vector3::unit_z();
+        let full =
+            MeridianStationGraph::new(&evidence, origin, axis, options).ok_or("full graph")?;
+        assert_eq!(full.stations().len(), 3);
+        assert!(
+            full.stations()
+                .all(|station| station.transverse_span > options.station_resolution)
+        );
+        assert!(full.transitions().is_empty());
+        let boundary = RegionBoundaryIndex::new(&evidence)?;
+        assert!(full.mixed_support_refinement_facets().is_empty());
+        assert!(full.discover_linear(&boundary).is_empty());
+        assert_eq!(full.discover_circular(&boundary).seed_count, 0);
+        let (count, screened) =
+            discovery_graph(&evidence, origin, axis, options).ok_or("screen")?;
+        assert_eq!(count, full.stations().len());
+        assert!(screened.is_none());
+        Ok(())
     }
 
     #[test]
@@ -403,14 +755,24 @@ mod tests {
         let full = MeridianStationGraph::new(&evidence, origin, axis, graph_options())
             .ok_or("full graph")?;
         let (count, fast) =
-            MeridianStationGraph::for_discovery(&evidence, origin, axis, graph_options())
-                .ok_or("discovery graph")?;
+            discovery_graph(&evidence, origin, axis, graph_options()).ok_or("discovery graph")?;
         assert_eq!(count, full.stations().len());
+        let mut ids = (0..count)
+            .map(|id| full.station_vertices(id).ok_or("station vertices"))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        assert_eq!(ids, (0..evidence.positions.len()).collect::<Vec<_>>());
+        assert!(full.station_vertices(count).is_none());
+
         assert!(fast.is_none());
-        assert!(full.mixed_support_refinements().is_empty());
+        assert!(full.mixed_support_refinement_facets().is_empty());
         assert!(full.discover_linear(&boundary).is_empty());
         assert_eq!(full.discover_circular(&boundary).seed_count, 0);
-        let (count, fast) = MeridianStationGraph::for_discovery(
+        let (count, fast) = discovery_graph(
             &evidence,
             Point3::new(0.0, 0.0, 0.0),
             Vector3::unit_z(),
@@ -634,9 +996,21 @@ mod tests {
             graph_options(),
         )
         .ok_or("graph")?;
-        let split = graph.mixed_support_refinements();
+        let split = graph.mixed_support_refinement_facets();
         assert!(!split.is_empty());
-        let refined = baseline.refine_planar_supports(&split)?;
+        let (_, fast) = discovery_graph(
+            &baseline,
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::unit_z(),
+            graph_options(),
+        )
+        .ok_or("discovery graph")?;
+        assert_eq!(
+            fast.ok_or("sampled graph")?
+                .mixed_support_refinement_facets(),
+            split
+        );
+        let refined = baseline.refine_source_facets(&split)?;
         assert_eq!(refined.positions, baseline.positions);
         assert_eq!(
             refined.source_polygon_vertex_indices,

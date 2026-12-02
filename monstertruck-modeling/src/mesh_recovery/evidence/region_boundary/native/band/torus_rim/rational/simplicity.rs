@@ -1,5 +1,5 @@
 //! Periodic simple-cycle proof on actual rational chart enclosures.
-use super::{Frame, Piece, interval::Interval};
+use super::{Frame, Interval, Piece};
 use std::f64::consts::TAU;
 
 #[derive(Clone, Copy)]
@@ -20,12 +20,7 @@ fn tangent_separates(a: &Piece, b: &Piece, shift: f64, junction: Junction, frame
         Junction::EndStart => (a, b, shift),
         Junction::StartEnd => (b, a, -shift),
     };
-    if left.end[0]
-        .sub(right.start[0].add(Interval::point(offset)))
-        .magnitude()
-        > frame.resolution
-        || left.end[1].sub(right.start[1]).magnitude() > frame.height_resolution
-    {
+    if !frame.junction(left.end, right.start, offset) {
         return false;
     }
     let normalized = |p: &Piece| {
@@ -37,9 +32,13 @@ fn tangent_separates(a: &Piece, b: &Piece, shift: f64, junction: Junction, frame
         return false;
     };
     let d = [a[0] + b[0], a[1] + b[1]];
-    [left, right]
-        .iter()
-        .all(|p| p.rates[0].scale(d[0]).add(p.rates[1].scale(d[1])).lo > 0.0)
+    [left, right].iter().all(|p| {
+        p.rates[0]
+            .scale(d[0])
+            .add_outward(p.rates[1].scale(d[1]))
+            .lo
+            > 0.0
+    })
 }
 
 fn disjoint(
@@ -131,7 +130,7 @@ fn sweep_images(pieces: &[Piece]) -> Vec<Image> {
                 piece,
                 shift,
                 base: image == 0.0,
-                interval: p.bounds[0].add(Interval::point(shift)),
+                interval: p.bounds[0].add_outward(Interval::point(shift)),
             });
         }
     }
@@ -200,7 +199,15 @@ pub(super) fn cycle(frame: Frame, pieces: &[Piece], winding: bool) -> Result<(),
     // The caller has already certified a continuous winding-one lift.
     // Strict monotonicity in its periodic coordinate alone proves a
     // simple cycle, without requiring quadratic pair comparisons.
-    if winding && pieces.iter().all(|p| p.rates[0].lo > 0.0) {
+    if winding
+        && pieces.iter().all(|p| {
+            p.rates[0].lo > 0.0
+                && (0..2).all(|i| {
+                    p.start[i].width() <= frame.tolerance(i)
+                        && p.end[i].width() <= frame.tolerance(i)
+                })
+        })
+    {
         return Ok(());
     }
     sweep(frame, sweep_images(pieces), |i, j, shift| {

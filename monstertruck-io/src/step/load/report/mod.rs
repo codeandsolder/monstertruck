@@ -65,7 +65,7 @@ pub enum LossCategory {
     /// A representation the part -> solid hop should have opened -- the `rep_2`
     /// of a non-transforming `SHAPE_REPRESENTATION_RELATIONSHIP`. Losing one
     /// means the hop could not even LOOK for that part's solids. See
-    /// [`Table::solids_via_shape_relationship`](crate::step::load::Table::solids_via_shape_relationship).
+    /// [`RepresentationGraph::solids`](crate::step::load::convert::RepresentationGraph::solids).
     Representation,
     /// An item listed by a representation the hop DID open. `kept` counts the
     /// ones that are solids; anything else is reported lost with
@@ -290,7 +290,7 @@ impl CategoryCount {
 ///
 /// Named for shells because shells are what it was built for (spec 011 T7), but
 /// it is the load route's ONE loss vocabulary: the part -> solid hop
-/// ([`Table::solids_via_shape_relationship`](crate::step::load::Table::solids_via_shape_relationship))
+/// ([`RepresentationGraph::solids`](crate::step::load::convert::RepresentationGraph::solids))
 /// reports through the same type, using
 /// [`LossCategory::Representation`]/[`LossCategory::Solid`]. A second, parallel
 /// report type would have made "did I get everything?" two questions again.

@@ -3,20 +3,20 @@ use super::{
     BandContext, BandPlan, NativeChartObstacle, NativeTrimError, RegionTrimLoops, SurfaceCarrier,
     torus_rim,
 };
-use crate::Edge;
+use crate::{Edge, KERNEL_EPSILON};
 use std::f64::consts::{PI, TAU};
 
 type Bounds = [[f64; 2]; 2];
 
-fn disjoint(a: Bounds, b: Bounds, tol: f64) -> bool {
-    if a[1][1] + tol < b[1][0] || b[1][1] + tol < a[1][0] {
+fn disjoint(a: Bounds, b: Bounds, [angle_tol, height_tol]: [f64; 2]) -> bool {
+    if a[1][1] + height_tol < b[1][0] || b[1][1] + height_tol < a[1][0] {
         return true;
     }
     let midpoint = |r: [f64; 2]| r[0].midpoint(r[1]);
     let shift = ((midpoint(a[0]) - midpoint(b[0])) / TAU).round() * TAU;
     [-TAU, 0.0, TAU].into_iter().all(|image| {
         let offset = shift + image;
-        a[0][1] + tol < b[0][0] + offset || b[0][1] + offset + tol < a[0][0]
+        a[0][1] + angle_tol < b[0][0] + offset || b[0][1] + offset + angle_tol < a[0][0]
     })
 }
 
@@ -68,20 +68,57 @@ fn cuts(holes: &[(usize, Bounds)], tol: f64) -> Option<[f64; 2]> {
 fn angular_distance([a, b]: [f64; 2]) -> f64 { ((a - b + PI).rem_euclid(TAU) - PI).abs() }
 
 impl BandContext<'_> {
+    // Two isoparametric rings bound a regular chart only when its
+    // complete radial interval excludes the rotational axis.
+    fn regular_holed_band(&self, axis: usize, lower: f64, span: f64) -> bool {
+        let tol = self.options.intersection_tolerance;
+        match self.carrier {
+            SurfaceCarrier::LinearRevolution {
+                radius_at_origin,
+                slope,
+                ..
+            } => {
+                axis == 0
+                    && [lower, lower + span]
+                        .into_iter()
+                        .all(|z| slope.mul_add(z, radius_at_origin) > tol)
+            }
+            SurfaceCarrier::CircularRevolution {
+                radial_center,
+                profile_radius,
+                ..
+            } if radial_center <= KERNEL_EPSILON => {
+                // A regular spherical latitude band never reaches a pole.
+                axis == 0
+                    && profile_radius > tol
+                    && lower > -PI * 0.5
+                    && lower + span < PI * 0.5
+                    && [lower, lower + span]
+                        .into_iter()
+                        .all(|v| profile_radius.mul_add(v.cos(), radial_center) > tol)
+            }
+            SurfaceCarrier::CircularRevolution {
+                radial_center,
+                profile_radius,
+                ..
+            } => torus_rim::regular_radial_band(
+                radial_center,
+                profile_radius,
+                axis,
+                lower,
+                span,
+                tol,
+            ),
+            SurfaceCarrier::Plane { .. } => false,
+        }
+    }
+
     pub(super) fn holed_band(
         &self,
         boundary: &RegionTrimLoops,
         trims: &mut [Result<Vec<Edge>, NativeTrimError>],
         obstacles: &mut Vec<NativeChartObstacle>,
     ) -> Option<BandPlan> {
-        let SurfaceCarrier::CircularRevolution {
-            radial_center,
-            profile_radius,
-            ..
-        } = self.carrier
-        else {
-            return None;
-        };
         let rings = boundary
             .loops
             .iter()
@@ -95,16 +132,12 @@ impl BandContext<'_> {
         let (first_lower, lower, span) = self.ring_domain(rings)?;
         let axis = a.axis;
         let tol = self.options.angular_resolution;
-        if !torus_rim::regular_radial_band(
-            radial_center,
-            profile_radius,
-            axis,
-            lower,
-            span,
-            self.options.intersection_tolerance,
-        ) || !self.covers_band(1 - axis, lower, span)
+        let height_tol = self.coordinate_tolerance(1 - axis);
+        if !self.regular_holed_band(axis, lower, span)
+            || !self.covers_band(1 - axis, lower, span)
             || !self.source_chart_positive()
         {
+            obstacles.push(NativeChartObstacle::Coverage);
             return None;
         }
         let mut holes: Vec<(usize, Bounds)> = Vec::new();
@@ -131,8 +164,9 @@ impl BandContext<'_> {
             // of nesting; otherwise no hole admission is asserted.
             if holes
                 .iter()
-                .any(|(_, other)| !disjoint(bounds, *other, tol))
+                .any(|(_, other)| !disjoint(bounds, *other, [tol, height_tol]))
             {
+                obstacles.push(NativeChartObstacle::Invalid);
                 return None;
             }
             holes.push((i, bounds));
@@ -152,13 +186,18 @@ impl BandContext<'_> {
             let index = usize::from(phase > sweep);
             assigned[index].push(i);
         }
-        let mut plan = self.parallel_band(
-            [&boundary.loops[*first], &boundary.loops[*second]],
-            rings,
-            angles,
-            if first_lower { span } else { -span },
-            trims,
-        )?;
+        let mut plan = self
+            .parallel_band(
+                [&boundary.loops[*first], &boundary.loops[*second]],
+                rings,
+                angles,
+                if first_lower { span } else { -span },
+                trims,
+            )
+            .or_else(|| {
+                obstacles.push(NativeChartObstacle::SeamConstruction);
+                None
+            })?;
         plan.ring_wires = [*first, *second];
         plan.holes = assigned;
         Some(plan)
@@ -186,7 +225,7 @@ mod tests {
         assert!(!disjoint(
             [[-0.1, 0.3], [0.1, 0.2]],
             [[TAU - 0.2, TAU + 0.1], [0.15, 0.25]],
-            tolerance
+            [tolerance; 2]
         ));
     }
 }

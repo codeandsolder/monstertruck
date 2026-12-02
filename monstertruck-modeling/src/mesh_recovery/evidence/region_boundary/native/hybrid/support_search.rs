@@ -9,7 +9,10 @@ use super::{
     NativeTrimError, NativeTrimGraph, RefinedHybridRecovery, SurfaceRegionPartition,
     refinement::ReleaseContext,
 };
-use crate::mesh_recovery::{RecoveredAnalyticMesh, SharedTrimGeometry, SharedTrimGraph};
+use crate::mesh_recovery::{
+    NativeFaceObstacle, RecoveredAnalyticMesh, RegionBoundaryIndex, SharedTrimGeometry,
+    SharedTrimGraph,
+};
 use monstertruck_topology::shell::ShellCondition;
 use std::{
     cmp::Reverse,
@@ -172,6 +175,15 @@ impl CoverSearch {
                 selected,
                 seeds: mandatory,
             };
+            let required = search
+                .lower_bound(root.cost, &root.selected)
+                .ok_or(HybridRecoveryError::InvalidInput)?;
+            if required > search.max_polygons {
+                return Err(HybridRecoveryError::SupportLimit {
+                    required,
+                    limit: search.max_polygons,
+                });
+            }
             if search.choices.iter().any(|choice| {
                 choice
                     .iter()
@@ -367,11 +379,11 @@ impl CoverSearch {
     // face or releasing the supports on the opposite side of one of its
     // curved shared trims. Preserve the alternatives across transactions:
     // rejection of the lowest-cost candidate must not discard the frontier.
-    fn witnessed_cover(
+    fn queue_witnessed_cover(
         &mut self,
         candidate: &CoverCandidate,
         choices: &[Vec<Vec<usize>>],
-    ) -> Option<CoverCandidate> {
+    ) -> Option<()> {
         let choices = choices
             .iter()
             .map(|alternatives| {
@@ -400,9 +412,20 @@ impl CoverSearch {
             frontier: BTreeSet::new(),
         };
         self.expand_crossing(candidate, &mut search);
-        if !search.frontier.is_empty() {
-            self.crossing_searches.push(search);
+        if search.frontier.is_empty() {
+            return None;
         }
+        self.crossing_searches.push(search);
+        Some(())
+    }
+
+    #[cfg(test)]
+    fn witnessed_cover(
+        &mut self,
+        candidate: &CoverCandidate,
+        choices: &[Vec<Vec<usize>>],
+    ) -> Option<CoverCandidate> {
+        self.queue_witnessed_cover(candidate, choices)?;
         self.next_crossing_cover()
     }
 
@@ -596,12 +619,12 @@ impl HybridSource<'_> {
         native: &NativeTrimGraph,
         tolerance: f64,
     ) -> Result<CrossingChoices, HybridRecoveryError> {
-        let crossings = native.planar_crossings(partition, graph, tolerance)?;
+        let crossings = native.planar_intersections(partition, graph, tolerance)?;
         let mut choices = BTreeSet::new();
         for region in native
             .regions
             .iter()
-            .filter(|r| matches!(r.faces, Err(NativeTrimError::PlanarTrimCrossing)))
+            .filter(|r| matches!(r.faces, Err(NativeTrimError::PlanarTrimIntersection)))
         {
             let whole = partition
                 .region_by_support
@@ -806,6 +829,144 @@ impl HybridSource<'_> {
         choices.into_iter().collect()
     }
 
+    // Resolve a pinched retained domain by relinquishing complete source
+    // sectors at the shared vertex. Retain any one sector, or remove all
+    // with the common whole-region alternative. Exact source fan order
+    // identifies the groups even when the geometric angles are ambiguous.
+    fn pinch_choices(
+        index: &RegionBoundaryIndex<'_>,
+        whole: &[usize],
+    ) -> Result<CrossingChoices, HybridRecoveryError> {
+        let boundary = index.boundary(whole)?;
+        let mut sectors = BTreeMap::<usize, Vec<Vec<usize>>>::new();
+        for sector in index.pinch_interior_sectors(&boundary) {
+            sectors
+                .entry(sector.vertex)
+                .or_default()
+                .push(sector.added_support_indices);
+        }
+        Ok(sectors
+            .into_values()
+            .filter(|s| s.len() > 1)
+            .map(|sectors| {
+                let mut alternatives = vec![whole.to_vec()];
+                for keep in 0..sectors.len() {
+                    let release = sectors
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| *i != keep)
+                        .flat_map(|(_, ids)| ids.iter().copied())
+                        .collect::<BTreeSet<_>>();
+                    alternatives.push(release.into_iter().collect());
+                }
+                alternatives.sort_unstable();
+                alternatives.dedup();
+                alternatives
+            })
+            .collect())
+    }
+
+    // A native face can remain incomplete after all failed contacts have
+    // been covered. Prefer exact local witnesses. Use other incident trim
+    // alternatives only when the failed face supplies no finer information.
+    fn remaining_face_choices(
+        &self,
+        partition: &SurfaceRegionPartition,
+        graph: &SharedTrimGraph,
+        native: &NativeTrimGraph,
+    ) -> Result<CrossingChoices, HybridRecoveryError> {
+        let mut by_region = native
+            .regions
+            .iter()
+            .filter(|region| {
+                matches!(
+                    region.faces,
+                    Err(NativeTrimError::InvalidBoundary
+                        | NativeTrimError::UnsupportedCarrier
+                        | NativeTrimError::FaceTopology
+                        | NativeTrimError::FaceGeometry
+                        | NativeTrimError::RevolutionTrimCrossing)
+                ) && (!region.requires_chart_cut || !region.face_obstacles.is_empty())
+            })
+            .map(|region| (region.region, (region, Vec::<usize>::new())))
+            .collect::<BTreeMap<_, _>>();
+        if by_region.is_empty() {
+            return Ok(Vec::new());
+        }
+        for (support, owner) in partition.region_by_support.iter().enumerate() {
+            if let Some((_, whole)) = by_region.get_mut(owner) {
+                whole.push(support);
+            }
+        }
+        let mut choices = BTreeSet::new();
+        let mut unlocalized = BTreeMap::new();
+        let mut boundary_index = None;
+        for (id, (region, whole)) in by_region {
+            if whole.is_empty() {
+                continue;
+            }
+            let mut localized = false;
+            if region
+                .face_obstacles
+                .iter()
+                .any(|o| matches!(o, NativeFaceObstacle::PinchedVertex(_)))
+            {
+                if boundary_index.is_none() {
+                    boundary_index = Some(RegionBoundaryIndex::new(self.evidence)?);
+                }
+                if let Some(index) = &boundary_index {
+                    let alternatives = Self::pinch_choices(index, &whole)?;
+                    localized |= !alternatives.is_empty();
+                    choices.extend(alternatives);
+                }
+            }
+            for obstacle in &region.face_obstacles {
+                if let NativeFaceObstacle::SharedEdge { trim, ordinal, .. } = *obstacle {
+                    let mut alternatives = vec![whole.clone()];
+                    alternatives.extend(
+                        self.chart_edge_supports(partition, graph, native, id, (trim, ordinal))
+                            .into_iter()
+                            .filter(|s| !s.is_empty()),
+                    );
+                    alternatives.sort_unstable();
+                    alternatives.dedup();
+                    choices.insert(alternatives);
+                    localized = true;
+                }
+            }
+            if !localized && !region.requires_chart_cut {
+                unlocalized.insert(id, vec![whole]);
+            }
+        }
+        // The trim table retains incidence even when source loop assembly
+        // failed. Do not lose that information in the unlocalized case.
+        for trim in &graph.trims {
+            for region in std::iter::once(trim.regions.0).chain(trim.regions.1) {
+                let Some(alternatives) = unlocalized.get_mut(&region) else {
+                    continue;
+                };
+                let opposite = trim
+                    .source_edges
+                    .iter()
+                    .flat_map(|edge| {
+                        std::iter::once(edge.interior_polygon).chain(edge.exterior_polygon)
+                    })
+                    .map(|polygon| self.evidence.source_planar_support[polygon])
+                    .filter(|&support| partition.region_by_support[support] != region)
+                    .collect::<BTreeSet<_>>();
+                if !opposite.is_empty() {
+                    alternatives.push(opposite.into_iter().collect());
+                }
+            }
+        }
+        choices.extend(unlocalized.into_values().map(|mut alternatives| {
+            alternatives.sort_unstable();
+            alternatives.dedup();
+            alternatives
+        }));
+        Ok(choices.into_iter().collect())
+    }
+
     fn domain_choices(
         &self,
         partition: &SurfaceRegionPartition,
@@ -815,6 +976,7 @@ impl HybridSource<'_> {
     ) -> Result<CrossingChoices, HybridRecoveryError> {
         let mut choices = self.crossing_choices(partition, graph, native, tolerance)?;
         choices.extend(self.chart_choices(partition, graph, native));
+        choices.extend(self.remaining_face_choices(partition, graph, native)?);
         Ok(choices)
     }
 
@@ -839,12 +1001,12 @@ impl HybridSource<'_> {
         true
     }
 
-    fn crossing_followup(
+    fn queue_crossing_followup(
         search: &mut CoverSearch,
         candidate: &CoverCandidate,
         choices: &mut [Vec<Vec<usize>>],
         context: &ReleaseContext<'_>,
-    ) -> Option<CoverCandidate> {
+    ) -> Option<()> {
         for alternatives in choices.iter_mut() {
             alternatives.retain(|set| {
                 set.iter()
@@ -855,7 +1017,17 @@ impl HybridSource<'_> {
         if choices.iter().any(Vec::is_empty) {
             return None;
         }
-        search.witnessed_cover(candidate, choices)
+        search.queue_witnessed_cover(candidate, choices)
+    }
+
+    fn crossing_followup(
+        search: &mut CoverSearch,
+        candidate: &CoverCandidate,
+        choices: &mut [Vec<Vec<usize>>],
+        context: &ReleaseContext<'_>,
+    ) -> Option<CoverCandidate> {
+        Self::queue_crossing_followup(search, candidate, choices, context)?;
+        search.next_crossing_cover()
     }
 
     fn initial_cover_search(
@@ -965,13 +1137,29 @@ impl HybridSource<'_> {
                 Err(error) => {
                     if trials < options.max_trials {
                         let mut choices = context.repair_choices(&error, &candidate.selected);
-                        if !choices.is_empty() {
-                            followup = Self::crossing_followup(
+                        let mut restoration =
+                            context.facet_restoration(&error, &candidate.selected);
+                        // Queue the ordinary alternatives first, then the
+                        // interacting-corner proposal. Both remain available
+                        // if the prioritized transaction fails.
+                        let local = !choices.is_empty()
+                            && Self::queue_crossing_followup(
                                 &mut search,
                                 &candidate,
                                 &mut choices,
                                 &context,
-                            );
+                            )
+                            .is_some();
+                        let joint = !restoration.is_empty()
+                            && Self::queue_crossing_followup(
+                                &mut search,
+                                &candidate,
+                                &mut restoration,
+                                &context,
+                            )
+                            .is_some();
+                        if local || joint {
+                            followup = search.next_crossing_cover();
                         }
                     }
                     last = error;
@@ -1088,6 +1276,7 @@ mod tests {
                     absolute_tolerance: 1e-5,
                     relative_tolerance: 1e-4,
                     max_interval_edges: 128,
+                    source_chord_budget: None,
                 },
                 max_added_polygons: limit,
             },
@@ -1104,6 +1293,77 @@ mod tests {
 
     fn next_pair(search: &mut CoverSearch) -> Option<(usize, Vec<usize>)> {
         search.next_cover().map(|c| (c.cost, c.selected))
+    }
+
+    #[test]
+    fn incomplete_native_faces_offer_source_owned_repairs_without_crossing_witnesses()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::super::super::super::patch_lift::tests::spherical_fixture;
+        use crate::mesh_recovery::{ReconciledPartition, RegionBoundaryIndex};
+        let (evidence, partition, _, sphere) = spherical_fixture()?;
+        let index = RegionBoundaryIndex::new(&evidence)?;
+        let policy = options(10, 128).refinement;
+        let trims = index.assemble_shared_trims(&partition, &evidence.positions, policy.trim)?;
+        let mut native =
+            index.construct_native_trims(&partition, &trims, &evidence.positions, policy.strict)?;
+        let reconciled = ReconciledPartition {
+            partition,
+            positions: evidence.positions.clone(),
+            planes: Vec::new(),
+            max_displacement: 0.0,
+            rejected: 0,
+        };
+        // Isolate each non-chart face failure in the same source domain.
+        let mut regions = std::mem::take(&mut native.regions);
+        let region_id = regions
+            .iter()
+            .position(|r| r.region == sphere)
+            .ok_or("sphere region")?;
+        let mut region = regions.swap_remove(region_id);
+        region.requires_chart_cut = false;
+        let whole = reconciled
+            .partition
+            .region_by_support
+            .iter()
+            .enumerate()
+            .filter_map(|(id, &owner)| (owner == sphere).then_some(id))
+            .collect::<Vec<_>>();
+        for error in [
+            NativeTrimError::InvalidBoundary,
+            NativeTrimError::FaceGeometry,
+            NativeTrimError::FaceTopology,
+            NativeTrimError::UnsupportedCarrier,
+            NativeTrimError::RevolutionTrimCrossing,
+        ] {
+            region.faces = Err(error);
+            native.regions = vec![region];
+            let source = HybridSource {
+                evidence: &evidence,
+                reconciled: &reconciled,
+                trims: &trims,
+                native: &native,
+            };
+            let choices = source.remaining_face_choices(&reconciled.partition, &trims, &native)?;
+            assert_eq!(choices.len(), 1);
+            assert!(choices[0].contains(&whole));
+            assert!(choices[0].iter().any(|ids| {
+                ids.iter()
+                    .all(|&id| reconciled.partition.region_by_support[id] != sphere)
+            }));
+            assert!(choices[0].iter().all(|ids| ids.iter().all(|&id| {
+                whole.contains(&id)
+                    || evidence.support_interface_indices[id]
+                        .iter()
+                        .any(|&interface| {
+                            evidence.support_interfaces[interface]
+                                .supports
+                                .iter()
+                                .any(|&other| whole.contains(&other))
+                        })
+            })));
+            region = native.regions.pop().ok_or("region")?;
+        }
+        Ok(())
     }
 
     #[test]
@@ -1152,6 +1412,36 @@ mod tests {
                 .is_none()
         );
         assert!(crossing_only.next_cover().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn compound_restoration_can_precede_local_choices_without_discarding_them()
+    -> Result<(), HybridRecoveryError> {
+        let mut search = CoverSearch::new(
+            BTreeSet::from([[0, 1]]),
+            identity_closures(0..5),
+            vec![1, 2, 1, 1, 1],
+            options(4, 32),
+        )?;
+        let first = search
+            .next_cover()
+            .ok_or(HybridRecoveryError::NoSupportCandidate)?;
+        assert_eq!(first.selected, vec![0]);
+        assert!(
+            search
+                .queue_witnessed_cover(&first, &[vec![vec![2], vec![3]]])
+                .is_some()
+        );
+        assert!(
+            search
+                .queue_witnessed_cover(&first, &[vec![vec![2, 3, 4]]])
+                .is_some()
+        );
+        assert_eq!(next_pair(&mut search), Some((4, vec![0, 2, 3, 4])));
+        assert_eq!(next_pair(&mut search), Some((2, vec![0, 2])));
+        assert_eq!(next_pair(&mut search), Some((2, vec![0, 3])));
+        assert_eq!(next_pair(&mut search), Some((2, vec![1])));
         Ok(())
     }
 
@@ -1280,16 +1570,21 @@ mod tests {
         let mut closures = identity_closures(0..6);
         closures.insert(0, BTreeSet::from([0, 2, 4]));
         let sizes = vec![1, 2, 1, 2, 1, 2];
-        for (limit, expected) in [(3, Some((3, vec![0, 2, 4]))), (2, None)] {
-            let mut search = CoverSearch::new(
+        assert!(matches!(
+            CoverSearch::new(
                 contacts.clone(),
                 closures.clone(),
                 sizes.clone(),
-                options(limit, 1),
-            )?;
-            assert_eq!(next_pair(&mut search), expected);
-            assert!(search.visited.len() <= 1);
-        }
+                options(2, 1)
+            ),
+            Err(HybridRecoveryError::SupportLimit {
+                required: 3,
+                limit: 2
+            })
+        ));
+        let mut search = CoverSearch::new(contacts, closures, sizes, options(3, 1))?;
+        assert_eq!(next_pair(&mut search), Some((3, vec![0, 2, 4])));
+        assert!(search.visited.len() <= 1);
         Ok(())
     }
 
@@ -1408,13 +1703,18 @@ mod tests {
             ),
             Err(HybridRecoveryError::NoSupportCandidate)
         ));
-        let mut search = CoverSearch::new(
-            contacts,
-            identity_closures([0, 2]),
-            vec![2, 3, 2],
-            options(3, 32),
-        )?;
-        assert_eq!(search.next_cover(), None);
+        assert!(matches!(
+            CoverSearch::new(
+                contacts,
+                identity_closures([0, 2]),
+                vec![2, 3, 2],
+                options(3, 32)
+            ),
+            Err(HybridRecoveryError::SupportLimit {
+                required: 4,
+                limit: 3
+            })
+        ));
         Ok(())
     }
 }

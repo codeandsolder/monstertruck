@@ -1,9 +1,9 @@
 //! Interval Bernstein controls of the actual homogeneous spline. Use the
 //! original coefficients directly for C0 Bezier chains; otherwise evaluate
 //! the exact positive-knot-span blossom with interval coefficients.
-use super::interval::Interval;
 use crate::{BsplineCurve, Vector4};
 use monstertruck_geometry::proof_bezier_spans;
+use monstertruck_planar::interval::Interval;
 
 pub(super) type Control = [Interval; 4];
 
@@ -19,7 +19,8 @@ impl Controls {
         let mut last = vec![work[work.len() - 1]];
         for count in (1..work.len()).rev() {
             for i in 0..count {
-                work[i] = std::array::from_fn(|k| work[i][k].add(work[i + 1][k]).scale(0.5));
+                work[i] =
+                    std::array::from_fn(|k| work[i][k].add_outward(work[i + 1][k]).scale(0.5));
             }
             first.push(work[0]);
             last.push(work[count - 1]);
@@ -46,7 +47,7 @@ fn blend(a: Control, b: Control, alpha: Interval) -> Control {
     // evaluation with that exact hull to keep enclosures tight.
     std::array::from_fn(|i| {
         let hull = a[i].union(b[i]);
-        a[i].add(b[i].sub(a[i]).mul(alpha))
+        a[i].add_outward(b[i].sub_outward(a[i]).mul_outward(alpha))
             .intersection(hull)
             .unwrap_or(hull)
     })
@@ -92,8 +93,8 @@ pub(super) fn spans(curve: &BsplineCurve<Vector4>) -> Option<Vec<Controls>> {
                         let left = Interval::point(knots[index - degree + local]);
                         let right = Interval::point(knots[index + 1 + local - round]);
                         let alpha = Interval::point(parameter)
-                            .sub(left)
-                            .div(right.sub(left))?
+                            .sub_outward(left)
+                            .checked_div(right.sub_outward(left))?
                             .intersection(Interval::range(0.0, 1.0))?;
                         work[local] = blend(work[local - 1], work[local], alpha);
                     }

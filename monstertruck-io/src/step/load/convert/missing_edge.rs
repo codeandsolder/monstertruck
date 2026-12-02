@@ -27,8 +27,8 @@
 use super::{
     BoundResolution, Curve3D, EdgeCurve, EuclideanSpace, FaceBoundHolder, HashMap, InnerSpace,
     IntersectionCurve, KERNEL_EPSILON, MetricSpace, Name, ParametricSurface3D, PlaceHolder, Point2,
-    Point3, PolylineCurve, SearchNearestParameter, SearchParameter, ShellHolder, Surface, Table,
-    step_geometry, step_p21,
+    Point3, PolylineCurve, SearchNearestParameter, SearchParameter, ShellHolder, StepModelSpace,
+    Surface, Table, step_geometry, step_p21,
 };
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
 use monstertruck_geometry::prelude::{
@@ -211,6 +211,7 @@ impl Table {
         recovery_uses: &[RecoveryUse],
         missing_index: usize,
         recovered: &HashMap<u64, Curve3D>,
+        space: StepModelSpace,
     ) -> Option<SurfaceArcHint> {
         if recovery_uses.len() < 2 {
             return None;
@@ -218,8 +219,8 @@ impl Table {
 
         let missing = &recovery_uses[missing_index];
         let edge_id = missing.edge_id;
-        let intrinsic_start = Point3::from(&missing.edge.edge_start.vertex_geometry);
-        let intrinsic_end = Point3::from(&missing.edge.edge_end.vertex_geometry);
+        let intrinsic_start = space.point(Point3::from(&missing.edge.edge_start.vertex_geometry));
+        let intrinsic_end = space.point(Point3::from(&missing.edge.edge_end.vertex_geometry));
         let (face_start, face_end) = if missing.orientation {
             (intrinsic_start, intrinsic_end)
         } else {
@@ -240,7 +241,7 @@ impl Table {
                 };
                 curve
             } else {
-                let Ok(curve) = recovery_use.edge.parse_curve3d() else {
+                let Ok(curve) = recovery_use.edge.parse_curve3d(space) else {
                     trace_recovery(edge_id, "hint_fail=known_edge_parse");
                     return None;
                 };
@@ -306,9 +307,13 @@ impl Table {
         })
     }
 
-    fn support_only_hint(surface: &Surface, missing: &RecoveryUse) -> Option<SurfaceArcHint> {
-        let front = Point3::from(&missing.edge.edge_start.vertex_geometry);
-        let back = Point3::from(&missing.edge.edge_end.vertex_geometry);
+    fn support_only_hint(
+        surface: &Surface,
+        missing: &RecoveryUse,
+        space: StepModelSpace,
+    ) -> Option<SurfaceArcHint> {
+        let front = space.point(Point3::from(&missing.edge.edge_start.vertex_geometry));
+        let back = space.point(Point3::from(&missing.edge.edge_end.vertex_geometry));
         let start_uv = project_on_surface(surface, front, None)?;
         let mut end_uv = project_on_surface(surface, back, Some(start_uv))?;
         end_uv = unwrap_uv_near(surface, end_uv, start_uv);
@@ -326,6 +331,7 @@ impl Table {
         &self,
         shell: &ShellHolder,
         recovered: &HashMap<u64, Curve3D>,
+        space: StepModelSpace,
     ) -> HashMap<u64, Vec<SurfaceArcHint>> {
         let mut hints = HashMap::<u64, Vec<SurfaceArcHint>>::new();
 
@@ -340,6 +346,7 @@ impl Table {
             let Ok(surface) = Surface::try_from(&step_surface) else {
                 continue;
             };
+            let surface = space.geometry(surface);
             let face_sense = orientation == face.same_sense;
 
             for (_, bound) in face.bounds_holder(self) {
@@ -375,10 +382,12 @@ impl Table {
                                 &uses,
                                 missing_index,
                                 recovered,
+                                space,
                             )
                         })
                         .flatten();
-                    let hint = path_hint.or_else(|| Self::support_only_hint(&surface, missing_use));
+                    let hint =
+                        path_hint.or_else(|| Self::support_only_hint(&surface, missing_use, space));
                     if let Some(hint) = hint {
                         trace_recovery(
                             missing_use.edge_id,
@@ -686,7 +695,11 @@ impl Table {
             .any(|use_| use_.edge.edge_geometry.is_none())
     }
 
-    pub(super) fn recover_missing_edge_curves(&self, shell: &ShellHolder) -> HashMap<u64, Curve3D> {
+    pub(super) fn recover_missing_edge_curves(
+        &self,
+        shell: &ShellHolder,
+        space: StepModelSpace,
+    ) -> HashMap<u64, Curve3D> {
         if !self.shell_has_missing_edge_geometry(shell) {
             return HashMap::new();
         }
@@ -694,7 +707,7 @@ impl Table {
         let mut recovered = HashMap::<u64, Curve3D>::new();
 
         loop {
-            let hints = self.missing_edge_hints(shell, &recovered);
+            let hints = self.missing_edge_hints(shell, &recovered, space);
             let mut newly_recovered = Vec::<(u64, Curve3D)>::new();
 
             for (edge_id, hints) in hints {
@@ -714,8 +727,8 @@ impl Table {
                 if edge.edge_geometry.is_some() || recovered.contains_key(&edge_id) {
                     continue;
                 }
-                let front = Point3::from(&edge.edge_start.vertex_geometry);
-                let back = Point3::from(&edge.edge_end.vertex_geometry);
+                let front = space.point(Point3::from(&edge.edge_start.vertex_geometry));
+                let back = space.point(Point3::from(&edge.edge_end.vertex_geometry));
 
                 let mut accepted = None::<Curve3D>;
                 let mut conflicting = false;

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Monstertruck · LOD Lab</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="lod.css">
+<script type="module" src="lod.js"></script>
+</head>
+<body class="lod-page">
+<header class="top">
+  <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M4 13 18 5l14 8v14l-14 8-14-8zM4 13l14 8 14-8M18 21v14M11 9l14 8v14"/></svg><div><strong>MONSTERTRUCK</strong><span>RECOVERY LAB</span></div></div>
+  <nav class="lab-tabs" aria-label="Inspection mode"><a href="./">STEP recovery</a><a href="lod.html" aria-current="page">KSP LOD</a></nav>
+  <div class="file"><span id="filename">No asset loaded</span><small id="filemeta">Local indexed mesh inspection</small></div>
+  <div class="top-actions"><button id="sample" disabled>Procedural demo</button><button class="primary" id="open">Open asset</button><input id="file" type="file" accept=".step,.stp,.p21,.json,.lod" hidden></div>
+</header>
+<div class="workspace">
+  <aside class="sidebar">
+    <div class="section-title">LOD POLICY <span id="meshCount" class="count">—</span></div>
+    <div class="settings">
+      <label>Comparison mode<select id="mode"><option value="budget">Equal projected error budget</option><option value="tier">Direct tier ordinal</option></select></label>
+      <label>Projected model extent <output id="extentLabel">512 px</output><input id="extent" type="range" min="1" max="14" value="9" step="0.25"></label>
+      <label id="budgetSetting">Maximum reported error <span>px</span><input id="budget" type="number" value="1" min="0" step="any"></label>
+      <label id="tierSetting" hidden>LOD ordinal <output id="tierLabel">0</output><input id="tier" type="range" min="0" max="0" value="0" step="1"></label>
+      <p class="muted small" id="modelScale"></p>
+      <label id="budgetSliderSetting">Available error thresholds <output id="budgetLabel">—</output><input id="budgetSlider" type="range" min="0" max="0" step="1" value="0" disabled></label>
+      <label class="sample-setting"><input id="measure" type="checkbox"> Sample surface deviation</label>
+      <button id="run" class="primary full" disabled>Apply &amp; compare</button>
+      <button id="cancel" class="full" disabled>Cancel</button>
+      <button id="exportReport" class="full" disabled>Export report</button>
+      <details class="policy-editor" id="generation">
+        <summary>LOD generation <span id="policyStatus">Load a model</span></summary>
+        <div id="policyEditor"></div>
+      </details>
+      <p class="muted small" id="policyNote">Load a vessel bundle exported by KSP-native. The original source, Monstertruck tiers and external tiers share identical placements and camera.</p>
+    </div>
+    <div class="section-title divider">PARTS &amp; MESH INSTANCES <span id="instanceCount" class="count">—</span></div>
+    <div class="search-wrap"><input id="search" type="search" placeholder="Find part or material…" aria-label="Filter mesh instances"></div>
+    <div id="instances" class="tree muted">Open an asset to inspect its instances.</div>
+  </aside>
+  <main>
+    <div class="toolbar">
+      <div class="view-tabs" id="viewTabs" role="group" aria-label="Viewport layout">
+        <button data-view="-1">Compare</button><button data-view="0">Source</button><button data-view="1">Monstertruck</button><button data-view="2">External</button>
+      </div>
+      <div class="tools"><button id="wire" aria-pressed="false">Wireframe</button><button id="fit">Fit</button><button id="clear">Clear selection</button></div>
+    </div>
+    <div class="pane-heads grid-panes" id="paneHeads"></div>
+    <div class="viewport" id="viewport">
+      <canvas id="canvas" aria-label="Synchronized LOD geometry comparison"></canvas>
+      <div id="paneOverlay" class="grid-panes pane-overlay" aria-hidden="true"><div data-panel="0"></div><div data-panel="1"></div><div data-panel="2"></div></div>
+      <div id="welcome" class="welcome"><div class="welcome-icon">◇</div><h1>Inspect every level.</h1><p>Drop a local KSP LOD bundle anywhere to compare the original asset, current geometry pipeline and historical external simplifier.</p><button class="primary" id="welcomeOpen">Open asset</button><button id="welcomeSample" disabled>Explore a procedural demo</button></div>
+      <div id="viewportError" class="viewport-error" hidden></div>
+      <div class="viewport-hint"><span>Drop files anywhere · Drag to orbit · Scroll to zoom · Click an instance</span><span id="scale"></span></div>
+    </div>
+    <div id="stats" class="stats grid-panes"><div data-panel="0"></div><div data-panel="1"></div><div data-panel="2"></div></div>
+    <section class="inspector">
+      <div class="section-title">BAKED LOD STEPS <span id="selectionCount" class="count">No instance selected</span></div>
+      <div class="inspect-grid">
+        <section><h2>Selected instance</h2><div id="selection" class="detail-body muted">Select geometry or a mesh instance.</div></section>
+        <section><h2>Monstertruck tiers</h2><div id="currentTiers" class="detail-body"></div></section>
+        <section><h2>External tiers</h2><div id="externalTiers" class="detail-body"></div></section>
+      </div>
+    </section>
+  </main>
+</div>
+<footer><span id="activity" role="status">Ready · Open an asset</span><span>Monstertruck × Yarugc · Local data · Fixed error-budget inspection</span></footer>
+</body>
+</html>

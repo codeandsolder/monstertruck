@@ -92,7 +92,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn global_matching_closes_when_anchor_local_propagation_stalls() {
+    fn global_matching_agrees_with_residual_class_closure() {
         let constraints = [
             Constraint {
                 forward: vec![0, 3],
@@ -110,15 +110,16 @@ mod tests {
         let classes = [0, 1, 2, 3, 4, 5];
         let graph =
             ClassGraph::new(&constraints, &classes, &[[1, 3], [2, 3]]).expect("valid exclusions");
-        assert!(peel::solve(&graph).is_none());
+        let peeled = peel::solve(&graph).expect("residual closure");
         let joins = necessary_joins(&constraints, &[[0, 1], [1, 2], [2, 3]], &graph);
         let result = complete(&constraints, &graph, &joins).expect("global closure");
         assert_eq!(result.roots, [0, 0, 0, 1, 1, 1]);
-        let exhaustive =
-            search::solve(&constraints, &classes, &graph, &[]).expect("unique partition");
+        let exhaustive = search::solve(&constraints, &classes, &graph, &[], |_, _| Some(true))
+            .expect("unique partition");
         for (i, &root) in result.roots.iter().enumerate() {
             for (j, &other) in result.roots.iter().enumerate() {
                 assert_eq!(root == other, exhaustive.roots[i] == exhaustive.roots[j]);
+                assert_eq!(root == other, peeled.roots[i] == peeled.roots[j]);
             }
         }
     }

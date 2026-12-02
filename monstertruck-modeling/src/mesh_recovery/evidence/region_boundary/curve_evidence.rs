@@ -5,16 +5,16 @@ use super::super::MeshEvidence;
 use super::RegionContactPath;
 use crate::{InnerSpace, Point3, Vector3};
 
-/// Straight-line hypothesis through both original contact path endpoints.
+/// Finite straight-line hypothesis with measured original path agreement.
 #[derive(Clone, Copy, Debug)]
 pub struct ContactLineEvidence {
-    /// Original source endpoints in directed order.
+    /// Candidate segment endpoints in directed source order.
     pub endpoints: [Point3; 2],
-    /// Directed unit vector from the first original vertex to the last.
+    /// Directed unit vector of the candidate segment.
     pub direction: Vector3,
-    /// Original endpoint separation.
+    /// Candidate endpoint separation.
     pub chord_length: f64,
-    /// Largest perpendicular deviation of any original source vertex.
+    /// Largest distance of a source sample to the finite segment, including endpoint displacement.
     pub max_vertex_offset: f64,
     /// Largest backwards projected source edge step.
     pub max_reverse_step: f64,
@@ -94,7 +94,7 @@ impl RegionContactPath {
     }
 }
 
-pub(super) fn measure_path_curves(
+pub(in crate::mesh_recovery) fn measure_path_curves(
     points: &[Point3],
     ids: &[usize],
 ) -> Option<ContactCurveEvidence> {
@@ -120,15 +120,24 @@ pub(super) fn measure_path_curves(
 }
 
 fn measure_line(points: &[Point3], ids: &[usize]) -> Option<ContactLineEvidence> {
-    let start = points[*ids.first()?];
-    let end = points[*ids.last()?];
+    measure_placed_line(points, ids, [points[*ids.first()?], points[*ids.last()?]])
+}
+
+/// Test a carrier-derived finite line without modifying its source samples.
+pub(super) fn measure_placed_line(
+    points: &[Point3],
+    ids: &[usize],
+    [start, end]: [Point3; 2],
+) -> Option<ContactLineEvidence> {
     let delta = end - start;
     let chord_length = delta.magnitude();
     if !chord_length.is_finite() || chord_length <= 0.0 {
         return None;
     }
     let direction = delta / chord_length;
-    let mut max_vertex_offset = 0.0_f64;
+    let mut max_vertex_offset = (points[*ids.first()?] - start)
+        .magnitude()
+        .max((points[*ids.last()?] - end).magnitude());
     let mut max_reverse_step = 0.0_f64;
     let mut previous = 0.0;
     let mut exactly_collinear = true;
@@ -136,7 +145,8 @@ fn measure_line(points: &[Point3], ids: &[usize]) -> Option<ContactLineEvidence>
         let point = points[id];
         let relative = point - start;
         let along = relative.dot(direction);
-        max_vertex_offset = max_vertex_offset.max(relative.cross(direction).magnitude());
+        max_vertex_offset = max_vertex_offset
+            .max((relative - direction * along.clamp(0.0, chord_length)).magnitude());
         max_reverse_step = max_reverse_step.max(previous - along);
         previous = along;
         exactly_collinear &= on_line(start, end, point);

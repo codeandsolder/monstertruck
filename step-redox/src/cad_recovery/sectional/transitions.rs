@@ -1,7 +1,7 @@
 //! Reconstruct a constant extrusion host with material changes at witnessed
 //! transverse stations.  Unlike a slab union, this preserves continuous
 //! analytic side faces across station boundaries.
-use super::{DIRECTION, Frame, LENGTH, extrusion_node, section_profiles};
+use super::{DIRECTION, Frame, IDENTITY_MM, extrusion_node, section_profiles};
 use crate::brep::SurfaceSupport;
 use crate::cad_ir::{BooleanOp, CadModel, CadNode, NodeId, Profile2d};
 use crate::math2::distance;
@@ -10,8 +10,6 @@ use crate::profile_curves::RecoveredProfileCurve;
 use crate::reduced_brep::ReducedSolid;
 use crate::solid_extrusions::source_cap_loops_in_frame;
 use anyhow::Result;
-use std::collections::HashMap;
-use step_p21::ast::EntityInstance;
 
 #[derive(Clone)]
 struct Event {
@@ -35,8 +33,8 @@ fn same_curve(first: &RecoveredProfileCurve, second: &RecoveredProfileCurve) -> 
                 ..
             },
         ) => {
-            distance(*first_start, *second_start) <= LENGTH
-                && distance(*first_end, *second_end) <= LENGTH
+            distance(*first_start, *second_start) <= IDENTITY_MM
+                && distance(*first_end, *second_end) <= IDENTITY_MM
         }
         (
             RecoveredProfileCurve::CircleArc {
@@ -54,19 +52,19 @@ fn same_curve(first: &RecoveredProfileCurve, second: &RecoveredProfileCurve) -> 
                 ..
             },
         ) => {
-            distance(*first_center, *second_center) <= LENGTH
-                && (first_radius - second_radius).abs() <= LENGTH
+            distance(*first_center, *second_center) <= IDENTITY_MM
+                && (first_radius - second_radius).abs() <= IDENTITY_MM
                 && ((first_end - first_start) - (second_end - second_start)).abs()
                     * first_radius.max(*second_radius)
-                    <= LENGTH
+                    <= IDENTITY_MM
                 && first
                     .start_point()
                     .zip(second.start_point())
-                    .is_some_and(|(left, right)| distance(left, right) <= LENGTH)
+                    .is_some_and(|(left, right)| distance(left, right) <= IDENTITY_MM)
                 && first
                     .end_point()
                     .zip(second.end_point())
-                    .is_some_and(|(left, right)| distance(left, right) <= LENGTH)
+                    .is_some_and(|(left, right)| distance(left, right) <= IDENTITY_MM)
         }
         _ => false,
     }
@@ -103,13 +101,7 @@ fn same_region(first: &Event, second: &Event) -> bool {
     true
 }
 
-fn events(
-    solid: &ReducedSolid,
-    frame: Frame,
-    levels: &[f64],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<Vec<Event>> {
+fn events(solid: &ReducedSolid, frame: Frame, levels: &[f64]) -> Option<Vec<Event>> {
     let mut events = Vec::new();
     for face in solid.faces() {
         let SurfaceSupport::Plane(plane) = face.surface else {
@@ -122,17 +114,16 @@ fn events(
         let at = frame.axial(plane.origin_mm);
         let station_index = levels
             .iter()
-            .position(|level| (at - level).abs() <= LENGTH)?;
+            .position(|level| (at - level).abs() <= IDENTITY_MM)?;
         if station_index == 0 || station_index + 1 == levels.len() {
             continue;
         }
         let removes = (dot(normal, frame.axis) > 0.0) == face.surface_forward;
         let loops = source_cap_loops_in_frame(
-            face.id,
+            face,
             frame.origin,
             [frame.x, frame.y, frame.axis],
-            entities,
-            index,
+            solid.recovery_tolerance_mm(),
         )?;
         events.push(Event {
             face_id: face.id,
@@ -155,10 +146,8 @@ pub(super) fn model(
     frame: Frame,
     levels: &[f64],
     initial: &[Profile2d],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
 ) -> Result<Option<(CadModel, NodeId)>> {
-    let Some(events) = events(solid, frame, levels, entities, index) else {
+    let Some(events) = events(solid, frame, levels) else {
         return Ok(None);
     };
     let mut model = CadModel::new();

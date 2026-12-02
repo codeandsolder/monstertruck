@@ -1,4 +1,4 @@
-use super::{RecoveredSweepSegment, prove_closed_source_topology};
+use super::RecoveredSweepSegment;
 use crate::brep::{self, CurveSupport};
 use crate::formed_sheet::{
     self, SheetCylinderPair, SheetPatchId, SheetPlanePair, SheetReferenceCurve,
@@ -8,12 +8,15 @@ use crate::math3::{
     add, canonical_direction, cross, distance, dot, mul, norm, normalize,
     point_to_unit_line_distance, sub,
 };
-use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
+use crate::reduced_brep::ReducedSolid;
+use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::EntityInstance;
 
-const SHEET_TOL_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.sheet_geometry_mm;
+const SHEET_TOL_MM: f64 = NATIVE_STEP_RECOVERY_MM;
 const DIR_TOL: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.sheet_direction;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -70,13 +73,17 @@ pub fn detect_open_rectangular_sweeps(
     index: &HashMap<u64, usize>,
     solid_ids: &[u64],
 ) -> Vec<RecoveredOpenRectangularSweep> {
-    let mut out =
-        formed_sheet::detect_formed_sheet_evidence_with_min_pairs(entities, index, 1, 1, solid_ids)
-            .iter()
-            .filter_map(|evidence| detect_one(evidence, entities, index))
-            .collect::<Vec<_>>();
+    let units = SourceLengthUnits::new(entities, index);
+    let mut out = crate::reduced_brep::physical_step_solids(entities, index, &units, solid_ids)
+        .filter_map(|solid| detect_from_reduced(&solid))
+        .collect::<Vec<_>>();
     out.sort_by_key(|sweep| sweep.solid_id);
     out
+}
+
+pub fn detect_from_reduced(solid: &ReducedSolid) -> Option<RecoveredOpenRectangularSweep> {
+    let evidence = formed_sheet::detect_from_reduced(solid, 1, 1)?;
+    detect_one(&evidence, solid)
 }
 
 #[expect(
@@ -89,8 +96,7 @@ pub fn detect_open_rectangular_sweeps(
 )]
 fn detect_one(
     evidence: &formed_sheet::FormedSheetEvidence,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+    solid: &ReducedSolid,
 ) -> Option<RecoveredOpenRectangularSweep> {
     if evidence.cylinder_pairs.len() != 1 || !evidence.thickness_mm.is_finite() {
         return None;
@@ -98,7 +104,10 @@ fn detect_one(
     let bend = &evidence.cylinder_pairs[0];
     let axis = canonical_direction(normalize(bend.axis, 0.0)?);
     let thickness_mm = bend.outer_radius_mm - bend.inner_radius_mm;
-    if thickness_mm <= SHEET_TOL_MM || !near(thickness_mm, evidence.thickness_mm) {
+    let tolerance_mm = solid.recovery_tolerance_mm();
+    if thickness_mm <= NUMERICAL_GEOMETRY_TOL_MM
+        || (thickness_mm - evidence.thickness_mm).abs() > tolerance_mm
+    {
         return None;
     }
 
@@ -106,7 +115,8 @@ fn detect_one(
         .plane_pairs
         .iter()
         .filter(|pair| {
-            dot(pair.normal, axis).abs() <= DIR_TOL && near(pair.separation_mm, thickness_mm)
+            dot(pair.normal, axis).abs() <= DIR_TOL
+                && (pair.separation_mm - thickness_mm).abs() <= tolerance_mm
         })
         .cloned()
         .collect::<Vec<_>>();
@@ -117,21 +127,18 @@ fn detect_one(
         return None;
     }
 
-    let mut source_face_ids = brep::solid_face_ids(evidence.solid_id, entities, index)?;
-    source_face_ids.sort_unstable();
-    prove_closed_source_topology(&source_face_ids, entities, index)?;
-
+    let source_face_ids = solid.faces().map(|face| face.id).collect::<Vec<_>>();
+    solid.validate_closed_topology()?;
     let reduced_skin = formed_sheet::recover_reference_skin_for_pairs(
-        evidence.solid_id,
+        solid,
         &plane_pairs,
         std::slice::from_ref(bend),
-        entities,
     )?;
     if reduced_skin.boundary_loops.len() != 1 || reduced_skin.patches.len() != 3 {
         return None;
     }
 
-    let section = recover_cylinder_section(bend, axis, entities, index)?;
+    let section = recover_cylinder_section(bend, axis, solid)?;
     let mid_radius_mm = bend.mid_radius_mm;
     if mid_radius_mm <= thickness_mm * 0.5 || !mid_radius_mm.is_finite() {
         return None;
@@ -172,25 +179,22 @@ fn detect_one(
         section.width_mm,
         &radial_directions,
         bend_angle_rad.abs(),
-        entities,
-        index,
+        solid,
     )?;
 
-    let mut leg0 = recover_planar_leg(&plane_pairs[0], axis, entities, index)?;
-    let mut leg1 = recover_planar_leg(&plane_pairs[1], axis, entities, index)?;
+    let mut leg0 = recover_planar_leg(&plane_pairs[0], axis, solid)?;
+    let mut leg1 = recover_planar_leg(&plane_pairs[1], axis, solid)?;
     leg0.terminal_taper = recover_rectangular_taper_tip(
         &leg0,
         tangent_proofs[0].inward_direction,
         &source_face_ids,
-        entities,
-        index,
+        solid,
     );
     leg1.terminal_taper = recover_rectangular_taper_tip(
         &leg1,
         tangent_proofs[1].inward_direction,
         &source_face_ids,
-        entities,
-        index,
+        solid,
     );
     let taper_face_ids = leg0
         .terminal_taper
@@ -206,8 +210,7 @@ fn detect_one(
         section.axis_center_mm,
         section.width_mm,
         &taper_face_ids,
-        entities,
-        index,
+        solid,
     )?;
 
     let overlap_mm = section
@@ -279,8 +282,7 @@ fn prove_source_supports_covered(
     axis_center_mm: [f64; 3],
     width_mm: f64,
     extra_plane_face_ids: &HashSet<u64>,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+    solid: &ReducedSolid,
 ) -> Option<()> {
     let mut planes = Vec::new();
     for leg in legs {
@@ -311,8 +313,7 @@ fn prove_source_supports_covered(
     }
 
     for &face_id in face_ids {
-        let surface_id = brep::face_surface(face_id, entities, index)?;
-        match brep::surface_support(surface_id, entities, index) {
+        match solid.face(face_id)?.surface {
             brep::SurfaceSupport::Plane(plane) => {
                 let source = canonical_plane(plane.normal, plane.origin_mm)?;
                 if !planes.iter().any(|expected| same_plane(source, *expected))
@@ -422,34 +423,25 @@ fn leg_world_point(leg: &RecoveredPlanarSweepLeg, point: [f64; 3]) -> [f64; 3] {
     )
 }
 
-fn source_planar_polygon(
-    face_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<Vec<[f64; 3]>> {
-    let surface_id = brep::face_surface(face_id, entities, index)?;
-    if !matches!(
-        brep::surface_support(surface_id, entities, index),
-        brep::SurfaceSupport::Plane(_)
-    ) {
+fn source_planar_polygon(face_id: u64, solid: &ReducedSolid) -> Option<Vec<[f64; 3]>> {
+    if !matches!(solid.face(face_id)?.surface, brep::SurfaceSupport::Plane(_)) {
         return None;
     }
-    simplify_collinear_3d(line_polygon(face_id, entities, index)?)
+    simplify_collinear_3d(line_polygon(face_id, solid)?)
 }
 
 fn find_matching_planar_face(
     expected: &[[f64; 3]],
     face_ids: &[u64],
     used: &HashSet<u64>,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+    solid: &ReducedSolid,
 ) -> Option<u64> {
     let matches = face_ids
         .iter()
         .copied()
         .filter(|face_id| !used.contains(face_id))
         .filter(|&face_id| {
-            source_planar_polygon(face_id, entities, index)
+            source_planar_polygon(face_id, solid)
                 .is_some_and(|polygon| cyclic_polygon_match(expected, &polygon))
         })
         .collect::<Vec<_>>();
@@ -476,8 +468,7 @@ fn find_taper_terminal_section(
     leg: &RecoveredPlanarSweepLeg,
     terminal_direction: [f64; 3],
     face_ids: &[u64],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+    solid: &ReducedSolid,
 ) -> Option<TaperTerminalSection> {
     let (profile_min, profile_max) = rectangular_bounds(&leg.profile_points_mm)?;
     let direction_sign = dot(leg.y_axis, terminal_direction);
@@ -494,16 +485,14 @@ fn find_taper_terminal_section(
     let (z_min, z_max) = (0.0, leg.depth_mm);
     let mut candidates = Vec::new();
     for &face_id in face_ids {
-        let surface_id = brep::face_surface(face_id, entities, index)?;
-        let brep::SurfaceSupport::Plane(plane) = brep::surface_support(surface_id, entities, index)
-        else {
+        let brep::SurfaceSupport::Plane(plane) = solid.face(face_id)?.surface else {
             continue;
         };
         let plane_normal = normalize(plane.normal, 0.0)?;
         if dot(plane_normal, terminal_direction).abs() < 1.0 - DIR_TOL {
             continue;
         }
-        let polygon = source_planar_polygon(face_id, entities, index)?;
+        let polygon = source_planar_polygon(face_id, solid)?;
         if polygon.len() != 4 {
             continue;
         }
@@ -548,10 +537,9 @@ fn recover_rectangular_taper_tip(
     leg: &RecoveredPlanarSweepLeg,
     terminal_direction: [f64; 3],
     face_ids: &[u64],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+    solid: &ReducedSolid,
 ) -> Option<RecoveredRectangularTaperTip> {
-    let terminal = find_taper_terminal_section(leg, terminal_direction, face_ids, entities, index)?;
+    let terminal = find_taper_terminal_section(leg, terminal_direction, face_ids, solid)?;
     let local_quads = [
         [
             [terminal.x_min, terminal.base_y_mm, terminal.z_min],
@@ -582,7 +570,7 @@ fn recover_rectangular_taper_tip(
     let mut bevel_ids = Vec::with_capacity(4);
     for local_quad in local_quads {
         let expected = local_quad.map(|point| leg_world_point(leg, point));
-        let face_id = find_matching_planar_face(&expected, face_ids, &used, entities, index)?;
+        let face_id = find_matching_planar_face(&expected, face_ids, &used, solid)?;
         used.insert(face_id);
         bevel_ids.push(face_id);
     }
@@ -607,15 +595,14 @@ fn recover_rectangular_taper_tip(
 fn recover_planar_leg(
     pair: &SheetPlanePair,
     width_axis: [f64; 3],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+    solid: &ReducedSolid,
 ) -> Option<RecoveredPlanarSweepLeg> {
     let normal = canonical_direction(normalize(pair.normal, 0.0)?);
     if dot(normal, width_axis).abs() > DIR_TOL {
         return None;
     }
-    let mut negative = line_polygon(pair.negative_face_id, entities, index)?;
-    let mut positive = line_polygon(pair.positive_face_id, entities, index)?;
+    let mut negative = line_polygon(pair.negative_face_id, solid)?;
+    let mut positive = line_polygon(pair.positive_face_id, solid)?;
     negative = simplify_collinear_3d(negative)?;
     positive = simplify_collinear_3d(positive)?;
 
@@ -660,12 +647,8 @@ fn recover_planar_leg(
     })
 }
 
-fn line_polygon(
-    face_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<Vec<[f64; 3]>> {
-    let loops = brep::face_loops(face_id, entities, index)?;
+fn line_polygon(face_id: u64, solid: &ReducedSolid) -> Option<Vec<[f64; 3]>> {
+    let loops = &solid.face(face_id)?.loops;
     if loops.len() != 1 || !loops[0].outer || loops[0].edges.len() < 3 {
         return None;
     }
@@ -695,13 +678,12 @@ fn line_polygon(
 fn recover_cylinder_section(
     pair: &SheetCylinderPair,
     axis: [f64; 3],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+    solid: &ReducedSolid,
 ) -> Option<CylinderSection> {
     let mut widths = Vec::new();
     let mut center_parameters = Vec::new();
     for face_id in [pair.inner_face_id, pair.outer_face_id] {
-        let loops = brep::face_loops(face_id, entities, index)?;
+        let loops = &solid.face(face_id)?.loops;
         if loops.len() != 1 || !loops[0].outer {
             return None;
         }
@@ -870,15 +852,14 @@ fn prove_cylinder_sector(
     width_mm: f64,
     radial_directions: &[[f64; 3]],
     bend_angle_rad: f64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+    solid: &ReducedSolid,
 ) -> Option<()> {
     let expected_angle = bend_angle_rad.abs();
     for (face_id, radius_mm) in [
         (pair.inner_face_id, pair.inner_radius_mm),
         (pair.outer_face_id, pair.outer_radius_mm),
     ] {
-        let loops = brep::face_loops(face_id, entities, index)?;
+        let loops = &solid.face(face_id)?.loops;
         if loops.len() != 1 || !loops[0].outer || loops[0].edges.len() != 4 {
             return None;
         }
@@ -908,7 +889,12 @@ fn prove_cylinder_sector(
                     if !endpoints_match_radials(start_radial, end_radial, radial_directions) {
                         return None;
                     }
-                    let angle = dot(start_radial, end_radial).clamp(-1.0, 1.0).acos();
+                    let angle = crate::circular_edges::circle_edge_sweep(
+                        edge,
+                        circle,
+                        solid.recovery_tolerance_mm(),
+                    )?
+                    .abs();
                     if (angle - expected_angle).abs()
                         > DEFAULT_STEP_RECOVERY_TOLERANCES.source_sheet_normal_cosine
                     {

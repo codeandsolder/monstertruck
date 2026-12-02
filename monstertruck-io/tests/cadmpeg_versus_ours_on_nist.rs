@@ -40,6 +40,7 @@
 #![cfg(feature = "cadmpeg")]
 
 use monstertruck_io::cadmpeg::{ImportedBody, ImportedSheet};
+use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::Table;
 use monstertruck_meshing::prelude::*;
 use monstertruck_topology::shell::ShellCondition;
@@ -175,7 +176,9 @@ fn ours(path: &std::path::Path) -> Result<Meshed, String> {
     let table = catching(|| Table::from_step_bytes(&bytes))?.map_err(|e| e.to_string())?;
     let mut total = Meshed::default();
     for step_shell in table.shell.values() {
-        let shell = match catching(|| table.to_compressed_trimmed_shell(step_shell)) {
+        let shell = match catching(|| {
+            table.to_compressed_trimmed_shell(step_shell, StepModelSpace::AUTHORED)
+        }) {
             Err(_) => {
                 total.panicked += 1;
                 continue;

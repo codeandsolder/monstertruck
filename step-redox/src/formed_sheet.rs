@@ -1,27 +1,31 @@
+use crate::brep::SurfaceSupport;
 use crate::math3::{
-    canonical_direction, closest_point_on_unit_line_to_origin, cross, distance, dot,
-    normalize as normalize3, point_to_unit_line_distance,
+    canonical_direction, closest_point_on_unit_line_to_origin, cross, dot, normalize as normalize3,
+    point_to_unit_line_distance, sub,
 };
-use crate::step_entities::{
-    cartesian_point, direction_components as direction, number as numeric_value,
-};
-use crate::step_graph::{build_index, entity_ref_value, simple_record};
+use crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
+use crate::reduced_brep::ReducedSolid;
+use crate::step_graph::build_index;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+#[cfg(test)]
+use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use step_p21::ast::{EntityInstance, Parameter, Record};
+use std::collections::{HashMap, HashSet, VecDeque};
+use step_p21::ast::EntityInstance;
 
 mod reference_skin;
+#[cfg(test)]
+use reference_skin::closest_axis_intersection;
 use reference_skin::recover_reference_skin;
 pub use reference_skin::{
     SheetReferenceCurve, SheetReferenceLoop, SheetReferencePatch, SheetReferenceSkin,
     SheetReferenceSurface,
 };
-#[cfg(test)]
-use reference_skin::{closest_axis_intersection, rational_bezier_point};
 
-const GEOM_TOL_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.sheet_geometry_mm;
+#[cfg(test)]
+const GEOM_TOL_MM: f64 = NATIVE_STEP_RECOVERY_MM;
 const DIR_TOL: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.formed_sheet_direction;
 const MIN_COAXIAL_PAIRS: usize = 3;
 const MIN_PARALLEL_PLANE_PAIRS: usize = 2;
@@ -126,184 +130,26 @@ struct PlanePairCandidate {
 #[must_use = "The computed detect formed sheet evidence collection is returned and must be retained or inspected."]
 pub fn detect_formed_sheet_evidence(entities: &[EntityInstance]) -> Vec<FormedSheetEvidence> {
     let index = build_index(entities);
-    detect_formed_sheet_evidence_with_index(entities, &index)
-}
-
-pub(crate) fn detect_formed_sheet_evidence_with_index(
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Vec<FormedSheetEvidence> {
-    detect_formed_sheet_evidence_with_min_pairs(
+    detect_formed_sheet_evidence_with_units(
         entities,
-        index,
-        MIN_COAXIAL_PAIRS,
-        MIN_PARALLEL_PLANE_PAIRS,
-        &crate::brep::manifold_solid_ids(entities),
+        &index,
+        &SourceLengthUnits::new(entities, &index),
     )
 }
 
-/// Analyze formed-sheet candidates with caller-selected evidence thresholds.
-///
-/// This keeps the public high-confidence diagnostic policy separate from
-/// constructive recovery, whose own grammar may legitimately prove a body from
-/// a single bend pair plus independent topology/trim evidence.
-#[must_use = "The detected formed-sheet evidence is returned for feature recovery, not stored."]
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
-)]
-pub(crate) fn detect_formed_sheet_evidence_with_min_pairs(
+pub(crate) fn detect_formed_sheet_evidence_with_units(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
-    min_coaxial_pairs: usize,
-    min_parallel_plane_pairs: usize,
-    solid_ids: &[u64],
+    units: &SourceLengthUnits,
 ) -> Vec<FormedSheetEvidence> {
-    if min_coaxial_pairs == 0 || min_parallel_plane_pairs == 0 {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-
-    for &solid_id in solid_ids {
-        let Some(face_ids) = solid_faces(solid_id, entities, index) else {
-            continue;
-        };
-
-        let mut planes = Vec::new();
-        let mut cylinders = Vec::new();
-        for &face_id in &face_ids {
-            let Some((surface_id, surface)) = face_surface(face_id, entities, index) else {
-                continue;
-            };
-            match surface.name.as_str() {
-                "PLANE" => {
-                    if let (Some((origin, normal)), Some(vertices)) = (
-                        surface_axis(surface_id, entities, index),
-                        face_vertices(face_id, entities, index),
-                    ) && vertices.len() >= 3
-                    {
-                        planes.push(PlaneFace {
-                            face_id,
-                            origin,
-                            normal,
-                            vertices,
-                        });
-                    }
-                }
-                "CYLINDRICAL_SURFACE" => {
-                    let Some((origin, axis)) = surface_axis(surface_id, entities, index) else {
-                        continue;
-                    };
-                    let Some(radius_mm) = surface_radius(surface) else {
-                        continue;
-                    };
-                    if radius_mm.is_finite() && radius_mm > GEOM_TOL_MM {
-                        cylinders.push(CylinderFace {
-                            face_id,
-                            origin,
-                            axis,
-                            radius_mm,
-                        });
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        if cylinders.len() < min_coaxial_pairs * 2 || planes.len() < 2 {
-            continue;
-        }
-
-        let cylinder_candidates = coaxial_radius_differences(&cylinders);
-        if cylinder_candidates.is_empty() {
-            continue;
-        }
-        let plane_separations = parallel_plane_separations(&planes);
-
-        // First infer the dominant material thickness from two independent geometric
-        // signals. Candidate pairs are intentionally not yet made one-to-one here:
-        // this stage is only a thickness vote.
-        let mut thickness_scores = BTreeMap::<i64, (usize, usize)>::new();
-        for pair in &cylinder_candidates {
-            let thickness = pair.outer_radius_mm - pair.inner_radius_mm;
-            let tick = quantize_mm(thickness);
-            if tick > 0 {
-                thickness_scores.entry(tick).or_default().0 += 1;
-            }
-        }
-        for separation in plane_separations {
-            let tick = quantize_mm(separation);
-            if let Some(entry) = thickness_scores.get_mut(&tick) {
-                entry.1 += 1;
-            }
-        }
-
-        let Some((&tick, &(raw_cylinder_pairs, raw_plane_pairs))) = thickness_scores
-            .iter()
-            .max_by_key(|(tick, (cyl, plane))| (*cyl, *plane, -tick.abs()))
-        else {
-            continue;
-        };
-        if raw_cylinder_pairs < min_coaxial_pairs || raw_plane_pairs < min_parallel_plane_pairs {
-            continue;
-        }
-        let thickness_mm = tick as f64 * GEOM_TOL_MM;
-
-        let cylinder_pairs = select_cylinder_pairs(cylinder_candidates, thickness_mm);
-        let plane_pairs = select_plane_pairs(&planes, thickness_mm);
-        if cylinder_pairs.len() < min_coaxial_pairs || plane_pairs.len() < min_parallel_plane_pairs
-        {
-            continue;
-        }
-
-        let paired_cylindrical_faces = cylinder_pairs.len() * 2;
-        let paired_planar_faces = plane_pairs.len() * 2;
-        let paired_cylinder_face_ratio = paired_cylindrical_faces as f64 / cylinders.len() as f64;
-
-        let face_edge_map = face_edge_map(&face_ids, entities, index);
-        let patch_adjacencies = patch_adjacencies(&plane_pairs, &cylinder_pairs, &face_edge_map);
-        let paired_support_patch_count = plane_pairs.len() + cylinder_pairs.len();
-        let patch_graph_connected =
-            graph_connected(plane_pairs.len(), cylinder_pairs.len(), &patch_adjacencies);
-        let patch_graph_is_tree =
-            patch_graph_connected && patch_adjacencies.len() + 1 == paired_support_patch_count;
-        let paired_surface_faces = paired_cylindrical_faces + paired_planar_faces;
-        let sidewall_faces = face_ids.len().saturating_sub(paired_surface_faces);
-        let reference_skin = recover_reference_skin(
-            &plane_pairs,
-            &cylinder_pairs,
-            &patch_adjacencies,
-            &face_edge_map,
-            entities,
-            index,
-        );
-
-        out.push(FormedSheetEvidence {
-            solid_id,
-            thickness_mm,
-            total_faces: face_ids.len(),
-            cylindrical_faces: cylinders.len(),
-            paired_cylindrical_faces,
-            paired_planar_faces,
-            coaxial_radius_pairs: cylinder_pairs.len(),
-            parallel_plane_pairs: raw_plane_pairs,
-            paired_planar_patches: plane_pairs.len(),
-            paired_support_patch_count,
-            patch_adjacencies,
-            patch_graph_connected,
-            patch_graph_is_tree,
-            reference_skin,
-            sidewall_faces,
-            paired_cylinder_face_ratio,
-            cylinder_pairs,
-            plane_pairs,
-        });
-    }
-
+    let mut out = crate::reduced_brep::physical_step_solids(
+        entities,
+        index,
+        units,
+        &crate::brep::manifold_solid_ids(entities),
+    )
+    .filter_map(|solid| detect_from_reduced(&solid, MIN_COAXIAL_PAIRS, MIN_PARALLEL_PLANE_PAIRS))
+    .collect::<Vec<_>>();
     out.sort_by(|a, b| {
         b.paired_cylinder_face_ratio
             .total_cmp(&a.paired_cylinder_face_ratio)
@@ -316,45 +162,248 @@ pub(crate) fn detect_formed_sheet_evidence_with_min_pairs(
     out
 }
 
+/// The same paired-skin evidence can be obtained from an original STEP solid
+/// or a native edited B-rep, in the caller's explicitly selected model space.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
+)]
+pub(crate) fn detect_from_reduced(
+    solid: &ReducedSolid,
+    min_coaxial_pairs: usize,
+    min_parallel_plane_pairs: usize,
+) -> Option<FormedSheetEvidence> {
+    if min_coaxial_pairs == 0 || min_parallel_plane_pairs == 0 {
+        return None;
+    }
+    let solid_id = solid.solid_id();
+    let tolerance_mm = solid.recovery_tolerance_mm();
+    let (planes, cylinders) = collect_skin_supports(solid);
+
+    if cylinders.len() < min_coaxial_pairs * 2 || planes.len() < 2 {
+        return None;
+    }
+
+    let cylinder_candidates = coaxial_radius_differences(&cylinders, tolerance_mm);
+    let cylinder_thicknesses = cylinder_candidates
+        .iter()
+        .map(|pair| pair.outer_radius_mm - pair.inner_radius_mm)
+        .collect();
+    let plane_separations = parallel_plane_separations(&planes);
+    let consensus = thickness_consensus(
+        cylinder_thicknesses,
+        plane_separations,
+        tolerance_mm,
+        min_coaxial_pairs,
+        min_parallel_plane_pairs,
+    )?;
+    let thickness_mm = consensus.thickness_mm;
+
+    let cylinder_pairs = select_cylinder_pairs(cylinder_candidates, thickness_mm, tolerance_mm);
+    let plane_pairs = select_plane_pairs(&planes, thickness_mm, tolerance_mm);
+    if cylinder_pairs.len() < min_coaxial_pairs || plane_pairs.len() < min_parallel_plane_pairs {
+        return None;
+    }
+
+    let paired_cylindrical_faces = cylinder_pairs.len() * 2;
+    let paired_planar_faces = plane_pairs.len() * 2;
+    let paired_cylinder_face_ratio = paired_cylindrical_faces as f64 / cylinders.len() as f64;
+
+    let face_edge_map = face_edge_map(solid);
+    let patch_adjacencies = patch_adjacencies(&plane_pairs, &cylinder_pairs, &face_edge_map);
+    let paired_support_patch_count = plane_pairs.len() + cylinder_pairs.len();
+    let patch_graph_connected =
+        graph_connected(plane_pairs.len(), cylinder_pairs.len(), &patch_adjacencies);
+    let patch_graph_is_tree =
+        patch_graph_connected && patch_adjacencies.len() + 1 == paired_support_patch_count;
+    let paired_surface_faces = paired_cylindrical_faces + paired_planar_faces;
+    let sidewall_faces = solid.faces().count().saturating_sub(paired_surface_faces);
+    let reference_skin = recover_reference_skin(
+        &plane_pairs,
+        &cylinder_pairs,
+        &patch_adjacencies,
+        &face_edge_map,
+        solid,
+    );
+
+    Some(FormedSheetEvidence {
+        solid_id,
+        thickness_mm,
+        total_faces: solid.faces().count(),
+        cylindrical_faces: cylinders.len(),
+        paired_cylindrical_faces,
+        paired_planar_faces,
+        coaxial_radius_pairs: cylinder_pairs.len(),
+        parallel_plane_pairs: consensus.plane_votes,
+        paired_planar_patches: plane_pairs.len(),
+        paired_support_patch_count,
+        patch_adjacencies,
+        patch_graph_connected,
+        patch_graph_is_tree,
+        reference_skin,
+        sidewall_faces,
+        paired_cylinder_face_ratio,
+        cylinder_pairs,
+        plane_pairs,
+    })
+}
+
+fn collect_skin_supports(solid: &ReducedSolid) -> (Vec<PlaneFace>, Vec<CylinderFace>) {
+    let mut planes = Vec::new();
+    let mut cylinders = Vec::new();
+    for face in solid.faces() {
+        match face.surface {
+            SurfaceSupport::Plane(plane) => {
+                let mut seen = HashSet::new();
+                let vertices = face
+                    .loop_edges()
+                    .flat_map(|edge| {
+                        [
+                            (edge.start_vertex, edge.start_mm),
+                            (edge.end_vertex, edge.end_mm),
+                        ]
+                    })
+                    .filter_map(|(id, point)| seen.insert(id).then_some(point))
+                    .collect::<Vec<_>>();
+                if vertices.len() >= 3 {
+                    planes.push(PlaneFace {
+                        face_id: face.id,
+                        origin: plane.origin_mm,
+                        normal: plane.normal,
+                        vertices,
+                    });
+                }
+            }
+            SurfaceSupport::Cylinder(cylinder)
+                if cylinder.radius_mm.is_finite()
+                    && cylinder.radius_mm > NUMERICAL_GEOMETRY_TOL_MM =>
+            {
+                cylinders.push(CylinderFace {
+                    face_id: face.id,
+                    origin: cylinder.axis_origin_mm,
+                    axis: cylinder.axis,
+                    radius_mm: cylinder.radius_mm,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    (planes, cylinders)
+}
+
 /// Rebuild a reference skin from an explicitly selected set of paired supports.
 ///
 /// Constructive recovery uses this after permissive evidence discovery to discard
 /// geometrically irrelevant same-thickness pairs (for example the two width faces
 /// of a square-section bent pin) before proving a feature grammar.
 pub(crate) fn recover_reference_skin_for_pairs(
-    solid_id: u64,
+    solid: &ReducedSolid,
     plane_pairs: &[SheetPlanePair],
     cylinder_pairs: &[SheetCylinderPair],
-    entities: &[EntityInstance],
 ) -> Option<SheetReferenceSkin> {
     if plane_pairs.is_empty() || cylinder_pairs.is_empty() {
         return None;
     }
-    let index = build_index(entities);
-    let face_ids = solid_faces(solid_id, entities, &index)?;
-    let face_edges = face_edge_map(&face_ids, entities, &index);
+    let face_edges = face_edge_map(solid);
     let adjacency = patch_adjacencies(plane_pairs, cylinder_pairs, &face_edges);
     if !graph_connected(plane_pairs.len(), cylinder_pairs.len(), &adjacency) {
         return None;
     }
-    recover_reference_skin(
-        plane_pairs,
-        cylinder_pairs,
-        &adjacency,
-        &face_edges,
-        entities,
-        &index,
-    )
+    recover_reference_skin(plane_pairs, cylinder_pairs, &adjacency, &face_edges, solid)
 }
 
-fn coaxial_radius_differences(cylinders: &[CylinderFace]) -> Vec<SheetCylinderPair> {
+/// A thickness proposal supported by both observed cylinder radii and planar
+/// skin separations in the same source coordinate system.
+#[derive(Debug, Clone, Copy)]
+struct ThicknessConsensus {
+    thickness_mm: f64,
+    cylinder_votes: usize,
+    plane_votes: usize,
+    cylinder_span_mm: f64,
+    span_mm: f64,
+}
+
+impl ThicknessConsensus {
+    fn better_than(self, other: Self) -> bool {
+        self.cylinder_votes
+            .cmp(&other.cylinder_votes)
+            .then_with(|| self.plane_votes.cmp(&other.plane_votes))
+            .then_with(|| other.cylinder_span_mm.total_cmp(&self.cylinder_span_mm))
+            .then_with(|| other.span_mm.total_cmp(&self.span_mm))
+            .then_with(|| other.thickness_mm.total_cmp(&self.thickness_mm))
+            .is_gt()
+    }
+}
+
+/// Find maximum common thickness support in continuous length space.
+///
+/// Every feasible consensus has an observed minimum and a span of at most
+/// twice the source allowance. Enumerate those minima and obtain maximal
+/// windows with binary searches, without quantizing any observed dimension.
+/// Prefer the cylinder-derived minimax estimate when it lies in the shared
+/// admissible interval; planar evidence corroborates or constrains that fit.
+fn thickness_consensus(
+    mut cylinders: Vec<f64>,
+    mut planes: Vec<f64>,
+    tolerance_mm: f64,
+    min_cylinders: usize,
+    min_planes: usize,
+) -> Option<ThicknessConsensus> {
+    if !tolerance_mm.is_finite() || tolerance_mm <= 0.0 || min_cylinders == 0 || min_planes == 0 {
+        return None;
+    }
+    let valid = |value: &f64| value.is_finite() && *value > NUMERICAL_GEOMETRY_TOL_MM;
+    cylinders.retain(valid);
+    planes.retain(valid);
+    cylinders.sort_unstable_by(f64::total_cmp);
+    planes.sort_unstable_by(f64::total_cmp);
+
+    let mut best: Option<ThicknessConsensus> = None;
+    for &minimum in cylinders.iter().chain(&planes) {
+        let cylinder_window = thickness_window(&cylinders, minimum, tolerance_mm);
+        let plane_window = thickness_window(&planes, minimum, tolerance_mm);
+        if cylinder_window.len() < min_cylinders || plane_window.len() < min_planes {
+            continue;
+        }
+        let (&first_cylinder, &last_cylinder) = (cylinder_window.first()?, cylinder_window.last()?);
+        let maximum = last_cylinder.max(*plane_window.last()?);
+        let lower = maximum - tolerance_mm;
+        let upper = minimum + tolerance_mm;
+        if lower > upper {
+            continue;
+        }
+        let candidate = ThicknessConsensus {
+            thickness_mm: f64::midpoint(first_cylinder, last_cylinder).clamp(lower, upper),
+            cylinder_votes: cylinder_window.len(),
+            plane_votes: plane_window.len(),
+            cylinder_span_mm: last_cylinder - first_cylinder,
+            span_mm: maximum - minimum,
+        };
+        if best.is_none_or(|old| candidate.better_than(old)) {
+            best = Some(candidate);
+        }
+    }
+    best
+}
+
+fn thickness_window(values: &[f64], minimum: f64, tolerance_mm: f64) -> &[f64] {
+    let first = values.partition_point(|&value| value < minimum);
+    let count = values[first..].partition_point(|&value| value - minimum <= 2.0 * tolerance_mm);
+    &values[first..first + count]
+}
+
+fn coaxial_radius_differences(
+    cylinders: &[CylinderFace],
+    tolerance_mm: f64,
+) -> Vec<SheetCylinderPair> {
     let mut out = Vec::new();
     for (index, a) in cylinders.iter().enumerate() {
         for b in &cylinders[index + 1..] {
             if !parallel(a.axis, b.axis) {
                 continue;
             }
-            if point_to_unit_line_distance(b.origin, a.origin, a.axis) > GEOM_TOL_MM {
+            if point_to_unit_line_distance(b.origin, a.origin, a.axis) > tolerance_mm {
                 continue;
             }
             let (inner, outer) = if a.radius_mm <= b.radius_mm {
@@ -363,7 +412,7 @@ fn coaxial_radius_differences(cylinders: &[CylinderFace]) -> Vec<SheetCylinderPa
                 (b, a)
             };
             let thickness = outer.radius_mm - inner.radius_mm;
-            if thickness <= GEOM_TOL_MM {
+            if thickness <= NUMERICAL_GEOMETRY_TOL_MM {
                 continue;
             }
             let axis = canonical_direction(inner.axis);
@@ -384,9 +433,10 @@ fn coaxial_radius_differences(cylinders: &[CylinderFace]) -> Vec<SheetCylinderPa
 fn select_cylinder_pairs(
     mut candidates: Vec<SheetCylinderPair>,
     thickness_mm: f64,
+    tolerance_mm: f64,
 ) -> Vec<SheetCylinderPair> {
     candidates.retain(|pair| {
-        ((pair.outer_radius_mm - pair.inner_radius_mm) - thickness_mm).abs() <= GEOM_TOL_MM
+        ((pair.outer_radius_mm - pair.inner_radius_mm) - thickness_mm).abs() <= tolerance_mm
     });
     candidates.sort_by(|a, b| {
         a.inner_face_id
@@ -415,8 +465,8 @@ fn parallel_plane_separations(planes: &[PlaneFace]) -> Vec<f64> {
                 continue;
             }
             let normal = canonical_direction(a.normal);
-            let separation = (dot(normal, b.origin) - dot(normal, a.origin)).abs();
-            if separation > GEOM_TOL_MM && separation.is_finite() {
+            let separation = dot(normal, sub(b.origin, a.origin)).abs();
+            if separation > NUMERICAL_GEOMETRY_TOL_MM && separation.is_finite() {
                 out.push(separation);
             }
         }
@@ -424,7 +474,11 @@ fn parallel_plane_separations(planes: &[PlaneFace]) -> Vec<f64> {
     out
 }
 
-fn select_plane_pairs(planes: &[PlaneFace], thickness_mm: f64) -> Vec<SheetPlanePair> {
+fn select_plane_pairs(
+    planes: &[PlaneFace],
+    thickness_mm: f64,
+    tolerance_mm: f64,
+) -> Vec<SheetPlanePair> {
     let mut candidates = Vec::new();
     for first in 0..planes.len() {
         for second in first + 1..planes.len() {
@@ -434,8 +488,11 @@ fn select_plane_pairs(planes: &[PlaneFace], thickness_mm: f64) -> Vec<SheetPlane
                 continue;
             }
             let normal = canonical_direction(a.normal);
-            let separation = (dot(normal, b.origin) - dot(normal, a.origin)).abs();
-            if (separation - thickness_mm).abs() > GEOM_TOL_MM {
+            let separation = dot(normal, sub(b.origin, a.origin)).abs();
+            if !separation.is_finite()
+                || separation <= NUMERICAL_GEOMETRY_TOL_MM
+                || (separation - thickness_mm).abs() > tolerance_mm
+            {
                 continue;
             }
             let Some((overlap_area, overlap_ratio)) =
@@ -515,7 +572,8 @@ fn projected_overlap(
     let area_a = (a[2] - a[0]).max(0.0) * (a[3] - a[1]).max(0.0);
     let area_b = (b[2] - b[0]).max(0.0) * (b[3] - b[1]).max(0.0);
     let smaller = area_a.min(area_b);
-    if !overlap_area.is_finite() || smaller <= GEOM_TOL_MM * GEOM_TOL_MM {
+    if !overlap_area.is_finite() || smaller <= NUMERICAL_GEOMETRY_TOL_MM * NUMERICAL_GEOMETRY_TOL_MM
+    {
         return None;
     }
     Some((overlap_area, overlap_area / smaller))
@@ -686,167 +744,21 @@ fn shared_edges(
         .collect()
 }
 
-fn face_edge_map(
-    face_ids: &[u64],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> HashMap<u64, Vec<u64>> {
-    face_ids
-        .iter()
-        .filter_map(|&face_id| face_edges(face_id, entities, index).map(|edges| (face_id, edges)))
+fn face_edge_map(solid: &ReducedSolid) -> HashMap<u64, Vec<u64>> {
+    solid
+        .faces()
+        .map(|face| {
+            (
+                face.id,
+                face.loop_edges().map(|edge| edge.edge_id).collect(),
+            )
+        })
         .collect()
-}
-
-fn solid_faces(
-    solid_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<Vec<u64>> {
-    let solid = simple_record(entities.get(*index.get(&solid_id)?)?)?;
-    let params = list_params(solid)?;
-    let shell_id = params.get(1).and_then(entity_ref_value)?;
-    let shell = simple_record(entities.get(*index.get(&shell_id)?)?)?;
-    if shell.name != "CLOSED_SHELL" && shell.name != "OPEN_SHELL" {
-        return None;
-    }
-    let shell_params = list_params(shell)?;
-    let Parameter::List(items) = shell_params.get(1)? else {
-        return None;
-    };
-    items.iter().map(entity_ref_value).collect()
-}
-
-fn face_surface<'a>(
-    face_id: u64,
-    entities: &'a [EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<(u64, &'a Record)> {
-    let face = simple_record(entities.get(*index.get(&face_id)?)?)?;
-    if face.name != "ADVANCED_FACE" {
-        return None;
-    }
-    let params = list_params(face)?;
-    let surface_id = params.get(2).and_then(entity_ref_value)?;
-    let surface = simple_record(entities.get(*index.get(&surface_id)?)?)?;
-    Some((surface_id, surface))
-}
-
-fn face_edges(
-    face_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<Vec<u64>> {
-    let face = simple_record(entities.get(*index.get(&face_id)?)?)?;
-    if face.name != "ADVANCED_FACE" {
-        return None;
-    }
-    let params = list_params(face)?;
-    let Parameter::List(bounds) = params.get(1)? else {
-        return None;
-    };
-    let mut out = Vec::new();
-    for bound_param in bounds {
-        let bound_id = entity_ref_value(bound_param)?;
-        let bound = simple_record(entities.get(*index.get(&bound_id)?)?)?;
-        if bound.name != "FACE_OUTER_BOUND" && bound.name != "FACE_BOUND" {
-            return None;
-        }
-        let bound_params = list_params(bound)?;
-        let loop_id = bound_params.get(1).and_then(entity_ref_value)?;
-        let loop_record = simple_record(entities.get(*index.get(&loop_id)?)?)?;
-        if loop_record.name != "EDGE_LOOP" {
-            return None;
-        }
-        let loop_params = list_params(loop_record)?;
-        let Parameter::List(oriented_edges) = loop_params.get(1)? else {
-            return None;
-        };
-        for edge_param in oriented_edges {
-            let oriented_id = entity_ref_value(edge_param)?;
-            let oriented = simple_record(entities.get(*index.get(&oriented_id)?)?)?;
-            if oriented.name != "ORIENTED_EDGE" {
-                return None;
-            }
-            let oriented_params = list_params(oriented)?;
-            out.push(oriented_params.get(3).and_then(entity_ref_value)?);
-        }
-    }
-    Some(out)
-}
-
-fn face_vertices(
-    face_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<Vec<[f64; 3]>> {
-    let mut out = Vec::<[f64; 3]>::new();
-    for edge_id in face_edges(face_id, entities, index)? {
-        let edge = simple_record(entities.get(*index.get(&edge_id)?)?)?;
-        if edge.name != "EDGE_CURVE" {
-            return None;
-        }
-        let params = list_params(edge)?;
-        for vertex_param in [params.get(1)?, params.get(2)?] {
-            let vertex_id = entity_ref_value(vertex_param)?;
-            let vertex = simple_record(entities.get(*index.get(&vertex_id)?)?)?;
-            if vertex.name != "VERTEX_POINT" {
-                return None;
-            }
-            let vertex_params = list_params(vertex)?;
-            let point_id = vertex_params.get(1).and_then(entity_ref_value)?;
-            let point = cartesian_point(point_id, entities, index)?;
-            if !out
-                .iter()
-                .any(|&existing| distance(existing, point) <= GEOM_TOL_MM * 0.1)
-            {
-                out.push(point);
-            }
-        }
-    }
-    Some(out)
-}
-
-fn surface_axis(
-    surface_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<([f64; 3], [f64; 3])> {
-    let surface = simple_record(entities.get(*index.get(&surface_id)?)?)?;
-    let params = list_params(surface)?;
-    let placement_id = params.get(1).and_then(entity_ref_value)?;
-    let placement = simple_record(entities.get(*index.get(&placement_id)?)?)?;
-    if placement.name != "AXIS2_PLACEMENT_3D" {
-        return None;
-    }
-    let placement_params = list_params(placement)?;
-    let origin_id = placement_params.get(1).and_then(entity_ref_value)?;
-    let axis_id = placement_params.get(2).and_then(entity_ref_value)?;
-    let origin = cartesian_point(origin_id, entities, index)?;
-    let axis = direction(axis_id, entities, index)?;
-    Some((origin, normalize(axis)?))
-}
-
-fn surface_radius(surface: &Record) -> Option<f64> {
-    let params = list_params(surface)?;
-    numeric_value(params.get(2)?)
 }
 
 fn parallel(a: [f64; 3], b: [f64; 3]) -> bool { (dot(a, b).abs() - 1.0).abs() <= DIR_TOL }
 
 fn normalize(vector: [f64; 3]) -> Option<[f64; 3]> { normalize3(vector, DIR_TOL) }
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-fn quantize_mm(value: f64) -> i64 { (value / GEOM_TOL_MM).round() as i64 }
-
-const fn list_params(record: &Record) -> Option<&[Parameter]> {
-    match &record.parameter {
-        Parameter::List(params) => Some(params.as_slice()),
-        _ => None,
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -859,6 +771,46 @@ mod tests {
             normal,
             vertices,
         }
+    }
+
+    #[test]
+    fn thickness_consensus_preserves_continuous_source_dimensions() -> anyhow::Result<()> {
+        for thickness in [0.004, 0.237, 1.537] {
+            for tolerance in [0.01_f64, 0.025, 0.05] {
+                let consensus = thickness_consensus(
+                    vec![thickness; 3],
+                    vec![thickness, tolerance.mul_add(0.8, thickness), 8.0],
+                    tolerance,
+                    3,
+                    2,
+                )
+                .ok_or_else(|| anyhow::anyhow!("consistent measured wall thickness"))?;
+                assert!((consensus.thickness_mm - thickness).abs() < 1e-12);
+                assert_eq!((consensus.cylinder_votes, consensus.plane_votes), (3, 2));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn thickness_consensus_uses_common_source_error_interval() -> anyhow::Result<()> {
+        // These measurements straddle several 0.01 mm grid boundaries but
+        // all admit the same continuous physical wall thickness.
+        let cylinders = vec![0.241, 0.229, 0.235, 0.8];
+        let planes = vec![0.247, 0.231, 2.0];
+        let consensus = thickness_consensus(cylinders.clone(), planes.clone(), 0.01, 3, 2)
+            .ok_or_else(|| anyhow::anyhow!("overlapping source tolerance intervals"))?;
+        assert_eq!((consensus.cylinder_votes, consensus.plane_votes), (3, 2));
+        assert!((consensus.thickness_mm - 0.237).abs() < 1e-12);
+        assert!(thickness_consensus(cylinders, planes, 0.005, 3, 2).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn thickness_consensus_does_not_chain_incompatible_observations() {
+        assert!(
+            thickness_consensus(vec![0.20, 0.22, 0.24], vec![0.21, 0.23], 0.011, 3, 2,).is_none()
+        );
     }
 
     #[test]
@@ -883,7 +835,7 @@ mod tests {
                 radius_mm: 0.9,
             },
         ];
-        let pairs = coaxial_radius_differences(&cylinders);
+        let pairs = coaxial_radius_differences(&cylinders, GEOM_TOL_MM);
         assert_eq!(pairs.len(), 1);
         assert!((pairs[0].outer_radius_mm - pairs[0].inner_radius_mm - 0.2).abs() < 1.0e-12);
         assert!((pairs[0].mid_radius_mm - 0.5).abs() < 1.0e-12);
@@ -930,21 +882,6 @@ mod tests {
     }
 
     #[test]
-    fn rational_bezier_de_casteljau_handles_extreme_weights() -> anyhow::Result<()> {
-        let scale = 1.0e100;
-        let root_half = std::f64::consts::FRAC_1_SQRT_2;
-        let poles = [[scale, 0.0, 0.0], [scale, scale, 0.0], [0.0, scale, 0.0]];
-        let weights = [1.0e300, root_half * 1.0e300, 1.0e300];
-        let point = rational_bezier_point(&poles, &weights, 0.5)
-            .ok_or_else(|| anyhow::anyhow!("extreme finite weights should remain evaluable"))?;
-        let expected = root_half * scale;
-        assert!(point[0].is_finite() && point[1].is_finite());
-        assert!((point[0] - expected).abs() / scale < 1.0e-14);
-        assert!((point[1] - expected).abs() / scale < 1.0e-14);
-        Ok(())
-    }
-
-    #[test]
     fn plane_pairing_rejects_disjoint_same_thickness_faces() {
         let rectangle =
             |x: f64, y0: f64, y1: f64| vec![[x, y0, 0.0], [x, y1, 0.0], [x, y1, 1.0], [x, y0, 1.0]];
@@ -953,7 +890,7 @@ mod tests {
             plane(2, 0.2, [-1.0, 0.0, 0.0], rectangle(0.2, 0.2, 3.8)),
             plane(3, 0.2, [-1.0, 0.0, 0.0], rectangle(0.2, 10.0, 12.0)),
         ];
-        let pairs = select_plane_pairs(&planes, 0.2);
+        let pairs = select_plane_pairs(&planes, 0.2, GEOM_TOL_MM);
         assert_eq!(pairs.len(), 1);
         assert_eq!(
             (pairs[0].negative_face_id, pairs[0].positive_face_id),
