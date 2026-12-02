@@ -185,19 +185,6 @@ where
             }
         }
         derivatives
-            .slice_iter_mut()
-            .enumerate()
-            .for_each(|(m, row)| {
-                row.iter_mut().enumerate().for_each(|(n, derivative)| {
-                    let basis = bezier_cubic_basis(n, v);
-                    let q0 = pders0[m];
-                    let q1 = pders0[m] + tangent_ders0[m];
-                    let q2 = pders1[m] - tangent_ders1[m];
-                    let q3 = pders1[m];
-                    *derivative = q0 * basis[0] + q1 * basis[1] + q2 * basis[2] + q3 * basis[3];
-                });
-            });
-        derivatives
     }
     #[inline]
     fn derivative_mn(&self, m: usize, n: usize, u: f64, v: f64) -> Self::Vector {
