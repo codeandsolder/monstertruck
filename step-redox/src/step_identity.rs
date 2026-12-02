@@ -12,9 +12,13 @@ impl IndexBucket {
     pub(crate) const fn one(index: usize) -> Self { Self::One(index) }
 
     pub(crate) fn find(&self, mut predicate: impl FnMut(usize) -> bool) -> Option<usize> {
+        self.find_map(|index| predicate(index).then_some(index))
+    }
+
+    pub(crate) fn find_map<T>(&self, mut predicate: impl FnMut(usize) -> Option<T>) -> Option<T> {
         match self {
-            Self::One(index) => predicate(*index).then_some(*index),
-            Self::Many(indices) => indices.iter().copied().find(|&index| predicate(index)),
+            Self::One(index) => predicate(*index),
+            Self::Many(indices) => indices.iter().copied().find_map(predicate),
         }
     }
 

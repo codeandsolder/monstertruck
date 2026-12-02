@@ -7,7 +7,7 @@
 
 use monstertruck_io::step::load::StepModelSpace;
 
-use super::{bspline_curve_with_knots, parse_surface, rational_bspline_curve};
+use super::{SplineProfile, parse_surface};
 use crate::{
     boundary_proof::{analytic_boundary_diagnostic_at_accuracy, audit_source_spline_cap_precision},
     brep::{self, BSplineSupport, CurveSupport},
@@ -161,35 +161,18 @@ fn private_surface_row_curve(
         }
         (multiplicities, knots) = reverse_knot_data(multiplicities, knots)?;
     }
-    let name = surface.name;
-    let self_intersect = surface.self_intersect;
-    let spec = surface.knot_spec;
-    let curve = if let Some(weights) = weights {
-        rational_bspline_curve(
-            id,
-            degree,
-            &ids,
-            &weights,
-            closed,
-            self_intersect,
-            multiplicities,
-            knots,
-            spec,
-            name,
-        )
-    } else {
-        bspline_curve_with_knots(
-            id,
-            degree,
-            &ids,
-            closed,
-            self_intersect,
-            multiplicities,
-            knots,
-            spec,
-            name,
-        )
+    let profile = SplineProfile {
+        name: surface.name,
+        degree,
+        points: ids,
+        weights,
+        closed,
+        self_intersect: surface.self_intersect,
+        multiplicities,
+        knots,
+        knot_spec: surface.knot_spec,
     };
+    let curve = profile.entity(id)?;
     Some((curve, reversed))
 }
 
