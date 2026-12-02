@@ -2,7 +2,7 @@
 //! same sharp junction. Vertices and seams are owned by the ORIGINAL wire
 //! incidence; no geometric weld of unrelated shell topology is performed.
 
-use super::{Edge, Face, FaceBoundaryEdgeIndex, Shell, Vertex, Wire};
+use super::{BoundaryLocation, Edge, Face, Shell, Vertex, Wire};
 use crate::types::{EdgeId, VertexId};
 use monstertruck_geometry::prelude::*;
 use monstertruck_topology::shell::ShellCondition;
@@ -61,7 +61,7 @@ fn make_junctions(wire: &Wire, surfaces: &[NurbsSurface<Vector4>]) -> Option<Vec
 
 fn make_rails(
     wire: &Wire,
-    adjacent: &[FaceBoundaryEdgeIndex],
+    adjacent: &[BoundaryLocation],
     surfaces: &[NurbsSurface<Vector4>],
     junctions: &[Junction],
 ) -> Option<HashMap<EdgeId, RailPair>> {
@@ -85,7 +85,7 @@ fn make_rails(
                 original.id(),
                 RailPair {
                     source_forward: original.orientation(),
-                    side_face: adjacent[i].face_index,
+                    side_face: adjacent[i].face,
                     cap,
                     side,
                 },
@@ -213,7 +213,7 @@ pub(super) fn reconstruct(
     shell: &Shell,
     wire: &Wire,
     cap_face: usize,
-    adjacent: &[FaceBoundaryEdgeIndex],
+    adjacent: &[BoundaryLocation],
     surfaces: &[NurbsSurface<Vector4>],
 ) -> Option<Shell> {
     if wire.len() != surfaces.len() || adjacent.len() != surfaces.len() || !wire.is_closed() {

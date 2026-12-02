@@ -258,27 +258,24 @@ impl<P: ControlPoint<f64>> BsplineCurve<P> {
 
         let rows = parameter_points
             .iter()
-            .map(|(t, _)| {
-                knot_vec
-                    .try_bspline_basis_functions(degree, 0, *t)
-                    .map(|basis| basis.to_full_values())
+            .map(|(t, point)| {
+                if !t.is_finite() {
+                    return Err(Error::GaussianEliminationFailure);
+                }
+                let mut row = knot_vec
+                    .try_bspline_basis_functions(degree, 0, *t)?
+                    .to_full_values();
+                row.extend((0..P::DIM).map(|d| point[d]));
+                Ok(row)
             })
             .collect::<Result<Vec<_>>>()?;
-
-        for i in 0..P::DIM {
-            let mut rows = rows.clone();
-            rows.iter_mut()
-                .zip(parameter_points.iter())
-                .for_each(|(row, (_, p))| row.push(p[i]));
-            gaussian_elimination::gaussian_elimination(&mut rows)
-                .ok_or(Error::GaussianEliminationFailure)?
-                .into_iter()
-                .zip(parameter_points.iter_mut())
-                .for_each(|(res, (_, p))| p[i] = res);
+        let control_points = gaussian_elimination::solve_control_points(rows)
+            .ok_or(Error::GaussianEliminationFailure)?;
+        let curve = Self::new(knot_vec, control_points)?;
+        for ((_, point), control) in parameter_points.iter_mut().zip(&curve.control_points) {
+            *point = *control;
         }
-
-        let control_points = parameter_points.iter().map(|(_, p)| *p).collect::<Vec<_>>();
-        Self::new(knot_vec, control_points)
+        Ok(curve)
     }
 
     /// Interpolate by B-spline curve with the knot vector `knot_vec`. cf) [`BsplineCurve::try_interpolate`].
@@ -336,11 +333,21 @@ impl<P: ControlPoint<f64>> BsplineCurve<P> {
         degree: usize,
         parameter_points: &[(f64, P)],
     ) -> Result<Self> {
-        let n = knot_vec.len() - degree - 1;
-        let mut matrix = vec![vec![0.0; n]; n];
-        let mut rhs = vec![P::origin(); n];
+        let n = knot_vec
+            .len()
+            .checked_sub(degree)
+            .and_then(|count| count.checked_sub(1))
+            .filter(|&count| count > 0)
+            .ok_or(Error::TooLargeDegree(knot_vec.len(), degree))?;
+        let width = n
+            .checked_add(P::DIM)
+            .ok_or(Error::GaussianEliminationFailure)?;
+        let mut matrix = vec![vec![0.0; width]; n];
         for &(t, point) in parameter_points {
-            let basis = knot_vec.bspline_basis_functions_unchecked(degree, 0, t);
+            if !t.is_finite() {
+                return Err(Error::GaussianEliminationFailure);
+            }
+            let basis = knot_vec.try_bspline_basis_functions(degree, 0, t)?;
             let base = basis.start_index();
             for (local_i, &basis_i) in basis.values().iter().enumerate() {
                 let i = base + local_i;
@@ -354,28 +361,15 @@ impl<P: ControlPoint<f64>> BsplineCurve<P> {
                         matrix[j][i] += value;
                     }
                 }
-                for d in 0..P::DIM {
-                    rhs[i][d] = f64::mul_add(basis_i, point[d], rhs[i][d]);
+                for (d, rhs) in matrix[i][n..].iter_mut().enumerate() {
+                    *rhs = f64::mul_add(basis_i, point[d], *rhs);
                 }
             }
         }
 
-        let mut control_points = vec![P::origin(); n];
-        // One solve per coordinate. The matrix is shared, so it is cloned rather
-        // than rebuilt.
-        for d in 0..P::DIM {
-            let mut matrix = matrix.clone();
-            for i in 0..n {
-                matrix[i].push(rhs[i][d]);
-            }
-            let ans = gaussian_elimination::gaussian_elimination(&mut matrix)
-                .ok_or(Error::GaussianEliminationFailure)?;
-            for (v, a) in control_points.iter_mut().zip(ans) {
-                v[d] = a;
-            }
-        }
-
-        Ok(Self::new_unchecked(knot_vec, control_points))
+        let control_points = gaussian_elimination::solve_control_points(matrix)
+            .ok_or(Error::GaussianEliminationFailure)?;
+        Self::new(knot_vec, control_points)
     }
 }
 

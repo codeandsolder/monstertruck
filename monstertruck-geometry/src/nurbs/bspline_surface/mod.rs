@@ -135,15 +135,30 @@ impl<P: ControlPoint<f64>> BsplineSurface<P> {
         let (uknot_vec, vknot_vec) = knot_vecs;
         let (udegree, vdegree) = degrees;
 
-        let ucontrol_count = uknot_vec.len() - udegree - 1;
-        let vcontrol_count = vknot_vec.len() - vdegree - 1;
-        let size = ucontrol_count * vcontrol_count;
-        let mut matrix = vec![vec![0.0; size]; size];
-        let mut rhs = vec![P::origin(); size];
+        let control_count = |knots: &KnotVector, degree: usize| {
+            knots
+                .len()
+                .checked_sub(degree)
+                .and_then(|count| count.checked_sub(1))
+                .filter(|&count| count > 0)
+                .ok_or(Error::TooLargeDegree(knots.len(), degree))
+        };
+        let ucontrol_count = control_count(&uknot_vec, udegree)?;
+        let vcontrol_count = control_count(&vknot_vec, vdegree)?;
+        let size = ucontrol_count
+            .checked_mul(vcontrol_count)
+            .ok_or(Error::GaussianEliminationFailure)?;
+        let width = size
+            .checked_add(P::DIM)
+            .ok_or(Error::GaussianEliminationFailure)?;
+        let mut matrix = vec![vec![0.0; width]; size];
 
         for &((u, v), point) in parameter_points {
-            let ubasis = uknot_vec.bspline_basis_functions_unchecked(udegree, 0, u);
-            let vbasis = vknot_vec.bspline_basis_functions_unchecked(vdegree, 0, v);
+            if !u.is_finite() || !v.is_finite() {
+                return Err(Error::GaussianEliminationFailure);
+            }
+            let ubasis = uknot_vec.try_bspline_basis_functions(udegree, 0, u)?;
+            let vbasis = vknot_vec.try_bspline_basis_functions(vdegree, 0, v)?;
             for (local_ui, &ubasis_i) in ubasis.values().iter().enumerate() {
                 for (local_vi, &vbasis_i) in vbasis.values().iter().enumerate() {
                     let i = (ubasis.start_index() + local_ui) * vcontrol_count
@@ -166,27 +181,17 @@ impl<P: ControlPoint<f64>> BsplineSurface<P> {
                             }
                         }
                     }
-                    for d in 0..P::DIM {
-                        rhs[i][d] = f64::mul_add(basis_i, point[d], rhs[i][d]);
+                    for (d, rhs) in matrix[i][size..].iter_mut().enumerate() {
+                        *rhs = f64::mul_add(basis_i, point[d], *rhs);
                     }
                 }
             }
         }
 
-        let mut control_points = vec![vec![P::origin(); vcontrol_count]; ucontrol_count];
-        for d in 0..P::DIM {
-            let mut matrix = matrix.clone();
-            for i in 0..size {
-                matrix[i].push(rhs[i][d]);
-            }
-            let ans = gaussian_elimination::gaussian_elimination(&mut matrix)
-                .ok_or(Error::GaussianEliminationFailure)?;
-            for (point, value) in control_points.iter_mut().flatten().zip(ans) {
-                point[d] = value;
-            }
-        }
-
-        Ok(Self::new_unchecked((uknot_vec, vknot_vec), control_points))
+        let points = gaussian_elimination::solve_control_points::<P>(matrix)
+            .ok_or(Error::GaussianEliminationFailure)?;
+        let control_points = points.chunks(vcontrol_count).map(<[P]>::to_vec).collect();
+        Self::new((uknot_vec, vknot_vec), control_points)
     }
 }
 
