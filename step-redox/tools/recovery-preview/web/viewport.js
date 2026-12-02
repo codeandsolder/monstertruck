@@ -118,7 +118,7 @@ export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOv
       catch(error){onError(error);}
     }
   });
-  canvas.addEventListener("pointercancel",()=>{drag=null;canvas.classList.remove("dragging");renderer?.settings_cancel();invalidate();});
+  canvas.addEventListener("pointercancel",()=>{drag=null;canvas.classList.remove("dragging");renderer?.settings_cancel_pointers();invalidate();});
   canvas.addEventListener("contextmenu",e=>e.preventDefault());
   canvas.addEventListener("wheel",e=>{e.preventDefault();if(modalCursor(e)){const unit=e.deltaMode===1?16:e.deltaMode===2?canvas.clientHeight:1;const dpr=canvas.width/Math.max(1,canvas.clientWidth);renderer.settings_scroll(-e.deltaX*unit*dpr,-e.deltaY*unit*dpr);invalidate();return;}camera.zoom=Math.max(.08,Math.min(100,camera.zoom*Math.exp(-e.deltaY*.0015)));invalidate();},{passive:false});
   new ResizeObserver(invalidate).observe(viewport);
@@ -144,7 +144,8 @@ export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOv
   }
   window.addEventListener("keydown",event=>keyboard(event,true),true);
   window.addEventListener("keyup",event=>keyboard(event,false),true);
-  window.addEventListener("blur",()=>{renderer?.settings_cancel();drag=null;canvas.classList.remove("dragging");});
+  window.addEventListener("blur",()=>{renderer?.settings_focus(false);drag=null;canvas.classList.remove("dragging");invalidate();});
+  window.addEventListener("focus",()=>{renderer?.settings_focus(true);invalidate();});
 
   viewTabs.onclick=e=>{const b=e.target.closest("[data-view]");if(b)setView(Number(b.dataset.view));};
   wire.onclick=()=>{wireframe=!wireframe;wire.setAttribute("aria-pressed",String(wireframe));invalidate();};

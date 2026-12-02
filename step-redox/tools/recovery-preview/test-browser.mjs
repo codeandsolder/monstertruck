@@ -43,7 +43,7 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     async function checkViewportSettings(doc, win, get) {
       const button=get("graphicsSettings"), canvas=get("canvas"), wire=get("wire");
       check(!button.disabled,"Settings unavailable after GPU initialization");
-      const send=code=>canvas.dispatchEvent(new win.KeyboardEvent("keydown",{code,key:code==="Escape"?"Escape":"w",bubbles:true,cancelable:true}));
+      const send=(code,repeat=false)=>canvas.dispatchEvent(new win.KeyboardEvent("keydown",{code,key:code==="Escape"?"Escape":"w",repeat,bubbles:true,cancelable:true}));
       const before=wire.getAttribute("aria-pressed");
       button.click();
       check(button.getAttribute("aria-pressed")==="true","Native settings did not open");
@@ -51,6 +51,10 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
       check(get("viewportError").hidden,"Settings overlay render failed: "+get("viewportError").textContent);
       send("KeyW");
       check(wire.getAttribute("aria-pressed")===before,"Modal leaked gameplay shortcut");
+      send("Escape",true);
+      check(button.getAttribute("aria-pressed")==="true","Repeating Escape closed the settings modal");
+      win.dispatchEvent(new win.Event("blur"));
+      win.dispatchEvent(new win.Event("focus"));
       send("Escape");
       check(button.getAttribute("aria-pressed")==="false","Escape did not close settings");
       check(doc.activeElement===button,"Closing settings did not restore focus");
