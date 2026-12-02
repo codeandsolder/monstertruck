@@ -7,6 +7,7 @@ use super::{
     AnalyticBoundarySignature, BoundaryChainKey, DIRECTION_Q, OrientedSupportKey, POINT_Q_MM,
     PointKey, SCALAR_Q_MM, canonical_boundary_direction, point_key, quantize,
 };
+use monstertruck_io::step::load::StepModelSpace;
 use num_traits::ToPrimitive;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -66,39 +67,47 @@ type BoundsByCell = BTreeMap<CellKey, RawBounds>;
 pub(super) struct BoundaryProofContext {
     bounds: Option<BoundsByCell>,
     tolerance_mm: f64,
+    space: StepModelSpace,
     trim_radius_mm: f64,
     support_fit_mm: BTreeMap<OrientedSupportKey, f64>,
     circle_fit_mm: BTreeMap<super::CircleLocusKey, f64>,
     line_fit_mm: BTreeMap<[PointKey; 2], f64>,
     chain_fit_mm: BTreeMap<BoundaryChainKey, f64>,
+    pub(super) face_groups: Option<BTreeMap<OrientedSupportKey, Vec<u64>>>,
 }
 
 impl BoundaryProofContext {
-    pub(super) const fn new(tolerance_mm: f64) -> Self {
+    pub(super) const fn new(tolerance_mm: f64, space: StepModelSpace) -> Self {
         Self {
             bounds: None,
             tolerance_mm,
+            space,
             trim_radius_mm: 0.0,
             support_fit_mm: BTreeMap::new(),
             circle_fit_mm: BTreeMap::new(),
             line_fit_mm: BTreeMap::new(),
             chain_fit_mm: BTreeMap::new(),
+            face_groups: None,
         }
     }
 
-    pub(super) const fn tracked(tolerance_mm: f64) -> Self {
+    pub(super) const fn tracked(tolerance_mm: f64, space: StepModelSpace) -> Self {
         Self {
             bounds: Some(BTreeMap::new()),
             tolerance_mm,
+            space,
             trim_radius_mm: 0.0,
             support_fit_mm: BTreeMap::new(),
             circle_fit_mm: BTreeMap::new(),
             line_fit_mm: BTreeMap::new(),
             chain_fit_mm: BTreeMap::new(),
+            face_groups: None,
         }
     }
 
     pub(super) const fn tolerance_mm(&self) -> f64 { self.tolerance_mm }
+
+    pub(super) const fn space(&self) -> StepModelSpace { self.space }
 
     pub(super) const fn enabled(&self) -> bool { self.bounds.is_some() }
 
@@ -240,7 +249,7 @@ impl BoundaryProofContext {
 
 #[cfg(test)]
 impl Default for BoundaryProofContext {
-    fn default() -> Self { Self::new(super::TEST_BOUNDARY_TOL_MM) }
+    fn default() -> Self { Self::new(super::TEST_BOUNDARY_TOL_MM, StepModelSpace::AUTHORED) }
 }
 
 fn map_vector(key: &mut [i64; 3], kind: CellKind, map: &mut dyn FnMut(CellKey) -> CellKey) {
@@ -442,7 +451,50 @@ pub(super) fn compare(
         source: raw_b,
         tolerance_mm,
     };
-    matching::compare(a, b, &metric)
+    matching::match_supports(a, b, &metric)
+        .map(|witness| witness != matching::SupportMatch::Different)
+}
+
+/// Extract the same full-boundary proof's support bijection. The keys
+/// correspond to all authored faces on each oriented carrier, including
+/// a change of face partition. No nearest-face assignment is involved.
+pub(super) fn face_correspondence(
+    a: &AnalyticBoundarySignature,
+    b: &AnalyticBoundarySignature,
+    tolerance_mm: f64,
+    raw_a: &BoundaryProofContext,
+    raw_b: &BoundaryProofContext,
+) -> Option<Vec<super::BoundaryFaceGroup>> {
+    if a.supports.len() != b.supports.len() || a.chains.len() != b.chains.len() {
+        return None;
+    }
+    let metric = metric::Metric {
+        target: raw_a,
+        source: raw_b,
+        tolerance_mm,
+    };
+    let first = raw_a.face_groups.as_ref()?;
+    let second = raw_b.face_groups.as_ref()?;
+    let first_groups = first.values().collect::<Vec<_>>();
+    let mapping = match matching::match_supports(a, b, &metric)? {
+        matching::SupportMatch::Identity => (0..second.len()).collect(),
+        matching::SupportMatch::Mapped(mapping) => mapping,
+        matching::SupportMatch::Different => return None,
+    };
+    if mapping.len() != second.len() || first.len() != second.len() {
+        return None;
+    }
+    second
+        .iter()
+        .zip(mapping)
+        .map(|((support, faces), target)| {
+            Some(super::BoundaryFaceGroup {
+                first_faces: (*first_groups.get(target)?).clone(),
+                second_faces: faces.clone(),
+                support: support.clone(),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -473,7 +525,7 @@ mod tests {
         let a = plane_signature([10, 1, 0], 20, [30, 0, 0]);
         let b = plane_signature([11, 1, 0], 21, [31, 0, 0]);
         let raw = |delta: f64| {
-            let mut cells = BoundaryProofContext::tracked(POINT_Q_MM);
+            let mut cells = BoundaryProofContext::tracked(POINT_Q_MM, StepModelSpace::AUTHORED);
             cells.record(
                 CellKind::Direction,
                 [quantize((10. + delta) * DIRECTION_Q, DIRECTION_Q)?, 1, 0],
@@ -519,7 +571,7 @@ mod tests {
                 &a,
                 &b,
                 POINT_Q_MM,
-                &BoundaryProofContext::tracked(POINT_Q_MM),
+                &BoundaryProofContext::tracked(POINT_Q_MM, StepModelSpace::AUTHORED),
                 &source
             ),
             Some(true)
@@ -537,7 +589,7 @@ mod tests {
             signature.chains.extend(common.chains.clone());
         }
         let raw = |key, x: f64| {
-            let mut cells = BoundaryProofContext::tracked(POINT_Q_MM);
+            let mut cells = BoundaryProofContext::tracked(POINT_Q_MM, StepModelSpace::AUTHORED);
             cells.record(
                 CellKind::Direction,
                 [key, 1, 0],

@@ -5,6 +5,8 @@
 //! original face-bound topology, product metadata and other DATA sections
 //! remain available for provenance and independent comparison.
 
+use monstertruck_io::step::load::StepModelSpace;
+
 use crate::{
     brep,
     native_hyperbola_intersection::native_healed_intersection_curve,
@@ -15,10 +17,10 @@ use crate::{
         build_index, entity_id, entity_ref_value, rewrite_entity_refs, visit_entity_refs,
     },
     step_io::write_exchange,
-    units::source_solid_length_scale_mm,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use monstertruck_geometry::prelude::{Matrix4, Transformed};
+use monstertruck_io::step::load::units::source_solid_length_scale_mm;
 use monstertruck_io::step::{load::ParsedStepSource, save::StepDisplay};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -351,6 +353,7 @@ fn prepare_source_repair(
         &native,
         &native_index,
         monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+        StepModelSpace::AUTHORED,
     ) else {
         bail!("serialized replacement plane cannot be resolved");
     };
@@ -359,6 +362,7 @@ fn prepare_source_repair(
         &source.entities,
         &index,
         monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+        StepModelSpace::AUTHORED,
     ) else {
         bail!("original source plane cannot be resolved");
     };
@@ -522,6 +526,7 @@ mod tests {
     use super::*;
     use crate::step_entities::vertex_point;
     use monstertruck_geometry::prelude::{InnerSpace, ParametricCurve};
+    use monstertruck_io::step::load::StepModelSpace;
     use monstertruck_io::step::load::{EdgeCurveHolder, Table};
     use step_p21::tables::EntityTable;
 
@@ -655,7 +660,7 @@ mod tests {
                 )?;
                 assert!(!owned.same_sense);
                 let curve = owned
-                    .parse_curve3d()
+                    .parse_curve3d(StepModelSpace::AUTHORED)
                     .map_err(|error| anyhow!("real source repaired native edge: {error}"))?;
                 let source_start_id = reference(&old_edge[1])?;
                 let source_end_id = reference(&old_edge[2])?;
@@ -700,6 +705,7 @@ mod tests {
             &section.entities,
             &index,
             monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+            StepModelSpace::AUTHORED,
         ) else {
             bail!("fixture plane is missing");
         };

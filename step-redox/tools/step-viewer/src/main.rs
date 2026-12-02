@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
 use clap::Parser;
+use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::Table;
 use monstertruck_meshing::prelude::*;
 use serde::Serialize;
@@ -367,7 +368,7 @@ fn mesh_shell_and_face(
         .get(&shell_id)
         .with_context(|| format!("Monstertruck did not parse shell #{shell_id}"))?;
     let (compressed, load_report) = table
-        .to_compressed_shell_reported(step_shell)
+        .to_compressed_shell_reported(step_shell, StepModelSpace::AUTHORED)
         .map_err(|e| anyhow::anyhow!("convert shell #{shell_id}: {e}"))?;
     if !load_report.is_lossless() {
         bail!("Monstertruck conversion of shell #{shell_id} was lossy: {load_report}");

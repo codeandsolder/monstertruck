@@ -1,17 +1,17 @@
 use super::{
-    DIR_TOL, GEOM_TOL_MM, SheetCylinderPair, SheetPatchAdjacency, SheetPatchId, SheetPlanePair,
-    list_params, normalize, patch_linear_index,
+    DIR_TOL, SheetCylinderPair, SheetPatchAdjacency, SheetPatchId, SheetPlanePair, normalize,
+    patch_linear_index,
 };
-use crate::math3::{add, cross, distance, dot, mul, norm, point_to_unit_line_distance, sub};
-use crate::step_entities::{
-    cartesian_point, direction_components as direction, enumeration_bool, number as numeric_value,
-    vertex_point,
+use crate::brep::{CurveSupport, OrientedEdgeUse};
+use crate::circular_edges::{circle_edge_sweep, directional_sweep, normalize_circular_edge};
+use crate::math3::{add, cross, distance, dot, mul, norm, sub};
+use crate::reduced_brep::ReducedSolid;
+use monstertruck_geometry::{
+    analytic_curve_incidence::{CircularArcFrame, certify_circular_arc_coverage},
+    prelude::{BoundedCurve, Point3, Vector3},
 };
-use crate::step_graph::{entity_ref_value, simple_record};
-use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use step_p21::ast::{EntityInstance, Parameter};
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct SheetReferenceSkin {
@@ -88,8 +88,7 @@ pub(super) fn recover_reference_skin(
     cylinder_pairs: &[SheetCylinderPair],
     adjacency: &[SheetPatchAdjacency],
     face_edges: &HashMap<u64, Vec<u64>>,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+    solid: &ReducedSolid,
 ) -> Option<SheetReferenceSkin> {
     let first = select_skin_faces(plane_pairs, cylinder_pairs, adjacency)?;
     let second = complementary_skin(&first, plane_pairs, cylinder_pairs)?;
@@ -97,14 +96,7 @@ pub(super) fn recover_reference_skin(
     [first, second]
         .into_iter()
         .filter_map(|skin| {
-            build_reference_skin(
-                &skin,
-                plane_pairs,
-                cylinder_pairs,
-                face_edges,
-                entities,
-                index,
-            )
+            build_reference_skin(&skin, plane_pairs, cylinder_pairs, face_edges, solid)
         })
         .min_by_key(|skin| {
             (
@@ -153,8 +145,7 @@ fn build_reference_skin(
     plane_pairs: &[SheetPlanePair],
     cylinder_pairs: &[SheetCylinderPair],
     face_edges: &HashMap<u64, Vec<u64>>,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+    solid: &ReducedSolid,
 ) -> Option<SheetReferenceSkin> {
     let mut face_to_patch = HashMap::<u64, (SheetPatchId, usize)>::new();
     let mut patch_side = HashMap::<SheetPatchId, usize>::new();
@@ -209,6 +200,12 @@ fn build_reference_skin(
         });
     }
 
+    let edges: HashMap<_, _> = skin
+        .iter()
+        .flat_map(|&(_, _, id)| solid.face(id).into_iter())
+        .flat_map(crate::reduced_brep::ReducedFace::loop_edges)
+        .map(|edge| (edge.edge_id, edge))
+        .collect();
     let mut edge_patches = HashMap::<u64, Vec<SheetPatchId>>::new();
     for &(patch, _, face_id) in skin {
         for &edge in face_edges.get(&face_id)? {
@@ -236,7 +233,8 @@ fn build_reference_skin(
 
     let mut vertex_edges = HashMap::<u64, Vec<u64>>::new();
     for &edge in &boundary_edges {
-        let (start, end, _, _) = edge_curve_info(edge, entities, index)?;
+        let record = edges.get(&edge)?;
+        let (start, end) = (record.start_vertex, record.end_vertex);
         vertex_edges.entry(start).or_default().push(edge);
         vertex_edges.entry(end).or_default().push(edge);
     }
@@ -247,7 +245,8 @@ fn build_reference_skin(
     let mut unused = boundary_edges;
     let mut boundary_loops = Vec::new();
     while let Some(&first_edge) = unused.iter().next() {
-        let (first_start, first_end, _, _) = edge_curve_info(first_edge, entities, index)?;
+        let first = edges.get(&first_edge)?;
+        let (first_start, first_end) = (first.start_vertex, first.end_vertex);
         let start_vertex = first_start.min(first_end);
         let mut current_vertex = start_vertex;
         let mut current_edge = first_edge;
@@ -257,7 +256,8 @@ fn build_reference_skin(
             if !unused.remove(&current_edge) {
                 return None;
             }
-            let (edge_start, edge_end, _, _) = edge_curve_info(current_edge, entities, index)?;
+            let record = edges.get(&current_edge)?;
+            let (edge_start, edge_end) = (record.start_vertex, record.end_vertex);
             let next_vertex = if edge_start == current_vertex {
                 edge_end
             } else if edge_end == current_vertex {
@@ -266,14 +266,13 @@ fn build_reference_skin(
                 return None;
             };
             curves.push(reference_curve(
-                current_edge,
+                record,
                 current_vertex,
                 next_vertex,
                 edge_patches.get(&current_edge)?,
                 &patch_side,
                 cylinder_pairs,
-                entities,
-                index,
+                solid.recovery_tolerance_mm(),
             )?);
 
             current_vertex = next_vertex;
@@ -297,16 +296,16 @@ fn build_reference_skin(
 
     let mut internal_seams = Vec::with_capacity(internal_edges.len());
     for edge in internal_edges {
-        let (start, end, _, _) = edge_curve_info(edge, entities, index)?;
+        let record = edges.get(&edge)?;
+        let (start, end) = (record.start_vertex, record.end_vertex);
         internal_seams.push(reference_curve(
-            edge,
+            record,
             start,
             end,
             edge_patches.get(&edge)?,
             &patch_side,
             cylinder_pairs,
-            entities,
-            index,
+            solid.recovery_tolerance_mm(),
         )?);
     }
     internal_seams.sort_by_key(reference_curve_source_edge);
@@ -328,196 +327,190 @@ const fn reference_curve_source_edge(curve: &SheetReferenceCurve) -> u64 {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
 fn reference_curve(
-    edge_id: u64,
+    record: &OrientedEdgeUse,
     traversal_start: u64,
     traversal_end: u64,
     patches: &[SheetPatchId],
     patch_side: &HashMap<SheetPatchId, usize>,
     cylinder_pairs: &[SheetCylinderPair],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+    tolerance_mm: f64,
 ) -> Option<SheetReferenceCurve> {
-    let (edge_start, edge_end, curve_id, same_sense) = edge_curve_info(edge_id, entities, index)?;
-    let start_mm = vertex_point(traversal_start, entities, index)?;
-    let end_mm = vertex_point(traversal_end, entities, index)?;
-    let traversal_forward = traversal_start == edge_start && traversal_end == edge_end;
-    let traversal_reverse = traversal_start == edge_end && traversal_end == edge_start;
-    if !traversal_forward && !traversal_reverse {
-        return None;
-    }
-    let parameter_forward = if traversal_forward {
-        same_sense
-    } else {
-        !same_sense
-    };
-
-    match entities.get(*index.get(&curve_id)?)? {
-        EntityInstance::Simple { record, .. } if record.name == "LINE" => {
-            Some(SheetReferenceCurve::Line {
-                source_edge_id: edge_id,
-                patches: patches.to_vec(),
-                start_mm,
-                end_mm,
-            })
+    let mut edge = record.clone();
+    if traversal_start != edge.start_vertex || traversal_end != edge.end_vertex {
+        if traversal_start != edge.end_vertex || traversal_end != edge.start_vertex {
+            return None;
         }
-        EntityInstance::Simple { record, .. } if record.name == "CIRCLE" => {
-            let (center_mm, normal, x_direction, radius_mm) =
-                circle_support(curve_id, entities, index)?;
-            let y_direction = normalize(cross(normal, x_direction))?;
-            if (distance(start_mm, center_mm) - radius_mm).abs() > GEOM_TOL_MM * 5.0
-                || (distance(end_mm, center_mm) - radius_mm).abs() > GEOM_TOL_MM * 5.0
-            {
-                return None;
-            }
-            let start_angle = circle_angle(start_mm, center_mm, x_direction, y_direction)?;
-            let end_angle = circle_angle(end_mm, center_mm, x_direction, y_direction)?;
-            Some(SheetReferenceCurve::CircleArc {
-                source_edge_id: edge_id,
-                patches: patches.to_vec(),
-                center_mm,
-                normal,
-                radius_mm,
-                start_mm,
-                end_mm,
-                sweep_angle_rad: circle_sweep(start_angle, end_angle, parameter_forward),
-            })
-        }
-        EntityInstance::Complex { .. } => reference_ellipse_seam(
-            edge_id,
-            curve_id,
-            traversal_start,
-            traversal_end,
-            patches,
-            patch_side,
-            cylinder_pairs,
-            entities,
-            index,
-        ),
-        EntityInstance::Simple { .. } => None,
+        std::mem::swap(&mut edge.start_vertex, &mut edge.end_vertex);
+        std::mem::swap(&mut edge.start_mm, &mut edge.end_mm);
+        edge.parameter_forward = !edge.parameter_forward;
     }
+    if matches!(edge.support, CurveSupport::Line(_)) {
+        return Some(SheetReferenceCurve::Line {
+            source_edge_id: edge.edge_id,
+            patches: patches.to_vec(),
+            start_mm: edge.start_mm,
+            end_mm: edge.end_mm,
+        });
+    }
+    if let Some(circle_edge) = normalize_circular_edge(&edge, None, tolerance_mm)
+        && let CurveSupport::Circle(circle) = circle_edge.support
+    {
+        return Some(SheetReferenceCurve::CircleArc {
+            source_edge_id: edge.edge_id,
+            patches: patches.to_vec(),
+            center_mm: circle.center_mm,
+            normal: circle.normal,
+            radius_mm: circle.radius_mm,
+            start_mm: edge.start_mm,
+            end_mm: edge.end_mm,
+            sweep_angle_rad: circle_edge_sweep(&circle_edge, circle, tolerance_mm)?,
+        });
+    }
+    reference_ellipse_seam(&edge, patches, patch_side, cylinder_pairs, tolerance_mm)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
+/// Equal-radius intersecting cylinder carriers have planar elliptical
+/// intersection branches, including oblique angles. Prove the whole source
+/// spline on a proposed branch by reducing it to the common circle proof.
 fn reference_ellipse_seam(
-    edge_id: u64,
-    curve_id: u64,
-    traversal_start: u64,
-    traversal_end: u64,
+    edge: &OrientedEdgeUse,
     patches: &[SheetPatchId],
     patch_side: &HashMap<SheetPatchId, usize>,
     cylinder_pairs: &[SheetCylinderPair],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+    tolerance_mm: f64,
 ) -> Option<SheetReferenceCurve> {
-    if patches.len() != 2 {
-        return None;
-    }
-    let SheetPatchId::Cylinder(first_index) = patches[0] else {
-        return None;
-    };
-    let SheetPatchId::Cylinder(second_index) = patches[1] else {
+    let [
+        SheetPatchId::Cylinder(first),
+        SheetPatchId::Cylinder(second),
+    ] = patches
+    else {
         return None;
     };
-    let first_pair = cylinder_pairs.get(first_index)?;
-    let second_pair = cylinder_pairs.get(second_index)?;
-    let first_side = *patch_side.get(&patches[0])?;
-    let second_side = *patch_side.get(&patches[1])?;
-    let first_radius = [first_pair.inner_radius_mm, first_pair.outer_radius_mm][first_side];
-    let second_radius = [second_pair.inner_radius_mm, second_pair.outer_radius_mm][second_side];
-    if (first_radius - second_radius).abs() > GEOM_TOL_MM {
+    let pairs = [cylinder_pairs.get(*first)?, cylinder_pairs.get(*second)?];
+    let sides = [*patch_side.get(&patches[0])?, *patch_side.get(&patches[1])?];
+    let [a, b] = pairs.map(|pair| pair.axis);
+    let radii = std::array::from_fn::<_, 2, _>(|i| {
+        [pairs[i].inner_radius_mm, pairs[i].outer_radius_mm][sides[i]]
+    });
+    let radius = f64::midpoint(radii[0], radii[1]);
+    let (center, gap) =
+        closest_axis_intersection(pairs[0].axis_origin_mm, a, pairs[1].axis_origin_mm, b)?;
+    let carrier_error = f64::midpoint(gap, (radii[0] - radii[1]).abs());
+    let budget = tolerance_mm - carrier_error;
+    if budget <= 0.0 || radius <= 0.0 {
         return None;
     }
-    let radius_mm = f64::midpoint(first_radius, second_radius);
-    let first_axis = first_pair.axis;
-    let second_axis = second_pair.axis;
-    if dot(first_axis, second_axis).abs() > DIR_TOL * 100.0 {
-        return None;
-    }
-    let (center_mm, axis_gap) = closest_axis_intersection(
-        first_pair.axis_origin_mm,
-        first_axis,
-        second_pair.axis_origin_mm,
-        second_axis,
-    )?;
-    if axis_gap > GEOM_TOL_MM {
-        return None;
-    }
+    let transverse = normalize(cross(a, b))?;
+    let mut candidates = [-1.0, 1.0].into_iter().filter_map(|sign| {
+        let major_direction = normalize(add(a, mul(b, sign)))?;
+        let amplification = 1.0 / norm(cross(major_direction, a));
+        let major = radius * amplification;
+        let ellipse = EllipseFrame {
+            center,
+            major_direction,
+            transverse,
+            radius,
+            amplification,
+        };
+        let (start_angle_rad, sweep_angle_rad) = ellipse.prove(edge, budget)?;
+        Some(SheetReferenceCurve::EllipseArc {
+            source_edge_id: edge.edge_id,
+            patches: patches.to_vec(),
+            center_mm: center,
+            u_axis_mm: mul(major_direction, major),
+            v_axis_mm: mul(transverse, radius),
+            start_angle_rad,
+            sweep_angle_rad,
+            start_mm: edge.start_mm,
+            end_mm: edge.end_mm,
+        })
+    });
+    let candidate = candidates.next()?;
+    candidates.next().is_none().then_some(candidate)
+}
 
-    let start_mm = vertex_point(traversal_start, entities, index)?;
-    let end_mm = vertex_point(traversal_end, entities, index)?;
-    let first_coordinate = dot(sub(start_mm, center_mm), first_axis);
-    let second_coordinate = dot(sub(start_mm, center_mm), second_axis);
-    if first_coordinate.abs() <= GEOM_TOL_MM || second_coordinate.abs() <= GEOM_TOL_MM {
-        return None;
-    }
-    let branch_sign = if first_coordinate * second_coordinate >= 0.0 {
-        1.0
-    } else {
-        -1.0
-    };
-    let u_axis_mm = mul(add(mul(first_axis, branch_sign), second_axis), radius_mm);
-    let v_axis_mm = mul(normalize(cross(first_axis, second_axis))?, radius_mm);
+struct EllipseFrame {
+    center: [f64; 3],
+    major_direction: [f64; 3],
+    transverse: [f64; 3],
+    radius: f64,
+    amplification: f64,
+}
 
-    let start_angle = ellipse_angle(start_mm, center_mm, u_axis_mm, v_axis_mm)?;
-    let end_angle = ellipse_angle(end_mm, center_mm, u_axis_mm, v_axis_mm)?;
-    if distance(
-        ellipse_point(center_mm, u_axis_mm, v_axis_mm, start_angle),
-        start_mm,
-    ) > GEOM_TOL_MM * 5.0
-        || distance(
-            ellipse_point(center_mm, u_axis_mm, v_axis_mm, end_angle),
-            end_mm,
-        ) > GEOM_TOL_MM * 5.0
-    {
-        return None;
-    }
-
-    let samples = rational_single_span_samples(curve_id, entities, index)?;
-    for sample in &samples {
-        if (point_to_unit_line_distance(*sample, first_pair.axis_origin_mm, first_axis)
-            - first_radius)
+impl EllipseFrame {
+    fn prove(&self, edge: &OrientedEdgeUse, budget: f64) -> Option<(f64, f64)> {
+        let CurveSupport::BSpline(spline) = &edge.support else {
+            return None;
+        };
+        let normal = normalize(cross(self.major_direction, self.transverse))?;
+        let to_circle = |p: [f64; 3]| {
+            let delta = sub(p, self.center);
+            [
+                dot(delta, self.major_direction) / self.amplification,
+                dot(delta, self.transverse),
+                dot(delta, normal),
+            ]
+        };
+        let mut mapped = spline.clone();
+        mapped
+            .control_points_mm
+            .iter_mut()
+            .for_each(|p| *p = to_circle(*p));
+        let curve = mapped.rational_curve()?;
+        let tolerance = budget / self.amplification;
+        let front = curve.front();
+        let back = curve.back();
+        let start = to_circle(edge.start_mm);
+        let end = to_circle(edge.end_mm);
+        let endpoints = if edge.parameter_forward {
+            [front, back]
+        } else {
+            [back, front]
+        };
+        let endpoint_error = endpoints
+            .into_iter()
+            .zip([start, end])
+            .map(|(p, q)| distance([p.x, p.y, p.z], q))
+            .fold(0.0, f64::max);
+        if endpoint_error > tolerance {
+            return None;
+        }
+        let frame = CircularArcFrame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::unit_z(),
+            self.radius,
+            front,
+            tolerance,
+        )?;
+        let coverage = certify_circular_arc_coverage(&curve, frame)?;
+        let start_angle = start[1].atan2(start[0]);
+        let end_angle = end[1].atan2(end[0]);
+        let sweep = directional_sweep(
+            start_angle,
+            end_angle,
+            coverage.forward == edge.parameter_forward,
+            edge.start_vertex == edge.end_vertex,
+        );
+        let source_phase = endpoints[0].y.atan2(endpoints[0].x);
+        let phase_chord = 2.0 * self.radius * ((source_phase - start_angle) * 0.5).sin().abs();
+        let trim_error = (sweep.abs() - coverage.sweep_rad)
             .abs()
-            > GEOM_TOL_MM * 5.0
-            || (point_to_unit_line_distance(*sample, second_pair.axis_origin_mm, second_axis)
-                - second_radius)
-                .abs()
-                > GEOM_TOL_MM * 5.0
-        {
-            return None;
-        }
-        let u = dot(sub(*sample, center_mm), first_axis);
-        let v = dot(sub(*sample, center_mm), second_axis);
-        if f64::mul_add(branch_sign, -v, u).abs() > GEOM_TOL_MM * 5.0 {
-            return None;
-        }
+            .mul_add(self.radius, phase_chord);
+        let registered_endpoint_error = [start, end]
+            .into_iter()
+            .zip([start_angle, end_angle])
+            .map(|(p, angle)| {
+                distance(
+                    p,
+                    [self.radius * angle.cos(), self.radius * angle.sin(), 0.0],
+                )
+            })
+            .fold(0.0, f64::max);
+        (coverage.max_deviation_mm + trim_error <= tolerance
+            && registered_endpoint_error <= tolerance)
+            .then_some((start_angle, sweep))
     }
-
-    let midpoint = samples
-        .get(1)
-        .copied()
-        .or_else(|| samples.first().copied())?;
-    let midpoint_angle = ellipse_angle(midpoint, center_mm, u_axis_mm, v_axis_mm)?;
-    let sweep_angle_rad = ellipse_arc_sweep(start_angle, end_angle, midpoint_angle)?;
-
-    Some(SheetReferenceCurve::EllipseArc {
-        source_edge_id: edge_id,
-        patches: patches.to_vec(),
-        center_mm,
-        u_axis_mm,
-        v_axis_mm,
-        start_angle_rad: start_angle,
-        sweep_angle_rad,
-        start_mm,
-        end_mm,
-    })
 }
 
 pub(super) fn closest_axis_intersection(
@@ -545,188 +538,6 @@ pub(super) fn closest_axis_intersection(
         f64::midpoint(first_point[2], second_point[2]),
     ];
     Some((midpoint, distance(first_point, second_point)))
-}
-
-fn ellipse_point(center: [f64; 3], u_axis: [f64; 3], v_axis: [f64; 3], angle: f64) -> [f64; 3] {
-    add(
-        center,
-        add(mul(u_axis, angle.cos()), mul(v_axis, angle.sin())),
-    )
-}
-
-fn ellipse_angle(
-    point: [f64; 3],
-    center: [f64; 3],
-    u_axis: [f64; 3],
-    v_axis: [f64; 3],
-) -> Option<f64> {
-    let relative = sub(point, center);
-    let u_norm_sq = dot(u_axis, u_axis);
-    let v_norm_sq = dot(v_axis, v_axis);
-    if u_norm_sq <= DIR_TOL || v_norm_sq <= DIR_TOL {
-        return None;
-    }
-    let cosine = dot(relative, u_axis) / u_norm_sq;
-    let sine = dot(relative, v_axis) / v_norm_sq;
-    Some(sine.atan2(cosine))
-}
-
-fn ellipse_arc_sweep(start: f64, end: f64, sample: f64) -> Option<f64> {
-    let tau = std::f64::consts::TAU;
-    let positive = (end - start).rem_euclid(tau);
-    let negative = positive - tau;
-    let positive_progress = (sample - start).rem_euclid(tau);
-    let negative_progress = -((start - sample).rem_euclid(tau));
-    let on_positive = positive_progress
-        <= positive + DEFAULT_STEP_RECOVERY_TOLERANCES.source_sheet_tangent_cosine;
-    let on_negative = negative_progress
-        >= negative - DEFAULT_STEP_RECOVERY_TOLERANCES.source_sheet_tangent_cosine;
-    match (on_positive, on_negative) {
-        (true, false) => Some(positive),
-        (false, true) => Some(negative),
-        (true, true) => {
-            if positive.abs() <= negative.abs() {
-                Some(positive)
-            } else {
-                Some(negative)
-            }
-        }
-        (false, false) => None,
-    }
-}
-
-fn rational_single_span_samples(
-    curve_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<Vec<[f64; 3]>> {
-    let EntityInstance::Complex { subsuper, .. } = entities.get(*index.get(&curve_id)?)? else {
-        return None;
-    };
-    let records = &subsuper.0;
-    let record = |name: &str| {
-        let mut matches = records.iter().filter(|record| record.name == name);
-        let first = matches.next()?;
-        matches.next().is_none().then_some(first)
-    };
-    let bspline = record("B_SPLINE_CURVE")?;
-    let bspline_params = list_params(bspline)?;
-    let degree = match bspline_params.first()? {
-        Parameter::Integer(value) if *value >= 1 => usize::try_from(*value).ok()?,
-        _ => return None,
-    };
-    let Parameter::List(pole_params) = bspline_params.get(1)? else {
-        return None;
-    };
-    if pole_params.len() != degree + 1 {
-        return None;
-    }
-    let poles = pole_params
-        .iter()
-        .map(|parameter| {
-            let point_id = entity_ref_value(parameter)?;
-            cartesian_point(point_id, entities, index)
-        })
-        .collect::<Option<Vec<_>>>()?;
-
-    let knots = record("B_SPLINE_CURVE_WITH_KNOTS")?;
-    let knot_params = list_params(knots)?;
-    let Parameter::List(multiplicities) = knot_params.first()? else {
-        return None;
-    };
-    if multiplicities.len() != 2
-        || !multiplicities.iter().all(
-            |parameter| matches!(parameter, Parameter::Integer(value) if *value == i64::try_from(degree).unwrap_or(i64::MAX).saturating_add(1)),
-        )
-    {
-        return None;
-    }
-
-    let rational = record("RATIONAL_B_SPLINE_CURVE")?;
-    let rational_params = list_params(rational)?;
-    let Parameter::List(weight_params) = rational_params.first()? else {
-        return None;
-    };
-    if weight_params.len() != poles.len() {
-        return None;
-    }
-    let weights = weight_params
-        .iter()
-        .map(|parameter| numeric_value(parameter).filter(|value| value.is_finite() && *value > 0.0))
-        .collect::<Option<Vec<_>>>()?;
-
-    [0.25, 0.5, 0.75]
-        .into_iter()
-        .map(|parameter| rational_bezier_point(&poles, &weights, parameter))
-        .collect()
-}
-
-#[expect(
-    clippy::float_cmp,
-    reason = "Bezier endpoint parameters 0 and 1 are exact sentinels"
-)]
-pub(super) fn rational_bezier_point(
-    poles: &[[f64; 3]],
-    weights: &[f64],
-    parameter: f64,
-) -> Option<[f64; 3]> {
-    if poles.len() != weights.len()
-        || poles.is_empty()
-        || !parameter.is_finite()
-        || !(0.0..=1.0).contains(&parameter)
-        || poles.iter().flatten().any(|value| !value.is_finite())
-        || weights
-            .iter()
-            .any(|weight| !weight.is_finite() || *weight <= 0.0)
-    {
-        return None;
-    }
-
-    if parameter == 0.0 {
-        return poles.first().copied();
-    }
-    if parameter == 1.0 {
-        return poles.last().copied();
-    }
-
-    let weight_scale = weights.iter().copied().max_by(f64::total_cmp)?;
-    let mut homogeneous = poles
-        .iter()
-        .zip(weights)
-        .map(|(&pole, &weight)| {
-            let scaled_weight = weight / weight_scale;
-            [
-                pole[0] * scaled_weight,
-                pole[1] * scaled_weight,
-                pole[2] * scaled_weight,
-                scaled_weight,
-            ]
-        })
-        .collect::<Vec<_>>();
-
-    let complement = 1.0 - parameter;
-    for level in 1..homogeneous.len() {
-        for index in 0..homogeneous.len() - level {
-            let left = homogeneous[index];
-            let right = homogeneous[index + 1];
-            homogeneous[index] =
-                std::array::from_fn(|axis| complement.mul_add(left[axis], parameter * right[axis]));
-        }
-    }
-
-    let denominator = homogeneous[0][3];
-    if !denominator.is_finite() || denominator <= 0.0 {
-        return None;
-    }
-    let point = [
-        homogeneous[0][0] / denominator,
-        homogeneous[0][1] / denominator,
-        homogeneous[0][2] / denominator,
-    ];
-    point
-        .iter()
-        .all(|coordinate| coordinate.is_finite())
-        .then_some(point)
 }
 
 fn select_skin_faces(
@@ -792,82 +603,93 @@ fn select_skin_faces(
     Some(out)
 }
 
-fn edge_curve_info(
-    edge_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<(u64, u64, u64, bool)> {
-    let edge = simple_record(entities.get(*index.get(&edge_id)?)?)?;
-    if edge.name != "EDGE_CURVE" {
-        return None;
-    }
-    let params = list_params(edge)?;
-    let start = params.get(1).and_then(entity_ref_value)?;
-    let end = params.get(2).and_then(entity_ref_value)?;
-    let curve = params.get(3).and_then(entity_ref_value)?;
-    let same_sense = enumeration_bool(params.get(4)?)?;
-    Some((start, end, curve, same_sense))
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brep::BSplineSupport;
+    use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
-#[expect(
-    clippy::type_complexity,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
-fn circle_support(
-    curve_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<([f64; 3], [f64; 3], [f64; 3], f64)> {
-    let circle = simple_record(entities.get(*index.get(&curve_id)?)?)?;
-    if circle.name != "CIRCLE" {
-        return None;
+    /// Construct two rational quadratic spans from the exact oblique ellipse.
+    /// Source geometry, direction and trim endpoints are independent of recovery.
+    fn ellipse_edge(
+        axis_angle: f64,
+        sign: f64,
+    ) -> anyhow::Result<([SheetCylinderPair; 2], OrientedEdgeUse)> {
+        let a = [1., 0., 0.];
+        let b = [axis_angle.cos(), axis_angle.sin(), 0.];
+        let center = [3., -2., 5.];
+        let radius = 2.;
+        let direction =
+            normalize(add(a, mul(b, sign))).ok_or_else(|| anyhow::anyhow!("axis bisector"))?;
+        let u = mul(direction, radius / norm(cross(direction, a)));
+        let v = [0., 0., radius];
+        let poles = [u, add(u, v), v, sub(v, u), mul(u, -1.)].map(|p| add(center, p));
+        let pair = |axis| SheetCylinderPair {
+            inner_face_id: 1,
+            outer_face_id: 2,
+            inner_radius_mm: radius,
+            outer_radius_mm: radius + 0.3,
+            mid_radius_mm: radius + 0.15,
+            axis_origin_mm: center,
+            axis,
+        };
+        Ok((
+            [pair(a), pair(b)],
+            OrientedEdgeUse {
+                oriented_edge_id: 4,
+                edge_id: 3,
+                curve_id: 5,
+                curve_same_sense: true,
+                parameter_forward: true,
+                start_vertex: 6,
+                end_vertex: 7,
+                start_mm: poles[0],
+                end_mm: poles[4],
+                support: CurveSupport::BSpline(BSplineSupport {
+                    degree: 2,
+                    control_points_mm: poles.to_vec(),
+                    knots: vec![0., 0., 0., 0.5, 0.5, 1., 1., 1.],
+                    weights: Some(vec![1., FRAC_1_SQRT_2, 1., FRAC_1_SQRT_2, 1.]),
+                }),
+            },
+        ))
     }
-    let params = list_params(circle)?;
-    let placement_id = params.get(1).and_then(entity_ref_value)?;
-    let radius_mm = numeric_value(params.get(2)?)?;
-    let (center, normal, x_direction) = placement_frame(placement_id, entities, index)?;
-    Some((center, normal, x_direction, radius_mm))
-}
 
-fn placement_frame(
-    placement_id: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
-    let placement = simple_record(entities.get(*index.get(&placement_id)?)?)?;
-    if placement.name != "AXIS2_PLACEMENT_3D" {
-        return None;
-    }
-    let params = list_params(placement)?;
-    let origin_id = params.get(1).and_then(entity_ref_value)?;
-    let axis_id = params.get(2).and_then(entity_ref_value)?;
-    let reference_id = params.get(3).and_then(entity_ref_value)?;
-    let origin = cartesian_point(origin_id, entities, index)?;
-    let normal = normalize(direction(axis_id, entities, index)?)?;
-    let reference = direction(reference_id, entities, index)?;
-    let projected = sub(reference, mul(normal, dot(reference, normal)));
-    let x_direction = normalize(projected)?;
-    Some((origin, normal, x_direction))
-}
-
-fn circle_angle(
-    point: [f64; 3],
-    center: [f64; 3],
-    x_direction: [f64; 3],
-    y_direction: [f64; 3],
-) -> Option<f64> {
-    let radial = sub(point, center);
-    if norm(radial) <= GEOM_TOL_MM * 0.01 {
-        return None;
-    }
-    Some(dot(radial, y_direction).atan2(dot(radial, x_direction)))
-}
-
-fn circle_sweep(start: f64, end: f64, forward: bool) -> f64 {
-    let tau = std::f64::consts::TAU;
-    if forward {
-        (end - start).rem_euclid(tau)
-    } else {
-        -((start - end).rem_euclid(tau))
+    #[test]
+    fn oblique_ellipse_seams_prove_full_multispan_curve_and_direction() -> anyhow::Result<()> {
+        let patches = [SheetPatchId::Cylinder(0), SheetPatchId::Cylinder(1)];
+        let sides = HashMap::from([(patches[0], 0), (patches[1], 0)]);
+        let tol = super::super::GEOM_TOL_MM;
+        for angle in [PI / 5., PI / 2., PI * 0.8] {
+            for sign in [-1., 1.] {
+                let (pairs, mut edge) = ellipse_edge(angle, sign)?;
+                let proof = reference_ellipse_seam(&edge, &patches, &sides, &pairs, tol)
+                    .ok_or_else(|| anyhow::anyhow!("oblique seam not recovered: {angle} {sign}"))?;
+                let SheetReferenceCurve::EllipseArc {
+                    sweep_angle_rad, ..
+                } = proof
+                else {
+                    anyhow::bail!("expected ellipse")
+                };
+                assert!((sweep_angle_rad.abs() - PI).abs() < 1e-10);
+                std::mem::swap(&mut edge.start_vertex, &mut edge.end_vertex);
+                std::mem::swap(&mut edge.start_mm, &mut edge.end_mm);
+                edge.parameter_forward = false;
+                let Some(SheetReferenceCurve::EllipseArc {
+                    sweep_angle_rad: reversed,
+                    ..
+                }) = reference_ellipse_seam(&edge, &patches, &sides, &pairs, tol)
+                else {
+                    anyhow::bail!("reversed seam not recovered")
+                };
+                assert!((reversed + sweep_angle_rad).abs() < 1e-10);
+                let CurveSupport::BSpline(spline) = &mut edge.support else {
+                    anyhow::bail!("spline expected")
+                };
+                spline.control_points_mm[3][0] += 0.2;
+                assert!(reference_ellipse_seam(&edge, &patches, &sides, &pairs, tol).is_none());
+            }
+        }
+        Ok(())
     }
 }

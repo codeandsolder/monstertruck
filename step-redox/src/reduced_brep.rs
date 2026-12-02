@@ -7,7 +7,9 @@ use crate::step_graph::entity_id;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 #[cfg(test)]
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_io::step::load::units::SourceLengthUnits;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use step_p21::ast::EntityInstance;
 
 const GEOM_TOL_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm;
@@ -27,15 +29,16 @@ pub struct ReducedFace {
 }
 
 impl ReducedFace {
-    fn from_step(
+    pub(crate) fn from_step(
         face_id: u64,
         entities: &[EntityInstance],
         index: &HashMap<u64, usize>,
         tolerance_mm: f64,
+        space: StepModelSpace,
     ) -> Option<Self> {
         let surface_id = brep::face_surface(face_id, entities, index)?;
-        let surface = brep::surface_support(surface_id, entities, index, tolerance_mm);
-        let loops = brep::face_loops(face_id, entities, index)?;
+        let surface = brep::surface_support(surface_id, entities, index, tolerance_mm, space);
+        let loops = brep::face_loops(face_id, entities, index, space)?;
         let surface_forward = match brep::face_sense(face_id, entities, index)?.as_str() {
             "T" => true,
             "F" => false,
@@ -89,30 +92,78 @@ struct EndpointEdit {
     new_point: [f64; 3],
 }
 
+/// Load complete source bodies in physical millimetres. Resolve the length
+/// context once per DATA section, not separately for each recognizer or face.
+/// Invalid or ambiguous representation units cannot produce metric geometry.
+pub fn physical_step_solids<'a>(
+    entities: &'a [EntityInstance],
+    index: &'a HashMap<u64, usize>,
+    units: &'a SourceLengthUnits,
+    solid_ids: &'a [u64],
+) -> impl Iterator<Item = ReducedSolid> + 'a {
+    let next_virtual_id = next_source_id(entities);
+    solid_ids.iter().filter_map(move |&id| {
+        let space = StepModelSpace::new(units.scale_mm(id).ok()?)?;
+        let tolerance = crate::source_accuracy::recovery_tolerance_for_units(units, id);
+        ReducedSolid::from_step_with_next_id(
+            id,
+            entities,
+            index,
+            space,
+            tolerance,
+            next_virtual_id?,
+        )
+    })
+}
+
+fn next_source_id(entities: &[EntityInstance]) -> Option<u64> {
+    entities
+        .iter()
+        .map(entity_id)
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)
+}
+
 impl ReducedSolid {
     pub fn from_step(
         solid_id: u64,
         entities: &[EntityInstance],
         index: &HashMap<u64, usize>,
+        space: StepModelSpace,
+        recovery_tolerance_mm: f64,
     ) -> Option<Self> {
-        let recovery_tolerance_mm =
-            crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, index);
-        let face_ids = brep::solid_face_ids(solid_id, entities, index)?;
+        Self::from_step_with_next_id(
+            solid_id,
+            entities,
+            index,
+            space,
+            recovery_tolerance_mm,
+            next_source_id(entities)?,
+        )
+    }
+
+    fn from_step_with_next_id(
+        solid_id: u64,
+        entities: &[EntityInstance],
+        index: &HashMap<u64, usize>,
+        space: StepModelSpace,
+        recovery_tolerance_mm: f64,
+        next_virtual_id: u64,
+    ) -> Option<Self> {
+        if !recovery_tolerance_mm.is_finite() || recovery_tolerance_mm <= 0.0 {
+            return None;
+        }
+        let face_ids = brep::strict_closed_shell_faces(solid_id, entities, index).ok()?;
         let faces = face_ids
             .into_iter()
             .map(|face_id| {
                 Some((
                     face_id,
-                    ReducedFace::from_step(face_id, entities, index, recovery_tolerance_mm)?,
+                    ReducedFace::from_step(face_id, entities, index, recovery_tolerance_mm, space)?,
                 ))
             })
             .collect::<Option<BTreeMap<_, _>>>()?;
-        let next_virtual_id = entities
-            .iter()
-            .map(entity_id)
-            .max()
-            .unwrap_or(0)
-            .checked_add(1)?;
         Some(Self {
             solid_id,
             recovery_tolerance_mm,
@@ -173,6 +224,8 @@ impl ReducedSolid {
             next_virtual_id: 1,
         }
     }
+
+    pub(crate) fn face(&self, id: u64) -> Option<&ReducedFace> { self.faces.get(&id) }
 
     pub fn faces(&self) -> impl Iterator<Item = &ReducedFace> { self.faces.values() }
 
@@ -455,8 +508,12 @@ impl ReducedSolid {
     }
 
     pub fn validate_closed_topology(&self) -> Option<()> {
-        let mut uses = HashMap::<u64, Vec<(u64, u64)>>::new();
+        let first = *self.faces.keys().next()?;
+        let mut uses = HashMap::<u64, Vec<(u64, (u64, u64))>>::new();
         for face in self.faces.values() {
+            if face.loops.is_empty() {
+                return None;
+            }
             for loop_ in &face.loops {
                 if loop_.edges.is_empty() {
                     return None;
@@ -468,17 +525,34 @@ impl ReducedSolid {
                     {
                         return None;
                     }
-                    uses.entry(edge.edge_id)
-                        .or_default()
-                        .push((edge.start_vertex, edge.end_vertex));
+                    uses.entry(edge.edge_id).or_default().push((
+                        face.id,
+                        unordered_pair((edge.start_vertex, edge.end_vertex)),
+                    ));
                 }
             }
         }
-        uses.values()
-            .all(|edge_uses| {
-                edge_uses.len() == 2 && unordered_pair(edge_uses[0]) == unordered_pair(edge_uses[1])
-            })
-            .then_some(())
+        let mut neighbors = HashMap::<u64, Vec<u64>>::new();
+        for pair in uses.values() {
+            let [(a, first_edge), (b, second_edge)] = pair.as_slice() else {
+                return None;
+            };
+            if first_edge != second_edge {
+                return None;
+            }
+            neighbors.entry(*a).or_default().push(*b);
+            neighbors.entry(*b).or_default().push(*a);
+        }
+        let mut seen = HashSet::from([first]);
+        let mut queue = VecDeque::from([first]);
+        while let Some(face) = queue.pop_front() {
+            for &neighbor in neighbors.get(&face)? {
+                if seen.insert(neighbor) {
+                    queue.push_back(neighbor);
+                }
+            }
+        }
+        (seen.len() == self.faces.len()).then_some(())
     }
 }
 

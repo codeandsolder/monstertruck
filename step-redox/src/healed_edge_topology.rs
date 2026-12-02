@@ -9,11 +9,11 @@ use crate::{
     source_edge_healing::{HyperbolaHealingCandidate, unique_original_face_edge_use},
     step_entities::{enumeration_bool, named_entity_parameters, vertex_point},
     step_graph::{build_index, entity_id, entity_ref_value},
-    step_io::format_real,
 };
 use anyhow::{Result, anyhow, bail};
 use monstertruck_geometry::prelude::{InnerSpace, Point3};
 use monstertruck_io::step::save::StepDisplay;
+use monstertruck_io::step::save::source_text::format_real;
 use serde::Serialize;
 use step_p21::ast::EntityInstance;
 
@@ -102,8 +102,10 @@ fn verify_source_vertices(
     {
         bail!("source unit scale and endpoint error budget must be positive finite");
     }
-    let declared_scale =
-        crate::units::source_solid_length_scale_mm(evidence.original_solid_id, source)?;
+    let declared_scale = monstertruck_io::step::load::units::source_solid_length_scale_mm(
+        evidence.original_solid_id,
+        source,
+    )?;
     let scale_resolution = declared_scale.max(scale) * 128.0 * f64::EPSILON;
     if (declared_scale - scale).abs() > scale_resolution {
         bail!("source STEP length context disagrees with healing candidate coordinates");
@@ -288,6 +290,8 @@ pub fn healed_edge_with_source_vertices(
 
 #[cfg(test)]
 mod tests {
+    use monstertruck_io::step::load::StepModelSpace;
+
     use super::*;
     use anyhow::{Result, bail};
     use monstertruck_geometry::prelude::ParametricCurve;
@@ -376,7 +380,7 @@ ENDSEC;\nEND-ISO-10303-21;\n"
                 <Table as EntityTable<EdgeCurveHolder>>::get_owned(&table, healed.ids.edge_curve)?;
             assert_eq!(owned.same_sense, healed.healed_curve_same_sense);
             let curve = owned
-                .parse_curve3d()
+                .parse_curve3d(StepModelSpace::AUTHORED)
                 .map_err(|error| anyhow!("typed bounded edge import: {error}"))?;
             let idx = build_index(&source);
             let source_start = original_vertex_point(
@@ -441,9 +445,13 @@ ENDSEC;\nEND-ISO-10303-21;\n"
     fn changed_original_face_bound_orientation_is_rejected() -> Result<()> {
         let (candidate, source) = original_manufacturer()?.remove(0);
         let index = build_index(&source);
-        let loops =
-            crate::brep::face_loops(candidate.evidence.source_plane_face_id, &source, &index)
-                .ok_or_else(|| anyhow!("source plane has no face loops"))?;
+        let loops = crate::brep::face_loops(
+            candidate.evidence.source_plane_face_id,
+            &source,
+            &index,
+            StepModelSpace::AUTHORED,
+        )
+        .ok_or_else(|| anyhow!("source plane has no face loops"))?;
         let bound_id = loops
             .iter()
             .find(|loop_| {

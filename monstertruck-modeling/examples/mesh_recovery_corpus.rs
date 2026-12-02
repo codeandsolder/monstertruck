@@ -4,6 +4,7 @@
 //! Run using managed Cargo, for example:
 //! `cargo run -p monstertruck-modeling --example mesh_recovery_corpus -- mesh.obj`
 
+use monstertruck_modeling::mesh_recovery::MeshCarrierEvidence;
 #[path = "mesh_recovery_corpus/meridian.rs"]
 mod meridian;
 #[path = "mesh_recovery_corpus/station_graph.rs"]

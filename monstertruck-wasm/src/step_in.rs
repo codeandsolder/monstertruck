@@ -1,6 +1,7 @@
 use crate::PolygonMesh;
 use derive_more::{Deref, DerefMut, From, Into};
 use gloo_console as console;
+use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::Table as StepTable;
 use monstertruck_io::step::load::step_geometry::{Curve3D, Point3, Surface};
 use monstertruck_meshing::tessellation::{MeshedShape, RobustMeshableShape};
@@ -59,7 +60,7 @@ impl Table {
     pub fn shape(&self, idx: u64) -> Option<ShapeFromStep> {
         let stepshell = self.shell.get(&idx)?;
         let shell = self
-            .to_compressed_shell(stepshell)
+            .to_compressed_shell(stepshell, StepModelSpace::AUTHORED)
             .map_err(|e| {
                 console::error!(format!("{e}"));
             })

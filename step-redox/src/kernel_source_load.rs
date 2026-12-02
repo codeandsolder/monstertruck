@@ -2,6 +2,32 @@ use crate::SourceEntity;
 use anyhow::Result;
 use serde::Serialize;
 
+/// Select whole-document analysis or an explicit set of authored solid identities.
+/// A solid is qualified by DATA section and entity ordinal, never just raw ID.
+#[derive(Clone, Copy, Debug)]
+pub enum SourceScope<'a> {
+    /// All authored solids, including assembly-wide diagnostics.
+    Document,
+    /// Only these solids; section-wide representation contexts remain available.
+    Solids(&'a std::collections::BTreeSet<SourceEntity>),
+}
+
+impl SourceScope<'_> {
+    pub(crate) fn includes_section(self, section: usize) -> bool {
+        match self {
+            Self::Document => true,
+            Self::Solids(sources) => sources.iter().any(|source| source.data_section == section),
+        }
+    }
+
+    pub(crate) fn includes(self, source: SourceEntity) -> bool {
+        match self {
+            Self::Document => true,
+            Self::Solids(sources) => sources.contains(&source),
+        }
+    }
+}
+
 /// Parser-neutral source-load diagnostics exposed by a CAD-kernel adapter.
 ///
 /// This boundary deliberately owns its vocabulary in Step Redox. Backend-native
@@ -16,7 +42,9 @@ pub trait SourceStepLoadInspector {
     /// One parsed exchange and its kernel-owned typed entity tables.
     type Document: AsRef<step_p21::ast::Exchange>;
 
-    /// Build the typed resolution graph once per source document.
+    /// Build the typed resolution graph once per source document. Native geometry
+    /// and topology patches use physical millimetres; the exchange retains its
+    /// original authored coordinates and entity identities.
     ///
     /// # Errors
     /// Returns an error if the backend cannot initialize the source document.
@@ -29,6 +57,7 @@ pub trait SourceStepLoadInspector {
     fn inspect_source_document(
         &self,
         document: &Self::Document,
+        scope: SourceScope<'_>,
     ) -> Result<KernelSourceLoadEvidence>;
 }
 
@@ -292,7 +321,7 @@ mod monstertruck_adapter {
         KernelLoadCategoryCount, KernelLoadLoss, KernelLoadLossReason, KernelLoadTally,
         KernelSourceLoadEvidence, KernelSourceSectionLoadEvidence, KernelSourceSolidLoadEvidence,
         KernelSourceSolidLoadFailure, KernelTopologyEntityProvenance, KernelTopologyId,
-        KernelTopologyProvenance, SourceEntity, SourceStepLoadInspector,
+        KernelTopologyProvenance, SourceEntity, SourceScope, SourceStepLoadInspector,
     };
     use crate::brep::{
         self, CircleSupport, ConeSupport, CurveSupport, CylinderSupport, FaceLoop, LineSupport,
@@ -306,7 +335,6 @@ mod monstertruck_adapter {
         KernelTopologyPatch, SourceTopologyEditor,
     };
     use crate::reduced_brep::{ReducedFace, ReducedSolid};
-    use crate::step_document::StepSection;
     use crate::step_graph;
     use anyhow::{Context, Result};
     use monstertruck_geometry::analytic_carrier::{AnalyticCarrier, AnalyticSupport};
@@ -316,6 +344,7 @@ mod monstertruck_adapter {
     use monstertruck_geometry::prelude::UnitHyperbola;
     use monstertruck_io::step::load::ParsedStepSource;
     use monstertruck_io::step::load::convert::StepCompressedTrimmedSolid;
+    use monstertruck_io::step::load::source::StepSection;
     use monstertruck_io::step::load::step_geometry::{
         BsplineSurface, Conic3D, Curve3D, DEFAULT_NUMERICAL_TOLERANCES, ElementarySurface,
         ExactParameterBoundary2D, KERNEL_EPSILON, Line, Matrix4, Point3, Processor, Surface,
@@ -343,12 +372,16 @@ mod monstertruck_adapter {
             &self,
             exchange: step_p21::ast::Exchange,
         ) -> Result<Self::Document> {
-            Ok(ResolvedStepDocument::from_exchange(exchange))
+            Ok(ResolvedStepDocument::from_exchange(
+                exchange,
+                monstertruck_io::step::load::StepCoordinateSpace::Millimetres,
+            ))
         }
 
         fn inspect_source_document(
             &self,
             document: &Self::Document,
+            scope: SourceScope<'_>,
         ) -> Result<KernelSourceLoadEvidence> {
             let exchange = document.exchange();
             let mut evidence = KernelSourceLoadEvidence {
@@ -356,9 +389,13 @@ mod monstertruck_adapter {
                 solids: Vec::new(),
             };
 
-            for (data_section, section) in exchange.data.iter().enumerate() {
-                let index = step_graph::build_index(&section.entities);
-                let source = StepSection::new(data_section, &section.entities, &index);
+            for data_section in 0..exchange.data.len() {
+                if !scope.includes_section(data_section) {
+                    continue;
+                }
+                let source = document
+                    .source_section(data_section)
+                    .context("missing indexed source section")?;
                 let table = document.table(data_section).ok_or_else(|| {
                     anyhow::anyhow!("typed source document omitted DATA section {data_section}")
                 })?;
@@ -373,6 +410,9 @@ mod monstertruck_adapter {
                     .filter(|entity| entity.record_named("MANIFOLD_SOLID_BREP").is_some())
                 {
                     let source_entity = entity.source();
+                    if !scope.includes(source_entity) {
+                        continue;
+                    }
                     if !table.manifold_solid_brep.contains_key(&source_entity.id) {
                         evidence.solids.push(KernelSourceSolidLoadEvidence {
                             source: source_entity,
@@ -472,7 +512,7 @@ mod monstertruck_adapter {
                                     "STEP face provenance references missing entity #{source_id}"
                                 )
                             })
-                            .map(crate::step_document::StepEntity::source)
+                            .map(monstertruck_io::step::load::source::StepEntity::source)
                     })
                     .transpose()
                 };
@@ -1310,7 +1350,7 @@ mod monstertruck_adapter {
             let view = StepSection::new(0, &section.entities, &index);
             let entity = |id: usize| -> Result<SourceEntity> {
                 view.entity(u64::try_from(id)?)
-                    .map(crate::step_document::StepEntity::source)
+                    .map(monstertruck_io::step::load::source::StepEntity::source)
                     .context("native projection omitted a scheduled STEP entity")
             };
             let mut topology = KernelTopologyProvenance {
@@ -1640,7 +1680,7 @@ mod monstertruck_adapter {
             first_source: tally
                 .first_id
                 .and_then(|id| source.entity(id))
-                .map(crate::step_document::StepEntity::source),
+                .map(monstertruck_io::step::load::source::StepEntity::source),
             first_detail: tally.first_detail.clone(),
         }
     }
@@ -1715,7 +1755,10 @@ mod monstertruck_adapter {
             let kernel = MonstertruckKernel::project_standard();
             let document =
                 kernel.resolve_source_exchange(ParsedStepSource::parse(input)?.exchange)?;
-            kernel.inspect_source_document(&document)
+            kernel.inspect_source_document(
+                &document,
+                crate::kernel_source_load::SourceScope::Document,
+            )
         }
 
         #[test]
@@ -1870,7 +1913,10 @@ mod monstertruck_adapter {
             let kernel = MonstertruckKernel::project_standard();
             let document =
                 kernel.resolve_source_exchange(ParsedStepSource::parse(input)?.exchange)?;
-            let evidence = kernel.inspect_source_document(&document)?;
+            let evidence = kernel.inspect_source_document(
+                &document,
+                crate::kernel_source_load::SourceScope::Document,
+            )?;
             let source = evidence
                 .solids
                 .first()
@@ -1880,7 +1926,10 @@ mod monstertruck_adapter {
             let snapshot = kernel.edited_source_to_step(&edited)?;
             let exchange = ParsedStepSource::parse(snapshot.as_bytes())?.exchange;
             assert_eq!(exchange.data.len(), 1);
-            let document = ResolvedStepDocument::from_exchange(exchange);
+            let document = ResolvedStepDocument::from_exchange(
+                exchange,
+                monstertruck_io::step::load::StepCoordinateSpace::Millimetres,
+            );
             let section = document
                 .table(0)
                 .ok_or_else(|| anyhow::anyhow!("kernel-edited STEP omitted DATA section 0"))?;

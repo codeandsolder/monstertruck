@@ -46,11 +46,11 @@ impl LiftedRim {
 
     pub(super) fn shift_height(&mut self, shift: f64) {
         let shift = Interval::point(shift);
-        self.height = self.height.add(shift);
+        self.height = self.height.add_outward(shift);
         for piece in &mut self.pieces {
-            piece.start[1] = piece.start[1].add(shift);
-            piece.end[1] = piece.end[1].add(shift);
-            piece.bounds[1] = piece.bounds[1].add(shift);
+            piece.start[1] = piece.start[1].add_outward(shift);
+            piece.end[1] = piece.end[1].add_outward(shift);
+            piece.bounds[1] = piece.bounds[1].add_outward(shift);
         }
     }
 

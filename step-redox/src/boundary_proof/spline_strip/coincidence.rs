@@ -7,6 +7,9 @@
 //! Subdivision tightens the bound and has a finite fail-closed work budget.
 //! This does not establish exact source equivalence or repair any STEP entity.
 
+#[cfg(feature = "cad-kernel-monstertruck")]
+use monstertruck_io::step::load::StepModelSpace;
+
 use super::{BSplineSupport, certified_bspline_extraction_error_mm};
 use crate::math3::{add, distance, dot, mul, norm, normalize, sub};
 use monstertruck_geometry::{proof_bezier_spans, subdivide_homogeneous_bezier};
@@ -415,7 +418,8 @@ fn verify_source_strip_cap_rows(
     use crate::brep;
     use SplineCapPrecisionGapReason as Gap;
 
-    let loops = brep::face_loops(face_id, entities, index).ok_or(Gap::FaceLoopsUnavailable)?;
+    let loops = brep::face_loops(face_id, entities, index, StepModelSpace::AUTHORED)
+        .ok_or(Gap::FaceLoopsUnavailable)?;
     let mut witnesses = Vec::with_capacity(2);
     for (surface_row, profile) in rows.iter().enumerate() {
         let mut matches = loops
@@ -499,7 +503,8 @@ pub fn audit_source_spline_cap_precision(
         target_bound_mm.is_finite() && target_bound_mm > 0.0,
         "requested bound must be finite and positive",
     );
-    let mm_per_unit = crate::units::source_solid_length_scale_mm(solid_id, entities)?;
+    let mm_per_unit =
+        monstertruck_io::step::load::units::source_solid_length_scale_mm(solid_id, entities)?;
     let coordinate_tolerance = target_bound_mm / mm_per_unit;
     ensure!(
         coordinate_tolerance.is_finite() && coordinate_tolerance > 0.0,
@@ -518,9 +523,12 @@ pub fn audit_source_spline_cap_precision(
         let Some(surface_id) = brep::face_surface(face_id, entities, &index) else {
             continue;
         };
-        let Some((rows, _)) =
-            crate::surface_recovery::boundary_strip_profiles(surface_id, entities, &index)
-        else {
+        let Some((rows, _)) = crate::surface_recovery::boundary_strip_profiles(
+            surface_id,
+            entities,
+            &index,
+            StepModelSpace::AUTHORED,
+        ) else {
             continue;
         };
         audit.strip_faces += 1;

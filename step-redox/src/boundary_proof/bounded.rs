@@ -1,5 +1,6 @@
 //! Physical line and circular-arc coverage, independent of edge subdivision.
 //! Samples propose a circle; whole-domain rational certificates prove it.
+
 use super::{
     BSplineSupport, BoundaryChainKey, BoundaryProofContext, CellKind, CircleLocusKey, CurveSupport,
     DIRECTION_Q, EdgeGeometry, OrientedSupportKey, POINT_Q_MM, PointKey, SupportLocusKey, brep,
@@ -947,6 +948,8 @@ fn normalize_angular_chains(
 
 #[cfg(test)]
 mod tests {
+    use monstertruck_io::step::load::StepModelSpace;
+
     use super::super::point_key;
     use super::*;
     use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
@@ -1329,9 +1332,10 @@ mod tests {
         let exchange = step_p21::parser::parse(input)?;
         let entities = &exchange.data[0].entities;
         let index = crate::step_graph::build_index(entities);
-        let ordinary = brep::curve_support(5, entities, &index);
+        let ordinary = brep::curve_support(5, entities, &index, StepModelSpace::AUTHORED);
         assert!(matches!(ordinary, CurveSupport::Other { .. }));
-        let explicit = brep::curve_geometry_for_incidence_proof(5, entities, &index);
+        let explicit =
+            brep::curve_geometry_for_incidence_proof(5, entities, &index, StepModelSpace::AUTHORED);
         let e = edge([R, 0, R], [0, R, 0], true, ordinary);
         let loci = oblique_supports().each_ref().map(support_locus_key);
         assert!(matches!(

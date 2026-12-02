@@ -71,9 +71,9 @@ pub enum NativeTrimError {
     /// Kernel topology construction rejected the oriented shared wires.
     #[error("invalid native face topology")]
     FaceTopology,
-    /// A continuous projected native planar trim crosses another trim.
-    #[error("self-crossing planar native trim domain")]
-    PlanarTrimCrossing,
+    /// A native planar trim crosses or exactly overlaps another trim.
+    #[error("intersecting planar native trim domain")]
+    PlanarTrimIntersection,
     /// Shared trims cross on a locally injective revolution chart.
     #[error("crossing shared trim on linear revolution")]
     RevolutionTrimCrossing,
@@ -169,9 +169,9 @@ pub struct NativeTrimGraph {
     pub max_vertex_displacement: f64,
 }
 
-/// A witnessed pair of crossing native edge intervals in a planar region.
+/// A witnessed pair of intersecting native edge intervals in a planar region.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PlanarTrimCrossing {
+pub struct PlanarTrimIntersection {
     /// Region in the current partition.
     pub region: usize,
     /// Two (shared trim ID, native edge ordinal) references.
@@ -180,17 +180,17 @@ pub struct PlanarTrimCrossing {
 
 impl NativeTrimGraph {
     /// Identify native edge pairs responsible for previously rejected
-    /// planar domains. The same positive transverse proof as face assembly
+    /// planar domains. The same positive intersection evidence as face assembly
     /// is used; absence of a witness is not a simplicity certificate.
     /// # Errors
     /// The supplied source graph and partition must describe this native graph.
-    #[must_use = "crossing pairs identify the offending shared native intervals"]
-    pub fn planar_crossings(
+    #[must_use = "intersection pairs identify the offending shared native intervals"]
+    pub fn planar_intersections(
         &self,
         partition: &SurfaceRegionPartition,
         graph: &SharedTrimGraph,
         tolerance: f64,
-    ) -> Result<Vec<PlanarTrimCrossing>, NativeTrimError> {
+    ) -> Result<Vec<PlanarTrimIntersection>, NativeTrimError> {
         if self.trims.len() != graph.trims.len() || !tolerance.is_finite() || tolerance <= 0.0 {
             return Err(NativeTrimError::InvalidSource);
         }
@@ -198,7 +198,7 @@ impl NativeTrimGraph {
             .regions
             .iter()
             .filter_map(|r| {
-                matches!(r.faces, Err(NativeTrimError::PlanarTrimCrossing)).then_some(r.region)
+                matches!(r.faces, Err(NativeTrimError::PlanarTrimIntersection)).then_some(r.region)
             })
             .collect::<std::collections::BTreeSet<_>>();
         if failed.is_empty() {
@@ -239,9 +239,9 @@ impl NativeTrimGraph {
                 .map(|(i, (_, edge))| (i, *edge))
                 .collect::<Vec<_>>();
             for [a, b] in
-                planar_domain::planar_crossing_pairs(&indexed, *origin, *normal, tolerance)
+                planar_domain::planar_intersection_pairs(&indexed, *origin, *normal, tolerance)
             {
-                crossings.push(PlanarTrimCrossing {
+                crossings.push(PlanarTrimIntersection {
                     region: region.region,
                     edges: [references[a].0, references[b].0],
                 });
@@ -584,14 +584,14 @@ impl FaceAssembly<'_> {
             wires.push(Wire::from(edges));
         }
         if let SurfaceCarrier::Plane { origin, normal } = carrier
-            && planar_domain::has_crossing(
+            && planar_domain::has_intersection(
                 &wires,
                 origin,
                 normal,
                 self.options.intersection_tolerance,
             )
         {
-            return Err(NativeTrimError::PlanarTrimCrossing);
+            return Err(NativeTrimError::PlanarTrimIntersection);
         }
         Ok(RegionWires {
             wires,
@@ -1888,20 +1888,20 @@ mod tests {
         );
         Ok(())
     }
-    fn spindle_band_fixture(holes: bool) -> Result<NativeTrimGraph, Box<dyn std::error::Error>> {
-        let origin = Point3::new(41.4274, -8.2296, 3.8608);
-        let major = 0.0762_f64;
-        let minor = 0.1778_f64;
+    fn perforated_band_fixture(
+        carrier: SurfaceCarrier,
+        chord: f64,
+        holes: bool,
+        point: impl Fn(f64, f64) -> Point3,
+    ) -> Result<NativeTrimGraph, Box<dyn std::error::Error>> {
         let n = 36_usize;
         let stations = 9_usize;
         let mut positions = Vec::new();
         for j in 0..stations {
-            let v = -PI * 0.5 * (1.0 - crate::usize_to_f64(j) / crate::usize_to_f64(stations - 1));
-            let (z, rho) = v.sin_cos();
+            let fraction = crate::usize_to_f64(j) / crate::usize_to_f64(stations - 1);
             for i in 0..n {
-                let (sin, cos) = (TAU * crate::usize_to_f64(i) / crate::usize_to_f64(n)).sin_cos();
-                let radius = minor.mul_add(rho, major);
-                positions.push(origin + Vector3::new(radius * cos, radius * sin, minor * z));
+                let angle = TAU * crate::usize_to_f64(i) / crate::usize_to_f64(n);
+                positions.push(point(angle, fraction));
             }
         }
         let mut polygons = Vec::new();
@@ -1928,6 +1928,13 @@ mod tests {
         )?;
         let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
         let supports = (0..evidence.planar_supports.len()).collect::<Vec<_>>();
+        native_for_carrier(&evidence, &supports, carrier, chord)
+    }
+
+    fn spindle_band_fixture(holes: bool) -> Result<NativeTrimGraph, Box<dyn std::error::Error>> {
+        let origin = Point3::new(41.4274, -8.2296, 3.8608);
+        let major = 0.0762_f64;
+        let minor = 0.1778_f64;
         // A fitted carrier may differ at roundoff scale from a source
         // extremum. The existing native intersection tolerance covers it.
         let carrier = SurfaceCarrier::CircularRevolution {
@@ -1936,14 +1943,26 @@ mod tests {
             radial_center: major,
             profile_radius: minor,
         };
-        native_for_carrier(&evidence, &supports, carrier, 0.01)
+        perforated_band_fixture(carrier, 0.01, holes, |angle, fraction| {
+            let v = -PI * 0.5 * (1.0 - fraction);
+            let (z, rho) = v.sin_cos();
+            let (sin, cos) = angle.sin_cos();
+            let radius = minor.mul_add(rho, major);
+            origin + Vector3::new(radius * cos, radius * sin, minor * z)
+        })
     }
 
     fn assert_spindle_band(holes: bool) -> Result<(), Box<dyn std::error::Error>> {
-        let native = spindle_band_fixture(holes)?;
+        assert_perforated_band(spindle_band_fixture(holes)?, holes)
+    }
+
+    fn assert_perforated_band(
+        native: NativeTrimGraph,
+        holes: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(native.regions.len(), 1);
         let region = &native.regions[0];
-        assert!(!region.requires_chart_cut);
+        assert!(!region.requires_chart_cut, "{:?}", region.chart_obstacles);
         assert_eq!(region.chart_seams, 2);
         let faces = region.faces.as_ref().map_err(|err| *err)?;
         assert_eq!(faces.len(), 2);
@@ -1973,6 +1992,49 @@ mod tests {
     fn spindle_band_with_two_holes_preserves_all_boundary_wires()
     -> Result<(), Box<dyn std::error::Error>> {
         assert_spindle_band(true)
+    }
+
+    #[test]
+    fn linear_revolution_bands_with_holes_use_unwrapped_physical_height()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let origin = Point3::new(14.0, -3.0, 27.0);
+        for slope in [0.0_f64, 0.1, -0.1] {
+            let carrier = SurfaceCarrier::LinearRevolution {
+                origin,
+                axis: Vector3::unit_z(),
+                radius_at_origin: 4.0,
+                slope,
+            };
+            // Nonperiodic axial coordinates must not be reduced modulo TAU.
+            // Both holes lie more than a full turn above the lower ring.
+            let native = perforated_band_fixture(carrier, 0.1, true, |angle, fraction| {
+                let height = 32.0 * fraction;
+                let (sin, cos) = angle.sin_cos();
+                let radius = slope.mul_add(height, 4.0);
+                origin + Vector3::new(radius * cos, radius * sin, height)
+            })?;
+            assert_perforated_band(native, true)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn regular_spherical_band_preserves_contractible_holes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let origin = Point3::new(14.0, -3.0, 27.0);
+        let carrier = SurfaceCarrier::CircularRevolution {
+            axial_center: origin,
+            axis: Vector3::unit_z(),
+            radial_center: 0.0,
+            profile_radius: 3.0,
+        };
+        let native = perforated_band_fixture(carrier, 0.1, true, |angle, fraction| {
+            let elevation = 1.8_f64.mul_add(fraction, -0.9);
+            let (z, rho) = elevation.sin_cos();
+            let (sin, cos) = angle.sin_cos();
+            origin + Vector3::new(3.0 * rho * cos, 3.0 * rho * sin, 3.0 * z)
+        })?;
+        assert_perforated_band(native, true)
     }
 
     #[test]

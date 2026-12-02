@@ -4,6 +4,7 @@
 
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
+use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::{
     load::Table,
     save::{CompleteStepDisplay, StepHeaderDescriptor, StepModel, StepModels},
@@ -64,6 +65,9 @@ struct Args {
     /// Known source tessellation deflection in model units (not kernel tolerance).
     #[arg(long)]
     source_chord_budget: Option<f64>,
+    /// Explicit source facet normal span in radians (not nominal mesher angle).
+    #[arg(long)]
+    source_max_normal_span: Option<f64>,
     /// Authorize at most this many source polygons for certified hybrid patches.
     #[arg(long, requires = "source_chord_budget")]
     max_released_polygons: Option<usize>,
@@ -178,7 +182,7 @@ fn inspect_step(
     let mut restored_parameter_curves = 0;
     let mut restored_volumes = Vec::new();
     for native in table.shell.values() {
-        let restored = table.to_compressed_trimmed_shell(native)?;
+        let restored = table.to_compressed_trimmed_shell(native, StepModelSpace::AUTHORED)?;
         restored_faces += restored.faces.len();
         restored_edges += restored.edges.len();
         // Tessellate with the reloaded exact face-local trims, not a second
@@ -316,8 +320,12 @@ fn recovery_options(args: &Args) -> Result<NativeRecoveryOptions> {
         analytic: AnalyticRecoveryOptions {
             max_planar_displacement: args.max_planar_displacement,
             max_reconstruction_adjustment: args.max_reconstruction_adjustment,
-            source_position_uncertainty: args.source_position_uncertainty,
+            evidence: monstertruck_modeling::mesh_recovery::EvidenceOptions {
+                source_position_uncertainty: args.source_position_uncertainty,
+                ..Default::default()
+            },
             source_chord_budget: args.source_chord_budget,
+            source_max_normal_span: args.source_max_normal_span,
             normalize_coincident_sheets: args.normalize_coincident_sheets,
             ..Default::default()
         },

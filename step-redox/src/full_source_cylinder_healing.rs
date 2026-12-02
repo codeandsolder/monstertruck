@@ -6,6 +6,8 @@
 //! The original spline records remain available for comparison and the
 //! returned document is not a certificate of original-source equivalence.
 
+use monstertruck_io::step::load::StepModelSpace;
+
 use crate::{
     brep,
     source_edge_healing::{
@@ -164,7 +166,9 @@ fn serialized_control_error(
     index: &HashMap<u64, usize>,
     leader: u64,
 ) -> Result<f64> {
-    let brep::CurveSupport::BSpline(spline) = brep::curve_support(leader, entities, index) else {
+    let brep::CurveSupport::BSpline(spline) =
+        brep::curve_support(leader, entities, index, StepModelSpace::AUTHORED)
+    else {
         bail!("serialized leader does not resolve to its polynomial spline");
     };
     let physical = &prepared.leader.curve;
@@ -391,9 +395,11 @@ mod tests {
 
     #[test]
     fn original_cylinder_faces_and_directed_topology_survive_repaired_step() -> Result<()> {
-        let original = ParsedStepSource::parse(SOURCE)?.resolve();
+        let original = ParsedStepSource::parse(SOURCE)?
+            .resolve(monstertruck_io::step::load::StepCoordinateSpace::Authored);
         let revised = heal_cylinder_step_document(SOURCE, &[request(1049), request(1063)])?;
-        let parsed = ParsedStepSource::parse(revised.step.as_bytes())?.resolve();
+        let parsed = ParsedStepSource::parse(revised.step.as_bytes())?
+            .resolve(monstertruck_io::step::load::StepCoordinateSpace::Authored);
         let source = &original.exchange().data[0].entities;
         let target = &parsed.exchange().data[0].entities;
         let index = build_index(target);
@@ -433,7 +439,12 @@ mod tests {
                 endpoint_tolerance_mm: request.endpoint_tolerance_mm,
                 target_gap_mm: request.target_gap_mm,
             })?;
-            let curve = brep::curve_support(repair.leader_curve_id, target, &index);
+            let curve = brep::curve_support(
+                repair.leader_curve_id,
+                target,
+                &index,
+                StepModelSpace::AUTHORED,
+            );
             let brep::CurveSupport::BSpline(spline) = curve else {
                 bail!("finite leader did not survive serialization");
             };

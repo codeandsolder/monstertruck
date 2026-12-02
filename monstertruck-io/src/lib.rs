@@ -20,7 +20,7 @@
 //! ));
 //! let table = Table::from_step_bytes(bytes).unwrap();
 //! let step_shell = table.shell.values().next().unwrap();
-//! let compressed = table.to_compressed_shell(step_shell).unwrap();
+//! let compressed = table.to_compressed_shell(step_shell, StepModelSpace::AUTHORED).unwrap();
 //! ```
 //!
 //! # STEP
@@ -72,6 +72,10 @@
 
 #![cfg_attr(not(debug_assertions), deny(warnings))]
 #![deny(clippy::all, rust_2018_idioms)]
+
+// Generated derives use the library path even inside this library target.
+#[cfg(feature = "step")]
+extern crate self as monstertruck_io;
 
 mod error;
 

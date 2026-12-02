@@ -3,6 +3,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
 use monstertruck_assembly::assy::NodeEntity;
+use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::{Table, convert::ProductEntity};
 use monstertruck_meshing::prelude::*;
 use monstertruck_topology::compress::{CompressedEdge, CompressedFace, CompressedShell};
@@ -64,14 +65,14 @@ fn step_to_mesh(table: &Table) -> Result<Vec<MeshedCShell>> {
             .filter_map(|idx| {
                 let shells = if let Some(step_solid) = table.manifold_solid_brep.get(idx) {
                     table
-                        .to_compressed_solid(step_solid)
+                        .to_compressed_solid(step_solid, StepModelSpace::AUTHORED)
                         .map_err(|err| eprintln!("failed to convert solid: {err}"))
                         .ok()?
                         .boundaries
                 } else {
                     let step_shells = table.shell_based_surface_model.get(idx)?;
                     table
-                        .to_compressed_shells(step_shells)
+                        .to_compressed_shells(step_shells, StepModelSpace::AUTHORED)
                         .map_err(|err| eprintln!("failed to convert shells: {err}"))
                         .ok()?
                 };

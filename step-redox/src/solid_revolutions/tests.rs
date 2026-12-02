@@ -15,6 +15,10 @@
     reason = "test assertions intentionally state emptiness expectations explicitly"
 )]
 use super::*;
+use crate::step_graph::{entity_id, simple_record};
+#[cfg(feature = "cad-kernel-monstertruck")]
+use monstertruck_io::step::load::StepModelSpace;
+
 #[cfg(feature = "cad-kernel-monstertruck")]
 use crate::step_graph::entity_ref_value;
 
@@ -175,13 +179,9 @@ fn plane_profile_accepts_bounded_noisy_circle_vertices() -> anyhow::Result<()> {
     let noisy = make_plane(0.5 * REVOLUTION_SOURCE_SUPPORT_TOL_MM);
     let faces = vec![noisy.clone()];
     let edge_faces = edge_face_map(&faces);
-    let entities = Vec::new();
-    let index = HashMap::new();
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
     let (segment, residual) =
         test_linear_profile_segment(0, &noisy, &context, REVOLUTION_SOURCE_SUPPORT_TOL_MM)
@@ -196,8 +196,6 @@ fn plane_profile_accepts_bounded_noisy_circle_vertices() -> anyhow::Result<()> {
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
     assert!(
         test_linear_profile_segment(0, &too_noisy, &context, REVOLUTION_SOURCE_SUPPORT_TOL_MM)
@@ -232,13 +230,9 @@ fn plane_profile_detects_axis_crossing_inside_radial_edge() -> anyhow::Result<()
     let crossing = make_face([0.0, -0.25, 0.0], [0.0, 0.25, 0.0]);
     let faces = vec![crossing.clone()];
     let edge_faces = edge_face_map(&faces);
-    let entities = Vec::new();
-    let index = HashMap::new();
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
     let (segment, _) =
         test_linear_profile_segment(0, &crossing, &context, REVOLUTION_SOURCE_SUPPORT_TOL_MM)
@@ -252,8 +246,6 @@ fn plane_profile_detects_axis_crossing_inside_radial_edge() -> anyhow::Result<()
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
     assert!(
         test_linear_profile_segment(0, &one_sided, &context, REVOLUTION_SOURCE_SUPPORT_TOL_MM)
@@ -293,16 +285,12 @@ fn cylinder_profile_accepts_bounded_noisy_trim_vertices() -> anyhow::Result<()> 
     };
 
     let empty_edge_faces = HashMap::new();
-    let empty_entities = Vec::new();
-    let empty_index = HashMap::new();
 
     let noisy = make_cylinder(0.5 * REVOLUTION_SOURCE_SUPPORT_TOL_MM);
     let faces = vec![noisy.clone()];
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &empty_edge_faces,
-        entities: &empty_entities,
-        index: &empty_index,
     };
     let (segment, residual) =
         test_linear_profile_segment(0, &noisy, &context, REVOLUTION_SOURCE_SUPPORT_TOL_MM)
@@ -316,8 +304,6 @@ fn cylinder_profile_accepts_bounded_noisy_trim_vertices() -> anyhow::Result<()> 
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &empty_edge_faces,
-        entities: &empty_entities,
-        index: &empty_index,
     };
     assert!(
         test_linear_profile_segment(0, &too_noisy, &context, REVOLUTION_SOURCE_SUPPORT_TOL_MM)
@@ -357,14 +343,10 @@ fn cone_profile_accepts_proven_apex_and_bounded_source_noise() -> anyhow::Result
         ],
     );
     let empty_edge_faces = HashMap::new();
-    let empty_entities = Vec::new();
-    let empty_index = HashMap::new();
     let faces = vec![apex_face.clone()];
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &empty_edge_faces,
-        entities: &empty_entities,
-        index: &empty_index,
     };
     let (segment, residual) =
         test_linear_profile_segment(0, &apex_face, &context, REVOLUTION_SOURCE_SUPPORT_TOL_MM)
@@ -414,8 +396,6 @@ fn cone_profile_accepts_proven_apex_and_bounded_source_noise() -> anyhow::Result
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &empty_edge_faces,
-        entities: &empty_entities,
-        index: &empty_index,
     };
     let (segment, residual) =
         test_linear_profile_segment(0, &noisy, &context, REVOLUTION_SOURCE_SUPPORT_TOL_MM)
@@ -429,8 +409,6 @@ fn cone_profile_accepts_proven_apex_and_bounded_source_noise() -> anyhow::Result
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &empty_edge_faces,
-        entities: &empty_entities,
-        index: &empty_index,
     };
     assert!(
         test_linear_profile_segment(0, &too_noisy, &context, REVOLUTION_SOURCE_SUPPORT_TOL_MM)
@@ -443,8 +421,6 @@ fn cone_profile_accepts_proven_apex_and_bounded_source_noise() -> anyhow::Result
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &empty_edge_faces,
-        entities: &empty_entities,
-        index: &empty_index,
     };
     assert!(
         test_linear_profile_segment(
@@ -518,13 +494,9 @@ fn cone_profile_uses_neighbor_constraint_plus_repeated_trim_circle() -> anyhow::
     );
     let faces = vec![cone_face.clone(), cylinder_face, plane_face];
     let edge_faces = edge_face_map(&faces);
-    let entities = Vec::new();
-    let index = HashMap::new();
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
 
     let (segment, residual) =
@@ -656,13 +628,9 @@ fn edge_face_map(faces: &[FaceInfo]) -> HashMap<u64, Vec<usize>> {
 fn recovers_split_hemispherical_end_topology() -> anyhow::Result<()> {
     let faces = split_hemisphere_faces(1.0);
     let edge_faces = edge_face_map(&faces);
-    let entities = Vec::new();
-    let index = HashMap::new();
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
     let recovered = detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5], &faces, &context)
         .ok_or_else(|| anyhow::anyhow!("expected hemispherical recovery"))?;
@@ -709,8 +677,6 @@ fn recovers_split_hemispherical_end_topology() -> anyhow::Result<()> {
     let context = TopologyContext {
         faces: &tampered,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
     assert!(detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5], &tampered, &context).is_none());
     Ok(())
@@ -720,13 +686,9 @@ fn recovers_split_hemispherical_end_topology() -> anyhow::Result<()> {
 fn mixed_curved_graph_recovers_split_sphere_arc() -> anyhow::Result<()> {
     let faces = split_hemisphere_faces(1.0);
     let edge_faces = edge_face_map(&faces);
-    let entities = Vec::new();
-    let index = HashMap::new();
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
     let recovered = detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5], &faces, &context)
         .ok_or_else(|| anyhow::anyhow!("expected mixed-curved recovery"))?;
@@ -751,8 +713,6 @@ fn mixed_curved_graph_recovers_split_sphere_arc() -> anyhow::Result<()> {
     let context = TopologyContext {
         faces: &tampered,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
     assert!(detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5], &tampered, &context).is_none());
     Ok(())
@@ -1120,13 +1080,9 @@ fn split_quarter_torus_faces(
 fn recovers_split_quarter_torus_fillet_topology() -> anyhow::Result<()> {
     let faces = split_quarter_torus_faces(0.9, 0.1);
     let edge_faces = edge_face_map(&faces);
-    let entities = Vec::new();
-    let index = HashMap::new();
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
     let recovered = detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5, 6], &faces, &context)
         .ok_or_else(|| anyhow::anyhow!("expected torus-fillet recovery"))?;
@@ -1148,8 +1104,6 @@ fn recovers_split_quarter_torus_fillet_topology() -> anyhow::Result<()> {
     let context = TopologyContext {
         faces: &spindle,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
     let recovered = detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5, 6], &spindle, &context)
         .ok_or_else(|| anyhow::anyhow!("expected spindle-torus recovery"))?;
@@ -1194,8 +1148,6 @@ fn recovers_split_quarter_torus_fillet_topology() -> anyhow::Result<()> {
     let context = TopologyContext {
         faces: &tampered,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
     assert!(detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5, 6], &tampered, &context).is_none());
     Ok(())
@@ -1289,15 +1241,17 @@ fn shared_source_face_loader_matches_surface_signature_census() -> anyhow::Resul
         .find(|entity| simple_record(entity).is_some_and(|r| r.name == "MANIFOLD_SOLID_BREP"))
         .map(entity_id)
         .ok_or_else(|| anyhow::anyhow!("spherical cap fixture has no solid"))?;
-    let face_ids = brep::solid_face_ids(solid_id, entities, &index)
-        .ok_or_else(|| anyhow::anyhow!("spherical cap fixture has no faces"))?;
-    let faces = source_face_infos(
-        &face_ids,
-        entities,
-        &index,
-        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, &index),
-    )
-    .ok_or_else(|| anyhow::anyhow!("source face loading failed"))?;
+    let units = SourceLengthUnits::new(entities, &index);
+    let solid = crate::reduced_brep::physical_step_solids(entities, &index, &units, &[solid_id])
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("source face loading failed"))?;
+    let faces = solid
+        .faces()
+        .map(|face| FaceInfo {
+            surface: face.surface.clone(),
+            loops: face.loops.clone(),
+        })
+        .collect::<Vec<_>>();
     let incidence = closed_shell_edge_uses(&faces)
         .ok_or_else(|| anyhow::anyhow!("closed shell incidence failed"))?;
     let census = detect_solid_surface_signatures_with_index(entities, &index);
@@ -1825,7 +1779,7 @@ fn manufacturer_radial_slot_cubic_plane_deviation_bracket() -> anyhow::Result<()
         .ok_or_else(|| anyhow::anyhow!("missing source faces"))?;
     let mut checked_faces = 0;
     for face_id in faces {
-        let loops = brep::face_loops(face_id, entities, &index)
+        let loops = brep::face_loops(face_id, entities, &index, StepModelSpace::AUTHORED)
             .ok_or_else(|| anyhow::anyhow!("malformed face loops"))?;
         if !loops
             .iter()
@@ -1841,6 +1795,7 @@ fn manufacturer_radial_slot_cubic_plane_deviation_bracket() -> anyhow::Result<()
             entities,
             &index,
             monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+            StepModelSpace::AUTHORED,
         ) else {
             continue;
         };
@@ -1903,7 +1858,7 @@ fn manufacturer_radial_slot_cubics_depart_from_their_own_conical_carriers() -> a
         (120654, 122924, 36791, 8.0e-5),
     ] {
         let curve = manufacturer_full_cubic(edge_id, curve_id, entities, &index)?;
-        let loops = brep::face_loops(cone_face_id, entities, &index)
+        let loops = brep::face_loops(cone_face_id, entities, &index, StepModelSpace::AUTHORED)
             .ok_or_else(|| anyhow::anyhow!("manufacturer conical face has invalid topology"))?;
         assert!(
             loops
@@ -1918,6 +1873,7 @@ fn manufacturer_radial_slot_cubics_depart_from_their_own_conical_carriers() -> a
             entities,
             &index,
             monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+            StepModelSpace::AUTHORED,
         ) else {
             anyhow::bail!("incident source face is not a cone");
         };
