@@ -79,6 +79,7 @@ impl Tmesh<Point3> {
                     }
                 }
             }
+            drop(knot_vectors);
         }
 
         // Leibniz rule for S = N/W: each result depends only on lower
