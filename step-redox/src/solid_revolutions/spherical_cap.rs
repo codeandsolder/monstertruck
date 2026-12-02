@@ -84,7 +84,9 @@ impl CapFrame {
         point_to_unit_line_distance(point, self.axis_origin_mm, self.axis_direction)
     }
 
-    const fn pole(&self, side: Side) -> f64 { side.sign().mul_add(self.sphere.radius_mm, self.center_t) }
+    const fn pole(&self, side: Side) -> f64 {
+        side.sign().mul_add(self.sphere.radius_mm, self.center_t)
+    }
 
     fn boundary_circle_residual(&self, circle: CircleSupport) -> Option<f64> {
         if !parallel(circle.normal, self.axis_direction) {
