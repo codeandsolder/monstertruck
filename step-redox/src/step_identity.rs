@@ -35,14 +35,10 @@ impl IndexBucket {
                 entry.insert(Self::one(index));
                 None
             }
-            Entry::Occupied(mut entry) => {
-                if let Some(existing) = entry.get().find(equivalent) {
-                    Some(existing)
-                } else {
-                    entry.get_mut().push(index);
-                    None
-                }
-            }
+            Entry::Occupied(mut entry) => entry.get().find(equivalent).or_else(|| {
+                entry.get_mut().push(index);
+                None
+            }),
         }
     }
 
