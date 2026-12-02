@@ -45,9 +45,9 @@ impl<P> TnurccAcwFaceIter<P> {
     /// - `None` if `f` has no reference edge or that edge is not incident to it.
     ///
     /// - `Some(iter)` otherwise.
-    pub fn try_from_face(f: Arc<RwLock<TnurccFace<P>>>) -> Option<Self> {
+    pub fn try_from_face(f: &Arc<RwLock<TnurccFace<P>>>) -> Option<Self> {
         let edge = f.read().edge.as_ref().map(Arc::clone)?;
-        let side = edge.read().face_side(&f)?;
+        let side = edge.read().face_side(f)?;
         Self::try_from_edge(edge, side)
     }
 }
