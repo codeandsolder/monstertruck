@@ -169,21 +169,16 @@ mod periodic_lift_tests {
 
     #[test]
     fn periodic_lift_handles_many_turns_and_half_period_ties() {
-        assert_eq!(
-            lift_periodic_parameter(1.0, 1001.0, 10.0).to_bits(),
-            1001.0_f64.to_bits()
-        );
-        assert_eq!(
-            lift_periodic_parameter(1.0, -999.0, 10.0).to_bits(),
-            (-999.0_f64).to_bits()
-        );
-        assert_eq!(
-            lift_periodic_parameter(1.0, 6.0, 10.0).to_bits(),
-            11.0_f64.to_bits()
-        );
-        assert_eq!(
-            lift_periodic_parameter(1.0, -4.0, 10.0).to_bits(),
-            (-9.0_f64).to_bits()
-        );
+        for (reference, expected) in [
+            (1001.0, 1001.0_f64),
+            (-999.0, -999.0),
+            (6.0, 11.0),
+            (-4.0, -9.0),
+        ] {
+            assert_eq!(
+                lift_periodic_parameter(1.0, reference, 10.0).to_bits(),
+                expected.to_bits()
+            );
+        }
     }
 }

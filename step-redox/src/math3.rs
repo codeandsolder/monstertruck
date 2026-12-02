@@ -26,7 +26,7 @@ pub fn normalize(v: [f64; 3], min_norm: f64) -> Option<[f64; 3]> {
 
 /// Select the least-aligned coordinate axis, with stable X/Y/Z tie breaking.
 /// The caller supplies its own minimum usable perpendicular length.
-pub(crate) fn deterministic_perpendicular(normal: [f64; 3], min_norm: f64) -> Option<[f64; 3]> {
+pub fn deterministic_perpendicular(normal: [f64; 3], min_norm: f64) -> Option<[f64; 3]> {
     let seed = if normal[0].abs() <= normal[1].abs() && normal[0].abs() <= normal[2].abs() {
         [1.0, 0.0, 0.0]
     } else if normal[1].abs() <= normal[2].abs() {

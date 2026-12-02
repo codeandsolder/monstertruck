@@ -172,7 +172,7 @@ pub const fn integer_value(parameter: &Parameter) -> Option<i64> {
 }
 
 /// Parse a STEP list of strictly positive integers without truncation.
-pub(crate) fn positive_integer_list(parameter: &Parameter) -> Option<Vec<usize>> {
+pub fn positive_integer_list(parameter: &Parameter) -> Option<Vec<usize>> {
     let Parameter::List(items) = parameter else {
         return None;
     };
@@ -187,7 +187,7 @@ pub(crate) fn positive_integer_list(parameter: &Parameter) -> Option<Vec<usize>>
 }
 
 /// Validated clamped spline layout in the authored parameter domain.
-pub(crate) struct ClampedKnotLayout<'a> {
+pub struct ClampedKnotLayout<'a> {
     multiplicities: &'a [usize],
     values: &'a [f64],
     start: f64,
@@ -265,7 +265,7 @@ impl<'a> ClampedKnotLayout<'a> {
     }
 }
 
-pub(crate) fn normalized_expanded_knots(
+pub fn normalized_expanded_knots(
     degree: usize,
     controls: usize,
     multiplicities: &[usize],

@@ -138,7 +138,7 @@ fn plan_presentation_merges(entities: &[EntityInstance]) -> Vec<PresentationMerg
                     entry.insert(IndexBucket::one(index));
                 }
                 std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    entry.get_mut().push(index)
+                    entry.get_mut().push(index);
                 }
             }
         }
