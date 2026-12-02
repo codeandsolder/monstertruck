@@ -8,15 +8,8 @@ impl<P> TnurccFace<P> {
     pub fn boundary_vertices(
         f: &Arc<RwLock<Self>>,
     ) -> Result<Vec<Arc<RwLock<TnurccControlPoint<P>>>>> {
-        let edge = f
-            .read()
-            .edge
-            .as_ref()
-            .map(Arc::clone)
-            .ok_or(Error::TnurccMalformedFace)?;
-        let face_side = edge.read().face_side(f).ok_or(Error::TnurccMalformedFace)?;
-        let iter = TnurccAcwFaceIter::try_from_edge(Arc::clone(&edge), face_side)
-            .ok_or(Error::TnurccMalformedFace)?;
+        let iter =
+            TnurccAcwFaceIter::try_from_face(Arc::clone(f)).ok_or(Error::TnurccMalformedFace)?;
 
         iter.map(|edge| {
             let side = edge.read().face_side(f).ok_or(Error::TnurccMalformedFace)?;
@@ -30,15 +23,8 @@ impl<P> TnurccFace<P> {
 
     /// Returns all boundary edges in anti-clockwise order.
     pub fn border_edges(f: &Arc<RwLock<Self>>) -> Result<Vec<Arc<RwLock<TnurccEdge<P>>>>> {
-        let edge = f
-            .read()
-            .edge
-            .as_ref()
-            .map(Arc::clone)
-            .ok_or(Error::TnurccMalformedFace)?;
-        let face_side = edge.read().face_side(f).ok_or(Error::TnurccMalformedFace)?;
         let iter =
-            TnurccAcwFaceIter::try_from_edge(edge, face_side).ok_or(Error::TnurccMalformedFace)?;
+            TnurccAcwFaceIter::try_from_face(Arc::clone(f)).ok_or(Error::TnurccMalformedFace)?;
         Ok(iter.collect())
     }
 }

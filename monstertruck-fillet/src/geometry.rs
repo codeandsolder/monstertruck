@@ -142,12 +142,6 @@ pub fn composite_line_bezier(
 
 #[derive(Clone, Copy, Debug)]
 pub struct RelaySphere {
-    /// Center of fillet circle.
-    #[expect(
-        dead_code,
-        reason = "retained with the relay-sphere state for fillet diagnostics and inspection"
-    )]
-    pub(super) center: Point3,
     /// Contact point of sphere and surface0, 3d coordinate and parameter.
     pub(super) contact0: (Point3, Point2),
     /// Contact point of sphere and surface1, 3d coordinate and parameter.
@@ -251,7 +245,6 @@ impl RelaySphere {
             return None;
         }
         Some(Self {
-            center,
             contact0: (p0, (u0, v0).into()),
             contact1: (p1, (u1, v1).into()),
             transit: center + radius * (p - center).normalize(),
@@ -301,21 +294,6 @@ pub fn relay_spheres(
         0..=division
     };
     range.map(generator).collect()
-}
-
-#[expect(
-    dead_code,
-    reason = "reference construction retained for comparison with the active custom fillet implementation"
-)]
-fn almost_fillet_patch(rs0: RelaySphere, rs1: RelaySphere) -> BsplineSurface<Vector4> {
-    let nurbs0 = rs0.fillet_wire();
-    let nurbs1 = rs1.fillet_wire();
-    let knot_vecs = (KnotVector::bezier_knot(1), nurbs0.knot_vector().clone());
-    let control_points = vec![
-        nurbs0.control_points().clone(),
-        nurbs1.control_points().clone(),
-    ];
-    BsplineSurface::new_unchecked(knot_vecs, control_points)
 }
 
 /// Assemble a fillet surface by joining adjacent relay sections along the
@@ -441,7 +419,6 @@ pub fn asymmetric_chamfer_contacts(
                     return None;
                 }
                 Some(RelaySphere {
-                    center: point,
                     contact0: (contact0, parameter0.into()),
                     contact1: (contact1, parameter1.into()),
                     transit: contact0.midpoint(contact1),
@@ -636,7 +613,6 @@ mod profile_assembly_tests {
             ],
         ));
         let relays = [0.0, 0.5, 1.0].map(|t| RelaySphere {
-            center: Point3::new(0.3, 0.3, t),
             contact0: (Point3::new(0.3, 0.0, t), Point2::new(0.3, t)),
             contact1: (Point3::new(0.0, 0.3, t), Point2::new(0.3, t)),
             transit: Point3::new(0.3, 0.3, t),

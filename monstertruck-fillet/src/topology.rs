@@ -17,12 +17,6 @@ pub fn find_adjacent_edge(face: &Face, edge_id: EdgeId) -> Option<(Edge, Edge)> 
         .map(|(x, _, y)| (x, y))
 }
 
-#[expect(
-    dead_code,
-    reason = "orientation helper is retained for the alternate fillet topology path"
-)]
-pub fn take_ori<T>(ori: bool, (a, b): (T, T)) -> T { if ori { a } else { b } }
-
 /// Prints a sub-step failure diagnostic when `MT_FILLET_DEBUG` is set, so a
 /// `GeometryFailed("cut face by bezier")` can be localized without a
 /// debugger.
