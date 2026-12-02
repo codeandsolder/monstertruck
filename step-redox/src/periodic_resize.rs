@@ -1,7 +1,9 @@
 use crate::math3::normalize as normalize3;
+use crate::numeric::rounded_f64_to_i64;
 use crate::step_entities::{entity_ref, entity_ref_list, number as numeric_value};
 use crate::step_graph::{ReferenceGraph, entity_id, simple_record, visit_entity_refs};
 use anyhow::{Result, anyhow, bail};
+use graph_editor::GraphEditor;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter, Record};
@@ -138,16 +140,58 @@ fn list_params(record: &Record) -> Option<&[Parameter]> {
     }
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-fn quantize_coord(point: [f64; 3]) -> [i64; 3] {
-    [
-        (point[0] / COORD_TOL_MM).round() as i64,
-        (point[1] / COORD_TOL_MM).round() as i64,
-        (point[2] / COORD_TOL_MM).round() as i64,
-    ]
+/// Quantize authored coordinates without saturating distinct out-of-range
+/// positions to the same weld identity.
+fn quantize_coord(point: [f64; 3]) -> Result<[i64; 3]> {
+    let coordinate = |value| {
+        rounded_f64_to_i64(value / COORD_TOL_MM)
+            .ok_or_else(|| anyhow!("unrepresentable periodic weld coordinate {point:?}"))
+    };
+    Ok([
+        coordinate(point[0])?,
+        coordinate(point[1])?,
+        coordinate(point[2])?,
+    ])
+}
+
+/// Shared index for matching translated stretch interfaces to their vertices.
+struct CoordinateVertices {
+    by_position: HashMap<[i64; 3], Vec<u64>>,
+}
+
+impl CoordinateVertices {
+    fn from_faces(
+        graph: &GraphEditor<'_>,
+        faces: &HashSet<u64>,
+        canonical: impl Fn(u64) -> u64,
+    ) -> Result<Self> {
+        let mut by_position = HashMap::<[i64; 3], Vec<u64>>::new();
+        for &face in faces {
+            for vertex in graph.face_vertices(face)? {
+                by_position
+                    .entry(quantize_coord(graph.vertex_coord(vertex)?)?)
+                    .or_default()
+                    .push(canonical(vertex));
+            }
+        }
+        for vertices in by_position.values_mut() {
+            vertices.sort_unstable();
+            vertices.dedup();
+        }
+        Ok(Self { by_position })
+    }
+
+    fn find(&self, point: [f64; 3]) -> Result<u64> {
+        match self
+            .by_position
+            .get(&quantize_coord(point)?)
+            .map(Vec::as_slice)
+        {
+            Some([vertex]) => Ok(*vertex),
+            Some(vertices) => bail!("ambiguous target vertex at {point:?}: {vertices:?}"),
+            None => bail!("no target vertex at {point:?}"),
+        }
+    }
 }
 
 fn normalize(v: [f64; 3]) -> Option<[f64; 3]> { normalize3(v, 1.0e-15) }
