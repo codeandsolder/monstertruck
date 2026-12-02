@@ -1,7 +1,7 @@
 use monstertruck_geometry::prelude::*;
 use std::f64::consts::PI;
 
-use super::types::FilletCurve;
+use super::{params::FilletProfile, types::FilletCurve};
 
 pub fn circle_arc(
     point: Point3,
@@ -228,27 +228,21 @@ impl RelaySphere {
         let (mut u1, mut v1) = surface1
             .search_nearest_parameter(p1, None, 50)
             .or_else(|| surface1.search_parameter(p1, None, 10))?;
-        let mut converged = false;
-        let mut center = Point3::origin();
         for _ in 0..100 {
             let (n0, n1) = (surface0.normal(u0, v0), surface1.normal(u1, v1));
-            let (c, q0, q1) = Self::contact_point((p, der), (p0, n0), (p1, n1), radius, flip_side)?;
+            let (center, q0, q1) =
+                Self::contact_point((p, der), (p0, n0), (p1, n1), radius, flip_side)?;
             if p0.near(&q0) && p1.near(&q1) {
-                center = c;
-                converged = true;
-                break;
+                return Some(Self {
+                    contact0: (p0, (u0, v0).into()),
+                    contact1: (p1, (u1, v1).into()),
+                    transit: center + radius * (p - center).normalize(),
+                });
             }
             (p0, (u0, v0)) = Self::next_point(surface0, (u0, v0), (p0, q0))?;
             (p1, (u1, v1)) = Self::next_point(surface1, (u1, v1), (p1, q1))?;
         }
-        if !converged {
-            return None;
-        }
-        Some(Self {
-            contact0: (p0, (u0, v0).into()),
-            contact1: (p1, (u1, v1).into()),
-            transit: center + radius * (p - center).normalize(),
-        })
+        None
     }
 
     pub(super) fn fillet_wire(self) -> NurbsCurve<Vector4> {
@@ -260,40 +254,82 @@ impl RelaySphere {
     }
 }
 
-pub fn relay_spheres(
-    surface0: &NurbsSurface<Vector4>,
-    surface1: &NurbsSurface<Vector4>,
+/// Sampling configuration shared by all cross-sectional profiles.
+#[derive(Clone, Copy, Debug)]
+pub struct RelaySampling {
+    pub divisions: usize,
+    pub extend: bool,
+    pub flip_side: bool,
+}
+
+/// Evaluate the same ordered set of candidate stations for every profile.
+/// The callback receives the actual curve parameter and normalized radius
+/// parameter (clamped so extension samples never evaluate outside [0, 1]).
+fn sample_relays(
     curve: &impl FilletCurve,
-    division: usize,
-    radius: impl Fn(f64) -> f64,
-    extend: bool,
-    flip_side: bool,
+    sampling: RelaySampling,
+    contact: impl Fn(f64, f64) -> Option<RelaySphere>,
 ) -> Option<Vec<RelaySphere>> {
     let (t0, t1) = curve.range_tuple();
-    let generator = move |i: isize| {
-        let a = crate::signed_index_as_f64(i) / crate::count_as_f64(division);
-        let delta = 0.25 / crate::count_as_f64(division);
-        [0.0, -delta, delta, -2.0 * delta, 2.0 * delta]
-            .into_iter()
-            .find_map(|offset| {
-                let b = a + offset;
-                let t = b.mul_add(t1, (1.0 - b) * t0);
+    let divisions = isize::try_from(sampling.divisions).ok()?;
+    if divisions == 0 {
+        return None;
+    }
+    let denominator = crate::count_as_f64(sampling.divisions);
+    let delta = 0.25 / denominator;
+    let range = if sampling.extend {
+        -1..=divisions.checked_add(1)?
+    } else {
+        0..=divisions
+    };
+    range
+        .map(|index| {
+            let a = crate::signed_index_as_f64(index) / denominator;
+            [0.0, -delta, delta, -2.0 * delta, 2.0 * delta]
+                .into_iter()
+                .find_map(|offset| {
+                    let b = a + offset;
+                    let t = b.mul_add(t1, (1.0 - b) * t0);
+                    contact(t, b.clamp(0.0, 1.0))
+                })
+        })
+        .collect()
+}
+
+/// Build contact sections for one profile, independent of surface assembly.
+pub fn profile_contacts(
+    surfaces: [&NurbsSurface<Vector4>; 2],
+    curve: &impl FilletCurve,
+    sampling: RelaySampling,
+    profile: &FilletProfile,
+    radius: Option<&dyn Fn(f64) -> f64>,
+) -> Option<Vec<RelaySphere>> {
+    let [surface0, surface1] = surfaces;
+    match profile {
+        FilletProfile::AsymmetricChamfer {
+            first_setback_mm,
+            second_setback_mm,
+        } => sample_relays(curve, sampling, |t, _| {
+            asymmetric_contact(
+                surfaces,
+                (curve.evaluate(t), curve.derivative(t)),
+                [*first_setback_mm, *second_setback_mm],
+                sampling.flip_side,
+            )
+        }),
+        _ => {
+            let radius = radius?;
+            sample_relays(curve, sampling, |t, normalized| {
                 RelaySphere::generate(
                     (curve.evaluate(t), curve.derivative(t)),
                     surface0,
                     surface1,
-                    radius(b.clamp(0.0, 1.0)),
-                    flip_side,
+                    radius(normalized),
+                    sampling.flip_side,
                 )
             })
-    };
-    let division = division.cast_signed();
-    let range = if extend {
-        -1..=(division + 1)
-    } else {
-        0..=division
-    };
-    range.map(generator).collect()
+        }
+    }
 }
 
 /// Assemble a fillet surface by joining adjacent relay sections along the
@@ -360,7 +396,7 @@ fn expand_profile_segments(
     Some(NurbsSurface::new(bsp_surface))
 }
 
-pub fn expand_fillet(
+fn expand_fillet(
     relay_spheres: &[RelaySphere],
     surface0: &NurbsSurface<Vector4>,
     surface1: &NurbsSurface<Vector4>,
@@ -375,66 +411,45 @@ pub fn expand_fillet(
     )
 }
 
-pub fn asymmetric_chamfer_contacts(
-    surface0: &NurbsSurface<Vector4>,
-    surface1: &NurbsSurface<Vector4>,
-    curve: &impl FilletCurve,
-    division: usize,
+fn asymmetric_contact(
+    surfaces: [&NurbsSurface<Vector4>; 2],
+    point_on_curve: (Point3, Vector3),
     setbacks_mm: [f64; 2],
-    extend: bool,
     flip_side: bool,
-) -> Option<Vec<RelaySphere>> {
+) -> Option<RelaySphere> {
+    let [surface0, surface1] = surfaces;
     let [first_setback_mm, second_setback_mm] = setbacks_mm;
-    let (t0, t1) = curve.range_tuple();
-    let reference_radius = first_setback_mm.min(second_setback_mm);
-    let generator = move |i: isize| {
-        let a = crate::signed_index_as_f64(i) / crate::count_as_f64(division);
-        let delta = 0.25 / crate::count_as_f64(division);
-        [0.0, -delta, delta, -2.0 * delta, 2.0 * delta]
-            .into_iter()
-            .find_map(|offset| {
-                let b = a + offset;
-                let t = b.mul_add(t1, (1.0 - b) * t0);
-                let point = curve.evaluate(t);
-                let reference = RelaySphere::generate(
-                    (point, curve.derivative(t)),
-                    surface0,
-                    surface1,
-                    reference_radius,
-                    flip_side,
-                )?;
-                let direction0 = (reference.contact0.0 - point).normalize();
-                let direction1 = (reference.contact1.0 - point).normalize();
-                let target0 = point + first_setback_mm * direction0;
-                let target1 = point + second_setback_mm * direction1;
-                let parameter0 = surface0
-                    .search_parameter(target0, None, 20)
-                    .or_else(|| surface0.search_nearest_parameter(target0, None, 50))?;
-                let parameter1 = surface1
-                    .search_parameter(target1, None, 20)
-                    .or_else(|| surface1.search_nearest_parameter(target1, None, 50))?;
-                let contact0 = surface0.evaluate(parameter0.0, parameter0.1);
-                let contact1 = surface1.evaluate(parameter1.0, parameter1.1);
-                if !contact0.near(&target0) || !contact1.near(&target1) {
-                    return None;
-                }
-                Some(RelaySphere {
-                    contact0: (contact0, parameter0.into()),
-                    contact1: (contact1, parameter1.into()),
-                    transit: contact0.midpoint(contact1),
-                })
-            })
-    };
-    let division = division.cast_signed();
-    let range = if extend {
-        -1..=(division + 1)
-    } else {
-        0..=division
-    };
-    range.map(generator).collect()
+    let point = point_on_curve.0;
+    let reference = RelaySphere::generate(
+        point_on_curve,
+        surface0,
+        surface1,
+        first_setback_mm.min(second_setback_mm),
+        flip_side,
+    )?;
+    let direction0 = (reference.contact0.0 - point).normalize();
+    let direction1 = (reference.contact1.0 - point).normalize();
+    let target0 = point + first_setback_mm * direction0;
+    let target1 = point + second_setback_mm * direction1;
+    let parameter0 = surface0
+        .search_parameter(target0, None, 20)
+        .or_else(|| surface0.search_nearest_parameter(target0, None, 50))?;
+    let parameter1 = surface1
+        .search_parameter(target1, None, 20)
+        .or_else(|| surface1.search_nearest_parameter(target1, None, 50))?;
+    let contact0 = surface0.evaluate(parameter0.0, parameter0.1);
+    let contact1 = surface1.evaluate(parameter1.0, parameter1.1);
+    if !contact0.near(&target0) || !contact1.near(&target1) {
+        return None;
+    }
+    Some(RelaySphere {
+        contact0: (contact0, parameter0.into()),
+        contact1: (contact1, parameter1.into()),
+        transit: contact0.midpoint(contact1),
+    })
 }
 
-pub fn expand_chamfer(
+fn expand_chamfer(
     relay_spheres: &[RelaySphere],
     surface0: &NurbsSurface<Vector4>,
     surface1: &NurbsSurface<Vector4>,
@@ -449,7 +464,7 @@ pub fn expand_chamfer(
     )
 }
 
-pub fn expand_ridge(
+fn expand_ridge(
     relay_spheres: &[RelaySphere],
     surface0: &NurbsSurface<Vector4>,
     surface1: &NurbsSurface<Vector4>,
@@ -467,21 +482,6 @@ pub fn expand_ridge(
             )
         },
     )
-}
-
-pub fn ridge_fillet_surface(
-    surface0: &NurbsSurface<Vector4>,
-    surface1: &NurbsSurface<Vector4>,
-    curve: &impl FilletCurve,
-    division: usize,
-    radius: impl Fn(f64) -> f64,
-    extend: bool,
-    flip_side: bool,
-) -> Option<NurbsSurface<Vector4>> {
-    let relay_spheres = relay_spheres(
-        surface0, surface1, curve, division, radius, extend, flip_side,
-    )?;
-    expand_ridge(&relay_spheres, surface0, surface1)
 }
 
 fn map_profile_to_3d(
@@ -508,7 +508,7 @@ fn map_profile_to_3d(
     BsplineCurve::new_unchecked(profile.knot_vector().clone(), cpts)
 }
 
-pub fn expand_custom(
+fn expand_custom(
     relay_spheres: &[RelaySphere],
     surface0: &NurbsSurface<Vector4>,
     surface1: &NurbsSurface<Vector4>,
@@ -524,64 +524,93 @@ pub fn expand_custom(
     )
 }
 
-// One argument past the lint threshold: `radius: impl Fn` resists struct
-// bundling and the sibling builders (`chamfer_fillet_surface`,
-// `rolling_ball_fillet_surface`) share this argument shape, so a params struct
-// here would either desync those signatures or ripple through `relay_spheres`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "arguments mirror the two surfaces, relay spheres, and boundary derivatives without an artificial parameter bag"
-)]
-pub fn custom_fillet_surface(
-    surface0: &NurbsSurface<Vector4>,
-    surface1: &NurbsSurface<Vector4>,
-    curve: &impl FilletCurve,
-    division: usize,
-    radius: impl Fn(f64) -> f64,
-    extend: bool,
-    flip_side: bool,
-    profile: &BsplineCurve<Point2>,
+/// Assemble the selected cross section from its contact sections.
+pub fn expand_profile(
+    relays: &[RelaySphere],
+    [surface0, surface1]: [&NurbsSurface<Vector4>; 2],
+    profile: &FilletProfile,
 ) -> Option<NurbsSurface<Vector4>> {
-    let relay_spheres = relay_spheres(
-        surface0, surface1, curve, division, radius, extend, flip_side,
-    )?;
-    expand_custom(&relay_spheres, surface0, surface1, profile)
+    match profile {
+        FilletProfile::Round => expand_fillet(relays, surface0, surface1),
+        FilletProfile::Chamfer | FilletProfile::AsymmetricChamfer { .. } => {
+            expand_chamfer(relays, surface0, surface1)
+        }
+        FilletProfile::Ridge => expand_ridge(relays, surface0, surface1),
+        FilletProfile::Custom(curve) => expand_custom(relays, surface0, surface1, curve),
+    }
 }
 
-pub fn chamfer_fillet_surface(
-    surface0: &NurbsSurface<Vector4>,
-    surface1: &NurbsSurface<Vector4>,
+/// Construct contacts and assemble the surface for a single seam.
+pub fn fillet_surface(
+    surfaces: [&NurbsSurface<Vector4>; 2],
     curve: &impl FilletCurve,
-    division: usize,
-    radius: impl Fn(f64) -> f64,
-    extend: bool,
-    flip_side: bool,
+    sampling: RelaySampling,
+    profile: &FilletProfile,
+    radius: Option<&dyn Fn(f64) -> f64>,
 ) -> Option<NurbsSurface<Vector4>> {
-    let relay_spheres = relay_spheres(
-        surface0, surface1, curve, division, radius, extend, flip_side,
-    )?;
-    expand_chamfer(&relay_spheres, surface0, surface1)
-}
-
-/// Orientation of `curve` should be compatible with orientation of `surface0`.
-pub fn rolling_ball_fillet_surface(
-    surface0: &NurbsSurface<Vector4>,
-    surface1: &NurbsSurface<Vector4>,
-    curve: &impl FilletCurve,
-    division: usize,
-    radius: impl Fn(f64) -> f64,
-    extend: bool,
-    flip_side: bool,
-) -> Option<NurbsSurface<Vector4>> {
-    let relay_spheres = relay_spheres(
-        surface0, surface1, curve, division, radius, extend, flip_side,
-    )?;
-    expand_fillet(&relay_spheres, surface0, surface1)
+    let relays = profile_contacts(surfaces, curve, sampling, profile, radius)?;
+    expand_profile(&relays, surfaces, profile)
 }
 
 #[cfg(test)]
 mod profile_assembly_tests {
     use super::*;
+
+    #[test]
+    fn relay_sampling_preserves_retry_order_and_radius_domain() {
+        let curve = Line(Point3::origin(), Point3::new(1.0, 0.0, 0.0));
+        let calls = std::cell::RefCell::new(Vec::new());
+        let sampling = RelaySampling {
+            divisions: 2,
+            extend: true,
+            flip_side: false,
+        };
+        let result = sample_relays(&curve, sampling, |parameter, normalized| {
+            let mut calls = calls.borrow_mut();
+            calls.push((parameter, normalized));
+            // Fail the first station once, then accept the negative offset.
+            if calls.len() == 1 {
+                return None;
+            }
+            let point = curve.evaluate(parameter);
+            Some(RelaySphere {
+                contact0: (point, Point2::origin()),
+                contact1: (point, Point2::origin()),
+                transit: point,
+            })
+        })
+        .expect("all stations resolve");
+        assert_eq!(result.len(), 5);
+        assert_eq!(
+            calls.into_inner(),
+            vec![
+                (-0.5, 0.0),
+                (-0.625, 0.0),
+                (0.0, 0.0),
+                (0.5, 0.5),
+                (1.0, 1.0),
+                (1.5, 1.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn relay_sampling_rejects_unrepresentable_divisions() {
+        let curve = Line(Point3::origin(), Point3::new(1.0, 0.0, 0.0));
+        for divisions in [0, usize::MAX, isize::MAX.cast_unsigned()] {
+            let sampling = RelaySampling {
+                divisions,
+                extend: true,
+                flip_side: false,
+            };
+            assert!(
+                sample_relays(&curve, sampling, |_, _| panic!(
+                    "invalid sampling must not evaluate contacts"
+                ))
+                .is_none()
+            );
+        }
+    }
 
     #[test]
     fn four_profile_expansions_preserve_contact_boundaries() {

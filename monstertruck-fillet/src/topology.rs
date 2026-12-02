@@ -2,7 +2,7 @@ use algo::curve::search_closest_parameter;
 use itertools::Itertools;
 use monstertruck_geometry::prelude::*;
 
-use super::geometry::{expand_chamfer, expand_custom, expand_fillet, expand_ridge, relay_spheres};
+use super::geometry::{RelaySampling, expand_profile, profile_contacts};
 use super::params::FilletProfile;
 use super::types::{
     Curve, Edge, EdgeId, Face, NotStrictlyCut, Shell, Vertex, VertexId, Wire,
@@ -26,10 +26,62 @@ fn cut_debug(message: impl FnOnce() -> String) {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "front/back curve cutting and boundary reconstruction are one symmetric topology transaction with shared intermediate state"
-)]
+/// Which end of the fillet rail is being trimmed. The neighboring
+/// boundary edge retains the complementary half of the cut.
+#[derive(Clone, Copy, Debug)]
+enum RailEnd {
+    Front,
+    Back,
+}
+
+fn cut_rail_end(rail: &mut NurbsCurve<Vector4>, edge: &Edge, end: RailEnd) -> Option<Edge> {
+    let curve = edge.curve();
+    let hint = algo::curve::presearch_closest_point(
+        rail,
+        &curve,
+        (rail.range_tuple(), curve.range_tuple()),
+        10,
+    );
+    let Some((rail_parameter, edge_parameter)) = search_closest_parameter(rail, &curve, hint, 100)
+    else {
+        cut_debug(|| {
+            let (start, finish) = rail.range_tuple();
+            format!(
+                "{end:?} closest-parameter search failed (hint={hint:?}); rail=({:?})..({:?}) edge=({:?})..({:?})",
+                rail.evaluate(start),
+                rail.evaluate(finish),
+                edge.front().point(),
+                edge.back().point(),
+            )
+        });
+        return None;
+    };
+    let vertex = Vertex::new(rail.evaluate(rail_parameter));
+    let tail = rail.cut(rail_parameter);
+    if matches!(end, RailEnd::Front) {
+        *rail = tail;
+    }
+    let Some((first, second)) = edge.not_strictly_cut_with_parameter(&vertex, edge_parameter)
+    else {
+        cut_debug(|| {
+            let (start, finish) = rail.range_tuple();
+            format!(
+                "{end:?} edge cut failed at t={edge_parameter} (edge range {:?}); rail t={rail_parameter}, rail=({:?})..({:?}) edge=({:?})..({:?})",
+                curve.range_tuple(),
+                rail.evaluate(start),
+                rail.evaluate(finish),
+                edge.front().point(),
+                edge.back().point(),
+            )
+        });
+        return None;
+    };
+    Some(match end {
+        RailEnd::Front => first,
+        RailEnd::Back => second,
+    })
+}
+
 pub fn cut_face_by_bezier(
     face: &Face,
     mut bezier: NurbsCurve<Vector4>,
@@ -40,73 +92,8 @@ pub fn cut_face_by_bezier(
         return None;
     };
 
-    let new_front_edge = {
-        let curve = front_edge.curve();
-        let hint = algo::curve::presearch_closest_point(
-            &bezier,
-            &curve,
-            (bezier.range_tuple(), curve.range_tuple()),
-            10,
-        );
-        let Some((t0, t1)) = search_closest_parameter(&bezier, &curve, hint, 100) else {
-            cut_debug(|| format!("front closest-parameter search failed (hint={hint:?})"));
-            return None;
-        };
-        let v0 = Vertex::new(bezier.evaluate(t0));
-        bezier = bezier.cut(t0);
-        let Some(cut) = front_edge.not_strictly_cut_with_parameter(&v0, t1) else {
-            cut_debug(|| {
-                let (b0, b1) = bezier.range_tuple();
-                format!(
-                    "front edge cut failed at t={t1} (edge range {:?}); \
-                     t0={t0} rail=({:?})..({:?}) edge=({:?})..({:?})",
-                    curve.range_tuple(),
-                    bezier.evaluate(b0),
-                    bezier.evaluate(b1),
-                    front_edge.front().point(),
-                    front_edge.back().point(),
-                )
-            });
-            return None;
-        };
-        cut.0
-    };
-
-    let new_back_edge = {
-        let curve = back_edge.curve();
-        let hint = algo::curve::presearch_closest_point(
-            &bezier,
-            &curve,
-            (bezier.range_tuple(), curve.range_tuple()),
-            10,
-        );
-        let Some((t0, t1)) = search_closest_parameter(&bezier, &curve, hint, 100) else {
-            cut_debug(|| {
-                let (b0, b1) = bezier.range_tuple();
-                format!(
-                    "back closest-parameter search failed (hint={hint:?}); \
-                     rail=({:?})..({:?}) edge=({:?})..({:?})",
-                    bezier.evaluate(b0),
-                    bezier.evaluate(b1),
-                    back_edge.front().point(),
-                    back_edge.back().point(),
-                )
-            });
-            return None;
-        };
-        let v1 = Vertex::new(bezier.evaluate(t0));
-        let _ = bezier.cut(t0);
-        let Some(cut) = back_edge.not_strictly_cut_with_parameter(&v1, t1) else {
-            cut_debug(|| {
-                format!(
-                    "back edge cut failed at t={t1} (edge range {:?})",
-                    curve.range_tuple()
-                )
-            });
-            return None;
-        };
-        cut.1
-    };
+    let new_front_edge = cut_rail_end(&mut bezier, &front_edge, RailEnd::Front)?;
+    let new_back_edge = cut_rail_end(&mut bezier, &back_edge, RailEnd::Back)?;
 
     let fillet_edge =
         Edge::new_unchecked(new_front_edge.back(), new_back_edge.front(), bezier.into());
@@ -309,6 +296,9 @@ pub fn fillet_surfaces_along_wire(
     fillet_division: usize,
     profile: &FilletProfile,
 ) -> Option<Vec<NurbsSurface<Vector4>>> {
+    if !profile.uses_radius() {
+        return None;
+    }
     let (edge_starts, edge_spans) = wire_edge_starts_and_spans(wire)?;
     let front_back_ids = if wire.is_closed() {
         None
@@ -332,14 +322,16 @@ pub fn fillet_surfaces_along_wire(
                     (edge.id() == front_id, edge.id() == back_id)
                 });
             let extend = first_wire || last_wire;
-            let mut rs = relay_spheres(
-                surface0,
-                surface1,
+            let mut rs = profile_contacts(
+                [surface0, surface1],
                 curve,
-                fillet_division,
-                radius_on_edge,
-                extend,
-                false,
+                RelaySampling {
+                    divisions: fillet_division,
+                    extend,
+                    flip_side: false,
+                },
+                profile,
+                Some(&radius_on_edge),
             )?;
             if first_wire {
                 rs.pop();
@@ -347,13 +339,7 @@ pub fn fillet_surfaces_along_wire(
             if last_wire {
                 rs.remove(0);
             }
-            match profile {
-                FilletProfile::Round => expand_fillet(&rs, surface0, surface1),
-                FilletProfile::Chamfer => expand_chamfer(&rs, surface0, surface1),
-                FilletProfile::AsymmetricChamfer { .. } => None,
-                FilletProfile::Ridge => expand_ridge(&rs, surface0, surface1),
-                FilletProfile::Custom(curve) => expand_custom(&rs, surface0, surface1, curve),
-            }
+            expand_profile(&rs, [surface0, surface1], profile)
         };
     wire_faces_iter.map(create_fillet_surface).collect()
 }

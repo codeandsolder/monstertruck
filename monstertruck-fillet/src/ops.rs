@@ -2,10 +2,7 @@ use algo::curve::search_closest_parameter;
 use monstertruck_geometry::prelude::*;
 
 use super::error::FilletError;
-use super::geometry::{
-    asymmetric_chamfer_contacts, chamfer_fillet_surface, custom_fillet_surface, expand_chamfer,
-    ridge_fillet_surface, rolling_ball_fillet_surface,
-};
+use super::geometry::{RelaySampling, fillet_surface};
 use super::params::{FilletOptions, FilletProfile, RadiusSpec, RuntimeRadiusValidation};
 use super::topology::{
     FaceBoundaryEdgeIndex, concat_fillet_surface, create_free_edge, create_new_side,
@@ -56,10 +53,6 @@ pub fn fillet(
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "single-side fillet construction keeps the correlated surface, carrier cuts, and four-edge fillet boundary in one scope"
-)]
 fn fillet_on_side(
     face0: &Face,
     face1: &Face,
@@ -77,79 +70,14 @@ fn fillet_on_side(
                 context: "filleted edge not found in face0",
             })?;
 
-    if let FilletProfile::AsymmetricChamfer {
-        first_setback_mm,
-        second_setback_mm,
-    } = &options.profile
-        && (!first_setback_mm.is_finite()
-            || *first_setback_mm <= 0.0
-            || !second_setback_mm.is_finite()
-            || *second_setback_mm <= 0.0)
-    {
-        return Err(FilletError::InvalidAsymmetricChamferSetback);
-    }
-
-    let division = options.divisions.get();
-    // A user-provided variable-radius function can be invalid between the
-    // upfront validation samples. Detect every actual geometry evaluation,
-    // even if the solver would otherwise retry at a neighboring parameter.
-    let checked_radius = RuntimeRadiusValidation::default();
-    let surface0 = face0.oriented_surface();
-    let surface1 = face1.oriented_surface();
-    let fillet_surface = {
-        let curve = filleted_edge.oriented_curve();
-        let make_with_extend =
-            |radius: Option<&dyn Fn(f64) -> f64>, extend: bool| match &options.profile {
-                FilletProfile::Round => rolling_ball_fillet_surface(
-                    &surface0, &surface1, &curve, division, radius?, extend, flip_side,
-                ),
-                FilletProfile::Chamfer => chamfer_fillet_surface(
-                    &surface0, &surface1, &curve, division, radius?, extend, flip_side,
-                ),
-                FilletProfile::AsymmetricChamfer {
-                    first_setback_mm,
-                    second_setback_mm,
-                } => asymmetric_chamfer_contacts(
-                    &surface0,
-                    &surface1,
-                    &curve,
-                    division,
-                    [*first_setback_mm, *second_setback_mm],
-                    extend,
-                    flip_side,
-                )
-                .and_then(|contacts| expand_chamfer(&contacts, &surface0, &surface1)),
-                FilletProfile::Ridge => ridge_fillet_surface(
-                    &surface0, &surface1, &curve, division, radius?, extend, flip_side,
-                ),
-                FilletProfile::Custom(profile) => custom_fillet_surface(
-                    &surface0, &surface1, &curve, division, radius?, extend, flip_side, profile,
-                ),
-            };
-        let make = |radius: Option<&dyn Fn(f64) -> f64>| {
-            make_with_extend(radius, true).or_else(|| make_with_extend(radius, false))
-        };
-        let surface = if !options.profile.uses_radius() {
-            make(None)
-        } else if let Some(radius) = radius_override {
-            make(Some(&|t| checked_radius.observe(radius(t))))
-        } else {
-            match &options.radius {
-                RadiusSpec::Constant(r) => {
-                    let r = *r;
-                    make(Some(&|_| checked_radius.observe(r)))
-                }
-                RadiusSpec::Variable(f) => make(Some(&|t| checked_radius.observe(f(t)))),
-                RadiusSpec::PerEdge(radii) => radii
-                    .first()
-                    .and_then(|&r| make(Some(&|_| checked_radius.observe(r)))),
-            }
-        };
-        checked_radius.ensure_valid()?;
-        surface.ok_or(FilletError::GeometryFailed {
-            context: "fillet surface computation",
-        })?
-    };
+    let fillet_surface = build_fillet_surface(
+        face0,
+        face1,
+        &filleted_edge,
+        options,
+        flip_side,
+        radius_override,
+    )?;
 
     let (new_face0, fillet_edge0) = {
         let bezier = fillet_surface.curve_v(0);
@@ -183,6 +111,68 @@ fn fillet_on_side(
     };
 
     Ok((new_face0, new_face1, fillet))
+}
+
+/// Validate the profile and all actual radius evaluations before trimming
+/// either carrier. An extended seam is preferred; a bounded seam is tried
+/// only if the extended construction fails.
+fn build_fillet_surface(
+    face0: &Face,
+    face1: &Face,
+    edge: &Edge,
+    options: &FilletOptions,
+    flip_side: bool,
+    radius_override: Option<&dyn Fn(f64) -> f64>,
+) -> Result<NurbsSurface<Vector4>> {
+    if let FilletProfile::AsymmetricChamfer {
+        first_setback_mm,
+        second_setback_mm,
+    } = &options.profile
+        && (!first_setback_mm.is_finite()
+            || *first_setback_mm <= 0.0
+            || !second_setback_mm.is_finite()
+            || *second_setback_mm <= 0.0)
+    {
+        return Err(FilletError::InvalidAsymmetricChamferSetback);
+    }
+
+    let checked_radius = RuntimeRadiusValidation::default();
+    let surface0 = face0.oriented_surface();
+    let surface1 = face1.oriented_surface();
+    let curve = edge.oriented_curve();
+    let make = |radius: Option<&dyn Fn(f64) -> f64>| {
+        let build = |extend| {
+            fillet_surface(
+                [&surface0, &surface1],
+                &curve,
+                RelaySampling {
+                    divisions: options.divisions.get(),
+                    extend,
+                    flip_side,
+                },
+                &options.profile,
+                radius,
+            )
+        };
+        build(true).or_else(|| build(false))
+    };
+    let surface = if !options.profile.uses_radius() {
+        make(None)
+    } else if let Some(radius) = radius_override {
+        make(Some(&|t| checked_radius.observe(radius(t))))
+    } else {
+        match &options.radius {
+            RadiusSpec::Constant(radius) => make(Some(&|_| checked_radius.observe(*radius))),
+            RadiusSpec::Variable(function) => make(Some(&|t| checked_radius.observe(function(t)))),
+            RadiusSpec::PerEdge(radii) => radii
+                .first()
+                .and_then(|&radius| make(Some(&|_| checked_radius.observe(radius)))),
+        }
+    };
+    checked_radius.ensure_valid()?;
+    surface.ok_or(FilletError::GeometryFailed {
+        context: "fillet surface computation",
+    })
 }
 
 /// Fillets a shared edge between two faces, optionally updating adjacent side faces.
