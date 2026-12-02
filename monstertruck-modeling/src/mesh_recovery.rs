@@ -40,9 +40,20 @@ mod analytic;
 mod candidate_mesh;
 mod carrier_identity;
 mod source_boundary_completion;
+mod source_diagonal_repair;
+mod source_sliver_repair;
 pub use source_boundary_completion::{
-    BoundaryCompletionCandidate, BoundaryCompletionEvidence, BoundaryCompletionOptions,
-    BoundaryCompletionReport, BoundaryPolygonOrigin, source_boundary_completion_candidates,
+    AnnularCompletionCandidate, AnnularCompletionReport, BoundaryCompletionCandidate,
+    BoundaryCompletionEvidence, BoundaryCompletionOptions, BoundaryCompletionReport,
+    BoundaryPolygonOrigin, source_annular_completion_candidates,
+    source_boundary_completion_candidates,
+};
+pub use source_diagonal_repair::{
+    DiagonalPolygonOrigin, SourceDiagonalFlip, SourceDiagonalRepair, SourceDiagonalRepairOptions,
+    repair_source_diagonals,
+};
+pub use source_sliver_repair::{
+    SourceSliverCandidate, SourceSliverRepair, source_sliver_candidate,
 };
 mod collapsed_aperture;
 pub use collapsed_aperture::{
@@ -81,11 +92,10 @@ mod evidence;
 mod faceted_compression;
 mod interval;
 mod planar_domain;
-mod planar_predicates;
-mod planar_triangulation;
 pub use faceted_compression::{
     FacetedCompression, FacetedCompressionOptions, compress_faceted_shell,
 };
+use monstertruck_planar::{edge_key, trace_oriented_boundary_cycles};
 pub use planar_domain::{PlanarDomainCertificate, certify_projected_planar_domain};
 mod planar_fans;
 pub use planar_fans::{PlanarFanOptions, PlanarFanSimplification, simplify_planar_fan_shell};
@@ -103,23 +113,24 @@ pub use evidence::{
     HybridPlanarSimplification, HybridPolygonFaces, HybridRecovery, HybridRecoveryError,
     HybridRefinementOptions, HybridRefinementSeed, HybridSupportSearchOptions,
     HybridSupportSearchRecovery, LiftedRegionPatch, LiftedSourceChord, MeridianGraphOptions,
-    MeridianStation, MeridianStationGraph, MeridianTransition, MeshEvidence, NativeChartObstacle,
-    NativeFaceObstacle, NativeRegionFace, NativeTrimError, NativeTrimGraph, NativeTrimOptions,
-    OrientedTrim, ParallelBundle, ParallelPlacement, PatchSupportConflict, PatchSupportLocus,
-    PlanarSupport, PlanarTrimCrossing, ReconciledPartition, ReconciledPlane, ReconciliationOptions,
-    RefinedHybridRecovery, RegionBoundary, RegionBoundaryEdge, RegionBoundaryError,
-    RegionBoundaryGap, RegionBoundaryIndex, RegionContactGraph, RegionContactPath,
-    RegionPatchError, RegionPatchOptions, RegionTrimBoundary, RegionTrimLoops,
+    MeridianStation, MeridianStationGraph, MeridianTransition, MeshCarrierEvidence, MeshEvidence,
+    NativeChartObstacle, NativeFaceObstacle, NativeRegionFace, NativeTrimError, NativeTrimGraph,
+    NativeTrimOptions, OrientedTrim, ParallelBundle, ParallelPlacement, PatchSupportConflict,
+    PatchSupportLocus, PlanarSupport, PlanarTrimIntersection, ReconciledPartition, ReconciledPlane,
+    ReconciliationOptions, RefinedHybridRecovery, RegionBoundary, RegionBoundaryEdge,
+    RegionBoundaryError, RegionBoundaryGap, RegionBoundaryIndex, RegionContactGraph,
+    RegionContactPath, RegionPatchError, RegionPatchOptions, RegionTrimBoundary, RegionTrimLoops,
     SeparatedSourceVertex, SharedAnalyticTrim, SharedTrimGeometry, SharedTrimGraph,
     SharedTrimOptions, SharedTrimPiece, SharedTrimSegmentation, SourceCircleObservation,
     SourceForcedPair, SourceMultiplicityMethod, SourceMultiplicityPair,
-    SourceMultiplicityResolution, SourceProvenance, SourceSectorPair, SourceTransverseCrossing,
-    SpatialTrackEvidence, SpatialTrackJoinEvidence, StationLinearCandidate,
-    StationMeridianCandidate, StationMeridianDiscovery, SupportBoundaryTopology, SupportInterface,
-    SupportNormalRotationEvidence, SurfaceCarrier, SurfaceCurveAgreement, SurfaceRegionBudget,
-    SurfaceRegionPartition, SurfaceRegionProposal, analyze_mesh_evidence, discover_circle_axes,
-    measure_circular_meridian, measure_curvature_spatial, measure_curvature_spatial_join,
-    measure_spatial_support_set, trace_curvature_tracks,
+    SourceMultiplicityResolution, SourcePlanarCollapse, SourceProvenance, SourceSamplingViolation,
+    SourceSectorPair, SourceTransverseCrossing, SpatialTrackEvidence, SpatialTrackJoinEvidence,
+    StationLinearCandidate, StationMeridianCandidate, StationMeridianDiscovery,
+    SupportBoundaryTopology, SupportInterface, SupportNormalRotationEvidence, SurfaceCarrier,
+    SurfaceCurveAgreement, SurfaceRegionBudget, SurfaceRegionPartition, SurfaceRegionProposal,
+    analyze_mesh_evidence, discover_circle_axes, lift_source_chord, measure_circular_meridian,
+    measure_curvature_spatial, measure_curvature_spatial_join, measure_spatial_support_set,
+    trace_curvature_tracks,
 };
 
 /// Source evidence for one reconstructed planar face.
@@ -209,14 +220,6 @@ type EdgeKey = [usize; 2];
 type EdgeUse = (usize, bool);
 type EdgeIncidence = HashMap<EdgeKey, Vec<EdgeUse>>;
 type PolygonNeighbors = Vec<Vec<usize>>;
-
-const fn edge_key(a: usize, b: usize) -> (EdgeKey, bool) {
-    if a < b {
-        ([a, b], true)
-    } else {
-        ([b, a], false)
-    }
-}
 
 fn signed_plane_distance(point: Point3, origin: Point3, normal: Vector3) -> f64 {
     (point - origin).dot(normal)
@@ -469,33 +472,6 @@ fn segment_patches(
         patches.push(member_faces);
     }
     (membership, patches)
-}
-
-/// Decompose a one-successor source edge graph into deterministic oriented
-/// cycles. No planar geometry or outer/inner classification is assumed.
-fn trace_oriented_boundary_cycles(mut next: HashMap<usize, usize>) -> Option<Vec<Vec<usize>>> {
-    let mut starts = next.keys().copied().collect::<Vec<_>>();
-    starts.sort_unstable();
-    let mut loops = Vec::new();
-    for start in starts {
-        if !next.contains_key(&start) {
-            continue;
-        }
-        let mut cycle = Vec::new();
-        let mut current = start;
-        loop {
-            cycle.push(current);
-            current = next.remove(&current)?;
-            if current == start {
-                break;
-            }
-        }
-        if cycle.len() < 3 {
-            return None;
-        }
-        loops.push(cycle);
-    }
-    Some(loops)
 }
 
 fn boundary_loops(

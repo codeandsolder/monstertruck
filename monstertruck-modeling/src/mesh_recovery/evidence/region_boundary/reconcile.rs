@@ -7,6 +7,7 @@ use super::{
     RegionBoundaryError, RegionBoundaryIndex, SharedTrimGeometry, SharedTrimOptions,
     SurfaceCarrier, SurfaceRegionPartition, trim_intersections::supplied_circles,
 };
+use crate::mesh_recovery::MeshCarrierEvidence;
 use crate::{InnerSpace, Point3, Vector3};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 

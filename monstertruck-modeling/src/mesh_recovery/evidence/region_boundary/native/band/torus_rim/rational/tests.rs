@@ -114,7 +114,8 @@ fn interval_extraction_covers_nonclamped_knots_and_tiny_active_spans()
         for (enclosure, coefficient) in bounds.values.iter().zip(approximate.controls) {
             for (bound, value) in enclosure.iter().zip(coefficient) {
                 assert!(
-                    bound.contains(value) || bound.sub(Interval::point(value)).magnitude() < 1e-12
+                    bound.contains(value)
+                        || bound.sub_outward(Interval::point(value)).magnitude() < 1e-12
                 );
             }
         }
@@ -172,7 +173,7 @@ fn linear_chart_does_not_wrap_axial_coordinates() {
     .expect("regular long generator");
     assert!(
         piece.end[1]
-            .sub(Interval::point(1.0 + 2.0 * TAU))
+            .sub_outward(Interval::point(1.0 + 2.0 * TAU))
             .magnitude()
             < 1e-9
     );

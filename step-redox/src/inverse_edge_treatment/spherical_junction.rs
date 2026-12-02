@@ -576,7 +576,8 @@ mod tests {
         let document = kernel.resolve_source_exchange(
             monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
         )?;
-        let load = kernel.inspect_source_document(&document)?;
+        let load = kernel
+            .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
         let [loaded] = load.solids.as_slice() else {
             anyhow::bail!("expected one original source solid");
         };

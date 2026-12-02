@@ -1,10 +1,12 @@
+use crate::brep::{self, CurveSupport, SurfaceSupport};
 use crate::math3::{canonical_direction, cross, dot, norm, normalize as normalize3};
-use crate::step_entities::{cartesian_point, direction_components, named_entity_parameters};
-use crate::step_graph::{build_index, entity_id, entity_ref_value, simple_record};
+use crate::reduced_brep::{ReducedFace, ReducedSolid};
+use crate::step_graph::build_index;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
+use monstertruck_io::step::load::StepModelSpace;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
-use step_p21::ast::{EntityInstance, Parameter, Record};
+use step_p21::ast::EntityInstance;
 
 use crate::patterns::{InstancePattern, linear_pattern_sites};
 
@@ -95,11 +97,13 @@ pub(crate) fn detect_periodic_bodies_with_index(
         return Vec::new();
     }
 
-    let solids = entities
-        .iter()
-        .filter_map(|entity| {
-            let record = simple_record(entity)?;
-            (record.name == "MANIFOLD_SOLID_BREP").then_some(entity_id(entity))
+    let tolerances =
+        crate::source_accuracy::source_tolerance_by_representation_item(entities, index);
+    let solids = brep::manifold_solid_ids(entities)
+        .into_iter()
+        .filter_map(|id| {
+            let tolerance = tolerances.get(&id).copied().unwrap_or(GEOM_TOL_MM);
+            ReducedSolid::from_step(id, entities, index, StepModelSpace::AUTHORED, tolerance)
         })
         .collect::<Vec<_>>();
 
@@ -113,10 +117,8 @@ pub(crate) fn detect_periodic_bodies_with_index(
             continue;
         }
 
-        for &solid in &solids {
-            let Some(face_ids) = solid_faces(solid, entities, index) else {
-                continue;
-            };
+        for solid in &solids {
+            let face_ids = solid.faces().map(|face| face.id).collect::<Vec<_>>();
             if face_ids.len() < candidate.sites.saturating_mul(4) {
                 continue;
             }
@@ -127,8 +129,9 @@ pub(crate) fn detect_periodic_bodies_with_index(
 
             for face in face_ids.iter().copied() {
                 all_face_ids.push(face);
-                let Some(info) =
-                    analyze_planar_line_face(face, candidate.axis, v, w, entities, index)
+                let Some(info) = solid
+                    .face(face)
+                    .and_then(|face| analyze_planar_line_face(face, candidate.axis, v, w))
                 else {
                     continue;
                 };
@@ -228,7 +231,7 @@ pub(crate) fn detect_periodic_bodies_with_index(
 
             let repeat_faces = repeat_set.len();
             out.push(PeriodicBodyPattern {
-                solid_id: solid,
+                solid_id: solid.solid_id(),
                 axis: candidate.axis,
                 pitch_mm: candidate.pitch,
                 sites: candidate.sites,
@@ -294,77 +297,35 @@ fn lattice_candidates(patterns: &[InstancePattern]) -> Vec<LatticeCandidate> {
     out
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
 fn analyze_planar_line_face(
-    face: u64,
+    face: &ReducedFace,
     axis: [f64; 3],
     v: [f64; 3],
     w: [f64; 3],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
 ) -> Option<FaceInfo> {
-    let record = simple_record(entities.get(*index.get(&face)?)?)?;
-    if record.name != "ADVANCED_FACE" {
-        return None;
-    }
-    let Parameter::List(params) = &record.parameter else {
+    let SurfaceSupport::Plane(plane) = face.surface else {
         return None;
     };
-    let bounds = match params.get(1)? {
-        Parameter::List(items) => items.len(),
-        _ => return None,
-    };
-    let surface = entity_ref_value(params.get(2)?)?;
-    let same_sense = matches!(params.get(3)?, Parameter::Enumeration(value) if value == "T");
-
-    let surface_record = simple_record(entities.get(*index.get(&surface)?)?)?;
-    if surface_record.name != "PLANE" {
-        return None;
-    }
-    let normal = plane_normal(surface_record, entities, index)?;
-    let normal_q = quantize_dir(normal)?;
-
-    let edge_ids = face_edges(face, entities, index)?;
-    if edge_ids.is_empty() {
-        return None;
-    }
-    let mut point_ids = HashSet::new();
-    for &edge in &edge_ids {
-        let edge_record = simple_record(entities.get(*index.get(&edge)?)?)?;
-        if edge_record.name != "EDGE_CURVE" {
+    let normal_q = quantize_dir(plane.normal)?;
+    let mut edge_ids = HashSet::new();
+    let mut points = Vec::new();
+    let mut vertices = HashSet::new();
+    for edge in face.loop_edges() {
+        if !matches!(edge.support, CurveSupport::Line(_)) {
             return None;
         }
-        let Parameter::List(edge_params) = &edge_record.parameter else {
-            return None;
-        };
-        let start = entity_ref_value(edge_params.get(1)?)?;
-        let end = entity_ref_value(edge_params.get(2)?)?;
-        let curve = entity_ref_value(edge_params.get(3)?)?;
-        let curve_record = simple_record(entities.get(*index.get(&curve)?)?)?;
-        if curve_record.name != "LINE" {
-            return None;
-        }
-        for vertex in [start, end] {
-            let vertex_record = simple_record(entities.get(*index.get(&vertex)?)?)?;
-            if vertex_record.name != "VERTEX_POINT" {
-                return None;
+        edge_ids.insert(edge.edge_id);
+        for (id, point) in [
+            (edge.start_vertex, edge.start_mm),
+            (edge.end_vertex, edge.end_mm),
+        ] {
+            if vertices.insert(id) {
+                points.push(point);
             }
-            let Parameter::List(vertex_params) = &vertex_record.parameter else {
-                return None;
-            };
-            point_ids.insert(entity_ref_value(vertex_params.get(1)?)?);
         }
     }
-    if point_ids.len() < 3 {
+    if edge_ids.is_empty() || points.len() < 3 {
         return None;
-    }
-
-    let mut points = Vec::with_capacity(point_ids.len());
-    for point in point_ids {
-        points.push(cartesian_point(point, entities, index)?);
     }
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
@@ -408,105 +369,18 @@ fn analyze_planar_line_face(
     local_points.dedup();
 
     Some(FaceInfo {
-        id: face,
+        id: face.id,
         projected,
         span,
         key: FaceKey {
             orthogonal_center: [quantize_mm(dot(center, v)), quantize_mm(dot(center, w))],
             normal: normal_q,
-            bounds,
+            bounds: face.loops.len(),
             edges: edge_ids.len(),
-            same_sense,
+            same_sense: face.surface_forward,
             local_points,
         },
     })
-}
-
-fn solid_faces(
-    solid: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<Vec<u64>> {
-    let record = simple_record(entities.get(*index.get(&solid)?)?)?;
-    let Parameter::List(params) = &record.parameter else {
-        return None;
-    };
-    let shell = entity_ref_value(params.get(1)?)?;
-    let shell_record = simple_record(entities.get(*index.get(&shell)?)?)?;
-    if shell_record.name != "CLOSED_SHELL" {
-        return None;
-    }
-    let Parameter::List(shell_params) = &shell_record.parameter else {
-        return None;
-    };
-    let Parameter::List(face_refs) = shell_params.get(1)? else {
-        return None;
-    };
-    face_refs.iter().map(entity_ref_value).collect()
-}
-
-fn face_edges(
-    face: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<Vec<u64>> {
-    let record = simple_record(entities.get(*index.get(&face)?)?)?;
-    let Parameter::List(params) = &record.parameter else {
-        return None;
-    };
-    let Parameter::List(bound_refs) = params.get(1)? else {
-        return None;
-    };
-    let mut edges = HashSet::new();
-    for bound_ref in bound_refs {
-        let bound = entity_ref_value(bound_ref)?;
-        let bound_record = simple_record(entities.get(*index.get(&bound)?)?)?;
-        if bound_record.name != "FACE_BOUND" && bound_record.name != "FACE_OUTER_BOUND" {
-            return None;
-        }
-        let Parameter::List(bound_params) = &bound_record.parameter else {
-            return None;
-        };
-        let loop_id = entity_ref_value(bound_params.get(1)?)?;
-        let loop_record = simple_record(entities.get(*index.get(&loop_id)?)?)?;
-        if loop_record.name != "EDGE_LOOP" {
-            return None;
-        }
-        let Parameter::List(loop_params) = &loop_record.parameter else {
-            return None;
-        };
-        let Parameter::List(oriented_refs) = loop_params.get(1)? else {
-            return None;
-        };
-        for oriented_ref in oriented_refs {
-            let oriented = entity_ref_value(oriented_ref)?;
-            let oriented_record = simple_record(entities.get(*index.get(&oriented)?)?)?;
-            if oriented_record.name != "ORIENTED_EDGE" {
-                return None;
-            }
-            let Parameter::List(oriented_params) = &oriented_record.parameter else {
-                return None;
-            };
-            edges.insert(entity_ref_value(oriented_params.get(3)?)?);
-        }
-    }
-    let mut edges = edges.into_iter().collect::<Vec<_>>();
-    edges.sort_unstable();
-    Some(edges)
-}
-
-fn plane_normal(
-    plane: &Record,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<[f64; 3]> {
-    let Parameter::List(params) = &plane.parameter else {
-        return None;
-    };
-    let placement = entity_ref_value(params.get(1)?)?;
-    let place_params = named_entity_parameters(placement, "AXIS2_PLACEMENT_3D", entities, index)?;
-    let direction = entity_ref_value(place_params.get(2)?)?;
-    normalize(direction_components(direction, entities, index)?)
 }
 
 fn orthogonal_basis(axis: [f64; 3]) -> Option<([f64; 3], [f64; 3])> {

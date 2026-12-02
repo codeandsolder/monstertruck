@@ -10,8 +10,6 @@ use crate::profile_curves::RecoveredProfileCurve;
 use crate::reduced_brep::ReducedSolid;
 use crate::solid_extrusions::source_cap_loops_in_frame;
 use anyhow::Result;
-use std::collections::HashMap;
-use step_p21::ast::EntityInstance;
 
 #[derive(Clone)]
 struct Event {
@@ -103,13 +101,7 @@ fn same_region(first: &Event, second: &Event) -> bool {
     true
 }
 
-fn events(
-    solid: &ReducedSolid,
-    frame: Frame,
-    levels: &[f64],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<Vec<Event>> {
+fn events(solid: &ReducedSolid, frame: Frame, levels: &[f64]) -> Option<Vec<Event>> {
     let mut events = Vec::new();
     for face in solid.faces() {
         let SurfaceSupport::Plane(plane) = face.surface else {
@@ -128,11 +120,9 @@ fn events(
         }
         let removes = (dot(normal, frame.axis) > 0.0) == face.surface_forward;
         let loops = source_cap_loops_in_frame(
-            face.id,
+            face,
             frame.origin,
             [frame.x, frame.y, frame.axis],
-            entities,
-            index,
             solid.recovery_tolerance_mm(),
         )?;
         events.push(Event {
@@ -156,10 +146,8 @@ pub(super) fn model(
     frame: Frame,
     levels: &[f64],
     initial: &[Profile2d],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
 ) -> Result<Option<(CadModel, NodeId)>> {
-    let Some(events) = events(solid, frame, levels, entities, index) else {
+    let Some(events) = events(solid, frame, levels) else {
         return Ok(None);
     };
     let mut model = CadModel::new();

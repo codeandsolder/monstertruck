@@ -4,6 +4,8 @@
 //! provenance-bearing candidate and is *never* source-boundary admitted merely
 //! because its two analytic incident surfaces intersect exactly.
 
+use monstertruck_io::step::load::StepModelSpace;
+
 use crate::brep::{self, SurfaceSupport};
 use crate::source_edge_locus::{StepEdge, complete_bspline_edge, incident_edge_plane};
 use crate::step_entities::{enumeration_bool, named_entity_parameters, vertex_point};
@@ -46,7 +48,7 @@ pub(crate) fn unique_original_face_edge_use(
     entities: &[step_p21::ast::EntityInstance],
     index: &std::collections::HashMap<u64, usize>,
 ) -> Result<SourceFaceEdgeUse> {
-    let loops = brep::face_loops(face_id, entities, index)
+    let loops = brep::face_loops(face_id, entities, index, StepModelSpace::AUTHORED)
         .ok_or_else(|| anyhow!("source face has no usable edge loops"))?;
     let mut found = None;
     for boundary in loops {
@@ -214,7 +216,7 @@ fn source_analytic_carriers(
         bail!("source face must have a literal authored STEP PLANE");
     }
 
-    let cone_loops = brep::face_loops(cone_face, source.entities, index)
+    let cone_loops = brep::face_loops(cone_face, source.entities, index, StepModelSpace::AUTHORED)
         .ok_or_else(|| anyhow!("source conical face has no usable edge loops"))?;
     if !cone_loops
         .iter()
@@ -234,6 +236,7 @@ fn source_analytic_carriers(
         source.entities,
         index,
         monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+        StepModelSpace::AUTHORED,
     ) else {
         bail!("source conical carrier is numerically unsupported");
     };

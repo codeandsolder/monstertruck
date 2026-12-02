@@ -3,20 +3,20 @@ use crate::{
     solid_revolutions,
 };
 use anyhow::Result;
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::OnceLock;
 use step_p21::ast::{EntityInstance, Exchange};
 
 type EntityIndex = HashMap<u64, usize>;
-type SourceTolerances = HashMap<u64, f64>;
 
 /// Read-only STEP evidence, initialized only when a detector needs it.
 /// Caches are section-local: STEP IDs are not unique across DATA sections.
 #[derive(Default)]
 struct SectionCache {
     index: OnceLock<EntityIndex>,
-    source_tolerances: OnceLock<SourceTolerances>,
+    units: OnceLock<SourceLengthUnits>,
 }
 
 impl SectionCache {
@@ -25,13 +25,9 @@ impl SectionCache {
             .get_or_init(|| crate::step_graph::build_index(entities))
     }
 
-    fn source_tolerances(&self, entities: &[EntityInstance]) -> &SourceTolerances {
-        self.source_tolerances.get_or_init(|| {
-            crate::source_accuracy::source_tolerance_by_representation_item(
-                entities,
-                self.index(entities),
-            )
-        })
+    fn units(&self, entities: &[EntityInstance]) -> &SourceLengthUnits {
+        self.units
+            .get_or_init(|| SourceLengthUnits::new(entities, self.index(entities)))
     }
 }
 
@@ -94,8 +90,12 @@ impl AnalysisSession {
     #[must_use = "The computed formed sheet evidence collection is returned and must be retained or inspected."]
     pub fn formed_sheet_evidence(&self) -> Vec<formed_sheet::FormedSheetEvidence> {
         self.indexed_sections()
-            .flat_map(|(entities, index, _)| {
-                formed_sheet::detect_formed_sheet_evidence_with_index(entities, index)
+            .flat_map(|(entities, index, cache)| {
+                formed_sheet::detect_formed_sheet_evidence_with_units(
+                    entities,
+                    index,
+                    cache.units(entities),
+                )
             })
             .collect()
     }
@@ -112,11 +112,14 @@ impl AnalysisSession {
             .get_or_init(|| {
                 let mut signatures = Vec::new();
                 let mut section_ranges = Vec::with_capacity(self.sections.len());
-                for (entities, index, _) in self.indexed_sections() {
+                for (entities, index, cache) in self.indexed_sections() {
                     let start = signatures.len();
                     signatures.extend(
-                        solid_revolutions::detect_solid_surface_signatures_with_index(
-                            entities, index,
+                        solid_revolutions::detect_solid_surface_signatures_with_units(
+                            entities,
+                            index,
+                            cache.units(entities),
+                            &crate::brep::manifold_solid_ids(entities),
                         ),
                     );
                     section_ranges.push(start..signatures.len());
@@ -140,10 +143,10 @@ impl AnalysisSession {
     pub fn solid_revolutions(&self) -> Vec<solid_revolutions::RecoveredSolidRevolution> {
         self.indexed_sections()
             .flat_map(|(entities, index, cache)| {
-                solid_revolutions::detect_solid_revolutions_with_tolerances(
+                solid_revolutions::detect_solid_revolutions_with_units(
                     entities,
                     index,
-                    cache.source_tolerances(entities),
+                    cache.units(entities),
                     &crate::brep::manifold_solid_ids(entities),
                 )
             })
@@ -154,10 +157,10 @@ impl AnalysisSession {
     pub fn radial_slot_revolutions(&self) -> Vec<solid_revolutions::RecoveredRadialSlotRevolution> {
         self.indexed_sections()
             .flat_map(|(entities, index, cache)| {
-                solid_revolutions::detect_radial_slot_revolutions_with_tolerances(
+                solid_revolutions::detect_radial_slot_revolutions_with_units(
                     entities,
                     index,
-                    cache.source_tolerances(entities),
+                    cache.units(entities),
                     &crate::brep::manifold_solid_ids(entities),
                 )
             })
@@ -167,10 +170,11 @@ impl AnalysisSession {
     #[must_use = "The computed solid extrusions collection is returned and must be retained or inspected."]
     pub fn solid_extrusions(&self) -> Vec<solid_extrusions::RecoveredSolidExtrusion> {
         self.indexed_sections()
-            .flat_map(|(entities, index, _)| {
-                solid_extrusions::detect_solid_extrusions_with_index(
+            .flat_map(|(entities, index, cache)| {
+                solid_extrusions::detect_solid_extrusions_with_units(
                     entities,
                     index,
+                    cache.units(entities),
                     &crate::brep::manifold_solid_ids(entities),
                 )
             })
@@ -205,7 +209,7 @@ impl AnalysisSession {
             .map(
                 |(data_section, (entities, index, cache))| complete_ir::SectionEvidence {
                     index,
-                    source_tolerances: cache.source_tolerances(entities),
+                    units: cache.units(entities),
                     surface_signatures: signatures.map(|cached| {
                         &cached.signatures[cached.section_ranges[data_section].clone()]
                     }),
@@ -243,7 +247,7 @@ mod tests {
             anyhow::bail!("expected one cache");
         };
         assert!(cache.index.get().is_none());
-        assert!(cache.source_tolerances.get().is_none());
+        assert!(cache.units.get().is_none());
 
         json_equal(
             &session.solid_surface_signatures(),
@@ -253,7 +257,7 @@ mod tests {
             .index
             .get()
             .ok_or_else(|| anyhow::anyhow!("index missing"))?;
-        assert!(cache.source_tolerances.get().is_none());
+        assert!(cache.units.get().is_some());
         json_equal(
             &session.formed_sheet_evidence(),
             &formed_sheet::detect_formed_sheet_evidence(entities),
@@ -273,33 +277,30 @@ mod tests {
                 .get()
                 .ok_or_else(|| anyhow::anyhow!("index invalidated"))?,
         ));
-        assert!(cache.source_tolerances.get().is_none());
+        assert!(cache.units.get().is_some());
 
         json_equal(
             &session.solid_revolutions(),
             &solid_revolutions::detect_solid_revolutions(entities),
         )?;
-        let tolerances = cache
-            .source_tolerances
+        let units = cache
+            .units
             .get()
-            .ok_or_else(|| anyhow::anyhow!("tolerances missing"))?;
-        assert!(!tolerances.is_empty());
+            .ok_or_else(|| anyhow::anyhow!("units missing"))?;
+        let standalone = SourceLengthUnits::new(entities, index);
         assert_eq!(
-            tolerances,
-            &crate::source_accuracy::source_tolerance_by_representation_item(entities, index),
-            "session uncertainty evidence must match standalone source parsing"
+            units.declared_uncertainties_mm(),
+            standalone.declared_uncertainties_mm()
         );
+        assert!(!units.declared_uncertainties_mm().is_empty());
+        for id in crate::brep::manifold_solid_ids(entities) {
+            assert_eq!(units.scale_mm(id).ok(), standalone.scale_mm(id).ok());
+        }
         json_equal(
             &session.radial_slot_revolutions(),
             &solid_revolutions::detect_radial_slot_revolutions(entities),
         )?;
-        assert!(std::ptr::eq(
-            tolerances,
-            cache
-                .source_tolerances
-                .get()
-                .ok_or_else(|| anyhow::anyhow!("tolerance map invalidated"))?,
-        ));
+        assert!(std::ptr::eq(units, cache.units(entities)));
         assert!(std::ptr::eq(
             index,
             cache
@@ -345,16 +346,19 @@ mod tests {
         let revolutions = session.solid_revolutions();
         assert_eq!(revolutions.len(), 2);
         assert_eq!(revolutions[0], revolutions[1]);
-        let first_tolerances = first
-            .source_tolerances
+        let first_units = first
+            .units
             .get()
-            .ok_or_else(|| anyhow::anyhow!("first uncertainty missing"))?;
-        let second_tolerances = second
-            .source_tolerances
+            .ok_or_else(|| anyhow::anyhow!("first units missing"))?;
+        let second_units = second
+            .units
             .get()
-            .ok_or_else(|| anyhow::anyhow!("second uncertainty missing"))?;
-        assert_eq!(first_tolerances, second_tolerances);
-        assert!(!std::ptr::eq(first_tolerances, second_tolerances));
+            .ok_or_else(|| anyhow::anyhow!("second units missing"))?;
+        assert_eq!(
+            first_units.declared_uncertainties_mm(),
+            second_units.declared_uncertainties_mm()
+        );
+        assert!(!std::ptr::eq(first_units, second_units));
         // Cross-section source identity must survive full CAD report generation.
         let report = session.complete_ir()?;
         assert_eq!(report.body_count, 2);
@@ -672,15 +676,13 @@ mod tests {
         let start = Instant::now();
         for _ in 0..iterations {
             let index = black_box(crate::step_graph::build_index(entities));
-            black_box(
-                crate::source_accuracy::source_tolerance_by_representation_item(entities, &index),
-            );
+            black_box(SourceLengthUnits::new(entities, &index));
         }
         let rebuilt = start.elapsed();
         let start = Instant::now();
         for _ in 0..iterations {
             black_box(cache.index(entities));
-            black_box(cache.source_tolerances(entities));
+            black_box(cache.units(entities));
         }
         let reused = start.elapsed();
         println!(

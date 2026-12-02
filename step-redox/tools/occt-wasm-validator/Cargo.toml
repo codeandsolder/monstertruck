@@ -14,10 +14,10 @@ num-traits = "0.2"
 rand_chacha = { version = "0.10", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
-occt-wasm = { git = "https://github.com/codeandsolder/occt-wasm-truck.git", rev = "c586e210b608d6a0438c7f89ecf7d75fe394ad1e" }
+occt-wasm = { git = "https://github.com/codeandsolder/occt-wasm-truck.git", rev = "364247f3c7ee584efa6855b7c3cef8bf5d1cbbcf" }
 sha2 = "0.11"
 tempfile = "3"
-wreq = { git = "https://github.com/codeandsolder/wreq-exp.git", rev = "4848675b1c02e838ca40b6a4d5fbd07990805587", features = ["stream", "system-proxy"] }
+wreq = { git = "https://github.com/codeandsolder/wreq-exp.git", rev = "c6584228662c40c77113bcb7ca0519fa7d40e813", features = ["stream", "system-proxy"] }
 tokio = { version = "1", features = ["rt", "time", "net"] }
 futures-util = "0.3"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }

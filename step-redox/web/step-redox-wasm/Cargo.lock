@@ -696,6 +696,7 @@ dependencies = [
  "monstertruck-core",
  "monstertruck-geometry",
  "monstertruck-mesh",
+ "monstertruck-planar",
  "monstertruck-topology",
  "monstertruck-traits",
  "num-traits",
@@ -704,9 +705,17 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
- "spade",
  "thiserror",
  "web-time",
+]
+
+[[package]]
+name = "monstertruck-planar"
+version = "0.4.1"
+dependencies = [
+ "robust",
+ "rustc-hash",
+ "spade",
 ]
 
 [[package]]

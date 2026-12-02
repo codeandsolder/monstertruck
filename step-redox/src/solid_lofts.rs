@@ -9,8 +9,9 @@ use crate::line_edges::line_chain;
 use crate::math3::{add, cross, distance, dot, mul, normalize, sub};
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+#[cfg(test)]
+use monstertruck_io::step::load::StepModelSpace;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use step_p21::ast::EntityInstance;
 
 const IDENTITY_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm;
 #[cfg(test)]
@@ -810,23 +811,6 @@ fn intersect_three_planes(
     Some(crate::math3::mul(out, 1.0 / det))
 }
 
-/// Read-only parser witness for any original STEP solid; the same immutable
-/// reduced-B-rep recognizer also consumes the kernel-owned native B-rep.
-pub fn detect_sectioned_planar_lofts(
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-    solid_ids: &[u64],
-) -> Vec<CadFragment> {
-    solid_ids
-        .iter()
-        .copied()
-        .filter_map(|id| {
-            let reduced = ReducedSolid::from_step(id, entities, index)?;
-            detect_sectioned_planar_loft(&reduced)
-        })
-        .collect()
-}
-
 #[cfg(all(test, feature = "cad-kernel-monstertruck"))]
 fn recover_proven_test_loft(
     step: &str,
@@ -841,11 +825,17 @@ fn recover_proven_test_loft(
     let [id] = ids.as_slice() else {
         anyhow::bail!("expected a single source solid");
     };
-    let reduced = ReducedSolid::from_step(*id, entities, &index)
-        .ok_or_else(|| anyhow::anyhow!("source B-rep missing"))?;
+    let reduced = ReducedSolid::from_step(
+        *id,
+        entities,
+        &index,
+        StepModelSpace::AUTHORED,
+        crate::source_accuracy::source_recovery_tolerance_mm(*id, entities, &index),
+    )
+    .ok_or_else(|| anyhow::anyhow!("source B-rep missing"))?;
     let recovered = detect_sectioned_planar_loft(&reduced)
         .ok_or_else(|| anyhow::anyhow!("source ring correspondence not recognized"))?;
-    let proof = crate::cad_recovery::SourceRecovery::new(*id, entities, &index, kernel)
+    let proof = crate::cad_recovery::SourceRecovery::from_physical(*id, entities, &index, kernel)
         .ok_or_else(|| anyhow::anyhow!("source boundary certificate unavailable"))?;
     assert!(proof.proves(&recovered.model, recovered.root, None)?);
     Ok(recovered)
@@ -944,8 +934,18 @@ mod terminal_extension_tests {
         let bytes = include_bytes!("../validation/fixtures/native_four_section_beveled_bar.step");
         let source = ParsedStepSource::parse(bytes)?.exchange;
         let entities = &source.data[0].entities;
-        let reduced = ReducedSolid::from_step(24, entities, &build_index(entities))
-            .ok_or_else(|| anyhow::anyhow!("no source B-rep"))?;
+        let reduced = ReducedSolid::from_step(
+            24,
+            entities,
+            &build_index(entities),
+            StepModelSpace::AUTHORED,
+            crate::source_accuracy::source_recovery_tolerance_mm(
+                24,
+                entities,
+                &build_index(entities),
+            ),
+        )
+        .ok_or_else(|| anyhow::anyhow!("no source B-rep"))?;
         let recovered = detect_sectioned_planar_loft(&reduced)
             .ok_or_else(|| anyhow::anyhow!("real four-section beveled bar not recovered"))?;
         assert!(matches!(
@@ -1005,8 +1005,18 @@ mod terminal_extension_tests {
         let bytes = include_bytes!("../validation/fixtures/native_mixed_treatment_4a6356.step");
         let exchange = ParsedStepSource::parse(bytes)?.exchange;
         let entities = &exchange.data[0].entities;
-        let solid = ReducedSolid::from_step(171, entities, &build_index(entities))
-            .ok_or_else(|| anyhow::anyhow!("source mixed carrier B-rep is missing"))?;
+        let solid = ReducedSolid::from_step(
+            171,
+            entities,
+            &build_index(entities),
+            StepModelSpace::AUTHORED,
+            crate::source_accuracy::source_recovery_tolerance_mm(
+                171,
+                entities,
+                &build_index(entities),
+            ),
+        )
+        .ok_or_else(|| anyhow::anyhow!("source mixed carrier B-rep is missing"))?;
         let candidates = detect_extended_ruled_end_extensions(&solid);
         let end =
             candidates
@@ -1036,8 +1046,18 @@ mod terminal_extension_tests {
         let bytes = include_bytes!("../validation/fixtures/native_beveled_l_hook.step");
         let source = ParsedStepSource::parse(bytes)?.exchange;
         let entities = &source.data[0].entities;
-        let reduced = ReducedSolid::from_step(84, entities, &build_index(entities))
-            .ok_or_else(|| anyhow::anyhow!("source B-rep is missing"))?;
+        let reduced = ReducedSolid::from_step(
+            84,
+            entities,
+            &build_index(entities),
+            StepModelSpace::AUTHORED,
+            crate::source_accuracy::source_recovery_tolerance_mm(
+                84,
+                entities,
+                &build_index(entities),
+            ),
+        )
+        .ok_or_else(|| anyhow::anyhow!("source B-rep is missing"))?;
         let mut ends = detect_ruled_end_extensions(&reduced)
             .into_iter()
             .filter_map(|extension| match extension.fragment.source {

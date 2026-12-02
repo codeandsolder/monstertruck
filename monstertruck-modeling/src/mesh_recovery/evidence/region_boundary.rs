@@ -9,11 +9,10 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 mod chord_lift;
 mod circular_growth;
-mod coincidence;
 mod conic;
 mod contacts;
 mod containment;
-pub use chord_lift::LiftedSourceChord;
+pub use chord_lift::{LiftedSourceChord, lift_source_chord};
 pub use conic::ContactConicEvidence;
 mod curve_evidence;
 mod joint_fit;
@@ -38,19 +37,24 @@ mod trim;
 mod trim_graph;
 mod trim_intersections;
 mod trim_locus;
-pub use coincidence::CarrierCoincidenceEvidence;
 pub use contacts::{RegionContactGraph, RegionContactPath};
-pub use containment::{CarrierResidual, SurfaceCarrier, SurfaceCurveAgreement};
+pub use containment::{
+    CarrierResidual, MeshCarrierEvidence, SurfaceCarrier, SurfaceCurveAgreement,
+};
+pub(in crate::mesh_recovery) use curve_evidence::measure_path_curves;
 pub use curve_evidence::{ContactCircleEvidence, ContactCurveEvidence, ContactLineEvidence};
+pub use monstertruck_geometry::meridian_carrier::CarrierCoincidenceEvidence;
 pub use native::{
     HybridConnectorOptions, HybridConnectorRecovery, HybridConnectorRelease, HybridCrossingWitness,
     HybridPatchEvidence, HybridPlanarSimplification, HybridPolygonFaces, HybridRecovery,
     HybridRecoveryError, HybridRefinementOptions, HybridRefinementSeed, HybridSupportSearchOptions,
     HybridSupportSearchRecovery, NativeChartObstacle, NativeFaceObstacle, NativeRegionFace,
     NativeTrimError, NativeTrimGraph, NativeTrimOptions, PatchSupportConflict, PatchSupportLocus,
-    PlanarTrimCrossing, RefinedHybridRecovery,
+    PlanarTrimIntersection, RefinedHybridRecovery,
 };
-pub use partition::{SurfaceRegionBudget, SurfaceRegionPartition, SurfaceRegionProposal};
+pub use partition::{
+    SourceSamplingViolation, SurfaceRegionBudget, SurfaceRegionPartition, SurfaceRegionProposal,
+};
 pub use patch_lift::{LiftedRegionPatch, RegionPatchError, RegionPatchOptions};
 pub use reconcile::{ReconciledPartition, ReconciledPlane, ReconciliationOptions};
 pub(in crate::mesh_recovery) use rim_linear::RimLinearOptions;
@@ -131,6 +135,7 @@ pub struct RegionBoundaryIndex<'a> {
     evidence: &'a MeshEvidence,
     incidence: EdgeIncidence,
     source_chord_budget: Option<f64>,
+    source_normal_span: Option<f64>,
 }
 
 impl<'a> RegionBoundaryIndex<'a> {
@@ -153,6 +158,7 @@ impl<'a> RegionBoundaryIndex<'a> {
             evidence,
             incidence: source_edge_incidence(polygons),
             source_chord_budget: None,
+            source_normal_span: None,
         })
     }
 

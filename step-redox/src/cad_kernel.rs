@@ -587,9 +587,64 @@ pub mod monstertruck {
         Ok(exported)
     }
 
-    /// Opaque wrapper: Monstertruck topology does not escape the backend module.
+    /// Native evaluated shape; generic CAD clients retain the opaque backend boundary.
     pub struct EvaluatedShape {
         solid: Solid,
+    }
+
+    impl EvaluatedShape {
+        /// Borrow the evaluated native solid for in-memory geometry consumers.
+        #[must_use = "The evaluated solid is used for geometric inspection."]
+        pub const fn solid(&self) -> &Solid { &self.solid }
+    }
+
+    impl MonstertruckKernel {
+        /// Export a detached, certified STEP representation of the evaluated
+        /// solid, retaining the formatter's shell and face occurrence order.
+        ///
+        /// # Errors
+        /// Returns an error when the evaluated trim cannot be exported or the
+        /// export projection does not preserve topology occurrence counts.
+        pub fn step_with_topology(
+            &self,
+            evaluated: &EvaluatedShape,
+        ) -> Result<(String, save::StepModelEntityIds)> {
+            self.export_step(evaluated, |model| {
+                let layout = model.topology_entity_ids();
+                ensure!(
+                    layout.shells.len() == evaluated.solid.boundaries().len()
+                        && layout
+                            .shells
+                            .iter()
+                            .zip(evaluated.solid.boundaries())
+                            .all(|(ids, shell)| ids.faces.len() == shell.len()),
+                    "STEP export topology occurrence counts changed"
+                );
+                Ok(layout)
+            })
+        }
+
+        // Ordinary candidate boundary proofs need text, not an allocated
+        // topology journal. Both consumers share exactly one export path.
+        fn export_step<T>(
+            &self,
+            evaluated: &EvaluatedShape,
+            inspect: impl FnOnce(&save::StepModel<'_, Point3, Curve, Surface>) -> Result<T>,
+        ) -> Result<(String, T)> {
+            let export_solid = step_export_solid(&evaluated.solid, self.policy)?;
+            let compressed = export_solid.compress();
+            let model = save::StepModel::from(&compressed);
+            let evidence = inspect(&model)?;
+            let text = CompleteStepDisplay::new(
+                model,
+                save::StepHeaderDescriptor {
+                    organization_system: "step-redox Monstertruck backend".into(),
+                    ..Default::default()
+                },
+            )
+            .to_string();
+            Ok((text, evidence))
+        }
     }
 
     // Evaluating a node under an override must not reuse an object evaluated
@@ -1925,16 +1980,8 @@ pub mod monstertruck {
         fn supports_step_export(&self) -> bool { true }
 
         fn to_step(&self, evaluated: &Self::Evaluated) -> Result<String> {
-            let export_solid = step_export_solid(&evaluated.solid, self.policy)?;
-            let compressed = export_solid.compress();
-            Ok(CompleteStepDisplay::new(
-                save::StepModel::from(&compressed),
-                save::StepHeaderDescriptor {
-                    organization_system: "step-redox Monstertruck backend".into(),
-                    ..Default::default()
-                },
-            )
-            .to_string())
+            self.export_step(evaluated, |_| Ok(()))
+                .map(|(text, ())| text)
         }
     }
 
@@ -1945,6 +1992,7 @@ pub mod monstertruck {
             reason = "legacy test fixture code is allowed narrow lint exceptions; production paths remain strict"
         )]
         use super::*;
+        use monstertruck_io::step::load::StepModelSpace;
         use monstertruck_modeling::{Curve2D, Line, ParameterCurve, Plane, Point2};
 
         #[test]
@@ -3157,9 +3205,18 @@ pub mod monstertruck {
                         .then(|| crate::step_graph::entity_id(entity))
                 })
                 .context("missing rounded solid")?;
-            let solid =
-                crate::reduced_brep::ReducedSolid::from_step(solid_id, &section.entities, &index)
-                    .context("cannot resolve analytic rounded solid")?;
+            let solid = crate::reduced_brep::ReducedSolid::from_step(
+                solid_id,
+                &section.entities,
+                &index,
+                StepModelSpace::AUTHORED,
+                crate::source_accuracy::source_recovery_tolerance_mm(
+                    solid_id,
+                    &section.entities,
+                    &index,
+                ),
+            )
+            .context("cannot resolve analytic rounded solid")?;
             assert_eq!(
                 solid
                     .faces()

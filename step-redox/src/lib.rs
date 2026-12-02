@@ -527,16 +527,14 @@ pub fn detect_formed_sheet_evidence_bytes(
         .collect())
 }
 
-/// Compare two closed analytic solid boundaries after collapsing representational partitions.
+/// Compare two closed analytic solid boundaries in physical millimetres.
 ///
-/// This is fail-closed proof evidence, not Complete IR admission by itself. The
-/// comparator accepts only plane/cylinder carriers, requires every physical
-/// boundary edge to be proven on the exact intersection locus of its two
-/// carriers, collapses same-support face partitions and degree-two edge splits,
-/// then compares the resulting oriented support-adjacency chains. Rational
-/// quadratic spline-extrusion cylinders are accepted only after a whole-span
-/// homogeneous polynomial circle certificate.
-///
+/// This is fail-closed proof evidence, not Complete IR admission by itself.
+/// The original source's physical precision sets the comparison budget.
+/// Each solid must have a valid, unambiguous representation length context.
+/// Analytic supports, spline control points and bounded edge geometry are
+/// converted before fitting and quantization; source parameters and topology
+/// are not changed.
 /// # Errors
 /// Returns an error if either STEP exchange cannot be parsed or does not contain
 /// exactly one DATA section.

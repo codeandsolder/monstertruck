@@ -1,12 +1,12 @@
 //! Shared analytic trim hypotheses over contiguous original source paths.
 //! Segmentation never invents a second copy of the same edge on either side.
 
-use super::curve_evidence::{measure_path_curves, measure_placed_circle};
+use super::curve_evidence::{measure_path_curves, measure_placed_circle, measure_placed_line};
 use super::{
     ContactCircleEvidence, ContactConicEvidence, ContactLineEvidence, ContactLinearSectionEvidence,
     ContactToroidalSectionEvidence, RegionContactPath, SurfaceCarrier,
 };
-use crate::{InnerSpace, Point3};
+use crate::{InnerSpace, KERNEL_EPSILON, Point3};
 use std::f64::consts::TAU;
 
 /// Local fit budget and bounded search configuration.
@@ -167,13 +167,7 @@ fn accepted(
         })
     };
     if let Some(line) = fit.line
-        && line.max_vertex_offset <= tolerance
-        && line.max_reverse_step <= tolerance
-        && carriers.iter().all(|carrier| {
-            carrier
-                .measure_segment(line.endpoints[0], line.endpoints[1])
-                .is_some_and(|r| r.upper_bound <= tolerance)
-        })
+        && let Some(line) = accepted_line(points, ids, carriers, tolerance, line)
         && within_source(SharedTrimGeometry::Line(line))
     {
         return Some(SharedTrimGeometry::Line(line));
@@ -252,6 +246,88 @@ fn accepted(
                 .map(SharedTrimGeometry::LinearSection)
                 .filter(|&geometry| within_source(geometry))
         })
+}
+
+// A short polygon chord can fit a curved surface within the source
+// approximation budget without being a valid straight native trim. The
+// carrier-incidence check uses the same numerical scale as native junction
+// reconciliation. Source displacement and fit retain their own budget.
+fn accepted_line(
+    points: &[Point3],
+    ids: &[usize],
+    carriers: &[SurfaceCarrier],
+    tolerance: f64,
+    source: ContactLineEvidence,
+) -> Option<ContactLineEvidence> {
+    let incidence = tolerance.min(KERNEL_EPSILON * 0.1);
+    let admissible = |line: ContactLineEvidence| {
+        line.max_vertex_offset <= tolerance
+            && line.max_reverse_step <= tolerance
+            && carriers.iter().all(|carrier| {
+                carrier
+                    .measure_segment(line.endpoints[0], line.endpoints[1])
+                    .is_some_and(|r| r.upper_bound <= incidence)
+            })
+    };
+    if admissible(source) {
+        return Some(source);
+    }
+    if source.max_vertex_offset > tolerance || source.max_reverse_step > tolerance {
+        return None;
+    }
+    // Recover a line on the incident carriers rather than imposing the
+    // measured chord as two extra constraints on every shared junction.
+    let options = super::ReconciliationOptions {
+        max_displacement: tolerance,
+        parallel_angle_tolerance: KERNEL_EPSILON,
+        max_normal_angle: KERNEL_EPSILON,
+        intersection_tolerance: incidence * 0.1,
+    };
+    let project = |p| super::reconcile::reconcile_point(p, carriers, options);
+    let [start, end] = source.endpoints;
+    let endpoints = [project(start)?, project(end)?];
+    let candidate = measure_placed_line(points, ids, endpoints)?;
+    if admissible(candidate) {
+        return Some(candidate);
+    }
+    // A real straight trim on an affine-radius revolution is a ruling.
+    // Test the generator through either reconciled endpoint, keeping the
+    // original axial range.
+    carriers
+        .iter()
+        .filter_map(|carrier| {
+            let SurfaceCarrier::LinearRevolution {
+                origin,
+                axis,
+                radius_at_origin,
+                slope,
+            } = *carrier
+            else {
+                return None;
+            };
+            let radial = |p: Point3| {
+                let delta = p - origin;
+                delta - axis * delta.dot(axis)
+            };
+            let on_ruling = |anchor| {
+                let r = radial(anchor);
+                let length = r.magnitude();
+                if length <= incidence {
+                    return None;
+                }
+                let u = r / length;
+                let placed = endpoints.map(|p| {
+                    let z = (p - origin).dot(axis);
+                    origin + axis * z + u * slope.mul_add(z, radius_at_origin)
+                });
+                measure_placed_line(points, ids, placed).filter(|line| admissible(*line))
+            };
+            endpoints
+                .into_iter()
+                .filter_map(on_ruling)
+                .min_by(|a, b| a.max_vertex_offset.total_cmp(&b.max_vertex_offset))
+        })
+        .min_by(|a, b| a.max_vertex_offset.total_cmp(&b.max_vertex_offset))
 }
 
 // Algebraic least squares in the one-dimensional family of circles
@@ -348,7 +424,13 @@ fn accepts_circle(
     }
     carriers.iter().all(|carrier| {
         carrier
-            .measure_circle_arc(&circle, first)
+            .measure_circle_arc(
+                circle.center,
+                circle.normal,
+                circle.radius,
+                first,
+                circle.signed_sweep_radians,
+            )
             .is_some_and(|r| r.upper_bound <= tolerance)
     })
 }
@@ -497,6 +579,7 @@ mod tests {
     use super::super::RegionBoundaryEdge;
     use super::*;
     use crate::Vector3;
+    use crate::mesh_recovery::MeshCarrierEvidence;
 
     fn path(count: usize, closed: bool) -> RegionContactPath {
         RegionContactPath {
@@ -519,6 +602,81 @@ mod tests {
             max_interval_edges: 128,
             source_chord_budget: None,
         }
+    }
+
+    #[test]
+    fn short_oblique_section_is_not_a_straight_native_trim()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        let axis = crate::Vector3::unit_z();
+        let cylinder = SurfaceCarrier::LinearRevolution {
+            origin,
+            axis,
+            radius_at_origin: 10.0,
+            slope: 0.0,
+        };
+        let plane = SurfaceCarrier::Plane {
+            origin,
+            normal: crate::Vector3::new(1.0, 0.0, 1.0).normalize(),
+        };
+        let points = [0.1_f64, 0.103].map(|a| {
+            let (sin, cos) = a.sin_cos();
+            Point3::new(10.0 * cos, 10.0 * sin, -10.0 * cos)
+        });
+        let source_budget = SharedTrimOptions {
+            absolute_tolerance: 1.0e-3,
+            relative_tolerance: 0.1,
+            max_interval_edges: 128,
+            source_chord_budget: None,
+        };
+        let residual = cylinder
+            .measure_segment(points[0], points[1])
+            .ok_or("chord residual")?;
+        assert!(residual.upper_bound < source_budget.absolute_tolerance);
+        assert!(residual.witnessed_max > KERNEL_EPSILON);
+        assert!(matches!(
+            accepted(&points, &points, &[0, 1], &[plane, cylinder], source_budget),
+            Some(SharedTrimGeometry::Conic(_))
+        ));
+        assert!(matches!(
+            accepted(&points, &points, &[1, 0], &[cylinder, plane], source_budget),
+            Some(SharedTrimGeometry::Conic(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn noisy_straight_trim_recovers_exact_incident_plane_line()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        let carriers = [crate::Vector3::unit_x(), crate::Vector3::unit_y()]
+            .map(|normal| SurfaceCarrier::Plane { origin, normal });
+        let points = [
+            Point3::new(1.0e-5, -2.0e-5, 0.0),
+            Point3::new(-1.0e-5, 2.0e-5, 1.0),
+        ];
+        let source_budget = SharedTrimOptions {
+            absolute_tolerance: 1.0e-4,
+            relative_tolerance: 1.0e-3,
+            max_interval_edges: 128,
+            source_chord_budget: None,
+        };
+        let Some(SharedTrimGeometry::Line(line)) =
+            accepted(&points, &points, &[0, 1], &carriers, source_budget)
+        else {
+            return Err("missing incident line".into());
+        };
+        assert!(line.max_vertex_offset > KERNEL_EPSILON);
+        for carrier in carriers {
+            assert!(
+                carrier
+                    .measure_segment(line.endpoints[0], line.endpoints[1])
+                    .ok_or("line incidence")?
+                    .upper_bound
+                    <= KERNEL_EPSILON * 0.1
+            );
+        }
+        Ok(())
     }
 
     #[test]
@@ -793,7 +951,13 @@ mod tests {
             assert!(full.upper_bound > 0.1);
             assert!(
                 torus
-                    .measure_circle_arc(&circle, points[ids[0]])
+                    .measure_circle_arc(
+                        circle.center,
+                        circle.normal,
+                        circle.radius,
+                        points[ids[0]],
+                        circle.signed_sweep_radians
+                    )
                     .ok_or("finite arc")?
                     .upper_bound
                     < 1.0e-8
@@ -813,7 +977,13 @@ mod tests {
         .ok_or("crossing circle")?;
         assert!(
             torus
-                .measure_circle_arc(&circle, crossing[0])
+                .measure_circle_arc(
+                    circle.center,
+                    circle.normal,
+                    circle.radius,
+                    crossing[0],
+                    circle.signed_sweep_radians
+                )
                 .ok_or("crossing arc")?
                 .witnessed_max
                 > 0.1

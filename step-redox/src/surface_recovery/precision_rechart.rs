@@ -5,9 +5,11 @@
 //! copied `EDGE_CURVE` geometric references may change. The resulting whole
 //! boundary diagnostic is evidence, never an automatic recovery admission.
 
+use monstertruck_io::step::load::StepModelSpace;
+
 use super::{bspline_curve_with_knots, parse_surface, rational_bspline_curve};
 use crate::{
-    boundary_proof::{analytic_boundary_diagnostic, audit_source_spline_cap_precision},
+    boundary_proof::{analytic_boundary_diagnostic_at_accuracy, audit_source_spline_cap_precision},
     brep::{self, BSplineSupport, CurveSupport},
     math3::distance,
     step_entities::{cartesian_point, named_entity_parameters},
@@ -266,15 +268,18 @@ fn identify_rechart_cap_candidates(
             "edge #{} has an unsupported shared wrapper or geometry",
             cap.source_edge_id
         );
-        let CurveSupport::BSpline(current) = brep::curve_support(curve_id, source, index) else {
+        let CurveSupport::BSpline(current) =
+            brep::curve_support(curve_id, source, index, StepModelSpace::AUTHORED)
+        else {
             bail!(
                 "edge #{} has an unsupported original B-spline",
                 cap.source_edge_id
             );
         };
-        let row = super::boundary_strip_profiles(cap.surface_id, source, index)
-            .and_then(|(rows, _)| rows.get(cap.surface_row).cloned())
-            .context("source surface no longer has the witnessed cap row")?;
+        let row =
+            super::boundary_strip_profiles(cap.surface_id, source, index, StepModelSpace::AUTHORED)
+                .and_then(|(rows, _)| rows.get(cap.surface_row).cloned())
+                .context("source surface no longer has the witnessed cap row")?;
         if current == row {
             continue;
         }
@@ -347,7 +352,8 @@ fn construct_private_cap_curves(
         let original_curve_id =
             entity_ref_value(params.get(3).context("candidate geometry absent")?)
                 .context("candidate geometry reference invalid")?;
-        let CurveSupport::BSpline(current) = brep::curve_support(original_curve_id, source, index)
+        let CurveSupport::BSpline(current) =
+            brep::curve_support(original_curve_id, source, index, StepModelSpace::AUTHORED)
         else {
             bail!("candidate edge #{edge_id} B-spline unavailable");
         };
@@ -410,9 +416,12 @@ fn apply_private_cap_patches(
         "proof-view entity IDs collide"
     );
     for patch in patches {
-        let CurveSupport::BSpline(private) =
-            brep::curve_support(patch.private_curve_id, entities, &proof_index)
-        else {
+        let CurveSupport::BSpline(private) = brep::curve_support(
+            patch.private_curve_id,
+            entities,
+            &proof_index,
+            StepModelSpace::AUTHORED,
+        ) else {
             bail!(
                 "generated B-spline #{} is not parseable",
                 patch.private_curve_id
@@ -486,19 +495,40 @@ pub fn propose_source_cap_rechart(
         audit.fully_certified_strip_faces,
         audit.strip_faces
     );
-    let original_boundary = analytic_boundary_diagnostic(solid_id, source, &index);
     let scale = monstertruck_io::step::load::units::source_solid_length_scale_mm(solid_id, source)?;
+    let space = StepModelSpace::new(scale).context("invalid physical source scale")?;
+    let original_boundary = analytic_boundary_diagnostic_at_accuracy(
+        solid_id,
+        source,
+        &index,
+        strict_bound,
+        space,
+        false,
+    );
     let candidates = identify_rechart_cap_candidates(&audit, source, &index, scale)?;
     let (patches, generated) =
         construct_private_cap_curves(source, &index, &candidates, scale, solid_id)?;
     let entities = &mut exchange.data[data_section].entities;
     apply_private_cap_patches(entities, &index, &patches, generated, scale)?;
     let proof_index = build_index(entities);
-    let cap_boundary = analytic_boundary_diagnostic(solid_id, entities, &proof_index);
+    let cap_boundary = analytic_boundary_diagnostic_at_accuracy(
+        solid_id,
+        entities,
+        &proof_index,
+        strict_bound,
+        space,
+        false,
+    );
     let reconciliation = if cap_boundary.supported {
         None
     } else {
-        crate::boundary_proof::reconcile_strip_face_senses(solid_id, entities, &proof_index)
+        crate::boundary_proof::reconcile_strip_face_senses(
+            solid_id,
+            entities,
+            &proof_index,
+            strict_bound,
+            space,
+        )
     };
     let (reconciled_face_senses, proof_boundary) = if let Some(reconciled) = reconciliation {
         let repairs = reconciled.repairs;

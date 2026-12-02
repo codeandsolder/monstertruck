@@ -5,6 +5,8 @@
 //! original face-bound topology, product metadata and other DATA sections
 //! remain available for provenance and independent comparison.
 
+use monstertruck_io::step::load::StepModelSpace;
+
 use crate::{
     brep,
     native_hyperbola_intersection::native_healed_intersection_curve,
@@ -351,6 +353,7 @@ fn prepare_source_repair(
         &native,
         &native_index,
         monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+        StepModelSpace::AUTHORED,
     ) else {
         bail!("serialized replacement plane cannot be resolved");
     };
@@ -359,6 +362,7 @@ fn prepare_source_repair(
         &source.entities,
         &index,
         monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+        StepModelSpace::AUTHORED,
     ) else {
         bail!("original source plane cannot be resolved");
     };
@@ -701,6 +705,7 @@ mod tests {
             &section.entities,
             &index,
             monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+            StepModelSpace::AUTHORED,
         ) else {
             bail!("fixture plane is missing");
         };

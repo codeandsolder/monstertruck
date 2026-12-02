@@ -9,9 +9,9 @@ use super::{
 };
 use crate::cad_kernel::CadKernel;
 use crate::math3::{dot, sub};
-use crate::reduced_brep::{ReducedFace, ReducedSolid};
+use crate::reduced_brep::ReducedFace;
 use crate::solid_extrusions::{
-    RecoveredSourceCapExtrusion, cap_contains, partial_source_cap_extrusion_candidates_with_index,
+    RecoveredSourceCapExtrusion, cap_contains, partial_source_cap_extrusion_candidates,
     profile_contains_with_rotated_ray, signed_area_curves, source_boundary_edge_witness_points,
 };
 use anyhow::Result;
@@ -121,13 +121,8 @@ pub(super) fn recover<K: CadKernel>(
     source: &SourceRecovery<'_, K>,
     ceiling: Option<u64>,
 ) -> Result<Option<CadFragment>> {
-    let SourceRecovery {
-        solid_id,
-        entities,
-        index,
-        ..
-    } = *source;
-    let Some(solid) = ReducedSolid::from_step(solid_id, entities, index) else {
+    let solid_id = source.solid_id;
+    let Some(solid) = source.reduced_solid() else {
         return Ok(None);
     };
     if solid.validate_closed_topology().is_none() {
@@ -144,7 +139,7 @@ pub(super) fn recover<K: CadKernel>(
                 .chain(source_boundary_edge_witness_points(edge))
         })
         .collect::<Vec<_>>();
-    let caps = partial_source_cap_extrusion_candidates_with_index(solid_id, entities, index);
+    let caps = partial_source_cap_extrusion_candidates(solid);
     let Some(caps) = select_caps(caps, &witnesses) else {
         return Ok(None);
     };
@@ -194,7 +189,7 @@ pub(super) fn recover<K: CadKernel>(
     let Some((mut model, root, caps)) = admitted else {
         return Ok(None);
     };
-    let face_ids = super::set_proven_source_boundary(&mut model, root, &solid)?;
+    let face_ids = super::set_proven_source_boundary(&mut model, root, solid)?;
     Ok(Some(CadFragment {
         source: CadFragmentSource::SourceCapExtrusionUnion {
             solid_id,
@@ -241,7 +236,7 @@ mod tests {
             );
             // Exercise cap coverage independently of competing exact families.
             let index = crate::step_graph::build_index(entities);
-            let source = SourceRecovery::new(id, entities, &index, &kernel)
+            let source = SourceRecovery::from_physical(id, entities, &index, &kernel)
                 .ok_or_else(|| anyhow::anyhow!("source boundary unsupported"))?;
             let fragment = recover(&source, None)?
                 .ok_or_else(|| anyhow::anyhow!("cap cover failed for source #{id}"))?;

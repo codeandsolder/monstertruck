@@ -116,8 +116,14 @@ fn unsupported_input(ty: &Ident) -> TokenStream2 {
 
 fn dependency_path(package: &str) -> Result<TokenStream2> {
     match crate_name(package) {
-        Ok(FoundCrate::Itself) => Ok(quote! { crate }),
-        Ok(FoundCrate::Name(name)) => {
+        // The package may be compiling its library, an integration test,
+        // an example or a doctest. In all of them the absolute library name
+        // is the correct path; `crate` names the current target instead.
+        Ok(found) => {
+            let name = match found {
+                FoundCrate::Itself => package.replace('-', "_"),
+                FoundCrate::Name(name) => name,
+            };
             let ident = Ident::new(&name, Span::call_site());
             Ok(quote! { ::#ident })
         }

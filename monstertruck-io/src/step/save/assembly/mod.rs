@@ -108,6 +108,7 @@ where
                     // emit a dangling reference. See
                     // `PartAttributes::shape_representation`.
                     shape_representation: _,
+                    source_entity: _,
                 },
         } = self.entity();
         let shape_link_idx = idx;
@@ -225,12 +226,13 @@ impl StepFormat for EdgeDisplay<'_> {
             // product), and the emitter would have nothing to do with it if it
             // did. Same reasoning as the node impl above.
             shape_representation: _,
+            source_entity: _,
         } = &self.attrs;
 
         f.write_fmt(format_args!(
             "#{cdsr_idx} = CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{rr_idx}, #{property_idx});
 #{rr_idx} = (
-    REPRESENTATION_RELATIONSHIP('', '', #{parent_representation_idx}, #{child_representation_idx})
+    REPRESENTATION_RELATIONSHIP('', '', #{child_representation_idx}, #{parent_representation_idx})
     REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{idt_idx})
     SHAPE_REPRESENTATION_RELATIONSHIP()
 );

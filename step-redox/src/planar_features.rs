@@ -1,6 +1,6 @@
 use crate::brep::{
-    append_refs_to_list_param, bound_loop_edges, face_loops, face_sense, face_surface,
-    manifold_shell, ref_list_param, remove_refs_from_list_param, toggle_tf,
+    append_refs_to_list_param, face_loops, face_sense, face_surface, manifold_shell,
+    ref_list_param, remove_refs_from_list_param, toggle_tf,
 };
 use crate::instances::{StyleRef, collect_styles_by_target};
 use crate::math2::rotate_quarter_xy as rotate_xy;
@@ -8,16 +8,17 @@ use crate::math3::{add, distance, dot, sub};
 use crate::patterns::{
     PointLattice, PointMotifPattern, factor_point_motif_pattern, fit_point_lattice,
 };
+use crate::reduced_brep::ReducedFace;
 use crate::shape_identity::{face_topology_signature, oriented_edge_signature};
 use crate::step_entities::{
-    cartesian_point, entity_ref, patch_presentation_lists, push_point, push_simple,
-    representation_items_and_context,
+    entity_ref, patch_presentation_lists, push_point, push_simple, representation_items_and_context,
 };
 use crate::step_graph::{
     ReferenceGraph, build_index, entity_id, entity_ref_value, simple_record, simple_record_mut,
 };
 use anyhow::{Result, bail};
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
+use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use step_p21::ast::{EntityInstance, Parameter};
@@ -49,7 +50,30 @@ struct ShellContext {
     shell_id: u64,
 }
 
+/// Metric interpretation of a source shell. STEP entity references remain
+/// authored; all numeric recognition and replay evidence is in millimetres.
+#[derive(Debug, Clone, Copy)]
+struct ShellMetric {
+    space: StepModelSpace,
+    tolerance_mm: f64,
+}
+
+impl ShellMetric {
+    fn resolve(units: &SourceLengthUnits, container: u64) -> Option<Self> {
+        Some(Self {
+            space: StepModelSpace::new(units.scale_mm(container).ok()?)?,
+            tolerance_mm: crate::source_accuracy::recovery_tolerance_for_units(units, container),
+        })
+    }
+
+    fn authored_point(self, point_mm: [f64; 3]) -> Option<[f64; 3]> {
+        StepModelSpace::new(self.space.scale().recip())?.position(point_mm)
+    }
+}
+
 struct ShellTopology {
+    metric: ShellMetric,
+    geometry: HashMap<u64, ReducedFace>,
     faces: Vec<u64>,
     face_edges: HashMap<u64, HashSet<u64>>,
     edge_faces: HashMap<u64, Vec<u64>>,
@@ -61,22 +85,23 @@ impl ShellTopology {
         shell_id: u64,
         entities: &[EntityInstance],
         index: &HashMap<u64, usize>,
+        metric: ShellMetric,
     ) -> Option<Self> {
         let faces = ref_list_param(shell_id, 1, entities, index)?;
+        let mut geometry = HashMap::with_capacity(faces.len());
         let mut face_edges = HashMap::<u64, HashSet<u64>>::with_capacity(faces.len());
         let mut edge_faces = HashMap::<u64, Vec<u64>>::new();
         for &face in &faces {
-            let Some(loops) = face_loops(face, entities, index) else {
-                continue;
-            };
+            let face_geometry =
+                ReducedFace::from_step(face, entities, index, metric.tolerance_mm, metric.space)?;
             let mut edges = HashSet::new();
-            for edge in loops.iter().flat_map(|loop_| &loop_.edges) {
+            for edge in face_geometry.loop_edges() {
                 edges.insert(edge.edge_id);
-                // Keep both uses of a periodic seam on one face. Manifold
-                // incidence is about coedges, not the number of face IDs.
+                // Keep both uses of a periodic seam on one face.
                 edge_faces.entry(edge.edge_id).or_default().push(face);
             }
             face_edges.insert(face, edges);
+            geometry.insert(face, face_geometry);
         }
 
         let mut adjacency = faces
@@ -99,11 +124,37 @@ impl ShellTopology {
         }
 
         Some(Self {
+            metric,
+            geometry,
             faces,
             face_edges,
             edge_faces,
             adjacency,
         })
+    }
+
+    fn component_vertex_points(&self, component: &HashSet<u64>) -> Option<Vec<[f64; 3]>> {
+        let mut vertices = BTreeMap::new();
+        for face in component {
+            for edge in self.geometry.get(face)?.loop_edges() {
+                vertices.insert(edge.start_vertex, edge.start_mm);
+                vertices.insert(edge.end_vertex, edge.end_mm);
+            }
+        }
+        Some(vertices.into_values().collect())
+    }
+
+    fn plane_frame(
+        &self,
+        face_id: u64,
+        entities: &[EntityInstance],
+        index: &HashMap<u64, usize>,
+    ) -> Option<PlaneFrame> {
+        let face = self.geometry.get(&face_id)?;
+        let crate::brep::SurfaceSupport::Plane(plane) = face.surface else {
+            return None;
+        };
+        plane_frame_from_support(face_id, plane, entities, index)
     }
 
     fn components_without_hosts(&self, hosts: &HashSet<u64>) -> Vec<HashSet<u64>> {
@@ -365,17 +416,21 @@ pub fn diagnose_open_chain_patterns(entities: &[EntityInstance]) -> OpenChainDia
     }
     let index = build_index(entities);
     let contexts = collect_shell_contexts(entities, &index);
+    let units = SourceLengthUnits::new(entities, &index);
 
     for context in contexts {
+        let Some(metric) = ShellMetric::resolve(&units, context.container_id) else {
+            continue;
+        };
         let Some(shell_faces) = ref_list_param(context.shell_id, 1, entities, &index) else {
             continue;
         };
         for face_id in shell_faces {
-            if plane_frame(face_id, entities, &index).is_none() {
+            if plane_frame(face_id, entities, &index, metric).is_none() {
                 continue;
             }
             report.planar_faces += 1;
-            let Some(loops) = face_loops(face_id, entities, &index) else {
+            let Some(loops) = face_loops(face_id, entities, &index, metric.space) else {
                 continue;
             };
 
@@ -394,7 +449,7 @@ pub fn diagnose_open_chain_patterns(entities: &[EntityInstance]) -> OpenChainDia
                             edge.oriented_edge_id,
                             entities,
                             &index,
-                            edge.start_mm,
+                            metric.authored_point(edge.start_mm)?,
                             0,
                         )
                     })
@@ -703,10 +758,11 @@ fn coplanar_feature_cap_holes(
     host_frame: &PlaneFrame,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    metric: ShellMetric,
 ) -> Option<Vec<(u64, u64, String)>> {
     let mut out = Vec::new();
     for &face_id in &member.face_ids {
-        let Some(frame) = plane_frame(face_id, entities, index) else {
+        let Some(frame) = plane_frame(face_id, entities, index, metric) else {
             continue;
         };
         if (dot(frame.outward, host_frame.outward).abs() - 1.0).abs() > SIDE_TOLERANCE
@@ -820,9 +876,18 @@ pub fn materialize_boundary_feature_tools_from_report(
     if min_instances == 0 {
         bail!("boundary feature tool materialization requires min_instances > 0");
     }
+    let units = SourceLengthUnits::new(entities, initial_index);
     let representation_by_shell = collect_shell_contexts(entities, initial_index)
         .into_iter()
-        .map(|context| (context.shell_id, context.representation_id))
+        .filter_map(|context| {
+            Some((
+                context.shell_id,
+                (
+                    context.representation_id,
+                    ShellMetric::resolve(&units, context.container_id)?,
+                ),
+            ))
+        })
         .collect::<HashMap<_, _>>();
     let mut next_id = entities
         .iter()
@@ -840,6 +905,13 @@ pub fn materialize_boundary_feature_tools_from_report(
             continue;
         };
 
+        let Some(&(representation_id, metric)) = representation_by_shell.get(&family.shell_id)
+        else {
+            bail!(
+                "feature shell #{} has no physical source representation",
+                family.shell_id
+            );
+        };
         let index = initial_index;
         let mut bound_owner = HashMap::<u64, u64>::new();
         for &host in &family.host_face_ids {
@@ -861,7 +933,7 @@ pub fn materialize_boundary_feature_tools_from_report(
             let Some(&host_id) = bound_owner.get(&bound_id) else {
                 bail!("feature interface bound #{bound_id} has no owning host face");
             };
-            let Some(frame) = plane_frame(host_id, entities, index) else {
+            let Some(frame) = plane_frame(host_id, entities, index, metric) else {
                 bail!("feature host face #{host_id} is not a supported plane");
             };
             let Some(&bound_index) = index.get(&bound_id) else {
@@ -913,7 +985,7 @@ pub fn materialize_boundary_feature_tools_from_report(
             let mut cap_bounds = vec![entity_ref(cap_bound)];
             if member.interface_bound_ids.len() == 1
                 && let Some(holes) =
-                    coplanar_feature_cap_holes(member, &frame, entities, initial_index)
+                    coplanar_feature_cap_holes(member, &frame, entities, initial_index, metric)
             {
                 for (face_id, hole_loop_id, hole_orientation) in holes {
                     folded_cap_faces.insert(face_id);
@@ -988,12 +1060,6 @@ pub fn materialize_boundary_feature_tools_from_report(
             ],
         );
 
-        let Some(&representation_id) = representation_by_shell.get(&family.shell_id) else {
-            bail!(
-                "feature shell #{} has no source representation",
-                family.shell_id
-            );
-        };
         let Some(&representation_index) = initial_index.get(&representation_id) else {
             bail!("feature representation #{representation_id} is missing");
         };
@@ -1396,9 +1462,13 @@ fn grouped_boundary_features_with_index(
         .collect::<Vec<_>>();
     report.shell_contexts = contexts.len();
     let mut candidates = Vec::<BoundaryFeatureCandidate>::new();
+    let units = SourceLengthUnits::new(entities, index);
 
     for context in contexts {
-        let Some(topology) = ShellTopology::new(context.shell_id, entities, index) else {
+        let Some(metric) = ShellMetric::resolve(&units, context.container_id) else {
+            continue;
+        };
+        let Some(topology) = ShellTopology::new(context.shell_id, entities, index, metric) else {
             continue;
         };
         let shell_faces = &topology.faces;
@@ -1409,16 +1479,16 @@ fn grouped_boundary_features_with_index(
         let mut frames = HashMap::new();
         let mut lookups = HashMap::new();
         for &face in shell_faces {
-            let Some(bounds) = ref_list_param(face, 1, entities, index) else {
+            let Some(geometry) = topology.geometry.get(&face) else {
                 continue;
             };
-            if bounds.len() < 2 {
+            if geometry.loops.len() < 2 {
                 continue;
             }
-            let Some(frame) = plane_frame(face, entities, index) else {
+            let Some(frame) = topology.plane_frame(face, entities, index) else {
                 continue;
             };
-            let lookup = host_bound_lookup(face, &bounds, entities, index);
+            let lookup = host_bound_lookup(geometry, metric.tolerance_mm);
             if !lookup.is_empty() {
                 frames.insert(face, frame);
                 lookups.insert(face, lookup);
@@ -1553,7 +1623,7 @@ fn boundary_feature_candidate(
     {
         return None;
     }
-    let vertices = component_vertex_points(&component, &topology.face_edges, entities, index)?;
+    let vertices = topology.component_vertex_points(&component)?;
     let sides = interfaces
         .iter()
         .map(|interface| Some(plane_side(&vertices, frames.get(&interface.host_face_id)?)))
@@ -1569,7 +1639,12 @@ fn boundary_feature_candidate(
 
     interfaces.sort_by_key(|interface| (interface.host_face_id, interface.bound_id));
     let center = bbox_center(&vertices)?;
-    let (signature, normalized_quarter) = component_signature(&component, center, entities, index)?;
+    let (signature, normalized_quarter) = component_signature(
+        &component,
+        topology.metric.authored_point(center)?,
+        entities,
+        index,
+    )?;
     let mut face_ids = component.into_iter().collect::<Vec<_>>();
     face_ids.sort_unstable();
 
@@ -1652,10 +1727,14 @@ pub fn diagnose_planar_features(entities: &[EntityInstance]) -> PlanarFeatureDia
 
     let index = build_index(entities);
     let contexts = collect_shell_contexts(entities, &index);
+    let units = SourceLengthUnits::new(entities, &index);
     report.shell_contexts = contexts.len();
 
     for context in contexts {
-        let Some(topology) = ShellTopology::new(context.shell_id, entities, &index) else {
+        let Some(metric) = ShellMetric::resolve(&units, context.container_id) else {
+            continue;
+        };
+        let Some(topology) = ShellTopology::new(context.shell_id, entities, &index, metric) else {
             continue;
         };
         let shell_faces = &topology.faces;
@@ -1663,25 +1742,28 @@ pub fn diagnose_planar_features(entities: &[EntityInstance]) -> PlanarFeatureDia
             .iter()
             .copied()
             .filter(|face| {
-                ref_list_param(*face, 1, entities, &index).is_some_and(|bounds| bounds.len() >= 2)
-                    && plane_frame(*face, entities, &index).is_some()
+                topology
+                    .geometry
+                    .get(face)
+                    .is_some_and(|geometry| geometry.loops.len() >= 2)
+                    && topology.plane_frame(*face, entities, &index).is_some()
             })
             .collect::<Vec<_>>();
 
         report.qualifying_host_faces += host_faces.len();
         for host_face in host_faces {
-            let Some(frame) = plane_frame(host_face, entities, &index) else {
+            let Some(frame) = topology.plane_frame(host_face, entities, &index) else {
                 continue;
             };
-            let Some(host_bounds) = ref_list_param(host_face, 1, entities, &index) else {
+            let Some(geometry) = topology.geometry.get(&host_face) else {
                 continue;
             };
-            let bound_lookup = host_bound_lookup(host_face, &host_bounds, entities, &index);
+            let bound_lookup = host_bound_lookup(geometry, metric.tolerance_mm);
             let host_set = HashSet::from([host_face]);
             let components = topology.components_without_hosts(&host_set);
             let mut host = PlanarHostDiagnostic {
                 host_face_id: host_face,
-                bound_count: host_bounds.len(),
+                bound_count: geometry.loops.len(),
                 outward: frame.outward,
                 component_count: components.len(),
                 ..Default::default()
@@ -1714,9 +1796,7 @@ pub fn diagnose_planar_features(entities: &[EntityInstance]) -> PlanarFeatureDia
                     continue;
                 }
 
-                let Some(vertices) =
-                    component_vertex_points(&component, &topology.face_edges, entities, &index)
-                else {
+                let Some(vertices) = topology.component_vertex_points(&component) else {
                     report.rejected_vertices += 1;
                     continue;
                 };
@@ -1724,8 +1804,9 @@ pub fn diagnose_planar_features(entities: &[EntityInstance]) -> PlanarFeatureDia
                     report.rejected_vertices += 1;
                     continue;
                 };
-                let Some((signature, _)) =
-                    component_signature(&component, center, entities, &index)
+                let Some((signature, _)) = metric
+                    .authored_point(center)
+                    .and_then(|center| component_signature(&component, center, entities, &index))
                 else {
                     report.rejected_signature += 1;
                     continue;
@@ -1848,31 +1929,22 @@ fn is_closed_shell(
 
 type HostBoundLookup = HashMap<Vec<u64>, Vec<(u64, u64, String)>>;
 
-fn host_bound_lookup(
-    host_face: u64,
-    bounds: &[u64],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> HostBoundLookup {
+fn host_bound_lookup(face: &ReducedFace, tolerance_mm: f64) -> HostBoundLookup {
     let mut out = HostBoundLookup::new();
-    if bounds.len() < 2 {
+    if face.loops.len() < 2 {
         return out;
     }
-    let explicit = bounds
+    let explicit = face
+        .loops
         .iter()
-        .copied()
-        .filter(|bound| {
-            index
-                .get(bound)
-                .and_then(|idx| simple_record(&entities[*idx]))
-                .is_some_and(|record| record.name == "FACE_OUTER_BOUND")
-        })
+        .filter(|wire| wire.outer)
+        .map(|wire| wire.bound_id)
         .collect::<Vec<_>>();
     let outer = match explicit.as_slice() {
         [outer] => *outer,
         [] => {
             let Some(outer) =
-                crate::solid_extrusions::unlabelled_planar_outer_bound(host_face, entities, index)
+                crate::solid_extrusions::unlabelled_planar_outer_bound(face, tolerance_mm)
             else {
                 return out;
             };
@@ -1880,25 +1952,21 @@ fn host_bound_lookup(
         }
         _ => return out,
     };
-    for &bound in bounds {
-        if bound == outer {
+    for wire in &face.loops {
+        if wire.bound_id == outer {
             continue;
         }
-        let Some(record) = index
-            .get(&bound)
-            .and_then(|idx| simple_record(&entities[*idx]))
-        else {
-            continue;
-        };
-        if record.name != "FACE_BOUND" {
-            continue;
-        }
-        let Some((loop_id, edges, orientation)) = bound_loop_edges(bound, entities, index) else {
-            continue;
-        };
-        out.entry(edge_set_key(&edges))
-            .or_default()
-            .push((bound, loop_id, orientation));
+        let edges = wire
+            .edges
+            .iter()
+            .map(|edge| edge.edge_id)
+            .collect::<HashSet<_>>();
+        let orientation = if wire.orientation { "T" } else { "F" }.to_string();
+        out.entry(edge_set_key(&edges)).or_default().push((
+            wire.bound_id,
+            wire.loop_id,
+            orientation,
+        ));
     }
     out
 }
@@ -1968,45 +2036,6 @@ fn component_interface_edges(
         .collect()
 }
 
-fn component_vertex_points(
-    component: &HashSet<u64>,
-    face_edges: &HashMap<u64, HashSet<u64>>,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<Vec<[f64; 3]>> {
-    let mut edge_ids = HashSet::new();
-    for face in component {
-        edge_ids.extend(face_edges.get(face)?.iter().copied());
-    }
-
-    let mut vertex_ids = HashSet::new();
-    for edge in edge_ids {
-        let record = simple_record(&entities[*index.get(&edge)?])?;
-        if record.name != "EDGE_CURVE" {
-            return None;
-        }
-        let Parameter::List(params) = &record.parameter else {
-            return None;
-        };
-        vertex_ids.insert(entity_ref_value(params.get(1)?)?);
-        vertex_ids.insert(entity_ref_value(params.get(2)?)?);
-    }
-
-    let mut out = Vec::with_capacity(vertex_ids.len());
-    for vertex in vertex_ids {
-        let record = simple_record(&entities[*index.get(&vertex)?])?;
-        if record.name != "VERTEX_POINT" {
-            return None;
-        }
-        let Parameter::List(params) = &record.parameter else {
-            return None;
-        };
-        let point_id = entity_ref_value(params.get(1)?)?;
-        out.push(cartesian_point(point_id, entities, index)?);
-    }
-    Some(out)
-}
-
 fn bbox_center(points: &[[f64; 3]]) -> Option<[f64; 3]> {
     let first = *points.first()?;
     let mut min = first;
@@ -2028,16 +2057,28 @@ fn plane_frame(
     host_face: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    metric: ShellMetric,
 ) -> Option<PlaneFrame> {
     let surface_id = face_surface(host_face, entities, index)?;
     let crate::brep::SurfaceSupport::Plane(plane) = crate::brep::surface_support(
         surface_id,
         entities,
         index,
-        crate::source_accuracy::source_face_recovery_tolerance_mm(host_face, entities, index),
+        metric.tolerance_mm,
+        metric.space,
     ) else {
         return None;
     };
+    plane_frame_from_support(host_face, plane, entities, index)
+}
+
+fn plane_frame_from_support(
+    host_face: u64,
+    plane: crate::brep::PlaneSupport,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+) -> Option<PlaneFrame> {
+    let surface_id = face_surface(host_face, entities, index)?;
     let sense = face_sense(host_face, entities, index)?;
     let sign = match sense.as_str() {
         "T" => 1.0,
@@ -2052,14 +2093,20 @@ fn plane_frame(
     })
 }
 
-/// Use the same parameter-oriented analytic support for feature proposals
-/// and Boolean tool validation, regardless of the authored STEP carrier.
-pub fn host_outward_direction(
-    face: u64,
+/// Use the physical source support for feature proposals and Boolean tool validation.
+pub fn host_outward_directions(
+    solid_id: u64,
+    faces: &[u64],
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
-) -> Option<[f64; 3]> {
-    Some(plane_frame(face, entities, index)?.outward)
+    units: &SourceLengthUnits,
+) -> Option<Vec<[f64; 3]>> {
+    let metric = ShellMetric::resolve(units, solid_id)?;
+    let outward = faces
+        .iter()
+        .map(|&face| Some(plane_frame(face, entities, index, metric)?.outward))
+        .collect::<Option<Vec<_>>>()?;
+    (!outward.is_empty()).then_some(outward)
 }
 
 fn plane_side(points: &[[f64; 3]], frame: &PlaneFrame) -> PlaneSide {
@@ -2160,6 +2207,11 @@ mod tests {
             })
             .collect();
         let topology = ShellTopology {
+            metric: ShellMetric {
+                space: StepModelSpace::AUTHORED,
+                tolerance_mm: NATIVE_STEP_RECOVERY_MM,
+            },
+            geometry: HashMap::new(),
             faces,
             face_edges,
             edge_faces,
@@ -2198,8 +2250,9 @@ mod tests {
     #[test]
     fn blind_relief_tools_are_closed_oriented_extrusions() -> Result<()> {
         use crate::brep::solid_face_ids;
-        use crate::solid_extrusions::detect_solid_extrusions_with_index;
+        use crate::solid_extrusions::detect_solid_extrusions_with_units;
         use monstertruck_io::step::load::ParsedStepSource;
+        use monstertruck_io::step::load::units::SourceLengthUnits;
 
         let fixtures = [
             include_bytes!("../validation/fixtures/native_relief_blind_254dc55c.step").as_slice(),
@@ -2211,9 +2264,10 @@ mod tests {
             let original = entities.clone();
             let (_, tools) = materialize_boundary_feature_tools_for_analysis(entities, 1)?;
             let index = build_index(entities);
-            let extrusions = detect_solid_extrusions_with_index(
+            let extrusions = detect_solid_extrusions_with_units(
                 entities,
                 &index,
+                &SourceLengthUnits::new(entities, &index),
                 &crate::brep::manifold_solid_ids(entities),
             );
             let cutters = tools
@@ -2231,7 +2285,7 @@ mod tests {
                     .ok_or_else(|| anyhow::anyhow!("missing cutter shell"))?;
                 let mut coedges = BTreeMap::<u64, Vec<bool>>::new();
                 for face in faces {
-                    let loops = face_loops(face, entities, &index)
+                    let loops = face_loops(face, entities, &index, StepModelSpace::AUTHORED)
                         .ok_or_else(|| anyhow::anyhow!("missing cutter face loops"))?;
                     for boundary in loops {
                         for edge in boundary.edges {
@@ -2404,15 +2458,21 @@ mod tests {
         let [context] = contexts.as_slice() else {
             bail!("expected exactly one analytic boss source shell");
         };
-        let topology = ShellTopology::new(context.shell_id, entities, &index)
+        let units = SourceLengthUnits::new(entities, &index);
+        let metric = ShellMetric::resolve(&units, context.container_id)
+            .ok_or_else(|| anyhow::anyhow!("source length context"))?;
+        let topology = ShellTopology::new(context.shell_id, entities, &index, metric)
             .ok_or_else(|| anyhow::anyhow!("missing boss shell topology"))?;
         let host_face = 53;
-        let frame = plane_frame(host_face, entities, &index)
+        let frame = topology
+            .plane_frame(host_face, entities, &index)
             .ok_or_else(|| anyhow::anyhow!("missing boss host plane"))?;
         assert_eq!(frame.outward, [0.0, 0.0, 1.0]);
-        let bounds = ref_list_param(host_face, 1, entities, &index)
-            .ok_or_else(|| anyhow::anyhow!("missing boss host bounds"))?;
-        let lookup = host_bound_lookup(host_face, &bounds, entities, &index);
+        let geometry = topology
+            .geometry
+            .get(&host_face)
+            .ok_or_else(|| anyhow::anyhow!("missing boss host geometry"))?;
+        let lookup = host_bound_lookup(geometry, metric.tolerance_mm);
         let hosts = HashSet::from([host_face]);
         let components = topology.components_without_hosts(&hosts);
         assert_eq!(components.len(), 2);
@@ -2424,9 +2484,9 @@ mod tests {
             let matching = lookup.get(&edge_set_key(&interface_edges));
             assert_eq!(matching.map(Vec::len), is_boss.then_some(1));
             if is_boss {
-                let vertices =
-                    component_vertex_points(&component, &topology.face_edges, entities, &index)
-                        .ok_or_else(|| anyhow::anyhow!("boss vertices missing"))?;
+                let vertices = topology
+                    .component_vertex_points(&component)
+                    .ok_or_else(|| anyhow::anyhow!("boss vertices missing"))?;
                 assert_eq!(plane_side(&vertices, &frame), PlaneSide::Positive);
                 let center =
                     bbox_center(&vertices).ok_or_else(|| anyhow::anyhow!("boss center missing"))?;
@@ -2452,45 +2512,31 @@ mod tests {
     #[test]
     fn generic_bounds_preserve_outer_wire_independent_of_order() -> Result<()> {
         let input = include_bytes!("../validation/fixtures/boundary_boss_extrusion.step");
-        let mut exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
-        let entities = &mut exchange.data[0].entities;
+        let exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
+        let entities = &exchange.data[0].entities;
         let index = build_index(entities);
         let host_face = 53;
-        let bounds = ref_list_param(host_face, 1, entities, &index)
-            .ok_or_else(|| anyhow::anyhow!("missing boss host bounds"))?;
-        let expected = host_bound_lookup(host_face, &bounds, entities, &index);
-        assert_eq!(expected.len(), 1);
-        for entity in entities.iter_mut() {
-            if let Some(record) = simple_record_mut(entity)
-                && record.name == "FACE_OUTER_BOUND"
-            {
-                record.name = "FACE_BOUND".to_string();
+        // Bound roles are physical geometry decisions. Test the same authored
+        // face at multiple physical scales, without relying on bound order.
+        for scale in [0.1, 1., 10.] {
+            let space =
+                StepModelSpace::new(scale).ok_or_else(|| anyhow::anyhow!("invalid scale"))?;
+            let mut geometry =
+                ReducedFace::from_step(host_face, entities, &index, NATIVE_STEP_RECOVERY_MM, space)
+                    .ok_or_else(|| anyhow::anyhow!("missing boss host geometry"))?;
+            let expected = host_bound_lookup(&geometry, NATIVE_STEP_RECOVERY_MM);
+            assert_eq!(expected.len(), 1);
+            for wire in &mut geometry.loops {
+                wire.outer = false;
             }
-        }
-        let face = simple_record_mut(&mut entities[index[&host_face]])
-            .ok_or_else(|| anyhow::anyhow!("missing host face record"))?;
-        let Parameter::List(params) = &mut face.parameter else {
-            bail!("missing face parameters");
-        };
-        let Some(Parameter::List(bound_list)) = params.get_mut(1) else {
-            bail!("missing face bound list");
-        };
-        bound_list.reverse();
-        let reordered = ref_list_param(host_face, 1, entities, &index)
-            .ok_or_else(|| anyhow::anyhow!("missing reordered host bounds"))?;
-        assert_eq!(
-            host_bound_lookup(host_face, &reordered, entities, &index),
-            expected
-        );
-        // Every one-wire face is an outer boundary, despite the generic tag.
-        for entity in entities.iter() {
-            let face_id = entity_id(entity);
-            if let Some(bounds) = ref_list_param(face_id, 1, entities, &index)
-                && simple_record(entity).is_some_and(|record| record.name == "ADVANCED_FACE")
-                && bounds.len() == 1
-            {
-                assert!(host_bound_lookup(face_id, &bounds, entities, &index).is_empty());
-            }
+            geometry.loops.reverse();
+            assert_eq!(
+                host_bound_lookup(&geometry, NATIVE_STEP_RECOVERY_MM),
+                expected
+            );
+            // Every one-wire face is an outer boundary, despite the generic tag.
+            geometry.loops.truncate(1);
+            assert!(host_bound_lookup(&geometry, NATIVE_STEP_RECOVERY_MM).is_empty());
         }
         Ok(())
     }
