@@ -83,12 +83,16 @@ export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOv
     else{camera.yaw+=dx*.008;camera.pitch=Math.max(-1.55,Math.min(1.55,camera.pitch+dy*.008));}
     invalidate();
   });
-  canvas.addEventListener("pointerup",e=>{
+  canvas.addEventListener("pointerup",async e=>{
     if(!drag||drag.id!==e.pointerId)return;
     const click=!drag.pan&&Math.hypot(e.clientX-drag.startX,e.clientY-drag.startY)<4;
     drag=null;canvas.classList.remove("dragging");
     if(click&&renderer){
-      try{const p=panelPosition(e);onPick(p.panel,renderer.pick(p.panel,p.aspect,p.px,p.py,cameraState()));}
+      try{
+        const p=panelPosition(e);
+        const group=await renderer.pick(p.panel,p.aspect,p.px,p.py,cameraState());
+        if(group!==undefined)onPick(p.panel,group);
+      }
       catch(error){onError(error);}
     }
   });

@@ -2,6 +2,7 @@ import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import "./test-budget.mjs";
 import "./test-live-cut.mjs";
+import "./test-catalogue.mjs";
 
 const [yarugc, directory, chromium = "chromium"] = process.argv.slice(2);
 if (!yarugc || !directory) throw Error("Usage: node test-browser.mjs YARUGC SITE [CHROMIUM]");
@@ -366,6 +367,7 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     L("exportReport").click();lw.URL.createObjectURL=lodURL;lw.HTMLAnchorElement.prototype.click=lodClick;
     const configuredReport=JSON.parse(await lodExport.text());
     check(configuredReport.settings.ordinal===1,"LOD report lost executed tier");
+    check(configuredReport.summary.mesh_catalogue[0].current.length>0&&configuredReport.summary.instances.every(i=>!("current" in i)),"LOD report duplicates or omits shared tiers");
     check(configuredReport.summary.config.default.targets.length===3&&Object.keys(configuredReport.summary.config.overrides).length===0,"LOD report lost applied generation policy");
     for(const [width,height] of [[390,844],[320,568]]){
       lodFrame.style.width=width+"px";lodFrame.style.height=height+"px";await sleep(250);
