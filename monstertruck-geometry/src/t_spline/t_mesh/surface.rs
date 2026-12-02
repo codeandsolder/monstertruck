@@ -7,8 +7,7 @@ use super::basis::basis_function_der;
 use super::{
     Arc, BoundedSurface, BsplineCurve, BsplineSurface, Error, InnerSpace, Invertible, KnotVector,
     Matrix4, Origin, ParameterDivision2D, ParameterRange, ParametricSurface, ParametricSurface3D,
-    Point3, Result, RwLock, SearchNearestParameter, SearchParameter, SearchParameterHint2D,
-    SurfaceParameter, SurfaceParameterRange, Tmesh, TmeshConnectionType, TmeshControlPoint,
+    Point3, Result, RwLock, SurfaceParameterRange, Tmesh, TmeshConnectionType, TmeshControlPoint,
     TmeshDirection, Transformed, Vector3, algo,
 };
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
@@ -386,47 +385,15 @@ impl Transformed<Matrix4> for Tmesh<Point3> {
     }
 }
 
-impl SearchParameter<SurfaceParameter> for Tmesh<Point3> {
-    type Point = Point3;
-    fn search_parameter<H: Into<SearchParameterHint2D>>(
-        &self,
-        point: Point3,
-        hint: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        let hint = match hint.into() {
-            SearchParameterHint2D::Parameter(u, v) => (u, v),
-            SearchParameterHint2D::Range(x, y) => {
-                algo::surface::presearch(self, point, (x, y), 100)
-            }
-            SearchParameterHint2D::None => {
-                algo::surface::presearch(self, point, self.range_tuple(), 100)
-            }
-        };
-        algo::surface::search_parameter(self, point, hint, trials)
-    }
-}
-
-impl SearchNearestParameter<SurfaceParameter> for Tmesh<Point3> {
-    type Point = Point3;
-    fn search_nearest_parameter<H: Into<SearchParameterHint2D>>(
-        &self,
-        point: Point3,
-        hint: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        let hint = match hint.into() {
-            SearchParameterHint2D::Parameter(u, v) => (u, v),
-            SearchParameterHint2D::Range(x, y) => {
-                algo::surface::presearch(self, point, (x, y), 100)
-            }
-            SearchParameterHint2D::None => {
-                algo::surface::presearch(self, point, self.range_tuple(), 100)
-            }
-        };
-        algo::surface::search_nearest_parameter(self, point, hint, trials)
-    }
-}
+monstertruck_traits::impl_bounded_parameter_search!(
+    surface,
+    both,
+    [],
+    Tmesh<Point3>,
+    Point3,
+    100,
+    []
+);
 
 /// Serializable representation of a single T-mesh connection.
 type TmeshSerdeConnection = Option<(Option<usize>, f64)>;

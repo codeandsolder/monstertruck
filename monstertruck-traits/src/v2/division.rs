@@ -1,3 +1,5 @@
+use crate::SurfaceParameterRange;
+
 /// Scalar-generic 1D parameter division.
 ///
 /// Mirrors [`crate::ParameterDivision1D`] with a generic scalar type.
@@ -14,9 +16,6 @@ pub trait ParameterDivision1D {
         tol: Self::Scalar,
     ) -> (Vec<Self::Scalar>, Vec<Self::Point>);
 }
-
-/// Two-dimensional closed parameter range for a scalar-generic surface.
-pub type SurfaceParameterRange<Scalar> = ((Scalar, Scalar), (Scalar, Scalar));
 
 /// Scalar-generic 2D parameter division.
 ///

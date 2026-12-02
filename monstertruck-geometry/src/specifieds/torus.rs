@@ -206,32 +206,6 @@ impl v2::BoundedSurface for Torus {
 
 impl v2::ParametricSurface3D for Torus {}
 
-impl v2::SearchNearestParameter<v2::SurfaceParameter<f64>> for Torus {
-    type Point = Point3;
-    #[inline]
-    fn search_nearest_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
-        &self,
-        pt: Point3,
-        _: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        SearchNearestParameter::<SurfaceParameter>::search_nearest_parameter(self, pt, None, trials)
-    }
-}
-
-impl v2::SearchParameter<v2::SurfaceParameter<f64>> for Torus {
-    type Point = Point3;
-    #[inline]
-    fn search_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
-        &self,
-        pt: Point3,
-        _: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        SearchParameter::<SurfaceParameter>::search_parameter(self, pt, None, trials)
-    }
-}
-
 #[inline]
 fn periodic_parameter_distance2((u, v): (f64, f64), hint: (f64, f64)) -> f64 {
     fn delta(a: f64, b: f64) -> f64 {
