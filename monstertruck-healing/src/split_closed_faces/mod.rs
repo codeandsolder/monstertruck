@@ -5,6 +5,7 @@ use super::{
     Point2, Point3, PolylineCurve, SP, SearchNearestParameter, Shell, Tolerance, Wire,
     append_unassigned_stable_ids,
 };
+use monstertruck_core::scalar::lift_periodic_parameter;
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
 use std::env;
 use std::ops::Range;
@@ -1214,8 +1215,7 @@ fn get_mindiff(value: f64, previous: f64, period: f64) -> Option<f64> {
     if !value.is_finite() || !previous.is_finite() || !period.is_finite() || period <= 0.0 {
         return None;
     }
-    let turns = ((previous - value) / period).round();
-    let corrected = turns.mul_add(period, value);
+    let corrected = lift_periodic_parameter(value, previous, period);
     corrected.is_finite().then_some(corrected)
 }
 

@@ -14,6 +14,7 @@ use super::{
     HashMap, InnerSpace, MetricSpace, Point2, Point3, PolyBoundaryPiece, PreMeshableSurface,
     SurfacePoint, Tolerance, UvKey, connect_edges, polyline_on_surface,
 };
+use monstertruck_core::scalar::lift_periodic_parameter;
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
 
 // Select the nearest equivalent periodic coordinate without assuming that
@@ -23,7 +24,7 @@ pub(super) fn periodic_min_difference(u: f64, u0: f64, up: f64) -> f64 {
     if delta.abs() <= up * 0.5 {
         u
     } else {
-        (-delta / up).round().mul_add(up, u)
+        lift_periodic_parameter(u, u0, up)
     }
 }
 

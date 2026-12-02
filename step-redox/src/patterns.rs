@@ -635,8 +635,9 @@ pub(crate) fn linear_pattern_sites(pattern: &InstancePattern) -> Option<usize> {
         return None;
     }
     let expected_fill = exact_usize_to_f64(expected_items)? / exact_usize_to_f64(sites)?;
-    if (pattern.fill_ratio - expected_fill).abs()
-        > DEFAULT_STEP_RECOVERY_TOLERANCES.pattern_comparison_residual
+    if !pattern.fill_ratio.is_finite()
+        || (pattern.fill_ratio - expected_fill).abs()
+            > DEFAULT_STEP_RECOVERY_TOLERANCES.pattern_comparison_residual
     {
         return None;
     }
@@ -644,11 +645,11 @@ pub(crate) fn linear_pattern_sites(pattern: &InstancePattern) -> Option<usize> {
     if implicit.is_some_and(|site| site >= sites) {
         return None;
     }
-    let expected = (0..sites)
+    let complete = (0..sites)
         .filter(|site| Some(*site) != implicit)
-        .map(|site| i64::try_from(site).ok().map(|site| [site, 0]))
-        .collect::<Option<Vec<_>>>()?;
-    (pattern.occupancy == expected).then_some(sites)
+        .zip(&pattern.occupancy)
+        .all(|(site, occupied)| i64::try_from(site).is_ok_and(|site| *occupied == [site, 0]));
+    complete.then_some(sites)
 }
 
 struct PatternResizeTemplates {

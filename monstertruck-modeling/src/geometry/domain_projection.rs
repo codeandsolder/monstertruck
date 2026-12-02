@@ -5,6 +5,8 @@
 #[cfg(test)]
 mod project_domain_tests;
 
+use monstertruck_core::scalar::lift_periodic_parameter;
+
 use super::{
     BoundedCurve, Curve, KERNEL_EPSILON, ParameterDivision1D, ParametricCurve3D, ParametricSurface,
     Point2, Point3, RefCell, SearchNearestParameter, SearchParameter, Surface, env,
@@ -451,6 +453,27 @@ fn project_onto_surface_domain(
     fallback
 }
 
+// A pointwise inverse is free to return any periodic representative. A
+// sampled trim is instead a path in a lifted chart: adjacent samples must
+// use the same local branch. Otherwise interpolation can turn an ordinary
+// short edge into an extra revolution, even though all samples lie on the
+// original 3-D curve. Only whole-period translations are permitted here.
+fn lift_periodic_samples(points: &mut [Point2], domain: SurfaceParameterDomain) {
+    let lift = |value: f64, previous: f64, period: Option<f64>| {
+        period
+            .filter(|p| p.is_finite() && *p > 0.0)
+            .map_or(value, |p| lift_periodic_parameter(value, previous, p))
+    };
+    if let Some((first, rest)) = points.split_first_mut() {
+        let mut previous = *first;
+        for point in rest {
+            point.x = lift(point.x, previous.x, domain.period_u);
+            point.y = lift(point.y, previous.y, domain.period_v);
+            previous = *point;
+        }
+    }
+}
+
 pub(super) fn sampled_parameter_boundary(
     curve: &(
          impl ParametricCurve3D<Point = Point3> + BoundedCurve + ParameterDivision1D<Point = Point3>
@@ -465,7 +488,7 @@ pub(super) fn sampled_parameter_boundary(
     let project = |point: Point3, hint: Option<(f64, f64)>| {
         project_onto_surface_domain(surface, point, hint, domain, KERNEL_EPSILON)
     };
-    let boundary = points
+    let mut boundary = points
         .iter()
         .copied()
         .scan(None, |hint, point| {
@@ -480,6 +503,9 @@ pub(super) fn sampled_parameter_boundary(
                 .map(|point| project(point, None))
                 .collect()
         });
+    if let Some(points) = &mut boundary {
+        lift_periodic_samples(points, domain);
+    }
     debug_projection_chain(sample_count, boundary.as_deref(), surface, domain);
     boundary
 }
