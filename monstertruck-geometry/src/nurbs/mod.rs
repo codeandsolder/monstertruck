@@ -320,18 +320,21 @@ mod seed_index;
 pub const fn inv_or_zero(delta: f64) -> f64 { if delta == 0.0 { 0.0 } else { 1.0 / delta } }
 
 mod gaussian_elimination {
+    use super::ControlPoint;
     use monstertruck_core::cgmath64::cgmath::BaseFloat;
 
     /// Solve a square augmented system using Gaussian elimination with partial
-    /// pivoting. Singular systems and malformed/nonfinite input return None.
+    /// pivoting, overwriting the appended right-hand sides with the solutions.
+    /// Singular systems and malformed/nonfinite input return None.
     /// No absolute pivot cutoff is imposed: a small but nonzero pivot can be
     /// valid for a well-scaled equation with small coefficients.
-    pub fn gaussian_elimination<S: BaseFloat>(matrix: &mut [Vec<S>]) -> Option<Vec<S>> {
+    fn solve_augmented<S: BaseFloat>(matrix: &mut [Vec<S>]) -> Option<()> {
         let size = matrix.len();
-        if size == 0
+        let width = matrix.first()?.len();
+        if width <= size
             || matrix
                 .iter()
-                .any(|row| row.len() != size + 1 || row.iter().any(|value| !value.is_finite()))
+                .any(|row| row.len() != width || row.iter().any(|value| !value.is_finite()))
         {
             return None;
         }
@@ -374,25 +377,47 @@ mod gaussian_elimination {
         (magnitude.is_finite() && !magnitude.is_zero()).then_some(pivot)
     }
 
-    fn back_substitute<S: BaseFloat>(matrix: &[Vec<S>]) -> Option<Vec<S>> {
+    /// Share the coefficient elimination across all control-point coordinates.
+    pub fn solve_control_points<P: ControlPoint<f64>>(mut matrix: Vec<Vec<f64>>) -> Option<Vec<P>> {
         let size = matrix.len();
-        let mut solution = vec![S::zero(); size];
-        for (index, row) in matrix.iter().enumerate().rev() {
-            let mut rhs = row[size];
-            for (&coefficient, &solved) in row[index + 1..size]
-                .iter()
-                .zip(&solution[index + 1..])
-                .rev()
-            {
-                rhs = (-coefficient).mul_add(solved, rhs);
-            }
-            let value = rhs / row[index];
-            if !value.is_finite() {
-                return None;
-            }
-            solution[index] = value;
+        if matrix.first()?.len().checked_sub(size)? != P::DIM {
+            return None;
         }
-        Some(solution)
+        solve_augmented(&mut matrix)?;
+        Some(
+            matrix
+                .into_iter()
+                .map(|row| {
+                    let mut point = P::origin();
+                    for (coordinate, &value) in row[size..].iter().enumerate() {
+                        point[coordinate] = value;
+                    }
+                    point
+                })
+                .collect(),
+        )
+    }
+
+    fn back_substitute<S: BaseFloat>(matrix: &mut [Vec<S>]) -> Option<()> {
+        let size = matrix.len();
+        for index in (0..size).rev() {
+            let (remaining, solved) = matrix.split_at_mut(index + 1);
+            let (coefficients, rhs) = remaining[index].split_at_mut(size);
+            for (coordinate, value) in rhs.iter_mut().enumerate() {
+                let mut residual = *value;
+                for (&coefficient, solved_row) in
+                    coefficients[index + 1..].iter().zip(solved.iter()).rev()
+                {
+                    residual = (-coefficient).mul_add(solved_row[size + coordinate], residual);
+                }
+                let solution = residual / coefficients[index];
+                if !solution.is_finite() {
+                    return None;
+                }
+                *value = solution;
+            }
+        }
+        Some(())
     }
 
     #[cfg(test)]
@@ -406,10 +431,21 @@ mod gaussian_elimination {
                 [vec![1.0e-20, 2.0, 6.0], vec![1.0, 1.0, 5.0]],
                 [vec![1.0e-20, 0.0, 2.0e-20], vec![0.0, 1.0e-20, 3.0e-20]],
             ] {
-                let solution = gaussian_elimination(&mut matrix).unwrap();
-                assert!((solution[0] - 2.0_f64).abs() < 1e-12);
-                assert!((solution[1] - 3.0_f64).abs() < 1e-12);
+                solve_augmented(&mut matrix).unwrap();
+                assert!((matrix[0][2] - 2.0_f64).abs() < 1e-12);
+                assert!((matrix[1][2] - 3.0_f64).abs() < 1e-12);
             }
+        }
+
+        #[test]
+        fn shared_pivots_solve_independent_coordinates() {
+            let mut matrix = [
+                vec![0.0, 2.0, 6.0, -4.0, 8.0],
+                vec![1.0, 1.0, 5.0, -1.0, 3.0],
+            ];
+            solve_augmented(&mut matrix).unwrap();
+            assert_eq!(matrix[0][2..], [2.0, 1.0, -1.0]);
+            assert_eq!(matrix[1][2..], [3.0, -2.0, 4.0]);
         }
 
         #[test]
@@ -421,9 +457,10 @@ mod gaussian_elimination {
                 vec![vec![1.0, 2.0, 3.0], vec![2.0, 4.0, 6.0]],
                 vec![vec![f64::NAN, 1.0]],
                 vec![vec![1.0, f64::INFINITY]],
+                vec![vec![1.0, 2.0, f64::NAN]],
                 vec![vec![1.0e-300, 1.0e300]],
             ] {
-                assert!(gaussian_elimination(&mut matrix).is_none());
+                assert!(solve_augmented(&mut matrix).is_none());
             }
         }
     }
