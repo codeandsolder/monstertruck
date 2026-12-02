@@ -777,19 +777,41 @@ where P: ControlPoint<f64> + Debug + Clone
         }
         let horizontal = normalized_cubic_centers(horizontal_knots, control_grid.len())?;
         let vertical = normalized_cubic_centers(vertical_knots, columns)?;
+        Self::from_rectangular_grid(
+            control_grid.iter().flatten().copied(),
+            &horizontal,
+            &vertical,
+        )
+    }
+
+    /// Construct a rectangular T-mesh from points in horizontal-major order.
+    pub(in crate::t_spline) fn from_rectangular_grid(
+        points: impl IntoIterator<Item = P>,
+        horizontal: &[f64],
+        vertical: &[f64],
+    ) -> Result<Self> {
         let count = horizontal
             .len()
             .checked_mul(vertical.len())
+            .filter(|&count| count > 0)
             .ok_or(Error::TmeshMalformedMesh)?;
-        let mut control_points = Vec::with_capacity(count);
-        for (row, &u) in control_grid.iter().zip(&horizontal) {
-            for (&point, &v) in row.iter().zip(&vertical) {
+        let mut control_points = Vec::new();
+        control_points
+            .try_reserve_exact(count)
+            .map_err(|_| Error::TmeshMalformedMesh)?;
+        let mut points = points.into_iter();
+        for &u in horizontal {
+            for &v in vertical {
+                let point = points.next().ok_or(Error::TmeshMalformedMesh)?;
                 let mut control = TmeshControlPoint::new(point, 0.0);
                 control.knot_coordinates = (u, v);
                 control_points.push(Arc::new(RwLock::new(control)));
             }
         }
-        connect_grid(&control_points, &horizontal, &vertical);
+        if points.next().is_some() {
+            return Err(Error::TmeshMalformedMesh);
+        }
+        connect_grid(&control_points, horizontal, vertical);
         initialize_boundary_weights(&control_points);
         Ok(Self {
             control_points,

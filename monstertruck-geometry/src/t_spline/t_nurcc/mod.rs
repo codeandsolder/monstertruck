@@ -77,12 +77,14 @@ impl<P: ControlPoint<f64>> Tnurcc<P> {
 
     /// Refine and unfold a parametric patch from the first face.
     ///
-    /// The chart covers the first edge-connected component. Closed meshes
-    /// can require cuts: conflicting chart connections are treated as seams.
+    /// The patch grows from the first face along complete rectangular strips
+    /// with compatible knot intervals. Incompatible frontiers terminate the
+    /// patch. Seam vertices may be copied, but source faces never overlap in
+    /// the chart. A single rectangular chart need not cover a closed surface.
     ///
     /// # Errors
     /// Returns an error if refinement fails, or the component cannot be
-    /// unfolded into a finite quadrilateral chart.
+    /// started as a finite rectangular chart.
     pub fn to_tmesh(&self, subdivision_levels: usize) -> Result<Tmesh<P>> {
         if subdivision_levels == 0 {
             return chart::extract(&self.points, &self.topology);
