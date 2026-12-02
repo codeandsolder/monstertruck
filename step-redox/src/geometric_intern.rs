@@ -1,12 +1,11 @@
 use crate::math3::{dot, mul, norm, sub};
-use crate::numeric::rounded_f64_to_i64;
+use crate::numeric::{quantize_vec3, rounded_f64_to_i64};
 use crate::step_entities::{
     cartesian_point, direction_components as direction, nth_entity_ref as nth_ref, number,
     vertex_point,
 };
 use crate::step_graph::{
     ReferenceGraph, build_index, entity_id, entity_ref_value, rewrite_entity_refs, simple_record,
-    visit_entity_refs,
 };
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::{HashMap, HashSet};
@@ -79,7 +78,12 @@ pub fn intern_geometric_supports(entities: &mut Vec<EntityInstance>) -> Geometri
         let Some(record) = simple_record(entity) else {
             continue;
         };
-        if !has_only_topological_support_parents(id, &record.name, entities, &index, inbound) {
+        let (parent, slot) = match record.name.as_str() {
+            "PLANE" | "CYLINDRICAL_SURFACE" => ("ADVANCED_FACE", 2),
+            "LINE" => ("EDGE_CURVE", 3),
+            _ => continue,
+        };
+        if !references.references_only_in_slot(id, entities, &index, &[parent], slot) {
             continue;
         }
 
@@ -124,48 +128,6 @@ pub fn intern_geometric_supports(entities: &mut Vec<EntityInstance>) -> Geometri
     stats
 }
 
-/// A parent type alone is insufficient: the reference must occur in the
-/// actual geometry slot, and nowhere else in that record.
-fn has_only_topological_support_parents(
-    id: u64,
-    support_name: &str,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-    inbound: &HashMap<u64, Vec<u64>>,
-) -> bool {
-    let (parent_name, geometry_slot) = match support_name {
-        "PLANE" | "CYLINDRICAL_SURFACE" => ("ADVANCED_FACE", 2),
-        "LINE" => ("EDGE_CURVE", 3),
-        _ => return false,
-    };
-    inbound.get(&id).is_some_and(|parents| {
-        !parents.is_empty()
-            && parents.iter().all(|parent| {
-                let Some(entity) = index
-                    .get(parent)
-                    .and_then(|&position| entities.get(position))
-                else {
-                    return false;
-                };
-                let Some(record) = simple_record(entity) else {
-                    return false;
-                };
-                if record.name != parent_name
-                    || nth_ref(&record.parameter, geometry_slot) != Some(id)
-                {
-                    return false;
-                }
-                let mut occurrences = 0;
-                visit_entity_refs(entity, &mut |child| {
-                    if child == id {
-                        occurrences += 1;
-                    }
-                });
-                occurrences == 1
-            })
-    })
-}
-
 fn support_key(
     id: u64,
     entities: &[EntityInstance],
@@ -179,7 +141,7 @@ fn support_key(
             let n = unit(z)?;
             let d = dot(n, origin);
             Some(SupportKey::Plane {
-                normal: quantized_vector(n, DIR_TOL)?,
+                normal: quantize_vec3(n, DIR_TOL)?,
                 offset: rounded_f64_to_i64(d / POS_TOL_MM)?,
             })
         }
@@ -188,8 +150,8 @@ fn support_key(
             // Closest point on the infinite line to the global origin.
             let c = sub(p, mul(d, dot(d, p)));
             Some(SupportKey::Line {
-                direction: quantized_vector(d, DIR_TOL)?,
-                closest: quantized_vector(c, POS_TOL_MM)?,
+                direction: quantize_vec3(d, DIR_TOL)?,
+                closest: quantize_vec3(c, POS_TOL_MM)?,
             })
         }
         "CYLINDRICAL_SURFACE" => {
@@ -199,8 +161,8 @@ fn support_key(
             let d = unit(z)?;
             let c = sub(origin, mul(d, dot(d, origin)));
             Some(SupportKey::Cylinder {
-                direction: quantized_vector(d, DIR_TOL)?,
-                closest: quantized_vector(c, POS_TOL_MM)?,
+                direction: quantize_vec3(d, DIR_TOL)?,
+                closest: quantize_vec3(c, POS_TOL_MM)?,
                 radius: rounded_f64_to_i64(radius / SCALAR_TOL_MM)?,
             })
         }
@@ -325,14 +287,6 @@ fn nth_number(parameter: &Parameter, idx: usize) -> Option<f64> {
         return None;
     };
     number(params.get(idx)?)
-}
-
-fn quantized_vector(vector: [f64; 3], tolerance: f64) -> Option<[i64; 3]> {
-    Some([
-        rounded_f64_to_i64(vector[0] / tolerance)?,
-        rounded_f64_to_i64(vector[1] / tolerance)?,
-        rounded_f64_to_i64(vector[2] / tolerance)?,
-    ])
 }
 
 fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
@@ -485,7 +439,7 @@ mod tests {
     #[test]
     fn support_keys_reject_nonfinite_and_out_of_range_coordinates() {
         for value in [f64::NAN, f64::INFINITY, 1.0e30, -1.0e30] {
-            assert!(quantized_vector([0.0, value, 0.0], POS_TOL_MM).is_none());
+            assert!(quantize_vec3([0.0, value, 0.0], POS_TOL_MM).is_none());
         }
         let mut entities = two_collinear_lines(0.5, 0.01);
         entities.extend([point(19, [0.0, 1.0e30, 0.0]), line(20, 19, 5)]);

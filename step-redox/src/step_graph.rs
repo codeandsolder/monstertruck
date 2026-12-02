@@ -135,6 +135,45 @@ impl ReferenceGraph {
 
     pub(super) const fn inbound(&self) -> &HashMap<u64, Vec<u64>> { &self.inbound }
 
+    /// Every reference to this entity must occur exactly once, in the
+    /// designated parameter of an allowed simple parent record.
+    pub(super) fn references_only_in_slot(
+        &self,
+        id: u64,
+        entities: &[EntityInstance],
+        index: &HashMap<u64, usize>,
+        parent_names: &[&str],
+        slot: usize,
+    ) -> bool {
+        self.inbound.get(&id).is_some_and(|parents| {
+            !parents.is_empty()
+                && parents.iter().all(|parent| {
+                    let Some(entity) = index
+                        .get(parent)
+                        .and_then(|&position| entities.get(position))
+                    else {
+                        return false;
+                    };
+                    let Some(record) = simple_record(entity) else {
+                        return false;
+                    };
+                    let Parameter::List(params) = &record.parameter else {
+                        return false;
+                    };
+                    if !parent_names.contains(&record.name.as_str())
+                        || params.get(slot).and_then(entity_ref_value) != Some(id)
+                    {
+                        return false;
+                    }
+                    self.refs(*parent)
+                        .iter()
+                        .filter(|&&child| child == id)
+                        .count()
+                        == 1
+                })
+        })
+    }
+
     pub(super) fn descendant_closure(
         &self,
         present: &HashMap<u64, usize>,
