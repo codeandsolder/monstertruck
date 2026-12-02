@@ -207,3 +207,32 @@ cluster counts. The existing sampled deviation mode independently compares
 the rendered cuts with the authored geometry. Vessel use is experimental;
 this is not KSP's live scenery eligibility, perspective visibility,
 streaming or GPU cluster rendering implementation.
+
+### Live camera LOD
+
+Live camera is the default comparison mode. Scroll the viewport or use
+the zoom buttons and Fit to change both catalogues at the applied pixel
+error budget. The projected extent follows Yarugc's normalized-frame
+orthographic camera and actual framebuffer dimensions, including the
+single/three-pane layout and display scaling. The common extent bounds
+both screen axes in every visible pane. The original source stays fixed.
+Only panels whose exact per-instance tier identities change require a
+new worker geometry cut and GPU upload; otherwise the existing buffers
+and sampled physical deviations are retained and projected errors updated.
+At most one worker request is in flight, with the newest camera projection
+checked on completion. The error/cost chart refreshes after zoom input settles.
+Editing generation controls never rebakes during zoom; Apply commits them.
+Fixed projected extent and explicit ordinal modes remain available for
+controlled comparisons. Sampled surface deviation is optional and adds
+work to changed cuts. Live mode is orthographic inspection, not a
+perspective cluster-streaming simulation.
+
+LOD reports use `monstertruck-lod-report-v2`: tier catalogues belong to
+`summary.mesh_catalogue`, indexed by each instance's `mesh` identifier.
+Instances carry placement metadata rather than copies of tier arrays. The
+imported asset format remains `monstertruck-lod-asset-v1`; unknown input fields
+are rejected. Geometry and deviation calculations subtract a shared placement
+origin before transforming into the comparison frame, preserving local detail
+under large common translations. Camera-only updates do not clone or serialize
+generation policies, rebake geometry, or allocate replacement selection records
+when the exact cut remains unchanged.

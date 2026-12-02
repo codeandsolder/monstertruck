@@ -117,7 +117,7 @@ impl ClusterMesh {
         ensure!(
             built.attribute_stride == 13
                 && built.positions.len() == built.vertex_source.len()
-                && built.attributes.len() == built.positions.len() * 13,
+                && built.positions.len().checked_mul(13) == Some(built.attributes.len()),
             "invalid cluster vertex streams"
         );
         let costs = CutCatalogue::from_dag(&built.groups, &built.clusters)
@@ -211,8 +211,11 @@ impl ClusterMesh {
             .get(cluster as usize)
             .context("unknown cluster")?;
         let first = cluster.first_index as usize;
+        let end = first
+            .checked_add(cluster.index_count as usize)
+            .context("cluster index span overflow")?;
         self.indices
-            .get(first..first + cluster.index_count as usize)
+            .get(first..end)
             .context("invalid cluster indices")
     }
 }
