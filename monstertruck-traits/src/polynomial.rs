@@ -4,9 +4,8 @@
 )]
 
 use crate::{
-    BoundedCurve, BoundedSurface, CurveParameter, ParameterDivision1D, ParameterDivision2D,
-    ParameterRange, ParametricCurve, ParametricSurface, ParametricSurface3D,
-    SearchNearestParameter, SearchParameter, SearchParameterHint1D, SurfaceParameterRange, algo,
+    BoundedCurve, BoundedSurface, ParameterDivision1D, ParameterDivision2D, ParameterRange,
+    ParametricCurve, ParametricSurface, ParametricSurface3D, SurfaceParameterRange, algo,
 };
 use monstertruck_core::{
     cgmath64::{
@@ -69,45 +68,8 @@ where P: EuclideanSpace<Scalar = f64> + MetricSpace<Metric = f64> + HashGen<f64>
     }
 }
 
-impl<P> SearchNearestParameter<CurveParameter> for PolynomialCurve<P>
-where
-    P: EuclideanSpace<Scalar = f64> + MetricSpace<Metric = f64> + Tolerance,
-    <P as EuclideanSpace>::Diff: InnerSpace<Scalar = f64> + Tolerance,
-{
-    type Point = P;
-    fn search_nearest_parameter<H: Into<SearchParameterHint1D>>(
-        &self,
-        point: P,
-        hint: H,
-        trials: usize,
-    ) -> Option<f64> {
-        let hint = hint.into().resolve(
-            || self.range_tuple(),
-            |range| algo::curve::presearch(self, point, range, PRESEARCH_DIVISION),
-        );
-        algo::curve::search_nearest_parameter(self, point, hint, trials)
-    }
-}
-
-impl<P> SearchParameter<CurveParameter> for PolynomialCurve<P>
-where
-    P: EuclideanSpace<Scalar = f64> + MetricSpace<Metric = f64> + Tolerance,
-    <P as EuclideanSpace>::Diff: InnerSpace<Scalar = f64> + Tolerance,
-{
-    type Point = P;
-    fn search_parameter<H: Into<SearchParameterHint1D>>(
-        &self,
-        point: P,
-        hint: H,
-        trials: usize,
-    ) -> Option<f64> {
-        let hint = hint.into().resolve(
-            || self.range_tuple(),
-            |range| algo::curve::presearch(self, point, range, PRESEARCH_DIVISION),
-        );
-        algo::curve::search_parameter(self, point, hint, trials)
-    }
-}
+crate::impl_bounded_parameter_search!(curve, both, [P], PolynomialCurve<P>, P, PRESEARCH_DIVISION, [P: EuclideanSpace<Scalar = f64> + MetricSpace<Metric = f64> + Tolerance,
+    <P as EuclideanSpace>::Diff: InnerSpace<Scalar = f64> + Tolerance,]);
 
 impl<P> std::ops::Add for &PolynomialCurve<P>
 where

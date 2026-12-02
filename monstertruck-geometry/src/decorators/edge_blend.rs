@@ -7,8 +7,7 @@ use super::{
     Bound, BoundedCurve, BoundedSurface, CurveDerivatives, CurveScalarFunction, EdgeBlendSurface,
     EuclideanSpace, PRESEARCH_DIVISION, ParameterCurve, ParameterDivision2D, ParameterRange,
     ParametricCurve, ParametricCurve2D, ParametricSurface, ParametricSurface3D, Point3,
-    SearchNearestParameter, SearchParameter, SearchParameterHint2D, SurfaceDerivatives,
-    SurfaceParameter, SurfaceParameterRange, Vector2, Vector3, algo, range_common_part,
+    SurfaceDerivatives, SurfaceParameterRange, Vector2, Vector3, algo, range_common_part,
 };
 
 impl<C0, S0, C1, S1, F0, F1> EdgeBlendSurface<C0, S0, F0, C1, S1, F1> {
@@ -249,52 +248,9 @@ where
     }
 }
 
-impl<C0, S0, F0, C1, S1, F1> SearchNearestParameter<SurfaceParameter>
-    for EdgeBlendSurface<C0, S0, F0, C1, S1, F1>
-where
-    C0: BoundedCurve + ParametricCurve2D,
+monstertruck_traits::impl_bounded_parameter_search!(surface, both, [C0, S0, F0, C1, S1, F1], EdgeBlendSurface<C0, S0, F0, C1, S1, F1>, Point3, PRESEARCH_DIVISION, [C0: BoundedCurve + ParametricCurve2D,
     S0: ParametricSurface3D,
     F0: CurveScalarFunction,
     C1: BoundedCurve + ParametricCurve2D,
     S1: ParametricSurface3D,
-    F1: CurveScalarFunction,
-{
-    type Point = Point3;
-    fn search_nearest_parameter<H: Into<SearchParameterHint2D>>(
-        &self,
-        point: Self::Point,
-        hint: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        let hint = hint.into().resolve(
-            || self.range_tuple(),
-            |range| algo::surface::presearch(self, point, range, PRESEARCH_DIVISION),
-        );
-        algo::surface::search_nearest_parameter(self, point, hint, trials)
-    }
-}
-
-impl<C0, S0, F0, C1, S1, F1> SearchParameter<SurfaceParameter>
-    for EdgeBlendSurface<C0, S0, F0, C1, S1, F1>
-where
-    C0: BoundedCurve + ParametricCurve2D,
-    S0: ParametricSurface3D,
-    F0: CurveScalarFunction,
-    C1: BoundedCurve + ParametricCurve2D,
-    S1: ParametricSurface3D,
-    F1: CurveScalarFunction,
-{
-    type Point = Point3;
-    fn search_parameter<H: Into<SearchParameterHint2D>>(
-        &self,
-        point: Self::Point,
-        hint: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        let hint = hint.into().resolve(
-            || self.range_tuple(),
-            |range| algo::surface::presearch(self, point, range, PRESEARCH_DIVISION),
-        );
-        algo::surface::search_parameter(self, point, hint, trials)
-    }
-}
+    F1: CurveScalarFunction,]);

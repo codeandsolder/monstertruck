@@ -7,7 +7,6 @@ use super::{
     Bound, BoundedCurve, BoundedSurface, EuclideanSpace, ExtrusionSurface, InnerSpace, Invertible,
     Line, Matrix4, MetricSpace, PRESEARCH_DIVISION, ParameterDivision1D, ParameterDivision2D,
     ParameterRange, ParametricCurve3D, ParametricSurface, ParametricSurface3D, Plane, Point3,
-    SearchNearestParameter, SearchParameter, SearchParameterHint2D, SurfaceParameter,
     SurfaceParameterRange, ToSameGeometry, Tolerance, Transform, Transformed, Vector3, VectorSpace,
     Zero, algo,
 };
@@ -151,46 +150,11 @@ impl<C: ParameterDivision1D, V> ParameterDivision2D for ExtrusionSurface<C, V> {
     }
 }
 
-impl<P, C> SearchParameter<SurfaceParameter> for ExtrusionSurface<C, P::Diff>
-where
-    P: EuclideanSpace<Scalar = f64> + MetricSpace<Metric = f64> + Tolerance,
+monstertruck_traits::impl_bounded_parameter_search!(surface, exact, [P, C], ExtrusionSurface<C, P::Diff>, P, PRESEARCH_DIVISION, [P: EuclideanSpace<Scalar = f64> + MetricSpace<Metric = f64> + Tolerance,
     P::Diff: SearchParameterVector<Point = P>,
-    C: ParametricCurveTrait<Point = P, Vector = P::Diff> + BoundedCurve,
-{
-    type Point = P;
-    #[inline]
-    fn search_parameter<H: Into<SearchParameterHint2D>>(
-        &self,
-        point: P,
-        hint: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        let hint = hint.into().resolve(
-            || self.range_tuple(),
-            |range| algo::surface::presearch(self, point, range, PRESEARCH_DIVISION),
-        );
-        algo::surface::search_parameter(self, point, hint, trials)
-    }
-}
+    C: ParametricCurveTrait<Point = P, Vector = P::Diff> + BoundedCurve,]);
 
-impl<C: ParametricCurve3D + BoundedCurve> SearchNearestParameter<SurfaceParameter>
-    for ExtrusionSurface<C, Vector3>
-{
-    type Point = Point3;
-    #[inline]
-    fn search_nearest_parameter<H: Into<SearchParameterHint2D>>(
-        &self,
-        point: Point3,
-        hint: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        let hint = hint.into().resolve(
-            || self.range_tuple(),
-            |range| algo::surface::presearch(self, point, range, PRESEARCH_DIVISION),
-        );
-        algo::surface::search_nearest_parameter(self, point, hint, trials)
-    }
-}
+monstertruck_traits::impl_bounded_parameter_search!(surface, nearest, [C: ParametricCurve3D + BoundedCurve], ExtrusionSurface<C, Vector3>, Point3, PRESEARCH_DIVISION, []);
 
 impl<C: Invertible> Invertible for ExtrusionSurface<C, Vector3> {
     #[inline]

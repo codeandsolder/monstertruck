@@ -7,7 +7,6 @@ use super::{
     Bound, BoundedCurve, BoundedSurface, BsplineCurve, BsplineSurface, EuclideanSpace,
     HomotopySurface, KnotVector, MetricSpace, PRESEARCH_DIVISION, ParameterDivision1D,
     ParameterDivision2D, ParameterRange, ParametricCurve3D, ParametricSurface, ParametricSurface3D,
-    SearchNearestParameter, SearchParameter, SearchParameterHint2D, SurfaceParameter,
     SurfaceParameterRange, Tolerance, VectorSpace, Zero, algo, control_point, range_common_part,
 };
 use algo::surface::{SearchNearestParameterVector, SearchParameterVector};
@@ -133,50 +132,15 @@ where
     }
 }
 
-impl<C0, C1> SearchNearestParameter<SurfaceParameter> for HomotopySurface<C0, C1>
-where
-    C0: BoundedCurve,
+monstertruck_traits::impl_bounded_parameter_search!(surface, nearest, [C0, C1], HomotopySurface<C0, C1>, C0::Point, PRESEARCH_DIVISION, [C0: BoundedCurve,
     C1: BoundedCurve<Point = C0::Point, Vector = C0::Vector>,
     C0::Point: EuclideanSpace<Scalar = f64, Diff = C0::Vector> + MetricSpace<Metric = f64>,
-    C0::Vector: SearchNearestParameterVector<Point = C0::Point>,
-{
-    type Point = C0::Point;
-    fn search_nearest_parameter<H: Into<SearchParameterHint2D>>(
-        &self,
-        point: Self::Point,
-        hint: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        let hint = hint.into().resolve(
-            || self.range_tuple(),
-            |range| algo::surface::presearch(self, point, range, PRESEARCH_DIVISION),
-        );
-        algo::surface::search_nearest_parameter(self, point, hint, trials)
-    }
-}
+    C0::Vector: SearchNearestParameterVector<Point = C0::Point>,]);
 
-impl<C0, C1> SearchParameter<SurfaceParameter> for HomotopySurface<C0, C1>
-where
-    C0: BoundedCurve,
+monstertruck_traits::impl_bounded_parameter_search!(surface, exact, [C0, C1], HomotopySurface<C0, C1>, C0::Point, PRESEARCH_DIVISION, [C0: BoundedCurve,
     C1: BoundedCurve<Point = C0::Point, Vector = C0::Vector>,
-    C0::Point:
-        EuclideanSpace<Scalar = f64, Diff = C0::Vector> + MetricSpace<Metric = f64> + Tolerance,
-    C0::Vector: SearchParameterVector<Point = C0::Point>,
-{
-    type Point = C0::Point;
-    fn search_parameter<H: Into<SearchParameterHint2D>>(
-        &self,
-        point: Self::Point,
-        hint: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        let hint = hint.into().resolve(
-            || self.range_tuple(),
-            |range| algo::surface::presearch(self, point, range, PRESEARCH_DIVISION),
-        );
-        algo::surface::search_parameter(self, point, hint, trials)
-    }
-}
+    C0::Point: EuclideanSpace<Scalar = f64, Diff = C0::Vector> + MetricSpace<Metric = f64> + Tolerance,
+    C0::Vector: SearchParameterVector<Point = C0::Point>,]);
 
 impl<P> From<HomotopySurface<BsplineCurve<P>, BsplineCurve<P>>> for BsplineSurface<P>
 where P: ControlPoint<f64> + Tolerance
