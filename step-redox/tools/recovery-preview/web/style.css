@@ -29,3 +29,7 @@
 .file-drop-overlay span{font-size:14px;color:var(--ink);margin-top:8px}
 .file-drop-error{position:fixed;left:12px;right:12px;bottom:40px;z-index:101;max-width:640px;margin:auto;display:flex;align-items:center;gap:12px;padding:12px;background:#302428;border:1px solid #a36558;border-radius:8px;box-shadow:0 6px 24px #0007;color:#ffd2c9;font-size:12px}
 .file-drop-error span{flex:1;min-width:0;overflow-wrap:anywhere}
+
+/* Native retained settings are drawn into the same WebGPU canvas. During
+   modal interaction lift it above the document, including the welcome layer. */
+.viewport.graphics-settings-open #canvas{position:fixed;inset:0;width:100vw;height:100dvh;z-index:1000;cursor:default;background:var(--bg)}
