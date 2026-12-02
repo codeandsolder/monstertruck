@@ -1,8 +1,10 @@
 use crate::math3::{canonical_direction, canonical_unit_direction, dot, normalize as normalize3};
+use crate::numeric::{quantize_vec3, rounded_f64_to_i64};
 use crate::step_entities::{
     cartesian_point, direction_components, edge_vertices, entity_ref, entity_ref_list,
-    enumeration_bool as logical_bool, number as numeric_value, oriented_edge_element,
-    oriented_edge_orientation, push_simple, styled_items_by_target as styles_by_target,
+    enumeration_bool as logical_bool, named_entity_parameters, number as numeric_value,
+    oriented_edge_element, oriented_edge_orientation, push_simple,
+    styled_items_by_target as styles_by_target, vertex_point,
 };
 use crate::step_graph::{
     ReferenceGraph, build_index, entity_id, entity_ref_value, simple_record, simple_record_mut,
@@ -83,12 +85,20 @@ struct UnionFind {
 
 impl UnionFind {
     fn find(&mut self, id: u64) -> u64 {
-        let p = *self.parent.entry(id).or_insert(id);
-        if p == id {
-            return id;
+        // Follow parents iteratively: descending union order can produce a
+        // long chain before its first lookup. Compress that chain in place.
+        let mut root = id;
+        while let Some(&parent) = self.parent.get(&root) {
+            if parent == root {
+                break;
+            }
+            root = parent;
         }
-        let root = self.find(p);
-        self.parent.insert(id, root);
+        let mut current = id;
+        while current != root {
+            let parent = self.parent.insert(current, root).unwrap_or(root);
+            current = parent;
+        }
         root
     }
 
@@ -342,24 +352,19 @@ fn build_component_plan(
     })
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "transactional topology application keeps edge rewriting, representational rewrites and reachability GC in one auditable sequence"
-)]
-fn apply_partition_recovery(
-    entities: &mut Vec<EntityInstance>,
+/// Compute seam unions without mutating the source topology.
+fn interface_unions(
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
     plans: &[ComponentPlan],
-) -> Option<PartitionRecoveryStats> {
-    let index = build_index(entities);
-    let refs_before = ReferenceGraph::new(entities);
-
+) -> Option<(UnionFind, UnionFind)> {
     // Union only topology proven equivalent by matched interface faces.
     let mut vertex_uf = UnionFind::default();
     let mut edge_uf = UnionFind::default();
     for plan in plans {
         for interface in &plan.interfaces {
-            let a_edges = keyed_face_edges(interface.a_face, entities, &index)?;
-            let b_edges = keyed_face_edges(interface.b_face, entities, &index)?;
+            let a_edges = keyed_face_edges(interface.a_face, entities, index)?;
+            let b_edges = keyed_face_edges(interface.b_face, entities, index)?;
             if a_edges.len() != b_edges.len() {
                 return None;
             }
@@ -368,39 +373,145 @@ fn apply_partition_recovery(
                 let &(_, b_edge) = b_edges.get(key)?;
                 edge_uf.union(a_edge, b_edge);
 
-                let [av0, av1] = edge_vertices(a_edge, entities, &index)?;
-                let [bv0, bv1] = edge_vertices(b_edge, entities, &index)?;
-                let mut a_by_point = BTreeMap::new();
-                let mut b_by_point = BTreeMap::new();
-                for v in [av0, av1] {
-                    a_by_point.insert(point_key(vertex_point(v, entities, &index)?)?, v);
-                }
-                for v in [bv0, bv1] {
-                    b_by_point.insert(point_key(vertex_point(v, entities, &index)?)?, v);
-                }
-                if a_by_point.keys().collect::<Vec<_>>() != b_by_point.keys().collect::<Vec<_>>() {
+                let left = keyed_edge_vertices(a_edge, entities, index)?;
+                let right = keyed_edge_vertices(b_edge, entities, index)?;
+                let correspondence = left.correspondence(right)?;
+                // Identical endpoint and circle keys do not distinguish
+                // complementary arcs. The signed travel directions must also
+                // agree after accounting for the matched endpoint ordering.
+                if matches!(key, EdgeKey::Circle { .. }) {
+                    let same = circle_direction_agreement(a_edge, b_edge, entities, index)?;
+                    if correspondence != EndpointMatch::Closed
+                        && same != (correspondence == EndpointMatch::Direct)
+                    {
+                        return None;
+                    }
+                } else if correspondence == EndpointMatch::Closed {
                     return None;
                 }
-                for (key, av) in a_by_point {
-                    vertex_uf.union(av, *b_by_point.get(&key)?);
+                let right_ids = if correspondence == EndpointMatch::Reversed {
+                    [right.ids[1], right.ids[0]]
+                } else {
+                    right.ids
+                };
+                for (source, target) in left.ids.into_iter().zip(right_ids) {
+                    vertex_uf.union(source, target);
                 }
             }
         }
     }
 
+    Some((vertex_uf, edge_uf))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EndpointMatch {
+    Direct,
+    Reversed,
+    Closed,
+}
+
+#[derive(Clone, Copy)]
+struct KeyedEndpoints {
+    ids: [u64; 2],
+    keys: [[i64; 3]; 2],
+}
+
+impl KeyedEndpoints {
+    fn correspondence(self, other: Self) -> Option<EndpointMatch> {
+        match (self.ids[0] == self.ids[1], other.ids[0] == other.ids[1]) {
+            (true, true) if self.keys == other.keys => Some(EndpointMatch::Closed),
+            (false, false) if self.keys == other.keys => Some(EndpointMatch::Direct),
+            (false, false) if self.keys == [other.keys[1], other.keys[0]] => {
+                Some(EndpointMatch::Reversed)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Closed edges may reference the same vertex twice, but distinct vertices
+/// in one quantization cell cannot be welded unambiguously.
+fn keyed_edge_vertices(
+    edge: u64,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+) -> Option<KeyedEndpoints> {
+    let ids = edge_vertices(edge, entities, index)?;
+    let keys = [
+        point_key(vertex_point(ids[0], entities, index)?)?,
+        point_key(vertex_point(ids[1], entities, index)?)?,
+    ];
+    if keys[0] == keys[1] && ids[0] != ids[1] {
+        return None;
+    }
+    Some(KeyedEndpoints { ids, keys })
+}
+
+/// A circle's parameter grows around its placement axis. `EDGE_CURVE`'s
+/// `same_sense` flag specifies whether the topological traversal agrees.
+fn circle_travel_axis(
+    edge: u64,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+) -> Option<[f64; 3]> {
+    let params = named_entity_parameters(edge, "EDGE_CURVE", entities, index)?;
+    let geometry = entity_ref_value(params.get(3)?)?;
+    let same_sense = logical_bool(params.get(4)?)?;
+    let circle = named_entity_parameters(geometry, "CIRCLE", entities, index)?;
+    let radius = numeric_value(circle.get(2)?)?;
+    if !radius.is_finite() || radius <= 0.0 {
+        return None;
+    }
+    let placement = entity_ref_value(circle.get(1)?)?;
+    let (_, axis) = axis_location_and_axis(placement, entities, index)?;
+    let normal = normalize(axis)?;
+    Some(if same_sense {
+        normal
+    } else {
+        normal.map(|value| -value)
+    })
+}
+
+fn circle_direction_agreement(
+    source: u64,
+    target: u64,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+) -> Option<bool> {
+    let alignment = dot(
+        circle_travel_axis(source, entities, index)?,
+        circle_travel_axis(target, entities, index)?,
+    );
+    if alignment >= -OPPOSITE_DOT {
+        Some(true)
+    } else if alignment <= OPPOSITE_DOT {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn oriented_edge_updates(
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+    plans: &[ComponentPlan],
+    vertex_uf: &mut UnionFind,
+    edge_uf: &mut UnionFind,
+) -> Option<HashMap<u64, (u64, bool)>> {
     // Only live exterior loops need seam edge substitution. Rewriting the
     // soon-to-be-deleted interface loops would orphan their duplicate edges
     // before reachability GC and needlessly preserve dead support geometry.
     let mut retained_oes = HashSet::new();
     for plan in plans {
         for &face in &plan.retained_faces {
-            retained_oes.extend(face_oriented_edges(face, entities, &index)?);
+            retained_oes.extend(face_oriented_edges(face, entities, index)?);
         }
     }
 
     // Work out ORIENTED_EDGE replacements against the old edge endpoints.
     let mut oe_updates = HashMap::<u64, (u64, bool)>::new();
-    for entity in entities.iter() {
+    for entity in entities {
         let id = entity_id(entity);
         if !retained_oes.contains(&id) {
             continue;
@@ -417,14 +528,22 @@ fn apply_partition_recovery(
             continue;
         }
 
-        let [v0, v1] = edge_vertices(edge, entities, &index)?;
+        let [v0, v1] = edge_vertices(edge, entities, index)?;
         let forward = oriented_edge_orientation(record)?;
         let (start, end) = if forward { (v0, v1) } else { (v1, v0) };
         let want = (vertex_uf.mapped(start), vertex_uf.mapped(end));
 
-        let [c0, c1] = edge_vertices(canonical, entities, &index)?;
+        let [c0, c1] = edge_vertices(canonical, entities, index)?;
         let got = (vertex_uf.mapped(c0), vertex_uf.mapped(c1));
-        let orientation = if want == got {
+        let orientation = if want == got && want.0 == want.1 {
+            // Endpoints cannot distinguish the two traversal directions on a
+            // closed edge. A transitive union must not turn an open edge
+            // into a closed one, and only proven circular supports qualify.
+            if v0 != v1 || c0 != c1 {
+                return None;
+            }
+            forward == circle_direction_agreement(edge, canonical, entities, index)?
+        } else if want == got {
             true
         } else if want == (got.1, got.0) {
             false
@@ -434,13 +553,21 @@ fn apply_partition_recovery(
         oe_updates.insert(id, (canonical, orientation));
     }
 
+    Some(oe_updates)
+}
+
+fn rewrite_partition_edges(
+    entities: &mut [EntityInstance],
+    vertex_uf: &mut UnionFind,
+    oe_updates: &HashMap<u64, (u64, bool)>,
+) -> Option<()> {
     for entity in entities.iter_mut() {
         let id = entity_id(entity);
         let Some(record) = simple_record_mut(entity) else {
             continue;
         };
         match record.name.as_str() {
-            "EDGE_CURVE" => rewrite_edge_vertices(record, &mut vertex_uf)?,
+            "EDGE_CURVE" => rewrite_edge_vertices(record, vertex_uf)?,
             "ORIENTED_EDGE" => {
                 if let Some(&(edge, orientation)) = oe_updates.get(&id) {
                     rewrite_oriented_edge(record, edge, orientation)?;
@@ -450,136 +577,148 @@ fn apply_partition_recovery(
         }
     }
 
-    let mut next_id = entities.iter().map(entity_id).max().unwrap_or(0) + 1;
-    let mut old_style_to_new = HashMap::new();
-    let mut old_solids = HashSet::new();
-    let mut old_styles = HashSet::new();
-    let mut rep_replacements: HashMap<u64, HashMap<u64, u64>> = HashMap::new();
-    let mut stats = PartitionRecoveryStats::default();
+    Some(())
+}
 
-    for plan in plans {
-        let shell = push_simple(
-            entities,
-            &mut next_id,
-            "CLOSED_SHELL",
-            vec![
-                Parameter::String("step-redox welded partition".to_string()),
-                Parameter::List(
-                    plan.retained_faces
-                        .iter()
-                        .copied()
-                        .map(entity_ref)
-                        .collect(),
-                ),
-            ],
-        );
-        let solid = push_simple(
-            entities,
-            &mut next_id,
-            "MANIFOLD_SOLID_BREP",
-            vec![
-                Parameter::String("step-redox welded partition".to_string()),
-                entity_ref(shell),
-            ],
-        );
-        let style = push_simple(
-            entities,
-            &mut next_id,
-            "STYLED_ITEM",
-            vec![
-                Parameter::String(String::new()),
-                Parameter::List(
-                    plan.style_assignment
-                        .iter()
-                        .copied()
-                        .map(entity_ref)
-                        .collect(),
-                ),
-                entity_ref(solid),
-            ],
-        );
+#[derive(Default)]
+struct PartitionEmission {
+    old_style_to_new: HashMap<u64, u64>,
+    old_solids: HashSet<u64>,
+    old_styles: HashSet<u64>,
+    rep_replacements: HashMap<u64, HashMap<u64, u64>>,
+    stats: PartitionRecoveryStats,
+}
 
-        let map = rep_replacements.entry(plan.rep).or_default();
-        for old in &plan.solids {
-            map.insert(*old, solid);
-            old_solids.insert(*old);
-        }
-        for old_style in &plan.old_styles {
-            old_style_to_new.insert(*old_style, style);
-            old_styles.insert(*old_style);
-        }
-        stats.components += 1;
-        stats.solids_merged += plan.solids.len();
-        stats.interfaces_removed += plan.interfaces.len();
-    }
+impl PartitionEmission {
+    fn emit(
+        entities: &mut Vec<EntityInstance>,
+        next_id: &mut u64,
+        plans: &[ComponentPlan],
+    ) -> Self {
+        let mut result = Self::default();
 
-    let current_index = build_index(entities);
-    for (rep, mapping) in &rep_replacements {
-        let &idx = current_index.get(rep)?;
-        replace_representation_items(&mut entities[idx], mapping)?;
-    }
+        for plan in plans {
+            let shell = push_simple(
+                entities,
+                next_id,
+                "CLOSED_SHELL",
+                vec![
+                    Parameter::String("step-redox welded partition".to_string()),
+                    Parameter::List(
+                        plan.retained_faces
+                            .iter()
+                            .copied()
+                            .map(entity_ref)
+                            .collect(),
+                    ),
+                ],
+            );
+            let solid = push_simple(
+                entities,
+                next_id,
+                "MANIFOLD_SOLID_BREP",
+                vec![
+                    Parameter::String("step-redox welded partition".to_string()),
+                    entity_ref(shell),
+                ],
+            );
+            let style = push_simple(
+                entities,
+                next_id,
+                "STYLED_ITEM",
+                vec![
+                    Parameter::String(String::new()),
+                    Parameter::List(
+                        plan.style_assignment
+                            .iter()
+                            .copied()
+                            .map(entity_ref)
+                            .collect(),
+                    ),
+                    entity_ref(solid),
+                ],
+            );
 
-    for entity in entities.iter_mut() {
-        let Some(record) = simple_record_mut(entity) else {
-            continue;
-        };
-        if matches!(
-            record.name.as_str(),
-            "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION"
-                | "PRESENTATION_LAYER_ASSIGNMENT"
-        ) {
-            replace_and_dedup_direct_ref_lists(&mut record.parameter, &old_style_to_new);
-        }
-    }
-
-    // Reachability-limited GC: only descendants of obsolete solids/styles are
-    // eligible. Retained faces are protected by the newly added shell refs.
-    let mut candidate = old_styles.clone();
-    candidate.extend(old_solids.iter().copied());
-    let mut stack: Vec<u64> = old_solids.iter().copied().collect();
-    while let Some(id) = stack.pop() {
-        for &child in refs_before.refs(id) {
-            if candidate.insert(child) {
-                stack.push(child);
+            let map = result.rep_replacements.entry(plan.rep).or_default();
+            for old in &plan.solids {
+                map.insert(*old, solid);
+                result.old_solids.insert(*old);
             }
+            for old_style in &plan.old_styles {
+                result.old_style_to_new.insert(*old_style, style);
+                result.old_styles.insert(*old_style);
+            }
+            result.stats.components += 1;
+            result.stats.solids_merged += plan.solids.len();
+            result.stats.interfaces_removed += plan.interfaces.len();
         }
-    }
-    let mut seeds = old_solids;
-    seeds.extend(old_styles.iter().copied());
 
-    let refs_after = ReferenceGraph::new(entities);
-    let inbound_after = refs_after.inbound();
-    let mut delete = HashSet::new();
-    loop {
-        let mut changed = false;
-        for &id in &candidate {
-            if delete.contains(&id) {
+        result
+    }
+
+    fn retarget(&self, entities: &mut [EntityInstance]) -> Option<()> {
+        let current_index = build_index(entities);
+        for (rep, mapping) in &self.rep_replacements {
+            let &idx = current_index.get(rep)?;
+            replace_representation_items(&mut entities[idx], mapping)?;
+        }
+
+        for entity in entities.iter_mut() {
+            let Some(record) = simple_record_mut(entity) else {
                 continue;
-            }
-            let parents = inbound_after.get(&id).cloned().unwrap_or_default();
-            let detached = parents.is_empty();
-            let child_of_dead = !parents.is_empty() && parents.iter().all(|p| delete.contains(p));
-            if seeds.contains(&id) {
-                if detached || child_of_dead {
-                    delete.insert(id);
-                    changed = true;
-                }
-            } else if detached || child_of_dead {
-                // Candidate is constrained to old-solid descendants. Becoming
-                // unreferenced after seam welding therefore proves it dead.
-                delete.insert(id);
-                changed = true;
+            };
+            if matches!(
+                record.name.as_str(),
+                "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION"
+                    | "PRESENTATION_LAYER_ASSIGNMENT"
+            ) {
+                replace_and_dedup_direct_ref_lists(&mut record.parameter, &self.old_style_to_new);
             }
         }
-        if !changed {
-            break;
-        }
+
+        Some(())
     }
 
-    stats.styles_retargeted = old_styles.len();
-    stats.entities_removed = delete.len();
-    entities.retain(|entity| !delete.contains(&entity_id(entity)));
-    Some(stats)
+    fn finish(
+        mut self,
+        entities: &mut Vec<EntityInstance>,
+        index_before: &HashMap<u64, usize>,
+        refs_before: &ReferenceGraph,
+    ) -> PartitionRecoveryStats {
+        // Old solid descendants detached by seam welding may already be
+        // orphans before the new solid roots are removed. Only those
+        // descendants and obsolete style roots are eligible.
+        let mut candidates = refs_before.descendant_closure(index_before, &self.old_solids);
+        candidates.extend(self.old_styles.iter().copied());
+        let delete =
+            ReferenceGraph::new(entities).collect_detached_candidates(&candidates, HashSet::new());
+        self.stats.styles_retargeted = self.old_styles.len();
+        self.stats.entities_removed = delete.len();
+        entities.retain(|entity| !delete.contains(&entity_id(entity)));
+        self.stats
+    }
+}
+
+fn apply_partition_recovery(
+    entities: &mut Vec<EntityInstance>,
+    plans: &[ComponentPlan],
+) -> Option<PartitionRecoveryStats> {
+    let index = build_index(entities);
+    let refs_before = ReferenceGraph::new(entities);
+    let mut next_id = entities
+        .iter()
+        .map(entity_id)
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)?;
+    let required = u64::try_from(plans.len()).ok()?.checked_mul(3)?;
+    next_id.checked_add(required)?;
+    let (mut vertex_uf, mut edge_uf) = interface_unions(entities, &index, plans)?;
+    let updates = oriented_edge_updates(entities, &index, plans, &mut vertex_uf, &mut edge_uf)?;
+    rewrite_partition_edges(entities, &mut vertex_uf, &updates)?;
+    let emission = PartitionEmission::emit(entities, &mut next_id, plans);
+    emission.retarget(entities)?;
+    Some(emission.finish(entities, &index, &refs_before))
 }
 
 fn face_signature(
@@ -741,13 +880,16 @@ fn edge_key(
     let geom_record = simple_record(entities.get(*index.get(&geom)?)?)?;
 
     match geom_record.name.as_str() {
-        "LINE" => Some(EdgeKey::Line { ends }),
+        "LINE" if v0 != v1 => Some(EdgeKey::Line { ends }),
         "CIRCLE" => {
             let Parameter::List(circle_params) = &geom_record.parameter else {
                 return None;
             };
             let placement = entity_ref_value(circle_params.get(1)?)?;
             let radius = numeric_value(circle_params.get(2)?)?;
+            if !radius.is_finite() || radius <= 0.0 {
+                return None;
+            }
             let (center, axis) = axis_location_and_axis(placement, entities, index)?;
             Some(EdgeKey::Circle {
                 center: point_key(center)?,
@@ -755,7 +897,7 @@ fn edge_key(
                     axis,
                     DEFAULT_STEP_RECOVERY_TOLERANCES.source_brep_direction,
                 )?)?,
-                radius: quantize(radius, POINT_Q)?,
+                radius: rounded_f64_to_i64(radius / POINT_Q)?,
                 ends,
             })
         }
@@ -781,7 +923,7 @@ fn plane_key(
     let canonical = canonical_direction(raw);
     Some((
         direction_key(canonical)?,
-        quantize(dot(canonical, point), POINT_Q)?,
+        rounded_f64_to_i64(dot(canonical, point) / POINT_Q)?,
         raw,
     ))
 }
@@ -801,21 +943,6 @@ fn axis_location_and_axis(
     let point = cartesian_point(entity_ref_value(params.get(1)?)?, entities, index)?;
     let axis = direction_components(entity_ref_value(params.get(2)?)?, entities, index)?;
     Some((point, axis))
-}
-
-fn vertex_point(
-    vertex: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<[f64; 3]> {
-    let record = simple_record(entities.get(*index.get(&vertex)?)?)?;
-    if record.name != "VERTEX_POINT" {
-        return None;
-    }
-    let Parameter::List(params) = &record.parameter else {
-        return None;
-    };
-    cartesian_point(entity_ref_value(params.get(1)?)?, entities, index)
 }
 
 fn rewrite_edge_vertices(record: &mut Record, uf: &mut UnionFind) -> Option<()> {
@@ -938,40 +1065,9 @@ fn direct_refs_of_type(
     refs
 }
 
-fn point_key(p: [f64; 3]) -> Option<[i64; 3]> {
-    Some([
-        quantize(p[0], POINT_Q)?,
-        quantize(p[1], POINT_Q)?,
-        quantize(p[2], POINT_Q)?,
-    ])
-}
+fn point_key(point: [f64; 3]) -> Option<[i64; 3]> { quantize_vec3(point, POINT_Q) }
 
-fn direction_key(v: [f64; 3]) -> Option<[i64; 3]> {
-    Some([
-        quantize(v[0], NORMAL_Q)?,
-        quantize(v[1], NORMAL_Q)?,
-        quantize(v[2], NORMAL_Q)?,
-    ])
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
-)]
-fn quantize(v: f64, q: f64) -> Option<i64> {
-    if !v.is_finite() || !q.is_finite() || q <= 0.0 {
-        return None;
-    }
-    let x = (v / q).round();
-    if x < i64::MIN as f64 || x > i64::MAX as f64 {
-        return None;
-    }
-    Some(x as i64)
-}
+fn direction_key(direction: [f64; 3]) -> Option<[i64; 3]> { quantize_vec3(direction, NORMAL_Q) }
 
 fn normalize(v: [f64; 3]) -> Option<[f64; 3]> {
     normalize3(v, DEFAULT_STEP_RECOVERY_TOLERANCES.source_brep_direction)
@@ -980,6 +1076,13 @@ fn normalize(v: [f64; 3]) -> Option<[f64; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partition_keys_reject_out_of_range_geometry() {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.0e30, -1.0e30] {
+            assert!(point_key([value, 0.0, 0.0]).is_none());
+        }
+    }
 
     #[test]
     fn canonical_axis_ignores_sign() -> anyhow::Result<()> {
@@ -994,6 +1097,400 @@ mod tests {
             )
         );
         Ok(())
+    }
+
+    #[test]
+    fn partition_welding_rejects_colliding_distinct_vertices() {
+        let mut entities = Vec::new();
+        let mut next = 1;
+        let point = crate::step_entities::push_point(&mut entities, &mut next, [0.0; 3]);
+        let make_vertex = |entities: &mut Vec<EntityInstance>, next: &mut u64| {
+            push_simple(
+                entities,
+                next,
+                "VERTEX_POINT",
+                vec![Parameter::String(String::new()), entity_ref(point)],
+            )
+        };
+        let first = make_vertex(&mut entities, &mut next);
+        let second = make_vertex(&mut entities, &mut next);
+        let make_edge = |entities: &mut Vec<EntityInstance>, next: &mut u64, end| {
+            push_simple(
+                entities,
+                next,
+                "EDGE_CURVE",
+                vec![
+                    Parameter::String(String::new()),
+                    entity_ref(first),
+                    entity_ref(end),
+                    entity_ref(point),
+                    Parameter::Enumeration("T".to_string()),
+                ],
+            )
+        };
+        let ambiguous = make_edge(&mut entities, &mut next, second);
+        let closed = make_edge(&mut entities, &mut next, first);
+        let index = build_index(&entities);
+        assert!(keyed_edge_vertices(ambiguous, &entities, &index).is_none());
+        assert_eq!(
+            keyed_edge_vertices(closed, &entities, &index).map(|endpoints| endpoints.ids),
+            Some([first, first])
+        );
+    }
+
+    /// Minimal seam graph isolates the application transaction from recognition:
+    /// each original solid owns an interface face and an exterior face. The
+    /// second edge traverses the same endpoints in the opposite order.
+    struct SeamSide {
+        solid: u64,
+        interface: u64,
+        exterior: u64,
+        exterior_use: u64,
+        edge: u64,
+        vertices: [u64; 2],
+    }
+
+    fn emit_seam_side(
+        entities: &mut Vec<EntityInstance>,
+        next: &mut u64,
+        reverse: bool,
+    ) -> SeamSide {
+        let start = crate::step_entities::push_point(entities, next, [0.0; 3]);
+        let end = crate::step_entities::push_point(entities, next, [1.0, 0.0, 0.0]);
+        let vertices = [start, end].map(|point| {
+            push_simple(
+                entities,
+                next,
+                "VERTEX_POINT",
+                vec![Parameter::String(String::new()), entity_ref(point)],
+            )
+        });
+        let line = push_simple(
+            entities,
+            next,
+            "LINE",
+            vec![Parameter::String(String::new()), entity_ref(start)],
+        );
+        let ordered = if reverse {
+            [vertices[1], vertices[0]]
+        } else {
+            vertices
+        };
+        let edge = push_simple(
+            entities,
+            next,
+            "EDGE_CURVE",
+            vec![
+                Parameter::String(String::new()),
+                entity_ref(ordered[0]),
+                entity_ref(ordered[1]),
+                entity_ref(line),
+                Parameter::Enumeration("T".to_string()),
+            ],
+        );
+        emit_seam_faces(entities, next, edge, vertices)
+    }
+
+    fn emit_seam_faces(
+        entities: &mut Vec<EntityInstance>,
+        next: &mut u64,
+        edge: u64,
+        vertices: [u64; 2],
+    ) -> SeamSide {
+        let make_face = |entities: &mut Vec<EntityInstance>, next: &mut u64| {
+            let oriented = push_simple(
+                entities,
+                next,
+                "ORIENTED_EDGE",
+                vec![
+                    Parameter::String(String::new()),
+                    Parameter::Omitted,
+                    Parameter::Omitted,
+                    entity_ref(edge),
+                    Parameter::Enumeration("T".to_string()),
+                ],
+            );
+            let loop_id = push_simple(
+                entities,
+                next,
+                "EDGE_LOOP",
+                vec![
+                    Parameter::String(String::new()),
+                    Parameter::List(vec![entity_ref(oriented)]),
+                ],
+            );
+            let bound = push_simple(
+                entities,
+                next,
+                "FACE_OUTER_BOUND",
+                vec![
+                    Parameter::String(String::new()),
+                    entity_ref(loop_id),
+                    Parameter::Enumeration("T".to_string()),
+                ],
+            );
+            let face = push_simple(
+                entities,
+                next,
+                "ADVANCED_FACE",
+                vec![
+                    Parameter::String(String::new()),
+                    Parameter::List(vec![entity_ref(bound)]),
+                ],
+            );
+            (face, oriented)
+        };
+        let (interface, _) = make_face(entities, next);
+        let (exterior, exterior_use) = make_face(entities, next);
+        let shell = push_simple(
+            entities,
+            next,
+            "CLOSED_SHELL",
+            vec![
+                Parameter::String(String::new()),
+                Parameter::List(vec![entity_ref(interface), entity_ref(exterior)]),
+            ],
+        );
+        let solid = push_simple(
+            entities,
+            next,
+            "MANIFOLD_SOLID_BREP",
+            vec![Parameter::String(String::new()), entity_ref(shell)],
+        );
+        SeamSide {
+            solid,
+            interface,
+            exterior,
+            exterior_use,
+            edge,
+            vertices,
+        }
+    }
+
+    #[test]
+    fn partition_application_preserves_exterior_orientation_and_shared_references()
+    -> anyhow::Result<()> {
+        let mut entities = Vec::new();
+        let mut next = 1;
+        let left = emit_seam_side(&mut entities, &mut next, false);
+        let right = emit_seam_side(&mut entities, &mut next, true);
+        let rep = push_simple(
+            &mut entities,
+            &mut next,
+            "ADVANCED_BREP_SHAPE_REPRESENTATION",
+            vec![
+                Parameter::String(String::new()),
+                Parameter::List(vec![entity_ref(left.solid), entity_ref(right.solid)]),
+            ],
+        );
+        // An unrelated live consumer protects the duplicate vertex even after
+        // all of its old edge uses have been welded.
+        let protected = push_simple(
+            &mut entities,
+            &mut next,
+            "PRESENTATION_LAYER_ASSIGNMENT",
+            vec![
+                Parameter::String(String::new()),
+                entity_ref(right.vertices[0]),
+            ],
+        );
+        let plan = ComponentPlan {
+            solids: vec![left.solid, right.solid],
+            interfaces: vec![Interface {
+                a_solid: left.solid,
+                b_solid: right.solid,
+                a_face: left.interface,
+                b_face: right.interface,
+            }],
+            retained_faces: vec![left.exterior, right.exterior],
+            rep,
+            style_assignment: Vec::new(),
+            old_styles: Vec::new(),
+        };
+        // Failure on ID exhaustion must occur before any topology changes.
+        let mut exhausted = entities.clone();
+        let mut last_id = u64::MAX - 1;
+        push_simple(&mut exhausted, &mut last_id, "DIRECTION", Vec::new());
+        let original = exhausted.clone();
+        assert!(apply_partition_recovery(&mut exhausted, std::slice::from_ref(&plan)).is_none());
+        assert_eq!(exhausted, original);
+
+        let stats = apply_partition_recovery(&mut entities, &[plan])
+            .ok_or_else(|| anyhow::anyhow!("valid partition application rejected"))?;
+        assert_eq!(stats.solids_merged, 2);
+        assert_eq!(stats.interfaces_removed, 1);
+        let index = build_index(&entities);
+        for id in [
+            left.solid,
+            right.solid,
+            left.interface,
+            right.interface,
+            right.edge,
+            right.vertices[1],
+        ] {
+            assert!(!index.contains_key(&id), "obsolete entity {id} survived");
+        }
+        for id in [
+            left.exterior,
+            right.exterior,
+            left.edge,
+            right.vertices[0],
+            protected,
+        ] {
+            assert!(index.contains_key(&id), "live entity {id} removed");
+        }
+        let oriented = simple_record(&entities[index[&right.exterior_use]])
+            .ok_or_else(|| anyhow::anyhow!("exterior oriented edge missing"))?;
+        assert_eq!(oriented_edge_element(oriented), Some(left.edge));
+        assert_eq!(oriented_edge_orientation(oriented), Some(false));
+        assert_eq!(representation_items(&entities)[&rep].len(), 1);
+        for entity in &entities {
+            visit_entity_refs(entity, &mut |id| {
+                assert!(index.contains_key(&id), "dangling reference {id}")
+            });
+        }
+        Ok(())
+    }
+
+    fn emit_circular_seam(
+        entities: &mut Vec<EntityInstance>,
+        next: &mut u64,
+        axis: [f64; 3],
+        sense: bool,
+        closed: bool,
+        reverse: bool,
+    ) -> SeamSide {
+        let center = crate::step_entities::push_point(entities, next, [0.0; 3]);
+        let direction = push_simple(
+            entities,
+            next,
+            "DIRECTION",
+            vec![
+                Parameter::String(String::new()),
+                Parameter::List(axis.into_iter().map(Parameter::Real).collect()),
+            ],
+        );
+        let placement = push_simple(
+            entities,
+            next,
+            "AXIS2_PLACEMENT_3D",
+            vec![
+                Parameter::String(String::new()),
+                entity_ref(center),
+                entity_ref(direction),
+            ],
+        );
+        let circle = push_simple(
+            entities,
+            next,
+            "CIRCLE",
+            vec![
+                Parameter::String(String::new()),
+                entity_ref(placement),
+                Parameter::Real(1.0),
+            ],
+        );
+        let make_vertex = |entities: &mut Vec<EntityInstance>, next: &mut u64, coordinates| {
+            let point = crate::step_entities::push_point(entities, next, coordinates);
+            push_simple(
+                entities,
+                next,
+                "VERTEX_POINT",
+                vec![Parameter::String(String::new()), entity_ref(point)],
+            )
+        };
+        let first = make_vertex(entities, next, [1.0, 0.0, 0.0]);
+        let last = if closed {
+            first
+        } else {
+            make_vertex(entities, next, [0.0, 1.0, 0.0])
+        };
+        let vertices = if reverse {
+            [last, first]
+        } else {
+            [first, last]
+        };
+        let edge = push_simple(
+            entities,
+            next,
+            "EDGE_CURVE",
+            vec![
+                Parameter::String(String::new()),
+                entity_ref(vertices[0]),
+                entity_ref(vertices[1]),
+                entity_ref(circle),
+                Parameter::Enumeration(if sense { "T" } else { "F" }.to_string()),
+            ],
+        );
+        emit_seam_faces(entities, next, edge, vertices)
+    }
+
+    /// The signed travel direction matters for closed circles, and must
+    /// agree with endpoint correspondence on an open arc.
+    #[test]
+    fn circular_partition_seams_require_matching_arcs_and_preserve_traversal() -> anyhow::Result<()>
+    {
+        for (closed, reverse, axis, sense, expected) in [
+            (true, false, [0.0, 0.0, 1.0], true, Some(true)),
+            (true, false, [0.0, 0.0, -1.0], true, Some(false)),
+            (true, false, [0.0, 0.0, 1.0], false, Some(false)),
+            (true, false, [0.0, 0.0, -1.0], false, Some(true)),
+            (false, false, [0.0, 0.0, 1.0], true, Some(true)),
+            (false, false, [0.0, 0.0, -1.0], true, None),
+            (false, true, [0.0, 0.0, 1.0], true, None),
+            (false, true, [0.0, 0.0, -1.0], true, Some(false)),
+        ] {
+            let mut entities = Vec::new();
+            let mut next = 1;
+            let source = emit_circular_seam(
+                &mut entities,
+                &mut next,
+                [0.0, 0.0, 1.0],
+                true,
+                closed,
+                false,
+            );
+            let target = emit_circular_seam(&mut entities, &mut next, axis, sense, closed, reverse);
+            let plans = [ComponentPlan {
+                solids: vec![source.solid, target.solid],
+                interfaces: vec![Interface {
+                    a_solid: source.solid,
+                    b_solid: target.solid,
+                    a_face: source.interface,
+                    b_face: target.interface,
+                }],
+                retained_faces: vec![source.exterior, target.exterior],
+                rep: 0,
+                style_assignment: Vec::new(),
+                old_styles: Vec::new(),
+            }];
+            let index = build_index(&entities);
+            let unions = interface_unions(&entities, &index, &plans);
+            if let Some(expected_orientation) = expected {
+                let (mut vertex_uf, mut edge_uf) =
+                    unions.ok_or_else(|| anyhow::anyhow!("matching circular seam rejected"))?;
+                let updates =
+                    oriented_edge_updates(&entities, &index, &plans, &mut vertex_uf, &mut edge_uf)
+                        .ok_or_else(|| anyhow::anyhow!("circular seam orientation rejected"))?;
+                assert_eq!(
+                    updates.get(&target.exterior_use),
+                    Some(&(source.edge, expected_orientation))
+                );
+            } else {
+                assert!(unions.is_none(), "complementary arc accepted");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn union_find_handles_deep_descending_unions_iteratively() {
+        let mut uf = UnionFind::default();
+        for id in (1..=100_000).rev() {
+            uf.union(id, id - 1);
+        }
+        assert_eq!(uf.find(100_000), 0);
+        assert_eq!(uf.mapped(50_000), 0);
     }
 
     #[test]

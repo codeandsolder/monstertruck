@@ -6,7 +6,7 @@ use crate::math3::distance;
 use crate::math3::{cross, dot, norm, normalize as normalize3, sub};
 use crate::step_entities::{
     cartesian_point, entity_ref, finite_numeric_list as numeric_parameter_list,
-    integer_value as integer, number, push_simple,
+    integer_value as integer, number,
 };
 use crate::step_graph::{
     build_index, entity_id, entity_ref_value, simple_record, visit_entity_refs,
@@ -61,25 +61,26 @@ struct ParsedSurface {
 }
 
 #[derive(Debug, Clone)]
+struct SplineProfile {
+    name: Parameter,
+    degree: usize,
+    points: Vec<u64>,
+    weights: Option<Vec<Parameter>>,
+    closed: Parameter,
+    self_intersect: Parameter,
+    multiplicities: Parameter,
+    knots: Parameter,
+    knot_spec: Parameter,
+}
+
+#[derive(Debug, Clone)]
 struct Candidate {
     surface_id: u64,
-    name: Parameter,
-    u_degree: usize,
-    profile_points: Vec<u64>,
-    profile_weights: Option<Vec<Parameter>>,
-    u_closed: Parameter,
-    self_intersect: Parameter,
-    u_multiplicities: Parameter,
-    u_knots: Parameter,
-    knot_spec: Parameter,
+    profile: SplineProfile,
     extrusion: [f64; 3],
     old_points: Vec<u64>,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
 pub fn recover_v_extrusion_surfaces(entities: &mut Vec<EntityInstance>) -> VExtrusionStats {
     let mut stats = VExtrusionStats::default();
     if entities.is_empty() {
@@ -131,92 +132,29 @@ pub fn recover_v_extrusion_surfaces(entities: &mut Vec<EntityInstance>) -> VExtr
         return stats;
     }
 
-    let mut next_id = entities.iter().map(entity_id).max().unwrap_or(0) + 1;
+    let mut last_id = entities.iter().map(entity_id).max().unwrap_or(0);
     let mut old_points = HashSet::new();
-
     for candidate in candidates {
-        let length = norm(candidate.extrusion);
-        if !length.is_finite() || length <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm {
+        let Some(&surface_idx) = index.get(&candidate.surface_id) else {
             continue;
-        }
-        let direction = [
-            candidate.extrusion[0] / length,
-            candidate.extrusion[1] / length,
-            candidate.extrusion[2] / length,
-        ];
-
-        let profile_curve_id = next_id;
-        next_id += 1;
-        let profile_curve = if let Some(weights) = &candidate.profile_weights {
-            stats.rational_surfaces_recovered += 1;
-            rational_bspline_curve(
-                profile_curve_id,
-                candidate.u_degree,
-                &candidate.profile_points,
-                weights,
-                candidate.u_closed.clone(),
-                candidate.self_intersect.clone(),
-                candidate.u_multiplicities.clone(),
-                candidate.u_knots.clone(),
-                candidate.knot_spec.clone(),
-                candidate.name.clone(),
-            )
-        } else {
-            bspline_curve_with_knots(
-                profile_curve_id,
-                candidate.u_degree,
-                &candidate.profile_points,
-                candidate.u_closed.clone(),
-                candidate.self_intersect.clone(),
-                candidate.u_multiplicities.clone(),
-                candidate.u_knots.clone(),
-                candidate.knot_spec.clone(),
-                candidate.name.clone(),
-            )
         };
-        entities.push(profile_curve);
-
-        let direction_id = push_simple(
-            entities,
-            &mut next_id,
-            "DIRECTION",
-            vec![
-                Parameter::String(String::new()),
-                Parameter::List(direction.into_iter().map(Parameter::Real).collect()),
-            ],
-        );
-        let vector_id = push_simple(
-            entities,
-            &mut next_id,
-            "VECTOR",
-            vec![
-                Parameter::String(String::new()),
-                entity_ref(direction_id),
-                Parameter::Real(length),
-            ],
-        );
-
-        let Some(surface_idx) = entities
-            .iter()
-            .position(|entity| entity_id(entity) == candidate.surface_id)
+        let Some([replacement, profile, direction, vector]) =
+            plan_extrusion_edit(&candidate, last_id)
         else {
             continue;
         };
-        entities[surface_idx] = EntityInstance::Simple {
-            id: candidate.surface_id,
-            record: Record {
-                name: "SURFACE_OF_LINEAR_EXTRUSION".to_string(),
-                parameter: Parameter::List(vec![
-                    candidate.name,
-                    entity_ref(profile_curve_id),
-                    entity_ref(vector_id),
-                ]),
-            },
-        };
-
+        if entities.try_reserve(3).is_err() {
+            break;
+        }
+        last_id = entity_id(&vector);
+        entities[surface_idx] = replacement;
+        entities.extend([profile, direction, vector]);
         old_points.extend(candidate.old_points);
         stats.surfaces_recovered += 1;
         stats.profile_curves_created += 1;
+        if candidate.profile.weights.is_some() {
+            stats.rational_surfaces_recovered += 1;
+        }
     }
 
     if stats.surfaces_recovered == 0 {
@@ -231,6 +169,52 @@ pub fn recover_v_extrusion_surfaces(entities: &mut Vec<EntityInstance>) -> VExtr
     stats.orphan_points_removed = remove.len();
     entities.retain(|entity| !remove.contains(&entity_id(entity)));
     stats
+}
+
+/// Prepare the replacement and all referenced entities before editing the graph.
+fn plan_extrusion_edit(candidate: &Candidate, last_id: u64) -> Option<[EntityInstance; 4]> {
+    let length = norm(candidate.extrusion);
+    if !length.is_finite() || length <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm {
+        return None;
+    }
+    let direction = candidate.extrusion.map(|component| component / length);
+    let profile_curve_id = last_id.checked_add(1)?;
+    let direction_id = last_id.checked_add(2)?;
+    let vector_id = last_id.checked_add(3)?;
+    let profile = candidate.profile.entity(profile_curve_id)?;
+    let direction = EntityInstance::Simple {
+        id: direction_id,
+        record: Record {
+            name: "DIRECTION".to_string(),
+            parameter: Parameter::List(vec![
+                Parameter::String(String::new()),
+                Parameter::List(direction.into_iter().map(Parameter::Real).collect()),
+            ]),
+        },
+    };
+    let vector = EntityInstance::Simple {
+        id: vector_id,
+        record: Record {
+            name: "VECTOR".to_string(),
+            parameter: Parameter::List(vec![
+                Parameter::String(String::new()),
+                entity_ref(direction_id),
+                Parameter::Real(length),
+            ]),
+        },
+    };
+    let replacement = EntityInstance::Simple {
+        id: candidate.surface_id,
+        record: Record {
+            name: "SURFACE_OF_LINEAR_EXTRUSION".to_string(),
+            parameter: Parameter::List(vec![
+                candidate.profile.name.clone(),
+                entity_ref(profile_curve_id),
+                entity_ref(vector_id),
+            ]),
+        },
+    };
+    Some([replacement, profile, direction, vector])
 }
 
 fn parse_surface(
@@ -439,15 +423,17 @@ fn detect_v_extrusion(
     let old_points = surface.control_points.iter().flatten().copied().collect();
     Some(Candidate {
         surface_id,
-        name: surface.name.clone(),
-        u_degree: surface.u_degree,
-        profile_points,
-        profile_weights,
-        u_closed: surface.u_closed.clone(),
-        self_intersect: surface.self_intersect.clone(),
-        u_multiplicities: surface.u_multiplicities.clone(),
-        u_knots: surface.u_knots.clone(),
-        knot_spec: surface.knot_spec.clone(),
+        profile: SplineProfile {
+            name: surface.name.clone(),
+            degree: surface.u_degree,
+            points: profile_points,
+            weights: profile_weights,
+            closed: surface.u_closed.clone(),
+            self_intersect: surface.self_intersect.clone(),
+            multiplicities: surface.u_multiplicities.clone(),
+            knots: surface.u_knots.clone(),
+            knot_spec: surface.knot_spec.clone(),
+        },
         extrusion,
         old_points,
     })
@@ -843,85 +829,60 @@ fn expanded_knots(
     Some(expanded)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "STEP B-spline entity construction mirrors the schema fields directly"
-)]
-fn bspline_curve_with_knots(
-    id: u64,
-    degree: usize,
-    points: &[u64],
-    closed: Parameter,
-    self_intersect: Parameter,
-    multiplicities: Parameter,
-    knots: Parameter,
-    knot_spec: Parameter,
-    name: Parameter,
-) -> EntityInstance {
-    EntityInstance::Simple {
-        id,
-        record: Record {
-            name: "B_SPLINE_CURVE_WITH_KNOTS".to_string(),
-            parameter: Parameter::List(vec![
-                name,
-                Parameter::Integer(i64::try_from(degree).unwrap_or(i64::MAX)),
-                Parameter::List(points.iter().copied().map(entity_ref).collect()),
-                Parameter::Enumeration("UNSPECIFIED".to_string()),
-                closed,
-                self_intersect,
-                multiplicities,
-                knots,
-                knot_spec,
-            ]),
-        },
-    }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "STEP B-spline entity construction mirrors the schema fields directly"
-)]
-fn rational_bspline_curve(
-    id: u64,
-    degree: usize,
-    points: &[u64],
-    weights: &[Parameter],
-    closed: Parameter,
-    self_intersect: Parameter,
-    multiplicities: Parameter,
-    knots: Parameter,
-    knot_spec: Parameter,
-    name: Parameter,
-) -> EntityInstance {
-    EntityInstance::Complex {
-        id,
-        subsuper: SubSuperRecord(vec![
-            empty_record("BOUNDED_CURVE"),
-            Record {
-                name: "B_SPLINE_CURVE".to_string(),
-                parameter: Parameter::List(vec![
-                    Parameter::Integer(i64::try_from(degree).unwrap_or(i64::MAX)),
-                    Parameter::List(points.iter().copied().map(entity_ref).collect()),
-                    Parameter::Enumeration("UNSPECIFIED".to_string()),
-                    closed,
-                    self_intersect,
+impl SplineProfile {
+    /// Encode the identical profile fields in the appropriate STEP entity form.
+    fn entity(&self, id: u64) -> Option<EntityInstance> {
+        let spline = vec![
+            Parameter::Integer(i64::try_from(self.degree).ok()?),
+            Parameter::List(self.points.iter().copied().map(entity_ref).collect()),
+            Parameter::Enumeration("UNSPECIFIED".to_string()),
+            self.closed.clone(),
+            self.self_intersect.clone(),
+        ];
+        let knots = [
+            self.multiplicities.clone(),
+            self.knots.clone(),
+            self.knot_spec.clone(),
+        ];
+        Some(if let Some(weights) = &self.weights {
+            EntityInstance::Complex {
+                id,
+                subsuper: SubSuperRecord(vec![
+                    empty_record("BOUNDED_CURVE"),
+                    Record {
+                        name: "B_SPLINE_CURVE".to_string(),
+                        parameter: Parameter::List(spline),
+                    },
+                    Record {
+                        name: "B_SPLINE_CURVE_WITH_KNOTS".to_string(),
+                        parameter: Parameter::List(knots.into()),
+                    },
+                    empty_record("CURVE"),
+                    empty_record("GEOMETRIC_REPRESENTATION_ITEM"),
+                    Record {
+                        name: "RATIONAL_B_SPLINE_CURVE".to_string(),
+                        parameter: Parameter::List(vec![Parameter::List(weights.clone())]),
+                    },
+                    Record {
+                        name: "REPRESENTATION_ITEM".to_string(),
+                        parameter: Parameter::List(vec![self.name.clone()]),
+                    },
                 ]),
-            },
-            Record {
-                name: "B_SPLINE_CURVE_WITH_KNOTS".to_string(),
-                parameter: Parameter::List(vec![multiplicities, knots, knot_spec]),
-            },
-            empty_record("CURVE"),
-            empty_record("GEOMETRIC_REPRESENTATION_ITEM"),
-            Record {
-                name: "RATIONAL_B_SPLINE_CURVE".to_string(),
-                parameter: Parameter::List(vec![Parameter::List(weights.to_vec())]),
-            },
-            Record {
-                name: "REPRESENTATION_ITEM".to_string(),
-                parameter: Parameter::List(vec![name]),
-            },
-        ]),
+            }
+        } else {
+            EntityInstance::Simple {
+                id,
+                record: Record {
+                    name: "B_SPLINE_CURVE_WITH_KNOTS".to_string(),
+                    parameter: Parameter::List(
+                        std::iter::once(self.name.clone())
+                            .chain(spline)
+                            .chain(knots)
+                            .collect(),
+                    ),
+                },
+            }
+        })
     }
 }
 
@@ -1305,6 +1266,33 @@ mod tests {
                 if subsuper.0.iter().any(|r| r.name == "RATIONAL_B_SPLINE_CURVE")
         )));
         Ok(())
+    }
+
+    #[test]
+    fn extrusion_edit_reserves_all_referenced_ids_before_mutation() {
+        let mut entities = vec![
+            point(1, [0.0, 0.0, 0.0]),
+            point(2, [0.0, 2.0, 0.0]),
+            point(3, [1.0, 0.0, 0.0]),
+            point(4, [1.0, 2.0, 0.0]),
+            point(5, [2.0, 0.0, 0.0]),
+            point(6, [2.0, 2.0, 0.0]),
+            bspline_surface(10, [[1, 2], [3, 4], [5, 6]]),
+            face(11, 10),
+            point(u64::MAX - 2, [0.0; 3]),
+        ];
+        let original = entities.clone();
+        let stats = recover_v_extrusion_surfaces(&mut entities);
+        assert_eq!(stats.surfaces_recovered, 0);
+        assert_eq!(stats.profile_curves_created, 0);
+        assert_eq!(entities, original);
+        entities.pop();
+        entities.push(point(u64::MAX - 3, [0.0; 3]));
+        assert_eq!(
+            recover_v_extrusion_surfaces(&mut entities).surfaces_recovered,
+            1
+        );
+        assert!(entities.iter().any(|entity| entity_id(entity) == u64::MAX));
     }
 
     #[test]

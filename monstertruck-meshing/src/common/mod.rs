@@ -19,4 +19,4 @@ pub fn point_segment_distance2(point: Point3, front: Point3, back: Point3) -> f6
 mod adjacency;
 mod face_normal;
 pub use adjacency::Adjacency;
-pub use face_normal::FaceNormal;
+pub use face_normal::face_normal;

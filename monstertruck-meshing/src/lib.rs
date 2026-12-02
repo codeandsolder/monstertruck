@@ -19,7 +19,7 @@
 #![cfg_attr(not(debug_assertions), deny(warnings))]
 #![deny(clippy::all, rust_2018_idioms)]
 
-use common::{Adjacency, FaceNormal};
+use common::{Adjacency, face_normal};
 
 /// re-export polymesh
 pub mod rexport_polymesh {
