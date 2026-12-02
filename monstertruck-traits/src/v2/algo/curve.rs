@@ -1,4 +1,4 @@
-use super::scalar_from_usize;
+use crate::algo::uniform_grid;
 use crate::v2;
 use monstertruck_core::MetricSpace;
 use num_traits::Float;
@@ -11,24 +11,9 @@ where
     S: Float,
     C: v2::ParametricCurve<Scalar = S>,
     C::Point: MetricSpace<Metric = S> + Copy, {
-    let (t0, t1) = range;
-    if division == 0 {
-        let _ = curve.evaluate(t0);
-        return t0;
-    }
-    let mut res = t0;
-    let mut min = S::infinity();
-    let n: S = scalar_from_usize(division);
-    for i in 0..=division {
-        let p = scalar_from_usize::<S>(i) / n;
-        let t = t0 * (S::one() - p) + t1 * p;
-        let dist = curve.evaluate(t).distance2(point);
-        if dist < min {
-            min = dist;
-            res = t;
-        }
-    }
-    res
+    uniform_grid::nearest_curve_parameter(range, division, |parameter| {
+        curve.evaluate(parameter).distance2(point)
+    })
 }
 
 #[cfg(test)]

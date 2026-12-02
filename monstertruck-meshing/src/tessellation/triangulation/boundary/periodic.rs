@@ -40,9 +40,7 @@ pub(super) fn native_boundary_slack((lo, hi): (f64, f64), relative: f64) -> Opti
     {
         return None;
     }
-    let slack = (DEFAULT_NUMERICAL_TOLERANCES.mesh_boundary_roundoff_ulps * f64::EPSILON)
-        .mul_add(lo.abs().max(hi.abs()), relative * span);
-    slack.is_finite().then_some(slack)
+    parameter_slack(span, lo.abs().max(hi.abs()), relative)
 }
 
 /// Period-relative parameter slack plus the representational ulps of its
@@ -59,8 +57,12 @@ fn periodic_parameter_slack(period: f64, coordinates: &[f64], relative: f64) -> 
     let coordinate_scale = coordinates
         .iter()
         .fold(period, |maximum, coordinate| maximum.max(coordinate.abs()));
+    parameter_slack(period, coordinate_scale, relative)
+}
+
+fn parameter_slack(span: f64, coordinate_scale: f64, relative: f64) -> Option<f64> {
     let slack = (DEFAULT_NUMERICAL_TOLERANCES.mesh_boundary_roundoff_ulps * f64::EPSILON)
-        .mul_add(coordinate_scale, relative * period);
+        .mul_add(coordinate_scale, relative * span);
     slack.is_finite().then_some(slack)
 }
 
@@ -126,36 +128,19 @@ pub(super) fn periodic_axis_full_span(
         .zip(curve.last())
         .is_some_and(|(front, back)| front.uv.near(&back.uv));
     if curve.len() < 4 || !closed {
-        None
-    } else {
-        [(0usize, surface.period_u()), (1usize, surface.period_v())]
-            .into_iter()
-            .filter_map(|(axis, period)| Some((axis, period?)))
-            .find(|(axis, period)| match curve_axis_span(curve, *axis) {
-                Some((min, max)) => periodic_parameter_slack(
-                    *period,
-                    &[min, max],
-                    DEFAULT_NUMERICAL_TOLERANCES.mesh_periodic_span_relative,
-                )
-                .is_some_and(|slack| {
-                    max - min + slack >= period * 0.75
-                        && sampled_constant_periodic_section(curve, surface, *axis)
-                }),
-                None => false,
-            })
+        return None;
     }
+    periodic_open_axis_full_span(curve, surface)
 }
 
 fn curve_axis_span(curve: &[SurfacePoint], axis: usize) -> Option<(f64, f64)> {
-    curve
-        .iter()
-        .map(|point| point[axis])
-        .fold(None, |span, value| {
-            Some(match span {
-                Some((min, max)) => (f64::min(min, value), f64::max(max, value)),
-                None => (value, value),
-            })
-        })
+    let mut values = curve.iter().map(|point| point[axis]);
+    let first = values.next().filter(|value| value.is_finite())?;
+    values.try_fold((first, first), |(min, max), value| {
+        value
+            .is_finite()
+            .then_some((min.min(value), max.max(value)))
+    })
 }
 
 fn surface_axis_range(
@@ -263,40 +248,55 @@ fn shift_curve_axis(curve: &mut [SurfacePoint], axis: usize, shift: f64) {
     }
 }
 
-fn paired_curve_axis_span(
-    curve0: &[SurfacePoint],
-    curve1: &[SurfacePoint],
-    axis: usize,
-    curve1_shift: f64,
-) -> Option<f64> {
-    curve0
-        .iter()
-        .map(|point| point[axis])
-        .chain(curve1.iter().map(|point| point[axis] + curve1_shift))
-        .fold(None, |span, value| {
-            Some(match span {
-                Some((min, max)) => (f64::min(min, value), f64::max(max, value)),
-                None => (value, value),
-            })
+/// Minimise the width of the union of two parameter intervals over every
+/// integral-period translation. The continuous minimum is attained exactly
+/// when one interval contains the other. The nearest grid points on either
+/// side of that set therefore contain a discrete optimum, without scanning
+/// an arbitrary number of laps or repeatedly visiting the curve samples.
+fn optimal_periodic_shift(fixed: (f64, f64), moving: (f64, f64), period: f64) -> Option<f64> {
+    if !period.is_finite() || period <= 0.0 {
+        return None;
+    }
+    let lower_offset = fixed.0 - moving.0;
+    let upper_offset = fixed.1 - moving.1;
+    let lower = lower_offset.min(upper_offset);
+    let upper = lower_offset.max(upper_offset);
+    if !lower_offset.is_finite() || !upper_offset.is_finite() {
+        return None;
+    }
+    // Prefer no shift when it already attains the continuous minimum.
+    let nearest = 0.0_f64.clamp(lower, upper) / period;
+    [0.0, nearest.floor() * period, nearest.ceil() * period]
+        .into_iter()
+        .filter_map(|shift| {
+            let shifted_min = moving.0 + shift;
+            let shifted_max = moving.1 + shift;
+            let width = fixed.1.max(shifted_max) - fixed.0.min(shifted_min);
+            (shift.is_finite()
+                && shifted_min.is_finite()
+                && shifted_max.is_finite()
+                && width.is_finite())
+            .then_some((width, shift))
         })
-        .map(|(min, max)| max - min)
+        .min_by(|left, right| {
+            left.0
+                .total_cmp(&right.0)
+                .then_with(|| left.1.abs().total_cmp(&right.1.abs()))
+        })
+        .map(|(_, shift)| shift)
 }
 
 pub(super) fn align_periodic_open_pair(
-    curve0: &[SurfacePoint],
-    curve1: &mut [SurfacePoint],
+    fixed: &[SurfacePoint],
+    moving: &mut [SurfacePoint],
     axis: usize,
     period: f64,
 ) {
-    let best_shift = (-4..=4)
-        .filter_map(|lap| {
-            let shift = f64::from(lap) * period;
-            paired_curve_axis_span(curve0, curve1, axis, shift).map(|span| (span, shift))
-        })
-        .min_by(|lhs, rhs| lhs.0.total_cmp(&rhs.0))
-        .map(|(_, shift)| shift);
-    if let Some(shift) = best_shift {
-        shift_curve_axis(curve1, axis, shift);
+    if let Some(shift) = curve_axis_span(fixed, axis)
+        .zip(curve_axis_span(moving, axis))
+        .and_then(|(fixed, moving)| optimal_periodic_shift(fixed, moving, period))
+    {
+        shift_curve_axis(moving, axis, shift);
     }
 }
 
@@ -388,10 +388,8 @@ pub(super) fn open_periodic_closed_loop(
             )
             .is_some_and(|slack| delta.abs() + slack < period)
             {
-                let mut seam = front;
-                seam[axis] += if delta < 0.0 { -period } else { period };
-                seam.point = surface.evaluate(seam.x, seam.y);
-                curve.push(seam);
+                let target = front[axis] + if delta < 0.0 { -period } else { period };
+                curve.push(seam_surface_point(surface, front, axis, target));
             }
         }
         curve
@@ -415,7 +413,8 @@ pub(super) fn periodic_open_axis_full_span(
                     DEFAULT_NUMERICAL_TOLERANCES.mesh_periodic_span_relative,
                 )
                 .is_some_and(|slack| {
-                    max - min + slack >= period * 0.75
+                    (max - min).is_finite()
+                        && max - min + slack >= period * 0.75
                         && sampled_constant_periodic_section(curve, surface, *axis)
                 }),
                 None => false,
@@ -436,18 +435,6 @@ fn periodic_axis_value(value: f64, target_start: f64, period: f64, direction: f6
     } else {
         target_start + (value - target_start).rem_euclid(period)
     }
-}
-
-fn periodic_seam_point(
-    surface: &impl PreMeshableSurface,
-    template: SurfacePoint,
-    axis: usize,
-    axis_value: f64,
-) -> SurfacePoint {
-    let mut point = template;
-    point[axis] = axis_value;
-    point.point = surface.evaluate(point.x, point.y);
-    point
 }
 
 fn align_full_period_curve_to_axis(
@@ -488,7 +475,7 @@ fn align_full_period_curve_to_axis(
             }
         });
         let mut with_seams = Vec::with_capacity(aligned.len() + 2);
-        with_seams.push(periodic_seam_point(surface, template, axis, target_start));
+        with_seams.push(seam_surface_point(surface, template, axis, target_start));
         let Some(slack) = periodic_parameter_slack(
             period,
             &[target_start, target_end],
@@ -503,7 +490,7 @@ fn align_full_period_curve_to_axis(
                     && (point[axis] - target_end).abs() > slack
             })
             .for_each(|point| with_seams.push(point));
-        with_seams.push(periodic_seam_point(surface, template, axis, target_end));
+        with_seams.push(seam_surface_point(surface, template, axis, target_end));
         *curve = with_seams;
         true
     }
@@ -702,6 +689,49 @@ pub(super) fn close_open_periodic_curve_to_singular(
 #[cfg(test)]
 mod numerical_period_tests {
     use super::*;
+
+    #[test]
+    fn periodic_pair_alignment_is_unbounded_and_retains_optimal_branch() {
+        for period in [1.0e-9, 1.0, 1.0e9] {
+            for turns in [-1000, -17, 0, 17, 1000] {
+                let offset = f64::from(turns) * period;
+                let shift = optimal_periodic_shift(
+                    (0.0, period * 0.5),
+                    (offset, offset + period * 0.5),
+                    period,
+                )
+                .expect("finite representable shift");
+                assert!((shift + offset).abs() <= period * 1.0e-9);
+            }
+            assert_eq!(
+                optimal_periodic_shift((0.0, 10.0 * period), (2.0 * period, 3.0 * period), period,),
+                Some(0.0)
+            );
+        }
+        assert_eq!(optimal_periodic_shift((0.0, 1.0), (0.0, 1.0), 0.0), None);
+    }
+
+    #[test]
+    fn periodic_pair_alignment_matches_exhaustive_discrete_minimum() {
+        for fixed_width in [0.25, 0.5, 1.0, 3.5] {
+            for moving_width in [0.25, 0.5, 1.0, 3.5] {
+                for quarter in -31..=31 {
+                    let fixed: (f64, f64) = (0.0, fixed_width);
+                    let start = f64::from(quarter) / 4.0;
+                    let moving = (start, start + moving_width);
+                    let width =
+                        |shift: f64| fixed.1.max(moving.1 + shift) - fixed.0.min(moving.0 + shift);
+                    let selected =
+                        optimal_periodic_shift(fixed, moving, 1.0).expect("valid intervals");
+                    let expected = (-16..=16)
+                        .map(|turns| width(f64::from(turns)))
+                        .min_by(f64::total_cmp)
+                        .expect("nonempty search");
+                    assert_eq!(width(selected), expected);
+                }
+            }
+        }
+    }
 
     #[test]
     fn singular_cone_root_recovers_same_world_apex_under_axial_reparameterization() {
