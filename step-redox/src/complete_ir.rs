@@ -6,18 +6,14 @@ use crate::cad_ir::{
 use crate::cad_kernel::{CadKernel, ReplayMode};
 use crate::cad_recovery::{
     CadFragment, CadFragmentSource, CandidateAcceptance, SourceRecovery,
-    recover_open_rectangular_sweep_fragments, recover_periodic_chain_fragments,
-    recover_proven_material_fragment, recover_radial_slot_revolution_fragments,
-    recover_revolved_round_tail_fragments, recover_round_sweep_fragments,
-    recover_solid_extrusion_fragment, recover_solid_extrusion_fragments,
-    recover_solid_revolution_fragments,
+    recover_proven_material_fragment, recover_solid_extrusion_fragment,
 };
 #[cfg(all(test, feature = "cad-kernel-monstertruck"))]
 use crate::cad_recovery::{
     rebuilt_kernel_boundary_matches_source, recover_auto_proven_extrusion_core_union_fragment,
 };
 use crate::kernel_source_load::{
-    KernelSourceLoadEvidence, KernelTopologyProvenance, SourceStepLoadInspector,
+    KernelSourceLoadEvidence, KernelTopologyProvenance, SourceScope, SourceStepLoadInspector,
 };
 #[cfg(all(test, feature = "cad-kernel-monstertruck"))]
 use crate::kernel_topology::plan_source_coplanar_normalization_patch;
@@ -31,6 +27,8 @@ use crate::planar_features::{
 use crate::solid_revolutions::SolidSurfaceSignature;
 use anyhow::{Context, Result, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -195,9 +193,13 @@ struct RecoverySection<'a> {
 
 impl RecoverySection<'_> {
     fn source_entity(&self, id: u64) -> Option<SourceEntity> {
-        crate::step_document::StepSection::new(self.data_section, self.entities, &self.index)
-            .entity(id)
-            .map(crate::step_document::StepEntity::source)
+        monstertruck_io::step::load::source::StepSection::new(
+            self.data_section,
+            self.entities,
+            &self.index,
+        )
+        .entity(id)
+        .map(monstertruck_io::step::load::source::StepEntity::source)
     }
 
     fn local_target_ids(&self, targets: &BTreeSet<SourceEntity>) -> BTreeSet<u64> {
@@ -328,6 +330,7 @@ impl ParserPeelJournal {
                 plan.stats.families
             );
         }
+        plan.require_progress()?;
         // Prove that the next projection is actually materializable before
         // committing either topology removals or semantic replay. A failed
         // transaction leaves the journal (and original input) unchanged.
@@ -639,7 +642,6 @@ const WHOLE_SOLID_CANDIDATE_PROVIDERS: [WholeSolidCandidateProvider; 2] = [
     recover_boundary_feature_candidates,
     recover_reduced_brep_candidates,
 ];
-const MAX_LOCAL_REDUCTION_ROUNDS: usize = 32;
 
 /// Build the compact complete semantic IR for a normalized STEP exchange.
 ///
@@ -712,6 +714,23 @@ pub fn recover_complete_ir_with_kernel_bytes<
 ) -> Result<CompleteIr> {
     let exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
     let document = kernel.resolve_source_exchange(exchange)?;
+    recover_complete_ir_with_kernel_document(&document, kernel, SourceScope::Document)
+}
+
+/// Recover from a previously resolved physical STEP document.
+///
+/// Reuses typed tables and cached native solid imports. Explicit solid selections
+/// omit unrelated body proposals, imports, proofs, and assembly pattern diagnostics.
+///
+/// # Errors
+/// Returns the same recovery errors as [`recover_complete_ir_with_kernel_bytes`].
+pub fn recover_complete_ir_with_kernel_document<
+    K: CadKernel + SourceStepLoadInspector + SourceTopologyEditor,
+>(
+    document: &K::Document,
+    kernel: &K,
+    scope: SourceScope<'_>,
+) -> Result<CompleteIr> {
     let exchange = document.as_ref();
     // Reuse the same section-local evidence for the initial parser proposal
     // pass and every independent proof provider, including multi-DATA inputs.
@@ -720,23 +739,18 @@ pub fn recover_complete_ir_with_kernel_bytes<
         .iter()
         .map(|section| crate::step_graph::build_index(&section.entities))
         .collect();
-    let source_tolerances: Vec<_> = exchange
+    let source_units: Vec<_> = exchange
         .data
         .iter()
         .zip(&indexes)
-        .map(|(section, index)| {
-            crate::solid_revolutions::source_tolerance_by_representation_item(
-                &section.entities,
-                index,
-            )
-        })
+        .map(|(section, index)| SourceLengthUnits::new(&section.entities, index))
         .collect();
     let sections: Vec<_> = indexes
         .iter()
-        .zip(&source_tolerances)
-        .map(|(index, source_tolerances)| SectionEvidence {
+        .zip(&source_units)
+        .map(|(index, units)| SectionEvidence {
             index,
-            source_tolerances,
+            units,
             surface_signatures: None,
         })
         .collect();
@@ -744,8 +758,9 @@ pub fn recover_complete_ir_with_kernel_bytes<
         exchange,
         ReducedBrepMutationMode::KernelOwned,
         Some(&sections),
+        scope,
     )?;
-    let source_load = kernel.inspect_source_document(&document)?;
+    let source_load = kernel.inspect_source_document(document, scope)?;
     let mut failures = Vec::new();
     let export = kernel.supports_step_export();
     // All candidates for one source share immutable boundary evidence.
@@ -755,9 +770,24 @@ pub fn recover_complete_ir_with_kernel_bytes<
     for source in build.recovery.source_solids.clone() {
         let entities = &exchange.data[source.data_section].entities;
         let index = &indexes[source.data_section];
+        let source_accuracy_mm = crate::source_accuracy::recovery_tolerance_for_units(
+            &source_units[source.data_section],
+            source.id,
+        );
+        let source_kernel = kernel.for_source_recovery(source_accuracy_mm);
+        let kernel = &source_kernel;
+        let units = &source_units[source.data_section];
         let proof = if export {
-            SourceRecovery::new(source.id, entities, index, kernel).or_else(|| {
-                SourceRecovery::reconcile_strip_senses(source.id, entities, index, kernel)
+            SourceRecovery::from_units(source.id, entities, index, kernel, units).or_else(|| {
+                let space = StepModelSpace::new(units.scale_mm(source.id).ok()?)?;
+                SourceRecovery::reconcile_strip_senses(
+                    source.id,
+                    entities,
+                    index,
+                    kernel,
+                    source_accuracy_mm,
+                    space,
+                )
             })
         } else {
             None
@@ -770,7 +800,7 @@ pub fn recover_complete_ir_with_kernel_bytes<
                 mode: ReplayMode::General,
             },
             &source_load,
-            &document,
+            document,
             kernel,
             index,
         ));
@@ -830,13 +860,8 @@ fn recover_native_histories<K: CadKernel + SourceStepLoadInspector + SourceTopol
             recover_kernel_boundary_feature_fragment(&target, source_load, document, kernel, index);
         failures.extend(recovery.admit_replay_candidate(source, candidate, mode));
         if !recovery.selected.contains_key(&source) {
-            let candidate = recover_kernel_topology_normalized_fragment(
-                document,
-                &target,
-                source_load,
-                kernel,
-                index,
-            );
+            let candidate =
+                recover_kernel_topology_normalized_fragment(document, &target, source_load, kernel);
             failures.extend(recovery.admit_replay_candidate(source, candidate, mode));
         }
     }
@@ -878,7 +903,7 @@ fn recover_kernel_boundary_feature_fragment<
     let mut edited = None::<K::EditedSource>;
     let mut replay = Vec::<RecoveredBoundaryFeatureFamily>::new();
 
-    for pass in 0..MAX_LOCAL_REDUCTION_ROUNDS {
+    for pass in 0.. {
         let Some(native_pass) =
             prepare_native_boundary_pass(source, &projected_entities, index, provenance, pass)?
         else {
@@ -889,6 +914,7 @@ fn recover_kernel_boundary_feature_fragment<
             plan,
             families,
         } = native_pass;
+        plan.require_progress()?;
         // The native geometry transaction commits first. Then update only
         // shell membership and FACE_BOUND references in the disposable source
         // projection. Its preflight is atomic, and we never clone/reimport a
@@ -922,9 +948,6 @@ fn recover_kernel_boundary_feature_fragment<
             feature.original_source_ids = pass == 0;
             feature
         }));
-        if pass + 1 == MAX_LOCAL_REDUCTION_ROUNDS {
-            bail!("kernel boundary-feature peeling did not reach a fixed point");
-        }
     }
     let Some(edited) = edited else {
         return Ok(None);
@@ -1092,11 +1115,9 @@ fn recover_kernel_topology_normalized_fragment<
     target: &native_peels::ReplayTarget<'_, '_, K>,
     source_load: &KernelSourceLoadEvidence,
     kernel: &K,
-    index: &HashMap<u64, usize>,
 ) -> Result<Option<KernelRecoveryCandidate>> {
     let source = target.source;
     let proof = target.proof;
-    let exchange = document.as_ref();
     let Some(load) = source_load
         .solids
         .iter()
@@ -1111,16 +1132,11 @@ fn recover_kernel_topology_normalized_fragment<
         return Ok(None);
     };
 
-    let evidence = replayable_source_treatments(
-        &exchange.data[source.data_section].entities,
-        index,
-        source.id,
-    );
     let treatment_layers::PeelOutcome {
         mut edited,
         layers,
         stop,
-    } = treatment_layers::peel(kernel, document, source, &provenance, &evidence)
+    } = treatment_layers::peel(kernel, document, source, &provenance)
         .context("peel dependency-ordered native edge treatments")?;
     if kernel.inspect_edited_source(&edited)?.faces == 0 {
         return Ok(None);
@@ -1198,21 +1214,6 @@ fn recover_kernel_topology_normalized_fragment<
     Ok(Some(KernelRecoveryCandidate::certified(fragment, proof)))
 }
 
-fn replayable_source_treatments(
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-    solid_id: u64,
-) -> Vec<crate::edge_treatments::EdgeTreatmentEvidence> {
-    let target = HashSet::from([solid_id]);
-    let mut evidence = select_replayable_treatments(
-        crate::edge_treatments::detect_edge_treatment_evidence_for_solids_with_index(
-            entities, index, &target,
-        ),
-    );
-    evidence.sort_by_key(|item| item.treatment_face_id);
-    evidence
-}
-
 /// Recognize exact analytic hosts from the edited native B-rep, with no STEP
 /// serialization. Unknown surface/curve classes remain unclassified in the
 /// native view; the existing general STEP recognizer handles those separately.
@@ -1228,7 +1229,7 @@ fn recognize_native_edited_host<K: SourceTopologyEditor>(
     if let Some(loft) = crate::solid_lofts::detect_sectioned_planar_loft(&reduced) {
         return Ok(Some(loft));
     }
-    crate::solid_revolutions::detect_native_solid_revolution_from_reduced(&reduced)
+    crate::solid_revolutions::detect_solid_revolution_from_reduced(&reduced)
         .as_ref()
         .map(crate::cad_recovery::recover_solid_revolution_fragment)
         .transpose()
@@ -1255,29 +1256,8 @@ fn recognize_single_healed_host<K: CadKernel>(
     let [solid_id] = solid_ids.as_slice() else {
         return Ok(None);
     };
-    let mut candidates =
+    let candidates =
         recover_constructive_fragments_from_entities_with_index(&section.entities, &index)?;
-    // Monstertruck's STEP re-export is an internal handoff, not a requirement that the raw-entity
-    // recognizers understand every equivalent exporter decomposition. ReducedSolid is allowed here only
-    // as an immutable analytic view of the topology the kernel has already normalized.
-    if let Some(reduced) =
-        crate::reduced_brep::ReducedSolid::from_step(*solid_id, &section.entities, &index)
-    {
-        if let Some(extrusion) =
-            crate::solid_extrusions::detect_solid_extrusion_from_reduced(&reduced)
-        {
-            candidates.push(recover_solid_extrusion_fragment(&extrusion)?);
-        }
-        if let Some(revolution) = crate::solid_revolutions::detect_solid_revolution_from_reduced(
-            &reduced,
-            &section.entities,
-            &index,
-        ) {
-            candidates.push(crate::cad_recovery::recover_solid_revolution_fragment(
-                &revolution,
-            )?);
-        }
-    }
     // Direct constructive candidates are tried in canonical complexity order,
     // not evaluated eagerly. A rejected candidate cannot suppress another
     // executable representation of the same host.
@@ -1297,7 +1277,8 @@ fn recognize_single_healed_host<K: CadKernel>(
     }
     // Apply all independently certified material recognizers to this
     // immutable final native snapshot, not just the sectional family.
-    let Some(proof) = SourceRecovery::new(*solid_id, &section.entities, &index, kernel) else {
+    let Some(proof) = SourceRecovery::from_physical(*solid_id, &section.entities, &index, kernel)
+    else {
         return Ok(None);
     };
     let proof = if let Some(accept) = acceptance {
@@ -1435,11 +1416,11 @@ where
 /// Never qualify signatures using a document-global raw entity ID.
 pub(crate) struct SectionEvidence<'a> {
     pub index: &'a HashMap<u64, usize>,
-    pub source_tolerances: &'a HashMap<u64, f64>,
+    pub units: &'a SourceLengthUnits,
     pub surface_signatures: Option<&'a [SolidSurfaceSignature]>,
 }
 
-/// Borrow section-local indexes and source tolerances from the owning
+/// Borrow section-local indexes and representation length contexts from the owning
 /// `AnalysisSession`. Kernel-owned recovery still builds evidence independently.
 pub(crate) fn recover_complete_ir_exchange_with_context(
     exchange: &Exchange,
@@ -1456,16 +1437,20 @@ fn recover_complete_ir_exchange_inner(
     exchange: &Exchange,
     sections: Option<&[SectionEvidence<'_>]>,
 ) -> Result<CompleteIr> {
-    Ok(
-        recover_complete_ir_build_state(exchange, ReducedBrepMutationMode::ParserOwned, sections)?
-            .finish(COMPLETE_IR_SCHEMA, Vec::new(), None),
-    )
+    Ok(recover_complete_ir_build_state(
+        exchange,
+        ReducedBrepMutationMode::ParserOwned,
+        sections,
+        SourceScope::Document,
+    )?
+    .finish(COMPLETE_IR_SCHEMA, Vec::new(), None))
 }
 
 fn recover_complete_ir_build_state<'a>(
     exchange: &'a Exchange,
     mutation_mode: ReducedBrepMutationMode,
     sections: Option<&[SectionEvidence<'a>]>,
+    scope: SourceScope<'_>,
 ) -> Result<CompleteIrBuildState> {
     let mut signatures = Vec::new();
     let mut patterns = Vec::new();
@@ -1474,6 +1459,9 @@ fn recover_complete_ir_build_state<'a>(
     let mut recovery_sections = Vec::with_capacity(exchange.data.len());
 
     for (data_section, section) in exchange.data.iter().enumerate() {
+        if !scope.includes_section(data_section) {
+            continue;
+        }
         let cached = sections.and_then(|items| items.get(data_section));
         let index = cached.map_or_else(
             || Cow::Owned(crate::step_graph::build_index(&section.entities)),
@@ -1485,66 +1473,63 @@ fn recover_complete_ir_build_state<'a>(
             index,
         };
 
-        let section_signatures = cached
-            .and_then(|context| context.surface_signatures)
-            .map_or_else(
-                || {
-                    Cow::Owned(
-                        crate::solid_revolutions::detect_solid_surface_signatures_with_index(
-                            recovery_section.entities,
-                            &recovery_section.index,
-                        ),
-                    )
-                },
-                Cow::Borrowed,
-            );
-        for signature in section_signatures.iter() {
-            let source = recovery_section.source_entity(signature.solid_id).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "surface signature refers to missing solid #{} in DATA section {data_section}",
-                    signature.solid_id
-                )
-            })?;
-            signatures.push(SurfaceSignatureSummary::from_source(source, signature));
-        }
-
-        let mut section_candidates = if let Some(context) = cached {
-            recover_constructive_fragments_with_tolerances(
-                recovery_section.entities,
-                &recovery_section.index,
-                context.source_tolerances,
-                &crate::brep::manifold_solid_ids(recovery_section.entities),
-            )?
+        let owned_units;
+        let units = if let Some(context) = cached {
+            context.units
         } else {
-            recover_constructive_fragments_from_entities_with_index(
-                recovery_section.entities,
-                &recovery_section.index,
-            )?
+            owned_units =
+                SourceLengthUnits::new(recovery_section.entities, &recovery_section.index);
+            &owned_units
         };
-        let periodic_chains = crate::periodic_chains::detect_periodic_chains_with_index(
-            recovery_section.entities,
-            &recovery_section.index,
-        );
-        section_candidates.extend(recover_periodic_chain_fragments(&periodic_chains)?);
-        direct_candidates.extend(recovery_section.qualify_fragments(section_candidates)?);
-
-        patterns.extend(
-            crate::patterns::detect_instance_patterns_with_index(
-                recovery_section.entities,
-                &recovery_section.index,
-                DEFAULT_STEP_RECOVERY_TOLERANCES.pattern_geometry_mm,
-                4,
-            )
+        let solid_ids = crate::brep::manifold_solid_ids(recovery_section.entities)
             .into_iter()
-            .map(|pattern| SourceInstancePattern {
-                data_section,
-                pattern,
-            }),
-        );
-        body_scan.extend(scan_source_solids(&recovery_section));
+            .filter(|&id| {
+                recovery_section
+                    .source_entity(id)
+                    .is_some_and(|source| scope.includes(source))
+            })
+            .collect::<Vec<_>>();
+        signatures.extend(section_signature_summaries(
+            &recovery_section,
+            cached,
+            units,
+            &solid_ids,
+            scope,
+        )?);
+        direct_candidates.extend(section_direct_candidates(
+            &recovery_section,
+            units,
+            &solid_ids,
+        )?);
+        if matches!(scope, SourceScope::Document) {
+            patterns.extend(
+                crate::patterns::detect_instance_patterns_with_index(
+                    recovery_section.entities,
+                    &recovery_section.index,
+                    DEFAULT_STEP_RECOVERY_TOLERANCES.pattern_geometry_mm,
+                    4,
+                )
+                .into_iter()
+                .map(|pattern| SourceInstancePattern {
+                    data_section,
+                    pattern,
+                }),
+            );
+        }
+        body_scan.extend(scan_source_solids(&recovery_section, &solid_ids));
         recovery_sections.push(recovery_section);
     }
 
+    if let SourceScope::Solids(targets) = scope {
+        let found = body_scan
+            .iter()
+            .map(|solid| solid.source)
+            .collect::<BTreeSet<_>>();
+        anyhow::ensure!(
+            !targets.is_empty() && found == *targets,
+            "selected source solids are empty or do not match authored manifold identities"
+        );
+    }
     body_scan.sort_by_key(|solid| solid.source);
     signatures.sort_by_key(|signature| signature.source);
 
@@ -1564,6 +1549,71 @@ fn recover_complete_ir_build_state<'a>(
         recovery,
         direct_candidates,
     })
+}
+
+fn section_signature_summaries(
+    recovery_section: &RecoverySection<'_>,
+    cached: Option<&SectionEvidence<'_>>,
+    units: &SourceLengthUnits,
+    solid_ids: &[u64],
+    scope: SourceScope<'_>,
+) -> Result<Vec<SurfaceSignatureSummary>> {
+    let mut signatures = Vec::new();
+    let section_signatures = cached
+        .and_then(|context| context.surface_signatures)
+        .map_or_else(
+            || {
+                Cow::Owned(
+                    crate::solid_revolutions::detect_solid_surface_signatures_with_units(
+                        recovery_section.entities,
+                        &recovery_section.index,
+                        units,
+                        solid_ids,
+                    ),
+                )
+            },
+            Cow::Borrowed,
+        );
+    for signature in section_signatures.iter().filter(|signature| {
+        matches!(scope, SourceScope::Document) || solid_ids.contains(&signature.solid_id)
+    }) {
+        let source = recovery_section
+            .source_entity(signature.solid_id)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "surface signature refers to missing solid #{} in DATA section {}",
+                    signature.solid_id,
+                    recovery_section.data_section
+                )
+            })?;
+        signatures.push(SurfaceSignatureSummary::from_source(source, signature));
+    }
+
+    Ok(signatures)
+}
+
+fn section_direct_candidates(
+    recovery_section: &RecoverySection<'_>,
+    units: &SourceLengthUnits,
+    solid_ids: &[u64],
+) -> Result<Vec<SourceCadFragment>> {
+    let mut section_candidates = Vec::new();
+    for solid in crate::reduced_brep::physical_step_solids(
+        recovery_section.entities,
+        &recovery_section.index,
+        units,
+        solid_ids,
+    ) {
+        section_candidates.extend(recover_typed_solid_fragments(&solid)?);
+        if let Some(chain) = crate::periodic_chains::detect_from_reduced(&solid)
+            && chain.read_only_proven
+        {
+            section_candidates.push(crate::cad_recovery::recover_periodic_chain_fragment(
+                &chain,
+            )?);
+        }
+    }
+    recovery_section.qualify_fragments(section_candidates)
 }
 
 type DirectCandidatesBySource = BTreeMap<SourceEntity, Vec<CadFragment>>;
@@ -1696,18 +1746,20 @@ fn recover_boundary_feature_composites_for_section(
             representative_targets.insert(solid_id);
         }
     }
-    let mut keyed_targets = BTreeMap::<crate::shape_identity::ShapeKey, Vec<_>>::new();
+    let units = SourceLengthUnits::new(entities, initial_index);
+    let mut keyed_targets = BTreeMap::<(u64, crate::shape_identity::ShapeKey), Vec<_>>::new();
     for face_group in by_face_count.into_values() {
         if let [solid_id] = face_group.as_slice() {
             representative_targets.insert(*solid_id);
             continue;
         }
         for solid_id in face_group {
-            if let Some(identity) =
-                crate::shape_identity::solid_identity(solid_id, entities, initial_index)
+            if let Ok(scale) = units.scale_mm(solid_id)
+                && let Some(identity) =
+                    crate::shape_identity::solid_identity(solid_id, entities, initial_index)
             {
                 keyed_targets
-                    .entry(identity.key.clone())
+                    .entry((scale.to_bits(), identity.key.clone()))
                     .or_default()
                     .push(identity);
             } else {
@@ -1753,6 +1805,7 @@ fn recover_boundary_feature_composites_for_section(
                     target_identity,
                     entities,
                     initial_index,
+                    &units,
                 )? {
                     expanded.push(instance);
                 }
@@ -1771,7 +1824,7 @@ fn recover_local_reductions_to_fixed_point(
     mutation_mode: ReducedBrepMutationMode,
 ) -> Result<BTreeMap<u64, CadFragment>> {
     let mut recovered = BTreeMap::new();
-    for _ in 0..MAX_LOCAL_REDUCTION_ROUNDS {
+    loop {
         let view = journal.view(source, index)?;
         if !recover_boundary_feature_pass(journal, view.as_ref(), index, active_targets)? {
             return Ok(recovered);
@@ -1791,7 +1844,6 @@ fn recover_local_reductions_to_fixed_point(
             return Ok(recovered);
         }
     }
-    bail!("local recovery did not reach a fixed point after {MAX_LOCAL_REDUCTION_ROUNDS} rounds")
 }
 
 fn recover_replayed_boundary_hosts(
@@ -1839,6 +1891,7 @@ fn instantiate_boundary_feature_fragment(
     target_identity: &crate::shape_identity::SolidIdentity,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    units: &SourceLengthUnits,
 ) -> Result<Option<CadFragment>> {
     let CadFragmentSource::BoundaryFeatureComposite {
         passes,
@@ -1857,8 +1910,24 @@ fn instantiate_boundary_feature_fragment(
     ) else {
         return Ok(None);
     };
-    let translation =
-        relative_quarter_translation(source_identity.center, target_identity.center, quarter);
+    let (Ok(source_scale), Ok(target_scale)) = (
+        units.scale_mm(source_identity.root),
+        units.scale_mm(target_identity.root),
+    ) else {
+        return Ok(None);
+    };
+    if source_scale.to_bits() != target_scale.to_bits() {
+        return Ok(None);
+    }
+    let Some(translation) = StepModelSpace::new(source_scale).and_then(|space| {
+        space.position(relative_quarter_translation(
+            source_identity.center,
+            target_identity.center,
+            quarter,
+        ))
+    }) else {
+        return Ok(None);
+    };
     let mut model = fragment.model.clone();
     model.roots.clear();
     let root = model.add_node(CadNode::Transform {
@@ -1971,16 +2040,9 @@ fn prepare_boundary_feature_reduction(
         .map(|tool| tool.solid_id)
         .collect::<Vec<_>>();
     let tool_index = crate::step_graph::build_index(&tool_entities);
-    let tolerances = crate::solid_revolutions::source_tolerance_by_representation_item(
-        &tool_entities,
-        &tool_index,
-    );
-    let tool_candidates = recover_constructive_fragments_with_tolerances(
-        &tool_entities,
-        &tool_index,
-        &tolerances,
-        &tool_ids,
-    )?;
+    let units = SourceLengthUnits::new(&tool_entities, &tool_index);
+    let tool_candidates =
+        recover_constructive_fragments_with_units(&tool_entities, &tool_index, &units, &tool_ids)?;
     let tool_refs = tool_candidates.iter().collect::<Vec<_>>();
     let selected_tools = select_cheapest_whole_solid_fragments(&tool_refs)?;
     let mut peelable_family_indices = Vec::new();
@@ -2007,7 +2069,14 @@ fn prepare_boundary_feature_reduction(
             continue;
         }
         let tool = (*tool).clone();
-        if !validate_boundary_feature_tool(&tool, family, source_entities, source_index) {
+        if !validate_boundary_feature_tool(
+            &tool,
+            family,
+            source_solid_id,
+            source_entities,
+            source_index,
+            &units,
+        ) {
             continue;
         }
         pending_steps.push((
@@ -2090,15 +2159,21 @@ fn select_closed_feature_families(
 fn validate_boundary_feature_tool(
     tool: &CadFragment,
     family: &crate::planar_features::BoundaryFeatureFamilyEvidence,
+    source_solid_id: u64,
     source_entities: &[EntityInstance],
     source_index: &HashMap<u64, usize>,
+    units: &SourceLengthUnits,
 ) -> bool {
     if !matches!(tool.source, CadFragmentSource::SolidExtrusion { .. }) {
         return true;
     }
-    let Some(host_outwards) =
-        feature_host_outward_directions(&family.host_face_ids, source_entities, source_index)
-    else {
+    let Some(host_outwards) = crate::planar_features::host_outward_directions(
+        source_solid_id,
+        &family.host_face_ids,
+        source_entities,
+        source_index,
+        units,
+    ) else {
         return false;
     };
     validate_boundary_tool_for_boolean(tool, &host_outwards).is_ok()
@@ -2108,53 +2183,60 @@ fn recover_constructive_fragments_from_entities_with_index(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Result<Vec<CadFragment>> {
-    let source_tolerances =
-        crate::solid_revolutions::source_tolerance_by_representation_item(entities, index);
-    recover_constructive_fragments_with_tolerances(
+    let units = SourceLengthUnits::new(entities, index);
+    recover_constructive_fragments_with_units(
         entities,
         index,
-        &source_tolerances,
+        &units,
         &crate::brep::manifold_solid_ids(entities),
     )
 }
 
-fn recover_constructive_fragments_with_tolerances(
+/// Construct the principal solid families from one immutable typed B-rep.
+/// No detector in this collection reopens the STEP entity table.
+pub(crate) fn recover_typed_solid_fragments(
+    solid: &crate::reduced_brep::ReducedSolid,
+) -> Result<Vec<CadFragment>> {
+    use crate::cad_recovery::{
+        recover_open_rectangular_sweep_fragment, recover_radial_slot_revolution_fragment,
+        recover_revolved_round_tail_fragment, recover_round_sweep_fragment,
+        recover_solid_revolution_fragment,
+    };
+    use crate::{solid_extrusions, solid_lofts, solid_revolutions, solid_sweeps};
+
+    let mut out = Vec::new();
+    if let Some(extrusion) = solid_extrusions::detect_solid_extrusion_from_reduced(solid) {
+        out.push(recover_solid_extrusion_fragment(&extrusion)?);
+    }
+    if let Some(revolution) = solid_revolutions::detect_solid_revolution_from_reduced(solid) {
+        out.push(recover_solid_revolution_fragment(&revolution)?);
+    }
+    out.extend(solid_lofts::detect_sectioned_planar_loft(solid));
+    if let Some(slot) = solid_revolutions::detect_radial_slot_from_reduced(solid) {
+        out.push(recover_radial_slot_revolution_fragment(&slot)?);
+    }
+    if let Some(sweep) = solid_sweeps::round_path::detect(solid) {
+        out.push(recover_round_sweep_fragment(&sweep)?);
+    }
+    if let Some(tail) = solid_sweeps::detect_one_revolved_round_tail(solid) {
+        out.push(recover_revolved_round_tail_fragment(&tail)?);
+    }
+    if let Some(sheet) = solid_sweeps::sheet::detect_from_reduced(solid) {
+        out.push(recover_open_rectangular_sweep_fragment(&sheet)?);
+    }
+    Ok(out)
+}
+
+fn recover_constructive_fragments_with_units(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
-    source_tolerances: &HashMap<u64, f64>,
+    units: &SourceLengthUnits,
     solid_ids: &[u64],
 ) -> Result<Vec<CadFragment>> {
-    let extrusions =
-        crate::solid_extrusions::detect_solid_extrusions_with_index(entities, index, solid_ids);
-    let revolutions = crate::solid_revolutions::detect_solid_revolutions_with_tolerances(
-        entities,
-        index,
-        source_tolerances,
-        solid_ids,
-    );
-    let radial_slots = crate::solid_revolutions::detect_radial_slot_revolutions_with_tolerances(
-        entities,
-        index,
-        source_tolerances,
-        solid_ids,
-    );
-    let closed_sweeps = crate::solid_sweeps::detect_round_sweeps(entities, index, solid_ids);
-    let revolved_round_tails =
-        crate::solid_sweeps::detect_revolved_round_tails(entities, index, solid_ids);
-    let open_sweeps =
-        crate::solid_sweeps::sheet::detect_open_rectangular_sweeps(entities, index, solid_ids);
-
-    let mut out = recover_solid_extrusion_fragments(&extrusions)?;
-    out.extend(recover_solid_revolution_fragments(&revolutions)?);
-    out.extend(crate::solid_lofts::detect_sectioned_planar_lofts(
-        entities, index, solid_ids,
-    ));
-    out.extend(recover_radial_slot_revolution_fragments(&radial_slots)?);
-    out.extend(recover_round_sweep_fragments(&closed_sweeps)?);
-    out.extend(recover_revolved_round_tail_fragments(
-        &revolved_round_tails,
-    )?);
-    out.extend(recover_open_rectangular_sweep_fragments(&open_sweeps)?);
+    let mut out = Vec::new();
+    for solid in crate::reduced_brep::physical_step_solids(entities, index, units, solid_ids) {
+        out.extend(recover_typed_solid_fragments(&solid)?);
+    }
     Ok(out)
 }
 
@@ -2179,35 +2261,25 @@ fn recover_reduced_brep_fragments(
         return Ok(Vec::new());
     }
 
-    let evidence = select_replayable_treatments(
-        crate::edge_treatments::detect_edge_treatment_evidence_for_solids_with_index(
-            entities,
-            index,
-            &candidate_solid_ids,
-        ),
-    );
-    let mut by_solid = BTreeMap::<u64, Vec<_>>::new();
-    for item in &evidence {
-        by_solid.entry(item.solid_id).or_default().push(item);
-    }
-
+    let units = SourceLengthUnits::new(entities, index);
+    let mut candidate_solid_ids = candidate_solid_ids.into_iter().collect::<Vec<_>>();
+    candidate_solid_ids.sort_unstable();
     let mut out = Vec::new();
-    for solid_id in candidate_solid_ids {
-        let Some(mut reduced) =
-            crate::reduced_brep::ReducedSolid::from_step(solid_id, entities, index)
-        else {
-            continue;
-        };
+    for mut reduced in
+        crate::reduced_brep::physical_step_solids(entities, index, &units, &candidate_solid_ids)
+    {
+        let solid_id = reduced.solid_id();
+        let mut evidence = select_replayable_treatments(
+            crate::edge_treatments::detect_reduced_edge_treatments(&reduced),
+        );
+        evidence.sort_by_key(|item| item.treatment_face_id);
         let mut replay = Vec::new();
-        if let Some(items) = by_solid.get_mut(&solid_id) {
-            items.sort_by_key(|item| item.treatment_face_id);
-            for item in items.iter().copied() {
-                let Some((profile, edge)) = replayable_edge_treatment(item) else {
-                    continue;
-                };
-                if reduced.remove_edge_treatment(item).is_some() {
-                    replay.push((item, profile, edge));
-                }
+        for item in &evidence {
+            let Some((profile, edge)) = replayable_edge_treatment(item) else {
+                continue;
+            };
+            if reduced.remove_edge_treatment(item).is_some() {
+                replay.push((item, profile, edge));
             }
         }
         let coalesced = reduced.coalesce_coplanar_faces();
@@ -2221,9 +2293,9 @@ fn recover_reduced_brep_fragments(
             let fragment = recover_solid_extrusion_fragment(&extrusion)?;
             out.push(replay_edge_treatments(fragment, solid_id, replay.clone())?);
         }
-        if let Some(revolution) = crate::solid_revolutions::detect_solid_revolution_from_reduced(
-            &reduced, entities, index,
-        ) {
+        if let Some(revolution) =
+            crate::solid_revolutions::detect_solid_revolution_from_reduced(&reduced)
+        {
             let fragment = crate::cad_recovery::recover_solid_revolution_fragment(&revolution)?;
             out.push(replay_edge_treatments(fragment, solid_id, replay)?);
         }
@@ -2486,33 +2558,6 @@ fn replayable_edge_treatment(
     ))
 }
 
-fn feature_host_outward_directions(
-    host_face_ids: &[u64],
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-) -> Option<Vec<[f64; 3]>> {
-    let mut out = Vec::with_capacity(host_face_ids.len());
-    for &face_id in host_face_ids {
-        let surface_id = crate::brep::face_surface(face_id, entities, index)?;
-        let crate::brep::SurfaceSupport::Plane(plane) =
-            crate::brep::surface_support(surface_id, entities, index)
-        else {
-            return None;
-        };
-        let sign = match crate::brep::face_sense(face_id, entities, index)?.as_str() {
-            "T" => 1.0,
-            "F" => -1.0,
-            _ => return None,
-        };
-        out.push([
-            sign * plane.normal[0],
-            sign * plane.normal[1],
-            sign * plane.normal[2],
-        ]);
-    }
-    (!out.is_empty()).then_some(out)
-}
-
 /// The healed host and the exact closed tool already describe the occupied
 /// material. Preserve both source cap stations; do not enlarge the tool just
 /// to force volumetric overlap.
@@ -2725,16 +2770,9 @@ fn quarter_turn_transform(quarter: u8, translation: [f64; 3]) -> RigidTransform 
     }
 }
 
-fn scan_source_solids(section: &RecoverySection<'_>) -> Vec<SourceSolidSummary> {
+fn scan_source_solids(section: &RecoverySection<'_>, solid_ids: &[u64]) -> Vec<SourceSolidSummary> {
     let mut out = Vec::new();
-    for entity in section.entities {
-        let Some(record) = crate::step_graph::simple_record(entity) else {
-            continue;
-        };
-        if record.name != "MANIFOLD_SOLID_BREP" {
-            continue;
-        }
-        let solid_id = crate::step_graph::entity_id(entity);
+    for &solid_id in solid_ids {
         let Some(source) = section.source_entity(solid_id) else {
             continue;
         };
@@ -2903,10 +2941,11 @@ mod tests {
                 entities,
                 index: Cow::Borrowed(&index),
             };
-            let targets = scan_source_solids(&section)
-                .into_iter()
-                .map(|summary| summary.source.id)
-                .collect::<BTreeSet<_>>();
+            let targets =
+                scan_source_solids(&section, &crate::brep::manifold_solid_ids(section.entities))
+                    .into_iter()
+                    .map(|summary| summary.source.id)
+                    .collect::<BTreeSet<_>>();
             let session = AnalysisSession::from_bytes(bytes)?;
             let measure = |task: &mut dyn FnMut() -> Result<()>| -> Result<f64> {
                 let start = Instant::now();
@@ -2970,9 +3009,13 @@ mod tests {
             anyhow::bail!("nested-boss fixture must contain one DATA section");
         };
         exchange.data.push(source.clone());
-        let doubled =
-            recover_complete_ir_build_state(&exchange, ReducedBrepMutationMode::ParserOwned, None)?
-                .finish(COMPLETE_IR_SCHEMA, Vec::new(), None);
+        let doubled = recover_complete_ir_build_state(
+            &exchange,
+            ReducedBrepMutationMode::ParserOwned,
+            None,
+            SourceScope::Document,
+        )?
+        .finish(COMPLETE_IR_SCHEMA, Vec::new(), None);
         assert_eq!(doubled.body_count, 2);
         assert_eq!(doubled.boundary_feature_composites.len(), 2);
         for (data_section, composite) in doubled.boundary_feature_composites.iter().enumerate() {
@@ -3016,6 +3059,86 @@ mod tests {
         }
         into.extend(cloned);
         Ok(aliases)
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn scoped_native_recovery_matches_document_with_repeated_and_disjoint_ids() -> Result<()> {
+        use crate::cad_kernel::monstertruck::MonstertruckKernel;
+        let bytes = include_bytes!("../validation/fixtures/native_body_corpus_box.step");
+        let mut exchange = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
+        let original = exchange.data[0].clone();
+        append_disjoint_source_entities(&mut exchange.data[0].entities, &original.entities)?;
+        exchange.data.push(original);
+        let kernel = MonstertruckKernel::project_standard();
+        let document = kernel.resolve_source_exchange(exchange)?;
+        let full =
+            recover_complete_ir_with_kernel_document(&document, &kernel, SourceScope::Document)?;
+        assert_eq!(full.body_count, 3);
+        assert_eq!(full.selected_fragments().count(), 3);
+        let target = full.body_scan.solids[2].source;
+        let targets = BTreeSet::from([target]);
+        let scoped = recover_complete_ir_with_kernel_document(
+            &document,
+            &kernel,
+            SourceScope::Solids(&targets),
+        )?;
+        assert_eq!(scoped.body_count, 1);
+        assert_eq!(scoped.body_scan.solids[0], full.body_scan.solids[2]);
+        assert_eq!(scoped.surface_signature_summaries.len(), 1);
+        assert!(scoped.instance_pattern_diagnostics.is_empty());
+        assert_eq!(
+            scoped
+                .kernel_source_load
+                .as_ref()
+                .context("missing load evidence")?
+                .solids
+                .len(),
+            1
+        );
+        assert_eq!(
+            scoped.selected_fragments().collect::<Vec<_>>(),
+            full.selected_fragments()
+                .filter(|fragment| fragment.source_solid == target)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(scoped.source_boundary_verified_solids, vec![target]);
+        let same_section_target = full.body_scan.solids[1].source;
+        let same_section_targets = BTreeSet::from([same_section_target, target]);
+        let scoped = recover_complete_ir_with_kernel_document(
+            &document,
+            &kernel,
+            SourceScope::Solids(&same_section_targets),
+        )?;
+        assert_eq!(scoped.body_count, 2);
+        assert_eq!(
+            scoped
+                .kernel_source_load
+                .as_ref()
+                .context("missing load evidence")?
+                .solids
+                .len(),
+            2
+        );
+        assert_eq!(
+            scoped.selected_fragments().collect::<Vec<_>>(),
+            full.selected_fragments()
+                .filter(|fragment| same_section_targets.contains(&fragment.source_solid))
+                .collect::<Vec<_>>()
+        );
+        let invalid = BTreeSet::from([SourceEntity {
+            ordinal: usize::MAX,
+            ..target
+        }]);
+        assert!(
+            recover_complete_ir_with_kernel_document(
+                &document,
+                &kernel,
+                SourceScope::Solids(&invalid)
+            )
+            .is_err()
+        );
+        Ok(())
     }
 
     #[test]
@@ -3119,6 +3242,7 @@ mod tests {
                 &exchange,
                 ReducedBrepMutationMode::ParserOwned,
                 None,
+                SourceScope::Document,
             )?
             .finish(COMPLETE_IR_SCHEMA, Vec::new(), None);
             assert_eq!(
@@ -3166,20 +3290,15 @@ mod tests {
         assert!(!tool_ids.is_empty());
         assert!(tool_ids.iter().all(|id| !original_ids.contains(id)));
         let index = crate::step_graph::build_index(entities);
-        let tolerances =
-            crate::solid_revolutions::source_tolerance_by_representation_item(entities, &index);
-        let full = recover_constructive_fragments_with_tolerances(
+        let units = SourceLengthUnits::new(entities, &index);
+        let full = recover_constructive_fragments_with_units(
             entities,
             &index,
-            &tolerances,
+            &units,
             &crate::brep::manifold_solid_ids(entities),
         )?;
-        let scoped = recover_constructive_fragments_with_tolerances(
-            entities,
-            &index,
-            &tolerances,
-            &tool_ids,
-        )?;
+        let scoped =
+            recover_constructive_fragments_with_units(entities, &index, &units, &tool_ids)?;
         let expected = full
             .into_iter()
             .filter(|fragment| tool_ids.contains(&source_solid_id(&fragment.source)))
@@ -3187,7 +3306,7 @@ mod tests {
         assert!(!expected.is_empty());
         assert_eq!(scoped, expected);
         assert_eq!(
-            recover_constructive_fragments_with_tolerances(entities, &index, &tolerances, &[])?,
+            recover_constructive_fragments_with_units(entities, &index, &units, &[])?,
             []
         );
         Ok(())
@@ -3313,6 +3432,12 @@ mod tests {
 
     impl CadKernel for SummaryOnlyKernel {
         type Evaluated = crate::cad_kernel::KernelSummary;
+
+        fn for_source_recovery(&self, _: f64) -> Self {
+            Self {
+                summary: self.summary,
+            }
+        }
 
         fn evaluate(&self, _: &CadModel, _: NodeId) -> Result<Self::Evaluated> { Ok(self.summary) }
 
@@ -4023,17 +4148,28 @@ END-ISO-10303-21;
     fn kernel_reuses_qualified_direct_candidates_for_distinct_complete_data_sections() -> Result<()>
     {
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let box_exchange = |size_mm| -> Result<Exchange> {
+        let box_exchange = |size_mm, unit: &str| -> Result<Exchange> {
             let mut model = CadModel::new();
             let root = model.add_node(CadNode::Primitive(Primitive::Box { size_mm }));
             model.add_root(root)?;
             let step = kernel.to_step(&kernel.evaluate(&model, root)?)?;
+            anyhow::ensure!(
+                step.contains("SI_UNIT(.MILLI.,.METRE.)"),
+                "export length unit"
+            );
+            let step = step.replace("SI_UNIT(.MILLI.,.METRE.)", unit);
             Ok(monstertruck_io::step::load::ParsedStepSource::parse(step.as_bytes())?.exchange)
         };
-        let mut exchange = box_exchange([2.0, 3.0, 4.0])?;
-        exchange.data.extend(box_exchange([5.0, 7.0, 8.0])?.data);
-        let build =
-            recover_complete_ir_build_state(&exchange, ReducedBrepMutationMode::KernelOwned, None)?;
+        let mut exchange = box_exchange([2.0, 3.0, 4.0], "SI_UNIT(.MILLI.,.METRE.)")?;
+        exchange
+            .data
+            .extend(box_exchange([2.0, 3.0, 4.0], "SI_UNIT(.CENTI.,.METRE.)")?.data);
+        let build = recover_complete_ir_build_state(
+            &exchange,
+            ReducedBrepMutationMode::KernelOwned,
+            None,
+            SourceScope::Document,
+        )?;
         let sources = build
             .recovery
             .source_solids
@@ -4112,7 +4248,7 @@ END-ISO-10303-21;
         let document = kernel.resolve_source_exchange(
             monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange,
         )?;
-        let source_load = kernel.inspect_source_document(&document)?;
+        let source_load = kernel.inspect_source_document(&document, SourceScope::Document)?;
         let [loaded] = source_load.solids.as_slice() else {
             bail!("single-boss fixture must import as exactly one source solid");
         };
@@ -4192,7 +4328,8 @@ END-ISO-10303-21;
         let healed_document = kernel.resolve_source_exchange(
             monstertruck_io::step::load::ParsedStepSource::parse(snapshot.as_bytes())?.exchange,
         )?;
-        let healed_report = kernel.inspect_source_document(&healed_document)?;
+        let healed_report =
+            kernel.inspect_source_document(&healed_document, SourceScope::Document)?;
         assert_eq!(healed_report.solids.len(), 1);
         let host = recognize_single_healed_host(
             healed_document.as_ref(),
@@ -4243,7 +4380,7 @@ END-ISO-10303-21;
             let document = kernel.resolve_source_exchange(
                 monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
             )?;
-            let load = kernel.inspect_source_document(&document)?;
+            let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
             let [loaded] = load.solids.as_slice() else {
                 bail!("expected one native relief solid");
             };
@@ -4336,13 +4473,13 @@ END-ISO-10303-21;
             let document = kernel.resolve_source_exchange(
                 monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
             )?;
-            let load = kernel.inspect_source_document(&document)?;
+            let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
             let [source] = load.solids.as_slice() else {
                 bail!("expected one relief source")
             };
             let entities = &document.as_ref().data[source.source.data_section].entities;
             let index = crate::step_graph::build_index(entities);
-            let proof = SourceRecovery::new(source.source.id, entities, &index, &kernel);
+            let proof = SourceRecovery::from_physical(source.source.id, entities, &index, &kernel);
             let fragment = recover_kernel_boundary_feature_fragment(
                 &native_peels::ReplayTarget {
                     source: source.source,
@@ -4382,7 +4519,7 @@ END-ISO-10303-21;
             )?
             .exchange;
             let reimported = kernel.resolve_source_exchange(exchange)?;
-            let reloaded = kernel.inspect_source_document(&reimported)?;
+            let reloaded = kernel.inspect_source_document(&reimported, SourceScope::Document)?;
             assert_eq!(reloaded.solids.len(), 1);
             assert!(reloaded.solids[0].failure.is_none());
         }
@@ -4778,8 +4915,9 @@ END-ISO-10303-21;
             .context("no constructive healed sectional host")?;
         let entities = &exchange.data[0].entities;
         let index = crate::step_graph::build_index(entities);
-        let source = crate::cad_recovery::SourceRecovery::new(99, entities, &index, &kernel)
-            .context("source boundary proof")?;
+        let source =
+            crate::cad_recovery::SourceRecovery::from_physical(99, entities, &index, &kernel)
+                .context("source boundary proof")?;
         let sectional = crate::cad_recovery::sectional::recover(&source, None)?
             .context("independently proven sectional candidate")?;
         assert!(matches!(
@@ -4830,11 +4968,15 @@ END-ISO-10303-21;
     ) -> Result<Option<CadFragment>> {
         let entities = &exchange.data[source.data_section].entities;
         let index = crate::step_graph::build_index(entities);
-        let Some(proof) = SourceRecovery::new(source.id, entities, &index, kernel) else {
+        let Some(proof) = SourceRecovery::from_physical(source.id, entities, &index, kernel) else {
             return Ok(None);
         };
-        let mut build =
-            recover_complete_ir_build_state(exchange, ReducedBrepMutationMode::KernelOwned, None)?;
+        let mut build = recover_complete_ir_build_state(
+            exchange,
+            ReducedBrepMutationMode::KernelOwned,
+            None,
+            SourceScope::Document,
+        )?;
         let candidates = build.direct_candidates.remove(&source).unwrap_or_default();
         recover_verified_direct_constructive_fragment(&proof, candidates, None)
     }
@@ -4883,19 +5025,122 @@ END-ISO-10303-21;
         Ok(())
     }
 
+    /// Repeated features must be positioned in physical space; merely scaling
+    /// the host and exemplar tool would leave the second boss in the wrong place.
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn native_repeated_boss_replay_uses_physical_feature_translation() -> Result<()> {
+        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        let mut model = CadModel::new();
+        let base = model.add_node(CadNode::Primitive(Primitive::Box {
+            size_mm: [20., 10., 2.],
+        }));
+        let boss = model.add_node(CadNode::Primitive(Primitive::Box {
+            size_mm: [2., 2., 3.],
+        }));
+        let children = [[3., 3., 2.], [13., 3., 2.]]
+            .into_iter()
+            .map(|offset| {
+                model.add_node(CadNode::Transform {
+                    child: boss,
+                    transform: RigidTransform::translation_mm(offset),
+                })
+            })
+            .collect::<Vec<_>>();
+        let root = model.add_node(CadNode::Boolean {
+            op: BooleanOp::Union,
+            children: std::iter::once(base).chain(children).collect(),
+        });
+        model.add_root(root)?;
+        let original = kernel.to_step(&kernel.evaluate(&model, root)?)?;
+        anyhow::ensure!(
+            original.contains("SI_UNIT(.MILLI.,.METRE.)"),
+            "export length unit"
+        );
+        let source = original.replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT(.CENTI.,.METRE.)");
+        let exchange =
+            monstertruck_io::step::load::ParsedStepSource::parse(source.as_bytes())?.exchange;
+        let entities = &exchange.data[0].entities;
+        let report = crate::planar_features::diagnose_boundary_features(entities);
+        let family = report
+            .families
+            .iter()
+            .find(|f| f.polarity == FeaturePolarity::Additive && f.instances == 2)
+            .context("missing repeated physical boss family")?;
+        assert!(
+            (crate::math3::distance(family.members[0].center_mm, family.members[1].center_mm)
+                - 100.)
+                .abs()
+                <= 1e-8
+        );
+        let recovered = verified_native_boundary_feature_candidate(source.as_bytes())?;
+        assert!(matches!(
+            recovered.fragment.source,
+            CadFragmentSource::BoundaryFeatureComposite {
+                feature_instances: 2,
+                ..
+            }
+        ));
+        let rebuilt = kernel.evaluate(&recovered.fragment.model, recovered.fragment.root)?;
+        let ids = crate::brep::manifold_solid_ids(entities);
+        let [id] = ids.as_slice() else {
+            bail!("one source body expected");
+        };
+        assert!(rebuilt_kernel_boundary_matches_source(
+            &kernel, &rebuilt, *id, entities
+        )?);
+        let original =
+            monstertruck_io::step::load::ParsedStepSource::parse(original.as_bytes())?.exchange;
+        assert!(!rebuilt_kernel_boundary_matches_source(
+            &kernel,
+            &rebuilt,
+            *id,
+            &original.data[0].entities
+        )?);
+        Ok(())
+    }
+
+    /// The actual inverse treatment patch, not just its report, must use
+    /// physical vertices, selectors, and radii throughout the native replay.
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn native_scaled_fillet_replay_preserves_physical_treatments() -> Result<()> {
+        let source =
+            include_str!("../validation/fixtures/native_relief_oblique_fillet_ba0460c9.step");
+        anyhow::ensure!(
+            source.contains("SI_UNIT(.MILLI.,.METRE.)"),
+            "fixture length unit"
+        );
+        let scaled = source.replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT(.CENTI.,.METRE.)");
+        let recovered = verified_native_boundary_feature_candidate(scaled.as_bytes())?;
+        assert!(matches!(
+            recovered.fragment.source,
+            CadFragmentSource::BoundaryFeatureComposite { .. }
+        ));
+        assert!(
+            recovered
+                .fragment
+                .model
+                .nodes
+                .iter()
+                .any(|node| matches!(node, CadNode::EdgeTreatment { .. }))
+        );
+        Ok(())
+    }
+
     #[cfg(feature = "cad-kernel-monstertruck")]
     fn verified_native_boundary_feature_candidate(input: &[u8]) -> Result<KernelRecoveryCandidate> {
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
         let document = kernel.resolve_source_exchange(
             monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange,
         )?;
-        let load = kernel.inspect_source_document(&document)?;
+        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
         let [solid] = load.solids.as_slice() else {
             bail!("expected exactly one source solid");
         };
         let entities = &document.as_ref().data[solid.source.data_section].entities;
         let index = crate::step_graph::build_index(entities);
-        let proof = SourceRecovery::new(solid.source.id, entities, &index, &kernel);
+        let proof = SourceRecovery::from_physical(solid.source.id, entities, &index, &kernel);
         let recovered = recover_kernel_boundary_feature_fragment(
             &native_peels::ReplayTarget {
                 source: solid.source,
@@ -4925,6 +5170,10 @@ END-ISO-10303-21;
         type Evaluated =
             <crate::cad_kernel::monstertruck::MonstertruckKernel as CadKernel>::Evaluated;
 
+        fn for_source_recovery(&self, minimum_mm: f64) -> Self {
+            Self(self.0.for_source_recovery(minimum_mm))
+        }
+
         fn evaluate(&self, model: &CadModel, root: NodeId) -> Result<Self::Evaluated> {
             self.0.evaluate(model, root)
         }
@@ -4951,8 +5200,9 @@ END-ISO-10303-21;
         fn inspect_source_document(
             &self,
             document: &Self::Document,
+            scope: SourceScope<'_>,
         ) -> Result<KernelSourceLoadEvidence> {
-            self.0.inspect_source_document(document)
+            self.0.inspect_source_document(document, scope)
         }
     }
 
@@ -5101,7 +5351,7 @@ END-ISO-10303-21;
             let document = kernel.resolve_source_exchange(
                 monstertruck_io::step::load::ParsedStepSource::parse(step.as_bytes())?.exchange,
             )?;
-            let inspected = kernel.inspect_source_document(&document)?;
+            let inspected = kernel.inspect_source_document(&document, SourceScope::Document)?;
             let [load] = inspected.solids.as_slice() else {
                 bail!("{label}: expected exactly one STEP source solid");
             };
@@ -5830,7 +6080,7 @@ END-ISO-10303-21;
         let document = kernel.resolve_source_exchange(
             monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange,
         )?;
-        let source_load = kernel.inspect_source_document(&document)?;
+        let source_load = kernel.inspect_source_document(&document, SourceScope::Document)?;
         let [solid] = source_load.solids.as_slice() else {
             bail!("coplanar fixture should load as exactly one source solid");
         };
@@ -5955,7 +6205,7 @@ END-ISO-10303-21;
             let document = kernel.resolve_source_exchange(
                 monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange,
             )?;
-            let source_load = kernel.inspect_source_document(&document)?;
+            let source_load = kernel.inspect_source_document(&document, SourceScope::Document)?;
             let [loaded] = source_load.solids.as_slice() else {
                 bail!("{name} should load exactly one solid");
             };

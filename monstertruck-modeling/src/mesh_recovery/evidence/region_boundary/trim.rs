@@ -1,12 +1,12 @@
 //! Shared analytic trim hypotheses over contiguous original source paths.
 //! Segmentation never invents a second copy of the same edge on either side.
 
-use super::curve_evidence::{measure_path_curves, measure_placed_circle};
+use super::curve_evidence::{measure_path_curves, measure_placed_circle, measure_placed_line};
 use super::{
     ContactCircleEvidence, ContactConicEvidence, ContactLineEvidence, ContactLinearSectionEvidence,
     ContactToroidalSectionEvidence, RegionContactPath, SurfaceCarrier,
 };
-use crate::{InnerSpace, Point3};
+use crate::{InnerSpace, KERNEL_EPSILON, Point3};
 use std::f64::consts::TAU;
 
 /// Local fit budget and bounded search configuration.
@@ -19,6 +19,9 @@ pub struct SharedTrimOptions {
     /// Longest interval examined during mixed-path segmentation. Whole
     /// original paths are always tested first, regardless of this limit.
     pub max_interval_edges: usize,
+    /// Optional maximum continuous deviation from each original finite source chord.
+    /// Independent of the carrier-incidence and vertex-fit tolerances.
+    pub source_chord_budget: Option<f64>,
 }
 
 /// Analytic curve hypotheses certified against the supplied surface carriers.
@@ -87,6 +90,8 @@ pub struct SharedTrimSegmentation {
 
 impl RegionContactPath {
     /// Fit and segment the shared source path against every adjacent carrier.
+    /// `points` may contain reconciled vertices; `source` always contains
+    /// the original positions used for the declared chord budget.
     /// A sparse circle derived from the surfaces or a three-point fit requires distinct incident carrier
     /// constraints. Otherwise at least four samples and a 60-degree
     /// sampling envelope are required. All circular candidates are tested
@@ -97,6 +102,7 @@ impl RegionContactPath {
     pub fn segment_analytic_trims(
         &self,
         points: &[Point3],
+        source: &[Point3],
         carriers: &[SurfaceCarrier],
         options: SharedTrimOptions,
     ) -> Option<SharedTrimSegmentation> {
@@ -106,6 +112,10 @@ impl RegionContactPath {
             || !options.relative_tolerance.is_finite()
             || options.relative_tolerance <= 0.0
             || options.max_interval_edges == 0
+            || source.len() != points.len()
+            || options
+                .source_chord_budget
+                .is_some_and(|budget| !budget.is_finite() || budget <= 0.0)
         {
             return None;
         }
@@ -115,7 +125,7 @@ impl RegionContactPath {
         }
         let count = self.edges.len();
         let closed = ids.first() == ids.last();
-        if let Some(geometry) = accepted(points, &ids, carriers, options) {
+        if let Some(geometry) = accepted(points, source, &ids, carriers, options) {
             return Some(SharedTrimSegmentation {
                 pieces: vec![SharedTrimPiece {
                     first_edge: 0,
@@ -126,11 +136,11 @@ impl RegionContactPath {
                 limited: false,
             });
         }
-        let mut pieces = segment_ranges(points, &ids, carriers, options);
+        let mut pieces = segment_ranges(points, source, &ids, carriers, options);
         // A canonical cyclic path may start in the middle of one analytic
         // arc or line. Test the wraparound union of both end pieces.
         if self.unanchored_cycle && closed && pieces.len() > 1 {
-            merge_cyclic_ends(points, &ids, carriers, options, &mut pieces);
+            merge_cyclic_ends(points, source, &ids, carriers, options, &mut pieces);
         }
         Some(SharedTrimSegmentation {
             pieces,
@@ -142,6 +152,7 @@ impl RegionContactPath {
 
 fn accepted(
     points: &[Point3],
+    source: &[Point3],
     ids: &[usize],
     carriers: &[SurfaceCarrier],
     options: SharedTrimOptions,
@@ -150,14 +161,14 @@ fn accepted(
     let tolerance = options
         .absolute_tolerance
         .min(options.relative_tolerance * fit.source_length);
-    if let Some(line) = fit.line
-        && line.max_vertex_offset <= tolerance
-        && line.max_reverse_step <= tolerance
-        && carriers.iter().all(|carrier| {
-            carrier
-                .measure_segment(line.endpoints[0], line.endpoints[1])
-                .is_some_and(|r| r.upper_bound <= tolerance)
+    let within_source = |geometry| {
+        options.source_chord_budget.is_none_or(|budget| {
+            super::trim_locus::within_source_locus(geometry, points, source, ids, tolerance, budget)
         })
+    };
+    if let Some(line) = fit.line
+        && let Some(line) = accepted_line(points, ids, carriers, tolerance, line)
+        && within_source(SharedTrimGeometry::Line(line))
     {
         return Some(SharedTrimGeometry::Line(line));
     }
@@ -188,6 +199,7 @@ fn accepted(
             first,
             false,
         )
+        && within_source(SharedTrimGeometry::Circle(circle))
     {
         return Some(SharedTrimGeometry::Circle(circle));
     }
@@ -205,7 +217,8 @@ fn accepted(
             span,
             first,
             true,
-        ) {
+        ) || !within_source(SharedTrimGeometry::Circle(circle))
+        {
             continue;
         }
         if let Some(previous) = selected {
@@ -221,15 +234,100 @@ fn accepted(
         .or_else(|| {
             super::conic::supplied_conic(points, ids, carriers, tolerance)
                 .map(SharedTrimGeometry::Conic)
+                .filter(|&geometry| within_source(geometry))
         })
         .or_else(|| {
             super::toroidal_section::supplied_section(points, ids, carriers, tolerance)
                 .map(SharedTrimGeometry::ToroidalSection)
+                .filter(|&geometry| within_source(geometry))
         })
         .or_else(|| {
             super::linear_section::supplied_section(points, ids, carriers, tolerance)
                 .map(SharedTrimGeometry::LinearSection)
+                .filter(|&geometry| within_source(geometry))
         })
+}
+
+// A short polygon chord can fit a curved surface within the source
+// approximation budget without being a valid straight native trim. The
+// carrier-incidence check uses the same numerical scale as native junction
+// reconciliation. Source displacement and fit retain their own budget.
+fn accepted_line(
+    points: &[Point3],
+    ids: &[usize],
+    carriers: &[SurfaceCarrier],
+    tolerance: f64,
+    source: ContactLineEvidence,
+) -> Option<ContactLineEvidence> {
+    let incidence = tolerance.min(KERNEL_EPSILON * 0.1);
+    let admissible = |line: ContactLineEvidence| {
+        line.max_vertex_offset <= tolerance
+            && line.max_reverse_step <= tolerance
+            && carriers.iter().all(|carrier| {
+                carrier
+                    .measure_segment(line.endpoints[0], line.endpoints[1])
+                    .is_some_and(|r| r.upper_bound <= incidence)
+            })
+    };
+    if admissible(source) {
+        return Some(source);
+    }
+    if source.max_vertex_offset > tolerance || source.max_reverse_step > tolerance {
+        return None;
+    }
+    // Recover a line on the incident carriers rather than imposing the
+    // measured chord as two extra constraints on every shared junction.
+    let options = super::ReconciliationOptions {
+        max_displacement: tolerance,
+        parallel_angle_tolerance: KERNEL_EPSILON,
+        max_normal_angle: KERNEL_EPSILON,
+        intersection_tolerance: incidence * 0.1,
+    };
+    let project = |p| super::reconcile::reconcile_point(p, carriers, options);
+    let [start, end] = source.endpoints;
+    let endpoints = [project(start)?, project(end)?];
+    let candidate = measure_placed_line(points, ids, endpoints)?;
+    if admissible(candidate) {
+        return Some(candidate);
+    }
+    // A real straight trim on an affine-radius revolution is a ruling.
+    // Test the generator through either reconciled endpoint, keeping the
+    // original axial range.
+    carriers
+        .iter()
+        .filter_map(|carrier| {
+            let SurfaceCarrier::LinearRevolution {
+                origin,
+                axis,
+                radius_at_origin,
+                slope,
+            } = *carrier
+            else {
+                return None;
+            };
+            let radial = |p: Point3| {
+                let delta = p - origin;
+                delta - axis * delta.dot(axis)
+            };
+            let on_ruling = |anchor| {
+                let r = radial(anchor);
+                let length = r.magnitude();
+                if length <= incidence {
+                    return None;
+                }
+                let u = r / length;
+                let placed = endpoints.map(|p| {
+                    let z = (p - origin).dot(axis);
+                    origin + axis * z + u * slope.mul_add(z, radius_at_origin)
+                });
+                measure_placed_line(points, ids, placed).filter(|line| admissible(*line))
+            };
+            endpoints
+                .into_iter()
+                .filter_map(on_ruling)
+                .min_by(|a, b| a.max_vertex_offset.total_cmp(&b.max_vertex_offset))
+        })
+        .min_by(|a, b| a.max_vertex_offset.total_cmp(&b.max_vertex_offset))
 }
 
 // Algebraic least squares in the one-dimensional family of circles
@@ -326,7 +424,13 @@ fn accepts_circle(
     }
     carriers.iter().all(|carrier| {
         carrier
-            .measure_circle_arc(&circle, first)
+            .measure_circle_arc(
+                circle.center,
+                circle.normal,
+                circle.radius,
+                first,
+                circle.signed_sweep_radians,
+            )
             .is_some_and(|r| r.upper_bound <= tolerance)
     })
 }
@@ -371,6 +475,7 @@ struct Step {
 
 fn segment_ranges(
     points: &[Point3],
+    source: &[Point3],
     ids: &[usize],
     carriers: &[SurfaceCarrier],
     options: SharedTrimOptions,
@@ -398,7 +503,8 @@ fn segment_ranges(
             if (tail.unresolved, tail.pieces + 1) > (selected.unresolved, selected.pieces) {
                 continue;
             }
-            let Some(geometry) = accepted(points, &ids[start..=end], carriers, options) else {
+            let Some(geometry) = accepted(points, source, &ids[start..=end], carriers, options)
+            else {
                 continue;
             };
             if (tail.unresolved, tail.pieces + 1) <= (selected.unresolved, selected.pieces) {
@@ -435,6 +541,7 @@ fn segment_ranges(
 
 fn merge_cyclic_ends(
     points: &[Point3],
+    source: &[Point3],
     ids: &[usize],
     carriers: &[SurfaceCarrier],
     options: SharedTrimOptions,
@@ -453,7 +560,7 @@ fn merge_cyclic_ends(
         && matches!(last.geometry, SharedTrimGeometry::Unresolved)
     {
         SharedTrimGeometry::Unresolved
-    } else if let Some(geometry) = accepted(points, &wrapped, carriers, options) {
+    } else if let Some(geometry) = accepted(points, source, &wrapped, carriers, options) {
         geometry
     } else {
         return;
@@ -472,6 +579,7 @@ mod tests {
     use super::super::RegionBoundaryEdge;
     use super::*;
     use crate::Vector3;
+    use crate::mesh_recovery::MeshCarrierEvidence;
 
     fn path(count: usize, closed: bool) -> RegionContactPath {
         RegionContactPath {
@@ -492,7 +600,138 @@ mod tests {
             absolute_tolerance: 1.0e-8,
             relative_tolerance: 1.0e-4,
             max_interval_edges: 128,
+            source_chord_budget: None,
         }
+    }
+
+    #[test]
+    fn short_oblique_section_is_not_a_straight_native_trim()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        let axis = crate::Vector3::unit_z();
+        let cylinder = SurfaceCarrier::LinearRevolution {
+            origin,
+            axis,
+            radius_at_origin: 10.0,
+            slope: 0.0,
+        };
+        let plane = SurfaceCarrier::Plane {
+            origin,
+            normal: crate::Vector3::new(1.0, 0.0, 1.0).normalize(),
+        };
+        let points = [0.1_f64, 0.103].map(|a| {
+            let (sin, cos) = a.sin_cos();
+            Point3::new(10.0 * cos, 10.0 * sin, -10.0 * cos)
+        });
+        let source_budget = SharedTrimOptions {
+            absolute_tolerance: 1.0e-3,
+            relative_tolerance: 0.1,
+            max_interval_edges: 128,
+            source_chord_budget: None,
+        };
+        let residual = cylinder
+            .measure_segment(points[0], points[1])
+            .ok_or("chord residual")?;
+        assert!(residual.upper_bound < source_budget.absolute_tolerance);
+        assert!(residual.witnessed_max > KERNEL_EPSILON);
+        assert!(matches!(
+            accepted(&points, &points, &[0, 1], &[plane, cylinder], source_budget),
+            Some(SharedTrimGeometry::Conic(_))
+        ));
+        assert!(matches!(
+            accepted(&points, &points, &[1, 0], &[cylinder, plane], source_budget),
+            Some(SharedTrimGeometry::Conic(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn noisy_straight_trim_recovers_exact_incident_plane_line()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        let carriers = [crate::Vector3::unit_x(), crate::Vector3::unit_y()]
+            .map(|normal| SurfaceCarrier::Plane { origin, normal });
+        let points = [
+            Point3::new(1.0e-5, -2.0e-5, 0.0),
+            Point3::new(-1.0e-5, 2.0e-5, 1.0),
+        ];
+        let source_budget = SharedTrimOptions {
+            absolute_tolerance: 1.0e-4,
+            relative_tolerance: 1.0e-3,
+            max_interval_edges: 128,
+            source_chord_budget: None,
+        };
+        let Some(SharedTrimGeometry::Line(line)) =
+            accepted(&points, &points, &[0, 1], &carriers, source_budget)
+        else {
+            return Err("missing incident line".into());
+        };
+        assert!(line.max_vertex_offset > KERNEL_EPSILON);
+        for carrier in carriers {
+            assert!(
+                carrier
+                    .measure_segment(line.endpoints[0], line.endpoints[1])
+                    .ok_or("line incidence")?
+                    .upper_bound
+                    <= KERNEL_EPSILON * 0.1
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn source_chord_budget_rejects_sparse_oblique_cylinder_excursion() {
+        let cylinder = SurfaceCarrier::LinearRevolution {
+            origin: Point3::new(0.0, 0.0, 0.0),
+            axis: Vector3::unit_z(),
+            radius_at_origin: 1.0,
+            slope: 0.0,
+        };
+        let plane = SurfaceCarrier::Plane {
+            origin: Point3::new(1.0, 0.0, 0.0),
+            normal: Vector3::new(1.0, 0.0, 0.001).normalize(),
+        };
+        let sample = |theta: f64| {
+            let (sin, cos) = theta.sin_cos();
+            Point3::new(cos, sin, (1.0 - cos) / 0.001)
+        };
+        let sparse = [sample(-0.1), sample(0.1)];
+        let bounded = SharedTrimOptions {
+            source_chord_budget: Some(0.1),
+            ..options()
+        };
+        assert!(matches!(
+            accepted(&sparse, &sparse, &[0, 1], &[plane, cylinder], options()),
+            Some(SharedTrimGeometry::Conic(_))
+        ));
+        assert!(accepted(&sparse, &sparse, &[0, 1], &[plane, cylinder], bounded).is_none());
+        let dense = (0..=40)
+            .map(|i| sample(f64::from(i).mul_add(0.005, -0.1)))
+            .collect::<Vec<_>>();
+        let ids = (0..dense.len()).collect::<Vec<_>>();
+        assert!(matches!(
+            accepted(&dense, &dense, &ids, &[plane, cylinder], bounded),
+            Some(SharedTrimGeometry::Conic(_))
+        ));
+    }
+
+    #[test]
+    fn source_budget_uses_original_finite_line_not_reconciled_vertices() {
+        let points = [Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)];
+        let source = [Point3::new(0.2, 0.0, 0.0), Point3::new(0.8, 0.0, 0.0)];
+        let plane = SurfaceCarrier::Plane {
+            origin: points[0],
+            normal: Vector3::unit_z(),
+        };
+        let bounded = SharedTrimOptions {
+            source_chord_budget: Some(0.1),
+            ..options()
+        };
+        assert!(matches!(
+            accepted(&points, &points, &[0, 1], &[plane, plane], bounded),
+            Some(SharedTrimGeometry::Line(_))
+        ));
+        assert!(accepted(&points, &source, &[0, 1], &[plane, plane], bounded).is_none());
     }
 
     #[test]
@@ -517,11 +756,12 @@ mod tests {
             absolute_tolerance: 1.0e-5,
             relative_tolerance: 1.0e-4,
             max_interval_edges: 128,
+            source_chord_budget: None,
         };
         let mut circles = Vec::new();
         for ids in [vec![0, 1, 2, 3, 4], vec![4, 5, 6, 7, 8]] {
             let Some(SharedTrimGeometry::Circle(circle)) =
-                accepted(&points, &ids, &[plane], options)
+                accepted(&points, &points, &ids, &[plane], options)
             else {
                 return Err("circle".into());
             };
@@ -549,7 +789,7 @@ mod tests {
             normal: Vector3::unit_z(),
         };
         let result = path
-            .segment_analytic_trims(&points, &[plane, plane], options())
+            .segment_analytic_trims(&points, &points, &[plane, plane], options())
             .ok_or("segmentation")?;
         assert_eq!(result.pieces.len(), 3);
         assert!(matches!(
@@ -572,7 +812,7 @@ mod tests {
             slope: 0.0,
         };
         let result = path
-            .segment_analytic_trims(&points, &[plane, cylinder], options())
+            .segment_analytic_trims(&points, &points, &[plane, cylinder], options())
             .ok_or("segmentation")?;
         assert_eq!(result.pieces.len(), 3);
         assert!(matches!(
@@ -588,7 +828,7 @@ mod tests {
             SharedTrimGeometry::Unresolved
         ));
         assert!(
-            path.segment_analytic_trims(&points, &[plane], options())
+            path.segment_analytic_trims(&points, &points, &[plane], options())
                 .is_none()
         );
         Ok(())
@@ -608,7 +848,7 @@ mod tests {
             slope: 0.0,
         };
         let result = path(1, false)
-            .segment_analytic_trims(&points, &[plane, cylinder], options())
+            .segment_analytic_trims(&points, &points, &[plane, cylinder], options())
             .ok_or("segmentation")?;
         assert_eq!(result.pieces.len(), 1);
         let SharedTrimGeometry::Circle(circle) = result.pieces[0].geometry else {
@@ -617,7 +857,7 @@ mod tests {
         assert!((circle.radius - 1.0).abs() < 1.0e-10);
         assert!((circle.signed_sweep_radians.abs() - std::f64::consts::FRAC_PI_2).abs() < 1.0e-10);
         let coincident = path(1, false)
-            .segment_analytic_trims(&points, &[cylinder, cylinder], options())
+            .segment_analytic_trims(&points, &points, &[cylinder, cylinder], options())
             .ok_or("segmentation")?;
         assert!(matches!(
             coincident.pieces[0].geometry,
@@ -642,7 +882,7 @@ mod tests {
             normal: Vector3::unit_y(),
         };
         let result = path(1, false)
-            .segment_analytic_trims(&points, &[torus, plane], options())
+            .segment_analytic_trims(&points, &points, &[torus, plane], options())
             .ok_or("segmentation")?;
         let SharedTrimGeometry::Circle(circle) = result.pieces[0].geometry else {
             return Err("missing meridian intersection".into());
@@ -661,7 +901,7 @@ mod tests {
             normal: Vector3::unit_x(),
         };
         let result = path(1, false)
-            .segment_analytic_trims(&points, &[sphere, plane], options())
+            .segment_analytic_trims(&points, &points, &[sphere, plane], options())
             .ok_or("segmentation")?;
         let SharedTrimGeometry::Circle(circle) = result.pieces[0].geometry else {
             return Err("missing sphere-plane intersection".into());
@@ -696,7 +936,7 @@ mod tests {
         let points = [point(0.0), point(0.4), point(0.8), point(1.2), point(1.5)];
         for ids in [vec![0, 1, 2, 3, 4], vec![4, 3, 2, 1, 0], vec![0, 1]] {
             let Some(SharedTrimGeometry::Circle(circle)) =
-                accepted(&points, &ids, &[torus, cylinder], options())
+                accepted(&points, &points, &ids, &[torus, cylinder], options())
             else {
                 return Err("missing spindle meridian arc".into());
             };
@@ -711,7 +951,13 @@ mod tests {
             assert!(full.upper_bound > 0.1);
             assert!(
                 torus
-                    .measure_circle_arc(&circle, points[ids[0]])
+                    .measure_circle_arc(
+                        circle.center,
+                        circle.normal,
+                        circle.radius,
+                        points[ids[0]],
+                        circle.signed_sweep_radians
+                    )
                     .ok_or("finite arc")?
                     .upper_bound
                     < 1.0e-8
@@ -731,12 +977,27 @@ mod tests {
         .ok_or("crossing circle")?;
         assert!(
             torus
-                .measure_circle_arc(&circle, crossing[0])
+                .measure_circle_arc(
+                    circle.center,
+                    circle.normal,
+                    circle.radius,
+                    crossing[0],
+                    circle.signed_sweep_radians
+                )
                 .ok_or("crossing arc")?
                 .witnessed_max
                 > 0.1
         );
-        assert!(accepted(&crossing, &[0, 1, 2, 3], &[torus, cylinder], options()).is_none());
+        assert!(
+            accepted(
+                &crossing,
+                &crossing,
+                &[0, 1, 2, 3],
+                &[torus, cylinder],
+                options()
+            )
+            .is_none()
+        );
         Ok(())
     }
 
@@ -757,7 +1018,7 @@ mod tests {
         let mut open = path(2, false);
         open.regions.1 = None;
         let fitted = open
-            .segment_analytic_trims(&points, &[cylinder], options())
+            .segment_analytic_trims(&points, &points, &[cylinder], options())
             .ok_or("trim")?;
         assert_eq!(fitted.pieces.len(), 1);
         assert!(matches!(
@@ -766,7 +1027,7 @@ mod tests {
         ));
         open.edges.truncate(1);
         let sparse = open
-            .segment_analytic_trims(&points, &[cylinder], options())
+            .segment_analytic_trims(&points, &points, &[cylinder], options())
             .ok_or("trim")?;
         assert!(matches!(
             sparse.pieces[0].geometry,
@@ -794,7 +1055,7 @@ mod tests {
             slope: 0.0,
         };
         let result = path(2, false)
-            .segment_analytic_trims(&points, &[plane, cylinder], options())
+            .segment_analytic_trims(&points, &points, &[plane, cylinder], options())
             .ok_or("segmentation")?;
         assert_eq!(result.pieces.len(), 1);
         assert_eq!(result.pieces[0].edge_count, 2);
@@ -803,7 +1064,7 @@ mod tests {
             SharedTrimGeometry::Circle(_)
         ));
         let planar = path(2, false)
-            .segment_analytic_trims(&points, &[plane, plane], options())
+            .segment_analytic_trims(&points, &points, &[plane, plane], options())
             .ok_or("planar segmentation")?;
         assert!(
             planar

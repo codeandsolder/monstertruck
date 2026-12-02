@@ -1,12 +1,14 @@
 //! Construct an explicitly separate regular intersection of two authored
 //! cylindrical carriers incident on the same defective source edge.
 
+use monstertruck_io::step::load::StepModelSpace;
+
 use super::{
     SourceEdgeTopology, SourceFaceEdgeUse, point3, source_edge_topology,
     unique_original_face_edge_use,
 };
 use crate::brep::{self, CurveSupport, SurfaceSupport};
-use crate::source_edge_locus::{StepEdge, source_solid_length_scale_mm};
+use crate::source_edge_locus::StepEdge;
 use crate::step_entities::named_entity_parameters;
 use crate::step_graph::build_index;
 use anyhow::{Context, Result, bail};
@@ -14,6 +16,7 @@ use monstertruck_geometry::analytic_cylinder_intersection::{
     BoundedSourceIntersection, CylinderCarrier, CylinderIntersectionArc,
 };
 use monstertruck_geometry::prelude::{InnerSpace, NurbsCurve, Point3, Vector3, Vector4};
+use monstertruck_io::step::load::units::source_solid_length_scale_mm;
 use serde::Serialize;
 
 #[derive(Clone, Copy)]
@@ -75,7 +78,7 @@ fn incident_cylinders(
         .context("source solid does not resolve to a manifold face set")?;
     let mut incident = Vec::new();
     for face_id in faces {
-        let loops = brep::face_loops(face_id, source.entities, index)
+        let loops = brep::face_loops(face_id, source.entities, index, StepModelSpace::AUTHORED)
             .context("cannot establish complete edge incidence in source solid")?;
         if !loops
             .iter()
@@ -92,9 +95,13 @@ fn incident_cylinders(
         {
             bail!("incident source face is not an authored CYLINDRICAL_SURFACE");
         }
-        let SurfaceSupport::Cylinder(cylinder) =
-            brep::surface_support(surface_id, source.entities, index)
-        else {
+        let SurfaceSupport::Cylinder(cylinder) = brep::surface_support(
+            surface_id,
+            source.entities,
+            index,
+            monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+            StepModelSpace::AUTHORED,
+        ) else {
             bail!("unsupported authored cylindrical carrier");
         };
         let carrier = CylinderCarrier::new(
@@ -198,7 +205,7 @@ pub fn propose_cylinder_intersection_healing(
     let source = request.source;
     let index = build_index(source.entities);
     let scale = source_solid_length_scale_mm(request.solid_id, source.entities)?;
-    let uncertainty = crate::solid_revolutions::declared_source_uncertainty_by_representation_item(
+    let uncertainty = crate::source_accuracy::declared_source_uncertainty_by_representation_item(
         source.entities,
         &index,
     )
@@ -207,9 +214,12 @@ pub fn propose_cylinder_intersection_healing(
     .context("source solid has no authored uncertainty")?;
     let topology = source_edge_topology(source, &index)?;
     let [first, second] = incident_cylinders(request, &index, scale)?;
-    let CurveSupport::BSpline(mut spline) =
-        brep::curve_support(topology.basis_curve_id, source.entities, &index)
-    else {
+    let CurveSupport::BSpline(mut spline) = brep::curve_support(
+        topology.basis_curve_id,
+        source.entities,
+        &index,
+        StepModelSpace::AUTHORED,
+    ) else {
         bail!("source edge has no supported B-spline basis");
     };
     for point in &mut spline.control_points_mm {

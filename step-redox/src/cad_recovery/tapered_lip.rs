@@ -16,10 +16,12 @@ use crate::{
     solid_extrusions::{CapInterval, RecoveredSolidExtrusion, SignedCapPairProposal},
 };
 use anyhow::Result;
-use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
+#[cfg(test)]
+use monstertruck_io::step::load::StepModelSpace;
 use std::collections::BTreeSet;
 
-const LENGTH: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.solid_geometry_mm;
+const LENGTH: f64 = NATIVE_STEP_RECOVERY_MM;
 const DIRECTION: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.solid_direction;
 
 #[derive(Debug, Clone, Copy)]
@@ -521,8 +523,18 @@ mod tests {
             .iter()
             .find(|p| p.interval == CapInterval::Material && p.prism.cap_face_ids == [620, 1159])
             .context("host cap pair")?;
-        let solid = ReducedSolid::from_step(host.prism.solid_id, entities, &build_index(entities))
-            .context("source topology")?;
+        let solid = ReducedSolid::from_step(
+            host.prism.solid_id,
+            entities,
+            &build_index(entities),
+            StepModelSpace::AUTHORED,
+            crate::source_accuracy::source_recovery_tolerance_mm(
+                host.prism.solid_id,
+                entities,
+                &build_index(entities),
+            ),
+        )
+        .context("source topology")?;
         let mut lips = detect(&solid, &host.prism, &proposals);
         ensure!(
             lips.len() == 1,

@@ -15,6 +15,12 @@
     reason = "test assertions intentionally state emptiness expectations explicitly"
 )]
 use super::*;
+use crate::step_graph::{entity_id, simple_record};
+#[cfg(feature = "cad-kernel-monstertruck")]
+use monstertruck_io::step::load::StepModelSpace;
+
+#[cfg(feature = "cad-kernel-monstertruck")]
+use crate::step_graph::entity_ref_value;
 
 fn test_linear_profile_segment(
     face_index: usize,
@@ -74,67 +80,6 @@ fn profile_has_arc(
             && ((distance2(start, first) <= 1.0e-12 && distance2(end, second) <= 1.0e-12)
                 || (distance2(start, second) <= 1.0e-12 && distance2(end, first) <= 1.0e-12))
     })
-}
-
-#[test]
-fn reads_representation_length_uncertainty_with_hard_cap() -> anyhow::Result<()> {
-    fn tolerance_from(text: &str) -> anyhow::Result<Option<f64>> {
-        let exchange = step_p21::parser::parse(text)?;
-        let entities = &exchange
-            .data
-            .first()
-            .ok_or_else(|| anyhow::anyhow!("parsed exchange has no DATA section"))?
-            .entities;
-        let index = build_index(entities);
-        let solid_id = entities
-            .iter()
-            .find(|entity| {
-                simple_record(entity).is_some_and(|record| record.name == "MANIFOLD_SOLID_BREP")
-            })
-            .map(entity_id)
-            .ok_or_else(|| anyhow::anyhow!("fixture has no MANIFOLD_SOLID_BREP"))?;
-        Ok(source_tolerance_by_representation_item(entities, &index)
-            .get(&solid_id)
-            .copied())
-    }
-
-    let source = std::str::from_utf8(include_bytes!(
-        "../../validation/fixtures/native_conical_frustum.step"
-    ))?;
-    assert_eq!(tolerance_from(source)?, Some(GEOM_TOL_MM));
-
-    let widened = source.replacen("LENGTH_MEASURE(1.E-07)", "LENGTH_MEASURE(5.E-06)", 1);
-    assert!(
-        (tolerance_from(&widened)?
-            .ok_or_else(|| anyhow::anyhow!("widened uncertainty missing"))?
-            - 5.0e-6)
-            .abs()
-            <= 1.0e-15
-    );
-
-    let excessive = source.replacen("LENGTH_MEASURE(1.E-07)", "LENGTH_MEASURE(2.E-05)", 1);
-    assert_eq!(tolerance_from(&excessive)?, None);
-
-    let centimetres = source.replacen(
-        "LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.)",
-        "LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.CENTI.,.METRE.)",
-        1,
-    );
-    assert!(
-        (tolerance_from(&centimetres)?
-            .ok_or_else(|| anyhow::anyhow!("centimetre uncertainty missing"))?
-            - 1.0e-6)
-            .abs()
-            <= 1.0e-15
-    );
-
-    let ambiguous = source.replacen(
-        "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#117))",
-        "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#117,#117))",
-        1,
-    );
-    assert_eq!(tolerance_from(&ambiguous)?, None);
-    Ok(())
 }
 
 fn test_circle_edge(
@@ -234,13 +179,9 @@ fn plane_profile_accepts_bounded_noisy_circle_vertices() -> anyhow::Result<()> {
     let noisy = make_plane(0.5 * REVOLUTION_SOURCE_SUPPORT_TOL_MM);
     let faces = vec![noisy.clone()];
     let edge_faces = edge_face_map(&faces);
-    let entities = Vec::new();
-    let index = HashMap::new();
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
     let (segment, residual) =
         test_linear_profile_segment(0, &noisy, &context, REVOLUTION_SOURCE_SUPPORT_TOL_MM)
@@ -255,8 +196,6 @@ fn plane_profile_accepts_bounded_noisy_circle_vertices() -> anyhow::Result<()> {
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
     assert!(
         test_linear_profile_segment(0, &too_noisy, &context, REVOLUTION_SOURCE_SUPPORT_TOL_MM)
@@ -291,13 +230,9 @@ fn plane_profile_detects_axis_crossing_inside_radial_edge() -> anyhow::Result<()
     let crossing = make_face([0.0, -0.25, 0.0], [0.0, 0.25, 0.0]);
     let faces = vec![crossing.clone()];
     let edge_faces = edge_face_map(&faces);
-    let entities = Vec::new();
-    let index = HashMap::new();
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
     let (segment, _) =
         test_linear_profile_segment(0, &crossing, &context, REVOLUTION_SOURCE_SUPPORT_TOL_MM)
@@ -311,8 +246,6 @@ fn plane_profile_detects_axis_crossing_inside_radial_edge() -> anyhow::Result<()
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
     assert!(
         test_linear_profile_segment(0, &one_sided, &context, REVOLUTION_SOURCE_SUPPORT_TOL_MM)
@@ -352,16 +285,12 @@ fn cylinder_profile_accepts_bounded_noisy_trim_vertices() -> anyhow::Result<()> 
     };
 
     let empty_edge_faces = HashMap::new();
-    let empty_entities = Vec::new();
-    let empty_index = HashMap::new();
 
     let noisy = make_cylinder(0.5 * REVOLUTION_SOURCE_SUPPORT_TOL_MM);
     let faces = vec![noisy.clone()];
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &empty_edge_faces,
-        entities: &empty_entities,
-        index: &empty_index,
     };
     let (segment, residual) =
         test_linear_profile_segment(0, &noisy, &context, REVOLUTION_SOURCE_SUPPORT_TOL_MM)
@@ -375,8 +304,6 @@ fn cylinder_profile_accepts_bounded_noisy_trim_vertices() -> anyhow::Result<()> 
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &empty_edge_faces,
-        entities: &empty_entities,
-        index: &empty_index,
     };
     assert!(
         test_linear_profile_segment(0, &too_noisy, &context, REVOLUTION_SOURCE_SUPPORT_TOL_MM)
@@ -416,14 +343,10 @@ fn cone_profile_accepts_proven_apex_and_bounded_source_noise() -> anyhow::Result
         ],
     );
     let empty_edge_faces = HashMap::new();
-    let empty_entities = Vec::new();
-    let empty_index = HashMap::new();
     let faces = vec![apex_face.clone()];
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &empty_edge_faces,
-        entities: &empty_entities,
-        index: &empty_index,
     };
     let (segment, residual) =
         test_linear_profile_segment(0, &apex_face, &context, REVOLUTION_SOURCE_SUPPORT_TOL_MM)
@@ -473,8 +396,6 @@ fn cone_profile_accepts_proven_apex_and_bounded_source_noise() -> anyhow::Result
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &empty_edge_faces,
-        entities: &empty_entities,
-        index: &empty_index,
     };
     let (segment, residual) =
         test_linear_profile_segment(0, &noisy, &context, REVOLUTION_SOURCE_SUPPORT_TOL_MM)
@@ -488,22 +409,18 @@ fn cone_profile_accepts_proven_apex_and_bounded_source_noise() -> anyhow::Result
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &empty_edge_faces,
-        entities: &empty_entities,
-        index: &empty_index,
     };
     assert!(
         test_linear_profile_segment(0, &too_noisy, &context, REVOLUTION_SOURCE_SUPPORT_TOL_MM)
             .is_none()
     );
 
-    let declared_tolerance_mm = 1.0e-6;
+    let declared_tolerance_mm = 4.0 * REVOLUTION_SOURCE_SUPPORT_TOL_MM;
     let declared_noisy = make_frustum(1.0 + 0.5 * declared_tolerance_mm);
     let faces = vec![declared_noisy.clone()];
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &empty_edge_faces,
-        entities: &empty_entities,
-        index: &empty_index,
     };
     assert!(
         test_linear_profile_segment(
@@ -577,22 +494,14 @@ fn cone_profile_uses_neighbor_constraint_plus_repeated_trim_circle() -> anyhow::
     );
     let faces = vec![cone_face.clone(), cylinder_face, plane_face];
     let edge_faces = edge_face_map(&faces);
-    let entities = Vec::new();
-    let index = HashMap::new();
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
 
-    assert!(
+    let (segment, residual) =
         test_linear_profile_segment(0, &cone_face, &context, REVOLUTION_SOURCE_SUPPORT_TOL_MM)
-            .is_none()
-    );
-
-    let (segment, residual) = test_linear_profile_segment(0, &cone_face, &context, 1.0e-5)
-        .ok_or_else(|| anyhow::anyhow!("expected recovered test geometry"))?;
+            .ok_or_else(|| anyhow::anyhow!("expected recovered test geometry"))?;
 
     // The cylinder constrains radius while preserving the repeated trim-circle
     // axial coordinate; the plane constrains axial position while preserving
@@ -600,8 +509,8 @@ fn cone_profile_uses_neighbor_constraint_plus_repeated_trim_circle() -> anyhow::
     // sole source of truth when its own parameters disagree within STEP uncertainty.
     assert_eq!(segment.a, [1.5, 0.5000005]);
     assert_eq!(segment.b, [2.0000004, 1.0]);
-    assert!(residual > REVOLUTION_SOURCE_SUPPORT_TOL_MM);
-    assert!(residual < 1.0e-5);
+    assert!(residual > DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm);
+    assert!(residual <= REVOLUTION_SOURCE_SUPPORT_TOL_MM);
     Ok(())
 }
 
@@ -719,15 +628,11 @@ fn edge_face_map(faces: &[FaceInfo]) -> HashMap<u64, Vec<usize>> {
 fn recovers_split_hemispherical_end_topology() -> anyhow::Result<()> {
     let faces = split_hemisphere_faces(1.0);
     let edge_faces = edge_face_map(&faces);
-    let entities = Vec::new();
-    let index = HashMap::new();
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
-    let recovered = detect_hemispherical_end(99, &[1, 2, 3, 4, 5], &faces, &context)
+    let recovered = detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5], &faces, &context)
         .ok_or_else(|| anyhow::anyhow!("expected hemispherical recovery"))?;
 
     assert_eq!(recovered.profile_curves.len(), 4);
@@ -772,10 +677,8 @@ fn recovers_split_hemispherical_end_topology() -> anyhow::Result<()> {
     let context = TopologyContext {
         faces: &tampered,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
-    assert!(detect_hemispherical_end(99, &[1, 2, 3, 4, 5], &tampered, &context).is_none());
+    assert!(detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5], &tampered, &context).is_none());
     Ok(())
 }
 
@@ -783,13 +686,9 @@ fn recovers_split_hemispherical_end_topology() -> anyhow::Result<()> {
 fn mixed_curved_graph_recovers_split_sphere_arc() -> anyhow::Result<()> {
     let faces = split_hemisphere_faces(1.0);
     let edge_faces = edge_face_map(&faces);
-    let entities = Vec::new();
-    let index = HashMap::new();
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
     let recovered = detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5], &faces, &context)
         .ok_or_else(|| anyhow::anyhow!("expected mixed-curved recovery"))?;
@@ -814,8 +713,6 @@ fn mixed_curved_graph_recovers_split_sphere_arc() -> anyhow::Result<()> {
     let context = TopologyContext {
         faces: &tampered,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
     assert!(detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5], &tampered, &context).is_none());
     Ok(())
@@ -1043,6 +940,8 @@ fn split_quarter_torus_faces(
         x_direction: [1.0, 0.0, 0.0],
         major_radius_mm: torus_major_radius_mm,
         minor_radius_mm: torus_minor_radius_mm,
+        chart_outward: true,
+        max_residual_mm: 0.0,
     };
     let cylinder = brep::CylinderSupport {
         axis_origin_mm: [0.0, 0.0, 0.0],
@@ -1181,13 +1080,9 @@ fn split_quarter_torus_faces(
 fn recovers_split_quarter_torus_fillet_topology() -> anyhow::Result<()> {
     let faces = split_quarter_torus_faces(0.9, 0.1);
     let edge_faces = edge_face_map(&faces);
-    let entities = Vec::new();
-    let index = HashMap::new();
     let context = TopologyContext {
         faces: &faces,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
     let recovered = detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5, 6], &faces, &context)
         .ok_or_else(|| anyhow::anyhow!("expected torus-fillet recovery"))?;
@@ -1209,8 +1104,6 @@ fn recovers_split_quarter_torus_fillet_topology() -> anyhow::Result<()> {
     let context = TopologyContext {
         faces: &spindle,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
     let recovered = detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5, 6], &spindle, &context)
         .ok_or_else(|| anyhow::anyhow!("expected spindle-torus recovery"))?;
@@ -1255,8 +1148,6 @@ fn recovers_split_quarter_torus_fillet_topology() -> anyhow::Result<()> {
     let context = TopologyContext {
         faces: &tampered,
         edge_faces: &edge_faces,
-        entities: &entities,
-        index: &index,
     };
     assert!(detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5, 6], &tampered, &context).is_none());
     Ok(())
@@ -1350,10 +1241,17 @@ fn shared_source_face_loader_matches_surface_signature_census() -> anyhow::Resul
         .find(|entity| simple_record(entity).is_some_and(|r| r.name == "MANIFOLD_SOLID_BREP"))
         .map(entity_id)
         .ok_or_else(|| anyhow::anyhow!("spherical cap fixture has no solid"))?;
-    let face_ids = brep::solid_face_ids(solid_id, entities, &index)
-        .ok_or_else(|| anyhow::anyhow!("spherical cap fixture has no faces"))?;
-    let faces = source_face_infos(&face_ids, entities, &index)
+    let units = SourceLengthUnits::new(entities, &index);
+    let solid = crate::reduced_brep::physical_step_solids(entities, &index, &units, &[solid_id])
+        .next()
         .ok_or_else(|| anyhow::anyhow!("source face loading failed"))?;
+    let faces = solid
+        .faces()
+        .map(|face| FaceInfo {
+            surface: face.surface.clone(),
+            loops: face.loops.clone(),
+        })
+        .collect::<Vec<_>>();
     let incidence = closed_shell_edge_uses(&faces)
         .ok_or_else(|| anyhow::anyhow!("closed shell incidence failed"))?;
     let census = detect_solid_surface_signatures_with_index(entities, &index);
@@ -1511,12 +1409,12 @@ fn recovers_native_conical_frustum_fixture() -> anyhow::Result<()> {
     assert_eq!(recovered_with_declared_uncertainty.len(), 1);
     assert_eq!(
         recovered_with_declared_uncertainty[0].source_tolerance_mm,
-        MAX_REVOLUTION_SOURCE_UNCERTAINTY_MM
+        NATIVE_STEP_RECOVERY_MM
     );
 
     let oversized_uncertainty = String::from_utf8_lossy(bytes).replacen(
         "LENGTH_MEASURE(1.E-07)",
-        "LENGTH_MEASURE(1.E-04)",
+        "LENGTH_MEASURE(5.E-02)",
         1,
     );
     let recovered_with_oversized_uncertainty =
@@ -1524,7 +1422,7 @@ fn recovers_native_conical_frustum_fixture() -> anyhow::Result<()> {
     assert_eq!(recovered_with_oversized_uncertainty.len(), 1);
     assert_eq!(
         recovered_with_oversized_uncertainty[0].source_tolerance_mm,
-        REVOLUTION_SOURCE_SUPPORT_TOL_MM
+        0.05
     );
 
     let tampered = String::from_utf8_lossy(bytes).replacen(
@@ -1870,7 +1768,10 @@ fn manufacturer_radial_slot_cubic_plane_deviation_bracket() -> anyhow::Result<()
         .find(|entity| simple_record(entity).is_some_and(|r| r.name == "MANIFOLD_SOLID_BREP"))
         .map(entity_id)
         .ok_or_else(|| anyhow::anyhow!("missing source solid"))?;
-    let source_tolerance = source_tolerance_by_representation_item(entities, &index)
+    let source_tolerance =
+        crate::source_accuracy::declared_source_uncertainty_by_representation_item(
+            entities, &index,
+        )
         .get(&solid_id)
         .copied()
         .ok_or_else(|| anyhow::anyhow!("missing declared source tolerance"))?;
@@ -1878,7 +1779,7 @@ fn manufacturer_radial_slot_cubic_plane_deviation_bracket() -> anyhow::Result<()
         .ok_or_else(|| anyhow::anyhow!("missing source faces"))?;
     let mut checked_faces = 0;
     for face_id in faces {
-        let loops = brep::face_loops(face_id, entities, &index)
+        let loops = brep::face_loops(face_id, entities, &index, StepModelSpace::AUTHORED)
             .ok_or_else(|| anyhow::anyhow!("malformed face loops"))?;
         if !loops
             .iter()
@@ -1889,9 +1790,13 @@ fn manufacturer_radial_slot_cubic_plane_deviation_bracket() -> anyhow::Result<()
         }
         let surface_id = brep::face_surface(face_id, entities, &index)
             .ok_or_else(|| anyhow::anyhow!("missing surface"))?;
-        let brep::SurfaceSupport::Plane(plane) =
-            brep::surface_support(surface_id, entities, &index)
-        else {
+        let brep::SurfaceSupport::Plane(plane) = brep::surface_support(
+            surface_id,
+            entities,
+            &index,
+            monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+            StepModelSpace::AUTHORED,
+        ) else {
             continue;
         };
         let origin = Point3::new(plane.origin_mm[0], plane.origin_mm[1], plane.origin_mm[2]);
@@ -1936,7 +1841,10 @@ fn manufacturer_radial_slot_cubics_depart_from_their_own_conical_carriers() -> a
     };
     let entities = &section.entities;
     let index = build_index(entities);
-    let source_tolerance = source_tolerance_by_representation_item(entities, &index)
+    let source_tolerance =
+        crate::source_accuracy::declared_source_uncertainty_by_representation_item(
+            entities, &index,
+        )
         .get(&15385)
         .copied()
         .ok_or_else(|| anyhow::anyhow!("source representation tolerance missing"))?;
@@ -1950,7 +1858,7 @@ fn manufacturer_radial_slot_cubics_depart_from_their_own_conical_carriers() -> a
         (120654, 122924, 36791, 8.0e-5),
     ] {
         let curve = manufacturer_full_cubic(edge_id, curve_id, entities, &index)?;
-        let loops = brep::face_loops(cone_face_id, entities, &index)
+        let loops = brep::face_loops(cone_face_id, entities, &index, StepModelSpace::AUTHORED)
             .ok_or_else(|| anyhow::anyhow!("manufacturer conical face has invalid topology"))?;
         assert!(
             loops
@@ -1960,8 +1868,13 @@ fn manufacturer_radial_slot_cubics_depart_from_their_own_conical_carriers() -> a
         );
         let surface_id = brep::face_surface(cone_face_id, entities, &index)
             .ok_or_else(|| anyhow::anyhow!("missing authored conical surface"))?;
-        let brep::SurfaceSupport::Cone(cone) = brep::surface_support(surface_id, entities, &index)
-        else {
+        let brep::SurfaceSupport::Cone(cone) = brep::surface_support(
+            surface_id,
+            entities,
+            &index,
+            monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+            StepModelSpace::AUTHORED,
+        ) else {
             anyhow::bail!("incident source face is not a cone");
         };
         let origin = Point3::new(

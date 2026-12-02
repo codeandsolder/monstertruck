@@ -215,7 +215,10 @@ pub(super) fn paired_sectors(
 #[cfg(test)]
 mod tests {
     use crate::Point3;
-    use crate::mesh_recovery::{analyze_mesh_evidence, recover_analytic_mesh};
+    use crate::mesh_recovery::{
+        analyze_mesh_evidence, input_polygon_from_ids, recover_analytic_mesh,
+        source_edge_incidence, welded_source_polygons,
+    };
     use monstertruck_mesh::{Faces, PolygonMesh, StandardAttributes};
     use monstertruck_topology::shell::ShellCondition;
 
@@ -254,20 +257,52 @@ mod tests {
                 },
                 Faces::from_iter(faces),
             )?;
+            // Exercise the local sector proof independently: the global
+            // partitioner may now close the entire contact before this
+            // fallback is needed.
+            let (source_positions, rings) = welded_source_polygons(&mesh)?;
+            let polygons = rings
+                .into_iter()
+                .enumerate()
+                .map(|(id, ring)| {
+                    input_polygon_from_ids(&source_positions, ring, id, crate::KERNEL_EPSILON)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let incidence = source_edge_incidence(polygons.iter().map(|p| p.vertices.as_slice()));
+            let mut sector_count = 0;
+            for (&edge, uses) in &incidence {
+                if uses.len() <= 2 {
+                    continue;
+                }
+                let pairings = super::paired_sectors(&source_positions, &polygons, edge, uses)
+                    .ok_or("ordered material sectors")?;
+                let pairs = pairings[usize::from(!positive)]
+                    .as_ref()
+                    .ok_or("sign-consistent material sectors")?;
+                assert_eq!(pairs.len(), 2);
+                for &[a, b] in pairs {
+                    assert_eq!(a / 12, b / 12);
+                }
+                sector_count += pairs.len();
+            }
+            assert_eq!(sector_count, 10);
             let recovered = recover_analytic_mesh(&mesh, &Default::default())?;
             let evidence = &recovered.evidence;
             assert_eq!(evidence.non_manifold_edge_count, 0);
             assert_eq!(evidence.inconsistent_winding_edge_count, 0);
             assert_eq!(evidence.provenance.separated_vertices.len(), 4);
             // Four perimeter edges and one coincident triangulation diagonal,
-            // each with two accepted material-sector pairings.
-            assert_eq!(evidence.provenance.sector_pairs.len(), 10);
+            // each with two globally certified pairings.
+            assert!(evidence.provenance.sector_pairs.is_empty());
+            let [certificate] = evidence.provenance.multiplicity_resolutions.as_slice() else {
+                return Err("complete contact partition certificate".into());
+            };
+            assert_eq!(certificate.pairs.len(), 10);
             assert!(
-                evidence
-                    .provenance
-                    .sector_pairs
+                certificate
+                    .pairs
                     .iter()
-                    .all(|p| p.positive_volume == positive)
+                    .all(|p| p.polygons[0] / 12 == p.polygons[1] / 12)
             );
             assert!(evidence.provenance.canceled_sheets.is_empty());
             assert_eq!(evidence.provenance.original_polygon_ids.len(), 24);
@@ -285,7 +320,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_same_oriented_rays_are_not_arbitrarily_paired()
+    fn duplicate_open_source_chains_are_not_arbitrarily_paired()
     -> Result<(), Box<dyn std::error::Error>> {
         let mesh = PolygonMesh::new(
             StandardAttributes {
@@ -297,10 +332,15 @@ mod tests {
                 ],
                 ..Default::default()
             },
-            Faces::from_iter([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]].repeat(2)),
+            // Unlike uniform repeated *closed* coverage, these two incomplete
+            // chains have no closed oriented quotient. Local equal rays
+            // cannot be assigned by arbitrarily pairing copies.
+            Faces::from_iter([[0, 2, 1], [0, 1, 3], [0, 3, 2]].repeat(2)),
         )?;
         let evidence = analyze_mesh_evidence(&mesh, Default::default())?;
-        assert_eq!(evidence.non_manifold_edge_count, 6);
+        assert_eq!(evidence.non_manifold_edge_count, 3);
+        assert_eq!(evidence.inconsistent_winding_edge_count, 3);
+        assert!(evidence.provenance.multiplicity_resolutions.is_empty());
         assert!(evidence.provenance.sector_pairs.is_empty());
         assert!(evidence.provenance.separated_vertices.is_empty());
         Ok(())

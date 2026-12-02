@@ -1,13 +1,15 @@
 use super::{
-    BoundaryFeatureCandidate, EntityInstance, FeaturePolarity, HashMap, HashSet, MIN_GROUP,
-    Parameter, PlanarFeatureStats, PlaneFrame, ReferenceGraph, Result, ShellContext, StyleRef,
-    append_refs_to_list_param, bail, build_index, collect_styles_by_target, entity_id, entity_ref,
-    entity_ref_value, grouped_boundary_features_with_index, patch_presentation_lists, plane_frame,
-    push_point, push_simple, ref_list_param, remove_refs_from_list_param,
-    representation_items_and_context, rigid_translation, simple_record, simple_record_mut,
-    toggle_tf,
+    BoundaryFeatureCandidate, EntityInstance, FeaturePolarity, HashMap, HashSet, Parameter,
+    PlanarFeatureStats, PlaneFrame, ReferenceGraph, Result, ShellContext, ShellMetric,
+    SourceLengthUnits, StyleRef, append_refs_to_list_param, bail, build_index,
+    collect_styles_by_target, entity_id, entity_ref, entity_ref_value,
+    grouped_boundary_features_with_index, patch_presentation_lists, plane_frame, push_point,
+    push_simple, ref_list_param, remove_refs_from_list_param, representation_items_and_context,
+    rigid_translation, simple_record, simple_record_mut, toggle_tf,
 };
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+// Emission profitability policy, not a feature-recognition condition.
+const MIN_GROUP: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum StyleKey {
@@ -31,6 +33,7 @@ struct MappedFeatureFamilyPlan {
 #[derive(Debug)]
 struct MappedFeatureHostPlan {
     context: ShellContext,
+    metric: ShellMetric,
     host_face_id: u64,
     frame: PlaneFrame,
     container_styles: Vec<StyleRef>,
@@ -68,6 +71,7 @@ fn plan_additive_mapped_features(
 
     let styles_by_target = collect_styles_by_target(entities);
     let (_, groups) = grouped_boundary_features_with_index(entities, &index, None);
+    let units = SourceLengthUnits::new(entities, &index);
     let mut hosts = Vec::<MappedFeatureHostPlan>::new();
     let mut host_positions = HashMap::<(u64, u64, u64, u64, u64), usize>::new();
     let mut claimed_faces = HashSet::<u64>::new();
@@ -84,7 +88,13 @@ fn plan_additive_mapped_features(
 
         let context = first.context.clone();
         let host_face_id = first.interfaces[0].host_face_id;
-        let Some(frame) = plane_frame(host_face_id, entities, &index) else {
+        let Some(metric) = ShellMetric::resolve(&units, context.container_id) else {
+            bail!(
+                "feature shell #{} has no physical source context",
+                context.shell_id
+            );
+        };
+        let Some(frame) = plane_frame(host_face_id, entities, &index, metric) else {
             bail!("proven feature host face #{host_face_id} is no longer a readable plane");
         };
         if ref_list_param(context.shell_id, 1, entities, &index).is_none() {
@@ -184,6 +194,7 @@ fn plan_additive_mapped_features(
             host_positions.insert(key, position);
             hosts.push(MappedFeatureHostPlan {
                 context,
+                metric,
                 host_face_id,
                 frame,
                 container_styles,
@@ -341,6 +352,11 @@ fn apply_mapped_feature_plan(
                     }) {
                     origin_axis
                 } else {
+                    let translation = host.metric.authored_point(translation).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "feature translation is not representable in authored units"
+                        )
+                    })?;
                     let point = push_point(entities, &mut next_id, translation);
                     push_simple(
                         entities,

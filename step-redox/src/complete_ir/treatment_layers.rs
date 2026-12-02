@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     SourceEntity,
-    edge_treatments::{EdgeTreatmentEvidence, detect_native_edge_treatments},
+    edge_treatments::{EdgeTreatmentEvidence, detect_reduced_edge_treatments},
     inverse_edge_treatment::NativeTreatmentTopology,
     kernel_source_load::KernelTopologyProvenance,
     kernel_topology::{
@@ -144,14 +144,13 @@ pub(super) fn peel<K: SourceTopologyEditor>(
     document: &K::Document,
     source: SourceEntity,
     provenance: &KernelTopologyProvenance,
-    initial: &[EdgeTreatmentEvidence],
 ) -> Result<PeelOutcome<K::EditedSource>> {
     let mut edited = kernel.edit_source_topology(document, source, &[])?;
     let mut layers = Vec::new();
     let mut stop = None;
-    if !initial.is_empty() {
-        let reduced = source_reduced_solid(document.as_ref(), source)?;
-        let first = plan_treatment_layer(&reduced, source.data_section, initial, provenance)
+    if let Ok(reduced) = source_reduced_solid(document.as_ref(), source) {
+        let initial = select_replayable_treatments(detect_reduced_edge_treatments(&reduced));
+        let first = plan_treatment_layer(&reduced, source.data_section, &initial, provenance)
             .and_then(|planned| apply_layer(kernel, &mut edited, planned, Ok));
         match first {
             Ok(Some(layer)) => layers.push(layer),
@@ -186,7 +185,7 @@ pub(super) fn peel_native<K: SourceTopologyEditor>(
     loop {
         let faces = kernel.inspect_edited_source(edited)?.faces;
         let current = kernel.edited_source_reduced_brep(edited)?;
-        let evidence = select_replayable_treatments(detect_native_edge_treatments(&current));
+        let evidence = select_replayable_treatments(detect_reduced_edge_treatments(&current));
         let lookup = NativeTreatmentTopology::new(&current);
         let next =
             plan_treatment_layer(&current, section, &evidence, &lookup).and_then(|planned| {
@@ -358,7 +357,8 @@ mod tests {
         let document = kernel.resolve_source_exchange(
             monstertruck_io::step::load::ParsedStepSource::parse(&bytes)?.exchange,
         )?;
-        let load = kernel.inspect_source_document(&document)?;
+        let load = kernel
+            .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
         let solid = load
             .solids
             .iter()
@@ -369,10 +369,7 @@ mod tests {
             .as_ref()
             .context("missing provenance")?;
         let source = solid.source;
-        let entities = &document.as_ref().data[source.data_section].entities;
-        let index = crate::step_graph::build_index(entities);
-        let initial = super::super::replayable_source_treatments(entities, &index, source.id);
-        let result = peel(&kernel, &document, source, provenance, &initial)?;
+        let result = peel(&kernel, &document, source, provenance)?;
         let summary = kernel.inspect_edited_source(&result.edited)?;
         let original = original_face_ids(provenance)?;
         let reduced = kernel.edited_source_reduced_brep(&result.edited)?;

@@ -5,7 +5,6 @@
 //! parameter-space curves are never reused on a different chart.
 
 use monstertruck_geometry::{
-    analytic_curve_incidence::CurveIncidence,
     analytic_cylinder_intersection::certified_circular_cylinder_chart,
     prelude::TryIntoHomogeneousBsplineSurface,
 };
@@ -40,7 +39,7 @@ fn native_cylinder(surface: &Surface) -> Option<Surface> {
 }
 
 fn guide_on_cylinder(guide: &Curve, surface: &Surface, tolerance: f64) -> bool {
-    certify_analytic_curve_on_surface(guide, surface, tolerance) == CurveIncidence::Proven
+    certify_analytic_curve_on_surface(guide, surface, tolerance).is_proven()
 }
 
 fn spatial_guide(curve: &Curve) -> Option<&Curve> {

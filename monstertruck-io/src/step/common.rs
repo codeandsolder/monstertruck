@@ -13,6 +13,10 @@ pub struct PartAttributes {
     pub name: String,
     /// Free-form description of the part.
     pub description: String,
+    /// Authored product-definition or usage-occurrence ID.
+    ///
+    /// Not emitted by the STEP writer, which allocates its own IDs.
+    pub source_entity: Option<u64>,
     /// STEP entity id of the `SHAPE_REPRESENTATION` this part's shape was read
     /// out of -- **a load-side identity, an index into the file it came from,
     /// and never something the save side writes.**
@@ -26,7 +30,7 @@ pub struct PartAttributes {
     /// item list back to a representation
     /// ([`Table::shape_representation_of_items`](crate::step::load::Table::shape_representation_of_items))
     /// before it could take the part -> solid hop
-    /// ([`Table::solids_via_shape_relationship`](crate::step::load::Table::solids_via_shape_relationship)).
+    /// ([`RepresentationGraph::solids`](crate::step::load::convert::RepresentationGraph::solids)).
     /// That works, but it is a search where a field will do, and a search can
     /// be ambiguous where the id cannot.
     ///

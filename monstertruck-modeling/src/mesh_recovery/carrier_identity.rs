@@ -4,6 +4,7 @@ use super::{
     MeshEvidence, StationLinearCandidate, StationMeridianCandidate, SurfaceCarrier,
     SurfaceRegionProposal,
 };
+use crate::mesh_recovery::MeshCarrierEvidence;
 use crate::{InnerSpace, Point3};
 use std::collections::BTreeMap;
 

@@ -318,6 +318,16 @@ fn dense_planar_grid_preserves_linear_boundary_evidence_without_diagonals() {
     assert_eq!(evidence.edges.len(), 4 * n);
     assert_eq!(evidence.chains.len(), 4);
     assert_eq!(evidence.parallel_bundles.len(), 2);
+    assert_eq!(evidence.planar_supports.len(), 1);
+    assert_eq!(
+        evidence.planar_supports[0].source_vertices().len(),
+        stride * stride
+    );
+    assert_eq!(
+        evidence.planar_supports[0].source_vertices(),
+        &(0..stride * stride).collect::<Vec<_>>()
+    );
+
     assert!(
         evidence
             .chains
@@ -325,6 +335,92 @@ fn dense_planar_grid_preserves_linear_boundary_evidence_without_diagonals() {
             .all(|chain| chain.edge_indices.len() == n)
     );
     assert_chain_cover_is_exact(&evidence);
+}
+
+#[test]
+fn local_refinement_keeps_large_connected_planar_remainder()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = 8;
+    let stride = n + 1;
+    let positions = (0..=n)
+        .flat_map(|y| (0..=n).map(move |x| [crate::usize_to_f64(x), crate::usize_to_f64(y), 0.0]))
+        .collect::<Vec<_>>();
+    let mut triangles = Vec::new();
+    for y in 0..n {
+        for x in 0..n {
+            let a = y * stride + x;
+            triangles.extend([[a, a + 1, a + stride + 1], [a, a + stride + 1, a + stride]]);
+        }
+    }
+    let source = make_mesh(&positions, &triangles);
+    let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default())?;
+    assert_eq!(evidence.planar_supports.len(), 1);
+    let chosen = 2 * (n * 3 + 3);
+    let refined = evidence.refine_source_facets(&[chosen])?;
+    assert_eq!(refined.planar_supports.len(), 2);
+    let selected = refined.source_planar_support[chosen];
+    assert_eq!(
+        refined.planar_supports[selected].source_face_indices,
+        [chosen]
+    );
+    let remainder = &refined.planar_supports[1 - selected];
+    assert_eq!(remainder.source_face_indices.len(), triangles.len() - 1);
+    assert_eq!(remainder.origin, evidence.planar_supports[0].origin);
+    assert_eq!(remainder.normal, evidence.planar_supports[0].normal);
+    assert_eq!(
+        refined.source_polygon_vertex_indices,
+        evidence.source_polygon_vertex_indices
+    );
+    assert_eq!(
+        refined.provenance.original_polygon_ids,
+        evidence.provenance.original_polygon_ids
+    );
+    let boundary = RegionBoundaryIndex::new(&refined)?.boundary(&[1 - selected])?;
+    assert_eq!(boundary.loops.len(), 2);
+    assert!(boundary.pinched_vertices.is_empty());
+    assert_eq!(
+        refined
+            .refine_source_facets(&[chosen])?
+            .source_planar_support,
+        refined.source_planar_support
+    );
+    Ok(())
+}
+
+#[test]
+fn local_refinement_preserves_disconnected_remainders() -> Result<(), Box<dyn std::error::Error>> {
+    let positions = (0..=5)
+        .flat_map(|x| {
+            [
+                Point3::new(crate::usize_to_f64(x), 0.0, 0.0),
+                Point3::new(crate::usize_to_f64(x), 1.0, 0.0),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let faces = (0..5).map(|i| [2 * i, 2 * i + 2, 2 * i + 3, 2 * i + 1]);
+    let mesh = PolygonMesh::new(
+        StandardAttributes {
+            positions,
+            ..Default::default()
+        },
+        Faces::from_iter(faces),
+    )?;
+    let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
+    assert_eq!(evidence.planar_supports.len(), 1);
+    let refined = evidence.refine_source_facets(&[2])?;
+    assert_eq!(
+        refined
+            .planar_supports
+            .iter()
+            .map(|s| s.source_face_indices.as_slice())
+            .collect::<Vec<_>>(),
+        [&[0, 1][..], &[2], &[3, 4]]
+    );
+    let boundary = RegionBoundaryIndex::new(&refined)?;
+    for id in 0..3 {
+        assert_eq!(boundary.boundary(&[id])?.loops.len(), 1);
+    }
+    Ok(())
 }
 
 #[test]
@@ -475,6 +571,7 @@ fn connected_planar_supports_recover_cube_planes_with_measured_area() {
     assert_eq!(evidence.planar_supports.len(), 6);
     for support in &evidence.planar_supports {
         assert_eq!(support.source_face_indices.len(), 2);
+        assert_eq!(support.source_vertices().len(), 4);
         assert!((support.area - 1.0).abs() < 1.0e-12);
         assert!(support.max_vertex_plane_residual < 1.0e-12);
         assert!(support.max_normal_angle_radians < 1.0e-12);
@@ -483,6 +580,29 @@ fn connected_planar_supports_recover_cube_planes_with_measured_area() {
         let [a, b] = evidence.edge_planar_support_pair(index).unwrap();
         assert_ne!(a, b);
     }
+}
+
+#[test]
+fn refined_planar_support_vertex_membership_matches_every_original_polygon()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = unit_box_mesh();
+    let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default())?;
+    for active in [&evidence, &evidence.refine_source_facets(&[0, 3])?] {
+        for support in &active.planar_supports {
+            let mut reference = Vec::new();
+            for &polygon in &support.source_face_indices {
+                reference.extend_from_slice(
+                    active
+                        .source_polygon_vertices(polygon)
+                        .ok_or("source polygon")?,
+                );
+            }
+            reference.sort_unstable();
+            reference.dedup();
+            assert_eq!(support.source_vertices(), reference);
+        }
+    }
+    Ok(())
 }
 
 #[test]

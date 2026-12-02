@@ -6,6 +6,8 @@
 //! The original spline records remain available for comparison and the
 //! returned document is not a certificate of original-source equivalence.
 
+use monstertruck_io::step::load::StepModelSpace;
+
 use crate::{
     brep,
     source_edge_healing::{
@@ -164,7 +166,9 @@ fn serialized_control_error(
     index: &HashMap<u64, usize>,
     leader: u64,
 ) -> Result<f64> {
-    let brep::CurveSupport::BSpline(spline) = brep::curve_support(leader, entities, index) else {
+    let brep::CurveSupport::BSpline(spline) =
+        brep::curve_support(leader, entities, index, StepModelSpace::AUTHORED)
+    else {
         bail!("serialized leader does not resolve to its polynomial spline");
     };
     let physical = &prepared.leader.curve;
@@ -391,9 +395,11 @@ mod tests {
 
     #[test]
     fn original_cylinder_faces_and_directed_topology_survive_repaired_step() -> Result<()> {
-        let original = ParsedStepSource::parse(SOURCE)?.resolve();
+        let original = ParsedStepSource::parse(SOURCE)?
+            .resolve(monstertruck_io::step::load::StepCoordinateSpace::Authored);
         let revised = heal_cylinder_step_document(SOURCE, &[request(1049), request(1063)])?;
-        let parsed = ParsedStepSource::parse(revised.step.as_bytes())?.resolve();
+        let parsed = ParsedStepSource::parse(revised.step.as_bytes())?
+            .resolve(monstertruck_io::step::load::StepCoordinateSpace::Authored);
         let source = &original.exchange().data[0].entities;
         let target = &parsed.exchange().data[0].entities;
         let index = build_index(target);
@@ -408,6 +414,16 @@ mod tests {
         assert!(table.entity_report.is_empty());
         for repair in revised.repairs {
             let edge = repair.original.original_edge_id;
+            let accuracy = crate::source_accuracy::source_recovery_tolerance_mm(
+                repair.original.original_solid_id,
+                source,
+                &build_index(source),
+            );
+            assert!(
+                repair.source_to_leader_separation_mm[0]
+                    > repair.original.source_representation_tolerance_mm
+            );
+            assert!(repair.source_to_leader_separation_mm[1] <= accuracy);
             let holder =
                 <monstertruck_io::step::load::Table as EntityTable<EdgeCurveHolder>>::get_owned(
                     table, edge,
@@ -423,7 +439,12 @@ mod tests {
                 endpoint_tolerance_mm: request.endpoint_tolerance_mm,
                 target_gap_mm: request.target_gap_mm,
             })?;
-            let curve = brep::curve_support(repair.leader_curve_id, target, &index);
+            let curve = brep::curve_support(
+                repair.leader_curve_id,
+                target,
+                &index,
+                StepModelSpace::AUTHORED,
+            );
             let brep::CurveSupport::BSpline(spline) = curve else {
                 bail!("finite leader did not survive serialization");
             };
@@ -458,8 +479,11 @@ mod tests {
         );
         let original_proof =
             crate::boundary_proof::compare_analytic_boundaries(171, source, 171, target);
-        assert!(!original_proof.equivalent);
-        assert!(!original_proof.first.supported);
+        // The independently bounded source-to-leader deviations above exceed
+        // the exporter declaration but are below the engineering recovery
+        // allowance. They do not constitute a different physical boundary.
+        assert!(original_proof.equivalent);
+        assert!(original_proof.first.supported);
         let initial = original.import_solid(0, 171)?;
         let healed = parsed.import_solid(0, 171)?;
         assert_eq!(initial.provenance, healed.provenance);

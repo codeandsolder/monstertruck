@@ -644,7 +644,8 @@ mod tests {
         let document = kernel.resolve_source_exchange(
             monstertruck_io::step::load::ParsedStepSource::parse(&bytes)?.exchange,
         )?;
-        let inspected = kernel.inspect_source_document(&document)?;
+        let inspected = kernel
+            .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
         let loaded = inspected
             .solids
             .iter()
@@ -661,8 +662,14 @@ mod tests {
             &index,
             &std::collections::HashSet::from([9354]),
         );
-        let reduced =
-            ReducedSolid::from_step(9354, entities, &index).context("missing reduced source")?;
+        let reduced = ReducedSolid::from_step(
+            9354,
+            entities,
+            &index,
+            monstertruck_io::step::load::StepModelSpace::AUTHORED,
+            crate::source_accuracy::source_recovery_tolerance_mm(9354, entities, &index),
+        )
+        .context("missing reduced source")?;
         let refs = all.iter().collect::<Vec<_>>();
         let (groups, other) = closed_components(&reduced, &refs);
         assert_eq!(groups.len(), 3);

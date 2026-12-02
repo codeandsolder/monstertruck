@@ -1,6 +1,6 @@
 use crate::cad_ir::{CadModel, NodeId};
 use anyhow::Result;
-use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
 
 /// User-facing geometry accuracy contract at the unit-aware Step Redox boundary.
 ///
@@ -16,9 +16,8 @@ pub enum GeometryPolicy {
 }
 
 impl GeometryPolicy {
-    /// Project-wide Standard preset: 0.01 mm.
-    pub const PROJECT_STANDARD_TOLERANCE_MM: f64 =
-        DEFAULT_STEP_RECOVERY_TOLERANCES.cad_project_standard_mm;
+    /// Default native reconstruction preset: 10 µm.
+    pub const PROJECT_STANDARD_TOLERANCE_MM: f64 = NATIVE_STEP_RECOVERY_MM;
 
     #[must_use = "The returned policy configures the requested millimeter tolerance."]
     pub const fn standard_mm(tolerance_mm: f64) -> Self { Self::Standard { tolerance_mm } }
@@ -26,6 +25,19 @@ impl GeometryPolicy {
     #[must_use = "The returned policy carries the project's standard geometry tolerances."]
     pub const fn project_standard() -> Self {
         Self::standard_mm(Self::PROJECT_STANDARD_TOLERANCE_MM)
+    }
+
+    /// Raise the physical modeling allowance to the source recovery budget.
+    /// Explicit exact/equivalent modeling and invalid caller policies retain
+    /// their semantics; only Standard recovery uses the source floor.
+    #[must_use = "The returned policy applies the source recovery allowance."]
+    pub fn for_source_recovery(self, minimum_mm: f64) -> Self {
+        match self {
+            Self::Standard { tolerance_mm } if tolerance_mm.is_finite() && tolerance_mm > 0.0 => {
+                Self::standard_mm(tolerance_mm.max(minimum_mm))
+            }
+            other => other,
+        }
     }
 }
 
@@ -83,6 +95,12 @@ pub enum ReplayMode {
 /// STEP representation or independent boundary comparison is actually needed.
 pub trait CadKernel {
     type Evaluated;
+
+    /// Create a replay kernel whose physical modeling budget is not below
+    /// the effective source recovery tolerance. Exact modeling remains exact.
+    #[must_use = "Source recovery must use the returned kernel."]
+    fn for_source_recovery(&self, minimum_mm: f64) -> Self
+    where Self: Sized;
 
     /// Evaluate one canonical CAD root in the backend.
     ///
@@ -206,7 +224,6 @@ pub mod monstertruck {
         DEFAULT_NUMERICAL_TOLERANCES, DEFAULT_STEP_RECOVERY_TOLERANCES,
     };
     use monstertruck_fillet::{FilletOptions, FilletProfile, RadiusSpec};
-    use monstertruck_geometry::analytic_curve_incidence::CurveIncidence;
     use monstertruck_io::step::save::{self, CompleteStepDisplay};
     use monstertruck_modeling::{
         BoundedCurve, BsplineCurve, Curve, Edge, EuclideanSpace, InnerSpace, KnotVector, Matrix4,
@@ -382,12 +399,11 @@ pub mod monstertruck {
         tolerance: f64,
     ) -> Option<Vec<Point3>> {
         let proof_tolerance = DEFAULT_STEP_RECOVERY_TOLERANCES
-            .solid_geometry_mm
+            .numerical_geometry_mm
             .min(tolerance);
         let globally_proven = matches!(guide, Curve::NurbsCurve(_))
             && surfaces.iter().all(|&carrier| {
-                certify_analytic_curve_on_surface(guide, carrier, proof_tolerance)
-                    == CurveIncidence::Proven
+                certify_analytic_curve_on_surface(guide, carrier, proof_tolerance).is_proven()
             });
         if !straight_step_guide(guide) && !globally_proven {
             return None;
@@ -563,8 +579,7 @@ pub mod monstertruck {
             };
             let surface = Surface::Sphere(sphere);
             if face.edge_iter().all(|edge| {
-                certify_analytic_curve_on_surface(&edge.curve(), &surface, tolerance)
-                    == CurveIncidence::Proven
+                certify_analytic_curve_on_surface(&edge.curve(), &surface, tolerance).is_proven()
             }) {
                 face.set_surface(surface);
             }
@@ -572,9 +587,64 @@ pub mod monstertruck {
         Ok(exported)
     }
 
-    /// Opaque wrapper: Monstertruck topology does not escape the backend module.
+    /// Native evaluated shape; generic CAD clients retain the opaque backend boundary.
     pub struct EvaluatedShape {
         solid: Solid,
+    }
+
+    impl EvaluatedShape {
+        /// Borrow the evaluated native solid for in-memory geometry consumers.
+        #[must_use = "The evaluated solid is used for geometric inspection."]
+        pub const fn solid(&self) -> &Solid { &self.solid }
+    }
+
+    impl MonstertruckKernel {
+        /// Export a detached, certified STEP representation of the evaluated
+        /// solid, retaining the formatter's shell and face occurrence order.
+        ///
+        /// # Errors
+        /// Returns an error when the evaluated trim cannot be exported or the
+        /// export projection does not preserve topology occurrence counts.
+        pub fn step_with_topology(
+            &self,
+            evaluated: &EvaluatedShape,
+        ) -> Result<(String, save::StepModelEntityIds)> {
+            self.export_step(evaluated, |model| {
+                let layout = model.topology_entity_ids();
+                ensure!(
+                    layout.shells.len() == evaluated.solid.boundaries().len()
+                        && layout
+                            .shells
+                            .iter()
+                            .zip(evaluated.solid.boundaries())
+                            .all(|(ids, shell)| ids.faces.len() == shell.len()),
+                    "STEP export topology occurrence counts changed"
+                );
+                Ok(layout)
+            })
+        }
+
+        // Ordinary candidate boundary proofs need text, not an allocated
+        // topology journal. Both consumers share exactly one export path.
+        fn export_step<T>(
+            &self,
+            evaluated: &EvaluatedShape,
+            inspect: impl FnOnce(&save::StepModel<'_, Point3, Curve, Surface>) -> Result<T>,
+        ) -> Result<(String, T)> {
+            let export_solid = step_export_solid(&evaluated.solid, self.policy)?;
+            let compressed = export_solid.compress();
+            let model = save::StepModel::from(&compressed);
+            let evidence = inspect(&model)?;
+            let text = CompleteStepDisplay::new(
+                model,
+                save::StepHeaderDescriptor {
+                    organization_system: "step-redox Monstertruck backend".into(),
+                    ..Default::default()
+                },
+            )
+            .to_string();
+            Ok((text, evidence))
+        }
     }
 
     // Evaluating a node under an override must not reuse an object evaluated
@@ -1847,6 +1917,10 @@ pub mod monstertruck {
     impl CadKernel for MonstertruckKernel {
         type Evaluated = EvaluatedShape;
 
+        fn for_source_recovery(&self, minimum_mm: f64) -> Self {
+            Self::new(self.policy.for_source_recovery(minimum_mm))
+        }
+
         fn evaluate(&self, model: &CadModel, root: NodeId) -> Result<Self::Evaluated> {
             model.validate()?;
             let mut cache = EvaluationCache::single_root(model, root, self.policy)?;
@@ -1906,16 +1980,8 @@ pub mod monstertruck {
         fn supports_step_export(&self) -> bool { true }
 
         fn to_step(&self, evaluated: &Self::Evaluated) -> Result<String> {
-            let export_solid = step_export_solid(&evaluated.solid, self.policy)?;
-            let compressed = export_solid.compress();
-            Ok(CompleteStepDisplay::new(
-                save::StepModel::from(&compressed),
-                save::StepHeaderDescriptor {
-                    organization_system: "step-redox Monstertruck backend".into(),
-                    ..Default::default()
-                },
-            )
-            .to_string())
+            self.export_step(evaluated, |_| Ok(()))
+                .map(|(text, ())| text)
         }
     }
 
@@ -1926,6 +1992,7 @@ pub mod monstertruck {
             reason = "legacy test fixture code is allowed narrow lint exceptions; production paths remain strict"
         )]
         use super::*;
+        use monstertruck_io::step::load::StepModelSpace;
         use monstertruck_modeling::{Curve2D, Line, ParameterCurve, Plane, Point2};
 
         #[test]
@@ -2120,7 +2187,6 @@ pub mod monstertruck {
 
         #[test]
         fn step_export_preserves_globally_proven_quadratic_circle_not_its_chord() -> Result<()> {
-            use monstertruck_geometry::analytic_curve_incidence::CurveIncidence;
             use monstertruck_modeling::{Line, Plane, Processor, RevolutionSurface};
             let cylinder = Surface::Revolution(Processor::new(RevolutionSurface::by_revolution(
                 Curve::Line(Line(Point3::new(2.0, 0.0, 0.0), Point3::new(2.0, 0.0, 1.0))),
@@ -2138,9 +2204,8 @@ pub mod monstertruck {
                 ],
             )));
             for surface in [&cylinder, &plane] {
-                assert_eq!(
-                    certify_analytic_curve_on_surface(&original, surface, 1.0e-7),
-                    CurveIncidence::Proven,
+                assert!(
+                    (certify_analytic_curve_on_surface(&original, surface, 1.0e-7)).is_proven()
                 );
             }
             let intersection = Curve::Intersection(SurfaceCurve::with_boundaries(
@@ -3140,9 +3205,18 @@ pub mod monstertruck {
                         .then(|| crate::step_graph::entity_id(entity))
                 })
                 .context("missing rounded solid")?;
-            let solid =
-                crate::reduced_brep::ReducedSolid::from_step(solid_id, &section.entities, &index)
-                    .context("cannot resolve analytic rounded solid")?;
+            let solid = crate::reduced_brep::ReducedSolid::from_step(
+                solid_id,
+                &section.entities,
+                &index,
+                StepModelSpace::AUTHORED,
+                crate::source_accuracy::source_recovery_tolerance_mm(
+                    solid_id,
+                    &section.entities,
+                    &index,
+                ),
+            )
+            .context("cannot resolve analytic rounded solid")?;
             assert_eq!(
                 solid
                     .faces()
@@ -3192,10 +3266,28 @@ pub mod monstertruck {
         }
 
         #[test]
-        fn project_standard_maps_exactly_to_point_zero_one_mm() {
+        fn project_standard_maps_to_native_recovery_accuracy() {
             assert_eq!(
                 monstertruck_policy(GeometryPolicy::project_standard()).tolerance(),
-                Some(0.01)
+                Some(monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM)
+            );
+        }
+
+        #[test]
+        fn source_replay_budget_is_never_below_source_accuracy() {
+            let base = GeometryPolicy::project_standard();
+            assert_eq!(base.for_source_recovery(0.001), base);
+            assert_eq!(
+                base.for_source_recovery(0.05),
+                GeometryPolicy::standard_mm(0.05)
+            );
+            assert_eq!(
+                GeometryPolicy::standard_mm(0.1).for_source_recovery(0.05),
+                GeometryPolicy::standard_mm(0.1)
+            );
+            assert_eq!(
+                GeometryPolicy::Equivalent.for_source_recovery(0.05),
+                GeometryPolicy::Equivalent
             );
         }
 
@@ -3786,8 +3878,7 @@ pub mod monstertruck {
         fn authored_circle_carrier_survives_rounded_neighbor_endpoints() -> Result<()> {
             use monstertruck_geometry::analytic_carrier::AnalyticSupport;
             use monstertruck_geometry::analytic_curve_incidence::{
-                CircularArcFrame, CurveIncidence, certify_circular_arc_coverage,
-                certify_nurbs_curve_on_support,
+                CircularArcFrame, certify_circular_arc_coverage, certify_nurbs_curve_on_support,
             };
             let radius = 0.551_889_220_358_49;
             let center = [1.616_007_509_500_927_4, -5.851_435_633_455_710_5];
@@ -3824,10 +3915,7 @@ pub mod monstertruck {
                     axis: Vector3::unit_z(),
                     radius,
                 };
-                assert_eq!(
-                    certify_nurbs_curve_on_support(&curve, support, 1e-11),
-                    CurveIncidence::Proven
-                );
+                assert!((certify_nurbs_curve_on_support(&curve, support, 1e-11)).is_proven());
                 let frame =
                     CircularArcFrame::new(origin, Vector3::unit_z(), radius, curve.front(), 1e-11)
                         .context("circle frame")?;

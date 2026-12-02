@@ -197,7 +197,7 @@ impl ContactConicEvidence {
         (point.x.is_finite() && point.y.is_finite() && point.z.is_finite()).then_some(point)
     }
 
-    fn projected(self, point: Point3) -> Option<Point3> {
+    pub(super) fn projected(self, point: Point3) -> Option<Point3> {
         let p = self.homogeneous(self.direction(point)?, 1.0)?;
         let q = Point3::new(p.x / p.w, p.y / p.w, p.z / p.w);
         (q.x.is_finite() && q.y.is_finite() && q.z.is_finite()).then_some(q)

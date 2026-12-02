@@ -2,7 +2,7 @@
 //! Partition vertices are parameter proposals; complete homogeneous
 //! coefficient comparison and ordered coverage are the geometric evidence.
 use super::{
-    BernsteinSpanKey, CurveEvidence, POINT_Q_MM, PointKey, SplineCurveKey, TOL, decode, point_key,
+    BernsteinSpanKey, CurveEvidence, POINT_Q_MM, PointKey, SplineCurveKey, decode, point_key,
 };
 use crate::math3::{distance, dot, mul, normalize, sub};
 use monstertruck_geometry::prelude::Vector4;
@@ -74,11 +74,16 @@ fn projected(p: Vector4) -> [f64; 3] { [p.x / p.w, p.y / p.w, p.z / p.w] }
 /// Locate endpoints on a monotone Bernstein span. The coordinate is only a
 /// parameter proposal; full restricted coefficient equality below is the
 /// certificate. Identical endpoint keys always obtain the same parameter.
-fn span_parameter(controls: &[Vector4], direction: [f64; 3], target: PointKey) -> Option<f64> {
+fn span_parameter(
+    controls: &[Vector4],
+    direction: [f64; 3],
+    target: PointKey,
+    tolerance_mm: f64,
+) -> Option<f64> {
     let start = dot(projected(*controls.first()?), direction);
     let end = dot(projected(*controls.last()?), direction);
     let value = dot(decode(target)?, direction);
-    if value < start - TOL || value > end + TOL {
+    if value < start - tolerance_mm || value > end + tolerance_mm {
         return None;
     }
     if target == point_key(projected(*controls.first()?))? {
@@ -109,9 +114,14 @@ fn span_parameter(controls: &[Vector4], direction: [f64; 3], target: PointKey) -
 /// basis using the minimum relative weight and the control-hull radius.
 /// The actual (unrounded) child net is compared with the canonical parent.
 /// Reserve its extraction and subdivision arithmetic error budgets.
-fn same_restricted_span(a: &[Vector4], b: &[Vector4]) -> bool {
-    if a.len() != b.len() || a.is_empty() {
-        return false;
+fn restricted_span_error(a: &[Vector4], b: &[Vector4], extraction_mm: f64) -> Option<f64> {
+    if a.len() != b.len()
+        || a.is_empty()
+        || a.iter()
+            .chain(b)
+            .any(|p| p.w <= 0.0 || ![p.x, p.y, p.z, p.w].into_iter().all(f64::is_finite))
+    {
+        return None;
     }
     let scale = |c: &[Vector4]| c.iter().map(|p| p.w).fold(0., f64::max);
     let (sa, sb) = (scale(a), scale(b));
@@ -124,12 +134,15 @@ fn same_restricted_span(a: &[Vector4], b: &[Vector4]) -> bool {
         let (w, v) = (p.w / sa, q.w / sb);
         weight_min = weight_min.min(w).min(v);
         weight_error = weight_error.max((w - v).abs());
-        point_error = point_error.max(distance(projected(p), projected(q)));
-        radius = radius.max(distance(projected(q), origin));
+        let separation = distance(projected(p), projected(q));
+        let extent = distance(projected(q), origin);
+        if !separation.is_finite() || !extent.is_finite() || w <= 0.0 || v <= 0.0 {
+            return None;
+        }
+        point_error = point_error.max(separation);
+        radius = radius.max(extent);
     }
-    let Some(order) = a.len().to_f64() else {
-        return false;
-    };
+    let order = a.len().to_f64()?;
     let coordinate_scale = a
         .iter()
         .chain(b)
@@ -137,10 +150,10 @@ fn same_restricted_span(a: &[Vector4], b: &[Vector4]) -> bool {
         .fold(1., f64::max);
     let subdivision_error =
         32. * order * order * f64::EPSILON * coordinate_scale / weight_min.powi(2);
-    let input_error = POINT_Q_MM / 4.;
+    let input_error = extraction_mm;
     let total =
         point_error + 2. * radius * weight_error / weight_min + subdivision_error + input_error;
-    weight_min > 0. && total.is_finite() && total <= TOL / 2.
+    (weight_min > 0. && total.is_finite()).then_some(total)
 }
 
 /// Pick one deterministic monotone coordinate for the parent span, never
@@ -150,7 +163,7 @@ fn span_direction(controls: &[Vector4]) -> Option<[f64; 3]> {
     let chord = sub(projected(*controls.last()?), projected(*controls.first()?));
     [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], chord]
         .into_iter()
-        .filter_map(|d| normalize(d, TOL))
+        .filter_map(|d| normalize(d, POINT_Q_MM))
         .map(|axis| {
             if dot(chord, axis) < 0. {
                 mul(axis, -1.)
@@ -159,7 +172,7 @@ fn span_direction(controls: &[Vector4]) -> Option<[f64; 3]> {
             }
         })
         .filter(|&d| {
-            dot(chord, d) > TOL
+            dot(chord, d) > POINT_Q_MM
                 && controls
                     .windows(2)
                     .all(|p| dot(sub(projected(p[1]), projected(p[0])), d) >= 0.)
@@ -171,9 +184,12 @@ fn restricted_span(
     parent: &BernsteinSpanKey,
     piece: &BernsteinSpanKey,
     actual: &[Vector4],
-) -> Option<[f64; 2]> {
+    tolerance_mm: f64,
+    extraction_mm: f64,
+) -> Option<([f64; 2], f64)> {
     if parent == piece {
-        return Some([0., 1.]);
+        let error = restricted_span_error(&span_controls(parent)?, actual, extraction_mm)?;
+        return (error <= tolerance_mm).then_some(([0., 1.], error));
     }
     if parent.points_mm.len() != actual.len() {
         return None;
@@ -187,7 +203,7 @@ fn restricted_span(
                 let delta = p[axis].abs_diff(p[axis].clamp(minimum, maximum));
                 delta
                     .to_f64()
-                    .is_none_or(|distance| distance * POINT_Q_MM > TOL)
+                    .is_none_or(|distance| distance * POINT_Q_MM > tolerance_mm)
             })
         {
             return None;
@@ -198,9 +214,26 @@ fn restricted_span(
         return None;
     }
     let direction = span_direction(&controls)?;
-    let lo = span_parameter(&controls, direction, *piece.points_mm.first()?)?;
-    let hi = span_parameter(&controls, direction, *piece.points_mm.last()?)?;
-    (lo < hi && same_restricted_span(&restrict_span(&controls, lo, hi), actual)).then_some([lo, hi])
+    let lo = span_parameter(
+        &controls,
+        direction,
+        *piece.points_mm.first()?,
+        tolerance_mm,
+    )?;
+    let hi = span_parameter(&controls, direction, *piece.points_mm.last()?, tolerance_mm)?;
+    if lo >= hi {
+        return None;
+    }
+    let error = restricted_span_error(&restrict_span(&controls, lo, hi), actual, extraction_mm)?;
+    (error <= tolerance_mm).then_some(([lo, hi], error))
+}
+
+/// A directed restriction and its measured physical deviation from the
+/// canonical parent. Coverage and error are deliberately separate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct ProfileRestriction {
+    pub(super) interval: [ProfilePosition; 2],
+    pub(super) fit_mm: f64,
 }
 
 /// A restriction may subdivide any individual original knot span. Its
@@ -210,8 +243,10 @@ fn restriction_in_order(
     parent: &SplineCurveKey,
     piece: &CurveEvidence,
     ends: [PointKey; 2],
-) -> Option<[ProfilePosition; 2]> {
+    tolerance_mm: f64,
+) -> Option<ProfileRestriction> {
     let mut interval: Option<[ProfilePosition; 2]> = None;
+    let mut fit_mm = 0.0_f64;
     for (j, (span, actual)) in piece.key.spans.iter().zip(&piece.controls).enumerate() {
         let points = [
             if j == 0 {
@@ -233,7 +268,8 @@ fn restriction_in_order(
             // normalized parent position, so only one span can qualify.
             .filter(|(i, _)| interval.is_none_or(|prior| prior[1].span == *i))
             .filter_map(|(i, candidate)| {
-                let [lo, hi] = restricted_span(candidate, span, actual)?;
+                let ([lo, hi], mut error) =
+                    restricted_span(candidate, span, actual, tolerance_mm, piece.extraction_mm)?;
                 // Topological vertices may differ slightly from the spline
                 // trim's evaluated endpoints, but must still be on the
                 // parent at their certified parameter position.
@@ -241,19 +277,25 @@ fn restriction_in_order(
                 if points != expected {
                     let controls = span_controls(candidate)?;
                     for (t, point) in [lo, hi].into_iter().zip(points) {
-                        let error =
-                            distance(projected(blossom(&controls, t, t, 0)), decode(point)?);
-                        if error + POINT_Q_MM * 3.0_f64.sqrt() / 2. > TOL {
+                        let endpoint_error =
+                            distance(projected(blossom(&controls, t, t, 0)), decode(point)?)
+                                + POINT_Q_MM * 3.0_f64.sqrt() / 2.;
+                        if endpoint_error > tolerance_mm || !endpoint_error.is_finite() {
                             return None;
                         }
+                        error = error.max(endpoint_error);
                     }
                 }
-                Some([
-                    ProfilePosition::new(i, lo, points[0]),
-                    ProfilePosition::new(i, hi, points[1]),
-                ])
+                Some((
+                    [
+                        ProfilePosition::new(i, lo, points[0]),
+                        ProfilePosition::new(i, hi, points[1]),
+                    ],
+                    error,
+                ))
             });
-        let range = matches.next()?;
+        let (range, error) = matches.next()?;
+        fit_mm = fit_mm.max(error);
         if matches.next().is_some() {
             return None;
         }
@@ -266,7 +308,10 @@ fn restriction_in_order(
             interval = Some(range);
         }
     }
-    interval
+    Some(ProfileRestriction {
+        interval: interval?,
+        fit_mm,
+    })
 }
 
 fn full_profile_interval(parent: &SplineCurveKey) -> Option<[ProfilePosition; 2]> {
@@ -281,11 +326,23 @@ pub(super) fn profile_piece(
     parent: &SplineCurveKey,
     piece: &CurveEvidence,
     mut ends: [PointKey; 2],
-) -> Option<[ProfilePosition; 2]> {
+    tolerance_mm: f64,
+) -> Option<ProfileRestriction> {
     if *parent == piece.key && parent.ends()? == ends {
-        return full_profile_interval(parent);
+        let fit_mm = parent.spans.iter().zip(&piece.controls).try_fold(
+            0.0_f64,
+            |bound, (span, actual)| {
+                let error =
+                    restricted_span_error(&span_controls(span)?, actual, piece.extraction_mm)?;
+                Some(bound.max(error))
+            },
+        )?;
+        return (fit_mm <= tolerance_mm).then_some(ProfileRestriction {
+            interval: full_profile_interval(parent)?,
+            fit_mm,
+        });
     }
-    if let Some(interval) = restriction_in_order(parent, piece, ends) {
+    if let Some(interval) = restriction_in_order(parent, piece, ends, tolerance_mm) {
         return Some(interval);
     }
     let mut reversed = piece.clone();
@@ -297,7 +354,7 @@ pub(super) fn profile_piece(
         controls.reverse();
     }
     ends.reverse();
-    restriction_in_order(parent, &reversed, ends)
+    restriction_in_order(parent, &reversed, ends, tolerance_mm)
 }
 
 /// Exact, ordered coverage of the complete canonical parent. Each
@@ -356,6 +413,27 @@ mod tests {
     }
 
     #[test]
+    fn equal_canonical_keys_preserve_actual_restriction_error() -> Result<()> {
+        let parent = BSplineSupport {
+            degree: 2,
+            control_points_mm: vec![[0., 0., 0.], [0.5, 0.5, 0.], [1., 0., 0.]],
+            knots: vec![0., 0., 0., 1., 1., 1.],
+            weights: Some(vec![1., 2., 1.]),
+        };
+        let original = curve_evidence(&parent).context("parent")?;
+        let mut changed = parent;
+        let delta = POINT_Q_MM * 0.2;
+        changed.control_points_mm[1][1] += delta;
+        let child = curve_evidence(&changed).context("child")?;
+        assert_eq!(original.key, child.key);
+        let ends = child.key.ends().context("ends")?;
+        let fit = profile_piece(&original.key, &child, ends, POINT_Q_MM).context("fit")?;
+        assert!(fit.fit_mm >= delta * 0.99);
+        assert!(profile_piece(&original.key, &child, ends, delta * 0.5).is_none());
+        Ok(())
+    }
+
+    #[test]
     fn rational_multi_span_partitions_cover_once_and_refuse_wrong_interior() -> Result<()> {
         let original = BSplineSupport {
             degree: 2,
@@ -371,7 +449,13 @@ mod tests {
             .collect::<Vec<_>>();
         let interval = |curve: &BSplineSupport| {
             let piece = curve_evidence(curve)?;
-            profile_piece(&parent.key, &piece, piece.key.ends()?)
+            profile_piece(
+                &parent.key,
+                &piece,
+                piece.key.ends()?,
+                crate::boundary_proof::TEST_BOUNDARY_TOL_MM,
+            )
+            .map(|restriction| restriction.interval)
         };
         let pieces = children
             .iter()

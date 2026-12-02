@@ -5,9 +5,11 @@
 //! copied `EDGE_CURVE` geometric references may change. The resulting whole
 //! boundary diagnostic is evidence, never an automatic recovery admission.
 
+use monstertruck_io::step::load::StepModelSpace;
+
 use super::{bspline_curve_with_knots, parse_surface, rational_bspline_curve};
 use crate::{
-    boundary_proof::{analytic_boundary_diagnostic, audit_source_spline_cap_precision},
+    boundary_proof::{analytic_boundary_diagnostic_at_accuracy, audit_source_spline_cap_precision},
     brep::{self, BSplineSupport, CurveSupport},
     math3::distance,
     step_entities::{cartesian_point, named_entity_parameters},
@@ -38,7 +40,7 @@ pub struct SourceCapPrecisionPatch {
 pub struct SourceCapRechartManifest {
     pub solid_id: u64,
     pub data_section: usize,
-    pub author_uncertainty_mm: f64,
+    pub author_uncertainty_mm: Option<f64>,
     /// Exact original file provenance, including author STEP metadata.
     pub source_sha256: String,
     /// Serialized detached proof view, which is distinct from the source.
@@ -266,15 +268,18 @@ fn identify_rechart_cap_candidates(
             "edge #{} has an unsupported shared wrapper or geometry",
             cap.source_edge_id
         );
-        let CurveSupport::BSpline(current) = brep::curve_support(curve_id, source, index) else {
+        let CurveSupport::BSpline(current) =
+            brep::curve_support(curve_id, source, index, StepModelSpace::AUTHORED)
+        else {
             bail!(
                 "edge #{} has an unsupported original B-spline",
                 cap.source_edge_id
             );
         };
-        let row = super::boundary_strip_profiles(cap.surface_id, source, index)
-            .and_then(|(rows, _)| rows.get(cap.surface_row).cloned())
-            .context("source surface no longer has the witnessed cap row")?;
+        let row =
+            super::boundary_strip_profiles(cap.surface_id, source, index, StepModelSpace::AUTHORED)
+                .and_then(|(rows, _)| rows.get(cap.surface_row).cloned())
+                .context("source surface no longer has the witnessed cap row")?;
         if current == row {
             continue;
         }
@@ -347,7 +352,8 @@ fn construct_private_cap_curves(
         let original_curve_id =
             entity_ref_value(params.get(3).context("candidate geometry absent")?)
                 .context("candidate geometry reference invalid")?;
-        let CurveSupport::BSpline(current) = brep::curve_support(original_curve_id, source, index)
+        let CurveSupport::BSpline(current) =
+            brep::curve_support(original_curve_id, source, index, StepModelSpace::AUTHORED)
         else {
             bail!("candidate edge #{edge_id} B-spline unavailable");
         };
@@ -410,9 +416,12 @@ fn apply_private_cap_patches(
         "proof-view entity IDs collide"
     );
     for patch in patches {
-        let CurveSupport::BSpline(private) =
-            brep::curve_support(patch.private_curve_id, entities, &proof_index)
-        else {
+        let CurveSupport::BSpline(private) = brep::curve_support(
+            patch.private_curve_id,
+            entities,
+            &proof_index,
+            StepModelSpace::AUTHORED,
+        ) else {
             bail!(
                 "generated B-spline #{} is not parseable",
                 patch.private_curve_id
@@ -456,7 +465,7 @@ fn apply_private_cap_patches(
 /// Create a complete detached source AST with only private cap-curve proposals.
 ///
 /// # Errors
-/// Refuses ambiguous shared edges, malformed STEP, missing source precision,
+/// Refuses ambiguous shared edges, malformed STEP, excessive geometry deviation,
 /// incomplete original face trims, or unsupported geometry wrappers. An
 /// unproved final whole-solid boundary is returned as a diagnostic, not admitted.
 pub fn propose_source_cap_rechart(
@@ -464,15 +473,6 @@ pub fn propose_source_cap_rechart(
     data_section: usize,
     solid_id: u64,
 ) -> Result<SourceCapRechartProposal> {
-    let strict_bound = crate::boundary_proof::ANALYTIC_BOUNDARY_PROOF_TOL_MM;
-    let audit =
-        audit_source_spline_cap_precision(source_step, data_section, solid_id, Some(strict_bound))?;
-    ensure!(
-        audit.fully_certified_strip_faces == audit.strip_faces,
-        "{} / {} source strip face trims are precision-proven",
-        audit.fully_certified_strip_faces,
-        audit.strip_faces
-    );
     let mut exchange = monstertruck_io::step::load::ParsedStepSource::parse(source_step)?.exchange;
     crate::step_io::require_supported_sections(&exchange)?;
     let source = &exchange
@@ -485,19 +485,50 @@ pub fn propose_source_cap_rechart(
         index.len() == source.len(),
         "source STEP has repeated entity IDs"
     );
-    let original_boundary = analytic_boundary_diagnostic(solid_id, source, &index);
-    let scale = crate::source_edge_locus::source_solid_length_scale_mm(solid_id, source)?;
+    let strict_bound =
+        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, source, &index);
+    let audit =
+        audit_source_spline_cap_precision(source_step, data_section, solid_id, Some(strict_bound))?;
+    ensure!(
+        audit.fully_certified_strip_faces == audit.strip_faces,
+        "{} / {} source strip face trims are precision-proven",
+        audit.fully_certified_strip_faces,
+        audit.strip_faces
+    );
+    let scale = monstertruck_io::step::load::units::source_solid_length_scale_mm(solid_id, source)?;
+    let space = StepModelSpace::new(scale).context("invalid physical source scale")?;
+    let original_boundary = analytic_boundary_diagnostic_at_accuracy(
+        solid_id,
+        source,
+        &index,
+        strict_bound,
+        space,
+        false,
+    );
     let candidates = identify_rechart_cap_candidates(&audit, source, &index, scale)?;
     let (patches, generated) =
         construct_private_cap_curves(source, &index, &candidates, scale, solid_id)?;
     let entities = &mut exchange.data[data_section].entities;
     apply_private_cap_patches(entities, &index, &patches, generated, scale)?;
     let proof_index = build_index(entities);
-    let cap_boundary = analytic_boundary_diagnostic(solid_id, entities, &proof_index);
+    let cap_boundary = analytic_boundary_diagnostic_at_accuracy(
+        solid_id,
+        entities,
+        &proof_index,
+        strict_bound,
+        space,
+        false,
+    );
     let reconciliation = if cap_boundary.supported {
         None
     } else {
-        crate::boundary_proof::reconcile_strip_face_senses(solid_id, entities, &proof_index)
+        crate::boundary_proof::reconcile_strip_face_senses(
+            solid_id,
+            entities,
+            &proof_index,
+            strict_bound,
+            space,
+        )
     };
     let (reconciled_face_senses, proof_boundary) = if let Some(reconciled) = reconciliation {
         let repairs = reconciled.repairs;
@@ -654,7 +685,7 @@ mod tests {
     }
 
     #[test]
-    fn refuses_original_cap_deformation_larger_than_strict_quantum() -> Result<()> {
+    fn refuses_original_cap_deformation_larger_than_native_accuracy() -> Result<()> {
         let proposal = propose_source_cap_rechart(ORIGINAL, 0, 3877)?;
         let mut exchange = ParsedStepSource::parse(ORIGINAL)?.exchange;
         let entities = &mut exchange.data[0].entities;
@@ -682,7 +713,7 @@ mod tests {
         };
         let mut shifted = cartesian_point(original_pole_id, entities, &index)
             .context("source pole has no Cartesian coordinates")?;
-        shifted[1] += 5.0e-6;
+        shifted[1] += 0.1;
         let mut next_id = entities.iter().map(entity_id).max().unwrap_or(0) + 1;
         let new_pole = crate::step_entities::push_point(entities, &mut next_id, shifted);
         let record = simple_record_mut(&mut entities[index[&curve_id]])
@@ -729,14 +760,15 @@ mod tests {
     }
 
     #[test]
-    fn cannot_borrow_missing_author_precision_from_exported_source() -> Result<()> {
+    fn recovery_accuracy_does_not_depend_on_author_metadata() -> Result<()> {
         let source = std::str::from_utf8(ORIGINAL)?;
         let missing = source.replacen(
             "GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT",
             "NO_UNCERTAINTY_CONTEXT",
             1,
         );
-        assert!(propose_source_cap_rechart(missing.as_bytes(), 0, 3877).is_err());
+        let proposal = propose_source_cap_rechart(missing.as_bytes(), 0, 3877)?;
+        assert_eq!(proposal.manifest.author_uncertainty_mm, None);
         Ok(())
     }
 }

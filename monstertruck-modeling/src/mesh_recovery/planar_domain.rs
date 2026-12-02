@@ -1,4 +1,4 @@
-//! Detect certified transverse crossings in planar native trim domains.
+//! Detect certified crossings and exact linear overlaps in native trim domains.
 //!
 //! Carrier incidence and a topological wire do not imply an embedded
 //! boundary. In particular, a sparsely witnessed conic section can bow
@@ -9,8 +9,8 @@
 //! of sides. No tessellation or guessed curve intersection is evidence.
 //!
 //! This is a positive rejection witness, not a complete simplicity proof.
-//! Tangencies, overlapping curves and unresolved near-incidence are not
-//! certified by this test.
+//! Exact coincident linear intervals are checked in stored world coordinates;
+//! curved tangencies and unresolved near-incidence are not certified.
 
 use super::sample_fit::normal_basis;
 use crate::{Edge, InnerSpace, Point3, Vector2, Vector3, Wire};
@@ -258,14 +258,85 @@ fn projected_spans<'a>(
     Some(spans)
 }
 
-/// Return true only with a transverse crossing witness strictly beyond
-/// the given incidence and arithmetic uncertainty.
-pub(super) fn has_crossing(
+// Two nonzero collinear straight intervals must not overlap in a single
+// face boundary. Use exact source-coordinate orientation predicates rather
+// than treating nearby parallel lines as coincident. Test all three world
+// coordinate projections so the chart projection cannot erase a separation.
+fn line_overlap(a: [Point3; 2], b: [Point3; 2]) -> bool {
+    let delta = a[1] - a[0];
+    let Some(axis) = (0..3).max_by(|&i, &j| delta[i].abs().total_cmp(&delta[j].abs())) else {
+        return false;
+    };
+    let [al, ah] = [a[0][axis].min(a[1][axis]), a[0][axis].max(a[1][axis])];
+    let [bl, bh] = [b[0][axis].min(b[1][axis]), b[0][axis].max(b[1][axis])];
+    al.max(bl) < ah.min(bh) && b.into_iter().all(|p| super::seams::on_line(a[0], a[1], p))
+}
+
+fn linear_overlap_pairs<'a>(
+    edges: impl Iterator<Item = (usize, &'a Edge)>,
+    first_only: bool,
+) -> Vec<[usize; 2]> {
+    let mut lines = edges
+        .filter_map(|(id, edge)| {
+            let crate::Curve::Line(line) = edge.curve() else {
+                return None;
+            };
+            Some((id, [line.0, line.1]))
+        })
+        .collect::<Vec<_>>();
+    // Sweep the widest world axis. Exact endpoint contact alone is not
+    // an overlap, and each candidate still checks all coordinate bounds.
+    let extent = |axis: usize| {
+        let [lo, hi] = lines
+            .iter()
+            .flat_map(|(_, p)| p.iter().map(move |q| q[axis]))
+            .fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], x| {
+                [lo.min(x), hi.max(x)]
+            });
+        hi - lo
+    };
+    let Some(axis) = (0..3).max_by(|&i, &j| extent(i).total_cmp(&extent(j))) else {
+        return Vec::new();
+    };
+    let lower = |p: [Point3; 2]| p[0][axis].min(p[1][axis]);
+    lines.sort_unstable_by(|(_, a), (_, b)| lower(*a).total_cmp(&lower(*b)));
+    let mut pairs = Vec::new();
+    for (i, (left, a)) in lines.iter().enumerate() {
+        for (right, b) in &lines[i + 1..] {
+            if lower(*b) > a[0][axis].max(a[1][axis]) {
+                break;
+            }
+            if (0..3).any(|k| {
+                a[0][k].max(a[1][k]) < b[0][k].min(b[1][k])
+                    || b[0][k].max(b[1][k]) < a[0][k].min(a[1][k])
+            }) {
+                continue;
+            }
+            if line_overlap(*a, *b) {
+                let mut pair = [*left, *right];
+                pair.sort_unstable();
+                if first_only {
+                    return vec![pair];
+                }
+                pairs.push(pair);
+            }
+        }
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    pairs
+}
+
+/// Return true for a certified transverse crossing or exact linear overlap.
+pub(super) fn has_intersection(
     wires: &[Wire],
     origin: Point3,
     normal: Vector3,
     tolerance: f64,
 ) -> bool {
+    if !linear_overlap_pairs(wires.iter().flatten().enumerate(), true).is_empty() {
+        return true;
+    }
     let basis = normal_basis(normal).into();
     let Some(spans) = projected_spans(
         wires.iter().flatten().enumerate(),
@@ -281,22 +352,25 @@ pub(super) fn has_crossing(
 
 // Keep the pair of original edge IDs: a positive crossing witness
 // constrains alternatives to change at least one of these source curves.
-pub(super) fn planar_crossing_pairs(
+pub(super) fn planar_intersection_pairs(
     edges: &[(usize, &Edge)],
     origin: Point3,
     normal: Vector3,
     tolerance: f64,
 ) -> Vec<[usize; 2]> {
-    let Some(spans) = projected_spans(
+    let mut pairs = linear_overlap_pairs(edges.iter().copied(), false);
+    if let Some(spans) = projected_spans(
         edges.iter().copied(),
         origin,
         normal_basis(normal).into(),
         None,
         tolerance,
-    ) else {
-        return Vec::new();
-    };
-    crossing_pairs(spans, false)
+    ) {
+        pairs.extend(crossing_pairs(spans, false));
+    }
+    pairs.sort_unstable();
+    pairs.dedup();
+    pairs
 }
 
 // Orthogonal projection onto axial/tangential coordinates is injective on
@@ -375,6 +449,35 @@ mod tests {
     use crate::{BsplineCurve, Curve, Edge, EuclideanSpace, KnotVector, NurbsCurve, builder};
 
     #[test]
+    fn exact_linear_overlap_is_not_a_valid_planar_domain() {
+        let line = |a: Point3, b: Point3| builder::line(&builder::vertex(a), &builder::vertex(b));
+        let p = |x, y| Point3::new(x, y, 0.0);
+        let full = line(p(0.0, 0.0), p(2.0, 2.0));
+        let reversed = line(p(2.0, 2.0), p(0.0, 0.0));
+        let partial = line(p(1.0, 1.0), p(3.0, 3.0));
+        let adjacent = line(p(2.0, 2.0), p(3.0, 3.0));
+        let nearby = line(p(0.0, 1e-10), p(2.0, 2.0 + 1e-10));
+        let check = |edge| {
+            planar_intersection_pairs(
+                &[(3, &full), (7, edge)],
+                p(0.0, 0.0),
+                Vector3::unit_z(),
+                1e-8,
+            )
+        };
+        assert_eq!(check(&reversed), vec![[3, 7]]);
+        assert_eq!(check(&partial), vec![[3, 7]]);
+        assert!(check(&adjacent).is_empty());
+        assert!(check(&nearby).is_empty());
+        assert!(has_intersection(
+            &[Wire::from(vec![full, reversed])],
+            p(0.0, 0.0),
+            Vector3::unit_z(),
+            1e-8
+        ));
+    }
+
+    #[test]
     fn revolution_chart_rejects_crossing_trims_without_changing_carrier()
     -> Result<(), Box<dyn std::error::Error>> {
         // Exact rational quarter-circle XY coordinates, with independent
@@ -435,7 +538,7 @@ mod tests {
                 builder::line(&c, &a),
             ]);
             assert_eq!(
-                has_crossing(&[wire], a.point(), Vector3::unit_z(), 1.0e-8),
+                has_intersection(&[wire], a.point(), Vector3::unit_z(), 1.0e-8),
                 crosses
             );
         }

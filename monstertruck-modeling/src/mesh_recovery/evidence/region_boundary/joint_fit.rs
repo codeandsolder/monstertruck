@@ -54,9 +54,9 @@ pub enum JointFitRejection {
     /// Affected trim preflight did not predict an improvement.
     #[error("trim preflight")]
     TrimPreflight,
-    /// A refit or ownership change exceeds the declared filled-facet allowance.
-    #[error("source support {0} exceeds its declared chord budget")]
-    SourceChordBudget(usize),
+    /// A refit or ownership change violates a declared source sampling constraint.
+    #[error(transparent)]
+    SourceSampling(#[from] super::SourceSamplingViolation),
     /// Native assembly moved a vertex beyond its source budget.
     #[error("native vertex {vertex} exceeds its allowance {allowance:e}")]
     NativeDisplacement {
@@ -1204,6 +1204,7 @@ mod tests {
                 absolute_tolerance: 1.0e-7,
                 relative_tolerance: 1.0e-4,
                 max_interval_edges: 128,
+                source_chord_budget: None,
             },
         )?;
         let native = index.construct_native_trims(
