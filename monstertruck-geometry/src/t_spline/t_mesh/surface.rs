@@ -36,7 +36,26 @@ impl Tmesh<Point3> {
         u: f64,
         v: f64,
     ) -> Result<Vector3> {
-        // Orders are at most 2 in the analytical path, so max binomial index is 2.
+        if m > 2 || n > 2 {
+            return Err(Error::TmeshMalformedMesh);
+        }
+        let derivatives = self.try_analytical_jet(m, n, m + n, u, v)?;
+        Ok(derivatives[m][n])
+    }
+
+    /// One snapshot and one basis traversal for the requested derivative
+    /// domain. The total-order bound avoids computing the unnecessary higher
+    /// mixed derivatives when assembling the second-order curvature jet.
+    pub(super) fn try_analytical_jet(
+        &self,
+        max_u: usize,
+        max_v: usize,
+        max_total: usize,
+        u: f64,
+        v: f64,
+    ) -> Result<[[Vector3; 3]; 3]> {
+        // Orders are at most 2 in each direction.
+
         const BINOM: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 2.0, 1.0]];
 
         if self.knot_vectors.read().is_none() {
@@ -46,9 +65,11 @@ impl Tmesh<Point3> {
         // Keep derivative orders on the stack and visit each control point
         // once. Each accumulator still sums in the original control-point
         // order with the same fused products.
-        if m > 2 || n > 2 {
+        if max_u > 2 || max_v > 2 {
             return Err(Error::TmeshMalformedMesh);
         }
+        let row_max = max_u.min(max_total);
+        let column_max = max_v.min(max_total);
         let mut numerator = [[Vector3::new(0.0, 0.0, 0.0); 3]; 3];
         let mut denominator = [[0.0; 3]; 3];
 
@@ -66,10 +87,15 @@ impl Tmesh<Point3> {
                 return Err(Error::TmeshMalformedMesh);
             }
             for (point, (horizontal_knots, vertical_knots)) in points.into_iter().zip(all_kvs) {
-                let horizontal_basis = basis_derivative_values(u, horizontal_knots.as_slice(), m);
-                let vertical_basis = basis_derivative_values(v, vertical_knots.as_slice(), n);
-                for (row_order, &row_value) in horizontal_basis[..=m].iter().enumerate() {
-                    for (column_order, &column_value) in vertical_basis[..=n].iter().enumerate() {
+                let horizontal_basis =
+                    basis_derivative_values(u, horizontal_knots.as_slice(), row_max);
+                let vertical_basis =
+                    basis_derivative_values(v, vertical_knots.as_slice(), column_max);
+                for (row_order, &row_value) in horizontal_basis[..=row_max].iter().enumerate() {
+                    let row_columns = column_max.min(max_total - row_order);
+                    for (column_order, &column_value) in
+                        vertical_basis[..=row_columns].iter().enumerate()
+                    {
                         let basis = row_value * column_value;
                         let accumulated = &mut numerator[row_order][column_order];
                         accumulated.x = basis.mul_add(point.x, accumulated.x);
@@ -86,8 +112,11 @@ impl Tmesh<Point3> {
         // derivative orders already assembled in the nested iteration.
         let mut derivatives = [[Vector3::new(0.0, 0.0, 0.0); 3]; 3];
         let weight = denominator[0][0];
-        for (row_order, row_coefficients) in BINOM.iter().enumerate().take(m + 1) {
-            for (column_order, column_coefficients) in BINOM.iter().enumerate().take(n + 1) {
+        for (row_order, row_coefficients) in BINOM.iter().enumerate().take(row_max + 1) {
+            let row_columns = column_max.min(max_total - row_order);
+            for (column_order, column_coefficients) in
+                BINOM.iter().enumerate().take(row_columns + 1)
+            {
                 let mut value = numerator[row_order][column_order];
                 for (row_term, &row_factor) in row_coefficients[..=row_order].iter().enumerate() {
                     for (column_term, &column_factor) in
@@ -104,7 +133,7 @@ impl Tmesh<Point3> {
             }
         }
 
-        Ok(derivatives[m][n])
+        Ok(derivatives)
     }
 
     pub(super) fn analytical_der_mn(&self, m: usize, n: usize, u: f64, v: f64) -> Vector3 {
@@ -113,11 +142,8 @@ impl Tmesh<Point3> {
     }
 
     fn try_gaussian_curvature(&self, u: f64, v: f64) -> Result<f64> {
-        let su = self.try_analytical_der_mn(1, 0, u, v)?;
-        let sv = self.try_analytical_der_mn(0, 1, u, v)?;
-        let suu = self.try_analytical_der_mn(2, 0, u, v)?;
-        let suv = self.try_analytical_der_mn(1, 1, u, v)?;
-        let svv = self.try_analytical_der_mn(0, 2, u, v)?;
+        let jet = self.try_analytical_jet(2, 2, 2, u, v)?;
+        let [su, sv, suu, suv, svv] = [jet[1][0], jet[0][1], jet[2][0], jet[1][1], jet[0][2]];
 
         let normal = su.cross(sv);
         let normal_len = normal.magnitude();
