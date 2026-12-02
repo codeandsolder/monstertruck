@@ -21,7 +21,7 @@ impl AxialExtent {
         max: f64::NEG_INFINITY,
     };
 
-    fn include(&mut self, value: f64) {
+    const fn include(&mut self, value: f64) {
         self.min = self.min.min(value);
         self.max = self.max.max(value);
     }

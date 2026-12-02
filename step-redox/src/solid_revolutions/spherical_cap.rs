@@ -84,7 +84,7 @@ impl CapFrame {
         point_to_unit_line_distance(point, self.axis_origin_mm, self.axis_direction)
     }
 
-    fn pole(&self, side: Side) -> f64 { side.sign().mul_add(self.sphere.radius_mm, self.center_t) }
+    const fn pole(&self, side: Side) -> f64 { side.sign().mul_add(self.sphere.radius_mm, self.center_t) }
 
     fn boundary_circle_residual(&self, circle: CircleSupport) -> Option<f64> {
         if !parallel(circle.normal, self.axis_direction) {
@@ -252,7 +252,7 @@ pub(super) fn detect_spherical_cap(
         match face.surface {
             SurfaceSupport::Sphere(sphere) => sphere_faces.push((face, sphere)),
             SurfaceSupport::Plane(plane) if plane_face.is_none() => {
-                plane_face = Some((face, plane))
+                plane_face = Some((face, plane));
             }
             _ => return None,
         }
