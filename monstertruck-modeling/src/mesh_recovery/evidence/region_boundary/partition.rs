@@ -746,7 +746,7 @@ fn profile_is_tested(
 
 type Score = [usize; 2];
 
-fn proposal_weight(proposal: &SurfaceRegionProposal<'_>) -> Score {
+const fn proposal_weight(proposal: &SurfaceRegionProposal<'_>) -> Score {
     let count = proposal.supports.len();
     [
         if proposal.independently_tested_profile {

@@ -1026,35 +1026,14 @@ fn choose_partition(
     );
     let rim_linear_count =
         proposals.len() - core_count - expanded_circular_count - expanded_linear_count;
-    let initial = boundary.select_surface_partition(
-        &proposals,
+    let (partition, contested_count, contested_circular) = select_with_contested_remainders(
+        evidence,
         planar_baseline,
+        boundary,
+        &mut proposals,
+        coincidence_tolerance,
         options.max_partition_search_nodes,
     )?;
-    let before_contested = proposals.len();
-    let remainders = boundary.contested_remainders(&proposals, &initial, coincidence_tolerance);
-    if !remainders.is_empty() {
-        append_distinct_proposals(evidence, remainders, coincidence_tolerance, &mut proposals);
-    }
-    let contested_count = proposals.len() - before_contested;
-    let contested_circular = proposals[before_contested..]
-        .iter()
-        .filter(|p| matches!(p.carrier(), SurfaceCarrier::CircularRevolution { .. }))
-        .count();
-    let partition = if contested_count == 0 {
-        initial
-    } else {
-        let revised = boundary.select_surface_partition(
-            &proposals,
-            planar_baseline,
-            options.max_partition_search_nodes,
-        )?;
-        if revised.selection_score(&proposals) > initial.selection_score(&proposals) {
-            revised
-        } else {
-            initial
-        }
-    };
     let selected_for = |partition: &SurfaceRegionPartition| {
         partition
             .selected_proposals
@@ -1103,6 +1082,41 @@ fn choose_partition(
             - contested_circular,
         selected_curved,
     })
+}
+
+/// Expand competing fixed-carrier proposals without losing a feasible
+/// incumbent when the bounded partition search cannot improve its score.
+fn select_with_contested_remainders<'a>(
+    evidence: &MeshEvidence,
+    planar_baseline: &MeshEvidence,
+    boundary: &RegionBoundaryIndex<'a>,
+    proposals: &mut Vec<SurfaceRegionProposal<'a>>,
+    coincidence_tolerance: f64,
+    search_nodes: usize,
+) -> Result<(SurfaceRegionPartition, usize, usize), AnalyticRecoveryError> {
+    let initial = boundary.select_surface_partition(proposals, planar_baseline, search_nodes)?;
+    let before_contested = proposals.len();
+    let remainders = boundary.contested_remainders(proposals, &initial, coincidence_tolerance);
+    if !remainders.is_empty() {
+        append_distinct_proposals(evidence, remainders, coincidence_tolerance, proposals);
+    }
+    let contested_count = proposals.len() - before_contested;
+    let contested_circular = proposals[before_contested..]
+        .iter()
+        .filter(|p| matches!(p.carrier(), SurfaceCarrier::CircularRevolution { .. }))
+        .count();
+    let partition = if contested_count == 0 {
+        initial
+    } else {
+        let revised =
+            boundary.select_surface_partition(proposals, planar_baseline, search_nodes)?;
+        if revised.selection_score(proposals) > initial.selection_score(proposals) {
+            revised
+        } else {
+            initial
+        }
+    };
+    Ok((partition, contested_count, contested_circular))
 }
 
 fn append_station_linear_proposals<'a, 'b>(
