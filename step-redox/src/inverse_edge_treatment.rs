@@ -1733,7 +1733,8 @@ mod tests {
         let document = kernel.resolve_source_exchange(
             monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
         )?;
-        let inspected = kernel.inspect_source_document(&document)?;
+        let inspected = kernel
+            .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
         let loaded = inspected
             .solids
             .iter()
@@ -1804,7 +1805,8 @@ mod tests {
         let document = kernel.resolve_source_exchange(
             monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange,
         )?;
-        let source_load = kernel.inspect_source_document(&document)?;
+        let source_load = kernel
+            .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
         let loaded = source_load
             .solids
             .iter()

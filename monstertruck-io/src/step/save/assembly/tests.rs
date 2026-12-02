@@ -63,6 +63,7 @@ fn step_design_with_custom_application_context_round_trips() -> anyhow::Result<(
             name: "Mock part".to_owned(),
             description: "Single mock part used in a structural round-trip test.".to_owned(),
             shape_representation: None,
+            source_entity: None,
         },
     });
     let design: StepDesign<MockShape, _, _> =
@@ -120,6 +121,7 @@ fn assembly_round_trip_preserves_topology_and_attributes() -> anyhow::Result<()>
                 description: format!("test part {name}"),
                 // An assembly built in memory has no file to be an id into.
                 shape_representation: None,
+                source_entity: None,
             },
         })
     });
@@ -128,6 +130,7 @@ fn assembly_round_trip_preserves_topology_and_attributes() -> anyhow::Result<()>
         name: format!("Link {name}"),
         description: format!("test link {name}"),
         shape_representation: None,
+        source_entity: None,
     });
     for (target_index, (target, attrs)) in [parts[1], parts[2]]
         .iter()

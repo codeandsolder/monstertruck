@@ -24,6 +24,19 @@ impl<const N: usize> Bounds<N> {
         Self { low, high }
     }
 
+    #[cfg(feature = "analyzers")]
+    fn point_distance2(self, point: [f64; N]) -> f64 {
+        point
+            .iter()
+            .enumerate()
+            .fold(0.0, |sum, (axis, &coordinate)| {
+                let delta = (self.low[axis] - coordinate)
+                    .max(coordinate - self.high[axis])
+                    .max(0.0);
+                delta.mul_add(delta, sum)
+            })
+    }
+
     fn union(self, other: Self) -> Self {
         Self {
             low: std::array::from_fn(|axis| self.low[axis].min(other.low[axis])),
@@ -145,6 +158,48 @@ impl<const N: usize> SpatialHierarchy<N> {
             .map(|record| entries[record.index])
             .collect();
         Self { nodes }
+    }
+
+    /// Find a minimum squared distance, visiting the nearer child first and
+    /// pruning only subtrees whose lower bound cannot improve the result.
+    #[cfg(feature = "analyzers")]
+    pub(crate) fn minimum_distance2(
+        &self,
+        point: [f64; N],
+        mut distance: impl FnMut(Range<usize>) -> f64,
+    ) -> Option<f64> {
+        let root = self.nodes.len().checked_sub(1)?;
+        let mut best = f64::INFINITY;
+        self.visit_nearest(root, point, &mut best, &mut distance);
+        best.is_finite().then_some(best)
+    }
+
+    #[cfg(feature = "analyzers")]
+    fn visit_nearest(
+        &self,
+        index: usize,
+        point: [f64; N],
+        best: &mut f64,
+        distance: &mut impl FnMut(Range<usize>) -> f64,
+    ) {
+        let node = &self.nodes[index];
+        if node.bounds.point_distance2(point) >= *best {
+            return;
+        }
+        match &node.children {
+            Children::Leaf(range) => *best = best.min(distance(range.clone())),
+            Children::Branch([left, right]) => {
+                let left_distance = self.nodes[*left].bounds.point_distance2(point);
+                let right_distance = self.nodes[*right].bounds.point_distance2(point);
+                let (first, second) = if left_distance <= right_distance {
+                    (*left, *right)
+                } else {
+                    (*right, *left)
+                };
+                self.visit_nearest(first, point, best, distance);
+                self.visit_nearest(second, point, best, distance);
+            }
+        }
     }
 
     fn visit(

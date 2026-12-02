@@ -46,7 +46,7 @@ fn closed_hybrid_shell_preserves_analytic_carrier_and_shared_edges() -> anyhow::
         Face, Matrix4, Processor, Sphere, Surface, Vector3, Wire,
         mesh_recovery::{
             BoundaryPatchOptions, PrescribedSourceEdge, SurfaceCarrier, SurfaceRegionBudget,
-            approximate_boundary_patch,
+            approximate_boundary_patch, lift_source_chord,
         },
     };
 
@@ -86,8 +86,7 @@ fn closed_hybrid_shell_preserves_analytic_carrier_and_shared_edges() -> anyhow::
     let vertices = source.map(builder::vertex);
     let mut prescribed = Vec::new();
     for [a, b] in [[0, 1], [1, 2], [2, 0]] {
-        let lifted = carrier
-            .lift_source_chord([source[a], source[b]], budget)
+        let lifted = lift_source_chord(carrier, [source[a], source[b]], budget)
             .ok_or_else(|| anyhow::anyhow!("sphere chord"))?;
         let edge = Edge::new(&vertices[a], &vertices[b], Curve::NurbsCurve(lifted.curve))?;
         prescribed.push(PrescribedSourceEdge {

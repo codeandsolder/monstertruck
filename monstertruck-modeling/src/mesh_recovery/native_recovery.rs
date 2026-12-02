@@ -240,7 +240,7 @@ pub fn recover_native_mesh(
     mut observe: impl FnMut(NativeComponentReport<'_>),
 ) -> Result<NativeMeshRecovery, AnalyticRecoveryError> {
     let analytic = options.analytic_policy()?;
-    let partitions = partition_recovery_mesh(mesh)?;
+    let partitions = partition_recovery_mesh(mesh, analytic.evidence.source_position_uncertainty)?;
     let component_count = partitions.len();
     let allowance = options.hybrid.map_or(0, |h| h.max_released_polygons);
     let mut remaining = allowance;

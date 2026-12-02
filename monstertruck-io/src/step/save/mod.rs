@@ -14,6 +14,9 @@ const ERR: Result = Err(std::fmt::Error);
 
 pub use monstertruck_derive::{StepFormat, StepLength};
 
+/// Serialization of authored Part 21 records.
+pub mod source_text;
+
 /// display boolean number to step file
 #[derive(Clone, Copy, Debug)]
 pub struct BooleanDisplay(pub bool);

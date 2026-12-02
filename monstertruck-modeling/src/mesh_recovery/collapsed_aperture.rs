@@ -14,7 +14,7 @@ use monstertruck_mesh::PolygonMesh;
 use rustc_hash::FxHashSet;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::planar_triangulation as planar;
+use monstertruck_planar::domain as planar;
 mod prism;
 
 /// Provenance of each polygon in a proposed aperture reconstruction.
@@ -175,7 +175,7 @@ impl Source {
     fn new(mesh: &PolygonMesh) -> Result<Self, MeshRecoveryError> {
         let (positions, polygons) = welded_source_polygons(mesh)?;
         let incidence = source_edge_incidence(polygons.iter().map(Vec::as_slice));
-        let parts = partition_recovery_mesh(mesh)?;
+        let parts = partition_recovery_mesh(mesh, 0.0)?;
         let mut components = Vec::with_capacity(parts.len());
         let mut volumes = Vec::with_capacity(parts.len());
         let mut owner = vec![usize::MAX; polygons.len()];

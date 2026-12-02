@@ -65,7 +65,7 @@ fn collapsed_aperture_preserves_floor_and_reopens_contact() -> Result<(), Box<dy
 {
     for reversed in [false, true] {
         let mesh = collapsed_cube(reversed);
-        let source_parts = partition_recovery_mesh(&mesh)?;
+        let source_parts = partition_recovery_mesh(&mesh, 0.0)?;
         assert_eq!(source_parts.len(), 2);
         let mut candidates = collapsed_aperture_candidates(&mesh, 0.2)?;
         assert_eq!(candidates.len(), 1);
@@ -103,7 +103,7 @@ fn collapsed_aperture_preserves_floor_and_reopens_contact() -> Result<(), Box<dy
                 .filter(|id| !removed.contains(id))
                 .collect()
         );
-        let parts = partition_recovery_mesh(&candidate.mesh)?;
+        let parts = partition_recovery_mesh(&candidate.mesh, 0.0)?;
         assert_eq!(parts.len(), 1);
         assert!(parts[0].independently_closed);
         let options = NativeRecoveryOptions {
@@ -131,6 +131,46 @@ fn collapsed_aperture_preserves_floor_and_reopens_contact() -> Result<(), Box<dy
                 .ok_or("closed aperture")?
                 .connected_components()
                 .len(),
+            1
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn diagonal_repair_keeps_aperture_contact_for_composition() -> Result<(), Box<dyn std::error::Error>>
+{
+    use crate::mesh_recovery::{SourceDiagonalRepairOptions, repair_source_diagonals};
+    for reversed in [false, true] {
+        let original = collapsed_cube(reversed);
+        let mut mesh = original.clone();
+        // Another unrelated ambiguous, open chord can be repaired, while
+        // the independently closed recess and outer body retain theirs.
+        mesh.merge(PolygonMesh::new_unchecked(
+            StandardAttributes {
+                positions: vec![
+                    Point3::new(9., 0., 0.),
+                    Point3::new(11., 0., 0.),
+                    Point3::new(10., 1., 0.1),
+                    Point3::new(10., -1., 0.1),
+                    Point3::new(10., 0., 1.),
+                    Point3::new(10., 0., 2.),
+                ],
+                ..Default::default()
+            },
+            Faces::from_iter([[0, 1, 2], [1, 0, 3], [0, 1, 4], [1, 0, 5]]),
+        ));
+        let options = SourceDiagonalRepairOptions {
+            max_deviation: 0.2,
+            max_pair_trials: 32,
+        };
+        let candidate = repair_source_diagonals(&mesh, options)?.ok_or("diagonal repair")?;
+        assert_eq!(candidate.initial_ambiguous_edges, 2);
+        assert_eq!(candidate.remaining_ambiguous_edges, 1);
+        assert_eq!(candidate.preserved_component_contacts.len(), 1);
+        assert_eq!(candidate.flips.len(), 1);
+        assert_eq!(
+            collapsed_aperture_candidates(&candidate.mesh, 0.2)?.len(),
             1
         );
     }

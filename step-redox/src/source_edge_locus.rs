@@ -5,6 +5,8 @@
 //! here rather than treating an off-trim excursion as a real edge witness.
 //! The geometric comparison is independent of knot/parameter correspondence.
 
+use monstertruck_io::step::load::StepModelSpace;
+
 use crate::brep::{self, BSplineSupport, CurveSupport, LineSupport};
 use crate::step_entities::{named_entity_parameters, vertex_point};
 use crate::step_graph::{build_index, entity_ref_value};
@@ -324,7 +326,9 @@ fn complete_bspline_edge_with_index(
         .ok_or_else(|| anyhow!("edge #{} has invalid starting vertex", step.id))?;
     let end = vertex_point(end_id, step.entities, index)
         .ok_or_else(|| anyhow!("edge #{} has invalid ending vertex", step.id))?;
-    let CurveSupport::BSpline(spline) = brep::curve_support(curve_id, step.entities, index) else {
+    let CurveSupport::BSpline(spline) =
+        brep::curve_support(curve_id, step.entities, index, StepModelSpace::AUTHORED)
+    else {
         bail!("edge #{} has no supported full B-spline geometry", step.id);
     };
     complete_bspline_support_with_proof(spline, [start, end], endpoint_tolerance_mm, proof)
@@ -439,7 +443,7 @@ pub fn incident_edge_plane(
     entities: &[EntityInstance],
 ) -> Result<ReferencePlane> {
     let index = build_index(entities);
-    let loops = brep::face_loops(face_id, entities, &index)
+    let loops = brep::face_loops(face_id, entities, &index, StepModelSpace::AUTHORED)
         .with_context(|| format!("face #{face_id} has unsupported loops"))?;
     if !loops
         .iter()
@@ -455,6 +459,7 @@ pub fn incident_edge_plane(
         entities,
         &index,
         crate::source_accuracy::source_face_recovery_tolerance_mm(face_id, entities, &index),
+        StepModelSpace::AUTHORED,
     ) else {
         bail!("face #{face_id} does not have an analytic planar carrier");
     };
@@ -841,6 +846,7 @@ fn audited_carrier(
                     entities,
                     index,
                     monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM,
+                    StepModelSpace::AUTHORED,
                 ),
             ) {
                 (Some("PLANE"), brep::SurfaceSupport::Plane(plane)) => AuditedCarrier::Plane(plane),
@@ -932,7 +938,7 @@ pub fn audit_source_solid_bspline_incidences(
             SourceCarrierKind::Cylinder => result.cylindrical_faces += 1,
             SourceCarrierKind::Cone => result.conical_faces += 1,
         }
-        let loops = brep::face_loops(face_id, entities, &index)
+        let loops = brep::face_loops(face_id, entities, &index, StepModelSpace::AUTHORED)
             .with_context(|| format!("face #{face_id} has unsupported edge loops"))?;
         let mut edges = std::collections::BTreeMap::new();
         for loop_ in loops {
