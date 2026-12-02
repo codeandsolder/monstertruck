@@ -2,9 +2,9 @@ use crate::math3::{canonical_direction, canonical_unit_direction, dot, normalize
 use crate::numeric::{quantize_vec3, rounded_f64_to_i64};
 use crate::step_entities::{
     cartesian_point, direction_components, edge_vertices, entity_ref, entity_ref_list,
-    enumeration_bool as logical_bool, number as numeric_value, oriented_edge_element,
-    oriented_edge_orientation, push_simple, styled_items_by_target as styles_by_target,
-    vertex_point,
+    enumeration_bool as logical_bool, named_entity_parameters, number as numeric_value,
+    oriented_edge_element, oriented_edge_orientation, push_simple,
+    styled_items_by_target as styles_by_target, vertex_point,
 };
 use crate::step_graph::{
     ReferenceGraph, build_index, entity_id, entity_ref_value, simple_record, simple_record_mut,
@@ -375,11 +375,27 @@ fn interface_unions(
 
                 let left = keyed_edge_vertices(a_edge, entities, index)?;
                 let right = keyed_edge_vertices(b_edge, entities, index)?;
-                if left.keys().ne(right.keys()) {
+                let correspondence = left.correspondence(right)?;
+                // Identical endpoint and circle keys do not distinguish
+                // complementary arcs. The signed travel directions must also
+                // agree after accounting for the matched endpoint ordering.
+                if matches!(key, EdgeKey::Circle { .. }) {
+                    let same = circle_direction_agreement(a_edge, b_edge, entities, index)?;
+                    if correspondence != EndpointMatch::Closed
+                        && same != (correspondence == EndpointMatch::Direct)
+                    {
+                        return None;
+                    }
+                } else if correspondence == EndpointMatch::Closed {
                     return None;
                 }
-                for (key, vertex) in left {
-                    vertex_uf.union(vertex, *right.get(&key)?);
+                let right_ids = if correspondence == EndpointMatch::Reversed {
+                    [right.ids[1], right.ids[0]]
+                } else {
+                    right.ids
+                };
+                for (source, target) in left.ids.into_iter().zip(right_ids) {
+                    vertex_uf.union(source, target);
                 }
             }
         }
@@ -388,24 +404,92 @@ fn interface_unions(
     Some((vertex_uf, edge_uf))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EndpointMatch {
+    Direct,
+    Reversed,
+    Closed,
+}
+
+#[derive(Clone, Copy)]
+struct KeyedEndpoints {
+    ids: [u64; 2],
+    keys: [[i64; 3]; 2],
+}
+
+impl KeyedEndpoints {
+    fn correspondence(self, other: Self) -> Option<EndpointMatch> {
+        match (self.ids[0] == self.ids[1], other.ids[0] == other.ids[1]) {
+            (true, true) if self.keys == other.keys => Some(EndpointMatch::Closed),
+            (false, false) if self.keys == other.keys => Some(EndpointMatch::Direct),
+            (false, false) if self.keys == [other.keys[1], other.keys[0]] => {
+                Some(EndpointMatch::Reversed)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Closed edges may reference the same vertex twice, but distinct vertices
 /// in one quantization cell cannot be welded unambiguously.
 fn keyed_edge_vertices(
     edge: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
-) -> Option<BTreeMap<[i64; 3], u64>> {
-    let mut keyed = BTreeMap::new();
-    for vertex in edge_vertices(edge, entities, index)? {
-        let key = point_key(vertex_point(vertex, entities, index)?)?;
-        if keyed
-            .insert(key, vertex)
-            .is_some_and(|previous| previous != vertex)
-        {
-            return None;
-        }
+) -> Option<KeyedEndpoints> {
+    let ids = edge_vertices(edge, entities, index)?;
+    let keys = [
+        point_key(vertex_point(ids[0], entities, index)?)?,
+        point_key(vertex_point(ids[1], entities, index)?)?,
+    ];
+    if keys[0] == keys[1] && ids[0] != ids[1] {
+        return None;
     }
-    Some(keyed)
+    Some(KeyedEndpoints { ids, keys })
+}
+
+/// A circle's parameter grows around its placement axis. EDGE_CURVE's
+/// same_sense flag specifies whether the topological traversal agrees.
+fn circle_travel_axis(
+    edge: u64,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+) -> Option<[f64; 3]> {
+    let params = named_entity_parameters(edge, "EDGE_CURVE", entities, index)?;
+    let geometry = entity_ref_value(params.get(3)?)?;
+    let same_sense = logical_bool(params.get(4)?)?;
+    let circle = named_entity_parameters(geometry, "CIRCLE", entities, index)?;
+    let radius = numeric_value(circle.get(2)?)?;
+    if !radius.is_finite() || radius <= 0.0 {
+        return None;
+    }
+    let placement = entity_ref_value(circle.get(1)?)?;
+    let (_, axis) = axis_location_and_axis(placement, entities, index)?;
+    let normal = normalize(axis)?;
+    Some(if same_sense {
+        normal
+    } else {
+        normal.map(|value| -value)
+    })
+}
+
+fn circle_direction_agreement(
+    source: u64,
+    target: u64,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+) -> Option<bool> {
+    let alignment = dot(
+        circle_travel_axis(source, entities, index)?,
+        circle_travel_axis(target, entities, index)?,
+    );
+    if alignment >= -OPPOSITE_DOT {
+        Some(true)
+    } else if alignment <= OPPOSITE_DOT {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 fn oriented_edge_updates(
@@ -451,7 +535,15 @@ fn oriented_edge_updates(
 
         let [c0, c1] = edge_vertices(canonical, entities, index)?;
         let got = (vertex_uf.mapped(c0), vertex_uf.mapped(c1));
-        let orientation = if want == got {
+        let orientation = if want == got && want.0 == want.1 {
+            // Endpoints cannot distinguish the two traversal directions on a
+            // closed edge. A transitive union must not turn an open edge
+            // into a closed one, and only proven circular supports qualify.
+            if v0 != v1 || c0 != c1 {
+                return None;
+            }
+            forward == circle_direction_agreement(edge, canonical, entities, index)?
+        } else if want == got {
             true
         } else if want == (got.1, got.0) {
             false
@@ -788,7 +880,7 @@ fn edge_key(
     let geom_record = simple_record(entities.get(*index.get(&geom)?)?)?;
 
     match geom_record.name.as_str() {
-        "LINE" => Some(EdgeKey::Line { ends }),
+        "LINE" if v0 != v1 => Some(EdgeKey::Line { ends }),
         "CIRCLE" => {
             let Parameter::List(circle_params) = &geom_record.parameter else {
                 return None;
@@ -1041,8 +1133,8 @@ mod tests {
         let index = build_index(&entities);
         assert!(keyed_edge_vertices(ambiguous, &entities, &index).is_none());
         assert_eq!(
-            keyed_edge_vertices(closed, &entities, &index).map(|keys| keys.len()),
-            Some(1)
+            keyed_edge_vertices(closed, &entities, &index).map(|endpoints| endpoints.ids),
+            Some([first, first])
         );
     }
 
@@ -1096,6 +1188,15 @@ mod tests {
                 Parameter::Enumeration("T".to_string()),
             ],
         );
+        emit_seam_faces(entities, next, edge, vertices)
+    }
+
+    fn emit_seam_faces(
+        entities: &mut Vec<EntityInstance>,
+        next: &mut u64,
+        edge: u64,
+        vertices: [u64; 2],
+    ) -> SeamSide {
         let make_face = |entities: &mut Vec<EntityInstance>, next: &mut u64| {
             let oriented = push_simple(
                 entities,
@@ -1247,6 +1348,137 @@ mod tests {
             visit_entity_refs(entity, &mut |id| {
                 assert!(index.contains_key(&id), "dangling reference {id}")
             });
+        }
+        Ok(())
+    }
+
+    fn emit_circular_seam(
+        entities: &mut Vec<EntityInstance>,
+        next: &mut u64,
+        axis: [f64; 3],
+        sense: bool,
+        closed: bool,
+        reverse: bool,
+    ) -> SeamSide {
+        let center = crate::step_entities::push_point(entities, next, [0.0; 3]);
+        let direction = push_simple(
+            entities,
+            next,
+            "DIRECTION",
+            vec![
+                Parameter::String(String::new()),
+                Parameter::List(axis.into_iter().map(Parameter::Real).collect()),
+            ],
+        );
+        let placement = push_simple(
+            entities,
+            next,
+            "AXIS2_PLACEMENT_3D",
+            vec![
+                Parameter::String(String::new()),
+                entity_ref(center),
+                entity_ref(direction),
+            ],
+        );
+        let circle = push_simple(
+            entities,
+            next,
+            "CIRCLE",
+            vec![
+                Parameter::String(String::new()),
+                entity_ref(placement),
+                Parameter::Real(1.0),
+            ],
+        );
+        let make_vertex = |entities: &mut Vec<EntityInstance>, next: &mut u64, coordinates| {
+            let point = crate::step_entities::push_point(entities, next, coordinates);
+            push_simple(
+                entities,
+                next,
+                "VERTEX_POINT",
+                vec![Parameter::String(String::new()), entity_ref(point)],
+            )
+        };
+        let first = make_vertex(entities, next, [1.0, 0.0, 0.0]);
+        let last = if closed {
+            first
+        } else {
+            make_vertex(entities, next, [0.0, 1.0, 0.0])
+        };
+        let vertices = if reverse {
+            [last, first]
+        } else {
+            [first, last]
+        };
+        let edge = push_simple(
+            entities,
+            next,
+            "EDGE_CURVE",
+            vec![
+                Parameter::String(String::new()),
+                entity_ref(vertices[0]),
+                entity_ref(vertices[1]),
+                entity_ref(circle),
+                Parameter::Enumeration(if sense { "T" } else { "F" }.to_string()),
+            ],
+        );
+        emit_seam_faces(entities, next, edge, vertices)
+    }
+
+    /// The signed travel direction matters for closed circles, and must
+    /// agree with endpoint correspondence on an open arc.
+    #[test]
+    fn circular_partition_seams_require_matching_arcs_and_preserve_traversal() -> anyhow::Result<()>
+    {
+        for (closed, reverse, axis, sense, expected) in [
+            (true, false, [0.0, 0.0, 1.0], true, Some(true)),
+            (true, false, [0.0, 0.0, -1.0], true, Some(false)),
+            (true, false, [0.0, 0.0, 1.0], false, Some(false)),
+            (true, false, [0.0, 0.0, -1.0], false, Some(true)),
+            (false, false, [0.0, 0.0, 1.0], true, Some(true)),
+            (false, false, [0.0, 0.0, -1.0], true, None),
+            (false, true, [0.0, 0.0, 1.0], true, None),
+            (false, true, [0.0, 0.0, -1.0], true, Some(false)),
+        ] {
+            let mut entities = Vec::new();
+            let mut next = 1;
+            let source = emit_circular_seam(
+                &mut entities,
+                &mut next,
+                [0.0, 0.0, 1.0],
+                true,
+                closed,
+                false,
+            );
+            let target = emit_circular_seam(&mut entities, &mut next, axis, sense, closed, reverse);
+            let plans = [ComponentPlan {
+                solids: vec![source.solid, target.solid],
+                interfaces: vec![Interface {
+                    a_solid: source.solid,
+                    b_solid: target.solid,
+                    a_face: source.interface,
+                    b_face: target.interface,
+                }],
+                retained_faces: vec![source.exterior, target.exterior],
+                rep: 0,
+                style_assignment: Vec::new(),
+                old_styles: Vec::new(),
+            }];
+            let index = build_index(&entities);
+            let unions = interface_unions(&entities, &index, &plans);
+            if let Some(expected_orientation) = expected {
+                let (mut vertex_uf, mut edge_uf) =
+                    unions.ok_or_else(|| anyhow::anyhow!("matching circular seam rejected"))?;
+                let updates =
+                    oriented_edge_updates(&entities, &index, &plans, &mut vertex_uf, &mut edge_uf)
+                        .ok_or_else(|| anyhow::anyhow!("circular seam orientation rejected"))?;
+                assert_eq!(
+                    updates.get(&target.exterior_use),
+                    Some(&(source.edge, expected_orientation))
+                );
+            } else {
+                assert!(unions.is_none(), "complementary arc accepted");
+            }
         }
         Ok(())
     }
