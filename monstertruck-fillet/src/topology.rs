@@ -1,5 +1,6 @@
 use algo::curve::search_closest_parameter;
 use itertools::Itertools;
+use monstertruck_core::scalar::exact_usize_to_f64;
 use monstertruck_geometry::prelude::*;
 
 use super::geometry::{RelaySampling, expand_profile, profile_contacts};
@@ -265,12 +266,15 @@ pub fn wire_edge_starts_and_spans(wire: &Wire) -> Option<(Vec<f64>, Vec<f64>)> {
     let lengths: Vec<_> = wire
         .edge_iter()
         .map(|edge| approximate_edge_length(edge, 10))
-        .collect();
+        .collect::<Option<_>>()?;
     let total_length: f64 = lengths.iter().sum();
+    if !total_length.is_finite() {
+        return None;
+    }
     let spans: Vec<f64> = if total_length > KERNEL_EPSILON {
         lengths.iter().map(|length| length / total_length).collect()
     } else {
-        std::iter::repeat_n(1.0 / crate::count_as_f64(edge_count), edge_count).collect()
+        std::iter::repeat_n(1.0 / exact_usize_to_f64(edge_count)?, edge_count).collect()
     };
     let starts = spans
         .iter()
@@ -348,7 +352,7 @@ pub fn concat_fillet_surface(surfaces: &[&NurbsSurface<Vector4>]) -> Option<Nurb
         let mut collector = CurveCollector::<NurbsCurve<Vector4>>::Singleton;
         for (n, surface) in surfaces.iter().enumerate() {
             let mut curve = surface.curve_v(i);
-            curve.knot_translate(crate::count_as_f64(n));
+            curve.knot_translate(exact_usize_to_f64(n)?);
             collector.try_concat(&curve).ok()?;
         }
         collector.into_curve()
