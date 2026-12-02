@@ -1,12 +1,12 @@
-use crate::math3::{distance, norm, sub};
+use crate::math3::{add, distance, norm, sub};
 use crate::step_entities::{
-    cartesian_point, closure_from, direction_components, entity_ref, named_entity_parameters,
-    number, push_point, push_simple,
+    cartesian_point, direction_components, named_entity_parameters, number,
 };
-use crate::step_graph::{ReferenceGraph, build_index, entity_id, entity_ref_value, simple_record};
+use crate::step_graph::{ReferenceGraph, build_index, entity_ref_value};
+use crate::translated_replicas::{ReplicaEdits, ReplicaKind, TranslationCache};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::{HashMap, HashSet};
-use step_p21::ast::{EntityInstance, Parameter, Record};
+use step_p21::ast::{EntityInstance, Parameter};
 
 const TRANSFORM_TOLERANCE_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.surface_replica_transform_mm;
 
@@ -27,7 +27,7 @@ enum SurfaceKind {
     Cylinder,
 }
 
-#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 struct SurfaceKey {
     kind: SurfaceKind,
     axis: [u64; 3],
@@ -35,7 +35,7 @@ struct SurfaceKey {
     scalar: Option<u64>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct SurfaceInfo {
     id: u64,
     name: Parameter,
@@ -51,34 +51,18 @@ struct SurfaceInfo {
 /// Initial scope is intentionally narrow: `PLANE/CYLINDRICAL_SURFACE` only,
 /// explicit `AXIS2_PLACEMENT_3D` axis/ref-direction, identical parameterization,
 /// and face-only consumers. Anything ambiguous fails closed.
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
 pub fn instance_translated_analytic_surfaces(
     entities: &mut Vec<EntityInstance>,
 ) -> SurfaceReplicaStats {
-    let mut stats = SurfaceReplicaStats::default();
-    if entities.is_empty() {
-        return stats;
-    }
-
     let index = build_index(entities);
     let references = ReferenceGraph::new(entities);
-    let inbound = references.inbound();
     let mut groups = HashMap::<SurfaceKey, Vec<SurfaceInfo>>::new();
-
     for entity in entities.iter() {
-        let Some(info) = parse_surface(entity, entities, &index, inbound) else {
+        let Some(info) = parse_surface(entity, entities, &index, &references) else {
             continue;
         };
-        groups.entry(info.key.clone()).or_default().push(info);
+        groups.entry(info.key).or_default().push(info);
     }
-
-    let mut next_id = entities.iter().map(entity_id).max().unwrap_or(0) + 1;
-    let mut replacements = HashMap::<u64, EntityInstance>::new();
-    let mut gc_candidates = HashSet::<u64>::new();
-    let mut transform_cache = HashMap::<[i64; 3], (u64, [f64; 3])>::new();
 
     let mut groups = groups.into_values().collect::<Vec<_>>();
     for group in &mut groups {
@@ -86,126 +70,79 @@ pub fn instance_translated_analytic_surfaces(
     }
     groups.sort_by_key(|group| group.first().map_or(u64::MAX, |surface| surface.id));
 
+    let mut stats = SurfaceReplicaStats::default();
+    let mut transforms = TranslationCache::new(entities, TRANSFORM_TOLERANCE_MM);
+    let mut edits = ReplicaEdits::default();
+    let mut placement_roots = HashSet::new();
     for group in groups {
-        if group.len() < 2 {
+        instance_surface_group(
+            group,
+            entities,
+            &mut transforms,
+            &mut edits,
+            &mut placement_roots,
+            &mut stats,
+        );
+    }
+    // Discover eligible old placement descendants from the pre-edit graph.
+    edits.consider(references.descendant_closure(&index, &placement_roots));
+    stats.transforms = transforms.emitted_count();
+    stats.entities_removed = edits.apply(entities);
+    stats
+}
+
+fn instance_surface_group(
+    group: Vec<SurfaceInfo>,
+    entities: &mut Vec<EntityInstance>,
+    transforms: &mut TranslationCache,
+    edits: &mut ReplicaEdits,
+    placement_roots: &mut HashSet<u64>,
+    stats: &mut SurfaceReplicaStats,
+) {
+    let mut group = group.into_iter();
+    let Some(canonical) = group.next() else {
+        return;
+    };
+    let mut accepted = false;
+    for target in group {
+        let delta = sub(target.origin, canonical.origin);
+        if norm(delta) <= TRANSFORM_TOLERANCE_MM {
             continue;
         }
-        let canonical = group[0].clone();
-        let mut accepted = 1usize;
-
-        for target in group.into_iter().skip(1) {
-            let delta = sub(target.origin, canonical.origin);
-            if !delta.iter().all(|value| value.is_finite()) || norm(delta) <= TRANSFORM_TOLERANCE_MM
-            {
-                continue;
-            }
-
-            let tq = [
-                quant_transform(delta[0]),
-                quant_transform(delta[1]),
-                quant_transform(delta[2]),
-            ];
-            let transform = if let Some(&(id, actual_delta)) = transform_cache.get(&tq) {
-                let residual = distance(actual_delta, delta);
-                if residual > TRANSFORM_TOLERANCE_MM {
-                    continue;
-                }
-                stats.max_transform_residual_mm = stats.max_transform_residual_mm.max(residual);
-                id
-            } else {
-                let point = push_point(entities, &mut next_id, delta);
-                let id = push_simple(
-                    entities,
-                    &mut next_id,
-                    "CARTESIAN_TRANSFORMATION_OPERATOR_3D",
-                    vec![
-                        target.name.clone(),
-                        target.name.clone(),
-                        target.name.clone(),
-                        Parameter::NotProvided,
-                        Parameter::NotProvided,
-                        entity_ref(point),
-                        Parameter::NotProvided,
-                        Parameter::NotProvided,
-                    ],
-                );
-                transform_cache.insert(tq, (id, delta));
-                id
-            };
-
-            gc_candidates.extend(closure_from(target.placement_id, entities, &index));
-
-            replacements.insert(
-                target.id,
-                EntityInstance::Simple {
-                    id: target.id,
-                    record: Record {
-                        name: "SURFACE_REPLICA".to_string(),
-                        parameter: Parameter::List(vec![
-                            target.name,
-                            entity_ref(canonical.id),
-                            entity_ref(transform),
-                        ]),
-                    },
-                },
-            );
-            accepted += 1;
-            stats.replicas += 1;
-            match target.key.kind {
-                SurfaceKind::Plane => stats.plane_replicas += 1,
-                SurfaceKind::Cylinder => stats.cylinder_replicas += 1,
-            }
+        let Some((transform, residual)) =
+            transforms.resolve(entities, &target.name, delta, |actual| {
+                let deviation = distance(actual, delta);
+                let placement_error = distance(add(canonical.origin, actual), target.origin);
+                (deviation <= TRANSFORM_TOLERANCE_MM && placement_error <= TRANSFORM_TOLERANCE_MM)
+                    .then_some(deviation.max(placement_error))
+            })
+        else {
+            continue;
+        };
+        stats.max_transform_residual_mm = stats.max_transform_residual_mm.max(residual);
+        placement_roots.insert(target.placement_id);
+        edits.replace(
+            ReplicaKind::Surface,
+            target.id,
+            target.name,
+            canonical.id,
+            transform,
+        );
+        stats.replicas += 1;
+        match target.key.kind {
+            SurfaceKind::Plane => stats.plane_replicas += 1,
+            SurfaceKind::Cylinder => stats.cylinder_replicas += 1,
         }
-
-        if accepted >= 2 {
-            stats.families += 1;
-        }
+        accepted = true;
     }
-
-    if replacements.is_empty() {
-        return stats;
-    }
-    stats.transforms = transform_cache.len();
-
-    for entity in entities.iter_mut() {
-        let id = entity_id(entity);
-        if let Some(new) = replacements.remove(&id) {
-            *entity = new;
-        }
-    }
-
-    let references = ReferenceGraph::new(entities);
-    let inbound = references.inbound();
-    let mut delete = HashSet::<u64>::new();
-    loop {
-        let mut changed = false;
-        for &id in &gc_candidates {
-            if delete.contains(&id) {
-                continue;
-            }
-            let detached = inbound
-                .get(&id)
-                .is_none_or(|parents| parents.iter().all(|parent| delete.contains(parent)));
-            if detached {
-                delete.insert(id);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-
-    stats.entities_removed = delete.len();
-    entities.retain(|entity| !delete.contains(&entity_id(entity)));
-    stats
+    stats.families += usize::from(accepted);
 }
 
 fn parse_surface(
     entity: &EntityInstance,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
-    inbound: &HashMap<u64, Vec<u64>>,
+    references: &ReferenceGraph,
 ) -> Option<SurfaceInfo> {
     let EntityInstance::Simple { id, record } = entity else {
         return None;
@@ -217,21 +154,13 @@ fn parse_surface(
         _ => return None,
     };
 
-    let parents = inbound.get(id)?;
-    if parents.is_empty()
-        || parents.iter().any(|parent| {
-            let Some(&parent_index) = index.get(parent) else {
-                return true;
-            };
-            let Some(parent_record) = simple_record(&entities[parent_index]) else {
-                return true;
-            };
-            !matches!(
-                parent_record.name.as_str(),
-                "ADVANCED_FACE" | "FACE_SURFACE"
-            )
-        })
-    {
+    if !references.references_only_in_slot(
+        *id,
+        entities,
+        index,
+        &["ADVANCED_FACE", "FACE_SURFACE"],
+        2,
+    ) {
         return None;
     }
 
@@ -246,12 +175,21 @@ fn parse_surface(
     let axis_id = entity_ref_value(place_params.get(2)?)?;
     let ref_id = entity_ref_value(place_params.get(3)?)?;
     let origin = cartesian_point(origin_id, entities, index)?;
+    if !origin.iter().all(|value| value.is_finite()) {
+        return None;
+    }
     let axis = direction(axis_id, entities, index)?;
     let ref_direction = direction(ref_id, entities, index)?;
 
     let scalar = match kind {
         SurfaceKind::Plane => None,
-        SurfaceKind::Cylinder => Some(canonical_bits(number(params.get(2)?)?)),
+        SurfaceKind::Cylinder => {
+            let radius = number(params.get(2)?)?;
+            if !radius.is_finite() || radius <= 0.0 {
+                return None;
+            }
+            Some(canonical_bits(radius))
+        }
     };
 
     Some(SurfaceInfo {
@@ -282,16 +220,11 @@ fn direction(
 
 fn canonical_bits(value: f64) -> u64 { if value == 0.0 { 0 } else { value.to_bits() } }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-fn quant_transform(value: f64) -> i64 { (value / TRANSFORM_TOLERANCE_MM).round() as i64 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use step_p21::ast::Name;
+    use crate::step_graph::simple_record;
+    use step_p21::ast::{Name, Record};
 
     fn reference(id: u64) -> Parameter { Parameter::Ref(Name::Entity(id)) }
 
@@ -409,6 +342,34 @@ mod tests {
             cylinder(8, 6, 0.7),
             face(9, 7),
             face(10, 8),
+        ];
+        let stats = instance_translated_analytic_surfaces(&mut entities);
+        assert_eq!(stats.replicas, 0);
+    }
+
+    #[test]
+    fn face_support_in_the_wrong_parameter_slot_is_not_replaced() {
+        let mut entities = vec![
+            direction_entity(1, [0.0, 0.0, 1.0]),
+            direction_entity(2, [1.0, 0.0, 0.0]),
+            point(3, [0.0, 0.0, 0.0]),
+            point(4, [2.54, 0.0, 0.0]),
+            placement(5, 3, 1, 2),
+            placement(6, 4, 1, 2),
+            cylinder(7, 5, 0.7),
+            cylinder(8, 6, 0.7),
+            face(9, 7),
+            face(10, 8),
+            simple(
+                11,
+                "ADVANCED_FACE",
+                vec![
+                    Parameter::String(String::new()),
+                    Parameter::List(vec![reference(8)]),
+                    reference(7),
+                    Parameter::Enumeration("T".to_owned()),
+                ],
+            ),
         ];
         let stats = instance_translated_analytic_surfaces(&mut entities);
         assert_eq!(stats.replicas, 0);

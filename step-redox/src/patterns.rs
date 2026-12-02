@@ -2,7 +2,7 @@ use crate::math3::{
     add, canonical_direction, cross, dot, norm, normalize as normalize3, scale, sub,
 };
 use crate::numeric::{
-    exact_i64_to_f64, exact_usize_to_f64, floored_f64_to_i64, rounded_f64_to_i64,
+    exact_i64_to_f64, exact_usize_to_f64, floored_f64_to_i64, quantize_vec3, rounded_f64_to_i64,
 };
 use crate::step_entities::{
     cartesian_point, direction_components, entity_ref, entity_ref_list, push_simple,
@@ -18,14 +18,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter};
 
 const ORIENTATION_Q: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.pattern_orientation;
-
-fn quantize_vec3(vector: [f64; 3], quantum: f64) -> Option<[i64; 3]> {
-    Some([
-        rounded_f64_to_i64(vector[0] / quantum)?,
-        rounded_f64_to_i64(vector[1] / quantum)?,
-        rounded_f64_to_i64(vector[2] / quantum)?,
-    ])
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct InstancePattern {

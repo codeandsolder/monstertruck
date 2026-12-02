@@ -161,8 +161,10 @@ fn z90_signature_ignores_quarter_turn_and_translation() {
         .iter()
         .map(|p| [10.0 - p[1], -4.0 + p[0], 2.0 + p[2]])
         .collect();
-    let (ka, _) = canonical_z90_points(&a, centroid(&a));
-    let (kb, _) = canonical_z90_points(&b, centroid(&b));
+    let (ka, _) =
+        canonical_z90_points(&a, centroid(&a).expect("valid centroid")).expect("valid shape key");
+    let (kb, _) =
+        canonical_z90_points(&b, centroid(&b).expect("valid centroid")).expect("valid shape key");
     assert_eq!(ka, kb);
 }
 
@@ -196,7 +198,10 @@ fn centroid_is_independent_of_input_order() {
     ];
     let mut b = a.clone();
     b.reverse();
-    assert_eq!(centroid(&a), centroid(&b));
+    assert_eq!(
+        centroid(&a).expect("valid centroid"),
+        centroid(&b).expect("valid centroid")
+    );
 }
 
 #[test]
@@ -368,8 +373,10 @@ END-ISO-10303-21;
 fn z90_signature_rejects_shape_change() {
     let a = vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
     let b = vec![[0.0, 0.0, 0.0], [2.1, 0.0, 0.0], [0.0, 1.0, 0.0]];
-    let (ka, _) = canonical_z90_points(&a, centroid(&a));
-    let (kb, _) = canonical_z90_points(&b, centroid(&b));
+    let (ka, _) =
+        canonical_z90_points(&a, centroid(&a).expect("valid centroid")).expect("valid shape key");
+    let (kb, _) =
+        canonical_z90_points(&b, centroid(&b).expect("valid centroid")).expect("valid shape key");
     assert_ne!(ka, kb);
 }
 
@@ -807,6 +814,32 @@ fn z90_instancing_emits_all_proven_repeated_occurrences() -> anyhow::Result<()> 
 }
 
 #[test]
+fn z90_mapping_id_exhaustion_leaves_source_unchanged() -> anyhow::Result<()> {
+    let mut entities = repeated_native_solid_fixture()?;
+    entities.push(EntityInstance::Simple {
+        id: u64::MAX - 4,
+        record: Record {
+            name: "DIRECTION".to_string(),
+            parameter: Parameter::List(vec![
+                Parameter::String(String::new()),
+                Parameter::List(vec![
+                    Parameter::Real(0.0),
+                    Parameter::Real(0.0),
+                    Parameter::Real(1.0),
+                ]),
+            ]),
+        },
+    });
+    let plan = plan_z90_instances(&entities);
+    assert!(!plan.is_empty());
+    let original = entities.clone();
+    let stats = apply_z90_instances(&mut entities, plan);
+    assert_eq!(stats.groups, 0);
+    assert_eq!(entities, original);
+    Ok(())
+}
+
+#[test]
 fn z90_assembly_converts_source_backed_repetition() -> anyhow::Result<()> {
     let mut entities = repeated_native_solid_fixture()?;
     let stats = instance_z90_solids_assembly(&mut entities);
@@ -818,6 +851,41 @@ fn z90_assembly_converts_source_backed_repetition() -> anyhow::Result<()> {
     assert!(!entities.iter().any(|entity| {
         simple_record(entity).is_some_and(|record| record.name == "MAPPED_ITEM")
     }));
+    Ok(())
+}
+
+#[test]
+fn z90_assembly_preflights_exact_emission_count_and_id_capacity() -> anyhow::Result<()> {
+    let mut mapped = repeated_native_solid_fixture()?;
+    assert_eq!(instance_z90_solids(&mut mapped).groups, 1);
+    let plan =
+        AssemblyPlan::discover(&mapped).ok_or_else(|| anyhow::anyhow!("expected assembly plan"))?;
+    let count = plan
+        .tops
+        .iter()
+        .try_fold(0_usize, |count, top| {
+            count.checked_add(top.emitted_entity_count()?)
+        })
+        .ok_or_else(|| anyhow::anyhow!("invalid assembly entity count"))?;
+    let before_len = mapped.len();
+    let mut exhausted = mapped.clone();
+    exhausted.push(EntityInstance::Simple {
+        id: u64::MAX - u64::try_from(count)?,
+        record: Record {
+            name: "DIRECTION".to_string(),
+            parameter: Parameter::List(Vec::new()),
+        },
+    });
+    let original = exhausted.clone();
+    assert!(!convert_z90_mapped_items_to_assembly(&mut exhausted));
+    assert_eq!(exhausted, original);
+
+    let mut emitter = AssemblyEmitter::new(&mut mapped, &plan.tops)
+        .ok_or_else(|| anyhow::anyhow!("valid emission budget rejected"))?;
+    for (ordinal, top) in plan.tops.into_iter().enumerate() {
+        assert!(emitter.emit_top(ordinal, top));
+    }
+    assert_eq!(mapped.len() - before_len, count);
     Ok(())
 }
 

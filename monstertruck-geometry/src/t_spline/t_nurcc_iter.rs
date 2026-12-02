@@ -42,21 +42,13 @@ impl<P> TnurccAcwFaceIter<P> {
     /// `next` returns `None` without making a full rotation, that is, will not return the first edge twice.
     ///
     /// # Returns
-    /// - `None` if `f` does not have a reference edge.
+    /// - `None` if `f` has no reference edge or that edge is not incident to it.
     ///
     /// - `Some(iter)` otherwise.
-    #[expect(
-        dead_code,
-        reason = "face-seeded traversal constructor complements the edge-seeded iterator API"
-    )]
-    pub fn try_from_face(f: Arc<RwLock<TnurccFace<P>>>) -> Option<Self> {
+    pub fn try_from_face(f: &Arc<RwLock<TnurccFace<P>>>) -> Option<Self> {
         let edge = f.read().edge.as_ref().map(Arc::clone)?;
-        let start = Arc::clone(&edge);
-        Some(Self {
-            face: f,
-            start,
-            cur: Some(edge),
-        })
+        let side = edge.read().face_side(f)?;
+        Self::try_from_edge(edge, side)
     }
 }
 
@@ -92,11 +84,7 @@ impl<P> Iterator for TnurccAcwFaceIter<P> {
         let edge = Arc::clone(self.cur.as_ref()?);
         let ret = Some(Arc::clone(&edge));
 
-        // Is point the origin or dest?
-        let side = edge.read().face_side(&self.face)?;
-
-        // Get the next ACW edge for point
-        let new_edge = edge.read().acw_edge_from_side(side)?;
+        let new_edge = edge.read().acw_edge_from_face(&self.face)?;
 
         // If the new edge is the starting edge, stop the iterator by setting cur to none
         // Otherwise, keep going

@@ -1,54 +1,12 @@
 use super::{Faces, Vertex};
-use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use rustc_hash::FxHashMap as HashMap;
 
 pub trait Adjacency {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the trait keeps vertex adjacency alongside the currently used face adjacency operation"
-        )
-    )]
-    fn vertex_adjacency(&self, num_of_vertices: usize) -> Vec<Vec<usize>>;
     /// create the adjacency list of the faces
     fn face_adjacency(&self, use_normal: bool) -> Vec<Vec<usize>>;
 }
 
 impl Adjacency for Faces {
-    fn vertex_adjacency(&self, num_of_vertices: usize) -> Vec<Vec<usize>> {
-        let mut already = HashSet::default();
-        let mut res = vec![Vec::new(); num_of_vertices];
-        for face in self.face_iter() {
-            let Some((&first_vertex, rest)) = face.split_first() else {
-                continue;
-            };
-            let Some(&last_vertex) = face.last() else {
-                continue;
-            };
-            rest.iter()
-                .scan(first_vertex, |previous, &current| {
-                    let edge = (previous.pos, current.pos);
-                    *previous = current;
-                    Some(edge)
-                })
-                .chain(std::iter::once((last_vertex.pos, first_vertex.pos)))
-                .for_each(|edge| {
-                    if edge.0 >= num_of_vertices || edge.1 >= num_of_vertices {
-                        return;
-                    }
-                    let edge = if edge.0 < edge.1 {
-                        edge
-                    } else {
-                        (edge.1, edge.0)
-                    };
-                    if already.insert(edge) {
-                        res[edge.0].push(edge.1);
-                        res[edge.1].push(edge.0);
-                    }
-                });
-        }
-        res
-    }
     fn face_adjacency(&self, use_normal: bool) -> Vec<Vec<usize>> {
         let len = self.len();
         let mut face_adjacency = vec![Vec::<usize>::new(); len];
@@ -142,7 +100,6 @@ mod tests {
         }))
         .expect("three-vertex face representation is valid");
 
-        assert_eq!(faces.vertex_adjacency(2), vec![vec![1], vec![0]]);
         assert_eq!(faces.face_adjacency(false), vec![Vec::<usize>::new()]);
     }
 }

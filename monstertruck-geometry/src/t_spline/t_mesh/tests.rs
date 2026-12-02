@@ -34,6 +34,48 @@ fn test_points_are_connected<P: PartialEq>(
     Ok(())
 }
 
+#[test]
+fn tmesh_display_preserves_grid_glyphs_and_handles_incomplete_meshes() {
+    let mesh = Tmesh::new(
+        [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+        ],
+        1.0,
+    );
+    assert_eq!(
+        format!("{mesh}"),
+        concat!(
+            "       |   |   \n",
+            "1.00 --+---+--\n",
+            "       |   |   \n",
+            "0.00 --+---+--\n",
+            "       |   |   \n",
+            "       0.00|\n",
+            "           1.00\n",
+        )
+    );
+
+    let mut incomplete = Tmesh::<Point3> {
+        control_points: Vec::new(),
+        knot_vectors: RwLock::new(None),
+    };
+    assert_eq!(format!("{incomplete}"), "<empty T-mesh>");
+    let point = Arc::new(RwLock::new(TmeshControlPoint::new(
+        Point3::new(0.0, 0.0, 0.0),
+        1.0,
+    )));
+    incomplete.control_points.push(Arc::clone(&point));
+    assert!(format!("{incomplete}").contains("--+--"));
+    point.write().knot_coordinates = (f64::NAN, 0.0);
+    assert_eq!(
+        format!("{incomplete}"),
+        "<malformed T-mesh: nonfinite knot coordinates>"
+    );
+}
+
 /// Tests the construction of a new T-mesh, verifying that all the points are correctly connected and exist.
 #[test]
 fn test_t_mesh_new() {
@@ -1391,6 +1433,26 @@ fn test_analytical_derivatives_vs_finite_diff() {
     }
 }
 
+#[test]
+fn curvature_jet_agrees_with_individual_derivatives() {
+    let mesh = make_derivative_test_mesh();
+    for u_index in 1..10 {
+        for v_index in 1..10 {
+            let u = f64::from(u_index) / 10.0;
+            let v = f64::from(v_index) / 10.0;
+            let jet = mesh
+                .try_analytical_jet(2, 2, 2, u, v)
+                .expect("valid derivative jet");
+            for (row, column) in [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2)] {
+                let independent = mesh
+                    .try_analytical_der_mn(row, column, u, v)
+                    .expect("valid derivative");
+                assert_eq!(jet[row][column], independent);
+            }
+        }
+    }
+}
+
 /// Tests derivative continuity at knot boundaries.
 #[test]
 fn test_analytical_derivatives_knot_continuity() {
@@ -1652,6 +1714,38 @@ fn test_from_bspline_surface_structure() {
         (nu - 2) * (nv - 2),
         interior_count
     );
+}
+
+#[test]
+fn bspline_surface_conversion_rejects_malformed_control_grids() {
+    let point = Point3::new(0.0, 0.0, 0.0);
+    for grid in [
+        Vec::new(),
+        vec![Vec::new()],
+        vec![
+            vec![point; 4],
+            vec![point; 3],
+            vec![point; 4],
+            vec![point; 4],
+        ],
+    ] {
+        let surface = BsplineSurface::new_unchecked(
+            (KnotVector::bezier_knot(3), KnotVector::bezier_knot(3)),
+            grid,
+        );
+        assert!(matches!(
+            Tmesh::from_bspline_surface(&surface),
+            Err(Error::TmeshMalformedMesh)
+        ));
+    }
+    let surface = BsplineSurface::new_unchecked(
+        (KnotVector::new(), KnotVector::bezier_knot(3)),
+        vec![vec![point; 4]; 4],
+    );
+    assert!(matches!(
+        Tmesh::from_bspline_surface(&surface),
+        Err(Error::TmeshMalformedMesh)
+    ));
 }
 
 /// Non-cubic B-spline surfaces should be rejected.

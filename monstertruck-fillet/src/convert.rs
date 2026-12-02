@@ -7,7 +7,7 @@ use super::error::FilletError;
 use super::types::{self, Curve, ParameterCurveLinear};
 
 type InternalShell = types::Shell;
-const SURFACE_SAMPLE_COUNT: usize = 64;
+const SURFACE_SAMPLE_COUNT: u32 = 64;
 
 /// Intersection curve type used internally by fillet operations.
 pub type FilletIntersectionCurve =
@@ -70,24 +70,25 @@ impl<T> FilletableCurve for T where T: Clone
 
 fn sample_surface_to_nurbs<S: ParametricSurface<Point = Point3>>(
     surface: &S,
-    sample_count: usize,
+    sample_count: u32,
 ) -> Option<NurbsSurface<Vector4>> {
+    if sample_count == 0 {
+        return None;
+    }
     let (u_range, v_range) = surface.try_range_tuple();
     let ((u0, u1), (v0, v1)) = u_range.zip(v_range)?;
     let control_points: Vec<Vec<Point3>> = (0..=sample_count)
         .map(|iu| {
-            let u =
-                u0 + (u1 - u0) * (crate::count_as_f64(iu)) / (crate::count_as_f64(sample_count));
+            let u = u0 + (u1 - u0) * (f64::from(iu)) / (f64::from(sample_count));
             (0..=sample_count)
                 .map(|iv| {
-                    let v = v0
-                        + (v1 - v0) * (crate::count_as_f64(iv))
-                            / (crate::count_as_f64(sample_count));
+                    let v = v0 + (v1 - v0) * (f64::from(iv)) / (f64::from(sample_count));
                     surface.evaluate(u, v)
                 })
                 .collect()
         })
         .collect();
+    let sample_count = usize::try_from(sample_count).ok()?;
     let u_knot = KnotVector::uniform_knot(1, sample_count);
     let v_knot = KnotVector::uniform_knot(1, sample_count);
     Some(NurbsSurface::from(BsplineSurface::new_unchecked(
@@ -101,7 +102,7 @@ impl TryFrom<Curve> for NurbsCurve<Vector4> {
     type Error = ();
     fn try_from(curve: Curve) -> std::result::Result<Self, ()> {
         match curve {
-            Curve::NurbsCurve(c) => Ok(c),
+            Curve::Nurbs(c) => Ok(c),
             _ => Err(()),
         }
     }
@@ -118,7 +119,7 @@ pub fn convert_shell_in<C: FilletableCurve, S: FilletableSurface>(
     let internal_shell: InternalShell = shell
         .try_mapped(
             |p| Some(*p),
-            |c| c.to_nurbs_curve().map(Curve::NurbsCurve),
+            |c| c.to_nurbs_curve().map(Curve::Nurbs),
             FilletableSurface::to_nurbs_surface,
         )
         .ok_or(FilletError::UnsupportedGeometry {
@@ -162,9 +163,9 @@ pub fn convert_shell_out<C: FilletableCurve, S: FilletableSurface>(
             |p| Some(*p),
             |c| {
                 Some(match c {
-                    Curve::NurbsCurve(nc) => C::from(nc.clone()),
-                    Curve::ParameterCurve(pc) => C::from(pc.clone()),
-                    Curve::IntersectionCurve(ic) => C::from(ic.clone()),
+                    Curve::Nurbs(nc) => C::from(nc.clone()),
+                    Curve::Parameter(pc) => C::from(pc.clone()),
+                    Curve::Intersection(ic) => C::from(ic.clone()),
                 })
             },
             |s| Some(S::from(s.clone())),
@@ -194,7 +195,7 @@ mod tests {
             Edge::new_unchecked(
                 &vertices[i],
                 &vertices[j],
-                Curve::NurbsCurve(NurbsCurve::from(curve)),
+                Curve::Nurbs(NurbsCurve::from(curve)),
             )
         };
         let first = make_edge(0, 1);
