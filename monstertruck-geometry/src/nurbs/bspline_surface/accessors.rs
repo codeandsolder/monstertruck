@@ -15,7 +15,7 @@ impl<P> BsplineSurface<P> {
     ///
     /// # Errors
     /// Returns an error for an empty or irregular control net, a too-short knot
-    /// vector, or a zero knot range.
+    /// vector, or an invalid knot domain.
     #[inline]
     pub fn new(knot_vecs: (KnotVector, KnotVector), control_points: Vec<Vec<P>>) -> Result<Self> {
         if control_points.is_empty() || control_points[0].is_empty() {
@@ -30,9 +30,9 @@ impl<P> BsplineSurface<P> {
                 knot_vecs.1.len(),
                 control_points[0].len(),
             ))
-        } else if knot_vecs.0.range_length() == 0.0 || knot_vecs.1.range_length() == 0.0 {
-            Err(Error::ZeroRange)
         } else {
+            knot_vecs.0.validate_domain()?;
+            knot_vecs.1.validate_domain()?;
             let len = control_points[0].len();
             if control_points.iter().any(|vec| vec.len() != len) {
                 Err(Error::IrregularControlPoints)

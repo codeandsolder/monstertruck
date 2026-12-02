@@ -20,7 +20,7 @@ impl<P> BsplineCurve<P> {
     ///
     /// # Errors
     /// Returns [`Error::EmptyControlPoints`], [`Error::TooShortKnotVector`], or
-    /// [`Error::ZeroRange`] when the supplied representation is invalid.
+    /// a knot-domain validation error when the supplied representation is invalid.
     pub fn new(knot_vec: KnotVector, control_points: Vec<P>) -> Result<Self> {
         if control_points.is_empty() {
             Err(Error::EmptyControlPoints)
@@ -29,9 +29,8 @@ impl<P> BsplineCurve<P> {
                 knot_vec.len(),
                 control_points.len(),
             ))
-        } else if knot_vec.range_length() == 0.0 {
-            Err(Error::ZeroRange)
         } else {
+            knot_vec.validate_domain()?;
             Ok(Self::new_unchecked(knot_vec, control_points))
         }
     }
@@ -247,6 +246,9 @@ impl<P: ControlPoint<f64>> BsplineCurve<P> {
         mut parameter_points: impl AsMut<[(f64, P)]>,
     ) -> Result<Self> {
         let parameter_points = parameter_points.as_mut();
+        if parameter_points.is_empty() {
+            return Err(Error::EmptyControlPoints);
+        }
         if knot_vec.len() <= parameter_points.len() {
             return Err(Error::TooShortKnotVector(
                 knot_vec.len(),
@@ -255,6 +257,7 @@ impl<P: ControlPoint<f64>> BsplineCurve<P> {
         }
 
         let degree = knot_vec.len() - parameter_points.len() - 1;
+        knot_vec.validated_basis_count(degree)?;
 
         let rows = parameter_points
             .iter()
@@ -263,7 +266,7 @@ impl<P: ControlPoint<f64>> BsplineCurve<P> {
                     return Err(Error::GaussianEliminationFailure);
                 }
                 let mut row = knot_vec
-                    .try_bspline_basis_functions(degree, 0, *t)?
+                    .bspline_basis_functions_unchecked(degree, 0, *t)
                     .to_full_values();
                 row.extend((0..P::DIM).map(|d| point[d]));
                 Ok(row)
@@ -333,12 +336,7 @@ impl<P: ControlPoint<f64>> BsplineCurve<P> {
         degree: usize,
         parameter_points: &[(f64, P)],
     ) -> Result<Self> {
-        let n = knot_vec
-            .len()
-            .checked_sub(degree)
-            .and_then(|count| count.checked_sub(1))
-            .filter(|&count| count > 0)
-            .ok_or(Error::TooLargeDegree(knot_vec.len(), degree))?;
+        let n = knot_vec.validated_basis_count(degree)?;
         let width = n
             .checked_add(P::DIM)
             .ok_or(Error::GaussianEliminationFailure)?;
@@ -347,7 +345,7 @@ impl<P: ControlPoint<f64>> BsplineCurve<P> {
             if !t.is_finite() {
                 return Err(Error::GaussianEliminationFailure);
             }
-            let basis = knot_vec.try_bspline_basis_functions(degree, 0, t)?;
+            let basis = knot_vec.bspline_basis_functions_unchecked(degree, 0, t);
             let base = basis.start_index();
             for (local_i, &basis_i) in basis.values().iter().enumerate() {
                 let i = base + local_i;
