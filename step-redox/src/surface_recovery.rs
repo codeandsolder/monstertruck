@@ -69,17 +69,22 @@ struct ParsedSurface {
 }
 
 #[derive(Debug, Clone)]
+struct SplineProfile {
+    name: Parameter,
+    degree: usize,
+    points: Vec<u64>,
+    weights: Option<Vec<Parameter>>,
+    closed: Parameter,
+    self_intersect: Parameter,
+    multiplicities: Parameter,
+    knots: Parameter,
+    knot_spec: Parameter,
+}
+
+#[derive(Debug, Clone)]
 struct Candidate {
     surface_id: u64,
-    name: Parameter,
-    u_degree: usize,
-    profile_points: Vec<u64>,
-    profile_weights: Option<Vec<Parameter>>,
-    u_closed: Parameter,
-    self_intersect: Parameter,
-    u_multiplicities: Parameter,
-    u_knots: Parameter,
-    knot_spec: Parameter,
+    profile: SplineProfile,
     extrusion: [f64; 3],
     max_residual_mm: f64,
     old_points: Vec<u64>,
@@ -156,7 +161,7 @@ pub fn recover_v_extrusion_surfaces(entities: &mut Vec<EntityInstance>) -> VExtr
         old_points.extend(candidate.old_points);
         stats.surfaces_recovered += 1;
         stats.profile_curves_created += 1;
-        if candidate.profile_weights.is_some() {
+        if candidate.profile.weights.is_some() {
             stats.rational_surfaces_recovered += 1;
         }
     }
@@ -185,7 +190,7 @@ fn plan_extrusion_edit(candidate: &Candidate, last_id: u64) -> Option<[EntityIns
     let profile_curve_id = last_id.checked_add(1)?;
     let direction_id = last_id.checked_add(2)?;
     let vector_id = last_id.checked_add(3)?;
-    let profile = candidate.profile_entity(profile_curve_id)?;
+    let profile = candidate.profile.entity(profile_curve_id)?;
     let direction = EntityInstance::Simple {
         id: direction_id,
         record: Record {
@@ -212,7 +217,7 @@ fn plan_extrusion_edit(candidate: &Candidate, last_id: u64) -> Option<[EntityIns
         record: Record {
             name: "SURFACE_OF_LINEAR_EXTRUSION".to_string(),
             parameter: Parameter::List(vec![
-                candidate.name.clone(),
+                candidate.profile.name.clone(),
                 entity_ref(profile_curve_id),
                 entity_ref(vector_id),
             ]),
@@ -447,15 +452,17 @@ fn detect_v_extrusion(
     let old_points = surface.control_points.iter().flatten().copied().collect();
     Some(Candidate {
         surface_id,
-        name: surface.name.clone(),
-        u_degree: surface.u_degree,
-        profile_points,
-        profile_weights,
-        u_closed: surface.u_closed.clone(),
-        self_intersect: surface.self_intersect.clone(),
-        u_multiplicities: surface.u_multiplicities.clone(),
-        u_knots: surface.u_knots.clone(),
-        knot_spec: surface.knot_spec.clone(),
+        profile: SplineProfile {
+            name: surface.name.clone(),
+            degree: surface.u_degree,
+            points: profile_points,
+            weights: profile_weights,
+            closed: surface.u_closed.clone(),
+            self_intersect: surface.self_intersect.clone(),
+            multiplicities: surface.u_multiplicities.clone(),
+            knots: surface.u_knots.clone(),
+            knot_spec: surface.knot_spec.clone(),
+        },
         extrusion: shared_delta?,
         max_residual_mm,
         old_points,
@@ -653,19 +660,20 @@ pub fn analyze_v_extrusion_surface(
         space,
     )?;
     let control_points_mm = candidate
-        .profile_points
+        .profile
+        .points
         .iter()
         .map(|&id| space.position(cartesian_point(id, entities, index)?))
         .collect::<Option<Vec<_>>>()?;
-    let multiplicities = integer_parameter_list(&candidate.u_multiplicities)?;
-    let knot_values = numeric_parameter_list(&candidate.u_knots)?;
+    let multiplicities = integer_parameter_list(&candidate.profile.multiplicities)?;
+    let knot_values = numeric_parameter_list(&candidate.profile.knots)?;
     let knots = normalized_expanded_knots(
-        candidate.u_degree,
+        candidate.profile.degree,
         control_points_mm.len(),
         &multiplicities,
         &knot_values,
     )?;
-    let weights = match candidate.profile_weights.as_ref() {
+    let weights = match candidate.profile.weights.as_ref() {
         Some(items) => Some(
             items
                 .iter()
@@ -677,7 +685,7 @@ pub fn analyze_v_extrusion_surface(
 
     Some(VExtrusionEvidence {
         surface_id,
-        degree: candidate.u_degree,
+        degree: candidate.profile.degree,
         control_points_mm,
         knots,
         weights,
@@ -831,28 +839,22 @@ fn normalized_expanded_knots(
     Some(expanded)
 }
 
-impl Candidate {
+impl SplineProfile {
     /// Encode the identical profile fields in the appropriate STEP entity form.
-    fn profile_entity(&self, id: u64) -> Option<EntityInstance> {
+    fn entity(&self, id: u64) -> Option<EntityInstance> {
         let spline = vec![
-            Parameter::Integer(i64::try_from(self.u_degree).ok()?),
-            Parameter::List(
-                self.profile_points
-                    .iter()
-                    .copied()
-                    .map(entity_ref)
-                    .collect(),
-            ),
+            Parameter::Integer(i64::try_from(self.degree).ok()?),
+            Parameter::List(self.points.iter().copied().map(entity_ref).collect()),
             Parameter::Enumeration("UNSPECIFIED".to_string()),
-            self.u_closed.clone(),
+            self.closed.clone(),
             self.self_intersect.clone(),
         ];
         let knots = [
-            self.u_multiplicities.clone(),
-            self.u_knots.clone(),
+            self.multiplicities.clone(),
+            self.knots.clone(),
             self.knot_spec.clone(),
         ];
-        Some(if let Some(weights) = &self.profile_weights {
+        Some(if let Some(weights) = &self.weights {
             EntityInstance::Complex {
                 id,
                 subsuper: SubSuperRecord(vec![
