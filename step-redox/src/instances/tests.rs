@@ -814,6 +814,32 @@ fn z90_instancing_emits_all_proven_repeated_occurrences() -> anyhow::Result<()> 
 }
 
 #[test]
+fn z90_mapping_id_exhaustion_leaves_source_unchanged() -> anyhow::Result<()> {
+    let mut entities = repeated_native_solid_fixture()?;
+    entities.push(EntityInstance::Simple {
+        id: u64::MAX - 4,
+        record: Record {
+            name: "DIRECTION".to_string(),
+            parameter: Parameter::List(vec![
+                Parameter::String(String::new()),
+                Parameter::List(vec![
+                    Parameter::Real(0.0),
+                    Parameter::Real(0.0),
+                    Parameter::Real(1.0),
+                ]),
+            ]),
+        },
+    });
+    let plan = plan_z90_instances(&entities);
+    assert!(!plan.is_empty());
+    let original = entities.clone();
+    let stats = apply_z90_instances(&mut entities, plan);
+    assert_eq!(stats.groups, 0);
+    assert_eq!(entities, original);
+    Ok(())
+}
+
+#[test]
 fn z90_assembly_converts_source_backed_repetition() -> anyhow::Result<()> {
     let mut entities = repeated_native_solid_fixture()?;
     let stats = instance_z90_solids_assembly(&mut entities);

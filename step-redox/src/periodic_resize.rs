@@ -1,5 +1,5 @@
 use crate::math3::normalize as normalize3;
-use crate::numeric::rounded_f64_to_i64;
+use crate::numeric::quantize_vec3;
 use crate::step_entities::{entity_ref, entity_ref_list, number as numeric_value};
 use crate::step_graph::{ReferenceGraph, build_index, entity_id, simple_record, visit_entity_refs};
 use anyhow::{Result, anyhow, bail};
@@ -143,15 +143,8 @@ fn list_params(record: &Record) -> Option<&[Parameter]> {
 /// Quantize authored coordinates without saturating distinct out-of-range
 /// positions to the same weld identity.
 fn quantize_coord(point: [f64; 3]) -> Result<[i64; 3]> {
-    let coordinate = |value| {
-        rounded_f64_to_i64(value / COORD_TOL_MM)
-            .ok_or_else(|| anyhow!("unrepresentable periodic weld coordinate {point:?}"))
-    };
-    Ok([
-        coordinate(point[0])?,
-        coordinate(point[1])?,
-        coordinate(point[2])?,
-    ])
+    quantize_vec3(point, COORD_TOL_MM)
+        .ok_or_else(|| anyhow!("unrepresentable periodic weld coordinate {point:?}"))
 }
 
 /// Shared index for matching translated stretch interfaces to their vertices.

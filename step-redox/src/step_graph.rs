@@ -206,7 +206,26 @@ impl ReferenceGraph {
     pub(super) fn collect_detached_candidates(
         &self,
         candidates: &HashSet<u64>,
+        delete: HashSet<u64>,
+    ) -> HashSet<u64> {
+        self.collect_detached_with_roots(candidates, delete, |_| true)
+    }
+
+    /// Remove candidate descendants only from designated roots. An unrelated
+    /// orphan inside the candidate set is not itself a deletion root.
+    pub(super) fn collect_detached_from_roots(
+        &self,
+        candidates: &HashSet<u64>,
+        roots: &HashSet<u64>,
+    ) -> HashSet<u64> {
+        self.collect_detached_with_roots(candidates, HashSet::new(), |id| roots.contains(&id))
+    }
+
+    fn collect_detached_with_roots(
+        &self,
+        candidates: &HashSet<u64>,
         mut delete: HashSet<u64>,
+        root_eligible: impl Fn(u64) -> bool,
     ) -> HashSet<u64> {
         let mut live_parent_counts = HashMap::with_capacity(candidates.len());
         let mut ready = Vec::new();
@@ -214,12 +233,17 @@ impl ReferenceGraph {
             if delete.contains(&id) {
                 continue;
             }
-            let count = self.inbound.get(&id).map_or(0, |parents| {
-                parents
-                    .iter()
-                    .filter(|parent| !delete.contains(parent))
-                    .count()
-            });
+            let parents = self.inbound.get(&id).map_or(&[][..], Vec::as_slice);
+            // Only seed an unreferenced entity if its root eligibility is
+            // established. A nonroot with parents is still eligible after
+            // its last parent is deleted (including predeleted roots).
+            if parents.is_empty() && !root_eligible(id) {
+                continue;
+            }
+            let count = parents
+                .iter()
+                .filter(|parent| !delete.contains(parent))
+                .count();
             live_parent_counts.insert(id, count);
             if count == 0 {
                 ready.push(id);
@@ -317,6 +341,29 @@ mod connected_component_tests {
         assert_eq!(
             graph.collect_detached_candidates(&candidates, HashSet::from([1, 6, 7, 8])),
             HashSet::from([1, 2, 3, 4, 5, 6, 7, 8]),
+        );
+    }
+
+    #[test]
+    fn restricted_root_collection_preserves_unrelated_orphans_and_live_parents() {
+        let entities = [
+            ref_entity(1, &[2, 2, 3]),
+            ref_entity(2, &[4]),
+            ref_entity(3, &[]),
+            ref_entity(4, &[]),
+            ref_entity(5, &[6]),
+            ref_entity(6, &[]),
+            ref_entity(7, &[3]),
+        ];
+        let graph = ReferenceGraph::new(&entities);
+        let candidates = HashSet::from_iter(1..=6);
+        assert_eq!(
+            graph.collect_detached_from_roots(&candidates, &HashSet::from([1])),
+            HashSet::from([1, 2, 4]),
+        );
+        assert_eq!(
+            graph.collect_detached_from_roots(&candidates, &HashSet::from([1, 5])),
+            HashSet::from([1, 2, 4, 5, 6]),
         );
     }
 
