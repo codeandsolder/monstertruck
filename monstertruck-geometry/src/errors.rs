@@ -256,9 +256,6 @@ the number of control points: {1}"
     /// The B-spline surface is not cubic (degree 3) in both directions.
     #[error("The B-spline surface must be cubic (degree 3) in both directions, got ({0}, {1}).")]
     TmeshNonCubicDegree(usize, usize),
-    /// The two T-NURCC points are already connected.
-    #[error("The two points are already connected.")]
-    TnurccExistingConnection,
     /// A T-NURCC face has opposing edges with differing knot intervals.
     #[error("A T-NURCC face has opposing edges with differing knot intervals.")]
     TnurccNonRectangularFace,
@@ -268,11 +265,6 @@ the number of control points: {1}"
     /// A T-NURCC face must have at least two points and one edge defining it.
     #[error("A T-NURCC face must have at least two points and one edge defining it.")]
     TnurccMalformedFace,
-    /// Automatically connecting two T-NURCC edges would result in a bad topological state.
-    #[error(
-        "Automatically connecting the two edges {0} and {1} would result in a bad topological state."
-    )]
-    TnurccBadConnectionConditions(usize, usize),
     /// Missing face in T-NURCC constructor.
     #[error("Missing face in T-NURCC constructor.")]
     TnurccMissingFace,
