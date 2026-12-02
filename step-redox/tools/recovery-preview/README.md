@@ -1,0 +1,169 @@
+# Monstertruck Recovery Lab
+
+Browser-native inspection of STEP recovery, with the original authored reference
+graph and three geometry views in a common physical, body-local coordinate frame:
+
+- Original B-rep tessellation (per imported STEP face occurrence).
+- Native STEP constructive recovery (step-redox kernel-backed recovery graph).
+- Mesh-only analytic recovery (Monstertruck's stitched mesh recovery API).
+
+The worker owns the indexed, resolved document and runs tessellation and both
+recovery pipelines for the selected solid. Native recovery caches the current
+body report; other solids are not imported for recovery. Only transferable
+geometry streams and JSON inspection metadata reach the UI. Yarugc owns retained
+WebGPU meshes, camera projection, ray picking, shading and selection updates.
+Picking uses the engine's shared spatial BVH. The application does not implement
+a second CAD kernel or GPU renderer. Recovery graph, carrier and region lists
+use fixed-height DOM virtualization with source-reference search and a linked
+selection filter. The browser test exercises a 100,000-row list independently
+of CAD computation.
+
+Selection uses section-qualified STEP identities and actual source-face
+provenance, including the polygon journal returned by shell stitching.
+Constructive nodes expose their existing proof and source evidence. Native
+boundary selection reuses the full oriented analytic boundary proof's support
+bijection and the STEP exporter's exact topology occurrence journal. Faces on
+the same oriented carrier form a many-to-many group, so merged/split face
+partitions are not assigned invented one-to-one identities. Disconnected
+patches sharing a carrier remain grouped. Where the authored boundary proof is
+unavailable, individual replayed faces are locally selectable with no claimed
+source correspondence. Select a constructive node and isolate it to replay its
+intermediate geometry without changing the other views. Intermediate replay
+does not inherit the final solid's boundary proof. Select an authored entity
+to retrieve its canonical Part 21 record on demand, without sending every record's
+parameter text to the UI during loading. No guessed geometry is used to fill
+failed regions. Native recovery and tessellation recovery have distinct tolerance policies. The mesh
+chord budget is explicitly supplied; it is not inferred as a verified bound
+from the nominal tessellator setting.
+
+## Physical comparison statistics
+
+Surface areas are accumulated from the original f64 triangles before GPU
+normalization. Optional deviation measurement constructs Monstertruck triangle
+surface indexes in a common translated millimetre frame. Equal-area strata and
+deterministic low-discrepancy barycentric samples measure both directions to the
+actual target triangles. The maximum is over samples only, not a Hausdorff bound
+or a substitute for the independent native boundary proof. RMS is the equal
+combination of the two directed RMS values. Partial surfaces and intermediate
+replays do not receive full-body deviation estimates. Measurement timing is
+reported separately from recovery. Disable sampling to avoid its index and
+memory costs. Export report saves the completed comparison settings, physical
+statistics, source and recovery identities, constructive graph, diagnostics, and
+any isolated intermediate replay as JSON; no file content is uploaded.
+
+## Build and run
+
+Requires the repositories' pinned Rust toolchains and wasm32-unknown-unknown
+target, wasm-bindgen-cli matching the locked binding version (both workspaces),
+Node.js for copying the curated fixture manifest, and an up-to-date browser with WebGPU.
+
+```sh
+./build-site.sh /path/to/yarugc
+cd ../../../..
+uv run --no-project python -m http.server 8080 --bind 127.0.0.1 --directory target/recovery-preview-site
+```
+
+Open http://127.0.0.1:8080. The output is static and can be served over HTTPS;
+local STEP files are never sent to a server. Generated JS and WASM are build
+artifacts, not committed. Five examples reuse existing repository validation
+fixtures: box, conical and hollow frusta, nested boss, U-shaped sweep, and a nested repeated-box assembly with mixed length units and a reversed relationship.
+
+Browser smoke test (requires Chromium and the Yarugc shared browser runner):
+
+```sh
+node test-browser.mjs /path/to/yarugc ../../../../target/recovery-preview-site
+```
+
+## Publication
+
+The `Recovery Lab website` workflow is manually dispatched on `master`. Supply
+a full commit SHA from Yarugc main containing the inspection renderer and its orientation ABI. The
+workflow verifies its ancestry, installs both pinned compilers, uses mandatory
+shared sccache, verifies the locked wasm-bindgen archive against its GitHub
+release digest, validates the built site in Chromium, and records the two source
+revisions in `build.json`.
+
+The default invocation uploads a static site artifact. To publish, enable
+GitHub Actions as the repository Pages source, then dispatch with `publish`
+selected. The workflow deploys exactly the generated artifact.
+
+## Boundaries
+
+STEP solids are recovered individually in definition space. The Assembly tab navigates authored product definitions and usage paths, composes their physical placements, and can orient all three centered panels in root assembly axes without uploading geometry again. The occurrence inspector and exported JSON include the complete placement and root-space body center. Simultaneous rendering of an entire assembled product is not yet supported.
+The full authored reference graph includes multiple DATA sections. Files without
+importable manifold solids can still be inspected as a reference graph.
+An unrecovered or partial result is displayed as such, never replaced with
+original geometry. Browser rendering requires WebGPU.
+
+## KSP LOD Lab
+
+The **KSP LOD** tab (`lod.html`) imports local `*.lod.json` bundles. Its
+independent compute module lives in
+`monstertruck-mesh-lod/tools/lod-preview`. Both tabs use the same Yarugc
+viewport, camera, wireframe and selection controller.
+
+- Source geometry, Monstertruck index LODs, and historical external LODs
+  retain the same source vertices, thirteen KSP simplification attributes,
+  immutable mesh identities, and affine placement transforms. No welding
+  across mesh/material boundaries. Repeated placements share baked levels.
+- The equal-budget mode uses a fixed orthographic projected extent and the
+  simplifier's reported error, scaled by a conservative affine norm. It is
+  not a full perspective camera/visibility/hysteresis simulation. Ordinal
+  mode directly steps each mesh's generated tiers, clamping shorter chains
+  at their coarsest level.
+- The current path calls `CompactMesh::index_lods` with KSP's vessel targets
+  and alpha-tested exclusion policy. Certified exact planar reduction can
+  be enabled explicitly; it is experimental for vessels, and appropriate
+  for static geometry. The public demo is entirely procedural. Its
+  meshoptimizer-only baseline uses the same pinned backend without that
+  prepass; imported KSP bundles instead retain the real external
+  `meshoptimizer-rs 0.2.19` tiers from the former application path.
+- Optional area-stratified bidirectional surface sampling is in metres,
+  independent of display normalization. Sample maxima are not certified
+  Hausdorff bounds. The inspector currently displays geometry and normal
+  shading, not original textures or alpha-test rasterization, and compares
+  whole-mesh index tiers, not cluster DAG cuts.
+
+Export a stock craft with the private KSP-native command:
+
+```sh
+ksp-native --export-lod-preview "$KSP_ROOT" "$CRAFT_FILE" "$OUTPUT.lod.json"
+```
+
+Open the file in the LOD tab. The schema
+`monstertruck-lod-asset-v1` has metre-space source meshes (`vertices` as
+16 floats: position XYZ, normal XYZ, primary UV, RGB, secondary UV,
+alpha cutoff, local XZ; `indices` as triangle indices), optional per-mesh
+`external_levels` (original-source indices and `error_m`), and instance
+records (mesh index, part/reference/submesh IDs, material, column-major
+affine transform). Imported external levels must carry consistent
+`external_backend` provenance. Stock game assets and derived bundles stay
+on the local host, never in the published site.
+
+Build output must be absent or empty. The build records the two clean
+source revisions in `build.json` and includes both project license texts.
+
+Drop a STEP model or KSP LOD bundle anywhere in either tab, including on an
+already loaded viewport. The full-page overlay distinguishes file drops from
+camera gestures. Both file pickers accept either format, and the extension
+selects the appropriate inspector. Cross-tab routing uses a single-use
+same-origin IndexedDB handoff; the target consumes and deletes the file record.
+No network upload is involved. Unsupported extensions and multiple simultaneous
+files are rejected without replacing the active model.
+
+### Configuring LOD generation
+
+Open **LOD generation** after loading a model. Defaults are derived from the
+asset's static/vessel policy and the largest source mesh. The editor shows the
+affected unique definitions, instance counts, triangle totals and selected
+mesh extent. Each tier accepts a retained percentage or exact per-mesh
+triangle cap, relative (% of local extent) or absolute (metres) error limit,
+border locks, permissive seam collapse and disconnected-component pruning.
+The exact planar prepass, alpha-test preservation and small-mesh cutoff can
+also be configured. Select an instance and choose **Customize mesh** to
+override its shared definition; all occurrences use the same policy.
+**Restore model defaults** removes overrides and restores the loaded asset's
+preset. Click **Apply & compare** to commit edits. Only changed effective
+policies rebake; imported historical tiers and source geometry stay immutable.
+The budget slider snaps to the actual projected tier transitions of both
+catalogues at the selected extent. Reports include the executed configuration.

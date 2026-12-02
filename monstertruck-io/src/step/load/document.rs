@@ -5,8 +5,10 @@
 //! Neither the original entity graph nor the original imported solid is mutated.
 
 use super::{
-    LoadError, StepModelSpace, StepSolidImport, Table, convert::StepCompressedTrimmedSolid,
-    source::build_index, units::SourceLengthUnits,
+    LoadError, StepModelSpace, StepSolidImport, Table,
+    convert::StepCompressedTrimmedSolid,
+    source::{StepSection, build_index},
+    units::SourceLengthUnits,
 };
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -87,6 +89,7 @@ pub struct ResolvedStepDocument {
     exchange: Exchange,
     coordinates: StepCoordinateSpace,
     units: Vec<SourceLengthUnits>,
+    indexes: Vec<HashMap<u64, usize>>,
     tables: Vec<Table>,
     imports: Vec<HashMap<u64, CachedImport>>,
 }
@@ -95,12 +98,16 @@ impl ResolvedStepDocument {
     /// Resolve every DATA section exactly once.
     #[must_use = "The newly constructed value is returned rather than retained by this constructor."]
     pub fn from_exchange(exchange: Exchange, coordinates: StepCoordinateSpace) -> Self {
+        let indexes: Vec<_> = exchange
+            .data
+            .iter()
+            .map(|section| build_index(&section.entities))
+            .collect();
         let units = exchange
             .data
             .iter()
-            .map(|section| {
-                SourceLengthUnits::new(&section.entities, &build_index(&section.entities))
-            })
+            .zip(&indexes)
+            .map(|(section, index)| SourceLengthUnits::new(&section.entities, index))
             .collect();
         let tables: Vec<Table> = exchange.data.iter().map(Table::from_data_section).collect();
         let imports = tables
@@ -117,6 +124,7 @@ impl ResolvedStepDocument {
             exchange,
             coordinates,
             units,
+            indexes,
             tables,
             imports,
         }
@@ -126,9 +134,66 @@ impl ResolvedStepDocument {
     #[must_use = "The exchange accessor exposes its value only through the returned reference."]
     pub const fn exchange(&self) -> &Exchange { &self.exchange }
 
+    /// Borrow an indexed source section without rebuilding the record lookup.
+    #[must_use = "The source section retains authored entity identities."]
+    pub fn source_section(&self, data_section: usize) -> Option<StepSection<'_>> {
+        Some(StepSection::new(
+            data_section,
+            &self.exchange.data.get(data_section)?.entities,
+            self.indexes.get(data_section)?,
+        ))
+    }
+
     /// The typed resolver for one DATA section, if present.
     #[must_use = "The optional table outcome must be inspected to distinguish a value from absence."]
     pub fn table(&self, data_section: usize) -> Option<&Table> { self.tables.get(data_section) }
+
+    /// Resolve a representation's declared physical length scale.
+    ///
+    /// # Errors
+    /// The representation, its context, or its length unit is unresolved.
+    pub fn representation_scale_mm(
+        &self,
+        section: usize,
+        representation: u64,
+    ) -> Result<f64, LoadError> {
+        use super::{Name, PlaceHolder};
+        let table = self.table(section).ok_or("missing assembly DATA section")?;
+        let representation = table
+            .shape_representation
+            .get(&representation)
+            .ok_or("missing assembly representation")?;
+        let PlaceHolder::Ref(Name::Entity(context)) = &representation.context_of_items else {
+            return Err("assembly representation lacks a referenced context".into());
+        };
+        self.units
+            .get(section)
+            .ok_or("missing assembly unit index")?
+            .context_scale_mm(*context)
+    }
+
+    /// Convert a loaded child-to-parent assembly placement to millimetres.
+    ///
+    /// # Errors
+    /// Missing units or invalid placement frames.
+    pub fn physical_placement(
+        &self,
+        section: usize,
+        matrix: &super::convert::NodeMatrix,
+    ) -> Result<super::Matrix4, LoadError> {
+        use super::{SquareMatrix, convert::NodeMatrix};
+        match matrix {
+            NodeMatrix::Identity => Ok(super::Matrix4::identity()),
+            NodeMatrix::Transform(placement) => {
+                let [first, second] = placement.representations;
+                let space = |id| {
+                    StepModelSpace::new(self.representation_scale_mm(section, id)?)
+                        .ok_or_else(|| LoadError::from("invalid representation scale"))
+                };
+                Ok(placement.matrix_in_spaces([space(first)?, space(second)?])?)
+            }
+        }
+    }
 
     /// The physical scale of the authored solid, in millimetres per source unit.
     ///
