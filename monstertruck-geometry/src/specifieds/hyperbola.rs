@@ -1,8 +1,3 @@
-#![expect(
-    clippy::many_single_char_names,
-    reason = "a through d are polynomial coefficients in the analytic hyperbola solve"
-)]
-
 use super::{
     CurveParameter, EuclideanSpace, HashGen, KERNEL_EPSILON, MetricSpace, Origin,
     ParameterDivision1D, ParametricCurve, Point2, Point3, SearchNearestParameter, SearchParameter,
@@ -140,11 +135,10 @@ impl SearchNearestParameter<CurveParameter> for UnitHyperbola<Point2> {
         _: H,
         _: usize,
     ) -> Option<f64> {
-        let a = -p.y;
-        let b = p.x.mul_add(-p.x, p.y * p.y) / 4.0 + 1.0;
-        let c = -p.y;
-        let d = p.y * p.y / 4.0;
-        let y = solver::solve_quartic(a, b, c, d)
+        let cubic_and_linear = -p.y;
+        let quadratic = p.x.mul_add(-p.x, p.y * p.y) / 4.0 + 1.0;
+        let constant = p.y * p.y / 4.0;
+        let y = solver::solve_quartic(cubic_and_linear, quadratic, cubic_and_linear, constant)
             .into_iter()
             .filter_map(|z| if z.im.so_small() { Some(z.re) } else { None })
             .min_by(|s, t| {

@@ -7,6 +7,7 @@
 use super::{BandContext, BandPlan, Ring, copy_rings, parameter_circle};
 use crate::mesh_recovery::{OrientedTrim, SharedTrimGeometry, SurfaceCarrier};
 use crate::{BoundedCurve, Edge, InnerSpace, NurbsCurve, ParametricCurve, Point3};
+use monstertruck_core::scalar::lift_periodic_parameter;
 use monstertruck_geometry::analytic_curve_incidence::{
     CircularArcFrame, certify_circular_arc_coverage,
 };
@@ -339,7 +340,7 @@ impl BandContext<'_> {
             // rim just once, including any backwards-going steps.
             if ranges.iter().enumerate().any(|(j, &[a, b])| {
                 j != i && {
-                    let p = ((a.midpoint(b) - angle) / TAU).round().mul_add(TAU, angle);
+                    let p = lift_periodic_parameter(angle, a.midpoint(b), TAU);
                     p >= a.min(b) - resolution && p <= a.max(b) + resolution
                 }
             }) {
