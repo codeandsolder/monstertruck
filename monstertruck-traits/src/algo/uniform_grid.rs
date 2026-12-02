@@ -41,7 +41,7 @@ fn nearest_sample<S: Float, P: Copy>(
     best
 }
 
-pub(crate) fn nearest_curve_parameter<S: Float>(
+pub fn nearest_curve_parameter<S: Float>(
     range: (S, S),
     division: usize,
     distance: impl FnMut(S) -> S,
@@ -49,7 +49,7 @@ pub(crate) fn nearest_curve_parameter<S: Float>(
     nearest_sample(axis_samples(range, division), range.0, distance)
 }
 
-pub(crate) fn nearest_surface_parameter<S: Float>(
+pub fn nearest_surface_parameter<S: Float>(
     (first_range, second_range): ((S, S), (S, S)),
     division: usize,
     distance: impl FnMut((S, S)) -> S,
