@@ -24,6 +24,19 @@ pub fn normalize(v: [f64; 3], min_norm: f64) -> Option<[f64; 3]> {
     Some([v[0] / length, v[1] / length, v[2] / length])
 }
 
+/// Select the least-aligned coordinate axis, with stable X/Y/Z tie breaking.
+/// The caller supplies its own minimum usable perpendicular length.
+pub fn deterministic_perpendicular(normal: [f64; 3], min_norm: f64) -> Option<[f64; 3]> {
+    let seed = if normal[0].abs() <= normal[1].abs() && normal[0].abs() <= normal[2].abs() {
+        [1.0, 0.0, 0.0]
+    } else if normal[1].abs() <= normal[2].abs() {
+        [0.0, 1.0, 0.0]
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    normalize(cross(normal, seed), min_norm)
+}
+
 pub fn canonical_direction(mut direction: [f64; 3]) -> [f64; 3] {
     let dominant = (0..3)
         .max_by(|&a, &b| direction[a].abs().total_cmp(&direction[b].abs()))
@@ -59,6 +72,17 @@ pub fn distance(a: [f64; 3], b: [f64; 3]) -> f64 { norm(sub(a, b)) }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn perpendicular_is_deterministic_and_respects_the_caller_threshold() {
+        assert_eq!(
+            deterministic_perpendicular([0.0, 0.0, 2.0], 0.0),
+            Some([0.0, 1.0, 0.0])
+        );
+        assert_eq!(deterministic_perpendicular([0.0, 0.0, 2.0], 2.0), None);
+        assert_eq!(deterministic_perpendicular([0.0; 3], 0.0), None);
+        assert_eq!(deterministic_perpendicular([f64::NAN, 0.0, 1.0], 0.0), None);
+    }
 
     #[test]
     fn normalization_keeps_tolerance_policy_explicit() {
