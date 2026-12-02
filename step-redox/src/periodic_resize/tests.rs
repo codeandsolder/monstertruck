@@ -174,11 +174,33 @@ fn clone_descendants_preserves_replica_relative_translation() -> anyhow::Result<
 }
 
 #[test]
-fn quantized_coordinate_is_stable_under_small_noise() {
+fn quantized_coordinate_is_stable_under_small_noise() -> anyhow::Result<()> {
     assert_eq!(
-        quantize_coord([1.0, 2.0, 3.0]),
-        quantize_coord([1.0 + 1.0e-9, 2.0 - 1.0e-9, 3.0])
+        quantize_coord([1.0, 2.0, 3.0])?,
+        quantize_coord([1.0 + 1.0e-9, 2.0 - 1.0e-9, 3.0])?
     );
+    Ok(())
+}
+
+#[test]
+fn weld_coordinate_keys_reject_nonfinite_and_out_of_range_positions() {
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.0e30, -1.0e30] {
+        assert!(quantize_coord([0.0, invalid, 0.0]).is_err());
+    }
+}
+
+#[test]
+fn coordinate_vertex_index_requires_unique_topological_identity() -> anyhow::Result<()> {
+    let point = [1.0, 2.0, 3.0];
+    let key = quantize_coord(point)?;
+    let mut index = super::CoordinateVertices {
+        by_position: HashMap::from([(key, vec![7])]),
+    };
+    assert_eq!(index.find(point)?, 7);
+    assert!(index.find([0.0; 3]).is_err());
+    index.by_position.insert(key, vec![7, 8]);
+    assert!(index.find(point).is_err());
+    Ok(())
 }
 
 #[test]
@@ -275,14 +297,20 @@ fn rational_single_span_seam_key_ignores_parameter_interval_noise() -> anyhow::R
         curve(10, 6.28318530714962, 7.8539816339151, 0.804737854131298),
         curve(11, 6.28318530715069, 7.8539816339173, 0.8047378541310309),
         curve(12, 6.28318530714962, 7.8539816339151, 0.8047378543),
+        curve(13, 6.0, 7.0, 1.0e30),
+        curve(14, 7.0, 6.0, 0.8),
         edge(20, 10),
         edge(21, 11),
         edge(22, 12),
+        edge(23, 13),
+        edge(24, 14),
     ];
 
     let graph = GraphEditor::new(&mut entities);
     assert_eq!(chain_curve_key(&graph, 20)?, chain_curve_key(&graph, 21)?);
     assert_ne!(chain_curve_key(&graph, 20)?, chain_curve_key(&graph, 22)?);
+    assert!(chain_curve_key(&graph, 23).is_err());
+    assert!(chain_curve_key(&graph, 24).is_err());
     Ok(())
 }
 

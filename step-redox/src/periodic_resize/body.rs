@@ -1,5 +1,5 @@
 use super::graph_editor::{GraphEditor, SourceLoop};
-use super::{COORD_TOL_MM, SsRow, insert_stretch_edge, list_params, normalize, quantize_coord};
+use super::{COORD_TOL_MM, CoordinateVertices, SsRow, insert_stretch_edge, list_params, normalize};
 use crate::math3::{add, dot, scale};
 use crate::periodic_bodies::PeriodicBodyPattern;
 use crate::step_graph::entity_ref_value;
@@ -198,29 +198,8 @@ impl BodyStretchRewrite<'_> {
         reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
     )]
     fn run(&self, graph: &mut GraphEditor<'_>) -> Result<usize> {
-        let mut coord_vertices = HashMap::<[i64; 3], Vec<u64>>::new();
-        for &face in self.target_patch_faces {
-            for vertex in graph.face_vertices(face)? {
-                coord_vertices
-                    .entry(quantize_coord(graph.vertex_coord(vertex)?))
-                    .or_default()
-                    .push(vertex);
-            }
-        }
-        for vertices in coord_vertices.values_mut() {
-            vertices.sort_unstable();
-            vertices.dedup();
-        }
-
-        let find_vertex = |point: [f64; 3]| -> Result<u64> {
-            let Some(vertices) = coord_vertices.get(&quantize_coord(point)) else {
-                bail!("no target vertex at {point:?}");
-            };
-            if vertices.len() != 1 {
-                bail!("ambiguous target vertex at {point:?}: {vertices:?}");
-            }
-            Ok(vertices[0])
-        };
+        let coord_vertices =
+            CoordinateVertices::from_faces(graph, self.target_patch_faces, |vertex| vertex)?;
 
         let mut stretch_edges = self
             .stretch_faces
@@ -338,7 +317,7 @@ impl BodyStretchRewrite<'_> {
                     std::mem::swap(&mut va, &mut vb);
                     std::mem::swap(&mut pa, &mut pb);
                 }
-                let nv = find_vertex(add(pb, self.delta_total))?;
+                let nv = coord_vertices.find(add(pb, self.delta_total))?;
                 let edge = graph.make_edge_like(row.edge, va, nv)?;
                 new_stretch_edges += 1;
                 insert_stretch_edge(&mut stretch_edges, pair.0, edge)?;
@@ -374,8 +353,8 @@ impl BodyStretchRewrite<'_> {
                     for step in 1..=extra {
                         let delta = scale(self.axis, step as f64 * self.pitch);
                         let [va, vb] = graph.edge_vertices(prototype.edge)?;
-                        let nva = find_vertex(add(graph.vertex_coord(va)?, delta))?;
-                        let nvb = find_vertex(add(graph.vertex_coord(vb)?, delta))?;
+                        let nva = coord_vertices.find(add(graph.vertex_coord(va)?, delta))?;
+                        let nvb = coord_vertices.find(add(graph.vertex_coord(vb)?, delta))?;
                         let edge = graph.make_edge_like(prototype.edge, nva, nvb)?;
                         new_stretch_edges += 1;
                         insert_stretch_edge(&mut stretch_edges, pair.0, edge)?;
@@ -391,8 +370,8 @@ impl BodyStretchRewrite<'_> {
             }
 
             let [va, vb] = graph.edge_vertices(right_end.edge)?;
-            let nva = find_vertex(add(graph.vertex_coord(va)?, self.delta_total))?;
-            let nvb = find_vertex(add(graph.vertex_coord(vb)?, self.delta_total))?;
+            let nva = coord_vertices.find(add(graph.vertex_coord(va)?, self.delta_total))?;
+            let nvb = coord_vertices.find(add(graph.vertex_coord(vb)?, self.delta_total))?;
             let edge = graph.make_edge_like(right_end.edge, nva, nvb)?;
             new_stretch_edges += 1;
             insert_stretch_edge(&mut stretch_edges, pair.0, edge)?;

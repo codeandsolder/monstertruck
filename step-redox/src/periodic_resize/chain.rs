@@ -1,8 +1,8 @@
 use super::chain_weld::{chain_apply_weld, plan_chain_expansion_welds, plan_chain_shrink_welds};
 use super::graph_editor::{GraphEditor, SourceLoop};
 use super::{
-    COORD_TOL_MM, SsRow, collect_style_container_parents, insert_stretch_edge, list_params,
-    normalize, quantize_coord, require_face_only_direct_styles,
+    COORD_TOL_MM, CoordinateVertices, SsRow, collect_style_container_parents, insert_stretch_edge,
+    list_params, normalize, require_face_only_direct_styles,
 };
 use crate::instances::{StyleRef, collect_styles_by_target};
 use crate::math3::{add, dot, scale};
@@ -205,28 +205,10 @@ impl ChainStretchRewrite<'_> {
             self.edge_map,
         )?;
 
-        let mut coord_vertices = HashMap::<[i64; 3], Vec<u64>>::new();
-        for &face in self.target_nonstretch {
-            for vertex in graph.face_vertices(face)? {
-                coord_vertices
-                    .entry(quantize_coord(graph.vertex_coord(vertex)?))
-                    .or_default()
-                    .push(*self.vertex_map.get(&vertex).unwrap_or(&vertex));
-            }
-        }
-        for vertices in coord_vertices.values_mut() {
-            vertices.sort_unstable();
-            vertices.dedup();
-        }
-        let find_vertex = |point: [f64; 3]| -> Result<u64> {
-            let Some(vertices) = coord_vertices.get(&quantize_coord(point)) else {
-                bail!("no target chain vertex at {point:?}");
-            };
-            if vertices.len() != 1 {
-                bail!("ambiguous target chain vertex at {point:?}: {vertices:?}");
-            }
-            Ok(vertices[0])
-        };
+        let coord_vertices =
+            CoordinateVertices::from_faces(graph, self.target_nonstretch, |vertex| {
+                self.vertex_map.get(&vertex).copied().unwrap_or(vertex)
+            })?;
 
         let mut stretch_edges = self
             .stretch_faces
@@ -290,14 +272,14 @@ impl ChainStretchRewrite<'_> {
                     std::mem::swap(&mut va, &mut vb);
                     std::mem::swap(&mut pa, &mut pb);
                 }
-                let nv = find_vertex(add(pb, self.delta_total))?;
+                let nv = coord_vertices.find(add(pb, self.delta_total))?;
                 new_stretch_edges += 1;
                 graph.make_edge_like(row.edge, va, nv)?
             } else if row.center < chain_mid {
                 row.edge
             } else {
-                let nva = find_vertex(add(pa, self.delta_total))?;
-                let nvb = find_vertex(add(pb, self.delta_total))?;
+                let nva = coord_vertices.find(add(pa, self.delta_total))?;
+                let nvb = coord_vertices.find(add(pb, self.delta_total))?;
                 new_stretch_edges += 1;
                 graph.make_edge_like(row.edge, nva, nvb)?
             };
