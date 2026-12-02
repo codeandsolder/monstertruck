@@ -1552,12 +1552,12 @@ fn unique_relative_quarter(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<u8> {
-    let target_points = normalized_points(&target.vertex_points, target.center, 0);
+    let target_points = normalized_points(&target.vertex_points, target.center, 0)?;
     let target_topology = solid_topology_signature(target.root, entities, index, target.center, 0)?;
 
     let mut matches = Vec::new();
     for quarter in 0..4u8 {
-        if normalized_points(&source.vertex_points, source.center, quarter) != target_points {
+        if normalized_points(&source.vertex_points, source.center, quarter)? != target_points {
             continue;
         }
         let source_topology =

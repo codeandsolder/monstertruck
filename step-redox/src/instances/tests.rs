@@ -161,8 +161,10 @@ fn z90_signature_ignores_quarter_turn_and_translation() {
         .iter()
         .map(|p| [10.0 - p[1], -4.0 + p[0], 2.0 + p[2]])
         .collect();
-    let (ka, _) = canonical_z90_points(&a, centroid(&a));
-    let (kb, _) = canonical_z90_points(&b, centroid(&b));
+    let (ka, _) =
+        canonical_z90_points(&a, centroid(&a).expect("valid centroid")).expect("valid shape key");
+    let (kb, _) =
+        canonical_z90_points(&b, centroid(&b).expect("valid centroid")).expect("valid shape key");
     assert_eq!(ka, kb);
 }
 
@@ -196,7 +198,10 @@ fn centroid_is_independent_of_input_order() {
     ];
     let mut b = a.clone();
     b.reverse();
-    assert_eq!(centroid(&a), centroid(&b));
+    assert_eq!(
+        centroid(&a).expect("valid centroid"),
+        centroid(&b).expect("valid centroid")
+    );
 }
 
 #[test]
@@ -368,8 +373,10 @@ END-ISO-10303-21;
 fn z90_signature_rejects_shape_change() {
     let a = vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
     let b = vec![[0.0, 0.0, 0.0], [2.1, 0.0, 0.0], [0.0, 1.0, 0.0]];
-    let (ka, _) = canonical_z90_points(&a, centroid(&a));
-    let (kb, _) = canonical_z90_points(&b, centroid(&b));
+    let (ka, _) =
+        canonical_z90_points(&a, centroid(&a).expect("valid centroid")).expect("valid shape key");
+    let (kb, _) =
+        canonical_z90_points(&b, centroid(&b).expect("valid centroid")).expect("valid shape key");
     assert_ne!(ka, kb);
 }
 
