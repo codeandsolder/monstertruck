@@ -1,8 +1,3 @@
-#![expect(
-    clippy::many_single_char_names,
-    reason = "a through h are the documented Karnaugh-map boolean variables for edge connectivity"
-)]
-
 use super::{
     Arc, Error, Result, RwLock, TnurccConnection, TnurccControlPoint, TnurccEdge, TnurccFace,
     TnurccFaceSide, TnurccVertexEnd,
@@ -524,29 +519,21 @@ impl<P> TnurccEdge<P> {
                 // g(a, b, c, d) = a'b + ab' => a ^ b
                 // h(a, b, c, d) = bd + b'd' => b ^ 'd
                 valid_state_reached = true;
-                let a = face_state > 1;
-                let b = face_state % 2 == 1;
-                let c = vert_state > 1;
-                let d = vert_state % 2 == 1;
-                let d_prime = !d;
+                let face_crossed = face_state > 1;
+                let face_side_bit = face_state % 2 == 1;
+                let vertex_crossed = vert_state > 1;
+                let vertex_end_bit = vert_state % 2 == 1;
 
-                // Bad state, ignore and continue
-                // a'c + ac' => a ^ c
-                if a ^ c {
+                // Bad state: a XOR c.
+                if face_crossed ^ vertex_crossed {
                     continue;
                 }
 
-                // e(a, b, c, d) = b
-                let e = b;
-                // f(a, b, c, d) = b ^ d
-                let f = b ^ d;
-                // g(a, b, c, d) = a ^ b
-                let g = a ^ b;
-                // h(a, b, c, d) = b ^ 'd
-                let h = b ^ d_prime;
-
-                let self_index = if e { 2 } else { 0 } + usize::from(f);
-                let other_index = if g { 2 } else { 0 } + usize::from(h);
+                // The four truth-table outputs above encode the two connection indices.
+                let self_index =
+                    2 * usize::from(face_side_bit) + usize::from(face_side_bit ^ vertex_end_bit);
+                let other_index = 2 * usize::from(face_crossed ^ face_side_bit)
+                    + usize::from(face_side_bit ^ !vertex_end_bit);
 
                 let sub_directions = [directions[self_index], directions[other_index]];
 

@@ -1,4 +1,6 @@
-use crate::step_entities::{entity_ref_list, finite_numeric_list, integer_list, integer_value};
+use crate::step_entities::{
+    ClampedKnotLayout, entity_ref_list, finite_numeric_list, integer_value, positive_integer_list,
+};
 use crate::step_graph::{ReferenceGraph, build_index, simple_record, simple_record_mut};
 use std::collections::HashMap;
 use step_p21::ast::{EntityInstance, Parameter, Record};
@@ -71,23 +73,15 @@ fn is_single_span_bezier(record: &Record) -> bool {
         return false;
     }
 
-    let Some(mult) = integer_list(&params[6]) else {
+    let Some(mult) = positive_integer_list(&params[6]) else {
         return false;
     };
-    let Ok(end_multiplicity) = i64::try_from(pole_count) else {
-        return false;
-    };
-    if mult != [end_multiplicity, end_multiplicity] {
-        return false;
-    }
-
     let Some(knots) = finite_numeric_list(&params[7]) else {
         return false;
     };
-    let [start, end] = knots.as_slice() else {
-        return false;
-    };
-    end > start && (end - start).is_finite()
+    knots.len() == 2
+        && ClampedKnotLayout::new(degree, poles.len(), &mult, &knots)
+            .is_some_and(|layout| layout.has_finite_span())
 }
 
 fn parameter_usage_is_safe(

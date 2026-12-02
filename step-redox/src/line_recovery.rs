@@ -1,8 +1,8 @@
 use crate::math3::{add, dot, norm, scale, sub};
 use crate::numeric::quantize_vec3;
 use crate::step_entities::{
-    cartesian_point, entity_ref, entity_ref_list, integer_list, integer_value, numeric_list,
-    push_simple, vertex_point,
+    ClampedKnotLayout, cartesian_point, entity_ref, entity_ref_list, finite_numeric_list,
+    integer_value, positive_integer_list, push_simple, vertex_point,
 };
 use crate::step_graph::{ReferenceGraph, build_index, entity_id, entity_ref_value, simple_record};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
@@ -198,37 +198,12 @@ fn clamped_poles(params: &[Parameter]) -> Option<Vec<u64>> {
     if params.len() != 9 || !is_false_logical(&params[4]) || !is_false_logical(&params[5]) {
         return None;
     }
-    let degree = integer_value(&params[1])?;
-    if degree < 1 {
-        return None;
-    }
+    let degree = usize::try_from(integer_value(&params[1])?).ok()?;
     let poles = entity_ref_list(&params[2])?;
-    let degree_count = usize::try_from(degree).ok()?;
-    if poles.len() < degree_count.checked_add(1)? {
-        return None;
-    }
-    let multiplicities = integer_list(&params[6])?;
-    let knots = numeric_list(&params[7])?;
-    if multiplicities.len() != knots.len() || knots.len() < 2 {
-        return None;
-    }
-    let end_multiplicity = degree.checked_add(1)?;
-    if multiplicities.first().copied()? != end_multiplicity
-        || multiplicities.last().copied()? != end_multiplicity
-        || multiplicities.iter().any(|&value| value <= 0)
-        || multiplicities[1..multiplicities.len() - 1]
-            .iter()
-            .any(|&value| value > degree)
-        || knots.iter().any(|value| !value.is_finite())
-        || knots.windows(2).any(|pair| pair[0] >= pair[1])
-    {
-        return None;
-    }
-    let expected_sum = poles.len().checked_add(degree_count)?.checked_add(1)?;
-    let actual_sum = multiplicities.into_iter().try_fold(0_usize, |sum, value| {
-        sum.checked_add(usize::try_from(value).ok()?)
-    })?;
-    (actual_sum == expected_sum).then_some(poles)
+    let multiplicities = positive_integer_list(&params[6])?;
+    let knots = finite_numeric_list(&params[7])?;
+    let layout = ClampedKnotLayout::new(degree, poles.len(), &multiplicities, &knots)?;
+    layout.has_continuous_spans().then_some(poles)
 }
 
 fn straight_control_polygon(points: &[[f64; 3]]) -> Option<[f64; 3]> {

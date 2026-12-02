@@ -1,4 +1,6 @@
 use crate::prelude::*;
+use monstertruck_core::scalar::lift_periodic_parameter;
+use std::f64::consts::TAU;
 
 /// Face-local 2D trim curve used to preserve better boundary structure than a
 /// raw UV polyline.
@@ -450,12 +452,6 @@ fn exact_nurbs_boundary_on_surface(
     Some(ParameterCurve::new(boundary, surface.clone()))
 }
 
-fn nearest_periodic_angle(value: f64, reference: f64) -> f64 {
-    ((reference - value) / (2.0 * std::f64::consts::PI))
-        .round()
-        .mul_add(2.0 * std::f64::consts::PI, value)
-}
-
 fn exact_revolution_isoparametric_boundary_from_homogeneous<C>(
     curve: &BsplineCurve<Vector4>,
     front: Point3,
@@ -486,7 +482,7 @@ where
     // equality below still supplies the proof.
     let angle = match (front_singular, back_singular) {
         (false, false) => {
-            let v1 = nearest_periodic_angle(raw_v1, raw_v0);
+            let v1 = lift_periodic_parameter(raw_v1, raw_v0, TAU);
             if (v1 - raw_v0).abs() > KERNEL_EPSILON {
                 return None;
             }

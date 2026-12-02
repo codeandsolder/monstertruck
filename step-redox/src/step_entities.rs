@@ -171,18 +171,107 @@ pub const fn integer_value(parameter: &Parameter) -> Option<i64> {
     }
 }
 
-pub fn integer_list(parameter: &Parameter) -> Option<Vec<i64>> {
+/// Parse a STEP list of strictly positive integers without truncation.
+pub(crate) fn positive_integer_list(parameter: &Parameter) -> Option<Vec<usize>> {
     let Parameter::List(items) = parameter else {
         return None;
     };
-    items.iter().map(integer_value).collect()
+    items
+        .iter()
+        .map(|item| {
+            usize::try_from(integer_value(item)?)
+                .ok()
+                .filter(|&value| value > 0)
+        })
+        .collect()
 }
 
-pub fn numeric_list(parameter: &Parameter) -> Option<Vec<f64>> {
-    let Parameter::List(items) = parameter else {
-        return None;
-    };
-    items.iter().map(number).collect()
+/// Validated clamped spline layout in the authored parameter domain.
+pub(crate) struct ClampedKnotLayout<'a> {
+    multiplicities: &'a [usize],
+    values: &'a [f64],
+    start: f64,
+    span: f64,
+    count: usize,
+}
+
+impl<'a> ClampedKnotLayout<'a> {
+    pub(crate) fn new(
+        degree: usize,
+        controls: usize,
+        multiplicities: &'a [usize],
+        values: &'a [f64],
+    ) -> Option<Self> {
+        let order = degree.checked_add(1)?;
+        let count = controls.checked_add(order)?;
+        if degree == 0
+            || controls < order
+            || multiplicities.len() != values.len()
+            || values.len() < 2
+            || multiplicities.first().copied()? != order
+            || multiplicities.last().copied()? != order
+            || multiplicities
+                .iter()
+                .any(|&value| value == 0 || value > order)
+            || multiplicities
+                .iter()
+                .try_fold(0usize, |sum, &value| sum.checked_add(value))?
+                != count
+            || values.iter().any(|value| !value.is_finite())
+            || values.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return None;
+        }
+        let start = *values.first()?;
+        let span = *values.last()? - start;
+        Some(Self {
+            multiplicities,
+            values,
+            start,
+            span,
+            count,
+        })
+    }
+
+    /// Whether the authored domain can be represented as a finite positive span.
+    pub(crate) const fn has_finite_span(&self) -> bool { self.span.is_finite() && self.span > 0.0 }
+
+    /// Whether adjacent spline spans share at least one control point.
+    pub(crate) fn has_continuous_spans(&self) -> bool {
+        let order = self.multiplicities[0];
+        self.multiplicities[1..self.multiplicities.len() - 1]
+            .iter()
+            .all(|&multiplicity| multiplicity < order)
+    }
+
+    /// Expand into the unit domain, rejecting a normalization that collapses
+    /// distinct authored knots into the same representable parameter.
+    pub(crate) fn normalized(self) -> Option<Vec<f64>> {
+        if !self.has_finite_span() {
+            return None;
+        }
+        let mut knots = Vec::new();
+        knots.try_reserve_exact(self.count).ok()?;
+        let mut previous = f64::NEG_INFINITY;
+        for (&value, &multiplicity) in self.values.iter().zip(self.multiplicities) {
+            let normalized = (value - self.start) / self.span;
+            if !normalized.is_finite() || normalized <= previous {
+                return None;
+            }
+            knots.extend(std::iter::repeat_n(normalized, multiplicity));
+            previous = normalized;
+        }
+        Some(knots)
+    }
+}
+
+pub(crate) fn normalized_expanded_knots(
+    degree: usize,
+    controls: usize,
+    multiplicities: &[usize],
+    values: &[f64],
+) -> Option<Vec<f64>> {
+    ClampedKnotLayout::new(degree, controls, multiplicities, values)?.normalized()
 }
 
 pub fn finite_numeric_list(parameter: &Parameter) -> Option<Vec<f64>> {
@@ -457,5 +546,44 @@ mod coordinate_lookup_tests {
         assert_eq!(cartesian_point(1, &entities, &index), None);
         assert_eq!(vertex_point(10, &entities, &index), None);
         assert_eq!(closure_from(20, &entities, &index), HashSet::from([10, 20]));
+    }
+}
+
+#[cfg(test)]
+mod spline_layout_tests {
+    use super::*;
+
+    #[test]
+    fn clamped_layout_validates_authored_knots_and_normalizes_without_merging_spans() {
+        assert_eq!(
+            normalized_expanded_knots(2, 4, &[3, 1, 3], &[10.0, 12.0, 18.0]),
+            Some(vec![0.0, 0.0, 0.0, 0.25, 1.0, 1.0, 1.0])
+        );
+        for (degree, controls, multiplicities, knots) in [
+            (0, 2, [1, 1, 1], [0.0, 0.5, 1.0]),
+            (2, 3, [3, 0, 3], [0.0, 0.5, 1.0]),
+            (2, 4, [3, 1, 3], [0.0, f64::NAN, 1.0]),
+            (2, 4, [3, 1, 3], [0.0, 0.0, 1.0]),
+            (2, 7, [3, 4, 3], [0.0, 0.5, 1.0]),
+            (2, 5, [3, 1, 3], [0.0, 0.5, 1.0]),
+            (2, 4, [3, 1, 3], [0.0, f64::MIN_POSITIVE, f64::MAX]),
+        ] {
+            assert!(normalized_expanded_knots(degree, controls, &multiplicities, &knots).is_none());
+        }
+        assert!(ClampedKnotLayout::new(usize::MAX, usize::MAX, &[1, 1], &[0.0, 1.0]).is_none());
+    }
+
+    #[test]
+    fn layout_separates_authored_validity_from_normalized_and_continuous_proofs() {
+        let multiplicities = [2, 2, 2];
+        let knots = [0.0, 1.0, 2.0];
+        let layout = ClampedKnotLayout::new(1, 4, &multiplicities, &knots);
+        assert!(layout.is_some_and(|layout| !layout.has_continuous_spans()));
+        let wide_knots = [-f64::MAX, f64::MAX];
+        let layout = ClampedKnotLayout::new(1, 2, &[2, 2], &wide_knots);
+        assert!(
+            layout.is_some_and(|layout| layout.has_continuous_spans() && !layout.has_finite_span())
+        );
+        assert!(normalized_expanded_knots(1, 2, &[2, 2], &wide_knots).is_none());
     }
 }

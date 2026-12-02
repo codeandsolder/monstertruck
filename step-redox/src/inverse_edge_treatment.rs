@@ -13,7 +13,8 @@ use crate::kernel_topology::{
     KernelPatchVertexRef, KernelRetainedEdge, KernelTopologyPatch,
 };
 use crate::math3::{
-    add, cross, distance, dot, mul, norm, normalize, point_to_unit_line_distance, sub,
+    add, cross, deterministic_perpendicular, distance, dot, mul, norm, normalize,
+    point_to_unit_line_distance, sub,
 };
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use anyhow::{Context, Result, bail, ensure};
@@ -272,7 +273,8 @@ impl CircleFrame {
             "invalid inverse circle radius"
         );
         let normal = normalize(*normal, DIR_TOL).context("invalid inverse circle normal")?;
-        let x = deterministic_perpendicular(normal).context("inverse circle has no radial axis")?;
+        let x = deterministic_perpendicular(normal, DIR_TOL)
+            .context("inverse circle has no radial axis")?;
         Ok(Self {
             center: *center_mm,
             normal,
@@ -1392,7 +1394,7 @@ fn plan_circle_patch(
         evidence.treatment_face_id
     );
     let normal = normalize(normal, DIR_TOL).context("inverse circle normal is degenerate")?;
-    let x_direction = deterministic_perpendicular(normal)
+    let x_direction = deterministic_perpendicular(normal, DIR_TOL)
         .context("inverse circle cannot construct a deterministic radial axis")?;
     let treatment_edges = unique_face_edges(face(solid, evidence.treatment_face_id)?)?;
     let carrier_interfaces = evidence
@@ -1595,17 +1597,6 @@ fn circular_loop_forward(
         }
     }
     bail!("circular carrier loop has no resolvable traversal direction")
-}
-
-fn deterministic_perpendicular(normal: [f64; 3]) -> Option<[f64; 3]> {
-    let seed = if normal[0].abs() <= normal[1].abs() && normal[0].abs() <= normal[2].abs() {
-        [1.0, 0.0, 0.0]
-    } else if normal[1].abs() <= normal[2].abs() {
-        [0.0, 1.0, 0.0]
-    } else {
-        [0.0, 0.0, 1.0]
-    };
-    normalize(cross(normal, seed), DIR_TOL)
 }
 
 fn face(solid: &ReducedSolid, face_id: u64) -> Result<&ReducedFace> {

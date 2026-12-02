@@ -148,3 +148,42 @@ pub fn exact_usize_to_f64(value: usize) -> Option<f64> {
     let low = u32::try_from(value & u64::from(u32::MAX)).ok()?;
     Some(f64::from(high).mul_add(TWO_POW_32, f64::from(low)))
 }
+
+/// Return the periodic representative of `value` nearest `reference`.
+///
+/// `period` must be positive and finite. Half-period ties follow `f64::round`
+/// (away from zero in the number of turns); callers that retain an existing
+/// representative at a tie should check that policy before calling. Non-finite
+/// inputs or an unrepresentable lift can produce a non-finite result.
+#[inline]
+#[must_use = "use the lifted parameter rather than the original branch"]
+pub fn lift_periodic_parameter(value: f64, reference: f64, period: f64) -> f64 {
+    ((reference - value) / period)
+        .round()
+        .mul_add(period, value)
+}
+
+#[cfg(test)]
+mod periodic_lift_tests {
+    use super::lift_periodic_parameter;
+
+    #[test]
+    fn periodic_lift_handles_many_turns_and_half_period_ties() {
+        assert_eq!(
+            lift_periodic_parameter(1.0, 1001.0, 10.0).to_bits(),
+            1001.0_f64.to_bits()
+        );
+        assert_eq!(
+            lift_periodic_parameter(1.0, -999.0, 10.0).to_bits(),
+            (-999.0_f64).to_bits()
+        );
+        assert_eq!(
+            lift_periodic_parameter(1.0, 6.0, 10.0).to_bits(),
+            11.0_f64.to_bits()
+        );
+        assert_eq!(
+            lift_periodic_parameter(1.0, -4.0, 10.0).to_bits(),
+            (-9.0_f64).to_bits()
+        );
+    }
+}
