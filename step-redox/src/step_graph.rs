@@ -145,6 +145,19 @@ impl ReferenceGraph {
         parent_names: &[&str],
         slot: usize,
     ) -> bool {
+        self.references_only_in_slots(id, entities, index, |name| {
+            parent_names.contains(&name).then_some(slot)
+        })
+    }
+
+    /// The permitted slot can depend on the consuming STEP record type.
+    pub(super) fn references_only_in_slots(
+        &self,
+        id: u64,
+        entities: &[EntityInstance],
+        index: &HashMap<u64, usize>,
+        slot_for_name: impl Fn(&str) -> Option<usize>,
+    ) -> bool {
         self.inbound.get(&id).is_some_and(|parents| {
             !parents.is_empty()
                 && parents.iter().all(|parent| {
@@ -160,9 +173,10 @@ impl ReferenceGraph {
                     let Parameter::List(params) = &record.parameter else {
                         return false;
                     };
-                    if !parent_names.contains(&record.name.as_str())
-                        || params.get(slot).and_then(entity_ref_value) != Some(id)
-                    {
+                    let Some(slot) = slot_for_name(&record.name) else {
+                        return false;
+                    };
+                    if params.get(slot).and_then(entity_ref_value) != Some(id) {
                         return false;
                     }
                     self.refs(*parent)

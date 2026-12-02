@@ -63,23 +63,15 @@ fn group_curves(entities: &[EntityInstance]) -> Vec<Vec<CurveInfo>> {
         let Some((key_hash, info)) = parse_curve(entity, entities, &index) else {
             continue;
         };
-        let matching_group = groups_by_hash.get(&key_hash).and_then(|candidates| {
-            candidates.find(|group_index| {
-                curve_keys_equal(&info, &groups[group_index][0], entities, &index)
-            })
-        });
-        if let Some(group_index) = matching_group {
+        let new_group_index = groups.len();
+        if let Some(group_index) = IndexBucket::find_or_insert(
+            &mut groups_by_hash,
+            key_hash,
+            new_group_index,
+            |candidate| curve_keys_equal(&info, &groups[candidate][0], entities, &index),
+        ) {
             groups[group_index].push(info);
         } else {
-            let group_index = groups.len();
-            match groups_by_hash.entry(key_hash) {
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(IndexBucket::one(group_index));
-                }
-                std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    entry.get_mut().push(group_index);
-                }
-            }
             groups.push(vec![info]);
         }
     }
