@@ -39,6 +39,7 @@
 
 #![cfg(feature = "cadmpeg")]
 
+use monstertruck_core::tolerance::KERNEL_EPSILON;
 use monstertruck_io::cadmpeg::{ImportedBody, ImportedSheet};
 use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::Table;
@@ -145,7 +146,7 @@ fn mesh_into(
     match catching(|| triangulate(diagonal * RELATIVE_TOLERANCE)) {
         Err(_) => total.panicked += 1,
         Ok(mut mesh) => {
-            mesh.put_together_same_attrs(TOLERANCE * 50.0)
+            mesh.put_together_same_attrs(KERNEL_EPSILON * 50.0)
                 .remove_degenerate_faces();
             match mesh.shell_condition() {
                 ShellCondition::Closed => total.closed += 1,
