@@ -7,6 +7,16 @@ const { runBrowserTest } = await import(pathToFileURL(resolve(yarugc, ".github/s
 
 await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, script: `
     const check = (condition, message) => { if (!condition) throw Error(message); };
+    const settingsKey = "monstertruck.viewport.settings.v1";
+    function seedGraphics(reconstruction,scale_percent){
+      localStorage.setItem(settingsKey,JSON.stringify({graphics:{reconstruction,scale_percent,samples:1,vsync:true},bindings:[]}));
+    }
+    function checkRestoredGraphics(win,reconstruction,scale){
+      const restored=JSON.parse(win.localStorage.getItem(settingsKey));
+      check(restored.graphics.reconstruction===reconstruction&&restored.graphics.scale_percent===scale,"Restored graphics settings differ from requested mode: "+JSON.stringify(restored.graphics));
+      check(restored.bindings.some(binding=>binding.id==="wire"&&binding.shortcut),"Startup did not persist the reconciled default action registry");
+    }
+    seedGraphics("TemporalUpscale",59);
     const iframe = document.createElement("iframe");
     iframe.style.cssText = "width:1440px;height:950px;border:0";
     const loaded = new Promise(resolve => iframe.addEventListener("load", resolve, {once:true}));
@@ -51,6 +61,7 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
       send("KeyW");
       check(wire.getAttribute("aria-pressed")===before,"Viewport keybinding did not restore wireframe");
     }
+    checkRestoredGraphics(w,"TemporalUpscale",59);
     await checkViewportSettings(d,w,$);
     $("deviation").click();
     await until(() => !$("sample").disabled, "Example manifest");
@@ -217,6 +228,7 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
         }
         check($("viewportError").hidden,$("viewportError").textContent);
     }
+    seedGraphics("Supersample",125);
     const lodFrame=document.createElement("iframe");
     lodFrame.style.cssText="width:1440px;height:950px;border:0";
     const lodLoaded=new Promise(resolve=>lodFrame.addEventListener("load",resolve,{once:true}));
@@ -233,6 +245,7 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     L("welcomeSample").click();
     await lodUntil(()=>L("activity").textContent.startsWith("Comparison finished"),"LOD demo comparison");
     check(L("viewportError").hidden,L("viewportError").textContent);
+    checkRestoredGraphics(lw,"Supersample",125);
     await checkViewportSettings(ld,lw,L);
     check(L("meshCount").textContent==="2"&&L("instanceCount").textContent==="3","LOD sharing lost");
     check(L("status0").dataset.state==="complete"&&L("status1").dataset.state==="complete"&&L("status2").dataset.state==="complete","LOD panel failed");
