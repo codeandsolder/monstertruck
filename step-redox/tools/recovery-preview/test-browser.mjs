@@ -224,10 +224,46 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     await lodUntil(()=>!L("run").disabled,"LOD first ordinal");
     check(triangleCount(1)!==triangleCount(0),"First tier did not reduce geometry");
     check(L("currentTiers").querySelector(".tier-row.selected")?.textContent.startsWith("LOD 1"),"LOD tier highlight stale");
+    // Customize one definition without rebaking its repeated occurrences or the reference.
+    const beforeConfig=[triangleCount(0),triangleCount(1),triangleCount(2)];
+    L("generation").open=true;
+    const editorRoot=L("policyEditor");
+    const customize=[...editorRoot.querySelectorAll("button")].find(b=>b.textContent==="Customize mesh #0");
+    check(customize,"No mesh-specific configuration control");
+    customize.click();
+    check(editorRoot.textContent.includes("2 instances"),"Mesh policy does not reflect shared instances");
+    const planar=[...editorRoot.querySelectorAll("label")].find(l=>l.textContent==="Exact planar prepass").querySelector("input");
+    if(planar.checked)planar.click();
+    const firstTarget=editorRoot.querySelector(".policy-tier");
+    const triangleUnits=firstTarget.querySelector('select[aria-label="Tier triangle target units"]');
+    triangleUnits.value="triangles";triangleUnits.dispatchEvent(new lw.Event("change"));
+    const cap=[...editorRoot.querySelector(".policy-tier").querySelectorAll("label")].find(l=>l.textContent==="Triangles per mesh").querySelector("input");
+    cap.value="200";cap.dispatchEvent(new lw.Event("input"));
+    L("run").click();await lodUntil(()=>!L("run").disabled,"Apply exact triangle cap");
+    check(L("filemeta").textContent.includes("1 rebaked"),"Exact cap edit was not selective");
+    check(triangleCount(2)===beforeConfig[2],"Exact cap changed the external baseline");
+    while(editorRoot.querySelector(".policy-tier")){
+      const remove=[...editorRoot.querySelector(".policy-tier").querySelectorAll("button")].find(b=>b.textContent==="Remove");
+      remove.click();
+    }
+    check(!L("run").disabled,"Edited model cannot be applied");
+    L("run").click();
+    await lodUntil(()=>!L("run").disabled,"Apply per-mesh LOD policy");
+    check(triangleCount(0)===beforeConfig[0]&&triangleCount(2)===beforeConfig[2],"Editing current policy changed immutable source or external baseline");
+    check(Number(triangleCount(1).replaceAll(",",""))>Number(beforeConfig[1].replaceAll(",","")),"Disabling simplification did not restore selected mesh");
+    check(L("filemeta").textContent.includes("1 rebaked"),"Policy edit rebaked unchanged meshes");
+    check(L("selection").textContent.includes("Custom mesh override"),"Applied mesh override not shown");
+    const restore=[...editorRoot.querySelectorAll("button")].find(b=>b.textContent==="Restore model defaults");
+    restore.click();L("run").click();await lodUntil(()=>!L("run").disabled,"Restore model defaults");
+    check(triangleCount(1)===beforeConfig[1]&&triangleCount(2)===beforeConfig[2],"Restoring defaults changed original policy");
+    check(Number(L("budgetSlider").max)>0,"Error threshold slider was not derived from model");
+    L("generation").open=false;
     let lodExport;const lodURL=lw.URL.createObjectURL,lodClick=lw.HTMLAnchorElement.prototype.click;
     lw.URL.createObjectURL=blob=>{lodExport=blob;return lodURL.call(lw.URL,blob);};lw.HTMLAnchorElement.prototype.click=function(){};
     L("exportReport").click();lw.URL.createObjectURL=lodURL;lw.HTMLAnchorElement.prototype.click=lodClick;
-    check(JSON.parse(await lodExport.text()).settings.ordinal===1,"LOD report lost executed tier");
+    const configuredReport=JSON.parse(await lodExport.text());
+    check(configuredReport.settings.ordinal===1,"LOD report lost executed tier");
+    check(configuredReport.summary.config.default.targets.length===3&&Object.keys(configuredReport.summary.config.overrides).length===0,"LOD report lost applied generation policy");
     for(const [width,height] of [[390,844],[320,568]]){
       lodFrame.style.width=width+"px";lodFrame.style.height=height+"px";await sleep(250);
       check(ld.documentElement.scrollWidth<=ld.documentElement.clientWidth+1,"LOD mobile overflow at "+width);
@@ -305,4 +341,4 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     host.remove();css.remove();
 
 `});
-console.log("Recovery Lab: Chromium/WebGPU worker, box and nested constructive comparison, certified native selection, deviation, assembly placements, export, responsive controls, LOD comparison, cross-tab file drops and 100000-row virtualization passed");
+console.log("Recovery Lab: Chromium/WebGPU worker, box and nested constructive comparison, certified native selection, deviation, assembly placements, export, responsive controls, LOD comparison, model-specific policy edits, cross-tab file drops and 100000-row virtualization passed");

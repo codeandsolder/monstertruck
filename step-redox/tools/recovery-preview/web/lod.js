@@ -1,3 +1,4 @@
+import {PolicyEditor} from "./lod-policy.js";
 import {installFileDrop} from "./file-drop.js";
 import {inspectionView} from "./viewport.js";
 import {VirtualRows} from "./virtual-list.js";
@@ -7,7 +8,7 @@ const fmt=new Intl.NumberFormat(undefined,{maximumFractionDigits:2});
 const n=v=>v==null?"—":fmt.format(v);
 const precise=v=>v==null?"—":Number(v).toPrecision(4);
 const el=(tag,cls,value)=>{const item=document.createElement(tag);if(cls)item.className=cls;if(value!=null)item.textContent=value;return item;};
-let worker=null,request=0,file=null,summary=null,busy=false,selected=0,stages=[null,null,null],settings=null,rerun=false,completed=false,renderErrors=[null,null,null];
+let worker=null,request=0,file=null,summary=null,busy=false,selected=0,stages=[null,null,null],settings=null,rerun=false,completed=false,renderErrors=[null,null,null],thresholds=[0];
 const activity=value=>{$("activity").textContent=value;};
 const gpuError=error=>{$("viewportError").hidden=false;$("viewportError").textContent="WebGPU: "+String(error);};
 const view=inspectionView({
@@ -20,14 +21,32 @@ const view=inspectionView({
   onPick:(_panel,id)=>selectInstance(id),onError:gpuError,onRestored:()=>{$("viewportError").hidden=true;},
   onReady:renderer=>{activity(renderer?"WebGPU ready · Open an asset":"Geometry statistics available; GPU initialization failed");}
 });
+const editor=new PolicyEditor($("policyEditor"),$("policyStatus"),()=>{
+  $("exportReport").disabled=true;
+  $("run").textContent="Apply LOD settings";
+});
+function refreshThresholds(){
+  if(!summary)return;
+  const scale=2**Number($("extent").value)/summary.frame.span_m;
+  const values=new Set([0]);
+  for(const instance of summary.instances)for(const level of [...instance.current,...instance.external])values.add(Math.fround(level.error_m)*(instance.scale*scale));
+  thresholds=[...values].filter(Number.isFinite).sort((a,b)=>a-b);
+  const slider=$("budgetSlider");slider.max=String(thresholds.length-1);
+  const budget=Number($("budget").value);
+  let index=0;while(index+1<thresholds.length&&thresholds[index+1]<=budget)index++;
+  slider.value=String(index);
+  $("budgetLabel").textContent=thresholds.length+" cuts · "+precise(thresholds.at(-1))+" px max";
+  $("modelScale").textContent="Model extent "+precise(summary.frame.span_m)+" m · "+precise(scale)+" px/m";
+}
 function state(panel,value,label){const node=$("status"+panel);node.dataset.state=value;node.textContent=label??value;}
 function controls(){
   $("run").disabled=busy||!file;$("cancel").disabled=!busy;
   $("exportReport").disabled=busy||!completed||!summary||!stages.every(Boolean);
-  for(const id of ["planar","mode","extent","budget","tier","measure"])$(id).disabled=busy;
+  for(const id of ["mode","extent","budget","tier","measure","budgetSlider"])$(id).disabled=busy||!summary;
+  editor.setBusy(busy);
 }
 function reset(){
-  summary=null;stages=[null,null,null];selected=0;settings=null;completed=false;renderErrors=[null,null,null];view.renderer?.clear();
+  summary=null;stages=[null,null,null];selected=0;settings=null;editor.reset();$("search").value="";$("modelScale").textContent="";$("budgetLabel").textContent="—";completed=false;renderErrors=[null,null,null];view.renderer?.clear();
   for(let i=0;i<3;i++){state(i,"idle","Idle");renderStats(i);}
   filterInstances();renderSelection();view.invalidate();
 }
@@ -40,47 +59,49 @@ function newWorker(){
 function readSettings(){
   const budget=Number($("budget").value),extent=2**Number($("extent").value);
   if(!Number.isFinite(budget)||budget<0||!Number.isFinite(extent)||extent<=0){activity("Enter finite nonnegative error and positive extent.");return null;}
-  return {planar:$("planar").checked,extent,budget,samples:$("measure").checked?2048:0,ordinal:$("mode").value==="tier"?Number($("tier").value):null};
+  return {extent,budget,samples:$("measure").checked?2048:0,ordinal:$("mode").value==="tier"?Number($("tier").value):null};
 }
 function labels(){
   $("extentLabel").textContent=n(2**Number($("extent").value))+" px";
   $("tierLabel").textContent=$("tier").value;
   $("tierSetting").hidden=$("mode").value!=="tier";
-  $("budgetSetting").hidden=$("mode").value==="tier";
+  $("budgetSetting").hidden=$("mode").value==="tier";$("budgetSliderSetting").hidden=$("mode").value==="tier";refreshThresholds();
 }
-async function openFile(input,planar=null){
+async function openFile(input,planar=null,config=null){
   const token=++request;
-  newWorker();file=input;reset();busy=true;controls();
+  if(file!==input){$("mode").value="budget";$("extent").value="9";$("budget").value="1";$("tier").value="0";$("generation").open=false;}
+  newWorker();file=input;reset();busy=true;labels();controls();
   $("filename").textContent=input.name;$("filemeta").textContent=n(input.size/1024)+" KiB · Local asset";
   $("welcome").hidden=true;$("viewportError").hidden=true;activity("Reading immutable mesh definitions…");
   try{
     await view.ready;
     const bytes=await input.arrayBuffer();if(token!==request)return;
     // The exported KSP policy is vessel; static public demo opts in explicitly.
-    if(planar!=null)$("planar").checked=planar;
     settings=readSettings();if(!settings)throw Error("Invalid settings");
-    worker.postMessage({type:"open",request:token,bytes,...settings,panels:[0,1,2]},[bytes]);
+    worker.postMessage({type:"open",request:token,bytes,...settings,planar,config,panels:[0,1,2]},[bytes]);
   }catch(error){if(token===request){activity(String(error));busy=false;controls();}}
 }
 function update(){
   if(!file)return;
   if(busy){rerun=true;return;}
-  if(!summary){void openFile(file,$("planar").checked);return;}
+  if(!summary){void openFile(file,null,editor.config);return;}
+  const invalid=editor.validate();if(invalid){activity(invalid);return;}
   const next=readSettings();if(!next)return;
-  const bake=next.planar!==summary.planar;
+  const config=structuredClone(editor.config),bake=JSON.stringify(config)!==JSON.stringify(summary.config);
   settings=next;busy=true;completed=false;controls();
-  worker.postMessage({type:bake?"bake":"cut",request:++request,...settings,panels:stages[0]?[1,2]:[0,1,2]});
+  worker.postMessage({type:bake?"bake":"cut",request:++request,...settings,config,panels:stages[0]?[1,2]:[0,1,2]});
 }
 function onWorker(data){
   switch(data.type){
+    case "defaults":editor.reset(data.defaults,data.defaults);break;
     case "baking":activity("Baking reusable LOD catalogues…");break;
     case "summary":{
-      summary=data.summary;
-      $("filemeta").textContent=n(summary.unique_meshes)+" unique meshes · "+n(summary.instances.length)+" instances · "+n(summary.bake_ms)+" ms bake";
+      summary=data.summary;editor.load(summary);editor.select(summary.instances.find(i=>i.id===selected)?.mesh??null);
+      $("filemeta").textContent=n(summary.unique_meshes)+" unique meshes · "+n(summary.instances.length)+" instances · "+n(summary.bake_ms)+" ms bake · "+summary.rebaked_meshes+" rebaked";
       $("meshCount").textContent=n(summary.unique_meshes);$("instanceCount").textContent=n(summary.instances.length);
       $("baseline").textContent=summary.external_backend;
-      $("currentMode").textContent=summary.planar?"Exact planar + numeric tiers":"Numeric index-only tiers";
-      $("policyNote").textContent=summary.policy==="vessel"?"KSP vessel policy preserves alpha-tested and tiny meshes. Exact planar prepass is experimental for vessels.":"Static geometry policy. Exact planar prepass certifies geometry and interpolated attributes before numeric simplification.";
+      $("currentMode").textContent=Object.keys(summary.config.overrides).length?"Custom per-mesh LOD policies":summary.config.default.planar?"Exact planar + numeric tiers":"Numeric index-only tiers";
+      $("policyNote").textContent=summary.policy==="vessel"?"Vessel defaults preserve alpha-tested and tiny meshes. Exact planar prepass is experimental for vessels.":"Static geometry defaults enable certified exact planar reduction. Edit generation settings to compare alternatives.";
       let max=0;for(const i of summary.instances)max=Math.max(max,i.current.length,i.external.length);
       $("tier").max=String(max);labels();filterInstances();renderSelection();break;
     }
@@ -91,7 +112,7 @@ function onWorker(data){
       catch(error){renderErrors[data.panel]=String(error);state(data.panel,"error","GPU error");gpuError(error);}
       renderStats(data.panel);applySelection();view.invalidate();break;
     case "done":
-      busy=false;completed=true;controls();activity("Comparison finished · Select a part to inspect every tier");
+      busy=false;completed=true;controls();$("run").textContent="Apply & compare";activity("Comparison finished · Select a part to inspect every tier");
       if(rerun){rerun=false;update();}break;
     case "error":
       busy=false;controls();activity("Error: "+data.error);break;
@@ -116,7 +137,7 @@ function filterInstances(){
   const query=$("search").value.trim().toLowerCase();
   rows.setRows((summary?.instances??[]).filter(i=>[i.id,i.part+1,i.mesh,i.material].join(" ").toLowerCase().includes(query)),true);
 }
-function selectInstance(id){selected=id;applySelection();}
+function selectInstance(id){selected=id;editor.select(summary?.instances.find(i=>i.id===id)?.mesh??null);applySelection();}
 function applySelection(){
   for(let i=0;i<3;i++)view.renderer?.select(i,new Uint32Array(selected?[selected]:[]));
   for(const row of $("instances").querySelectorAll("[data-instance]"))row.classList.toggle("selected",Number(row.dataset.instance)===selected);
@@ -127,7 +148,8 @@ function renderSelection(){
   root.replaceChildren();$("currentTiers").replaceChildren();$("externalTiers").replaceChildren();
   $("selectionCount").textContent=instance?"Instance #"+selected:"No instance selected";
   if(!instance){root.textContent="Select geometry or a mesh instance to inspect its complete LOD sequence.";return;}
-  const fields={Part:instance.part+1,"Mesh definition":instance.mesh,"Submesh":instance.submesh,"Material":instance.material,"Source triangles":n(instance.source_triangles),"Instance scale bound":precise(instance.scale)};
+  const meshInfo=summary.mesh_catalogue[instance.mesh];
+  const fields={Part:instance.part+1,"Mesh definition":instance.mesh,"Submesh":instance.submesh,"Material":instance.material,"Source triangles":n(instance.source_triangles),"Mesh extent":precise(meshInfo.extent_m)+" m","Referenced vertices":n(meshInfo.referenced_vertices),"Shared instances":meshInfo.instances,"Instance scale bound":precise(instance.scale),"Policy":Object.hasOwn(summary.config.overrides,instance.mesh)?"Custom mesh override":"Global defaults"};
   const dl=el("dl");for(const [key,value] of Object.entries(fields))dl.append(el("dt",null,key),el("dd",null,value));root.append(dl);
   for(const [panel,key,id] of [[1,"current","currentTiers"],[2,"external","externalTiers"]]){
     const target=$(id),chosen=stages[panel]?.selected.find(i=>i.id===selected)?.tier;
@@ -142,14 +164,16 @@ function renderSelection(){
 $("search").oninput=filterInstances;
 $("clear").onclick=()=>selectInstance(0);
 for(const id of ["extent","tier"])$(id).oninput=labels;
-for(const id of ["extent","tier","budget","mode","measure","planar"])$(id).onchange=()=>{labels();update();};
+for(const id of ["extent","tier","budget","mode","measure"])$(id).onchange=()=>{labels();update();};
+$("budgetSlider").oninput=()=>{$("budget").value=String(thresholds[Number($("budgetSlider").value)]??0);};
+$("budgetSlider").onchange=update;
 $("run").onclick=update;
 $("cancel").onclick=()=>{++request;worker?.terminate();worker=null;busy=false;summary=null;rerun=false;controls();activity("Cancelled · Update comparison to reopen the asset");};
 for(const id of ["open","welcomeOpen"])$(id).onclick=()=>$("file").click();
 
 function sample(){void openFile(new File([JSON.stringify(demoAsset())],"Procedural tank and panels.lod.json",{type:"application/json"}),true);}
 for(const id of ["sample","welcomeSample"]){$(id).disabled=false;$(id).onclick=sample;}
-installFileDrop({mode:"lod",input:$("file"),open:input=>openFile(input,false),onError:activity});
+installFileDrop({mode:"lod",input:$("file"),open:input=>openFile(input),onError:activity});
 $("exportReport").onclick=()=>{
   if(busy||!completed||!summary||!stages.every(Boolean))return;
   const report={schema:"monstertruck-lod-report-v1",summary,settings,stages:stages.map((info,panel)=>({info,render_error:renderErrors[panel]}))};
