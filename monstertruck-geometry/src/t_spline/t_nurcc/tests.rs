@@ -1,14 +1,7 @@
-//! Unit tests for the parent module.
-//!
-//! Split out of the module file so the source stays readable; the module
-//! path is unchanged.
-
 use super::*;
-use crate::prelude::assert_near;
-use crate::{
-    prelude::Point3,
-    t_spline::{TnurccAcwFaceIter, TnurccAcwPointIter, TnurccVertexEnd},
-};
+use crate::prelude::{Point3, assert_near};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// Creates a T-NURCC cube with sides of lenth `1`, lower front left point at `(0, 0, 0)`,
 /// and all verticies in the first octant.
@@ -77,178 +70,84 @@ fn make_cube() -> Result<Tnurcc<Point3>> {
     Tnurcc::new(points, faces)
 }
 
-fn verify_tnurcc_control_points(t: &Tnurcc<Point3>) {
-    for (i, p) in t.control_points.iter().enumerate() {
-        // Incoming edge of the point
-        let point_edge =
-            Arc::clone(p.read().incoming_edge.as_ref().unwrap_or_else(|| {
-                panic!("Point {} should have an incoming edge", p.read().index,)
-            }));
-
-        // Point-based iter will rotate around the current control point
-        // Incedentally verifies that the control point is referenced by the edge
-        let iter = TnurccAcwPointIter::from_edge(
-            Arc::clone(&point_edge),
-            point_edge.read().point_end(p).unwrap_or_else(|| {
-                panic!(
-                    "Point {} should be a side of its incoming edge",
-                    p.read().index
-                )
-            }),
-        );
-        let next = iter.last().unwrap_or_else(|| {
-            panic!(
-                "Point {} edge-rotation iterator should wrap around and end.",
-                p.read().index,
-            )
-        });
-
-        // Assert the next acw edge (from the last one returned by the iter)
-        // is the same edge as the one it started at
-        let next_point_end = next.read().point_end(p).unwrap_or_else(|| {
-            panic!(
-                "Edges reached through point {} iter should be connected to that point",
-                p.read().index,
-            )
-        });
-        let final_edge = (next.read().acw_edge_from_end(next_point_end))
-            .expect("closed point fan must have a next edge");
-        assert!(
-            std::ptr::eq(final_edge.as_ref(), point_edge.as_ref()),
-            "Iter does not rotate around point {} correctly. Reached {}, expected {}",
-            p.read().index,
-            final_edge.read().index,
-            point_edge.read().index,
-        );
-
-        // Calculate the anti-clockwise valence of the point and verify it matches the
-        // recorded valence of the point.
-        let iter = TnurccAcwPointIter::from_edge(
-            Arc::clone(&point_edge),
-            point_edge.read().point_end(p).unwrap_or_else(|| {
-                panic!(
-                    "Point {} should be a side of its incoming edge",
-                    p.read().index
-                )
-            }),
-        );
-        let acw_calc_valence = iter.count();
-        assert!(
-            acw_calc_valence == p.read().valence,
-            "Point {} anti-clockwise valence {} does not match recorded valence {}",
-            p.read().index,
-            acw_calc_valence,
-            p.read().valence,
-        );
-
-        // Check that the index field matches the index of the point
-        assert!(
-            p.read().index == i,
-            "Point {} index field must match index in mesh points array",
-            p.read().index,
-        );
-    }
-}
-
-fn verify_tnurcc_edges(t: &Tnurcc<Point3>) {
-    for (i, e) in t.edges.iter().enumerate() {
-        // Check index field
-        assert!(
-            i == e.read().index,
-            "Tnurcc edge index field must be equal to edge index in edge array"
-        );
-
-        let common_faces = [
-            TnurccFaceSide::Left,
-            TnurccFaceSide::Left,
-            TnurccFaceSide::Right,
-            TnurccFaceSide::Right,
-        ];
-
-        let common_points = [
-            [TnurccVertexEnd::Dest, TnurccVertexEnd::Origin],
-            [TnurccVertexEnd::Origin, TnurccVertexEnd::Dest],
-            [TnurccVertexEnd::Dest, TnurccVertexEnd::Origin],
-            [TnurccVertexEnd::Origin, TnurccVertexEnd::Dest],
-        ];
-
-        // Check connected edges
-        for (dir_index, &dir) in [
-            TnurccConnection::LeftAcw,
-            TnurccConnection::LeftCw,
-            TnurccConnection::RightAcw,
-            TnurccConnection::RightCw,
-        ]
-        .iter()
-        .enumerate()
-        {
-            // Get edge in the direction under investigation
-            let con = (e.read().connection(dir))
-                .expect("closed T-NURCC edge must have all four connections");
-
-            // Check the face between the two is the same and correct
-            let common_face = (e.read().common_face(&con))
-                .expect("Connected edges must have a common face between them");
-            assert!(std::ptr::eq(
-                common_face.as_ref(),
-                (e.read().face_from_side(common_faces[dir_index]))
-                    .expect("Tnurcc must be closed on all edges")
-                    .as_ref()
-            ));
-
-            // Check that the point between them is the same and correct
-            let common_point = (e.read().common_point(&con))
-                .expect("Connected edges must have a common point between them");
-
-            // In order to check to make sure that the common points is the correct one,
-            // both the connection and orientation of the connected edge relative to the
-            // common face needs to be computed in order to know what the relative
-            // orientation of the two edges is to each other.
-            let other_common_point = con.read().point_at_end(
-                common_points[dir as usize][(con.read().face_side(&common_face))
-                    .expect("Common face must be a side on con")
-                    as usize],
+/// Verify full incidence, closure, opposite orientation, and radial
+/// reciprocity independently of the topology builder's fan validation.
+fn verify_topology<P>(mesh: &Tnurcc<P>) {
+    let topology = &mesh.topology;
+    assert_eq!(mesh.points.len(), topology.vertices.len());
+    let mut uses = vec![0_usize; topology.edges.len()];
+    for face in 0..topology.face_count() {
+        let boundary = topology.face(face);
+        assert!(boundary.len() >= 4);
+        let mut vertices = HashSet::new();
+        for (position, &usage) in boundary.iter().enumerate() {
+            let [from, to] = topology.endpoints(usage);
+            assert!(vertices.insert(from));
+            assert_eq!(
+                to,
+                topology.endpoints(boundary[(position + 1) % boundary.len()])[0]
             );
-
+            assert_eq!(topology.edges[usage.index].faces[usage.start_slot()], face);
+            let opposite = topology.adjacent_face(usage);
+            assert_ne!(opposite, face);
             assert!(
-                std::ptr::eq(common_point.as_ref(), other_common_point.as_ref()),
-                "Connected edges {} and {} do not share the correct point.",
-                e.read().index,
-                con.read().index
+                topology
+                    .face(opposite)
+                    .iter()
+                    .any(|other| other.index == usage.index && other.reversed != usage.reversed)
             );
+            uses[usage.index] += 1;
+        }
+    }
+    assert!(uses.iter().all(|&count| count == 2));
+    for (vertex, incidence) in topology.vertices.iter().enumerate() {
+        let actual = topology.vertex_edges(vertex).collect::<HashSet<_>>();
+        let expected = topology
+            .edges
+            .iter()
+            .enumerate()
+            .filter_map(|(index, edge)| edge.segment.endpoints.contains(&vertex).then_some(index))
+            .collect::<HashSet<_>>();
+        assert_eq!(actual, expected);
+        assert_eq!(actual.len(), incidence.valence);
+        for edge in actual {
+            let next = topology.radial_neighbor(edge, vertex, false);
+            assert_eq!(topology.radial_neighbor(next, vertex, true), edge);
         }
     }
 }
 
-fn verify_tnurcc_faces(t: &Tnurcc<Point3>) {
-    for face in &t.faces {
-        // Get reference edge for face
-        let face_edge =
-            (face.read().edge.clone()).expect("All faces should have a reference edge in T-NURCC");
-
-        // Assert the next acw edge (from the last one returned by the iter)
-        // is the same edge as the one it started at
-        let last_edge = ((TnurccAcwFaceIter::try_from_edge(
-            Arc::clone(&face_edge),
-            face_edge.read().face_side(face).unwrap(),
-        ))
-        .expect("Prevously tested assertion")
-        .last())
-        .expect("Iter of size greater than 0 should have a last element");
-
-        // Assert that the face is closed (The next edge around the face after exhausting the iterator
-        // should be the original reference edge)
-        let next_face_side = (last_edge.read().face_side(face))
-            .expect("Edges reached through a face iter should be connected to that face");
-        let final_edge = (last_edge.read().acw_edge_from_side(next_face_side))
-            .expect("closed face boundary must have a next edge");
-        assert!(
-            std::ptr::eq(final_edge.as_ref(), face_edge.as_ref()),
-            "Iter does not rotate around face correctly. Reached {}, expected {}",
-            final_edge.read().index,
-            face_edge.read().index,
-        );
+/// Independent edge-spacing oracle, Sederberg Figure 10. The vertex order
+/// of the output is original vertices, original-edge points, face points.
+fn reference_refined_intervals(topology: &topology::Topology) -> HashMap<[usize; 2], f64> {
+    let vertex_count = topology.vertices.len();
+    let mut expected = HashMap::new();
+    for (index, edge) in topology.edges.iter().enumerate() {
+        for endpoint in edge.segment.endpoints {
+            expected.insert(
+                [endpoint, vertex_count + index],
+                edge.segment.interval / 2.0,
+            );
+        }
     }
+    for face in 0..topology.face_count() {
+        let boundary = topology.face(face);
+        for (index, usage) in boundary.iter().enumerate() {
+            let previous = boundary[(index + boundary.len() - 1) % boundary.len()];
+            let next = boundary[(index + 1) % boundary.len()];
+            let interval = (topology.edges[previous.index].segment.interval
+                + topology.edges[next.index].segment.interval)
+                / 4.0;
+            expected.insert(
+                [
+                    vertex_count + usage.index,
+                    vertex_count + topology.edges.len() + face,
+                ],
+                interval,
+            );
+        }
+    }
+    expected
 }
 
 #[test]
@@ -276,20 +175,32 @@ fn indexed_constructor_preserves_nonuniform_segment_weights() -> Result<()> {
     points.push(Point3::new(0.25, 0.0, 0.0));
     faces[0][0].1 = vec![(inserted, 0.5), (3, 1.5)];
     faces[5][3].1 = vec![(inserted, 1.5), (0, 0.5)];
-    let mesh = Tnurcc::new(points, faces)?;
-    assert_eq!(mesh.edges.len(), 13);
-    assert_eq!(mesh.control_points[inserted].read().valence, 2);
-    for edge in &mesh.edges {
-        let edge = edge.read();
-        let delta = edge.dest.read().point - edge.origin.read().point;
+    let mut mesh = Tnurcc::new(points, faces)?;
+    assert_eq!(mesh.topology.edges.len(), 13);
+    assert_eq!(mesh.topology.vertices[inserted].valence, 2);
+    for edge in &mesh.topology.edges {
+        let [origin, dest] = edge.segment.endpoints.map(|vertex| mesh.points[vertex]);
+        let delta = dest - origin;
         let expected = delta
             .x
             .abs()
             .mul_add(2.0, delta.y.abs().mul_add(3.0, 5.0 * delta.z.abs()));
-        assert_near!(edge.knot_interval, expected);
+        assert_near!(edge.segment.interval, expected);
     }
-    verify_tnurcc_control_points(&mesh);
-    verify_tnurcc_faces(&mesh);
+    verify_topology(&mesh);
+    let expected = reference_refined_intervals(&mesh.topology);
+    mesh.global_subdivide()?;
+    assert_eq!(mesh.points.len(), 28);
+    assert_eq!(mesh.topology.edges.len(), 52);
+    assert_eq!(mesh.topology.face_count(), 26);
+    verify_topology(&mesh);
+    for edge in &mesh.topology.edges {
+        let mut key = edge.segment.endpoints;
+        key.sort_unstable();
+        assert_near!(edge.segment.interval, expected[&key]);
+    }
+    mesh.global_subdivide()?;
+    verify_topology(&mesh);
     Ok(())
 }
 
@@ -390,312 +301,224 @@ fn failed_topology_preflight_does_not_leak_control_points() {
     assert_eq!(dropped.load(Ordering::Relaxed), count);
 }
 
-#[test]
-fn t_nurcc_test_make_cube_euclidiean_geometry() {
-    // Sanity check that the cube is (probably) actually a cube
-
-    let surface = make_cube();
-    assert!(
-        surface.is_ok(),
-        "Surface was unsuccessfuly created with error: {}.",
-        (surface.err()).unwrap()
-    );
-    let surface = (make_cube()).unwrap();
-
-    assert_eq!(surface.faces.len(), 6, "Cube does not contain 6 faces.");
-    assert_eq!(
-        surface.control_points.len(),
-        8,
-        "Cube does not contain 8 verticies."
-    );
-    assert_eq!(surface.edges.len(), 12, "Cube does not contain 12 edges.");
+fn mean(points: impl Iterator<Item = Point3>, count: usize) -> Point3 {
+    points.fold(Point3::new(0.0, 0.0, 0.0), |sum, point| {
+        sum + point.to_vec()
+    }) / crate::usize_to_f64(count)
 }
 
-#[test]
-fn t_nurcc_test_cube_control_point_properties() {
-    let t = (make_cube()).expect("Cube should be successfuly created");
-
-    verify_tnurcc_control_points(&t);
-
-    for p in &t.control_points {
-        // Check valencies
-        assert_eq!(
-            p.read().valence,
-            3,
-            "Point {} does not have a valence of 3.",
-            p.read().index,
+/// Ordinary Catmull-Clark equations, with face/edge incidence derived
+/// separately from the nonuniform stencil implementation.
+fn uniform_reference(mesh: &Tnurcc<Point3>) -> Vec<Point3> {
+    let topology = &mesh.topology;
+    let faces = (0..topology.face_count())
+        .map(|face| {
+            let ring = topology.face(face);
+            mean(
+                ring.iter()
+                    .map(|&usage| mesh.points[topology.endpoints(usage)[0]]),
+                ring.len(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let midpoints = topology
+        .edges
+        .iter()
+        .map(|edge| {
+            mean(
+                edge.segment
+                    .endpoints
+                    .into_iter()
+                    .map(|vertex| mesh.points[vertex]),
+                2,
+            )
+        })
+        .collect::<Vec<_>>();
+    let vertices = mesh.points.iter().enumerate().map(|(vertex, &point)| {
+        let edges = topology
+            .edges
+            .iter()
+            .enumerate()
+            .filter(|(_, edge)| edge.segment.endpoints.contains(&vertex))
+            .collect::<Vec<_>>();
+        let incident_faces = edges
+            .iter()
+            .flat_map(|(_, edge)| edge.faces)
+            .collect::<HashSet<_>>();
+        let valence = crate::usize_to_f64(edges.len());
+        let face_average = mean(
+            incident_faces.iter().map(|&face| faces[face]),
+            incident_faces.len(),
         );
-    }
-}
-
-#[test]
-fn t_nurcc_test_cube_edge_properties() {
-    let t = (make_cube()).expect("Cube should be successfuly created");
-
-    verify_tnurcc_edges(&t);
-}
-
-#[test]
-fn t_nurcc_test_cube_face_properties() {
-    let surface = (make_cube()).unwrap();
-
-    verify_tnurcc_faces(&surface);
-
-    for face in &surface.faces {
-        let face_edge =
-            (face.read().edge.clone()).expect("All faces should have a reference edge in T-NURCC");
-
-        // Assert that each face has four edges
-        let edge_count = (TnurccAcwFaceIter::try_from_edge(
-            Arc::clone(&face_edge),
-            (face_edge.read().face_side(face)).unwrap(),
-        ))
-        .expect("face_edge should have Some(face) because it was cloned from face")
-        .count();
-
-        assert!(
-            edge_count == 4,
-            "Rectangular faces should have 4 faces to rotate around"
+        let edge_average = mean(
+            edges.iter().map(|(index, _)| midpoints[*index]),
+            edges.len(),
         );
-    }
-}
-
-fn t_nurcc_subdivded_cube() -> Tnurcc<Point3> {
-    let mut surface = make_cube().unwrap();
-    surface
-        .global_subdivide()
-        .expect("Subdivision of cube is possible");
-    surface
-}
-
-#[test]
-fn t_nurcc_test_subdivide_euclidean_geometry() {
-    let surface = t_nurcc_subdivded_cube();
-
-    // Check basic geometric properties
-    assert_eq!(
-        surface.faces.len(),
-        6 * 4,
-        "Number of faces after subdivide should be 4 times the original quantity"
-    );
-    assert_eq!(
-        surface.control_points.len(),
-        (8 + 12 + 6),
-        "Number of points after subdivide should be the sum of points, edges, and faces prior to subdividing"
-    );
-    assert_eq!(
-        surface.edges.len(),
-        (12 * 2 + 4 * 6),
-        "Number of edges after subdivide should be the sum of twice the count of edges prior subdividing and the sum of the number of edges on each face for each face"
-    );
-}
-
-#[test]
-fn t_nurcc_test_subdivide_edges() {
-    let surface = t_nurcc_subdivded_cube();
-
-    verify_tnurcc_edges(&surface);
-}
-
-#[test]
-fn t_nurcc_test_subdivide_faces() {
-    let surface = t_nurcc_subdivded_cube();
-
-    verify_tnurcc_faces(&surface);
-
-    // Make sure the faces are well formed (a little redundant but better be thorough)
-    surface.faces.iter().for_each(|f| {
-        let start_edge = (f.read().edge.clone()).expect("All faces should have an edge");
-
-        // Anticlockwise traversal
-        let mut acw_traverse_edge = Arc::clone(&start_edge);
-        // Each face is 4 sided
-        for i in 0..4 {
-            acw_traverse_edge = {
-                let side = acw_traverse_edge
-                    .read()
-                    .face_side(f)
-                    .unwrap_or_else(|| panic!("Face should be connected to reference edge, error on ACW traversal {} face {}", i, f.read().index));
-                match side {
-                    TnurccFaceSide::Left => (acw_traverse_edge
-                        .read()
-                        .connection(TnurccConnection::LeftAcw)).expect("closed face must have a left ACW connection"),
-                    TnurccFaceSide::Right => (acw_traverse_edge
-                        .read()
-                        .connection(TnurccConnection::RightAcw)).expect("closed face must have a right ACW connection"),
-                }
-            };
-        }
-
-        // Clockwise traversal
-        let mut cw_traverse_edge = Arc::clone(&start_edge);
-        // Each face is 4 sided
-        for i in 0..4 {
-            cw_traverse_edge = {
-                let side = cw_traverse_edge
-                    .read()
-                    .face_side(f)
-                    .unwrap_or_else(|| panic!("Face should be connected to reference edge, error on CW traversal {} face {}", i, f.read().index));
-                match side {
-                    TnurccFaceSide::Left => (cw_traverse_edge
-                        .read()
-                        .connection(TnurccConnection::LeftCw)).expect("closed face must have a left CW connection"),
-                    TnurccFaceSide::Right => (cw_traverse_edge
-                        .read()
-                        .connection(TnurccConnection::RightCw)).expect("closed face must have a right CW connection"),
-                }
-            };
-        }
-
-        assert!(
-            std::ptr::eq(start_edge.as_ref(), acw_traverse_edge.as_ref()),
-            "Anticlockwise traversal around face index {} did not return to the start edge.",
-            f.read().index
-        );
-
-        assert!(
-            std::ptr::eq(start_edge.as_ref(), cw_traverse_edge.as_ref()),
-            "Clockwise traversal around face index {} did not return to the start edge.",
-            f.read().index
-        );
+        (point * (valence - 3.0) + (edge_average * 2.0).to_vec() + face_average.to_vec()) / valence
     });
+    let edge_points = topology.edges.iter().map(|edge| {
+        let [origin, dest] = edge.segment.endpoints.map(|vertex| mesh.points[vertex]);
+        let [left, right] = edge.faces.map(|face| faces[face]);
+        mean([origin, dest, left, right].into_iter(), 4)
+    });
+    vertices
+        .chain(edge_points)
+        .chain(faces.iter().copied())
+        .collect()
 }
 
 #[test]
-fn uniform_cube_subdivision_matches_catmull_clark_vertex_rule() {
-    let surface = t_nurcc_subdivded_cube();
-    let corner = surface.control_points[0].read().point;
-    let expected = Point3::new(2.0 / 9.0, 2.0 / 9.0, 2.0 / 9.0);
-    assert_near!(corner, expected);
-}
-
-#[test]
-fn t_nurcc_test_subdivide_points() {
-    let surface = t_nurcc_subdivded_cube();
-
-    verify_tnurcc_control_points(&surface);
-}
-
-#[test]
-fn t_nurcc_test_double_subdivide() {
-    let mut surface = t_nurcc_subdivded_cube();
-    (surface.global_subdivide()).expect("Double subdivide should succeed");
-    verify_tnurcc_control_points(&surface);
-    verify_tnurcc_edges(&surface);
-    verify_tnurcc_faces(&surface);
-}
-
-#[test]
-fn t_nurcc_test_clone() {
-    use std::mem::drop;
-    let mut surface;
-    {
-        let clone = (make_cube()).unwrap();
-        surface = clone.clone();
-        drop(clone);
-    }
-
-    (surface.global_subdivide()).expect("Cloned subdivide should succeed");
-
-    (surface.global_subdivide()).expect("Cloned double subdivide should succeed");
-
-    verify_tnurcc_control_points(&surface);
-    verify_tnurcc_edges(&surface);
-    verify_tnurcc_faces(&surface);
-}
-
-#[test]
-fn t_nurcc_test_from_quad_mesh_cube() {
-    let points = vec![
-        Point3::from((0.0, 0.0, 0.0)),
-        Point3::from((0.0, 0.0, 1.0)),
-        Point3::from((1.0, 0.0, 1.0)),
-        Point3::from((1.0, 0.0, 0.0)),
-        Point3::from((0.0, 1.0, 0.0)),
-        Point3::from((0.0, 1.0, 1.0)),
-        Point3::from((1.0, 1.0, 1.0)),
-        Point3::from((1.0, 1.0, 0.0)),
-    ];
-    // Same winding as make_cube().
-    let faces = [
-        [0, 3, 2, 1],
-        [0, 1, 5, 4],
-        [1, 2, 6, 5],
-        [4, 5, 6, 7],
-        [2, 3, 7, 6],
-        [0, 4, 7, 3],
-    ];
-    let tnurcc = Tnurcc::from_quad_mesh(points, &faces);
-    assert!(
-        tnurcc.is_ok(),
-        "from_quad_mesh should succeed for a cube: {}",
-        (tnurcc.err()).unwrap()
-    );
-    let tnurcc = (tnurcc).unwrap();
-    assert_eq!(tnurcc.control_points.len(), 8);
-    assert_eq!(tnurcc.faces.len(), 6);
-    assert_eq!(tnurcc.edges.len(), 12);
-
-    verify_tnurcc_control_points(&tnurcc);
-    verify_tnurcc_edges(&tnurcc);
-    verify_tnurcc_faces(&tnurcc);
-}
-
-#[test]
-fn t_nurcc_test_from_quad_mesh_open_mesh_rejected() {
-    // An open mesh (not all edges shared by 2 faces) should be rejected.
-    let points = vec![
-        Point3::from((0.0, 0.0, 0.0)),
-        Point3::from((1.0, 0.0, 0.0)),
-        Point3::from((1.0, 1.0, 0.0)),
-        Point3::from((0.0, 1.0, 0.0)),
-    ];
-    // Single quad face -- edges have only 1 face each.
-    let faces = [[0, 1, 2, 3]];
-    let result = Tnurcc::from_quad_mesh(points, &faces);
-    assert!(
-        result.is_err(),
-        "Open mesh (single face) should be rejected"
-    );
-}
-
-#[test]
-fn t_nurcc_test_subdivision_point_count() {
-    let mut tnurcc = (make_cube()).unwrap();
-    // Before: V=8, E=12, F=6.
-    (tnurcc.global_subdivide()).expect("Subdivision should succeed");
-    // After 1 CC level: V' = V + E + F = 8 + 12 + 6 = 26.
-    assert_eq!(tnurcc.control_points.len(), 26);
-    assert_eq!(tnurcc.edges.len(), 48);
-    assert_eq!(tnurcc.faces.len(), 24);
-}
-
-#[test]
-fn t_nurcc_test_to_tmesh_cube() {
-    let tnurcc = (make_cube()).unwrap();
-    let tmesh = tnurcc.to_tmesh(2);
-    assert!(
-        tmesh.is_ok(),
-        "to_tmesh should succeed: {}",
-        (tmesh.err()).unwrap()
-    );
-    let tmesh = (tmesh).unwrap();
-
-    // After 2 subdivisions: V = 98 total, all should be included.
-    assert!(
-        tmesh.control_points().len() > 20,
-        "T-mesh should have many control points, got {}",
-        tmesh.control_points().len()
-    );
-
-    // Verify evaluate() produces valid (non-NaN) points at several locations.
-    for &(u, v) in &[(0.25, 0.25), (0.5, 0.5), (0.75, 0.75), (0.1, 0.9)] {
-        let p: Point3 = tmesh
-            .try_evaluate(u, v)
-            .unwrap_or_else(|e| panic!("try_evaluate({u}, {v}) failed: {e}"));
+fn uniform_refinement_matches_catmull_clark_at_every_level() -> Result<()> {
+    let mut mesh = make_cube()?;
+    for (count, interval) in [(26, 0.5_f64), (98, 0.25), (386, 0.125)] {
+        let expected = uniform_reference(&mesh);
+        mesh.global_subdivide()?;
+        assert_eq!(mesh.points.len(), count);
+        assert_eq!(mesh.points.len(), expected.len());
+        for (&actual, expected) in mesh.points.iter().zip(expected) {
+            assert_near!(actual, expected);
+        }
         assert!(
-            !p.x.is_nan() && !p.y.is_nan() && !p.z.is_nan(),
-            "evaluate({u}, {v}) returned NaN: {p:?}"
+            mesh.topology
+                .edges
+                .iter()
+                .all(|edge| edge.segment.interval.to_bits() == interval.to_bits())
         );
+        verify_topology(&mesh);
     }
+    Ok(())
+}
+
+#[test]
+fn uniform_knot_scale_and_zero_intervals_remain_finite() -> Result<()> {
+    let (points, faces) = cube_spec();
+    let mut ordinary = Tnurcc::new(points.clone(), faces.clone())?;
+    ordinary.global_subdivide()?;
+    for scale in [1.0e-200, 1.0e200, 0.0] {
+        let scaled = faces
+            .clone()
+            .into_iter()
+            .map(|face| {
+                face.map(|(origin, mut chain)| {
+                    for (_, interval) in &mut chain {
+                        *interval *= scale;
+                    }
+                    (origin, chain)
+                })
+            })
+            .collect();
+        let mut mesh = Tnurcc::new(points.clone(), scaled)?;
+        mesh.global_subdivide()?;
+        assert!(
+            mesh.points
+                .iter()
+                .all(|point| point.x.is_finite() && point.y.is_finite() && point.z.is_finite())
+        );
+        if scale > 0.0 {
+            for (&actual, &expected) in mesh.points.iter().zip(&ordinary.points) {
+                assert_near!(actual, expected);
+            }
+        } else {
+            assert_eq!(&mesh.points[..points.len()], points.as_slice());
+        }
+        verify_topology(&mesh);
+    }
+    Ok(())
+}
+
+#[test]
+fn refinement_failure_leaves_the_original_index_topology_intact() -> Result<()> {
+    let (mut points, faces) = cube_spec();
+    points[0].x = f64::NAN;
+    let mut mesh = Tnurcc::new(points, faces)?;
+    let before = mesh.clone();
+    assert!(mesh.global_subdivide().is_err());
+    assert_eq!(mesh.points.len(), before.points.len());
+    assert_eq!(mesh.topology.edges.len(), before.topology.edges.len());
+    for (actual, original) in mesh.points.iter().zip(before.points) {
+        assert_eq!(actual.x.to_bits(), original.x.to_bits());
+        assert_eq!(actual.y.to_bits(), original.y.to_bits());
+        assert_eq!(actual.z.to_bits(), original.z.to_bits());
+    }
+    verify_topology(&mesh);
+    Ok(())
+}
+
+#[test]
+fn quad_constructor_and_clone_preserve_closed_topology() -> Result<()> {
+    let (points, faces) = cube_spec();
+    let quads = faces
+        .iter()
+        .map(|face| face.each_ref().map(|(origin, _)| *origin))
+        .collect::<Vec<_>>();
+    assert!(matches!(
+        Tnurcc::from_quad_mesh(points.clone(), &quads[..5]),
+        Err(Error::TnurccMissingFace)
+    ));
+    let mesh = Tnurcc::from_quad_mesh(points, &quads)?;
+    verify_topology(&mesh);
+    assert_eq!(mesh.topology.edges.len(), 12);
+    assert_eq!(mesh.topology.face_count(), 6);
+    assert!(
+        mesh.topology
+            .vertices
+            .iter()
+            .all(|vertex| vertex.valence == 3)
+    );
+    let mut clone = mesh.clone();
+    clone.global_subdivide()?;
+    clone.global_subdivide()?;
+    assert_eq!(mesh.points.len(), 8);
+    assert_eq!(clone.points.len(), 98);
+    verify_topology(&clone);
+    Ok(())
+}
+
+#[test]
+fn tmesh_chart_connections_are_reciprocal_and_evaluable() -> Result<()> {
+    use crate::t_spline::TmeshDirection;
+    let mesh = make_cube()?.to_tmesh(2)?;
+    assert!(mesh.control_points().len() > 20);
+    for point in mesh.control_points() {
+        let guard = point.read();
+        for direction in TmeshDirection::iter() {
+            let Some((Some(other), interval)) = guard.get(direction) else {
+                continue;
+            };
+            let other = other.read();
+            let Some((Some(back), reverse_interval)) = other.get(direction.flip()) else {
+                return Err(Error::TmeshMalformedMesh);
+            };
+            assert!(Arc::ptr_eq(back, point));
+            assert_eq!(interval.to_bits(), reverse_interval.to_bits());
+        }
+    }
+    for (s, t) in [(0.25, 0.25), (0.5, 0.5), (0.75, 0.75), (0.1, 0.9)] {
+        let point = mesh.try_evaluate(s, t)?;
+        assert!(point.x.is_finite() && point.y.is_finite() && point.z.is_finite());
+    }
+    Ok(())
+}
+
+#[test]
+fn first_component_chart_ignores_disconnected_shells_without_iteration_cutoff() -> Result<()> {
+    let (mut points, mut faces) = cube_spec();
+    let (other_points, other_faces) = cube_spec();
+    let offset = points.len();
+    points.extend(other_points);
+    faces.extend(other_faces.into_iter().map(|face| {
+        face.map(|(origin, chain)| {
+            (
+                origin + offset,
+                chain
+                    .into_iter()
+                    .map(|(index, interval)| (index + offset, interval))
+                    .collect(),
+            )
+        })
+    }));
+    let mesh = Tnurcc::new(points, faces)?;
+    verify_topology(&mesh);
+    assert_eq!(mesh.to_tmesh(0)?.control_points().len(), 8);
+    Ok(())
 }

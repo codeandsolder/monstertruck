@@ -1,175 +1,242 @@
-//! Validate indexed topology before constructing the reference-counted graph.
-//! Every face contributes a directed loop; each undirected edge has exactly
-//! two opposite uses. Connections are derived from those uses, not inferred
-//! by searching partially constructed edge objects.
+//! Indexed, closed, orientable topology shared by construction, refinement
+//! and chart extraction. There are no reference cycles or per-edge locks.
 
-use super::{
-    Arc, Error, Result, RwLock, Tnurcc, TnurccConnection, TnurccControlPoint, TnurccEdge,
-    TnurccFace, TnurccFaceSpec,
+use super::{Error, Result, TnurccFaceSpec};
+use monstertruck_core::tolerance::Origin;
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
 };
-use monstertruck_core::tolerance::Tolerance;
-use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Copy)]
-struct Segment {
-    endpoints: [usize; 2],
-    interval: f64,
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Segment {
+    pub(super) endpoints: [usize; 2],
+    pub(super) interval: f64,
 }
 
-struct FaceBoundary {
-    corners: [usize; 4],
-    segments: Vec<Segment>,
-}
-
-impl FaceBoundary {
-    fn new(spec: TnurccFaceSpec, point_count: usize) -> Result<Self> {
-        let corners = spec.each_ref().map(|(origin, _)| *origin);
-        let mut segments = Vec::new();
-        let mut visited = HashSet::new();
-        let mut dimensions = [0.0; 4];
-        for (side, (origin, chain)) in spec.into_iter().enumerate() {
-            if chain.is_empty() {
-                return Err(Error::TnurccIncompleteFaceEdge);
-            }
-            if origin >= point_count
-                || chain.last().map(|&(index, _)| index) != Some(corners[(side + 1) % 4])
+fn authored_boundary(spec: TnurccFaceSpec, point_count: usize) -> Result<Vec<Segment>> {
+    let corners = spec.each_ref().map(|(origin, _)| *origin);
+    let mut segments = Vec::new();
+    let mut visited = HashSet::new();
+    let mut dimensions = [0.0; 4];
+    for (side, (origin, chain)) in spec.into_iter().enumerate() {
+        if chain.is_empty() {
+            return Err(Error::TnurccIncompleteFaceEdge);
+        }
+        if origin >= point_count
+            || chain.last().map(|&(index, _)| index) != Some(corners[(side + 1) % 4])
+        {
+            return Err(Error::TnurccMalformedFace);
+        }
+        let mut from = origin;
+        for (to, interval) in chain {
+            if to >= point_count
+                || from == to
+                || !visited.insert(from)
+                || !interval.is_finite()
+                || interval < 0.0
             {
                 return Err(Error::TnurccMalformedFace);
             }
-            let mut from = origin;
-            for (to, interval) in chain {
-                if to >= point_count
-                    || from == to
-                    || !visited.insert(from)
-                    || !interval.is_finite()
-                    || interval < 0.0
-                {
+            segments.push(Segment {
+                endpoints: [from, to],
+                interval,
+            });
+            dimensions[side] += interval;
+            from = to;
+        }
+    }
+    if dimensions.iter().any(|length| !length.is_finite())
+        || !(dimensions[0] - dimensions[2]).so_small()
+        || !(dimensions[1] - dimensions[3]).so_small()
+    {
+        return Err(Error::TnurccNonRectangularFace);
+    }
+    // Keep the historical reference-edge position, but rotate entire
+    // segments so the interval remains attached to its authored endpoints.
+    segments.rotate_left(1);
+    Ok(segments)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct EdgeUse {
+    pub(super) index: usize,
+    pub(super) reversed: bool,
+}
+
+impl EdgeUse {
+    pub(super) const fn start_slot(self) -> usize { if self.reversed { 1 } else { 0 } }
+
+    pub(super) const fn end_slot(self) -> usize { 1 - self.start_slot() }
+
+    const fn face_slot(self) -> usize { self.start_slot() }
+
+    const fn previous_slot(self) -> usize { 2 * self.face_slot() }
+
+    const fn next_slot(self) -> usize { self.previous_slot() + 1 }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Edge {
+    pub(super) segment: Segment,
+    pub(super) faces: [usize; 2],
+    // Left previous, left next, right previous, right next.
+    neighbors: [usize; 4],
+}
+
+impl Edge {
+    pub(super) fn endpoint_slot(self, vertex: usize) -> usize {
+        usize::from(self.segment.endpoints[0] != vertex)
+    }
+
+    const fn adjacent(self, endpoint: usize, clockwise: bool) -> usize {
+        let slot = if clockwise {
+            3 - 2 * endpoint
+        } else {
+            2 * endpoint
+        };
+        self.neighbors[slot]
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Vertex {
+    pub(super) incoming: usize,
+    pub(super) valence: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Topology {
+    pub(super) vertices: Vec<Vertex>,
+    pub(super) edges: Vec<Edge>,
+    faces: Vec<Range<usize>>,
+    boundary: Vec<EdgeUse>,
+}
+
+impl Topology {
+    pub(super) fn new(point_count: usize, faces: Vec<TnurccFaceSpec>) -> Result<Self> {
+        let mut builder = Builder::new(point_count, faces.len());
+        for face in faces {
+            builder.add_face(authored_boundary(face, point_count)?)?;
+        }
+        builder.finish()
+    }
+
+    pub(super) const fn face_count(&self) -> usize { self.faces.len() }
+
+    pub(super) fn face(&self, face: usize) -> &[EdgeUse] {
+        &self.boundary[self.faces[face].clone()]
+    }
+
+    pub(super) fn endpoints(&self, usage: EdgeUse) -> [usize; 2] {
+        let endpoints = self.edges[usage.index].segment.endpoints;
+        [endpoints[usage.start_slot()], endpoints[usage.end_slot()]]
+    }
+
+    pub(super) fn adjacent_face(&self, usage: EdgeUse) -> usize {
+        self.edges[usage.index].faces[1 - usage.face_slot()]
+    }
+
+    pub(super) fn radial_neighbor(&self, edge: usize, vertex: usize, clockwise: bool) -> usize {
+        let edge = self.edges[edge];
+        edge.adjacent(edge.endpoint_slot(vertex), clockwise)
+    }
+
+    pub(super) fn vertex_edges(&self, vertex: usize) -> impl Iterator<Item = usize> + '_ {
+        let Vertex { incoming, valence } = self.vertices[vertex];
+        std::iter::successors(Some(incoming), move |&edge| {
+            Some(self.radial_neighbor(edge, vertex, false))
+        })
+        .take(valence)
+    }
+
+    fn validate_vertex_fans(&self) -> Result<()> {
+        for (index, vertex) in self.vertices.iter().enumerate() {
+            let mut current = vertex.incoming;
+            for step in 0..vertex.valence {
+                if !self.edges[current].segment.endpoints.contains(&index) {
                     return Err(Error::TnurccMalformedFace);
                 }
-                segments.push(Segment {
-                    endpoints: [from, to],
-                    interval,
-                });
-                dimensions[side] += interval;
-                from = to;
+                current = self.radial_neighbor(current, index, false);
+                if (current == vertex.incoming) != (step + 1 == vertex.valence) {
+                    return Err(Error::TnurccMalformedFace);
+                }
             }
         }
-        if dimensions.iter().any(|length| !length.is_finite())
-            || !(dimensions[0] - dimensions[2]).so_small()
-            || !(dimensions[1] - dimensions[3]).so_small()
-        {
-            return Err(Error::TnurccNonRectangularFace);
-        }
-        // Keep the historical reference-edge position, but rotate entire
-        // segments so the interval remains attached to its authored endpoints.
-        segments.rotate_left(1);
-        Ok(Self { corners, segments })
+        Ok(())
     }
 }
 
 #[derive(Clone, Copy)]
-struct EdgeUse {
-    index: usize,
-    reversed: bool,
-}
-
-impl EdgeUse {
-    const fn face_slot(self) -> usize { self.reversed as usize }
-
-    const fn previous_slot(self) -> usize {
-        if self.reversed {
-            TnurccConnection::RightCw as usize
-        } else {
-            TnurccConnection::LeftCw as usize
-        }
-    }
-
-    const fn next_slot(self) -> usize {
-        if self.reversed {
-            TnurccConnection::RightAcw as usize
-        } else {
-            TnurccConnection::LeftAcw as usize
-        }
-    }
-}
-
-struct EdgePlan {
+struct PendingEdge {
     segment: Segment,
     faces: [Option<usize>; 2],
-    connections: [usize; 4],
-}
-
-struct FacePlan {
-    corners: [usize; 4],
-    first_edge: usize,
+    neighbors: [usize; 4],
 }
 
 #[derive(Clone, Copy, Default)]
-struct VertexPlan {
+struct PendingVertex {
     incoming: Option<usize>,
     valence: usize,
 }
 
-pub(super) struct TopologyPlan {
-    vertices: Vec<VertexPlan>,
-    edges: Vec<EdgePlan>,
-    faces: Vec<FacePlan>,
+/// The index is construction scratch only. Every incidence is proven before
+/// the completed topology is returned.
+pub(super) struct Builder {
+    vertices: Vec<PendingVertex>,
+    edges: Vec<PendingEdge>,
+    index: HashMap<[usize; 2], usize>,
+    faces: Vec<Range<usize>>,
+    boundary: Vec<EdgeUse>,
 }
 
-impl TopologyPlan {
-    pub(super) fn new(point_count: usize, faces: Vec<TnurccFaceSpec>) -> Result<Self> {
-        let mut plan = Self {
-            vertices: vec![VertexPlan::default(); point_count],
+impl Builder {
+    pub(super) fn new(point_count: usize, face_count: usize) -> Self {
+        Self {
+            vertices: vec![PendingVertex::default(); point_count],
             edges: Vec::new(),
-            faces: Vec::with_capacity(faces.len()),
-        };
-        let mut index = HashMap::new();
-        for spec in faces {
-            let boundary = FaceBoundary::new(spec, point_count)?;
-            plan.add_face(boundary, &mut index)?;
+            index: HashMap::new(),
+            faces: Vec::with_capacity(face_count),
+            boundary: Vec::new(),
         }
-        if plan.edges.iter().any(|edge| edge.faces.contains(&None)) {
-            return Err(Error::TnurccMissingFace);
-        }
-        plan.validate_vertex_fans()?;
-        Ok(plan)
     }
 
-    fn add_face(
-        &mut self,
-        boundary: FaceBoundary,
-        index: &mut HashMap<[usize; 2], usize>,
-    ) -> Result<()> {
+    pub(super) fn add_face(&mut self, segments: impl IntoIterator<Item = Segment>) -> Result<()> {
         let face_index = self.faces.len();
-        let uses = boundary
-            .segments
-            .into_iter()
-            .map(|segment| self.add_edge_use(segment, face_index, index))
-            .collect::<Result<Vec<_>>>()?;
-        let first = uses.first().ok_or(Error::TnurccMalformedFace)?;
-        self.faces.push(FacePlan {
-            corners: boundary.corners,
-            first_edge: first.index,
-        });
+        let start = self.boundary.len();
+        for segment in segments {
+            let usage = self.add_edge_use(segment, face_index)?;
+            self.boundary.push(usage);
+        }
+        let end = self.boundary.len();
+        if end - start < 4 {
+            return Err(Error::TnurccMalformedFace);
+        }
+        let uses = &self.boundary[start..end];
         for (position, current) in uses.iter().copied().enumerate() {
             let previous = uses[(position + uses.len() - 1) % uses.len()];
             let next = uses[(position + 1) % uses.len()];
             let edge = &mut self.edges[current.index];
-            edge.connections[current.previous_slot()] = previous.index;
-            edge.connections[current.next_slot()] = next.index;
+            edge.neighbors[current.previous_slot()] = previous.index;
+            edge.neighbors[current.next_slot()] = next.index;
         }
+        self.faces.push(start..end);
         Ok(())
     }
 
-    fn add_edge_use(
-        &mut self,
-        segment: Segment,
-        face: usize,
-        index: &mut HashMap<[usize; 2], usize>,
-    ) -> Result<EdgeUse> {
+    fn add_edge_use(&mut self, segment: Segment, face: usize) -> Result<EdgeUse> {
+        let [from, to] = segment.endpoints;
+        if from == to
+            || from >= self.vertices.len()
+            || to >= self.vertices.len()
+            || !segment.interval.is_finite()
+            || segment.interval < 0.0
+        {
+            return Err(Error::TnurccMalformedFace);
+        }
         let mut key = segment.endpoints;
         key.sort_unstable();
-        match index.entry(key) {
+        match self.index.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => {
                 let edge_index = *entry.get();
                 let edge = &mut self.edges[edge_index];
@@ -177,16 +244,16 @@ impl TopologyPlan {
                     return Err(Error::TnurccEdgeTripleFace);
                 }
                 if edge.segment.endpoints == segment.endpoints
+                    || edge.faces[0] == Some(face)
                     || !(edge.segment.interval - segment.interval).so_small()
                 {
                     return Err(Error::TnurccMalformedFace);
                 }
-                let usage = EdgeUse {
+                edge.faces[1] = Some(face);
+                Ok(EdgeUse {
                     index: edge_index,
                     reversed: true,
-                };
-                edge.faces[usage.face_slot()] = Some(face);
-                Ok(usage)
+                })
             }
             std::collections::hash_map::Entry::Vacant(entry) => {
                 let edge_index = self.edges.len();
@@ -195,10 +262,10 @@ impl TopologyPlan {
                     self.vertices[endpoint].incoming = Some(edge_index);
                     self.vertices[endpoint].valence += 1;
                 }
-                self.edges.push(EdgePlan {
+                self.edges.push(PendingEdge {
                     segment,
                     faces: [Some(face), None],
-                    connections: [edge_index; 4],
+                    neighbors: [usize::MAX; 4],
                 });
                 Ok(EdgeUse {
                     index: edge_index,
@@ -208,108 +275,41 @@ impl TopologyPlan {
         }
     }
 
-    /// The link of each used vertex must be a single cycle. Two closed shells
-    /// touching only at a vertex otherwise satisfy all edge-incidence counts
-    /// but leave subdivision traversing only one of the two disconnected fans.
-    fn validate_vertex_fans(&self) -> Result<()> {
-        for (vertex_index, vertex) in self.vertices.iter().enumerate() {
-            let Some(start) = vertex.incoming else {
-                // Unused control points have no valid subdivision stencil.
-                return Err(Error::TnurccMalformedFace);
-            };
-            let mut current = start;
-            for step in 0..vertex.valence {
-                let edge = &self.edges[current];
-                let slot = if edge.segment.endpoints[0] == vertex_index {
-                    TnurccConnection::LeftCw
-                } else if edge.segment.endpoints[1] == vertex_index {
-                    TnurccConnection::RightCw
-                } else {
-                    return Err(Error::TnurccMalformedFace);
-                };
-                current = edge.connections[slot as usize];
-                if (current == start) != (step + 1 == vertex.valence) {
-                    return Err(Error::TnurccMalformedFace);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// No fallible topology operations remain after the plan has been proven.
-    /// In particular, invalid input never creates Arc reference cycles.
-    pub(super) fn materialize<P>(self, points: Vec<P>) -> Tnurcc<P> {
-        let control_points = points
+    pub(super) fn finish(self) -> Result<Topology> {
+        let vertices = self
+            .vertices
             .into_iter()
-            .zip(&self.vertices)
-            .enumerate()
-            .map(|(index, (point, vertex))| {
-                Arc::new(RwLock::new(TnurccControlPoint {
-                    index,
+            .map(|vertex| {
+                Ok(Vertex {
+                    incoming: vertex.incoming.ok_or(Error::TnurccMalformedFace)?,
                     valence: vertex.valence,
-                    point,
-                    incoming_edge: None,
-                }))
+                })
             })
-            .collect::<Vec<_>>();
-        let faces = self
-            .faces
-            .iter()
-            .enumerate()
-            .map(|(index, face)| {
-                Arc::new(RwLock::new(TnurccFace {
-                    index,
-                    edge: None,
-                    corners: face
-                        .corners
-                        .map(|index| Some(Arc::clone(&control_points[index]))),
-                }))
-            })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
         let edges = self
             .edges
-            .iter()
-            .enumerate()
-            .map(|(index, edge)| {
-                let [origin, dest] = edge
-                    .segment
-                    .endpoints
-                    .map(|index| Arc::clone(&control_points[index]));
-                let [face_left, face_right] = edge
-                    .faces
-                    .map(|face| face.map(|index| Arc::clone(&faces[index])));
-                Arc::new(RwLock::new(TnurccEdge {
-                    index,
-                    origin,
-                    dest,
-                    face_left,
-                    face_right,
-                    knot_interval: edge.segment.interval,
-                    connections: [const { None }; 4],
-                }))
+            .into_iter()
+            .map(|edge| {
+                let [Some(left), Some(right)] = edge.faces else {
+                    return Err(Error::TnurccMissingFace);
+                };
+                if edge.neighbors.contains(&usize::MAX) {
+                    return Err(Error::TnurccMalformedFace);
+                }
+                Ok(Edge {
+                    segment: edge.segment,
+                    faces: [left, right],
+                    neighbors: edge.neighbors,
+                })
             })
-            .collect::<Vec<_>>();
-        for (edge, plan) in edges.iter().zip(self.edges) {
-            edge.write().connections = plan
-                .connections
-                .map(|index| Some(Arc::clone(&edges[index])));
-        }
-        for (face, plan) in faces.iter().zip(self.faces) {
-            face.write().edge = Some(Arc::clone(&edges[plan.first_edge]));
-        }
-        for (point, plan) in control_points.iter().zip(self.vertices) {
-            point.write().incoming_edge = plan.incoming.map(|index| Arc::clone(&edges[index]));
-        }
-        let extraordinary_control_points = control_points
-            .iter()
-            .filter(|point| point.read().valence != 4)
-            .map(Arc::clone)
-            .collect();
-        Tnurcc {
-            extraordinary_control_points,
-            control_points,
-            faces,
+            .collect::<Result<Vec<_>>>()?;
+        let topology = Topology {
+            vertices,
             edges,
-        }
+            faces: self.faces,
+            boundary: self.boundary,
+        };
+        topology.validate_vertex_fans()?;
+        Ok(topology)
     }
 }
