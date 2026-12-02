@@ -1,6 +1,6 @@
 use crate::math3::normalize as normalize3;
 use crate::step_entities::{entity_ref, entity_ref_list, number as numeric_value};
-use crate::step_graph::{ReferenceGraph, entity_id, simple_record, visit_entity_refs};
+use crate::step_graph::{ReferenceGraph, build_index, entity_id, simple_record, visit_entity_refs};
 use anyhow::{Result, anyhow, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::{HashMap, HashSet};
@@ -164,7 +164,6 @@ pub(crate) fn prune_detached_vertex_points(entities: &mut Vec<EntityInstance>) -
         return 0;
     }
     let references = ReferenceGraph::new(entities);
-    let refs = references.forward();
     let inbound = references.inbound();
 
     let seeds = entities
@@ -181,35 +180,7 @@ pub(crate) fn prune_detached_vertex_points(entities: &mut Vec<EntityInstance>) -
         return 0;
     }
 
-    let mut candidate = HashSet::<u64>::new();
-    let mut stack = seeds.iter().copied().collect::<Vec<_>>();
-    while let Some(id) = stack.pop() {
-        if !candidate.insert(id) {
-            continue;
-        }
-        stack.extend(refs.get(&id).into_iter().flatten().copied());
-    }
-
-    let mut delete = HashSet::<u64>::new();
-    loop {
-        let mut changed = false;
-        for &id in &candidate {
-            if delete.contains(&id) {
-                continue;
-            }
-            let all_dead = inbound
-                .get(&id)
-                .is_none_or(|parents| parents.iter().all(|parent| delete.contains(parent)));
-            if all_dead {
-                delete.insert(id);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-
+    let delete = references.prunable_descendant_closure(&build_index(entities), &seeds);
     let removed = delete.len();
     entities.retain(|entity| !delete.contains(&entity_id(entity)));
     removed

@@ -133,9 +133,46 @@ impl ReferenceGraph {
         self.forward.get(&id).map_or(&[], Vec::as_slice)
     }
 
-    pub(super) const fn forward(&self) -> &HashMap<u64, Vec<u64>> { &self.forward }
-
     pub(super) const fn inbound(&self) -> &HashMap<u64, Vec<u64>> { &self.inbound }
+
+    /// Every reference to this entity must occur exactly once, in the
+    /// designated parameter of an allowed simple parent record.
+    pub(super) fn references_only_in_slot(
+        &self,
+        id: u64,
+        entities: &[EntityInstance],
+        index: &HashMap<u64, usize>,
+        parent_names: &[&str],
+        slot: usize,
+    ) -> bool {
+        self.inbound.get(&id).is_some_and(|parents| {
+            !parents.is_empty()
+                && parents.iter().all(|parent| {
+                    let Some(entity) = index
+                        .get(parent)
+                        .and_then(|&position| entities.get(position))
+                    else {
+                        return false;
+                    };
+                    let Some(record) = simple_record(entity) else {
+                        return false;
+                    };
+                    let Parameter::List(params) = &record.parameter else {
+                        return false;
+                    };
+                    if !parent_names.contains(&record.name.as_str())
+                        || params.get(slot).and_then(entity_ref_value) != Some(id)
+                    {
+                        return false;
+                    }
+                    self.refs(*parent)
+                        .iter()
+                        .filter(|&&child| child == id)
+                        .count()
+                        == 1
+                })
+        })
+    }
 
     pub(super) fn descendant_closure(
         &self,
@@ -158,38 +195,53 @@ impl ReferenceGraph {
         descendants
     }
 
-    fn propagate_detached(
+    /// Collect only explicitly eligible candidates, starting from roots that
+    /// the caller has already detached by rewriting references. A candidate
+    /// is deleted when its last live parent disappears. Cycles survive unless
+    /// the caller has explicitly detached a root that breaks the cycle.
+    ///
+    /// The worklist visits each dead parent once. Repeated occurrences of the
+    /// same child in one parent count as a single reference, just as inbound
+    /// does; shared descendants remain live until every parent is dead.
+    pub(super) fn collect_detached_candidates(
         &self,
         candidates: &HashSet<u64>,
-        root_candidates: Option<&HashSet<u64>>,
         mut delete: HashSet<u64>,
     ) -> HashSet<u64> {
-        loop {
-            let mut changed = false;
-            for &id in candidates {
-                if delete.contains(&id) {
-                    continue;
-                }
-                let parents = self.inbound.get(&id);
-                let all_dead = parents
-                    .is_none_or(|parents| parents.iter().all(|parent| delete.contains(parent)));
-                if !all_dead {
-                    continue;
-                }
-                let child_of_dead = parents.is_some_and(|parents| {
-                    !parents.is_empty() && parents.iter().all(|parent| delete.contains(parent))
-                });
-                let detached_root = root_candidates.is_some_and(|roots| roots.contains(&id));
-                if detached_root || child_of_dead || parents.is_none() {
-                    delete.insert(id);
-                    changed = true;
-                }
+        let mut live_parent_counts = HashMap::with_capacity(candidates.len());
+        let mut ready = Vec::new();
+        for &id in candidates {
+            if delete.contains(&id) {
+                continue;
             }
-            if !changed {
-                break;
+            let count = self.inbound.get(&id).map_or(0, |parents| {
+                parents
+                    .iter()
+                    .filter(|parent| !delete.contains(parent))
+                    .count()
+            });
+            live_parent_counts.insert(id, count);
+            if count == 0 {
+                ready.push(id);
             }
         }
 
+        let mut visited_children = HashSet::new();
+        while let Some(id) = ready.pop() {
+            live_parent_counts.remove(&id);
+            delete.insert(id);
+            visited_children.clear();
+            for &child in self.refs(id) {
+                if let Some(count) = live_parent_counts.get_mut(&child)
+                    && visited_children.insert(child)
+                {
+                    *count -= 1;
+                    if *count == 0 {
+                        ready.push(child);
+                    }
+                }
+            }
+        }
         debug_assert!(self.forward.iter().all(|(id, children)| {
             delete.contains(id) || children.iter().all(|child| !delete.contains(child))
         }));
@@ -205,7 +257,7 @@ impl ReferenceGraph {
         delete: HashSet<u64>,
     ) -> HashSet<u64> {
         let candidates = self.descendant_closure(present, roots);
-        self.propagate_detached(&candidates, None, delete)
+        self.collect_detached_candidates(&candidates, delete)
     }
 
     /// Collect roots and descendants only when they are genuinely detached from
@@ -216,13 +268,77 @@ impl ReferenceGraph {
         roots: &HashSet<u64>,
     ) -> HashSet<u64> {
         let candidates = self.descendant_closure(present, roots);
-        self.propagate_detached(&candidates, Some(roots), HashSet::new())
+        self.collect_detached_candidates(&candidates, HashSet::new())
     }
 }
 
 #[cfg(test)]
 mod connected_component_tests {
     use super::*;
+
+    fn ref_entity(id: u64, children: &[u64]) -> EntityInstance {
+        EntityInstance::Simple {
+            id,
+            record: Record {
+                name: "TEST".to_owned(),
+                parameter: Parameter::List(
+                    children
+                        .iter()
+                        .map(|&child| Parameter::Ref(Name::Entity(child)))
+                        .collect(),
+                ),
+            },
+        }
+    }
+
+    #[test]
+    fn detached_collection_preserves_shared_nodes_cycles_and_unrelated_roots() {
+        let entities = [
+            ref_entity(1, &[2, 2, 3]),
+            ref_entity(2, &[4]),
+            ref_entity(3, &[5]),
+            ref_entity(4, &[]),
+            ref_entity(5, &[]),
+            ref_entity(6, &[3]),
+            ref_entity(7, &[8]),
+            ref_entity(8, &[7]),
+            ref_entity(9, &[]),
+        ];
+        let graph = ReferenceGraph::new(&entities);
+        let candidates = HashSet::from([1, 2, 3, 4, 5, 7, 8]);
+        assert_eq!(
+            graph.collect_detached_candidates(&candidates, HashSet::from([1])),
+            HashSet::from([1, 2, 4]),
+        );
+        assert_eq!(
+            graph.collect_detached_candidates(&candidates, HashSet::new()),
+            HashSet::from([1, 2, 4]),
+        );
+        assert_eq!(
+            graph.collect_detached_candidates(&candidates, HashSet::from([1, 6, 7, 8])),
+            HashSet::from([1, 2, 3, 4, 5, 6, 7, 8]),
+        );
+    }
+
+    #[test]
+    fn detached_collection_handles_deep_reverse_ordered_chains() {
+        let entities = (1..=512)
+            .rev()
+            .map(|id| {
+                if id == 512 {
+                    ref_entity(id, &[])
+                } else {
+                    ref_entity(id, &[id + 1, id + 1])
+                }
+            })
+            .collect::<Vec<_>>();
+        let graph = ReferenceGraph::new(&entities);
+        let candidates = HashSet::from_iter(1..=512);
+        assert_eq!(
+            graph.collect_detached_candidates(&candidates, HashSet::new()),
+            candidates
+        );
+    }
 
     #[test]
     fn components_are_deterministic_and_exclude_singletons() {
