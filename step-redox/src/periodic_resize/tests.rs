@@ -79,7 +79,7 @@ fn face_style_clone_and_remove_updates_presentation_containers() -> anyhow::Resu
     require_face_only_direct_styles(&entities, &index, &relevant, &styles)?;
 
     {
-        let mut graph = GraphEditor::new(&mut entities);
+        let mut graph = GraphEditor::new(&mut entities)?;
         assert_eq!(
             graph.clone_face_styles(&styles, &parents, &HashMap::from([(1, 2)]))?,
             1
@@ -166,7 +166,7 @@ fn clone_descendants_preserves_replica_relative_translation() -> anyhow::Result<
         ),
     ];
 
-    let mut graph = GraphEditor::new(&mut entities);
+    let mut graph = GraphEditor::new(&mut entities)?;
     let mapping = graph.clone_descendants(&HashSet::from([5]), [10.0, 0.0, 0.0])?;
     assert_eq!(graph.cartesian_point(mapping[&1])?, [10.0, 0.0, 0.0]);
     assert_eq!(graph.cartesian_point(mapping[&2])?, [2.54, 0.0, 0.0]);
@@ -306,7 +306,7 @@ fn rational_single_span_seam_key_ignores_parameter_interval_noise() -> anyhow::R
         edge(24, 14),
     ];
 
-    let graph = GraphEditor::new(&mut entities);
+    let graph = GraphEditor::new(&mut entities)?;
     assert_eq!(chain_curve_key(&graph, 20)?, chain_curve_key(&graph, 21)?);
     assert_ne!(chain_curve_key(&graph, 20)?, chain_curve_key(&graph, 22)?);
     assert!(chain_curve_key(&graph, 23).is_err());
@@ -365,4 +365,60 @@ fn prunes_only_detached_vertex_closure() {
     assert_eq!(prune_detached_vertex_points(&mut entities), 2);
     let ids = entities.iter().map(entity_id).collect::<HashSet<_>>();
     assert_eq!(ids, HashSet::from([3, 4, 5]));
+}
+
+#[test]
+fn periodic_lattice_distances_are_checked() -> anyhow::Result<()> {
+    assert_eq!(super::lattice_distance(3, 2.5)?, 7.5);
+    for pitch in [0.0, -1.0, f64::INFINITY, f64::NAN] {
+        assert!(super::lattice_distance(1, pitch).is_err());
+    }
+    assert!(super::lattice_distance(2, f64::MAX).is_err());
+    if let Ok(count) = usize::try_from(9_007_199_254_740_993_u64) {
+        assert!(super::lattice_distance(count, 1.0).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn graph_clone_failure_preserves_entities_and_id_allocator() -> anyhow::Result<()> {
+    let source = u64::MAX - 2;
+    let mut entities = vec![EntityInstance::Simple {
+        id: source,
+        record: Record {
+            name: "CARTESIAN_POINT".to_string(),
+            parameter: Parameter::List(vec![
+                Parameter::String(String::new()),
+                Parameter::List(vec![
+                    Parameter::Real(f64::MAX),
+                    Parameter::Real(0.0),
+                    Parameter::Real(0.0),
+                ]),
+            ]),
+        },
+    }];
+    let mut graph = GraphEditor::new(&mut entities)?;
+    let seeds = HashSet::from([source]);
+    assert!(
+        graph
+            .clone_descendants(&seeds, [f64::MAX, 0.0, 0.0])
+            .is_err()
+    );
+    assert!(
+        graph
+            .clone_descendants(&seeds, [f64::NAN, 0.0, 0.0])
+            .is_err()
+    );
+    assert_eq!(graph.added_entities(), 0);
+    let mapping = graph.clone_descendants(&seeds, [0.0; 3])?;
+    assert_eq!(mapping[&source], u64::MAX - 1);
+    assert_eq!(graph.cartesian_point(source)?, [f64::MAX, 0.0, 0.0]);
+    assert_eq!(
+        graph.cartesian_point(mapping[&source])?,
+        [f64::MAX, 0.0, 0.0]
+    );
+    assert!(graph.clone_descendants(&seeds, [0.0; 3]).is_err());
+    assert!(graph.push_simple("TEST", Vec::new()).is_err());
+    assert_eq!(graph.added_entities(), 1);
+    Ok(())
 }

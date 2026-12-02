@@ -1,5 +1,5 @@
 use crate::math3::normalize as normalize3;
-use crate::numeric::quantize_vec3;
+use crate::numeric::{exact_usize_to_f64, quantize_vec3};
 use crate::step_entities::{entity_ref, entity_ref_list, number as numeric_value};
 use crate::step_graph::{ReferenceGraph, build_index, entity_id, simple_record, visit_entity_refs};
 use anyhow::{Result, anyhow, bail};
@@ -45,6 +45,17 @@ fn insert_stretch_edge(
 }
 
 const COORD_TOL_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.periodic_resize_mm;
+
+fn lattice_distance(intervals: usize, pitch: f64) -> Result<f64> {
+    let count = exact_usize_to_f64(intervals).ok_or_else(|| {
+        anyhow!("periodic interval count {intervals} is not exactly representable")
+    })?;
+    let distance = count * pitch;
+    if !pitch.is_finite() || pitch <= 0.0 || !distance.is_finite() {
+        bail!("invalid periodic distance: {intervals} intervals at pitch {pitch}");
+    }
+    Ok(distance)
+}
 
 fn collect_style_container_parents(
     entities: &[EntityInstance],
