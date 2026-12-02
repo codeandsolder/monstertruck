@@ -5,8 +5,8 @@ mod precision_rechart;
 use crate::math3::distance;
 use crate::math3::{cross, dot, norm, normalize as normalize3, sub};
 use crate::step_entities::{
-    cartesian_point, entity_ref, finite_numeric_list as numeric_parameter_list,
-    integer_value as integer, number,
+    ClampedKnotLayout, cartesian_point, entity_ref, finite_numeric_list as numeric_parameter_list,
+    integer_value as integer, normalized_expanded_knots, number, positive_integer_list,
 };
 use crate::step_graph::{
     build_index, entity_id, entity_ref_value, simple_record, visit_entity_refs,
@@ -389,10 +389,10 @@ fn detect_v_extrusion(
     let coordinates = unit_affine_v_coordinates(surface, columns)?;
     // Validate the profile as well: the tensor-product identity assumes
     // valid nonnegative partition-of-unity basis functions in both axes.
-    normalized_expanded_knots(
+    continuous_expanded_knots(
         surface.u_degree,
         surface.control_points.len(),
-        &integer_parameter_list(&surface.u_multiplicities)?,
+        &positive_integer_list(&surface.u_multiplicities)?,
         &numeric_parameter_list(&surface.u_knots)?,
     )?;
 
@@ -560,13 +560,13 @@ pub fn analyze_toroidal_surface(
     let u_knots = normalized_expanded_knots(
         parsed.u_degree,
         parsed.control_points.len(),
-        &integer_parameter_list(&parsed.u_multiplicities)?,
+        &positive_integer_list(&parsed.u_multiplicities)?,
         &numeric_parameter_list(&parsed.u_knots)?,
     )?;
     let v_knots = normalized_expanded_knots(
         parsed.v_degree,
         parsed.control_points.first()?.len(),
-        &integer_parameter_list(&parsed.v_multiplicities)?,
+        &positive_integer_list(&parsed.v_multiplicities)?,
         &numeric_parameter_list(&parsed.v_knots)?,
     )?;
     let scale = weights
@@ -625,16 +625,16 @@ pub fn analyze_affine_extrusion_surface(
     let parsed = parse_surface(surface_id, entities, index)?;
     let rows = parsed.control_points.len();
     let columns = parsed.control_points.first()?.len();
-    let u_knots = normalized_expanded_knots(
+    let u_knots = continuous_expanded_knots(
         parsed.u_degree,
         rows,
-        &integer_parameter_list(&parsed.u_multiplicities)?,
+        &positive_integer_list(&parsed.u_multiplicities)?,
         &numeric_parameter_list(&parsed.u_knots)?,
     )?;
-    let v_knots = normalized_expanded_knots(
+    let v_knots = continuous_expanded_knots(
         parsed.v_degree,
         columns,
-        &integer_parameter_list(&parsed.v_multiplicities)?,
+        &positive_integer_list(&parsed.v_multiplicities)?,
         &numeric_parameter_list(&parsed.v_knots)?,
     )?;
     let controls = parsed
@@ -722,14 +722,14 @@ pub fn boundary_strip_profiles(
     normalized_expanded_knots(
         1,
         2,
-        &integer_parameter_list(sweep_multiplicities)?,
+        &positive_integer_list(sweep_multiplicities)?,
         &numeric_parameter_list(sweep_values)?,
     )?;
     let count = if swapped { columns } else { rows };
     let knots = normalized_expanded_knots(
         degree,
         count,
-        &integer_parameter_list(multiplicities)?,
+        &positive_integer_list(multiplicities)?,
         &numeric_parameter_list(values)?,
     )?;
     let profile = |side: usize| -> Option<BSplineSupport> {
@@ -766,67 +766,17 @@ pub fn boundary_strip_profiles(
     Some(([profile(0)?, profile(1)?], swapped))
 }
 
-fn integer_parameter_list(parameter: &Parameter) -> Option<Vec<usize>> {
-    let Parameter::List(items) = parameter else {
-        return None;
-    };
-    items
-        .iter()
-        .map(|item| {
-            usize::try_from(integer(item)?)
-                .ok()
-                .filter(|value| *value > 0)
-        })
-        .collect()
-}
-
-fn normalized_expanded_knots(
+fn continuous_expanded_knots(
     degree: usize,
     control_points: usize,
     multiplicities: &[usize],
     knot_values: &[f64],
 ) -> Option<Vec<f64>> {
-    expanded_knots(degree, control_points, multiplicities, knot_values, degree)
-}
-
-fn expanded_knots(
-    degree: usize,
-    control_points: usize,
-    multiplicities: &[usize],
-    knot_values: &[f64],
-    max_interior_multiplicity: usize,
-) -> Option<Vec<f64>> {
-    let order = degree.checked_add(1)?;
-    let expected_knots = control_points.checked_add(order)?;
-    let total_multiplicity = multiplicities
-        .iter()
-        .try_fold(0usize, |sum, &value| sum.checked_add(value))?;
-    if degree == 0
-        || control_points < order
-        || multiplicities.len() != knot_values.len()
-        || multiplicities.len() < 2
-        || multiplicities.first().copied()? != order
-        || multiplicities.last().copied()? != order
-        || total_multiplicity != expected_knots
-        || multiplicities[1..multiplicities.len() - 1]
-            .iter()
-            .any(|&multiplicity| multiplicity > max_interior_multiplicity)
-        || knot_values.windows(2).any(|pair| pair[0] >= pair[1])
-    {
+    let layout = ClampedKnotLayout::new(degree, control_points, multiplicities, knot_values)?;
+    if !layout.has_continuous_spans() {
         return None;
     }
-    let start = *knot_values.first()?;
-    let end = *knot_values.last()?;
-    let span = end - start;
-    if !span.is_finite() || span <= 0.0 {
-        return None;
-    }
-    let mut expanded = Vec::with_capacity(expected_knots);
-    for (&value, &multiplicity) in knot_values.iter().zip(multiplicities) {
-        let normalized = (value - start) / span;
-        expanded.extend(std::iter::repeat_n(normalized, multiplicity));
-    }
-    Some(expanded)
+    layout.normalized()
 }
 
 impl SplineProfile {
@@ -959,20 +909,14 @@ fn targeted_inbound_counts(
 /// identity function on a clamped, nondegenerate knot interval. Retain the
 /// unit chart so the native STEP extrusion has the same parameter order.
 fn unit_affine_v_coordinates(surface: &ParsedSurface, columns: usize) -> Option<Vec<f64>> {
-    let multiplicities = integer_parameter_list(&surface.v_multiplicities)?;
+    let multiplicities = positive_integer_list(&surface.v_multiplicities)?;
     let knots = numeric_parameter_list(&surface.v_knots)?;
     let start = *knots.first()?;
     let end = *knots.last()?;
     if start.abs() > PARAMETER_TOLERANCE || (end - 1.0).abs() > PARAMETER_TOLERANCE {
         return None;
     }
-    let expanded = expanded_knots(
-        surface.v_degree,
-        columns,
-        &multiplicities,
-        &knots,
-        surface.v_degree.checked_add(1)?,
-    )?;
+    let expanded = normalized_expanded_knots(surface.v_degree, columns, &multiplicities, &knots)?;
     Some(
         affine_sweep_coordinates(surface.v_degree, columns, &expanded)?
             .into_iter()

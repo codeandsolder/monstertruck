@@ -11,6 +11,7 @@ use crate::{
     analytic_radial_deviation::{RadialDeviationBounds, bound_nurbs_radial_deviation},
     prelude::*,
 };
+use monstertruck_core::scalar::lift_periodic_parameter;
 use std::f64::consts::{PI, TAU};
 
 /// A newly proposed analytic intersection, selected using the entire source
@@ -207,7 +208,7 @@ pub(super) fn ordered_sweep(
     }
     let total = *angles.last()?;
     let principal = ray_angle(*rays.first()?, *rays.last()?, axis);
-    let sweep = ((total - principal) / TAU).round().mul_add(TAU, principal);
+    let sweep = lift_periodic_parameter(principal, total, TAU);
     // The accumulated angle is only used to identify an integral turn. A
     // margin proportional to the count accounts for finite-f64 unwrapping.
     if !sweep.is_finite()
