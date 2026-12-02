@@ -142,7 +142,7 @@ impl Mesh {
     }
 }
 
-fn position(vertex: &[f32; 16]) -> [f32; 3] {
+const fn position(vertex: &[f32; 16]) -> [f32; 3] {
     let [x, y, z, ..] = *vertex;
     [x, y, z]
 }
