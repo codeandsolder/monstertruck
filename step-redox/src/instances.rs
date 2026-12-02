@@ -242,29 +242,280 @@ pub fn instance_z90_solids(entities: &mut Vec<EntityInstance>) -> InstanceStats 
     apply_z90_instances(entities, plan)
 }
 
-/// Emit proven mappings and prune only now-detached duplicate B-rep closures.
-#[expect(
-    clippy::too_many_lines,
-    reason = "source map emission and reachability GC must preserve exact STEP topology ownership"
-)]
-fn apply_z90_instances(entities: &mut Vec<EntityInstance>, plan: Z90InstancePlan) -> InstanceStats {
-    let mut stats = InstanceStats::default();
-    if plan.is_empty() {
-        return stats;
+/// STEP mapping entities shared by every occurrence of a proven shape.
+struct InstanceMap {
+    source_rep: u64,
+    rep_map: u64,
+    z_dir: u64,
+    x_dirs: [u64; 4],
+}
+
+impl InstanceMap {
+    fn emit(
+        entities: &mut Vec<EntityInstance>,
+        next_id: &mut u64,
+        canonical: u64,
+        context_id: u64,
+    ) -> Self {
+        let direction = |entities: &mut Vec<EntityInstance>, next_id: &mut u64, xyz: [f64; 3]| {
+            push_simple(
+                entities,
+                next_id,
+                "DIRECTION",
+                vec![
+                    Parameter::String(String::new()),
+                    Parameter::List(xyz.into_iter().map(Parameter::Real).collect()),
+                ],
+            )
+        };
+        let z_dir = direction(entities, next_id, [0.0, 0.0, 1.0]);
+        let x_dirs = [
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+        ]
+        .map(|xyz| direction(entities, next_id, xyz));
+
+        // The map uses the representation origin, so the target expresses
+        // p' = R*p + d directly rather than an offset from the solid center.
+        let origin_point = push_point(entities, next_id, [0.0, 0.0, 0.0]);
+        let origin_axis = push_simple(
+            entities,
+            next_id,
+            "AXIS2_PLACEMENT_3D",
+            vec![
+                Parameter::String(String::new()),
+                entity_ref(origin_point),
+                entity_ref(z_dir),
+                entity_ref(x_dirs[0]),
+            ],
+        );
+        let source_rep = push_simple(
+            entities,
+            next_id,
+            "ADVANCED_BREP_SHAPE_REPRESENTATION",
+            vec![
+                Parameter::String("step-redox instance source".to_string()),
+                Parameter::List(vec![entity_ref(canonical), entity_ref(origin_axis)]),
+                entity_ref(context_id),
+            ],
+        );
+        let rep_map = push_simple(
+            entities,
+            next_id,
+            "REPRESENTATION_MAP",
+            vec![entity_ref(origin_axis), entity_ref(source_rep)],
+        );
+        Self {
+            source_rep,
+            rep_map,
+            z_dir,
+            x_dirs,
+        }
     }
+
+    fn emit_occurrence(
+        &self,
+        entities: &mut Vec<EntityInstance>,
+        next_id: &mut u64,
+        translation: [f64; 3],
+        quarter: u8,
+        face_style: &[u64],
+    ) -> (u64, u64) {
+        let point = push_point(entities, next_id, translation);
+        let axis = push_simple(
+            entities,
+            next_id,
+            "AXIS2_PLACEMENT_3D",
+            vec![
+                Parameter::String(String::new()),
+                entity_ref(point),
+                entity_ref(self.z_dir),
+                entity_ref(self.x_dirs[usize::from(quarter)]),
+            ],
+        );
+        let mapped = push_simple(
+            entities,
+            next_id,
+            "MAPPED_ITEM",
+            vec![
+                Parameter::String(String::new()),
+                entity_ref(self.rep_map),
+                entity_ref(axis),
+            ],
+        );
+        let styled = push_simple(
+            entities,
+            next_id,
+            "STYLED_ITEM",
+            vec![
+                Parameter::String("NONE".to_string()),
+                Parameter::List(face_style.iter().copied().map(entity_ref).collect()),
+                entity_ref(mapped),
+            ],
+        );
+        (mapped, styled)
+    }
+}
+
+/// All edits accumulated during mapping, committed to representation and
+/// presentation references before reachability-limited garbage collection.
+struct InstanceEmission {
+    next_id: u64,
+    geometry_candidates: HashSet<u64>,
+    duplicate_roots: HashSet<u64>,
+    new_style_ids: Vec<u64>,
+    shape_rep_replacements: HashMap<u64, u64>,
+    source_representations: HashSet<u64>,
+    stats: InstanceStats,
+}
+
+impl InstanceEmission {
+    fn new(entities: &[EntityInstance]) -> Option<Self> {
+        let next_id = entities
+            .iter()
+            .map(entity_id)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)?;
+        Some(Self {
+            next_id,
+            geometry_candidates: HashSet::new(),
+            duplicate_roots: HashSet::new(),
+            new_style_ids: Vec::new(),
+            shape_rep_replacements: HashMap::new(),
+            source_representations: HashSet::new(),
+            stats: InstanceStats::default(),
+        })
+    }
+
+    fn emit_group(
+        &mut self,
+        entities: &mut Vec<EntityInstance>,
+        context_id: u64,
+        group: Z90GroupPlan,
+    ) -> Option<HashMap<u64, u64>> {
+        let Z90GroupPlan {
+            members,
+            face_style,
+        } = group;
+        let canonical = members.first()?;
+        let root = canonical.root;
+
+        // Reserve the entire group's IDs before emission. The shared map
+        // needs nine entities, and each occurrence needs four. Reject a
+        // nonfinite transform or exhausted ID space without partial records.
+        let required = u64::try_from(members.len())
+            .ok()?
+            .checked_mul(4)?
+            .checked_add(9)?;
+        self.next_id.checked_add(required)?;
+        let translations = members
+            .iter()
+            .map(|target| {
+                if target.quarter >= 4 {
+                    return None;
+                }
+                let translation =
+                    rigid_translation(canonical.center, target.center, target.quarter);
+                translation
+                    .iter()
+                    .all(|value| value.is_finite())
+                    .then_some(translation)
+            })
+            .collect::<Option<Vec<_>>>()?;
+
+        let source = InstanceMap::emit(entities, &mut self.next_id, root, context_id);
+        self.source_representations.insert(source.source_rep);
+        let mut replacements = HashMap::with_capacity(members.len());
+        let debug = std::env::var_os("STEP_REDOX_DEBUG_INSTANCES").is_some();
+        let member_count = members.len();
+        for (index, (target, translation)) in members.into_iter().zip(translations).enumerate() {
+            if debug {
+                eprintln!(
+                    "emit instance source={root} target={} quarter={} translation={translation:?}",
+                    target.root, target.quarter
+                );
+            }
+            // Every visible occurrence, including the canonical one, uses a
+            // MAPPED_ITEM. Only expanded noncanonical B-reps are deletion roots.
+            let (mapped, styled) = source.emit_occurrence(
+                entities,
+                &mut self.next_id,
+                translation,
+                target.quarter,
+                &face_style,
+            );
+            replacements.insert(target.root, mapped);
+            self.shape_rep_replacements.insert(target.root, mapped);
+            self.new_style_ids.push(styled);
+            if index != 0 {
+                self.duplicate_roots.insert(target.root);
+                self.geometry_candidates.extend(target.closure);
+            }
+        }
+        self.stats.groups += 1;
+        self.stats.solids_replaced += member_count;
+        Some(replacements)
+    }
+
+    fn finish(
+        mut self,
+        entities: &mut Vec<EntityInstance>,
+        styles_by_target: &HashMap<u64, Vec<StyleRef>>,
+    ) -> InstanceStats {
+        if self.stats.groups == 0 {
+            return self.stats;
+        }
+
+        // Retarget auxiliary SHAPE_REPRESENTATION item lists too, otherwise
+        // exporters' validation/property data can retain expanded duplicates.
+        // Never rewrite arbitrary references.
+        retarget_shape_representation_items(
+            entities,
+            &self.shape_rep_replacements,
+            &self.source_representations,
+        );
+        let old_styles_to_remove = styles_by_target
+            .iter()
+            .filter_map(|(target, styles)| {
+                self.geometry_candidates.contains(target).then_some(styles)
+            })
+            .flatten()
+            .map(|style| style.id)
+            .collect::<HashSet<_>>();
+        patch_presentation_lists(entities, &old_styles_to_remove, &self.new_style_ids);
+
+        // Only duplicate B-rep closures and their original presentation
+        // roots are eligible; a shared support with a live parent survives.
+        self.geometry_candidates
+            .extend(old_styles_to_remove.iter().copied());
+        self.duplicate_roots
+            .extend(old_styles_to_remove.iter().copied());
+        let delete = ReferenceGraph::new(entities)
+            .collect_detached_from_roots(&self.geometry_candidates, &self.duplicate_roots);
+
+        self.stats.styles_replaced = old_styles_to_remove.intersection(&delete).count();
+        self.stats.entities_removed = delete.len();
+        entities.retain(|entity| !delete.contains(&entity_id(entity)));
+        self.stats
+    }
+}
+
+/// Emit proven mappings and prune only now-detached duplicate B-rep closures.
+fn apply_z90_instances(entities: &mut Vec<EntityInstance>, plan: Z90InstancePlan) -> InstanceStats {
+    if plan.is_empty() {
+        return InstanceStats::default();
+    }
+    let Some(mut emission) = InstanceEmission::new(entities) else {
+        return InstanceStats::default();
+    };
     let Z90InstancePlan {
         initial_index,
         styles_by_target,
         representations,
     } = plan;
-    let mut next_id = entities.iter().map(entity_id).max().unwrap_or(0) + 1;
-    let mut geometry_candidates = HashSet::new();
-    let mut duplicate_roots = HashSet::new();
-    let mut old_styles_to_remove = HashSet::new();
-    let mut new_style_ids = Vec::new();
-    let mut shape_rep_replacements = HashMap::new();
-    let mut source_representations = HashSet::new();
-
     for Z90RepresentationPlan {
         representation_id,
         context_id,
@@ -274,219 +525,13 @@ fn apply_z90_instances(entities: &mut Vec<EntityInstance>, plan: Z90InstancePlan
         let Some(&rep_idx) = initial_index.get(&representation_id) else {
             continue;
         };
-        for Z90GroupPlan {
-            members,
-            face_style,
-        } in groups
-        {
-            let canonical = &members[0];
-            let z_dir = push_simple(
-                entities,
-                &mut next_id,
-                "DIRECTION",
-                vec![
-                    Parameter::String(String::new()),
-                    Parameter::List(vec![
-                        Parameter::Real(0.0),
-                        Parameter::Real(0.0),
-                        Parameter::Real(1.0),
-                    ]),
-                ],
-            );
-            let mut x_dirs = [0u64; 4];
-            for (quarter, xy) in [
-                (0, (1.0, 0.0)),
-                (1, (0.0, 1.0)),
-                (2, (-1.0, 0.0)),
-                (3, (0.0, -1.0)),
-            ] {
-                x_dirs[quarter] = push_simple(
-                    entities,
-                    &mut next_id,
-                    "DIRECTION",
-                    vec![
-                        Parameter::String(String::new()),
-                        Parameter::List(vec![
-                            Parameter::Real(xy.0),
-                            Parameter::Real(xy.1),
-                            Parameter::Real(0.0),
-                        ]),
-                    ],
-                );
-            }
-
-            // Use the representation coordinate-system origin as the map
-            // origin. Then each mapping target is the direct rigid transform
-            // p' = R*p + d, avoiding Axis2Placement origin-offset semantics.
-            let origin_point = push_point(entities, &mut next_id, [0.0, 0.0, 0.0]);
-            let origin_axis = push_simple(
-                entities,
-                &mut next_id,
-                "AXIS2_PLACEMENT_3D",
-                vec![
-                    Parameter::String(String::new()),
-                    entity_ref(origin_point),
-                    entity_ref(z_dir),
-                    entity_ref(x_dirs[0]),
-                ],
-            );
-            let source_rep = push_simple(
-                entities,
-                &mut next_id,
-                "ADVANCED_BREP_SHAPE_REPRESENTATION",
-                vec![
-                    Parameter::String("step-redox instance source".to_string()),
-                    Parameter::List(vec![entity_ref(canonical.root), entity_ref(origin_axis)]),
-                    entity_ref(context_id),
-                ],
-            );
-            source_representations.insert(source_rep);
-            let rep_map = push_simple(
-                entities,
-                &mut next_id,
-                "REPRESENTATION_MAP",
-                vec![entity_ref(origin_axis), entity_ref(source_rep)],
-            );
-
-            let mut replacements = HashMap::new();
-            let mut group_new_styles = Vec::new();
-
-            for target in &members {
-                // Every visible occurrence is represented uniformly as a MAPPED_ITEM,
-                // including the canonical identity occurrence. The canonical B-rep
-                // itself remains alive only inside source_rep as the map source.
-                let relative_quarter = target.quarter;
-                let translation =
-                    rigid_translation(canonical.center, target.center, relative_quarter);
-                if std::env::var_os("STEP_REDOX_DEBUG_INSTANCES").is_some() {
-                    eprintln!(
-                        "emit instance source={} target={} quarter={relative_quarter} translation={translation:?}",
-                        canonical.root, target.root
-                    );
-                }
-                let point = push_point(entities, &mut next_id, translation);
-                let axis = push_simple(
-                    entities,
-                    &mut next_id,
-                    "AXIS2_PLACEMENT_3D",
-                    vec![
-                        Parameter::String(String::new()),
-                        entity_ref(point),
-                        entity_ref(z_dir),
-                        entity_ref(x_dirs[relative_quarter as usize]),
-                    ],
-                );
-                let mapped = push_simple(
-                    entities,
-                    &mut next_id,
-                    "MAPPED_ITEM",
-                    vec![
-                        Parameter::String(String::new()),
-                        entity_ref(rep_map),
-                        entity_ref(axis),
-                    ],
-                );
-                let styled = push_simple(
-                    entities,
-                    &mut next_id,
-                    "STYLED_ITEM",
-                    vec![
-                        Parameter::String("NONE".to_string()),
-                        Parameter::List(face_style.iter().copied().map(entity_ref).collect()),
-                        entity_ref(mapped),
-                    ],
-                );
-                replacements.insert(target.root, mapped);
-                shape_rep_replacements.insert(target.root, mapped);
-                group_new_styles.push(styled);
-            }
-
-            replace_representation_items(&mut entities[rep_idx], &replacements);
-
-            // The canonical solid remains alive through source_rep. Only the
-            // other expanded copies are deletion roots.
-            for target in members.iter().skip(1) {
-                duplicate_roots.insert(target.root);
-                geometry_candidates.extend(target.closure.iter().copied());
-            }
-
-            // Remove old style roots targeting geometry in duplicate closures.
-            for (&target, styles) in &styles_by_target {
-                if geometry_candidates.contains(&target) {
-                    old_styles_to_remove.extend(styles.iter().map(|style| style.id));
-                }
-            }
-
-            new_style_ids.extend(group_new_styles);
-            stats.groups += 1;
-            stats.solids_replaced += members.len();
-        }
-    }
-
-    if stats.groups == 0 {
-        return stats;
-    }
-
-    // Some exporters emit auxiliary SHAPE_REPRESENTATION records for
-    // per-solid validation/property data in addition to the primary B-rep
-    // representation. If those keep pointing at an expanded duplicate root,
-    // the duplicate stays reachable and OCCT imports it as an extra solid.
-    // Retarget only shape-representation item lists; arbitrary references are
-    // deliberately left untouched.
-    retarget_shape_representation_items(entities, &shape_rep_replacements, &source_representations);
-
-    // Presentation lists are roots in the SolidWorks files. Remove deleted
-    // styled items from them and register the new mapped-item styles.
-    patch_presentation_lists(entities, &old_styles_to_remove, &new_style_ids);
-
-    // Reachability-limited garbage collection. Only geometry that was beneath
-    // a duplicate solid (plus its old STYLED_ITEM roots) is eligible.
-    let mut candidate = geometry_candidates;
-    candidate.extend(old_styles_to_remove.iter().copied());
-
-    let references = ReferenceGraph::new(entities);
-    let inbound = references.inbound();
-    let mut delete = HashSet::new();
-
-    // Fixed point: an eligible entity can disappear only when every remaining
-    // referrer is itself already disappearing. This automatically preserves
-    // support values shared with the canonical solid/body/other structures.
-    loop {
-        let mut changed = false;
-        for &id in &candidate {
-            if delete.contains(&id) {
-                continue;
-            }
-            let all_dead = inbound
-                .get(&id)
-                .is_none_or(|parents| parents.iter().all(|parent| delete.contains(parent)));
-            if !all_dead {
-                continue;
-            }
-
-            // Geometry candidates that are not beneath an actual duplicate
-            // root can only be shared values; do not seed them accidentally.
-            let seed = duplicate_roots.contains(&id) || old_styles_to_remove.contains(&id);
-            let child_of_dead = inbound.get(&id).is_some_and(|parents| {
-                !parents.is_empty() && parents.iter().all(|p| delete.contains(p))
-            });
-            if seed || child_of_dead {
-                delete.insert(id);
-                changed = true;
+        for group in groups {
+            if let Some(replacements) = emission.emit_group(entities, context_id, group) {
+                replace_representation_items(&mut entities[rep_idx], &replacements);
             }
         }
-        if !changed {
-            break;
-        }
     }
-
-    stats.styles_replaced = old_styles_to_remove
-        .iter()
-        .filter(|id| delete.contains(id))
-        .count();
-    stats.entities_removed = delete.len();
-    entities.retain(|entity| !delete.contains(&entity_id(entity)));
-    stats
+    emission.finish(entities, &styles_by_target)
 }
 
 fn has_z90_candidate_representation(entities: &[EntityInstance]) -> bool {
@@ -586,12 +631,11 @@ impl AssemblyPlan {
         if source_reps.is_empty() {
             return None;
         }
-        let (map_to_source, map_to_origin) =
-            discover_instance_representation_maps(entities, &source_reps);
-        if map_to_source.is_empty() {
+        let representation_maps = discover_instance_representation_maps(entities, &source_reps);
+        if representation_maps.is_empty() {
             return None;
         }
-        let mapped_info = discover_instance_mapped_items(entities, &map_to_source);
+        let mapped_info = discover_instance_mapped_items(entities, &representation_maps);
         if mapped_info.is_empty() {
             return None;
         }
@@ -614,21 +658,18 @@ impl AssemblyPlan {
             })
             .collect::<HashSet<_>>();
 
-        let inbound = references.inbound();
+        let discovery = AssemblyDiscovery {
+            entities,
+            index: &index,
+            inbound: references.inbound(),
+            styles_by_target: &styles_by_target,
+            mapped_info: &mapped_info,
+            representation_maps: &representation_maps,
+        };
         let mut tops = Vec::with_capacity(top_reps.len());
         let mut used_maps = HashSet::new();
         for top_rep in top_reps {
-            let top = discover_assembly_top_plan(
-                top_rep,
-                entities,
-                &index,
-                inbound,
-                &styles_by_target,
-                &mapped_info,
-                &mapped_ids,
-                &map_to_source,
-                &map_to_origin,
-            )?;
+            let top = discovery.top_plan(top_rep)?;
             used_maps.extend(top.families.iter().map(|family| family.map));
             tops.push(top);
         }
@@ -663,12 +704,17 @@ fn discover_instance_source_representations(entities: &[EntityInstance]) -> Hash
         .collect()
 }
 
+#[derive(Clone, Copy)]
+struct RepresentationMap {
+    source: u64,
+    origin: u64,
+}
+
 fn discover_instance_representation_maps(
     entities: &[EntityInstance],
     source_reps: &HashSet<u64>,
-) -> (HashMap<u64, u64>, HashMap<u64, u64>) {
-    let mut map_to_source = HashMap::new();
-    let mut map_to_origin = HashMap::new();
+) -> HashMap<u64, RepresentationMap> {
+    let mut maps = HashMap::new();
     for entity in entities {
         let id = entity_id(entity);
         let Some(record) = simple_record(entity) else {
@@ -690,16 +736,15 @@ fn discover_instance_representation_maps(
             continue;
         };
         if source_reps.contains(&source) {
-            map_to_source.insert(id, source);
-            map_to_origin.insert(id, origin);
+            maps.insert(id, RepresentationMap { source, origin });
         }
     }
-    (map_to_source, map_to_origin)
+    maps
 }
 
 fn discover_instance_mapped_items(
     entities: &[EntityInstance],
-    map_to_source: &HashMap<u64, u64>,
+    maps: &HashMap<u64, RepresentationMap>,
 ) -> HashMap<u64, (u64, u64)> {
     let mut mapped_info = HashMap::new();
     for entity in entities {
@@ -722,7 +767,7 @@ fn discover_instance_mapped_items(
         let Some(axis) = entity_ref_value(axis_param) else {
             continue;
         };
-        if map_to_source.contains_key(&map) {
+        if maps.contains_key(&map) {
             mapped_info.insert(id, (map, axis));
         }
     }
@@ -779,75 +824,68 @@ fn mapped_items_have_unique_top_owner(
         .all(|id| ownership.get(id).copied() == Some(1))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "assembly planning needs the immutable indexes discovered once for the whole conversion"
-)]
-fn discover_assembly_top_plan(
-    top_rep: u64,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-    inbound: &HashMap<u64, Vec<u64>>,
-    styles_by_target: &HashMap<u64, Vec<StyleRef>>,
-    mapped_info: &HashMap<u64, (u64, u64)>,
-    mapped_ids: &HashSet<u64>,
-    map_to_source: &HashMap<u64, u64>,
-    map_to_origin: &HashMap<u64, u64>,
-) -> Option<AssemblyTopPlan> {
-    let &top_rep_index = index.get(&top_rep)?;
-    let (top_items, context_id) = representation_items_and_context(&entities[top_rep_index])?;
-    let local_mapped = top_items
-        .iter()
-        .copied()
-        .filter(|item| mapped_ids.contains(item))
-        .collect::<Vec<_>>();
-    if local_mapped.is_empty() {
-        return None;
-    }
+/// The indexes describe one immutable source graph and are reused by every
+/// top-level representation and its mapped families.
+struct AssemblyDiscovery<'a> {
+    entities: &'a [EntityInstance],
+    index: &'a HashMap<u64, usize>,
+    inbound: &'a HashMap<u64, Vec<u64>>,
+    styles_by_target: &'a HashMap<u64, Vec<StyleRef>>,
+    mapped_info: &'a HashMap<u64, (u64, u64)>,
+    representation_maps: &'a HashMap<u64, RepresentationMap>,
+}
 
-    let product = discover_assembly_product_context(top_rep, entities, index, inbound)?;
-    let residual_items = top_items
-        .iter()
-        .copied()
-        .filter(|item| !mapped_ids.contains(item))
-        .collect::<Vec<_>>();
-
-    let mut root_axes = Vec::new();
-    let mut seen_axes = HashSet::new();
-    let mut local_by_map = HashMap::<u64, Vec<(u64, u64)>>::new();
-    for mapped in local_mapped {
-        let &(map, axis) = mapped_info.get(&mapped)?;
-        if seen_axes.insert(axis) {
-            root_axes.push(axis);
+impl AssemblyDiscovery<'_> {
+    fn top_plan(&self, top_rep: u64) -> Option<AssemblyTopPlan> {
+        let entities = self.entities;
+        let index = self.index;
+        let &top_rep_index = index.get(&top_rep)?;
+        let (top_items, context_id) = representation_items_and_context(&entities[top_rep_index])?;
+        let local_mapped = top_items
+            .iter()
+            .copied()
+            .filter(|item| self.mapped_info.contains_key(item))
+            .collect::<Vec<_>>();
+        if local_mapped.is_empty() {
+            return None;
         }
-        local_by_map.entry(map).or_default().push((mapped, axis));
-    }
 
-    let mut local_by_map = local_by_map.into_iter().collect::<Vec<_>>();
-    local_by_map.sort_by_key(|(map, _)| *map);
-    let mut families = Vec::with_capacity(local_by_map.len());
-    for (map, mut occurrences) in local_by_map {
-        occurrences.sort_by_key(|(mapped, _)| *mapped);
-        families.push(discover_assembly_family_plan(
-            map,
-            occurrences,
-            entities,
-            index,
-            styles_by_target,
-            map_to_source,
-            map_to_origin,
-        )?);
-    }
+        let product = discover_assembly_product_context(top_rep, entities, index, self.inbound)?;
+        let residual_items = top_items
+            .iter()
+            .copied()
+            .filter(|item| !self.mapped_info.contains_key(item))
+            .collect::<Vec<_>>();
 
-    Some(AssemblyTopPlan {
-        top_rep,
-        top_rep_index,
-        context_id,
-        residual_items,
-        root_axes,
-        product,
-        families,
-    })
+        let mut root_axes = Vec::new();
+        let mut seen_axes = HashSet::new();
+        let mut local_by_map = HashMap::<u64, Vec<(u64, u64)>>::new();
+        for mapped in local_mapped {
+            let &(map, axis) = self.mapped_info.get(&mapped)?;
+            if seen_axes.insert(axis) {
+                root_axes.push(axis);
+            }
+            local_by_map.entry(map).or_default().push((mapped, axis));
+        }
+
+        let mut local_by_map = local_by_map.into_iter().collect::<Vec<_>>();
+        local_by_map.sort_by_key(|(map, _)| *map);
+        let mut families = Vec::with_capacity(local_by_map.len());
+        for (map, mut occurrences) in local_by_map {
+            occurrences.sort_by_key(|(mapped, _)| *mapped);
+            families.push(self.family_plan(map, occurrences)?);
+        }
+
+        Some(AssemblyTopPlan {
+            top_rep,
+            top_rep_index,
+            context_id,
+            residual_items,
+            root_axes,
+            product,
+            families,
+        })
+    }
 }
 
 fn discover_assembly_product_context(
@@ -917,72 +955,88 @@ fn discover_assembly_product_context(
     })
 }
 
-fn discover_assembly_family_plan(
-    map: u64,
-    occurrences: Vec<(u64, u64)>,
-    entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
-    styles_by_target: &HashMap<u64, Vec<StyleRef>>,
-    map_to_source: &HashMap<u64, u64>,
-    map_to_origin: &HashMap<u64, u64>,
-) -> Option<AssemblyFamilyPlan> {
-    let source_rep = *map_to_source.get(&map)?;
-    let source_origin = *map_to_origin.get(&map)?;
-    let &source_index = index.get(&source_rep)?;
-    let (source_items, _) = representation_items_and_context(&entities[source_index])?;
-    let source_solids = source_items
-        .iter()
-        .copied()
-        .filter(|id| {
-            index
-                .get(id)
-                .and_then(|idx| simple_record(&entities[*idx]))
-                .is_some_and(|record| record.name == "MANIFOLD_SOLID_BREP")
-        })
-        .collect::<Vec<_>>();
-    let [canonical_solid] = source_solids.as_slice() else {
-        return None;
-    };
+impl AssemblyDiscovery<'_> {
+    fn family_plan(&self, map: u64, occurrences: Vec<(u64, u64)>) -> Option<AssemblyFamilyPlan> {
+        let RepresentationMap {
+            source: source_rep,
+            origin: source_origin,
+        } = *self.representation_maps.get(&map)?;
+        let entities = self.entities;
+        let index = self.index;
+        let styles_by_target = self.styles_by_target;
+        let &source_index = index.get(&source_rep)?;
+        let (source_items, _) = representation_items_and_context(&entities[source_index])?;
+        let source_solids = source_items
+            .iter()
+            .copied()
+            .filter(|id| {
+                index
+                    .get(id)
+                    .and_then(|idx| simple_record(&entities[*idx]))
+                    .is_some_and(|record| record.name == "MANIFOLD_SOLID_BREP")
+            })
+            .collect::<Vec<_>>();
+        let [canonical_solid] = source_solids.as_slice() else {
+            return None;
+        };
 
-    let first_mapped = occurrences.first()?.0;
-    let mapped_styles = styles_by_target.get(&first_mapped)?;
-    if mapped_styles.len() != 1 || mapped_styles[0].assignments.is_empty() {
-        return None;
-    }
-    let inherited_style = mapped_styles[0].assignments.clone();
-    if occurrences.iter().any(|(mapped, _)| {
-        styles_by_target
-            .get(mapped)
-            .is_none_or(|styles| styles.len() != 1 || styles[0].assignments != inherited_style)
-    }) {
-        return None;
-    }
-
-    let mut canonical_style_indices = Vec::new();
-    if let Some(root_styles) = styles_by_target.get(canonical_solid) {
-        canonical_style_indices.reserve(root_styles.len());
-        for style in root_styles {
-            let &style_index = index.get(&style.id)?;
-            let record = simple_record(&entities[style_index])?;
-            let Parameter::List(params) = &record.parameter else {
-                return None;
-            };
-            if record.name != "STYLED_ITEM" || params.len() != 3 {
-                return None;
-            }
-            canonical_style_indices.push(style_index);
+        let first_mapped = occurrences.first()?.0;
+        let mapped_styles = styles_by_target.get(&first_mapped)?;
+        if mapped_styles.len() != 1 || mapped_styles[0].assignments.is_empty() {
+            return None;
         }
-    }
+        let inherited_style = mapped_styles[0].assignments.clone();
+        if occurrences.iter().any(|(mapped, _)| {
+            styles_by_target
+                .get(mapped)
+                .is_none_or(|styles| styles.len() != 1 || styles[0].assignments != inherited_style)
+        }) {
+            return None;
+        }
 
-    Some(AssemblyFamilyPlan {
-        map,
-        source_rep,
-        source_origin,
-        canonical_solid: *canonical_solid,
-        inherited_style,
-        canonical_style_indices,
-        occurrences,
-    })
+        let mut canonical_style_indices = Vec::new();
+        if let Some(root_styles) = styles_by_target.get(canonical_solid) {
+            canonical_style_indices.reserve(root_styles.len());
+            for style in root_styles {
+                let &style_index = index.get(&style.id)?;
+                let record = simple_record(&entities[style_index])?;
+                let Parameter::List(params) = &record.parameter else {
+                    return None;
+                };
+                if record.name != "STYLED_ITEM" || params.len() != 3 {
+                    return None;
+                }
+                canonical_style_indices.push(style_index);
+            }
+        }
+
+        Some(AssemblyFamilyPlan {
+            map,
+            source_rep,
+            source_origin,
+            canonical_solid: *canonical_solid,
+            inherited_style,
+            canonical_style_indices,
+            occurrences,
+        })
+    }
+}
+
+impl AssemblyTopPlan {
+    fn emitted_entity_count(&self) -> Option<usize> {
+        // Six origin-support entities and a new root representation.
+        let fixed: usize = if self.residual_items.is_empty() {
+            7
+        } else {
+            17
+        };
+        self.families.iter().try_fold(fixed, |count, family| {
+            let child =
+                5_usize.checked_add(usize::from(family.canonical_style_indices.is_empty()))?;
+            let occurrences = family.occurrences.len().checked_mul(5)?;
+            count.checked_add(child)?.checked_add(occurrences)
+        })
+    }
 }
 
 struct AssemblyEmitter<'a> {
@@ -1000,13 +1054,23 @@ struct AssemblyEmissionContext {
 }
 
 impl<'a> AssemblyEmitter<'a> {
-    fn new(entities: &'a mut Vec<EntityInstance>) -> Self {
-        let next_id = entities.iter().map(entity_id).max().unwrap_or(0) + 1;
-        Self {
+    fn new(entities: &'a mut Vec<EntityInstance>, tops: &[AssemblyTopPlan]) -> Option<Self> {
+        let count = tops.iter().try_fold(0_usize, |count, top| {
+            count.checked_add(top.emitted_entity_count()?)
+        })?;
+        let next_id = entities
+            .iter()
+            .map(entity_id)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)?;
+        next_id.checked_add(u64::try_from(count).ok()?)?;
+        entities.try_reserve(count).ok()?;
+        Some(Self {
             entities,
             next_id,
             new_style_ids: Vec::new(),
-        }
+        })
     }
 
     fn emit_top(&mut self, rep_ordinal: usize, top: AssemblyTopPlan) -> bool {
@@ -1143,12 +1207,16 @@ impl<'a> AssemblyEmitter<'a> {
         push_assembly_occurrence(
             self.entities,
             &mut self.next_id,
-            context.parent_pd,
-            residual_pd,
-            top_rep,
-            context.root_rep,
-            residual_origin,
-            root_origin,
+            AssemblyEndpoint {
+                product_definition: context.parent_pd,
+                representation: context.root_rep,
+                axis: root_origin,
+            },
+            AssemblyEndpoint {
+                product_definition: residual_pd,
+                representation: top_rep,
+                axis: residual_origin,
+            },
             &format!("residual-{rep_ordinal}"),
         );
     }
@@ -1201,12 +1269,16 @@ impl<'a> AssemblyEmitter<'a> {
             push_assembly_occurrence(
                 self.entities,
                 &mut self.next_id,
-                context.parent_pd,
-                child_pd,
-                family.source_rep,
-                context.root_rep,
-                family.source_origin,
-                *axis,
+                AssemblyEndpoint {
+                    product_definition: context.parent_pd,
+                    representation: context.root_rep,
+                    axis: *axis,
+                },
+                AssemblyEndpoint {
+                    product_definition: child_pd,
+                    representation: family.source_rep,
+                    axis: family.source_origin,
+                },
                 &format!("instance-{rep_ordinal}-{family_ordinal}-{occurrence_ordinal}"),
             );
         }
@@ -1226,7 +1298,9 @@ fn convert_z90_mapped_items_to_assembly(entities: &mut Vec<EntityInstance>) -> b
     } = plan;
 
     let new_style_ids = {
-        let mut emitter = AssemblyEmitter::new(entities);
+        let Some(mut emitter) = AssemblyEmitter::new(entities, &tops) else {
+            return false;
+        };
         for (rep_ordinal, top) in tops.into_iter().enumerate() {
             if !emitter.emit_top(rep_ordinal, top) {
                 return false;
@@ -1375,19 +1449,18 @@ fn push_child_product(
     pd
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "STEP assembly emission naturally carries the linked entity identifiers as separate arguments"
-)]
+#[derive(Clone, Copy)]
+struct AssemblyEndpoint {
+    product_definition: u64,
+    representation: u64,
+    axis: u64,
+}
+
 fn push_assembly_occurrence(
     entities: &mut Vec<EntityInstance>,
     next_id: &mut u64,
-    parent_pd: u64,
-    child_pd: u64,
-    child_rep: u64,
-    root_rep: u64,
-    source_axis: u64,
-    target_axis: u64,
+    parent: AssemblyEndpoint,
+    child: AssemblyEndpoint,
     name: &str,
 ) {
     let transform = push_simple(
@@ -1397,8 +1470,8 @@ fn push_assembly_occurrence(
         vec![
             Parameter::String(String::new()),
             Parameter::String(String::new()),
-            entity_ref(source_axis),
-            entity_ref(target_axis),
+            entity_ref(child.axis),
+            entity_ref(parent.axis),
         ],
     );
 
@@ -1412,8 +1485,8 @@ fn push_assembly_occurrence(
                 parameter: Parameter::List(vec![
                     Parameter::String(String::new()),
                     Parameter::String(String::new()),
-                    entity_ref(child_rep),
-                    entity_ref(root_rep),
+                    entity_ref(child.representation),
+                    entity_ref(parent.representation),
                 ]),
             },
             Record {
@@ -1435,8 +1508,8 @@ fn push_assembly_occurrence(
             Parameter::String(name.to_string()),
             Parameter::String(name.to_string()),
             Parameter::String(String::new()),
-            entity_ref(parent_pd),
-            entity_ref(child_pd),
+            entity_ref(parent.product_definition),
+            entity_ref(child.product_definition),
             Parameter::NotProvided,
         ],
     );
@@ -1552,12 +1625,12 @@ fn unique_relative_quarter(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<u8> {
-    let target_points = normalized_points(&target.vertex_points, target.center, 0);
+    let target_points = normalized_points(&target.vertex_points, target.center, 0)?;
     let target_topology = solid_topology_signature(target.root, entities, index, target.center, 0)?;
 
     let mut matches = Vec::new();
     for quarter in 0..4u8 {
-        if normalized_points(&source.vertex_points, source.center, quarter) != target_points {
+        if normalized_points(&source.vertex_points, source.center, quarter)? != target_points {
             continue;
         }
         let source_topology =

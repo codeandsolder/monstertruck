@@ -1,5 +1,5 @@
-use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
+use std::collections::{HashMap, hash_map::Entry};
+use std::hash::{BuildHasher, Hash, Hasher};
 use step_p21::ast::{Name, Parameter};
 
 #[derive(Debug)]
@@ -12,9 +12,33 @@ impl IndexBucket {
     pub(crate) const fn one(index: usize) -> Self { Self::One(index) }
 
     pub(crate) fn find(&self, mut predicate: impl FnMut(usize) -> bool) -> Option<usize> {
+        self.find_map(|index| predicate(index).then_some(index))
+    }
+
+    pub(crate) fn find_map<T>(&self, mut predicate: impl FnMut(usize) -> Option<T>) -> Option<T> {
         match self {
-            Self::One(index) => predicate(*index).then_some(*index),
-            Self::Many(indices) => indices.iter().copied().find(|&index| predicate(index)),
+            Self::One(index) => predicate(*index),
+            Self::Many(indices) => indices.iter().copied().find_map(predicate),
+        }
+    }
+
+    /// Return the first independently verified equivalent candidate, or register
+    /// the distinct new index. A hash collision alone never proves identity.
+    pub(crate) fn find_or_insert<K: Eq + Hash, S: BuildHasher>(
+        buckets: &mut HashMap<K, Self, S>,
+        key: K,
+        index: usize,
+        equivalent: impl FnMut(usize) -> bool,
+    ) -> Option<usize> {
+        match buckets.entry(key) {
+            Entry::Vacant(entry) => {
+                entry.insert(Self::one(index));
+                None
+            }
+            Entry::Occupied(mut entry) => entry.get().find(equivalent).or_else(|| {
+                entry.get_mut().push(index);
+                None
+            }),
         }
     }
 
@@ -187,6 +211,31 @@ mod tests {
         assert_eq!(bucket.find(|index| index == 9), None);
         bucket.push(9);
         assert_eq!(bucket.find(|index| index == 9), Some(9));
+    }
+
+    #[test]
+    fn index_bucket_interning_distinguishes_collisions_from_equivalence() {
+        let mut buckets = HashMap::new();
+        assert_eq!(
+            IndexBucket::find_or_insert(&mut buckets, 7, 10, |_| true),
+            None
+        );
+        assert!(matches!(buckets.get(&7), Some(IndexBucket::One(10))));
+        assert_eq!(
+            IndexBucket::find_or_insert(&mut buckets, 7, 20, |index| index == 20),
+            None
+        );
+        assert_eq!(
+            IndexBucket::find_or_insert(&mut buckets, 7, 30, |index| index == 20),
+            Some(20)
+        );
+        assert_eq!(
+            IndexBucket::find_or_insert(&mut buckets, 7, 40, |_| true),
+            Some(10)
+        );
+        assert!(
+            matches!(buckets.get(&7), Some(IndexBucket::Many(indices)) if indices == &[10, 20])
+        );
     }
 
     #[test]

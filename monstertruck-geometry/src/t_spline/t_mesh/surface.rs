@@ -15,6 +15,14 @@ use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
 use serde::{Deserialize, Serialize};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+fn basis_derivative_values(parameter: f64, knots: &[f64], max_order: usize) -> [f64; 3] {
+    let mut values = [0.0; 3];
+    for (order, value) in values[..=max_order].iter_mut().enumerate() {
+        *value = basis_function_der(parameter, knots, order);
+    }
+    values
+}
+
 impl Tmesh<Point3> {
     /// Evaluates the analytical derivative d^(m+n)S / du^m dv^n at `(u, v)` using the quotient
     /// rule on the rational surface `S = N / W` where `N = sum(B_i * P_i)` and `W = sum(B_i)`.
@@ -28,99 +36,104 @@ impl Tmesh<Point3> {
         u: f64,
         v: f64,
     ) -> Result<Vector3> {
-        // Orders are at most 2 in the analytical path, so max binomial index is 2.
+        if m > 2 || n > 2 {
+            return Err(Error::TmeshMalformedMesh);
+        }
+        let derivatives = self.try_analytical_jet(m, n, m + n, u, v)?;
+        Ok(derivatives[m][n])
+    }
+
+    /// One snapshot and one basis traversal for the requested derivative
+    /// domain. The total-order bound avoids computing the unnecessary higher
+    /// mixed derivatives when assembling the second-order curvature jet.
+    pub(super) fn try_analytical_jet(
+        &self,
+        max_u: usize,
+        max_v: usize,
+        max_total: usize,
+        u: f64,
+        v: f64,
+    ) -> Result<[[Vector3; 3]; 3]> {
+        // Orders are at most 2 in each direction.
+
         const BINOM: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 2.0, 1.0]];
 
         if self.knot_vectors.read().is_none() {
             self.generate_knot_vectors()?;
         }
 
-        let num_points = self.control_points.len();
-        let n_cols = n + 1;
+        // Keep derivative orders on the stack and visit each control point
+        // once. Each accumulator still sums in the original control-point
+        // order with the same fused products.
+        if max_u > 2 || max_v > 2 {
+            return Err(Error::TmeshMalformedMesh);
+        }
+        let row_max = max_u.min(max_total);
+        let column_max = max_v.min(max_total);
+        let mut numerator = [[Vector3::new(0.0, 0.0, 0.0); 3]; 3];
+        let mut denominator = [[0.0; 3]; 3];
 
-        // Precompute all needed partial basis derivatives: B^(p,q)_i for p in 0..=m, q in 0..=n.
-        // Flat layout with strided indexing [p][q][i] populated in [i][p][q] order -- the
-        // transposed iteration prevents a clean iterator chain, so imperative indexing is used.
-        let bd_stride = n_cols * num_points;
-        let basis_derivs = {
+        // Take the point snapshot before borrowing the knot cache, preserving
+        // the lock-order separation for externally shared control points.
+        let points: Vec<_> = self
+            .control_points
+            .iter()
+            .map(|point| *point.read().point())
+            .collect();
+        {
             let knot_vectors = self.knot_vectors.read();
             let all_kvs = knot_vectors.as_ref().ok_or(Error::TmeshMalformedMesh)?;
-            let mut basis_derivs = vec![0.0f64; (m + 1) * bd_stride];
-            for (i, (s_kv, t_kv)) in all_kvs.iter().enumerate().take(num_points) {
-                let s_slice = s_kv.as_slice();
-                let t_slice = t_kv.as_slice();
-                // The V basis is independent of the U derivative order.
-                // Cache the at-most-three values once per control point.
-                let mut t_values = [0.0; 3];
-                for (q, val) in t_values[..n_cols].iter_mut().enumerate() {
-                    *val = basis_function_der(v, t_slice, q);
-                }
-                for p in 0..=m {
-                    let s_val = basis_function_der(u, s_slice, p);
-                    for (q, &t_val) in t_values[..n_cols].iter().enumerate() {
-                        basis_derivs[p * bd_stride + q * num_points + i] = s_val * t_val;
+            if all_kvs.len() != points.len() {
+                return Err(Error::TmeshMalformedMesh);
+            }
+            for (point, (horizontal_knots, vertical_knots)) in points.into_iter().zip(all_kvs) {
+                let horizontal_basis =
+                    basis_derivative_values(u, horizontal_knots.as_slice(), row_max);
+                let vertical_basis =
+                    basis_derivative_values(v, vertical_knots.as_slice(), column_max);
+                for (row_order, &row_value) in horizontal_basis[..=row_max].iter().enumerate() {
+                    let row_columns = column_max.min(max_total - row_order);
+                    for (column_order, &column_value) in
+                        vertical_basis[..=row_columns].iter().enumerate()
+                    {
+                        let basis = row_value * column_value;
+                        let accumulated = &mut numerator[row_order][column_order];
+                        accumulated.x = basis.mul_add(point.x, accumulated.x);
+                        accumulated.y = basis.mul_add(point.y, accumulated.y);
+                        accumulated.z = basis.mul_add(point.z, accumulated.z);
+                        denominator[row_order][column_order] += basis;
                     }
                 }
             }
             drop(knot_vectors);
-            basis_derivs
-        };
-
-        // Compute partial derivatives of the numerator N and denominator W.
-        // Flat layout: index [p * n_cols + q].
-        let pq_size = (m + 1) * n_cols;
-        let mut n_derivs = vec![Vector3::new(0.0, 0.0, 0.0); pq_size];
-        let mut w_derivs = vec![0.0f64; pq_size];
-
-        for p in 0..=m {
-            for q in 0..=n {
-                let bd_base = p * bd_stride + q * num_points;
-                let mut nx = 0.0;
-                let mut ny = 0.0;
-                let mut nz = 0.0;
-                let mut w = 0.0;
-                for (i, cp) in self.control_points.iter().enumerate() {
-                    let b = basis_derivs[bd_base + i];
-                    let pt = *cp.read().point();
-                    nx = f64::mul_add(b, pt.x, nx);
-                    ny = f64::mul_add(b, pt.y, ny);
-                    nz = f64::mul_add(b, pt.z, nz);
-                    w += b;
-                }
-                let idx = p * n_cols + q;
-                n_derivs[idx] = Vector3::new(nx, ny, nz);
-                w_derivs[idx] = w;
-            }
         }
 
-        // Apply the general Leibniz rule for the derivative of a quotient S = N/W:
-        // S^(m,n) = (1/W) * (N^(m,n) - sum_{(j,k) != (0,0)} C(m,j)*C(n,k) * W^(j,k) * S^(m-j,n-k)).
-        let mut s_derivs = vec![Vector3::new(0.0, 0.0, 0.0); pq_size];
-        let w0 = w_derivs[0];
-
-        #[expect(
-            clippy::needless_range_loop,
-            reason = "tensor derivative assembly uses p and q as mathematical derivative orders"
-        )]
-        for p in 0..=m {
-            for q in 0..=n {
-                let idx = p * n_cols + q;
-                let mut val = n_derivs[idx];
-                for j in 0..=p {
-                    for k in 0..=q {
-                        if j == 0 && k == 0 {
+        // Leibniz rule for S = N/W: each result depends only on lower
+        // derivative orders already assembled in the nested iteration.
+        let mut derivatives = [[Vector3::new(0.0, 0.0, 0.0); 3]; 3];
+        let weight = denominator[0][0];
+        for (row_order, row_coefficients) in BINOM.iter().enumerate().take(row_max + 1) {
+            let row_columns = column_max.min(max_total - row_order);
+            for (column_order, column_coefficients) in
+                BINOM.iter().enumerate().take(row_columns + 1)
+            {
+                let mut value = numerator[row_order][column_order];
+                for (row_term, &row_factor) in row_coefficients[..=row_order].iter().enumerate() {
+                    for (column_term, &column_factor) in
+                        column_coefficients[..=column_order].iter().enumerate()
+                    {
+                        if row_term == 0 && column_term == 0 {
                             continue;
                         }
-                        let s_idx = (p - j) * n_cols + (q - k);
-                        val -= s_derivs[s_idx]
-                            * (BINOM[p][j] * BINOM[q][k] * w_derivs[j * n_cols + k]);
+                        value -= derivatives[row_order - row_term][column_order - column_term]
+                            * (row_factor * column_factor * denominator[row_term][column_term]);
                     }
                 }
-                s_derivs[idx] = val / w0;
+                derivatives[row_order][column_order] = value / weight;
             }
         }
 
-        Ok(s_derivs[m * n_cols + n])
+        Ok(derivatives)
     }
 
     pub(super) fn analytical_der_mn(&self, m: usize, n: usize, u: f64, v: f64) -> Vector3 {
@@ -129,11 +142,8 @@ impl Tmesh<Point3> {
     }
 
     fn try_gaussian_curvature(&self, u: f64, v: f64) -> Result<f64> {
-        let su = self.try_analytical_der_mn(1, 0, u, v)?;
-        let sv = self.try_analytical_der_mn(0, 1, u, v)?;
-        let suu = self.try_analytical_der_mn(2, 0, u, v)?;
-        let suv = self.try_analytical_der_mn(1, 1, u, v)?;
-        let svv = self.try_analytical_der_mn(0, 2, u, v)?;
+        let jet = self.try_analytical_jet(2, 2, 2, u, v)?;
+        let [su, sv, suu, suv, svv] = [jet[1][0], jet[0][1], jet[2][0], jet[1][1], jet[0][2]];
 
         let normal = su.cross(sv);
         let normal_len = normal.magnitude();

@@ -16,26 +16,16 @@ use monstertruck_core::{
     hash::HashGen,
     tolerance::Tolerance,
 };
+use num_traits::ToPrimitive;
 use std::ops::Bound;
 
 const PRESEARCH_DIVISION: usize = 50;
 
-fn scalar_from_usize(mut value: usize) -> f64 {
-    let mut result = 0.0;
-    let mut bit = 1.0;
-    while value != 0 {
-        if value & 1 == 1 {
-            result += bit;
-        }
-        value >>= 1;
-        bit += bit;
-    }
-    result
-}
-
 fn falling_factorial(value: usize, order: usize) -> f64 {
     (0..order).fold(1.0, |factor, offset| {
-        factor * scalar_from_usize(value - offset)
+        // The floating-point derivative coefficient is inherently rounded.
+        // Every supported usize fits in the finite exponent range of f64.
+        factor * (value - offset).to_f64().unwrap_or(f64::INFINITY)
     })
 }
 

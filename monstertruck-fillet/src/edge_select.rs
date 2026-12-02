@@ -49,6 +49,17 @@ fn build_edge_face_map(shell: &Shell) -> HashMap<EdgeId, FaceList> {
     map
 }
 
+/// A projection is admissible only when its evaluated point lies on the
+/// source curve within the kernel tolerance.
+fn project_curve_parameter(source: &Curve, point: Point3) -> Option<f64> {
+    let parameter = source.search_nearest_parameter(point, None, 100)?;
+    if !parameter.is_finite() {
+        return None;
+    }
+    let distance_squared = squared_distance(source.evaluate(parameter), point);
+    (distance_squared < KERNEL_EPSILON * KERNEL_EPSILON).then_some(parameter)
+}
+
 /// Project a surviving edge onto the original curve. The projected samples
 /// must follow one monotone interval; a loop, reversal, or deviation must not
 /// accidentally classify an unrelated edge as one of its descendants.
@@ -56,33 +67,21 @@ fn curve_interval_on_original(original: &Curve, candidate: &Curve) -> Option<(f6
     let (candidate_start, candidate_end) = candidate.range_tuple();
     let (original_start, original_end) = original.range_tuple();
     let interval_epsilon = (original_end - original_start).abs() * KERNEL_EPSILON;
-    let mut previous = None;
-    let mut projected = Vec::with_capacity(5);
-    for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
-        let t = (candidate_end - candidate_start).mul_add(fraction, candidate_start);
-        let point = candidate.evaluate(t);
-        let u = original.search_nearest_parameter(point, None, 100)?;
-        if !u.is_finite()
-            || squared_distance(original.evaluate(u), point) >= KERNEL_EPSILON * KERNEL_EPSILON
-        {
-            return None;
-        }
-        if let Some(previous) = previous {
-            projected.push(u - previous);
-        }
-        previous = Some(u);
+    let mut projected = [0.0; 5];
+    for (sample, fraction) in projected.iter_mut().zip([0.0, 0.25, 0.5, 0.75, 1.0]) {
+        let parameter = (candidate_end - candidate_start).mul_add(fraction, candidate_start);
+        *sample = project_curve_parameter(original, candidate.evaluate(parameter))?;
     }
-    let direction = projected.iter().sum::<f64>();
-    if direction.abs() <= interval_epsilon
-        || projected
-            .iter()
-            .any(|&step| step * direction < -interval_epsilon * direction.abs())
+    let steps = || projected.windows(2).map(|pair| pair[1] - pair[0]);
+    let direction = steps().sum::<f64>();
+    if !direction.is_finite()
+        || direction.abs() <= interval_epsilon
+        || steps().any(|step| step * direction < -interval_epsilon * direction.abs())
     {
         return None;
     }
-    let first =
-        original.search_nearest_parameter(candidate.evaluate(candidate_start), None, 100)?;
-    let last = previous?;
+    let first = projected[0];
+    let last = projected[4];
     Some((first.min(last), first.max(last)))
 }
 
@@ -186,11 +185,11 @@ fn visit_surviving_fragments(
 fn sampled_curve_surface_max_distance(
     curve: &Curve,
     surface: &NurbsSurface<Vector4>,
-    sample_count: usize,
+    sample_count: u32,
 ) -> f64 {
     let (t0, t1) = curve.range_tuple();
     (0..=sample_count)
-        .map(|i| t0 + (t1 - t0) * crate::count_as_f64(i) / crate::count_as_f64(sample_count))
+        .map(|i| t0 + (t1 - t0) * f64::from(i) / f64::from(sample_count))
         .map(|t| curve.evaluate(t))
         .filter_map(|point| {
             surface
@@ -398,31 +397,95 @@ fn original_edge_spans(
     Ok(spans)
 }
 
-/// Evaluates a fragment's radius by projecting each position back onto the
-/// originally selected edge, then mapping to the original wire's normalized
-/// parameter. Works for reversed and nonlinearly reparameterized descendants.
-fn radius_on_original_wire<'a>(
-    fragment_curve: Curve,
+/// A surviving edge's parameter domain mapped onto its original wire.
+struct ActiveEdgeRadius<'a> {
     original: &'a OriginalEdgeSpan,
     radius: &'a dyn Fn(f64) -> f64,
-) -> impl Fn(f64) -> f64 + 'a {
-    let (fragment_start, fragment_end) = fragment_curve.range_tuple();
-    let original_curve = original.source_edge.oriented_curve();
-    let (original_start, original_end) = original_curve.range_tuple();
-    move |t| {
+    domain: RadiusDomain,
+}
+
+/// Identical topology can be mapped exactly, including reversed traversal.
+/// Only a distinct surviving curve needs geometric projection.
+enum RadiusDomain {
+    Direct,
+    Reversed,
+    Projected(Box<CurveProjection>),
+}
+
+struct CurveProjection {
+    source: Curve,
+    fragment: Curve,
+    source_range: (f64, f64),
+    fragment_range: (f64, f64),
+}
+
+impl CurveProjection {
+    fn new(source: Curve, fragment: Curve) -> Result<Self> {
+        curve_interval_on_original(&source, &fragment)
+            .ok_or(FilletError::UnresolvableSelectedEdge)?;
+        let source_range = source.range_tuple();
+        let fragment_range = fragment.range_tuple();
+        Ok(Self {
+            source,
+            fragment,
+            source_range,
+            fragment_range,
+        })
+    }
+
+    fn normalized_parameter(&self, t: f64) -> Option<f64> {
+        let (fragment_start, fragment_end) = self.fragment_range;
+        let (source_start, source_end) = self.source_range;
         let parameter = (fragment_end - fragment_start).mul_add(t, fragment_start);
-        let point = fragment_curve.evaluate(parameter);
-        let global_t = original_curve
-            .search_nearest_parameter(point, None, 100)
-            .map_or(f64::NAN, |original_parameter| {
-                let edge_t =
-                    (original_parameter - original_start) / (original_end - original_start);
-                original
-                    .span
-                    .mul_add(edge_t, original.start)
-                    .clamp(0.0, 1.0)
-            });
-        radius(global_t)
+        let point = self.fragment.evaluate(parameter);
+        let source_parameter = project_curve_parameter(&self.source, point)?;
+        let normalized = (source_parameter - source_start) / (source_end - source_start);
+        normalized.is_finite().then_some(normalized)
+    }
+}
+
+impl<'a> ActiveEdgeRadius<'a> {
+    fn new(
+        edge: &Edge,
+        original: &'a OriginalEdgeSpan,
+        radius: &'a dyn Fn(f64) -> f64,
+    ) -> Result<Self> {
+        let domain = if edge == &original.source_edge {
+            RadiusDomain::Direct
+        } else if edge.is_same(&original.source_edge) {
+            RadiusDomain::Reversed
+        } else {
+            RadiusDomain::Projected(Box::new(CurveProjection::new(
+                original.source_edge.oriented_curve(),
+                edge.oriented_curve(),
+            )?))
+        };
+        Ok(Self {
+            original,
+            radius,
+            domain,
+        })
+    }
+
+    fn evaluate(&self, t: f64) -> f64 {
+        let parameter = match &self.domain {
+            RadiusDomain::Direct => t,
+            RadiusDomain::Reversed => 1.0 - t,
+            RadiusDomain::Projected(projection) => {
+                let Some(parameter) = projection.normalized_parameter(t) else {
+                    // A failed projection is a hard radius error. Do not send
+                    // NaN to a callback that might inadvertently accept it.
+                    return f64::NAN;
+                };
+                parameter
+            }
+        };
+        let global = self
+            .original
+            .span
+            .mul_add(parameter, self.original.start)
+            .clamp(0.0, 1.0);
+        (self.radius)(global)
     }
 }
 
@@ -525,17 +588,13 @@ fn apply_single_edge_fillet(
     let side1 = side1_idx.map(|idx| shell[idx].clone());
 
     let mapped_radius = radius_mapping
-        .map(|mapping| {
-            let fragment = edge.oriented_curve();
-            curve_interval_on_original(&mapping.original.source_edge.oriented_curve(), &fragment)
-                .ok_or(FilletError::UnresolvableSelectedEdge)?;
-            Ok(radius_on_original_wire(
-                fragment,
-                mapping.original,
-                mapping.radius,
-            ))
-        })
+        .map(|mapping| ActiveEdgeRadius::new(&edge, mapping.original, mapping.radius))
         .transpose()?;
+    let evaluate_radius = |t| {
+        mapped_radius
+            .as_ref()
+            .map_or(f64::NAN, |radius| radius.evaluate(t))
+    };
     let fillet_result = ops::fillet_with_side_radius(
         &face_a,
         &face_b,
@@ -545,7 +604,7 @@ fn apply_single_edge_fillet(
         options,
         mapped_radius
             .as_ref()
-            .map(|radius| radius as &dyn Fn(f64) -> f64),
+            .map(|_| &evaluate_radius as &dyn Fn(f64) -> f64),
     );
     let (new_face_a, new_face_b, fillet, new_side0, new_side1) = match fillet_result {
         Ok(result) => result,
@@ -604,44 +663,50 @@ pub fn fillet_edges(
     })
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the transactional chain resolver deliberately keeps selection rematching and per-edge fallback in one mutation scope"
-)]
-fn fillet_edges_in_place(
-    shell: &mut Shell,
+/// Immutable request data: pin the original topology for every chain and
+/// retain its original radius parameterization throughout the transaction.
+struct SelectionPlan<'a> {
+    options: &'a FilletOptions,
+    edge_indices: HashMap<EdgeId, usize>,
+    spans: HashMap<EdgeId, OriginalEdgeSpan>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ResolvedEdge {
+    original: EdgeId,
+    active: EdgeId,
+}
+
+struct ResolvedChain {
+    edges: Vec<ResolvedEdge>,
+    shared_face: usize,
+}
+
+fn validate_selection(
+    shell: &Shell,
     edge_ids: &[EdgeId],
-    params: Option<&FilletOptions>,
+    edge_faces: &HashMap<EdgeId, FaceList>,
+    options: &FilletOptions,
 ) -> Result<()> {
-    let default_options = FilletOptions::default();
-    let options = params.unwrap_or(&default_options);
     if matches!(&options.profile, FilletProfile::AsymmetricChamfer { .. }) && edge_ids.len() != 1 {
         return Err(FilletError::AsymmetricChamferWireUnsupported);
     }
 
-    // A repeated edge cannot be independently filleted twice, and a per-edge
-    // radius list cannot assign two different radii to the same topology ID.
+    // Reject duplicate selections before validating topology or radius.
     let mut distinct_ids = HashSet::new();
-    for &eid in edge_ids {
-        if !distinct_ids.insert(eid) {
+    for &id in edge_ids {
+        if !distinct_ids.insert(id) {
             return Err(FilletError::DuplicateSelectedEdge);
         }
     }
-
-    // Validate all requested edges exist and are manifold up-front.
-    {
-        let edge_face_map = build_edge_face_map(shell);
-        for &eid in edge_ids {
-            let faces = edge_face_map.get(&eid).ok_or(FilletError::EdgeNotFound)?;
-            if faces.len() != 2 {
-                return Err(FilletError::NonManifoldEdge(faces.len()));
-            }
+    for id in edge_ids {
+        let faces = edge_faces.get(id).ok_or(FilletError::EdgeNotFound)?;
+        if faces.len() != 2 {
+            return Err(FilletError::NonManifoldEdge(faces.len()));
         }
     }
-
-    // Validate per-edge radius count.
     if options.profile.uses_radius()
-        && let RadiusSpec::PerEdge(ref radii) = options.radius
+        && let RadiusSpec::PerEdge(radii) = &options.radius
         && radii.len() != edge_ids.len()
     {
         return Err(FilletError::PerEdgeRadiusMismatch {
@@ -650,253 +715,301 @@ fn fillet_edges_in_place(
         });
     }
 
-    let variable_radius_upper_bound = options.validated_radius_upper_bound()?;
-
-    // Chamfer setbacks lie transverse to the seam, so neither symmetric nor
-    // asymmetric bevels impose an along-edge radius bound. Their actual
-    // carrier trimming and connectivity must still succeed.
+    let radius_upper_bound = options.validated_radius_upper_bound()?;
+    // Chamfer setbacks are transverse to the seam, not along its length.
     if options.profile.uses_radius() && !matches!(options.profile, FilletProfile::Chamfer) {
-        for (i, &eid) in edge_ids.iter().enumerate() {
+        for (index, &id) in edge_ids.iter().enumerate() {
             let effective_radius = match &options.radius {
-                RadiusSpec::Constant(r) => *r,
-                RadiusSpec::Variable(_) => variable_radius_upper_bound,
-                RadiusSpec::PerEdge(radii) => radii[i],
+                RadiusSpec::Constant(radius) => *radius,
+                RadiusSpec::Variable(_) => radius_upper_bound,
+                RadiusSpec::PerEdge(radii) => radii[index],
             };
             let edge = shell
                 .edge_iter()
-                .find(|e| e.id() == eid)
+                .find(|edge| edge.id() == id)
                 .ok_or(FilletError::EdgeNotFound)?;
-            let length = approximate_edge_length(&edge, 16);
-            if length < 2.0 * effective_radius {
+            if approximate_edge_length(&edge, 16)
+                .is_none_or(|length| length < 2.0 * effective_radius)
+            {
                 return Err(FilletError::DegenerateEdge);
             }
         }
     }
+    Ok(())
+}
 
-    // Group edges into chains (by face pair topology). Chain stores only edge IDs.
-    let chains = {
-        let edge_face_map = build_edge_face_map(shell);
-        group_edges_into_chains(shell, edge_ids, &edge_face_map)?
-    };
+impl SelectionPlan<'_> {
+    fn original_span(&self, id: EdgeId) -> Result<&OriginalEdgeSpan> {
+        self.spans.get(&id).ok_or(FilletError::EdgeNotFound)
+    }
 
-    // Build EdgeId->index map for PerEdge radius lookup.
-    let edge_id_to_idx: HashMap<EdgeId, usize> = edge_ids
-        .iter()
-        .enumerate()
-        .map(|(i, &eid)| (eid, i))
-        .collect();
-    let original_spans = original_edge_spans(shell, &chains)?;
+    fn per_edge_radius(&self, radii: &[f64], id: EdgeId) -> Result<f64> {
+        self.edge_indices
+            .get(&id)
+            .and_then(|&index| radii.get(index))
+            .copied()
+            .ok_or(FilletError::EdgeNotFound)
+    }
 
-    // Process each chain with a fresh edge-face map, so that mutations from
-    // earlier chains don't cause stale face indices.
-    for chain in &chains {
-        let edge_face_map = build_edge_face_map(shell);
-        let mut used_ids = HashSet::<EdgeId>::new();
-        let mut resolved_pairs: Vec<(EdgeId, EdgeId)> = Vec::new();
-        for original_eid in chain.edge_ids.iter().copied() {
-            let original_curve = original_spans
-                .get(&original_eid)
-                .ok_or(FilletError::EdgeNotFound)?
-                .source_edge
-                .oriented_curve();
-            for resolved_id in resolve_active_edge_ids(
-                shell,
-                original_eid,
-                &original_curve,
-                &used_ids,
-                &edge_face_map,
-            )? {
-                used_ids.insert(resolved_id);
-                resolved_pairs.push((original_eid, resolved_id));
+    /// Materialize a radius override only for a per-edge specification.
+    fn options_with_radius(&self, radius: RadiusSpec) -> FilletOptions {
+        FilletOptions {
+            radius,
+            divisions: self.options.divisions,
+            profile: self.options.profile.clone(),
+        }
+    }
+
+    fn single_edge_options(&self, id: EdgeId) -> Result<Option<FilletOptions>> {
+        if self.options.profile.uses_radius()
+            && let RadiusSpec::PerEdge(radii) = &self.options.radius
+        {
+            return Ok(Some(self.options_with_radius(RadiusSpec::Constant(
+                self.per_edge_radius(radii, id)?,
+            ))));
+        }
+        Ok(None)
+    }
+
+    fn variable_mapping(&self, id: EdgeId) -> Result<Option<VariableRadiusMapping<'_>>> {
+        if self.options.profile.uses_radius()
+            && let RadiusSpec::Variable(radius) = &self.options.radius
+        {
+            return Ok(Some(VariableRadiusMapping {
+                original: self.original_span(id)?,
+                radius: radius.as_ref(),
+            }));
+        }
+        Ok(None)
+    }
+
+    fn resolve_chain(&self, shell: &Shell, chain: &Chain) -> Result<ResolvedChain> {
+        // Earlier chains may have replaced faces or split selected edges.
+        let edge_faces = build_edge_face_map(shell);
+        let mut used = HashSet::new();
+        let mut edges = Vec::new();
+        for &original in &chain.edge_ids {
+            let curve = self.original_span(original)?.source_edge.oriented_curve();
+            for active in resolve_active_edge_ids(shell, original, &curve, &used, &edge_faces)? {
+                used.insert(active);
+                edges.push(ResolvedEdge { original, active });
             }
         }
-        let resolved_edge_ids: Vec<EdgeId> = resolved_pairs
-            .iter()
-            .map(|(_, resolved_eid)| *resolved_eid)
-            .collect();
-        let resolved_to_original: HashMap<EdgeId, EdgeId> = resolved_pairs
-            .iter()
-            .map(|(original_eid, resolved_eid)| (*resolved_eid, *original_eid))
-            .collect();
-
-        // Resolve face_a (shared face from grouping) and face_b from current map.
-        let first_eid = resolved_edge_ids
-            .first()
-            .copied()
-            .ok_or(FilletError::EdgeNotFound)?;
-        let faces = edge_face_map
-            .get(&first_eid)
+        let first = edges.first().ok_or(FilletError::EdgeNotFound)?;
+        let faces = edge_faces
+            .get(&first.active)
             .ok_or(FilletError::EdgeNotFound)?;
         if faces.len() != 2 {
             return Err(FilletError::NonManifoldEdge(faces.len()));
         }
-        // face_a is the shared face from boundary-run grouping; face_b is the other.
-        let shared_face_idx = if faces.contains(&chain.shared_face_idx) {
+        let shared_face = if faces.contains(&chain.shared_face_idx) {
             chain.shared_face_idx
         } else {
             faces[0]
         };
+        Ok(ResolvedChain { edges, shared_face })
+    }
 
-        if chain.edge_ids.len() == 1 && resolved_pairs.len() == 1 {
-            let chain_opts;
-            let opts = if options.profile.uses_radius()
-                && let RadiusSpec::PerEdge(radii) = &options.radius
-            {
-                let original_eid = chain.edge_ids[0];
-                chain_opts = FilletOptions {
-                    radius: RadiusSpec::Constant(radii[edge_id_to_idx[&original_eid]]),
-                    divisions: options.divisions,
-                    profile: options.profile.clone(),
-                };
-                &chain_opts
-            } else {
-                options
-            };
-
-            match apply_single_edge_fillet(shell, first_eid, Some(shared_face_idx), opts, None) {
-                Ok(()) | Err(FilletError::GeometryFailed { .. }) => {}
-                Err(error) => return Err(error),
-            }
-        } else {
-            // An original edge can have several surviving subsegments after
-            // another fillet. Do not pass a larger, partially disconnected
-            // selection to the original wire constructor; visit every segment
-            // transactionally through the per-edge path below.
-            let has_split_edge = resolved_pairs.len() != chain.edge_ids.len();
-            let wire_fillet_failed = if has_split_edge {
-                true
-            } else {
-                // Multi-edge chain: build a Wire from the shared face's boundary
-                // to get edges in the correct orientation for that face.
-                let chain_id_set: HashSet<EdgeId> = resolved_edge_ids.iter().copied().collect();
-                let wire: Option<Wire> = shell[shared_face_idx]
-                    .boundary_iters()
-                    .into_iter()
-                    .find_map(|boundary| {
-                        let edges = boundary
-                            .filter(|edge| chain_id_set.contains(&edge.id()))
-                            .collect::<Vec<_>>();
-                        (edges.len() == resolved_edge_ids.len()).then_some(edges.into())
-                    });
-                if let Some(wire) = wire {
-                    let chain_opts;
-                    let opts = if options.profile.uses_radius()
-                        && let RadiusSpec::PerEdge(radii) = &options.radius
-                    {
-                        let chain_radii: Vec<f64> = wire
-                            .edge_iter()
-                            .map(|edge| {
-                                resolved_to_original
-                                    .get(&edge.id())
-                                    .copied()
-                                    .ok_or(FilletError::EdgeNotFound)
-                                    .map(|eid| radii[edge_id_to_idx[&eid]])
-                            })
-                            .collect::<Result<_>>()?;
-                        chain_opts = FilletOptions {
-                            radius: RadiusSpec::PerEdge(chain_radii),
-                            divisions: options.divisions,
-                            profile: options.profile.clone(),
-                        };
-                        &chain_opts
-                    } else {
-                        options
-                    };
-
-                    match ops::fillet_along_wire(shell, &wire, opts) {
-                        Ok(()) => false,
-                        Err(
-                            error @ (FilletError::FilletSurfaceComputationFailed
-                            | FilletError::GeometryFailed { .. }
-                            | FilletError::SharedFaceNotFound
-                            | FilletError::AdjacentFacesNotFound
-                            | FilletError::DiscontinuousWire),
-                        ) => {
-                            if env::var_os("MT_FILLET_DEBUG").is_some() {
-                                eprintln!(
-                                    "debug fillet chain {:?}: wire fillet failed ({error}), falling back per edge.",
-                                    chain.edge_ids
-                                );
-                            }
-                            true
-                        }
-                        Err(error) => return Err(error),
-                    }
-                } else {
-                    // Carrier-face reconstruction may have split the original
-                    // run over several boundaries. The per-edge visitor can
-                    // still apply every surviving piece without a common wire.
-                    if env::var_os("MT_FILLET_DEBUG").is_some() {
-                        eprintln!(
-                            "debug fillet chain {:?}: no shared carrier wire; retrying per-edge.",
-                            chain.edge_ids
-                        );
-                    }
-                    true
-                }
-            };
-
-            if wire_fillet_failed {
-                // The wire attempt is atomic. Run each fallback edge against
-                // a second detached shell, and publish the chain only after
-                // every edge has succeeded. Hard failures roll back too.
-                let pending: VecDeque<(EdgeId, EdgeId, Curve)> = resolved_pairs
-                    .iter()
-                    .map(|&(original_id, active_id)| {
-                        shell
-                            .edge_iter()
-                            .find(|edge| edge.id() == active_id)
-                            .map(|edge| (original_id, active_id, edge.oriented_curve()))
-                            .ok_or(FilletError::EdgeNotFound)
-                    })
-                    .collect::<Result<_>>()?;
-                let fallback_result = ops::edit_shell_transactionally(shell, |candidate| {
-                    visit_surviving_fragments(
-                        candidate,
-                        pending,
-                        |current, original_id, active_id| {
-                            let single_edge_opts;
-                            let opts = if options.profile.uses_radius()
-                                && let RadiusSpec::PerEdge(radii) = &options.radius
-                            {
-                                single_edge_opts = FilletOptions {
-                                    radius: RadiusSpec::Constant(
-                                        radii[edge_id_to_idx[&original_id]],
-                                    ),
-                                    divisions: options.divisions,
-                                    profile: options.profile.clone(),
-                                };
-                                &single_edge_opts
-                            } else {
-                                options
-                            };
-                            let radius_mapping =
-                                if let RadiusSpec::Variable(radius) = &options.radius {
-                                    Some(VariableRadiusMapping {
-                                        original: original_spans
-                                            .get(&original_id)
-                                            .ok_or(FilletError::EdgeNotFound)?,
-                                        radius: radius.as_ref(),
-                                    })
-                                } else {
-                                    None
-                                };
-                            apply_single_edge_fillet(
-                                current,
-                                active_id,
-                                Some(chain.shared_face_idx),
-                                opts,
-                                radius_mapping,
-                            )
-                        },
-                    )
-                });
-                match fallback_result {
-                    Ok(()) | Err(FilletError::GeometryFailed { .. }) => {}
-                    Err(error) => return Err(error),
-                }
-            }
+    fn wire_options(&self, wire: &Wire, resolved: &ResolvedChain) -> Result<Option<FilletOptions>> {
+        if self.options.profile.uses_radius()
+            && let RadiusSpec::PerEdge(radii) = &self.options.radius
+        {
+            let originals: HashMap<_, _> = resolved
+                .edges
+                .iter()
+                .map(|edge| (edge.active, edge.original))
+                .collect();
+            let chain_radii = wire
+                .edge_iter()
+                .map(|edge| {
+                    let original = originals
+                        .get(&edge.id())
+                        .copied()
+                        .ok_or(FilletError::EdgeNotFound)?;
+                    self.per_edge_radius(radii, original)
+                })
+                .collect::<Result<_>>()?;
+            return Ok(Some(
+                self.options_with_radius(RadiusSpec::PerEdge(chain_radii)),
+            ));
         }
+        Ok(None)
+    }
+
+    /// Evaluate variable radius against the original chain even when a
+    /// surviving wire has different segment lengths or traversal direction.
+    fn wire_radius_mapping(
+        &self,
+        wire: &Wire,
+        resolved: &ResolvedChain,
+    ) -> Result<Option<Vec<ActiveEdgeRadius<'_>>>> {
+        let RadiusSpec::Variable(radius) = &self.options.radius else {
+            return Ok(None);
+        };
+        let originals: HashMap<_, _> = resolved
+            .edges
+            .iter()
+            .map(|edge| (edge.active, edge.original))
+            .collect();
+        let maps = wire
+            .edge_iter()
+            .map(|edge| {
+                let original = originals
+                    .get(&edge.id())
+                    .copied()
+                    .ok_or(FilletError::EdgeNotFound)?;
+                ActiveEdgeRadius::new(edge, self.original_span(original)?, radius.as_ref())
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Some(maps))
+    }
+
+    /// Apply a contiguous, unsplit chain as a wire. Recoverable geometric
+    /// failures leave the shell untouched and request per-fragment processing.
+    fn try_wire(&self, shell: &mut Shell, chain: &Chain, resolved: &ResolvedChain) -> Result<bool> {
+        if resolved.edges.len() != chain.edge_ids.len() {
+            return Ok(false);
+        }
+        let active_ids: HashSet<_> = resolved.edges.iter().map(|edge| edge.active).collect();
+        let wire: Option<Wire> = shell[resolved.shared_face]
+            .boundary_iters()
+            .into_iter()
+            .find_map(|boundary| {
+                let edges = boundary
+                    .filter(|edge| active_ids.contains(&edge.id()))
+                    .collect::<Vec<_>>();
+                (edges.len() == resolved.edges.len()).then_some(edges.into())
+            });
+        let Some(wire) = wire else {
+            if env::var_os("MT_FILLET_DEBUG").is_some() {
+                eprintln!(
+                    "debug fillet chain {:?}: no shared carrier wire; retrying per-edge.",
+                    chain.edge_ids
+                );
+            }
+            return Ok(false);
+        };
+        let options = self.wire_options(&wire, resolved)?;
+        let mapped = self.wire_radius_mapping(&wire, resolved)?;
+        let evaluate_radius = |index: usize, t| {
+            mapped
+                .as_ref()
+                .and_then(|maps| maps.get(index))
+                .map_or(f64::NAN, |radius| radius.evaluate(t))
+        };
+        let mapped_radius = mapped
+            .as_ref()
+            .map(|_| &evaluate_radius as &dyn Fn(usize, f64) -> f64);
+        match ops::fillet_along_wire_with_radius(
+            shell,
+            &wire,
+            options.as_ref().unwrap_or(self.options),
+            mapped_radius,
+        ) {
+            Ok(()) => Ok(true),
+            Err(
+                error @ (FilletError::FilletSurfaceComputationFailed
+                | FilletError::GeometryFailed { .. }
+                | FilletError::SharedFaceNotFound
+                | FilletError::AdjacentFacesNotFound
+                | FilletError::DiscontinuousWire),
+            ) => {
+                if env::var_os("MT_FILLET_DEBUG").is_some() {
+                    eprintln!(
+                        "debug fillet chain {:?}: wire fillet failed ({error}), falling back per edge.",
+                        chain.edge_ids
+                    );
+                }
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Visit every fragment against a detached shell. Publish only after the
+    /// entire chain succeeds, and keep each fragment's original radius domain.
+    fn apply_fragments(
+        &self,
+        shell: &mut Shell,
+        chain: &Chain,
+        resolved: &ResolvedChain,
+    ) -> Result<()> {
+        let pending = resolved
+            .edges
+            .iter()
+            .map(|edge| {
+                let curve = shell
+                    .edge_iter()
+                    .find(|active| active.id() == edge.active)
+                    .map(|active| active.oriented_curve())
+                    .ok_or(FilletError::EdgeNotFound)?;
+                Ok((edge.original, edge.active, curve))
+            })
+            .collect::<Result<VecDeque<_>>>()?;
+        let result = ops::edit_shell_transactionally(shell, |candidate| {
+            visit_surviving_fragments(candidate, pending, |current, original, active| {
+                let options = self.single_edge_options(original)?;
+                apply_single_edge_fillet(
+                    current,
+                    active,
+                    Some(chain.shared_face_idx),
+                    options.as_ref().unwrap_or(self.options),
+                    self.variable_mapping(original)?,
+                )
+            })
+        });
+        match result {
+            Ok(()) | Err(FilletError::GeometryFailed { .. }) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn apply_chain(&self, shell: &mut Shell, chain: &Chain) -> Result<()> {
+        let resolved = self.resolve_chain(shell, chain)?;
+        if chain.edge_ids.len() == 1 && resolved.edges.len() == 1 {
+            let edge = resolved.edges[0];
+            let options = self.single_edge_options(edge.original)?;
+            let mapping = self.variable_mapping(edge.original)?;
+            return match apply_single_edge_fillet(
+                shell,
+                edge.active,
+                Some(resolved.shared_face),
+                options.as_ref().unwrap_or(self.options),
+                mapping,
+            ) {
+                Ok(()) | Err(FilletError::GeometryFailed { .. }) => Ok(()),
+                Err(error) => Err(error),
+            };
+        }
+        if self.try_wire(shell, chain, &resolved)? {
+            Ok(())
+        } else {
+            self.apply_fragments(shell, chain, &resolved)
+        }
+    }
+}
+
+fn fillet_edges_in_place(
+    shell: &mut Shell,
+    edge_ids: &[EdgeId],
+    params: Option<&FilletOptions>,
+) -> Result<()> {
+    let default_options = FilletOptions::default();
+    let options = params.unwrap_or(&default_options);
+    let edge_faces = build_edge_face_map(shell);
+    validate_selection(shell, edge_ids, &edge_faces, options)?;
+    let chains = group_edges_into_chains(shell, edge_ids, &edge_faces)?;
+    let plan = SelectionPlan {
+        options,
+        edge_indices: edge_ids
+            .iter()
+            .enumerate()
+            .map(|(index, &id)| (id, index))
+            .collect(),
+        spans: original_edge_spans(shell, &chains)?,
+    };
+    for chain in &chains {
+        plan.apply_chain(shell, chain)?;
     }
     Ok(())
 }
@@ -949,7 +1062,7 @@ mod rematch_tests {
     use monstertruck_topology::{Face, Vertex};
 
     fn line(start: Point3, end: Point3) -> Curve {
-        Curve::NurbsCurve(NurbsCurve::from(BsplineCurve::new_unchecked(
+        Curve::Nurbs(NurbsCurve::from(BsplineCurve::new_unchecked(
             KnotVector::bezier_knot(1),
             vec![start, end],
         )))
@@ -1178,10 +1291,15 @@ mod rematch_tests {
             span: 0.3,
         };
         let linear = line(Point3::new(0.75, 0.0, 0.0), Point3::new(0.25, 0.0, 0.0));
-        let mapped = radius_on_original_wire(linear, &original, &|t| t);
-        assert!((mapped(0.0) - 0.425).abs() < 1e-5);
-        assert!((mapped(0.5) - 0.35).abs() < 1e-5);
-        assert!((mapped(1.0) - 0.275).abs() < 1e-5);
+        let active = Edge::new_unchecked(
+            &Vertex::new(Point3::new(0.75, 0.0, 0.0)),
+            &Vertex::new(Point3::new(0.25, 0.0, 0.0)),
+            linear,
+        );
+        let mapped = ActiveEdgeRadius::new(&active, &original, &|t| t).unwrap();
+        assert!((mapped.evaluate(0.0) - 0.425).abs() < 1e-5);
+        assert!((mapped.evaluate(0.5) - 0.35).abs() < 1e-5);
+        assert!((mapped.evaluate(1.0) - 0.275).abs() < 1e-5);
     }
 
     #[test]
@@ -1193,7 +1311,7 @@ mod rematch_tests {
             start: 0.2,
             span: 0.3,
         };
-        let nonlinear = Curve::NurbsCurve(NurbsCurve::from(BsplineCurve::new_unchecked(
+        let nonlinear = Curve::Nurbs(NurbsCurve::from(BsplineCurve::new_unchecked(
             KnotVector::bezier_knot(2),
             vec![
                 Point3::new(0.25, 0.0, 0.0),
@@ -1201,11 +1319,94 @@ mod rematch_tests {
                 Point3::new(0.75, 0.0, 0.0),
             ],
         )));
-        let mapped = radius_on_original_wire(nonlinear, &original, &|t| t);
-        assert!((mapped(0.0) - 0.275).abs() < 1e-5);
+        let active = Edge::new_unchecked(
+            &Vertex::new(Point3::new(0.25, 0.0, 0.0)),
+            &Vertex::new(Point3::new(0.75, 0.0, 0.0)),
+            nonlinear,
+        );
+        let mapped = ActiveEdgeRadius::new(&active, &original, &|t| t).unwrap();
+        assert!((mapped.evaluate(0.0) - 0.275).abs() < 1e-5);
         // An endpoint-only affine map would incorrectly return 0.35 here.
-        assert!((mapped(0.5) - 0.3125).abs() < 1e-5);
-        assert!((mapped(1.0) - 0.425).abs() < 1e-5);
+        assert!((mapped.evaluate(0.5) - 0.3125).abs() < 1e-5);
+        assert!((mapped.evaluate(1.0) - 0.425).abs() < 1e-5);
+    }
+
+    #[test]
+    fn rematched_wire_keeps_each_original_radius_domain() {
+        let vertices = Vertex::from_points([
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(3.0, 0.0, 0.0),
+            Point3::new(0.5, 0.0, 0.0),
+        ]);
+        let make_edge = |start: usize, end: usize| {
+            Edge::new_unchecked(
+                &vertices[start],
+                &vertices[end],
+                line(vertices[start].point(), vertices[end].point()),
+            )
+        };
+        let original_first = make_edge(0, 1);
+        let original_second = make_edge(1, 2);
+        let shortened = make_edge(1, 3);
+        let reversed = original_second.inverse();
+        let options = FilletOptions::variable(|t| t);
+        let plan = SelectionPlan {
+            options: &options,
+            edge_indices: HashMap::new(),
+            spans: HashMap::from([
+                (
+                    original_first.id(),
+                    OriginalEdgeSpan {
+                        source_edge: original_first.clone(),
+                        start: 0.0,
+                        span: 1.0 / 3.0,
+                    },
+                ),
+                (
+                    original_second.id(),
+                    OriginalEdgeSpan {
+                        source_edge: original_second.clone(),
+                        start: 1.0 / 3.0,
+                        span: 2.0 / 3.0,
+                    },
+                ),
+            ]),
+        };
+        let resolved = ResolvedChain {
+            edges: vec![
+                ResolvedEdge {
+                    original: original_first.id(),
+                    active: shortened.id(),
+                },
+                ResolvedEdge {
+                    original: original_second.id(),
+                    active: reversed.id(),
+                },
+            ],
+            shared_face: 0,
+        };
+        // Reorder and reverse a source edge in the active carrier traversal.
+        let wire: Wire = [reversed, shortened].into_iter().collect();
+        assert!(wire.is_continuous());
+        let mapped = plan.wire_radius_mapping(&wire, &resolved).unwrap().unwrap();
+        assert!(matches!(mapped[0].domain, RadiusDomain::Reversed));
+        assert!(matches!(mapped[1].domain, RadiusDomain::Projected(_)));
+        for (index, t, expected) in [
+            (0, 0.0, 1.0),
+            (0, 0.5, 2.0 / 3.0),
+            (0, 1.0, 1.0 / 3.0),
+            (1, 0.0, 1.0 / 3.0),
+            (1, 0.5, 0.25),
+            (1, 1.0, 1.0 / 6.0),
+        ] {
+            assert!((mapped[index].evaluate(t) - expected).abs() < 1e-5);
+        }
+        let unchanged =
+            ActiveEdgeRadius::new(&original_first, &plan.spans[&original_first.id()], &|t| t)
+                .unwrap();
+        assert!(matches!(unchanged.domain, RadiusDomain::Direct));
+        assert!((unchanged.evaluate(0.75) - 0.25).abs() < 1e-12);
     }
 
     #[test]
@@ -1227,7 +1428,7 @@ mod rematch_tests {
         let a = Point3::new(0.0, 0.0, 0.0);
         let b = Point3::new(1.0, 0.0, 0.0);
         let original = line(a, b);
-        let different = Curve::NurbsCurve(NurbsCurve::from(BsplineCurve::new_unchecked(
+        let different = Curve::Nurbs(NurbsCurve::from(BsplineCurve::new_unchecked(
             KnotVector::bezier_knot(3),
             vec![
                 a,

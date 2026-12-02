@@ -1,14 +1,9 @@
-#![expect(
-    clippy::similar_names,
-    reason = "paired S/T coordinates and U/V degree names mirror the T-spline algorithms"
-)]
-
 use super::basis::basis_function;
 use super::{
     Arc, BsplineSurface, ControlPoint, Debug, Error, KnotVector, Origin, Result, RwLock, Tmesh,
     TmeshConnectionType, TmeshControlPoint, TmeshDirection, Tnurcc,
 };
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 impl<P> Tmesh<P>
 where P: ControlPoint<f64>
@@ -384,179 +379,199 @@ where P: ControlPoint<f64>
     }
 }
 
-impl<P> fmt::Display for Tmesh<P> {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the formatter keeps S/T level construction, connectivity glyph selection, and output layout together"
-    )]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // If only Hash Maps could use f64....
-        #[expect(
-            clippy::type_complexity,
-            reason = "local level buckets preserve the explicit knot coordinate beside each control-point group"
-        )]
-        let mut s_levels: Vec<(f64, Vec<Arc<RwLock<TmeshControlPoint<P>>>>)> = Vec::new();
-        #[expect(
-            clippy::type_complexity,
-            reason = "local level buckets preserve the explicit knot coordinate beside each control-point group"
-        )]
-        let mut t_levels: Vec<(f64, Vec<Arc<RwLock<TmeshControlPoint<P>>>>)> = Vec::new();
+/// A read-only glyph snapshot: the formatter does not repeatedly lock mesh
+/// points or retain reference-counted geometry solely for display.
+struct DisplayPoint {
+    horizontal: f64,
+    connections: [TmeshConnectionType; 4],
+}
 
-        let sort_f64 = |a: &f64, b: &f64| -> std::cmp::Ordering {
-            if (a - b).so_small() {
-                return std::cmp::Ordering::Equal;
-            } else if a > b {
-                return std::cmp::Ordering::Greater;
-            }
-            std::cmp::Ordering::Less
-        };
+impl DisplayPoint {
+    const fn connection(&self, direction: TmeshDirection) -> TmeshConnectionType {
+        self.connections[direction as usize]
+    }
+}
 
-        for point in &self.control_points {
-            let coords = point.read().knot_coordinates();
+struct DisplayRow {
+    coordinate: f64,
+    points: Vec<DisplayPoint>,
+}
 
-            if let Some(s_level) = s_levels
-                .iter_mut()
-                .find(|c| sort_f64(&c.0, &coords.0) == std::cmp::Ordering::Equal)
-            {
-                let point_vec: &mut Vec<Arc<RwLock<TmeshControlPoint<P>>>> = s_level.1.as_mut();
-                point_vec.push(Arc::clone(point));
-            } else {
-                s_levels.push((coords.0, vec![Arc::clone(point)]));
-            }
+impl DisplayRow {
+    fn point_at(&self, column: f64) -> Option<&DisplayPoint> {
+        self.points
+            .iter()
+            .find(|point| (point.horizontal - column).so_small())
+    }
 
-            if let Some(t_level) = t_levels
-                .iter_mut()
-                .find(|c| sort_f64(&c.0, &coords.1) == std::cmp::Ordering::Equal)
-            {
-                let point_vec: &mut Vec<Arc<RwLock<TmeshControlPoint<P>>>> = t_level.1.as_mut();
-                point_vec.push(Arc::clone(point));
-            } else {
-                t_levels.push((coords.1, vec![Arc::clone(point)]));
-            }
-        }
-
-        s_levels.sort_unstable_by(|a, b| sort_f64(&a.0, &b.0));
-        t_levels.sort_unstable_by(|a, b| sort_f64(&a.0, &b.0));
-
-        t_levels = t_levels.into_iter().rev().collect();
-
-        let mut vertical_cons: Vec<bool> = vec![false; s_levels.len()];
-        for (i, (s_level, _)) in s_levels.iter().enumerate() {
-            if let Some(point) = t_levels[0]
-                .1
-                .iter()
-                .find(|p| (p.read().knot_coordinates().0 - *s_level).so_small())
-            {
-                vertical_cons[i] =
-                    point.read().con_type(TmeshDirection::Up) != TmeshConnectionType::Tjunction;
-            }
-        }
-        write!(f, "       ")?;
+    fn write(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        columns: &[f64],
+        vertical_connections: &mut [bool],
+    ) -> fmt::Result {
         let mut line = String::new();
-        for con in &vertical_cons {
-            if *con {
+        let mut left_edge = false;
+        let mut right_connected = false;
+        for (&column, vertical) in columns.iter().zip(vertical_connections) {
+            if let Some(point) = self.point_at(column) {
+                if point.connection(TmeshDirection::Left) == TmeshConnectionType::Edge {
+                    line.push_str("--");
+                    left_edge = true;
+                }
+                line.push('+');
+                *vertical =
+                    point.connection(TmeshDirection::Down) != TmeshConnectionType::Tjunction;
+                line.push_str(match point.connection(TmeshDirection::Right) {
+                    TmeshConnectionType::Edge => "--",
+                    TmeshConnectionType::Point => {
+                        right_connected = true;
+                        "---"
+                    }
+                    TmeshConnectionType::Tjunction => {
+                        right_connected = false;
+                        "   "
+                    }
+                });
+            } else if *vertical {
                 line.push_str("|   ");
+            } else if right_connected {
+                line.push_str("----");
             } else {
                 line.push_str("    ");
             }
         }
-        writeln!(f, "{line}")?;
+        let padding = if left_edge { "" } else { "  " };
+        writeln!(f, "{:.2} {padding}{line}", self.coordinate)
+    }
+}
 
-        // let line_len = 2 * s_levels.len();
-        for t_level in t_levels {
-            let mut line = String::new();
-            let mut has_left_edge = false;
-            let mut has_right_edge = false;
+struct MeshDisplay {
+    columns: Vec<f64>,
+    rows: Vec<DisplayRow>,
+}
 
-            for (i, (s_level, _)) in s_levels.iter().enumerate() {
-                if let Some(point) = t_level
-                    .1
-                    .iter()
-                    .find(|p| (p.read().knot_coordinates().0 - *s_level).so_small())
-                {
-                    let (left, down, right) = {
-                        let point = point.read();
-                        (
-                            point.con_type(TmeshDirection::Left),
-                            point.con_type(TmeshDirection::Down),
-                            point.con_type(TmeshDirection::Right),
-                        )
-                    };
-                    if left == TmeshConnectionType::Edge {
-                        line.push_str("--");
-                        has_left_edge = true;
-                    }
-
-                    line.push('+');
-                    vertical_cons[i] = down != TmeshConnectionType::Tjunction;
-                    line.push_str(match right {
-                        TmeshConnectionType::Edge => "--",
-                        TmeshConnectionType::Point => {
-                            has_right_edge = true;
-                            "---"
-                        }
-                        TmeshConnectionType::Tjunction => {
-                            has_right_edge = false;
-                            "   "
-                        }
-                    });
-                } else if vertical_cons[i] {
-                    line.push_str("|   ");
-                } else if has_right_edge {
-                    line.push_str("----");
-                } else {
-                    line.push_str("    ");
-                }
+impl MeshDisplay {
+    fn from_mesh<P>(mesh: &Tmesh<P>) -> Option<Self> {
+        let mut columns = Vec::<f64>::new();
+        let mut rows = Vec::<DisplayRow>::new();
+        for point in &mesh.control_points {
+            let (coordinates, connections) = {
+                let guard = point.read();
+                let snapshot = (
+                    guard.knot_coordinates(),
+                    [
+                        guard.con_type(TmeshDirection::Up),
+                        guard.con_type(TmeshDirection::Right),
+                        guard.con_type(TmeshDirection::Down),
+                        guard.con_type(TmeshDirection::Left),
+                    ],
+                );
+                drop(guard);
+                snapshot
+            };
+            let (horizontal, vertical) = coordinates;
+            if !horizontal.is_finite() || !vertical.is_finite() {
+                return None;
             }
 
-            write!(f, "{:.2} ", t_level.0)?;
-            if !has_left_edge {
-                write!(f, "  ")?;
+            // Preserve the existing first-observed, tolerance-based level
+            // representatives. Once grouped, sort by their actual coordinates.
+            if !columns
+                .iter()
+                .any(|column| (column - horizontal).so_small())
+            {
+                columns.push(horizontal);
             }
-            writeln!(f, "{line}")?;
-
-            write!(f, "       ")?;
-            let mut line = String::new();
-            for con in &vertical_cons {
-                if *con {
-                    line.push_str("|   ");
-                } else {
-                    line.push_str("    ");
-                }
-            }
-            writeln!(f, "{line}")?;
-        }
-
-        let mut s_demarcations = (
-            format!("{:.2}", s_levels[0].0),
-            format!("{:.2}", s_levels[1].0),
-        );
-        for (i, s_level) in s_levels[2..].iter().enumerate() {
-            if i % 2 == 0 {
-                s_demarcations
-                    .0
-                    .push(if vertical_cons[i + 1] { '|' } else { ' ' });
-                s_demarcations
-                    .0
-                    .push_str(format!("   {:.2}", s_level.0).as_str());
+            let point = DisplayPoint {
+                horizontal,
+                connections,
+            };
+            if let Some(row) = rows
+                .iter_mut()
+                .find(|row| (row.coordinate - vertical).so_small())
+            {
+                row.points.push(point);
             } else {
-                s_demarcations
-                    .1
-                    .push_str(format!("    {:.2}", s_level.0).as_str());
+                rows.push(DisplayRow {
+                    coordinate: vertical,
+                    points: vec![point],
+                });
             }
         }
+        columns.sort_unstable_by(f64::total_cmp);
+        rows.sort_unstable_by(|a, b| b.coordinate.total_cmp(&a.coordinate));
+        Some(Self { columns, rows })
+    }
 
-        if vertical_cons.last().is_some_and(|connected| *connected)
-            && s_levels.len().is_multiple_of(2)
-        {
-            s_demarcations.0.push('|');
+    fn write(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Some(top) = self.rows.first() else {
+            return f.write_str("<empty T-mesh>");
+        };
+        let mut vertical_connections = self
+            .columns
+            .iter()
+            .map(|&column| {
+                top.point_at(column).is_some_and(|point| {
+                    point.connection(TmeshDirection::Up) != TmeshConnectionType::Tjunction
+                })
+            })
+            .collect::<Vec<_>>();
+        write_vertical_connections(f, &vertical_connections)?;
+        for row in &self.rows {
+            row.write(f, &self.columns, &mut vertical_connections)?;
+            write_vertical_connections(f, &vertical_connections)?;
         }
+        self.write_labels(f, &vertical_connections)
+    }
 
-        write!(f, "       ")?;
-        writeln!(f, "{}", s_demarcations.0)?;
-        write!(f, "           ")?;
-        writeln!(f, "{}", s_demarcations.1)?;
-        Ok(())
+    fn write_labels(
+        &self,
+        f: &mut fmt::Formatter<'_>,
+        vertical_connections: &[bool],
+    ) -> fmt::Result {
+        let mut labels = [String::new(), String::new()];
+        for (index, coordinate) in self.columns.iter().enumerate() {
+            if index < 2 {
+                write!(labels[index], "{coordinate:.2}")?;
+            } else if index.is_multiple_of(2) {
+                labels[0].push(if vertical_connections[index - 1] {
+                    '|'
+                } else {
+                    ' '
+                });
+                write!(labels[0], "   {coordinate:.2}")?;
+            } else {
+                write!(labels[1], "    {coordinate:.2}")?;
+            }
+        }
+        if self.columns.len().is_multiple_of(2)
+            && vertical_connections
+                .last()
+                .is_some_and(|connected| *connected)
+        {
+            labels[0].push('|');
+        }
+        writeln!(f, "       {}", labels[0])?;
+        writeln!(f, "           {}", labels[1])
+    }
+}
+
+fn write_vertical_connections(f: &mut fmt::Formatter<'_>, connections: &[bool]) -> fmt::Result {
+    f.write_str("       ")?;
+    for &connected in connections {
+        f.write_str(if connected { "|   " } else { "    " })?;
+    }
+    writeln!(f)
+}
+
+impl<P> fmt::Display for Tmesh<P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(display) = MeshDisplay::from_mesh(self) {
+            display.write(f)
+        } else {
+            f.write_str("<malformed T-mesh: nonfinite knot coordinates>")
+        }
     }
 }
 
@@ -742,134 +757,140 @@ where P: ControlPoint<f64> + Debug + Clone
     /// for further refinement or editing.
     ///
     /// # Errors
-    /// Returns `TmeshNonCubicDegree` if the surface is not degree 3 in both directions.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the conversion is a single grid-construction pipeline whose indexing invariants are clearest in one scope"
-    )]
+    /// Returns `TmeshNonCubicDegree` if the surface is not degree 3 in both directions,
+    /// or `TmeshMalformedMesh` for invalid control-grid or knot data.
     pub fn from_bspline_surface(surface: &BsplineSurface<P>) -> Result<Self> {
-        let (udeg, vdeg) = surface.degrees();
-        if udeg != 3 || vdeg != 3 {
-            return Err(Error::TmeshNonCubicDegree(udeg, vdeg));
+        let control_grid = surface.control_points();
+        let columns = control_grid.first().ok_or(Error::TmeshMalformedMesh)?.len();
+        if columns == 0 || control_grid.iter().any(|row| row.len() != columns) {
+            return Err(Error::TmeshMalformedMesh);
         }
-
-        let u_kv = surface.knot_vector_u();
-        let v_kv = surface.knot_vector_v();
-        let cps = surface.control_points();
-        let nv = cps[0].len();
-
-        // Normalize knot values to [0,1].
-        let u_min = u_kv[0];
-        let u_range = u_kv[u_kv.len() - 1] - u_min;
-        let v_min = v_kv[0];
-        let v_range = v_kv[v_kv.len() - 1] - v_min;
-
-        let norm_u = |idx: usize| -> f64 {
-            if u_range.so_small() {
-                0.5
-            } else {
-                (u_kv[idx + 2] - u_min) / u_range
-            }
-        };
-        let norm_v = |idx: usize| -> f64 {
-            if v_range.so_small() {
-                0.5
-            } else {
-                (v_kv[idx + 2] - v_min) / v_range
-            }
-        };
-
-        // Create the grid of T-mesh control points.
-        let grid: Vec<Vec<Arc<RwLock<TmeshControlPoint<P>>>>> = cps
-            .iter()
-            .enumerate()
-            .map(|(i, row_cps)| {
-                row_cps
-                    .iter()
-                    .enumerate()
-                    .map(|(j, cp)| {
-                        Arc::new(RwLock::new(TmeshControlPoint {
-                            point: *cp,
-                            connections: [
-                                Some((None, 0.0)),
-                                Some((None, 0.0)),
-                                Some((None, 0.0)),
-                                Some((None, 0.0)),
-                            ],
-                            knot_coordinates: (norm_u(i), norm_v(j)),
-                        }))
-                    })
-                    .collect()
-            })
-            .collect();
-        let all_points: Vec<Arc<RwLock<TmeshControlPoint<P>>>> = grid
-            .iter()
-            .flat_map(|row| row.iter().map(Arc::clone))
-            .collect();
-
-        // Connect adjacent points horizontally (Right/Left).
-        for (i, pair) in grid.windows(2).enumerate() {
-            let ki = norm_u(i + 1) - norm_u(i);
-            for (left, right) in pair[0].iter().zip(pair[1].iter()) {
-                {
-                    let mut w = left.write();
-                    w.connections[TmeshDirection::Right as usize] =
-                        Some((Some(Arc::clone(right)), ki));
-                }
-                {
-                    let mut w = right.write();
-                    w.connections[TmeshDirection::Left as usize] =
-                        Some((Some(Arc::clone(left)), ki));
-                }
+        let horizontal_knots = surface.knot_vector_u();
+        let vertical_knots = surface.knot_vector_v();
+        let horizontal_degree = checked_degree(horizontal_knots, control_grid.len())?;
+        let vertical_degree = checked_degree(vertical_knots, columns)?;
+        if horizontal_degree != 3 || vertical_degree != 3 {
+            return Err(Error::TmeshNonCubicDegree(
+                horizontal_degree,
+                vertical_degree,
+            ));
+        }
+        let horizontal = normalized_cubic_centers(horizontal_knots, control_grid.len())?;
+        let vertical = normalized_cubic_centers(vertical_knots, columns)?;
+        let count = horizontal
+            .len()
+            .checked_mul(vertical.len())
+            .ok_or(Error::TmeshMalformedMesh)?;
+        let mut control_points = Vec::with_capacity(count);
+        for (row, &u) in control_grid.iter().zip(&horizontal) {
+            for (&point, &v) in row.iter().zip(&vertical) {
+                let mut control = TmeshControlPoint::new(point, 0.0);
+                control.knot_coordinates = (u, v);
+                control_points.push(Arc::new(RwLock::new(control)));
             }
         }
-
-        // Connect adjacent points vertically (Up/Down).
-        for j in 0..nv - 1 {
-            let ki = norm_v(j + 1) - norm_v(j);
-            for row in &grid {
-                {
-                    let mut w = row[j].write();
-                    w.connections[TmeshDirection::Up as usize] =
-                        Some((Some(Arc::clone(&row[j + 1])), ki));
-                }
-                {
-                    let mut w = row[j + 1].write();
-                    w.connections[TmeshDirection::Down as usize] =
-                        Some((Some(Arc::clone(&row[j])), ki));
-                }
-            }
-        }
-
-        // Set edge condition weights on boundary points.
-        for row in &grid {
-            for cell in row {
-                let mut w = cell.write();
-                for dir in TmeshDirection::iter() {
-                    let di = dir as usize;
-                    let is_zero_edge = w.connections[di]
-                        .as_ref()
-                        .is_some_and(|c| c.0.is_none() && c.1 == 0.0);
-                    if !is_zero_edge {
-                        continue;
-                    }
-                    // Use the nearest interior connection's knot interval.
-                    let weight = [dir.flip(), dir.clockwise(), dir.anti_clockwise()]
-                        .iter()
-                        .find_map(|&d| {
-                            w.connections[d as usize]
-                                .as_ref()
-                                .and_then(|c| c.0.is_some().then_some(c.1))
-                        })
-                        .unwrap_or(0.1);
-                    w.connections[di] = Some((None, weight));
-                }
-            }
-        }
-
+        connect_grid(&control_points, &horizontal, &vertical);
+        initialize_boundary_weights(&control_points);
         Ok(Self {
-            control_points: all_points,
+            control_points,
             knot_vectors: RwLock::new(None),
         })
+    }
+}
+
+type GridPoint<P> = Arc<RwLock<TmeshControlPoint<P>>>;
+
+fn checked_degree(knots: &KnotVector, count: usize) -> Result<usize> {
+    knots
+        .len()
+        .checked_sub(count)
+        .and_then(|difference| difference.checked_sub(1))
+        .ok_or(Error::TmeshMalformedMesh)
+}
+
+/// Each cubic basis uses five consecutive knots, centered at index i+2.
+/// Compute its normalized coordinate once for construction and connections.
+fn normalized_cubic_centers(knots: &KnotVector, count: usize) -> Result<Vec<f64>> {
+    let values = knots.as_slice();
+    let min = *values.first().ok_or(Error::TmeshMalformedMesh)?;
+    let max = *values.last().ok_or(Error::TmeshMalformedMesh)?;
+    let range = max - min;
+    if !range.is_finite()
+        || values.iter().any(|value| !value.is_finite())
+        || values.windows(2).any(|pair| pair[0] > pair[1])
+    {
+        return Err(Error::TmeshMalformedMesh);
+    }
+    let centers = values
+        .get(2..count.checked_add(2).ok_or(Error::TmeshMalformedMesh)?)
+        .ok_or(Error::TmeshMalformedMesh)?;
+    Ok(centers
+        .iter()
+        .map(|&value| {
+            if range.so_small() {
+                0.5
+            } else {
+                (value - min) / range
+            }
+        })
+        .collect())
+}
+
+/// Link two newly constructed points whose coordinates are already assigned.
+fn link_grid_points<P>(
+    from: &GridPoint<P>,
+    to: &GridPoint<P>,
+    direction: TmeshDirection,
+    interval: f64,
+) {
+    from.write().connections[direction as usize] = Some((Some(Arc::clone(to)), interval));
+    to.write().connections[direction.flip() as usize] = Some((Some(Arc::clone(from)), interval));
+}
+
+fn connect_grid<P>(points: &[GridPoint<P>], horizontal: &[f64], vertical: &[f64]) {
+    let width = vertical.len();
+    let mut rows = points.chunks_exact(width);
+    if let Some(mut left) = rows.next() {
+        for (right, knots) in rows.zip(horizontal.windows(2)) {
+            let interval = knots[1] - knots[0];
+            for (from, to) in left.iter().zip(right) {
+                link_grid_points(from, to, TmeshDirection::Right, interval);
+            }
+            left = right;
+        }
+    }
+    for row in points.chunks_exact(width) {
+        for (pair, knots) in row.windows(2).zip(vertical.windows(2)) {
+            link_grid_points(&pair[0], &pair[1], TmeshDirection::Up, knots[1] - knots[0]);
+        }
+    }
+}
+
+fn initialize_boundary_weights<P>(points: &[GridPoint<P>]) {
+    for point in points {
+        let mut guard = point.write();
+        for direction in TmeshDirection::iter() {
+            let index = direction as usize;
+            if !guard.connections[index]
+                .as_ref()
+                .is_some_and(|connection| connection.0.is_none() && connection.1 == 0.0)
+            {
+                continue;
+            }
+            // Preserve the existing nearest interior knot-interval policy.
+            let weight = [
+                direction.flip(),
+                direction.clockwise(),
+                direction.anti_clockwise(),
+            ]
+            .into_iter()
+            .find_map(|other| {
+                guard.connections[other as usize]
+                    .as_ref()
+                    .and_then(|connection| connection.0.is_some().then_some(connection.1))
+            })
+            .unwrap_or(0.1);
+            guard.connections[index] = Some((None, weight));
+        }
     }
 }

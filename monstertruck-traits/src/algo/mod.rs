@@ -7,19 +7,6 @@ use crate::traits::{
     ParameterRange, ParametricCurve, ParametricCurve3D, ParametricSurface, ParametricSurface3D,
     SurfaceParameterRange,
 };
-fn scalar_from_usize(mut value: usize) -> f64 {
-    let mut result = 0.0;
-    let mut bit = 1.0;
-    while value != 0 {
-        if value & 1 == 1 {
-            result += bit;
-        }
-        value >>= 1;
-        bit += bit;
-    }
-    result
-}
-
 use monstertruck_core::{
     cgmath64::{
         EuclideanSpace, InnerSpace, Matrix2, Matrix3, MetricSpace, Point2, Point3, Vector2,
@@ -34,3 +21,5 @@ use monstertruck_core::{
 pub mod curve;
 /// surface algorithms
 pub mod surface;
+
+pub(crate) mod uniform_grid;
