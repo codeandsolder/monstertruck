@@ -3,10 +3,6 @@
 //! Basis windows are evaluated once per axis, and immutable spatial samples
 //! are cached by complete geometric value, mapping kind and parameter range.
 //! This changes neither the sampled grid nor the subsequent Newton solver.
-#![expect(
-    clippy::similar_names,
-    reason = "paired U/V ranges and basis windows follow tensor-product notation"
-)]
 use super::{
     Bounded, BsplineSurface, ControlPoint, MetricSpace, ParametricSurface, SurfaceParameterRange,
     Zero, algo, presearch_trace, seed_index::SeedSpatialIndex,
@@ -59,7 +55,7 @@ pub(super) fn presearch<S, C, const RATIONAL: bool>(
     surface: &S,
     bsp: &BsplineSurface<C>,
     point: S::Point,
-    (urange, vrange): SurfaceParameterRange,
+    (profile_range, cross_range): SurfaceParameterRange,
     division: usize,
     convert: impl Fn(C) -> S::Point,
 ) -> (f64, f64)
@@ -69,13 +65,16 @@ where
     S::Point: Bounded<Scalar = f64> + MetricSpace<Metric = f64> + 'static,
 {
     let started = presearch_trace::begin();
-    let (degree0, degree1) = bsp.degrees();
-    let (knot_u, knot_v) = &bsp.knot_vecs;
+    let (profile_degree, cross_degree) = bsp.degrees();
+    let (profile_knots, cross_knots) = &bsp.knot_vecs;
     // The separable kernel reproduces only the non-degenerate branch of
     // `derivative_mn`; defer any zero-range surface to the generic scan so
     // the degenerate corner cases stay byte-for-byte unchanged.
-    if division == 0 || knot_u.range_length().is_zero() || knot_v.range_length().is_zero() {
-        return algo::surface::presearch(surface, point, (urange, vrange), division);
+    if division == 0
+        || profile_knots.range_length().is_zero()
+        || cross_knots.range_length().is_zero()
+    {
+        return algo::surface::presearch(surface, point, (profile_range, cross_range), division);
     }
     // Spec 014 W3: the separable fast path scans the SAME grid as
     // `algo::surface::presearch`, so it charges the same nodes -- otherwise
@@ -86,13 +85,15 @@ where
     // policy as the generic sampler, including its domain-start fallback.
     let nearest = |samples: &[(f64, f64, S::Point)]| {
         algo::minimum_finite_sample(samples.iter().copied(), |sample| sample.2.distance2(point))
-            .map_or((urange.0, vrange.0), |(first, second, _)| (first, second))
+            .map_or((profile_range.0, cross_range.0), |(first, second, _)| {
+                (first, second)
+            })
     };
     if let Some((result, indexed, built)) = PRESEARCH_GRIDS.with(|grids| {
         grids.borrow().iter().rev().find_map(|entry| {
             let entry = entry.downcast_ref::<CachedPresearchGrid<C, S::Point, RATIONAL>>()?;
             (entry.division == division
-                && identical_parameter_ranges(entry.range, (urange, vrange))
+                && identical_parameter_ranges(entry.range, (profile_range, cross_range))
                 && entry.surface == *bsp)
                 .then(|| {
                     let count = entry.seen.get().saturating_add(1);
@@ -119,19 +120,20 @@ where
         return result;
     }
 
-    let second_basis: Vec<_> = algo::axis_samples(vrange, division)
+    let cross_basis: Vec<_> = algo::axis_samples(cross_range, division)
         .map(|parameter| {
             (
                 parameter,
-                knot_v.bspline_basis_functions_unchecked(degree1, 0, parameter),
+                cross_knots.bspline_basis_functions_unchecked(cross_degree, 0, parameter),
             )
         })
         .collect();
-    let mut samples = Vec::with_capacity(second_basis.len().saturating_mul(second_basis.len()));
-    for first in algo::axis_samples(urange, division) {
-        let first_basis = knot_u.bspline_basis_functions_unchecked(degree0, 0, first);
-        for (second, basis) in &second_basis {
-            let position = convert(C::from_vec(bsp.combine_basis(&first_basis, basis)));
+    let mut samples = Vec::with_capacity(cross_basis.len().saturating_mul(cross_basis.len()));
+    for first in algo::axis_samples(profile_range, division) {
+        let profile_basis =
+            profile_knots.bspline_basis_functions_unchecked(profile_degree, 0, first);
+        for (second, basis) in &cross_basis {
+            let position = convert(C::from_vec(bsp.combine_basis(&profile_basis, basis)));
             samples.push((first, *second, position));
         }
     }
@@ -145,7 +147,7 @@ where
         }
         grids.push(Box::new(CachedPresearchGrid::<C, S::Point, RATIONAL> {
             surface: bsp.clone(),
-            range: (urange, vrange),
+            range: (profile_range, cross_range),
             division,
             samples,
             seen: Cell::new(1),

@@ -1,8 +1,3 @@
-#![expect(
-    clippy::similar_names,
-    reason = "paired U/V derivative names mirror the surface chain-rule equations"
-)]
-
 use super::{
     Bound, BoundedCurve, BoundedSurface, CurveDerivatives, CurveScalarFunction, EdgeBlendSurface,
     EuclideanSpace, PRESEARCH_DIVISION, ParameterCurve, ParameterDivision2D, ParameterRange,
@@ -99,49 +94,64 @@ where
     C: ParametricCurve2D,
     S: ParametricSurface3D,
 {
-    let cders = pcurve.curve().derivatives(max_order + 1, u);
-    let Vector2 { x, y } = cders[0];
-    let sders = pcurve.surface().derivatives(max_order + 1, x, y);
-    let pders = sders.composite_derivatives(&cders);
-    let uders = sders.derivative_u().composite_derivatives(&cders);
-    let vders = sders.derivative_v().composite_derivatives(&cders);
-    let normal_ders = uders.combinatorial_derivatives(&vders, Vector3::cross);
-    (pders, normal_ders)
+    let parameter_jet = pcurve.curve().derivatives(max_order + 1, u);
+    let Vector2 { x, y } = parameter_jet[0];
+    let surface_jet = pcurve.surface().derivatives(max_order + 1, x, y);
+    let position_jet = surface_jet.composite_derivatives(&parameter_jet);
+    let first_axis_jet = surface_jet
+        .derivative_u()
+        .composite_derivatives(&parameter_jet);
+    let second_axis_jet = surface_jet
+        .derivative_v()
+        .composite_derivatives(&parameter_jet);
+    let normal_jet = first_axis_jet.combinatorial_derivatives(&second_axis_jet, Vector3::cross);
+    (position_jet, normal_jet)
 }
 
 // Derivatives (with respect to `u`) of the inner Bezier control-point offset:
 // the boundary tangent that is perpendicular to the boundary and lies in the
 // surface's tangent plane, scaled by the magnitude function.
 fn tangent_derivatives(
-    pders: &CurveDerivatives<Vector3>,
-    normal_ders: &CurveDerivatives<Vector3>,
+    position_jet: &CurveDerivatives<Vector3>,
+    normal_jet: &CurveDerivatives<Vector3>,
     magnitude_derivatives: &CurveDerivatives<f64>,
 ) -> CurveDerivatives<Vector3> {
-    let axis_ders = pders
+    let cross_tangent_jet = position_jet
         .derivative()
-        .combinatorial_derivatives(normal_ders, Vector3::cross);
-    normalized_derivatives(&axis_ders)
+        .combinatorial_derivatives(normal_jet, Vector3::cross);
+    normalized_derivatives(&cross_tangent_jet)
         .combinatorial_derivatives(magnitude_derivatives, |axis, magnitude| axis * magnitude)
 }
 
 // Derivatives of the two Bezier control points contributed by one boundary: the
 // boundary point itself and the inner control point one-third of the tangent
 // away from it.
+struct BoundaryControlJet {
+    position: CurveDerivatives<Vector3>,
+    offset: CurveDerivatives<Vector3>,
+}
+
 fn edge_control_point_derivatives<C, S, F>(
     pcurve: &ParameterCurve<C, S>,
     magnitude: &F,
     max_order: usize,
     u: f64,
-) -> (CurveDerivatives<Vector3>, CurveDerivatives<Vector3>)
+) -> BoundaryControlJet
 where
     C: ParametricCurve2D,
     S: ParametricSurface3D,
     F: CurveScalarFunction,
 {
-    let (pders, normal_ders) = parameter_curve_normal_derivatives(pcurve, max_order, u);
-    let tangent_ders =
-        tangent_derivatives(&pders, &normal_ders, &magnitude.derivatives(max_order, u)) / 3.0;
-    (pders, tangent_ders)
+    let (position_jet, normal_jet) = parameter_curve_normal_derivatives(pcurve, max_order, u);
+    let offset_jet = tangent_derivatives(
+        &position_jet,
+        &normal_jet,
+        &magnitude.derivatives(max_order, u),
+    ) / 3.0;
+    BoundaryControlJet {
+        position: position_jet,
+        offset: offset_jet,
+    }
 }
 
 impl<C0, S0, F0, C1, S1, F1> ParametricSurface for EdgeBlendSurface<C0, S0, F0, C1, S1, F1>
@@ -156,11 +166,24 @@ where
     type Point = Point3;
     type Vector = Vector3;
     fn derivatives(&self, max_order: usize, u: f64, v: f64) -> SurfaceDerivatives<Self::Vector> {
-        let (pders0, tangent_ders0) =
-            edge_control_point_derivatives(&self.pcurve0, &self.magnitude0, max_order, u);
-        let (pders1, tangent_ders1) =
-            edge_control_point_derivatives(&self.pcurve1, &self.magnitude1, max_order, u);
+        let start = edge_control_point_derivatives(&self.pcurve0, &self.magnitude0, max_order, u);
+        let end = edge_control_point_derivatives(&self.pcurve1, &self.magnitude1, max_order, u);
         let mut derivatives = SurfaceDerivatives::new(max_order);
+        for (profile_order, row) in derivatives.slice_iter_mut().enumerate() {
+            let controls = [
+                start.position[profile_order],
+                start.position[profile_order] + start.offset[profile_order],
+                end.position[profile_order] - end.offset[profile_order],
+                end.position[profile_order],
+            ];
+            for (blend_order, derivative) in row.iter_mut().enumerate() {
+                let basis = bezier_cubic_basis(blend_order, v);
+                *derivative = controls[0] * basis[0]
+                    + controls[1] * basis[1]
+                    + controls[2] * basis[2]
+                    + controls[3] * basis[3];
+            }
+        }
         derivatives
             .slice_iter_mut()
             .enumerate()
@@ -248,9 +271,19 @@ where
     }
 }
 
-monstertruck_traits::impl_bounded_parameter_search!(surface, both, [C0, S0, F0, C1, S1, F1], EdgeBlendSurface<C0, S0, F0, C1, S1, F1>, Point3, PRESEARCH_DIVISION, [C0: BoundedCurve + ParametricCurve2D,
-    S0: ParametricSurface3D,
-    F0: CurveScalarFunction,
-    C1: BoundedCurve + ParametricCurve2D,
-    S1: ParametricSurface3D,
-    F1: CurveScalarFunction,]);
+monstertruck_traits::impl_bounded_parameter_search!(
+    surface,
+    both,
+    [C0, S0, F0, C1, S1, F1],
+    EdgeBlendSurface<C0, S0, F0, C1, S1, F1>,
+    Point3,
+    PRESEARCH_DIVISION,
+    [
+        C0: BoundedCurve + ParametricCurve2D,
+        S0: ParametricSurface3D,
+        F0: CurveScalarFunction,
+        C1: BoundedCurve + ParametricCurve2D,
+        S1: ParametricSurface3D,
+        F1: CurveScalarFunction,
+    ]
+);

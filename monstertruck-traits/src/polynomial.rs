@@ -68,8 +68,18 @@ where P: EuclideanSpace<Scalar = f64> + MetricSpace<Metric = f64> + HashGen<f64>
     }
 }
 
-crate::impl_bounded_parameter_search!(curve, both, [P], PolynomialCurve<P>, P, PRESEARCH_DIVISION, [P: EuclideanSpace<Scalar = f64> + MetricSpace<Metric = f64> + Tolerance,
-    <P as EuclideanSpace>::Diff: InnerSpace<Scalar = f64> + Tolerance,]);
+crate::impl_bounded_parameter_search!(
+    curve,
+    both,
+    [P],
+    PolynomialCurve<P>,
+    P,
+    PRESEARCH_DIVISION,
+    [
+        P: EuclideanSpace<Scalar = f64> + MetricSpace<Metric = f64> + Tolerance,
+        <P as EuclideanSpace>::Diff: InnerSpace<Scalar = f64> + Tolerance,
+    ]
+);
 
 impl<P> std::ops::Add for &PolynomialCurve<P>
 where

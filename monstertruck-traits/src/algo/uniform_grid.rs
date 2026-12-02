@@ -71,9 +71,10 @@ pub fn nearest_surface_parameter<S: Float>(
     nearest_sample(samples, (first_range.0, second_range.0), distance)
 }
 
-/// Search a uniform surface grid whose expensive factors depend separately
-/// on each axis. Evaluate each factor once per axis node, then compare the
-/// cross product in the same order as the ordinary surface presearch.
+/// Search a uniform surface grid with separable factors.
+///
+/// Evaluate each factor once per axis node, then compare the cross product
+/// in the same order as the ordinary surface presearch.
 ///
 /// The distance callback combines the two factors without reevaluating
 /// either. Invalid distances return the authored start if all are unusable.

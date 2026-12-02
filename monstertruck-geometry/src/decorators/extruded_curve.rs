@@ -1,8 +1,3 @@
-#![expect(
-    clippy::similar_names,
-    reason = "paired U/V parameter-range names are standard surface notation"
-)]
-
 use super::{
     Bound, BoundedCurve, BoundedSurface, EuclideanSpace, ExtrusionSurface, InnerSpace, Invertible,
     Line, Matrix4, MetricSpace, PRESEARCH_DIVISION, ParameterDivision1D, ParameterDivision2D,
@@ -140,21 +135,39 @@ impl<C: ParameterDivision1D, V> ParameterDivision2D for ExtrusionSurface<C, V> {
     #[inline]
     fn parameter_division(
         &self,
-        (urange, vrange): ((f64, f64), (f64, f64)),
+        (profile_range, sweep_range): ((f64, f64), (f64, f64)),
         tol: f64,
     ) -> (Vec<f64>, Vec<f64>) {
         (
-            self.curve.parameter_division(urange, tol).0,
-            vec![vrange.0, vrange.1],
+            self.curve.parameter_division(profile_range, tol).0,
+            vec![sweep_range.0, sweep_range.1],
         )
     }
 }
 
-monstertruck_traits::impl_bounded_parameter_search!(surface, exact, [P, C], ExtrusionSurface<C, P::Diff>, P, PRESEARCH_DIVISION, [P: EuclideanSpace<Scalar = f64> + MetricSpace<Metric = f64> + Tolerance,
-    P::Diff: SearchParameterVector<Point = P>,
-    C: ParametricCurveTrait<Point = P, Vector = P::Diff> + BoundedCurve,]);
+monstertruck_traits::impl_bounded_parameter_search!(
+    surface,
+    exact,
+    [P, C],
+    ExtrusionSurface<C, P::Diff>,
+    P,
+    PRESEARCH_DIVISION,
+    [
+        P: EuclideanSpace<Scalar = f64> + MetricSpace<Metric = f64> + Tolerance,
+        P::Diff: SearchParameterVector<Point = P>,
+        C: ParametricCurveTrait<Point = P, Vector = P::Diff> + BoundedCurve,
+    ]
+);
 
-monstertruck_traits::impl_bounded_parameter_search!(surface, nearest, [C: ParametricCurve3D + BoundedCurve], ExtrusionSurface<C, Vector3>, Point3, PRESEARCH_DIVISION, []);
+monstertruck_traits::impl_bounded_parameter_search!(
+    surface,
+    nearest,
+    [C: ParametricCurve3D + BoundedCurve],
+    ExtrusionSurface<C, Vector3>,
+    Point3,
+    PRESEARCH_DIVISION,
+    []
+);
 
 impl<C: Invertible> Invertible for ExtrusionSurface<C, Vector3> {
     #[inline]

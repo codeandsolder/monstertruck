@@ -1,8 +1,3 @@
-#![expect(
-    clippy::similar_names,
-    reason = "paired U/V derivative and parameter names mirror the revolution equations"
-)]
-
 use super::{
     Angle, Bound, BoundedCurve, BoundedSurface, BsplineCurve, Debug, EuclideanSpace,
     INCLUDE_CURVE_TRIALS, IncludeCurve, InnerSpace, Invertible, Matrix3, NurbsCurve, Origin,
@@ -59,12 +54,12 @@ impl Revolution {
         let radius = self.split_vector(displacement).1.magnitude();
         let (axial_acceleration, transverse_acceleration) = self.split_vector(acceleration);
         let (_, transverse_speed) = self.split_vector(tangent);
-        let radial_acceleration = (transverse_speed.dot(transverse_speed)
+        let radial_rate_change = (transverse_speed.dot(transverse_speed)
             + displacement.dot(transverse_acceleration))
             / radius;
-        let radial_correction =
+        let norm_correction =
             displacement.dot(transverse_speed).powi(2) / (radius * radius * radius);
-        Vector2::new(axial_acceleration, radial_acceleration - radial_correction)
+        Vector2::new(axial_acceleration, radial_rate_change - norm_correction)
     }
     #[inline]
     fn proj_angle(&self, source: Point3, target: Point3) -> f64 {
@@ -88,12 +83,12 @@ impl<C: ParametricCurve3D> ParametricSurface for RevolutionSurface<C> {
             (0, 0) => self.origin().to_vec(),
             _ => Vector3::zero(),
         };
-        let u_part = match m {
+        let generator_derivative = match m {
             0 => self.curve.evaluate(u) - self.origin(),
             _ => self.curve.derivative_n(m, u),
         };
-        let v_part = from_axis_angle_derivation(n, self.axis(), Rad(v));
-        v_part * u_part + center
+        let rotation_derivative = from_axis_angle_derivation(n, self.axis(), Rad(v));
+        rotation_derivative * generator_derivative + center
     }
     #[inline]
     fn evaluate(&self, u: f64, v: f64) -> Point3 {
@@ -107,9 +102,9 @@ impl<C: ParametricCurve3D> ParametricSurface for RevolutionSurface<C> {
     }
     #[inline]
     fn derivative_v(&self, u: f64, v: f64) -> Vector3 {
-        let u_part = self.curve.evaluate(u) - self.origin();
-        let v_part = from_axis_angle_derivation(1, self.axis(), Rad(v));
-        v_part * u_part
+        let generator_derivative = self.curve.evaluate(u) - self.origin();
+        let rotation_derivative = from_axis_angle_derivation(1, self.axis(), Rad(v));
+        rotation_derivative * generator_derivative
     }
     #[inline]
     fn derivative_uu(&self, u: f64, v: f64) -> Vector3 {
@@ -117,15 +112,15 @@ impl<C: ParametricCurve3D> ParametricSurface for RevolutionSurface<C> {
     }
     #[inline]
     fn derivative_vv(&self, u: f64, v: f64) -> Vector3 {
-        let u_part = self.curve.evaluate(u) - self.origin();
-        let v_part = from_axis_angle_derivation(2, self.axis(), Rad(v));
-        v_part * u_part
+        let generator_derivative = self.curve.evaluate(u) - self.origin();
+        let rotation_derivative = from_axis_angle_derivation(2, self.axis(), Rad(v));
+        rotation_derivative * generator_derivative
     }
     #[inline]
     fn derivative_uv(&self, u: f64, v: f64) -> Vector3 {
-        let u_part = self.curve.derivative(u);
-        let v_part = from_axis_angle_derivation(1, self.axis(), Rad(v));
-        v_part * u_part
+        let generator_derivative = self.curve.derivative(u);
+        let rotation_derivative = from_axis_angle_derivation(1, self.axis(), Rad(v));
+        rotation_derivative * generator_derivative
     }
     #[inline]
     fn parameter_range(&self) -> (ParameterRange, ParameterRange) {
@@ -359,18 +354,19 @@ impl<C: ParametricCurve3D + BoundedCurve> ParametricCurveTrait for ProjectedCurv
         let derivative_2 = self.curve.derivative_2(t);
         if let Some(sign) = self.fixed_endpoint_sign(t) {
             let (_, transverse) = self.revolution.split_vector(derivative);
-            let (axial_2, transverse_2) = self.revolution.split_vector(derivative_2);
+            let (axial_acceleration, transverse_acceleration) =
+                self.revolution.split_vector(derivative_2);
             let transverse_speed = transverse.magnitude();
-            let radial_2 = if transverse_speed > 0.0 {
-                sign * transverse.dot(transverse_2) / transverse_speed
+            let radial_acceleration = if transverse_speed > 0.0 {
+                sign * transverse.dot(transverse_acceleration) / transverse_speed
             } else if transverse_speed.is_nan() {
                 f64::NAN
             } else {
                 // If the transverse first derivative also vanishes, the first
                 // non-zero radial term is quadratic: |a_perp| * dt^2 / 2.
-                transverse_2.magnitude()
+                transverse_acceleration.magnitude()
             };
-            return Vector2::new(axial_2, radial_2);
+            return Vector2::new(axial_acceleration, radial_acceleration);
         }
         self.revolution
             .proj_vector2(point, derivative, derivative_2)
@@ -385,7 +381,15 @@ impl<C: ParametricCurve3D + BoundedCurve> BoundedCurve for ProjectedCurve<C> {
     fn range_tuple(&self) -> (f64, f64) { self.curve.range_tuple() }
 }
 
-monstertruck_traits::impl_bounded_parameter_search!(curve, both, [C: ParametricCurve3D + BoundedCurve], ProjectedCurve<C>, Point2, PRESEARCH_DIVISION, []);
+monstertruck_traits::impl_bounded_parameter_search!(
+    curve,
+    both,
+    [C: ParametricCurve3D + BoundedCurve],
+    ProjectedCurve<C>,
+    Point2,
+    PRESEARCH_DIVISION,
+    []
+);
 
 impl<C> RevolutionSurface<C> {
     /// Creates a surface by revoluting a curve.
@@ -637,10 +641,10 @@ where C: ParametricCurve3D + ParameterDivision1D<Point = Point3>
 {
     fn parameter_division(
         &self,
-        (urange, vrange): ((f64, f64), (f64, f64)),
+        (profile_range, angle_range): ((f64, f64), (f64, f64)),
         tol: f64,
     ) -> (Vec<f64>, Vec<f64>) {
-        let curve_division = self.curve.parameter_division(urange, tol);
+        let curve_division = self.curve.parameter_division(profile_range, tol);
         let max = curve_division
             .1
             .into_iter()
@@ -650,17 +654,19 @@ where C: ParametricCurve3D + ParameterDivision1D<Point = Point3>
             })
             .sqrt();
         let acos = f64::acos(1.0 - tol / max);
-        let Some(div) = crate::strict_segment_count(vrange.1 - vrange.0, acos) else {
-            return algo::surface::parameter_division(self, (urange, vrange), tol);
+        let Some(div) = crate::strict_segment_count(angle_range.1 - angle_range.0, acos) else {
+            return algo::surface::parameter_division(self, (profile_range, angle_range), tol);
         };
         let max_cells =
             usize::try_from(algo::surface::MAX_PARAMETER_DIVISION_CELLS).unwrap_or(usize::MAX);
         if curve_division.0.len().saturating_sub(1).saturating_mul(div) > max_cells {
-            return algo::surface::parameter_division(self, (urange, vrange), tol);
+            return algo::surface::parameter_division(self, (profile_range, angle_range), tol);
         }
         let circle_division = (0..=div)
             .map(|j| {
-                vrange.0 + (vrange.1 - vrange.0) * crate::usize_to_f64(j) / crate::usize_to_f64(div)
+                angle_range.0
+                    + (angle_range.1 - angle_range.0) * crate::usize_to_f64(j)
+                        / crate::usize_to_f64(div)
             })
             .collect();
         (curve_division.0, circle_division)
