@@ -12,177 +12,198 @@ pub struct ConsolidateStats {
     pub(super) by_type: BTreeMap<String, usize>,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
-pub fn consolidate_presentation(entities: &mut Vec<EntityInstance>) -> ConsolidateStats {
-    use std::collections::{HashMap, HashSet};
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum PresentationKind {
+    Geometry,
+    Layer,
+}
 
-    struct Merge {
-        into: usize,
-        from: usize,
-        item_param_index: usize,
-        ty: &'static str,
+impl PresentationKind {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION" => Some(Self::Geometry),
+            "PRESENTATION_LAYER_ASSIGNMENT" => Some(Self::Layer),
+            _ => None,
+        }
     }
 
-    // Most recovered B-reps have no presentation records at all. Avoid
-    // traversing every geometric reference when there cannot be a merge.
-    if !entities.iter().any(|entity| {
-        matches!(entity, EntityInstance::Simple { record, .. }
-            if matches!(record.name.as_str(),
-                "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION"
-                | "PRESENTATION_LAYER_ASSIGNMENT"))
-    }) {
-        return ConsolidateStats::default();
-    }
-    let mut refcounts: HashMap<u64, usize> = HashMap::new();
-    for entity in entities.iter() {
-        visit_entity_refs(entity, &mut |id| *refcounts.entry(id).or_insert(0) += 1);
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Geometry => "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION",
+            Self::Layer => "PRESENTATION_LAYER_ASSIGNMENT",
+        }
     }
 
-    let mut groups: HashMap<u64, IndexBucket> = HashMap::new();
-    let mut merges = Vec::new();
+    const fn item_slot(self) -> usize {
+        match self {
+            Self::Geometry => 1,
+            Self::Layer => 2,
+        }
+    }
 
-    for (idx, entity) in entities.iter().enumerate() {
-        let EntityInstance::Simple { id, record } = entity else {
-            continue;
+    const fn key_slots(self) -> [usize; 2] {
+        match self {
+            Self::Geometry => [0, 2],
+            Self::Layer => [0, 1],
+        }
+    }
+}
+
+struct PresentationRoot<'a> {
+    kind: PresentationKind,
+    keys: [&'a Parameter; 2],
+}
+
+impl<'a> PresentationRoot<'a> {
+    fn read(entity: &'a EntityInstance) -> Option<Self> {
+        let EntityInstance::Simple { record, .. } = entity else {
+            return None;
         };
-        if refcounts.get(id).copied().unwrap_or(0) != 0 {
+        let kind = PresentationKind::from_name(&record.name)?;
+        let Parameter::List(params) = &record.parameter else {
+            return None;
+        };
+        if params.len() != 3 || !matches!(&params[kind.item_slot()], Parameter::List(_)) {
+            return None;
+        }
+        let keys = kind.key_slots().map(|slot| &params[slot]);
+        Some(Self { kind, keys })
+    }
+
+    fn key_hash(&self) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.kind.hash(&mut hasher);
+        for key in self.keys {
+            crate::step_identity::hash_parameter(key, &mut hasher);
+        }
+        hasher.finish()
+    }
+
+    fn equivalent(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self
+                .keys
+                .iter()
+                .zip(other.keys)
+                .all(|(left, right)| crate::step_identity::parameters_equivalent(left, right))
+    }
+}
+
+struct PresentationMerge {
+    into: usize,
+    from: usize,
+    kind: PresentationKind,
+}
+
+fn plan_presentation_merges(entities: &[EntityInstance]) -> Vec<PresentationMerge> {
+    // Only track references to potential presentation roots. No geometry
+    // reference-count table is needed just to decide whether roots are live.
+    let mut roots = entities
+        .iter()
+        .filter_map(|entity| PresentationRoot::read(entity).map(|_| entity_id(entity)))
+        .collect::<HashSet<_>>();
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    for entity in entities {
+        visit_entity_refs(entity, &mut |id| {
+            roots.remove(&id);
+        });
+    }
+    let mut groups = HashMap::<u64, IndexBucket>::new();
+    let mut merges = Vec::new();
+    for (index, entity) in entities.iter().enumerate() {
+        if !roots.contains(&entity_id(entity)) {
             continue;
         }
-        let Parameter::List(params) = &record.parameter else {
+        let Some(root) = PresentationRoot::read(entity) else {
             continue;
         };
-
-        let (ty, key_hash, item_param_index, key_param_indices): (
-            &'static str,
-            u64,
-            usize,
-            [usize; 2],
-        ) = match record.name.as_str() {
-            "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION" if params.len() == 3 => {
-                if !matches!(&params[1], Parameter::List(_)) {
-                    continue;
-                }
-                (
-                    "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION",
-                    presentation_key_hash(0, &params[0], &params[2]),
-                    1,
-                    [0, 2],
-                )
-            }
-            "PRESENTATION_LAYER_ASSIGNMENT" if params.len() == 3 => {
-                if !matches!(&params[2], Parameter::List(_)) {
-                    continue;
-                }
-                (
-                    "PRESENTATION_LAYER_ASSIGNMENT",
-                    presentation_key_hash(1, &params[0], &params[1]),
-                    2,
-                    [0, 1],
-                )
-            }
-            _ => continue,
-        };
-
-        let matching = groups.get(&key_hash).and_then(|candidates| {
-            candidates.find(|candidate_idx| {
-                presentation_keys_equal(&entities[candidate_idx], entity, key_param_indices)
+        let key = root.key_hash();
+        let matching = groups.get(&key).and_then(|candidates| {
+            candidates.find(|candidate| {
+                PresentationRoot::read(&entities[candidate])
+                    .is_some_and(|other| root.equivalent(&other))
             })
         });
         if let Some(into) = matching {
-            merges.push(Merge {
+            merges.push(PresentationMerge {
                 into,
-                from: idx,
-                item_param_index,
-                ty,
+                from: index,
+                kind: root.kind,
             });
         } else {
-            match groups.entry(key_hash) {
+            match groups.entry(key) {
                 std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(IndexBucket::one(idx));
+                    entry.insert(IndexBucket::one(index));
                 }
-                std::collections::hash_map::Entry::Occupied(mut entry) => entry.get_mut().push(idx),
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    entry.get_mut().push(index)
+                }
             }
         }
     }
+    merges
+}
 
-    let mut additions: HashMap<usize, Vec<Parameter>> = HashMap::new();
-    let mut remove = HashSet::new();
+fn presentation_items_mut(
+    entity: &mut EntityInstance,
+    kind: PresentationKind,
+) -> Option<&mut Vec<Parameter>> {
+    let EntityInstance::Simple { record, .. } = entity else {
+        return None;
+    };
+    if record.name != kind.name() {
+        return None;
+    }
+    let Parameter::List(params) = &mut record.parameter else {
+        return None;
+    };
+    let Parameter::List(items) = params.get_mut(kind.item_slot())? else {
+        return None;
+    };
+    Some(items)
+}
+
+impl PresentationMerge {
+    fn apply(&self, entities: &mut [EntityInstance]) -> bool {
+        // The representative is the first matching source record. This
+        // provides disjoint mutable access and preserves source item order.
+        if self.into >= self.from || self.from >= entities.len() {
+            return false;
+        }
+        let (before, after) = entities.split_at_mut(self.from);
+        let Some(target) = presentation_items_mut(&mut before[self.into], self.kind) else {
+            return false;
+        };
+        let Some(source) = presentation_items_mut(&mut after[0], self.kind) else {
+            return false;
+        };
+        target.append(source);
+        true
+    }
+}
+
+pub fn consolidate_presentation(entities: &mut Vec<EntityInstance>) -> ConsolidateStats {
+    let merges = plan_presentation_merges(entities);
     let mut stats = ConsolidateStats::default();
+    if merges.is_empty() {
+        return stats;
+    }
+    let mut remove = vec![false; entities.len()];
     for merge in merges {
-        let EntityInstance::Simple { record, .. } = &mut entities[merge.from] else {
-            unreachable!();
-        };
-        let Parameter::List(params) = &mut record.parameter else {
-            unreachable!();
-        };
-        let Parameter::List(items) = &mut params[merge.item_param_index] else {
-            unreachable!();
-        };
-        additions.entry(merge.into).or_default().append(items);
-        remove.insert(merge.from);
-        stats.total += 1;
-        *stats.by_type.entry(merge.ty.to_string()).or_insert(0) += 1;
+        if merge.apply(entities) {
+            remove[merge.from] = true;
+            stats.total += 1;
+            *stats
+                .by_type
+                .entry(merge.kind.name().to_string())
+                .or_insert(0) += 1;
+        }
     }
-
-    for (idx, items) in additions {
-        let EntityInstance::Simple { record, .. } = &mut entities[idx] else {
-            unreachable!();
-        };
-        let Parameter::List(params) = &mut record.parameter else {
-            unreachable!();
-        };
-        let target_idx = if record.name == "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION"
-        {
-            1
-        } else {
-            2
-        };
-        let Parameter::List(existing) = &mut params[target_idx] else {
-            unreachable!();
-        };
-        existing.extend(items);
-    }
-
-    let mut i = 0usize;
-    entities.retain(|_| {
-        let keep = !remove.contains(&i);
-        i += 1;
-        keep
-    });
+    let mut positions = remove.into_iter();
+    entities.retain(|_| !positions.next().unwrap_or(false));
     stats
-}
-
-fn presentation_key_hash(kind: u8, first: &Parameter, second: &Parameter) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    kind.hash(&mut hasher);
-    crate::step_identity::hash_parameter(first, &mut hasher);
-    crate::step_identity::hash_parameter(second, &mut hasher);
-    hasher.finish()
-}
-
-fn presentation_keys_equal(
-    left: &EntityInstance,
-    right: &EntityInstance,
-    key_param_indices: [usize; 2],
-) -> bool {
-    let (EntityInstance::Simple { record: left, .. }, EntityInstance::Simple { record: right, .. }) =
-        (left, right)
-    else {
-        return false;
-    };
-    if left.name != right.name {
-        return false;
-    }
-    let (Parameter::List(left), Parameter::List(right)) = (&left.parameter, &right.parameter)
-    else {
-        return false;
-    };
-    key_param_indices
-        .into_iter()
-        .all(|index| crate::step_identity::parameters_equivalent(&left[index], &right[index]))
 }
 
 #[derive(Default)]
@@ -848,6 +869,33 @@ mod tests {
             unreachable!();
         };
         assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn presentation_consolidation_preserves_referenced_roots_and_source_order() {
+        let mut entities = vec![
+            layer(10, "top", "copper", 100),
+            layer(20, "top", "copper", 200),
+            layer(30, "top", "copper", 300),
+            layer(40, "top", "copper", 400),
+            direction_value(50, Parameter::Ref(Name::Entity(20))),
+        ];
+        let stats = consolidate_presentation(&mut entities);
+        assert_eq!(stats.total, 2);
+        assert_eq!(
+            entities.iter().map(entity_id).collect::<Vec<_>>(),
+            vec![10, 20, 50]
+        );
+        let index = crate::step_graph::build_index(&entities);
+        assert_eq!(
+            crate::brep::ref_list_param(10, 2, &entities, &index),
+            Some(vec![100, 300, 400])
+        );
+        assert_eq!(
+            crate::brep::ref_list_param(20, 2, &entities, &index),
+            Some(vec![200])
+        );
+        assert_eq!(consolidate_presentation(&mut entities).total, 0);
     }
 
     #[test]
