@@ -220,12 +220,15 @@ pub fn find_shared_face_with_front_edge(
     shell: &Shell,
     wire: &Wire,
 ) -> Option<FaceBoundaryEdgeIndex> {
+    let mut selected = wire.edge_iter();
+    let first = selected.next()?;
+    let second = selected.next()?;
     shell.iter().enumerate().find_map(|(face_idx, face)| {
         let mut boundary_iter = face.boundary_iters().into_iter().enumerate();
         boundary_iter.find_map(|(boundary_idx, boundary_iter)| {
             let mut edge_iter = boundary_iter.circular_tuple_windows().enumerate();
             edge_iter.find_map(|(edge_idx, (edge0, edge1))| {
-                if edge0.is_same(&wire[0]) && edge1.is_same(&wire[1]) {
+                if edge0.is_same(first) && edge1.is_same(second) {
                     Some((face_idx, boundary_idx, edge_idx).into())
                 } else {
                     None
@@ -292,35 +295,24 @@ pub fn fillet_surfaces_along_wire(
     wire: &Wire,
     shared_face_index: FaceBoundaryEdgeIndex,
     adjacent_faces: &[FaceBoundaryEdgeIndex],
-    radius: impl Fn(f64) -> f64,
+    radius: impl Fn(usize, f64) -> f64,
     fillet_division: usize,
     profile: &FilletProfile,
 ) -> Option<Vec<NurbsSurface<Vector4>>> {
-    if !profile.uses_radius() {
+    if !profile.uses_radius() || wire.is_empty() || adjacent_faces.len() != wire.len() {
         return None;
     }
-    let (edge_starts, edge_spans) = wire_edge_starts_and_spans(wire)?;
-    let front_back_ids = if wire.is_closed() {
-        None
-    } else {
-        Some((wire.front_edge()?.id(), wire.back_edge()?.id()))
-    };
+    let surface0 = &shell[shared_face_index.face_index].oriented_surface();
+    let closed = wire.is_closed();
+    let last_index = wire.len() - 1;
     let wire_faces_iter = wire.edge_iter().zip(adjacent_faces).enumerate();
     let create_fillet_surface =
         |(edge_index, (edge, face_index)): (usize, (&Edge, &FaceBoundaryEdgeIndex))| {
-            let surface0 = &shell[shared_face_index.face_index].oriented_surface();
             let surface1 = &shell[face_index.face_index].oriented_surface();
             let curve = &edge.oriented_curve();
-            let start = edge_starts[edge_index];
-            let span = edge_spans[edge_index];
-            let radius_on_edge = |edge_t: f64| {
-                let global_t = f64::mul_add(span, edge_t, start).clamp(0.0, 1.0);
-                radius(global_t)
-            };
-            let (first_wire, last_wire) = front_back_ids
-                .map_or((false, false), |(front_id, back_id)| {
-                    (edge.id() == front_id, edge.id() == back_id)
-                });
+            let radius_on_edge = |edge_t| radius(edge_index, edge_t);
+            let first_wire = !closed && edge_index == 0;
+            let last_wire = !closed && edge_index == last_index;
             let extend = first_wire || last_wire;
             let mut rs = profile_contacts(
                 [surface0, surface1],

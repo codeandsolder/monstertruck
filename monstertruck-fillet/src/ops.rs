@@ -292,118 +292,47 @@ pub fn edit_shell_transactionally(
 ///
 /// Returns [`FilletError`] for discontinuous/unsupported wires, missing shared or adjacent
 /// faces, invalid per-edge radii, or failed surface/topology construction.
-#[expect(
-    clippy::too_many_lines,
-    reason = "wire validation, radius parameterization, seam reconciliation, and open/closed dispatch form one setup transaction"
-)]
 pub fn fillet_along_wire(shell: &mut Shell, wire: &Wire, options: &FilletOptions) -> Result<()> {
-    if matches!(&options.profile, FilletProfile::AsymmetricChamfer { .. }) {
+    fillet_along_wire_with_radius(shell, wire, options, None)
+}
+
+/// The optional radius callback uses each surviving edge's own parameter,
+/// already mapped back to the original selection by the caller.
+pub(super) fn fillet_along_wire_with_radius(
+    shell: &mut Shell,
+    wire: &Wire,
+    options: &FilletOptions,
+    radius_override: Option<&dyn Fn(usize, f64) -> f64>,
+) -> Result<()> {
+    if !options.profile.uses_radius() {
         return Err(FilletError::AsymmetricChamferWireUnsupported);
     }
     options.validated_radius_upper_bound()?;
-    let division = options.divisions.get();
-
-    // Validate variable radius constraint for closed wire fillets.
-    // Open wires don't wrap around, so f(0) ≈ f(1) is only needed for closed wires.
-    if wire.is_closed()
-        && let RadiusSpec::Variable(f) = &options.radius
-        && !f(0.0).near2(&f(1.0))
-    {
-        return Err(FilletError::VariableRadiusUnsupported);
-    }
-    if !wire.is_continuous() {
+    if wire.len() < 2 || !wire.is_continuous() {
         return Err(FilletError::DiscontinuousWire);
     }
-
-    let closed = wire.is_closed();
+    let closed = wire.is_cyclic();
+    // Closed wires require continuous radius at the actual closing seam.
+    if closed && let RadiusSpec::Variable(function) = &options.radius {
+        validate_closed_radius(function(0.0), function(1.0))?;
+        if let Some(radius) = radius_override {
+            validate_closed_radius(radius(0, 0.0), radius(wire.len() - 1, 1.0))?;
+        }
+    }
 
     let shared_face_index =
         find_shared_face_with_front_edge(shell, wire).ok_or(FilletError::SharedFaceNotFound)?;
     let adjacent_faces = enumerate_adjacent_faces(shell, wire, shared_face_index)
         .ok_or(FilletError::AdjacentFacesNotFound)?;
-
-    let checked_radius = RuntimeRadiusValidation::default();
-    let fillet_surfaces = match &options.radius {
-        RadiusSpec::Constant(r) => {
-            let r = *r;
-            fillet_surfaces_along_wire(
-                shell,
-                wire,
-                shared_face_index,
-                &adjacent_faces,
-                |_| checked_radius.observe(r),
-                division,
-                &options.profile,
-            )
-        }
-        RadiusSpec::Variable(f) => fillet_surfaces_along_wire(
-            shell,
-            wire,
-            shared_face_index,
-            &adjacent_faces,
-            |t| checked_radius.observe(f(t)),
-            division,
-            &options.profile,
-        ),
-        RadiusSpec::PerEdge(radii) => {
-            if radii.len() != wire.len() {
-                return Err(FilletError::PerEdgeRadiusMismatch {
-                    given: radii.len(),
-                    expected: wire.len(),
-                });
-            }
-            let (starts, spans) = wire_edge_starts_and_spans(wire)
-                .ok_or(FilletError::FilletSurfaceComputationFailed)?;
-            let ends: Vec<f64> = starts
-                .iter()
-                .zip(spans.iter())
-                .map(|(start, span)| start + span)
-                .collect();
-            fillet_surfaces_along_wire(
-                shell,
-                wire,
-                shared_face_index,
-                &adjacent_faces,
-                |t| {
-                    let global_t = t.clamp(0.0, 1.0);
-                    let index = ends
-                        .partition_point(|&end| end < global_t)
-                        .min(radii.len() - 1);
-                    checked_radius.observe(radii[index])
-                },
-                division,
-                &options.profile,
-            )
-        }
-    };
-    checked_radius.ensure_valid()?;
-    let mut fillet_surfaces = fillet_surfaces.ok_or(FilletError::FilletSurfaceComputationFailed)?;
-
-    // Interior seam averaging.
-    (1..fillet_surfaces.len()).for_each(|i| {
-        let len = fillet_surfaces[i].control_points().len();
-        (0..len).for_each(|j| {
-            let len = fillet_surfaces[i - 1].control_points()[j].len();
-            let p = *fillet_surfaces[i - 1].control_point(j, len - 1);
-            let q = *fillet_surfaces[i].control_point(j, 0);
-            let c = (p + q) / 2.0;
-            *fillet_surfaces[i - 1].control_point_mut(j, len - 1) = c;
-            *fillet_surfaces[i].control_point_mut(j, 0) = c;
-        });
-    });
-
-    // Wrap-around seam averaging for closed wires.
-    if closed {
-        let last = fillet_surfaces.len() - 1;
-        for j in 0..fillet_surfaces[last].control_points().len() {
-            let len = fillet_surfaces[last].control_points()[j].len();
-            let p = *fillet_surfaces[last].control_point(j, len - 1);
-            let q = *fillet_surfaces[0].control_point(j, 0);
-            let c = (p + q) / 2.0;
-            *fillet_surfaces[last].control_point_mut(j, len - 1) = c;
-            *fillet_surfaces[0].control_point_mut(j, 0) = c;
-        }
-    }
+    let mut fillet_surfaces = build_wire_surfaces(
+        shell,
+        wire,
+        shared_face_index,
+        &adjacent_faces,
+        options,
+        radius_override,
+    )?;
+    reconcile_wire_seams(&mut fillet_surfaces, closed)?;
 
     // Both wire constructors can replace adjacent faces before a later cut
     // fails. Never expose these partial edits to the caller or its per-edge
@@ -427,6 +356,117 @@ pub fn fillet_along_wire(shell: &mut Shell, wire: &Wire, options: &FilletOptions
             )
         }
     })
+}
+
+fn validate_closed_radius(start: f64, end: f64) -> Result<()> {
+    let validation = RuntimeRadiusValidation::default();
+    validation.observe(start);
+    validation.observe(end);
+    validation.ensure_valid()?;
+    if start.near2(&end) {
+        Ok(())
+    } else {
+        Err(FilletError::VariableRadiusUnsupported)
+    }
+}
+
+/// Build all surfaces using one checked, edge-local radius interface. Only
+/// global variable/per-edge radius specifications need wire-length sampling.
+fn build_wire_surfaces(
+    shell: &Shell,
+    wire: &Wire,
+    shared_face: FaceBoundaryEdgeIndex,
+    adjacent_faces: &[FaceBoundaryEdgeIndex],
+    options: &FilletOptions,
+    radius_override: Option<&dyn Fn(usize, f64) -> f64>,
+) -> Result<Vec<NurbsSurface<Vector4>>> {
+    let checked = RuntimeRadiusValidation::default();
+    let make = |radius: &dyn Fn(usize, f64) -> f64| {
+        fillet_surfaces_along_wire(
+            shell,
+            wire,
+            shared_face,
+            adjacent_faces,
+            |index, parameter| checked.observe(radius(index, parameter)),
+            options.divisions.get(),
+            &options.profile,
+        )
+    };
+    let surfaces = match (&options.radius, radius_override) {
+        (RadiusSpec::Variable(_), Some(radius)) => make(radius),
+        (RadiusSpec::Constant(radius), _) => make(&|_, _| *radius),
+        (RadiusSpec::Variable(function), None) => {
+            let (starts, spans) = wire_edge_starts_and_spans(wire)
+                .ok_or(FilletError::FilletSurfaceComputationFailed)?;
+            make(&|index, t| function(spans[index].mul_add(t, starts[index]).clamp(0.0, 1.0)))
+        }
+        (RadiusSpec::PerEdge(radii), _) => {
+            if radii.len() != wire.len() {
+                return Err(FilletError::PerEdgeRadiusMismatch {
+                    given: radii.len(),
+                    expected: wire.len(),
+                });
+            }
+            let (starts, spans) = wire_edge_starts_and_spans(wire)
+                .ok_or(FilletError::FilletSurfaceComputationFailed)?;
+            let ends: Vec<_> = starts
+                .iter()
+                .zip(&spans)
+                .map(|(start, span)| start + span)
+                .collect();
+            make(&|index, t| {
+                let global_t = spans[index].mul_add(t, starts[index]).clamp(0.0, 1.0);
+                // Preserve the original left-inclusive boundary convention.
+                let radius_index = ends
+                    .partition_point(|&end| end < global_t)
+                    .min(radii.len() - 1);
+                radii[radius_index]
+            })
+        }
+    };
+    checked.ensure_valid()?;
+    surfaces.ok_or(FilletError::FilletSurfaceComputationFailed)
+}
+
+/// Match the complementary homogeneous control points of two successive
+/// surfaces. Different cross-section layouts cannot be joined safely.
+fn average_wire_seam(
+    previous: &mut NurbsSurface<Vector4>,
+    next: &mut NurbsSurface<Vector4>,
+) -> Result<()> {
+    let rows = previous.control_points().len();
+    if rows == 0 || rows != next.control_points().len() {
+        return Err(FilletError::FilletSurfaceComputationFailed);
+    }
+    for row in 0..rows {
+        let last = previous.control_points()[row]
+            .len()
+            .checked_sub(1)
+            .ok_or(FilletError::FilletSurfaceComputationFailed)?;
+        if next.control_points()[row].is_empty() {
+            return Err(FilletError::FilletSurfaceComputationFailed);
+        }
+        let midpoint = (*previous.control_point(row, last) + *next.control_point(row, 0)) / 2.0;
+        *previous.control_point_mut(row, last) = midpoint;
+        *next.control_point_mut(row, 0) = midpoint;
+    }
+    Ok(())
+}
+
+fn reconcile_wire_seams(surfaces: &mut [NurbsSurface<Vector4>], closed: bool) -> Result<()> {
+    if surfaces.len() < 2 {
+        return Err(FilletError::FilletSurfaceComputationFailed);
+    }
+    for index in 1..surfaces.len() {
+        let (before, after) = surfaces.split_at_mut(index);
+        average_wire_seam(&mut before[index - 1], &mut after[0])?;
+    }
+    if closed {
+        let last = surfaces.len() - 1;
+        let (before, after) = surfaces.split_at_mut(last);
+        average_wire_seam(&mut after[0], &mut before[0])?;
+    }
+    Ok(())
 }
 
 /// Construct a linear parameter-curve edge between two vertices on the
@@ -810,6 +850,75 @@ fn fillet_along_wire_closed(
 #[cfg(test)]
 mod fillet_pcurve_edge_tests {
     use super::*;
+
+    fn seam_test_surface(offset: f64) -> NurbsSurface<Vector4> {
+        let knots = KnotVector::bezier_knot(1);
+        let points = [0.0, 1.0]
+            .into_iter()
+            .map(|x| {
+                [0.0, 1.0]
+                    .into_iter()
+                    .map(|y| Point3::new(x, offset + y, 0.0).to_homogeneous())
+                    .collect()
+            })
+            .collect();
+        NurbsSurface::new(BsplineSurface::new_unchecked(
+            (knots.clone(), knots),
+            points,
+        ))
+    }
+
+    #[test]
+    fn wire_seam_averaging_preserves_open_endpoints_and_closes_loop() {
+        let original = [
+            seam_test_surface(0.0),
+            seam_test_surface(3.0),
+            seam_test_surface(6.0),
+        ];
+        for closed in [false, true] {
+            let mut surfaces = original.clone();
+            reconcile_wire_seams(&mut surfaces, closed).unwrap();
+            for row in 0..2 {
+                for index in 1..surfaces.len() {
+                    let expected = (*original[index - 1].control_point(row, 1)
+                        + *original[index].control_point(row, 0))
+                        / 2.0;
+                    assert!(surfaces[index - 1].control_point(row, 1).near(&expected));
+                    assert!(surfaces[index].control_point(row, 0).near(&expected));
+                }
+                let first = *original[0].control_point(row, 0);
+                let last = *original[2].control_point(row, 1);
+                if closed {
+                    let expected = (first + last) / 2.0;
+                    assert!(surfaces[0].control_point(row, 0).near(&expected));
+                    assert!(surfaces[2].control_point(row, 1).near(&expected));
+                } else {
+                    assert!(surfaces[0].control_point(row, 0).near(&first));
+                    assert!(surfaces[2].control_point(row, 1).near(&last));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wire_reconstruction_rejects_empty_and_single_edge_wires() {
+        let mut shell = Shell::default();
+        let options = FilletOptions::default();
+        let first = Vertex::new(Point3::origin());
+        let last = Vertex::new(Point3::new(1.0, 0.0, 0.0));
+        let curve = NurbsCurve::from(BsplineCurve::new_unchecked(
+            KnotVector::bezier_knot(1),
+            vec![first.point(), last.point()],
+        ));
+        let edge = Edge::new_unchecked(&first, &last, curve.into());
+        for wire in [Wire::new(), Wire::from(vec![edge])] {
+            assert!(matches!(
+                fillet_along_wire(&mut shell, &wire, &options),
+                Err(FilletError::DiscontinuousWire)
+            ));
+            assert!(shell.is_empty());
+        }
+    }
 
     #[test]
     fn seam_edge_evaluates_on_the_original_carrier() {

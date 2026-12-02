@@ -244,14 +244,6 @@ impl RelaySphere {
         }
         None
     }
-
-    pub(super) fn fillet_wire(self) -> NurbsCurve<Vector4> {
-        circle_arc_by_three_points(
-            self.contact0.0.to_homogeneous(),
-            self.contact1.0.to_homogeneous(),
-            self.transit,
-        )
-    }
 }
 
 /// Sampling configuration shared by all cross-sectional profiles.
