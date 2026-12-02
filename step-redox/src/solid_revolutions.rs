@@ -19,6 +19,12 @@ use profile_graph::{
     shell_faces_connected, unique_neighbor_face,
 };
 
+mod cylinder_profile;
+use cylinder_profile::cylinder_profile_segment_with_angular_trims;
+
+mod spherical_cap;
+use spherical_cap::detect_spherical_cap;
+
 mod circular_meridian;
 use circular_meridian::CircularMeridianGroups;
 
@@ -182,6 +188,38 @@ struct LinearMeridianSupport {
     slope: f64,
 }
 
+impl LinearMeridianSupport {
+    fn new(reference_t: f64, reference_signed_radius: f64, slope: f64) -> Option<Self> {
+        (reference_t.is_finite() && reference_signed_radius.is_finite() && slope.is_finite())
+            .then_some(Self {
+                reference_t,
+                reference_signed_radius,
+                slope,
+            })
+    }
+
+    fn from_cone(cone: brep::ConeSupport, axis_origin: [f64; 3], axis: [f64; 3]) -> Option<Self> {
+        let alignment = dot(normalize(cone.axis)?, axis);
+        if 1.0 - alignment.abs() > DIR_TOL {
+            return None;
+        }
+        Self::new(
+            axial_coordinate(cone.reference_origin_mm, axis_origin, axis),
+            cone.reference_radius_mm,
+            alignment.signum() * cone.semi_angle_rad.tan(),
+        )
+    }
+
+    fn signed_radius_at(self, axial: f64) -> Option<f64> {
+        let radius = self
+            .slope
+            .mul_add(axial - self.reference_t, self.reference_signed_radius);
+        radius.is_finite().then_some(radius)
+    }
+
+    fn radius_at(self, axial: f64) -> Option<f64> { Some(self.signed_radius_at(axial)?.abs()) }
+}
+
 #[derive(Debug, Clone)]
 struct FaceInfo {
     surface: SurfaceSupport,
@@ -283,6 +321,53 @@ impl<'ctx, 'data> ProfileSegmentContext<'ctx, 'data> {
             source_tolerance_mm,
             angular_trim_faces: None,
         }
+    }
+
+    fn is_angular_trim(&self, face_index: usize, edge_id: u64) -> bool {
+        self.angular_trim_faces.is_some_and(|trim_faces| {
+            unique_neighbor_face(face_index, edge_id, self.topology.edge_faces)
+                .is_some_and(|neighbor| trim_faces.contains(&neighbor))
+        })
+    }
+
+    fn neighbor(&self, face_index: usize, edge_id: u64) -> Option<(usize, &'data FaceInfo)> {
+        let neighbor = unique_neighbor_face(face_index, edge_id, self.topology.edge_faces)?;
+        Some((neighbor, self.topology.faces.get(neighbor)?))
+    }
+
+    fn plane_station(&self, plane: brep::PlaneSupport) -> Option<f64> {
+        if !parallel(plane.normal, self.axis_direction) {
+            return None;
+        }
+        let station = axial_coordinate(plane.origin_mm, self.axis_origin_mm, self.axis_direction);
+        station.is_finite().then_some(station)
+    }
+
+    fn neighbor_plane_station(
+        &self,
+        face_index: usize,
+        edge_id: u64,
+    ) -> Option<(f64, brep::PlaneSupport)> {
+        let (_, neighbor) = self.neighbor(face_index, edge_id)?;
+        let SurfaceSupport::Plane(plane) = neighbor.surface else {
+            return None;
+        };
+        Some((self.plane_station(plane)?, plane))
+    }
+
+    fn meridian_coordinates(&self, point: [f64; 3]) -> Option<[f64; 2]> {
+        let radius = point_to_unit_line_distance(point, self.axis_origin_mm, self.axis_direction);
+        let station = axial_coordinate(point, self.axis_origin_mm, self.axis_direction);
+        (radius.is_finite() && station.is_finite()).then_some([radius, station])
+    }
+
+    /// Coaxial circle geometry only; callers retain their own radius constraints.
+    fn coaxial_circle(&self, circle: brep::CircleSupport) -> Option<(f64, f64)> {
+        if !circle.radius_mm.is_finite() || !parallel(circle.normal, self.axis_direction) {
+            return None;
+        }
+        let [axis_residual, station] = self.meridian_coordinates(circle.center_mm)?;
+        (axis_residual <= GEOM_TOL_MM).then_some((station, axis_residual))
     }
 }
 
@@ -1121,174 +1206,6 @@ fn detect_full_ring_torus(
     })
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
-fn detect_spherical_cap(
-    solid_id: u64,
-    face_ids: &[u64],
-    faces: &[FaceInfo],
-) -> Option<RecoveredSolidRevolution> {
-    if faces.len() < 2 {
-        return None;
-    }
-
-    let mut sphere_faces = Vec::new();
-    let mut plane_face = None;
-    for face in faces {
-        match face.surface {
-            SurfaceSupport::Sphere(sphere) => sphere_faces.push((face, sphere)),
-            SurfaceSupport::Plane(plane) if plane_face.is_none() => {
-                plane_face = Some((face, plane));
-            }
-            _ => return None,
-        }
-    }
-    let (plane_face, plane) = plane_face?;
-    let (_, first_sphere) = *sphere_faces.first()?;
-    if !first_sphere.radius_mm.is_finite() || first_sphere.radius_mm <= NUMERICAL_GEOMETRY_MM {
-        return None;
-    }
-
-    let axis_direction = canonical_direction(normalize(plane.normal)?);
-    let axis_origin_mm =
-        closest_point_on_unit_line_to_origin(first_sphere.center_mm, axis_direction);
-    let center_t = axial_coordinate(first_sphere.center_mm, axis_origin_mm, axis_direction);
-    let plane_t = axial_coordinate(plane.origin_mm, axis_origin_mm, axis_direction);
-    let plane_offset = plane_t - center_t;
-    let cap_radius_squared =
-        (first_sphere.radius_mm - plane_offset) * (first_sphere.radius_mm + plane_offset);
-    if !cap_radius_squared.is_finite() || cap_radius_squared <= GEOM_TOL_MM.powi(2) {
-        return None;
-    }
-    let cap_radius = cap_radius_squared.sqrt();
-    let radial_direction = radial_basis(axis_direction)?;
-    let mut max_residual_mm = plane.max_residual_mm;
-    let mut side = 0_i8;
-    let mut reached_pole = false;
-    let mut sphere_cap_edges = 0_usize;
-
-    for (face, sphere) in &sphere_faces {
-        if face.loops.len() != 1
-            || !sphere.radius_mm.is_finite()
-            || (sphere.radius_mm - first_sphere.radius_mm).abs() > GEOM_TOL_MM
-        {
-            return None;
-        }
-        max_residual_mm = max_residual_mm
-            .max(norm(sub(sphere.center_mm, first_sphere.center_mm)))
-            .max((sphere.radius_mm - first_sphere.radius_mm).abs());
-
-        for edge in &face.loops[0].edges {
-            let CurveSupport::Circle(circle) = edge.support else {
-                return None;
-            };
-            max_residual_mm = max_residual_mm.max(sphere_circle_residual(circle, first_sphere)?);
-            if cap_circle_residual(circle, axis_origin_mm, axis_direction, plane_t, cap_radius)
-                .is_some_and(|residual| residual <= GEOM_TOL_MM)
-            {
-                sphere_cap_edges += 1;
-            }
-
-            for point in [edge.start_mm, edge.end_mm] {
-                max_residual_mm = max_residual_mm
-                    .max(circle_point_residual(point, circle))
-                    .max(sphere_point_residual(point, first_sphere));
-                let signed = axial_coordinate(point, axis_origin_mm, axis_direction) - plane_t;
-                if signed.abs() > GEOM_TOL_MM {
-                    let point_side = if signed > 0.0 { 1 } else { -1 };
-                    if side != 0 && side != point_side {
-                        return None;
-                    }
-                    side = point_side;
-                }
-            }
-        }
-    }
-
-    if plane_face.loops.len() != 1 || plane_face.loops[0].edges.is_empty() {
-        return None;
-    }
-    for edge in &plane_face.loops[0].edges {
-        let CurveSupport::Circle(circle) = edge.support else {
-            return None;
-        };
-        max_residual_mm = max_residual_mm.max(cap_circle_residual(
-            circle,
-            axis_origin_mm,
-            axis_direction,
-            plane_t,
-            cap_radius,
-        )?);
-        for point in [edge.start_mm, edge.end_mm] {
-            max_residual_mm = max_residual_mm
-                .max(circle_point_residual(point, circle))
-                .max(sphere_point_residual(point, first_sphere))
-                .max((axial_coordinate(point, axis_origin_mm, axis_direction) - plane_t).abs());
-        }
-    }
-
-    if side == 0 || sphere_cap_edges == 0 || max_residual_mm > GEOM_TOL_MM {
-        return None;
-    }
-    let pole_t = f64::from(side).mul_add(first_sphere.radius_mm, center_t);
-    for (face, _) in &sphere_faces {
-        for edge in &face.loops[0].edges {
-            for point in [edge.start_mm, edge.end_mm] {
-                if (axial_coordinate(point, axis_origin_mm, axis_direction) - pole_t).abs()
-                    <= GEOM_TOL_MM
-                    && point_to_unit_line_distance(point, axis_origin_mm, axis_direction)
-                        <= GEOM_TOL_MM
-                {
-                    reached_pole = true;
-                }
-            }
-        }
-    }
-    if !reached_pole {
-        return None;
-    }
-
-    let cap_angle = plane_offset.atan2(cap_radius);
-    let pole_angle = if side > 0 {
-        std::f64::consts::FRAC_PI_2
-    } else {
-        -std::f64::consts::FRAC_PI_2
-    };
-    let profile_curves = MeridianProfile::closed(
-        vec![
-            MeridianCurve::Line(MeridianLine {
-                start: [0.0, plane_t],
-                end: [cap_radius, plane_t],
-            }),
-            MeridianCurve::Arc(MeridianArc {
-                source_edge_ids: Vec::new(),
-                center: [0.0, center_t],
-                radius: first_sphere.radius_mm,
-                start_angle: cap_angle,
-                end_angle: pole_angle,
-            }),
-            MeridianCurve::Line(MeridianLine {
-                start: [0.0, pole_t],
-                end: [0.0, plane_t],
-            }),
-        ],
-        GEOM_TOL_MM,
-    )?
-    .into_recovered();
-    Some(RecoveredSolidRevolution {
-        solid_id,
-        face_ids: face_ids.to_vec(),
-        profile_curves,
-        axis_origin_mm,
-        axis_direction,
-        radial_direction,
-        max_residual_mm,
-        source_tolerance_mm: REVOLUTION_SOURCE_SUPPORT_TOL_MM,
-    })
-}
-
 fn detect_mixed_curved_revolution(
     solid_id: u64,
     face_ids: &[u64],
@@ -1569,163 +1486,6 @@ fn linear_profile_segment(
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
-fn cylinder_profile_segment_with_angular_trims(
-    face_index: usize,
-    face: &FaceInfo,
-    cylinder: brep::CylinderSupport,
-    segment_context: ProfileSegmentContext<'_, '_>,
-) -> Option<(Segment2, f64)> {
-    let ProfileSegmentContext {
-        topology: context,
-        axis_origin_mm: axis_origin,
-        axis_direction: axis,
-        source_tolerance_mm,
-        angular_trim_faces,
-    } = segment_context;
-    if face.loops.len() != 1
-        || !parallel(cylinder.axis, axis)
-        || point_to_unit_line_distance(cylinder.axis_origin_mm, axis_origin, axis)
-            > source_tolerance_mm
-        || !cylinder.radius_mm.is_finite()
-        || cylinder.radius_mm <= NUMERICAL_GEOMETRY_MM
-    {
-        return None;
-    }
-
-    let mut boundary_t = Vec::<f64>::new();
-    let mut raw_t = Vec::<f64>::new();
-    let mut geometry_residual =
-        point_to_unit_line_distance(cylinder.axis_origin_mm, axis_origin, axis);
-    let mut source_support_residual = 0.0_f64;
-
-    for edge in &face.loops[0].edges {
-        for point in [edge.start_mm, edge.end_mm] {
-            let radius = point_to_unit_line_distance(point, axis_origin, axis);
-            let t = axial_coordinate(point, axis_origin, axis);
-            if !radius.is_finite() || !t.is_finite() {
-                return None;
-            }
-            source_support_residual =
-                source_support_residual.max((radius - cylinder.radius_mm).abs());
-            raw_t.push(t);
-        }
-
-        if angular_trim_faces.is_some_and(|trim_faces| {
-            unique_neighbor_face(face_index, edge.edge_id, context.edge_faces)
-                .is_some_and(|neighbor| trim_faces.contains(&neighbor))
-        }) {
-            continue;
-        }
-
-        match &edge.support {
-            CurveSupport::Line(line) => {
-                let alignment = 1.0 - dot(line.direction, axis).abs();
-                if alignment > DIR_TOL {
-                    return None;
-                }
-                source_support_residual = source_support_residual.max(
-                    (point_to_unit_line_distance(line.origin_mm, axis_origin, axis)
-                        - cylinder.radius_mm)
-                        .abs(),
-                );
-                let direction = normalize(line.direction)?;
-                for point in [edge.start_mm, edge.end_mm] {
-                    source_support_residual = source_support_residual
-                        .max(norm(cross(sub(point, line.origin_mm), direction)));
-                }
-            }
-            CurveSupport::Circle(circle) => {
-                if !parallel(circle.normal, axis)
-                    || point_to_unit_line_distance(circle.center_mm, axis_origin, axis)
-                        > GEOM_TOL_MM
-                    || (circle.radius_mm - cylinder.radius_mm).abs() > GEOM_TOL_MM
-                {
-                    return None;
-                }
-                let t = axial_coordinate(circle.center_mm, axis_origin, axis);
-                if !t.is_finite() {
-                    return None;
-                }
-                push_unique_scalar(&mut boundary_t, t);
-                for point in [edge.start_mm, edge.end_mm] {
-                    source_support_residual =
-                        source_support_residual.max(circle_point_residual(point, *circle));
-                }
-            }
-            CurveSupport::BSpline(_) => {
-                let neighbor = unique_neighbor_face(face_index, edge.edge_id, context.edge_faces)?;
-                let SurfaceSupport::Plane(plane) = context.faces.get(neighbor)?.surface else {
-                    return None;
-                };
-                if !parallel(plane.normal, axis) {
-                    return None;
-                }
-                let plane_t = axial_coordinate(plane.origin_mm, axis_origin, axis);
-                if !plane_t.is_finite() {
-                    return None;
-                }
-                certify_meridian_circle(
-                    edge,
-                    axis_origin,
-                    axis,
-                    plane_t,
-                    cylinder.radius_mm,
-                    source_tolerance_mm,
-                )?;
-                push_unique_scalar(&mut boundary_t, plane_t);
-                for point in [edge.start_mm, edge.end_mm] {
-                    source_support_residual = source_support_residual
-                        .max((axial_coordinate(point, axis_origin, axis) - plane_t).abs())
-                        .max(
-                            (point_to_unit_line_distance(point, axis_origin, axis)
-                                - cylinder.radius_mm)
-                                .abs(),
-                        );
-                }
-                geometry_residual = geometry_residual.max(plane.max_residual_mm);
-            }
-            CurveSupport::Other { .. } => return None,
-        }
-    }
-
-    if source_support_residual > source_tolerance_mm {
-        return None;
-    }
-
-    let (min_t, max_t) = if boundary_t.len() >= 2 {
-        let min_t = boundary_t.iter().copied().reduce(f64::min)?;
-        let max_t = boundary_t.iter().copied().reduce(f64::max)?;
-        (min_t, max_t)
-    } else {
-        let min_t = raw_t.iter().copied().reduce(f64::min)?;
-        let max_t = raw_t.iter().copied().reduce(f64::max)?;
-        (min_t, max_t)
-    };
-    if !min_t.is_finite() || !max_t.is_finite() || max_t - min_t <= GEOM_TOL_MM {
-        return None;
-    }
-
-    if boundary_t.len() >= 2
-        && raw_t
-            .iter()
-            .any(|&t| t < min_t - source_tolerance_mm || t > max_t + source_tolerance_mm)
-    {
-        return None;
-    }
-
-    Some((
-        Segment2 {
-            a: [cylinder.radius_mm, min_t],
-            b: [cylinder.radius_mm, max_t],
-        },
-        geometry_residual.max(source_support_residual),
-    ))
-}
-
 fn push_unique_scalar(values: &mut Vec<f64>, candidate: f64) {
     if !values
         .iter()
@@ -1760,7 +1520,7 @@ fn cone_profile_segment_with_angular_trims_inner(
         axis_origin_mm: axis_origin,
         axis_direction: axis,
         source_tolerance_mm,
-        angular_trim_faces,
+        ..
     } = segment_context;
     if face.loops.len() != 1
         || !parallel(cone.axis, axis)
@@ -1775,18 +1535,7 @@ fn cone_profile_segment_with_angular_trims_inner(
         return None;
     }
 
-    let source_axis = normalize(cone.axis)?;
-    let source_axis_alignment = dot(source_axis, axis);
-    if (1.0 - source_axis_alignment.abs()) > DIR_TOL {
-        return None;
-    }
-    let source_reference_t = axial_coordinate(cone.reference_origin_mm, axis_origin, axis);
-    let source_slope = source_axis_alignment.signum() * cone.semi_angle_rad.tan();
-    if !source_reference_t.is_finite() || !source_slope.is_finite() {
-        return None;
-    }
-    let source_radius_at =
-        |t: f64| source_slope.mul_add(t - source_reference_t, cone.reference_radius_mm);
+    let source_support = LinearMeridianSupport::from_cone(cone, axis_origin, axis)?;
 
     let mut boundary_samples = Vec::<[f64; 2]>::new();
     let mut raw_samples = Vec::<[f64; 2]>::new();
@@ -1795,23 +1544,14 @@ fn cone_profile_segment_with_angular_trims_inner(
         point_to_unit_line_distance(cone.reference_origin_mm, axis_origin, axis);
 
     for edge in &face.loops[0].edges {
-        let angular_trim = angular_trim_faces.is_some_and(|trim_faces| {
-            unique_neighbor_face(face_index, edge.edge_id, context.edge_faces)
-                .is_some_and(|neighbor| trim_faces.contains(&neighbor))
-        });
+        let angular_trim = segment_context.is_angular_trim(face_index, edge.edge_id);
         for (vertex_id, point) in [
             (edge.start_vertex, edge.start_mm),
             (edge.end_vertex, edge.end_mm),
         ] {
-            let sample = [
-                point_to_unit_line_distance(point, axis_origin, axis),
-                axial_coordinate(point, axis_origin, axis),
-            ];
-            if !sample[0].is_finite() || !sample[1].is_finite() {
-                return None;
-            }
-            let source_radius = source_radius_at(sample[1]);
-            if !source_radius.is_finite() || source_radius < -source_tolerance_mm {
+            let sample = segment_context.meridian_coordinates(point)?;
+            let source_radius = source_support.signed_radius_at(sample[1])?;
+            if source_radius < -source_tolerance_mm {
                 return None;
             }
             source_support_residual =
@@ -1862,16 +1602,8 @@ fn cone_profile_segment_with_angular_trims_inner(
                 }
             }
             CurveSupport::Circle(circle) => {
-                if !circle.radius_mm.is_finite()
-                    || circle.radius_mm <= NUMERICAL_GEOMETRY_MM
-                    || !parallel(circle.normal, axis)
-                    || point_to_unit_line_distance(circle.center_mm, axis_origin, axis)
-                        > GEOM_TOL_MM
-                {
-                    return None;
-                }
-                let circle_t = axial_coordinate(circle.center_mm, axis_origin, axis);
-                if !circle_t.is_finite() {
+                let (circle_t, _) = segment_context.coaxial_circle(*circle)?;
+                if circle.radius_mm <= NUMERICAL_GEOMETRY_MM {
                     return None;
                 }
                 let mut boundary_sample = [circle.radius_mm, circle_t];
@@ -1881,13 +1613,7 @@ fn cone_profile_segment_with_angular_trims_inner(
                 {
                     match context.faces.get(neighbor)?.surface {
                         SurfaceSupport::Plane(plane) => {
-                            if !parallel(plane.normal, axis) {
-                                return None;
-                            }
-                            let plane_t = axial_coordinate(plane.origin_mm, axis_origin, axis);
-                            if !plane_t.is_finite() {
-                                return None;
-                            }
+                            let plane_t = segment_context.plane_station(plane)?;
                             source_support_residual = source_support_residual
                                 .max((circle_t - plane_t).abs())
                                 .max(plane.max_residual_mm);
@@ -1913,8 +1639,8 @@ fn cone_profile_segment_with_angular_trims_inner(
                     }
                 }
 
-                let source_radius = source_radius_at(boundary_sample[1]);
-                if !source_radius.is_finite() || source_radius < -source_tolerance_mm {
+                let source_radius = source_support.signed_radius_at(boundary_sample[1])?;
+                if source_radius < -source_tolerance_mm {
                     return None;
                 }
                 source_support_residual =
@@ -1926,16 +1652,10 @@ fn cone_profile_segment_with_angular_trims_inner(
                 push_unique_point(&mut boundary_samples, boundary_sample);
             }
             CurveSupport::BSpline(_) => {
-                let neighbor = unique_neighbor_face(face_index, edge.edge_id, context.edge_faces)?;
-                let SurfaceSupport::Plane(plane) = context.faces.get(neighbor)?.surface else {
-                    return None;
-                };
-                if !parallel(plane.normal, axis) {
-                    return None;
-                }
-                let t = axial_coordinate(plane.origin_mm, axis_origin, axis);
-                let source_radius = source_radius_at(t);
-                if !source_radius.is_finite() || source_radius < -source_tolerance_mm {
+                let (t, plane) =
+                    segment_context.neighbor_plane_station(face_index, edge.edge_id)?;
+                let source_radius = source_support.signed_radius_at(t)?;
+                if source_radius < -source_tolerance_mm {
                     return None;
                 }
                 for point in [edge.start_mm, edge.end_mm] {
@@ -2076,30 +1796,15 @@ fn same_cone_meridian_support(
     {
         return false;
     }
-    let Some(first_axis) = normalize(first.axis) else {
-        return false;
-    };
-    let Some(second_axis) = normalize(second.axis) else {
-        return false;
-    };
-    let first_alignment = dot(first_axis, axis);
-    let second_alignment = dot(second_axis, axis);
-    if 1.0 - first_alignment.abs() > DIR_TOL || 1.0 - second_alignment.abs() > DIR_TOL {
-        return false;
-    }
-
-    let first_t = axial_coordinate(first.reference_origin_mm, axis_origin, axis);
-    let second_t = axial_coordinate(second.reference_origin_mm, axis_origin, axis);
-    let first_slope = first_alignment.signum() * first.semi_angle_rad.tan();
-    let second_slope = second_alignment.signum() * second.semi_angle_rad.tan();
-    let first_intercept = first_slope.mul_add(-first_t, first.reference_radius_mm);
-    let second_intercept = second_slope.mul_add(-second_t, second.reference_radius_mm);
-    first_slope.is_finite()
-        && second_slope.is_finite()
-        && first_intercept.is_finite()
-        && second_intercept.is_finite()
-        && (first_slope - second_slope).abs() <= DIR_TOL
-        && (first_intercept - second_intercept).abs() <= GEOM_TOL_MM
+    let supports = LinearMeridianSupport::from_cone(first, axis_origin, axis)
+        .zip(LinearMeridianSupport::from_cone(second, axis_origin, axis));
+    supports.is_some_and(|(first, second)| {
+        (first.slope - second.slope).abs() <= DIR_TOL
+            && first
+                .signed_radius_at(0.0)
+                .zip(second.signed_radius_at(0.0))
+                .is_some_and(|(first, second)| (first - second).abs() <= GEOM_TOL_MM)
+    })
 }
 
 fn profile_point_segment_distance(point: [f64; 2], segment: Segment2) -> f64 {
@@ -2125,7 +1830,6 @@ fn revolution_line_profile_segment(
     segment_context: ProfileSegmentContext<'_, '_>,
 ) -> Option<(Segment2, f64)> {
     let ProfileSegmentContext {
-        topology: context,
         axis_origin_mm: axis_origin,
         axis_direction: axis,
         ..
@@ -2139,12 +1843,8 @@ fn revolution_line_profile_segment(
     let mut max_t = f64::NEG_INFINITY;
     for edge in &face.loops[0].edges {
         for point in [edge.start_mm, edge.end_mm] {
-            let t = axial_coordinate(point, axis_origin, axis);
-            let radius = point_to_unit_line_distance(point, axis_origin, axis);
-            let expected_radius = linear_radius_at(support, t)?;
-            if !t.is_finite() || !radius.is_finite() {
-                return None;
-            }
+            let [radius, t] = segment_context.meridian_coordinates(point)?;
+            let expected_radius = support.radius_at(t)?;
             min_t = min_t.min(t);
             max_t = max_t.max(t);
             max_residual = max_residual.max((radius - expected_radius).abs());
@@ -2153,8 +1853,8 @@ fn revolution_line_profile_segment(
     if !min_t.is_finite() || max_t - min_t <= GEOM_TOL_MM {
         return None;
     }
-    let min_signed = linear_signed_radius_at(support, min_t)?;
-    let max_signed = linear_signed_radius_at(support, max_t)?;
+    let min_signed = support.signed_radius_at(min_t)?;
+    let max_signed = support.signed_radius_at(max_t)?;
     if min_signed.abs() <= GEOM_TOL_MM
         || max_signed.abs() <= GEOM_TOL_MM
         || min_signed.signum() != max_signed.signum()
@@ -2185,23 +1885,17 @@ fn revolution_line_profile_segment(
                         axis_origin,
                         axis,
                     ))
-                    .max((circle.radius_mm - linear_radius_at(support, t)?).abs());
+                    .max((circle.radius_mm - support.radius_at(t)?).abs());
             }
             CurveSupport::BSpline(_) => {
-                let neighbor = unique_neighbor_face(face_index, edge.edge_id, context.edge_faces)?;
-                let SurfaceSupport::Plane(plane) = context.faces.get(neighbor)?.surface else {
-                    return None;
-                };
-                if !parallel(plane.normal, axis) {
-                    return None;
-                }
-                let plane_t = axial_coordinate(plane.origin_mm, axis_origin, axis);
+                let (plane_t, plane) =
+                    segment_context.neighbor_plane_station(face_index, edge.edge_id)?;
                 for point in [edge.start_mm, edge.end_mm] {
                     let t = axial_coordinate(point, axis_origin, axis);
                     let radius = point_to_unit_line_distance(point, axis_origin, axis);
                     max_residual = max_residual
                         .max((t - plane_t).abs())
-                        .max((radius - linear_radius_at(support, t)?).abs());
+                        .max((radius - support.radius_at(t)?).abs());
                 }
                 max_residual = max_residual.max(plane.max_residual_mm);
             }
@@ -2213,8 +1907,8 @@ fn revolution_line_profile_segment(
     }
     Some((
         Segment2 {
-            a: [linear_radius_at(support, min_t)?, min_t],
-            b: [linear_radius_at(support, max_t)?, max_t],
+            a: [support.radius_at(min_t)?, min_t],
+            b: [support.radius_at(max_t)?, max_t],
         },
         max_residual,
     ))
@@ -2268,25 +1962,7 @@ fn linear_meridian_support(
             radial_direction_magnitude / axial,
         )
     };
-    if !reference_t.is_finite() || !reference_signed_radius.is_finite() || !slope.is_finite() {
-        return None;
-    }
-    Some(LinearMeridianSupport {
-        reference_t,
-        reference_signed_radius,
-        slope,
-    })
-}
-
-fn linear_signed_radius_at(support: LinearMeridianSupport, axial: f64) -> Option<f64> {
-    let radius = support
-        .slope
-        .mul_add(axial - support.reference_t, support.reference_signed_radius);
-    radius.is_finite().then_some(radius)
-}
-
-fn linear_radius_at(support: LinearMeridianSupport, axial: f64) -> Option<f64> {
-    Some(linear_signed_radius_at(support, axial)?.abs())
+    LinearMeridianSupport::new(reference_t, reference_signed_radius, slope)
 }
 
 #[expect(
@@ -2300,19 +1976,15 @@ fn plane_profile_segment_with_angular_trims(
     segment_context: ProfileSegmentContext<'_, '_>,
 ) -> Option<(Segment2, f64)> {
     let ProfileSegmentContext {
-        topology: context,
         axis_origin_mm: axis_origin,
         axis_direction: axis,
         source_tolerance_mm,
-        angular_trim_faces,
+        ..
     } = segment_context;
-    if face.loops.is_empty() || face.loops.len() > 2 || !parallel(plane.normal, axis) {
+    if face.loops.is_empty() || face.loops.len() > 2 {
         return None;
     }
-    let t = axial_coordinate(plane.origin_mm, axis_origin, axis);
-    if !t.is_finite() {
-        return None;
-    }
+    let t = segment_context.plane_station(plane)?;
 
     let mut support_radii = Vec::<f64>::new();
     let mut raw_min_r = f64::INFINITY;
@@ -2329,9 +2001,9 @@ fn plane_profile_segment_with_angular_trims(
         }
         for edge in &loop_.edges {
             for point in [edge.start_mm, edge.end_mm] {
-                let axial_residual = (axial_coordinate(point, axis_origin, axis) - t).abs();
-                let radius = point_to_unit_line_distance(point, axis_origin, axis);
-                if !axial_residual.is_finite() || !radius.is_finite() {
+                let [radius, station] = segment_context.meridian_coordinates(point)?;
+                let axial_residual = (station - t).abs();
+                if !axial_residual.is_finite() {
                     return None;
                 }
                 raw_axial_residual = raw_axial_residual.max(axial_residual);
@@ -2340,30 +2012,18 @@ fn plane_profile_segment_with_angular_trims(
                 raw_max_r = raw_max_r.max(radius);
             }
 
-            if angular_trim_faces.is_some_and(|trim_faces| {
-                unique_neighbor_face(face_index, edge.edge_id, context.edge_faces)
-                    .is_some_and(|neighbor| trim_faces.contains(&neighbor))
-            }) {
+            if segment_context.is_angular_trim(face_index, edge.edge_id) {
                 continue;
             }
 
             match &edge.support {
                 CurveSupport::Circle(circle) => {
-                    if !circle.radius_mm.is_finite()
-                        || circle.radius_mm <= NUMERICAL_GEOMETRY_MM
-                        || !parallel(circle.normal, axis)
-                        || point_to_unit_line_distance(circle.center_mm, axis_origin, axis)
-                            > GEOM_TOL_MM
-                    {
+                    let (circle_t, axis_residual) = segment_context.coaxial_circle(*circle)?;
+                    if circle.radius_mm <= NUMERICAL_GEOMETRY_MM {
                         return None;
                     }
-                    let circle_t = axial_coordinate(circle.center_mm, axis_origin, axis);
                     source_support_residual = source_support_residual.max((circle_t - t).abs());
-                    geometry_residual = geometry_residual.max(point_to_unit_line_distance(
-                        circle.center_mm,
-                        axis_origin,
-                        axis,
-                    ));
+                    geometry_residual = geometry_residual.max(axis_residual);
                     for point in [edge.start_mm, edge.end_mm] {
                         source_support_residual =
                             source_support_residual.max(circle_point_residual(point, *circle));
@@ -2410,9 +2070,8 @@ fn plane_profile_segment_with_angular_trims(
                     }
                 }
                 CurveSupport::BSpline(_) => {
-                    let neighbor =
-                        unique_neighbor_face(face_index, edge.edge_id, context.edge_faces)?;
-                    let neighbor_face = context.faces.get(neighbor)?;
+                    let (neighbor, neighbor_face) =
+                        segment_context.neighbor(face_index, edge.edge_id)?;
                     let expected_radius = match neighbor_face.surface {
                         SurfaceSupport::Cylinder(cylinder) => {
                             if !parallel(cylinder.axis, axis)
@@ -2447,7 +2106,7 @@ fn plane_profile_segment_with_angular_trims(
                             let (support, residual) =
                                 revolution_linear_support(revolution, axis_origin, axis)?;
                             geometry_residual = geometry_residual.max(residual);
-                            linear_radius_at(support, t)?
+                            support.radius_at(t)?
                         }
                         _ => return None,
                     };
@@ -2575,23 +2234,6 @@ fn sphere_circle_residual(circle: brep::CircleSupport, sphere: brep::SphereSuppo
         lateral
             .max((circle.radius_mm - expected_radius).abs())
             .max((norm(circle.normal) - 1.0).abs()),
-    )
-}
-
-fn cap_circle_residual(
-    circle: brep::CircleSupport,
-    axis_origin: [f64; 3],
-    axis: [f64; 3],
-    plane_t: f64,
-    radius: f64,
-) -> Option<f64> {
-    if !parallel(circle.normal, axis) {
-        return None;
-    }
-    Some(
-        point_to_unit_line_distance(circle.center_mm, axis_origin, axis)
-            .max((axial_coordinate(circle.center_mm, axis_origin, axis) - plane_t).abs())
-            .max((circle.radius_mm - radius).abs()),
     )
 }
 
