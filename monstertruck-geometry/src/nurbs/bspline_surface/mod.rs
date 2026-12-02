@@ -135,16 +135,8 @@ impl<P: ControlPoint<f64>> BsplineSurface<P> {
         let (uknot_vec, vknot_vec) = knot_vecs;
         let (udegree, vdegree) = degrees;
 
-        let control_count = |knots: &KnotVector, degree: usize| {
-            knots
-                .len()
-                .checked_sub(degree)
-                .and_then(|count| count.checked_sub(1))
-                .filter(|&count| count > 0)
-                .ok_or(Error::TooLargeDegree(knots.len(), degree))
-        };
-        let ucontrol_count = control_count(&uknot_vec, udegree)?;
-        let vcontrol_count = control_count(&vknot_vec, vdegree)?;
+        let ucontrol_count = uknot_vec.validated_basis_count(udegree)?;
+        let vcontrol_count = vknot_vec.validated_basis_count(vdegree)?;
         let size = ucontrol_count
             .checked_mul(vcontrol_count)
             .ok_or(Error::GaussianEliminationFailure)?;
@@ -157,8 +149,8 @@ impl<P: ControlPoint<f64>> BsplineSurface<P> {
             if !u.is_finite() || !v.is_finite() {
                 return Err(Error::GaussianEliminationFailure);
             }
-            let ubasis = uknot_vec.try_bspline_basis_functions(udegree, 0, u)?;
-            let vbasis = vknot_vec.try_bspline_basis_functions(vdegree, 0, v)?;
+            let ubasis = uknot_vec.bspline_basis_functions_unchecked(udegree, 0, u);
+            let vbasis = vknot_vec.bspline_basis_functions_unchecked(vdegree, 0, v);
             for (local_ui, &ubasis_i) in ubasis.values().iter().enumerate() {
                 for (local_vi, &vbasis_i) in vbasis.values().iter().enumerate() {
                     let i = (ubasis.start_index() + local_ui) * vcontrol_count

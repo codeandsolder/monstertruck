@@ -16,6 +16,7 @@ use super::{
     SearchParameterHint2D, SurfaceParameter, SurfaceParameterRange, Tolerance, Vector2, Vector3,
     Vector4, Zero, algo,
 };
+use crate::{nearest_periodic_angle, parameter_hint_point};
 use monstertruck_traits::ParametricCurve as ParametricCurveTrait;
 use std::f64::consts::PI;
 
@@ -463,21 +464,6 @@ impl<C: ParametricCurve3D + BoundedCurve> SearchNearestParameter<CurveParameter>
     }
 }
 
-#[inline]
-fn nearest_periodic_angle(angle: f64, hint: Option<f64>) -> f64 {
-    hint.map_or(angle, |hint| {
-        (2.0 * PI).mul_add(((hint - angle) / (2.0 * PI)).round(), angle)
-    })
-}
-
-#[inline]
-const fn angular_hint(hint: SearchParameterHint2D) -> Option<f64> {
-    match hint {
-        SearchParameterHint2D::Parameter(_, angle) => Some(angle),
-        SearchParameterHint2D::Range(..) | SearchParameterHint2D::None => None,
-    }
-}
-
 impl<C> RevolutionSurface<C> {
     /// Creates a surface by revoluting a curve.
     #[inline]
@@ -573,8 +559,10 @@ impl<C: ParametricCurve3D + BoundedCurve> SearchParameter<SurfaceParameter>
             };
             let t = proj_curve.search_parameter(p, hint0, trials)?;
             let p = self.curve.evaluate(t);
-            let ang =
-                nearest_periodic_angle(self.revolution.proj_angle(p, point), angular_hint(hint));
+            let ang = nearest_periodic_angle(
+                self.revolution.proj_angle(p, point),
+                parameter_hint_point(hint).map(|(_, angle)| angle),
+            );
             if self.evaluate(t, ang).near(&point) {
                 Some((t, ang))
             } else {
@@ -629,7 +617,10 @@ impl<C: ParametricCurve3D + BoundedCurve> SearchNearestParameter<SurfaceParamete
             let p = self.curve.evaluate(t);
             Some((
                 t,
-                nearest_periodic_angle(self.revolution.proj_angle(p, point), angular_hint(hint)),
+                nearest_periodic_angle(
+                    self.revolution.proj_angle(p, point),
+                    parameter_hint_point(hint).map(|(_, angle)| angle),
+                ),
             ))
         }
     }

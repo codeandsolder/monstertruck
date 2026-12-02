@@ -1,13 +1,23 @@
-#![expect(
-    clippy::many_single_char_names,
-    reason = "compact symbols in basis-function recurrences follow the standard B-spline notation"
-)]
-
-use super::{BasisWindow, Deserialize, KnotVector, Result, Tolerance, Zero, inv_or_zero};
+use super::{BasisWindow, Deserialize, KnotVector, Result, Tolerance, inv_or_zero};
 use crate::errors::Error;
 use smallvec::SmallVec;
 use std::slice::SliceIndex;
 use std::vec::Vec;
+
+/// The ordinary recurrence uses reciprocal multiplication. A subnormal
+/// nonzero interval can have an overflowing reciprocal even though its
+/// dimensionless basis weight is perfectly representable.
+fn basis_weight(numerator: f64, interval: f64) -> f64 {
+    if interval == 0.0 {
+        return 0.0;
+    }
+    let reciprocal = inv_or_zero(interval);
+    if reciprocal.is_finite() {
+        reciprocal * numerator
+    } else {
+        numerator / interval
+    }
+}
 
 impl KnotVector {
     /// empty constructor
@@ -29,6 +39,38 @@ impl KnotVector {
         } else {
             self[self.len() - 1] - self[0]
         }
+    }
+
+    fn validate_sorted_values(values: &[f64]) -> Result<()> {
+        if values.iter().any(|value| !value.is_finite()) {
+            return Err(Error::NonFiniteKnotDomain);
+        }
+        if values.windows(2).any(|pair| pair[0] > pair[1]) {
+            return Err(Error::NotSortedVector);
+        }
+        Ok(())
+    }
+
+    /// Validate the domain once before an unchecked evaluation or fit.
+    pub(super) fn validate_domain(&self) -> Result<f64> {
+        Self::validate_sorted_values(self)?;
+        let range = self.range_length();
+        if !range.is_finite() {
+            return Err(Error::NonFiniteKnotDomain);
+        }
+        if range <= 0.0 {
+            return Err(Error::ZeroRange);
+        }
+        Ok(range)
+    }
+
+    pub(super) fn validated_basis_count(&self, degree: usize) -> Result<usize> {
+        self.validate_domain()?;
+        self.len()
+            .checked_sub(degree)
+            .and_then(|count| count.checked_sub(1))
+            .filter(|&count| count > 0)
+            .ok_or(Error::TooLargeDegree(self.len(), degree))
     }
 
     /// Returns whether two knot vectors have the same range.
@@ -120,7 +162,7 @@ impl KnotVector {
 
     /// Calculates B-spline basis functions at `t` with degree `degree` and `der_rank`th-order derivation.
     /// # Errors
-    /// Returns an error for a zero-range knot vector or a degree too large for the vector.
+    /// Returns an error for an invalid knot domain, nonfinite parameter, or a degree too large for the vector.
     /// # Remarks
     /// In this package, the B-spline basis function is based on the characteristic function of
     /// the right-open intervals [s, t). So, the value corresponding to the end point t = `t_n` is always 0.0.
@@ -191,7 +233,7 @@ impl KnotVector {
     /// Calculates B-spline basis functions at `t` with degree `degree` and `der_rank`th-order derivation.
     /// # Errors
     /// - If the range of the knot vector is zero, returns [`Error::ZeroRange`].
-    /// - If the length of `self` is not more than `degree`, returns [`Error::TooLargeDegree`].
+    /// - If the knot count does not provide at least one basis function for `degree`, returns [`Error::TooLargeDegree`].
     /// # Remarks
     /// In this package, the B-spline basis function is based on the characteristic function of
     /// the right-open intervals [s, t). So, the value corresponding to the end point t = `t_n` is always 0.0.
@@ -256,14 +298,9 @@ impl KnotVector {
         der_rank: usize,
         t: f64,
     ) -> Result<BasisWindow> {
-        if self.is_empty() {
-            return Err(Error::ZeroRange);
-        }
-        let n = self.len() - 1;
-        if self.range_length().is_zero() {
-            return Err(Error::ZeroRange);
-        } else if n < degree {
-            return Err(Error::TooLargeDegree(n + 1, degree));
+        self.validated_basis_count(degree)?;
+        if !t.is_finite() {
+            return Err(Error::NonFiniteParameter);
         }
         Ok(self.bspline_basis_functions_unchecked(degree, der_rank, t))
     }
@@ -275,82 +312,77 @@ impl KnotVector {
         der_rank: usize,
         t: f64,
     ) -> BasisWindow {
-        let n = self.len() - 1;
+        let last_knot = self.len() - 1;
         if degree < der_rank {
-            return BasisWindow::empty(n - degree);
+            return BasisWindow::empty(last_knot - degree);
         }
 
-        let idx = {
+        let span = {
             // For a parameter below the range, use the final occurrence of the
             // first knot. This is exactly what `floor(self[0])` returned before,
             // but does not make a second partial lookup on an invariant.
-            let idx = self
+            let span = self
                 .floor(t)
                 .unwrap_or_else(|| self.multiplicity(0).saturating_sub(1));
-            if idx == n {
-                n.saturating_sub(self.multiplicity(n))
+            if span == last_knot {
+                last_knot.saturating_sub(self.multiplicity(last_knot))
             } else {
-                idx
+                span
             }
         };
 
-        let start = idx.saturating_sub(degree);
-        // The Cox-de Boor recurrence reads `eval[j]` and `eval[j + 1]`; an
+        let start = span.saturating_sub(degree);
+        // The Cox-de Boor recurrence reads `eval[offset]` and `eval[offset + 1]`; an
         // extra trailing slot avoids a bounds check on the final iteration.
         let mut eval: SmallVec<[f64; 32]> = smallvec::smallvec![0.0; degree + 2];
-        eval[idx - start] = 1.0;
+        eval[span - start] = 1.0;
 
-        for k in 1..=(degree - der_rank) {
-            let base = idx.saturating_sub(k);
-            let delta = self[base + k] - self[base];
-            let mut a = inv_or_zero(delta) * (t - self[base]);
-            for i in base..=usize::min(idx, n - k - 1) {
-                let delta = self[i + k + 1] - self[i + 1];
-                let b = inv_or_zero(delta) * (self[i + k + 1] - t);
-                let j = i - start;
-                eval[j] = b.mul_add(eval[j + 1], a * eval[j]);
-                a = 1.0 - b;
+        for order in 1..=(degree - der_rank) {
+            let base = span.saturating_sub(order);
+            let delta = self[base + order] - self[base];
+            let mut left_weight = basis_weight(t - self[base], delta);
+            for basis_index in base..=usize::min(span, last_knot - order - 1) {
+                let delta = self[basis_index + order + 1] - self[basis_index + 1];
+                let right_weight = basis_weight(self[basis_index + order + 1] - t, delta);
+                let offset = basis_index - start;
+                eval[offset] = right_weight.mul_add(eval[offset + 1], left_weight * eval[offset]);
+                left_weight = 1.0 - right_weight;
             }
         }
 
-        for k in (degree - der_rank + 1)..=degree {
-            let base = idx.saturating_sub(k);
-            let delta = self[base + k] - self[base];
-            let mut a = inv_or_zero(delta);
-            for i in base..=usize::min(idx, n - k - 1) {
-                let delta = self[i + k + 1] - self[i + 1];
-                let b = inv_or_zero(delta);
-                let j = i - start;
-                eval[j] = b.mul_add(-eval[j + 1], a * eval[j]) * crate::usize_to_f64(k);
-                a = b;
+        for order in (degree - der_rank + 1)..=degree {
+            let base = span.saturating_sub(order);
+            let delta = self[base + order] - self[base];
+            let mut left_weight = inv_or_zero(delta);
+            for basis_index in base..=usize::min(span, last_knot - order - 1) {
+                let delta = self[basis_index + order + 1] - self[basis_index + 1];
+                let right_weight = inv_or_zero(delta);
+                let offset = basis_index - start;
+                eval[offset] = right_weight.mul_add(-eval[offset + 1], left_weight * eval[offset])
+                    * crate::usize_to_f64(order);
+                left_weight = right_weight;
             }
         }
 
         // Drop the trailing sentinel and any tail beyond the active window
         // when the evaluation lands near the end of the parameter range.
-        eval.truncate(usize::min(degree + 1, (n - degree) - start));
+        eval.truncate(usize::min(degree + 1, (last_knot - degree) - start));
 
-        BasisWindow::new(start, eval, n - degree)
+        BasisWindow::new(start, eval, last_knot - degree)
     }
 
     #[doc(hidden)]
     pub fn maximum_points(&self, degree: usize) -> Result<Vec<f64>> {
         const N: i32 = 100;
 
-        if self.is_empty() {
-            return Err(Error::ZeroRange);
-        }
-        let n = self.len();
-        let Some(m) = n.checked_sub(degree + 1) else {
-            return Err(Error::TooLargeDegree(n, degree));
-        };
+        let count = self.validated_basis_count(degree)?;
         let range = self.range_length();
 
-        let mut res = vec![0.0; m];
-        let mut max = vec![0.0; m];
+        let mut res = vec![0.0; count];
+        let mut max = vec![0.0; count];
         for i in 1..N {
-            let t = self[0] + range * f64::from(i) / f64::from(N);
-            let basis = self.try_bspline_basis_functions(degree, 0, t)?;
+            let t = (f64::from(i) / f64::from(N)).mul_add(range, self[0]);
+            let basis = self.bspline_basis_functions_unchecked(degree, 0, t);
             let start = basis.start_index();
             for (offset, &value) in basis.values().iter().enumerate() {
                 let j = start + offset;
@@ -399,16 +431,13 @@ impl KnotVector {
     /// # }
     /// ```
     pub fn try_normalize(&mut self) -> Result<&mut Self> {
-        let range = self.range_length();
-        if range == 0.0 {
-            return Err(Error::ZeroRange);
-        }
-        Ok(self.transform(1.0 / range, -self[0] / range))
+        let range = self.validate_domain()?;
+        Ok(self.normalize_with_range(range))
     }
 
     /// Normalizes the knot vector i.e. makes the first value 0 and the last value 1.
     /// # Errors
-    /// Returns [`Error::ZeroRange`] if the knot range is too small.
+    /// Returns an error if the knot domain is invalid or has zero range.
     /// # Examples
     /// ```
     /// use monstertruck_geometry::prelude::KnotVector;
@@ -421,8 +450,17 @@ impl KnotVector {
     pub fn normalize(&mut self) -> Result<&mut Self> { self.try_normalize() }
 
     pub(crate) fn normalize_unchecked(&mut self) -> &mut Self {
-        let range = self.range_length();
-        self.transform(1.0 / range, -self[0] / range)
+        self.normalize_with_range(self.range_length())
+    }
+
+    fn normalize_with_range(&mut self, range: f64) -> &mut Self {
+        let origin = self[0];
+        // Subtract before dividing: the reciprocal may overflow on a tiny
+        // valid range, and the affine form may lose the endpoint entirely.
+        for knot in &mut self.0 {
+            *knot = (*knot - origin) / range;
+        }
+        self
     }
 
     /// Translates the knot vector
@@ -592,31 +630,32 @@ impl KnotVector {
     /// ```
     ///
     /// # Errors
-    /// Returns [`Error::NotSortedVector`] when `knots` is not nondecreasing.
+    /// Rejects nonfinite or descending knots and invalid multiplicities.
     pub fn from_single_multi(knots: Vec<f64>, mults: Vec<usize>) -> Result<Self> {
-        for i in 1..knots.len() {
-            if knots[i - 1] > knots[i] {
-                return Err(Error::NotSortedVector);
-            }
+        Self::validate_sorted_values(&knots)?;
+        if knots.len() != mults.len() || mults.contains(&0) {
+            return Err(Error::InvalidKnotMultiplicities);
         }
-
-        let vec: Vec<f64> = knots
-            .into_iter()
-            .zip(mults)
-            .flat_map(|(k, m)| std::iter::repeat_n(k, m))
-            .collect();
+        let count = mults
+            .iter()
+            .try_fold(0_usize, |count, &multiplicity| {
+                count.checked_add(multiplicity)
+            })
+            .ok_or(Error::InvalidKnotMultiplicities)?;
+        let mut vec = Vec::new();
+        vec.try_reserve_exact(count)
+            .map_err(|_| Error::InvalidKnotMultiplicities)?;
+        for (knot, multiplicity) in knots.into_iter().zip(mults) {
+            vec.extend(std::iter::repeat_n(knot, multiplicity));
+        }
         Ok(Self(vec))
     }
     /// Constructs from `Vec<f64>`. do not sort, only check sorted.
     /// # Errors
-    /// Returns [`Error::NotSortedVector`] when `vec` is not nondecreasing.
+    /// Rejects nonfinite or descending knots.
     ///
     pub fn try_from(vec: Vec<f64>) -> Result<Self> {
-        for i in 1..vec.len() {
-            if vec[i - 1] > vec[i] {
-                return Err(Error::NotSortedVector);
-            }
-        }
+        Self::validate_sorted_values(&vec)?;
         Ok(Self(vec))
     }
 

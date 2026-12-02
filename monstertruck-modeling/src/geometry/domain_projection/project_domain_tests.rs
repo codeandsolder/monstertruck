@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    BsplineSurface, EuclideanSpace, Invertible, KnotVector, Line, MetricSpace, NurbsSurface, Plane,
-    Processor, RevolutionSurface, Vector3, Vector4,
+    BsplineCurve, BsplineSurface, EuclideanSpace, Invertible, KnotVector, Line, MetricSpace,
+    NurbsCurve, NurbsSurface, Plane, Processor, RevolutionSurface, Vector3, Vector4,
 };
 use std::f64::consts::TAU;
 
@@ -558,4 +558,108 @@ fn a_placeholder_domain_costs_one_solve_per_point_not_four() {
         "the first attempt must be accepted; four means the guard is being \
          asked about a square that is not a bound",
     );
+}
+
+#[test]
+fn sampled_periodic_paths_lift_both_axes_without_discarding_winding() {
+    let domain = SurfaceParameterDomain {
+        u_range: Some((0.0, TAU)),
+        v_range: Some((0.0, TAU)),
+        period_u: Some(TAU),
+        period_v: Some(TAU),
+    };
+    let mut points = (0..=32)
+        .map(|i| {
+            let t = f64::from(i) / 32.0;
+            Point2::new(
+                (0.3 + 2.0 * TAU * t).rem_euclid(TAU),
+                (0.6 - TAU * t).rem_euclid(TAU),
+            )
+        })
+        .collect::<Vec<_>>();
+    lift_periodic_samples(&mut points, domain);
+    for (i, p) in points.iter().enumerate() {
+        let t = crate::usize_to_f64(i) / 32.0;
+        assert!((p.x - (0.3 + 2.0 * TAU * t)).abs() < 1.0e-12);
+        assert!((p.y - (0.6 - TAU * t)).abs() < 1.0e-12);
+    }
+}
+
+#[test]
+fn sampled_cone_trim_does_not_insert_an_extra_turn() -> Result<(), Box<dyn std::error::Error>> {
+    // The independently validated 3-D edge of a triangular cone patch
+    // whose exported pcurve had a one-period discontinuity at its endpoint.
+    let controls = [
+        [
+            20.983_634_370_848_733,
+            24.715_354_426_565_288,
+            43.706_361_311_022_95,
+            1.0,
+        ],
+        [
+            22.456_534_310_358_446,
+            23.893_912_755_871_99,
+            42.678_906_412_425_064,
+            0.998_063_305_787_149_1,
+        ],
+        [
+            23.928_687_407_522_645,
+            22.987_175_251_942_66,
+            41.741_575_169_286_975,
+            0.998_063_305_787_149_1,
+        ],
+        [
+            25.395_303_796_841_2,
+            21.990_305_433_038_312,
+            40.877_934_186_276_78,
+            1.0,
+        ],
+    ]
+    .map(|[x, y, z, w]| Vector4::new(x, y, z, w));
+    let curve = NurbsCurve::new(BsplineCurve::new_unchecked(
+        KnotVector::from(vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]),
+        controls.to_vec(),
+    ));
+    let origin = Point3::new(
+        -0.111_244_337_615_097_54,
+        -0.111_244_337_614_967_7,
+        40.877_934_186_276_605,
+    );
+    let axis = Vector3::new(-6.886_023_641_530_77e-15, -4.723_964_843_334_114e-17, 1.0);
+    let line = Line(
+        Point3::new(
+            -0.111_244_337_615_097_54,
+            33.638_755_662_385_03,
+            40.877_934_186_276_605,
+        ),
+        Point3::new(
+            -0.111_244_337_615_117_01,
+            32.467_182_787_131_22,
+            43.706_361_311_022_796,
+        ),
+    );
+    let mut revolution = Processor::new(RevolutionSurface::by_revolution(
+        Curve::Line(line),
+        origin,
+        axis,
+    ));
+    revolution.invert();
+    let surface = Surface::Revolution(revolution);
+    let tolerance = KERNEL_EPSILON * 100.0;
+    let points =
+        sampled_parameter_boundary(&curve, &surface, tolerance).ok_or("trim projection")?;
+    let source = curve.parameter_division(curve.range_tuple(), tolerance).1;
+    assert_eq!(points.len(), source.len());
+    for (p, uv) in source.iter().zip(&points) {
+        assert!(p.distance(surface.evaluate(uv.x, uv.y)) < tolerance);
+    }
+    assert!(
+        points
+            .windows(2)
+            .all(|pair| (pair[1].x - pair[0].x).abs() < 0.1)
+    );
+    let first = points.first().ok_or("start")?;
+    let last = points.last().ok_or("end")?;
+    assert!((last.x - first.x).abs() < 0.2);
+    Ok(())
 }
