@@ -1,5 +1,6 @@
 use super::graph_editor::GraphEditor;
 use super::{entity_ref, entity_ref_list, list_params, numeric_value, quantize_coord};
+use crate::numeric::rounded_f64_to_i64;
 use crate::periodic_chains::PeriodicChainPattern;
 use crate::step_graph::entity_ref_value;
 use anyhow::{Result, anyhow, bail};
@@ -348,18 +349,6 @@ fn chain_complex_record<'a>(records: &'a [Record], name: &str) -> Result<&'a Rec
     Ok(record)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-#[expect(
-    clippy::float_cmp,
-    reason = "STEP knot equality is an exact single-span predicate"
-)]
 fn chain_rational_single_span_key(
     graph: &GraphEditor<'_>,
     curve: u64,
@@ -385,6 +374,21 @@ fn chain_rational_single_span_key(
         bail!("complex seam curve #{curve} is not the supported rational single-span form");
     }
 
+    let (degree, poles) = single_span_poles(curve, records)?;
+    validate_single_span_knots(curve, records, degree)?;
+    let weights = single_span_weights(curve, records, poles.len())?;
+    let poles = poles
+        .into_iter()
+        .map(|point| graph.cartesian_point(point).and_then(quantize_coord))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(ChainCurveKey::RationalSingleSpan {
+        degree,
+        poles,
+        weights,
+    })
+}
+
+fn single_span_poles(curve: u64, records: &[Record]) -> Result<(i64, Vec<u64>)> {
     let bspline = chain_complex_record(records, "B_SPLINE_CURVE")?;
     let bp = list_params(bspline).ok_or_else(|| anyhow!("B_SPLINE_CURVE params invalid"))?;
     if bp.len() != 5 {
@@ -398,9 +402,13 @@ fn chain_rational_single_span_key(
         .get(1)
         .and_then(entity_ref_list)
         .ok_or_else(|| anyhow!("complex seam curve #{curve} has invalid pole list"))?;
-    let degree_usize = usize::try_from(degree)
-        .map_err(|_| anyhow!("complex seam curve #{curve} degree is out of range"))?;
-    if poles.len() != degree_usize + 1 {
+    let pole_count = usize::try_from(
+        degree
+            .checked_add(1)
+            .ok_or_else(|| anyhow!("complex seam curve #{curve} degree overflow"))?,
+    )
+    .map_err(|_| anyhow!("complex seam curve #{curve} degree is out of range"))?;
+    if poles.len() != pole_count {
         bail!("complex seam curve #{curve} is not a single-span Bezier-equivalent spline");
     }
     if !matches!(bp.get(2), Some(Parameter::Enumeration(value)) if value == "UNSPECIFIED")
@@ -410,6 +418,10 @@ fn chain_rational_single_span_key(
         bail!("complex seam curve #{curve} uses unsupported spline flags");
     }
 
+    Ok((degree, poles))
+}
+
+fn validate_single_span_knots(curve: u64, records: &[Record], degree: i64) -> Result<()> {
     let knots = chain_complex_record(records, "B_SPLINE_CURVE_WITH_KNOTS")?;
     let kp =
         list_params(knots).ok_or_else(|| anyhow!("B_SPLINE_CURVE_WITH_KNOTS params invalid"))?;
@@ -426,7 +438,10 @@ fn chain_rational_single_span_key(
             .collect::<Result<Vec<_>>>()?,
         _ => bail!("complex seam curve #{curve} has invalid knot multiplicities"),
     };
-    if multiplicities != [degree + 1, degree + 1] {
+    let multiplicity = degree
+        .checked_add(1)
+        .ok_or_else(|| anyhow!("complex seam curve #{curve} degree overflow"))?;
+    if multiplicities != [multiplicity, multiplicity] {
         bail!("complex seam curve #{curve} is not clamped single-span");
     }
     let knot_values = match kp.get(1) {
@@ -440,13 +455,17 @@ fn chain_rational_single_span_key(
             .collect::<Result<Vec<_>>>()?,
         _ => bail!("complex seam curve #{curve} has invalid knot list"),
     };
-    if knot_values.len() != 2 || knot_values[0] == knot_values[1] {
+    if knot_values.len() != 2 || knot_values[0] >= knot_values[1] {
         bail!("complex seam curve #{curve} is not a finite single knot span");
     }
     if !matches!(kp.get(2), Some(Parameter::Enumeration(value)) if value == "UNSPECIFIED") {
         bail!("complex seam curve #{curve} uses unsupported knot specification");
     }
 
+    Ok(())
+}
+
+fn single_span_weights(curve: u64, records: &[Record], pole_count: usize) -> Result<Vec<i64>> {
     let rational = chain_complex_record(records, "RATIONAL_B_SPLINE_CURVE")?;
     let rp =
         list_params(rational).ok_or_else(|| anyhow!("RATIONAL_B_SPLINE_CURVE params invalid"))?;
@@ -457,27 +476,21 @@ fn chain_rational_single_span_key(
                 let value = numeric_value(item)
                     .filter(|value| value.is_finite() && *value > 0.0)
                     .ok_or_else(|| anyhow!("complex seam curve #{curve} has invalid weight"))?;
-                Ok(
-                    (value * DEFAULT_STEP_RECOVERY_TOLERANCES.source_periodic_weld_quantization_inv)
-                        .round() as i64,
+                rounded_f64_to_i64(
+                    value * DEFAULT_STEP_RECOVERY_TOLERANCES.source_periodic_weld_quantization_inv,
                 )
+                .ok_or_else(|| {
+                    anyhow!("complex seam curve #{curve} has unrepresentable weight {value}")
+                })
             })
             .collect::<Result<Vec<_>>>()?,
         _ => bail!("complex seam curve #{curve} has invalid rational weights"),
     };
-    if weights.len() != poles.len() {
+    if weights.len() != pole_count {
         bail!("complex seam curve #{curve} has a pole/weight count mismatch");
     }
 
-    let poles = poles
-        .into_iter()
-        .map(|point| graph.cartesian_point(point).map(quantize_coord))
-        .collect::<Result<Vec<_>>>()?;
-    Ok(ChainCurveKey::RationalSingleSpan {
-        degree,
-        poles,
-        weights,
-    })
+    Ok(weights)
 }
 
 pub(super) fn chain_curve_key(graph: &GraphEditor<'_>, edge: u64) -> Result<ChainCurveKey> {
@@ -513,8 +526,8 @@ fn chain_require_supported_seam_edges(
 fn chain_edge_key(graph: &GraphEditor<'_>, edge: u64) -> Result<ChainEdgeKey> {
     let [va, vb] = graph.edge_vertices(edge)?;
     let mut endpoints = [
-        quantize_coord(graph.vertex_coord(va)?),
-        quantize_coord(graph.vertex_coord(vb)?),
+        quantize_coord(graph.vertex_coord(va)?)?,
+        quantize_coord(graph.vertex_coord(vb)?)?,
     ];
     endpoints.sort_unstable();
     Ok(ChainEdgeKey {
@@ -562,6 +575,19 @@ fn chain_pair_edges_by_geometry(
     Ok(out)
 }
 
+fn unique_edge_vertices(graph: &GraphEditor<'_>, edge: u64) -> Result<HashMap<[i64; 3], u64>> {
+    let mut vertices = HashMap::new();
+    for vertex in graph.edge_vertices(edge)? {
+        let key = quantize_coord(graph.vertex_coord(vertex)?)?;
+        if let Some(previous) = vertices.insert(key, vertex)
+            && previous != vertex
+        {
+            bail!("ambiguous seam edge #{edge} vertices #{previous} and #{vertex}");
+        }
+    }
+    Ok(vertices)
+}
+
 fn chain_build_weld_maps(
     graph: &GraphEditor<'_>,
     pairs: &[(u64, u64)],
@@ -571,16 +597,8 @@ fn chain_build_weld_maps(
 
     for &(canonical, duplicate) in pairs {
         edge_map.insert(duplicate, canonical);
-        let canonical_vertices = graph.edge_vertices(canonical)?;
-        let duplicate_vertices = graph.edge_vertices(duplicate)?;
-        let a = canonical_vertices
-            .into_iter()
-            .map(|vertex| Ok((quantize_coord(graph.vertex_coord(vertex)?), vertex)))
-            .collect::<Result<HashMap<_, _>>>()?;
-        let b = duplicate_vertices
-            .into_iter()
-            .map(|vertex| Ok((quantize_coord(graph.vertex_coord(vertex)?), vertex)))
-            .collect::<Result<HashMap<_, _>>>()?;
+        let a = unique_edge_vertices(graph, canonical)?;
+        let b = unique_edge_vertices(graph, duplicate)?;
         if a.keys().collect::<HashSet<_>>() != b.keys().collect::<HashSet<_>>() {
             bail!(
                 "periodic-chain seam endpoint mismatch between edges #{canonical} and #{duplicate}"

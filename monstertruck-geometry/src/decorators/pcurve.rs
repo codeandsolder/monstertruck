@@ -192,15 +192,10 @@ where
         hint: H,
         trials: usize,
     ) -> Option<f64> {
-        let hint = match hint.into() {
-            SearchParameterHint1D::Parameter(hint) => hint,
-            SearchParameterHint1D::Range(x, y) => {
-                algo::curve::presearch(self, point, (x, y), PRESEARCH_DIVISION)
-            }
-            SearchParameterHint1D::None => {
-                algo::curve::presearch(self, point, self.range_tuple(), PRESEARCH_DIVISION)
-            }
-        };
+        let hint = hint.into().resolve(
+            || self.range_tuple(),
+            |range| algo::curve::presearch(self, point, range, PRESEARCH_DIVISION),
+        );
         algo::curve::search_nearest_parameter(self, point, hint, trials)
     }
 }

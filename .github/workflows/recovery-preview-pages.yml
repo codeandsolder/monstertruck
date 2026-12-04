@@ -21,14 +21,14 @@ on:
         description: Full commit SHA of Yarugc main containing the inspection renderer
         required: true
         type: string
-        default: 2b630cbfe397a3cddc73d34c56a248e661de0039
+        default: 40844070324911ac4d4e329f8b4195c379a9e6cf
       publish:
         description: Publish to GitHub Pages (otherwise upload a static-site artifact)
         default: false
         type: boolean
 
 env:
-  RECOVERY_RENDERER_REVISION: ${{ inputs.yarugc_revision || '2b630cbfe397a3cddc73d34c56a248e661de0039' }}
+  RECOVERY_RENDERER_REVISION: ${{ inputs.yarugc_revision || '40844070324911ac4d4e329f8b4195c379a9e6cf' }}
 
 permissions:
   contents: read
@@ -39,7 +39,8 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -60,7 +61,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Verify renderer revision belongs to main
-        if: github.event_name != 'pull_request'
         working-directory: target/recovery-preview-deps/yarugc
         env:
           REVISION: ${{ env.RECOVERY_RENDERER_REVISION }}
@@ -129,14 +129,14 @@ jobs:
           if-no-files-found: error
       - name: Upload Pages artifact
         if: github.event_name == 'push' || inputs.publish
-        uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: target/recovery-preview-site
 
   deploy:
     if: (github.event_name == 'push' || inputs.publish) && github.ref == 'refs/heads/master'
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -148,4 +148,4 @@ jobs:
     steps:
       - name: Deploy Recovery Lab
         id: deployment
-        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

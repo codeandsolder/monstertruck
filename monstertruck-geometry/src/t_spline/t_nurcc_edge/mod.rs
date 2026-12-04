@@ -1,13 +1,59 @@
-#![expect(
-    clippy::many_single_char_names,
-    reason = "a through h are the documented Karnaugh-map boolean variables for edge connectivity"
-)]
-
 use super::{
     Arc, Error, Result, RwLock, TnurccConnection, TnurccControlPoint, TnurccEdge, TnurccFace,
     TnurccFaceSide, TnurccVertexEnd,
 };
 use std::fmt;
+
+type Incidences<'a, K, T> = [(K, Option<&'a Arc<RwLock<T>>>); 2];
+
+/// Match authored topology by object identity, never by point coordinates or face indices.
+fn shared_incidence<'a, K: Copy, T>(
+    first: Incidences<'a, K, T>,
+    other: Incidences<'a, K, T>,
+) -> impl Iterator<Item = (K, K, &'a Arc<RwLock<T>>)> {
+    first.into_iter().flat_map(move |(first_key, first_value)| {
+        other
+            .into_iter()
+            .filter_map(move |(other_key, other_value)| {
+                let first_value = first_value?;
+                Arc::ptr_eq(first_value, other_value?).then_some((
+                    first_key,
+                    other_key,
+                    first_value,
+                ))
+            })
+    })
+}
+
+fn incidence_key<K: Copy, T>(
+    incidences: Incidences<'_, K, T>,
+    target: &Arc<RwLock<T>>,
+) -> Option<K> {
+    incidences.into_iter().find_map(|(key, candidate)| {
+        candidate
+            .filter(|candidate| Arc::ptr_eq(candidate, target))
+            .map(|_| key)
+    })
+}
+
+const CONNECTIONS: [TnurccConnection; 4] = [
+    TnurccConnection::LeftCw,
+    TnurccConnection::LeftAcw,
+    TnurccConnection::RightCw,
+    TnurccConnection::RightAcw,
+];
+
+const fn connection_at(side: TnurccFaceSide, end: TnurccVertexEnd) -> TnurccConnection {
+    use TnurccConnection::{LeftAcw, LeftCw, RightAcw, RightCw};
+    use TnurccFaceSide::{Left, Right};
+    use TnurccVertexEnd::{Dest, Origin};
+    match (side, end) {
+        (Left, Origin) => LeftCw,
+        (Left, Dest) => LeftAcw,
+        (Right, Origin) => RightAcw,
+        (Right, Dest) => RightCw,
+    }
+}
 
 impl<P> TnurccEdge<P> {
     /// Creates a new edge with index `index` and knot interval `knot_interval`, spanning
@@ -69,13 +115,7 @@ impl<P> TnurccEdge<P> {
         &self,
         p: &Arc<RwLock<TnurccControlPoint<P>>>,
     ) -> Option<Arc<RwLock<Self>>> {
-        // Determine which end the point is connected to on incoming_edge.
-        let dir = match self.point_end(p)? {
-            TnurccVertexEnd::Origin => TnurccConnection::LeftCw,
-            TnurccVertexEnd::Dest => TnurccConnection::RightCw,
-        };
-
-        self.connection(dir)
+        self.acw_edge_from_end(self.point_end(p)?)
     }
 
     /// Returns the next clockwise edge around `self`'s vertex `p`.
@@ -88,13 +128,7 @@ impl<P> TnurccEdge<P> {
         &self,
         p: &Arc<RwLock<TnurccControlPoint<P>>>,
     ) -> Option<Arc<RwLock<Self>>> {
-        // Determine which end the point is connected to on incoming_edge.
-        let dir = match self.point_end(p)? {
-            TnurccVertexEnd::Origin => TnurccConnection::RightAcw,
-            TnurccVertexEnd::Dest => TnurccConnection::LeftAcw,
-        };
-
-        self.connection(dir)
+        self.cw_edge_from_end(self.point_end(p)?)
     }
 
     /// Returns the `n`th anti-clockwise edge around `e`'s vertex `p`.
@@ -159,10 +193,6 @@ impl<P> TnurccEdge<P> {
     }
 
     /// Returns the next clockwise edge around `self`'s vertex `end`.
-    #[expect(
-        dead_code,
-        reason = "retained as part of the complete T-NURCC adjacency traversal API"
-    )]
     pub fn cw_edge_from_end(&self, end: TnurccVertexEnd) -> Option<Arc<RwLock<Self>>> {
         // Determine which end the point is connected to on incoming_edge.
         let dir = match end {
@@ -179,38 +209,8 @@ impl<P> TnurccEdge<P> {
     /// - `None` if `f` is not on either side of `self`.
     ///
     /// - `Some(edge)` otherwise.
-    #[expect(
-        dead_code,
-        reason = "retained as part of the complete T-NURCC adjacency traversal API"
-    )]
     pub fn acw_edge_from_face(&self, f: &Arc<RwLock<TnurccFace<P>>>) -> Option<Arc<RwLock<Self>>> {
-        // Determine which side the face is connected to.
-        let dir = match self.face_side(f)? {
-            TnurccFaceSide::Left => TnurccConnection::LeftAcw,
-            TnurccFaceSide::Right => TnurccConnection::RightAcw,
-        };
-
-        self.connection(dir)
-    }
-
-    /// Returns the next clockwise edge around `self`'s face `f`.
-    ///
-    /// # Returns
-    /// - `None` if `f` is not on either side of `self`.
-    ///
-    /// - `Some(edge)` otherwise.
-    #[expect(
-        dead_code,
-        reason = "retained as part of the complete T-NURCC adjacency traversal API"
-    )]
-    pub fn cw_edge_from_face(&self, f: &Arc<RwLock<TnurccFace<P>>>) -> Option<Arc<RwLock<Self>>> {
-        // Determine which side the face is connected to.
-        let dir = match self.face_side(f)? {
-            TnurccFaceSide::Left => TnurccConnection::LeftCw,
-            TnurccFaceSide::Right => TnurccConnection::RightCw,
-        };
-
-        self.connection(dir)
+        self.acw_edge_from_side(self.face_side(f)?)
     }
 
     /// Returns the next anti-clockwise edge around `self`'s face `side`.
@@ -224,21 +224,6 @@ impl<P> TnurccEdge<P> {
         self.connection(dir)
     }
 
-    /// Returns the next clockwise edge around `self`'s face `side`.
-    #[expect(
-        dead_code,
-        reason = "retained as part of the complete T-NURCC adjacency traversal API"
-    )]
-    pub fn cw_edge_from_side(&self, side: TnurccFaceSide) -> Option<Arc<RwLock<Self>>> {
-        // Determine which end the point is connected to on incoming_edge.
-        let dir = match side {
-            TnurccFaceSide::Left => TnurccConnection::LeftCw,
-            TnurccFaceSide::Right => TnurccConnection::RightCw,
-        };
-
-        self.connection(dir)
-    }
-
     /// Returns the end that `point` is located on, if any.
     ///
     /// # Returns
@@ -246,21 +231,21 @@ impl<P> TnurccEdge<P> {
     ///
     /// - `None` otherwise.
     pub fn point_end(&self, point: &Arc<RwLock<TnurccControlPoint<P>>>) -> Option<TnurccVertexEnd> {
-        if std::ptr::eq(self.origin.as_ref(), point.as_ref()) {
-            Some(TnurccVertexEnd::Origin)
-        } else if std::ptr::eq(self.dest.as_ref(), point.as_ref()) {
-            Some(TnurccVertexEnd::Dest)
-        } else {
-            None
-        }
+        incidence_key(self.vertex_incidence(), point)
+    }
+
+    const fn vertex_incidence(&self) -> Incidences<'_, TnurccVertexEnd, TnurccControlPoint<P>> {
+        [
+            (TnurccVertexEnd::Origin, Some(&self.origin)),
+            (TnurccVertexEnd::Dest, Some(&self.dest)),
+        ]
     }
 
     /// Returns the point on the end `end`.
     pub fn point_at_end(&self, end: TnurccVertexEnd) -> Arc<RwLock<TnurccControlPoint<P>>> {
-        use TnurccVertexEnd::{Dest, Origin};
         match end {
-            Origin => Arc::clone(&self.origin),
-            Dest => Arc::clone(&self.dest),
+            TnurccVertexEnd::Origin => Arc::clone(&self.origin),
+            TnurccVertexEnd::Dest => Arc::clone(&self.dest),
         }
     }
 
@@ -274,48 +259,30 @@ impl<P> TnurccEdge<P> {
     ///
     /// - `None` if `self` is not connected to `face`.
     pub fn face_side(&self, face: &Arc<RwLock<TnurccFace<P>>>) -> Option<TnurccFaceSide> {
-        if self
-            .face_left
-            .as_ref()
-            .is_some_and(|f| std::ptr::eq(Arc::as_ref(f), face.as_ref()))
-        {
-            Some(TnurccFaceSide::Left)
-        } else if self
-            .face_right
-            .as_ref()
-            .is_some_and(|f| std::ptr::eq(Arc::as_ref(f), face.as_ref()))
-        {
-            Some(TnurccFaceSide::Right)
-        } else {
-            None
+        incidence_key(self.face_incidence(), face)
+    }
+
+    const fn face_ref(&self, side: TnurccFaceSide) -> Option<&Arc<RwLock<TnurccFace<P>>>> {
+        match side {
+            TnurccFaceSide::Left => self.face_left.as_ref(),
+            TnurccFaceSide::Right => self.face_right.as_ref(),
         }
     }
 
+    fn face_incidence(&self) -> Incidences<'_, TnurccFaceSide, TnurccFace<P>> {
+        [TnurccFaceSide::Left, TnurccFaceSide::Right].map(|side| (side, self.face_ref(side)))
+    }
+
     /// Returns the face on the side `side`, if it exists.
-    ///
-    /// # Returns
-    /// - `Some(face)` if the face on `side` exists.
-    ///
-    /// - `None` if the face on `side` does not exist.
     pub fn face_from_side(&self, side: TnurccFaceSide) -> Option<Arc<RwLock<TnurccFace<P>>>> {
-        use TnurccFaceSide::{Left, Right};
-        match side {
-            Left => self.face_left.as_ref().map(Arc::clone),
-            Right => self.face_right.as_ref().map(Arc::clone),
-        }
+        self.face_ref(side).map(Arc::clone)
     }
 
     /// Get the orientations in `self.connections` which correspond to the connections with the edge `other`.
     ///
     /// # Panics
     /// Panics if `self` has been incorrectly configured with `None` connections.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "retained as part of the complete T-NURCC adjacency traversal API"
-        )
-    )]
+    #[cfg(test)]
     pub fn connection_orientation(&self, other: &Arc<RwLock<Self>>) -> Vec<TnurccConnection> {
         self.connections
             .iter()
@@ -356,6 +323,17 @@ impl<P> TnurccEdge<P> {
         point_index: usize,
         ratio: f64,
     ) -> Result<Arc<RwLock<TnurccControlPoint<P>>>> {
+        // Capture the old destination neighbors before reconnecting either slot:
+        // a shared neighbor can occupy both face-side connections.
+        let destination_neighbors = {
+            let edge = e.read();
+            [
+                edge.connection(TnurccConnection::LeftAcw)
+                    .ok_or(Error::TnurccMalformedFace)?,
+                edge.connection(TnurccConnection::RightCw)
+                    .ok_or(Error::TnurccMalformedFace)?,
+            ]
+        };
         let point = Arc::new(RwLock::new(TnurccControlPoint::new(point_index, p)));
         let conjugate = Self::new(
             edge_index,
@@ -380,9 +358,17 @@ impl<P> TnurccEdge<P> {
 
         conjugate.read().dest.write().incoming_edge = Some(Arc::clone(&conjugate));
 
-        for con in [TnurccConnection::LeftAcw, TnurccConnection::RightCw] {
-            let other = e.read().connection(con).ok_or(Error::TnurccMalformedFace)?;
-            Self::connect(&other, &conjugate).map_err(|_| Error::TnurccMalformedFace)?;
+        for (index, other) in destination_neighbors.iter().enumerate() {
+            // Self connections are unconnected placeholders, not neighbors
+            // to transfer. Connect each real neighbor just once.
+            if Arc::ptr_eq(e, other)
+                || destination_neighbors[..index]
+                    .iter()
+                    .any(|previous| Arc::ptr_eq(previous, other))
+            {
+                continue;
+            }
+            Self::connect(other, &conjugate).map_err(|_| Error::TnurccMalformedFace)?;
         }
 
         Self::connect(e, &conjugate).map_err(|_| Error::TnurccMalformedFace)?;
@@ -403,236 +389,85 @@ impl<P> TnurccEdge<P> {
     /// # Panics
     /// Panics if any borrow fails.
     pub fn common_face(&self, other: &Arc<RwLock<Self>>) -> Option<Arc<RwLock<TnurccFace<P>>>> {
-        let other = other.read();
-
-        if let Some(ref first_left_face) = self.face_left {
-            if other
-                .face_left
-                .as_ref()
-                .is_some_and(|r| std::ptr::eq(r.as_ref(), first_left_face.as_ref()))
-            {
-                return Some(Arc::clone(first_left_face));
-            }
-
-            if other
-                .face_right
-                .as_ref()
-                .is_some_and(|r| std::ptr::eq(r.as_ref(), first_left_face.as_ref()))
-            {
-                return Some(Arc::clone(first_left_face));
-            }
-        }
-
-        if let Some(ref first_right_face) = self.face_right {
-            if other
-                .face_left
-                .as_ref()
-                .is_some_and(|r| std::ptr::eq(r.as_ref(), first_right_face.as_ref()))
-            {
-                return Some(Arc::clone(first_right_face));
-            }
-
-            if other
-                .face_right
-                .as_ref()
-                .is_some_and(|r| std::ptr::eq(r.as_ref(), first_right_face.as_ref()))
-            {
-                return Some(Arc::clone(first_right_face));
-            }
-        }
-
-        None
+        shared_incidence(self.face_incidence(), other.read().face_incidence())
+            .next()
+            .map(|(_, _, face)| Arc::clone(face))
     }
 
-    /// Returns the point shared between two edges.
-    ///
-    /// # Returns
-    /// - `None` if no such points exists.
-    ///
-    /// - `Some(point)` if such a point exists.
-    ///  
-    /// # Borrows
-    /// Immutably borrows `other`.
-    ///
-    /// # Panics
-    /// Panics if any borrow fails.
+    /// Returns the first shared point, preferring the origin.
     pub fn common_point(
         &self,
         other: &Arc<RwLock<Self>>,
     ) -> Option<Arc<RwLock<TnurccControlPoint<P>>>> {
-        let other = other.read();
-
-        if std::ptr::eq(self.origin.as_ref(), other.origin.as_ref())
-            || std::ptr::eq(self.origin.as_ref(), other.dest.as_ref())
-        {
-            Some(Arc::clone(&self.origin))
-        } else if std::ptr::eq(self.dest.as_ref(), other.origin.as_ref())
-            || std::ptr::eq(self.dest.as_ref(), other.dest.as_ref())
-        {
-            Some(Arc::clone(&self.dest))
-        } else {
-            None
-        }
+        shared_incidence(self.vertex_incidence(), other.read().vertex_incidence())
+            .next()
+            .map(|(_, _, point)| Arc::clone(point))
     }
 
-    /// Automatically tries to connect two edges `first` and `other` that share at least one vertex and one face.
-    /// Performs this agnostic of the current connections of both edges, and does not modify any connections it does
-    /// not have to. Note that the algorithm greedily connects the edges for up to two of four possible connections.
-    ///
-    /// # Returns
-    /// - `TnurccBadConnectionConditions` if the two edges were not able to be connected.
-    ///
-    /// - `Ok()` otherwise.
-    ///
-    /// # Borrows
-    /// Mutably borrows `first` and `other`.
-    ///
-    /// # Panics
-    /// Panics if any borrows fail.
-    ///
-    /// # Undefined Behavior
-    /// Undefined if `first` and `other` are the same edge instance, or if all the relevant members are identical between the two.
+    /// Connects distinct edges at every consistently oriented shared face corner.
+    /// Unrelated connections are left unchanged. A missing or ambiguous incidence
+    /// is rejected before either edge's connections are modified.
     pub fn connect(first: &Arc<RwLock<Self>>, other: &Arc<RwLock<Self>>) -> Result<()> {
-        use TnurccConnection::{LeftAcw, LeftCw, RightAcw, RightCw};
+        if Arc::ptr_eq(first, other) {
+            let index = first.read().index;
+            return Err(Error::TnurccBadConnectionConditions(index, index));
+        }
 
-        let mut face_config = Vec::with_capacity(4);
-        let mut vert_config = Vec::with_capacity(4);
+        let connections = {
+            let first = first.read();
+            let other = other.read();
+            first.connection_plan(&other)?
+        };
 
-        let first_left = first.read().face_left.as_ref().map(Arc::clone);
-        let first_right = first.read().face_right.as_ref().map(Arc::clone);
-        let other_left = other.read().face_left.as_ref().map(Arc::clone);
-        let other_right = other.read().face_right.as_ref().map(Arc::clone);
+        // Release the read guards before writing the two edges.
+        for (first_direction, other_direction) in CONNECTIONS.into_iter().zip(connections) {
+            if let Some(other_direction) = other_direction {
+                first
+                    .write()
+                    .set_connection(Arc::clone(other), first_direction);
+                other
+                    .write()
+                    .set_connection(Arc::clone(first), other_direction);
+            }
+        }
+        Ok(())
+    }
 
-        let first_orig = Arc::clone(&first.read().origin);
-        let first_dest = Arc::clone(&first.read().dest);
-        let other_orig = Arc::clone(&other.read().origin);
-        let other_dest = Arc::clone(&other.read().dest);
+    fn connection_plan(&self, other: &Self) -> Result<[Option<TnurccConnection>; 4]> {
+        let error = || Error::TnurccBadConnectionConditions(self.index, other.index);
+        let mut forward = [None; 4];
+        let mut reverse = [None; 4];
 
-        // Which faces are equal to each other (None != None in this case)
-        // 0 -> first.left  == other.left
-        // 1 -> first.right == other.right
-        // 2 -> first.left  == other.right
-        // 3 -> first.right == other.left
-        if let Some(first_left_face) = first_left {
-            if other_left
-                .as_ref()
-                .is_some_and(|r| std::ptr::eq(r.as_ref(), first_left_face.as_ref()))
+        for (first_side, other_side, _) in
+            shared_incidence(self.face_incidence(), other.face_incidence())
+        {
+            for (first_end, other_end, _) in
+                shared_incidence(self.vertex_incidence(), other.vertex_incidence())
             {
-                face_config.push(0);
-            }
-
-            if other_right
-                .as_ref()
-                .is_some_and(|r| std::ptr::eq(r.as_ref(), first_left_face.as_ref()))
-            {
-                face_config.push(2);
-            }
-        }
-
-        if let Some(first_right_face) = first_right {
-            if other_left.is_some_and(|r| std::ptr::eq(r.as_ref(), first_right_face.as_ref())) {
-                face_config.push(3);
-            }
-
-            if other_right.is_some_and(|r| std::ptr::eq(r.as_ref(), first_right_face.as_ref())) {
-                face_config.push(1);
-            }
-        }
-
-        // 0 -> first.origin == other.dest
-        // 1 -> first.dest   == other.origin
-        // 2 -> first.origin == other.origin
-        // 3 -> first.dest   == other.dest
-        if std::ptr::eq(first_orig.as_ref(), other_dest.as_ref()) {
-            vert_config.push(0);
-        } else if std::ptr::eq(first_dest.as_ref(), other_orig.as_ref()) {
-            vert_config.push(1);
-        } else if std::ptr::eq(first_orig.as_ref(), other_orig.as_ref()) {
-            vert_config.push(2);
-        } else if std::ptr::eq(first_dest.as_ref(), other_dest.as_ref()) {
-            vert_config.push(3);
-        }
-
-        // Face states:
-        // 0 -> self.left  == other.left
-        // 1 -> self.right == other.right
-        // 2 -> self.left  == other.right
-        // 3 -> self.right == other.left
-        //
-        // Vert states:
-        // 0 -> self.origin == other.dest
-        // 1 -> self.dest   == other.origin
-        // 2 -> self.origin == other.origin
-        // 3 -> self.dest   == other.dest
-        //
-        // Vert states and Face states are grouped together such that "valid" states (states which will result in
-        // a new connection being created) are combinations of lower or upper half face and vertex states. That is,
-        // for a state (face, vert), valid states are any combination of 1 and 0, or of 2 and 3; (0, 1), (2, 3), (3, 2), etc...
-        // Invalid states are any combination of (0 or 1) and (2 or 3); (1, 3), (0, 2), (3, 0), etc...
-        let mut valid_state_reached = false;
-        let directions = [LeftCw, LeftAcw, RightCw, RightAcw];
-        for face_state in face_config {
-            for vert_state in vert_config.iter().copied() {
-                // Vertex and face state to self and other direction indicies
-                // (f, v) | (s, o) | ab cd | ef gh |
-                // -------+--------+-------+-------|
-                // (0, 0) | (0, 1) | 00 00 | 00 01 |
-                // (0, 1) | (1, 0) | 00 01 | 01 00 |
-                // (1, 0) | (3, 2) | 01 00 | 11 10 |
-                // (1, 1) | (2, 3) | 01 01 | 10 11 |
-                // (2, 2) | (0, 3) | 10 10 | 00 11 |
-                // (2, 3) | (1, 2) | 10 11 | 01 10 |
-                // (3, 2) | (3, 0) | 11 10 | 11 00 |
-                // (3, 3) | (2, 1) | 11 11 | 10 01 |
-                //
-                // Through https://ictlab.kz/extra/Kmap/:
-                // e(a, b, c, d) = b
-                // f(a, b, c, d) = bd' + b'd => b ^ d
-                // g(a, b, c, d) = a'b + ab' => a ^ b
-                // h(a, b, c, d) = bd + b'd' => b ^ 'd
-                valid_state_reached = true;
-                let a = face_state > 1;
-                let b = face_state % 2 == 1;
-                let c = vert_state > 1;
-                let d = vert_state % 2 == 1;
-                let d_prime = !d;
-
-                // Bad state, ignore and continue
-                // a'c + ac' => a ^ c
-                if a ^ c {
+                // In the same face orientation a boundary enters one edge and
+                // leaves the other; reversing the face side reverses that rule.
+                if (first_side == other_side) == (first_end == other_end) {
                     continue;
                 }
 
-                // e(a, b, c, d) = b
-                let e = b;
-                // f(a, b, c, d) = b ^ d
-                let f = b ^ d;
-                // g(a, b, c, d) = a ^ b
-                let g = a ^ b;
-                // h(a, b, c, d) = b ^ 'd
-                let h = b ^ d_prime;
-
-                let self_index = if e { 2 } else { 0 } + usize::from(f);
-                let other_index = if g { 2 } else { 0 } + usize::from(h);
-
-                let sub_directions = [directions[self_index], directions[other_index]];
-
-                first
-                    .write()
-                    .set_connection(Arc::clone(other), sub_directions[0]);
-                other
-                    .write()
-                    .set_connection(Arc::clone(first), sub_directions[1]);
+                let first_direction = connection_at(first_side, first_end);
+                let other_direction = connection_at(other_side, other_end);
+                let first_slot = &mut forward[first_direction as usize];
+                let other_slot = &mut reverse[other_direction as usize];
+                if first_slot.is_some_and(|direction| direction != other_direction)
+                    || other_slot.is_some_and(|direction| direction != first_direction)
+                {
+                    return Err(error());
+                }
+                *first_slot = Some(other_direction);
+                *other_slot = Some(first_direction);
             }
         }
 
-        if valid_state_reached {
-            Ok(())
+        if forward.iter().all(Option::is_none) {
+            Err(error())
         } else {
-            Err(Error::TnurccBadConnectionConditions(
-                first.read().index,
-                other.read().index,
-            ))
+            Ok(forward)
         }
     }
 }
@@ -674,5 +509,7 @@ impl<P> fmt::Display for TnurccEdge<P> {
     }
 }
 
+#[cfg(test)]
+mod incidence_tests;
 #[cfg(test)]
 mod tests;

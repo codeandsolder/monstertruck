@@ -1361,7 +1361,7 @@ dependencies = [
 [[package]]
 name = "occt-wasm"
 version = "7.3.0"
-source = "git+https://github.com/codeandsolder/occt-wasm-truck.git?rev=364247f3c7ee584efa6855b7c3cef8bf5d1cbbcf#364247f3c7ee584efa6855b7c3cef8bf5d1cbbcf"
+source = "git+https://github.com/codeandsolder/occt-wasm-truck.git?rev=74e2e480d816a57379b147a659593c1d4c4869dc#74e2e480d816a57379b147a659593c1d4c4869dc"
 dependencies = [
  "brotli",
  "thiserror",
@@ -1690,9 +1690,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.2"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b0e5c7d67bc53f435386b2130fdc900488c5703770f6d8a4633060e34288a27"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -1763,7 +1763,7 @@ dependencies = [
  "rand_chacha",
  "serde",
  "serde_json",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "tempfile",
  "tokio",
  "wreq",
@@ -2531,7 +2531,7 @@ dependencies = [
 [[package]]
 name = "wreq"
 version = "0.16.1"
-source = "git+https://github.com/codeandsolder/wreq-exp.git?rev=c6584228662c40c77113bcb7ca0519fa7d40e813#c6584228662c40c77113bcb7ca0519fa7d40e813"
+source = "git+https://github.com/codeandsolder/wreq-exp.git?rev=cc33cee69212e1f7034b2b1b4753e905204941c6#cc33cee69212e1f7034b2b1b4753e905204941c6"
 dependencies = [
  "base64",
  "btls",

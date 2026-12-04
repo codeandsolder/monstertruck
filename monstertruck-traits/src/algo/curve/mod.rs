@@ -1,7 +1,7 @@
 use super::{
     CalcOutput, EuclideanSpace, HashGen, InnerSpace, KERNEL_EPSILON, MetricSpace, ParameterRange,
     ParametricCurve, ParametricCurve3D, ParametricSurface, ParametricSurface3D,
-    SurfaceParameterRange, Tolerance, VectorSpace, Zero, newton, scalar_from_usize, surface,
+    SurfaceParameterRange, Tolerance, VectorSpace, Zero, newton, surface, uniform_grid,
 };
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
 use surface::{SearchNearestParameterVector, SearchParameterVector};
@@ -12,23 +12,9 @@ pub fn presearch<C>(curve: &C, point: C::Point, range: (f64, f64), division: usi
 where
     C: ParametricCurve,
     C::Point: MetricSpace<Metric = f64> + Copy, {
-    let (t0, t1) = range;
-    if division == 0 {
-        let _ = curve.evaluate(t0);
-        return t0;
-    }
-    let mut res = t0;
-    let mut min = f64::INFINITY;
-    for i in 0..=division {
-        let p = scalar_from_usize(i) / scalar_from_usize(division);
-        let t = f64::mul_add(t1, p, t0 * (1.0 - p));
-        let dist = curve.evaluate(t).distance2(point);
-        if dist < min {
-            min = dist;
-            res = t;
-        }
-    }
-    res
+    uniform_grid::nearest_curve_parameter(range, division, |parameter| {
+        curve.evaluate(parameter).distance2(point)
+    })
 }
 
 /// Searches the nearest parameter by Newton's method.

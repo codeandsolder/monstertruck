@@ -31,16 +31,22 @@ pub(super) struct GraphEditor<'a> {
 }
 
 impl<'a> GraphEditor<'a> {
-    pub(super) fn new(entities: &'a mut Vec<EntityInstance>) -> Self {
+    pub(super) fn new(entities: &'a mut Vec<EntityInstance>) -> Result<Self> {
         let index = build_index(entities);
-        let next_id = entities.iter().map(entity_id).max().unwrap_or(0) + 1;
+        let next_id = entities
+            .iter()
+            .map(entity_id)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| anyhow!("STEP entity ID space exhausted"))?;
         let initial_len = entities.len();
-        Self {
+        Ok(Self {
             entities,
             index,
             next_id,
             initial_len,
-        }
+        })
     }
 
     pub(super) const fn added_entities(&self) -> usize {
@@ -73,9 +79,11 @@ impl<'a> GraphEditor<'a> {
         simple_record_mut(&mut self.entities[idx])
     }
 
-    pub(super) fn push_simple(&mut self, name: &str, params: Vec<Parameter>) -> u64 {
+    pub(super) fn push_simple(&mut self, name: &str, params: Vec<Parameter>) -> Result<u64> {
         let id = self.next_id;
-        self.next_id += 1;
+        self.next_id = id
+            .checked_add(1)
+            .ok_or_else(|| anyhow!("STEP entity ID space exhausted"))?;
         let idx = self.entities.len();
         self.entities.push(EntityInstance::Simple {
             id,
@@ -85,7 +93,7 @@ impl<'a> GraphEditor<'a> {
             },
         });
         self.index.insert(id, idx);
-        id
+        Ok(id)
     }
 
     pub(super) fn shell_faces(&self, shell: u64) -> Result<Vec<u64>> {
@@ -182,7 +190,7 @@ impl<'a> GraphEditor<'a> {
                     bail!("STYLED_ITEM #{} arity invalid", style.id);
                 }
                 params[2] = entity_ref(new_target);
-                let new_style = self.push_simple("STYLED_ITEM", params);
+                let new_style = self.push_simple("STYLED_ITEM", params)?;
                 let parents = style_parents.get(&style.id).ok_or_else(|| {
                     anyhow!("missing presentation parents for STYLED_ITEM #{}", style.id)
                 })?;
@@ -346,12 +354,15 @@ impl<'a> GraphEditor<'a> {
             .into_iter()
             .collect::<Vec<_>>();
         ids.sort_unstable();
-        let mut mapping = HashMap::with_capacity(ids.len());
-        for &old in &ids {
-            let new = self.next_id;
-            self.next_id += 1;
-            mapping.insert(old, new);
+        if delta.iter().any(|component| !component.is_finite()) {
+            bail!("nonfinite STEP clone displacement");
         }
+        let count = u64::try_from(ids.len())?;
+        let next_id = self
+            .next_id
+            .checked_add(count)
+            .ok_or_else(|| anyhow!("STEP entity ID space exhausted"))?;
+        let mapping: HashMap<_, _> = ids.iter().copied().zip(self.next_id..next_id).collect();
 
         // No graph mutation happens until all clone payloads are materialized,
         // so the live index is a valid immutable snapshot.  Avoid cloning the
@@ -374,6 +385,7 @@ impl<'a> GraphEditor<'a> {
             clones.push(entity);
         }
 
+        self.next_id = next_id;
         for entity in clones {
             let id = entity_id(&entity);
             let idx = self.entities.len();
@@ -574,7 +586,7 @@ impl<'a> GraphEditor<'a> {
         }
         params[1] = entity_ref(va);
         params[2] = entity_ref(vb);
-        Ok(self.push_simple("EDGE_CURVE", params))
+        self.push_simple("EDGE_CURVE", params)
     }
 
     pub(super) fn source_loops(&self, face: u64) -> Result<Vec<SourceLoop>> {
@@ -735,7 +747,7 @@ impl<'a> GraphEditor<'a> {
                         entity_ref(step.edge),
                         Parameter::Enumeration(if forward { "T" } else { "F" }.to_string()),
                     ],
-                );
+                )?;
                 oriented.push(oe);
             }
             let loop_id = self.push_simple(
@@ -744,7 +756,7 @@ impl<'a> GraphEditor<'a> {
                     Parameter::String(String::new()),
                     Parameter::List(oriented.into_iter().map(entity_ref).collect()),
                 ],
-            );
+            )?;
             let bound_name = if index == outer_index {
                 "FACE_OUTER_BOUND"
             } else {
@@ -757,7 +769,7 @@ impl<'a> GraphEditor<'a> {
                     entity_ref(loop_id),
                     Parameter::Enumeration("T".to_string()),
                 ],
-            );
+            )?;
             new_bounds.push(bound);
         }
 
@@ -874,10 +886,14 @@ fn translate_cartesian_point(entity: &mut EntityInstance, delta: [f64; 3]) -> Re
     if coords.len() != 3 {
         bail!("CARTESIAN_POINT is not 3-D");
     }
-    for index in 0..3 {
-        let value = numeric_value(&coords[index])
+    for (coord, displacement) in coords.iter_mut().zip(delta) {
+        let value = numeric_value(coord)
             .ok_or_else(|| anyhow!("CARTESIAN_POINT coordinate is not numeric"))?;
-        coords[index] = Parameter::Real(value + delta[index]);
+        let translated = value + displacement;
+        if !translated.is_finite() {
+            bail!("nonfinite translated CARTESIAN_POINT");
+        }
+        *coord = Parameter::Real(translated);
     }
     Ok(())
 }

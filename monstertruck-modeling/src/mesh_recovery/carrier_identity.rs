@@ -8,7 +8,10 @@ use crate::mesh_recovery::MeshCarrierEvidence;
 use crate::{InnerSpace, Point3};
 use std::collections::BTreeMap;
 
-fn source_ball(evidence: &MeshEvidence, supports: &[usize]) -> Option<(Point3, f64)> {
+pub(in crate::mesh_recovery) fn source_ball(
+    evidence: &MeshEvidence,
+    supports: &[usize],
+) -> Option<(Point3, f64)> {
     let reference = evidence.planar_supports.get(*supports.first()?)?.origin;
     let mut extent = 0.0_f64;
     for &support in supports {
@@ -21,7 +24,12 @@ fn source_ball(evidence: &MeshEvidence, supports: &[usize]) -> Option<(Point3, f
     Some((reference, extent))
 }
 
-fn equivalent(a: SurfaceCarrier, b: SurfaceCarrier, ball: (Point3, f64), tolerance: f64) -> bool {
+pub(in crate::mesh_recovery) fn equivalent(
+    a: SurfaceCarrier,
+    b: SurfaceCarrier,
+    ball: (Point3, f64),
+    tolerance: f64,
+) -> bool {
     a.compare_in_ball(b, ball.0, ball.1)
         .is_some_and(|fit| fit.residual_difference_upper_bound <= tolerance)
 }

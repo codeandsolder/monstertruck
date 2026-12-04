@@ -1,5 +1,7 @@
-use crate::step_entities::{entity_ref_list, integer_list, integer_value, numeric_list};
-use crate::step_graph::{entity_id, visit_entity_refs};
+use crate::step_entities::{
+    ClampedKnotLayout, entity_ref_list, finite_numeric_list, integer_value, positive_integer_list,
+};
+use crate::step_graph::{ReferenceGraph, build_index, simple_record, simple_record_mut};
 use std::collections::HashMap;
 use step_p21::ast::{EntityInstance, Parameter, Record};
 
@@ -9,57 +11,44 @@ pub struct BezierRecoveryStats {
 }
 
 pub fn recover_exact_bezier_curves(entities: &mut [EntityInstance]) -> BezierRecoveryStats {
-    let mut stats = BezierRecoveryStats::default();
-    if entities.is_empty() {
-        return stats;
-    }
-
-    let types = entity_types(entities);
-    let inbound = inbound_map(entities);
-
-    let candidates: Vec<u64> = entities
+    let candidates = entities
         .iter()
-        .filter_map(|entity| {
+        .enumerate()
+        .filter_map(|(position, entity)| {
             let EntityInstance::Simple { id, record } = entity else {
                 return None;
             };
-            (record.name == "B_SPLINE_CURVE_WITH_KNOTS"
-                && is_single_span_bezier(record)
-                && parameter_usage_is_safe(*id, &types, &inbound))
-            .then_some(*id)
+            (record.name == "B_SPLINE_CURVE_WITH_KNOTS" && is_single_span_bezier(record))
+                .then_some((position, *id))
         })
-        .collect();
-
+        .collect::<Vec<_>>();
     if candidates.is_empty() {
-        return stats;
+        return BezierRecoveryStats::default();
     }
-
-    let wanted: std::collections::HashSet<u64> = candidates.into_iter().collect();
-    for entity in entities.iter_mut() {
-        let EntityInstance::Simple { id, record } = entity else {
+    let index = build_index(entities);
+    let graph = ReferenceGraph::new(entities);
+    let accepted = candidates
+        .into_iter()
+        .filter_map(|(position, id)| {
+            parameter_usage_is_safe(id, entities, &index, &graph).then_some(position)
+        })
+        .collect::<Vec<_>>();
+    let mut stats = BezierRecoveryStats::default();
+    for position in accepted {
+        let Some(record) = simple_record_mut(&mut entities[position]) else {
             continue;
         };
-        if !wanted.contains(id) {
-            continue;
-        }
-        let Parameter::List(params) = &record.parameter else {
+        let Parameter::List(params) = &mut record.parameter else {
             continue;
         };
-        // BEZIER_CURVE inherits exactly the six B_SPLINE_CURVE attributes:
-        // name, degree, control points, form, closed, self_intersect.
-        let base = params[..6].to_vec();
+        // BEZIER_CURVE inherits the six B_SPLINE_CURVE attributes.
+        params.truncate(6);
         record.name = "BEZIER_CURVE".to_string();
-        record.parameter = Parameter::List(base);
         stats.curves_recovered += 1;
     }
-
     stats
 }
 
-#[expect(
-    clippy::float_cmp,
-    reason = "STEP knot equality is an exact degeneracy predicate"
-)]
 fn is_single_span_bezier(record: &Record) -> bool {
     let Parameter::List(params) = &record.parameter else {
         return false;
@@ -77,89 +66,57 @@ fn is_single_span_bezier(record: &Record) -> bool {
     let Some(poles) = entity_ref_list(&params[2]) else {
         return false;
     };
-    if poles.len() != degree + 1 {
+    let Some(pole_count) = degree.checked_add(1) else {
+        return false;
+    };
+    if poles.len() != pole_count {
         return false;
     }
 
-    let Some(mult) = integer_list(&params[6]) else {
+    let Some(mult) = positive_integer_list(&params[6]) else {
         return false;
     };
-    let Ok(end_multiplicity) = i64::try_from(degree + 1) else {
+    let Some(knots) = finite_numeric_list(&params[7]) else {
         return false;
     };
-    if mult != [end_multiplicity, end_multiplicity] {
-        return false;
-    }
-
-    let Some(knots) = numeric_list(&params[7]) else {
-        return false;
-    };
-    !(knots.len() != 2 || !knots.iter().all(|x| x.is_finite()) || knots[0] == knots[1])
+    knots.len() == 2
+        && ClampedKnotLayout::new(degree, poles.len(), &mult, &knots)
+            .is_some_and(|layout| layout.has_finite_span())
 }
 
 fn parameter_usage_is_safe(
     curve: u64,
-    types: &HashMap<u64, String>,
-    inbound: &HashMap<u64, Vec<u64>>,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+    graph: &ReferenceGraph,
 ) -> bool {
-    let Some(parents) = inbound.get(&curve) else {
-        return false;
-    };
-    if parents.is_empty() {
+    if !graph.references_only_in_slots(curve, entities, index, |name| match name {
+        // Topological trimming uses endpoint vertices, not stored parameters.
+        "EDGE_CURVE" => Some(3),
+        "SURFACE_OF_LINEAR_EXTRUSION" => Some(1),
+        _ => None,
+    }) {
         return false;
     }
-
-    parents
-        .iter()
-        .all(|parent| match types.get(parent).map(String::as_str) {
-            // EDGE_CURVE trims by topological endpoint vertices, not by stored curve
-            // parameter values, so changing [u0,u1] to Bezier's implicit [0,1] is safe.
-            Some("EDGE_CURVE") => true,
-
-            // Reparameterizing the basis curve also reparameterizes U on this swept
-            // surface. That is safe only when no consumer refers to surface
-            // parameters (PCURVE, RECTANGULAR_TRIMMED_SURFACE, etc.).
-            Some("SURFACE_OF_LINEAR_EXTRUSION") => {
-                surface_usage_is_topological_only(*parent, types, inbound)
-            }
-
-            _ => false,
+    // Changing the extrusion's U parameter is safe only when every consumer
+    // uses the surface in its actual topological face carrier slot.
+    graph.inbound().get(&curve).is_some_and(|parents| {
+        parents.iter().all(|parent| {
+            index
+                .get(parent)
+                .and_then(|&position| simple_record(&entities[position]))
+                .is_some_and(|record| {
+                    record.name == "EDGE_CURVE"
+                        || graph.references_only_in_slot(
+                            *parent,
+                            entities,
+                            index,
+                            &["ADVANCED_FACE"],
+                            2,
+                        )
+                })
         })
-}
-
-fn surface_usage_is_topological_only(
-    surface: u64,
-    types: &HashMap<u64, String>,
-    inbound: &HashMap<u64, Vec<u64>>,
-) -> bool {
-    let Some(parents) = inbound.get(&surface) else {
-        return false;
-    };
-    !parents.is_empty()
-        && parents
-            .iter()
-            .all(|parent| types.get(parent).map(String::as_str) == Some("ADVANCED_FACE"))
-}
-
-fn entity_types(entities: &[EntityInstance]) -> HashMap<u64, String> {
-    entities
-        .iter()
-        .map(|entity| match entity {
-            EntityInstance::Simple { id, record } => (*id, record.name.clone()),
-            EntityInstance::Complex { id, .. } => (*id, "COMPLEX".to_string()),
-        })
-        .collect()
-}
-
-fn inbound_map(entities: &[EntityInstance]) -> HashMap<u64, Vec<u64>> {
-    let mut out: HashMap<u64, Vec<u64>> = HashMap::new();
-    for entity in entities {
-        let parent = entity_id(entity);
-        visit_entity_refs(entity, &mut |child| {
-            out.entry(child).or_default().push(parent);
-        });
-    }
-    out
+    })
 }
 
 #[cfg(test)]
@@ -279,6 +236,72 @@ mod tests {
             ),
         ];
         assert_eq!(recover_exact_bezier_curves(&mut e).curves_recovered, 1);
+    }
+
+    #[test]
+    fn rejects_invalid_single_span_domains_and_misplaced_references() {
+        for knots in [
+            [1.0, 0.0],
+            [0.0, -0.0],
+            [0.0, f64::INFINITY],
+            [-f64::MAX, f64::MAX],
+        ] {
+            let mut entities = vec![
+                spline(1, vec![4, 4], knots.to_vec()),
+                simple(
+                    2,
+                    "EDGE_CURVE",
+                    vec![
+                        Parameter::String(String::new()),
+                        r(20),
+                        r(21),
+                        r(1),
+                        Parameter::Enumeration("T".to_string()),
+                    ],
+                ),
+            ];
+            assert_eq!(
+                recover_exact_bezier_curves(&mut entities).curves_recovered,
+                0
+            );
+        }
+        let mut entities = vec![
+            spline(1, vec![4, 4], vec![0.0, 1.0]),
+            simple(
+                2,
+                "EDGE_CURVE",
+                vec![
+                    Parameter::String(String::new()),
+                    r(1),
+                    r(21),
+                    r(1),
+                    Parameter::Enumeration("T".to_string()),
+                ],
+            ),
+        ];
+        assert_eq!(
+            recover_exact_bezier_curves(&mut entities).curves_recovered,
+            0
+        );
+        entities[1] = simple(
+            2,
+            "SURFACE_OF_LINEAR_EXTRUSION",
+            vec![Parameter::String(String::new()), r(1), r(30)],
+        );
+        entities.push(simple(
+            3,
+            "ADVANCED_FACE",
+            vec![
+                Parameter::String(String::new()),
+                Parameter::List(vec![r(2)]),
+                r(40),
+                Parameter::Enumeration("T".to_string()),
+            ],
+        ));
+        assert_eq!(
+            recover_exact_bezier_curves(&mut entities).curves_recovered,
+            0
+        );
     }
 
     #[test]

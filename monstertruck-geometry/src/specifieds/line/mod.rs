@@ -2,7 +2,7 @@ use super::{
     Bound, BoundedCurve, BsplineCurve, CurveParameter, Cut, EuclideanSpace, InnerSpace, Invertible,
     KnotVector, Line, Matrix2, One, ParameterDivision1D, ParameterRange, ParametricCurve, Point2,
     SearchNearestParameter, SearchParameter, SearchParameterHint1D, SquareMatrix, ToSameGeometry,
-    Tolerance, Transform, Transformed, Zero,
+    Transform, Transformed, Zero,
 };
 use monstertruck_core::cgmath64::control_point::ControlPoint;
 
@@ -154,44 +154,59 @@ impl<P: Copy> Invertible for Line<P> {
     fn inverse(&self) -> Self { Self(self.1, self.0) }
 }
 
-impl<P> SearchNearestParameter<CurveParameter> for Line<P>
-where
-    P: ControlPoint<f64>,
-    P::Diff: InnerSpace<Scalar = f64>,
-{
-    type Point = P;
-    #[inline]
-    fn search_nearest_parameter<H: Into<SearchParameterHint1D>>(
-        &self,
-        pt: P,
-        _: H,
-        _: usize,
-    ) -> Option<f64> {
-        let b = self.1 - self.0;
-        Some((pt - self.0).dot(b) / b.dot(b))
+impl<P> Line<P> {
+    /// Project onto the infinite line, rejecting degenerate or nonfinite data.
+    fn projected_parameter<S>(&self, point: P) -> Option<S>
+    where
+        S: num_traits::Float,
+        P: ControlPoint<S>,
+        P::Diff: InnerSpace<Scalar = S>, {
+        let direction = self.1 - self.0;
+        let length_squared = direction.dot(direction);
+        if !length_squared.is_finite() || length_squared <= S::zero() {
+            return None;
+        }
+        let parameter = (point - self.0).dot(direction) / length_squared;
+        parameter.is_finite().then_some(parameter)
     }
 }
 
-impl<P> SearchParameter<CurveParameter> for Line<P>
+impl<P, S> SearchNearestParameter<CurveParameter<S>> for Line<P>
 where
-    P: ControlPoint<f64> + Tolerance,
-    P::Diff: InnerSpace<Scalar = f64>,
+    S: NumericScalar + num_traits::Float,
+    P: ControlPoint<S>,
+    P::Diff: InnerSpace<Scalar = S>,
 {
     type Point = P;
     #[inline]
-    fn search_parameter<H: Into<SearchParameterHint1D>>(
+    fn search_nearest_parameter<H: Into<SearchParameterHint1D<S>>>(
         &self,
-        pt: P,
+        point: P,
         _: H,
         _: usize,
-    ) -> Option<f64> {
-        let b = self.1 - self.0;
-        let t = (pt - self.0).dot(b) / b.dot(b);
-        if self.evaluate(t).near(&pt) {
-            Some(t)
-        } else {
-            None
-        }
+    ) -> Option<S> {
+        self.projected_parameter(point)
+    }
+}
+
+impl<P, S> SearchParameter<CurveParameter<S>> for Line<P>
+where
+    S: ToleranceScalar + num_traits::Float,
+    P: ControlPoint<S> + ToleranceV2<Epsilon = S>,
+    P::Diff: InnerSpace<Scalar = S>,
+{
+    type Point = P;
+    #[inline]
+    fn search_parameter<H: Into<SearchParameterHint1D<S>>>(
+        &self,
+        point: P,
+        _: H,
+        _: usize,
+    ) -> Option<S> {
+        let parameter = self.projected_parameter(point)?;
+        (self.0 + (self.1 - self.0) * parameter)
+            .near_v2(&point)
+            .then_some(parameter)
     }
 }
 
@@ -219,7 +234,7 @@ impl<P: Copy> ToSameGeometry<BsplineCurve<P>> for Line<P> {
 
 // -- v2 scalar-generic impls ------------------------------------------------
 
-use monstertruck_core::scalar::{HasScalar, ToleranceScalar, ToleranceV2};
+use monstertruck_core::scalar::{HasScalar, NumericScalar, ToleranceScalar, ToleranceV2};
 use monstertruck_traits::v2;
 
 impl<P> v2::ParametricCurve for Line<P>
@@ -269,50 +284,6 @@ where P: HasScalar + ControlPoint<<P as HasScalar>::Scalar>
         let res = Self(r, self.1);
         self.1 = r;
         res
-    }
-}
-
-impl<P> v2::SearchNearestParameter<v2::CurveParameter<<P as HasScalar>::Scalar>> for Line<P>
-where
-    P: HasScalar + ControlPoint<<P as HasScalar>::Scalar>,
-    P::Diff: InnerSpace<Scalar = <P as HasScalar>::Scalar>,
-{
-    type Point = P;
-
-    #[inline]
-    fn search_nearest_parameter<H: Into<v2::SearchParameterHint1D<<P as HasScalar>::Scalar>>>(
-        &self,
-        pt: P,
-        _: H,
-        _: usize,
-    ) -> Option<<P as HasScalar>::Scalar> {
-        let b = self.1 - self.0;
-        Some((pt - self.0).dot(b) / b.dot(b))
-    }
-}
-
-impl<P> v2::SearchParameter<v2::CurveParameter<<P as HasScalar>::Scalar>> for Line<P>
-where
-    P: HasScalar
-        + ControlPoint<<P as HasScalar>::Scalar>
-        + ToleranceV2<Epsilon = <P as HasScalar>::Scalar>,
-    P::Diff: InnerSpace<Scalar = <P as HasScalar>::Scalar>,
-    <P as HasScalar>::Scalar: ToleranceScalar,
-{
-    type Point = P;
-
-    #[inline]
-    fn search_parameter<H: Into<v2::SearchParameterHint1D<<P as HasScalar>::Scalar>>>(
-        &self,
-        pt: P,
-        _: H,
-        _: usize,
-    ) -> Option<<P as HasScalar>::Scalar> {
-        let b = self.1 - self.0;
-        let t = (pt - self.0).dot(b) / b.dot(b);
-        v2::ParametricCurve::evaluate(self, t)
-            .near_v2(&pt)
-            .then_some(t)
     }
 }
 

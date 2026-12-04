@@ -22,10 +22,11 @@
 #![cfg_attr(not(debug_assertions), deny(warnings))]
 #![deny(clippy::all, rust_2018_idioms)]
 
-use monstertruck_core::bounding_box::Bounded;
+use monstertruck_core::{bounding_box::Bounded, scalar::lift_periodic_parameter};
+use monstertruck_traits::SearchParameterHint2D;
 use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
-use std::{fmt::Debug, ops::Bound};
+use std::{f64::consts::TAU, fmt::Debug, ops::Bound};
 
 const INCLUDE_CURVE_TRIALS: usize = 100;
 const PRESEARCH_DIVISION: usize = 50;
@@ -89,6 +90,24 @@ fn closed_form_surface_segment_counts(
     let max_cells =
         usize::try_from(monstertruck_traits::algo::surface::MAX_PARAMETER_DIVISION_CELLS).ok()?;
     (cells <= max_cells).then_some((u_segments, v_segments))
+}
+
+/// Select the angle spelling nearest an actual point hint, leaving the
+/// unhinted value (including signed zero) unchanged.
+/// A range is a search domain, not an anchor for periodic branch selection.
+#[inline]
+fn nearest_periodic_angle(angle: f64, hint: Option<f64>) -> f64 {
+    hint.map_or(angle, |reference| {
+        lift_periodic_parameter(angle, reference, TAU)
+    })
+}
+
+#[inline]
+const fn parameter_hint_point(hint: SearchParameterHint2D) -> Option<(f64, f64)> {
+    match hint {
+        SearchParameterHint2D::Parameter(first, second) => Some((first, second)),
+        SearchParameterHint2D::Range(..) | SearchParameterHint2D::None => None,
+    }
 }
 
 /// re-export `monstertruck_core`

@@ -15,23 +15,23 @@ mod curve3d;
 mod cut;
 mod division;
 mod parameter_boundary;
-mod search_parameter;
 mod surface;
 mod surface3d;
 
 /// Scalar-generic algorithm helpers.
 pub mod algo;
 
+pub use crate::{
+    CurveParameter, ParameterRange, SearchNearestParameter, SearchParameter,
+    SearchParameterDimension, SearchParameterHint1D, SearchParameterHint2D, SurfaceParameter,
+    SurfaceParameterRange,
+};
 pub use bounded_curve::BoundedCurve;
 pub use bounded_surface::BoundedSurface;
 pub use curve::ParametricCurve;
 pub use curve3d::ParametricCurve3D;
 pub use cut::Cut;
-pub use division::{ParameterDivision1D, ParameterDivision2D, SurfaceParameterRange};
+pub use division::{ParameterDivision1D, ParameterDivision2D};
 pub use parameter_boundary::ParameterBoundary2D;
-pub use search_parameter::{
-    CurveParameter, ParameterRange, SearchNearestParameter, SearchParameter,
-    SearchParameterDimension, SearchParameterHint1D, SearchParameterHint2D, SurfaceParameter,
-};
 pub use surface::ParametricSurface;
 pub use surface3d::ParametricSurface3D;
