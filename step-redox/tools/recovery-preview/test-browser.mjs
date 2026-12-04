@@ -48,6 +48,29 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
         const metric = $("stats").children[panel].querySelector('[data-metric="Sampled max"] strong');
         check(metric.textContent.includes("mm") && parseFloat(metric.textContent) < 1e-8, "Unexpected box deviation: "+metric.textContent);
     }
+    // Exercise the real GPU readback through the pointer event handler.
+    $("viewTabs").querySelector('[data-view="0"]').click();
+    $("fit").click();
+    $("clear").click();
+    await new Promise(resolve=>w.requestAnimationFrame(()=>w.requestAnimationFrame(resolve)));
+    const pickCanvas=$("canvas"),capture=pickCanvas.setPointerCapture;
+    function clickViewport(x,y){
+      pickCanvas.setPointerCapture=()=>{};
+      try{
+        const rect=pickCanvas.getBoundingClientRect();
+        const options={pointerId:1,button:0,clientX:rect.left+x*rect.width,clientY:rect.top+y*rect.height,bubbles:true};
+        for(const type of ["pointerdown","pointerup"])pickCanvas.dispatchEvent(new w.PointerEvent(type,options));
+      }finally{pickCanvas.setPointerCapture=capture;}
+    }
+    clickViewport(.5,.5);
+    await until(()=>$("selectionCount").textContent!=="No selection","GPU pixel selection");
+    check(parseInt($("selectionCount").textContent,10)===3,"Pixel selection did not cross-select all three panels");
+    const picked=$("selectionCount").textContent;
+    clickViewport(-.01,.5);
+    await sleep(100);
+    check($("selectionCount").textContent===picked,"Outside-frame query cleared selection");
+    $("viewTabs").querySelector('[data-view="-1"]').click();
+    $("clear").click();
     const nativeGroups=$("constructive").querySelectorAll("[data-group-id]");
     check(nativeGroups.length===6,"Box should have six certified native carrier groups");
     nativeGroups[0].click();

@@ -47,14 +47,20 @@ export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOv
     for(const button of viewTabs.children)button.classList.toggle("active",Number(button.dataset.view)===active);
     invalidate();
   }
-  function panelPosition(event){
-    const r=canvas.getBoundingClientRect(),x=(event.clientX-r.left)*canvas.width/r.width,y=(event.clientY-r.top)*canvas.height/r.height;
-    const count=active>=0?1:3;
+  function framebufferPosition(event){
+    const rect=canvas.getBoundingClientRect();
+    if(rect.width<=0||rect.height<=0||!canvas.width||!canvas.height)return null;
+    return {x:(event.clientX-rect.left)*canvas.width/rect.width,y:(event.clientY-rect.top)*canvas.height/rect.height,rect};
+  }
+  function panelDimensions(event){
+    const position=framebufferPosition(event);
+    if(!position)return null;
+    const {x,rect}=position,count=active>=0?1:panels.length;
     let column=0;
     while(column+1<count&&x>=Math.floor(canvas.width*(column+1)/count))column++;
-    const left=Math.floor(canvas.width*column/count);
-    const width=Math.max(1,Math.floor(canvas.width*(column+1)/count)-left);
-    return {panel:active>=0?active:column,aspect:width/canvas.height,px:2*(x-left)/width-1,py:1-2*y/canvas.height,width:width*r.width/canvas.width,height:r.height};
+    const width=Math.floor(canvas.width*(column+1)/count)-Math.floor(canvas.width*column/count);
+    if(!width)return null;
+    return {width:width*rect.width/canvas.width,height:rect.height};
   }
   canvas.addEventListener("pointerdown",e=>{
     if(e.button!==0&&e.button!==2)return;
@@ -64,16 +70,21 @@ export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOv
   canvas.addEventListener("pointermove",e=>{
     if(!drag||drag.id!==e.pointerId)return;
     const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.x=e.clientX;drag.y=e.clientY;
-    if(drag.pan){const p=panelPosition(e);camera.x+=2*dx/p.width;camera.y-=2*dy/p.height;}
+    if(drag.pan){const p=panelDimensions(e);if(!p)return;camera.x+=2*dx/p.width;camera.y-=2*dy/p.height;}
     else{camera.yaw+=dx*.008;camera.pitch=Math.max(-1.55,Math.min(1.55,camera.pitch+dy*.008));}
     invalidate();
   });
-  canvas.addEventListener("pointerup",e=>{
+  canvas.addEventListener("pointerup",async e=>{
     if(!drag||drag.id!==e.pointerId)return;
     const click=!drag.pan&&Math.hypot(e.clientX-drag.startX,e.clientY-drag.startY)<4;
     drag=null;canvas.classList.remove("dragging");
     if(click&&renderer){
-      try{const p=panelPosition(e);onPick(p.panel,renderer.pick(p.panel,p.aspect,p.px,p.py,cameraState()));}
+      try{
+        const p=framebufferPosition(e);
+        if(!p)return;
+        const hit=await renderer.pick(p.x,p.y);
+        if(hit!==undefined)onPick(...hit);
+      }
       catch(error){onError(error);}
     }
   });
@@ -86,7 +97,7 @@ export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOv
   fit.onclick=()=>{camera=fitted();invalidate();};
   setView(active);
   const ready=(async()=>{
-    try{await initViewport();renderer=await create_viewport(canvas,3);onReady(renderer);invalidate();}
+    try{await initViewport();renderer=await create_viewport(canvas,panels.length);onReady(renderer);invalidate();}
     catch(error){onError(error);onReady(null);}
   })();
   return {ready,invalidate,setView,get renderer(){return renderer;}};
