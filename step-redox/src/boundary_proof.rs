@@ -1886,6 +1886,9 @@ fn quantize(value: f64, quantum: f64) -> Option<i64> {
 mod physical_units_tests;
 
 #[cfg(test)]
+mod elevated_circle_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

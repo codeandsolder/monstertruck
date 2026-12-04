@@ -130,6 +130,68 @@ pub struct SplineExtrusionSupport {
     pub max_residual_mm: f64,
 }
 
+impl SplineExtrusionSupport {
+    pub(crate) fn from_affine_net(
+        net: &monstertruck_geometry::prelude::BsplineSurface<
+            monstertruck_geometry::prelude::Vector4,
+        >,
+        tolerance_mm: f64,
+    ) -> Option<Self> {
+        use monstertruck_geometry::prelude::{
+            SurfaceParameterAxis, certify_homogeneous_affine_sweep,
+        };
+        let (carrier, max_residual_mm) = certify_homogeneous_affine_sweep(net, tolerance_mm)?;
+        let swapped = carrier.extrusion_axis == SurfaceParameterAxis::U;
+        let vector = carrier.vector;
+        let translation = if swapped {
+            [vector.x, vector.y, vector.z]
+        } else {
+            [0.0; 3]
+        };
+        let (control_points_mm, profile_weights): (Vec<_>, Vec<_>) = carrier
+            .curve
+            .control_points()
+            .iter()
+            .map(|p| {
+                let point = [
+                    p.x / p.w + translation[0],
+                    p.y / p.w + translation[1],
+                    p.z / p.w + translation[2],
+                ];
+                point.iter().all(|v| v.is_finite()).then_some((point, p.w))
+            })
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .unzip();
+        let normalized_weights = normalize_weights(profile_weights)?;
+        let weights = normalized_weights
+            .iter()
+            .any(|w| w.to_bits() != 1.0_f64.to_bits())
+            .then_some(normalized_weights);
+        let vector = if swapped { -vector } else { vector };
+        let (start, end) = carrier.curve_range;
+        let span = end - start;
+        if !span.is_finite() || span <= 0.0 {
+            return None;
+        }
+        Some(Self {
+            profile: BSplineSupport {
+                degree: carrier.curve.degree(),
+                control_points_mm,
+                knots: carrier
+                    .curve
+                    .knot_vector()
+                    .iter()
+                    .map(|k| (k - start) / span)
+                    .collect(),
+                weights,
+            },
+            extrusion_mm: [vector.x, vector.y, vector.z],
+            max_residual_mm,
+        })
+    }
+}
+
 /// Analytic view of an affine spline extrusion. Keep the authored spline
 /// intact for callers that need its exact chart.
 #[derive(Debug, Clone, Copy)]
@@ -604,23 +666,14 @@ pub fn surface_support(
         }
     }
 
-    if let Some(evidence) = surface_recovery::analyze_v_extrusion_surface(
+    if let Some(evidence) = surface_recovery::analyze_affine_extrusion_surface(
         surface_id,
         entities,
         index,
         tolerance_mm,
         space,
     ) {
-        return SurfaceSupport::SplineExtrusion(SplineExtrusionSupport {
-            profile: BSplineSupport {
-                degree: evidence.degree,
-                control_points_mm: evidence.control_points_mm,
-                knots: evidence.knots,
-                weights: evidence.weights.and_then(normalize_weights),
-            },
-            extrusion_mm: evidence.extrusion_mm,
-            max_residual_mm: evidence.max_residual_mm,
-        });
+        return SurfaceSupport::SplineExtrusion(evidence);
     }
     if let Some(evidence) =
         surface_recovery::analyze_planar_surface(surface_id, entities, index, tolerance_mm, space)
@@ -1429,12 +1482,14 @@ END-ISO-10303-21;
 
     #[test]
     fn planar_non_extrusion_bspline_falls_back_to_plane() -> anyhow::Result<()> {
+        // A degree-two row with a displaced middle pole is not an affine
+        // sweep; unequal row offsets also rule out a swapped-axis extrusion.
         let text = wrapped(
             "#1=CARTESIAN_POINT('',(0.,0.,3.));
-             #2=CARTESIAN_POINT('',(0.,1.,3.));
+             #2=CARTESIAN_POINT('',(0.,0.8,3.));
              #3=CARTESIAN_POINT('',(0.,2.,3.));
              #4=CARTESIAN_POINT('',(2.,0.,3.));
-             #5=CARTESIAN_POINT('',(2.,1.,3.));
+             #5=CARTESIAN_POINT('',(2.,1.3,3.));
              #6=CARTESIAN_POINT('',(2.,2.,3.));
              #10=B_SPLINE_SURFACE_WITH_KNOTS('',1,2,((#1,#2,#3),(#4,#5,#6)),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(3,3),(0.,1.),(0.,1.),.UNSPECIFIED.);",
         );
