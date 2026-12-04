@@ -3,6 +3,7 @@ use proptest::prelude::*;
 
 #[test]
 fn nurbs_sphere() {
+    const N: u32 = 10;
     let knot_vec = KnotVector::bezier_knot(2);
     let control_points = vec![
         vec![
@@ -26,17 +27,15 @@ fn nurbs_sphere() {
         control_points,
     ));
 
-    const N: usize = 10;
-    for i in 0..=10 {
-        for j in 0..=10 {
-            let u = f64::from(i) / N as f64;
-            let v = f64::from(j) / N as f64;
+    for i in 0..=N {
+        for j in 0..=N {
+            let u = f64::from(i) / f64::from(N);
+            let v = f64::from(j) / f64::from(N);
             let p = surface.evaluate(u, v).to_vec();
             assert_near!(p.magnitude(), 1.0);
-            let uder = surface.derivative_u(u, v);
-            assert!(p.dot(uder).so_small());
-            let vder = surface.derivative_v(u, v);
-            assert!(p.dot(vder).so_small());
+            for derivative in [surface.derivative_u(u, v), surface.derivative_v(u, v)] {
+                assert!(p.dot(derivative).so_small());
+            }
         }
     }
 }
@@ -52,6 +51,7 @@ proptest! {
         weights in prop::array::uniform16(prop::array::uniform16(0.5f64..=10.0)),
         u_derivate in prop::bool::ANY,
     ) {
+        const EPS: f64 = 1.0e-4;
         prop_assume!(udegree > m + 1);
         prop_assume!(vdegree > n + 1);
         let knot_vector_u = KnotVector::uniform_knot(udegree, udiv);
@@ -69,7 +69,6 @@ proptest! {
             .collect::<Vec<Vec<_>>>();
         let bsp = NurbsSurface::new(BsplineSurface::new_unchecked((knot_vector_u, knot_vector_v), control_points));
 
-        const EPS: f64 = 1.0e-4;
         let (der0, der1) = if u_derivate {
             let der0 = bsp.derivative_mn(m + 1, n, u, v);
             let der1 = (bsp.derivative_mn(m, n, u + EPS, v) - bsp.derivative_mn(m, n, u - EPS, v)) / (2.0 * EPS);
@@ -284,32 +283,26 @@ fn vcut_at_domain_end_regression() {
 fn ucut_knot_boundary_sweep_regression() {
     let surface = endpoint_test_surface();
     let (knots, _) = surface.knot_vector_u().to_single_multi();
-    knots
-        .into_iter()
-        .filter(|knot| *knot > 0.0 && *knot < 1.0)
-        .for_each(|knot| {
-            [-1.0e-9, 0.0, 1.0e-9].into_iter().for_each(|delta| {
-                let cut = knot + delta;
-                if (0.0..=1.0).contains(&cut) {
-                    assert_u_seam_matches(&surface, cut, false);
-                }
-            });
-        });
+    for knot in knots.into_iter().filter(|knot| *knot > 0.0 && *knot < 1.0) {
+        for delta in [-1.0e-9, 0.0, 1.0e-9] {
+            let cut = knot + delta;
+            if (0.0..=1.0).contains(&cut) {
+                assert_u_seam_matches(&surface, cut, false);
+            }
+        }
+    }
 }
 
 #[test]
 fn vcut_knot_boundary_sweep_regression() {
     let surface = endpoint_test_surface();
     let (knots, _) = surface.knot_vector_v().to_single_multi();
-    knots
-        .into_iter()
-        .filter(|knot| *knot > 0.0 && *knot < 1.0)
-        .for_each(|knot| {
-            [-1.0e-9, 0.0, 1.0e-9].into_iter().for_each(|delta| {
-                let cut = knot + delta;
-                if (0.0..=1.0).contains(&cut) {
-                    assert_v_seam_matches(&surface, cut, false);
-                }
-            });
-        });
+    for knot in knots.into_iter().filter(|knot| *knot > 0.0 && *knot < 1.0) {
+        for delta in [-1.0e-9, 0.0, 1.0e-9] {
+            let cut = knot + delta;
+            if (0.0..=1.0).contains(&cut) {
+                assert_v_seam_matches(&surface, cut, false);
+            }
+        }
+    }
 }

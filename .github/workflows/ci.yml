@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   native:
-    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@e1bd1451f64d5e6d4c0ee555b3e8ffd67391eb85 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@a8aced33d59dcddd17d36215c53c8aca5e09c131 # main
     with:
       checkout-submodules: "true"
       rustflags: "-D warnings"
@@ -35,7 +35,7 @@ jobs:
       test-suites: |
         [{"name":"cpu","cargo":["--locked","-p","monstertruck-core","-p","monstertruck-traits","-p","monstertruck-geometry","-p","monstertruck-topology","-p","monstertruck-mesh","-p","monstertruck-mesh-lod","-p","monstertruck-planar","-p","monstertruck-meshing","-p","monstertruck-modeling","-p","monstertruck-solid","-p","monstertruck-healing","-p","monstertruck-fillet","-p","monstertruck-io","--features","derive","--features","polynomial","--features","monstertruck-modeling/font"],"doctests":["--locked","-p","monstertruck-core","-p","monstertruck-traits","-p","monstertruck-geometry","-p","monstertruck-topology","-p","monstertruck-mesh","-p","monstertruck-mesh-lod","-p","monstertruck-planar","-p","monstertruck-meshing","-p","monstertruck-modeling","-p","monstertruck-solid","-p","monstertruck-healing","-p","monstertruck-fillet","-p","monstertruck-io","--features","derive","--features","polynomial","--features","monstertruck-modeling/font"]}]
   wasm:
-    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@e1bd1451f64d5e6d4c0ee555b3e8ffd67391eb85 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@a8aced33d59dcddd17d36215c53c8aca5e09c131 # main
     with:
       checkout-submodules: "true"
       rust-targets: wasm32-unknown-unknown
@@ -45,7 +45,7 @@ jobs:
         cargo build --locked --manifest-path step-redox/web/step-redox-wasm/Cargo.toml --target=wasm32-unknown-unknown
   kcl-conformance:
     if: github.event_name == 'workflow_dispatch'
-    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@e1bd1451f64d5e6d4c0ee555b3e8ffd67391eb85 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@a8aced33d59dcddd17d36215c53c8aca5e09c131 # main
     with:
       checkout-submodules: "true"
       rustflags: "-D warnings"
@@ -55,7 +55,7 @@ jobs:
         cd target/kcl-conformance
         cargo run --locked --manifest-path ../../step-redox/experiments/kcl-monstertruck-spike/Cargo.toml --features kcl-conformance
   release-libs:
-    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@e1bd1451f64d5e6d4c0ee555b3e8ffd67391eb85 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@a8aced33d59dcddd17d36215c53c8aca5e09c131 # main
     with:
       validation-tier: release
       checkout-submodules: "true"
@@ -65,7 +65,7 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@e1bd1451f64d5e6d4c0ee555b3e8ffd67391eb85 # main
+      - uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@a8aced33d59dcddd17d36215c53c8aca5e09c131 # main
         id: compiler
       - uses: dtolnay/rust-toolchain@6a52aad76a94a5fbc50d567bb5be24419801c1fb # nightly
         with:
@@ -76,14 +76,14 @@ jobs:
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
       - run: just readme-check
   source-quality:
-    uses: codeandsolder/ci-workflows/.github/workflows/source-quality.yml@e1bd1451f64d5e6d4c0ee555b3e8ffd67391eb85 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/source-quality.yml@a8aced33d59dcddd17d36215c53c8aca5e09c131 # main
   workflow-policy:
-    uses: codeandsolder/ci-workflows/.github/workflows/workflow-concurrency.yml@e1bd1451f64d5e6d4c0ee555b3e8ffd67391eb85 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/workflow-concurrency.yml@a8aced33d59dcddd17d36215c53c8aca5e09c131 # main
   merge-gate:
     name: CI merge gate
     if: ${{ always() }}
     needs: [native, wasm, release-libs, readme, source-quality, workflow-policy]
-    uses: codeandsolder/ci-workflows/.github/workflows/merge-gate.yml@e1bd1451f64d5e6d4c0ee555b3e8ffd67391eb85 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/merge-gate.yml@a8aced33d59dcddd17d36215c53c8aca5e09c131 # main
     with:
       needs-json: ${{ toJSON(needs) }}
       expected-results: |
