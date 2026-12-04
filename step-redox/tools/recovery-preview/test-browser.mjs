@@ -1,5 +1,8 @@
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
+import "./test-budget.mjs";
+import "./test-live-cut.mjs";
+import "./test-catalogue.mjs";
 
 const [yarugc, directory, chromium = "chromium"] = process.argv.slice(2);
 if (!yarugc || !directory) throw Error("Usage: node test-browser.mjs YARUGC SITE [CHROMIUM]");
@@ -216,10 +219,63 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     L("instances").querySelector('[data-instance="1"]').click();
     check(L("selectionCount").textContent==="Instance #1","LOD selection failed");
     check(L("currentTiers").querySelectorAll(".tier-row").length>1,"No exact planar tier");
+    // Actual camera projection drives both current and historical cuts.
+    const liveCount=panel=>Number(L("stats").children[panel].querySelector(".metric strong").textContent.replaceAll(",",""));
+    const liveExtent=()=>Number(L("extentLabel").textContent.replaceAll(",","").replace(" px",""));
+    const wheel=delta=>L("canvas").dispatchEvent(new lw.WheelEvent("wheel",{bubbles:true,cancelable:true,deltaY:delta}));
+    const readyLive=()=>!L("run").disabled&&!L("budgetSlider").disabled;
+    check(L("mode").value==="live"&&L("extent").hidden,"Live camera must be the default");
+    const fittedExtent=liveExtent(),bakeIdentity=L("filemeta").textContent,originalSource=liveCount(0);
+    check(fittedExtent>0,"Live extent not initialized");
+    // Select a real positive transition at the fitted view.
+    const slider=L("budgetSlider");
+    slider.value=String(Math.max(1,Math.floor(Number(slider.max)/2)));
+    slider.dispatchEvent(new lw.Event("input"));slider.dispatchEvent(new lw.Event("change"));
+    await lodUntil(readyLive,"Apply actual projected error budget");
+    const configuredBudget=Number(L("budget").value);
+    check(configuredBudget>0,"No positive error threshold for live test");
+    wheel(10000);
+    await lodUntil(()=>readyLive()&&liveExtent()<fittedExtent*.2,"Live zoom out");
+    const coarse=[liveCount(1),liveCount(2)];
+    // Rapid input while a previous cut may be in flight must converge.
+    wheel(-6000);await sleep(16);wheel(500);wheel(-10000);
+    await lodUntil(()=>readyLive()&&liveExtent()>fittedExtent*10,"Live zoom in and coalesced latest projection");
+    const fine=[liveCount(1),liveCount(2)];
+    check(fine.every((n,i)=>n>=coarse[i])&&fine.some((n,i)=>n>coarse[i]),"Zoom did not change the LOD cuts");
+    check(liveCount(0)===originalSource&&L("filemeta").textContent===bakeIdentity,"Zoom regenerated the source or LOD catalogue");
+    check(Number(L("budget").value)===configuredBudget,"Zoom changed the configured error policy");
+    // A zero-error cut cannot change with scale. Preserve GPU geometry.
+    L("budget").value="0";L("budget").dispatchEvent(new lw.Event("change"));
+    await lodUntil(readyLive,"Zero-error live cut");
+    const zero=[liveCount(1),liveCount(2)],retainedBefore=Number(L("liveStatus").textContent.match(/(\\d+) unchanged projections/)[1]);
+    L("fit").click();
+    await lodUntil(()=>readyLive()&&Math.abs(liveExtent()-fittedExtent)<1,"Live fit");
+    check(liveCount(1)===zero[0]&&liveCount(2)===zero[1],"Zero-error zoom changed the cut");
+    check(Number(L("liveStatus").textContent.match(/(\\d+) unchanged projections/)[1])>retainedBefore,"Unchanged geometry was not retained");
+    L("zoomIn").click();
+    await lodUntil(()=>readyLive()&&liveExtent()>fittedExtent*1.4,"Zoom button updates live projection");
+    L("zoomOut").click();
+    await lodUntil(()=>readyLive()&&Math.abs(liveExtent()-fittedExtent)<1,"Zoom out button");
+    // An uncommitted policy edit cannot cause a rebake during camera movement.
+    L("generation").open=true;
+    const liveEditor=L("policyEditor");
+    const cutoff=[...liveEditor.querySelectorAll("label")].find(l=>l.textContent==="Skip meshes below triangles").querySelector("input");
+    cutoff.value="1000000";cutoff.dispatchEvent(new lw.Event("input"));
+    L("zoomIn").click();
+    await lodUntil(()=>readyLive()&&liveExtent()>fittedExtent*1.4,"Zoom with unapplied policy draft");
+    check(L("filemeta").textContent===bakeIdentity&&L("policyStatus").textContent.includes("Edited"),"Live zoom applied an uncommitted generation policy");
+    [...liveEditor.querySelectorAll("button")].find(b=>b.textContent==="Restore model defaults").click();
+    L("generation").open=false;L("fit").click();
+    await lodUntil(()=>readyLive()&&Math.abs(liveExtent()-fittedExtent)<1,"Restore camera");
+    L("budget").value="1";L("budget").dispatchEvent(new lw.Event("change"));
+    await lodUntil(readyLive,"Restore live budget");
     L("mode").value="tier";L("tier").value="0";L("mode").dispatchEvent(new lw.Event("change"));
     await lodUntil(()=>!L("run").disabled,"LOD source ordinal");
     const triangleCount=panel=>L("stats").children[panel].querySelector(".metric strong").textContent;
     check(triangleCount(0)===triangleCount(1)&&triangleCount(0)===triangleCount(2),"Ordinal zero differs from source");
+    wheel(8000);await sleep(150);
+    check(triangleCount(0)===triangleCount(1)&&triangleCount(0)===triangleCount(2)&&!L("run").disabled,"Manual ordinal changed while zooming");
+    L("fit").click();
     L("tier").value="1";L("tier").dispatchEvent(new lw.Event("change"));
     await lodUntil(()=>!L("run").disabled,"LOD first ordinal");
     check(triangleCount(1)!==triangleCount(0),"First tier did not reduce geometry");
@@ -258,11 +314,60 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     check(triangleCount(1)===beforeConfig[1]&&triangleCount(2)===beforeConfig[2],"Restoring defaults changed original policy");
     check(Number(L("budgetSlider").max)>0,"Error threshold slider was not derived from model");
     L("generation").open=false;
+    // Find a feasible triangle target using the actual baked transition curve.
+    L("mode").value="budget";L("mode").dispatchEvent(new lw.Event("change"));
+    await lodUntil(()=>!L("run").disabled,"Switch to projected budget");
+    const plotRoot=L("budgetCurve");
+    check(plotRoot.querySelectorAll("path.budget-series").length===2,"Missing cost/error curves");
+    L("curveScope").value="selected";L("curveScope").dispatchEvent(new lw.Event("change"));
+    check(Number(L("triangleBudget").max)===512,"Plot does not reflect selected mesh instance");
+    L("triangleBudget").value="512";L("findCurrent").click();
+    await lodUntil(()=>!L("run").disabled,"Solve feasible triangle budget");
+    check(L("triangleBudgetStatus").textContent.includes("First feasible cut"),"Triangle budget inverse missing");
+    check(Number(L("budget").value)===0,"Source-sized target should choose zero error");
+    L("triangleBudget").value="1";L("findExternal").click();
+    check(L("triangleBudgetStatus").textContent.includes("Unreachable"),"Unreachable triangle budget was not reported");
+    L("curveScope").value="all";L("curveScope").dispatchEvent(new lw.Event("change"));
+    check(Number(L("triangleBudget").max)===2048,"Whole-model triangle count not restored");
+    const pr=plotRoot.getBoundingClientRect();
+    plotRoot.dispatchEvent(new lw.PointerEvent("pointerdown",{bubbles:true,button:0,clientX:pr.right-2,clientY:pr.top+20}));
+    await lodUntil(()=>!L("run").disabled,"Click error/cost curve");
+    check(Number(L("budget").value)>0,"Plot click did not select a transition");
+    L("mode").value="tier";L("tier").value="1";L("mode").dispatchEvent(new lw.Event("change"));
+    await lodUntil(()=>!L("run").disabled,"Restore ordinal mode");
+    // Build the real snapped cluster hierarchy and inspect both its finest and coarse cuts.
+    L("generation").open=true;
+    L("lodAlgorithm").value="cluster";L("lodAlgorithm").dispatchEvent(new lw.Event("change"));
+    const clusterInput=label=>[...editorRoot.querySelectorAll("label")].find(l=>l.textContent===label)?.querySelector("input");
+    const clusterCapacity=clusterInput("Max triangles per cluster");
+    check(clusterCapacity,"Cluster build settings missing");
+    clusterCapacity.value="32";clusterCapacity.dispatchEvent(new lw.Event("input"));
+    const clusterMinimum=clusterInput("Cluster minimum triangles");
+    clusterMinimum.value="0";clusterMinimum.dispatchEvent(new lw.Event("input"));
+    L("run").click();await lodUntil(()=>!L("run").disabled,"Bake cluster hierarchy");
+    check(L("currentMode").textContent.includes("Cluster DAG"),"Wrong clustered renderer mode: "+L("activity").textContent);
+    check(L("selection").textContent.includes("Hierarchy depth"),"Missing hierarchy diagnostics");
+    check(L("currentTiers").querySelectorAll(".tier-row").length>=2,"Missing finest cluster cut");
+    check(L("stats").children[1].textContent.includes("Drawn clusters"),"No cluster draw statistics");
+    check(triangleCount(0)===beforeConfig[0]&&triangleCount(2)===beforeConfig[2],"Cluster build changed original or historical cut");
+    L("tier").value="0";L("tier").dispatchEvent(new lw.Event("change"));
+    await lodUntil(()=>!L("run").disabled,"Cluster exact source");
+    check(triangleCount(1)===triangleCount(0),"Explicit cluster source level lost exact geometry");
+    L("tier").value=L("tier").max;L("tier").dispatchEvent(new lw.Event("change"));
+    await lodUntil(()=>!L("run").disabled,"Coarse DAG cut");
+    check(Number(triangleCount(1).replaceAll(",",""))<Number(triangleCount(0).replaceAll(",","")),"Cluster DAG did not reduce geometry");
+    const backToNumeric=L("lodAlgorithm");backToNumeric.value="numeric";backToNumeric.dispatchEvent(new lw.Event("change"));
+    L("run").click();await lodUntil(()=>!L("run").disabled,"Return to numeric tiers");
+    L("tier").value="1";L("tier").dispatchEvent(new lw.Event("change"));
+    await lodUntil(()=>!L("run").disabled,"Restore numeric comparison");
+    check(triangleCount(1)===beforeConfig[1]&&triangleCount(2)===beforeConfig[2],"Switching algorithm failed to restore numeric settings");
+    L("generation").open=false;
     let lodExport;const lodURL=lw.URL.createObjectURL,lodClick=lw.HTMLAnchorElement.prototype.click;
     lw.URL.createObjectURL=blob=>{lodExport=blob;return lodURL.call(lw.URL,blob);};lw.HTMLAnchorElement.prototype.click=function(){};
     L("exportReport").click();lw.URL.createObjectURL=lodURL;lw.HTMLAnchorElement.prototype.click=lodClick;
     const configuredReport=JSON.parse(await lodExport.text());
     check(configuredReport.settings.ordinal===1,"LOD report lost executed tier");
+    check(configuredReport.summary.mesh_catalogue[0].current.length>0&&configuredReport.summary.instances.every(i=>!("current" in i)),"LOD report duplicates or omits shared tiers");
     check(configuredReport.summary.config.default.targets.length===3&&Object.keys(configuredReport.summary.config.overrides).length===0,"LOD report lost applied generation policy");
     for(const [width,height] of [[390,844],[320,568]]){
       lodFrame.style.width=width+"px";lodFrame.style.height=height+"px";await sleep(250);
@@ -341,4 +446,4 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     host.remove();css.remove();
 
 `});
-console.log("Recovery Lab: Chromium/WebGPU worker, box and nested constructive comparison, certified native selection, deviation, assembly placements, export, responsive controls, LOD comparison, model-specific policy edits, cross-tab file drops and 100000-row virtualization passed");
+console.log("Recovery Lab: Chromium/WebGPU worker, box and nested constructive comparison, certified native selection, deviation, assembly placements, export, responsive controls, LOD comparison, model-specific policy edits, error/cost curves, cluster DAG cuts, live camera LOD, cross-tab file drops and 100000-row virtualization passed");
