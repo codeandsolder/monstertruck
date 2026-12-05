@@ -41,11 +41,11 @@
       <div class="view-tabs" id="viewTabs" role="group" aria-label="Viewport layout">
         <button data-view="-1" class="active">Compare</button><button data-view="0">Source</button><button data-view="1">Native</button><button data-view="2">Mesh</button>
       </div>
-      <div class="tools"><button id="assemblyAxes" hidden aria-pressed="false" title="Orient the centered comparison in assembly root axes">Assembly axes</button><button id="wire" aria-pressed="false">Wireframe</button><button id="fit">Fit</button><button id="clear" title="Clear selection">Clear selection</button></div>
+      <div class="tools"><button id="assemblyAxes" hidden aria-pressed="false" title="Orient the centered comparison in assembly root axes">Assembly axes</button><button id="graphicsSettings" aria-pressed="false" disabled>Settings</button><button id="wire" aria-pressed="false">Wireframe</button><button id="fit">Fit</button><button id="clear" title="Clear selection">Clear selection</button></div>
     </div>
     <div class="pane-heads grid-panes" id="paneHeads"></div>
     <div class="viewport" id="viewport">
-      <canvas id="canvas" aria-label="Synchronized 3D geometry comparison"></canvas>
+      <canvas id="canvas" tabindex="0" aria-label="Synchronized 3D geometry comparison"></canvas>
       <div id="paneOverlay" class="grid-panes pane-overlay" aria-hidden="true"><div data-panel="0"></div><div data-panel="1"></div><div data-panel="2"></div></div>
       <div id="welcome" class="welcome"><div class="welcome-icon">◇</div><h1>See what the geometry becomes.</h1><p>Drop a STEP model anywhere to compare its original tessellation with two independent recovery paths.</p><button class="primary" id="welcomeOpen">Open a model</button><button id="welcomeSample">Explore an example</button></div>
       <div id="viewportError" class="viewport-error" hidden></div>
