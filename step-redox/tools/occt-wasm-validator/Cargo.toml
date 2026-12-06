@@ -14,7 +14,7 @@ num-traits = "0.2"
 rand_chacha = { version = "0.10", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
-occt-wasm = { git = "https://github.com/codeandsolder/occt-wasm-truck.git", rev = "516605d8e61a36b907a388b9f256478c674620d4" }
+occt-wasm = { git = "https://github.com/codeandsolder/occt-wasm-truck.git", rev = "a4a949e4f336d183bd446bbdf7609ab3f3264ed4" }
 sha2 = "0.11"
 tempfile = "3"
 wreq = { git = "https://github.com/codeandsolder/wreq-exp.git", rev = "253bc74c96d8820149d5de1ec529962c1192c83c", features = ["stream", "system-proxy"] }
