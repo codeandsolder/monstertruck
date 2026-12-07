@@ -471,46 +471,6 @@ where
     }
 }
 
-impl<D, T, U> v2::SearchParameter<D> for Alternative<T, U>
-where
-    D: v2::SearchParameterDimension,
-    T: v2::SearchParameter<D>,
-    U: v2::SearchParameter<D, Point = T::Point>,
-{
-    type Point = T::Point;
-    fn search_parameter<H: Into<D::Hint>>(
-        &self,
-        point: T::Point,
-        hint: H,
-        trials: usize,
-    ) -> Option<D::Parameter> {
-        match self {
-            Self::FirstType(got) => got.search_parameter(point, hint, trials),
-            Self::SecondType(got) => got.search_parameter(point, hint, trials),
-        }
-    }
-}
-
-impl<D, T, U> v2::SearchNearestParameter<D> for Alternative<T, U>
-where
-    D: v2::SearchParameterDimension,
-    T: v2::SearchNearestParameter<D>,
-    U: v2::SearchNearestParameter<D, Point = T::Point>,
-{
-    type Point = T::Point;
-    fn search_nearest_parameter<H: Into<D::Hint>>(
-        &self,
-        point: T::Point,
-        hint: H,
-        trials: usize,
-    ) -> Option<D::Parameter> {
-        match self {
-            Self::FirstType(got) => got.search_nearest_parameter(point, hint, trials),
-            Self::SecondType(got) => got.search_nearest_parameter(point, hint, trials),
-        }
-    }
-}
-
 #[cfg(test)]
 mod bounds_tests {
     use super::*;

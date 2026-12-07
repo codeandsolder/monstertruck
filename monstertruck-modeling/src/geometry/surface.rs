@@ -370,9 +370,14 @@ fn revolution_surface_nearest_parameter(
     {
         let inv = surface.transform().inverse_transform()?;
         let point = inv.transform_point(point);
+        let entity_hint = if surface.orientation() {
+            hint
+        } else {
+            hint.swapped_axes()
+        };
         let uv = surface
             .entity()
-            .search_nearest_parameter(point, hint, trials)?;
+            .search_nearest_parameter(point, entity_hint, trials)?;
         Some(if surface.orientation() {
             uv
         } else {
@@ -383,25 +388,9 @@ fn revolution_surface_nearest_parameter(
     }
 }
 
-/// Separable presearch for a revolved-curve surface, bit-identical to the generic
-/// [`algo::surface::presearch`] over the same `Processor<RevolutionSurface<..>, Matrix4>`.
-///
-/// `Processor::evaluate(u, v)` expands (per `orientation`) to
-/// `transform(origin + rotation(angle) * (curve(param) - origin))`, where the
-/// NURBS/basis `curve(param)` evaluation depends only on one grid axis and the
-/// sincos-built `rotation(angle)` matrix only on the other. The generic grid scan
-/// re-derives both `division + 1` times per grid line; this hoists each out of the
-/// `O(division^2)` inner loop, computing every distinct `curve(param)` and
-/// `rotation(angle)` exactly once and reusing it across the crossing line -- the
-/// same waste `NurbsSurface::presearch_separable` removes for tensor-product NURBS,
-/// which never covered the revolved-curve surface path.
-///
-/// Everything that decides the result is unchanged: the same grid nodes (`u`, `v`
-/// from the identical expressions), the identical evaluation arithmetic
-/// (`transform.transform_point(origin + rotation * (curve - origin))`), the same
-/// `distance2` metric, and the same strict-`<` first-minimum tie-break. The
-/// returned `(u, v)` -- and therefore every downstream Newton seed -- is
-/// byte-for-byte identical to the generic presearch.
+/// Separable presearch for a revolved-curve surface. Reuse the generator
+/// evaluations and rotation matrices across grid lines while preserving the
+/// generic sampler's exact nodes, traversal order and finite-distance policy.
 fn revolution_processor_presearch_separable(
     rotted: &Processor<RevolutionSurface<Curve>, Matrix4>,
     point: Point3,
@@ -413,78 +402,32 @@ fn revolution_processor_presearch_separable(
     let origin = revolution.origin();
     let axis = revolution.axis();
     let curve = revolution.entity_curve();
-    // Spec 014 W3: the same grid as `algo::surface::presearch`, charged in the
-    // same unit. This path presearches at division 100 where the tensor-product
-    // paths use 50, so nodes -- unlike a count of CALLS -- can tell a revolution
-    // search apart from a NURBS one (10,201 vs 2,601).
-    algo::surface::charge_presearch_nodes(algo::surface::presearch_nodes(division));
-    let ((u0, u1), (v0, v1)) = parameter_ranges;
-    // Identical to the generic presearch's grid-node expression.
-    let node = |bound0: f64, bound1: f64, index: usize| {
-        let t = crate::usize_to_f64(index) / crate::usize_to_f64(division);
-        bound1.mul_add(t, bound0 * (1.0 - t))
+    // The factors swap axes on inversion, but the grid traversal, tie
+    // rule, endpoint arithmetic and work accounting are shared.
+    let curve_factor = |parameter| curve.evaluate(parameter);
+    let rotation_factor = |angle| Matrix3::from_axis_angle(axis, Rad(angle));
+    let distance = |curve_point: &Point3, rotation: &Matrix3| {
+        transform
+            .transform_point(origin + *rotation * (*curve_point - origin))
+            .distance2(point)
     };
-    // Each expensive separable factor is derived once per grid line and reused
-    // across the crossing line (the hoist), then paired with its node value so the
-    // loops iterate by value -- no range-indexing. `Processor::evaluate(u, v)` feeds
-    // (curve arg, rotation arg) = (u, v) when `orientation`, else (v, u), so the two
-    // factors bind to opposite axes per orientation; the returned node and the
-    // outer=`u`/inner=`v` iteration order stay fixed to reproduce the generic
-    // presearch's argmin and strict-`<` first-minimum tie-break exactly.
-    let mut res = (0.0, 0.0);
-    let mut min = f64::INFINITY;
     if rotted.orientation() {
-        // evaluate(u, v) = transform(origin + rotation(v) * (curve(u) - origin)).
-        let curve_by_u: Vec<(f64, Point3)> = (0..=division)
-            .map(|i| {
-                let u = node(u0, u1, i);
-                (u, curve.evaluate(u))
-            })
-            .collect();
-        let rotation_by_v: Vec<(f64, Matrix3)> = (0..=division)
-            .map(|j| {
-                let v = node(v0, v1, j);
-                (v, Matrix3::from_axis_angle(axis, Rad(v)))
-            })
-            .collect();
-        for &(u, curve_point) in &curve_by_u {
-            for &(v, rotation) in &rotation_by_v {
-                let dist = transform
-                    .transform_point(origin + rotation * (curve_point - origin))
-                    .distance2(point);
-                if dist < min {
-                    min = dist;
-                    res = (u, v);
-                }
-            }
-        }
+        algo::separable_surface_presearch(
+            parameter_ranges,
+            division,
+            curve_factor,
+            rotation_factor,
+            distance,
+        )
     } else {
-        // evaluate(u, v) = transform(origin + rotation(u) * (curve(v) - origin)).
-        let rotation_by_u: Vec<(f64, Matrix3)> = (0..=division)
-            .map(|i| {
-                let u = node(u0, u1, i);
-                (u, Matrix3::from_axis_angle(axis, Rad(u)))
-            })
-            .collect();
-        let curve_by_v: Vec<(f64, Point3)> = (0..=division)
-            .map(|j| {
-                let v = node(v0, v1, j);
-                (v, curve.evaluate(v))
-            })
-            .collect();
-        for &(u, rotation) in &rotation_by_u {
-            for &(v, curve_point) in &curve_by_v {
-                let dist = transform
-                    .transform_point(origin + rotation * (curve_point - origin))
-                    .distance2(point);
-                if dist < min {
-                    min = dist;
-                    res = (u, v);
-                }
-            }
-        }
+        algo::separable_surface_presearch(
+            parameter_ranges,
+            division,
+            rotation_factor,
+            curve_factor,
+            |rotation, curve_point| distance(curve_point, rotation),
+        )
     }
-    res
 }
 
 impl SearchNearestParameter<SurfaceParameter> for Surface {
@@ -510,18 +453,10 @@ impl SearchNearestParameter<SurfaceParameter> for Surface {
             Self::Revolution(rotted) => {
                 let hint = hint.into();
                 revolution_surface_nearest_parameter(rotted, point, hint, trials).or_else(|| {
-                    let hint = match hint {
-                        SearchParameterHint2D::Parameter(hint0, hint1) => (hint0, hint1),
-                        SearchParameterHint2D::Range(x, y) => {
-                            revolution_processor_presearch_separable(rotted, point, (x, y), 100)
-                        }
-                        SearchParameterHint2D::None => revolution_processor_presearch_separable(
-                            rotted,
-                            point,
-                            rotted.range_tuple(),
-                            100,
-                        ),
-                    };
+                    let hint = hint.resolve(
+                        || rotted.range_tuple(),
+                        |range| revolution_processor_presearch_separable(rotted, point, range, 100),
+                    );
                     algo::surface::search_nearest_parameter(rotted, point, hint, trials).or_else(
                         || {
                             let candidate = rotted.evaluate(hint.0, hint.1);
@@ -690,6 +625,50 @@ impl ToSameGeometry<Surface> for ExtrusionSurface<Curve, Vector3> {
 mod revolution_presearch_tests {
     use super::*;
     use crate::{EuclideanSpace, Line};
+
+    #[test]
+    fn separable_presearch_preserves_invalid_query_fallback_and_zero_divisions() {
+        let profile = Curve::Line(Line(Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 0.0, 1.0)));
+        let mut surface = Processor::new(RevolutionSurface::by_revolution(
+            profile,
+            Point3::origin(),
+            Vector3::unit_z(),
+        ));
+        let ranges = ((0.2, 0.7), (0.3, 0.8));
+        for _ in 0..2 {
+            for division in [0, 7] {
+                for point in [Point3::new(f64::NAN, 0.0, 0.0), surface.evaluate(0.4, 0.6)] {
+                    let generic = algo::surface::presearch(&surface, point, ranges, division);
+                    let separable =
+                        revolution_processor_presearch_separable(&surface, point, ranges, division);
+                    assert_eq!(
+                        [generic.0.to_bits(), generic.1.to_bits()],
+                        [separable.0.to_bits(), separable.1.to_bits()]
+                    );
+                }
+            }
+            surface.invert();
+        }
+    }
+
+    #[test]
+    fn inverted_revolution_similarity_shortcut_transforms_the_hint() -> anyhow::Result<()> {
+        let profile = Curve::Line(Line(Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 0.0, 1.0)));
+        let mut surface = Processor::new(RevolutionSurface::by_revolution(
+            profile,
+            Point3::origin(),
+            Vector3::unit_z(),
+        ));
+        surface.invert();
+        let angle = 20.0f64.mul_add(std::f64::consts::PI, 0.2);
+        let expected = (angle, 0.35);
+        let point = surface.evaluate(expected.0, expected.1);
+        let actual = revolution_surface_nearest_parameter(&surface, point, expected.into(), 100)
+            .ok_or_else(|| anyhow::anyhow!("hinted inverted nearest parameter"))?;
+        assert!((actual.0 - expected.0).abs() < 1.0e-8);
+        assert!((actual.1 - expected.1).abs() < 1.0e-8);
+        Ok(())
+    }
 
     #[test]
     fn separable_presearch_uses_exact_generic_grid_nodes() {
