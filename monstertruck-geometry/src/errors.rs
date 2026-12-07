@@ -239,6 +239,9 @@ the number of control points: {1}"
     /// The T-mesh is malformed and should no longer be used.
     #[error("The T-mesh is malformed and should no longer be used.")]
     TmeshMalformedMesh,
+    /// The requested parameter has no finite spline value.
+    #[error("The T-mesh has no finite value at the requested parameter.")]
+    TmeshUndefinedParameter,
     /// A knot could not be inserted without violating Rule 3.
     #[error(
         "A knot could not be inserted into the mesh at the desired location without violating Rule 3."

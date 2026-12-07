@@ -3,6 +3,7 @@
 
 use super::{Error, Result, TnurccFaceSpec};
 use monstertruck_core::tolerance::Origin;
+use smallvec::SmallVec;
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
@@ -14,10 +15,9 @@ pub(super) struct Segment {
     pub(super) interval: f64,
 }
 
-fn authored_boundary(spec: TnurccFaceSpec, point_count: usize) -> Result<Vec<Segment>> {
+fn authored_boundary(spec: TnurccFaceSpec, point_count: usize) -> Result<SmallVec<[Segment; 8]>> {
     let corners = spec.each_ref().map(|(origin, _)| *origin);
-    let mut segments = Vec::new();
-    let mut visited = HashSet::new();
+    let mut segments = SmallVec::new();
     let mut dimensions = [0.0; 4];
     for (side, (origin, chain)) in spec.into_iter().enumerate() {
         if chain.is_empty() {
@@ -30,12 +30,7 @@ fn authored_boundary(spec: TnurccFaceSpec, point_count: usize) -> Result<Vec<Seg
         }
         let mut from = origin;
         for (to, interval) in chain {
-            if to >= point_count
-                || from == to
-                || !visited.insert(from)
-                || !interval.is_finite()
-                || interval < 0.0
-            {
+            if to >= point_count || from == to || !interval.is_finite() || interval < 0.0 {
                 return Err(Error::TnurccMalformedFace);
             }
             segments.push(Segment {
@@ -122,6 +117,19 @@ impl Topology {
         builder.finish()
     }
 
+    pub(super) fn from_quads(point_count: usize, faces: &[[usize; 4]]) -> Result<Self> {
+        let mut builder = Builder::new(point_count, faces.len());
+        for face in faces {
+            // Match authored_boundary's reference-edge rotation.
+            let segments: [Segment; 4] = std::array::from_fn(|index| Segment {
+                endpoints: [face[(index + 1) % 4], face[(index + 2) % 4]],
+                interval: 1.0,
+            });
+            builder.add_face(segments)?;
+        }
+        builder.finish()
+    }
+
     pub(super) const fn face_count(&self) -> usize { self.faces.len() }
 
     pub(super) fn face(&self, face: usize) -> &[EdgeUse] {
@@ -188,6 +196,7 @@ pub(super) struct Builder {
     index: HashMap<[usize; 2], usize>,
     faces: Vec<Range<usize>>,
     boundary: Vec<EdgeUse>,
+    visited: HashSet<usize>,
 }
 
 impl Builder {
@@ -198,18 +207,28 @@ impl Builder {
             index: HashMap::new(),
             faces: Vec::with_capacity(face_count),
             boundary: Vec::new(),
+            visited: HashSet::new(),
         }
     }
 
     pub(super) fn add_face(&mut self, segments: impl IntoIterator<Item = Segment>) -> Result<()> {
         let face_index = self.faces.len();
         let start = self.boundary.len();
+        self.visited.clear();
+        let mut first = None;
+        let mut previous_end = None;
         for segment in segments {
+            let [from, to] = segment.endpoints;
+            if previous_end.is_some_and(|end| end != from) || !self.visited.insert(from) {
+                return Err(Error::TnurccMalformedFace);
+            }
+            first.get_or_insert(from);
+            previous_end = Some(to);
             let usage = self.add_edge_use(segment, face_index)?;
             self.boundary.push(usage);
         }
         let end = self.boundary.len();
-        if end - start < 4 {
+        if end - start < 4 || first != previous_end {
             return Err(Error::TnurccMalformedFace);
         }
         let uses = &self.boundary[start..end];

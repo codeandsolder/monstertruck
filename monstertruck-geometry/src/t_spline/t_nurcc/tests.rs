@@ -426,6 +426,246 @@ fn uniform_knot_scale_and_zero_intervals_remain_finite() -> Result<()> {
     Ok(())
 }
 
+/// A regular, doubly periodic quad mesh, with separate authored knot
+/// intervals along the two parameter axes.
+fn periodic_grid(horizontal: &[f64], vertical: &[f64]) -> Result<Tnurcc<Point3>> {
+    let width = horizontal.len();
+    let height = vertical.len();
+    let index = |column: usize, row: usize| (row % height) * width + column % width;
+    let points = (0..height)
+        .flat_map(|row| {
+            (0..width).map(move |column| {
+                let u = std::f64::consts::TAU * crate::usize_to_f64(column)
+                    / crate::usize_to_f64(width);
+                let v =
+                    std::f64::consts::TAU * crate::usize_to_f64(row) / crate::usize_to_f64(height);
+                let radius = 2.0 + v.cos();
+                Point3::new(radius * u.cos(), radius * u.sin(), v.sin())
+            })
+        })
+        .collect();
+    let faces = (0..height)
+        .flat_map(|row| {
+            (0..width).map(move |column| {
+                let corners = [
+                    index(column, row),
+                    index(column + 1, row),
+                    index(column + 1, row + 1),
+                    index(column, row + 1),
+                ];
+                let intervals = [
+                    horizontal[column],
+                    vertical[row],
+                    horizontal[column],
+                    vertical[row],
+                ];
+                std::array::from_fn(|side| {
+                    (
+                        corners[side],
+                        vec![(corners[(side + 1) % 4], intervals[side])],
+                    )
+                })
+            })
+        })
+        .collect();
+    Tnurcc::new(points, faces)
+}
+
+fn periodic_knots(intervals: &[f64]) -> Vec<f64> {
+    let mut knots = vec![0.0];
+    let mut position = 0.0;
+    for _ in 0..5 {
+        for &interval in intervals {
+            position += interval;
+            knots.push(position);
+        }
+    }
+    knots
+}
+
+/// Independent tensor-product Boehm insertion on a periodic control net.
+/// Extend the original knot domain on both sides so the central period has
+/// exactly the same cubic support as the closed regular T-NURCC.
+fn refined_periodic_reference(
+    mesh: &Tnurcc<Point3>,
+    horizontal: &[f64],
+    vertical: &[f64],
+) -> Result<Vec<Point3>> {
+    use crate::prelude::{BsplineSurface, KnotVector};
+    let width = horizontal.len();
+    let height = vertical.len();
+    let horizontal_knots = periodic_knots(horizontal);
+    let vertical_knots = periodic_knots(vertical);
+    let points = (0..horizontal_knots.len() - 4)
+        .map(|column| {
+            (0..vertical_knots.len() - 4)
+                .map(|row| mesh.points[((row + 2) % height) * width + (column + 2) % width])
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut reference = BsplineSurface::new(
+        (
+            KnotVector::from(horizontal_knots.clone()),
+            KnotVector::from(vertical_knots.clone()),
+        ),
+        points,
+    )?;
+    for pair in horizontal_knots[width..=4 * width].windows(2) {
+        reference.add_knot_u(f64::midpoint(pair[0], pair[1]));
+    }
+    for pair in vertical_knots[height..=4 * height].windows(2) {
+        reference.add_knot_v(f64::midpoint(pair[0], pair[1]));
+    }
+    let center_indices = |knots: &[f64], refined: &KnotVector, period: usize| {
+        (0..2 * period)
+            .map(|index| {
+                let original = 2 * period + index / 2;
+                let position = if index % 2 == 0 {
+                    knots[original]
+                } else {
+                    f64::midpoint(knots[original], knots[original + 1])
+                };
+                refined
+                    .as_slice()
+                    .iter()
+                    .position(|knot| knot.to_bits() == position.to_bits())
+                    .and_then(|index| index.checked_sub(2))
+                    .ok_or(Error::TnurccMalformedFace)
+            })
+            .collect::<Result<Vec<_>>>()
+    };
+    let columns = center_indices(&horizontal_knots, reference.knot_vector_u(), width)?;
+    let rows = center_indices(&vertical_knots, reference.knot_vector_v(), height)?;
+    let at = |column: usize, row: usize| *reference.control_point(columns[column], rows[row]);
+    let vertices = (0..mesh.points.len()).map(|index| at(2 * (index % width), 2 * (index / width)));
+    let edges = mesh.topology.edges.iter().map(|edge| {
+        let [first, second] = edge.segment.endpoints;
+        let [first_column, second_column] = [first % width, second % width];
+        let [first_row, second_row] = [first / width, second / width];
+        if first_row == second_row {
+            let column = if (first_column + 1) % width == second_column {
+                first_column
+            } else {
+                second_column
+            };
+            at(2 * column + 1, 2 * first_row)
+        } else {
+            assert_eq!(first_column, second_column);
+            let row = if (first_row + 1) % height == second_row {
+                first_row
+            } else {
+                second_row
+            };
+            at(2 * first_column, 2 * row + 1)
+        }
+    });
+    let faces = (0..mesh.topology.face_count())
+        .map(|index| at(2 * (index % width) + 1, 2 * (index / width) + 1));
+    Ok(vertices.chain(edges).chain(faces).collect())
+}
+
+#[test]
+fn nonuniform_regular_refinement_matches_tensor_product_knot_insertion() -> Result<()> {
+    let horizontal = [1.0, 3.0, 2.0, 4.0];
+    let vertical = [2.0, 3.0, 7.0, 4.0, 5.0];
+    let mut mesh = periodic_grid(&horizontal, &vertical)?;
+    let expected = refined_periodic_reference(&mesh, &horizontal, &vertical)?;
+    mesh.global_subdivide()?;
+    assert_eq!(mesh.points.len(), expected.len());
+    for (index, (&actual, reference)) in mesh.points.iter().zip(expected).enumerate() {
+        assert_near!(actual, reference, "refined coefficient {index}");
+    }
+    Ok(())
+}
+
+#[test]
+fn anisotropic_regular_refinement_preserves_catmull_clark_geometry() -> Result<()> {
+    // At a regular four-valence vertex, the horizontal/vertical product
+    // cancels out of all the normalized Sederberg weights. In particular,
+    // a uniform scaling of either axis must not change the result.
+    let mut mesh = periodic_grid(&[1.0e300; 4], &[1.0e-300; 5])?;
+    for _ in 0..2 {
+        let expected = uniform_reference(&mesh);
+        mesh.global_subdivide()?;
+        assert_eq!(mesh.points.len(), expected.len());
+        for (&actual, reference) in mesh.points.iter().zip(expected) {
+            assert_near!(actual, reference);
+        }
+        verify_topology(&mesh);
+    }
+    Ok(())
+}
+
+#[test]
+fn periodic_chart_cuts_seams_and_preserves_nonuniform_spacing() -> Result<()> {
+    let horizontal = [1.0, 3.0, 2.0, 4.0];
+    let vertical = [2.0, 3.0, 7.0, 4.0, 5.0];
+    let source = periodic_grid(&horizontal, &vertical)?;
+    let chart = source.to_tmesh(0)?;
+    // Every source face is representable in a rectangular periodic net.
+    // The boundary repeats the appropriate seam vertices.
+    assert_eq!(
+        chart.control_points().len(),
+        (horizontal.len() + 1) * (vertical.len() + 1)
+    );
+    for original in &source.points {
+        assert!(
+            chart
+                .control_points()
+                .iter()
+                .any(|point| point.read().point() == original)
+        );
+    }
+    let mut axes = [Vec::new(), Vec::new()];
+    for point in chart.control_points() {
+        let (u, v) = point.read().knot_coordinates();
+        axes[0].push(u);
+        axes[1].push(v);
+    }
+    for axis in &mut axes {
+        axis.sort_by(f64::total_cmp);
+        axis.dedup_by(|first, second| first.to_bits() == second.to_bits());
+    }
+    // The reference edge rotates the seed by one side, so the two authored
+    // axes may be reversed or have a different periodic starting seam.
+    axes.sort_by_key(Vec::len);
+    for (axis, original) in axes
+        .iter()
+        .zip([horizontal.as_slice(), vertical.as_slice()])
+    {
+        assert_eq!(axis.len(), original.len() + 1);
+        let mut actual = axis
+            .windows(2)
+            .map(|pair| pair[1] - pair[0])
+            .collect::<Vec<_>>();
+        let total = original.iter().sum::<f64>();
+        let mut expected = original
+            .iter()
+            .map(|value| value / total)
+            .collect::<Vec<_>>();
+        actual.sort_by(f64::total_cmp);
+        expected.sort_by(f64::total_cmp);
+        for (&value, reference) in actual.iter().zip(expected) {
+            assert_near!(value, reference);
+        }
+    }
+    assert_eq!(
+        chart.try_evaluate(f64::NAN, 0.5),
+        Err(Error::NonFiniteParameter)
+    );
+    assert_eq!(
+        chart.try_evaluate(-10.0, -10.0),
+        Err(Error::TmeshUndefinedParameter)
+    );
+    for row in 0..=8 {
+        for column in 0..=8 {
+            let value = chart.try_evaluate(f64::from(column) / 8.0, f64::from(row) / 8.0)?;
+            assert!(value.x.is_finite() && value.y.is_finite() && value.z.is_finite());
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn refinement_failure_leaves_the_original_index_topology_intact() -> Result<()> {
     let (mut points, faces) = cube_spec();
@@ -493,9 +733,11 @@ fn tmesh_chart_connections_are_reciprocal_and_evaluable() -> Result<()> {
             assert_eq!(interval.to_bits(), reverse_interval.to_bits());
         }
     }
-    for (s, t) in [(0.25, 0.25), (0.5, 0.5), (0.75, 0.75), (0.1, 0.9)] {
-        let point = mesh.try_evaluate(s, t)?;
-        assert!(point.x.is_finite() && point.y.is_finite() && point.z.is_finite());
+    for row in 0..=10 {
+        for column in 0..=10 {
+            let point = mesh.try_evaluate(f64::from(column) / 10.0, f64::from(row) / 10.0)?;
+            assert!(point.x.is_finite() && point.y.is_finite() && point.z.is_finite());
+        }
     }
     Ok(())
 }
