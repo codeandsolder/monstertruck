@@ -17,7 +17,7 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 occt-wasm = { git = "https://github.com/codeandsolder/occt-wasm-truck.git", rev = "a4a949e4f336d183bd446bbdf7609ab3f3264ed4" }
 sha2 = "0.11"
 tempfile = "3"
-wreq = { git = "https://github.com/codeandsolder/wreq-exp.git", rev = "253bc74c96d8820149d5de1ec529962c1192c83c", features = ["stream", "system-proxy"] }
+wreq = { git = "https://github.com/codeandsolder/wreq-exp.git", rev = "041b02ba8134c4ef0d9b453e880025374703e465", features = ["stream", "system-proxy"] }
 tokio = { version = "1", features = ["rt", "time", "net"] }
 futures-util = "0.3"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
