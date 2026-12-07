@@ -1,0 +1,1326 @@
+{
+  "repo": "monstertruck",
+  "host": "asus",
+  "clones": [
+    "/home/jan/projects/monstertruck",
+    "/home/jan/projects/pr-sweep-20261207/monstertruck"
+  ],
+  "worktrees": [
+    {
+      "path": "/home/jan/projects/monstertruck",
+      "sha": "7ad9ae8db75b5a1ce27b167a06cd64a781b53fe4",
+      "branch": "master",
+      "locked": false,
+      "prunable": false,
+      "clone": "/home/jan/projects/monstertruck",
+      "primary": true,
+      "dirty": [],
+      "ignored": [
+        ".github/ci/",
+        ".github/ci/step-redox/",
+        ".github/ci/step-redox/.venv/",
+        ".github/ci/step-redox/.venv/.gitignore",
+        ".github/ci/step-redox/.venv/.lock",
+        ".github/ci/step-redox/.venv/CACHEDIR.TAG",
+        ".github/ci/step-redox/.venv/bin/",
+        ".github/ci/step-redox/.venv/lib/",
+        ".github/ci/step-redox/.venv/lib64",
+        ".github/ci/step-redox/.venv/pyvenv.cfg",
+        ".github/ci/step-redox/.venv/share/",
+        "step-redox/tools/occt-wasm-validator/target/",
+        "target/"
+      ],
+      "active": [],
+      "status": "main",
+      "coverage": "origin/master",
+      "extra": [],
+      "unknown_ignored": [],
+      "skip": false
+    },
+    {
+      "path": "/home/jan/build/monstertruck-native-boundary-audit-20261201",
+      "sha": "2d0074ff793af81e1e6fc3960131cc8324d3d084",
+      "branch": "",
+      "locked": false,
+      "prunable": false,
+      "clone": "/home/jan/projects/monstertruck",
+      "primary": false,
+      "dirty": [],
+      "ignored": [
+        "target/"
+      ],
+      "active": [],
+      "status": "remote",
+      "coverage": "origin/feat/exact-authored-boundary-correspondence-20261201,origin/feat/periodic-arbitrary-axis-20261130",
+      "extra": [],
+      "unknown_ignored": [],
+      "skip": false
+    },
+    {
+      "path": "/home/jan/worktrees/monstertruck-cad-stage-audit-20261123",
+      "sha": "3a592e8badaf3995c84c1ea3fbbecdf30e488945",
+      "branch": "feat/cad-stage-rebuild-audit-20261123",
+      "locked": false,
+      "prunable": false,
+      "clone": "/home/jan/projects/monstertruck",
+      "primary": false,
+      "dirty": [
+        "M  step-redox/src/bin/step-cad-rebuild.rs"
+      ],
+      "ignored": [
+        "Cargo.lock",
+        "target/"
+      ],
+      "active": [],
+      "status": "main",
+      "coverage": "origin/master",
+      "extra": [],
+      "unknown_ignored": [],
+      "skip": false,
+      "checkpoint": "4ac6b22b94dc1c09d5747eb3866f1e5af8ab77c5",
+      "generated_discard": []
+    },
+    {
+      "path": "/home/jan/worktrees/monstertruck-contact-replay-diag-20261122",
+      "sha": "0588c0116882c92b7e64094791393fa21596a63e",
+      "branch": "",
+      "locked": false,
+      "prunable": false,
+      "clone": "/home/jan/projects/monstertruck",
+      "primary": false,
+      "dirty": [
+        "M  step-redox/src/cad_kernel.rs",
+        "M  step-redox/src/complete_ir.rs",
+        "A  step-redox/validation/fixtures/native_relief_curved_1c75cccd.step",
+        "A  step-redox/validation/fixtures/native_relief_curved_224fa2f0.step",
+        "A  step-redox/validation/fixtures/native_relief_curved_7a4544b3.step"
+      ],
+      "ignored": [
+        "Cargo.lock",
+        "target/"
+      ],
+      "active": [],
+      "status": "merged-pr",
+      "coverage": "241",
+      "extra": [],
+      "unknown_ignored": [],
+      "skip": false,
+      "checkpoint": "d3dfe0bfc8ddbf5773ddebf35b62fc2a72ab4c45",
+      "generated_discard": []
+    },
+    {
+      "path": "/home/jan/worktrees/monstertruck-great-circle-charts-20261123",
+      "sha": "d2ba6b8ec6ec700c94c8018ddc872998cb0d74b7",
+      "branch": "feat/all-great-sphere-chart-20261123",
+      "locked": false,
+      "prunable": false,
+      "clone": "/home/jan/projects/monstertruck",
+      "primary": false,
+      "dirty": [
+        "M  step-redox/src/boundary_proof/sphere_chart.rs"
+      ],
+      "ignored": [
+        "Cargo.lock",
+        "target/"
+      ],
+      "active": [],
+      "status": "remote",
+      "coverage": "origin/archive/worktree-reconciliation-20261127-asus",
+      "extra": [],
+      "unknown_ignored": [],
+      "skip": false,
+      "checkpoint": "c4366087422a4d3c1acf5a3755081259df4ab0ce",
+      "generated_discard": []
+    },
+    {
+      "path": "/home/jan/worktrees/monstertruck-incomplete-relief-20261122",
+      "sha": "740c99cd235e78dca2b05ddc08886a06583e1e32",
+      "branch": "fix/incomplete-relief-peeling-20261122",
+      "locked": false,
+      "prunable": false,
+      "clone": "/home/jan/projects/monstertruck",
+      "primary": false,
+      "dirty": [],
+      "ignored": [
+        "Cargo.lock",
+        "target/"
+      ],
+      "active": [],
+      "status": "remote",
+      "coverage": "origin/archive/worktree-reconciliation-20261127-asus,origin/fix/incomplete-relief-peeling-20261122",
+      "extra": [],
+      "unknown_ignored": [],
+      "skip": false
+    },
+    {
+      "path": "/home/jan/worktrees/monstertruck-nalgebra-native-20261128",
+      "sha": "ef2c660267cbdb7c60a2221c45ddb58dd2018cde",
+      "branch": "refactor/nalgebra-native-types-20261128",
+      "locked": false,
+      "prunable": false,
+      "clone": "/home/jan/projects/monstertruck",
+      "primary": false,
+      "dirty": [],
+      "ignored": [
+        "target/"
+      ],
+      "active": [],
+      "status": "remote",
+      "coverage": "origin/refactor/nalgebra-native-types-20261128",
+      "extra": [],
+      "unknown_ignored": [],
+      "skip": false
+    },
+    {
+      "path": "/home/jan/worktrees/monstertruck-oblique-clip-diagnostic-20261122",
+      "sha": "0d51221bdc607031a65bf629bb8d52d53aa872a6",
+      "branch": "",
+      "locked": false,
+      "prunable": false,
+      "clone": "/home/jan/projects/monstertruck",
+      "primary": false,
+      "dirty": [
+        "M  step-redox/src/boundary_proof.rs",
+        "M  step-redox/src/boundary_proof/bounded.rs",
+        "M  step-redox/src/boundary_proof/direction_cells.rs",
+        "M  step-redox/src/brep.rs",
+        "M  step-redox/src/cad_kernel.rs"
+      ],
+      "ignored": [
+        "Cargo.lock",
+        "target/"
+      ],
+      "active": [],
+      "status": "main",
+      "coverage": "origin/master",
+      "extra": [],
+      "unknown_ignored": [],
+      "skip": false,
+      "checkpoint": "e9952446b7e02e9bb050ae2ca13e01c06f1e8b4a",
+      "generated_discard": []
+    },
+    {
+      "path": "/home/jan/worktrees/monstertruck-oblique-shoulder-integration-20261122",
+      "sha": "31b8e18bc6a0d5243e634193fc4dd90ecaf2189d",
+      "branch": "feat/oblique-shoulder-integration-20261122",
+      "locked": false,
+      "prunable": false,
+      "clone": "/home/jan/projects/monstertruck",
+      "primary": false,
+      "dirty": [],
+      "ignored": [
+        "Cargo.lock",
+        "target/"
+      ],
+      "active": [],
+      "status": "remote",
+      "coverage": "origin/archive/worktree-reconciliation-20261127-asus,origin/feat/oblique-shoulder-integration-20261122",
+      "extra": [],
+      "unknown_ignored": [],
+      "skip": false
+    },
+    {
+      "path": "/home/jan/worktrees/monstertruck-recovery-integrated-20261126",
+      "sha": "48093316dc8f258d37303511c6dff1bb7c2c8616",
+      "branch": "",
+      "locked": false,
+      "prunable": false,
+      "clone": "/home/jan/projects/monstertruck",
+      "primary": false,
+      "dirty": [],
+      "ignored": [
+        "Cargo.lock",
+        "target/"
+      ],
+      "active": [],
+      "status": "remote",
+      "coverage": "origin/wip/mesh-recovery-integrated-20261126",
+      "extra": [],
+      "unknown_ignored": [],
+      "skip": false
+    },
+    {
+      "path": "/home/jan/worktrees/monstertruck-roundtrip-step-reals-20261122",
+      "sha": "76787a1842aca024138c6900653567ff02aa0297",
+      "branch": "fix/roundtrip-step-reals-20261122",
+      "locked": false,
+      "prunable": false,
+      "clone": "/home/jan/projects/monstertruck",
+      "primary": false,
+      "dirty": [],
+      "ignored": [
+        "Cargo.lock",
+        "target/"
+      ],
+      "active": [],
+      "status": "merged-pr",
+      "coverage": "266",
+      "extra": [],
+      "unknown_ignored": [],
+      "skip": false
+    },
+    {
+      "path": "/home/jan/worktrees/monstertruck-stable-spatial-derivatives-20261126",
+      "sha": "cf4711e519719df65f0bfdd2e247b82c301db932",
+      "branch": "",
+      "locked": false,
+      "prunable": false,
+      "clone": "/home/jan/projects/monstertruck",
+      "primary": false,
+      "dirty": [],
+      "ignored": [
+        "step-redox/tools/occt-wasm-validator/target/"
+      ],
+      "active": [],
+      "status": "merged-pr",
+      "coverage": "355",
+      "extra": [],
+      "unknown_ignored": [],
+      "skip": false
+    },
+    {
+      "path": "/home/jan/projects/pr-sweep-20261207/monstertruck",
+      "sha": "3f35c0b4a0f103d9b2dfe412fcf11650efd6fe8f",
+      "branch": "maintenance/reconcile-413-head",
+      "locked": false,
+      "prunable": false,
+      "clone": "/home/jan/projects/pr-sweep-20261207/monstertruck",
+      "primary": false,
+      "dirty": [],
+      "ignored": [],
+      "active": [],
+      "status": "merged-pr",
+      "coverage": "413",
+      "extra": [],
+      "unknown_ignored": [],
+      "skip": false
+    }
+  ],
+  "sources": [
+    {
+      "sha": "77d804d682607a24268d83d1a55ec3d8d9c8c9f2",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "experiment/boolean-effective-tolerance-sweep-20261113"
+        }
+      ],
+      "status": "main",
+      "coverage": "origin/master",
+      "subject": "test(ci): independently check Boolean occupied material from STEP operands"
+    },
+    {
+      "sha": "4e2c109955b74fa33db2741b6c8b062a65f934bd",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "experiment/gpu-nurbs-presearch-20261112"
+        }
+      ],
+      "status": "main",
+      "coverage": "origin/master",
+      "subject": "experiment(geometry): benchmark CUDA and indexed CPU NURBS seed search"
+    },
+    {
+      "sha": "d2ba6b8ec6ec700c94c8018ddc872998cb0d74b7",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/all-great-sphere-chart-20261123"
+        },
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/all-great-sphere-chart-20261123"
+        }
+      ],
+      "status": "remote",
+      "coverage": "origin/archive/worktree-reconciliation-20261127-asus",
+      "subject": "Bind proof views to source digests and verify exclusive cap edge ownership"
+    },
+    {
+      "sha": "8c0d87a7be9396acf78b07c7120474a0227da3f4",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/authored-profile-conics-20261126"
+        }
+      ],
+      "status": "remote",
+      "coverage": "origin/archive/worktree-reconciliation-20261127-asus,origin/feat/authored-profile-conics-20261126",
+      "subject": "Preserve smooth rational parameterization for authored minor arcs"
+    },
+    {
+      "sha": "48dc103e2dc87ad12fc8a44f0c7d880905f824c3",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/boolean-witness-enclosures-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "257",
+      "subject": "Preserve Boolean operand enclosures when rejecting impossible source candidates"
+    },
+    {
+      "sha": "3a592e8badaf3995c84c1ea3fbbecdf30e488945",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/cad-stage-rebuild-audit-20261123"
+        },
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/cad-stage-rebuild-audit-20261123"
+        }
+      ],
+      "status": "main",
+      "coverage": "origin/master",
+      "subject": "Certify authored spline-cap loci at unchanged strict boundary tolerance (#305)"
+    },
+    {
+      "sha": "1ead8ef9d0a3518d948b1361aa1bf486f3ef4ee6",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/certified-planar-ruled-intersection-export-20261124"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "325",
+      "subject": "Preserve certified planar spline boundary curves during STEP export"
+    },
+    {
+      "sha": "67289b8cf24b0e021cd02a35ecdd121cb198ea7a",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/certified-sphere-chart-audit-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "281",
+      "subject": "feat: certify source-only spherical chart normalization for import audits"
+    },
+    {
+      "sha": "b0698da7c8bb2a686507a40cc3b41f7ca172652a",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/compose-native-feature-treatment-peels-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "254",
+      "subject": "Share verified boundary-feature regression setup"
+    },
+    {
+      "sha": "a93ecca5a25cc875be027ef2d607b4bc6a2c4389",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/embedded-spline-strip-proof-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "243",
+      "subject": "Prove embedded turning spline strips by separated Bernstein spans"
+    },
+    {
+      "sha": "1128818be2c2931469bcf29f7ec5130247c4309a",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/fillet-terminal-shoulders-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "252",
+      "subject": "Preserve shoulder vertices during inverse straight edge treatments"
+    },
+    {
+      "sha": "ffdabb5949a8b5a9aff8f7e38e7ff6fcbc253564",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/hemisphere-chart-for-spherical-triangles-20261124"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "321",
+      "subject": "Merge remote-tracking branch 'origin/master' into feat/hemisphere-chart-for-spherical-triangles-20261124"
+    },
+    {
+      "sha": "c08f9433f5bc28b61b8a294fc4c1f1dbc4a65b64",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/limiting-analytic-lofts-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "246",
+      "subject": "Use direct edge iterators in loft regression tests"
+    },
+    {
+      "sha": "6cb1749349dfa91f80b279e61ec81c84dbcca8bc",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/mixed-ruled-slabs-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "245",
+      "subject": "Recover mixed planar and cylindrical sectional slabs"
+    },
+    {
+      "sha": "d2f7e90080b6d902928692f6496918cfdefe9028",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/native-feature-interleaving-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "255",
+      "subject": "Alternate native feature and edge-treatment inversion with stable topology mappings"
+    },
+    {
+      "sha": "7fb44d40380a0345d53cc5b9c97e50412625db19",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/oblique-cylinder-boundary-proof-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "249",
+      "subject": "Separate cylindrical coverage documentation summary"
+    },
+    {
+      "sha": "1a901494a4aea6f0d8d3b98d928997a50209b96c",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/oblique-fillet-terminal-planes-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "250",
+      "subject": "Derive bounded fillet edges from their actual terminal planes"
+    },
+    {
+      "sha": "31b8e18bc6a0d5243e634193fc4dd90ecaf2189d",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/oblique-shoulder-integration-20261122"
+        },
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/oblique-shoulder-integration-20261122"
+        }
+      ],
+      "status": "remote",
+      "coverage": "origin/archive/worktree-reconciliation-20261127-asus,origin/feat/oblique-shoulder-integration-20261122",
+      "subject": "Exercise exact oblique shoulder limit through constructive roundtrip"
+    },
+    {
+      "sha": "49853af67121710222d75ec7512a2a81ea59f440",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/parallel-prism-arrangement-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "256",
+      "subject": "Validate geometry policy and cover curved bridge cancellation between rails"
+    },
+    {
+      "sha": "0b43ca2a60cf2c843f19087c7ab0f23a9d1fd4d8",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/parameterization-independent-spline-cap-proof-20261123"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "302",
+      "subject": "Avoid cloning face loops in strict regression tests"
+    },
+    {
+      "sha": "d5dfeaa9b7eb0debd2426c8abd8b27411c710034",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/planar-network-limiting-edge-contraction-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "251",
+      "subject": "Clarify initial vertex of contraction component"
+    },
+    {
+      "sha": "557354b0e9aecd4265c9d469c44d0cc62761a91f",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/polynomial-carrier-exclusion-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "259",
+      "subject": "Use fused operations in the polynomial perturbation bound"
+    },
+    {
+      "sha": "e1041270eed1158d35b59df84804eb4029d9988b",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/sectional-ruled-slabs-20261122"
+        }
+      ],
+      "status": "main",
+      "coverage": "origin/master",
+      "subject": "Merge pull request #238 from codeandsolder/feat/sectional-ruled-slabs-20261122"
+    },
+    {
+      "sha": "d6a1d56247eed0bb6db0ad4c2a6ab28f95f18de5",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/segmentation-independent-extrusion-side-chains-20261123"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "297",
+      "subject": "Regress cap reuse, mixed loop roles and retraced generators"
+    },
+    {
+      "sha": "2004b7997bfa32382713137f309f065a9df61d03",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/source-precision-rechart-proposals-20261123"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "312",
+      "subject": "Document typed STEP owner checks under strict Rust lint"
+    },
+    {
+      "sha": "30fc66805ccfe5dac0ab146123cdcdc83ff98a4c",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/source-strip-sense-reconciliation-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "279",
+      "subject": "Require reconciled boundary proof on second original blind-relief body"
+    },
+    {
+      "sha": "18e1dbbc4eb4ebbb51818b84b663e9d05758e442",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "feat/strict-spline-cap-locus-proof-20261123"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "305",
+      "subject": "Reject precision budgets stricter than the authored cap discrepancy"
+    },
+    {
+      "sha": "ec0b863f034cd070e302cc5d61739def35313d73",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "fix/certified-spherical-export-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "277",
+      "subject": "Require exact native source proof for blind recess and spherical boss fixture"
+    },
+    {
+      "sha": "0588c0116882c92b7e64094791393fa21596a63e",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "fix/contact-replay-fold-20261122"
+        },
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "detached /home/jan/worktrees/monstertruck-contact-replay-diag-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "241",
+      "subject": "Retain certified planar contact when folding mixed difference batches"
+    },
+    {
+      "sha": "740c99cd235e78dca2b05ddc08886a06583e1e32",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "fix/incomplete-relief-peeling-20261122"
+        },
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "fix/incomplete-relief-peeling-20261122"
+        }
+      ],
+      "status": "remote",
+      "coverage": "origin/archive/worktree-reconciliation-20261127-asus,origin/fix/incomplete-relief-peeling-20261122",
+      "subject": "Merge remote-tracking branch 'origin/master' into fix/incomplete-relief-peeling-20261122"
+    },
+    {
+      "sha": "905780d43dd06e5126d6fa0bc4f03d1b0c68252e",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "fix/incomplete-relief-replay-636f-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "274",
+      "subject": "Assert the expanded certified cutter peel in the relief cohort"
+    },
+    {
+      "sha": "41b79a0777eefb4214e75e0aace13885b88b29cd",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "fix/mesh-prism-centroid-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "253",
+      "subject": "Separate mesh grid clearance from strict trim containment"
+    },
+    {
+      "sha": "084db29a6167209468a2fdd8b87ea78656286ef4",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "fix/newton-local-convergence-property-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "265",
+      "subject": "Test Newton convergence only within a certified local basin"
+    },
+    {
+      "sha": "84a34a79d3d17293a4828f18e21b85c5ebc5119c",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "fix/occt-incomplete-boolean-report-20261117"
+        }
+      ],
+      "status": "main",
+      "coverage": "origin/master",
+      "subject": "style(validation): sort OCC imports to satisfy Python strict gate"
+    },
+    {
+      "sha": "5ba63b8702a9c33edf43bee525d60ea808d9ce84",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "fix/raw-boundary-cell-correspondence-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "273",
+      "subject": "Reconcile adjacent analytic boundary cells using raw geometric witnesses"
+    },
+    {
+      "sha": "13d67fba3789efcd9d2ec9f62d0ec82aaf0e168c",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "fix/recognize-two-section-drafted-lofts-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "294",
+      "subject": "Recognize exact two-section rectangular lofts with unlabelled single bounds"
+    },
+    {
+      "sha": "ad73da36778db86dd0be2213398f2bd90ce52d05",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "fix/refine-boolean-node-parameters-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "258",
+      "subject": "Stop backtracking when the parameter step reaches floating-point resolution"
+    },
+    {
+      "sha": "d611e0de5b43b0e37a7600a95358e01093fa8c7a",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "fix/remove-geometry-experiment-overrides-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "275",
+      "subject": "Remove obsolete geometry-altering experiment overrides"
+    },
+    {
+      "sha": "d34495f05ad3137c50ad8e9853673439d5da371e",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "fix/revolution-cap-axis-endpoints-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "242",
+      "subject": "Classify revolution pole endpoints independently of radius"
+    },
+    {
+      "sha": "cdd72a67591c68dfb1ba2c1717d53e15fdd00554",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "fix/round-network-cap-endpoints-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "287",
+      "subject": "fix: intersect drafted round rails with their actual terminal planes"
+    },
+    {
+      "sha": "76787a1842aca024138c6900653567ff02aa0297",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "fix/roundtrip-step-reals-20261122"
+        },
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "fix/roundtrip-step-reals-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "266",
+      "subject": "Keep STEP formatting constant before local statements"
+    },
+    {
+      "sha": "7ad9ae8db75b5a1ce27b167a06cd64a781b53fe4",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "master"
+        },
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "master"
+        }
+      ],
+      "status": "main",
+      "coverage": "origin/master",
+      "subject": "Share indexed mesh LOD preparation and conservative bounds (#485)"
+    },
+    {
+      "sha": "fcfb20f1002ecd8059dfca7b05fcd6b37c826161",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/bounded-revolution-contact-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "276",
+      "subject": "Unify homogeneous net dispatch and pose conversion"
+    },
+    {
+      "sha": "1f1ec254d58c7056f6c996bf3b3311027bafb8e2",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/certified-boundary-inverse-prefilter-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "285",
+      "subject": "perf: prune impossible boundary inversions with certified trim bounds"
+    },
+    {
+      "sha": "e38d6783eecc8f236a30d47d04e7bcbc3d3f2f4c",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/immutable-ssi-face-inputs-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "267",
+      "subject": "Distinguish mesh snapshots from the selected pair"
+    },
+    {
+      "sha": "a5dcba6825b4d98af3d44db8df6cee4f69af2bca",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/incremental-face-witnesses-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "272",
+      "subject": "Update farthest face witness distances incrementally"
+    },
+    {
+      "sha": "401e565ecd9449f69cea5f5eb10b2ccd12eba128",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/index-planar-feature-interfaces-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "284",
+      "subject": "test: exhaustively compare indexed host incidence with direct scan"
+    },
+    {
+      "sha": "b1d641a70dc601c48abfc495cf63bff8f082eebd",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/index-signed-winding-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "264",
+      "subject": "Propagate empty winding-index construction without panics"
+    },
+    {
+      "sha": "4276d01e6dcbf5d6d131b2d6a54298a64e957607",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/index-weld-incidence-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "260",
+      "subject": "Index Boolean weld vertices and source edge incidence"
+    },
+    {
+      "sha": "b0103ea0842b4fc59bdadd4de74e6f984b2897d9",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/newton-evaluation-jet-20261113"
+        }
+      ],
+      "status": "main",
+      "coverage": "origin/master",
+      "subject": "perf(geometry): fuse rational NURBS jets for Newton projections"
+    },
+    {
+      "sha": "2ada1aba0e8f0c550294c9f2520104c3be8f60de",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/nurbs-shared-basis-newton-20261113"
+        }
+      ],
+      "status": "main",
+      "coverage": "origin/master",
+      "subject": "perf(nurbs): share tensor-product basis across Newton derivative jet"
+    },
+    {
+      "sha": "c68767a11ebb8ee06d880af54481b693925e4d6f",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/nurbs-spatial-index-20261113"
+        }
+      ],
+      "status": "main",
+      "coverage": "origin/master",
+      "subject": "test(geometry): certify hot-cache index parity with generic presearch"
+    },
+    {
+      "sha": "aa0533d521f99e43b5b2097ff285859a81905154",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/oblique-release-profile-20261122"
+        }
+      ],
+      "status": "main",
+      "coverage": "origin/master",
+      "subject": "Reuse exact presearch grids for polynomial and rational B-spline surfaces (#261)"
+    },
+    {
+      "sha": "e9fd02d71e7705e056a7755e7783c7a0078cf13a",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/oblique-replay-integration-20261122"
+        }
+      ],
+      "status": "remote",
+      "coverage": "origin/perf/oblique-replay-integration-20261122",
+      "subject": "Index Boolean weld vertices and source edge incidence"
+    },
+    {
+      "sha": "a7a6187b11f64813d738cbf1f571064ed6cbd7a6",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/partial-contact-batches-20261122"
+        }
+      ],
+      "status": "remote",
+      "coverage": "origin/perf/partial-contact-batches-20261122",
+      "subject": "Preserve exact contact sub-batches on mixed Boolean fallback"
+    },
+    {
+      "sha": "490b5da2a2f2b52f31a9192624c49fe88fe31141",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/planar-mesh-evidence-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "268",
+      "subject": "fix: reconcile snapshot names after rebasing"
+    },
+    {
+      "sha": "b8c3ebe8db4e4d33eac963c3780064ee2e07ac58",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/reject-ineligible-round-sweeps-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "283",
+      "subject": "fix: use module-private effective visibility for shared helpers"
+    },
+    {
+      "sha": "2ff72f35971fca50ac90fe56f167ebbb3da2a378",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/selected-boolean-materialization-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "270",
+      "subject": "Make shell-fold mode handling exhaustive"
+    },
+    {
+      "sha": "437bed46fb40e9e32c27b86006c224036400b645",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/shared-basis-recurrence-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "269",
+      "subject": "Store derivative jets in one contiguous coefficient buffer"
+    },
+    {
+      "sha": "8ad4b3dcafaa41851ce388bcaaa10cfcd70ee771",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/shared-spline-presearch-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "261",
+      "subject": "Centralize rational surface refinement instrumentation"
+    },
+    {
+      "sha": "c73db78adeee0461c4ed343ae8931f035afbfb63",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/ssi-borrowed-projections-20261113"
+        }
+      ],
+      "status": "main",
+      "coverage": "origin/master",
+      "subject": "perf(ssi): borrow supports and leader during exact curve queries"
+    },
+    {
+      "sha": "224efafea375992bccf42b307a868544eef846d3",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/ssi-division-workload-20261113"
+        }
+      ],
+      "status": "remote",
+      "coverage": "origin/perf/ssi-division-workload-20261113",
+      "subject": "diagnostics(ssi): count exact curve projections and repeated divisions"
+    },
+    {
+      "sha": "54c9ce668fbf5f6407718c62e0c142a62b6765bf",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/ssi-newton-jet-20261113"
+        }
+      ],
+      "status": "main",
+      "coverage": "origin/master",
+      "subject": "perf(ssi): reuse complete surface jets in 4D Newton systems"
+    },
+    {
+      "sha": "532673610f93a07b98e89cc9b9d45bbfdb29caf8",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/ssi-reuse-division-samples-20261113"
+        }
+      ],
+      "status": "main",
+      "coverage": "origin/master",
+      "subject": "perf(boolean): reuse exact sampled points in coincidence validation"
+    },
+    {
+      "sha": "f7e083f096647d486ebad39ac57f45f80a5a84e3",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/weighted-cap-cover-witnesses-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "286",
+      "subject": "perf: retain exact multiplicity while coalescing cap-cover witness queries"
+    },
+    {
+      "sha": "e2a11c7dbc3c9accfcfd1e4076723508d2856b4e",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "perf/weld-edge-orientation-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "263",
+      "subject": "Preserve first-encounter edge orientation during shared subdivision"
+    },
+    {
+      "sha": "ef2c660267cbdb7c60a2221c45ddb58dd2018cde",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "refactor/nalgebra-native-types-20261128"
+        },
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "refactor/nalgebra-native-types-20261128"
+        }
+      ],
+      "status": "remote",
+      "coverage": "origin/refactor/nalgebra-native-types-20261128",
+      "subject": "Merge remote-tracking branch 'origin/master' into refactor/nalgebra-native-types-20261128"
+    },
+    {
+      "sha": "48621842094b836e51ed0895427c3f04d1c1c372",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "refactor/tolerance-policy-audit-20261113"
+        }
+      ],
+      "status": "remote",
+      "coverage": "origin/refactor/tolerance-policy-audit-20261113",
+      "subject": "fix(boolean): corroborate preclassified difference faces against volume"
+    },
+    {
+      "sha": "402d57d22eab413c960bc7ed6739d1d1242de51a",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "research/authored-profile-conics-requalification-20261127"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "360",
+      "subject": "Match unsupported spline weights explicitly"
+    },
+    {
+      "sha": "9e2515877ea5cbd04c94f4695a2f2dd98b884aba",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "test/original-spherical-round-treatment-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "282",
+      "subject": "test: require source-exact reconstruction of original spherical round treatments"
+    },
+    {
+      "sha": "6121c8143f9697a08fe86145647782c6f8e716d4",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "validation/common-reference-volume-20261122"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "271",
+      "subject": "Compare OCCT volume integrals at shared geometric references"
+    },
+    {
+      "sha": "2d0074ff793af81e1e6fc3960131cc8324d3d084",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "detached /home/jan/build/monstertruck-native-boundary-audit-20261201"
+        }
+      ],
+      "status": "remote",
+      "coverage": "origin/feat/exact-authored-boundary-correspondence-20261201,origin/feat/periodic-arbitrary-axis-20261130",
+      "subject": "Tighten cylinder intersection correspondence with orthogonal correction bounds"
+    },
+    {
+      "sha": "4ac6b22b94dc1c09d5747eb3866f1e5af8ab77c5",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "local changes at /home/jan/worktrees/monstertruck-cad-stage-audit-20261123"
+        }
+      ],
+      "status": "archive",
+      "coverage": "",
+      "subject": "Checkpoint staged source changes: monstertruck-cad-stage-audit-20261123"
+    },
+    {
+      "sha": "d3dfe0bfc8ddbf5773ddebf35b62fc2a72ab4c45",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "local changes at /home/jan/worktrees/monstertruck-contact-replay-diag-20261122"
+        }
+      ],
+      "status": "archive",
+      "coverage": "",
+      "subject": "Checkpoint staged source changes: monstertruck-contact-replay-diag-20261122"
+    },
+    {
+      "sha": "c4366087422a4d3c1acf5a3755081259df4ab0ce",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "local changes at /home/jan/worktrees/monstertruck-great-circle-charts-20261123"
+        }
+      ],
+      "status": "archive",
+      "coverage": "",
+      "subject": "Checkpoint staged source changes: monstertruck-great-circle-charts-20261123"
+    },
+    {
+      "sha": "e9952446b7e02e9bb050ae2ca13e01c06f1e8b4a",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "local changes at /home/jan/worktrees/monstertruck-oblique-clip-diagnostic-20261122"
+        }
+      ],
+      "status": "archive",
+      "coverage": "",
+      "subject": "Checkpoint staged source changes: monstertruck-oblique-clip-diagnostic-20261122"
+    },
+    {
+      "sha": "0d51221bdc607031a65bf629bb8d52d53aa872a6",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "detached /home/jan/worktrees/monstertruck-oblique-clip-diagnostic-20261122"
+        }
+      ],
+      "status": "main",
+      "coverage": "origin/master",
+      "subject": "Recover mixed planar and cylindrical sectional slabs (#245)"
+    },
+    {
+      "sha": "48093316dc8f258d37303511c6dff1bb7c2c8616",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "detached /home/jan/worktrees/monstertruck-recovery-integrated-20261126"
+        }
+      ],
+      "status": "remote",
+      "coverage": "origin/wip/mesh-recovery-integrated-20261126",
+      "subject": "Group dependent planes by failed junction incidence and preserve native anchors"
+    },
+    {
+      "sha": "cf4711e519719df65f0bfdd2e247b82c301db932",
+      "names": [
+        {
+          "clone": "/home/jan/projects/monstertruck",
+          "name": "detached /home/jan/worktrees/monstertruck-stable-spatial-derivatives-20261126"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "355",
+      "subject": "Merge remote-tracking branch 'origin/master' into feat/stable-spatial-curve-derivatives-20261126"
+    },
+    {
+      "sha": "3a03e143be185dd057c38ae39b536d30680ff26b",
+      "names": [
+        {
+          "clone": "/home/jan/projects/pr-sweep-20261207/monstertruck",
+          "name": "maintenance/original-413"
+        }
+      ],
+      "status": "archive",
+      "coverage": "",
+      "subject": "Merge remote-tracking branch 'origin/master' into refactor/align-hashbrown-wayland-20261128"
+    },
+    {
+      "sha": "fdf9a9ec2ac90737abdbfb155140de6c8733dbc9",
+      "names": [
+        {
+          "clone": "/home/jan/projects/pr-sweep-20261207/monstertruck",
+          "name": "maintenance/reconcile-413"
+        },
+        {
+          "clone": "/home/jan/projects/pr-sweep-20261207/monstertruck",
+          "name": "master"
+        }
+      ],
+      "status": "main",
+      "coverage": "origin/master",
+      "subject": "Update wreq digest to 041b02b (#550)"
+    },
+    {
+      "sha": "3f35c0b4a0f103d9b2dfe412fcf11650efd6fe8f",
+      "names": [
+        {
+          "clone": "/home/jan/projects/pr-sweep-20261207/monstertruck",
+          "name": "maintenance/reconcile-413-head"
+        },
+        {
+          "clone": "/home/jan/projects/pr-sweep-20261207/monstertruck",
+          "name": "maintenance/reconcile-413-head"
+        }
+      ],
+      "status": "merged-pr",
+      "coverage": "413",
+      "subject": "Reconcile dependency families against current master"
+    }
+  ],
+  "blocked": []
+}
