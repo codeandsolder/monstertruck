@@ -1,21 +1,13 @@
-#![expect(
-    clippy::many_single_char_names,
-    reason = "compact point/vector symbols mirror the local revolution projection equations"
-)]
-#![expect(
-    clippy::similar_names,
-    reason = "paired U/V derivative and parameter names mirror the revolution equations"
-)]
-
 use super::{
-    Angle, Bound, BoundedCurve, BoundedSurface, BsplineCurve, CurveParameter, Debug,
-    EuclideanSpace, INCLUDE_CURVE_TRIALS, IncludeCurve, InnerSpace, Invertible, Matrix3,
-    NurbsCurve, Origin, PRESEARCH_DIVISION, ParameterDivision1D, ParameterDivision2D,
-    ParameterRange, ParametricCurve3D, ParametricSurface, ParametricSurface3D, Point2, Point3, Rad,
-    Revolution, RevolutionSurface, SearchNearestParameter, SearchParameter, SearchParameterHint1D,
+    Angle, Bound, BoundedCurve, BoundedSurface, BsplineCurve, Debug, EuclideanSpace,
+    INCLUDE_CURVE_TRIALS, IncludeCurve, InnerSpace, Invertible, Matrix3, NurbsCurve, Origin,
+    PRESEARCH_DIVISION, ParameterDivision1D, ParameterDivision2D, ParameterRange,
+    ParametricCurve3D, ParametricSurface, ParametricSurface3D, Point2, Point3, Rad, Revolution,
+    RevolutionSurface, SearchNearestParameter, SearchParameter, SearchParameterHint1D,
     SearchParameterHint2D, SurfaceParameter, SurfaceParameterRange, Tolerance, Vector2, Vector3,
     Vector4, Zero, algo,
 };
+use crate::{nearest_periodic_angle, parameter_hint_point};
 use monstertruck_traits::ParametricCurve as ParametricCurveTrait;
 use std::f64::consts::PI;
 
@@ -37,42 +29,47 @@ impl Revolution {
     }
     #[inline]
     fn contains(self, p: Point3) -> bool { (p - self.origin).cross(self.axis).so_small() }
+    /// Decompose a displacement or derivative into its axial coordinate and
+    /// perpendicular component in the revolution frame.
     #[inline]
-    fn proj_point(&self, p: Point3) -> Point2 {
-        let r = p - self.origin;
-        let z = r.dot(self.axis);
-        let h = r - z * self.axis;
-        Point2::new(z, h.magnitude())
+    fn split_vector(&self, vector: Vector3) -> (f64, Vector3) {
+        let axial = vector.dot(self.axis);
+        (axial, vector - axial * self.axis)
     }
     #[inline]
-    fn proj_vector(&self, p: Point3, v: Vector3) -> Vector2 {
-        let r = self.proj_point(p).y;
-        let vz = v.dot(self.axis);
-        let vxy = v - vz * self.axis;
-        let vq = (p - self.origin).dot(vxy) / r;
-        Vector2::new(vz, vq)
+    fn proj_point(&self, point: Point3) -> Point2 {
+        let (axial, transverse) = self.split_vector(point - self.origin);
+        Point2::new(axial, transverse.magnitude())
     }
     #[inline]
-    fn proj_vector2(&self, p: Point3, v: Vector3, v2: Vector3) -> Vector2 {
-        let r = self.proj_point(p).y;
-        let v2z = v2.dot(self.axis);
-        let v2xy = v2 - v2z * self.axis;
-        let vz = v.dot(self.axis);
-        let vxy = v - vz * self.axis;
-        let a = (vxy.dot(vxy) + (p - self.origin).dot(v2xy)) / r;
-        let b = f64::powi((p - self.origin).dot(vxy), 2) / (r * r * r);
-        Vector2::new(v2z, a - b)
+    fn proj_vector(&self, point: Point3, tangent: Vector3) -> Vector2 {
+        let displacement = point - self.origin;
+        let radius = self.split_vector(displacement).1.magnitude();
+        let (axial_speed, transverse_speed) = self.split_vector(tangent);
+        Vector2::new(axial_speed, displacement.dot(transverse_speed) / radius)
     }
     #[inline]
-    fn proj_angle(&self, p: Point3, q: Point3) -> f64 {
-        let (p, q) = (p - self.origin, q - self.origin);
-        let hp = (p - p.dot(self.axis) * self.axis).normalize();
-        let hq = (q - q.dot(self.axis) * self.axis).normalize();
-        let t = f64::acos(f64::clamp(hp.dot(hq), -1.0, 1.0));
-        if hp.cross(hq).dot(self.axis) >= 0.0 {
-            t
+    fn proj_vector2(&self, point: Point3, tangent: Vector3, acceleration: Vector3) -> Vector2 {
+        let displacement = point - self.origin;
+        let radius = self.split_vector(displacement).1.magnitude();
+        let (axial_acceleration, transverse_acceleration) = self.split_vector(acceleration);
+        let (_, transverse_speed) = self.split_vector(tangent);
+        let radial_rate_change = (transverse_speed.dot(transverse_speed)
+            + displacement.dot(transverse_acceleration))
+            / radius;
+        let norm_correction =
+            displacement.dot(transverse_speed).powi(2) / (radius * radius * radius);
+        Vector2::new(axial_acceleration, radial_rate_change - norm_correction)
+    }
+    #[inline]
+    fn proj_angle(&self, source: Point3, target: Point3) -> f64 {
+        let source_radial = self.split_vector(source - self.origin).1.normalize();
+        let target_radial = self.split_vector(target - self.origin).1.normalize();
+        let angle = source_radial.dot(target_radial).clamp(-1.0, 1.0).acos();
+        if source_radial.cross(target_radial).dot(self.axis) >= 0.0 {
+            angle
         } else {
-            2.0f64.mul_add(PI, -t)
+            2.0f64.mul_add(PI, -angle)
         }
     }
 }
@@ -86,12 +83,12 @@ impl<C: ParametricCurve3D> ParametricSurface for RevolutionSurface<C> {
             (0, 0) => self.origin().to_vec(),
             _ => Vector3::zero(),
         };
-        let u_part = match m {
+        let generator_derivative = match m {
             0 => self.curve.evaluate(u) - self.origin(),
             _ => self.curve.derivative_n(m, u),
         };
-        let v_part = from_axis_angle_derivation(n, self.axis(), Rad(v));
-        v_part * u_part + center
+        let rotation_derivative = from_axis_angle_derivation(n, self.axis(), Rad(v));
+        rotation_derivative * generator_derivative + center
     }
     #[inline]
     fn evaluate(&self, u: f64, v: f64) -> Point3 {
@@ -105,9 +102,9 @@ impl<C: ParametricCurve3D> ParametricSurface for RevolutionSurface<C> {
     }
     #[inline]
     fn derivative_v(&self, u: f64, v: f64) -> Vector3 {
-        let u_part = self.curve.evaluate(u) - self.origin();
-        let v_part = from_axis_angle_derivation(1, self.axis(), Rad(v));
-        v_part * u_part
+        let generator_derivative = self.curve.evaluate(u) - self.origin();
+        let rotation_derivative = from_axis_angle_derivation(1, self.axis(), Rad(v));
+        rotation_derivative * generator_derivative
     }
     #[inline]
     fn derivative_uu(&self, u: f64, v: f64) -> Vector3 {
@@ -115,15 +112,15 @@ impl<C: ParametricCurve3D> ParametricSurface for RevolutionSurface<C> {
     }
     #[inline]
     fn derivative_vv(&self, u: f64, v: f64) -> Vector3 {
-        let u_part = self.curve.evaluate(u) - self.origin();
-        let v_part = from_axis_angle_derivation(2, self.axis(), Rad(v));
-        v_part * u_part
+        let generator_derivative = self.curve.evaluate(u) - self.origin();
+        let rotation_derivative = from_axis_angle_derivation(2, self.axis(), Rad(v));
+        rotation_derivative * generator_derivative
     }
     #[inline]
     fn derivative_uv(&self, u: f64, v: f64) -> Vector3 {
-        let u_part = self.curve.derivative(u);
-        let v_part = from_axis_angle_derivation(1, self.axis(), Rad(v));
-        v_part * u_part
+        let generator_derivative = self.curve.derivative(u);
+        let rotation_derivative = from_axis_angle_derivation(1, self.axis(), Rad(v));
+        rotation_derivative * generator_derivative
     }
     #[inline]
     fn parameter_range(&self) -> (ParameterRange, ParameterRange) {
@@ -141,29 +138,25 @@ impl<C: ParametricCurve3D> ParametricSurface for RevolutionSurface<C> {
 impl<C: ParametricCurve3D + BoundedCurve> ParametricSurface3D for RevolutionSurface<C> {
     #[inline]
     fn normal(&self, u: f64, v: f64) -> Vector3 {
-        let (u0, u1) = self.curve.range_tuple();
-        let (uder, vder) = if u.near(&u0) {
-            let pt = self.curve.evaluate(u);
-            let radius = self.axis().cross(pt - self.origin());
-            if radius.so_small() {
-                let uder = self.curve.derivative(u);
-                (uder, self.axis().cross(uder))
-            } else {
-                (self.derivative_u(u, v), self.derivative_v(u, v))
-            }
-        } else if u.near(&u1) {
-            let pt = self.curve.evaluate(u);
-            let radius = self.axis().cross(pt - self.origin());
-            if radius.so_small() {
-                let uder = self.curve.derivative(u);
-                (uder, uder.cross(self.axis()))
-            } else {
-                (self.derivative_u(u, v), self.derivative_v(u, v))
-            }
+        let (start, end) = self.curve.range_tuple();
+        let generator_tangent = self.derivative_u(u, v);
+        let endpoint_side = if u.near(&start) {
+            Some(1.0)
+        } else if u.near(&end) {
+            Some(-1.0)
         } else {
-            (self.derivative_u(u, v), self.derivative_v(u, v))
+            None
         };
-        uder.cross(vder).normalize()
+        // At an axis endpoint the angular tangent vanishes. Its one-sided
+        // direction is the cross product of the axis with the rotated
+        // generator tangent, oriented into the bounded generator domain.
+        let angular_tangent = match endpoint_side {
+            Some(side) if self.revolution.contains(self.curve.evaluate(u)) => {
+                self.axis().cross(generator_tangent) * side
+            }
+            _ => self.derivative_v(u, v),
+        };
+        generator_tangent.cross(angular_tangent).normalize()
     }
 }
 
@@ -216,36 +209,6 @@ impl<C: ParametricCurve3D + BoundedCurve> v2::BoundedSurface for RevolutionSurfa
 impl<C: ParametricCurve3D + BoundedCurve> v2::ParametricSurface3D for RevolutionSurface<C> {
     #[inline]
     fn normal(&self, u: f64, v: f64) -> Vector3 { ParametricSurface3D::normal(self, u, v) }
-}
-
-impl<C: ParametricCurve3D + BoundedCurve> v2::SearchParameter<v2::SurfaceParameter<f64>>
-    for RevolutionSurface<C>
-{
-    type Point = Point3;
-    #[inline]
-    fn search_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
-        &self,
-        pt: Point3,
-        _: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        SearchParameter::<SurfaceParameter>::search_parameter(self, pt, None, trials)
-    }
-}
-
-impl<C: ParametricCurve3D + BoundedCurve> v2::SearchNearestParameter<v2::SurfaceParameter<f64>>
-    for RevolutionSurface<C>
-{
-    type Point = Point3;
-    #[inline]
-    fn search_nearest_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
-        &self,
-        pt: Point3,
-        _: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        SearchNearestParameter::<SurfaceParameter>::search_nearest_parameter(self, pt, None, trials)
-    }
 }
 
 impl<C: Clone> Invertible for RevolutionSurface<C> {
@@ -305,13 +268,14 @@ impl<C: ParametricCurve3D + BoundedCurve> ProjectedCurve<C> {
 
         let axis = self.revolution.axis;
         let mut transverse = Vec::with_capacity(n + 1);
-        let displacement = point - self.revolution.origin;
-        let axial0 = displacement.dot(axis);
-        transverse.push(displacement - axial0 * axis);
+        transverse.push(
+            self.revolution
+                .split_vector(point - self.revolution.origin)
+                .1,
+        );
         for (order, &factorial) in factorials.iter().enumerate().skip(1) {
             let derivative = self.curve.derivative_n(order, t);
-            let axial = derivative.dot(axis);
-            transverse.push((derivative - axial * axis) / factorial);
+            transverse.push(self.revolution.split_vector(derivative).1 / factorial);
         }
 
         let axial = self.curve.derivative_n(n, t).dot(axis);
@@ -378,8 +342,7 @@ impl<C: ParametricCurve3D + BoundedCurve> ParametricCurveTrait for ProjectedCurv
         // by radius. At a bounded generator endpoint on the axis that derivative
         // has a finite one-sided limit even though the two-sided formula is 0/0.
         if let Some(sign) = self.fixed_endpoint_sign(t) {
-            let axial = derivative.dot(self.revolution.axis);
-            let transverse = derivative - axial * self.revolution.axis;
+            let (axial, transverse) = self.revolution.split_vector(derivative);
             return Vector2::new(axial, sign * transverse.magnitude());
         }
         self.revolution.proj_vector(point, derivative)
@@ -390,21 +353,20 @@ impl<C: ParametricCurve3D + BoundedCurve> ParametricCurveTrait for ProjectedCurv
         let derivative = self.curve.derivative(t);
         let derivative_2 = self.curve.derivative_2(t);
         if let Some(sign) = self.fixed_endpoint_sign(t) {
-            let axial = derivative.dot(self.revolution.axis);
-            let transverse = derivative - axial * self.revolution.axis;
-            let axial_2 = derivative_2.dot(self.revolution.axis);
-            let transverse_2 = derivative_2 - axial_2 * self.revolution.axis;
+            let (_, transverse) = self.revolution.split_vector(derivative);
+            let (axial_acceleration, transverse_acceleration) =
+                self.revolution.split_vector(derivative_2);
             let transverse_speed = transverse.magnitude();
-            let radial_2 = if transverse_speed > 0.0 {
-                sign * transverse.dot(transverse_2) / transverse_speed
+            let radial_acceleration = if transverse_speed > 0.0 {
+                sign * transverse.dot(transverse_acceleration) / transverse_speed
             } else if transverse_speed.is_nan() {
                 f64::NAN
             } else {
                 // If the transverse first derivative also vanishes, the first
                 // non-zero radial term is quadratic: |a_perp| * dt^2 / 2.
-                transverse_2.magnitude()
+                transverse_acceleration.magnitude()
             };
-            return Vector2::new(axial_2, radial_2);
+            return Vector2::new(axial_acceleration, radial_acceleration);
         }
         self.revolution
             .proj_vector2(point, derivative, derivative_2)
@@ -419,64 +381,15 @@ impl<C: ParametricCurve3D + BoundedCurve> BoundedCurve for ProjectedCurve<C> {
     fn range_tuple(&self) -> (f64, f64) { self.curve.range_tuple() }
 }
 
-impl<C: ParametricCurve3D + BoundedCurve> SearchParameter<CurveParameter> for ProjectedCurve<C> {
-    type Point = Point2;
-    fn search_parameter<H: Into<SearchParameterHint1D>>(
-        &self,
-        point: Self::Point,
-        hint: H,
-        trials: usize,
-    ) -> Option<f64> {
-        let hint = match hint.into() {
-            SearchParameterHint1D::Parameter(t) => t,
-            SearchParameterHint1D::Range(x, y) => {
-                algo::curve::presearch(self, point, (x, y), PRESEARCH_DIVISION)
-            }
-            SearchParameterHint1D::None => {
-                algo::curve::presearch(self, point, self.range_tuple(), PRESEARCH_DIVISION)
-            }
-        };
-        algo::curve::search_parameter(self, point, hint, trials)
-    }
-}
-
-impl<C: ParametricCurve3D + BoundedCurve> SearchNearestParameter<CurveParameter>
-    for ProjectedCurve<C>
-{
-    type Point = Point2;
-    fn search_nearest_parameter<H: Into<SearchParameterHint1D>>(
-        &self,
-        point: Self::Point,
-        hint: H,
-        trials: usize,
-    ) -> Option<f64> {
-        let hint = match hint.into() {
-            SearchParameterHint1D::Parameter(t) => t,
-            SearchParameterHint1D::Range(x, y) => {
-                algo::curve::presearch(self, point, (x, y), PRESEARCH_DIVISION)
-            }
-            SearchParameterHint1D::None => {
-                algo::curve::presearch(self, point, self.range_tuple(), PRESEARCH_DIVISION)
-            }
-        };
-        algo::curve::search_nearest_parameter(self, point, hint, trials)
-    }
-}
-
-#[inline]
-fn nearest_periodic_angle(angle: f64, hint: Option<f64>) -> f64 {
-    hint.map_or(angle, |hint| {
-        (2.0 * PI).mul_add(((hint - angle) / (2.0 * PI)).round(), angle)
-    })
-}
-
-#[inline]
-const fn angular_hint(hint: SearchParameterHint2D) -> Option<f64> {
-    match hint {
-        SearchParameterHint2D::Parameter(_, angle) => Some(angle),
-        SearchParameterHint2D::Range(..) | SearchParameterHint2D::None => None,
-    }
-}
+monstertruck_traits::impl_bounded_parameter_search!(
+    curve,
+    both,
+    [C: ParametricCurve3D + BoundedCurve],
+    ProjectedCurve<C>,
+    Point2,
+    PRESEARCH_DIVISION,
+    []
+);
 
 impl<C> RevolutionSurface<C> {
     /// Creates a surface by revoluting a curve.
@@ -534,6 +447,28 @@ impl<C: ParametricCurve3D + BoundedCurve> RevolutionSurface<C> {
     pub fn is_back_fixed(&self) -> bool { self.revolution.contains(self.curve.back()) }
 }
 
+/// At a fixed pole every rotation has the same world point. Choose the
+/// explicitly requested angle or the corresponding angular interval end.
+const fn pole_angle(hint: SearchParameterHint2D, front: bool) -> f64 {
+    match hint.second_axis() {
+        SearchParameterHint1D::Parameter(angle) => angle,
+        SearchParameterHint1D::Range(start, end) => {
+            if front {
+                start
+            } else {
+                end
+            }
+        }
+        SearchParameterHint1D::None => {
+            if front {
+                0.0
+            } else {
+                2.0 * PI
+            }
+        }
+    }
+}
+
 impl<C: ParametricCurve3D + BoundedCurve> SearchParameter<SurfaceParameter>
     for RevolutionSurface<C>
 {
@@ -547,34 +482,22 @@ impl<C: ParametricCurve3D + BoundedCurve> SearchParameter<SurfaceParameter>
         let hint = hint.into();
         let (t0, t1) = self.curve.range_tuple();
         if self.is_front_fixed() && self.curve.front().near(&point) {
-            match hint {
-                SearchParameterHint2D::Parameter(_, y)
-                | SearchParameterHint2D::Range((_, y), _) => Some((t0, y)),
-                SearchParameterHint2D::None => Some((t0, 0.0)),
-            }
+            Some((t0, pole_angle(hint, true)))
         } else if self.is_back_fixed() && self.curve.back().near(&point) {
-            match hint {
-                SearchParameterHint2D::Parameter(_, y)
-                | SearchParameterHint2D::Range(_, (_, y)) => Some((t1, y)),
-                SearchParameterHint2D::None => Some((t1, 2.0 * PI)),
-            }
+            Some((t1, pole_angle(hint, false)))
         } else {
             let proj_curve = ProjectedCurve {
                 curve: &self.curve,
                 revolution: self.revolution,
             };
             let p = self.revolution.proj_point(point);
-            let hint0 = match hint {
-                SearchParameterHint2D::Parameter(x, _) => SearchParameterHint1D::Parameter(x),
-                SearchParameterHint2D::Range((x0, _), (x1, _)) => {
-                    SearchParameterHint1D::Range(x0, x1)
-                }
-                SearchParameterHint2D::None => SearchParameterHint1D::None,
-            };
+            let hint0 = hint.first_axis();
             let t = proj_curve.search_parameter(p, hint0, trials)?;
             let p = self.curve.evaluate(t);
-            let ang =
-                nearest_periodic_angle(self.revolution.proj_angle(p, point), angular_hint(hint));
+            let ang = nearest_periodic_angle(
+                self.revolution.proj_angle(p, point),
+                parameter_hint_point(hint).map(|(_, angle)| angle),
+            );
             if self.evaluate(t, ang).near(&point) {
                 Some((t, ang))
             } else {
@@ -601,35 +524,24 @@ impl<C: ParametricCurve3D + BoundedCurve> SearchNearestParameter<SurfaceParamete
             op.cross(self.revolution.axis).so_small() && op.dot(normal) >= 0.0
         };
         if self.is_front_fixed() && on_axis(self.curve.front(), self.normal(t0, 0.0)) {
-            match hint {
-                SearchParameterHint2D::Parameter(_, y)
-                | SearchParameterHint2D::Range((_, y), _) => Some((t0, y)),
-                SearchParameterHint2D::None => Some((t0, 0.0)),
-            }
+            Some((t0, pole_angle(hint, true)))
         } else if self.is_back_fixed() && on_axis(self.curve.back(), self.normal(t1, 0.0)) {
-            match hint {
-                SearchParameterHint2D::Parameter(_, y)
-                | SearchParameterHint2D::Range(_, (_, y)) => Some((t1, y)),
-                SearchParameterHint2D::None => Some((t1, 2.0 * PI)),
-            }
+            Some((t1, pole_angle(hint, false)))
         } else {
             let proj_curve = ProjectedCurve {
                 curve: &self.curve,
                 revolution: self.revolution,
             };
             let p = self.revolution.proj_point(point);
-            let hint0 = match hint {
-                SearchParameterHint2D::Parameter(x, _) => SearchParameterHint1D::Parameter(x),
-                SearchParameterHint2D::Range((x0, _), (x1, _)) => {
-                    SearchParameterHint1D::Range(x0, x1)
-                }
-                SearchParameterHint2D::None => SearchParameterHint1D::None,
-            };
+            let hint0 = hint.first_axis();
             let t = proj_curve.search_nearest_parameter(p, hint0, trials)?;
             let p = self.curve.evaluate(t);
             Some((
                 t,
-                nearest_periodic_angle(self.revolution.proj_angle(p, point), angular_hint(hint)),
+                nearest_periodic_angle(
+                    self.revolution.proj_angle(p, point),
+                    parameter_hint_point(hint).map(|(_, angle)| angle),
+                ),
             ))
         }
     }
@@ -729,10 +641,10 @@ where C: ParametricCurve3D + ParameterDivision1D<Point = Point3>
 {
     fn parameter_division(
         &self,
-        (urange, vrange): ((f64, f64), (f64, f64)),
+        (profile_range, angle_range): ((f64, f64), (f64, f64)),
         tol: f64,
     ) -> (Vec<f64>, Vec<f64>) {
-        let curve_division = self.curve.parameter_division(urange, tol);
+        let curve_division = self.curve.parameter_division(profile_range, tol);
         let max = curve_division
             .1
             .into_iter()
@@ -742,17 +654,19 @@ where C: ParametricCurve3D + ParameterDivision1D<Point = Point3>
             })
             .sqrt();
         let acos = f64::acos(1.0 - tol / max);
-        let Some(div) = crate::strict_segment_count(vrange.1 - vrange.0, acos) else {
-            return algo::surface::parameter_division(self, (urange, vrange), tol);
+        let Some(div) = crate::strict_segment_count(angle_range.1 - angle_range.0, acos) else {
+            return algo::surface::parameter_division(self, (profile_range, angle_range), tol);
         };
         let max_cells =
             usize::try_from(algo::surface::MAX_PARAMETER_DIVISION_CELLS).unwrap_or(usize::MAX);
         if curve_division.0.len().saturating_sub(1).saturating_mul(div) > max_cells {
-            return algo::surface::parameter_division(self, (urange, vrange), tol);
+            return algo::surface::parameter_division(self, (profile_range, angle_range), tol);
         }
         let circle_division = (0..=div)
             .map(|j| {
-                vrange.0 + (vrange.1 - vrange.0) * crate::usize_to_f64(j) / crate::usize_to_f64(div)
+                angle_range.0
+                    + (angle_range.1 - angle_range.0) * crate::usize_to_f64(j)
+                        / crate::usize_to_f64(div)
             })
             .collect();
         (curve_division.0, circle_division)
@@ -795,6 +709,87 @@ use crate::prelude::{KnotVector, assert_near};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pole_normal_matches_one_sided_limit_at_nonzero_rotation() {
+        use crate::prelude::Line;
+
+        let pole = Point3::origin();
+        let rim = Point3::new(1.0, 0.0, 2.0);
+        for (profile, endpoint, interior) in [
+            (Line(pole, rim), 0.0, 1.0e-3),
+            (Line(rim, pole), 1.0, 1.0 - 1.0e-3),
+        ] {
+            let surface = RevolutionSurface::by_revolution(profile, pole, Vector3::unit_z());
+            for angle in [0.0, 0.7, 2.2, 4.1] {
+                assert_near!(
+                    surface.normal(endpoint, angle),
+                    surface.normal(interior, angle)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pole_search_honors_angular_range() -> anyhow::Result<()> {
+        use crate::prelude::Line;
+
+        let range = SearchParameterHint2D::Range((0.0, 1.0), (3.0, 4.0));
+        let axis_point = Point3::origin();
+        let other_point = Point3::new(1.0, 0.0, 1.0);
+        for (profile, expected) in [
+            (Line(axis_point, other_point), (0.0, 3.0)),
+            (Line(other_point, axis_point), (1.0, 4.0)),
+        ] {
+            let surface =
+                RevolutionSurface::by_revolution(profile, Point3::origin(), Vector3::unit_z());
+            let generic = v2::SearchParameter::<v2::SurfaceParameter<f64>>::search_parameter(
+                &surface, axis_point, range, 10,
+            )
+            .ok_or_else(|| anyhow::anyhow!("generic inverse must preserve the supplied hint"))?;
+            let nearest =
+                v2::SearchNearestParameter::<v2::SurfaceParameter<f64>>::search_nearest_parameter(
+                    &surface, axis_point, range, 10,
+                )
+                .ok_or_else(|| anyhow::anyhow!("nearest pole must preserve the angular hint"))?;
+            assert_eq!(generic, expected);
+            assert_eq!(nearest, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn scalar_generic_revolution_search_preserves_distant_periodic_hint() -> anyhow::Result<()> {
+        use crate::prelude::Line;
+
+        let surface = RevolutionSurface::by_revolution(
+            Line(Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 0.0, 1.0)),
+            Point3::origin(),
+            Vector3::unit_z(),
+        );
+        let angle = 20.0f64.mul_add(PI, 0.2);
+        let point = surface.evaluate(0.35, angle);
+        let exact = v2::SearchParameter::<v2::SurfaceParameter<f64>>::search_parameter(
+            &surface,
+            point,
+            (0.35, angle),
+            10,
+        )
+        .ok_or_else(|| anyhow::anyhow!("hinted exact parameter"))?;
+        let nearest =
+            v2::SearchNearestParameter::<v2::SurfaceParameter<f64>>::search_nearest_parameter(
+                &surface,
+                point,
+                (0.35, angle),
+                10,
+            )
+            .ok_or_else(|| anyhow::anyhow!("hinted nearest parameter"))?;
+        assert_near!(exact.0, 0.35);
+        assert_near!(exact.1, angle);
+        assert_near!(nearest.0, 0.35);
+        assert_near!(nearest.1, angle);
+        Ok(())
+    }
 
     #[test]
     fn projected_curve_third_derivative_matches_finite_difference() {

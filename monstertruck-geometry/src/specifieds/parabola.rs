@@ -189,41 +189,6 @@ impl v2::ParametricCurve for UnitParabola<Point3> {
     fn try_range_tuple(&self) -> Option<(f64, f64)> { None }
 }
 
-macro_rules! impl_v2_parabola_search {
-    ($point:ty) => {
-        impl v2::SearchNearestParameter<v2::CurveParameter<f64>> for UnitParabola<$point> {
-            type Point = $point;
-            #[inline]
-            fn search_nearest_parameter<H: Into<v2::SearchParameterHint1D<f64>>>(
-                &self,
-                pt: $point,
-                _: H,
-                _: usize,
-            ) -> Option<f64> {
-                SearchNearestParameter::<CurveParameter>::search_nearest_parameter(
-                    self, pt, None, 0,
-                )
-            }
-        }
-
-        impl v2::SearchParameter<v2::CurveParameter<f64>> for UnitParabola<$point> {
-            type Point = $point;
-            #[inline]
-            fn search_parameter<H: Into<v2::SearchParameterHint1D<f64>>>(
-                &self,
-                pt: $point,
-                _: H,
-                _: usize,
-            ) -> Option<f64> {
-                SearchParameter::<CurveParameter>::search_parameter(self, pt, None, 0)
-            }
-        }
-    };
-}
-
-impl_v2_parabola_search!(Point2);
-impl_v2_parabola_search!(Point3);
-
 #[test]
 fn snp_test() {
     let curve = UnitParabola::<Point2>::new();

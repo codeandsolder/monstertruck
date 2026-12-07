@@ -328,11 +328,7 @@ where
         hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        let curve_hint = match hint.into() {
-            SearchParameterHint2D::Parameter(_, v) => SearchParameterHint1D::Parameter(v),
-            SearchParameterHint2D::Range(_, (v0, v1)) => SearchParameterHint1D::Range(v0, v1),
-            SearchParameterHint2D::None => SearchParameterHint1D::None,
-        };
+        let curve_hint = hint.into().second_axis();
         let edge_curve = &self.edge_curve;
         let v = edge_curve.search_nearest_parameter(point, curve_hint, trials)?;
         let cc = self.contact_circle(v)?;

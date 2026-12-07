@@ -1,9 +1,11 @@
 use crate::math2::rotate_quarter_xy as rotate_xy;
+use crate::numeric::{exact_usize_to_f64, rounded_f64_to_i64};
 use crate::step_entities::{
     cartesian_point, closure_from, named_entity_parameters, nth_entity_ref, number,
 };
 use crate::step_graph::{entity_ref_value, simple_record};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Name, Parameter, Record};
 
@@ -79,7 +81,7 @@ pub fn solid_identity(
         return None;
     }
 
-    let center = centroid(&vertex_points);
+    let center = centroid(&vertex_points)?;
     let (points, topology, canonical_quarter) =
         canonical_z90_solid_signature(root, &vertex_points, entities, index, center)?;
     let mut face_geometry = resolved_geometry_signatures(
@@ -129,10 +131,11 @@ pub fn relative_z90_quarter(
     if source.key != target.key {
         return None;
     }
-    let target_points = normalized_points(&target.vertex_points, target.center, 0);
+    let target_points = normalized_points(&target.vertex_points, target.center, 0)?;
     let target_topology = solid_topology_signature(target.root, entities, index, target.center, 0)?;
     (0..4u8).find(|&quarter| {
-        normalized_points(&source.vertex_points, source.center, quarter) == target_points
+        normalized_points(&source.vertex_points, source.center, quarter)
+            .is_some_and(|points| points == target_points)
             && solid_topology_signature(source.root, entities, index, source.center, quarter)
                 .is_some_and(|topology| topology == target_topology)
     })
@@ -419,7 +422,7 @@ fn vertex_signature(
     }
     let point_id = nth_entity_ref(&record.parameter, 1)?;
     let point = cartesian_point(point_id, entities, index)?;
-    let q = transform_point(point, center, quarter);
+    let q = transform_point(point, center, quarter)?;
     Some(format!("P({},{},{})", q[0], q[1], q[2]))
 }
 
@@ -441,12 +444,12 @@ pub fn support_entity_signature(
         EntityInstance::Simple { record, .. } => match record.name.as_str() {
             "CARTESIAN_POINT" => {
                 let p = cartesian_point(id, entities, index)?;
-                let q = transform_point(p, center, quarter);
+                let q = transform_point(p, center, quarter)?;
                 Some(format!("POINT({},{},{})", q[0], q[1], q[2]))
             }
             "DIRECTION" => {
                 let d = direction_components(record)?;
-                let q = transform_direction(d, quarter);
+                let q = transform_direction(d, quarter)?;
                 Some(format!("DIR({},{},{})", q[0], q[1], q[2]))
             }
             // SURFACE_CURVE carries a geometric 3-D curve plus associated
@@ -579,10 +582,6 @@ fn curve_replica_support_signature(
     )
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
 fn line_support_signature(
     record: &Record,
     entities: &[EntityInstance],
@@ -604,7 +603,7 @@ fn line_support_signature(
     let direction = direction_components(direction_record)?;
 
     let offset = canonical_axis_offset(point, direction, center, quarter)?;
-    let q_dir = transform_direction(direction, quarter);
+    let q_dir = transform_direction(direction, quarter)?;
     Some(format!(
         "LINE_LOCUS(P({},{},{});DIR({},{},{});MAG{})",
         offset[0],
@@ -613,8 +612,10 @@ fn line_support_signature(
         q_dir[0],
         q_dir[1],
         q_dir[2],
-        (magnitude * DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_quantization_inv_mm).round()
-            as i64,
+        quantize_scalar(
+            magnitude,
+            DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_quantization_inv_mm
+        )?,
     ))
 }
 
@@ -634,10 +635,6 @@ fn axis2_placement_frame(
     Some((point, axis))
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
 pub fn circle_support_signature(
     record: &Record,
     entities: &[EntityInstance],
@@ -651,8 +648,8 @@ pub fn circle_support_signature(
     let placement_id = entity_ref_value(params.get(1)?)?;
     let radius = number(params.get(2)?)?;
     let (point, axis) = axis2_placement_frame(placement_id, entities, index)?;
-    let q_center = transform_point(point, center, quarter);
-    let q_axis = transform_direction(axis, quarter);
+    let q_center = transform_point(point, center, quarter)?;
+    let q_axis = transform_direction(axis, quarter)?;
     Some(format!(
         "CIRCLE_LOCUS(C({},{},{});AXIS({},{},{});R{})",
         q_center[0],
@@ -661,15 +658,13 @@ pub fn circle_support_signature(
         q_axis[0],
         q_axis[1],
         q_axis[2],
-        (radius * DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_quantization_inv_mm).round()
-            as i64,
+        quantize_scalar(
+            radius,
+            DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_quantization_inv_mm
+        )?,
     ))
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
 pub fn cylindrical_surface_signature(
     record: &Record,
     entities: &[EntityInstance],
@@ -689,7 +684,7 @@ pub fn cylindrical_surface_signature(
     // around that axis only changes the U=0 seam. Neither changes the 3-D
     // cylindrical locus, so compare axis line + oriented axis + radius only.
     let offset = canonical_axis_offset(point, axis, center, quarter)?;
-    let q_axis = transform_direction(axis, quarter);
+    let q_axis = transform_direction(axis, quarter)?;
     Some(format!(
         "CYLINDER_LOCUS(P({},{},{});AXIS({},{},{});R{})",
         offset[0],
@@ -698,15 +693,13 @@ pub fn cylindrical_surface_signature(
         q_axis[0],
         q_axis[1],
         q_axis[2],
-        (radius * DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_quantization_inv_mm).round()
-            as i64,
+        quantize_scalar(
+            radius,
+            DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_quantization_inv_mm
+        )?,
     ))
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
 pub fn canonical_axis_offset(
     point: [f64; 3],
     direction: [f64; 3],
@@ -737,18 +730,12 @@ pub fn canonical_axis_offset(
         along.mul_add(-direction[2], rel[2]),
     ];
     let (x, y) = rotate_xy(perpendicular[0], perpendicular[1], quarter);
-    Some([
-        (x * DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_normal_quantization).round() as i64,
-        (y * DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_normal_quantization).round() as i64,
-        (perpendicular[2] * DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_normal_quantization)
-            .round() as i64,
-    ])
+    quantize_scaled_vector(
+        [x, y, perpendicular[2]],
+        DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_normal_quantization,
+    )
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
 fn plane_support_signature(
     record: &Record,
     entities: &[EntityInstance],
@@ -765,7 +752,7 @@ fn plane_support_signature(
     // A plane is invariant to sliding AXIS2_PLACEMENT_3D's origin within
     // itself, and to rotating ref_direction around the normal. Signature the
     // actual oriented geometric locus: normal + signed perpendicular offset.
-    let q_axis = transform_direction(axis, quarter);
+    let q_axis = transform_direction(axis, quarter)?;
     let rel = [
         point[0] - center[0],
         point[1] - center[1],
@@ -784,7 +771,7 @@ fn plane_support_signature(
     ) * DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_normal_quantization;
     Some(format!(
         "PLANE(OFFSET{};DIR({},{},{}))",
-        offset.round() as i64,
+        rounded_f64_to_i64(offset)?,
         q_axis[0],
         q_axis[1],
         q_axis[2],
@@ -858,10 +845,6 @@ fn support_record_signature(
     Some(format!("{}{params}", record.name))
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
 fn support_param_signature(
     parameter: &Parameter,
     entities: &[EntityInstance],
@@ -880,8 +863,10 @@ fn support_param_signature(
         Parameter::Ref(Name::ConstantValue(value)) => Some(format!("@{value}")),
         Parameter::Real(value) => Some(format!(
             "R{}",
-            (value * DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_quantization_inv_mm).round()
-                as i64
+            quantize_scalar(
+                *value,
+                DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_quantization_inv_mm
+            )?
         )),
         Parameter::Integer(value) => Some(format!("I{value}")),
         Parameter::String(value) => Some(format!("S{value:?}")),
@@ -952,40 +937,35 @@ fn direction_components(record: &Record) -> Option<[f64; 3]> {
     ])
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-fn transform_point(point: [f64; 3], center: [f64; 3], quarter: u8) -> [i64; 3] {
+fn quantize_scalar(value: f64, scale: f64) -> Option<i64> { rounded_f64_to_i64(value * scale) }
+
+fn quantize_scaled_vector(vector: [f64; 3], scale: f64) -> Option<[i64; 3]> {
+    Some([
+        quantize_scalar(vector[0], scale)?,
+        quantize_scalar(vector[1], scale)?,
+        quantize_scalar(vector[2], scale)?,
+    ])
+}
+
+fn transform_point(point: [f64; 3], center: [f64; 3], quarter: u8) -> Option<[i64; 3]> {
     let x = point[0] - center[0];
     let y = point[1] - center[1];
     let z = point[2] - center[2];
     let (rx, ry) = rotate_xy(x, y, quarter);
-    [
-        (rx * DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_normal_quantization).round() as i64,
-        (ry * DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_normal_quantization).round() as i64,
-        (z * DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_normal_quantization).round() as i64,
-    ]
+    quantize_scaled_vector(
+        [rx, ry, z],
+        DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_normal_quantization,
+    )
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-fn transform_direction(direction: [f64; 3], quarter: u8) -> [i64; 3] {
+fn transform_direction(direction: [f64; 3], quarter: u8) -> Option<[i64; 3]> {
     let (x, y) = rotate_xy(direction[0], direction[1], quarter);
-    [
-        (x * DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_quantization_inv_mm).round() as i64,
-        (y * DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_quantization_inv_mm).round() as i64,
-        (direction[2] * DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_quantization_inv_mm)
-            .round() as i64,
-    ]
+    quantize_scaled_vector(
+        [x, y, direction[2]],
+        DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_quantization_inv_mm,
+    )
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
 fn parameter_literal_signature(parameter: &Parameter) -> Option<String> {
     match parameter {
         Parameter::Enumeration(value) => Some(format!(".{value}.")),
@@ -994,8 +974,10 @@ fn parameter_literal_signature(parameter: &Parameter) -> Option<String> {
         // signatures) uses the same 1e-5 mm equivalence floor as points.
         Parameter::Real(value) => Some(format!(
             "{}",
-            (value * DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_normal_quantization).round()
-                as i64
+            quantize_scalar(
+                *value,
+                DEFAULT_STEP_RECOVERY_TOLERANCES.source_identity_normal_quantization
+            )?
         )),
         Parameter::Omitted => Some("*".to_string()),
         Parameter::NotProvided => Some("$".to_string()),
@@ -1003,20 +985,42 @@ fn parameter_literal_signature(parameter: &Parameter) -> Option<String> {
     }
 }
 
-fn canonical_cycle(items: &[String]) -> Vec<String> {
-    if items.is_empty() {
+/// Lexicographically minimal cyclic rotation in linear time. Eliminate a
+/// whole interval of losing starts after each mismatch, rather than copying
+/// and comparing every possible rotation. Orientation is kept unchanged.
+fn canonical_cycle(items: &[String]) -> Vec<&str> {
+    let count = items.len();
+    if count == 0 {
         return Vec::new();
     }
-    let mut best = items.to_vec();
-    for shift in 1..items.len() {
-        let candidate: Vec<String> = (0..items.len())
-            .map(|i| items[(i + shift) % items.len()].clone())
-            .collect();
-        if candidate < best {
-            best = candidate;
+    let mut left = 0;
+    let mut right = 1;
+    let mut matched = 0;
+    while left < count && right < count && matched < count {
+        match items[(left + matched) % count].cmp(&items[(right + matched) % count]) {
+            Ordering::Equal => matched += 1,
+            Ordering::Less => {
+                right += matched + 1;
+                if right == left {
+                    right += 1;
+                }
+                matched = 0;
+            }
+            Ordering::Greater => {
+                left += matched + 1;
+                if left == right {
+                    left += 1;
+                }
+                matched = 0;
+            }
         }
     }
-    best
+    let start = left.min(right);
+    items[start..]
+        .iter()
+        .chain(&items[..start])
+        .map(String::as_str)
+        .collect()
 }
 
 pub fn resolved_geometry_signatures(
@@ -1044,7 +1048,7 @@ pub fn canonical_z90_solid_signature(
 ) -> Option<(Vec<[i64; 3]>, String, u8)> {
     let mut best: Option<(Vec<[i64; 3]>, String, u8)> = None;
     for quarter in 0..4u8 {
-        let point_key = normalized_points(points, center, quarter);
+        let point_key = normalized_points(points, center, quarter)?;
         let topology = solid_topology_signature(root, entities, index, center, quarter)?;
         let candidate = (point_key, topology, quarter);
         if best
@@ -1057,34 +1061,36 @@ pub fn canonical_z90_solid_signature(
     best
 }
 
-pub fn normalized_points(points: &[[f64; 3]], center: [f64; 3], quarter: u8) -> Vec<[i64; 3]> {
-    let mut candidate: Vec<[i64; 3]> = points
+pub fn normalized_points(
+    points: &[[f64; 3]],
+    center: [f64; 3],
+    quarter: u8,
+) -> Option<Vec<[i64; 3]>> {
+    let mut candidate = points
         .iter()
         .map(|point| transform_point(*point, center, quarter))
-        .collect();
+        .collect::<Option<Vec<_>>>()?;
     candidate.sort_unstable();
-    candidate
+    Some(candidate)
 }
 
 #[cfg(test)]
-pub fn canonical_z90_points(points: &[[f64; 3]], center: [f64; 3]) -> (Vec<[i64; 3]>, u8) {
-    let mut best: Option<Vec<[i64; 3]>> = None;
-    let mut best_rotation = 0u8;
+pub fn canonical_z90_points(points: &[[f64; 3]], center: [f64; 3]) -> Option<(Vec<[i64; 3]>, u8)> {
+    let mut best: Option<(Vec<[i64; 3]>, u8)> = None;
     for quarter in 0..4u8 {
-        let candidate = normalized_points(points, center, quarter);
-        if best.as_ref().is_none_or(|current| candidate < *current) {
-            best = Some(candidate);
-            best_rotation = quarter;
+        let candidate = normalized_points(points, center, quarter)?;
+        if best.as_ref().is_none_or(|current| candidate < current.0) {
+            best = Some((candidate, quarter));
         }
     }
-    (best.unwrap_or_default(), best_rotation)
+    best
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
-)]
-pub fn centroid(points: &[[f64; 3]]) -> [f64; 3] {
+pub fn centroid(points: &[[f64; 3]]) -> Option<[f64; 3]> {
+    let n = exact_usize_to_f64(points.len())?;
+    if n == 0.0 || points.iter().flatten().any(|value| !value.is_finite()) {
+        return None;
+    }
     // Points are normally collected by walking a HashSet closure. Summing in
     // that randomized iteration order made the final few bits of the centroid
     // process-dependent and could flip coordinates across the 1e-9 canonical
@@ -1107,13 +1113,57 @@ pub fn centroid(points: &[[f64; 3]]) -> [f64; 3] {
             sum[axis] = next;
         }
     }
-    let n = ordered.len() as f64;
-    [sum[0] / n, sum[1] / n, sum[2] / n]
+    let center = sum.map(|value| value / n);
+    center
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(center)
 }
 
 #[cfg(test)]
 mod surface_curve_tests {
     use super::*;
+
+    #[test]
+    fn canonical_cycle_matches_exhaustive_rotations() {
+        // Every ternary sequence through length seven includes periodic,
+        // repeated-minimum, and nonperiodic cases.
+        for len in 0..=7 {
+            for mut encoded in 0..3_usize.pow(len) {
+                let items = (0..len)
+                    .map(|_| {
+                        let item = ["a", "b", "c"][encoded % 3].to_owned();
+                        encoded /= 3;
+                        item
+                    })
+                    .collect::<Vec<_>>();
+                let expected = (0..items.len())
+                    .map(|start| {
+                        items[start..]
+                            .iter()
+                            .chain(&items[..start])
+                            .map(String::as_str)
+                            .collect::<Vec<_>>()
+                    })
+                    .min()
+                    .unwrap_or_default();
+                assert_eq!(canonical_cycle(&items), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn identity_quantization_rejects_nonfinite_and_out_of_range_inputs() {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.0e30, -1.0e30] {
+            assert!(transform_point([value, 0.0, 0.0], [0.0; 3], 0).is_none());
+            assert!(transform_direction([0.0, value, 0.0], 1).is_none());
+            assert!(parameter_literal_signature(&Parameter::Real(value)).is_none());
+            assert!(normalized_points(&[[value, 0.0, 0.0]], [0.0; 3], 0).is_none());
+        }
+        assert!(centroid(&[]).is_none());
+        assert!(centroid(&[[f64::NAN, 0.0, 0.0]]).is_none());
+        assert!(centroid(&[[f64::MAX, 0.0, 0.0]; 2]).is_none());
+    }
 
     #[test]
     fn surface_curve_signs_its_3d_locus_not_the_exporters_pcurves() -> anyhow::Result<()> {

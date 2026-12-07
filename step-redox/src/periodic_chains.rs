@@ -1,4 +1,5 @@
 use crate::brep::{self, CurveSupport, SurfaceSupport};
+use crate::numeric::{exact_usize_to_f64, floored_f64_to_i64, quantize_vec3, rounded_f64_to_i64};
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use crate::step_graph::build_index;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
@@ -49,7 +50,7 @@ struct FaceGeom {
     hi: [f64; 3],
     center: [f64; 3],
     span: [f64; 3],
-    surface_type: String,
+    surface_type: &'static str,
     edges: Vec<u64>,
     bounds: usize,
     same_sense: bool,
@@ -58,19 +59,19 @@ struct FaceGeom {
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
-struct IntrinsicFaceKey {
-    surface_type: String,
+struct IntrinsicFaceKey<'a> {
+    surface_type: &'static str,
     edges: usize,
     bounds: usize,
     same_sense: bool,
     support_axis: [i64; 3],
-    local_points: Vec<[i64; 3]>,
+    local_points: &'a [[i64; 3]],
 }
 
-#[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord)]
 struct CoarseFaceKey {
     span_ticks: i64,
-    surface_type: String,
+    surface_type: &'static str,
     edges: usize,
 }
 
@@ -150,7 +151,7 @@ pub(crate) fn detect_from_reduced(solid: &ReducedSolid) -> Option<PeriodicChainP
         &candidate,
         partition,
         missing,
-    );
+    )?;
     pattern.read_only_proven &= solid.validate_closed_topology().is_some();
     Some(pattern)
 }
@@ -165,23 +166,25 @@ fn translation_rows<'a>(
     tolerance_mm: f64,
 ) -> Vec<Row> {
     let other = other_axes(axis);
-    let mut rows = HashMap::<(IntrinsicFaceKey, i64, i64), Row>::new();
+    let mut rows = HashMap::<(IntrinsicFaceKey<'_>, i64, i64), Row>::new();
     for geom in faces {
         let key = IntrinsicFaceKey {
-            surface_type: geom.surface_type.clone(),
+            surface_type: geom.surface_type,
             edges: geom.edges.len(),
             bounds: geom.bounds,
             same_sense: geom.same_sense,
             support_axis: geom.support_axis,
-            local_points: geom.local_points.clone(),
+            local_points: &geom.local_points,
         };
-        rows.entry((
-            key,
+        let (Some(transverse_a), Some(transverse_b)) = (
             quantize_mm(geom.center[other[0]], tolerance_mm),
             quantize_mm(geom.center[other[1]], tolerance_mm),
-        ))
-        .or_default()
-        .push((geom.center[axis], geom.id));
+        ) else {
+            continue;
+        };
+        rows.entry((key, transverse_a, transverse_b))
+            .or_default()
+            .push((geom.center[axis], geom.id));
     }
     let mut rows = rows.into_values().collect::<Vec<_>>();
     for row in &mut rows {
@@ -194,7 +197,7 @@ fn translation_rows<'a>(
 /// Least-squares pitch is derived from the actual source stations, never a
 /// rounded length. Check every station against the common fitted phase.
 fn fit_dense_row(row: &[(f64, u64)], tolerance_mm: f64) -> Option<(f64, f64)> {
-    let count = crate::numeric::exact_usize_to_f64(row.len())?;
+    let count = exact_usize_to_f64(row.len())?;
     if row.len() < 2 || row.windows(2).any(|p| p[0].0 >= p[1].0) {
         return None;
     }
@@ -203,7 +206,7 @@ fn fit_dense_row(row: &[(f64, u64)], tolerance_mm: f64) -> Option<(f64, f64)> {
     let mut numerator = 0.0;
     let mut denominator = 0.0;
     for (i, &(x, _)) in row.iter().enumerate() {
-        let t = crate::numeric::exact_usize_to_f64(i)? - mid;
+        let t = exact_usize_to_f64(i)? - mid;
         numerator = t.mul_add(x - origin, numerator);
         denominator = t.mul_add(t, denominator);
     }
@@ -222,7 +225,10 @@ fn row_residual(row: &[(f64, u64)], pitch: f64) -> Option<f64> {
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
     for (i, &(x, _)) in row.iter().enumerate() {
-        let residual = (-pitch).mul_add(crate::numeric::exact_usize_to_f64(i)?, x - origin);
+        let residual = (-pitch).mul_add(exact_usize_to_f64(i)?, x - origin);
+        if !residual.is_finite() {
+            return None;
+        }
         lo = lo.min(residual);
         hi = hi.max(residual);
     }
@@ -310,7 +316,7 @@ fn choose_partition(
     let mut best: Option<Partition> = None;
     for start in starts {
         let centers = (0..candidate.sites)
-            .map(|site| Some(pitch.mul_add(crate::numeric::exact_usize_to_f64(site)?, start)))
+            .map(|site| Some(pitch.mul_add(exact_usize_to_f64(site)?, start)))
             .collect::<Option<Vec<_>>>()?;
         if centers
             .iter()
@@ -419,7 +425,7 @@ fn periodic_runs(row: &[(f64, u64)], pitch: f64, tolerance: f64) -> Vec<Row> {
         }
         let mut run = vec![entry];
         let mut previous = start;
-        while let Some(step) = crate::numeric::exact_usize_to_f64(run.len()) {
+        while let Some(step) = exact_usize_to_f64(run.len()) {
             let target = pitch.mul_add(step, entry.0);
             let Some(next) = closest_station(row, target, tolerance).filter(|&i| i > previous)
             else {
@@ -480,10 +486,6 @@ fn overlay_site_alignment(
     Some(best)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
 fn classify_faces(
     geoms: &HashMap<u64, FaceGeom>,
     centers: &[f64],
@@ -554,54 +556,17 @@ fn classify_faces(
         }
     }
 
-    let mut census_hist = HashMap::<Vec<(CoarseFaceKey, usize)>, usize>::new();
-    for faces in &gap_candidates {
-        let mut census = BTreeMap::<CoarseFaceKey, usize>::new();
-        for &face in faces {
-            *census
-                .entry(coarse_key(&geoms[&face], axis, tolerance))
-                .or_insert(0) += 1;
-        }
-        let canonical = census.into_iter().collect::<Vec<_>>();
-        *census_hist.entry(canonical).or_insert(0) += 1;
-    }
-
-    let generic = census_hist
-        .into_iter()
-        .max_by(|(left_census, left_count), (right_census, right_count)| {
-            left_count
-                .cmp(right_count)
-                .then_with(|| right_census.cmp(left_census))
-        })
-        .map_or_else(Vec::new, |(census, _)| census);
-    let generic_map = generic.into_iter().collect::<HashMap<_, _>>();
-
+    let gaps = select_gap_faces(geoms, gap_candidates, axis, tolerance)?;
     let mut gap_of = HashMap::<u64, usize>::new();
-    let mut gaps = vec![Vec::<u64>::new(); mids.len()];
-    for (index, faces) in gap_candidates.iter().enumerate() {
-        let mut need = generic_map.clone();
-        let mut ordered = faces.clone();
-        ordered.sort_unstable();
-        for face in ordered {
-            let key = coarse_key(&geoms[&face], axis, tolerance);
-            let Some(count) = need.get_mut(&key) else {
-                continue;
-            };
-            if *count == 0 {
-                continue;
-            }
-            *count -= 1;
+    for (index, faces) in gaps.iter().enumerate() {
+        for &face in faces {
             gap_of.insert(face, index);
-            gaps[index].push(face);
             remaining.remove(&face);
         }
     }
 
     for site in &mut sites {
         site.sort_unstable();
-    }
-    for gap in &mut gaps {
-        gap.sort_unstable();
     }
 
     Some(Partition {
@@ -614,6 +579,60 @@ fn classify_faces(
         fixed: remaining,
         score: [0; 8],
     })
+}
+
+/// Use the most common coarse gap census, with the original deterministic
+/// tie break. Compute each face key once, then select in entity-ID order.
+fn select_gap_faces(
+    geoms: &HashMap<u64, FaceGeom>,
+    gap_candidates: Vec<Vec<u64>>,
+    axis: usize,
+    tolerance: f64,
+) -> Option<Vec<Vec<u64>>> {
+    let mut census_hist = HashMap::<Vec<(CoarseFaceKey, usize)>, usize>::new();
+    let mut keyed_gaps = Vec::with_capacity(gap_candidates.len());
+    for faces in gap_candidates {
+        let mut census = BTreeMap::<CoarseFaceKey, usize>::new();
+        let mut keyed = Vec::with_capacity(faces.len());
+        for face in faces {
+            let key = coarse_key(geoms.get(&face)?, axis, tolerance)?;
+            *census.entry(key).or_insert(0) += 1;
+            keyed.push((face, key));
+        }
+        *census_hist.entry(census.into_iter().collect()).or_insert(0) += 1;
+        keyed_gaps.push(keyed);
+    }
+
+    let generic = census_hist
+        .into_iter()
+        .max_by(|(left_census, left_count), (right_census, right_count)| {
+            left_count
+                .cmp(right_count)
+                .then_with(|| right_census.cmp(left_census))
+        })
+        .map_or_else(Vec::new, |(census, _)| census);
+    let generic_map = generic.into_iter().collect::<HashMap<_, _>>();
+
+    Some(
+        keyed_gaps
+            .into_iter()
+            .map(|mut keyed| {
+                let mut need = generic_map.clone();
+                keyed.sort_unstable_by_key(|(face, _)| *face);
+                keyed
+                    .into_iter()
+                    .filter_map(|(face, key)| {
+                        let count = need.get_mut(&key)?;
+                        if *count == 0 {
+                            return None;
+                        }
+                        *count -= 1;
+                        Some(face)
+                    })
+                    .collect()
+            })
+            .collect(),
+    )
 }
 
 fn partition_score(
@@ -661,45 +680,25 @@ fn partition_score(
     ]
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
-)]
-fn build_pattern(
-    solid_id: u64,
-    all_face_ids: &[u64],
+fn classify_fixed_faces(
     geoms: &HashMap<u64, FaceGeom>,
     candidate: &LatticeCandidate,
-    partition: Partition,
-    faces_without_geometry: usize,
-) -> PeriodicChainPattern {
-    let axis_index = candidate.axis_index;
-    let mut axis = [0.0; 3];
-    axis[axis_index] = 1.0;
-
-    let site_face_counts = partition.sites.iter().map(Vec::len).collect::<Vec<_>>();
-    let gap_face_counts = partition.gaps.iter().map(Vec::len).collect::<Vec<_>>();
-    let interior_site_face_count = mode_value(&site_face_counts).unwrap_or(0);
-    let interior_gap_face_count = mode_value(&gap_face_counts).unwrap_or(0);
-
+    partition: &Partition,
+) -> Option<[Vec<u64>; 3]> {
     // Positive-end editing preserves the prefix through site N-3 and moves
     // the tail beginning at the gap before site N-2. Classify fixed geometry
     // against that actual edit seam, not the whole-chain midpoint: a central
     // key/housing feature must remain stationary even if it happens to lie on
     // the positive half of the model.
     let tail_split = f64::midpoint(
-        partition.centers[partition.centers.len() - 3],
-        partition.centers[partition.centers.len() - 2],
+        partition.centers[partition.centers.len().checked_sub(3)?],
+        partition.centers[partition.centers.len().checked_sub(2)?],
     );
     let mut fixed_negative = Vec::new();
     let mut fixed_middle = Vec::new();
     let mut fixed_positive = Vec::new();
     for &face in &partition.fixed {
-        let x = geoms[&face].center[axis_index];
+        let x = geoms[&face].center[candidate.axis_index];
         if x > tail_split + candidate.tolerance_mm {
             fixed_positive.push(face);
         } else if x < tail_split - candidate.tolerance_mm {
@@ -712,6 +711,23 @@ fn build_pattern(
     fixed_middle.sort_unstable();
     fixed_positive.sort_unstable();
 
+    Some([fixed_negative, fixed_middle, fixed_positive])
+}
+
+struct EdgeTopologyCensus {
+    nonmanifold_edges: usize,
+    cross_site_edges: usize,
+    nonlocal_cross_site_edges: usize,
+    adjacent_site_edge_counts: Vec<usize>,
+    edge_category_counts: BTreeMap<String, usize>,
+    site_adj: Vec<BTreeMap<String, usize>>,
+    gap_adj: Vec<BTreeMap<String, usize>>,
+}
+
+fn edge_topology_census(
+    geoms: &HashMap<u64, FaceGeom>,
+    partition: &Partition,
+) -> EdgeTopologyCensus {
     let mut edge_faces = HashMap::<u64, Vec<u64>>::new();
     for geom in geoms.values() {
         for &edge in &geom.edges {
@@ -734,8 +750,8 @@ fn build_pattern(
         }
         let a = faces[0];
         let b = faces[1];
-        let ca = face_category(a, &partition);
-        let cb = face_category(b, &partition);
+        let ca = face_category(a, partition);
+        let cb = face_category(b, partition);
 
         let mut names = [ca.0, cb.0];
         names.sort_unstable();
@@ -760,8 +776,40 @@ fn build_pattern(
         add_adjacency(&mut site_adj, &mut gap_adj, cb, ca);
     }
 
+    EdgeTopologyCensus {
+        nonmanifold_edges,
+        cross_site_edges,
+        nonlocal_cross_site_edges,
+        adjacent_site_edge_counts,
+        edge_category_counts,
+        site_adj,
+        gap_adj,
+    }
+}
+
+fn build_pattern(
+    solid_id: u64,
+    all_face_ids: &[u64],
+    geoms: &HashMap<u64, FaceGeom>,
+    candidate: &LatticeCandidate,
+    partition: Partition,
+    faces_without_geometry: usize,
+) -> Option<PeriodicChainPattern> {
+    let axis_index = candidate.axis_index;
+    let mut axis = [0.0; 3];
+    axis[axis_index] = 1.0;
+
+    let site_face_counts = partition.sites.iter().map(Vec::len).collect::<Vec<_>>();
+    let gap_face_counts = partition.gaps.iter().map(Vec::len).collect::<Vec<_>>();
+    let interior_site_face_count = mode_value(&site_face_counts).unwrap_or(0);
+    let interior_gap_face_count = mode_value(&gap_face_counts).unwrap_or(0);
+
+    let [fixed_negative, fixed_middle, fixed_positive] =
+        classify_fixed_faces(geoms, candidate, &partition)?;
+    let census = edge_topology_census(geoms, &partition);
     let periodic_faces = partition.site_of.len() + partition.gap_of.len();
-    let repeat_coverage_ratio = periodic_faces as f64 / all_face_ids.len().max(1) as f64;
+    let repeat_coverage_ratio =
+        exact_usize_to_f64(periodic_faces)? / exact_usize_to_f64(all_face_ids.len().max(1))?;
 
     // The editor preserves both terminal regions and clones only an interior
     // (gap + site) unit. Terminal site/end-cap geometry may therefore be
@@ -781,9 +829,15 @@ fn build_pattern(
             .all(|&count| count == interior_site_face_count)
     };
 
-    let adjacent_site_consistent = adjacent_site_edge_counts
+    let adjacent_site_consistent = census
+        .adjacent_site_edge_counts
         .first()
-        .is_none_or(|first| adjacent_site_edge_counts.iter().all(|count| count == first));
+        .is_none_or(|first| {
+            census
+                .adjacent_site_edge_counts
+                .iter()
+                .all(|count| count == first)
+        });
 
     let complete_partition = faces_without_geometry == 0
         && partition.site_of.len()
@@ -794,8 +848,8 @@ fn build_pattern(
 
     let read_only_proven = candidate.votes >= MIN_LATTICE_FAMILY_VOTES
         && complete_partition
-        && nonmanifold_edges == 0
-        && nonlocal_cross_site_edges == 0
+        && census.nonmanifold_edges == 0
+        && census.nonlocal_cross_site_edges == 0
         && adjacent_site_consistent
         && gap_symmetric
         && fixed_middle.is_empty()
@@ -806,7 +860,7 @@ fn build_pattern(
     let mut stretch_face_ids = partition.stretch.into_iter().collect::<Vec<_>>();
     stretch_face_ids.sort_unstable();
 
-    PeriodicChainPattern {
+    Some(PeriodicChainPattern {
         solid_id,
         axis,
         pitch_mm: candidate.pitch_mm,
@@ -816,10 +870,10 @@ fn build_pattern(
         complete_partition,
         read_only_proven,
         faces_without_geometry,
-        nonmanifold_edges,
-        cross_site_edges,
-        nonlocal_cross_site_edges,
-        adjacent_site_edge_counts,
+        nonmanifold_edges: census.nonmanifold_edges,
+        cross_site_edges: census.cross_site_edges,
+        nonlocal_cross_site_edges: census.nonlocal_cross_site_edges,
+        adjacent_site_edge_counts: census.adjacent_site_edge_counts,
         site_face_counts,
         interior_site_face_count,
         gap_face_counts,
@@ -831,10 +885,10 @@ fn build_pattern(
         fixed_middle_face_ids: fixed_middle,
         fixed_positive_face_ids: fixed_positive,
         repeat_coverage_ratio,
-        edge_category_counts,
-        site_adjacency_signatures: site_adj,
-        gap_adjacency_signatures: gap_adj,
-    }
+        edge_category_counts: census.edge_category_counts,
+        site_adjacency_signatures: census.site_adj,
+        gap_adjacency_signatures: census.gap_adj,
+    })
 }
 
 fn add_adjacency(
@@ -906,10 +960,58 @@ fn face_geometry(face: &ReducedFace, tolerance: f64) -> Option<FaceGeom> {
     if edges.is_empty() {
         return None;
     }
+    let coords = face_coordinates(face, tolerance)?;
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for point in &coords {
+        for axis in 0..3 {
+            lo[axis] = lo[axis].min(point[axis]);
+            hi[axis] = hi[axis].max(point[axis]);
+        }
+    }
+    let center = std::array::from_fn(|i| f64::midpoint(lo[i], hi[i]));
+    let span = std::array::from_fn(|i| hi[i] - lo[i]);
+    if span.iter().any(|value| !value.is_finite()) {
+        return None;
+    }
+    let mut local_points = coords
+        .iter()
+        .map(|point| {
+            Some([
+                quantize_mm(point[0] - center[0], tolerance)?,
+                quantize_mm(point[1] - center[1], tolerance)?,
+                quantize_mm(point[2] - center[2], tolerance)?,
+            ])
+        })
+        .collect::<Option<Vec<_>>>()?;
+    local_points.sort_unstable();
+    local_points.dedup();
+    Some(FaceGeom {
+        id: face.id,
+        lo,
+        hi,
+        center,
+        span,
+        surface_type,
+        edges,
+        bounds: face.loops.len(),
+        same_sense: face.surface_forward,
+        support_axis: quantize_vec3(
+            support_axis,
+            DEFAULT_STEP_RECOVERY_TOLERANCES.source_periodic_direction_quant,
+        )?,
+        local_points,
+    })
+}
+
+fn face_coordinates(face: &ReducedFace, tolerance: f64) -> Option<Vec<[f64; 3]>> {
     let mut coords = face
         .loop_edges()
         .flat_map(|edge| [edge.start_mm, edge.end_mm])
         .collect::<Vec<_>>();
+    if coords.iter().flatten().any(|value| !value.is_finite()) {
+        return None;
+    }
     coords.sort_by(|a, b| {
         a.iter()
             .zip(b)
@@ -949,46 +1051,18 @@ fn face_geometry(face: &ReducedFace, tolerance: f64) -> Option<FaceGeom> {
             }
         }
     }
-    if coords.len() < 2 {
+    if coords.len() < 2 || coords.iter().flatten().any(|value| !value.is_finite()) {
         return None;
     }
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for point in &coords {
-        for axis in 0..3 {
-            lo[axis] = lo[axis].min(point[axis]);
-            hi[axis] = hi[axis].max(point[axis]);
-        }
-    }
-    let center = std::array::from_fn(|i| f64::midpoint(lo[i], hi[i]));
-    let span = std::array::from_fn(|i| hi[i] - lo[i]);
-    let mut local_points = coords
-        .iter()
-        .map(|p| std::array::from_fn(|i| quantize_mm(p[i] - center[i], tolerance)))
-        .collect::<Vec<_>>();
-    local_points.sort_unstable();
-    local_points.dedup();
-    Some(FaceGeom {
-        id: face.id,
-        lo,
-        hi,
-        center,
-        span,
-        surface_type: surface_type.into(),
-        edges,
-        bounds: face.loops.len(),
-        same_sense: face.surface_forward,
-        support_axis: support_axis.map(quantize_dir),
-        local_points,
-    })
+    Some(coords)
 }
 
-fn coarse_key(geom: &FaceGeom, axis: usize, tolerance: f64) -> CoarseFaceKey {
-    CoarseFaceKey {
-        span_ticks: quantize_mm(geom.span[axis], tolerance),
-        surface_type: geom.surface_type.clone(),
+fn coarse_key(geom: &FaceGeom, axis: usize, tolerance: f64) -> Option<CoarseFaceKey> {
+    Some(CoarseFaceKey {
+        span_ticks: quantize_mm(geom.span[axis], tolerance)?,
+        surface_type: geom.surface_type,
         edges: geom.edges.len(),
-    }
+    })
 }
 
 fn mode_frequency(values: &[usize]) -> usize {
@@ -1024,11 +1098,10 @@ const fn other_axes(axis: usize) -> [usize; 2] {
     }
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-fn quantize_mm(value: f64, tolerance: f64) -> i64 {
+fn quantize_mm(value: f64, tolerance: f64) -> Option<i64> {
+    if !tolerance.is_finite() || tolerance <= 0.0 {
+        return None;
+    }
     // Half-open cells commute with integer translations, unlike ties-away-
     // from-zero rounding. Snap only arithmetic noise at the cell boundary;
     // this is a numerical identity key, not a feature-deviation allowance.
@@ -1036,18 +1109,10 @@ fn quantize_mm(value: f64, tolerance: f64) -> i64 {
     let boundary = shifted.round();
     let roundoff = DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm / tolerance;
     if (shifted - boundary).abs() <= roundoff {
-        boundary as i64
+        rounded_f64_to_i64(boundary)
     } else {
-        shifted.floor() as i64
+        floored_f64_to_i64(shifted)
     }
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-fn quantize_dir(value: f64) -> i64 {
-    (value / DEFAULT_STEP_RECOVERY_TOLERANCES.source_periodic_direction_quant).round() as i64
 }
 
 #[cfg(test)]
@@ -1094,16 +1159,52 @@ mod tests {
             hi: [center[0] + 1.12, center[1], center[2]],
             center,
             span: [2.24, 0.0, 0.0],
-            surface_type: "PLANE".to_string(),
+            surface_type: "PLANE",
             edges: vec![id * 10, id * 10 + 1, id * 10 + 2, id * 10 + 3],
             bounds: 1,
             same_sense: true,
-            support_axis: [0, 0, quantize_dir(1.0)],
+            support_axis: quantize_vec3(
+                [0.0, 0.0, 1.0],
+                DEFAULT_STEP_RECOVERY_TOLERANCES.source_periodic_direction_quant,
+            )
+            .expect("finite fixture direction"),
             local_points: vec![
-                [quantize_mm(-1.12, GEOM_TOL_MM), 0, 0],
-                [quantize_mm(1.12, GEOM_TOL_MM), 0, 0],
+                [
+                    quantize_mm(-1.12, GEOM_TOL_MM).expect("finite fixture point"),
+                    0,
+                    0,
+                ],
+                [
+                    quantize_mm(1.12, GEOM_TOL_MM).expect("finite fixture point"),
+                    0,
+                    0,
+                ],
             ],
         }
+    }
+
+    #[test]
+    fn chain_quantization_preserves_half_open_cells_and_rejects_bad_keys() {
+        for (coordinate, expected) in [(-1.5, -1), (-0.5, 0), (0.5, 1), (1.5, 2)] {
+            assert_eq!(quantize_mm(coordinate, 1.0), Some(expected));
+            assert_eq!(quantize_mm(coordinate - 1.0e-12, 1.0), Some(expected));
+        }
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.0e30, -1.0e30] {
+            assert!(quantize_mm(value, 1.0).is_none());
+        }
+        for tolerance in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(quantize_mm(1.0, tolerance).is_none());
+        }
+    }
+
+    #[test]
+    fn rows_exclude_unrepresentable_transverse_keys() {
+        let valid = test_face(1, [1.0, 0.0, 0.0]);
+        let invalid = test_face(2, [1.0, 1.0e30, 0.0]);
+        assert_eq!(
+            translation_rows([&valid, &invalid].into_iter(), 0, GEOM_TOL_MM),
+            vec![vec![(1.0, 1)]]
+        );
     }
 
     #[test]

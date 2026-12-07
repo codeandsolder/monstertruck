@@ -1,7 +1,8 @@
 use crate::brep::{self, CurveSupport, FaceLoop, OrientedEdgeUse, SurfaceSupport};
 use crate::edge_treatments::{EdgeTreatmentEvidence, EdgeTreatmentVirtualEdge};
 use crate::math3::{
-    add, cross, distance, mul, normalize as normalize3, point_to_unit_line_distance, sub,
+    add, deterministic_perpendicular, distance, dot, mul, normalize as normalize3,
+    point_to_unit_line_distance, sub,
 };
 use crate::step_graph::entity_id;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
@@ -442,7 +443,7 @@ impl ReducedSolid {
             return None;
         }
         let normal = normalize3(normal, DIR_TOL)?;
-        let x_direction = deterministic_perpendicular(normal)?;
+        let x_direction = deterministic_perpendicular(normal, DIR_TOL)?;
         let circle = brep::CircleSupport {
             center_mm,
             normal,
@@ -578,10 +579,10 @@ fn coplanar_same_orientation(first: &ReducedFace, second: &ReducedFace) -> bool 
     } else {
         mul(second_normal, -1.0)
     };
-    if dot3(first_outward, second_outward) < 1.0 - DIR_TOL {
+    if dot(first_outward, second_outward) < 1.0 - DIR_TOL {
         return false;
     }
-    dot3(
+    dot(
         first_normal,
         sub(second_plane.origin_mm, first_plane.origin_mm),
     )
@@ -642,21 +643,6 @@ fn trace_single_boundary_loop(edges: Vec<OrientedEdgeUse>) -> Option<Vec<Oriente
         return None;
     }
     Some(out)
-}
-
-fn dot3(first: [f64; 3], second: [f64; 3]) -> f64 {
-    first[2].mul_add(second[2], first[1].mul_add(second[1], first[0] * second[0]))
-}
-
-fn deterministic_perpendicular(normal: [f64; 3]) -> Option<[f64; 3]> {
-    let seed = if normal[0].abs() <= normal[1].abs() && normal[0].abs() <= normal[2].abs() {
-        [1.0, 0.0, 0.0]
-    } else if normal[1].abs() <= normal[2].abs() {
-        [0.0, 1.0, 0.0]
-    } else {
-        [0.0, 0.0, 1.0]
-    };
-    normalize3(cross(normal, seed), DIR_TOL)
 }
 
 fn splice_face_virtual_circle(

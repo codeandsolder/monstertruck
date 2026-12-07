@@ -57,11 +57,11 @@
       <div class="view-tabs" id="viewTabs" role="group" aria-label="Viewport layout">
         <button data-view="-1">Compare</button><button data-view="0">Source</button><button data-view="1">Monstertruck</button><button data-view="2">External</button>
       </div>
-      <div class="tools"><button id="wire" aria-pressed="false">Wireframe</button><button id="zoomOut" aria-label="Zoom out">−</button><button id="zoomIn" aria-label="Zoom in">+</button><button id="fit">Fit</button><button id="clear">Clear selection</button></div>
+      <div class="tools"><button id="graphicsSettings" aria-pressed="false" disabled>Settings</button><button id="wire" aria-pressed="false">Wireframe</button><button id="zoomOut" aria-label="Zoom out">−</button><button id="zoomIn" aria-label="Zoom in">+</button><button id="fit">Fit</button><button id="clear">Clear selection</button></div>
     </div>
     <div class="pane-heads grid-panes" id="paneHeads"></div>
     <div class="viewport" id="viewport">
-      <canvas id="canvas" aria-label="Synchronized LOD geometry comparison"></canvas>
+      <canvas id="canvas" tabindex="0" aria-label="Synchronized LOD geometry comparison"></canvas>
       <div id="paneOverlay" class="grid-panes pane-overlay" aria-hidden="true"><div data-panel="0"></div><div data-panel="1"></div><div data-panel="2"></div></div>
       <div id="welcome" class="welcome"><div class="welcome-icon">◇</div><h1>Inspect every level.</h1><p>Drop a local KSP LOD bundle anywhere to compare the original asset, current geometry pipeline and historical external simplifier.</p><button class="primary" id="welcomeOpen">Open asset</button><button id="welcomeSample" disabled>Explore a procedural demo</button></div>
       <div id="viewportError" class="viewport-error" hidden></div>

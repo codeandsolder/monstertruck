@@ -20,7 +20,7 @@ const view=inspectionView({
     {title:"Monstertruck LOD",subtitle:"Index-only tiers",subtitleId:"currentMode"},
     {title:"External baseline",subtitle:"Historical whole-mesh LOD",subtitleId:"baseline"}
   ],
-  paneOverlay:$("paneOverlay"),stats:$("stats"),wire:$("wire"),fit:$("fit"),
+  paneOverlay:$("paneOverlay"),stats:$("stats"),wire:$("wire"),fit:$("fit"),settingsButton:$("graphicsSettings"),clear:$("clear"),
   zoomIn:$("zoomIn"),zoomOut:$("zoomOut"),onProjection:projectionChanged,
   onPick:(_panel,id)=>selectInstance(id),onError:gpuError,onRestored:()=>{$("viewportError").hidden=true;},
   onReady:renderer=>{activity(renderer?"WebGPU ready · Open an asset":"Geometry statistics available; GPU initialization failed");}
