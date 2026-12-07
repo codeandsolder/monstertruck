@@ -108,51 +108,6 @@ where
 
 impl v2::ParametricSurface3D for BsplineSurface<Point3> {}
 
-impl<P> v2::SearchNearestParameter<v2::SurfaceParameter<f64>> for BsplineSurface<P>
-where
-    P: HasScalar<Scalar = f64>
-        + ControlPoint<f64>
-        + EuclideanSpace<Scalar = f64, Diff = <P as ControlPoint<f64>>::Diff>
-        + MetricSpace<Metric = f64>
-        + Bounded<Scalar = f64>
-        + 'static,
-    <P as ControlPoint<f64>>::Diff: SearchNearestParameterVector<Point = P>,
-{
-    type Point = P;
-    #[inline]
-    fn search_nearest_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
-        &self,
-        pt: P,
-        _: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        SearchNearestParameter::<SurfaceParameter>::search_nearest_parameter(self, pt, None, trials)
-    }
-}
-
-impl<P> v2::SearchParameter<v2::SurfaceParameter<f64>> for BsplineSurface<P>
-where
-    P: HasScalar<Scalar = f64>
-        + ControlPoint<f64>
-        + EuclideanSpace<Scalar = f64, Diff = <P as ControlPoint<f64>>::Diff>
-        + MetricSpace<Metric = f64>
-        + Bounded<Scalar = f64>
-        + 'static
-        + Tolerance,
-    <P as ControlPoint<f64>>::Diff: SearchParameterVector<Point = P>,
-{
-    type Point = P;
-    #[inline]
-    fn search_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
-        &self,
-        pt: P,
-        _: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        SearchParameter::<SurfaceParameter>::search_parameter(self, pt, None, trials)
-    }
-}
-
 impl<V: Clone> Invertible for BsplineSurface<V> {
     #[inline]
     fn invert(&mut self) { self.swap_axes(); }
@@ -190,8 +145,7 @@ where
         hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        let hint = super::super::presearch_grid::resolve_hint(
-            hint.into(),
+        let hint = hint.into().resolve(
             || self.range_tuple(),
             |range| self.presearch_separable(point, range),
         );
@@ -215,8 +169,7 @@ where
         hint: H,
         trials: usize,
     ) -> Option<(f64, f64)> {
-        let hint = super::super::presearch_grid::resolve_hint(
-            hint.into(),
+        let hint = hint.into().resolve(
             || self.range_tuple(),
             |range| self.presearch_separable(point, range),
         );

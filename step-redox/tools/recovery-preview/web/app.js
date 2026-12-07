@@ -38,7 +38,7 @@ const view=inspectionView({
     {title:titles[1],subtitle:"STEP B-rep → constructive CAD",subtitleId:"nativeMode"},
     {title:titles[2],subtitle:"Triangles → analytic surfaces"}
   ],
-  paneOverlay:$("paneOverlay"),stats:$("stats"),wire:$("wire"),fit:$("fit"),
+  paneOverlay:$("paneOverlay"),stats:$("stats"),wire:$("wire"),fit:$("fit"),settingsButton:$("graphicsSettings"),clear:$("clear"),
   onPick:(panel,group)=>group?pickGroup(panel,group):clearSelection(),
   onError:gpuError,onRestored:()=>{$("viewportError").hidden=true;},
   onReady:value=>{renderer=value;updateOrientation();activity(value?"WebGPU ready · Open a STEP document":"Geometry inspection available; WebGPU initialization failed");}

@@ -72,18 +72,6 @@ impl BoundedCurve for UnitCircle<Point3> {
 
 use monstertruck_traits::v2;
 
-/// Bridges the scalar-generic v2 hint to the `f64` hint consumed by the
-/// hardcoded `SearchParameter` impls. The two enums are shaped identically
-/// but unrelated, so there is no blanket `From`; this rebuilds it by hand for
-/// the `f64` scalar so the v2 search forwards the hint instead of dropping it.
-const fn v2_hint_to_hint(hint: v2::SearchParameterHint1D<f64>) -> SearchParameterHint1D {
-    match hint {
-        v2::SearchParameterHint1D::Parameter(t) => SearchParameterHint1D::Parameter(t),
-        v2::SearchParameterHint1D::Range(t0, t1) => SearchParameterHint1D::Range(t0, t1),
-        v2::SearchParameterHint1D::None => SearchParameterHint1D::None,
-    }
-}
-
 macro_rules! impl_v2_circle {
     ($point:ty, $vector:ty) => {
         impl v2::ParametricCurve for UnitCircle<$point> {
@@ -118,49 +106,6 @@ macro_rules! impl_v2_circle {
 
 impl_v2_circle!(Point2, Vector2);
 impl_v2_circle!(Point3, Vector3);
-
-macro_rules! impl_v2_circle_search {
-    ($point:ty) => {
-        impl v2::SearchNearestParameter<v2::CurveParameter<f64>> for UnitCircle<$point> {
-            type Point = $point;
-            #[inline]
-            fn search_nearest_parameter<H: Into<v2::SearchParameterHint1D<f64>>>(
-                &self,
-                pt: $point,
-                hint: H,
-                _: usize,
-            ) -> Option<f64> {
-                SearchNearestParameter::<CurveParameter>::search_nearest_parameter(
-                    self,
-                    pt,
-                    v2_hint_to_hint(hint.into()),
-                    0,
-                )
-            }
-        }
-
-        impl v2::SearchParameter<v2::CurveParameter<f64>> for UnitCircle<$point> {
-            type Point = $point;
-            #[inline]
-            fn search_parameter<H: Into<v2::SearchParameterHint1D<f64>>>(
-                &self,
-                pt: $point,
-                hint: H,
-                _: usize,
-            ) -> Option<f64> {
-                SearchParameter::<CurveParameter>::search_parameter(
-                    self,
-                    pt,
-                    v2_hint_to_hint(hint.into()),
-                    0,
-                )
-            }
-        }
-    };
-}
-
-impl_v2_circle_search!(Point2);
-impl_v2_circle_search!(Point3);
 
 impl<P> ParameterDivision1D for UnitCircle<P>
 where Self: ParametricCurve<Point = P>
