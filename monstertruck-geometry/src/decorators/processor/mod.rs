@@ -437,80 +437,6 @@ where
     fn normal(&self, u: f64, v: f64) -> Vector3 { ParametricSurface3D::normal(self, u, v) }
 }
 
-impl<E, T> v2::SearchParameter<v2::CurveParameter<f64>> for Processor<E, T>
-where
-    E: SearchParameter<CurveParameter> + BoundedCurve,
-    <E as SearchParameter<CurveParameter>>::Point: EuclideanSpace,
-    T: Transform<<E as SearchParameter<CurveParameter>>::Point>,
-{
-    type Point = <E as SearchParameter<CurveParameter>>::Point;
-    #[inline]
-    fn search_parameter<H: Into<v2::SearchParameterHint1D<f64>>>(
-        &self,
-        pt: Self::Point,
-        _: H,
-        trials: usize,
-    ) -> Option<f64> {
-        SearchParameter::<CurveParameter>::search_parameter(self, pt, None, trials)
-    }
-}
-
-impl<P, E, T> v2::SearchNearestParameter<v2::CurveParameter<f64>> for Processor<E, T>
-where
-    E: BoundedCurve<Point = P> + SearchNearestParameter<CurveParameter, Point = P>,
-    P: EuclideanSpace<Scalar = f64, Diff = E::Vector>,
-    E::Vector: InnerSpace<Scalar = f64> + Tolerance,
-    T: Transform<P> + Clone,
-{
-    type Point = P;
-    #[inline]
-    fn search_nearest_parameter<H: Into<v2::SearchParameterHint1D<f64>>>(
-        &self,
-        pt: P,
-        _: H,
-        trials: usize,
-    ) -> Option<f64> {
-        SearchNearestParameter::<CurveParameter>::search_nearest_parameter(self, pt, None, trials)
-    }
-}
-
-impl<E, T> v2::SearchParameter<v2::SurfaceParameter<f64>> for Processor<E, T>
-where
-    E: SearchParameter<SurfaceParameter>,
-    E::Point: EuclideanSpace,
-    T: Transform<E::Point>,
-{
-    type Point = E::Point;
-    #[inline]
-    fn search_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
-        &self,
-        pt: E::Point,
-        _: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        SearchParameter::<SurfaceParameter>::search_parameter(self, pt, None, trials)
-    }
-}
-
-impl<P, E, T> v2::SearchNearestParameter<v2::SurfaceParameter<f64>> for Processor<E, T>
-where
-    E: ParametricSurface<Point = P> + SearchNearestParameter<SurfaceParameter, Point = P>,
-    P: EuclideanSpace<Scalar = f64, Diff = E::Vector> + MetricSpace<Metric = f64> + Tolerance,
-    E::Vector: SearchNearestParameterVector<Point = P>,
-    T: Transform<P> + SquareMatrix<Scalar = f64> + Clone,
-{
-    type Point = P;
-    #[inline]
-    fn search_nearest_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
-        &self,
-        pt: P,
-        _: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        SearchNearestParameter::<SurfaceParameter>::search_nearest_parameter(self, pt, None, trials)
-    }
-}
-
 impl<E, T> Deref for Processor<E, T> {
     type Target = E;
     #[inline]
@@ -743,13 +669,7 @@ const fn processor_surface_hint(
     if orientation {
         return hint;
     }
-    match hint {
-        // An inverted surface is evaluated as `entity(v, u)`, so its caller's
-        // `(u, v)` hint must be expressed as `(v, u)` before entering the entity.
-        SearchParameterHint2D::Parameter(u, v) => SearchParameterHint2D::Parameter(v, u),
-        SearchParameterHint2D::Range(u, v) => SearchParameterHint2D::Range(v, u),
-        SearchParameterHint2D::None => SearchParameterHint2D::None,
-    }
+    hint.swapped_axes()
 }
 
 impl<E, T> SearchParameter<SurfaceParameter> for Processor<E, T>

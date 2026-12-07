@@ -531,48 +531,6 @@ where P: HasScalar<Scalar = f64> + ControlPoint<f64> + Tolerance
     fn cut(&mut self, t: f64) -> Self { Cut::cut(self, t) }
 }
 
-impl<P> v2::SearchNearestParameter<v2::CurveParameter<f64>> for BsplineCurve<P>
-where
-    P: HasScalar<Scalar = f64>
-        + ControlPoint<f64>
-        + EuclideanSpace<Scalar = f64, Diff = <P as ControlPoint<f64>>::Diff>
-        + MetricSpace<Metric = f64>
-        + Tolerance,
-    <P as ControlPoint<f64>>::Diff: InnerSpace<Scalar = f64> + Tolerance,
-{
-    type Point = P;
-    #[inline]
-    fn search_nearest_parameter<H: Into<v2::SearchParameterHint1D<f64>>>(
-        &self,
-        pt: P,
-        _: H,
-        trials: usize,
-    ) -> Option<f64> {
-        SearchNearestParameter::<CurveParameter>::search_nearest_parameter(self, pt, None, trials)
-    }
-}
-
-impl<P> v2::SearchParameter<v2::CurveParameter<f64>> for BsplineCurve<P>
-where
-    P: HasScalar<Scalar = f64>
-        + ControlPoint<f64>
-        + EuclideanSpace<Scalar = f64, Diff = <P as ControlPoint<f64>>::Diff>
-        + MetricSpace<Metric = f64>
-        + Tolerance,
-    <P as ControlPoint<f64>>::Diff: InnerSpace<Scalar = f64> + Tolerance,
-{
-    type Point = P;
-    #[inline]
-    fn search_parameter<H: Into<v2::SearchParameterHint1D<f64>>>(
-        &self,
-        pt: P,
-        _: H,
-        trials: usize,
-    ) -> Option<f64> {
-        SearchParameter::<CurveParameter>::search_parameter(self, pt, None, trials)
-    }
-}
-
 impl<P: ControlPoint<f64> + Tolerance> BsplineCurve<P> {
     /// Returns whether all control points are the same or not.
     /// If the knot vector is clamped, it means whether the curve is constant or not.
