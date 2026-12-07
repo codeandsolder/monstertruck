@@ -131,8 +131,10 @@ impl<'a, P: ControlPoint<f64>> Refinement<'a, P> {
             (0.0, 0.0)
         } else {
             (
-                left_sum.fraction_of(alpha_denom) * 0.5,
+                // Each face coefficient uses the transverse intervals on
+                // the other side of the edge, as in tensor-product doubling.
                 right_sum.fraction_of(alpha_denom) * 0.5,
+                left_sum.fraction_of(alpha_denom) * 0.5,
             )
         };
         let denominator = at_origin.axial + at_dest.axial;
@@ -140,8 +142,10 @@ impl<'a, P: ControlPoint<f64>> Refinement<'a, P> {
             (0.5, 0.5)
         } else {
             (
-                at_origin.axial.fraction_of(denominator),
+                // Equation 15: each endpoint is weighted by the opposite
+                // endpoint's axial stencil (the cubic knot-doubling rule).
                 at_dest.axial.fraction_of(denominator),
+                at_origin.axial.fraction_of(denominator),
             )
         };
         let midpoint = origin * origin_weight + (dest * dest_weight).to_vec();
@@ -164,7 +168,10 @@ impl<'a, P: ControlPoint<f64>> Refinement<'a, P> {
             edge,
             face,
             midpoint: stencil.midpoint,
-            face_point: stencil.anticlockwise * next_stencil.clockwise,
+            // The intervals outside this face's sector determine its
+            // contribution. Using the interior pair reverses the weights
+            // on a nonuniform rectangular control grid.
+            face_point: stencil.clockwise * next_stencil.anticlockwise,
         }
     }
 
