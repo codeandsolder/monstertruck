@@ -4,52 +4,34 @@
 use super::{
     ControlPoint, Error, Result,
     topology::{Builder, EdgeUse, Segment, Topology},
+    weight::Weight,
 };
 use smallvec::SmallVec;
 
 #[derive(Clone, Copy)]
 struct KnotStencil {
-    interval: f64,
-    clockwise: [f64; 2],
-    anticlockwise: [f64; 2],
+    axial: Weight,
+    clockwise: Weight,
+    anticlockwise: Weight,
+    midpoint: Weight,
 }
 
 impl KnotStencil {
-    fn new(topology: &Topology, edge: usize, vertex: usize) -> Self {
+    fn new(topology: &Topology, intervals: &[Weight], edge: usize, vertex: usize) -> Self {
         let clockwise = topology.radial_neighbor(edge, vertex, true);
         let anticlockwise = topology.radial_neighbor(edge, vertex, false);
-        let interval = |index: usize| topology.edges[index].segment.interval;
+        let second = intervals[topology.radial_neighbor(clockwise, vertex, true)]
+            + intervals[topology.radial_neighbor(anticlockwise, vertex, false)];
+        let clockwise = intervals[clockwise];
+        let anticlockwise = intervals[anticlockwise];
         Self {
-            interval: interval(edge),
-            clockwise: [
-                interval(clockwise),
-                interval(topology.radial_neighbor(clockwise, vertex, true)),
-            ],
-            anticlockwise: [
-                interval(anticlockwise),
-                interval(topology.radial_neighbor(anticlockwise, vertex, false)),
-            ],
+            axial: intervals[edge] + second,
+            clockwise,
+            anticlockwise,
+            midpoint: (clockwise + anticlockwise).half() * second,
         }
     }
-
-    fn max_interval(self) -> f64 {
-        self.clockwise
-            .into_iter()
-            .chain(self.anticlockwise)
-            .fold(self.interval, f64::max)
-    }
-
-    fn axial(self, scale: f64) -> f64 {
-        self.interval / scale + self.clockwise[1] / scale + self.anticlockwise[1] / scale
-    }
-
-    fn midpoint_weight(self, scale: f64) -> f64 {
-        f64::midpoint(self.clockwise[0] / scale, self.anticlockwise[0] / scale)
-            * (self.clockwise[1] / scale + self.anticlockwise[1] / scale)
-    }
 }
-
-fn positive_scale(scale: f64) -> f64 { if scale > 0.0 { scale } else { 1.0 } }
 
 #[derive(Clone, Copy)]
 struct EdgePoints<P> {
@@ -60,8 +42,8 @@ struct EdgePoints<P> {
 struct VertexWeight {
     edge: usize,
     face: usize,
-    midpoint: f64,
-    face_point: f64,
+    midpoint: Weight,
+    face_point: Weight,
 }
 
 struct Refinement<'a, P> {
@@ -72,6 +54,11 @@ struct Refinement<'a, P> {
 
 impl<'a, P: ControlPoint<f64>> Refinement<'a, P> {
     fn new(points: &'a [P], topology: &'a Topology) -> Self {
+        let intervals = topology
+            .edges
+            .iter()
+            .map(|edge| Weight::from_interval(edge.segment.interval))
+            .collect::<Vec<_>>();
         let stencils = topology
             .edges
             .iter()
@@ -79,7 +66,7 @@ impl<'a, P: ControlPoint<f64>> Refinement<'a, P> {
             .map(|(index, edge)| {
                 edge.segment
                     .endpoints
-                    .map(|vertex| KnotStencil::new(topology, index, vertex))
+                    .map(|vertex| KnotStencil::new(topology, &intervals, index, vertex))
             })
             .collect();
         Self {
@@ -93,30 +80,27 @@ impl<'a, P: ControlPoint<f64>> Refinement<'a, P> {
         self.stencils[edge][self.topology.edges[edge].endpoint_slot(vertex)]
     }
 
-    fn face_weight(&self, ring: &[EdgeUse], offset: usize, scale: f64) -> f64 {
+    fn face_weight(&self, ring: &[EdgeUse], offset: usize) -> Weight {
         let [first, second, third, fourth] =
             std::array::from_fn(|step| ring[(offset + step) % ring.len()]);
-        let first_sum = self.stencils[third.index][third.end_slot()].axial(scale)
-            + self.stencils[first.index][first.start_slot()].axial(scale);
-        let second_sum = self.stencils[second.index][second.start_slot()].axial(scale)
-            + self.stencils[fourth.index][fourth.end_slot()].axial(scale);
+        let first_sum = self.stencils[third.index][third.end_slot()].axial
+            + self.stencils[first.index][first.start_slot()].axial;
+        let second_sum = self.stencils[second.index][second.start_slot()].axial
+            + self.stencils[fourth.index][fourth.end_slot()].axial;
         first_sum * second_sum
     }
 
-    /// Normalize interval magnitudes before the quadratic products. Uniform
-    /// rescaling of the knot domain must not change the geometric stencil.
+    /// Compute the quadratic face weights without collapsing an entire
+    /// parameter axis when knot intervals are highly anisotropic.
     fn face_point(&self, face: usize) -> P {
         let ring = self.topology.face(face);
-        let scale = positive_scale(
-            ring.iter()
-                .flat_map(|usage| self.stencils[usage.index])
-                .map(KnotStencil::max_interval)
-                .fold(0.0, f64::max),
-        );
         let weights = (0..ring.len())
-            .map(|offset| self.face_weight(ring, offset, scale))
-            .collect::<SmallVec<[f64; 8]>>();
-        let total = weights.iter().sum::<f64>();
+            .map(|offset| self.face_weight(ring, offset))
+            .collect::<SmallVec<[Weight; 8]>>();
+        let total = weights
+            .iter()
+            .copied()
+            .fold(Weight::ZERO, std::ops::Add::add);
         let uniform_weight = 1.0 / crate::usize_to_f64(ring.len());
         // All-zero stencils have no preferred corner. Their finite centroid
         // is the affine-invariant continuation of the equal-weight case.
@@ -126,10 +110,10 @@ impl<'a, P: ControlPoint<f64>> Refinement<'a, P> {
             .fold(P::origin(), |sum, (offset, weight)| {
                 let usage = ring[(offset + 2) % ring.len()];
                 let vertex = self.topology.endpoints(usage)[0];
-                let fraction = if total > 0.0 {
-                    weight / total
-                } else {
+                let fraction = if total.is_zero() {
                     uniform_weight
+                } else {
+                    weight.fraction_of(total)
                 };
                 sum + (self.points[vertex] * fraction).to_vec()
             })
@@ -140,22 +124,25 @@ impl<'a, P: ControlPoint<f64>> Refinement<'a, P> {
         let [origin, dest] = edge.segment.endpoints.map(|vertex| self.points[vertex]);
         let [left, right] = edge.faces.map(|face| face_points[face]);
         let [at_origin, at_dest] = self.stencils[index];
-        let scale = positive_scale(at_origin.max_interval().max(at_dest.max_interval()));
-        let left_sum = at_origin.anticlockwise[0] / scale + at_dest.clockwise[0] / scale;
-        let right_sum = at_origin.clockwise[0] / scale + at_dest.anticlockwise[0] / scale;
-        let alpha_denom = 2.0 * (left_sum + right_sum);
-        let (alpha_left, alpha_right) = if alpha_denom > 0.0 {
-            (left_sum / alpha_denom, right_sum / alpha_denom)
-        } else {
+        let left_sum = at_origin.anticlockwise + at_dest.clockwise;
+        let right_sum = at_origin.clockwise + at_dest.anticlockwise;
+        let alpha_denom = left_sum + right_sum;
+        let (alpha_left, alpha_right) = if alpha_denom.is_zero() {
             (0.0, 0.0)
-        };
-        let origin_sum = at_origin.axial(scale);
-        let dest_sum = at_dest.axial(scale);
-        let denominator = origin_sum + dest_sum;
-        let (origin_weight, dest_weight) = if denominator > 0.0 {
-            (origin_sum / denominator, dest_sum / denominator)
         } else {
+            (
+                left_sum.fraction_of(alpha_denom) * 0.5,
+                right_sum.fraction_of(alpha_denom) * 0.5,
+            )
+        };
+        let denominator = at_origin.axial + at_dest.axial;
+        let (origin_weight, dest_weight) = if denominator.is_zero() {
             (0.5, 0.5)
+        } else {
+            (
+                at_origin.axial.fraction_of(denominator),
+                at_dest.axial.fraction_of(denominator),
+            )
         };
         let midpoint = origin * origin_weight + (dest * dest_weight).to_vec();
         let split = midpoint * (1.0 - alpha_right - alpha_left)
@@ -164,7 +151,7 @@ impl<'a, P: ControlPoint<f64>> Refinement<'a, P> {
         EdgePoints { midpoint, split }
     }
 
-    fn vertex_weight(&self, vertex: usize, edge: usize, scale: f64) -> VertexWeight {
+    fn vertex_weight(&self, vertex: usize, edge: usize) -> VertexWeight {
         let stencil = self.stencil(edge, vertex);
         let next = self.topology.radial_neighbor(edge, vertex, false);
         let next_stencil = self.stencil(next, vertex);
@@ -176,35 +163,28 @@ impl<'a, P: ControlPoint<f64>> Refinement<'a, P> {
         VertexWeight {
             edge,
             face,
-            midpoint: stencil.midpoint_weight(scale),
-            face_point: (stencil.anticlockwise[0] / scale) * (next_stencil.clockwise[0] / scale),
+            midpoint: stencil.midpoint,
+            face_point: stencil.anticlockwise * next_stencil.clockwise,
         }
     }
 
     fn vertex_point(&self, vertex: usize, faces: &[P], edges: &[EdgePoints<P>]) -> P {
-        let scale = positive_scale(
-            self.topology
-                .vertex_edges(vertex)
-                .map(|edge| self.stencil(edge, vertex).max_interval())
-                .fold(0.0, f64::max),
-        );
         let weights = self
             .topology
             .vertex_edges(vertex)
-            .map(|edge| self.vertex_weight(vertex, edge, scale))
+            .map(|edge| self.vertex_weight(vertex, edge))
             .collect::<SmallVec<[VertexWeight; 8]>>();
-        let total = weights
-            .iter()
-            .map(|weight| weight.midpoint + weight.face_point)
-            .sum::<f64>();
+        let total = weights.iter().fold(Weight::ZERO, |sum, weight| {
+            sum + weight.midpoint + weight.face_point
+        });
         let original = self.points[vertex];
-        if total == 0.0 {
+        if total.is_zero() {
             return original;
         }
         let valence = crate::usize_to_f64(self.topology.vertices[vertex].valence);
         let average = weights.into_iter().fold(P::origin(), |sum, weight| {
-            sum + (edges[weight.edge].midpoint * (weight.midpoint / total)).to_vec()
-                + (faces[weight.face] * (weight.face_point / total)).to_vec()
+            sum + (edges[weight.edge].midpoint * (weight.midpoint.fraction_of(total))).to_vec()
+                + (faces[weight.face] * (weight.face_point.fraction_of(total))).to_vec()
         });
         original * ((valence - 3.0) / valence) + (average * (3.0 / valence)).to_vec()
     }

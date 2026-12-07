@@ -4,6 +4,7 @@ use crate::errors::Error;
 mod chart;
 mod refinement;
 mod topology;
+mod weight;
 
 /// One quadrilateral T-NURCC face specification: each corner index is paired
 /// with the directed knot-interval chain leading to the next corner.
@@ -45,18 +46,11 @@ impl<P> Tnurcc<P> {
     /// - Any error from [`Tnurcc::new`] if the mesh is malformed.
     /// - `Ok(Tnurcc)` on success.
     pub fn from_quad_mesh(positions: Vec<P>, quad_faces: &[[usize; 4]]) -> Result<Self> {
-        let faces = quad_faces
-            .iter()
-            .map(|face| {
-                [
-                    (face[0], vec![(face[1], 1.0)]),
-                    (face[1], vec![(face[2], 1.0)]),
-                    (face[2], vec![(face[3], 1.0)]),
-                    (face[3], vec![(face[0], 1.0)]),
-                ]
-            })
-            .collect();
-        Self::new(positions, faces)
+        let topology = topology::Topology::from_quads(positions.len(), quad_faces)?;
+        Ok(Self {
+            points: positions,
+            topology,
+        })
     }
 }
 
