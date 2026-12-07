@@ -1728,13 +1728,13 @@ mod tests {
             )?,
             builder::line(&verts[2], &verts[0]),
         ]);
-        assert_missing_projected_sector(points, carrier, wire)
+        assert_missing_projected_sector(points, carrier, vec![wire])
     }
 
     fn assert_missing_projected_sector(
         points: [Point3; 6],
         carrier: SurfaceCarrier,
-        wire: Wire,
+        wires: Vec<Wire>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mesh = PolygonMesh::new(
             StandardAttributes {
@@ -1758,7 +1758,7 @@ mod tests {
             ambiguous_edges: Vec::new(),
             limited_paths: 0,
         };
-        let face = Face::new(vec![wire], surface.clone())?;
+        let face = Face::new(wires, surface.clone())?;
         assert!(face.is_geometric_consistent());
         let context = band::BandContext {
             carrier,
@@ -1848,7 +1848,58 @@ mod tests {
                 tol,
             )?,
         ]);
-        assert_missing_projected_sector(points, carrier, wire)
+        assert_missing_projected_sector(points, carrier, vec![wire])
+    }
+
+    #[test]
+    fn finite_planar_hole_excludes_source_inside_actual_circular_trim()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        let normal = Vector3::unit_z();
+        let carrier = SurfaceCarrier::Plane { origin, normal };
+        let points = [
+            Point3::new(1.3, 1.3, 0.),
+            Point3::new(1.7, 1.3, 0.),
+            Point3::new(1.3, 1.7, 0.),
+            origin,
+            Point3::new(0.1, 0., 0.),
+            Point3::new(0., 0.1, 0.),
+        ];
+        let outer = [
+            Point3::new(-2., -2., 0.),
+            Point3::new(2., -2., 0.),
+            Point3::new(2., 2., 0.),
+            Point3::new(-2., 2., 0.),
+        ]
+        .map(builder::vertex);
+        let wire = Wire::from(
+            (0..4)
+                .map(|i| builder::line(&outer[i], &outer[(i + 1) % 4]))
+                .collect::<Vec<_>>(),
+        );
+        let ring = [
+            Point3::new(1., 0., 0.),
+            Point3::new(0., -1., 0.),
+            Point3::new(-1., 0., 0.),
+            Point3::new(0., 1., 0.),
+        ]
+        .map(builder::vertex);
+        let hole = Wire::from(
+            (0..4)
+                .map(|i| {
+                    native_circle_edge(
+                        &ring[i],
+                        &ring[(i + 1) % 4],
+                        origin,
+                        normal,
+                        1.,
+                        -PI * 0.5,
+                        native_options().intersection_tolerance,
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        );
+        assert_missing_projected_sector(points, carrier, vec![wire, hole])
     }
 
     #[test]

@@ -201,40 +201,91 @@ impl Domain {
         Some(Self { pieces, bounds })
     }
 
-    fn excludes(&self, frame: Frame, query: ChartBox) -> bool {
+    fn images(&self, frame: Frame, query: ChartBox) -> Option<impl Iterator<Item = ChartBox>> {
         if (0..2).any(|axis| frame.periodic(axis) && query[axis].width() >= TAU) {
-            return false;
+            return None;
         }
         // A compact lifted chart may straddle either periodic seam. Test
         // every potentially overlapping copy, not just the nearest center.
         let query: ChartBox =
             std::array::from_fn(|i| frame.unwrap(i, query[i], self.bounds[i].mid()));
-        let heights: &[f64] = if frame.periodic_height() {
-            &[-TAU, 0.0, TAU]
-        } else {
-            &[0.0]
+        let periods = move |axis| -> &'static [f64] {
+            if frame.periodic(axis) {
+                &[-TAU, 0.0, TAU]
+            } else {
+                &[0.0]
+            }
         };
-        let azimuths: &[f64] = if frame.periodic(0) {
-            &[-TAU, 0.0, TAU]
-        } else {
-            &[0.0]
-        };
-        azimuths.iter().all(|&u| {
-            heights.iter().all(|&v| {
-                self.excludes_image(
-                    frame,
-                    [
-                        query[0].add(Interval::point(u)),
-                        query[1].add(Interval::point(v)),
-                    ],
-                )
+        Some(periods(0).iter().flat_map(move |&u| {
+            periods(1).iter().map(move |&v| {
+                [
+                    query[0].add(Interval::point(u)),
+                    query[1].add(Interval::point(v)),
+                ]
             })
+        }))
+    }
+
+    fn excludes(&self, frame: Frame, query: ChartBox) -> bool {
+        self.images(frame, query).is_some_and(|mut images| {
+            images.all(|image| self.classify_image(frame, image) == Some(false))
         })
     }
 
-    fn excludes_image(&self, frame: Frame, query: ChartBox) -> bool {
-        if disjoint(self.bounds, query) {
+    // A hole excludes a whole query ball only if one periodic lift of that
+    // ball is strictly inside its bounded, oppositely oriented disk.
+    fn contains(&self, frame: Frame, query: ChartBox) -> bool {
+        self.images(frame, query).is_some_and(|mut images| {
+            images.any(|image| self.classify_image(frame, image) == Some(true))
+        })
+    }
+
+    // A compact inner disk must be contained in the outer disk. Testing
+    // just its endpoints misses crossings of a concave outer boundary.
+    // Certify the complete continuous inner boundary in the open outer
+    // domain. Its connected lift lies in one outer image, so the Jordan
+    // disk it bounds lies inside that image as well.
+    fn contains_disk(&self, frame: Frame, inner: &Self) -> bool {
+        if self.contains(frame, inner.bounds) {
             return true;
+        }
+        let mut remaining = super::MAX_PIECES;
+        inner
+            .pieces
+            .iter()
+            .all(|piece| self.contains_piece(frame, piece, super::MAX_DEPTH, &mut remaining))
+    }
+
+    fn contains_piece(
+        &self,
+        frame: Frame,
+        piece: &Piece,
+        depth: usize,
+        remaining: &mut usize,
+    ) -> bool {
+        if *remaining == 0 {
+            return false;
+        }
+        *remaining -= 1;
+        if self.contains(frame, piece.bounds) {
+            return true;
+        }
+        // A certified exterior endpoint already disproves containment.
+        if depth == 0 || self.excludes(frame, piece.start) || self.excludes(frame, piece.end) {
+            return false;
+        }
+        piece.split(frame).is_some_and(|children| {
+            children
+                .iter()
+                .all(|child| self.contains_piece(frame, child, depth - 1, remaining))
+        })
+    }
+
+    // Classify the entire box, not just its center. None means a possible
+    // boundary contact, unresolved winding, or exhausted subdivision budget.
+    fn classify_image(&self, frame: Frame, query: ChartBox) -> Option<bool> {
+        if disjoint(self.bounds, query) {
+            return Some(false);
         }
         // Each rational span and its endpoint chord are contained in the
         // same convex chart box. If the entire query box is disjoint from
@@ -242,21 +293,24 @@ impl Domain {
         // points, even for nonmonotone trims. A ray through an endpoint is
         // inconclusive; try the orthogonal ray as well.
         let center = query.map(Interval::mid);
-        (0..2).any(|axis| {
+        (0..2).find_map(|axis| {
             let mut remaining = super::MAX_PIECES;
-            self.pieces.iter().try_fold(0_i32, |sum, piece| {
-                Some(
-                    sum + separated_crossing(
-                        frame,
-                        piece,
-                        query,
-                        center,
-                        axis,
-                        super::MAX_DEPTH,
-                        &mut remaining,
-                    )?,
-                )
-            }) == Some(0)
+            self.pieces
+                .iter()
+                .try_fold(0_i32, |sum, piece| {
+                    Some(
+                        sum + separated_crossing(
+                            frame,
+                            piece,
+                            query,
+                            center,
+                            axis,
+                            super::MAX_DEPTH,
+                            &mut remaining,
+                        )?,
+                    )
+                })
+                .map(|winding| winding != 0)
         })
     }
 }
@@ -348,7 +402,8 @@ fn projection_frame(
 
 struct FaceDomain {
     frame: Frame,
-    domain: Domain,
+    outer: Domain,
+    holes: Vec<Domain>,
     budget: Interval,
 }
 
@@ -357,9 +412,19 @@ impl FaceDomain {
         let wires = face.boundaries();
         let wire = wires.first()?;
         let construct = |frame, positive| {
+            let outer = Domain::new(context, frame, wire, positive)?;
+            // Only certified compact, opposite-orientation disks strictly
+            // inside the outer domain can supply a missing-domain witness.
+            // Unsupported or intersecting inner wires are inconclusive.
+            let holes = wires[1..]
+                .iter()
+                .filter_map(|hole| Domain::new(context, frame, hole, !positive))
+                .filter(|hole| outer.contains_disk(frame, hole))
+                .collect();
             Some(Self {
                 frame,
-                domain: Domain::new(context, frame, wire, positive)?,
+                outer,
+                holes,
                 budget: chart_budget(frame, budget)?,
             })
         };
@@ -423,8 +488,13 @@ impl FaceDomain {
                 return true;
             }
         }
-        source_ball(self.frame, point, self.budget)
-            .is_some_and(|query| self.domain.excludes(self.frame, query))
+        source_ball(self.frame, point, self.budget).is_some_and(|query| {
+            self.outer.excludes(self.frame, query)
+                || self
+                    .holes
+                    .iter()
+                    .any(|hole| hole.contains(self.frame, query))
+        })
     }
 }
 
@@ -564,6 +634,43 @@ mod tests {
         assert!(!domain.excludes(frame(), query(0.8, 1.5)));
         assert!(!domain.excludes(frame(), query(0.5 - TAU, 1.5)));
         assert!(!domain.excludes(frame(), [Interval::range(-TAU, TAU), Interval::point(1.5)]));
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_hole_requires_whole_query_inside_one_periodic_copy()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let hole = polygon(&[[5.9, 0.], [5.9, 1.], [6.6, 1.], [6.6, 0.]]).ok_or("hole fixture")?;
+        let query = |u, v, r| [Interval::range(u - r, u + r), Interval::range(v - r, v + r)];
+        assert!(hole.contains(frame(), query(6.2 - TAU, 0.5, 0.05)));
+        assert!(hole.contains(frame(), query(6.2, 0.5, 0.05)));
+        assert!(!hole.contains(frame(), query(5.9, 0.5, 0.05)));
+        assert!(!hole.contains(frame(), query(6.2, 0.5, 0.6)));
+        assert!(!hole.contains(frame(), query(3., 0.5, 0.05)));
+        Ok(())
+    }
+
+    #[test]
+    fn inner_disk_must_not_cross_concave_outer_trim() -> Result<(), Box<dyn std::error::Error>> {
+        let outer = polygon(&[
+            [0., 0.],
+            [3., 0.],
+            [3., 3.],
+            [2., 3.],
+            [2., 1.],
+            [1., 1.],
+            [1., 3.],
+            [0., 3.],
+        ])
+        .ok_or("outer fixture")?;
+        let contained =
+            polygon(&[[0.2, 0.2], [0.2, 0.8], [2.8, 0.8], [2.8, 0.2]]).ok_or("inner fixture")?;
+        // Each endpoint is in the outer disk, but the upper edge crosses
+        // the notch. An endpoint-only test would admit the wrong hole.
+        let crossing =
+            polygon(&[[0.2, 0.2], [0.2, 2.], [2.8, 2.], [2.8, 0.2]]).ok_or("crossing fixture")?;
+        assert!(outer.contains_disk(frame(), &contained));
+        assert!(!outer.contains_disk(frame(), &crossing));
         Ok(())
     }
 
