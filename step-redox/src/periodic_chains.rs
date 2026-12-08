@@ -171,14 +171,16 @@ pub(crate) fn detect_from_reduced(solid: &ReducedSolid) -> Option<PeriodicChainP
         let Some(partition) = choose_partition(geometry, &candidate) else {
             continue;
         };
-        let mut pattern = build_pattern(
+        let Some(mut pattern) = build_pattern(
             solid.solid_id(),
             &face_ids,
             geometry,
             &candidate,
             partition,
             missing,
-        );
+        ) else {
+            continue;
+        };
         pattern.read_only_proven &= solid.validate_closed_topology().is_some();
         if pattern.read_only_proven {
             pattern.repeat_boundary_proof = translation::prove_repeat(solid, &pattern);
@@ -259,7 +261,12 @@ struct DenseRowFit {
 /// sufficient, including rows whose unconstrained LS pitch is inadmissible.
 fn dense_row_fit(row: &[(f64, u64)], tolerance_mm: f64) -> Option<DenseRowFit> {
     let count = crate::numeric::exact_usize_to_f64(row.len())?;
-    if row.len() < 2 || row.windows(2).any(|p| p[0].0 >= p[1].0) {
+    if row.len() < 2
+        || !tolerance_mm.is_finite()
+        || tolerance_mm < 0.0
+        || row.iter().any(|(station, _)| !station.is_finite())
+        || row.windows(2).any(|p| p[0].0 >= p[1].0)
+    {
         return None;
     }
     let origin = row.first()?.0;
@@ -350,11 +357,17 @@ fn common_pitches(rows: &[(Row, DenseRowFit)], tolerance_mm: f64) -> Vec<(Vec<Ro
 /// The best constant phase for a prescribed pitch is the midpoint of the
 /// extremal residuals. Every observed station must fit; no pairwise drift.
 fn row_residual(row: &[(f64, u64)], pitch: f64) -> Option<f64> {
+    if !pitch.is_finite() || pitch <= 0.0 {
+        return None;
+    }
     let origin = row.first()?.0;
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
     for (i, &(x, _)) in row.iter().enumerate() {
         let residual = (-pitch).mul_add(crate::numeric::exact_usize_to_f64(i)?, x - origin);
+        if !residual.is_finite() {
+            return None;
+        }
         lo = lo.min(residual);
         hi = hi.max(residual);
     }
@@ -847,10 +860,6 @@ fn partition_score(
     clippy::too_many_lines,
     reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
 )]
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
-)]
 fn build_pattern(
     solid_id: u64,
     all_face_ids: &[u64],
@@ -858,7 +867,7 @@ fn build_pattern(
     candidate: &LatticeCandidate,
     partition: Partition,
     faces_without_geometry: usize,
-) -> PeriodicChainPattern {
+) -> Option<PeriodicChainPattern> {
     let axis_index = candidate.axis_index;
     let axis = candidate.axis;
 
@@ -873,8 +882,12 @@ fn build_pattern(
     // key/housing feature must remain stationary even if it happens to lie on
     // the positive half of the model.
     let tail_split = f64::midpoint(
-        partition.centers[partition.centers.len() - 3],
-        partition.centers[partition.centers.len() - 2],
+        *partition
+            .centers
+            .get(partition.centers.len().checked_sub(3)?)?,
+        *partition
+            .centers
+            .get(partition.centers.len().checked_sub(2)?)?,
     );
     let mut fixed_negative = Vec::new();
     let mut fixed_middle = Vec::new();
@@ -942,7 +955,8 @@ fn build_pattern(
     }
 
     let periodic_faces = partition.site_of.len() + partition.gap_of.len();
-    let repeat_coverage_ratio = periodic_faces as f64 / all_face_ids.len().max(1) as f64;
+    let repeat_coverage_ratio = crate::numeric::exact_usize_to_f64(periodic_faces)?
+        / crate::numeric::exact_usize_to_f64(all_face_ids.len().max(1))?;
 
     // The editor preserves both terminal regions and clones only an interior
     // (gap + site) unit. Terminal site/end-cap geometry may therefore be
@@ -987,7 +1001,7 @@ fn build_pattern(
     let mut stretch_face_ids = partition.stretch.into_iter().collect::<Vec<_>>();
     stretch_face_ids.sort_unstable();
 
-    PeriodicChainPattern {
+    Some(PeriodicChainPattern {
         solid_id,
         axis,
         pitch_mm: candidate.pitch_mm,
@@ -1016,7 +1030,7 @@ fn build_pattern(
         edge_category_counts,
         site_adjacency_signatures: site_adj,
         gap_adjacency_signatures: gap_adj,
-    }
+    })
 }
 
 fn add_adjacency(
@@ -1134,7 +1148,7 @@ fn face_geometry(face: &ReducedFace, tolerance: f64) -> Option<FaceGeom> {
             }
         }
     }
-    if coords.len() < 2 {
+    if coords.len() < 2 || coords.iter().flatten().any(|value| !value.is_finite()) {
         return None;
     }
     let mut lo = [f64::INFINITY; 3];
@@ -1147,6 +1161,9 @@ fn face_geometry(face: &ReducedFace, tolerance: f64) -> Option<FaceGeom> {
     }
     let center = std::array::from_fn(|i| f64::midpoint(lo[i], hi[i]));
     let span = std::array::from_fn(|i| hi[i] - lo[i]);
+    if span.iter().any(|value| !value.is_finite()) {
+        return None;
+    }
     let local_points = coords.iter().map(|&p| sub(p, center)).collect::<Vec<_>>();
     Some(FaceGeom {
         id: face.id,

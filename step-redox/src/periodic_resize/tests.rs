@@ -80,7 +80,7 @@ fn face_style_clone_and_remove_updates_presentation_containers() -> anyhow::Resu
     require_face_only_direct_styles(&entities, &index, &relevant, &styles)?;
 
     {
-        let mut graph = GraphEditor::new(&mut entities, StepModelSpace::AUTHORED);
+        let mut graph = GraphEditor::new(&mut entities, StepModelSpace::AUTHORED)?;
         assert_eq!(
             graph.clone_face_styles(&styles, &parents, &HashMap::from([(1, 2)]))?,
             1
@@ -167,7 +167,7 @@ fn clone_descendants_preserves_replica_relative_translation() -> anyhow::Result<
         ),
     ];
 
-    let mut graph = GraphEditor::new(&mut entities, StepModelSpace::AUTHORED);
+    let mut graph = GraphEditor::new(&mut entities, StepModelSpace::AUTHORED)?;
     let mapping = graph.clone_descendants(&HashSet::from([5]), [10.0, 0.0, 0.0])?;
     assert_eq!(graph.cartesian_point(mapping[&1])?, [10.0, 0.0, 0.0]);
     assert_eq!(graph.cartesian_point(mapping[&2])?, [2.54, 0.0, 0.0]);
@@ -184,6 +184,9 @@ fn continuous_vertex_lookup_crosses_cell_boundaries_and_rejects_ambiguity() -> a
     assert!(ambiguous.find([0.1 * t, 0., 0.]).is_err());
     let diagonal = VertexLookup::new(vec![([0.9 * t; 3], 1)]);
     assert!(diagonal.find([0.; 3]).is_err());
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(lookup.find([value, 0., 0.]).is_err());
+    }
     Ok(())
 }
 
@@ -291,15 +294,21 @@ fn rational_seam_correspondence_bounds_entire_curve() -> anyhow::Result<()> {
         curve(10, 6.28318530714962, 7.8539816339151, 0.804737854131298),
         curve(11, 6.28318530715069, 7.8539816339173, 0.8047378541310309),
         curve(12, 6.28318530714962, 7.8539816339151, 0.805),
+        curve(14, 7.0, 6.0, 0.8),
         edge(20, 10),
         edge(21, 11),
         edge(22, 12),
+        edge(24, 14),
     ];
 
-    let graph = GraphEditor::new(&mut entities, StepModelSpace::AUTHORED);
+    let graph = GraphEditor::new(&mut entities, StepModelSpace::AUTHORED)?;
     let a = graph.bounded_edge(20)?;
     let b = graph.bounded_edge(21)?;
     let c = graph.bounded_edge(22)?;
+    assert_eq!(
+        super::chain_weld::seam_orientation(&a, &graph.bounded_edge(24)?),
+        None
+    );
     assert_eq!(super::chain_weld::seam_orientation(&a, &b), Some(false));
     assert_eq!(super::chain_weld::seam_orientation(&a, &c), None);
     let mut reversed = b;
@@ -364,4 +373,60 @@ fn prunes_only_detached_vertex_closure() {
     assert_eq!(prune_detached_vertex_points(&mut entities), 2);
     let ids = entities.iter().map(entity_id).collect::<HashSet<_>>();
     assert_eq!(ids, HashSet::from([3, 4, 5]));
+}
+
+#[test]
+fn periodic_lattice_distances_are_checked() -> anyhow::Result<()> {
+    assert_eq!(super::lattice_distance(3, 2.5)?, 7.5);
+    for pitch in [0.0, -1.0, f64::INFINITY, f64::NAN] {
+        assert!(super::lattice_distance(1, pitch).is_err());
+    }
+    assert!(super::lattice_distance(2, f64::MAX).is_err());
+    if let Ok(count) = usize::try_from(9_007_199_254_740_993_u64) {
+        assert!(super::lattice_distance(count, 1.0).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn graph_clone_failure_preserves_entities_and_id_allocator() -> anyhow::Result<()> {
+    let source = u64::MAX - 2;
+    let mut entities = vec![EntityInstance::Simple {
+        id: source,
+        record: Record {
+            name: "CARTESIAN_POINT".to_string(),
+            parameter: Parameter::List(vec![
+                Parameter::String(String::new()),
+                Parameter::List(vec![
+                    Parameter::Real(f64::MAX),
+                    Parameter::Real(0.0),
+                    Parameter::Real(0.0),
+                ]),
+            ]),
+        },
+    }];
+    let mut graph = GraphEditor::new(&mut entities, StepModelSpace::AUTHORED)?;
+    let seeds = HashSet::from([source]);
+    assert!(
+        graph
+            .clone_descendants(&seeds, [f64::MAX, 0.0, 0.0])
+            .is_err()
+    );
+    assert!(
+        graph
+            .clone_descendants(&seeds, [f64::NAN, 0.0, 0.0])
+            .is_err()
+    );
+    assert_eq!(graph.added_entities(), 0);
+    let mapping = graph.clone_descendants(&seeds, [0.0; 3])?;
+    assert_eq!(mapping[&source], u64::MAX - 1);
+    assert_eq!(graph.cartesian_point(source)?, [f64::MAX, 0.0, 0.0]);
+    assert_eq!(
+        graph.cartesian_point(mapping[&source])?,
+        [f64::MAX, 0.0, 0.0]
+    );
+    assert!(graph.clone_descendants(&seeds, [0.0; 3]).is_err());
+    assert!(graph.push_simple("TEST", Vec::new()).is_err());
+    assert_eq!(graph.added_entities(), 1);
+    Ok(())
 }

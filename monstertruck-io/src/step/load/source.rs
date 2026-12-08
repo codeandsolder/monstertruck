@@ -117,6 +117,26 @@ impl<'a> StepEntity<'a> {
     #[must_use = "The returned source value carries the requested information."]
     pub const fn source(self) -> SourceEntity { self.source }
 
+    /// Reconstruct the authored record in canonical Part 21 text.
+    ///
+    /// Preserves parameter values, nested lists, typed values and references,
+    /// but not the original whitespace or numeric literal spelling.
+    #[must_use = "The rendered source record is returned for inspection."]
+    pub fn source_text(self) -> String {
+        let mut text = String::new();
+        crate::step::save::source_text::write_entity(self.entity, &mut text);
+        text
+    }
+
+    /// Iterate the authored record components without flattening complex entities.
+    pub fn records(self) -> impl Iterator<Item = StepRecord<'a>> {
+        let records = match self.entity {
+            EntityInstance::Simple { record, .. } => std::slice::from_ref(record),
+            EntityInstance::Complex { subsuper, .. } => &subsuper.0,
+        };
+        records.iter().map(StepRecord)
+    }
+
     /// Find a named simple record or component of a complex entity.
     #[must_use = "The returned source value carries the requested information."]
     pub fn record_named(self, name: &str) -> Option<StepRecord<'a>> {
@@ -156,6 +176,27 @@ fn entity_record_named<'a>(entity: &'a EntityInstance, name: &str) -> Option<Ste
 pub struct StepRecord<'a>(&'a Record);
 
 impl<'a> StepRecord<'a> {
+    /// The authored record type name.
+    #[must_use = "The returned source value carries the requested information."]
+    pub fn name(self) -> &'a str { &self.0.name }
+
+    /// Visit every local entity reference, including nested and typed parameters,
+    /// in authored parameter order. Repeated references remain observable.
+    pub fn visit_entity_refs(self, mut visit: impl FnMut(u64)) {
+        let mut pending = vec![&self.0.parameter];
+        while let Some(value) = pending.pop() {
+            match value {
+                Parameter::List(values) => pending.extend(values.iter().rev()),
+                Parameter::Typed { parameter, .. } => pending.push(parameter),
+                _ => {
+                    if let Some(id) = entity_ref_value(value) {
+                        visit(id);
+                    }
+                }
+            }
+        }
+    }
+
     /// Return the record parameter value.
     #[must_use = "The returned source value carries the requested information."]
     pub const fn value(self) -> StepValue<'a> { StepValue(&self.0.parameter) }

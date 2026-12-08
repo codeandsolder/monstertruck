@@ -38,6 +38,19 @@ pub fn rounded_f64_to_i64(value: f64) -> Option<i64> {
         .and_then(|value| value.to_i64())
 }
 
+/// Quantize all components without allowing saturation, nonfinite values, or
+/// a nonpositive quantum to become a false geometric identity.
+pub fn quantize_vec3(vector: [f64; 3], quantum: f64) -> Option<[i64; 3]> {
+    if !quantum.is_finite() || quantum <= 0.0 {
+        return None;
+    }
+    Some([
+        rounded_f64_to_i64(vector[0] / quantum)?,
+        rounded_f64_to_i64(vector[1] / quantum)?,
+        rounded_f64_to_i64(vector[2] / quantum)?,
+    ])
+}
+
 /// Floor a finite `f64` to an `i64`, rejecting values outside the integer range.
 ///
 /// This is for lattice-coordinate decomposition where flooring is part of the

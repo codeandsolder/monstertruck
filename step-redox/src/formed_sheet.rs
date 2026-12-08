@@ -3,7 +3,7 @@ use crate::math3::{
     canonical_direction, closest_point_on_unit_line_to_origin, cross, dot, normalize as normalize3,
     point_to_unit_line_distance, sub,
 };
-use crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
+use crate::numeric::{NUMERICAL_GEOMETRY_TOL_MM, exact_usize_to_f64};
 use crate::reduced_brep::ReducedSolid;
 use crate::step_graph::build_index;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
@@ -164,10 +164,6 @@ pub(crate) fn detect_formed_sheet_evidence_with_units(
 
 /// The same paired-skin evidence can be obtained from an original STEP solid
 /// or a native edited B-rep, in the caller's explicitly selected model space.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
-)]
 pub(crate) fn detect_from_reduced(
     solid: &ReducedSolid,
     min_coaxial_pairs: usize,
@@ -180,7 +176,7 @@ pub(crate) fn detect_from_reduced(
     let tolerance_mm = solid.recovery_tolerance_mm();
     let (planes, cylinders) = collect_skin_supports(solid);
 
-    if cylinders.len() < min_coaxial_pairs * 2 || planes.len() < 2 {
+    if cylinders.len() / 2 < min_coaxial_pairs || planes.len() < 2 {
         return None;
     }
 
@@ -205,9 +201,10 @@ pub(crate) fn detect_from_reduced(
         return None;
     }
 
-    let paired_cylindrical_faces = cylinder_pairs.len() * 2;
-    let paired_planar_faces = plane_pairs.len() * 2;
-    let paired_cylinder_face_ratio = paired_cylindrical_faces as f64 / cylinders.len() as f64;
+    let paired_cylindrical_faces = cylinder_pairs.len().checked_mul(2)?;
+    let paired_planar_faces = plane_pairs.len().checked_mul(2)?;
+    let paired_cylinder_face_ratio =
+        exact_usize_to_f64(paired_cylindrical_faces)? / exact_usize_to_f64(cylinders.len())?;
 
     let face_edge_map = face_edge_map(solid);
     let patch_adjacencies = patch_adjacencies(&plane_pairs, &cylinder_pairs, &face_edge_map);

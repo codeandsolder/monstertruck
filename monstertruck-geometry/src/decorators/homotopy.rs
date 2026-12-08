@@ -1,13 +1,7 @@
-#![expect(
-    clippy::similar_names,
-    reason = "paired U/V parameter-range names are standard surface notation"
-)]
-
 use super::{
     Bound, BoundedCurve, BoundedSurface, BsplineCurve, BsplineSurface, EuclideanSpace,
     HomotopySurface, KnotVector, MetricSpace, PRESEARCH_DIVISION, ParameterDivision1D,
     ParameterDivision2D, ParameterRange, ParametricCurve3D, ParametricSurface, ParametricSurface3D,
-    SearchNearestParameter, SearchParameter, SearchParameterHint2D, SurfaceParameter,
     SurfaceParameterRange, Tolerance, VectorSpace, Zero, algo, control_point, range_common_part,
 };
 use algo::surface::{SearchNearestParameterVector, SearchParameterVector};
@@ -43,19 +37,12 @@ where
     type Vector = C0::Vector;
     #[inline]
     fn derivative_mn(&self, m: usize, n: usize, u: f64, v: f64) -> Self::Vector {
-        match (m, n) {
-            (_, 0) => {
-                let v0 = self.curve0.derivative_n(m, u);
-                let v1 = self.curve1.derivative_n(m, u);
-                v0 + (v1 - v0) * v
-            }
-            (_, 1) => {
-                let v0 = self.curve0.derivative_n(m, u);
-                let v1 = self.curve1.derivative_n(m, u);
-                v1 - v0
-            }
-            _ => Self::Vector::zero(),
+        if n > 1 {
+            return Self::Vector::zero();
         }
+        let first = self.curve0.derivative_n(m, u);
+        let delta = self.curve1.derivative_n(m, u) - first;
+        if n == 0 { first + delta * v } else { delta }
     }
     #[inline]
     fn evaluate(&self, u: f64, v: f64) -> Self::Point {
@@ -121,72 +108,47 @@ where
 {
     fn parameter_division(
         &self,
-        (urange, vrange): ((f64, f64), (f64, f64)),
+        (profile_range, blend_range): ((f64, f64), (f64, f64)),
         tol: f64,
     ) -> (Vec<f64>, Vec<f64>) {
-        let (mut div, _) = self.curve0.parameter_division(urange, tol);
-        let (div0, _) = self.curve1.parameter_division(urange, tol);
-        div.extend(div0);
-        div.sort_by(f64::total_cmp);
-        div.dedup();
-        (div, vec![vrange.0, vrange.1])
+        let (mut divisions, _) = self.curve0.parameter_division(profile_range, tol);
+        let (additional, _) = self.curve1.parameter_division(profile_range, tol);
+        divisions.extend(additional);
+        divisions.sort_by(f64::total_cmp);
+        divisions.dedup();
+        (divisions, vec![blend_range.0, blend_range.1])
     }
 }
 
-impl<C0, C1> SearchNearestParameter<SurfaceParameter> for HomotopySurface<C0, C1>
-where
-    C0: BoundedCurve,
-    C1: BoundedCurve<Point = C0::Point, Vector = C0::Vector>,
-    C0::Point: EuclideanSpace<Scalar = f64, Diff = C0::Vector> + MetricSpace<Metric = f64>,
-    C0::Vector: SearchNearestParameterVector<Point = C0::Point>,
-{
-    type Point = C0::Point;
-    fn search_nearest_parameter<H: Into<SearchParameterHint2D>>(
-        &self,
-        point: Self::Point,
-        hint: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        let hint = match hint.into() {
-            SearchParameterHint2D::Parameter(x, y) => (x, y),
-            SearchParameterHint2D::Range(range0, range1) => {
-                algo::surface::presearch(self, point, (range0, range1), PRESEARCH_DIVISION)
-            }
-            SearchParameterHint2D::None => {
-                algo::surface::presearch(self, point, self.range_tuple(), PRESEARCH_DIVISION)
-            }
-        };
-        algo::surface::search_nearest_parameter(self, point, hint, trials)
-    }
-}
+monstertruck_traits::impl_bounded_parameter_search!(
+    surface,
+    nearest,
+    [C0, C1],
+    HomotopySurface<C0, C1>,
+    C0::Point,
+    PRESEARCH_DIVISION,
+    [
+        C0: BoundedCurve,
+        C1: BoundedCurve<Point = C0::Point, Vector = C0::Vector>,
+        C0::Point: EuclideanSpace<Scalar = f64, Diff = C0::Vector> + MetricSpace<Metric = f64>,
+        C0::Vector: SearchNearestParameterVector<Point = C0::Point>,
+    ]
+);
 
-impl<C0, C1> SearchParameter<SurfaceParameter> for HomotopySurface<C0, C1>
-where
-    C0: BoundedCurve,
-    C1: BoundedCurve<Point = C0::Point, Vector = C0::Vector>,
-    C0::Point:
-        EuclideanSpace<Scalar = f64, Diff = C0::Vector> + MetricSpace<Metric = f64> + Tolerance,
-    C0::Vector: SearchParameterVector<Point = C0::Point>,
-{
-    type Point = C0::Point;
-    fn search_parameter<H: Into<SearchParameterHint2D>>(
-        &self,
-        point: Self::Point,
-        hint: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        let hint = match hint.into() {
-            SearchParameterHint2D::Parameter(x, y) => (x, y),
-            SearchParameterHint2D::Range(range0, range1) => {
-                algo::surface::presearch(self, point, (range0, range1), PRESEARCH_DIVISION)
-            }
-            SearchParameterHint2D::None => {
-                algo::surface::presearch(self, point, self.range_tuple(), PRESEARCH_DIVISION)
-            }
-        };
-        algo::surface::search_parameter(self, point, hint, trials)
-    }
-}
+monstertruck_traits::impl_bounded_parameter_search!(
+    surface,
+    exact,
+    [C0, C1],
+    HomotopySurface<C0, C1>,
+    C0::Point,
+    PRESEARCH_DIVISION,
+    [
+        C0: BoundedCurve,
+        C1: BoundedCurve<Point = C0::Point, Vector = C0::Vector>,
+        C0::Point: EuclideanSpace<Scalar = f64, Diff = C0::Vector> + MetricSpace<Metric = f64> + Tolerance,
+        C0::Vector: SearchParameterVector<Point = C0::Point>,
+    ]
+);
 
 impl<P> From<HomotopySurface<BsplineCurve<P>, BsplineCurve<P>>> for BsplineSurface<P>
 where P: ControlPoint<f64> + Tolerance

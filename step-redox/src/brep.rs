@@ -3,7 +3,7 @@ use crate::shape_identity::{manifold_solid_face_ids, resolve_edge_curve_use};
 use crate::step_entities::{
     cartesian_point, direction_components as raw_direction_components, entity_ref,
     enumeration_bool as parse_enumeration_bool, finite_numeric_list, named_entity_parameters,
-    number, vertex_point as parse_vertex_point,
+    normalized_expanded_knots, number, positive_integer_list, vertex_point as parse_vertex_point,
 };
 use crate::step_graph::{entity_ref_value, simple_record, simple_record_mut};
 use crate::surface_recovery;
@@ -1141,54 +1141,6 @@ fn control_points_3d(
             .flatten()
             .all(|coordinate| coordinate.is_finite()))
     .then_some(points)
-}
-
-fn positive_integer_list(parameter: &Parameter) -> Option<Vec<usize>> {
-    let Parameter::List(items) = parameter else {
-        return None;
-    };
-    items
-        .iter()
-        .map(|item| match item {
-            Parameter::Integer(value) if *value >= 1 => usize::try_from(*value).ok(),
-            _ => None,
-        })
-        .collect()
-}
-
-fn normalized_expanded_knots(
-    degree: usize,
-    control_points: usize,
-    multiplicities: &[usize],
-    values: &[f64],
-) -> Option<Vec<f64>> {
-    let order = degree.checked_add(1)?;
-    let expected_knots = control_points.checked_add(order)?;
-    let total_multiplicity = multiplicities
-        .iter()
-        .try_fold(0usize, |sum, &value| sum.checked_add(value))?;
-    if control_points < order
-        || multiplicities.len() != values.len()
-        || multiplicities.len() < 2
-        || multiplicities.first().copied()? != order
-        || multiplicities.last().copied()? != order
-        || total_multiplicity != expected_knots
-        || values.windows(2).any(|pair| pair[0] >= pair[1])
-    {
-        return None;
-    }
-    let start = *values.first()?;
-    let end = *values.last()?;
-    let span = end - start;
-    if !span.is_finite() || span <= 0.0 {
-        return None;
-    }
-    let mut knots = Vec::with_capacity(expected_knots);
-    for (&value, &multiplicity) in values.iter().zip(multiplicities) {
-        let normalized = (value - start) / span;
-        knots.extend(std::iter::repeat_n(normalized, multiplicity));
-    }
-    Some(knots)
 }
 
 fn normalize_weights(weights: Vec<f64>) -> Option<Vec<f64>> {

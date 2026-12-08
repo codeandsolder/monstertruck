@@ -30,6 +30,7 @@ use super::{
     Point3, PolylineCurve, SearchNearestParameter, SearchParameter, ShellHolder, StepModelSpace,
     Surface, Table, step_geometry, step_p21,
 };
+use monstertruck_core::scalar::lift_periodic_parameter;
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
 use monstertruck_geometry::prelude::{
     BoundedCurve, Invertible, ParameterDivision1D, ParametricCurve, ParametricSurface,
@@ -90,9 +91,7 @@ fn unwrap_near(value: f64, reference: f64, period: Option<f64>) -> f64 {
     else {
         return value;
     };
-    ((reference - value) / period)
-        .round()
-        .mul_add(period, value)
+    lift_periodic_parameter(value, reference, period)
 }
 
 #[inline]

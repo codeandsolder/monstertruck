@@ -2,8 +2,16 @@
 
 use std::{collections::HashMap, hash::BuildHasher};
 
+mod spatial;
+
+/// Affine graph residual certificates.
+pub mod affine;
 /// Oriented domain verification and constrained triangulation.
 pub mod domain;
+/// Outward-rounded interval arithmetic for geometry certificates.
+pub mod interval;
+/// Overlay witnesses for two triangulations of a common domain.
+pub mod overlay;
 /// Robust planar orientation and intersection predicates.
 pub mod predicates;
 

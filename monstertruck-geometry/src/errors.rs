@@ -23,6 +23,15 @@ pub enum Error {
     /// ```
     #[error("This knot vector consists single value.")]
     ZeroRange,
+    /// Knot values and their full parameter range must be finite.
+    #[error("The knot vector has a nonfinite value or range.")]
+    NonFiniteKnotDomain,
+    /// Knot multiplicities must be positive and match the supplied knots.
+    #[error("Invalid knot multiplicities.")]
+    InvalidKnotMultiplicities,
+    /// An evaluation parameter must be finite.
+    #[error("The evaluation parameter is not finite.")]
+    NonFiniteParameter,
     /// Fails concatting two knot vectors if there is a difference between the back knot of
     /// the former knot vector and the front knot of the latter knot vector.
     /// # Examples

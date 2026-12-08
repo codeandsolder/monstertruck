@@ -2,6 +2,7 @@
 //!
 //! Use robust predicates for the actual projected coordinates; no geometric
 //! tolerance is hidden in winding, crossing or orientation decisions.
+use crate::spatial::{Bounds, Entry, Tree};
 use robust::{Coord, orient2d};
 
 type Point = Coord<f64>;
@@ -74,22 +75,84 @@ pub fn triangle_interiors_overlap(a: [Point; 3], b: [Point; 3]) -> bool {
     !separated(a, b, sign_a) && !separated(b, a, sign_b)
 }
 
+fn edge_entry(index: usize, points: &[Point]) -> Option<Entry<usize>> {
+    let a = points[index];
+    let b = points[(index + 1) % points.len()];
+    Some(Entry {
+        value: index,
+        bounds: Bounds::from_points([[a.x, a.y], [b.x, b.y]])?,
+    })
+}
+
+fn edges_of(points: &[Point]) -> Option<Vec<Entry<usize>>> {
+    (0..points.len())
+        .map(|index| edge_entry(index, points))
+        .collect()
+}
+
+fn contact(a: &[Point], i: usize, b: &[Point], j: usize) -> bool {
+    intersects(a[i], a[(i + 1) % a.len()], b[j], b[(j + 1) % b.len()])
+}
+
+fn simple_boundary(points: &[Point]) -> Option<()> {
+    let entries = edges_of(points)?;
+    let tree = Tree::build(entries.clone())?;
+    let count = points.len();
+    let mut work = usize::MAX;
+    for entry in entries {
+        let i = entry.value;
+        tree.visit(entry.bounds, &mut work, &mut |j| {
+            // Each unordered, nonadjacent pair is checked exactly once.
+            if j <= i + 1 || (i == 0 && j + 1 == count) {
+                return Some(());
+            }
+            (!contact(points, i, points, j)).then_some(())
+        })?;
+    }
+    Some(())
+}
+
+/// Test whether two polygonal boundaries have no contact.
+///
+/// Uses a spatial broad phase; exact orientation still decides every
+/// overlapping candidate, including collinear overlap and touching.
+#[must_use = "Use the result when certifying planar geometry"]
+pub fn disjoint_boundaries(a: &[Point], b: &[Point]) -> bool {
+    if a.len() < 3 || b.len() < 3 {
+        return false;
+    }
+    let Some(entries) = edges_of(a) else {
+        return false;
+    };
+    let Some(tree) = edges_of(b).and_then(Tree::build) else {
+        return false;
+    };
+    let mut work = usize::MAX;
+    entries.into_iter().all(|entry| {
+        tree.visit(entry.bounds, &mut work, &mut |j| {
+            (!contact(a, entry.value, b, j)).then_some(())
+        })
+        .is_some()
+    })
+}
+
 /// Exact signed orientation at a lexicographic extreme vertex of a simple
 /// polygon.
 ///
 /// Straight-through edges survive; retracing and intersections do not. The
-/// caller supplies the coordinate projection, avoiding a copy of indexed
-/// geometry just to inspect its planar boundary.
+/// caller supplies the coordinate projection; projected coordinates are
+/// prepared once for the exact tests and spatial broad phase.
 #[must_use = "Use the result when certifying planar geometry"]
 pub fn polygon_sign<T: Copy>(points: &[T], project: impl Fn(T) -> Point) -> Option<bool> {
     let count = points.len();
     if count < 3 {
         return None;
     }
-    for (i, &id) in points.iter().enumerate() {
-        let a = project(id);
-        let b = project(points[(i + 1) % count]);
-        let c = project(points[(i + 2) % count]);
+    let projected: Vec<_> = points.iter().copied().map(project).collect();
+    for i in 0..count {
+        let a = projected[i];
+        let b = projected[(i + 1) % count];
+        let c = projected[(i + 2) % count];
         let t = orient2d(a, b, c);
         if ![a.x, a.y, b.x, b.y, c.x, c.y, t]
             .into_iter()
@@ -99,30 +162,96 @@ pub fn polygon_sign<T: Copy>(points: &[T], project: impl Fn(T) -> Point) -> Opti
         {
             return None;
         }
-        for (j, &other) in points.iter().enumerate().skip(i + 2) {
-            if i == 0 && j + 1 == count {
-                continue;
-            }
-            if intersects(a, b, project(other), project(points[(j + 1) % count])) {
-                return None;
-            }
-        }
     }
-    let extreme = points
+    simple_boundary(&projected)?;
+    let extreme = projected
         .iter()
         .enumerate()
         .min_by(|(_, a), (_, b)| {
-            let a = project(**a);
-            let b = project(**b);
             a.x.partial_cmp(&b.x)
                 .unwrap_or(std::cmp::Ordering::Equal)
                 .then_with(|| a.y.partial_cmp(&b.y).unwrap_or(std::cmp::Ordering::Equal))
         })?
         .0;
     let t = orient2d(
-        project(points[(extreme + count - 1) % count]),
-        project(points[extreme]),
-        project(points[(extreme + 1) % count]),
+        projected[(extreme + count - 1) % count],
+        projected[extreme],
+        projected[(extreme + 1) % count],
     );
     (t.is_finite() && t != 0.0).then_some(t > 0.0)
+}
+
+/// Test exact affine dependence of f32 samples over a planar chart.
+///
+/// The first three points must define a nondegenerate projected triangle.
+/// Conversion to f64 is exact; products in the adaptive 3-D orientation
+/// predicate are within the f64 exponent range for finite f32 inputs.
+#[must_use = "Use the affine certificate before changing interpolation topology"]
+pub fn affine_samples(reference: [[f32; 3]; 3], sample: [f32; 3]) -> bool {
+    use robust::{Coord3D, orient3d};
+    let lift = |[x, y, z]: [f32; 3]| Coord3D {
+        x: f64::from(x),
+        y: f64::from(y),
+        z: f64::from(z),
+    };
+    if !reference
+        .iter()
+        .flatten()
+        .copied()
+        .chain(sample)
+        .all(f32::is_finite)
+    {
+        return false;
+    }
+    let [a, b, c] = reference.map(lift);
+    orient3d(a, b, c, lift(sample)).abs() == 0.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn point(x: f64, y: f64) -> Point { Point { x, y } }
+
+    #[test]
+    fn large_ring_certifies_all_nonadjacent_contacts() {
+        let count = 1024_u32;
+        let mut ring: Vec<_> = (0..count)
+            .map(|i| {
+                let angle = f64::from(i) * std::f64::consts::TAU / f64::from(count);
+                point(angle.cos(), angle.sin())
+            })
+            .collect();
+        assert_eq!(
+            polygon_sign(&ring, std::convert::identity),
+            Some(true),
+            "simple dense circle"
+        );
+        ring.swap(12, 513);
+        assert!(
+            polygon_sign(&ring, std::convert::identity).is_none(),
+            "nonlocal crossings must reach exact narrow phase"
+        );
+    }
+
+    #[test]
+    fn closed_bounds_include_touches_and_collinear_contacts() {
+        let a = [point(0., 0.), point(2., 0.), point(2., 2.), point(0., 2.)];
+        let touching = [
+            point(2., 0.5),
+            point(3., 0.5),
+            point(3., 1.5),
+            point(2., 1.5),
+        ];
+        let separate = touching.map(|p| point(p.x.next_up(), p.y));
+        assert!(
+            !disjoint_boundaries(&a, &touching),
+            "overlapping boundary segments"
+        );
+        assert!(
+            disjoint_boundaries(&a, &separate),
+            "one ulp separation is exact"
+        );
+        let corner = [point(2., 2.), point(3., 2.), point(3., 3.)];
+        assert!(!disjoint_boundaries(&a, &corner), "single-point contact");
+    }
 }

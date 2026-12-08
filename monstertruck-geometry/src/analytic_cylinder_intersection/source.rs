@@ -11,6 +11,7 @@ use crate::{
     analytic_radial_deviation::{RadialDeviationBounds, bound_nurbs_radial_deviation},
     prelude::*,
 };
+use monstertruck_core::scalar::lift_periodic_parameter;
 use std::f64::consts::{PI, TAU};
 
 /// A newly proposed analytic intersection, selected using the entire source
@@ -97,12 +98,14 @@ impl BoundedSourceIntersection {
             .source_transverse_upper
             .hypot((secondary.radius + b) * cosine);
         let direct_squared_residual = b.mul_add(
-            2.0 * secondary.radius + b,
+            2.0_f64.mul_add(secondary.radius, b),
             a.mul_add(2.0 * transverse_gradient, a * a),
         );
         let coarse_squared_residual = e * (2.0_f64.mul_add(secondary.radius, e));
-        let squared_residual = direct_squared_residual.min(coarse_squared_residual)
-            + arc.arithmetic_margin * (2.0 * (secondary.radius + e) + arc.arithmetic_margin);
+        let squared_residual = arc.arithmetic_margin.mul_add(
+            2.0_f64.mul_add(secondary.radius + e, arc.arithmetic_margin),
+            direct_squared_residual.min(coarse_squared_residual),
+        );
         let axial = squared_residual / ((source_root + arc.min_root) * arc.axis_sine);
         // Angular projection covers the entire directed interval, so the
         // same pointwise correspondence supplies the reverse bound too.
@@ -229,7 +232,7 @@ pub(super) fn ordered_sweep(
     }
     let total = *angles.last()?;
     let principal = ray_angle(*rays.first()?, *rays.last()?, axis);
-    let sweep = ((total - principal) / TAU).round().mul_add(TAU, principal);
+    let sweep = lift_periodic_parameter(principal, total, TAU);
     // The accumulated angle is only used to identify an integral turn. A
     // margin proportional to the count accounts for finite-f64 unwrapping.
     if !sweep.is_finite()

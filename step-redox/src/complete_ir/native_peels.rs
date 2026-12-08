@@ -410,7 +410,8 @@ mod tests {
         KernelTopologyProvenance,
         treatment_layers::PeelOutcome<K::EditedSource>,
     )> {
-        let load = kernel.inspect_source_document(document)?;
+        let load = kernel
+            .inspect_source_document(document, crate::kernel_source_load::SourceScope::Document)?;
         let [solid] = load.solids.as_slice() else {
             anyhow::bail!("expected one source body");
         };

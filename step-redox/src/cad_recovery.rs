@@ -388,6 +388,7 @@ pub(crate) fn rebuilt_kernel_boundary_matches_source<K: CadKernel>(
         &index,
         &units,
         tolerance,
+        false,
     );
     rebuilt_kernel_boundary_matches_diagnostic(kernel, evaluated, &source)
 }
@@ -411,6 +412,7 @@ fn rebuilt_kernel_boundary_matches_diagnostic<K: CadKernel>(
         &index,
         &units,
         source.recovery_tolerance_mm,
+        false,
     );
     Ok(crate::boundary_proof::compare_diagnostics(
         source,
@@ -519,7 +521,7 @@ impl<'a, K: CadKernel> SourceRecovery<'a, K> {
     ) -> Option<Self> {
         let tolerance = crate::source_accuracy::recovery_tolerance_for_units(units, solid_id);
         let boundary = crate::boundary_proof::physical_boundary_diagnostic(
-            solid_id, entities, index, units, tolerance,
+            solid_id, entities, index, units, tolerance, false,
         );
         Self::from_evidence(solid_id, entities, index, kernel, boundary, Vec::new())
     }

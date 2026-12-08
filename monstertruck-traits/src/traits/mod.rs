@@ -12,7 +12,7 @@ mod search_parameter;
 pub use search_parameter::*;
 
 /// parameter range
-pub type ParameterRange = (Bound<f64>, Bound<f64>);
+pub type ParameterRange<T = f64> = (Bound<T>, Bound<T>);
 fn bound2opt<T>(x: Bound<T>) -> Option<T> {
     match x {
         Bound::Included(x) | Bound::Excluded(x) => Some(x),

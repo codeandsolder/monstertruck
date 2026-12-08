@@ -14,9 +14,9 @@ impl Halfspace {
     fn signed(self, point: Control) -> Interval {
         let w = point[3];
         (0..3).fold(w.scale(-self.margin), |sum, i| {
-            sum.add(
+            sum.add_outward(
                 point[i]
-                    .sub(w.scale(self.center[i]))
+                    .sub_outward(w.scale(self.center[i]))
                     .scale(self.direction[i]),
             )
         })

@@ -14,10 +14,11 @@ use super::super::charted::TrimChart;
 use super::{
     BoundedCurve, EuclideanSpace, ExactParameterBoundary2D, ExactTrimBoundary2D, HashMap,
     InnerSpace, MetricSpace, Origin, ParameterBoundary2D, ParametricCurve3D, ParametricSurface3D,
-    Point2, Point3, PolylineCurve, PreMeshableSurface, SP, SurfacePoint, Tolerance, algo, env,
-    mesh, native_boundary_slack, periodic_min_difference, projection_debug_enabled,
-    projection_debug_face, report_projection_failure, report_projection_outcome, resample_boundary,
-    sampled_periodic_collapse, simplify_parameter_boundary,
+    Point2, Point3, PolylineCurve, PreMeshableSurface, ProjectionLocation, SP, SurfacePoint,
+    Tolerance, algo, env, mesh, native_boundary_slack, periodic_min_difference,
+    projection_debug_enabled, projection_debug_face, report_projection_failure,
+    report_projection_outcome, resample_boundary, sampled_periodic_collapse,
+    simplify_parameter_boundary,
 };
 use mesh::spade_round;
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
@@ -817,17 +818,13 @@ impl PolyBoundaryPiece {
     // A collapsed nonperiodic side has the same 3D point across a
     // finite UV interval. Preserve entry and exit parameters in the
     // boundary polygon instead of spanning the interior of the chart.
-    fn pole_transition<S: PreMeshableSurface>(
+    fn pole_exit<S: PreMeshableSurface>(
         surface: &S,
         previous: Option<(f64, f64)>,
         new_uv: Point2,
-        point: Point3,
         tolerance: f64,
-    ) -> Vec<SurfacePoint> {
-        let current = SurfacePoint::from((new_uv, point));
-        let Some((u0, v0)) = previous else {
-            return vec![current];
-        };
+    ) -> Option<SurfacePoint> {
+        let (u0, v0) = previous?;
         let old_uv = Point2::new(u0, v0);
         let previous_point = surface.evaluate(u0, v0);
         let certified_exit = surface
@@ -848,10 +845,7 @@ impl PolyBoundaryPiece {
                 None
             }
         });
-        exit.map_or_else(
-            || vec![current],
-            |exit| vec![SurfacePoint::from((exit, previous_point)), current],
-        )
+        exit.map(|exit| SurfacePoint::from((exit, previous_point)))
     }
 
     fn project_loop<S: PreMeshableSurface>(
@@ -865,84 +859,68 @@ impl PolyBoundaryPiece {
     ) -> Option<Vec<SurfacePoint>> {
         let mut initial_uv = initial_uv;
         let total = boundary.len();
-        boundary
+        let count = total.checked_add(1)?;
+        let mut projected = Vec::new();
+        projected.try_reserve(count).ok()?;
+        let collapse_tolerance = tolerance
+            .min(DEFAULT_NUMERICAL_TOLERANCES.mesh_singularity_distance)
+            .min(monstertruck_geometry::prelude::KERNEL_EPSILON);
+        let mut previous = None;
+        for (offset, point) in boundary
             .iter()
             .copied()
             .cycle()
             .skip(start)
-            .take(boundary.len() + 1)
+            .take(count)
             .enumerate()
-            .scan(None, |previous, (offset, pt)| {
-                let previous_before = *previous;
-                let collapse_tolerance = tolerance
-                    .min(DEFAULT_NUMERICAL_TOLERANCES.mesh_singularity_distance)
-                    .min(monstertruck_geometry::prelude::KERNEL_EPSILON);
-                let raw = initial_uv
-                    .take()
-                    .or_else(|| {
-                        let (u, v) = (*previous)?;
-                        let pole = surface.collapsed_boundary_parameter(
-                            pt,
-                            Point2::new(u, v),
-                            collapse_tolerance,
-                        )?;
-                        Some((pole.x, pole.y))
-                    })
-                    .or_else(|| sp(surface, pt, *previous))
-                    .or_else(|| {
-                        // A numerical inverse is undefined at a periodic pole.
-                        // Recover a bounded endpoint only after checking that
-                        // its entire native periodic orbit collapses in 3D.
-                        Self::recover_periodic_pole(surface, pt, (*previous)?)
-                    })
-                    .or_else(|| {
-                        let uv = verified_footpoint(surface, pt, (*previous)?, tolerance)?;
-                        if projection_debug_enabled() {
-                            eprintln!(
-                                "BPROJ_RESCUE face={} attempt={attempt} vertex={}/{total} \
-                                 uv=({:.9},{:.9}) residual={:.9} tolerance={tolerance:.9}",
-                                projection_debug_face(),
-                                if total == 0 {
-                                    0
-                                } else {
-                                    (start + offset) % total
-                                },
-                                uv.0,
-                                uv.1,
-                                surface.evaluate(uv.0, uv.1).distance(pt),
-                            );
-                        }
-                        Some(uv)
-                    });
-                let uv = raw
-                    .and_then(|uv| Self::normalize_uv(surface, uv, *previous))
-                    .map(|(u, v)| {
-                        let points = Self::pole_transition(
-                            surface,
-                            *previous,
-                            Point2::new(u, v),
-                            pt,
-                            collapse_tolerance,
+        {
+            let location = ProjectionLocation {
+                start,
+                offset,
+                total,
+            };
+            let raw = initial_uv.take()
+                .or_else(|| {
+                    let (u, v) = previous?;
+                    let pole = surface.collapsed_boundary_parameter(
+                        point, Point2::new(u, v), collapse_tolerance,
+                    )?;
+                    Some((pole.x, pole.y))
+                })
+                .or_else(|| sp(surface, point, previous))
+                .or_else(|| {
+                    // A numerical inverse is undefined at a periodic pole.
+                    // Recover an endpoint only after proving its orbit collapses.
+                    Self::recover_periodic_pole(surface, point, previous?)
+                })
+                .or_else(|| {
+                    let uv = verified_footpoint(surface, point, previous?, tolerance)?;
+                    if projection_debug_enabled() {
+                        eprintln!(
+                            "BPROJ_RESCUE face={} attempt={attempt} vertex={}/{total} uv=({:.9},{:.9}) residual={:.9} tolerance={tolerance:.9}",
+                            projection_debug_face(),
+                            location.vertex(),
+                            uv.0,
+                            uv.1,
+                            surface.evaluate(uv.0, uv.1).distance(point),
                         );
-                        *previous = Some((u, v));
-                        points
-                    });
-                if uv.is_none() && projection_debug_enabled() {
-                    report_projection_failure(
-                        surface,
-                        attempt,
-                        start,
-                        offset,
-                        total,
-                        pt,
-                        previous_before,
-                        raw,
-                    );
+                    }
+                    Some(uv)
+                });
+            let Some((u, v)) = raw.and_then(|uv| Self::normalize_uv(surface, uv, previous)) else {
+                if projection_debug_enabled() {
+                    report_projection_failure(surface, attempt, location, point, previous, raw);
                 }
-                Some(uv)
-            })
-            .collect::<Option<Vec<Vec<SurfacePoint>>>>()
-            .map(|chunks| chunks.into_iter().flatten().collect())
+                return None;
+            };
+            let uv = Point2::new(u, v);
+            // Emit the optional exit and the projected vertex directly into
+            // the final buffer. Ordinary vertices require no separate allocation.
+            projected.extend(Self::pole_exit(surface, previous, uv, collapse_tolerance));
+            projected.push(SurfacePoint::from((uv, point)));
+            previous = Some((u, v));
+        }
+        Some(projected)
     }
 
     pub(in crate::tessellation::triangulation) fn try_new<S: PreMeshableSurface>(
@@ -1089,6 +1067,75 @@ mod numerical_projection_tests {
             PolyBoundaryPiece::normalize_uv(&surface, sample, None),
             Some((1.0, 0.0)),
         );
+    }
+
+    #[test]
+    fn streamed_projection_preserves_restart_order_and_rejects_failed_loops() -> anyhow::Result<()>
+    {
+        let surface = Plane::xy();
+        let boundary = [
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+        ];
+        let project = |_: &Plane, point: Point3, _: Option<(f64, f64)>| Some((point.x, point.y));
+        let projected = PolyBoundaryPiece::project_loop(
+            &surface,
+            &boundary,
+            &project,
+            1,
+            Some((1.0, 0.0)),
+            1.0e-6,
+            "test",
+        )
+        .ok_or_else(|| anyhow::anyhow!("valid planar loop failed"))?;
+        let expected = [boundary[1], boundary[2], boundary[0], boundary[1]];
+        assert_eq!(
+            projected
+                .iter()
+                .map(|sample| sample.point)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        for sample in projected {
+            monstertruck_geometry::prelude::assert_near!(
+                surface.evaluate(sample.uv.x, sample.uv.y),
+                sample.point
+            );
+        }
+        let reject = |_: &Plane, point: Point3, _: Option<(f64, f64)>| {
+            if point.y > 0.0 {
+                Some((f64::NAN, 0.0))
+            } else {
+                Some((point.x, point.y))
+            }
+        };
+        assert!(
+            PolyBoundaryPiece::project_loop(&surface, &boundary, &reject, 0, None, 1.0e-6, "test",)
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn streamed_projection_retains_certified_collapsed_side_exit() -> anyhow::Result<()> {
+        let knots = KnotVector::bezier_knot(1);
+        let surface = BsplineSurface::new(
+            (knots.clone(), knots),
+            vec![
+                vec![Point3::origin(), Point3::origin()],
+                vec![Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 1.0, 0.0)],
+            ],
+        )?;
+        let exit =
+            PolyBoundaryPiece::pole_exit(&surface, Some((0.0, 0.2)), Point2::new(0.5, 0.8), 1.0e-6)
+                .ok_or_else(|| anyhow::anyhow!("collapsed side exit missing"))?;
+        monstertruck_geometry::prelude::assert_near!(exit.uv, Point2::new(0.0, 0.8));
+        monstertruck_geometry::prelude::assert_near!(exit.point, Point3::origin());
+        assert!(
+            PolyBoundaryPiece::pole_exit(&surface, None, Point2::new(0.5, 0.8), 1.0e-6).is_none()
+        );
+        Ok(())
     }
 
     #[test]

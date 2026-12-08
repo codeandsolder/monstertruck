@@ -878,4 +878,7 @@ where
 
 mod stitch;
 mod triangulation;
-pub use stitch::{MeshStitchError, stitch_compressed_shell};
+pub use stitch::{
+    MeshStitchError, StitchedShell, stitch_compressed_shell,
+    stitch_compressed_shell_with_provenance,
+};

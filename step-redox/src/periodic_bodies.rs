@@ -1,5 +1,6 @@
 use crate::brep::{self, CurveSupport, SurfaceSupport};
 use crate::math3::{canonical_direction, cross, dot, norm, normalize as normalize3, scale};
+use crate::numeric::exact_usize_to_f64;
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use crate::step_graph::build_index;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
@@ -76,10 +77,6 @@ pub fn detect_periodic_bodies(
 #[expect(
     clippy::too_many_lines,
     reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
 )]
 pub(crate) fn detect_periodic_bodies_with_index(
     entities: &[EntityInstance],
@@ -174,8 +171,13 @@ pub(crate) fn detect_periodic_bodies_with_index(
                 continue;
             }
 
-            let min_stretch =
-                ((candidate.sites.saturating_sub(1)) as f64).mul_add(candidate.pitch, -tolerance);
+            let Some(intervals) = exact_usize_to_f64(candidate.sites - 1) else {
+                continue;
+            };
+            let min_stretch = intervals.mul_add(candidate.pitch, -tolerance);
+            if !min_stretch.is_finite() {
+                continue;
+            }
             let mut stretch = Vec::new();
             let mut fixed = Vec::new();
             for face in all_face_ids {
@@ -208,6 +210,12 @@ pub(crate) fn detect_periodic_bodies_with_index(
             fixed.sort_unstable();
 
             let repeat_faces = repeat_set.len();
+            let (Some(repeat_count), Some(face_count)) = (
+                exact_usize_to_f64(repeat_faces),
+                exact_usize_to_f64(face_ids.len()),
+            ) else {
+                continue;
+            };
             out.push(PeriodicBodyPattern {
                 solid_id: solid.solid_id(),
                 axis: candidate.axis,
@@ -219,7 +227,7 @@ pub(crate) fn detect_periodic_bodies_with_index(
                 faces_per_site: repeat_faces / candidate.sites,
                 stretch_face_ids: stretch,
                 fixed_face_ids: fixed,
-                repeat_coverage_ratio: repeat_faces as f64 / face_ids.len().max(1) as f64,
+                repeat_coverage_ratio: repeat_count / face_count,
                 max_residual_mm: max_residual,
             });
         }
@@ -430,7 +438,7 @@ fn analyze_planar_line_face(
             }
         }
     }
-    if edge_ids.is_empty() || points.len() < 3 {
+    if edge_ids.is_empty() || points.len() < 3 || points.iter().flatten().any(|x| !x.is_finite()) {
         return None;
     }
     let mut lo = [f64::INFINITY; 3];
@@ -461,10 +469,18 @@ fn analyze_planar_line_face(
     let projected = dot(center, axis);
     let span = max_projected - min_projected;
 
+    let orthogonal_center = [dot(center, v), dot(center, w)];
+    if [projected, span]
+        .into_iter()
+        .chain(orthogonal_center)
+        .any(|x| !x.is_finite())
+    {
+        return None;
+    }
     Some(FaceInfo {
         projected,
         span,
-        orthogonal_center: [dot(center, v), dot(center, w)],
+        orthogonal_center,
         key: FaceKey {
             bounds: face.loops.len(),
             edges: edge_ids.len(),

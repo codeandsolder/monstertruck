@@ -81,6 +81,7 @@ pub use surface_recovery::{
     propose_source_cap_rechart,
 };
 mod surface_replicas;
+mod translated_replicas;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputProfile {

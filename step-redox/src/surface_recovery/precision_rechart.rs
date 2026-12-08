@@ -7,7 +7,7 @@
 
 use monstertruck_io::step::load::StepModelSpace;
 
-use super::{bspline_curve_with_knots, parse_surface, rational_bspline_curve};
+use super::{SplineProfile, parse_surface};
 use crate::{
     boundary_proof::{analytic_boundary_diagnostic_at_accuracy, audit_source_spline_cap_precision},
     brep::{self, BSplineSupport, CurveSupport},
@@ -161,35 +161,18 @@ fn private_surface_row_curve(
         }
         (multiplicities, knots) = reverse_knot_data(multiplicities, knots)?;
     }
-    let name = surface.name;
-    let self_intersect = surface.self_intersect;
-    let spec = surface.knot_spec;
-    let curve = if let Some(weights) = weights {
-        rational_bspline_curve(
-            id,
-            degree,
-            &ids,
-            &weights,
-            closed,
-            self_intersect,
-            multiplicities,
-            knots,
-            spec,
-            name,
-        )
-    } else {
-        bspline_curve_with_knots(
-            id,
-            degree,
-            &ids,
-            closed,
-            self_intersect,
-            multiplicities,
-            knots,
-            spec,
-            name,
-        )
+    let profile = SplineProfile {
+        name: surface.name,
+        degree,
+        points: ids,
+        weights,
+        closed,
+        self_intersect: surface.self_intersect,
+        multiplicities,
+        knots,
+        knot_spec: surface.knot_spec,
     };
+    let curve = profile.entity(id)?;
     Some((curve, reversed))
 }
 
@@ -498,8 +481,14 @@ pub fn propose_source_cap_rechart(
     let units = monstertruck_io::step::load::units::SourceLengthUnits::new(source, &index);
     let space = units.model_space(solid_id)?;
     let scale = space.scale();
-    let original_boundary =
-        analytic_boundary_diagnostic_at_accuracy(solid_id, source, &index, strict_bound, space);
+    let original_boundary = analytic_boundary_diagnostic_at_accuracy(
+        solid_id,
+        source,
+        &index,
+        strict_bound,
+        space,
+        false,
+    );
     let candidates = identify_rechart_cap_candidates(&audit, source, &index, scale)?;
     let (patches, generated) =
         construct_private_cap_curves(source, &index, &candidates, scale, solid_id)?;
@@ -512,6 +501,7 @@ pub fn propose_source_cap_rechart(
         &proof_index,
         strict_bound,
         space,
+        false,
     );
     let reconciliation = if cap_boundary.supported {
         None
