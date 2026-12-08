@@ -28,43 +28,23 @@
 //! gate; the corpus row that pins the same thing on real ROTOR geometry lives
 //! with the external SSI boolean backend.
 
-use monstertruck_io::step::load::StepModelSpace;
-use monstertruck_io::step::load::{
-    Table,
-    step_geometry::{Curve3D, StepParameterCurve, Surface as StepSurface},
-};
+mod common;
+use common::{StepTrimmedSolid, TestResult, compressed_fixture};
+use monstertruck_io::step::load::step_geometry::{Curve3D, Surface as StepSurface};
 use monstertruck_modeling::*;
-use monstertruck_topology::compress::CompressedTrimmedSolid;
 use monstertruck_topology::errors::Error;
 
 const TOL: f64 = 1.0e-3;
 
-type StepTrimmedSolid = CompressedTrimmedSolid<Point3, Curve3D, StepSurface, StepParameterCurve>;
-
 /// The smallest in-repo closed solid: a six-face cube.
-fn cube() -> StepTrimmedSolid {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../resources/step/occt-cube.step"
-    );
-    let bytes = std::fs::read(path).expect("occt-cube.step is an in-repo fixture");
-    let table = Table::from_step_bytes(&bytes).expect("occt-cube.step must table-parse");
-    let (_, holder) = table
-        .manifold_solid_brep
-        .iter()
-        .next()
-        .expect("occt-cube.step has one MANIFOLD_SOLID_BREP");
-    table
-        .to_compressed_trimmed_solid(holder, StepModelSpace::AUTHORED)
-        .expect("the cube must compress")
-}
+fn cube() -> TestResult<StepTrimmedSolid> { compressed_fixture("occt-cube.step") }
 
 /// Control arm. A complete solid must still extract to `Ok` -- the refusal
 /// added for the partial case must not cost a single good input. (Measured
 /// over all 15 in-repo STEP fixtures, 185 solids: zero moved.)
 #[test]
-fn a_complete_compressed_solid_still_heals_and_extracts() {
-    let csolid = cube();
+fn a_complete_compressed_solid_still_heals_and_extracts() -> TestResult {
+    let csolid = cube()?;
     let faces: usize = csolid.boundaries.iter().map(|s| s.faces.len()).sum();
     assert_eq!(faces, 6, "the fixture must be the six-face cube");
 
@@ -72,6 +52,7 @@ fn a_complete_compressed_solid_still_heals_and_extracts() {
         .expect("a complete cube must extract");
     assert_eq!(solid.boundaries().len(), 1);
     assert_eq!(solid.boundaries()[0].faces().len(), 6);
+    Ok(())
 }
 
 /// The C11 row, inverted. A compressed solid one face short -- exactly the
@@ -79,8 +60,8 @@ fn a_complete_compressed_solid_still_heals_and_extracts() {
 /// TYPED refusal from the healing path, and must reach neither the abort in
 /// the former profile-dependent `Solid` constructor nor an `Ok` that carries a solid with a hole in it.
 #[test]
-fn a_compressed_solid_that_lost_a_face_refuses_typed_instead_of_aborting() {
-    let mut csolid = cube();
+fn a_compressed_solid_that_lost_a_face_refuses_typed_instead_of_aborting() -> TestResult {
+    let mut csolid = cube()?;
     let dropped = csolid.boundaries[0].remove_face(5);
     assert_eq!(
         csolid.boundaries[0].faces.len(),
@@ -116,6 +97,7 @@ fn a_compressed_solid_that_lost_a_face_refuses_typed_instead_of_aborting() {
         "a shell that lost a face is not closed, and the healing path must say so \
          with the same typed error the plain `Solid::extract` path has always used",
     );
+    Ok(())
 }
 
 /// The refusal must name WHICH invariant broke. "Something is wrong with this
@@ -123,8 +105,8 @@ fn a_compressed_solid_that_lost_a_face_refuses_typed_instead_of_aborting() {
 /// split or reject needs the distinction, and a single collapsed error variant
 /// would quietly lose it.
 #[test]
-fn the_refusal_distinguishes_an_open_shell_from_a_disconnected_one() {
-    let mut open = cube();
+fn the_refusal_distinguishes_an_open_shell_from_a_disconnected_one() -> TestResult {
+    let mut open = cube()?;
     let last_face = open.boundaries[0].faces.len() - 1;
     open.boundaries[0].remove_face(last_face);
     assert_eq!(
@@ -134,8 +116,8 @@ fn the_refusal_distinguishes_an_open_shell_from_a_disconnected_one() {
 
     // Two whole cubes presented as ONE boundary shell. Every face is closed;
     // what is wrong is that this is two solids, not one.
-    let mut disconnected = cube();
-    let second = cube();
+    let mut disconnected = cube()?;
+    let second = cube()?;
     // The cubes carry independent stable-ID domains; raw concatenation cannot preserve either.
     disconnected.discard_topology_identity();
     let vertex_offset = disconnected.boundaries[0].vertices.len();
@@ -165,4 +147,5 @@ fn the_refusal_distinguishes_an_open_shell_from_a_disconnected_one() {
         "two disjoint closed shells in one boundary must refuse as NotConnected, \
          not as NotClosedShell",
     );
+    Ok(())
 }
