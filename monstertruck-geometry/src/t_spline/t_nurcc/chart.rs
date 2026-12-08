@@ -58,7 +58,7 @@ impl Quad {
         Self::new(topology, face, rotation)
     }
 
-    fn joins(self, other: Self, side: usize) -> bool {
+    const fn joins(self, other: Self, side: usize) -> bool {
         self.edges[side].index == other.edges[opposite(side)].index
             && self.edges[side].reversed != other.edges[opposite(side)].reversed
     }
