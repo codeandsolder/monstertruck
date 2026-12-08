@@ -13,6 +13,7 @@ use crate::step_graph::{
 };
 use anyhow::{Result, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter};
@@ -26,6 +27,7 @@ pub struct InstancePattern {
     pub item_ids: Vec<u64>,
     pub style_signature: Vec<Vec<u64>>,
     pub dimension: u8,
+    /// Physical origin and basis displacements, in millimetres.
     pub origin: [f64; 3],
     pub basis: Vec<[f64; 3]>,
     pub pitch: Vec<f64>,
@@ -446,7 +448,66 @@ pub(crate) fn detect_instance_patterns_with_index(
         return Vec::new();
     }
 
-    let parents = mapped_item_parents(entities);
+    let units = SourceLengthUnits::new(entities, index);
+    let groups = collect_mapped_placements(entities, index, &units);
+
+    let mut out = Vec::new();
+    for (key, mut members) in groups {
+        if members.len() < min_items {
+            continue;
+        }
+        members.sort_by_key(|m| m.item);
+        let tolerance_mm = members
+            .iter()
+            .filter_map(|member| units.declared_uncertainties_mm().get(&member.item).copied())
+            .fold(tolerance_mm, f64::max);
+        let positions: Vec<[f64; 3]> = members.iter().map(|m| m.origin).collect();
+        let Some(fit) = fit_lattice(&positions, tolerance_mm) else {
+            continue;
+        };
+        let mut ordered = members
+            .iter()
+            .zip(fit.occupancy.iter().copied())
+            .map(|(member, site)| (site, member.item))
+            .collect::<Vec<_>>();
+        ordered.sort_by_key(|(site, item)| (*site, *item));
+        let implicit_identity_site =
+            detect_implicit_identity_site(entities, index, &units, &key, &fit, tolerance_mm);
+
+        out.push(InstancePattern {
+            parent_representation: key.parent_representation,
+            representation_map: key.representation_map,
+            item_ids: ordered.iter().map(|(_, item)| *item).collect(),
+            style_signature: key.style_signature,
+            dimension: fit.dimension,
+            origin: fit.origin,
+            basis: fit.basis,
+            pitch: fit.pitch,
+            occupancy: ordered.iter().map(|(site, _)| *site).collect(),
+            grid_shape: fit.grid_shape,
+            fill_ratio: fit.fill_ratio,
+            implicit_identity_site,
+            tolerance_mm,
+            max_residual_mm: fit.max_residual_mm,
+        });
+    }
+
+    out.sort_by(|a, b| {
+        b.item_ids
+            .len()
+            .cmp(&a.item_ids.len())
+            .then_with(|| a.parent_representation.cmp(&b.parent_representation))
+            .then_with(|| a.representation_map.cmp(&b.representation_map))
+    });
+    out
+}
+
+fn collect_mapped_placements(
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+    units: &SourceLengthUnits,
+) -> BTreeMap<GroupKey, Vec<MappedPlacement>> {
+    let parents = shape_item_parents(entities);
     let styles = styles_by_target(entities);
     let mut groups: BTreeMap<GroupKey, Vec<MappedPlacement>> = BTreeMap::new();
 
@@ -479,6 +540,14 @@ pub(crate) fn detect_instance_patterns_with_index(
         let Some((origin, orientation)) = target_frame(target, entities, index) else {
             continue;
         };
+        let Some(origin) = units
+            .scale_mm(item)
+            .ok()
+            .and_then(StepModelSpace::new)
+            .and_then(|space| space.position(origin))
+        else {
+            continue;
+        };
         let Some(orientation) = quantize_matrix(orientation) else {
             continue;
         };
@@ -497,56 +566,13 @@ pub(crate) fn detect_instance_patterns_with_index(
             .push(MappedPlacement { item, origin });
     }
 
-    let mut out = Vec::new();
-    for (key, mut members) in groups {
-        if members.len() < min_items {
-            continue;
-        }
-        members.sort_by_key(|m| m.item);
-        let positions: Vec<[f64; 3]> = members.iter().map(|m| m.origin).collect();
-        let Some(fit) = fit_lattice(&positions, tolerance_mm) else {
-            continue;
-        };
-        let mut ordered = members
-            .iter()
-            .zip(fit.occupancy.iter().copied())
-            .map(|(member, site)| (site, member.item))
-            .collect::<Vec<_>>();
-        ordered.sort_by_key(|(site, item)| (*site, *item));
-        let implicit_identity_site =
-            detect_implicit_identity_site(entities, index, &key, &fit, tolerance_mm);
-
-        out.push(InstancePattern {
-            parent_representation: key.parent_representation,
-            representation_map: key.representation_map,
-            item_ids: ordered.iter().map(|(_, item)| *item).collect(),
-            style_signature: key.style_signature,
-            dimension: fit.dimension,
-            origin: fit.origin,
-            basis: fit.basis,
-            pitch: fit.pitch,
-            occupancy: ordered.iter().map(|(site, _)| *site).collect(),
-            grid_shape: fit.grid_shape,
-            fill_ratio: fit.fill_ratio,
-            implicit_identity_site,
-            tolerance_mm,
-            max_residual_mm: fit.max_residual_mm,
-        });
-    }
-
-    out.sort_by(|a, b| {
-        b.item_ids
-            .len()
-            .cmp(&a.item_ids.len())
-            .then_with(|| a.parent_representation.cmp(&b.parent_representation))
-            .then_with(|| a.representation_map.cmp(&b.representation_map))
-    });
-    out
+    groups
 }
 
 fn detect_implicit_identity_site(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
+    units: &SourceLengthUnits,
     key: &GroupKey,
     fit: &Fit,
     tolerance_mm: f64,
@@ -591,10 +617,7 @@ fn detect_implicit_identity_site(
     };
     let mapping_origin = entity_ref_value(map_params.first()?)?;
     let (map_origin, map_orientation) = target_frame(mapping_origin, entities, index)?;
-    if norm(map_origin)
-        > tolerance_mm.max(DEFAULT_STEP_RECOVERY_TOLERANCES.pattern_quantization_floor)
-        || quantize_matrix(map_orientation)? != expected_orientation
-    {
+    if quantize_matrix(map_orientation)? != expected_orientation {
         return None;
     }
     let source_representation = entity_ref_value(map_params.get(1)?)?;
@@ -613,8 +636,20 @@ fn detect_implicit_identity_site(
         .copied()
         .filter(|item| *item != mapping_origin);
     let first = direct_items.next()?;
-    (parent_items.contains(&first) && direct_items.all(|item| parent_items.contains(&item)))
-        .then_some(site)
+    let space = units.model_space(first).ok()?;
+    if norm(space.position(map_origin)?)
+        > tolerance_mm.max(DEFAULT_STEP_RECOVERY_TOLERANCES.pattern_quantization_floor)
+    {
+        return None;
+    }
+    (parent_items.contains(&first)
+        && direct_items.all(|item| {
+            parent_items.contains(&item)
+                && units
+                    .model_space(item)
+                    .is_ok_and(|item_space| item_space == space)
+        }))
+    .then_some(site)
 }
 
 pub(crate) fn linear_pattern_sites(pattern: &InstancePattern) -> Option<usize> {
@@ -653,6 +688,7 @@ pub(crate) fn linear_pattern_sites(pattern: &InstancePattern) -> Option<usize> {
 }
 
 struct PatternResizeTemplates {
+    authored_space: StepModelSpace,
     old_targets: Vec<u64>,
     old_style_ids: Vec<u64>,
     axis_param: Parameter,
@@ -767,12 +803,24 @@ fn collect_resize_templates(
     index: &HashMap<u64, usize>,
     styles: &HashMap<u64, Vec<(u64, Vec<u64>)>>,
 ) -> Result<PatternResizeTemplates> {
+    let units = SourceLengthUnits::new(entities, index);
+    let scale = units.scale_mm(
+        *pattern
+            .item_ids
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("empty mapped pattern"))?,
+    )?;
+    let authored_space = StepModelSpace::new(scale.recip())
+        .ok_or_else(|| anyhow::anyhow!("invalid mapped placement length conversion"))?;
     let mut old_targets = Vec::with_capacity(pattern.item_ids.len());
     let mut old_style_ids = Vec::with_capacity(pattern.item_ids.len());
     let mut style_assignments: Option<Vec<u64>> = None;
     let mut template_axis_tail: Option<(Parameter, Parameter)> = None;
 
     for &item in &pattern.item_ids {
+        if units.scale_mm(item)?.total_cmp(&scale).is_ne() {
+            bail!("mapped pattern has inconsistent length contexts");
+        }
         let record = simple_record(
             entities
                 .get(
@@ -803,6 +851,7 @@ fn collect_resize_templates(
         template_axis_tail.ok_or_else(|| anyhow::anyhow!("missing placement template"))?;
     let assignments = style_assignments.ok_or_else(|| anyhow::anyhow!("missing style template"))?;
     Ok(PatternResizeTemplates {
+        authored_space,
         old_targets,
         old_style_ids,
         axis_param,
@@ -940,7 +989,12 @@ fn rewrite_pattern_sites(
         }
         let site_f64 = exact_usize_to_f64(site)
             .ok_or_else(|| anyhow::anyhow!("pattern site exceeds exact geometry range"))?;
-        let origin = add(new_origin, scale(basis, site_f64));
+        let origin = templates
+            .authored_space
+            .position(add(new_origin, scale(basis, site_f64)))
+            .ok_or_else(|| {
+                anyhow::anyhow!("mapped placement cannot be represented in source units")
+            })?;
         let placement = push_pattern_placement(
             entities,
             &mut next_id,
@@ -1541,7 +1595,7 @@ fn target_frame(
     }
 }
 
-fn mapped_item_parents(entities: &[EntityInstance]) -> HashMap<u64, Vec<u64>> {
+pub(crate) fn shape_item_parents(entities: &[EntityInstance]) -> HashMap<u64, Vec<u64>> {
     let mut out: HashMap<u64, Vec<u64>> = HashMap::new();
     for entity in entities {
         let parent = entity_id(entity);
@@ -1609,6 +1663,85 @@ mod tests {
         reason = "fixture coordinates mirror their geometric construction directly"
     )]
     use super::*;
+
+    fn mapped_line_source(prefix: &str) -> anyhow::Result<Vec<EntityInstance>> {
+        use std::fmt::Write as _;
+        let mut data = format!(
+            "ISO-10303-21;HEADER;FILE_DESCRIPTION(('test'),'2;1');FILE_NAME('test','',(''),(''),'','','');FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;DATA;            #1=(LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT({prefix},.METRE.));            #2=(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNIT_ASSIGNED_CONTEXT((#1)) REPRESENTATION_CONTEXT('',''));            #3=CARTESIAN_POINT('',(0.,0.,0.));#4=DIRECTION('',(0.,0.,1.));#5=DIRECTION('',(1.,0.,0.));            #6=AXIS2_PLACEMENT_3D('',#3,#4,#5);#7=SHAPE_REPRESENTATION('',(#3,#6),#2);            #8=REPRESENTATION_MAP(#6,#7);#9=PRESENTATION_STYLE_ASSIGNMENT(());"
+        );
+        let mut items = Vec::new();
+        let mut styles = Vec::new();
+        for site in 0..4_u32 {
+            let id = 10 + site * 4;
+            let position = f64::from(site).mul_add(1.537, 0.123);
+            write!(
+                data,
+                "#{}=CARTESIAN_POINT('',({position:.9},0.,0.));#{}=AXIS2_PLACEMENT_3D('',#{},#4,#5);#{}=MAPPED_ITEM('',#8,#{});#{}=STYLED_ITEM('',(#9),#{});",
+                id,
+                id + 1,
+                id,
+                id + 2,
+                id + 1,
+                id + 3,
+                id + 2
+            )?;
+            items.push(format!("#{}", id + 2));
+            styles.push(format!("#{}", id + 3));
+        }
+        write!(
+            data,
+            "#30=SHAPE_REPRESENTATION('',({}),#2);#31=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',({}),#2);ENDSEC;END-ISO-10303-21;",
+            items.join(","),
+            styles.join(",")
+        )?;
+        let mut exchange =
+            monstertruck_io::step::load::ParsedStepSource::parse(data.as_bytes())?.exchange;
+        Ok(std::mem::take(&mut exchange.data[0].entities))
+    }
+
+    #[test]
+    fn mapped_pattern_fit_and_edit_use_physical_units() -> anyhow::Result<()> {
+        for (prefix, scale) in [
+            (".MILLI.", 1.),
+            (".CENTI.", 10.),
+            (".MICRO.", 0.001),
+            ("$", 1000.),
+        ] {
+            let mut entities = mapped_line_source(prefix)?;
+            let detected = detect_instance_patterns(&entities, 1e-7, 4);
+            let [pattern] = detected.as_slice() else {
+                anyhow::bail!("missing unique mapped row in {prefix}: {detected:?}");
+            };
+            assert_eq!(linear_pattern_sites(pattern), Some(4));
+            assert!((pattern.pitch[0] - 1.537 * scale).abs() <= 1e-8);
+            assert!((pattern.origin[0] - 0.123 * scale).abs() <= 1e-8);
+            resize_filled_linear_pattern(&mut entities, pattern, 7, PatternAnchor::Start)?;
+            let detected = detect_instance_patterns(&entities, 1e-7, 4);
+            let [edited] = detected.as_slice() else {
+                anyhow::bail!("missing edited mapped row in {prefix}: {detected:?}");
+            };
+            assert_eq!(linear_pattern_sites(edited), Some(7));
+            assert!((edited.pitch[0] - pattern.pitch[0]).abs() <= 1e-8);
+            assert!((edited.origin[0] - pattern.origin[0]).abs() <= 1e-8);
+            // Independently inspect serialized placement positions in original units.
+            let index = build_index(&entities);
+            let last = *edited
+                .item_ids
+                .last()
+                .ok_or_else(|| anyhow::anyhow!("empty row"))?;
+            let record = simple_record(&entities[index[&last]])
+                .ok_or_else(|| anyhow::anyhow!("missing mapped item"))?;
+            let Parameter::List(params) = &record.parameter else {
+                anyhow::bail!("invalid mapped item");
+            };
+            let target =
+                entity_ref_value(&params[2]).ok_or_else(|| anyhow::anyhow!("missing placement"))?;
+            let (origin, _) = target_frame(target, &entities, &index)
+                .ok_or_else(|| anyhow::anyhow!("invalid placement"))?;
+            assert!((origin[0] - 1.537_f64.mul_add(6., 0.123)).abs() <= 1e-8);
+        }
+        Ok(())
+    }
 
     #[test]
     fn finds_filled_line_pattern() -> anyhow::Result<()> {
