@@ -1,0 +1,207 @@
+//! Restrict a native swept curve to the actual generators of its face.
+//!
+//! The generating curve may extend arbitrarily beyond the trim. Work in its
+//! transverse chart, locate candidate parameter positions on positive
+//! Bernstein spans, and construct exact homogeneous restrictions. The caller
+//! must still prove the complete, directed cap and generator coverage.
+
+use super::{BSplineSupport, FaceLoop, POINT_Q_MM, generator_edge};
+use crate::boundary_proof::spline_strip::{
+    certified_bspline_extraction_error_mm,
+    restriction::{
+        parameter::{MAX_PARAMETER_SUBDIVISIONS, parameter_positions, restriction_controls},
+        projected,
+    },
+};
+use crate::math3::{distance, dot, mul, norm, sub};
+use monstertruck_geometry::{prelude::Vector4, proof_bezier_spans};
+use num_traits::ToPrimitive;
+
+pub(super) struct CroppedProfile {
+    pub(super) profile: BSplineSupport,
+    pub(super) fit_mm: f64,
+}
+
+/// Two maximal cyclic generator runs delimit the cap graphs. Their source
+/// vertices, not a proximity-clustered point cloud, provide the targets.
+fn generator_targets(boundary: &FaceLoop, axis: [f64; 3], tolerance: f64) -> Option<[[f64; 3]; 2]> {
+    let edges = &boundary.edges;
+    if edges.len() < 4
+        || edges
+            .iter()
+            .enumerate()
+            .any(|(i, edge)| edge.end_vertex != edges[(i + 1) % edges.len()].start_vertex)
+    {
+        return None;
+    }
+    let axial = edges
+        .iter()
+        .map(|edge| generator_edge(edge, axis, tolerance))
+        .collect::<Vec<_>>();
+    let targets = axial
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &is_axial)| {
+            (is_axial && !axial[(i + edges.len() - 1) % edges.len()]).then_some(edges[i].start_mm)
+        })
+        .collect::<Vec<_>>();
+    targets.try_into().ok()
+}
+
+pub(super) fn transverse(point: [f64; 3], anchor: [f64; 3], axis: [f64; 3]) -> [f64; 3] {
+    let local = sub(point, anchor);
+    sub(local, mul(axis, dot(local, axis)))
+}
+
+pub(super) fn transverse_controls(
+    controls: &[Vector4],
+    anchor: [f64; 3],
+    axis: [f64; 3],
+) -> Vec<Vector4> {
+    controls
+        .iter()
+        .map(|&p| {
+            let [x, y, z] = transverse(projected(p), anchor, axis);
+            Vector4::new(x * p.w, y * p.w, z * p.w, p.w)
+        })
+        .collect()
+}
+
+/// Join positive rational Bernstein pieces at their original knot vertices.
+/// A common homogeneous weight scaling does not change a span's locus.
+pub(super) fn reassemble(
+    source: &BSplineSupport,
+    pieces: Vec<Vec<Vector4>>,
+    extraction: f64,
+) -> Option<CroppedProfile> {
+    let order = source.degree.checked_add(1)?;
+    let count = pieces.len();
+    let mut controls = Vec::<Vector4>::new();
+    let mut junction_fit = 0.0_f64;
+    let mut weight_min = f64::INFINITY;
+    let mut weight_max = 0.0_f64;
+    let mut scale = 1.0_f64;
+    for mut piece in pieces {
+        if piece.len() != order {
+            return None;
+        }
+        if let Some(&prior) = controls.last() {
+            let first = *piece.first()?;
+            let residual = distance(projected(prior), projected(first));
+            if !residual.is_finite() || residual > POINT_Q_MM {
+                return None;
+            }
+            junction_fit = junction_fit.max(residual);
+            let factor = prior.w / first.w;
+            if !factor.is_finite() || factor <= 0. {
+                return None;
+            }
+            for point in &mut piece {
+                *point *= factor;
+            }
+            piece.remove(0);
+        }
+        for &point in &piece {
+            let cartesian = projected(point);
+            if point.w <= 0. || !point.w.is_finite() || !cartesian.iter().all(|v| v.is_finite()) {
+                return None;
+            }
+            weight_min = weight_min.min(point.w);
+            weight_max = weight_max.max(point.w);
+            scale = scale.max(norm(cartesian));
+        }
+        controls.extend(piece);
+    }
+    // Reserve homogeneous restriction and rescaling arithmetic in addition
+    // to the original full-domain extraction error and observed joins.
+    let order_f64 = order.to_f64()?;
+    let arithmetic =
+        64. * order_f64.powi(2) * f64::EPSILON * scale / (weight_min / weight_max).powi(2);
+    let fit_mm = extraction + junction_fit + arithmetic;
+    if !fit_mm.is_finite() || fit_mm > POINT_Q_MM {
+        return None;
+    }
+    let mut knots = vec![0.; order];
+    for i in 1..count {
+        knots.extend(std::iter::repeat_n(i.to_f64()?, source.degree));
+    }
+    knots.extend(std::iter::repeat_n(count.to_f64()?, order));
+    let profile = BSplineSupport {
+        degree: source.degree,
+        control_points_mm: controls.iter().copied().map(projected).collect(),
+        knots,
+        weights: source
+            .weights
+            .as_ref()
+            .map(|_| controls.iter().map(|p| p.w).collect()),
+    };
+    certified_bspline_extraction_error_mm(&profile)?;
+    Some(CroppedProfile { profile, fit_mm })
+}
+
+/// Extract original positive rational Bernstein spans from the native chart.
+pub(super) fn bezier_controls(source: &BSplineSupport) -> Option<Vec<Vec<Vector4>>> {
+    let curve = source.rational_curve()?;
+    Some(
+        proof_bezier_spans(curve.non_rationalized())?
+            .into_iter()
+            .map(|span| {
+                span.controls
+                    .into_iter()
+                    .map(|p| Vector4::new(p[0], p[1], p[2], p[3]))
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
+/// Candidate finite generating curves, retaining every original knot span
+/// between the two observed axial generators.
+pub(super) fn profiles(
+    source: &BSplineSupport,
+    boundary: &FaceLoop,
+    axis: [f64; 3],
+    tolerance: f64,
+) -> Option<Vec<CroppedProfile>> {
+    let extraction = certified_bspline_extraction_error_mm(source)?;
+    let targets = generator_targets(boundary, axis, tolerance)?;
+    let spans = bezier_controls(source)?;
+    let anchor = *source.control_points_mm.first()?;
+    let projected_spans = spans
+        .iter()
+        .map(|span| transverse_controls(span, anchor, axis))
+        .collect::<Vec<_>>();
+    let [a, b] = targets.map(|point| {
+        parameter_positions(&projected_spans, transverse(point, anchor, axis), tolerance)
+    });
+    let (a, b) = (a?, b?);
+    // Proof effort is finite even for a source curve that repeatedly visits
+    // the same generator. Whole trim coverage selects the actual interval.
+    if a.len().checked_mul(b.len())? > MAX_PARAMETER_SUBDIVISIONS {
+        return None;
+    }
+    let mut candidates = Vec::new();
+    for &first in &a {
+        for &last in &b {
+            let (first, last) = if first.cmp(last).is_gt() {
+                (last, first)
+            } else {
+                (first, last)
+            };
+            if first.span == 0
+                && first.fraction.to_bits() == 0
+                && last.span + 1 == spans.len()
+                && last.fraction.to_bits() == 1.0_f64.to_bits()
+            {
+                // Already proposed in the original authored basis.
+                continue;
+            }
+            if let Some(profile) = restriction_controls(&spans, first, last)
+                .and_then(|pieces| reassemble(source, pieces, extraction))
+            {
+                candidates.push(profile);
+            }
+        }
+    }
+    Some(candidates)
+}

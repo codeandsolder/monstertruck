@@ -262,8 +262,7 @@ fn peel_projected_features<K: CadKernel + SourceTopologyEditor>(
         .entities;
     let index = crate::step_graph::build_index(&entities);
     let units = monstertruck_io::step::load::units::SourceLengthUnits::new(&entities, &index);
-    let space = StepModelSpace::new(units.scale_mm(source.id)?)
-        .context("invalid projected physical scale")?;
+    let space = units.model_space(source.id)?;
     let old_ids = treatment_layers::original_face_ids(original)?;
     let mut families = Vec::new();
     let mut native = kernel.edited_source_reduced_brep(edited)?;
