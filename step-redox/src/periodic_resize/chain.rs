@@ -197,10 +197,6 @@ struct ChainStretchRewrite<'a> {
 }
 
 impl ChainStretchRewrite<'_> {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-    )]
     fn run(self, graph: &mut GraphEditor<'_>, prune_roots: &mut HashSet<u64>) -> Result<usize> {
         let target_faces_for_weld = self
             .target_nonstretch

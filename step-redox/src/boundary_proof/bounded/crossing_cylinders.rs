@@ -142,7 +142,7 @@ impl IntersectionChart {
             if bound.separation_lower > tolerance_mm {
                 return None;
             }
-            if let Some(certified) = self.certify_registered(edge, curve, bound, tolerance_mm) {
+            if let Some(certified) = self.certify_registered(edge, curve, &bound, tolerance_mm) {
                 return Some(certified);
             }
             gap /= 8.;
@@ -154,7 +154,7 @@ impl IntersectionChart {
         &self,
         edge: &EdgeGeometry,
         curve: &NurbsCurve<Vector4>,
-        bound: BoundedSourceIntersection,
+        bound: &BoundedSourceIntersection,
         tolerance_mm: f64,
     ) -> Option<BoundedEdge> {
         // The bidirectional separation includes the amplification of both

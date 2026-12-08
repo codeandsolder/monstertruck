@@ -945,10 +945,10 @@ fn certified_strip_rows<'a>(
         }
         if let Some(fit) = full_trim(&strip, orientation, loops, available)
             .and_then(|fit| candidate.support_fit(fit))
+            && fit <= tolerance
+            && best.is_none_or(|(_, previous)| fit < previous)
         {
-            if fit <= tolerance && best.is_none_or(|(_, previous)| fit < previous) {
-                best = Some((candidate, fit));
-            }
+            best = Some((candidate, fit));
         }
     }
     best
@@ -1099,46 +1099,43 @@ pub(super) fn certified_edge(
     let remaining = tolerance_mm - analytic_fit;
     let mut selected: Option<ProfilePiece> = None;
     for locus in loci {
-        match locus {
-            SupportLocusKey::SplineStrip { strip } => {
-                let matches = strip
-                    .profiles
-                    .iter()
-                    .filter_map(|parent| {
-                        let restriction = profile_piece(parent, &key, actual, remaining)?;
-                        Some(ProfilePiece {
-                            profile: Box::new(parent.clone()),
-                            interval: restriction.interval,
-                            fit_mm: restriction.fit_mm,
-                        })
+        if let SupportLocusKey::SplineStrip { strip } = locus {
+            let matches = strip
+                .profiles
+                .iter()
+                .filter_map(|parent| {
+                    let restriction = profile_piece(parent, &key, actual, remaining)?;
+                    Some(ProfilePiece {
+                        profile: Box::new(parent.clone()),
+                        interval: restriction.interval,
+                        fit_mm: restriction.fit_mm,
                     })
-                    .collect::<Vec<_>>();
-                let piece = match matches.as_slice() {
-                    [piece] => piece,
-                    [first, second]
-                        if first.fit_mm <= 4. * POINT_Q_MM && second.fit_mm > 4. * POINT_Q_MM =>
-                    {
-                        first
-                    }
-                    [first, second]
-                        if second.fit_mm <= 4. * POINT_Q_MM && first.fit_mm > 4. * POINT_Q_MM =>
-                    {
-                        second
-                    }
-                    _ => return None,
-                };
-                if selected.as_ref().is_some_and(|other| {
-                    other.profile != piece.profile || other.interval != piece.interval
-                }) {
-                    return None;
+                })
+                .collect::<Vec<_>>();
+            let piece = match matches.as_slice() {
+                [piece] => piece,
+                [first, second]
+                    if first.fit_mm <= 4. * POINT_Q_MM && second.fit_mm > 4. * POINT_Q_MM =>
+                {
+                    first
                 }
-                let mut piece = piece.clone();
-                if let Some(other) = &selected {
-                    piece.fit_mm = piece.fit_mm.max(other.fit_mm);
+                [first, second]
+                    if second.fit_mm <= 4. * POINT_Q_MM && first.fit_mm > 4. * POINT_Q_MM =>
+                {
+                    second
                 }
-                selected = Some(piece);
+                _ => return None,
+            };
+            if selected.as_ref().is_some_and(|other| {
+                other.profile != piece.profile || other.interval != piece.interval
+            }) {
+                return None;
             }
-            _ => {}
+            let mut piece = piece.clone();
+            if let Some(other) = &selected {
+                piece.fit_mm = piece.fit_mm.max(other.fit_mm);
+            }
+            selected = Some(piece);
         }
     }
     let mut piece = selected?;
