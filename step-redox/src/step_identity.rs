@@ -198,7 +198,7 @@ pub fn resolve_alias(alias: &HashMap<u64, u64>, mut id: u64) -> u64 {
 /// every authored scalar exactly, as well as reference sharing and cycles.
 /// Only closed local graphs can establish this identity.
 #[derive(Debug)]
-pub(crate) struct ExactSourceClosure(Vec<EntityInstance>);
+pub struct ExactSourceClosure(Vec<EntityInstance>);
 
 impl ExactSourceClosure {
     pub(crate) fn new(
