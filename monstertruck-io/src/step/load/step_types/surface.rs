@@ -136,17 +136,20 @@ pub struct CylindricalSurface {
 
 impl From<&CylindricalSurface> for step_geometry::CylindricalSurface {
     fn from(cs: &CylindricalSurface) -> Self {
+        // Preserve the exact axis-parallel meridian in local coordinates.
+        // Forming a unit-length segment after world translation loses
+        // radial precision and can turn a cylinder into a spurious shallow
+        // cone during elementary-surface serialization.
         let mat = Matrix4::from(&cs.position);
-        let x = mat[0].truncate();
-        let z = mat[2].truncate();
-        let center = Point3::from_homogeneous(mat[3]);
-        let radius = cs.radius;
-        let p = center + x * radius;
         let mut res = Self::new(RevolutionSurface::by_revolution(
-            geom::Line(p, p + z),
-            center,
-            z,
-        ));
+            geom::Line(
+                Point3::new(cs.radius, 0.0, 0.0),
+                Point3::new(cs.radius, 0.0, 1.0),
+            ),
+            Point3::origin(),
+            Vector3::unit_z(),
+        ))
+        .transformed(mat);
         res.invert();
         res
     }

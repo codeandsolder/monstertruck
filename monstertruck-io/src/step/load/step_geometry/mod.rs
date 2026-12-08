@@ -380,8 +380,6 @@ pub enum Curve3D {
     Invertible,
     TransformedM4,
     SelfSameGeometry,
-    StepLength,
-    StepSurface,
 )]
 pub enum ElementarySurface {
     Plane(Plane),
@@ -449,6 +447,12 @@ impl save::StepFormat for Surface {
             Sweep(x) => x.fmt(idx, f),
             Bspline(x) => x.fmt(idx, f),
             Nurbs(x) => x.fmt(idx, f),
+        }
+    }
+    fn parameter_space_transform(&self) -> Option<Matrix3> {
+        match self {
+            Self::Elementary(surface) => surface.parameter_space_transform(),
+            _ => None,
         }
     }
 }
