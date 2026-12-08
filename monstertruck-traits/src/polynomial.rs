@@ -4,9 +4,8 @@
 )]
 
 use crate::{
-    BoundedCurve, BoundedSurface, CurveParameter, ParameterDivision1D, ParameterDivision2D,
-    ParameterRange, ParametricCurve, ParametricSurface, ParametricSurface3D,
-    SearchNearestParameter, SearchParameter, SearchParameterHint1D, SurfaceParameterRange, algo,
+    BoundedCurve, BoundedSurface, ParameterDivision1D, ParameterDivision2D, ParameterRange,
+    ParametricCurve, ParametricSurface, ParametricSurface3D, SurfaceParameterRange, algo,
 };
 use monstertruck_core::{
     cgmath64::{
@@ -16,26 +15,16 @@ use monstertruck_core::{
     hash::HashGen,
     tolerance::Tolerance,
 };
+use num_traits::ToPrimitive;
 use std::ops::Bound;
 
 const PRESEARCH_DIVISION: usize = 50;
 
-fn scalar_from_usize(mut value: usize) -> f64 {
-    let mut result = 0.0;
-    let mut bit = 1.0;
-    while value != 0 {
-        if value & 1 == 1 {
-            result += bit;
-        }
-        value >>= 1;
-        bit += bit;
-    }
-    result
-}
-
 fn falling_factorial(value: usize, order: usize) -> f64 {
     (0..order).fold(1.0, |factor, offset| {
-        factor * scalar_from_usize(value - offset)
+        // The floating-point derivative coefficient is inherently rounded.
+        // Every supported usize fits in the finite exponent range of f64.
+        factor * (value - offset).to_f64().unwrap_or(f64::INFINITY)
     })
 }
 
@@ -79,55 +68,18 @@ where P: EuclideanSpace<Scalar = f64> + MetricSpace<Metric = f64> + HashGen<f64>
     }
 }
 
-impl<P> SearchNearestParameter<CurveParameter> for PolynomialCurve<P>
-where
-    P: EuclideanSpace<Scalar = f64> + MetricSpace<Metric = f64> + Tolerance,
-    <P as EuclideanSpace>::Diff: InnerSpace<Scalar = f64> + Tolerance,
-{
-    type Point = P;
-    fn search_nearest_parameter<H: Into<SearchParameterHint1D>>(
-        &self,
-        point: P,
-        hint: H,
-        trials: usize,
-    ) -> Option<f64> {
-        let hint = match hint.into() {
-            SearchParameterHint1D::Parameter(hint) => hint,
-            SearchParameterHint1D::Range(x, y) => {
-                algo::curve::presearch(self, point, (x, y), PRESEARCH_DIVISION)
-            }
-            SearchParameterHint1D::None => {
-                algo::curve::presearch(self, point, self.range_tuple(), PRESEARCH_DIVISION)
-            }
-        };
-        algo::curve::search_nearest_parameter(self, point, hint, trials)
-    }
-}
-
-impl<P> SearchParameter<CurveParameter> for PolynomialCurve<P>
-where
-    P: EuclideanSpace<Scalar = f64> + MetricSpace<Metric = f64> + Tolerance,
-    <P as EuclideanSpace>::Diff: InnerSpace<Scalar = f64> + Tolerance,
-{
-    type Point = P;
-    fn search_parameter<H: Into<SearchParameterHint1D>>(
-        &self,
-        point: P,
-        hint: H,
-        trials: usize,
-    ) -> Option<f64> {
-        let hint = match hint.into() {
-            SearchParameterHint1D::Parameter(hint) => hint,
-            SearchParameterHint1D::Range(x, y) => {
-                algo::curve::presearch(self, point, (x, y), PRESEARCH_DIVISION)
-            }
-            SearchParameterHint1D::None => {
-                algo::curve::presearch(self, point, self.range_tuple(), PRESEARCH_DIVISION)
-            }
-        };
-        algo::curve::search_parameter(self, point, hint, trials)
-    }
-}
+crate::impl_bounded_parameter_search!(
+    curve,
+    both,
+    [P],
+    PolynomialCurve<P>,
+    P,
+    PRESEARCH_DIVISION,
+    [
+        P: EuclideanSpace<Scalar = f64> + MetricSpace<Metric = f64> + Tolerance,
+        <P as EuclideanSpace>::Diff: InnerSpace<Scalar = f64> + Tolerance,
+    ]
+);
 
 impl<P> std::ops::Add for &PolynomialCurve<P>
 where

@@ -22,7 +22,8 @@ monstertruck 0.4.0.
 
 ### Changed
 
-- Consolidate CAD and PNG DEFLATE on zlib-rs. The STEP header uses Jiff;
+- Consolidate the general-purpose CAD and PNG DEFLATE backend on zlib-rs;
+  retain PNG-specific fdeflate paths. The STEP header uses Jiff;
   its serialization fixture uses a fixed timestamp and no longer needs Chrono.
 
 ## 0.4.1 -- 2026-09-19

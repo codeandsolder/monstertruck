@@ -164,32 +164,6 @@ impl v2::BoundedSurface for Sphere {
 
 impl v2::ParametricSurface3D for Sphere {}
 
-impl v2::SearchNearestParameter<v2::SurfaceParameter<f64>> for Sphere {
-    type Point = Point3;
-    #[inline]
-    fn search_nearest_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
-        &self,
-        pt: Point3,
-        _: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        SearchNearestParameter::<SurfaceParameter>::search_nearest_parameter(self, pt, None, trials)
-    }
-}
-
-impl v2::SearchParameter<v2::SurfaceParameter<f64>> for Sphere {
-    type Point = Point3;
-    #[inline]
-    fn search_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
-        &self,
-        pt: Point3,
-        _: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        SearchParameter::<SurfaceParameter>::search_parameter(self, pt, None, trials)
-    }
-}
-
 impl IncludeCurve<BsplineCurve<Point3>> for Sphere {
     #[inline]
     fn include(&self, curve: &BsplineCurve<Point3>) -> bool {

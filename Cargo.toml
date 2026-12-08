@@ -86,7 +86,7 @@ spade = "2"
 robust = "1.2"
 syn = { version = "3", features = ["derive", "printing"] }
 thiserror = { version = "2", default-features = false }
-skrifa = { version = "0.49", default-features = false, features = ["std"] }
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
 # `default-features = false` drops vtkio's compression feature, which is the
 # only thing pulling `lz4_flex` (RUSTSEC-2026-0041). Ported from upstream truck
 # d6625230. Gating `vtk` off by default hid the advisory from the default
@@ -135,7 +135,13 @@ opt-level = "z"
 [patch.crates-io]
 quick-xml = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "vtkio-xml-security-v0.0.1" }
 # Cadmpeg core and container must share one Git family identity with the codecs.
-cadmpeg-core = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "cadmpeg-compression-v0.0.1" }
-cadmpeg-container = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "cadmpeg-compression-v0.0.1" }
-png = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "ksp-image-codecs-v0.0.2" }
-zlib-rs = { git = "https://github.com/codeandsolder/zlib-rs-fast.git", rev = "9bcb777d447db3f8ad343c61254c5f24981d5745" }
+cadmpeg-core = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/cadmpeg-compression" }
+cadmpeg-container = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/cadmpeg-compression" }
+png = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/ksp-image-codecs" }
+zlib-rs = { git = "https://github.com/codeandsolder/zlib-rs-fast.git", rev = "1ec3a5612ee28803a7756fa52bd013389507a2db" }
+# Published family: spade and gpu-allocator use the same Hashbrown as wgpu.
+spade = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "hashbrown-017-v0.0.1" }
+gpu-allocator = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "hashbrown-017-v0.0.1" }
+# Keep Wayland support and window decorations while aligning native dependencies.
+winit = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "wayland-modernization-v0.0.2" }
+wayland-backend = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "wayland-modernization-v0.0.2" }
