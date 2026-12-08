@@ -14,9 +14,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use monstertruck_geometry::analytic_plane_deviation::{
     PlaneDirectedSeparationBounds, bound_nurbs_curves_separation_by_plane,
 };
-use monstertruck_geometry::prelude::{
-    BoundedCurve, BsplineCurve, KnotVector, NurbsCurve, ParametricCurve, Point3, Vector3, Vector4,
-};
+use monstertruck_geometry::prelude::{BoundedCurve, NurbsCurve, Point3, Vector3, Vector4};
 use step_p21::ast::EntityInstance;
 
 /// Raw STEP edge identity in its own DATA section.
@@ -240,7 +238,19 @@ pub(crate) fn certified_straight_spline(
     end: [f64; 3],
     tolerance: f64,
 ) -> Option<LineSupport> {
-    use monstertruck_geometry::analytic_line_segment::{SegmentLocus, certify_nurbs_segment_locus};
+    certified_straight_spline_fit(spline, start, end, tolerance).map(|(line, _)| line)
+}
+
+/// The complete finite-segment certificate with its measured physical bound.
+/// Distinct geometric endpoints are a numerical identity condition, not a
+/// minimum feature size equal to the source fitting allowance.
+pub(crate) fn certified_straight_spline_fit(
+    spline: &BSplineSupport,
+    start: [f64; 3],
+    end: [f64; 3],
+    tolerance: f64,
+) -> Option<(LineSupport, f64)> {
+    use monstertruck_geometry::analytic_line_segment::coarse_nurbs_segment_locus_bound;
     let first = *spline.control_points_mm.first()?;
     let last = *spline.control_points_mm.last()?;
     let point = |p: [f64; 3]| Point3::new(p[0], p[1], p[2]);
@@ -262,15 +272,21 @@ pub(crate) fn certified_straight_spline(
         return None;
     }
     let rational = spline.rational_curve()?;
-    if certify_nurbs_segment_locus(&rational, point(start), point(end), tolerance)
-        != SegmentLocus::WithinTolerance
-    {
+    let bound = coarse_nurbs_segment_locus_bound(&rational, point(start), point(end), tolerance)?;
+    if bound > tolerance {
         return None;
     }
-    Some(LineSupport {
-        origin_mm: start,
-        direction: crate::math3::normalize(crate::math3::sub(end, start), tolerance)?,
-    })
+    let direction = crate::math3::normalize(
+        crate::math3::sub(end, start),
+        monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm,
+    )?;
+    Some((
+        LineSupport {
+            origin_mm: start,
+            direction,
+        },
+        bound,
+    ))
 }
 
 /// Validate that the geometric B-spline's complete active parameter range
@@ -331,7 +347,7 @@ fn complete_bspline_edge_with_index(
     else {
         bail!("edge #{} has no supported full B-spline geometry", step.id);
     };
-    complete_bspline_support_with_proof(spline, [start, end], endpoint_tolerance_mm, proof)
+    complete_bspline_support_with_proof(&spline, [start, end], endpoint_tolerance_mm, proof)
         .with_context(|| format!("edge #{}", step.id))
 }
 
@@ -339,7 +355,7 @@ fn complete_bspline_edge_with_index(
 /// an already resolved source edge (e.g. the native topology planner).
 #[cfg(feature = "cad-kernel-monstertruck")]
 pub(crate) fn complete_bspline_support(
-    spline: brep::BSplineSupport,
+    spline: &BSplineSupport,
     [start, end]: [[f64; 3]; 2],
     endpoint_tolerance_mm: f64,
 ) -> Result<NurbsCurve<Vector4>> {
@@ -351,15 +367,10 @@ pub(crate) fn complete_bspline_support(
     )
 }
 
-fn complete_bspline_support_with_proof(
-    spline: brep::BSplineSupport,
-    [start, end]: [[f64; 3]; 2],
-    endpoint_tolerance_mm: f64,
+fn certified_open_bspline(
+    spline: &BSplineSupport,
     proof: EndpointProof,
 ) -> Result<NurbsCurve<Vector4>> {
-    if !endpoint_tolerance_mm.is_finite() || endpoint_tolerance_mm <= 0.0 {
-        bail!("edge endpoint tolerance must be positive and finite");
-    }
     let count = spline.control_points_mm.len();
     let unit_weights;
     let weights = if let Some(weights) = &spline.weights {
@@ -387,33 +398,27 @@ fn complete_bspline_support_with_proof(
         Point3::new(last_control[0], last_control[1], last_control[2]),
     );
     if !(monotone
-        || matches!(proof, EndpointProof::UniqueVisits) && unique_endpoint_visits(&spline, weights))
+        || matches!(proof, EndpointProof::UniqueVisits) && unique_endpoint_visits(spline, weights))
     {
         bail!("edge lacks an unambiguous full-domain trim certificate");
     }
-    let controls = spline
-        .control_points_mm
-        .into_iter()
-        .zip(weights.iter().copied())
-        .map(|(point, weight)| {
-            Vector4::new(
-                point[0] * weight,
-                point[1] * weight,
-                point[2] * weight,
-                weight,
-            )
-        })
-        .collect::<Vec<_>>();
-    let curve = NurbsCurve::new(BsplineCurve::new_unchecked(
-        KnotVector::from(spline.knots),
-        controls,
-    ));
-    let (first, last) = curve.range_tuple();
-    if !first.is_finite() || !last.is_finite() || first >= last {
-        bail!("edge has invalid active B-spline range");
+    spline
+        .rational_curve()
+        .context("invalid positive-weight spline geometry")
+}
+
+fn complete_bspline_support_with_proof(
+    spline: &BSplineSupport,
+    [start, end]: [[f64; 3]; 2],
+    endpoint_tolerance_mm: f64,
+    proof: EndpointProof,
+) -> Result<NurbsCurve<Vector4>> {
+    if !endpoint_tolerance_mm.is_finite() || endpoint_tolerance_mm <= 0.0 {
+        bail!("edge endpoint tolerance must be positive and finite");
     }
-    let first_point = curve.evaluate(first);
-    let last_point = curve.evaluate(last);
+    let curve = certified_open_bspline(spline, proof)?;
+    let first_point = curve.front();
+    let last_point = curve.back();
     if point_distance(first_point, [last_point.x, last_point.y, last_point.z])
         <= endpoint_tolerance_mm
     {
@@ -427,6 +432,37 @@ fn complete_bspline_support_with_proof(
         bail!("edge trims a subrange of its B-spline geometry");
     }
     Ok(curve)
+}
+
+/// Certify a directed open full-domain trim for a resolved STEP edge.
+/// Nonmonotone profiles are admitted by the convex-hull endpoint-visit
+/// proof. The physical fit allowance does not collapse nearby distinct
+/// endpoints: if both orderings fit, require disjoint endpoint uncertainty
+/// balls using the actual measured endpoint residual.
+pub(crate) fn directed_spline_trim_residual(
+    spline: &BSplineSupport,
+    [start, end]: [[f64; 3]; 2],
+    parameter_forward: bool,
+    tolerance_mm: f64,
+) -> Option<f64> {
+    if !tolerance_mm.is_finite() || tolerance_mm <= 0. {
+        return None;
+    }
+    let curve = certified_open_bspline(spline, EndpointProof::UniqueVisits).ok()?;
+    let (a, b) = if parameter_forward {
+        (curve.front(), curve.back())
+    } else {
+        (curve.back(), curve.front())
+    };
+    let directed = point_distance(a, start).max(point_distance(b, end));
+    let opposite = point_distance(a, end).max(point_distance(b, start));
+    let separation = point_distance(a, [b.x, b.y, b.z]).min(crate::math3::distance(start, end));
+    (directed.is_finite()
+        && separation.is_finite()
+        && separation > 0.
+        && directed <= tolerance_mm
+        && (opposite > tolerance_mm || 2. * directed < separation))
+        .then_some(directed)
 }
 
 /// Resolve a genuine planar carrier incident on a specified source edge.
@@ -503,6 +539,36 @@ pub fn bound_complete_step_edges_separation_by_plane(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directed_full_trim_accepts_small_and_turning_splines() {
+        let mut spline = BSplineSupport {
+            degree: 3,
+            control_points_mm: vec![
+                [0., 0., 0.],
+                [0., 0.003, 0.],
+                [0.004, 0.003, 0.],
+                [0.004, 0., 0.],
+            ],
+            knots: vec![0., 0., 0., 0., 1., 1., 1., 1.],
+            weights: Some(vec![1., 0.7, 0.9, 1.]),
+        };
+        let ends = [[0., 0., 0.], [0.004, 0., 0.]];
+        let tolerance = 0.01;
+        assert!(
+            directed_spline_trim_residual(&spline, ends, true, tolerance)
+                .is_some_and(|r| r <= 1e-12)
+        );
+        assert!(directed_spline_trim_residual(&spline, ends, false, tolerance).is_none());
+        assert!(
+            directed_spline_trim_residual(&spline, [ends[1], ends[0]], false, tolerance).is_some()
+        );
+        assert!(directed_spline_trim_residual(&spline, [ends[0]; 2], true, tolerance).is_none());
+        // The fit allowance alone must not certify a trimmed subdomain or a
+        // repeated visit to a geometric endpoint.
+        spline.control_points_mm[1] = ends[0];
+        assert!(directed_spline_trim_residual(&spline, ends, true, tolerance).is_none());
+    }
 
     #[test]
     fn full_endpoints_alone_do_not_certify_a_revisiting_curve() {
