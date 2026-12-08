@@ -51,10 +51,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
         with:
           toolchain: ${{ steps.compiler.outputs.channel }}
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+      - name: Resolve README generator version
+        id: rdme
+        run: echo "version=$(just rdme-version)" >> "$GITHUB_OUTPUT"
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2
         with:
-          tool: cargo-rdme@2.2.3
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+          tool: cargo-rdme@${{ steps.rdme.outputs.version }}
       - run: just readme-check
       - uses: codeandsolder/ci-workflows/.github/actions/actionlint-policy@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
   source-quality:
