@@ -220,17 +220,18 @@ mod tests {
 
     #[test]
     fn refine_nonuniform_quadratic_preserves_spans_and_trim() -> Result<()> {
-        let data = NurbsCurveData {
-            degree: 2,
-            rational: false,
-            periodic: false,
-            knots: vec![0.0, 0.25, 1.0],
-            multiplicities: vec![3, 1, 3],
-            poles: vec![
+        let mut kernel = crate::test_kernel()?;
+        let edge = kernel.make_b_spline_edge(
+            &[
                 0.0, 0.0, 0.0, 0.125, 0.0, 0.0, 0.625, 0.0, 0.0, 1.0, 0.0, 0.0,
             ],
-            weights: vec![],
-        };
+            &[],
+            &[0.0, 0.25, 1.0],
+            &[3, 1, 3],
+            2,
+            false,
+        )?;
+        let data = kernel.get_nurbs_curve_data(edge)?;
         let result = spans(&data, [0.0; 3], 1.0, 0.125, 0.75)?;
         assert_eq!(result.len(), 2);
         assert_eq!(result[0][0][0], 0.125);
