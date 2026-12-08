@@ -191,10 +191,14 @@ mod tests {
         for row in 0..5 {
             for j in 0..n {
                 let a = std::f64::consts::TAU * crate::usize_to_f64(j) / crate::usize_to_f64(n);
-                let b = 0.2 + 0.2 * crate::usize_to_f64(row);
+                let b = 0.2f64.mul_add(crate::usize_to_f64(row), 0.2);
                 // The final source strip is not a repeated meridian ring
                 // and has a small displacement inside the declared budget.
-                let b = if row == 4 { b + 0.04 * a.sin() } else { b };
+                let b = if row == 4 {
+                    0.04f64.mul_add(a.sin(), b)
+                } else {
+                    b
+                };
                 let radius: f64 = if row == 4 { 0.500_001 } else { 0.5 };
                 let (sa, ca) = a.sin_cos();
                 let (sb, cb) = b.sin_cos();

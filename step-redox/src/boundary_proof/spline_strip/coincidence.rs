@@ -765,13 +765,13 @@ mod tests {
         let independent = audit_source_spline_cap_precision(housing, 0, 4138, None)?;
         assert_eq!(independent.strip_faces, 112);
         assert_eq!(independent.fully_certified_strip_faces, 112);
-        assert!(independent.unresolved_strip_faces.is_empty());
+        assert_eq!(independent.unresolved_strip_faces.len(), 0);
         let oblique =
             include_bytes!("../../../validation/fixtures/native_relief_oblique_8ddfec04.step");
         let independent_oblique = audit_source_spline_cap_precision(oblique, 0, 5442, None)?;
         assert_eq!(independent_oblique.strip_faces, 98);
         assert_eq!(independent_oblique.fully_certified_strip_faces, 98);
-        assert!(independent_oblique.unresolved_strip_faces.is_empty());
+        assert_eq!(independent_oblique.unresolved_strip_faces.len(), 0);
 
         eprintln!(
             "manufacturer: {} source strip faces, {} independently bounded caps, max certified {} mm / source {:?} mm",

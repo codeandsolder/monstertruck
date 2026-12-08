@@ -930,8 +930,19 @@ mod weld_tests {
                 .expect("all exact cut points must be representable");
             assert_eq!(pieces.len(), 4);
             for (index, piece) in pieces.iter().enumerate() {
-                let a = Point3::new(index as f64, 0.0, 0.0);
-                let b = Point3::new(index as f64 + 1.0, 0.0, 0.0);
+                let a = Point3::new(
+                    monstertruck_core::scalar::exact_usize_to_f64(index)
+                        .expect("fixture integer is exactly representable"),
+                    0.0,
+                    0.0,
+                );
+                let b = Point3::new(
+                    monstertruck_core::scalar::exact_usize_to_f64(index)
+                        .expect("fixture integer is exactly representable")
+                        + 1.0,
+                    0.0,
+                    0.0,
+                );
                 assert!(piece.front().point().near(&a));
                 assert!(piece.back().point().near(&b));
                 assert!(

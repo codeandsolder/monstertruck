@@ -166,7 +166,7 @@ fn surface_curve_reuses_pcurve_across_equivalent_cylinder_charts() {
     assert_eq!(remapped.surface().as_ref(), &target);
     let (t0, t1) = remapped.curve().range_tuple();
     for fraction in [0.0, 0.2, 0.5, 0.8, 1.0] {
-        let t = t0 + (t1 - t0) * fraction;
+        let t = f64::mul_add(t1 - t0, fraction, t0);
         let uv = remapped.curve().evaluate(t);
         let point = target.evaluate(uv.x, uv.y);
         assert!(leader.search_parameter(point, None, 100).is_some());

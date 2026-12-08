@@ -168,12 +168,16 @@ fn direction_cluster_does_not_grow_by_transitive_angular_drift() {
     let mut coordinates = Vec::new();
     let mut triangles = Vec::new();
     for (i, angle) in angles.into_iter().enumerate() {
-        let x = i as f64 * 20.0;
-        let base = 10.0 - i as f64;
+        let x = monstertruck_core::scalar::exact_usize_to_f64(i)
+            .expect("fixture integer is exactly representable")
+            * 20.0;
+        let base = 10.0
+            - monstertruck_core::scalar::exact_usize_to_f64(i)
+                .expect("fixture integer is exactly representable");
         let first = coordinates.len();
         coordinates.extend([
             [x, 0.0, 0.0],
-            [x + base * angle.cos(), base * angle.sin(), 0.0],
+            [base.mul_add(angle.cos(), x), base * angle.sin(), 0.0],
             [x, 2.0, 0.0],
         ]);
         triangles.push([first, first + 1, first + 2]);
@@ -377,7 +381,7 @@ fn local_refinement_keeps_large_connected_planar_remainder()
     );
     let boundary = RegionBoundaryIndex::new(&refined)?.boundary(&[1 - selected])?;
     assert_eq!(boundary.loops.len(), 2);
-    assert!(boundary.pinched_vertices.is_empty());
+    assert_eq!(boundary.pinched_vertices, [] as [usize; 0]);
     assert_eq!(
         refined
             .refine_source_facets(&[chosen])?
@@ -636,7 +640,7 @@ fn planar_support_splits_touching_holes_without_fragmenting_facets()
     assert_eq!(evidence.source_planar_support.len(), 14);
     let mut covered = Vec::new();
     for (id, support) in evidence.planar_supports.iter().enumerate() {
-        assert!(index.boundary(&[id])?.pinched_vertices.is_empty());
+        assert_eq!(index.boundary(&[id])?.pinched_vertices, [] as [usize; 0]);
         covered.extend_from_slice(&support.source_face_indices);
         assert_eq!(support.max_vertex_plane_residual, 0.0);
     }
@@ -1042,11 +1046,21 @@ fn spatial_evidence_fits_cone_slope_independently_from_observed_normals() {
     // this is a measurable faceting effect, not a bad conical fit.
     let polygon_apothem_factor = (std::f64::consts::PI / 24.0).cos();
     assert!(
-        (spatial.normal_implied_radius_slope.unwrap().abs() - 0.25 * polygon_apothem_factor).abs()
+        0.25f64
+            .mul_add(
+                -polygon_apothem_factor,
+                spatial.normal_implied_radius_slope.unwrap().abs()
+            )
+            .abs()
             < 1.0e-9
     );
     assert!(
-        (spatial.radius_slope_disagreement.unwrap() - 0.25 * (1.0 - polygon_apothem_factor)).abs()
+        0.25f64
+            .mul_add(
+                -(1.0 - polygon_apothem_factor),
+                spatial.radius_slope_disagreement.unwrap()
+            )
+            .abs()
             < 1.0e-9
     );
 }
@@ -1204,7 +1218,7 @@ fn short_axial_blend_retains_normal_latitude_change_despite_good_vertex_fit() {
         .filter_map(|(i, _)| index.grow(i))
         .max_by_key(|region| region.support_indices.len())
         .unwrap();
-    assert!(grown.track_indices.len() == 1);
+    assert_eq!(grown.track_indices.len(), 1);
     assert!(grown.spatial.support_normal_axial_projection_spread < 0.06);
     let permissive = CurvatureGrowthIndex::new(
         &evidence,

@@ -198,7 +198,7 @@ fn create_fillet_with_side() {
         None,
         Some(&face[2]),
         &FilletOptions {
-            radius: RadiusSpec::Variable(Box::new(|t| 0.3 + 0.3 * t)),
+            radius: RadiusSpec::Variable(Box::new(|t| 0.3f64.mul_add(t, 0.3))),
             ..Default::default()
         },
     )

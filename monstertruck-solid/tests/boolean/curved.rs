@@ -63,7 +63,11 @@ fn union_with_thin_holed_profile_boss() -> Result<()> {
     // Independent closed form: host = 12*12*0.7 = 100.8. The boss profile
     // area is 1 - 0.4^2 = 0.84; only 0.01000 of its 0.01001 height lies
     // above the host, so the union adds exactly 0.0084.
-    assert_solid("thin holed profile boss", &result, 100.8 + 0.84 * 0.01)
+    assert_solid(
+        "thin holed profile boss",
+        &result,
+        0.84f64.mul_add(0.01, 100.8),
+    )
 }
 
 #[test]

@@ -702,7 +702,13 @@ mod trimmed_tests {
                 edge((4, 0)),
             ],
             faces: vec![CompressedTrimmedFace {
-                boundaries: vec![(0..6).map(|i| edge_use(i, 100 + i as u32)).collect()],
+                boundaries: vec![
+                    (0..6)
+                        .map(|i| {
+                            edge_use(i, 100 + u32::try_from(i).expect("fixture index fits u32"))
+                        })
+                        .collect(),
+                ],
                 orientation: true,
                 surface: (),
             }],
@@ -759,7 +765,7 @@ mod trimmed_tests {
             CompressedEdgeUse {
                 index,
                 orientation,
-                trim_curve: Some(index as u32),
+                trim_curve: Some(u32::try_from(index).expect("fixture index fits u32")),
             }
         }
         fn face(surface: u8, uses: &[(usize, bool)]) -> CompressedTrimmedFace<u8, u32> {
@@ -799,7 +805,7 @@ mod trimmed_tests {
                 .enumerate()
                 .map(|(index, vertices)| CompressedEdge {
                     vertices,
-                    curve: index as u32,
+                    curve: u32::try_from(index).expect("fixture index fits u32"),
                 })
                 .collect(),
             faces: vec![
@@ -841,11 +847,8 @@ mod trimmed_tests {
             .collect::<BTreeSet<_>>();
         assert_eq!(top_edges, BTreeSet::from([4, 5, 6, 7]));
         assert!(!top_edges.contains(&12));
-        assert!(
-            top.boundaries[0]
-                .iter()
-                .all(|edge_use| edge_use.trim_curve == Some(edge_use.index as u32 + 100))
-        );
+        assert!(top.boundaries[0].iter().all(|edge_use| edge_use.trim_curve
+            == Some(u32::try_from(edge_use.index).expect("fixture index fits u32") + 100)));
 
         let after: TrimmedShell<(), u32, u8, u32> =
             shell.try_into().expect("normalized shell must extract");
@@ -862,7 +865,7 @@ mod trimmed_tests {
             CompressedEdgeUse {
                 index,
                 orientation,
-                trim_curve: Some(index as u32),
+                trim_curve: Some(u32::try_from(index).expect("fixture index fits u32")),
             }
         }
         fn face(surface: u8, uses: &[(usize, bool)]) -> CompressedTrimmedFace<u8, u32> {
@@ -899,7 +902,7 @@ mod trimmed_tests {
                 .enumerate()
                 .map(|(index, vertices)| CompressedEdge {
                     vertices,
-                    curve: index as u32,
+                    curve: u32::try_from(index).expect("fixture index fits u32"),
                 })
                 .collect(),
             faces: vec![

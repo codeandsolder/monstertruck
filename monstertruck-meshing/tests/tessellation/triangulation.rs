@@ -76,9 +76,8 @@ fn assert_torus_punched_cube_mesh(mut mesh: PolygonMesh) {
         let on_cube = [point.x, point.y, point.z]
             .into_iter()
             .any(|coordinate| coordinate.abs() < 1.0e-7 || (coordinate - 1.0).abs() < 1.0e-7);
-        let radial = (point.x * point.x + point.y * point.y).sqrt();
-        let torus_distance =
-            (((radial - 0.5).powi(2) + (point.z - 0.5).powi(2)).sqrt() - 0.25).abs();
+        let radial = point.x.hypot(point.y);
+        let torus_distance = ((radial - 0.5).hypot(point.z - 0.5) - 0.25).abs();
         assert!(
             on_cube || torus_distance < 1.0e-7,
             "mesh vertex {point:?} lies on neither the cube nor the analytic torus"
@@ -227,7 +226,7 @@ fn per_face_winding_consistency() -> Result<()> {
                     let e2 = positions[tri[2].pos] - positions[tri[0].pos];
                     let geo = e1.cross(e2);
                     let vtx: Vector3 = tri.iter().fold(Vector3::zero(), |s, v| {
-                        s + v.nor.map(|idx| normals[idx]).unwrap_or(Vector3::zero())
+                        s + v.nor.map_or(Vector3::zero(), |idx| normals[idx])
                     });
                     let dot = geo.dot(vtx);
                     if dot > 0.0 {

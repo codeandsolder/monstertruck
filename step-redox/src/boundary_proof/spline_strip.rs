@@ -1304,7 +1304,7 @@ mod tests {
         reversed.control_points_mm.reverse();
         reversed.knots.reverse();
         for k in &mut reversed.knots {
-            *k = 16. - 4. * *k;
+            *k = 4.0f64.mul_add(-*k, 16.);
         }
         let CurveEvidence {
             key: other,
@@ -1508,7 +1508,7 @@ mod tests {
         );
         // Varying cap height is valid while all generators remain positive.
         for point in &mut high.control_points_mm {
-            point[2] += 0.5 * point[0];
+            point[2] = 0.5f64.mul_add(point[0], point[2]);
         }
         let nonparallel = strip_loop(&low, high.clone())?;
         let expected = canonical_strip(&[low.clone(), high.clone()], false, true, None, &mut cells)

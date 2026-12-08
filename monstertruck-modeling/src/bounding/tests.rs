@@ -23,7 +23,7 @@ fn an_analytic_sphere_is_bounded_by_its_own_box_and_by_6_over_pi() {
     let diagonal = bound.diagonal();
     for (axis, extent) in [("x", diagonal.x), ("y", diagonal.y), ("z", diagonal.z)] {
         assert!(
-            (extent - 2.0 * radius).abs() <= 1.0e-12 * radius,
+            2.0f64.mul_add(-radius, extent).abs() <= 1.0e-12 * radius,
             "a ball of radius {radius} must box to {} along {axis}; got {extent}",
             2.0 * radius,
         );
@@ -281,14 +281,14 @@ fn a_ring_torus_is_bounded_by_its_own_radii() {
     let bound = certified_surface_bounding_box(&surface, None).expect("a torus bounds itself");
     let diagonal = bound.diagonal();
     assert!(
-        (diagonal.x - 2.0 * (large + small)).abs() <= 1.0e-12
-            && (diagonal.y - 2.0 * (large + small)).abs() <= 1.0e-12,
+        2.0f64.mul_add(-(large + small), diagonal.x).abs() <= 1.0e-12
+            && 2.0f64.mul_add(-(large + small), diagonal.y).abs() <= 1.0e-12,
         "a ring torus spans 2(R+r) across its axis; got {} x {}",
         diagonal.x,
         diagonal.y,
     );
     assert!(
-        (diagonal.z - 2.0 * small).abs() <= 1.0e-12,
+        2.0f64.mul_add(-small, diagonal.z).abs() <= 1.0e-12,
         "a ring torus spans 2r along its axis; got {}",
         diagonal.z,
     );
@@ -304,12 +304,14 @@ fn a_ring_torus_is_bounded_by_its_own_radii() {
 #[test]
 fn the_certified_box_contains_a_volume_the_vertex_box_does_not() {
     let (big_radius, half_x, bore_radius) = (12.5f64, 9.0f64, 6.0f64);
-    let trim = (big_radius * big_radius - half_x * half_x).sqrt();
+    let trim = f64::mul_add(half_x, -half_x, big_radius * big_radius).sqrt();
     let closed_form = 2.0
         * std::f64::consts::PI
-        * (big_radius * big_radius * half_x
-            - half_x.powi(3) / 3.0
-            - bore_radius * bore_radius * half_x);
+        * f64::mul_add(
+            (bore_radius * bore_radius),
+            -half_x,
+            big_radius * big_radius * half_x - half_x.powi(3) / 3.0,
+        );
     let vertex_box = (2.0 * half_x) * (2.0 * trim) * (2.0 * bore_radius);
     assert!(
         closed_form > vertex_box,

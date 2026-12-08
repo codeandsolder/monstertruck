@@ -697,7 +697,7 @@ mod numerical_period_tests {
                 let offset = f64::from(turns) * period;
                 let shift = optimal_periodic_shift(
                     (0.0, period * 0.5),
-                    (offset, offset + period * 0.5),
+                    (offset, f64::mul_add(period, 0.5, offset)),
                     period,
                 )
                 .expect("finite representable shift");
@@ -847,8 +847,8 @@ mod numerical_period_tests {
                     .expect("finite positive period");
             assert!(slack >= scale * policy.mesh_periodic_span_relative);
             assert!(slack < scale * (policy.mesh_periodic_span_relative * 1.000_001));
-            assert!((scale * 0.75 - 0.5 * slack) + slack >= scale * 0.75);
-            assert!((scale * 0.75 - 2.0 * slack) + slack < scale * 0.75);
+            assert!(0.5f64.mul_add(-slack, scale * 0.75) + slack >= scale * 0.75);
+            assert!(2.0f64.mul_add(-slack, scale * 0.75) + slack < scale * 0.75);
         }
         assert!(
             periodic_parameter_slack(0.0, &[0.0], policy.mesh_periodic_span_relative).is_none()
@@ -873,7 +873,7 @@ mod numerical_period_tests {
             Some((0.0, tiny_period)),
         );
         assert!((lo - tiny_period).abs() < tiny_period * 1.0e-9);
-        assert!((hi - 2.0 * tiny_period).abs() < tiny_period * 1.0e-9);
+        assert!(2.0f64.mul_add(-tiny_period, hi).abs() < tiny_period * 1.0e-9);
     }
 
     #[test]

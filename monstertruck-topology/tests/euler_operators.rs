@@ -10,7 +10,7 @@ struct Segment {
 }
 
 impl Segment {
-    fn new(p: Point3, q: Point3) -> Self {
+    const fn new(p: Point3, q: Point3) -> Self {
         Self {
             ends: (p, q),
             range: (0.0, 1.0),
@@ -52,8 +52,8 @@ impl BoundedCurve for Segment {
 impl ParameterTransform for Segment {
     #[inline]
     fn parameter_transform(&mut self, scalar: f64, r#move: f64) -> &mut Self {
-        self.range.0 = self.range.0 * scalar + r#move;
-        self.range.1 = self.range.1 * scalar + r#move;
+        self.range.0 = self.range.0.mul_add(scalar, r#move);
+        self.range.1 = self.range.1.mul_add(scalar, r#move);
         self
     }
 }
@@ -109,7 +109,7 @@ impl SearchParameter<CurveParameter> for Segment {
         let r = self.ends.1 - self.ends.0;
         let t = p.dot(r) / r.dot(r);
         if (p - t * r).so_small() && -KERNEL_EPSILON < t && t < 1.0 + KERNEL_EPSILON {
-            Some(self.range.0 + (self.range.1 - self.range.0) * t)
+            Some((self.range.1 - self.range.0).mul_add(t, self.range.0))
         } else {
             None
         }

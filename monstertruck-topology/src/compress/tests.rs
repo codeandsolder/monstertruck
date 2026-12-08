@@ -403,7 +403,7 @@ fn cloned_without_trims_matches_clone_then_erase_trims() {
         face_stable_ids: None,
     };
 
-    assert_eq!(shell.cloned_without_trims(), shell.clone().erase_trims());
+    assert_eq!(shell.cloned_without_trims(), shell.erase_trims());
 }
 
 /// Rectangular planar patch over `[0, 1]^2`, used to check that a shell with
@@ -497,7 +497,7 @@ fn relative_tolerance_scales_with_shell_size() {
     let tolerance = untrimmed_patch_shell().relative_tolerance(1.0e-3);
 
     assert!(
-        (tolerance - diameter * 1.0e-3).abs() < 1.0e-12,
+        diameter.mul_add(-1.0e-3, tolerance).abs() < 1.0e-12,
         "expected {} got {tolerance}",
         diameter * 1.0e-3
     );
@@ -580,7 +580,7 @@ fn split_non_simple_wires_drops_complete_same_edge_retrace() {
 
     split_non_simple_compressed_wires(&mut shell);
 
-    assert!(shell.faces.is_empty());
+    assert_eq!(shell.faces, [] as [compress::CompressedFace<()>; 0]);
 }
 
 #[test]

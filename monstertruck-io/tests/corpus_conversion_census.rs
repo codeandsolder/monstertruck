@@ -636,12 +636,12 @@ fn report(label: &str, bytes: &[u8], table: &Table, refusals: &Refusals, with_as
     eprintln!("\n=== {label}  ({} MB)", bytes.len() / 1_048_576);
     let swallowed: usize = refusals.values().map(|r| r.count).sum();
     eprintln!("  entity records SWALLOWED by push_instance (load still returned Ok): {swallowed}");
-    refusals.iter().for_each(|((name, error), r)| {
+    for ((name, error), r) in refusals.iter() {
         eprintln!(
             "    {name:<52} x{:<6} e.g. #{:?}  {error}",
             r.count, r.sample_ids,
         );
-    });
+    }
     eprintln!(
         "  faces: raw ADVANCED_FACE={} + FACE_SURFACE={}  ->  table.face_surface={}",
         raw.get("ADVANCED_FACE").copied().unwrap_or(0),
@@ -649,12 +649,14 @@ fn report(label: &str, bytes: &[u8], table: &Table, refusals: &Refusals, with_as
         census.faces_in_table,
     );
     eprintln!("  raw entity counts vs table entries:");
-    SURFACE_ENTITIES.iter().for_each(|name| {
-        let n = raw.get(*name).copied().unwrap_or(0);
-        if n > 0 {
-            eprintln!("    {name:<32} raw={n}");
+    for name in SURFACE_ENTITIES.iter() {
+        {
+            let n = raw.get(*name).copied().unwrap_or(0);
+            if n > 0 {
+                eprintln!("    {name:<32} raw={n}");
+            }
         }
-    });
+    }
 
     // Several `push_instance` arms insert only when a `params.len()` guard
     // holds, and when it does NOT hold they fall off the end of the arm --
@@ -703,13 +705,13 @@ fn report(label: &str, bytes: &[u8], table: &Table, refusals: &Refusals, with_as
             table.product_definition_formation.len(),
         ),
     ];
-    guarded.iter().for_each(|(field, raw_n, table_n)| {
+    for (field, raw_n, table_n) in guarded.iter() {
         if *raw_n > 0 || *table_n > 0 {
             let missing = raw_n.saturating_sub(*table_n);
             let flag = if missing > 0 { "  <<< MISSING" } else { "" };
             eprintln!("    {field:<32} raw={raw_n:<7} table={table_n:<7} missing={missing}{flag}");
         }
-    });
+    }
 
     eprintln!("  per-class face fates:");
     let mut converted_total = 0;
@@ -719,7 +721,11 @@ fn report(label: &str, bytes: &[u8], table: &Table, refusals: &Refusals, with_as
         converted_total += tally.converted;
         refused_total += tally.refused();
         panicked_total += tally.panics();
-        let pct = 100.0 * tally.converted as f64 / tally.total() as f64;
+        let pct = 100.0
+            * monstertruck_core::scalar::exact_usize_to_f64(tally.converted)
+                .expect("fixture integer is exactly representable")
+            / monstertruck_core::scalar::exact_usize_to_f64(tally.total())
+                .expect("fixture integer is exactly representable");
         eprintln!(
             "    {:<44} faces={:<7} converted={:<7} ({pct:>5.1}%) refused={:<7} PANICKED={}",
             class.label(),
@@ -741,7 +747,11 @@ fn report(label: &str, bytes: &[u8], table: &Table, refusals: &Refusals, with_as
     eprintln!(
         "  TOTAL faces={} converted={converted_total} ({:.1}%) refused={refused_total} PANICKED={panicked_total}",
         census.faces_in_table,
-        100.0 * converted_total as f64 / census.faces_in_table.max(1) as f64,
+        100.0
+            * monstertruck_core::scalar::exact_usize_to_f64(converted_total)
+                .expect("fixture integer is exactly representable")
+            / monstertruck_core::scalar::exact_usize_to_f64(census.faces_in_table.max(1))
+                .expect("fixture integer is exactly representable"),
     );
 
     // Internal consistency: every face landed in exactly one bucket.
@@ -796,7 +806,7 @@ fn corpus_conversion_census() {
     eprintln!("################ in-repo fixtures ################");
     let mut fixtures = repo_fixtures();
     fixtures.sort();
-    fixtures.iter().for_each(|path| {
+    for path in fixtures.iter() {
         let name = path
             .file_name()
             .unwrap_or_default()
@@ -810,7 +820,7 @@ fn corpus_conversion_census() {
             Ok((table, refusals)) => report(&name, &bytes, &table, &refusals, true),
             Err(e) => eprintln!("=== {name}  TABLE-PARSE FAILED: {e}"),
         }
-    });
+    }
 
     eprintln!("\n################ big-assembly corpus ################");
     let Some(root) = corpus_root() else {

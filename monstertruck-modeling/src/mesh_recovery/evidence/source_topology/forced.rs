@@ -337,7 +337,7 @@ mod tests {
                 .collect::<Vec<_>>();
             match perfect_matching(&graph) {
                 Some((matching, inverse)) => {
-                    assert!(!feasible.is_empty());
+                    assert_ne!(feasible, [] as [&[usize; 3]; 0]);
                     for (i, &j) in matching.iter().enumerate() {
                         assert_eq!(
                             forced_partner(&graph, &inverse, i),
@@ -345,7 +345,7 @@ mod tests {
                         );
                     }
                 }
-                None => assert!(feasible.is_empty()),
+                None => assert_eq!(feasible, [] as [&[usize; 3]; 0]),
             }
         }
     }
@@ -354,7 +354,7 @@ mod tests {
     fn symmetric_incidence_remains_ambiguous() {
         let mut incidence = EdgeIncidence::default();
         incidence.insert([0, 1], vec![(0, true), (1, true), (2, false), (3, false)]);
-        assert!(necessary_joins(4, &incidence, None).is_empty());
+        assert_eq!(necessary_joins(4, &incidence, None).len(), 0);
     }
 
     #[test]

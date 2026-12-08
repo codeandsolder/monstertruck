@@ -2054,7 +2054,7 @@ mod tests {
                     let (sin, cos) =
                         (TAU * crate::usize_to_f64(i) / crate::usize_to_f64(ring)).sin_cos();
                     let z = if top {
-                        2.0 + 0.4 * if piecewise { cos.abs() } else { cos }
+                        0.4f64.mul_add(if piecewise { cos.abs() } else { cos }, 2.0)
                     } else {
                         0.0
                     };
@@ -2177,7 +2177,9 @@ mod tests {
         for inward in [false, true] {
             let mut faces = polygons.clone();
             if inward {
-                faces.iter_mut().for_each(|f| f.reverse());
+                for f in faces.iter_mut() {
+                    f.reverse();
+                }
             }
             let mesh = PolygonMesh::new(
                 StandardAttributes {
@@ -2225,7 +2227,10 @@ mod tests {
                 shell.shell_condition(),
                 monstertruck_topology::shell::ShellCondition::Closed
             );
-            assert!(shell.singular_vertices().is_empty());
+            assert_eq!(
+                shell.singular_vertices(),
+                [] as [monstertruck_topology::Vertex<monstertruck_core::cgmath::Point3<f64>>; 0]
+            );
             assert!(shell.is_geometric_consistent());
             let (surface, outward) = native_surface(
                 carrier,
@@ -2526,7 +2531,7 @@ mod tests {
                     let (sine, cosine) = azimuth.sin_cos();
                     let slope = 0.1 * cosine;
                     let meridian_at = |height: f64| {
-                        slope.atan() + ((height + 3.0 * slope) / 1.0_f64.hypot(slope)).asin()
+                        slope.atan() + (3.0f64.mul_add(slope, height) / 1.0_f64.hypot(slope)).asin()
                     };
                     let start = if both_variable {
                         meridian_at(-0.2)
@@ -2909,7 +2914,10 @@ mod tests {
                 shell.shell_condition(),
                 monstertruck_topology::shell::ShellCondition::Closed
             );
-            assert!(shell.singular_vertices().is_empty());
+            assert_eq!(
+                shell.singular_vertices(),
+                [] as [monstertruck_topology::Vertex<monstertruck_core::cgmath::Point3<f64>>; 0]
+            );
             assert!(shell.is_geometric_consistent());
         }
         Ok(())

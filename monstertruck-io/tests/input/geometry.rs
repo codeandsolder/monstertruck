@@ -438,7 +438,11 @@ proptest! {
 
 fn exec_quasi_uniform_curve(degree: usize, division: usize, ctrlpt_coords: Vec<[f64; 3]>) {
     let mut knots = KnotVector::uniform_knot(degree, division);
-    knots.transform(division as f64, 0.0);
+    knots.transform(
+        monstertruck_core::scalar::exact_usize_to_f64(division)
+            .expect("fixture integer is exactly representable"),
+        0.0,
+    );
     let points = ctrlpt_coords
         .into_iter()
         .take(knots.len() - degree - 1)
@@ -468,7 +472,12 @@ proptest! {
 }
 
 fn exec_uniform_curve(degree: usize, knot_len: usize, ctrlpt_coords: Vec<[f64; 3]>) {
-    let knots = KnotVector::from_iter((0..knot_len).map(|i| i as f64 - degree as f64));
+    let knots = KnotVector::from_iter((0..knot_len).map(|i| {
+        monstertruck_core::scalar::exact_usize_to_f64(i)
+            .expect("fixture integer is exactly representable")
+            - monstertruck_core::scalar::exact_usize_to_f64(degree)
+                .expect("fixture integer is exactly representable")
+    }));
     let points = ctrlpt_coords
         .into_iter()
         .take(knot_len - degree - 1)
@@ -590,7 +599,11 @@ fn exec_nurbs_curve_quasi_uniform_curve(
     mut weights: Vec<f64>,
 ) {
     let mut knots = KnotVector::uniform_knot(degree, division);
-    knots.transform(division as f64, 0.0);
+    knots.transform(
+        monstertruck_core::scalar::exact_usize_to_f64(division)
+            .expect("fixture integer is exactly representable"),
+        0.0,
+    );
     let points = ctrlpt_coords
         .into_iter()
         .take(knots.len() - degree - 1)
@@ -634,7 +647,12 @@ fn exec_nurbs_curve_uniform_curve(
     ctrlpt_coords: Vec<[f64; 3]>,
     mut weights: Vec<f64>,
 ) {
-    let knots = KnotVector::from_iter((0..knot_len).map(|i| i as f64 - degree as f64));
+    let knots = KnotVector::from_iter((0..knot_len).map(|i| {
+        monstertruck_core::scalar::exact_usize_to_f64(i)
+            .expect("fixture integer is exactly representable")
+            - monstertruck_core::scalar::exact_usize_to_f64(degree)
+                .expect("fixture integer is exactly representable")
+    }));
     let points = ctrlpt_coords
         .into_iter()
         .take(knot_len - degree - 1)
@@ -1422,9 +1440,17 @@ fn exec_quasi_uniform_surface(
     ctrlpt_coords: Vec<Vec<[f64; 3]>>,
 ) {
     let mut uknots = KnotVector::uniform_knot(udegree, udivision);
-    uknots.transform(udivision as f64, 0.0);
+    uknots.transform(
+        monstertruck_core::scalar::exact_usize_to_f64(udivision)
+            .expect("fixture integer is exactly representable"),
+        0.0,
+    );
     let mut vknots = KnotVector::uniform_knot(vdegree, vdivision);
-    vknots.transform(vdivision as f64, 0.0);
+    vknots.transform(
+        monstertruck_core::scalar::exact_usize_to_f64(vdivision)
+            .expect("fixture integer is exactly representable"),
+        0.0,
+    );
     let points = coords_to_points(
         uknots.len() - udegree - 1,
         vknots.len() - vdegree - 1,
@@ -1458,8 +1484,18 @@ fn exec_uniform_surface(
     [uknot_len, vknot_len]: [usize; 2],
     ctrlpt_coords: Vec<Vec<[f64; 3]>>,
 ) {
-    let uknots = KnotVector::from_iter((0..uknot_len).map(|i| i as f64 - udegree as f64));
-    let vknots = KnotVector::from_iter((0..vknot_len).map(|i| i as f64 - vdegree as f64));
+    let uknots = KnotVector::from_iter((0..uknot_len).map(|i| {
+        monstertruck_core::scalar::exact_usize_to_f64(i)
+            .expect("fixture integer is exactly representable")
+            - monstertruck_core::scalar::exact_usize_to_f64(udegree)
+                .expect("fixture integer is exactly representable")
+    }));
+    let vknots = KnotVector::from_iter((0..vknot_len).map(|i| {
+        monstertruck_core::scalar::exact_usize_to_f64(i)
+            .expect("fixture integer is exactly representable")
+            - monstertruck_core::scalar::exact_usize_to_f64(vdegree)
+                .expect("fixture integer is exactly representable")
+    }));
     let points = coords_to_points(
         uknots.len() - udegree - 1,
         vknots.len() - vdegree - 1,
@@ -1630,9 +1666,17 @@ fn exec_nurbs_surface_quasi_uniform_surface(
     mut weights: Vec<Vec<f64>>,
 ) {
     let mut uknots = KnotVector::uniform_knot(udegree, udivision);
-    uknots.transform(udivision as f64, 0.0);
+    uknots.transform(
+        monstertruck_core::scalar::exact_usize_to_f64(udivision)
+            .expect("fixture integer is exactly representable"),
+        0.0,
+    );
     let mut vknots = KnotVector::uniform_knot(vdegree, vdivision);
-    vknots.transform(vdivision as f64, 0.0);
+    vknots.transform(
+        monstertruck_core::scalar::exact_usize_to_f64(vdivision)
+            .expect("fixture integer is exactly representable"),
+        0.0,
+    );
     let points = coords_to_points(
         uknots.len() - udegree - 1,
         vknots.len() - vdegree - 1,
@@ -1687,8 +1731,18 @@ fn exec_nurbs_surface_uniform_surface(
     ctrlpt_coords: Vec<Vec<[f64; 3]>>,
     mut weights: Vec<Vec<f64>>,
 ) {
-    let uknots = KnotVector::from_iter((0..uknot_len).map(|i| i as f64 - udegree as f64));
-    let vknots = KnotVector::from_iter((0..vknot_len).map(|i| i as f64 - vdegree as f64));
+    let uknots = KnotVector::from_iter((0..uknot_len).map(|i| {
+        monstertruck_core::scalar::exact_usize_to_f64(i)
+            .expect("fixture integer is exactly representable")
+            - monstertruck_core::scalar::exact_usize_to_f64(udegree)
+                .expect("fixture integer is exactly representable")
+    }));
+    let vknots = KnotVector::from_iter((0..vknot_len).map(|i| {
+        monstertruck_core::scalar::exact_usize_to_f64(i)
+            .expect("fixture integer is exactly representable")
+            - monstertruck_core::scalar::exact_usize_to_f64(vdegree)
+                .expect("fixture integer is exactly representable")
+    }));
     let points = coords_to_points(
         uknots.len() - udegree - 1,
         vknots.len() - vdegree - 1,

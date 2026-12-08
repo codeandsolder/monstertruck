@@ -984,11 +984,11 @@ mod tests {
     fn common_cap_center_uses_native_recovery_accuracy() {
         assert!(same_point(
             [1.0, 2.0, 3.0],
-            [1.0, 2.0, 3.0 + 0.5 * NATIVE_STEP_RECOVERY_MM]
+            [1.0, 2.0, 0.5f64.mul_add(NATIVE_STEP_RECOVERY_MM, 3.0)]
         ));
         assert!(!same_point(
             [1.0, 2.0, 3.0],
-            [1.0, 2.0, 3.0 + 2.0 * NATIVE_STEP_RECOVERY_MM]
+            [1.0, 2.0, 2.0f64.mul_add(NATIVE_STEP_RECOVERY_MM, 3.0)]
         ));
     }
 }

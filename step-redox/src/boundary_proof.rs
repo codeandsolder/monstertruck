@@ -2374,7 +2374,7 @@ mod tests {
         for point in &mut profile.control_points_mm {
             point[0] *= radius;
             point[1] *= radius;
-            point[2] = 2.0 * point[0] + point[1];
+            point[2] = 2.0f64.mul_add(point[0], point[1]);
         }
         let mut surface = brep::SplineExtrusionSupport {
             profile,

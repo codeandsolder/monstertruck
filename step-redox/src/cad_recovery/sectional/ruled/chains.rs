@@ -237,7 +237,7 @@ mod tests {
             Span {
                 limits: [0, 1],
                 start: rectangle(3., 0)?,
-                end: rectangle(2. + 1.5 * IDENTITY_MM, 0)?,
+                end: rectangle(1.5f64.mul_add(IDENTITY_MM, 2.), 0)?,
             },
             Span {
                 limits: [1, 2],
@@ -246,7 +246,7 @@ mod tests {
             },
             Span {
                 limits: [1, 2],
-                start: rectangle(2. + 0.75 * IDENTITY_MM, 0)?,
+                start: rectangle(0.75f64.mul_add(IDENTITY_MM, 2.), 0)?,
                 end: rectangle(4., 0)?,
             },
         ];

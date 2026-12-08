@@ -159,7 +159,7 @@ fn linear_chart_does_not_wrap_axial_coordinates() {
     let first = [Interval::point(0.0), Interval::point(1.0)];
     let values = vec![
         control([3.0, 0.0, 1.0]),
-        control([3.0, 0.0, 1.0 + 2.0 * TAU]),
+        control([3.0, 0.0, 2.0f64.mul_add(TAU, 1.0)]),
     ];
     let piece = Piece::new(
         frame,
@@ -173,7 +173,7 @@ fn linear_chart_does_not_wrap_axial_coordinates() {
     .expect("regular long generator");
     assert!(
         piece.end[1]
-            .sub_outward(Interval::point(1.0 + 2.0 * TAU))
+            .sub_outward(Interval::point(2.0f64.mul_add(TAU, 1.0)))
             .magnitude()
             < 1e-9
     );

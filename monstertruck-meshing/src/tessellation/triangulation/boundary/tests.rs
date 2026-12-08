@@ -24,7 +24,12 @@ fn normalize_axis_preserves_far_nonperiodic_values() {
         Some(68.0),
     );
     assert_eq!(
-        PolyBoundaryPiece::normalize_axis(1.0 + KERNEL_EPSILON * 0.5, None, None, Some((0.0, 1.0)),),
+        PolyBoundaryPiece::normalize_axis(
+            KERNEL_EPSILON.mul_add(0.5, 1.0),
+            None,
+            None,
+            Some((0.0, 1.0)),
+        ),
         Some(1.0),
     );
 }
@@ -135,7 +140,7 @@ fn aligned_exact_projects_periodic_edge_samples_before_resampling() {
             (min.min(value), max.max(value))
         });
 
-    assert!(span.1 - span.0 <= 2.0 * half_span + KERNEL_EPSILON);
+    assert!(span.1 - span.0 <= 2.0f64.mul_add(half_span, KERNEL_EPSILON));
 }
 
 #[test]
@@ -196,7 +201,7 @@ fn full_period_ring_pair_uses_shared_periodic_seam() {
         0.0,
         -0.8,
         -1.4,
-        3.0 * FRAC_PI_2 - TAU,
+        3.0f64.mul_add(FRAC_PI_2, -TAU),
     ];
     let ring1_samples = [0.0, -0.3, -0.9, -1.8, -2.7, -4.1, -5.4, -TAU];
     let original_points = ring0_samples

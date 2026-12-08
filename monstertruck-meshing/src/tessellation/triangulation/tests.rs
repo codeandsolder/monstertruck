@@ -263,8 +263,7 @@ fn parameter_curve_trim_samples_curved_surface_lift() {
     let direct = lifted
         .first()
         .zip(lifted.last())
-        .map(|(front, back)| front.distance(*back))
-        .unwrap_or(0.0);
+        .map_or(0.0, |(front, back)| front.distance(*back));
 
     assert!(
         uv_points.len() > 4,
@@ -497,7 +496,7 @@ fn trimmed_shell_isoparams_stay_inside_trim_domain() {
     );
     let curves = &output.face_isoparams[0];
 
-    assert!(!curves.is_empty());
+    assert_ne!(curves.as_slice().len(), 0);
     assert!(output.shell.faces[0].surface.is_some());
     assert!(curves.iter().flatten().all(|point| {
         let inside_outer = point.x >= -1.0e-6
@@ -558,7 +557,7 @@ fn periodic_full_rings_pair_into_cylinder_strip() {
         usize::MAX,
     );
 
-    assert!(!mesh.tri_faces().is_empty());
+    assert_ne!(mesh.tri_faces().len(), 0);
 }
 
 #[test]
@@ -582,7 +581,7 @@ fn periodic_ring_closed_by_wrap_completes_to_full_period() {
         boundary.uv_max().y - boundary.uv_min().y <= TAU + 0.01,
         "paired wrapped rings should not span multiple periods",
     );
-    let middle_v = (boundary.uv_min().y + boundary.uv_max().y) * 0.5;
+    let middle_v = f64::midpoint(boundary.uv_min().y, boundary.uv_max().y);
     assert!(boundary.include(Point2::new(0.5, middle_v)));
 
     let mesh = trimming_tessellation(
@@ -738,7 +737,7 @@ fn periodic_cylinder_loop_spanning_two_laps_collapses_to_one_lap() {
         usize::MAX,
     );
 
-    assert!(!mesh.tri_faces().is_empty());
+    assert_ne!(mesh.tri_faces().len(), 0);
 }
 
 #[test]
@@ -821,7 +820,7 @@ fn trimming_tessellation_is_invariant_to_annulus_loop_winding() {
         canonical_mesh.tri_faces().len(),
         reversed_mesh.tri_faces().len(),
     );
-    assert!(!canonical_mesh.tri_faces().is_empty());
+    assert_ne!(canonical_mesh.tri_faces().len(), 0);
 }
 
 #[test]
@@ -856,7 +855,7 @@ fn trimming_tessellation_is_invariant_to_single_loop_winding() {
         forward_mesh.tri_faces().len(),
         reversed_mesh.tri_faces().len()
     );
-    assert!(!forward_mesh.tri_faces().is_empty());
+    assert_ne!(forward_mesh.tri_faces().len(), 0);
 }
 
 #[test]

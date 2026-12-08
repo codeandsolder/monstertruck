@@ -73,10 +73,10 @@ fn step_redox_122_two_core_union_regression() -> Result<()> {
     ];
     let main_vertices = main_uv.map(|[x, y]| builder::vertex(Point3::new(x, y, 0.0)));
     let arc_mid = |center: [f64; 2], radius: f64, start: f64, end: f64| {
-        let angle = (start + end) * 0.5;
+        let angle = f64::midpoint(start, end);
         Point3::new(
-            center[0] + radius * angle.cos(),
-            center[1] + radius * angle.sin(),
+            radius.mul_add(angle.cos(), center[0]),
+            radius.mul_add(angle.sin(), center[1]),
             0.0,
         )
     };
@@ -184,13 +184,13 @@ fn step_redox_38_three_core_union_regression() -> Result<()> {
     }
     let point_on_arc = |center: [f64; 2], radius: f64, angle: f64| {
         Point3::new(
-            center[0] + radius * angle.cos(),
-            center[1] + radius * angle.sin(),
+            radius.mul_add(angle.cos(), center[0]),
+            radius.mul_add(angle.sin(), center[1]),
             0.0,
         )
     };
     let arc_mid = |center: [f64; 2], radius: f64, start: f64, end: f64| {
-        point_on_arc(center, radius, (start + end) * 0.5)
+        point_on_arc(center, radius, f64::midpoint(start, end))
     };
 
     let plate_starts = [

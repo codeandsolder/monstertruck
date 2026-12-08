@@ -1080,7 +1080,7 @@ mod tests {
 
         let samples =
             sample_points_on_region(&[boundary], &Plane::xy(), 1.0e-6).unwrap_or_default();
-        assert!(!samples.is_empty());
+        assert_ne!(samples, [] as [monstertruck_core::cgmath::Point3<f64>; 0]);
         assert!(samples.iter().all(|point| {
             point.x >= 0.0
                 && point.x <= 4.0

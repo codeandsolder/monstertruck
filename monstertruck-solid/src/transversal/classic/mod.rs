@@ -1260,7 +1260,9 @@ mod structural_classification_tests {
         ];
         let mut faces = vec![[0usize, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
         if reverse {
-            faces.iter_mut().for_each(|face| face.swap(1, 2));
+            for face in faces.iter_mut() {
+                face.swap(1, 2);
+            }
         }
         PolygonMesh::new(
             StandardAttributes {
@@ -1330,7 +1332,7 @@ mod structural_classification_tests {
                 .collect(),
         );
         let samples = sample_points_on_face(&face, 1.0e-6).unwrap_or_default();
-        assert!(!samples.is_empty());
+        assert_ne!(samples, [] as [monstertruck_core::cgmath::Point3<f64>; 0]);
         assert!(samples.len() <= 9);
         assert!(
             samples
@@ -1359,7 +1361,7 @@ mod structural_classification_tests {
         let face = Face::new_unchecked(vec![Wire::from(edges)], Surface::Plane(Plane::xy()));
 
         let samples = sample_points_on_face(&face, 1.0e-6).unwrap_or_default();
-        assert!(!samples.is_empty());
+        assert_ne!(samples, [] as [monstertruck_core::cgmath::Point3<f64>; 0]);
         assert!(
             samples
                 .iter()
@@ -1376,7 +1378,9 @@ mod structural_classification_tests {
         ];
         let mut faces = vec![[0usize, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
         if reverse {
-            faces.iter_mut().for_each(|face| face.swap(1, 2));
+            for face in faces.iter_mut() {
+                face.swap(1, 2);
+            }
         }
         PolygonMesh::new(
             StandardAttributes {
@@ -1433,7 +1437,7 @@ mod structural_classification_tests {
             Face::new_unchecked(vec![wire(&outer), wire(&hole)], Surface::Plane(Plane::xy()));
 
         let samples = sample_points_on_face(&face, 1.0e-6).unwrap_or_default();
-        assert!(!samples.is_empty());
+        assert_ne!(samples, [] as [monstertruck_core::cgmath::Point3<f64>; 0]);
         assert!(samples.iter().all(|point| {
             let x = point.x;
             let y = point.y;

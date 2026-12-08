@@ -61,8 +61,11 @@ fn nonconforming_stl_cube_recovers_analytic_step_solid() {
     let compressed = solid.compress_with_parameter_curves(1.0e-6);
     assert_eq!(compressed.boundaries[0].vertices.len(), 8);
     assert_eq!(compressed.boundaries[0].edges.len(), 12);
-    let step =
-        CompleteStepDisplay::new(StepModel::from(&compressed), Default::default()).to_string();
+    let step = CompleteStepDisplay::new(
+        StepModel::from(&compressed),
+        monstertruck_io::step::save::StepHeaderDescriptor::default(),
+    )
+    .to_string();
     assert!(step.contains("MANIFOLD_SOLID_BREP"));
     assert_eq!(step.matches("ADVANCED_FACE").count(), 6);
     let table = Table::from_step(&step).unwrap();
@@ -89,7 +92,9 @@ fn sampled_cylindrical_stl_roundtrips_as_analytic_step_cylinders() {
     let rings = (0..2)
         .flat_map(|level| {
             (0..sides).map(move |i| {
-                let angle = std::f32::consts::TAU * i as f32 / sides as f32;
+                let angle = std::f32::consts::TAU
+                    * f32::from(u16::try_from(i).expect("fixture index fits u16"))
+                    / f32::from(u16::try_from(sides).expect("fixture index fits u16"));
                 [2.0 * angle.cos(), 2.0 * angle.sin(), 3.0 * level as f32]
             })
         })
@@ -124,8 +129,11 @@ fn sampled_cylindrical_stl_roundtrips_as_analytic_step_cylinders() {
     assert!(recovered.max_surface_deviation < 0.05);
     assert_eq!(recovered.lateral_source_face_indices.len(), 64);
     let compressed = recovered.solid.compress_with_parameter_curves(1.0e-6);
-    let step =
-        CompleteStepDisplay::new(StepModel::from(&compressed), Default::default()).to_string();
+    let step = CompleteStepDisplay::new(
+        StepModel::from(&compressed),
+        monstertruck_io::step::save::StepHeaderDescriptor::default(),
+    )
+    .to_string();
     assert!(step.contains("MANIFOLD_SOLID_BREP"));
     assert!(step.contains("CYLINDRICAL_SURFACE("));
     assert!(!step.contains("B_SPLINE_SURFACE"));
@@ -189,8 +197,11 @@ fn faceted_through_hole_stl_roundtrips_as_mixed_planar_cylindrical_step() {
 
     let compressed = recovered.solid.compress_with_parameter_curves(1.0e-6);
     assert_eq!(compressed.boundaries[0].faces.len(), 8);
-    let step =
-        CompleteStepDisplay::new(StepModel::from(&compressed), Default::default()).to_string();
+    let step = CompleteStepDisplay::new(
+        StepModel::from(&compressed),
+        monstertruck_io::step::save::StepHeaderDescriptor::default(),
+    )
+    .to_string();
     assert!(step.contains("MANIFOLD_SOLID_BREP"));
     assert!(step.contains("CYLINDRICAL_SURFACE("));
     assert!(!step.contains("B_SPLINE_SURFACE"));
@@ -240,7 +251,12 @@ fn shared_periodic_trim_graph_roundtrips_as_analytic_step_solid()
     let mut positions = Vec::new();
     for z in [0.0, 3.0] {
         for i in 0..sides {
-            let (sin, cos) = (std::f64::consts::TAU * i as f64 / sides as f64).sin_cos();
+            let (sin, cos) = (std::f64::consts::TAU
+                * monstertruck_core::scalar::exact_usize_to_f64(i)
+                    .expect("fixture integer is exactly representable")
+                / monstertruck_core::scalar::exact_usize_to_f64(sides)
+                    .expect("fixture integer is exactly representable"))
+            .sin_cos();
             positions.push(Point3::new(2.0 * cos, 2.0 * sin, z));
         }
     }
@@ -310,8 +326,11 @@ fn shared_periodic_trim_graph_roundtrips_as_analytic_step_solid()
     let solid = Solid::new(vec![shell])?;
     assert!(solid.is_geometric_consistent());
     let compressed = solid.compress_with_parameter_curves(1.0e-6);
-    let step =
-        CompleteStepDisplay::new(StepModel::from(&compressed), Default::default()).to_string();
+    let step = CompleteStepDisplay::new(
+        StepModel::from(&compressed),
+        monstertruck_io::step::save::StepHeaderDescriptor::default(),
+    )
+    .to_string();
     assert!(step.contains("MANIFOLD_SOLID_BREP"));
     assert!(step.contains("CYLINDRICAL_SURFACE("));
     assert!(!step.contains("B_SPLINE_SURFACE"));

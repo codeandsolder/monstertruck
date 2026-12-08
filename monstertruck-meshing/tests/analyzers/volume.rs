@@ -6,9 +6,9 @@ use std::f64::consts::PI;
 
 /// create uniform unit vector from [0.0f64..1.0f64; 2]
 fn dir_from_array(arr: [f64; 2]) -> Vector3 {
-    let z = 2.0 * arr[1] - 1.0;
+    let z = 2.0f64.mul_add(arr[1], -1.0);
     let theta = 2.0 * PI * arr[0];
-    let r = f64::sqrt(f64::max(1.0 - z * z, 0.0));
+    let r = f64::sqrt(f64::max(z.mul_add(-z, 1.0), 0.0));
     Vector3::new(r * f64::cos(theta), r * f64::sin(theta), z)
 }
 
@@ -23,7 +23,7 @@ proptest! {
     ) {
         let p = array![i => Point3::new(p[i][0], p[i][1], -h / 2.0); 3];
         let (a, b) = (p[1] - p[0], p[2] - p[0]);
-        let volume = (a.x * b.y - a.y * b.x) * h * 0.5;
+        let volume = f64::mul_add(a.y, -b.x, a.x * b.y) * h * 0.5;
         let mut grav = p[0] + a / 3.0 + b / 3.0;
         grav.z = 0.0;
 

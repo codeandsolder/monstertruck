@@ -401,6 +401,6 @@ mod tests {
         let mut output = Vec::new();
         let error = write(TooManyFaces, &mut output, StlType::Binary).unwrap_err();
         assert!(error.to_string().contains("at most"));
-        assert!(output.is_empty());
+        assert_eq!(output, [] as [u8; 0]);
     }
 }

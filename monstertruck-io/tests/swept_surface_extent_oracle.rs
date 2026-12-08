@@ -817,7 +817,7 @@ fn extrusion_fixture(control_points: Vec<Point3>, degree: usize, axis: Vector3) 
     ))
 }
 
-fn as_extrusion(surface: &Surface) -> Option<&StepExtrusionSurface> {
+const fn as_extrusion(surface: &Surface) -> Option<&StepExtrusionSurface> {
     match surface {
         Surface::Sweep(SweepSurface::ExtrusionSurface(extrusion)) => Some(extrusion),
         _ => None,

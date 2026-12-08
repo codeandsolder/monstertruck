@@ -372,9 +372,9 @@ fn benchmark_signed_ray_hierarchy_build() -> anyhow::Result<()> {
     for layer in 0..64 {
         for row in 0..64 {
             for col in 0..64 {
-                let x = f64::from(col) + f64::from(row).sin() * 0.25;
-                let y = f64::from(row) + f64::from(layer).cos() * 0.25;
-                let z = f64::from(layer) + f64::from(col).sin() * 0.25;
+                let x = f64::mul_add(f64::from(row).sin(), 0.25, f64::from(col));
+                let y = f64::mul_add(f64::from(layer).cos(), 0.25, f64::from(row));
+                let z = f64::mul_add(f64::from(col).sin(), 0.25, f64::from(layer));
                 let start = positions.len();
                 positions.extend([
                     Point3::new(x, y, z),

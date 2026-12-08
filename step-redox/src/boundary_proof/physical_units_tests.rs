@@ -189,9 +189,18 @@ fn missing_or_conflicting_physical_units_do_not_admit_geometry() -> Result<()> {
 }
 
 fn assert_no_physical_recognizers(entities: &[EntityInstance]) {
-    assert!(crate::solid_revolutions::detect_solid_surface_signatures(entities).is_empty());
-    assert!(crate::solid_extrusions::detect_solid_extrusions(entities).is_empty());
-    assert!(crate::solid_revolutions::detect_solid_revolutions(entities).is_empty());
+    assert_eq!(
+        crate::solid_revolutions::detect_solid_surface_signatures(entities).len(),
+        0
+    );
+    assert_eq!(
+        crate::solid_extrusions::detect_solid_extrusions(entities).len(),
+        0
+    );
+    assert_eq!(
+        crate::solid_revolutions::detect_solid_revolutions(entities).len(),
+        0
+    );
 }
 
 #[test]

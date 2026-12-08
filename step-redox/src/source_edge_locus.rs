@@ -1205,7 +1205,7 @@ END-ISO-10303-21;"
         let unexamined = inspect(&line)?;
         assert_eq!(unexamined.planar_faces, 1);
         assert_eq!(unexamined.non_bspline_edge_incidences, 1);
-        assert!(unexamined.incidences.is_empty());
+        assert_eq!(unexamined.incidences.len(), 0);
         assert!(!unexamined.checked_bspline_incidences_are_within_tolerance());
         assert_eq!(unexamined.unresolved_curve_edge_incidences, 0);
 
@@ -1216,7 +1216,7 @@ END-ISO-10303-21;"
         let unknown = inspect(&malformed)?;
         assert_eq!(unknown.non_bspline_edge_incidences, 0);
         assert_eq!(unknown.unresolved_curve_edge_incidences, 1);
-        assert!(unknown.incidences.is_empty());
+        assert_eq!(unknown.incidences.len(), 0);
         assert!(!unknown.checked_bspline_incidences_are_within_tolerance());
         Ok(())
     }

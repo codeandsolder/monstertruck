@@ -3550,7 +3550,16 @@ mod projection_tests {
                         .iter()
                         .enumerate()
                         .map(|(index, &y)| {
-                            Point3::new(index as f64 / (offsets.len() - 1) as f64, y, 0.0)
+                            Point3::new(
+                                monstertruck_core::scalar::exact_usize_to_f64(index)
+                                    .expect("fixture integer is exactly representable")
+                                    / monstertruck_core::scalar::exact_usize_to_f64(
+                                        offsets.len() - 1,
+                                    )
+                                    .expect("fixture integer is exactly representable"),
+                                y,
+                                0.0,
+                            )
                         })
                         .collect(),
                 ),
@@ -3686,7 +3695,7 @@ mod projection_tests {
     fn curve_surface_projection_accepts_agreeing_tangent_projections() {
         let line = Line(Point3::new(1.0, -1.0, 0.0), Point3::new(1.0, 1.0, 0.0));
         let sphere = Sphere::new(Point3::origin(), 1.0);
-        let seed = Point3::new(1.0 + 1.5 * KERNEL_EPSILON, 0.0, 0.0);
+        let seed = Point3::new(1.5f64.mul_add(KERNEL_EPSILON, 1.0), 0.0, 0.0);
 
         let (point, parameter, _) = curve_surface_projection(
             &line,

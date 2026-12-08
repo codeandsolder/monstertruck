@@ -5,8 +5,17 @@ pub fn sphere(center: Point3, radius: f64, udiv: usize, vdiv: usize) -> PolygonM
     let positions = (0..udiv)
         .flat_map(move |i| {
             (0..vdiv).map(move |j| {
-                let u = 2.0 * PI * i as f64 / udiv as f64;
-                let v = PI * j as f64 / (vdiv - 1) as f64;
+                let u = 2.0
+                    * PI
+                    * monstertruck_core::scalar::exact_usize_to_f64(i)
+                        .expect("fixture integer is exactly representable")
+                    / monstertruck_core::scalar::exact_usize_to_f64(udiv)
+                        .expect("fixture integer is exactly representable");
+                let v = PI
+                    * monstertruck_core::scalar::exact_usize_to_f64(j)
+                        .expect("fixture integer is exactly representable")
+                    / monstertruck_core::scalar::exact_usize_to_f64(vdiv - 1)
+                        .expect("fixture integer is exactly representable");
                 center + radius * Vector3::new(u.cos() * v.sin(), u.sin() * v.sin(), v.cos())
             })
         })

@@ -14,7 +14,9 @@ use super::{
 fn variable_radius_closed_wire() {
     // Closed-wire continuity requires equal endpoint radii.
     fillet_closed_top_loop(&FilletOptions {
-        radius: RadiusSpec::Variable(Box::new(|t| 0.15 + 0.05 * (std::f64::consts::PI * t).sin())),
+        radius: RadiusSpec::Variable(Box::new(|t| {
+            0.05f64.mul_add((std::f64::consts::PI * t).sin(), 0.15)
+        })),
         ..Default::default()
     });
 }
@@ -39,7 +41,7 @@ fn variable_radius_open_wire() {
 
     // Variable radius where f(0)=0.1, f(1)=0.3 -- NOT equal, would fail on closed wire.
     let var_opts = FilletOptions {
-        radius: RadiusSpec::Variable(Box::new(|t| 0.1 + 0.2 * t)),
+        radius: RadiusSpec::Variable(Box::new(|t| 0.2f64.mul_add(t, 0.1))),
         ..Default::default()
     };
     fillet_along_wire(&mut shell, &boundary, &var_opts).unwrap();

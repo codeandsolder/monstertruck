@@ -12,7 +12,7 @@ use proptest::*;
 fn pole_to_normal(pole: [f64; 2]) -> Vector3 {
     let theta = PI * pole[0];
     let z = pole[1];
-    let zi = f64::sqrt(f64::max(1.0 - z * z, 0.0));
+    let zi = f64::sqrt(f64::max(z.mul_add(-z, 1.0), 0.0));
     Vector3::new(f64::cos(theta) * zi, f64::sin(theta) * zi, z)
 }
 
@@ -24,12 +24,19 @@ fn complex_boundary(angles: [f64; 10]) -> Vec<Point3> {
         .flat_map(move |(i, angle)| {
             let prev_angle = angle_store;
             angle_store = angle;
-            let r = 10.0 - i as f64;
+            let r = 10.0
+                - monstertruck_core::scalar::exact_usize_to_f64(i)
+                    .expect("fixture integer is exactly representable");
             let min_theta = f64::acos(1.0 - 0.01 / r);
-            let divs = 1 + (f64::abs(angle - prev_angle) / min_theta) as usize;
+            let divs =
+                1 + num_traits::ToPrimitive::to_usize(&(f64::abs(angle - prev_angle) / min_theta))
+                    .expect("finite bounded fixture subdivisions");
             (0..=divs).map(move |i| {
-                let t = i as f64 / divs as f64;
-                let theta = (1.0 - t) * prev_angle + t * angle;
+                let t = monstertruck_core::scalar::exact_usize_to_f64(i)
+                    .expect("fixture integer is exactly representable")
+                    / monstertruck_core::scalar::exact_usize_to_f64(divs)
+                        .expect("fixture integer is exactly representable");
+                let theta = t.mul_add(angle, (1.0 - t) * prev_angle);
                 Point3::new(r * f64::cos(theta), r * f64::sin(theta), 0.0)
             })
         })
@@ -108,7 +115,7 @@ proptest! {
         // Any point on the curve is on the same side as point `p2`.
         // Check by the circular angle theorem.
         let (t0, t1) = curve.range_tuple();
-        let p3 = curve.evaluate((1.0 - t) * t0 + t * t1);
+        let p3 = curve.evaluate(f64::mul_add(t, t1, (1.0 - t) * t0));
         let angle2 = (p2 - p1).angle(p2 - p0);
         let angle3 = (p3 - p1).angle(p3 - p0);
         prop_assert_near!(angle2, angle3);
@@ -156,10 +163,10 @@ proptest! {
         // coincident. Sampling the arc at a `t` arbitrarily close to 0 or 1
         // lands the sample right on top of an endpoint, so `t` must never
         // feed the reconstruction basis; it only picks the point under test.
-        let mid = curve.evaluate(0.5 * (t0 + t1));
+        let mid = curve.evaluate(f64::midpoint(t0, t1));
         let origin = circum_center(p0, p1, mid);
         let radius = origin.distance(p0);
-        let p2 = curve.evaluate((1.0 - t) * t0 + t * t1);
+        let p2 = curve.evaluate(f64::mul_add(t, t1, (1.0 - t) * t0));
         // `p2` lies on that circle to within a radius-relative tolerance:
         // co-circularity is a relative-radius property, so comparing squared
         // distances under an absolute tolerance (the previous form) is the
@@ -192,7 +199,7 @@ proptest! {
 
         // Any point on the curve lies in the same plane perpendicular to the axis.
         let (t0, t1) = curve.range_tuple();
-        let pt2 = curve.evaluate((1.0 - t) * t0 + t * t1);
+        let pt2 = curve.evaluate(f64::mul_add(t, t1, (1.0 - t) * t0));
         let vec0 = pt0 - origin;
         let vec2 = pt2 - origin;
         prop_assert_near!(vec0.dot(axis), vec2.dot(axis));
@@ -214,7 +221,7 @@ proptest! {
     fn test_attach_plane_with_single_boundary(
         axis_pole in array::uniform2(-1.0f64..1.0),
         origin in array::uniform3(-10.0f64..10.0),
-        angles in array::uniform10(0.01f64..(2.0 * PI - 0.01)),
+        angles in array::uniform10(0.01f64..2.0f64.mul_add(PI, -0.01)),
     ) {
         let axis = pole_to_normal(axis_pole);
         let origin = Point3::from(origin);

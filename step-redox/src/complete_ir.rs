@@ -3088,7 +3088,7 @@ mod tests {
         assert_eq!(scoped.body_count, 1);
         assert_eq!(scoped.body_scan.solids[0], full.body_scan.solids[2]);
         assert_eq!(scoped.surface_signature_summaries.len(), 1);
-        assert!(scoped.instance_pattern_diagnostics.is_empty());
+        assert_eq!(scoped.instance_pattern_diagnostics.len(), 0);
         assert_eq!(
             scoped
                 .kernel_source_load
@@ -3289,7 +3289,7 @@ mod tests {
             1,
         )?;
         let tool_ids = tools.iter().map(|tool| tool.solid_id).collect::<Vec<_>>();
-        assert!(!tool_ids.is_empty());
+        assert_ne!(tool_ids.len(), 0);
         assert!(tool_ids.iter().all(|id| !original_ids.contains(id)));
         let index = crate::step_graph::build_index(entities);
         let units = SourceLengthUnits::new(entities, &index);
@@ -3305,11 +3305,11 @@ mod tests {
             .into_iter()
             .filter(|fragment| tool_ids.contains(&source_solid_id(&fragment.source)))
             .collect::<Vec<_>>();
-        assert!(!expected.is_empty());
+        assert_ne!(expected.len(), 0);
         assert_eq!(scoped, expected);
         assert_eq!(
-            recover_constructive_fragments_with_units(entities, &index, &units, &[])?,
-            []
+            recover_constructive_fragments_with_units(entities, &index, &units, &[])?.len(),
+            0
         );
         Ok(())
     }
@@ -3607,7 +3607,7 @@ mod tests {
             std::mem::swap(start_mm, end_mm);
         }
         reverse.reverse();
-        assert!(select_replayable_treatments(reverse).is_empty());
+        assert_eq!(select_replayable_treatments(reverse).len(), 0);
     }
 
     #[test]
@@ -4188,7 +4188,7 @@ END-ISO-10303-21;
             let index = crate::step_graph::build_index(entities);
             let direct = recover_constructive_fragments_from_entities_with_index(entities, &index)?;
             assert_eq!(build.direct_candidates[source], direct);
-            assert!(!direct.is_empty());
+            assert_ne!(direct.len(), 0);
         }
         let report = recover_complete_ir_with_kernel_bytes(
             crate::write_exchange(&exchange)?.as_bytes(),
@@ -4832,7 +4832,7 @@ END-ISO-10303-21;
         assert_eq!(report.body_count, 1);
         assert_eq!(report.constructively_recovered_solid_count, 1);
         assert_eq!(report.unrecovered_solid_count, 0);
-        assert!(report.source_boundary_verified_solids.is_empty());
+        assert_eq!(report.source_boundary_verified_solids.len(), 0);
         let [reconciliation] = report.source_orientation_reconciled_solids.as_slice() else {
             bail!("expected an independently verified orientation reconciliation");
         };
@@ -4885,7 +4885,7 @@ END-ISO-10303-21;
         let report = recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
         assert_eq!(report.body_count, 1);
         assert_eq!(report.constructively_recovered_solid_count, 1);
-        assert!(report.source_boundary_verified_solids.is_empty());
+        assert_eq!(report.source_boundary_verified_solids.len(), 0);
         let [reconciliation] = report.source_orientation_reconciled_solids.as_slice() else {
             bail!("expected a distinct orientation-reconciled recovery certificate");
         };

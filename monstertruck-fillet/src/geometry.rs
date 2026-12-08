@@ -101,12 +101,12 @@ proptest::proptest! {
         let uc = unit_circle_arc(Rad(angle), w0, w1);
         const N: usize = 10;
         for i in 0..=N {
-            let t = i as f64 / N as f64;
+            let t = monstertruck_core::scalar::exact_usize_to_f64(i).expect("fixture integer is exactly representable") / monstertruck_core::scalar::exact_usize_to_f64(N).expect("fixture integer is exactly representable");
             let p = uc.evaluate(t).to_vec();
             let v = uc.derivative(t);
             prop_assert_near!(p.magnitude2(), 1.0, "{w0} {w1} {p:?} {angle}");
             prop_assert!(p.z.so_small2());
-            prop_assert!(p.x * v.y - p.y * v.x > 0.0, "minus area {:?}", uc.control_point(1));
+            prop_assert!(p.y.mul_add(-v.x, p.x * v.y) > 0.0, "minus area {:?}", uc.control_point(1));
         }
         prop_assert_near!(uc.evaluate(0.0), Point3::new(1.0, 0.0, 0.0));
         prop_assert_near!(uc.evaluate(1.0), Point3::new(f64::cos(angle), f64::sin(angle), 0.0));

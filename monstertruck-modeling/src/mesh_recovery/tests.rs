@@ -352,7 +352,13 @@ fn dense_planar_grid_collapses_without_losing_boundary_segments() {
     let mut positions = Vec::new();
     for y in 0..=N {
         for x in 0..=N {
-            positions.push([x as f64, y as f64, 0.0]);
+            positions.push([
+                monstertruck_core::scalar::exact_usize_to_f64(x)
+                    .expect("fixture integer is exactly representable"),
+                monstertruck_core::scalar::exact_usize_to_f64(y)
+                    .expect("fixture integer is exactly representable"),
+                0.0,
+            ]);
         }
     }
     let mut triangles = Vec::new();

@@ -365,7 +365,9 @@ fn obj_preserves_full_f64_coordinates_and_attributes() -> Result<(), Box<dyn std
     let mesh = PolygonMesh::new(
         StandardAttributes {
             positions: values
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .map(|p| Point3::new(p[0], p[1], p[2]))
                 .collect(),
             uv_coords: vec![Vector2::new(values[1], values[4])],

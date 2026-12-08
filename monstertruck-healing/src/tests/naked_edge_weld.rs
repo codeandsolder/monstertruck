@@ -248,17 +248,15 @@ fn zero_tolerance_is_an_exact_noop() {
 #[test]
 fn invalid_tolerance_is_refused() {
     let before = seam(4.0e-3);
-    [-1.0e-3, f64::NAN, f64::INFINITY, f64::NEG_INFINITY]
-        .into_iter()
-        .for_each(|tolerance| {
-            let mut shell = before.clone();
-            let result = snap_naked_edges(&mut shell, tolerance);
-            assert!(
-                matches!(result, Err(SnapError::InvalidTolerance(_))),
-                "tolerance {tolerance}: {result:?}"
-            );
-            assert_unchanged(&shell, &before);
-        });
+    for tolerance in [-1.0e-3, f64::NAN, f64::INFINITY, f64::NEG_INFINITY].into_iter() {
+        let mut shell = before.clone();
+        let result = snap_naked_edges(&mut shell, tolerance);
+        assert!(
+            matches!(result, Err(SnapError::InvalidTolerance(_))),
+            "tolerance {tolerance}: {result:?}"
+        );
+        assert_unchanged(&shell, &before);
+    }
 }
 
 #[test]
@@ -446,12 +444,12 @@ fn refuses_a_three_face_join() {
         vertices: (base, base + 1),
         curve: bulged(v[base], v[base + 1], 0.1),
     });
-    [(1, 2), (2, 3), (3, 0)].into_iter().for_each(|(a, b)| {
+    for (a, b) in [(1, 2), (2, 3), (3, 0)].into_iter() {
         before.edges.push(CompressedEdge {
             vertices: (base + a, base + b),
             curve: segment(v[base + a], v[base + b]),
         });
-    });
+    }
     before.faces.push(CompressedFace {
         boundaries: vec![
             [(e, true), (e + 1, true), (e + 2, true), (e + 3, true)]
@@ -550,14 +548,12 @@ fn hang_triangle(shell: &mut ModelShell, vertex: usize, far: [Point3; 2]) {
     shell.vertices.extend(far);
     let v = shell.vertices.clone();
     let e = shell.edges.len();
-    [(vertex, base), (base, base + 1), (base + 1, vertex)]
-        .into_iter()
-        .for_each(|(a, b)| {
-            shell.edges.push(CompressedEdge {
-                vertices: (a, b),
-                curve: segment(v[a], v[b]),
-            });
+    for (a, b) in [(vertex, base), (base, base + 1), (base + 1, vertex)].into_iter() {
+        shell.edges.push(CompressedEdge {
+            vertices: (a, b),
+            curve: segment(v[a], v[b]),
         });
+    }
     shell.faces.push(CompressedFace {
         boundaries: vec![
             [(e, true), (e + 1, true), (e + 2, true)]
@@ -608,7 +604,7 @@ fn a_bump_between_samples_is_not_welded() {
         let (spans, degree) = (256usize, 3usize);
         let count = spans + degree;
         let mut control: Vec<Point3> = (0..count)
-            .map(|i| p(1.0, 1.0 - i as f64 / (count - 1) as f64))
+            .map(|i| p(1.0, 1.0 - monstertruck_core::scalar::exact_usize_to_f64(i).expect("fixture integer is exactly representable") / monstertruck_core::scalar::exact_usize_to_f64(count - 1).expect("fixture integer is exactly representable")))
             .collect();
         control[4].x += height;
         control[5].x += height;
@@ -637,7 +633,10 @@ fn the_reported_curve_deviation_bounds_the_true_distance() {
     let report = snap_naked_edges(&mut shell, 0.01).unwrap();
     assert!(report.max_curve_deviation >= 4.0e-3 - 1.0e-12);
     assert!(report.max_curve_deviation <= 0.01);
-    assert!(report.skipped.is_empty());
+    assert_eq!(
+        report.skipped,
+        [] as [(usize, usize, naked_edge_weld::SkipReason); 0]
+    );
 }
 
 #[test]
@@ -668,18 +667,16 @@ fn a_closed_edge_that_exists_before_the_weld_does_not_block_it() {
 /// silent wrap in release) for a tolerance this small.
 #[test]
 fn tiny_tolerances_neither_panic_nor_weld_wrongly() {
-    [1.0e-300, 1.0e-320, 5.0e-324]
-        .into_iter()
-        .for_each(|tolerance| {
-            [seam(4.0e-3), two_quads(0.0, 0.1, 0.1)]
-                .into_iter()
-                .for_each(|before| {
-                    let mut shell = before.clone();
-                    let report = snap_naked_edges(&mut shell, tolerance).expect("valid tolerance");
-                    assert!(!report.changed(), "tolerance {tolerance:e}");
-                    assert_unchanged(&shell, &before);
-                });
-        });
+    for tolerance in [1.0e-300, 1.0e-320, 5.0e-324].into_iter() {
+        [seam(4.0e-3), two_quads(0.0, 0.1, 0.1)]
+            .into_iter()
+            .for_each(|before| {
+                let mut shell = before.clone();
+                let report = snap_naked_edges(&mut shell, tolerance).expect("valid tolerance");
+                assert!(!report.changed(), "tolerance {tolerance:e}");
+                assert_unchanged(&shell, &before);
+            });
+    }
 }
 
 /// Reviewer's finding 7: a pair that tolerance creep rules out must not count
@@ -698,14 +695,12 @@ fn a_pair_ruled_out_by_creep_is_not_a_three_face_join() {
     ]);
     let v = before.vertices.clone();
     let e = before.edges.len();
-    [(0, 1), (1, 2), (2, 3), (3, 0)]
-        .into_iter()
-        .for_each(|(a, b)| {
-            before.edges.push(CompressedEdge {
-                vertices: (base + a, base + b),
-                curve: segment(v[base + a], v[base + b]),
-            });
+    for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 0)].into_iter() {
+        before.edges.push(CompressedEdge {
+            vertices: (base + a, base + b),
+            curve: segment(v[base + a], v[base + b]),
         });
+    }
     before.faces.push(CompressedFace {
         boundaries: vec![
             [(e, true), (e + 1, true), (e + 2, true), (e + 3, true)]

@@ -748,7 +748,12 @@ fn many_closed_boundary_cylinder() {
     let vertices = {
         let mut vertices = vec![Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 0.0, 1.0)];
         vertices.extend((0..NUM_OF_CIRCLES).map(|i| {
-            let t = 2.0 * PI * i as f64 / NUM_OF_CIRCLES as f64;
+            let t = 2.0
+                * PI
+                * monstertruck_core::scalar::exact_usize_to_f64(i)
+                    .expect("fixture integer is exactly representable")
+                / monstertruck_core::scalar::exact_usize_to_f64(NUM_OF_CIRCLES)
+                    .expect("fixture integer is exactly representable");
             Point3::new(f64::cos(t), f64::sin(t), 0.4)
         }));
         vertices
@@ -777,7 +782,12 @@ fn many_closed_boundary_cylinder() {
             },
         ];
         edges.extend((0..NUM_OF_CIRCLES).map(|i| {
-            let t = 2.0 * PI * i as f64 / NUM_OF_CIRCLES as f64;
+            let t = 2.0
+                * PI
+                * monstertruck_core::scalar::exact_usize_to_f64(i)
+                    .expect("fixture integer is exactly representable")
+                / monstertruck_core::scalar::exact_usize_to_f64(NUM_OF_CIRCLES)
+                    .expect("fixture integer is exactly representable");
             CompressedEdge {
                 vertices: (2 + i, 2 + i),
                 curve: Curve::ParameterCurve(ParameterCurve::new(
@@ -836,7 +846,12 @@ fn many_closed_boundary_cylinder() {
     assert_near!(vertices[NUM_OF_CIRCLES + 2], Point3::new(-1.0, 0.0, 0.0));
     assert_near!(vertices[NUM_OF_CIRCLES + 3], Point3::new(-1.0, 0.0, 1.0));
     (0..NUM_OF_CIRCLES).for_each(|i| {
-        let t = 2.0 * PI * i as f64 / NUM_OF_CIRCLES as f64;
+        let t = 2.0
+            * PI
+            * monstertruck_core::scalar::exact_usize_to_f64(i)
+                .expect("fixture integer is exactly representable")
+            / monstertruck_core::scalar::exact_usize_to_f64(NUM_OF_CIRCLES)
+                .expect("fixture integer is exactly representable");
         assert_near!(vertices[2 + i], Point3::new(f64::cos(t), f64::sin(t), 0.4));
         assert_near!(
             vertices[4 + i + NUM_OF_CIRCLES],
@@ -882,7 +897,13 @@ fn many_closed_boundary_cylinder() {
         (0..=1).for_each(|fid| {
             let eid = faces[fid].boundaries[i][0].index;
             let p = vertices[edges[eid].vertices.0];
-            assert!(f64::signum(p.y) == f64::signum(f64::powi(-1.0, fid as i32)));
+            assert!(
+                f64::signum(p.y)
+                    == f64::signum(f64::powi(
+                        -1.0,
+                        i32::try_from(fid).expect("fixture index fits i32")
+                    ))
+            );
         });
     });
 }

@@ -284,7 +284,7 @@ pub struct ClampRow {
 
 impl ClampRow {
     #[cfg(test)]
-    fn is_empty(&self) -> bool {
+    const fn is_empty(&self) -> bool {
         self.calls == 0
             && self.periodic_calls == 0
             && self.unranged == 0

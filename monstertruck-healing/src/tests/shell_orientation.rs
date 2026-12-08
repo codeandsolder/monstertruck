@@ -21,9 +21,9 @@ fn oriented_tetrahedron() -> Shell<(), (), ()> {
     let wire = |edges: [Edge<(), ()>; 3]| -> Wire<(), ()> { edges.to_vec().into() };
     [
         Face::new_unchecked(vec![wire([e01.clone(), e12.clone(), e02.inverse()])], ()),
-        Face::new_unchecked(vec![wire([e02.clone(), e23.clone(), e03.inverse()])], ()),
-        Face::new_unchecked(vec![wire([e03.clone(), e13.inverse(), e01.inverse()])], ()),
-        Face::new_unchecked(vec![wire([e13.clone(), e23.inverse(), e12.inverse()])], ()),
+        Face::new_unchecked(vec![wire([e02, e23.clone(), e03.inverse()])], ()),
+        Face::new_unchecked(vec![wire([e03, e13.inverse(), e01.inverse()])], ()),
+        Face::new_unchecked(vec![wire([e13, e23.inverse(), e12.inverse()])], ()),
     ]
     .into_iter()
     .collect()

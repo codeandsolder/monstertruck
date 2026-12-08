@@ -7,21 +7,28 @@ fn remove_unused_attrs_test() {
     let positions: Vec<_> = (0..N)
         .map(|i| {
             let mut p = Point3::origin();
-            p[i % 3] = i as f64;
+            p[i % 3] = monstertruck_core::scalar::exact_usize_to_f64(i)
+                .expect("fixture integer is exactly representable");
             p
         })
         .collect();
     let uv_coords: Vec<_> = (0..N)
         .map(|i| {
             let mut uv = Vector2::zero();
-            uv[i % 2] = i as f64 / N as f64;
+            uv[i % 2] = monstertruck_core::scalar::exact_usize_to_f64(i)
+                .expect("fixture integer is exactly representable")
+                / monstertruck_core::scalar::exact_usize_to_f64(N)
+                    .expect("fixture integer is exactly representable");
             uv
         })
         .collect();
     let normals: Vec<_> = (0..N)
         .map(|i| {
             let mut n = Vector3::zero();
-            n[(i + 1) % 3] = i as f64 / N as f64;
+            n[(i + 1) % 3] = monstertruck_core::scalar::exact_usize_to_f64(i)
+                .expect("fixture integer is exactly representable")
+                / monstertruck_core::scalar::exact_usize_to_f64(N)
+                    .expect("fixture integer is exactly representable");
             n
         })
         .collect();
@@ -52,7 +59,8 @@ fn remove_degenerate_faces_test() {
     let positions: Vec<_> = (0..N)
         .map(|i| {
             let mut p = Point3::origin();
-            p[i % 3] = i as f64;
+            p[i % 3] = monstertruck_core::scalar::exact_usize_to_f64(i)
+                .expect("fixture integer is exactly representable");
             p
         })
         .collect();
@@ -106,13 +114,33 @@ fn put_together_same_attrs_test() {
     const N_NOR: usize = 14 * 17; // <- Largest!
 
     let positions = (0..N_POS)
-        .map(|i| Point3::new((i * 12 % 19) as f64, 0.0, 0.0))
+        .map(|i| {
+            Point3::new(
+                monstertruck_core::scalar::exact_usize_to_f64(i * 12 % 19)
+                    .expect("fixture integer is exactly representable"),
+                0.0,
+                0.0,
+            )
+        })
         .collect::<Vec<_>>();
     let uv_coords = (0..N_UV)
-        .map(|i| Vector2::new((i * 13 % 18) as f64, 0.0))
+        .map(|i| {
+            Vector2::new(
+                monstertruck_core::scalar::exact_usize_to_f64(i * 13 % 18)
+                    .expect("fixture integer is exactly representable"),
+                0.0,
+            )
+        })
         .collect::<Vec<_>>();
     let normals = (0..N_NOR)
-        .map(|i| Vector3::new((i * 14 % 17) as f64, 0.0, 0.0))
+        .map(|i| {
+            Vector3::new(
+                monstertruck_core::scalar::exact_usize_to_f64(i * 14 % 17)
+                    .expect("fixture integer is exactly representable"),
+                0.0,
+                0.0,
+            )
+        })
         .collect::<Vec<_>>();
     let mut faces = Faces::default();
     for i in 0..N_NOR {

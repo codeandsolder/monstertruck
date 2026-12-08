@@ -594,7 +594,7 @@ mod tests {
         ];
         let points = [0.1_f64, 0.22, 0.38].map(|angle| {
             let (y, x) = angle.sin_cos();
-            Point3::new(x, y, (4.0 - y * y).sqrt())
+            Point3::new(x, y, f64::mul_add(y, -y, 4.0).sqrt())
         });
         let tolerance = 1.0e-7;
         let section =
@@ -633,7 +633,7 @@ mod tests {
         // Independent formula: x²+y²=1, y²+z²=4.
         let points = [0.1_f64, 0.22, 0.38].map(|angle| {
             let (y, x) = angle.sin_cos();
-            Point3::new(x, y, (4.0 - y * y).sqrt())
+            Point3::new(x, y, f64::mul_add(y, -y, 4.0).sqrt())
         });
         for ids in [[0, 1, 2], [2, 1, 0]] {
             let section =

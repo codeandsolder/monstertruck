@@ -666,7 +666,7 @@ mod tests {
             &source,
             &[PrescribedSourceEdge {
                 vertices: [0, 1],
-                edge: curved.clone(),
+                edge: curved,
             }],
             BoundaryPatchOptions::new(SurfaceRegionBudget {
                 vertex: 1e-5,

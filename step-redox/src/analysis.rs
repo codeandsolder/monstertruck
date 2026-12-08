@@ -379,7 +379,7 @@ mod tests {
             solid_revolutions::detect_solid_surface_signatures(&session.exchange.data[0].entities);
         let first = session.solid_surface_signatures();
         assert_eq!(first, original.as_slice());
-        assert!(!first.is_empty());
+        assert_ne!(first, []);
         assert!(std::ptr::eq(first, session.solid_surface_signatures()));
 
         let expected = dominant_extrusions::detect_dominant_extrusion_candidates(&original);

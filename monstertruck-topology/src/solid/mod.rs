@@ -766,7 +766,7 @@ fn ensure_vertex_stable_ids_preserves_id_found_only_on_back_endpoint()
         .filter(|vertex| vertex.id() == target_id)
         .map(|vertex| vertex.stable_id())
         .collect();
-    assert!(!target_ids.is_empty());
+    assert_ne!(target_ids, [] as [monstertruck_core::StableId; 0]);
     assert!(target_ids.iter().all(|&id| id == existing_id));
     assert!(
         solid

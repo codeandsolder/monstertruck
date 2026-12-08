@@ -26,7 +26,13 @@ impl SearchNearestParameter<CurveParameter> for Probe {
             SearchParameterHint1D::Range(low, high) => low + high,
             SearchParameterHint1D::None => 0.0,
         };
-        Some(self.0 + pt + hint + trials as f64)
+        Some(
+            self.0
+                + pt
+                + hint
+                + monstertruck_core::scalar::exact_usize_to_f64(trials)
+                    .expect("fixture integer is exactly representable"),
+        )
     }
 }
 
@@ -60,7 +66,14 @@ impl SearchNearestParameter<SurfaceParameter> for Probe {
             SearchParameterHint2D::Range((u, _), (v, _)) => (u, v),
             SearchParameterHint2D::None => (0.0, 0.0),
         };
-        Some((self.0 + pt + hint.0, self.0 + pt + hint.1 + trials as f64))
+        Some((
+            self.0 + pt + hint.0,
+            self.0
+                + pt
+                + hint.1
+                + monstertruck_core::scalar::exact_usize_to_f64(trials)
+                    .expect("fixture integer is exactly representable"),
+        ))
     }
 }
 

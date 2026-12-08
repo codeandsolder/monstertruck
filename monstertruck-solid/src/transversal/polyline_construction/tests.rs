@@ -18,8 +18,8 @@ fn construct_polylines_positive0() {
 
     let mut sign = None;
     for line in polyline[0].windows(2) {
-        let a = line[0][0] + line[0][1] * 2.0 + line[0][2] * 4.0;
-        let b = line[1][0] + line[1][1] * 2.0 + line[1][2] * 4.0;
+        let a = f64::mul_add(line[0][1], 2.0, line[0][0]) + line[0][2] * 4.0;
+        let b = f64::mul_add(line[1][1], 2.0, line[1][0]) + line[1][2] * 4.0;
         let x = b - a;
         assert!(f64::abs(x) == 1.0 || f64::abs(x) == 7.0);
         let s = f64::signum(x * (x - 2.0) * (x + 2.0));
@@ -68,8 +68,8 @@ fn construct_polylines_positive2() {
 
     let mut sign = None;
     for line in polyline[0].windows(2) {
-        let a = line[0][0] + line[0][1] * 2.0 + line[0][2] * 4.0;
-        let b = line[1][0] + line[1][1] * 2.0 + line[1][2] * 4.0;
+        let a = f64::mul_add(line[0][1], 2.0, line[0][0]) + line[0][2] * 4.0;
+        let b = f64::mul_add(line[1][1], 2.0, line[1][0]) + line[1][2] * 4.0;
         let x = b - a;
         assert!(f64::abs(x) == 1.0 || f64::abs(x) == 7.0);
         let s = f64::signum(x * (x - 2.0) * (x + 2.0));
@@ -99,8 +99,8 @@ fn construct_polylines_positive3() {
 
     let mut sign = None;
     for line in polyline[0].windows(2) {
-        let a = line[0][0] + line[0][1] * 2.0 + line[0][2] * 4.0;
-        let b = line[1][0] + line[1][1] * 2.0 + line[1][2] * 4.0;
+        let a = f64::mul_add(line[0][1], 2.0, line[0][0]) + line[0][2] * 4.0;
+        let b = f64::mul_add(line[1][1], 2.0, line[1][0]) + line[1][2] * 4.0;
         let x = b - a;
         assert!(f64::abs(x) == 1.0);
         let s = f64::signum(x * (x - 2.0) * (x + 2.0));
@@ -269,7 +269,7 @@ fn quantized_node_representative_is_independent_of_input_order() {
     let p = |x| Point3::new(x, 0.0, 0.0);
     let a = p(0.0);
     let middle = p(1.0);
-    let middle_near = p(1.0 + 0.25 * KERNEL_EPSILON);
+    let middle_near = p(0.25f64.mul_add(KERNEL_EPSILON, 1.0));
     assert_eq!(
         PointIndex::from_point(middle),
         PointIndex::from_point(middle_near)
@@ -287,7 +287,7 @@ fn large_finite_interference_coordinates_are_preserved_and_stitched() {
     let x = f64::MAX;
     let a = Point3::new(x, 0.0, 0.0);
     let b = Point3::new(x, 1.0, 0.0);
-    let b_near = Point3::new(x, 1.0 + 0.5 * KERNEL_EPSILON, 0.0);
+    let b_near = Point3::new(x, 0.5f64.mul_add(KERNEL_EPSILON, 1.0), 0.0);
     let c = Point3::new(x, 2.0, 0.0);
 
     let polylines = construct_polylines(&[(a, b), (b_near, c)]);

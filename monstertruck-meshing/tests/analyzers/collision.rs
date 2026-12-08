@@ -4,13 +4,25 @@ use super::*;
 fn sphere_interference() {
     let sphere0 = common::shapes::sphere(Point3::new(0.0, 0.0, -2.0), 1.0, 50, 50);
     let sphere1 = common::shapes::sphere(Point3::new(0.0, 0.0, 2.0), 1.0, 50, 50);
-    assert!(sphere0.extract_interference(&sphere1).is_empty());
+    assert_eq!(
+        sphere0.extract_interference(&sphere1),
+        [] as [(
+            monstertruck_modeling::cgmath::Point3<f64>,
+            monstertruck_modeling::cgmath::Point3<f64>
+        ); 0]
+    );
     let sphere0 = common::shapes::sphere(Point3::new(0.0, 0.0, -0.7), 1.0, 50, 50);
     let sphere1 = common::shapes::sphere(Point3::new(0.0, 0.0, 0.7), 1.0, 50, 50);
     let instant = std::time::Instant::now();
     let segs = sphere0.extract_interference(&sphere1);
     println!("extract interference: {}s", instant.elapsed().as_secs_f64());
-    assert!(!segs.is_empty());
+    assert_ne!(
+        segs,
+        [] as [(
+            monstertruck_modeling::cgmath::Point3<f64>,
+            monstertruck_modeling::cgmath::Point3<f64>
+        ); 0]
+    );
     let mut counter = Point3::origin();
     for (pt0, pt1) in segs {
         assert!(pt0[2].so_small());
@@ -65,7 +77,11 @@ fn collision_sphere() {
     let instant = std::time::Instant::now();
     const N: usize = 10;
     for i in 0..N {
-        let r = 10.0 * i as f64 / N as f64;
+        let r = 10.0
+            * monstertruck_core::scalar::exact_usize_to_f64(i)
+                .expect("fixture integer is exactly representable")
+            / monstertruck_core::scalar::exact_usize_to_f64(N)
+                .expect("fixture integer is exactly representable");
         let c0 = Point3::origin() + r * unit;
         let c1 = Point3::origin() - r * unit;
         let sphere0 = common::shapes::sphere(c0, 5.0, 50, 50);

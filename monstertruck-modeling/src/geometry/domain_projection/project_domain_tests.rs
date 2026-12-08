@@ -572,16 +572,16 @@ fn sampled_periodic_paths_lift_both_axes_without_discarding_winding() {
         .map(|i| {
             let t = f64::from(i) / 32.0;
             Point2::new(
-                (0.3 + 2.0 * TAU * t).rem_euclid(TAU),
-                (0.6 - TAU * t).rem_euclid(TAU),
+                (2.0 * TAU).mul_add(t, 0.3).rem_euclid(TAU),
+                TAU.mul_add(-t, 0.6).rem_euclid(TAU),
             )
         })
         .collect::<Vec<_>>();
     lift_periodic_samples(&mut points, domain);
     for (i, p) in points.iter().enumerate() {
         let t = crate::usize_to_f64(i) / 32.0;
-        assert!((p.x - (0.3 + 2.0 * TAU * t)).abs() < 1.0e-12);
-        assert!((p.y - (0.6 - TAU * t)).abs() < 1.0e-12);
+        assert!((p.x - (2.0 * TAU).mul_add(t, 0.3)).abs() < 1.0e-12);
+        assert!((p.y - TAU.mul_add(-t, 0.6)).abs() < 1.0e-12);
     }
 }
 

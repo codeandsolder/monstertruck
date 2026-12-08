@@ -91,7 +91,7 @@ fn vertex() {
                 },
                 types: vec![CellType::Vertex],
             },
-            data: Default::default(),
+            data: vtkio::model::Attributes::default(),
         }))],
     };
     assert_eq!(data, ans_data);
@@ -123,7 +123,7 @@ fn edge() {
                 },
                 types: vec![CellType::PolyLine, CellType::Vertex, CellType::Vertex],
             },
-            data: Default::default(),
+            data: vtkio::model::Attributes::default(),
         }))],
     };
     assert_eq!(data, ans_data);
@@ -143,7 +143,7 @@ fn edge() {
                 },
                 types: vec![CellType::PolyLine, CellType::Vertex, CellType::Vertex],
             },
-            data: Default::default(),
+            data: vtkio::model::Attributes::default(),
         }))],
     };
     assert_eq!(data, ans_data);
@@ -187,7 +187,7 @@ fn wire() {
                     CellType::Vertex,
                 ],
             },
-            data: Default::default(),
+            data: vtkio::model::Attributes::default(),
         }))],
     };
     assert_eq!(data, ans_data);
@@ -228,7 +228,7 @@ fn shell_topology() -> Shell<Point3, PolylineCurve<Point3>, PolygonMesh> {
     ];
     let polygon0 = PolygonMesh::new(
         StandardAttributes {
-            positions: [&p[0..4], &p[6..10], &q[0..4]].concat().to_owned(),
+            positions: [&p[0..4], &p[6..10], &q[0..4]].concat().clone(),
             uv_coords: vec![
                 p[0].to_vec().truncate(),
                 p[1].to_vec().truncate(),

@@ -6,7 +6,7 @@ where for<'a> StepDisplay<&'a T>: std::fmt::Display {
     let display = StepDisplay::new(&x, 1);
     assert_eq!(&display.to_string(), ans);
     assert_eq!(x.step_length(), length);
-    let step = CompleteStepDisplay::new(display, Default::default()).to_string();
+    let step = CompleteStepDisplay::new(display, StepHeaderDescriptor::default()).to_string();
     step_p21::parser::parse(&step).unwrap();
 }
 
@@ -395,9 +395,11 @@ fn native_round_surface_parameter_curves_preserve_world_locus() -> anyhow::Resul
             ] {
                 let uv = Line(Point2::new(1.02, 0.6), Point2::new(1.3, 1.2));
                 let native = ParameterCurve::new(ModelCurve::Line(uv), Box::new(surface));
-                let text =
-                    CompleteStepDisplay::new(StepDisplay::new(&native, 1), Default::default())
-                        .to_string();
+                let text = CompleteStepDisplay::new(
+                    StepDisplay::new(&native, 1),
+                    StepHeaderDescriptor::default(),
+                )
+                .to_string();
                 assert!(text.contains(entity));
                 let table = Table::from_step(&text)?;
                 let owned = EntityTable::<PcurveHolder>::get_owned(&table, 1)?;
@@ -429,7 +431,7 @@ fn cylinder_export_preserves_uv_and_oriented_normal() -> anyhow::Result<()> {
     for axial_sign in [-1., 1.] {
         let generator = Line(
             Point3::new(3., 0., 2.),
-            Point3::new(3., 0., 2. + axial_sign * 4.),
+            Point3::new(3., 0., f64::mul_add(axial_sign, 4., 2.)),
         );
         for reflection in [-1., 1.] {
             let transform = Matrix4::from_translation(Vector3::new(1., 5., 3.))
@@ -450,7 +452,7 @@ fn cylinder_export_preserves_uv_and_oriented_normal() -> anyhow::Result<()> {
                     ParameterCurve::new(ModelCurve2d::Line(uv), Box::new(surface.clone()));
                 let text = CompleteStepDisplay::new(
                     StepDisplay::new(&parameter_curve, 1),
-                    Default::default(),
+                    StepHeaderDescriptor::default(),
                 )
                 .to_string();
                 assert!(text.contains("CYLINDRICAL_SURFACE"));

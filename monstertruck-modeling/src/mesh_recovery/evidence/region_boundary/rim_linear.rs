@@ -738,7 +738,7 @@ mod tests {
             )?;
             Ok(crate::mesh_recovery::analyze_mesh_evidence(
                 &mesh,
-                Default::default(),
+                crate::mesh_recovery::EvidenceOptions::default(),
             )?)
         };
         let carrier = |slope| SurfaceCarrier::LinearRevolution {
@@ -799,7 +799,7 @@ mod tests {
                 let z = if row == 0 {
                     0.0
                 } else {
-                    2.0 + 0.3 * cos + 0.17 * sin
+                    0.3f64.mul_add(cos, 2.0) + 0.17 * sin
                 };
                 positions.push(Point3::new(cos, sin, z));
             }
@@ -905,7 +905,7 @@ mod tests {
                     let a = std::f64::consts::TAU * crate::usize_to_f64(i) / crate::usize_to_f64(n);
                     let (sin, cos) = a.sin_cos();
                     let (r, z) = if row == 2 {
-                        (1.00002, 2.0 + 0.3 * cos + 0.17 * sin)
+                        (1.00002, 0.3f64.mul_add(cos, 2.0) + 0.17 * sin)
                     } else {
                         (1.0, crate::usize_to_f64(row))
                     };
@@ -1017,12 +1017,15 @@ mod tests {
             let supports = (0..evidence.planar_supports.len())
                 .filter(|&id| id != missing)
                 .collect::<Vec<_>>();
-            assert!(!index.boundary(&supports)?.pinched_vertices.is_empty());
+            assert_ne!(
+                index.boundary(&supports)?.pinched_vertices,
+                [] as [usize; 0]
+            );
             let completed = growth.complete_ruling_gaps(&index, profile, supports, 1.0e-8);
             if offset < 1.0e-8 {
                 let completed = completed.ok_or("missing completed fan")?;
                 let boundary = index.boundary(&completed)?;
-                assert!(boundary.pinched_vertices.is_empty());
+                assert_eq!(boundary.pinched_vertices, [] as [usize; 0]);
                 assert_eq!(
                     boundary.source_polygon_count,
                     evidence.source_planar_support.len()
@@ -1048,9 +1051,9 @@ mod tests {
                 let angle = std::f64::consts::TAU * crate::usize_to_f64(j) / crate::usize_to_f64(n);
                 let (sin, cos) = angle.sin_cos();
                 let z = match row {
-                    0 => -0.8 + 0.1 * sin,
+                    0 => 0.1f64.mul_add(sin, -0.8),
                     1 => 0.0,
-                    _ => 0.8 + 0.1 * cos,
+                    _ => 0.1f64.mul_add(cos, 0.8),
                 };
                 let radius = 0.3_f64.mul_add(z, 1.0);
                 positions.push(Point3::new(radius * cos, radius * sin, z));
@@ -1106,15 +1109,17 @@ mod tests {
         for row in 0..4 {
             let height = crate::usize_to_f64(row);
             for j in 0..n {
-                let angle = std::f64::consts::TAU * crate::usize_to_f64(j) / crate::usize_to_f64(n)
-                    + height * 0.13;
+                let angle = height.mul_add(
+                    0.13,
+                    std::f64::consts::TAU * crate::usize_to_f64(j) / crate::usize_to_f64(n),
+                );
                 let (sin, cos) = angle.sin_cos();
                 let z = if row == 0 {
                     0.0
                 } else {
-                    0.7 * height + 0.05 * sin + 0.03 * cos
+                    0.05f64.mul_add(sin, 0.7 * height) + 0.03 * cos
                 };
-                let radius = 1.0 + 0.2 * z;
+                let radius = 0.2f64.mul_add(z, 1.0);
                 positions.push(Point3::new(radius * cos, radius * sin, z));
             }
         }
@@ -1250,7 +1255,10 @@ mod tests {
             .ok_or("missing apex-inclusive cone")?;
         assert!(p.independently_tested_profile());
         assert!(p.relative_chord_bound() < 1.0);
-        let recovered = crate::mesh_recovery::recover_analytic_mesh(&mesh, &Default::default())?;
+        let recovered = crate::mesh_recovery::recover_analytic_mesh(
+            &mesh,
+            &crate::mesh_recovery::AnalyticRecoveryOptions::default(),
+        )?;
         let shell = recovered
             .complete_shell()
             .ok_or("missing complete cone cap")?;

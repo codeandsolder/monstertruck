@@ -678,7 +678,7 @@ mod isolated_root_tests {
     #[test]
     fn every_isolated_body_receives_one_transferable_product_root() -> Result<()> {
         let source = parse_exchange(BOX)?;
-        let mut orphaned = source.clone();
+        let mut orphaned = source;
         for section in &mut orphaned.data {
             section.entities.retain(|entity| {
                 step_graph::simple_record(entity)

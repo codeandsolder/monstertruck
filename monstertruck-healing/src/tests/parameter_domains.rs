@@ -68,11 +68,11 @@ fn healing_native_small_period_is_not_a_zero_length_chart() {
     let range = Some((0.0, period));
     let wrapped = normalize_parameter_axis(1.5 * period, None, Some(period), range)
         .expect("positive finite period");
-    assert!((wrapped - 0.5 * period).abs() <= 4.0 * f64::EPSILON * period);
+    assert!(0.5f64.mul_add(-period, wrapped).abs() <= 4.0 * f64::EPSILON * period);
     let shifted =
         normalize_parameter_axis(1000.5 * period, Some(0.5 * period), Some(period), range)
             .expect("periodic continuity");
-    assert!((shifted - 0.5 * period).abs() <= 2048.0 * f64::EPSILON * period);
+    assert!(0.5f64.mul_add(-period, shifted).abs() <= 2048.0 * f64::EPSILON * period);
     assert_eq!(
         normalize_parameter_axis(0.5, None, Some(0.0), Some((0.0, 1.0))),
         None
@@ -139,8 +139,8 @@ fn healing_trim_cut_accepts_tiny_genuine_native_parameter_intervals() {
     let split = oriented_trim_segment(&edge_use, true, &segment, &verts, 1.0e-12)
         .expect("small native parameter interval still has an interior");
     let (lo, hi) = split.range_tuple();
-    assert!((lo - 0.25 * limit).abs() <= 1.0e-17);
-    assert!((hi - 0.75 * limit).abs() <= 1.0e-17);
+    assert!(0.25f64.mul_add(-limit, lo).abs() <= 1.0e-17);
+    assert!(0.75f64.mul_add(-limit, hi).abs() <= 1.0e-17);
 }
 
 #[test]
