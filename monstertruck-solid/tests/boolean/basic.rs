@@ -376,3 +376,111 @@ fn union_of_hollow_tube_and_underslung_hook_preserves_both_volumes() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn four_component_union_can_join_disconnected_prefix() -> Result<()> {
+    let separated = [
+        unit_cube(Point3::new(0.0, 0.0, 0.0)),
+        unit_cube(Point3::new(3.0, 0.0, 0.0)),
+        unit_cube(Point3::new(6.0, 0.0, 0.0)),
+    ];
+    let v = builder::vertex(Point3::new(0.5, 0.25, 0.25));
+    let e = builder::extrude(&v, Vector3::unit_x() * 6.0);
+    let f = builder::extrude(&e, Vector3::unit_y() * 0.5);
+    let bridge = builder::extrude(&f, Vector3::unit_z() * 0.5);
+    let policy = monstertruck_solid::GeometryPolicy::standard(STRICT_TOL);
+
+    let mut separated_first = separated[0].clone();
+    for component in &separated[1..] {
+        separated_first = monstertruck_solid::or(&separated_first, component, policy)?;
+    }
+    anyhow::ensure!(
+        separated_first.boundaries().len() == 3,
+        "three disjoint solids must remain three real boundary shells"
+    );
+    separated_first = monstertruck_solid::or(&separated_first, &bridge, policy)?;
+    anyhow::ensure!(
+        separated_first.boundaries().len() == 1 && separated_first.is_geometric_consistent(),
+        "bridging the disjoint components must produce one valid solid"
+    );
+
+    let mut bridge_first = bridge.clone();
+    for component in &separated {
+        bridge_first = monstertruck_solid::or(&bridge_first, component, policy)?;
+    }
+    anyhow::ensure!(
+        bridge_first.boundaries().len() == 1 && bridge_first.is_geometric_consistent(),
+        "the same union with the connector first must also be valid"
+    );
+    assert_solid("disconnected first then bridged", &separated_first, 4.0)?;
+    assert_solid("bridged first then disconnected", &bridge_first, 4.0)?;
+    Ok(())
+}
+
+#[test]
+fn boolean_operands_with_cavities_use_signed_material() -> Result<()> {
+    let outer = unit_cube(Point3::origin());
+    let cavity = primitive::cuboid(BoundingBox::from_iter([
+        Point3::new(0.25, 0.25, 0.25),
+        Point3::new(0.75, 0.75, 0.75),
+    ]));
+    let island = primitive::cuboid(BoundingBox::from_iter([
+        Point3::new(0.375, 0.375, 0.375),
+        Point3::new(0.625, 0.625, 0.625),
+    ]));
+    let policy = monstertruck_solid::GeometryPolicy::standard(STRICT_TOL);
+    let hollow = monstertruck_solid::difference(&outer, &cavity, policy)?;
+    assert_solid("hollow", &hollow, 0.875)?;
+    for (lhs, rhs) in [(&hollow, &island), (&island, &hollow)] {
+        let intersection = monstertruck_solid::and(lhs, rhs, policy)?;
+        anyhow::ensure!(intersection.is_empty(), "the island occupies only the void");
+        let union = monstertruck_solid::or(lhs, rhs, policy)?;
+        assert_eq!(union.boundaries().len(), 3);
+        assert_solid(
+            "material with an isolated island in its void",
+            &union,
+            0.890625,
+        )?;
+        let mesh = union.triangulation(0.01).to_polygon();
+        assert!(solid_angle_contains(&mesh, Point3::new(0.5, 0.5, 0.5)));
+        assert!(!solid_angle_contains(&mesh, Point3::new(0.3, 0.3, 0.3)));
+        assert!(solid_angle_contains(&mesh, Point3::new(0.1, 0.1, 0.1)));
+    }
+    let xor = monstertruck_solid::symmetric_difference(&hollow, &island, policy)?;
+    assert_solid(
+        "symmetric difference with an island in a void",
+        &xor,
+        0.890625,
+    )?;
+    let residual = monstertruck_solid::difference(&hollow, &island, policy)?;
+    assert_solid("subtracting material in a void", &residual, 0.875)?;
+    let residual = monstertruck_solid::difference(&island, &hollow, policy)?;
+    assert_solid(
+        "subtracting a hollow operand from its island",
+        &residual,
+        0.015625,
+    )
+}
+
+#[test]
+fn intersection_and_difference_cover_every_disjoint_component() -> Result<()> {
+    let first = unit_cube(Point3::origin());
+    let second = unit_cube(Point3::new(3.0, 0.0, 0.0));
+    let cutter = primitive::cuboid(BoundingBox::from_iter([
+        Point3::new(0.5, 0.25, 0.25),
+        Point3::new(3.5, 0.75, 0.75),
+    ]));
+    let policy = monstertruck_solid::GeometryPolicy::standard(STRICT_TOL);
+    let disjoint = monstertruck_solid::or(&first, &second, policy)?;
+    assert_eq!(disjoint.boundaries().len(), 2);
+    for (lhs, rhs) in [(&disjoint, &cutter), (&cutter, &disjoint)] {
+        let intersection = monstertruck_solid::and(lhs, rhs, policy)?;
+        assert_eq!(intersection.boundaries().len(), 2);
+        assert_solid("intersection through both components", &intersection, 0.25)?;
+    }
+    let remainder = monstertruck_solid::difference(&disjoint, &cutter, policy)?;
+    assert_eq!(remainder.boundaries().len(), 2);
+    assert_solid("difference cuts both components", &remainder, 1.75)?;
+    let reverse = monstertruck_solid::difference(&cutter, &disjoint, policy)?;
+    assert_solid("difference removes both disjoint ends", &reverse, 0.5)
+}
