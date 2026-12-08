@@ -96,7 +96,7 @@ fn intern_geometric_supports_in_space(
             "LINE" => ("EDGE_CURVE", 3),
             _ => continue,
         };
-        if !references.references_only_in_slot(id, entities, &index, &[parent], slot) {
+        if !references.references_only_in_slot(id, entities, index, &[parent], slot) {
             continue;
         }
 
@@ -130,7 +130,7 @@ fn intern_geometric_supports_in_space(
     // The eligibility closure is from the ORIGINAL graph. The rewritten
     // graph decides whether a descendant still has a live parent.
     let duplicate_roots: HashSet<_> = alias.keys().copied().collect();
-    let candidates = references.descendant_closure(&index, &duplicate_roots);
+    let candidates = references.descendant_closure(index, &duplicate_roots);
     for entity in entities.iter_mut() {
         rewrite_entity_refs(entity, &alias);
     }

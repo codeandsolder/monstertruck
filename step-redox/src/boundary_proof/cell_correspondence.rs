@@ -373,22 +373,22 @@ fn map_chain_geometry(chain: &mut BoundaryChainKey, map: &mut dyn FnMut(CellKey)
     }
 }
 
-fn chain_endpoints(chain: &BoundaryChainKey) -> Result<Option<[PointKey; 2]>, ()> {
-    Ok(match chain {
+fn chain_endpoints(chain: &BoundaryChainKey) -> Option<[PointKey; 2]> {
+    match chain {
         BoundaryChainKey::Open { endpoints_mm, .. } => Some(*endpoints_mm),
         BoundaryChainKey::Circular { endpoints_mm, .. }
         | BoundaryChainKey::CylinderSection { endpoints_mm, .. }
         | BoundaryChainKey::CylinderIntersection { endpoints_mm, .. } => *endpoints_mm,
         BoundaryChainKey::Spline { curve, .. } => Some(curve.ends()),
-    })
+    }
 }
 
-fn endpoints(signature: &AnalyticBoundarySignature) -> Option<BTreeSet<PointKey>> {
+fn endpoints(signature: &AnalyticBoundarySignature) -> BTreeSet<PointKey> {
     let mut points = BTreeSet::new();
     for chain in &signature.chains {
-        points.extend(chain_endpoints(chain).ok()?.into_iter().flatten());
+        points.extend(chain_endpoints(chain).into_iter().flatten());
     }
-    Some(points)
+    points
 }
 
 /// Check corresponding typed fields in structural order, then require exact

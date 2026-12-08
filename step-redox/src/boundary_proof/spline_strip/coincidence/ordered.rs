@@ -207,7 +207,7 @@ struct OrderedWalk {
 }
 
 impl OrderedWalk {
-    fn record(&mut self, fit: f64) { self.maximum = self.maximum.max(fit); }
+    const fn record(&mut self, fit: f64) { self.maximum = self.maximum.max(fit); }
 
     fn step(&mut self) -> Option<()> {
         self.work = self.work.checked_sub(1)?;

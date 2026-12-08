@@ -184,7 +184,9 @@ impl Lift {
             .zip(&rows[1])
             .map(|(&a, &b)| dot(sub(projected(b), projected(a)), self.axis))
             .reduce(f64::min)?;
-        let budget = self.tolerance.min((height - 2. * self.source_error) * 0.5);
+        let budget = self
+            .tolerance
+            .min(2.0_f64.mul_add(-self.source_error, height) * 0.5);
         if !budget.is_finite() || budget <= 0. {
             return None;
         }
@@ -202,7 +204,7 @@ impl Lift {
                 Some(self.axis),
             )?;
         }
-        if fit_sum + 2. * self.source_error >= height {
+        if 2.0_f64.mul_add(self.source_error, fit_sum) >= height {
             return None;
         }
         Some(rows)
