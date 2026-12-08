@@ -373,22 +373,22 @@ fn map_chain_geometry(chain: &mut BoundaryChainKey, map: &mut dyn FnMut(CellKey)
     }
 }
 
-fn chain_endpoints(chain: &BoundaryChainKey) -> Result<Option<[PointKey; 2]>, ()> {
-    Ok(match chain {
+fn chain_endpoints(chain: &BoundaryChainKey) -> Option<[PointKey; 2]> {
+    match chain {
         BoundaryChainKey::Open { endpoints_mm, .. } => Some(*endpoints_mm),
         BoundaryChainKey::Circular { endpoints_mm, .. }
         | BoundaryChainKey::CylinderSection { endpoints_mm, .. }
         | BoundaryChainKey::CylinderIntersection { endpoints_mm, .. } => *endpoints_mm,
-        BoundaryChainKey::Spline { curve, .. } => Some(curve.ends().ok_or(())?),
-    })
+        BoundaryChainKey::Spline { curve, .. } => Some(curve.ends()),
+    }
 }
 
-fn endpoints(signature: &AnalyticBoundarySignature) -> Option<BTreeSet<PointKey>> {
+fn endpoints(signature: &AnalyticBoundarySignature) -> BTreeSet<PointKey> {
     let mut points = BTreeSet::new();
     for chain in &signature.chains {
-        points.extend(chain_endpoints(chain).ok()?.into_iter().flatten());
+        points.extend(chain_endpoints(chain).into_iter().flatten());
     }
-    Some(points)
+    points
 }
 
 /// Check corresponding typed fields in structural order, then require exact
@@ -464,6 +464,7 @@ pub(super) fn face_correspondence(
     tolerance_mm: f64,
     raw_a: &BoundaryProofContext,
     raw_b: &BoundaryProofContext,
+    same_authored_boundary: bool,
 ) -> Option<Vec<super::BoundaryFaceGroup>> {
     if a.supports.len() != b.supports.len() || a.chains.len() != b.chains.len() {
         return None;
@@ -476,10 +477,14 @@ pub(super) fn face_correspondence(
     let first = raw_a.face_groups.as_ref()?;
     let second = raw_b.face_groups.as_ref()?;
     let first_groups = first.values().collect::<Vec<_>>();
-    let mapping = match matching::match_supports(a, b, &metric)? {
-        matching::SupportMatch::Identity => (0..second.len()).collect(),
-        matching::SupportMatch::Mapped(mapping) => mapping,
-        matching::SupportMatch::Different => return None,
+    let mapping = if same_authored_boundary && first.keys().eq(second.keys()) {
+        (0..second.len()).collect()
+    } else {
+        match matching::match_supports(a, b, &metric)? {
+            matching::SupportMatch::Identity => (0..second.len()).collect(),
+            matching::SupportMatch::Mapped(mapping) => mapping,
+            matching::SupportMatch::Different => return None,
+        }
     };
     if mapping.len() != second.len() || first.len() != second.len() {
         return None;

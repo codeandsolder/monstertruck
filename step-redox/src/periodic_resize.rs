@@ -1,9 +1,8 @@
 use crate::math3::normalize as normalize3;
-use crate::numeric::{exact_usize_to_f64, quantize_vec3};
+use crate::numeric::exact_usize_to_f64;
 use crate::step_entities::{entity_ref, entity_ref_list, number as numeric_value};
 use crate::step_graph::{ReferenceGraph, build_index, entity_id, simple_record, visit_entity_refs};
 use anyhow::{Result, anyhow, bail};
-use graph_editor::GraphEditor;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter, Record};
@@ -12,10 +11,8 @@ use crate::instances::StyleRef;
 
 mod graph_editor;
 
-mod chain_weld;
-#[cfg(test)]
-use chain_weld::chain_curve_key;
 mod body;
+mod chain_weld;
 pub use body::{
     PeriodicBodyResizeStats, expand_periodic_body_positive, shrink_periodic_body_positive,
 };
@@ -151,50 +148,59 @@ fn list_params(record: &Record) -> Option<&[Parameter]> {
     }
 }
 
-/// Quantize authored coordinates without saturating distinct out-of-range
-/// positions to the same weld identity.
-fn quantize_coord(point: [f64; 3]) -> Result<[i64; 3]> {
-    quantize_vec3(point, COORD_TOL_MM)
-        .ok_or_else(|| anyhow!("unrepresentable periodic weld coordinate {point:?}"))
+/// Continuous point correspondence within the numerical weld allowance.
+/// The sorted coordinate is only a spatial index, not an identity key.
+pub(crate) struct VertexLookup {
+    vertices: Vec<([f64; 3], u64)>,
 }
 
-/// Shared index for matching translated stretch interfaces to their vertices.
-struct CoordinateVertices {
-    by_position: HashMap<[i64; 3], Vec<u64>>,
-}
-
-impl CoordinateVertices {
-    fn from_faces(
-        graph: &GraphEditor<'_>,
-        faces: &HashSet<u64>,
-        canonical: impl Fn(u64) -> u64,
-    ) -> Result<Self> {
-        let mut by_position = HashMap::<[i64; 3], Vec<u64>>::new();
-        for &face in faces {
-            for vertex in graph.face_vertices(face)? {
-                by_position
-                    .entry(quantize_coord(graph.vertex_coord(vertex)?)?)
-                    .or_default()
-                    .push(canonical(vertex));
-            }
-        }
-        for vertices in by_position.values_mut() {
-            vertices.sort_unstable();
-            vertices.dedup();
-        }
-        Ok(Self { by_position })
+impl VertexLookup {
+    pub(crate) fn new(mut vertices: Vec<([f64; 3], u64)>) -> Self {
+        vertices.sort_unstable_by(|a, b| a.0[0].total_cmp(&b.0[0]).then_with(|| a.1.cmp(&b.1)));
+        Self { vertices }
     }
 
-    fn find(&self, point: [f64; 3]) -> Result<u64> {
-        match self
-            .by_position
-            .get(&quantize_coord(point)?)
-            .map(Vec::as_slice)
-        {
-            Some([vertex]) => Ok(*vertex),
-            Some(vertices) => bail!("ambiguous target vertex at {point:?}: {vertices:?}"),
-            None => bail!("no target vertex at {point:?}"),
+    fn from_faces(
+        graph: &graph_editor::GraphEditor<'_>,
+        faces: &HashSet<u64>,
+        aliases: &HashMap<u64, u64>,
+    ) -> Result<Self> {
+        let mut ids = HashSet::new();
+        for &face in faces {
+            ids.extend(
+                graph
+                    .face_vertices(face)?
+                    .into_iter()
+                    .map(|id| aliases.get(&id).copied().unwrap_or(id)),
+            );
         }
+        let vertices = ids
+            .into_iter()
+            .map(|id| Ok((graph.vertex_coord(id)?, id)))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self::new(vertices))
+    }
+
+    pub(crate) fn find(&self, point: [f64; 3]) -> Result<u64> {
+        if point.iter().any(|value| !value.is_finite()) {
+            bail!("nonfinite target vertex at {point:?}");
+        }
+        let start = self
+            .vertices
+            .partition_point(|entry| entry.0[0] < point[0] - COORD_TOL_MM);
+        let end = self
+            .vertices
+            .partition_point(|entry| entry.0[0] <= point[0] + COORD_TOL_MM);
+        let mut matches = self.vertices[start..end]
+            .iter()
+            .filter(|entry| crate::math3::distance(entry.0, point) <= COORD_TOL_MM);
+        let Some(&(_, id)) = matches.next() else {
+            bail!("no target vertex at {point:?}");
+        };
+        if let Some(&(_, other)) = matches.next() {
+            bail!("ambiguous target vertex at {point:?}: #{id} / #{other}");
+        }
+        Ok(id)
     }
 }
 

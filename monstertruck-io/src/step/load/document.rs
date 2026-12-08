@@ -230,12 +230,15 @@ impl ResolvedStepDocument {
         data_section: usize,
         solid_id: u64,
     ) -> Result<StepModelSpace, LoadError> {
+        let units = self
+            .units
+            .get(data_section)
+            .ok_or_else(|| LoadError::Conversion(format!("missing DATA section {data_section}")))?;
         match self.coordinates {
-            StepCoordinateSpace::Authored => Ok(StepModelSpace::AUTHORED),
-            StepCoordinateSpace::Millimetres => {
-                StepModelSpace::new(self.source_length_scale_mm(data_section, solid_id)?)
-                    .ok_or_else(|| "invalid source length conversion".into())
+            StepCoordinateSpace::Authored => {
+                units.angular_context(solid_id, StepModelSpace::AUTHORED)
             }
+            StepCoordinateSpace::Millimetres => units.model_space(solid_id),
         }
     }
 

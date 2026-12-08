@@ -1,4 +1,4 @@
-use crate::math3::{add, dot, mul, normalize as normalize3, sub};
+use crate::math3::{add, cross, dot, mul, normalize as normalize3, sub};
 use crate::shape_identity::{manifold_solid_face_ids, resolve_edge_curve_use};
 use crate::step_entities::{
     cartesian_point, direction_components as raw_direction_components, entity_ref,
@@ -130,6 +130,15 @@ pub struct SplineExtrusionSupport {
     pub max_residual_mm: f64,
 }
 
+/// Authored linear sweep. The vector specifies the positive V direction
+/// and parameter scale, not a finite height of the trimmed face.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinearExtrusionSupport {
+    pub profile: CurveSupport,
+    pub vector_mm: [f64; 3],
+    pub swept_curve_id: u64,
+}
+
 /// Analytic view of an affine spline extrusion. Keep the authored spline
 /// intact for callers that need its exact chart.
 #[derive(Debug, Clone, Copy)]
@@ -148,29 +157,73 @@ impl SplineExtrusionSupport {
     /// degree, distinct endpoints, a transverse original profile plane, or
     /// derivative samples.
     pub(crate) fn certified_cylinder(&self, tolerance_mm: f64) -> Option<CertifiedSplineCylinder> {
+        self.profile
+            .certified_swept_cylinder(self.extrusion_mm, self.max_residual_mm, tolerance_mm)
+    }
+}
+
+impl BSplineSupport {
+    /// Orthogonal transverse chart of an authored linear sweep. The anchor
+    /// keeps coordinates local without changing knot or weight semantics.
+    pub(crate) fn transverse_profile(&self, axis: [f64; 3], anchor: [f64; 3]) -> Self {
+        let mut projected = self.clone();
+        for point in &mut projected.control_points_mm {
+            let local = sub(*point, anchor);
+            *point = sub(local, mul(axis, dot(local, axis)));
+        }
+        projected
+    }
+
+    /// If the complete transverse profile traverses a line segment once,
+    /// its axial sweep is a plane. Retain the actual projected deviation
+    /// and the authored parameter sense; arbitrary axial pole placement
+    /// cannot change either the carrier or its orientation.
+    pub(crate) fn certified_swept_plane(
+        &self,
+        vector_mm: [f64; 3],
+        tolerance_mm: f64,
+    ) -> Option<PlaneSupport> {
+        let axis = normalize3(vector_mm, 0.)?;
+        let origin = *self.control_points_mm.first()?;
+        let projected = self.transverse_profile(axis, origin);
+        let start = *projected.control_points_mm.first()?;
+        let end = *projected.control_points_mm.last()?;
+        let (line, max_residual_mm) = crate::source_edge_locus::certified_straight_spline_fit(
+            &projected,
+            start,
+            end,
+            tolerance_mm,
+        )?;
+        let normal = normalize3(cross(line.direction, axis), DIRECTION_TOLERANCE)?;
+        Some(PlaneSupport {
+            origin_mm: origin,
+            normal,
+            max_residual_mm,
+        })
+    }
+
+    /// Complete cylindrical incidence and directed coverage of an axial sweep.
+    pub(crate) fn certified_swept_cylinder(
+        &self,
+        sweep_vector: [f64; 3],
+        fit_mm: f64,
+        tolerance_mm: f64,
+    ) -> Option<CertifiedSplineCylinder> {
         use monstertruck_geometry::{
             analytic_curve_incidence::{
                 CircularArcFrame, certify_cylindrical_arc_coverage, propose_circle,
             },
             prelude::{BoundedCurve, Point3, Vector3},
         };
-        let tolerance_mm = tolerance_mm - self.max_residual_mm;
-        if !tolerance_mm.is_finite() || tolerance_mm <= 0.0 || self.max_residual_mm < 0.0 {
+        let tolerance_mm = tolerance_mm - fit_mm;
+        if !tolerance_mm.is_finite() || tolerance_mm <= 0.0 || fit_mm < 0.0 {
             return None;
         }
-        let axis = normalize3(self.extrusion_mm, 0.0)?;
-        let profile = self.profile.rational_curve()?;
+        let axis = normalize3(sweep_vector, 0.0)?;
+        let profile = self.rational_curve()?;
         let start = profile.front();
         let origin = [start.x, start.y, start.z];
-        let project = |point| {
-            let local = sub(point, origin);
-            sub(local, mul(axis, dot(local, axis)))
-        };
-        let mut projected = self.profile.clone();
-        projected
-            .control_points_mm
-            .iter_mut()
-            .for_each(|p| *p = project(*p));
+        let projected = self.transverse_profile(axis, origin);
         let transverse = projected.rational_curve()?;
         let proposal = propose_circle(transverse.non_rationalized(), tolerance_mm)?;
         let center = add(
@@ -194,7 +247,7 @@ impl SplineExtrusionSupport {
                 radius_mm: radius,
             },
             radial_outward: coverage.forward,
-            max_residual_mm: self.max_residual_mm + coverage.max_deviation_mm,
+            max_residual_mm: fit_mm + coverage.max_deviation_mm,
         })
     }
 }
@@ -208,7 +261,92 @@ pub enum SurfaceSupport {
     Torus(TorusSupport),
     Revolution(RevolutionSurfaceSupport),
     SplineExtrusion(SplineExtrusionSupport),
+    LinearExtrusion(LinearExtrusionSupport),
     Other { entity_id: u64 },
+}
+
+impl LinearExtrusionSupport {
+    /// Analytic cylindrical view of a literal native sweep. A tilted
+    /// circular chart projects to an ellipse; its exact radial deficit
+    /// is r*(1-|n·d|), evaluated without near-parallel cancellation.
+    pub(crate) fn certified_cylinder(&self, tolerance_mm: f64) -> Option<CertifiedSplineCylinder> {
+        if !tolerance_mm.is_finite() || tolerance_mm <= 0. {
+            return None;
+        }
+        match &self.profile {
+            CurveSupport::BSpline(profile) => {
+                profile.certified_swept_cylinder(self.vector_mm, 0., tolerance_mm)
+            }
+            CurveSupport::Circle(circle) => {
+                let axis = normalize3(self.vector_mm, 0.)?;
+                let normal = normalize3(circle.normal, 0.)?;
+                let alignment = dot(axis, normal);
+                if alignment.abs() <= DEFAULT_STEP_RECOVERY_TOLERANCES.solid_direction {
+                    return None;
+                }
+                let bound = circle.radius_mm * crate::math3::norm(cross(axis, normal)).powi(2)
+                    / (1. + alignment.abs());
+                if !bound.is_finite() || bound > tolerance_mm || circle.radius_mm <= 0. {
+                    return None;
+                }
+                let x_direction = normalize3(
+                    sub(circle.x_direction, mul(axis, dot(circle.x_direction, axis))),
+                    DIRECTION_TOLERANCE,
+                )?;
+                Some(CertifiedSplineCylinder {
+                    support: CylinderSupport {
+                        axis_origin_mm: circle.center_mm,
+                        axis,
+                        x_direction,
+                        radius_mm: circle.radius_mm,
+                    },
+                    radial_outward: alignment > 0.,
+                    max_residual_mm: bound,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+impl SurfaceSupport {
+    pub(crate) const fn swept_spline_profile(&self) -> Option<&BSplineSupport> {
+        match self {
+            Self::SplineExtrusion(surface) => Some(&surface.profile),
+            Self::LinearExtrusion(surface) => match &surface.profile {
+                CurveSupport::BSpline(profile) => Some(profile),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Shared analytic view, without changing the source carrier.
+    pub(crate) fn certified_swept_cylinder(
+        &self,
+        tolerance_mm: f64,
+    ) -> Option<CertifiedSplineCylinder> {
+        match self {
+            Self::SplineExtrusion(surface) => surface.certified_cylinder(tolerance_mm),
+            Self::LinearExtrusion(surface) => surface.certified_cylinder(tolerance_mm),
+            _ => None,
+        }
+    }
+
+    /// Canonical diagnostic spelling, shared by every typed carrier consumer.
+    pub(crate) const fn kind(&self) -> &'static str {
+        match self {
+            Self::Plane(_) => "plane",
+            Self::Cylinder(_) => "cylinder",
+            Self::Cone(_) => "cone",
+            Self::Sphere(_) => "sphere",
+            Self::Torus(_) => "torus",
+            Self::Revolution(_) => "surface_of_revolution",
+            Self::LinearExtrusion(_) => "surface_of_linear_extrusion",
+            Self::SplineExtrusion(_) => "spline_extrusion",
+            Self::Other { .. } => "other",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -512,21 +650,23 @@ pub fn surface_support(
                     let (reference_origin_mm, axis, x_direction) =
                         axis2_placement_3d(placement, entities, index)?;
                     let reference_radius_mm = space.length(number(params.get(2)?)?)?;
-                    let semi_angle_rad = number(params.get(3)?)?;
+                    let semi_angle_rad = space.angle_rad(number(params.get(3)?)?)?;
                     if !reference_radius_mm.is_finite()
                         || reference_radius_mm < 0.0
                         || !semi_angle_rad.is_finite()
-                        || semi_angle_rad <= 0.0
-                        || semi_angle_rad >= std::f64::consts::FRAC_PI_2
+                        || semi_angle_rad == 0.0
+                        || semi_angle_rad.abs() >= std::f64::consts::FRAC_PI_2
                     {
                         return None;
                     }
                     Some(ConeSupport {
                         reference_origin_mm: space.position(reference_origin_mm)?,
-                        axis,
+                        // Canonical positive slope; the physical increasing-radius
+                        // axis reverses for a negative authored semi-angle.
+                        axis: axis.map(|component| component * semi_angle_rad.signum()),
                         x_direction,
                         reference_radius_mm,
-                        semi_angle_rad,
+                        semi_angle_rad: semi_angle_rad.abs(),
                     })
                 })();
                 if let Some(support) = support {
@@ -579,6 +719,58 @@ pub fn surface_support(
                 })();
                 if let Some(support) = support {
                     return SurfaceSupport::Torus(support);
+                }
+            }
+            "SURFACE_OF_LINEAR_EXTRUSION" => {
+                let support = (|| {
+                    let swept_curve_id = entity_ref_value(params.get(1)?)?;
+                    let vector_id = entity_ref_value(params.get(2)?)?;
+                    let vector = named_entity_parameters(vector_id, "VECTOR", entities, index)?;
+                    let direction =
+                        direction_components(entity_ref_value(vector.get(1)?)?, entities, index)?;
+                    let magnitude = space.length(number(vector.get(2)?)?)?;
+                    if !magnitude.is_finite() || magnitude <= 0.0 {
+                        return None;
+                    }
+                    let profile = curve_support(swept_curve_id, entities, index, space);
+                    match &profile {
+                        CurveSupport::Other { .. } => return None,
+                        CurveSupport::Line(line) => {
+                            let normal =
+                                normalize3(cross(line.direction, direction), DIRECTION_TOLERANCE)?;
+                            return Some(SurfaceSupport::Plane(PlaneSupport {
+                                origin_mm: line.origin_mm,
+                                normal,
+                                max_residual_mm: 0.0,
+                            }));
+                        }
+                        CurveSupport::BSpline(spline) => {
+                            spline.rational_curve()?;
+                            // Prefer the exact planar view only for a
+                            // numerical identity; near-planar swept shapes
+                            // remain available to bounded curved recognizers.
+                            if let Some(plane) = spline.certified_swept_plane(
+                                direction,
+                                tolerance_mm
+                                    .min(DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm),
+                            ) {
+                                return Some(SurfaceSupport::Plane(plane));
+                            }
+                        }
+                        CurveSupport::Circle(circle) => {
+                            if !circle.radius_mm.is_finite() || circle.radius_mm <= 0.0 {
+                                return None;
+                            }
+                        }
+                    }
+                    Some(SurfaceSupport::LinearExtrusion(LinearExtrusionSupport {
+                        profile,
+                        vector_mm: mul(direction, magnitude),
+                        swept_curve_id,
+                    }))
+                })();
+                if let Some(support) = support {
+                    return support;
                 }
             }
             "SURFACE_OF_REVOLUTION" => {
@@ -1228,6 +1420,25 @@ mod tests {
     use crate::step_graph::entity_id;
 
     #[test]
+    fn manufacturer_cones_use_declared_plane_angle_context() -> anyhow::Result<()> {
+        let input = include_bytes!("../validation/fixtures/native_split_ring_hollow_cylinder.step");
+        let exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
+        let entities = &exchange.data[0].entities;
+        let index = crate::step_graph::build_index(entities);
+        let units = monstertruck_io::step::load::units::SourceLengthUnits::new(entities, &index);
+        let space = units.model_space(7849)?;
+        for id in [3178, 3243] {
+            let SurfaceSupport::Cone(cone) = surface_support(id, entities, &index, 0.01, space)
+            else {
+                anyhow::bail!("source cone #{id} not recognized");
+            };
+            assert!((cone.semi_angle_rad - std::f64::consts::FRAC_PI_4).abs() < 1e-12);
+            assert!((cone.reference_radius_mm - 0.5).abs() < 1e-12);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn rational_curve_normalizes_large_homogeneous_weights() -> anyhow::Result<()> {
         use monstertruck_geometry::prelude::ParametricCurve;
         let scale = 1.0e100;
@@ -1262,6 +1473,47 @@ ENDSEC;
 END-ISO-10303-21;
 "
         )
+    }
+
+    #[test]
+    fn authored_linear_extrusion_preserves_physical_chart() -> anyhow::Result<()> {
+        let source = wrapped(
+            "#1=CARTESIAN_POINT('',(0.,0.,0.));
+             #2=CARTESIAN_POINT('',(1.,1.,0.));
+             #3=CARTESIAN_POINT('',(2.,0.,0.));
+             #4=BEZIER_CURVE('',2,(#1,#2,#3),.UNSPECIFIED.,.F.,.F.);
+             #5=DIRECTION('',(0.,0.,2.));
+             #6=VECTOR('',#5,3.);
+             #7=SURFACE_OF_LINEAR_EXTRUSION('',#4,#6);
+             #8=VECTOR('',#5,-1.);
+             #9=SURFACE_OF_LINEAR_EXTRUSION('',#4,#8);
+             #10=DIRECTION('',(1.,0.,0.));
+             #11=VECTOR('',#10,1.);
+             #12=LINE('',#1,#11);
+             #13=SURFACE_OF_LINEAR_EXTRUSION('',#12,#6);",
+        );
+        let exchange = step_p21::parser::parse(&source)?;
+        let entities = &exchange.data[0].entities;
+        let index = crate::step_graph::build_index(entities);
+        let space = StepModelSpace::new(10.).ok_or_else(|| anyhow::anyhow!("valid scale"))?;
+        let read = |id| surface_support(id, entities, &index, 0.01, space);
+        let SurfaceSupport::LinearExtrusion(surface) = read(7) else {
+            anyhow::bail!("authored sweep was not decoded");
+        };
+        assert_eq!(surface.vector_mm, [0., 0., 30.]);
+        let CurveSupport::BSpline(profile) = surface.profile else {
+            anyhow::bail!("authored profile was lost");
+        };
+        assert_eq!(
+            profile.control_points_mm,
+            vec![[0., 0., 0.], [10., 10., 0.], [20., 0., 0.]]
+        );
+        assert!(matches!(read(9), SurfaceSupport::Other { .. }));
+        let SurfaceSupport::Plane(plane) = read(13) else {
+            anyhow::bail!("linear profile should generate a plane");
+        };
+        assert_eq!(plane.normal, [0., -1., 0.]);
+        Ok(())
     }
 
     #[test]

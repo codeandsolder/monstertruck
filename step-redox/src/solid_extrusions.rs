@@ -2062,6 +2062,25 @@ fn reverse_bspline_support(spline: &BSplineSupport) -> BSplineSupport {
     }
 }
 
+fn cylindrical_side_residual(
+    circle: &brep::CircleSupport,
+    cylinder: &brep::CylinderSupport,
+    extrusion: [f64; 3],
+    tolerance_mm: f64,
+) -> Option<f64> {
+    let z_axis = normalize(extrusion)?;
+    if !parallel(circle.normal, z_axis)
+        || !parallel(cylinder.axis, z_axis)
+        || (circle.radius_mm - cylinder.radius_mm).abs() > tolerance_mm
+    {
+        return None;
+    }
+    let residual =
+        point_to_unit_line_distance(circle.center_mm, cylinder.axis_origin_mm, cylinder.axis)
+            .max((circle.radius_mm - cylinder.radius_mm).abs());
+    (residual <= tolerance_mm).then_some(residual)
+}
+
 fn side_support_residual(
     side: &FaceInfo,
     profile_edge: &OrientedEdgeUse,
@@ -2083,19 +2102,7 @@ fn side_support_residual(
             .then_some(plane.max_residual_mm)
         }
         (CurveSupport::Circle(circle), SurfaceSupport::Cylinder(cylinder)) => {
-            if !parallel(circle.normal, z_axis)
-                || !parallel(cylinder.axis, z_axis)
-                || (circle.radius_mm - cylinder.radius_mm).abs() > side.tolerance_mm
-            {
-                return None;
-            }
-            let residual = point_to_unit_line_distance(
-                circle.center_mm,
-                cylinder.axis_origin_mm,
-                cylinder.axis,
-            )
-            .max((circle.radius_mm - cylinder.radius_mm).abs());
-            (residual <= side.tolerance_mm).then_some(residual)
+            cylindrical_side_residual(circle, cylinder, extrusion, side.tolerance_mm)
         }
         (_, SurfaceSupport::SplineExtrusion(surface)) => {
             // The side topology already proves one boundary edge from each
