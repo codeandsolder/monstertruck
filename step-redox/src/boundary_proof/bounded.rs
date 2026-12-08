@@ -813,21 +813,6 @@ pub(super) fn classify(
             {
                 return Some(BoundedEdge::Spline(key));
             }
-            if bspline_line_support(spline, tolerance_mm).is_some()
-                && let Some(incidence) = chord_incidence_fit(edge, loci, tolerance_mm)
-                && let Some(bound) = bound_nurbs_segment_locus(
-                    &rational,
-                    point(decode(edge.start)?),
-                    point(decode(edge.end)?),
-                    tolerance_mm - incidence,
-                )
-                && bound + incidence <= tolerance_mm
-                && cells
-                    .record_line_fit([edge.start, edge.end], bound)
-                    .is_some()
-            {
-                return Some(BoundedEdge::Line);
-            }
             if let Some(arc) = CylinderSectionChart::new(loci)
                 .and_then(|chart| chart.certify(edge, &rational, tolerance_mm))
             {
@@ -848,17 +833,38 @@ pub(super) fn classify(
                         x_direction: normalize(sub(decode(edge.start)?, center), 0.)?,
                     })
                 });
-            proposed
-                .and_then(|circle| circle_arc(edge, circle, Some(&rational), loci, cells))
-                .or_else(|| {
-                    circle_arc(
-                        edge,
-                        crate::circular_edges::propose_spline_circle(&rational, tolerance_mm)?,
-                        Some(&rational),
-                        loci,
-                        cells,
-                    )
-                })
+            // The incident carriers determine a canonical curved locus.
+            // Prefer a complete certificate on that locus before admitting a
+            // straight approximation: a small piece of a curved intersection
+            // may also be within tolerance of a chord, but choosing the chord
+            // would make normalization depend on the source edge partition.
+            if let Some(arc) =
+                proposed.and_then(|circle| circle_arc(edge, circle, Some(&rational), loci, cells))
+            {
+                return Some(arc);
+            }
+            if bspline_line_support(spline, tolerance_mm).is_some()
+                && let Some(incidence) = chord_incidence_fit(edge, loci, tolerance_mm)
+                && let Some(bound) = bound_nurbs_segment_locus(
+                    &rational,
+                    point(decode(edge.start)?),
+                    point(decode(edge.end)?),
+                    tolerance_mm - incidence,
+                )
+                && bound + incidence <= tolerance_mm
+                && cells
+                    .record_line_fit([edge.start, edge.end], bound)
+                    .is_some()
+            {
+                return Some(BoundedEdge::Line);
+            }
+            circle_arc(
+                edge,
+                crate::circular_edges::propose_spline_circle(&rational, tolerance_mm)?,
+                Some(&rational),
+                loci,
+                cells,
+            )
         }
         CurveSupport::Other { .. } => None,
     }
