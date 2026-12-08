@@ -464,6 +464,7 @@ pub(super) fn face_correspondence(
     tolerance_mm: f64,
     raw_a: &BoundaryProofContext,
     raw_b: &BoundaryProofContext,
+    same_authored_boundary: bool,
 ) -> Option<Vec<super::BoundaryFaceGroup>> {
     if a.supports.len() != b.supports.len() || a.chains.len() != b.chains.len() {
         return None;
@@ -476,10 +477,14 @@ pub(super) fn face_correspondence(
     let first = raw_a.face_groups.as_ref()?;
     let second = raw_b.face_groups.as_ref()?;
     let first_groups = first.values().collect::<Vec<_>>();
-    let mapping = match matching::match_supports(a, b, &metric)? {
-        matching::SupportMatch::Identity => (0..second.len()).collect(),
-        matching::SupportMatch::Mapped(mapping) => mapping,
-        matching::SupportMatch::Different => return None,
+    let mapping = if same_authored_boundary && first.keys().eq(second.keys()) {
+        (0..second.len()).collect()
+    } else {
+        match matching::match_supports(a, b, &metric)? {
+            matching::SupportMatch::Identity => (0..second.len()).collect(),
+            matching::SupportMatch::Mapped(mapping) => mapping,
+            matching::SupportMatch::Different => return None,
+        }
     };
     if mapping.len() != second.len() || first.len() != second.len() {
         return None;

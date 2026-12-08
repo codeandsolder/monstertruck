@@ -222,6 +222,21 @@ impl AnalyticBoundaryDiagnostic {
     pub(crate) fn model_space(&self) -> Option<StepModelSpace> {
         self.witnesses.as_ref().map(|witnesses| witnesses.space())
     }
+
+    /// Both diagnostics already certified their complete boundaries. Equal
+    /// authored closures in the same model space represent the same geometry,
+    /// even if its common analytic approximation consumes most of the budget.
+    fn same_authored_boundary(&self, other: &Self) -> bool {
+        self.signature.is_some()
+            && self.signature == other.signature
+            && self.model_space().is_some()
+            && self.model_space() == other.model_space()
+            && self
+                .exact_source
+                .as_ref()
+                .zip(other.exact_source.as_ref())
+                .is_some_and(|(left, right)| left.equivalent(right))
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -363,7 +378,14 @@ pub fn compare_analytic_boundaries(
         .zip(second.signature.as_ref())
         .zip(first.witnesses.as_ref().zip(second.witnesses.as_ref()))
         .and_then(|((a, b), (raw_a, raw_b))| {
-            cell_correspondence::face_correspondence(a, b, tolerance_mm, raw_a, raw_b)
+            cell_correspondence::face_correspondence(
+                a,
+                b,
+                tolerance_mm,
+                raw_a,
+                raw_b,
+                first.same_authored_boundary(&second),
+            )
         });
     AnalyticBoundaryComparison {
         equivalent: face_groups.is_some(),
@@ -419,13 +441,7 @@ pub(crate) fn compare_diagnostics(
             // Equal canonical carriers can hide independent approximations
             // on opposite sides of the same ideal intersection. Only exact
             // original graph identity cancels both approximation budgets.
-            (a == b
-                && raw_a.space() == raw_b.space()
-                && first
-                    .exact_source
-                    .as_ref()
-                    .zip(second.exact_source.as_ref())
-                    .is_some_and(|(left, right)| left.equivalent(right)))
+            first.same_authored_boundary(second)
                 || cell_correspondence::compare(a, b, first.recovery_tolerance_mm, raw_a, raw_b)
                     .unwrap_or(false)
         }
@@ -1863,6 +1879,14 @@ mod tests {
         );
         assert_eq!(comparison.first.signature, comparison.second.signature);
         assert!(comparison.equivalent);
+        assert!(!comparison.face_groups.is_empty());
+        for group in &comparison.face_groups {
+            let mut mapped: Vec<_> = group.first_faces.iter().map(|id| aliases[id]).collect();
+            let mut actual = group.second_faces.clone();
+            mapped.sort_unstable();
+            actual.sort_unstable();
+            assert_eq!(mapped, actual);
+        }
         // Independent source fits can each be near the full budget. The
         // exact witness must not substitute for approximate correspondence.
         let mut altered = comparison.second.clone();

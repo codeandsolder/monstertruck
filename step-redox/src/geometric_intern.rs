@@ -439,7 +439,9 @@ mod tests {
         // EDGE_CURVE is an otherwise supported parent type, but its edge_start
         // is not a geometry slot. The additional reference forbids aliasing.
         entities.push(edge(19, 8, 12, 7));
-        let stats = intern_geometric_supports(&mut entities);
+        let index = build_index(&entities);
+        let stats =
+            intern_geometric_supports_in_space(&mut entities, &index, StepModelSpace::AUTHORED);
         assert_eq!(stats.lines_merged, 0);
         assert!(build_index(&entities).contains_key(&8));
     }
@@ -448,7 +450,9 @@ mod tests {
     fn shared_descendants_survive_support_aliasing() {
         let mut entities = two_collinear_lines(0.5, 0.01);
         entities.push(vector(19, 4, 2.0));
-        let stats = intern_geometric_supports(&mut entities);
+        let index = build_index(&entities);
+        let stats =
+            intern_geometric_supports_in_space(&mut entities, &index, StepModelSpace::AUTHORED);
         let index = build_index(&entities);
         assert_eq!(stats.lines_merged, 1);
         assert!(!index.contains_key(&8));

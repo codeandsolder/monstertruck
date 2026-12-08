@@ -793,8 +793,13 @@ pub(super) fn classify(
             if dot(sub(decode(edge.end)?, decode(edge.start)?), direction) == 0. {
                 return None;
             }
-            let fit =
-                literal_line_fit(edge, *line)? + chord_incidence_fit(edge, loci, tolerance_mm)?;
+            let fit = literal_line_fit(edge, *line)?;
+            if fit + chord_incidence_fit(edge, loci, tolerance_mm)? > tolerance_mm {
+                return None;
+            }
+            // Incidence qualifies the edge on its carriers. The line witness
+            // measures only its displacement from the chord; adding incidence
+            // here would charge a separate carrier fit against curve matching.
             cells.record_line_fit([edge.start, edge.end], fit)?;
             Some(BoundedEdge::Line)
         }
@@ -816,8 +821,9 @@ pub(super) fn classify(
                     point(decode(edge.end)?),
                     tolerance_mm - incidence,
                 )
+                && bound + incidence <= tolerance_mm
                 && cells
-                    .record_line_fit([edge.start, edge.end], bound + incidence)
+                    .record_line_fit([edge.start, edge.end], bound)
                     .is_some()
             {
                 return Some(BoundedEdge::Line);
