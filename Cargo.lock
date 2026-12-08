@@ -3361,6 +3361,7 @@ dependencies = [
  "anyhow",
  "clap",
  "csv",
+ "flate2",
  "hex",
  "monstertruck-core",
  "monstertruck-fillet",

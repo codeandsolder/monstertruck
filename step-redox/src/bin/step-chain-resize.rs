@@ -77,6 +77,9 @@ fn main() -> Result<()> {
             .with_context(|| format!("write {}", path.display()))?;
     }
 
-    eprintln!("{}", serde_json::to_string(&edited.resize)?);
+    eprintln!(
+        "{}",
+        serde_json::json!({"resize": edited.resize, "boundary_proofs": edited.boundary_proofs})
+    );
     Ok(())
 }

@@ -1,9 +1,7 @@
-use crate::brep::{
-    self, BSplineSupport, CurveSupport, SplineExtrusionSupport, SurfaceSupport,
-    strict_closed_shell_faces,
-};
+use crate::brep::{self, BSplineSupport, CurveSupport, SurfaceSupport, strict_closed_shell_faces};
 use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
 use crate::step_graph::{build_index, entity_ref_value, simple_record};
+use crate::step_identity::ExactSourceClosure;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
 use monstertruck_io::step::load::StepModelSpace;
 use num_traits::ToPrimitive;
@@ -32,6 +30,7 @@ pub use spline_strip::coincidence::{
     SplineCapPrecisionWitness, audit_source_spline_cap_precision,
 };
 mod strip_sense;
+pub(crate) use spline_strip::certified_native_sweep_face;
 pub use spline_strip::{SplineCurveKey, SplineStripKey};
 pub use strip_sense::StripFaceSenseRepair;
 pub(crate) use strip_sense::{ReconciledStripBoundary, reconcile_strip_face_senses};
@@ -193,7 +192,7 @@ impl AnalyticBoundarySignature {
                 BoundaryChainKey::Circular { endpoints_mm, .. }
                 | BoundaryChainKey::CylinderSection { endpoints_mm, .. }
                 | BoundaryChainKey::CylinderIntersection { endpoints_mm, .. } => *endpoints_mm,
-                BoundaryChainKey::Spline { curve, .. } => curve.ends(),
+                BoundaryChainKey::Spline { curve, .. } => Some(curve.ends()),
             })
             .flatten()
             .collect::<std::collections::BTreeSet<_>>()
@@ -215,11 +214,28 @@ pub struct AnalyticBoundaryDiagnostic {
     // immutable and reused for all candidate comparisons, never serialized.
     #[serde(skip)]
     witnesses: Option<std::sync::Arc<BoundaryProofContext>>,
+    #[serde(skip)]
+    exact_source: Option<std::sync::Arc<ExactSourceClosure>>,
 }
 
 impl AnalyticBoundaryDiagnostic {
     pub(crate) fn model_space(&self) -> Option<StepModelSpace> {
         self.witnesses.as_ref().map(|witnesses| witnesses.space())
+    }
+
+    /// Both diagnostics already certified their complete boundaries. Equal
+    /// authored closures in the same model space represent the same geometry,
+    /// even if its common analytic approximation consumes most of the budget.
+    fn same_authored_boundary(&self, other: &Self) -> bool {
+        self.signature.is_some()
+            && self.signature == other.signature
+            && self.model_space().is_some()
+            && self.model_space() == other.model_space()
+            && self
+                .exact_source
+                .as_ref()
+                .zip(other.exact_source.as_ref())
+                .is_some_and(|(left, right)| left.equivalent(right))
     }
 }
 
@@ -362,7 +378,14 @@ pub fn compare_analytic_boundaries(
         .zip(second.signature.as_ref())
         .zip(first.witnesses.as_ref().zip(second.witnesses.as_ref()))
         .and_then(|((a, b), (raw_a, raw_b))| {
-            cell_correspondence::face_correspondence(a, b, tolerance_mm, raw_a, raw_b)
+            cell_correspondence::face_correspondence(
+                a,
+                b,
+                tolerance_mm,
+                raw_a,
+                raw_b,
+                first.same_authored_boundary(&second),
+            )
         });
     AnalyticBoundaryComparison {
         equivalent: face_groups.is_some(),
@@ -381,9 +404,7 @@ pub(crate) fn physical_boundary_diagnostic(
     tolerance_mm: f64,
     collect_faces: bool,
 ) -> AnalyticBoundaryDiagnostic {
-    match units.scale_mm(solid_id).and_then(|scale| {
-        StepModelSpace::new(scale).ok_or_else(|| "invalid source length conversion".into())
-    }) {
+    match units.model_space(solid_id) {
         Ok(space) => analytic_boundary_diagnostic_at_accuracy(
             solid_id,
             entities,
@@ -399,6 +420,7 @@ pub(crate) fn physical_boundary_diagnostic(
             reason: Some(error.to_string()),
             signature: None,
             witnesses: None,
+            exact_source: None,
         },
     }
 }
@@ -416,8 +438,12 @@ pub(crate) fn compare_diagnostics(
         &second.witnesses,
     ) {
         (Some(a), Some(b), Some(raw_a), Some(raw_b)) => {
-            cell_correspondence::compare(a, b, first.recovery_tolerance_mm, raw_a, raw_b)
-                .unwrap_or(false)
+            // Equal canonical carriers can hide independent approximations
+            // on opposite sides of the same ideal intersection. Only exact
+            // original graph identity cancels both approximation budgets.
+            first.same_authored_boundary(second)
+                || cell_correspondence::compare(a, b, first.recovery_tolerance_mm, raw_a, raw_b)
+                    .unwrap_or(false)
         }
         _ => false,
     }
@@ -464,6 +490,8 @@ pub(crate) fn analytic_boundary_diagnostic_at_accuracy(
             reason: None,
             signature: Some(signature),
             witnesses: Some(std::sync::Arc::new(witnesses)),
+            exact_source: ExactSourceClosure::new(solid_id, entities, index)
+                .map(std::sync::Arc::new),
         },
         Err(reason) => AnalyticBoundaryDiagnostic {
             solid_id,
@@ -472,6 +500,7 @@ pub(crate) fn analytic_boundary_diagnostic_at_accuracy(
             reason: Some(reason),
             signature: None,
             witnesses: None,
+            exact_source: None,
         },
     }
 }
@@ -1255,64 +1284,6 @@ fn bspline_is_circular_section_of_supports(
     })
 }
 
-/// A point on the single physical cone nappe. Checking a quadratic cone
-/// equation alone would incorrectly identify both nappes as one carrier.
-fn point_lies_on_cone_nappe(point: [f64; 3], locus: &SupportLocusKey, tolerance_mm: f64) -> bool {
-    let SupportLocusKey::Cone {
-        apex_mm,
-        axis,
-        slope,
-        positive_nappe,
-    } = locus
-    else {
-        return false;
-    };
-    let Some((apex, axis, slope)) = dequantize_cone(*apex_mm, *axis, *slope) else {
-        return false;
-    };
-    let delta = sub(point, apex);
-    let axial = dot(delta, axis);
-    let signed_axial = if *positive_nappe { axial } else { -axial };
-    if !signed_axial.is_finite() || signed_axial <= 0.0 {
-        return false;
-    }
-    let radial = sub(delta, mul(axis, axial));
-    signed_axial.mul_add(-slope, norm(radial)).abs() <= tolerance_mm
-}
-
-/// A linear STEP edge is *bounded* by its two topological vertices. For cones,
-/// proving that the infinite line passes through an apex is insufficient:
-/// verify that both endpoints and their midpoint lie on the same nappe, and
-/// that the declared geometric line actually contains those endpoints.
-fn line_segment_lies_on_cone(
-    line: brep::LineSupport,
-    endpoints_mm: [PointKey; 2],
-    locus: &SupportLocusKey,
-    tolerance_mm: f64,
-) -> bool {
-    const ANGULAR_TOLERANCE: f64 = 4.0 * DIRECTION_Q;
-    let Some(start) = dequantize_vector(endpoints_mm[0], POINT_Q_MM) else {
-        return false;
-    };
-    let Some(end) = dequantize_vector(endpoints_mm[1], POINT_Q_MM) else {
-        return false;
-    };
-    let Some(geometric_direction) = normalize(line.direction, 0.0) else {
-        return false;
-    };
-    let Some(chord_direction) = normalize(sub(end, start), POINT_Q_MM) else {
-        return false;
-    };
-    if norm(cross(chord_direction, geometric_direction)) > ANGULAR_TOLERANCE
-        || norm(cross(sub(start, line.origin_mm), geometric_direction)) > tolerance_mm
-    {
-        return false;
-    }
-    point_lies_on_cone_nappe(start, locus, tolerance_mm)
-        && point_lies_on_cone_nappe(end, locus, tolerance_mm)
-        && point_lies_on_cone_nappe(mul(add(start, end), 0.5), locus, tolerance_mm)
-}
-
 fn support_pair_can_intersect(loci: &[SupportLocusKey; 2], tolerance_mm: f64) -> bool {
     const ANGULAR_TOLERANCE: f64 = 4.0 * DIRECTION_Q;
     match (&loci[0], &loci[1]) {
@@ -1386,54 +1357,6 @@ fn support_pair_can_intersect(loci: &[SupportLocusKey; 2], tolerance_mm: f64) ->
             | SupportLocusKey::Torus { .. }
             | SupportLocusKey::SplineStrip { .. },
         ) => loci[0] != loci[1],
-    }
-}
-
-fn line_lies_on_support(
-    line: brep::LineSupport,
-    support: &SupportLocusKey,
-    tolerance_mm: f64,
-) -> bool {
-    const ANGULAR_TOLERANCE: f64 = 4.0 * DIRECTION_Q;
-    let Some(direction) = normalize(line.direction, 0.0) else {
-        return false;
-    };
-    match support {
-        SupportLocusKey::Plane { normal, offset_mm } => {
-            let Some(normal) = dequantize_vector(*normal, DIRECTION_Q) else {
-                return false;
-            };
-            let Some(offset) = dequantize_scalar(*offset_mm) else {
-                return false;
-            };
-            (dot(normal, line.origin_mm) - offset).abs() <= tolerance_mm
-                && dot(normal, direction).abs() <= ANGULAR_TOLERANCE
-        }
-        SupportLocusKey::Cylinder {
-            axis,
-            closest_mm,
-            radius_mm,
-        } => {
-            let Some(axis) = dequantize_vector(*axis, DIRECTION_Q) else {
-                return false;
-            };
-            let Some(closest) = dequantize_vector(*closest_mm, POINT_Q_MM) else {
-                return false;
-            };
-            let Some(radius) = dequantize_scalar(*radius_mm) else {
-                return false;
-            };
-            let delta = sub(line.origin_mm, closest);
-            let radial = sub(delta, mul(axis, dot(delta, axis)));
-            norm(cross(direction, axis)) <= ANGULAR_TOLERANCE
-                && (norm(radial) - radius).abs() <= tolerance_mm
-        }
-        SupportLocusKey::SplineStrip { strip } => {
-            spline_strip::line_on_strip(line, strip, tolerance_mm)
-        }
-        SupportLocusKey::Cone { .. }
-        | SupportLocusKey::Sphere { .. }
-        | SupportLocusKey::Torus { .. } => false,
     }
 }
 
@@ -1600,49 +1523,54 @@ pub(crate) fn requires_nonplanar_polynomial_carrier(
     })
 }
 
-fn spline_profile_is_polynomial(surface: &SplineExtrusionSupport) -> bool {
-    surface.profile.weights.as_ref().is_none_or(|weights| {
+fn spline_profile_is_polynomial(profile: &BSplineSupport) -> bool {
+    profile.weights.as_ref().is_none_or(|weights| {
         weights
             .windows(2)
             .all(|pair| pair[0].to_bits() == pair[1].to_bits())
     })
 }
 
-fn oriented_spline_support_key(
+fn oriented_sweep_key(
     face_id: u64,
     surface_id: u64,
     forward: bool,
-    surface: &SplineExtrusionSupport,
+    surface: &SurfaceSupport,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
     cells: &mut BoundaryProofContext,
 ) -> Option<OrientedSupportKey> {
-    let tolerance_mm = cells.tolerance_mm();
-    // A nonconstant polynomial cannot parameterize a circular arc.
-    // Preserve its authored strip when it explains the complete trim;
-    // only then consider a bounded analytic approximation.
-    let polynomial = spline_profile_is_polynomial(surface);
-    let strip = |cells: &mut BoundaryProofContext| {
-        spline_strip::oriented_key(face_id, surface_id, forward, entities, index, cells)
+    let cylinder = |cells: &mut BoundaryProofContext| {
+        cylinder_certificate_key(
+            surface.certified_swept_cylinder(cells.tolerance_mm())?,
+            forward,
+            cells,
+        )
+    };
+    let Some(profile) = surface.swept_spline_profile() else {
+        return cylinder(cells);
     };
     // A proved opposite trim is a material-orientation contradiction,
-    // not a failure to fit the locus. No alternate carrier may hide
-    // it. Keep the explicit flag-reconciliation path reachable.
+    // not failure to fit the locus. No alternate carrier may hide it.
     if spline_strip::reversed_face_sense_is_proven(
         face_id,
         surface_id,
         forward,
         entities,
         index,
-        tolerance_mm,
+        cells.tolerance_mm(),
         cells.space(),
     ) {
         return None;
     }
-    if polynomial {
-        strip(cells).or_else(|| spline_extrusion_cylinder_key(surface, forward, cells))
+    let strip = |cells: &mut BoundaryProofContext| {
+        spline_strip::oriented_key(face_id, surface_id, forward, entities, index, cells)
+    };
+    // Prefer a complete polynomial strip over an approximate circle.
+    if spline_profile_is_polynomial(profile) {
+        strip(cells).or_else(|| cylinder(cells))
     } else {
-        spline_extrusion_cylinder_key(surface, forward, cells).or_else(|| strip(cells))
+        cylinder(cells).or_else(|| strip(cells))
     }
 }
 
@@ -1743,9 +1671,11 @@ fn oriented_support_key(
             };
             cells.support_with_fit(key, torus.max_residual_mm)
         }
-        SurfaceSupport::SplineExtrusion(surface) => oriented_spline_support_key(
-            face_id, surface_id, forward, &surface, entities, index, cells,
-        ),
+        surface @ (SurfaceSupport::SplineExtrusion(_) | SurfaceSupport::LinearExtrusion(_)) => {
+            oriented_sweep_key(
+                face_id, surface_id, forward, &surface, entities, index, cells,
+            )
+        }
         SurfaceSupport::Other { .. } => {
             spline_strip::oriented_key(face_id, surface_id, forward, entities, index, cells)
         }
@@ -1753,12 +1683,11 @@ fn oriented_support_key(
     }
 }
 
-fn spline_extrusion_cylinder_key(
-    surface: &SplineExtrusionSupport,
+fn cylinder_certificate_key(
+    certificate: brep::CertifiedSplineCylinder,
     forward: bool,
     cells: &mut BoundaryProofContext,
 ) -> Option<OrientedSupportKey> {
-    let certificate = surface.certified_cylinder(cells.tolerance_mm())?;
     let cylinder = certificate.support;
     let (axis, axis_key) = cells.direction(cylinder.axis)?;
     let center = cylinder.axis_origin_mm;
@@ -1916,6 +1845,57 @@ mod tests {
     }
 
     #[test]
+    fn split_ring_exact_boundary_survives_renumbering() -> anyhow::Result<()> {
+        use crate::step_graph::{entity_id, rewrite_entity_refs};
+
+        let input = include_bytes!("../validation/fixtures/native_split_ring_hollow_cylinder.step");
+        let original = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
+        let [section] = original.data.as_slice() else {
+            anyhow::bail!("expected one DATA section");
+        };
+        let solid = 7849;
+        let aliases: HashMap<_, _> = section
+            .entities
+            .iter()
+            .map(|entity| (entity_id(entity), entity_id(entity) + 100_000))
+            .collect();
+        let mut renamed = section.entities.clone();
+        for entity in &mut renamed {
+            rewrite_entity_refs(entity, &aliases);
+            match entity {
+                EntityInstance::Simple { id, .. } | EntityInstance::Complex { id, .. } => {
+                    *id = aliases[id];
+                }
+            }
+        }
+        renamed.reverse();
+        let comparison =
+            compare_analytic_boundaries(solid, &section.entities, aliases[&solid], &renamed);
+        assert!(comparison.first.supported, "{:?}", comparison.first.reason);
+        assert!(
+            comparison.second.supported,
+            "{:?}",
+            comparison.second.reason
+        );
+        assert_eq!(comparison.first.signature, comparison.second.signature);
+        assert!(comparison.equivalent);
+        assert!(!comparison.face_groups.is_empty());
+        for group in &comparison.face_groups {
+            let mut mapped: Vec<_> = group.first_faces.iter().map(|id| aliases[id]).collect();
+            let mut actual = group.second_faces.clone();
+            mapped.sort_unstable();
+            actual.sort_unstable();
+            assert_eq!(mapped, actual);
+        }
+        // Independent source fits can each be near the full budget. The
+        // exact witness must not substitute for approximate correspondence.
+        let mut altered = comparison.second.clone();
+        altered.exact_source = None;
+        assert!(!compare_diagnostics(&comparison.first, &altered));
+        Ok(())
+    }
+
+    #[test]
     fn complete_boundary_cell_crossings_obey_physical_accuracy() -> anyhow::Result<()> {
         let fixtures = [
             (
@@ -2022,29 +2002,47 @@ mod tests {
     }
 
     #[test]
-    fn line_carrier_proof_rejects_off_plane_line() {
+    fn bounded_line_carrier_proof_rejects_off_plane_line() {
         let support = SupportLocusKey::Plane {
             normal: [0, 0, 10_000_000_000],
             offset_mm: 0,
         };
-        let on_plane = brep::LineSupport {
-            origin_mm: [0.0, 0.0, 0.0],
-            direction: [1.0, 0.0, 0.0],
+        let tol = TEST_BOUNDARY_TOL_MM;
+        let on_plane = [[0, 0, 0], [10_000_000, 0, 0]];
+        let off_plane = [[0, 0, 10_000], [10_000_000, 0, 10_000]];
+        assert!(bounded::straight_segment_support_fit(on_plane, &support, tol).is_some());
+        assert!(bounded::straight_segment_support_fit(off_plane, &support, tol).is_none());
+    }
+
+    #[test]
+    fn finite_cylinder_ruling_uses_spatial_not_infinite_angular_error() {
+        let cylinder = SupportLocusKey::Cylinder {
+            axis: [0, 0, 10_000_000_000],
+            closest_mm: [0; 3],
+            radius_mm: 10_000_000,
         };
-        let off_plane = brep::LineSupport {
-            origin_mm: [0.0, 0.0, 1.0e-3],
-            direction: [1.0, 0.0, 0.0],
-        };
-        assert!(line_lies_on_support(
-            on_plane,
-            &support,
-            crate::boundary_proof::TEST_BOUNDARY_TOL_MM
-        ));
-        assert!(!line_lies_on_support(
-            off_plane,
-            &support,
-            crate::boundary_proof::TEST_BOUNDARY_TOL_MM
-        ));
+        // Same generator within one micrometre, though not parallel as
+        // infinite lines. The longer segment and a radial chord do not fit.
+        let skew = [[10_000_000, 0, 0], [10_000_000, 10, 100_000]];
+        let fit = bounded::straight_segment_support_fit(skew, &cylinder, 1e-5).unwrap();
+        assert!(fit < 1e-6);
+        assert!(bounded::straight_segment_support_fit(skew, &cylinder, 1e-7).is_none());
+        assert!(
+            bounded::straight_segment_support_fit(
+                [[10_000_000, 0, 0], [0, 10_000_000, 100_000]],
+                &cylinder,
+                0.01
+            )
+            .is_none()
+        );
+        assert!(
+            bounded::straight_segment_support_fit(
+                [[10_000_000, 0, 0], [10_000_000, 100, 0]],
+                &cylinder,
+                0.01
+            )
+            .is_none()
+        );
     }
 
     fn positive_cone() -> SupportLocusKey {
@@ -2122,35 +2120,27 @@ mod tests {
     #[test]
     fn conical_generator_is_bounded_to_one_proven_nappe() {
         let support = positive_cone();
-        let line = brep::LineSupport {
-            origin_mm: [0.0, 0.0, 0.0],
-            direction: [1.0, 0.0, 2.0],
-        };
         let forward = [[10_000_000, 0, 20_000_000], [20_000_000, 0, 40_000_000]];
-        assert!(line_segment_lies_on_cone(
-            line,
-            forward,
-            &support,
-            crate::boundary_proof::TEST_BOUNDARY_TOL_MM
-        ));
-        // Same quadratic cone equation but the segment crosses the singular
-        // apex into the opposite nappe. It must not be accepted.
+        assert!(
+            bounded::straight_segment_support_fit(forward, &support, TEST_BOUNDARY_TOL_MM)
+                .is_some()
+        );
         let crossing = [[10_000_000, 0, 20_000_000], [-10_000_000, 0, -20_000_000]];
-        assert!(!line_segment_lies_on_cone(
-            line,
-            crossing,
-            &support,
-            crate::boundary_proof::TEST_BOUNDARY_TOL_MM
-        ));
-        assert!(!line_segment_lies_on_cone(
-            line,
-            [
-                [10_000_000, 0, 20_000_000],
-                [20_000_000, 10_000_000, 40_000_000]
-            ],
-            &support,
-            crate::boundary_proof::TEST_BOUNDARY_TOL_MM
-        ));
+        assert!(
+            bounded::straight_segment_support_fit(crossing, &support, TEST_BOUNDARY_TOL_MM)
+                .is_none()
+        );
+        assert!(
+            bounded::straight_segment_support_fit(
+                [
+                    [10_000_000, 0, 20_000_000],
+                    [20_000_000, 10_000_000, 40_000_000]
+                ],
+                &support,
+                TEST_BOUNDARY_TOL_MM
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -2386,18 +2376,22 @@ mod tests {
             point[1] *= radius;
             point[2] = 2.0 * point[0] + point[1];
         }
-        let mut surface = SplineExtrusionSupport {
+        let mut surface = brep::SplineExtrusionSupport {
             profile,
             extrusion_mm: [0.0, 0.0, 2.0],
             max_residual_mm: 0.0,
         };
         let mut context = BoundaryProofContext::new(0.01, StepModelSpace::AUTHORED);
-        let key = spline_extrusion_cylinder_key(&surface, true, &mut context);
+        let key = surface
+            .certified_cylinder(context.tolerance_mm())
+            .and_then(|cert| cylinder_certificate_key(cert, true, &mut context));
         assert!(matches!(key, Some(OrientedSupportKey::Cylinder {
             radial_outward: true, radius_mm, ..
         }) if radius_mm == quantize(radius, SCALAR_Q_MM).unwrap_or_default()));
         surface.extrusion_mm = [0.0, 0.0, -2.0];
-        let key = spline_extrusion_cylinder_key(&surface, true, &mut context);
+        let key = surface
+            .certified_cylinder(context.tolerance_mm())
+            .and_then(|cert| cylinder_certificate_key(cert, true, &mut context));
         assert!(matches!(
             key,
             Some(OrientedSupportKey::Cylinder {
@@ -2406,7 +2400,7 @@ mod tests {
             })
         ));
         surface.max_residual_mm = 0.02;
-        assert!(spline_extrusion_cylinder_key(&surface, true, &mut context).is_none());
+        assert!(surface.certified_cylinder(context.tolerance_mm()).is_none());
     }
 
     #[test]
