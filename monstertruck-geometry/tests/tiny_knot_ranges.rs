@@ -118,3 +118,73 @@ fn short_parameter_span_knot_insertion_and_cut_preserve_geometry() {
         );
     }
 }
+
+#[test]
+fn checked_knot_domains_reject_empty_bases_and_invalid_values() {
+    let knots = KnotVector::bezier_knot(2);
+    for degree in [knots.len() - 1, usize::MAX] {
+        assert_eq!(
+            knots.try_bspline_basis_functions(degree, 0, 0.5),
+            Err(Error::TooLargeDegree(knots.len(), degree))
+        );
+        assert_eq!(
+            knots.maximum_points(degree),
+            Err(Error::TooLargeDegree(knots.len(), degree))
+        );
+    }
+    assert_eq!(
+        knots.try_bspline_basis_functions(2, 0, f64::NAN),
+        Err(Error::NonFiniteParameter)
+    );
+    assert_eq!(
+        KnotVector::try_from(vec![0.0, f64::NAN]),
+        Err(Error::NonFiniteKnotDomain)
+    );
+    assert_eq!(
+        KnotVector::try_from(vec![1.0, 0.0]),
+        Err(Error::NotSortedVector)
+    );
+    let huge = KnotVector::from(vec![-f64::MAX, f64::MAX]);
+    assert_eq!(
+        huge.try_bspline_basis_functions(0, 0, 0.0),
+        Err(Error::NonFiniteKnotDomain)
+    );
+    for multiplicities in [vec![2], vec![2, 0], vec![usize::MAX, 1]] {
+        assert_eq!(
+            KnotVector::from_single_multi(vec![0.0, 1.0], multiplicities),
+            Err(Error::InvalidKnotMultiplicities)
+        );
+    }
+}
+
+#[test]
+fn subnormal_nonzero_interval_has_finite_basis_and_normalization() -> std::result::Result<(), Error>
+{
+    let unit = f64::from_bits(1);
+    let mut knots = KnotVector::try_from(vec![0.0, 0.0, 4.0 * unit, 4.0 * unit])?;
+    let basis = knots.try_bspline_basis_functions(1, 0, 2.0 * unit)?;
+    assert_eq!(basis.to_full_values(), vec![0.5, 0.5]);
+    knots.try_normalize()?;
+    assert_eq!(knots, KnotVector::bezier_knot(1));
+    Ok(())
+}
+
+#[test]
+fn checked_constructors_and_fits_reject_nonfinite_knots() {
+    let invalid = KnotVector::from(vec![0.0, 0.0, 1.0, f64::INFINITY]);
+    let points = vec![Point3::origin(), Point3::new(1.0, 0.0, 0.0)];
+    assert!(matches!(
+        BsplineCurve::new(invalid.clone(), points.clone()),
+        Err(Error::NonFiniteKnotDomain)
+    ));
+    let samples = [(0.0, points[0]), (1.0, points[1])];
+    assert!(matches!(
+        BsplineCurve::least_square(invalid.clone(), 1, &samples),
+        Err(Error::NonFiniteKnotDomain)
+    ));
+    let net = vec![points.clone(), points];
+    assert!(matches!(
+        BsplineSurface::new((invalid, KnotVector::bezier_knot(1)), net),
+        Err(Error::NonFiniteKnotDomain)
+    ));
+}

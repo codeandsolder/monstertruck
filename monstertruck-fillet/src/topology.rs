@@ -1,8 +1,9 @@
 use algo::curve::search_closest_parameter;
 use itertools::Itertools;
+use monstertruck_core::scalar::exact_usize_to_f64;
 use monstertruck_geometry::prelude::*;
 
-use super::geometry::{expand_chamfer, expand_custom, expand_fillet, expand_ridge, relay_spheres};
+use super::geometry::{RelaySampling, expand_profile, profile_contacts};
 use super::params::FilletProfile;
 use super::types::{
     Curve, Edge, EdgeId, Face, NotStrictlyCut, Shell, Vertex, VertexId, Wire,
@@ -17,12 +18,6 @@ pub fn find_adjacent_edge(face: &Face, edge_id: EdgeId) -> Option<(Edge, Edge)> 
         .map(|(x, _, y)| (x, y))
 }
 
-#[expect(
-    dead_code,
-    reason = "orientation helper is retained for the alternate fillet topology path"
-)]
-pub fn take_ori<T>(ori: bool, (a, b): (T, T)) -> T { if ori { a } else { b } }
-
 /// Prints a sub-step failure diagnostic when `MT_FILLET_DEBUG` is set, so a
 /// `GeometryFailed("cut face by bezier")` can be localized without a
 /// debugger.
@@ -32,10 +27,62 @@ fn cut_debug(message: impl FnOnce() -> String) {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "front/back curve cutting and boundary reconstruction are one symmetric topology transaction with shared intermediate state"
-)]
+/// Which end of the fillet rail is being trimmed. The neighboring
+/// boundary edge retains the complementary half of the cut.
+#[derive(Clone, Copy, Debug)]
+enum RailEnd {
+    Front,
+    Back,
+}
+
+fn cut_rail_end(rail: &mut NurbsCurve<Vector4>, edge: &Edge, end: RailEnd) -> Option<Edge> {
+    let curve = edge.curve();
+    let hint = algo::curve::presearch_closest_point(
+        rail,
+        &curve,
+        (rail.range_tuple(), curve.range_tuple()),
+        10,
+    );
+    let Some((rail_parameter, edge_parameter)) = search_closest_parameter(rail, &curve, hint, 100)
+    else {
+        cut_debug(|| {
+            let (start, finish) = rail.range_tuple();
+            format!(
+                "{end:?} closest-parameter search failed (hint={hint:?}); rail=({:?})..({:?}) edge=({:?})..({:?})",
+                rail.evaluate(start),
+                rail.evaluate(finish),
+                edge.front().point(),
+                edge.back().point(),
+            )
+        });
+        return None;
+    };
+    let vertex = Vertex::new(rail.evaluate(rail_parameter));
+    let tail = rail.cut(rail_parameter);
+    if matches!(end, RailEnd::Front) {
+        *rail = tail;
+    }
+    let Some((first, second)) = edge.not_strictly_cut_with_parameter(&vertex, edge_parameter)
+    else {
+        cut_debug(|| {
+            let (start, finish) = rail.range_tuple();
+            format!(
+                "{end:?} edge cut failed at t={edge_parameter} (edge range {:?}); rail t={rail_parameter}, rail=({:?})..({:?}) edge=({:?})..({:?})",
+                curve.range_tuple(),
+                rail.evaluate(start),
+                rail.evaluate(finish),
+                edge.front().point(),
+                edge.back().point(),
+            )
+        });
+        return None;
+    };
+    Some(match end {
+        RailEnd::Front => first,
+        RailEnd::Back => second,
+    })
+}
+
 pub fn cut_face_by_bezier(
     face: &Face,
     mut bezier: NurbsCurve<Vector4>,
@@ -46,73 +93,8 @@ pub fn cut_face_by_bezier(
         return None;
     };
 
-    let new_front_edge = {
-        let curve = front_edge.curve();
-        let hint = algo::curve::presearch_closest_point(
-            &bezier,
-            &curve,
-            (bezier.range_tuple(), curve.range_tuple()),
-            10,
-        );
-        let Some((t0, t1)) = search_closest_parameter(&bezier, &curve, hint, 100) else {
-            cut_debug(|| format!("front closest-parameter search failed (hint={hint:?})"));
-            return None;
-        };
-        let v0 = Vertex::new(bezier.evaluate(t0));
-        bezier = bezier.cut(t0);
-        let Some(cut) = front_edge.not_strictly_cut_with_parameter(&v0, t1) else {
-            cut_debug(|| {
-                let (b0, b1) = bezier.range_tuple();
-                format!(
-                    "front edge cut failed at t={t1} (edge range {:?}); \
-                     t0={t0} rail=({:?})..({:?}) edge=({:?})..({:?})",
-                    curve.range_tuple(),
-                    bezier.evaluate(b0),
-                    bezier.evaluate(b1),
-                    front_edge.front().point(),
-                    front_edge.back().point(),
-                )
-            });
-            return None;
-        };
-        cut.0
-    };
-
-    let new_back_edge = {
-        let curve = back_edge.curve();
-        let hint = algo::curve::presearch_closest_point(
-            &bezier,
-            &curve,
-            (bezier.range_tuple(), curve.range_tuple()),
-            10,
-        );
-        let Some((t0, t1)) = search_closest_parameter(&bezier, &curve, hint, 100) else {
-            cut_debug(|| {
-                let (b0, b1) = bezier.range_tuple();
-                format!(
-                    "back closest-parameter search failed (hint={hint:?}); \
-                     rail=({:?})..({:?}) edge=({:?})..({:?})",
-                    bezier.evaluate(b0),
-                    bezier.evaluate(b1),
-                    back_edge.front().point(),
-                    back_edge.back().point(),
-                )
-            });
-            return None;
-        };
-        let v1 = Vertex::new(bezier.evaluate(t0));
-        let _ = bezier.cut(t0);
-        let Some(cut) = back_edge.not_strictly_cut_with_parameter(&v1, t1) else {
-            cut_debug(|| {
-                format!(
-                    "back edge cut failed at t={t1} (edge range {:?})",
-                    curve.range_tuple()
-                )
-            });
-            return None;
-        };
-        cut.1
-    };
+    let new_front_edge = cut_rail_end(&mut bezier, &front_edge, RailEnd::Front)?;
+    let new_back_edge = cut_rail_end(&mut bezier, &back_edge, RailEnd::Back)?;
 
     let fillet_edge =
         Edge::new_unchecked(new_front_edge.back(), new_back_edge.front(), bezier.into());
@@ -201,7 +183,7 @@ pub fn create_new_side(
         })
         .collect();
     let side_surface = Box::new(side.oriented_surface());
-    let Curve::ParameterCurve(fillet_curve) = fillet_edge.curve() else {
+    let Curve::Parameter(fillet_curve) = fillet_edge.curve() else {
         return None;
     };
     let fillet_surface = Box::new(fillet_curve.surface().clone());
@@ -215,36 +197,32 @@ pub fn create_new_side(
 }
 
 #[derive(Clone, Copy, Debug)]
-#[expect(
-    clippy::struct_field_names,
-    reason = "the face/boundary/edge index suffix distinguishes all three coordinates from the topology objects they index"
-)]
-pub struct FaceBoundaryEdgeIndex {
-    pub(super) face_index: usize,
-    pub(super) boundary_index: usize,
-    pub(super) edge_index: usize,
+pub struct BoundaryLocation {
+    pub(super) face: usize,
+    pub(super) boundary: usize,
+    pub(super) edge: usize,
 }
 
-impl From<(usize, usize, usize)> for FaceBoundaryEdgeIndex {
+impl From<(usize, usize, usize)> for BoundaryLocation {
     fn from((face_index, boundary_index, edge_index): (usize, usize, usize)) -> Self {
         Self {
-            face_index,
-            boundary_index,
-            edge_index,
+            face: face_index,
+            boundary: boundary_index,
+            edge: edge_index,
         }
     }
 }
 
-pub fn find_shared_face_with_front_edge(
-    shell: &Shell,
-    wire: &Wire,
-) -> Option<FaceBoundaryEdgeIndex> {
+pub fn find_shared_face_with_front_edge(shell: &Shell, wire: &Wire) -> Option<BoundaryLocation> {
+    let mut selected = wire.edge_iter();
+    let first = selected.next()?;
+    let second = selected.next()?;
     shell.iter().enumerate().find_map(|(face_idx, face)| {
         let mut boundary_iter = face.boundary_iters().into_iter().enumerate();
         boundary_iter.find_map(|(boundary_idx, boundary_iter)| {
             let mut edge_iter = boundary_iter.circular_tuple_windows().enumerate();
             edge_iter.find_map(|(edge_idx, (edge0, edge1))| {
-                if edge0.is_same(&wire[0]) && edge1.is_same(&wire[1]) {
+                if edge0.is_same(first) && edge1.is_same(second) {
                     Some((face_idx, boundary_idx, edge_idx).into())
                 } else {
                     None
@@ -257,11 +235,11 @@ pub fn find_shared_face_with_front_edge(
 pub fn enumerate_adjacent_faces(
     shell: &Shell,
     wire: &Wire,
-    shared_face: FaceBoundaryEdgeIndex,
-) -> Option<Vec<FaceBoundaryEdgeIndex>> {
+    shared_face: BoundaryLocation,
+) -> Option<Vec<BoundaryLocation>> {
     let iter = wire.edge_iter().map(|edge0| {
         shell.iter().enumerate().find_map(|(face_idx, face)| {
-            if face_idx == shared_face.face_index {
+            if face_idx == shared_face.face {
                 return None;
             }
             let mut boundary_iter = face.boundary_iters().into_iter().enumerate();
@@ -288,12 +266,15 @@ pub fn wire_edge_starts_and_spans(wire: &Wire) -> Option<(Vec<f64>, Vec<f64>)> {
     let lengths: Vec<_> = wire
         .edge_iter()
         .map(|edge| approximate_edge_length(edge, 10))
-        .collect();
+        .collect::<Option<_>>()?;
     let total_length: f64 = lengths.iter().sum();
+    if !total_length.is_finite() {
+        return None;
+    }
     let spans: Vec<f64> = if total_length > KERNEL_EPSILON {
         lengths.iter().map(|length| length / total_length).collect()
     } else {
-        std::iter::repeat_n(1.0 / crate::count_as_f64(edge_count), edge_count).collect()
+        std::iter::repeat_n(1.0 / exact_usize_to_f64(edge_count)?, edge_count).collect()
     };
     let starts = spans
         .iter()
@@ -309,43 +290,41 @@ pub fn wire_edge_starts_and_spans(wire: &Wire) -> Option<(Vec<f64>, Vec<f64>)> {
 pub fn fillet_surfaces_along_wire(
     shell: &Shell,
     wire: &Wire,
-    shared_face_index: FaceBoundaryEdgeIndex,
-    adjacent_faces: &[FaceBoundaryEdgeIndex],
-    radius: impl Fn(f64) -> f64,
+    shared_face_index: BoundaryLocation,
+    adjacent_faces: &[BoundaryLocation],
+    radius: impl Fn(usize, f64) -> f64,
     fillet_division: usize,
     profile: &FilletProfile,
 ) -> Option<Vec<NurbsSurface<Vector4>>> {
-    let (edge_starts, edge_spans) = wire_edge_starts_and_spans(wire)?;
-    let front_back_ids = if wire.is_closed() {
-        None
-    } else {
-        Some((wire.front_edge()?.id(), wire.back_edge()?.id()))
-    };
+    if !profile.uses_radius() {
+        return None;
+    }
+    let edge_count = wire.len();
+    if edge_count == 0 || adjacent_faces.len() != edge_count {
+        return None;
+    }
+    let surface0 = &shell[shared_face_index.face].oriented_surface();
+    let closed = wire.is_closed();
+    let last_index = edge_count - 1;
     let wire_faces_iter = wire.edge_iter().zip(adjacent_faces).enumerate();
     let create_fillet_surface =
-        |(edge_index, (edge, face_index)): (usize, (&Edge, &FaceBoundaryEdgeIndex))| {
-            let surface0 = &shell[shared_face_index.face_index].oriented_surface();
-            let surface1 = &shell[face_index.face_index].oriented_surface();
+        |(edge_index, (edge, face_index)): (usize, (&Edge, &BoundaryLocation))| {
+            let surface1 = &shell[face_index.face].oriented_surface();
             let curve = &edge.oriented_curve();
-            let start = edge_starts[edge_index];
-            let span = edge_spans[edge_index];
-            let radius_on_edge = |edge_t: f64| {
-                let global_t = f64::mul_add(span, edge_t, start).clamp(0.0, 1.0);
-                radius(global_t)
-            };
-            let (first_wire, last_wire) = front_back_ids
-                .map_or((false, false), |(front_id, back_id)| {
-                    (edge.id() == front_id, edge.id() == back_id)
-                });
+            let radius_on_edge = |edge_t| radius(edge_index, edge_t);
+            let first_wire = !closed && edge_index == 0;
+            let last_wire = !closed && edge_index == last_index;
             let extend = first_wire || last_wire;
-            let mut rs = relay_spheres(
-                surface0,
-                surface1,
+            let mut rs = profile_contacts(
+                [surface0, surface1],
                 curve,
-                fillet_division,
-                radius_on_edge,
-                extend,
-                false,
+                RelaySampling {
+                    divisions: fillet_division,
+                    extend,
+                    flip_side: false,
+                },
+                profile,
+                Some(&radius_on_edge),
             )?;
             if first_wire {
                 rs.pop();
@@ -353,34 +332,34 @@ pub fn fillet_surfaces_along_wire(
             if last_wire {
                 rs.remove(0);
             }
-            match profile {
-                FilletProfile::Round => expand_fillet(&rs, surface0, surface1),
-                FilletProfile::Chamfer => expand_chamfer(&rs, surface0, surface1),
-                FilletProfile::AsymmetricChamfer { .. } => None,
-                FilletProfile::Ridge => expand_ridge(&rs, surface0, surface1),
-                FilletProfile::Custom(curve) => expand_custom(&rs, surface0, surface1, curve),
-            }
+            expand_profile(&rs, [surface0, surface1], profile)
         };
     wire_faces_iter.map(create_fillet_surface).collect()
 }
 
-pub fn concat_fillet_surface(surfaces: &[NurbsSurface<Vector4>]) -> Option<NurbsSurface<Vector4>> {
-    if surfaces.is_empty() {
+pub fn concat_fillet_surface(surfaces: &[&NurbsSurface<Vector4>]) -> Option<NurbsSurface<Vector4>> {
+    let first = surfaces.first()?;
+    let len = first.control_points().len();
+    if len == 0
+        || surfaces.iter().any(|surface| {
+            surface.control_points().len() != len
+                || surface.knot_vector_u() != first.knot_vector_u()
+        })
+    {
         return None;
     }
-    let len = surfaces[0].control_points().len();
     let concat_beziers = |i: usize| -> Option<NurbsCurve<Vector4>> {
         let mut collector = CurveCollector::<NurbsCurve<Vector4>>::Singleton;
         for (n, surface) in surfaces.iter().enumerate() {
             let mut curve = surface.curve_v(i);
-            curve.knot_translate(crate::count_as_f64(n));
+            curve.knot_translate(exact_usize_to_f64(n)?);
             collector.try_concat(&curve).ok()?;
         }
         collector.into_curve()
     };
     let long_beziers = (0..len).map(concat_beziers).collect::<Option<Vec<_>>>()?;
 
-    let knot_vector_u = surfaces[0].knot_vector_u().clone();
+    let knot_vector_u = first.knot_vector_u().clone();
     let knot_vector_v = long_beziers[0].knot_vector().clone();
     let destruct_bezier = |bezier: NurbsCurve<Vector4>| BsplineCurve::from(bezier).destruct().1;
     let control_points = long_beziers.into_iter().map(destruct_bezier).collect();
@@ -398,15 +377,15 @@ pub fn create_free_edge(curve: Curve) -> Edge {
 
 pub fn cut_face_by_last_bezier(
     shell: &mut Shell,
-    face_index: FaceBoundaryEdgeIndex,
+    face_index: BoundaryLocation,
     fillet_surface: &NurbsSurface<Vector4>,
 ) -> Option<Edge> {
     let len = fillet_surface.control_points().len();
     let last_long_bezier = fillet_surface.curve_v(len - 1);
-    let face = &shell[face_index.face_index];
-    let filleted_edge = &face.boundaries()[face_index.boundary_index][face_index.edge_index];
+    let face = &shell[face_index.face];
+    let filleted_edge = &face.boundaries()[face_index.boundary][face_index.edge];
     let (trimmed_face, edge1) =
         cut_face_by_bezier(face, last_long_bezier.inverse(), filleted_edge.id())?;
-    shell[face_index.face_index] = trimmed_face;
+    shell[face_index.face] = trimmed_face;
     Some(edge1)
 }

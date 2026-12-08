@@ -5,95 +5,13 @@
 //! occur at overlay vertices. For a complete interior vertex star and a
 //! triangulation of its unchanged perimeter, those are boundary vertices
 //! (equal heights), the removed center and spoke/diagonal intersections.
-use super::{Interval, planar};
+use super::planar;
+use monstertruck_planar::overlay::{
+    contains_vertex as contains_center, crossing_error, vertex_error as center_error,
+};
 use std::collections::BTreeSet;
 
 type P = [f64; 2];
-type V = [Interval; 2];
-
-fn difference(a: P, b: P) -> V {
-    std::array::from_fn(|i| Interval::point(a[i]).sub(Interval::point(b[i])))
-}
-
-fn det(a: V, b: V) -> Interval { a[0].mul(b[1]).sub(a[1].mul(b[0])) }
-
-fn center_error(points: &[P], heights: &[f64], center: usize, tri: [usize; 3]) -> Option<f64> {
-    let [origin, second, third] = tri.map(|i| points[i]);
-    let center_point = points[center];
-    let first_direction = difference(second, origin);
-    let second_direction = difference(third, origin);
-    let offset = difference(center_point, origin);
-    let determinant = det(first_direction, second_direction);
-    let unit = Interval::range(0.0, 1.0);
-    let first_weight = det(offset, second_direction)
-        .div(determinant)?
-        .intersection(unit)?;
-    let second_weight = det(first_direction, offset)
-        .div(determinant)?
-        .intersection(unit)?;
-    let [ha, hb, hc] = tri.map(|i| Interval::point(heights[i]));
-    let delta = ha
-        .sub(Interval::point(heights[center]))
-        .add(hb.sub(ha).mul(first_weight))
-        .add(hc.sub(ha).mul(second_weight));
-    delta.finite().then_some(delta.magnitude())
-}
-
-// A proper crossing has both parameters strictly between zero and one.
-// Use exact orientation for classification and outward-rounded interval
-// arithmetic for both interpolation parameters.
-fn crossing_error(
-    points: &[P],
-    heights: &[f64],
-    left: [usize; 2],
-    right: [usize; 2],
-) -> Option<f64> {
-    let [left_start, left_end] = left.map(|i| points[i]);
-    let [right_start, right_end] = right.map(|i| points[i]);
-    let [ac, ad, ca, cb] = [
-        planar::turn(left_start, left_end, right_start),
-        planar::turn(left_start, left_end, right_end),
-        planar::turn(right_start, right_end, left_start),
-        planar::turn(right_start, right_end, left_end),
-    ];
-    if ![ac, ad, ca, cb].into_iter().all(f64::is_finite) {
-        return None;
-    }
-    let opposite = |x: f64, y: f64| (x < 0.0 && y > 0.0) || (x > 0.0 && y < 0.0);
-    if !opposite(ac, ad) || !opposite(ca, cb) {
-        return Some(0.0);
-    }
-    let left_vector = difference(left_end, left_start);
-    let right_vector = difference(right_end, right_start);
-    let offset = difference(right_start, left_start);
-    let denominator = det(left_vector, right_vector);
-    let unit = Interval::range(0.0, 1.0);
-    let left_parameter = det(offset, right_vector)
-        .div(denominator)?
-        .intersection(unit)?;
-    let right_parameter = det(offset, left_vector)
-        .div(denominator)?
-        .intersection(unit)?;
-    let [ha, hb] = left.map(|i| Interval::point(heights[i]));
-    let [hc, hd] = right.map(|i| Interval::point(heights[i]));
-    let delta = ha
-        .sub(hc)
-        .add(hb.sub(ha).mul(left_parameter))
-        .sub(hd.sub(hc).mul(right_parameter));
-    delta.finite().then_some(delta.magnitude())
-}
-
-fn contains_center(points: &[P], center: usize, tri: [usize; 3]) -> Option<bool> {
-    let mut inside = true;
-    for (a, b) in planar::edges(&tri) {
-        let turn = planar::turn(points[a], points[b], points[center]);
-        if !turn.is_finite() {
-            return None;
-        }
-        inside &= turn >= 0.0;
-    }
-    Some(inside)
-}
 
 const fn boundary_edge(a: usize, b: usize, count: usize) -> bool {
     (a + 1) % count == b || (b + 1) % count == a

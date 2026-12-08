@@ -4,7 +4,7 @@ use super::chain_weld::{
 use super::graph_editor::{GraphEditor, SourceLoop};
 use super::{
     COORD_TOL_MM, SsRow, VertexLookup, collect_style_container_parents, insert_stretch_edge,
-    list_params, normalize, require_face_only_direct_styles,
+    lattice_distance, list_params, normalize, require_face_only_direct_styles,
 };
 use crate::instances::{StyleRef, collect_styles_by_target};
 use crate::math3::{add, scale};
@@ -82,7 +82,7 @@ impl<'a> ChainResizeContext<'a> {
 
         let units = SourceLengthUnits::new(entities, &preflight_index);
         let space = units.model_space(chain.solid_id)?;
-        let graph = GraphEditor::new(entities, space);
+        let graph = GraphEditor::new(entities, space)?;
         let shell = graph
             .simple_record(chain.solid_id)
             .and_then(|record| {
@@ -139,6 +139,15 @@ impl<'a> ChainResizeContext<'a> {
 
 fn validate_chain_editability(chain: &PeriodicChainPattern) -> Result<()> {
     let old_sites = chain.sites;
+    if old_sites == 0
+        || chain.site_centers_mm.len() != old_sites
+        || chain
+            .site_centers_mm
+            .iter()
+            .any(|center| !center.is_finite())
+    {
+        bail!("periodic chain has invalid site centers");
+    }
     if !chain.read_only_proven || !chain.complete_partition {
         bail!("periodic chain is not fully proven");
     }
@@ -189,8 +198,8 @@ struct ChainStretchRewrite<'a> {
 
 impl ChainStretchRewrite<'_> {
     #[expect(
-        clippy::cast_precision_loss,
-        reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
+        clippy::too_many_lines,
+        reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
     )]
     fn run(self, graph: &mut GraphEditor<'_>, prune_roots: &mut HashSet<u64>) -> Result<usize> {
         let target_faces_for_weld = self
@@ -254,7 +263,7 @@ impl ChainStretchRewrite<'_> {
             bail!("periodic-chain stretch grammar has no stretch/stretch edges");
         }
 
-        let chain_span = self.chain.sites.saturating_sub(1) as f64 * self.pitch;
+        let chain_span = lattice_distance(self.chain.sites - 1, self.pitch)?;
         let chain_mid = f64::midpoint(
             self.chain.site_centers_mm[0],
             self.chain.site_centers_mm[self.chain.sites - 1],
@@ -305,10 +314,6 @@ impl ChainStretchRewrite<'_> {
 #[expect(
     clippy::too_many_lines,
     reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
 )]
 pub fn expand_periodic_chain_positive(
     entities: &mut Vec<EntityInstance>,
@@ -388,14 +393,18 @@ pub fn expand_periodic_chain_positive(
         source_loops,
     } = ChainResizeContext::new(entities, chain, &clone_roots)?;
     let extra = new_sites - old_sites;
-    let delta_total = scale(axis, extra as f64 * pitch);
+    lattice_distance(new_sites - 1, pitch)?;
+    let delta_total = scale(axis, lattice_distance(extra, pitch)?);
     let mut cloned_style_items = 0usize;
     let mut removed_style_items = 0usize;
 
     let mut unit_maps = Vec::<HashMap<u64, u64>>::new();
     let mut unit_face_sets = Vec::<HashSet<u64>>::new();
+    unit_maps.try_reserve_exact(extra)?;
+    unit_face_sets.try_reserve_exact(extra)?;
     for step in 1..=extra {
-        let mapping = graph.clone_descendants(&unit_faces, scale(axis, step as f64 * pitch))?;
+        let mapping =
+            graph.clone_descendants(&unit_faces, scale(axis, lattice_distance(step, pitch)?))?;
         cloned_style_items +=
             graph.clone_face_styles(&styles_by_target, &style_parents, &mapping)?;
         let mapped_faces = unit_faces
@@ -537,10 +546,6 @@ pub fn expand_periodic_chain_positive(
     clippy::too_many_lines,
     reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
 )]
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "entity counts and lattice indices are bounded by in-memory STEP data and stay below f64 exact-integer limits"
-)]
 pub fn shrink_periodic_chain_positive(
     entities: &mut Vec<EntityInstance>,
     chain: &PeriodicChainPattern,
@@ -627,7 +632,8 @@ pub fn shrink_periodic_chain_positive(
         source_loops,
     } = ChainResizeContext::new(entities, chain, &touched_roots)?;
     let removed_units = old_sites - new_sites;
-    let delta_total = scale(axis, -(removed_units as f64) * pitch);
+    lattice_distance(old_sites - 1, pitch)?;
+    let delta_total = scale(axis, -lattice_distance(removed_units, pitch)?);
     let mut cloned_style_items = 0usize;
     let mut removed_style_items = 0usize;
 

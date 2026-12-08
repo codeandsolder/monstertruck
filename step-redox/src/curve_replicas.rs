@@ -1,13 +1,13 @@
 use crate::math3::{add, distance, norm, sub};
-use crate::step_entities::{cartesian_point, entity_ref, push_simple};
-use crate::step_graph::{
-    ReferenceGraph, build_index, entity_id, entity_ref_value, rewrite_entity_refs, simple_record,
-};
+use crate::numeric::quantize_vec3;
+use crate::step_entities::cartesian_point;
+use crate::step_graph::{build_index, entity_ref_value, simple_record};
 use crate::step_identity::{IndexBucket, hash_parameter, parameters_equivalent};
+use crate::translated_replicas::{ReplicaEdits, ReplicaKind, TranslationCache};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use step_p21::ast::{EntityInstance, Parameter, Record};
+use step_p21::ast::{EntityInstance, Parameter};
 
 const GEOMETRY_TOLERANCE_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.curve_replica_geometry_mm;
 // Translation values are part of the actual replica transform. They must not
@@ -31,7 +31,7 @@ struct CurvePole {
     xyz: [f64; 3],
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct CurveInfo {
     id: u64,
     name: Parameter,
@@ -41,189 +41,108 @@ struct CurveInfo {
 /// Factor 3-D `B_SPLINE_CURVE_WITH_KNOTS` entities that differ only by one
 /// translation.  Degree/knots/multiplicities/flags stay exact, so the curve
 /// parameterization is unchanged.  Pole geometry is compared at 1e-5 mm.
-#[expect(
-    clippy::too_many_lines,
-    reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-)]
 pub fn instance_translated_bspline_curves(entities: &mut Vec<EntityInstance>) -> CurveReplicaStats {
+    let groups = group_curves(entities);
     let mut stats = CurveReplicaStats::default();
-    if entities.is_empty() {
-        return stats;
+    let mut transforms = TranslationCache::new(entities, TRANSFORM_TOLERANCE_MM);
+    let mut edits = ReplicaEdits::default();
+    for group in groups {
+        instance_curve_group(group, entities, &mut transforms, &mut edits, &mut stats);
     }
+    stats.transforms = transforms.emitted_count();
+    stats.entities_removed = edits.apply(entities);
+    stats
+}
 
+fn group_curves(entities: &[EntityInstance]) -> Vec<Vec<CurveInfo>> {
     let index = build_index(entities);
     let mut groups = Vec::<Vec<CurveInfo>>::new();
     let mut groups_by_hash = HashMap::<u64, IndexBucket>::new();
 
-    for entity in entities.iter() {
+    for entity in entities {
         let Some((key_hash, info)) = parse_curve(entity, entities, &index) else {
             continue;
         };
-        let matching_group = groups_by_hash.get(&key_hash).and_then(|candidates| {
-            candidates.find(|group_index| {
-                curve_keys_equal(&info, &groups[group_index][0], entities, &index)
-            })
-        });
-        if let Some(group_index) = matching_group {
+        let new_group_index = groups.len();
+        if let Some(group_index) = IndexBucket::find_or_insert(
+            &mut groups_by_hash,
+            key_hash,
+            new_group_index,
+            |candidate| curve_keys_equal(&info, &groups[candidate][0], entities, &index),
+        ) {
             groups[group_index].push(info);
         } else {
-            let group_index = groups.len();
-            match groups_by_hash.entry(key_hash) {
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(IndexBucket::one(group_index));
-                }
-                std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    entry.get_mut().push(group_index);
-                }
-            }
             groups.push(vec![info]);
         }
     }
-
-    let mut next_id = entities.iter().map(entity_id).max().unwrap_or(0) + 1;
-    let mut replacements: HashMap<u64, EntityInstance> = HashMap::new();
-    let mut aliases: HashMap<u64, u64> = HashMap::new();
-    let mut old_points = HashSet::new();
-    let mut transform_cache: HashMap<[i64; 3], u64> = HashMap::new();
 
     for group in &mut groups {
         group.sort_by_key(|curve| curve.id);
     }
     groups.sort_by_key(|group| group.first().map_or(u64::MAX, |curve| curve.id));
+    groups
+}
 
-    for group in groups {
-        if group.len() < 2 {
-            continue;
+fn translation_residual(canonical: &CurveInfo, target: &CurveInfo, delta: [f64; 3]) -> Option<f64> {
+    if target.poles.len() != canonical.poles.len() {
+        return None;
+    }
+    let mut residual = 0.0_f64;
+    for (source, destination) in canonical.poles.iter().zip(&target.poles) {
+        let deviation = distance(add(source.xyz, delta), destination.xyz);
+        if !deviation.is_finite() || deviation > GEOMETRY_TOLERANCE_MM {
+            return None;
         }
-        let canonical = group[0].clone();
-        let mut accepted = 1usize;
+        residual = residual.max(deviation);
+    }
+    Some(residual)
+}
 
-        for target in group.into_iter().skip(1) {
-            if target.poles.len() != canonical.poles.len() {
+fn instance_curve_group(
+    group: Vec<CurveInfo>,
+    entities: &mut Vec<EntityInstance>,
+    transforms: &mut TranslationCache,
+    edits: &mut ReplicaEdits,
+    stats: &mut CurveReplicaStats,
+) {
+    let mut group = group.into_iter();
+    let Some(canonical) = group.next() else {
+        return;
+    };
+    let mut accepted = false;
+    for target in group {
+        let delta = sub(target.poles[0].xyz, canonical.poles[0].xyz);
+        // An approximate translation bucket never substitutes for proof of
+        // the actual curve being emitted, including a zero-translation alias.
+        let residual = if norm(delta) <= TRANSFORM_TOLERANCE_MM
+            && let Some(residual) = translation_residual(&canonical, &target, [0.0; 3])
+        {
+            edits.alias(target.id, canonical.id);
+            stats.direct_aliases += 1;
+            residual
+        } else {
+            let Some((transform, residual)) =
+                transforms.resolve(entities, &target.name, delta, |actual| {
+                    translation_residual(&canonical, &target, actual)
+                })
+            else {
                 continue;
-            }
-            let delta = sub(target.poles[0].xyz, canonical.poles[0].xyz);
-            let mut residual = 0.0f64;
-            for (source, target_point) in canonical.poles.iter().zip(&target.poles) {
-                residual = residual.max(distance(add(source.xyz, delta), target_point.xyz));
-            }
-            if residual > GEOMETRY_TOLERANCE_MM {
-                continue;
-            }
-            stats.max_residual_mm = stats.max_residual_mm.max(residual);
-            accepted += 1;
-            old_points.extend(target.poles.iter().map(|pole| pole.id));
-
-            if norm(delta) <= TRANSFORM_TOLERANCE_MM {
-                aliases.insert(target.id, canonical.id);
-                stats.direct_aliases += 1;
-                continue;
-            }
-
-            // CURVE_REPLICA applies CARTESIAN_TRANSFORMATION_OPERATOR_3D
-            // local_origin as the parent -> replica translation.  Keep the
-            // actual delta (not its inverse); this matches the validated
-            // prototype and OCCT's imported curve geometry.
-            let tq = [
-                quant_transform(delta[0]),
-                quant_transform(delta[1]),
-                quant_transform(delta[2]),
-            ];
-            let transform = if let Some(&id) = transform_cache.get(&tq) {
-                id
-            } else {
-                let point = push_point(entities, &mut next_id, delta);
-                let id = push_simple(
-                    entities,
-                    &mut next_id,
-                    "CARTESIAN_TRANSFORMATION_OPERATOR_3D",
-                    vec![
-                        target.name.clone(),
-                        target.name.clone(),
-                        target.name.clone(),
-                        Parameter::NotProvided,
-                        Parameter::NotProvided,
-                        entity_ref(point),
-                        Parameter::NotProvided,
-                        Parameter::NotProvided,
-                    ],
-                );
-                transform_cache.insert(tq, id);
-                id
             };
-
-            replacements.insert(
+            edits.replace(
+                ReplicaKind::Curve,
                 target.id,
-                EntityInstance::Simple {
-                    id: target.id,
-                    record: Record {
-                        name: "CURVE_REPLICA".to_string(),
-                        parameter: Parameter::List(vec![
-                            target.name,
-                            entity_ref(canonical.id),
-                            entity_ref(transform),
-                        ]),
-                    },
-                },
+                target.name,
+                canonical.id,
+                transform,
             );
             stats.replicas += 1;
-        }
-
-        if accepted >= 2 {
-            stats.families += 1;
-        }
+            residual
+        };
+        edits.consider(target.poles.iter().map(|pole| pole.id));
+        stats.max_residual_mm = stats.max_residual_mm.max(residual);
+        accepted = true;
     }
-
-    if replacements.is_empty() && aliases.is_empty() {
-        return stats;
-    }
-    stats.transforms = transform_cache.len();
-
-    // Replace replica entities in-place first.
-    for entity in entities.iter_mut() {
-        let id = entity_id(entity);
-        if let Some(new) = replacements.remove(&id) {
-            *entity = new;
-        }
-    }
-
-    // Near-zero translations are cheaper as direct reference aliases.
-    if !aliases.is_empty() {
-        for entity in entities.iter_mut() {
-            rewrite_entity_refs(entity, &aliases);
-        }
-    }
-
-    // Candidate GC: aliased curve roots plus pole points detached by replicas.
-    let mut candidate: HashSet<u64> = old_points;
-    candidate.extend(aliases.keys().copied());
-
-    let references = ReferenceGraph::new(entities);
-    let inbound = references.inbound();
-    let mut delete: HashSet<u64> = aliases.keys().copied().collect();
-
-    loop {
-        let mut changed = false;
-        for &id in &candidate {
-            if delete.contains(&id) {
-                continue;
-            }
-            let all_dead = inbound
-                .get(&id)
-                .is_none_or(|parents| parents.iter().all(|p| delete.contains(p)));
-            if all_dead {
-                delete.insert(id);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-
-    stats.entities_removed = delete.len();
-    entities.retain(|entity| !delete.contains(&entity_id(entity)));
-    stats
+    stats.families += usize::from(accepted);
 }
 
 fn parse_curve(
@@ -261,7 +180,7 @@ fn parse_curve(
     // Geometry class = exact non-pole parameters + relative pole positions
     // quantized to the global 1e-5 mm equivalence floor. Hash structurally and
     // verify equality inside each hash bucket, avoiding a serialized String key.
-    let key_hash = curve_key_hash(params, &poles);
+    let key_hash = curve_key_hash(params, &poles)?;
 
     Some((
         key_hash,
@@ -273,7 +192,7 @@ fn parse_curve(
     ))
 }
 
-fn curve_key_hash(params: &[Parameter], poles: &[CurvePole]) -> u64 {
+fn curve_key_hash(params: &[Parameter], poles: &[CurvePole]) -> Option<u64> {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for (index, param) in params.iter().enumerate() {
         if index == 0 || index == 2 {
@@ -286,9 +205,9 @@ fn curve_key_hash(params: &[Parameter], poles: &[CurvePole]) -> u64 {
     let origin = poles[0].xyz;
     for pole in poles {
         let relative = sub(pole.xyz, origin);
-        [quant(relative[0]), quant(relative[1]), quant(relative[2])].hash(&mut hasher);
+        quantize_vec3(relative, GEOMETRY_TOLERANCE_MM)?.hash(&mut hasher);
     }
-    hasher.finish()
+    Some(hasher.finish())
 }
 
 fn curve_keys_equal(
@@ -323,8 +242,8 @@ fn curve_keys_equal(
     left.poles.iter().zip(&right.poles).all(|(left, right)| {
         let left = sub(left.xyz, left_origin);
         let right = sub(right.xyz, right_origin);
-        [quant(left[0]), quant(left[1]), quant(left[2])]
-            == [quant(right[0]), quant(right[1]), quant(right[2])]
+        quantize_vec3(left, GEOMETRY_TOLERANCE_MM)
+            .is_some_and(|key| quantize_vec3(right, GEOMETRY_TOLERANCE_MM) == Some(key))
     })
 }
 
@@ -340,34 +259,11 @@ fn curve_params<'a>(
     Some(params)
 }
 
-fn push_point(entities: &mut Vec<EntityInstance>, next_id: &mut u64, p: [f64; 3]) -> u64 {
-    push_simple(
-        entities,
-        next_id,
-        "CARTESIAN_POINT",
-        vec![
-            Parameter::String(String::new()),
-            Parameter::List(p.into_iter().map(Parameter::Real).collect()),
-        ],
-    )
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-fn quant(v: f64) -> i64 { (v / GEOMETRY_TOLERANCE_MM).round() as i64 }
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "finite geometric values are intentionally quantized into stable integer identity keys"
-)]
-fn quant_transform(v: f64) -> i64 { (v / TRANSFORM_TOLERANCE_MM).round() as i64 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::step_graph::simple_record;
+    use crate::step_entities::entity_ref;
+    use step_p21::ast::Record;
 
     fn point(id: u64, xyz: [f64; 3]) -> EntityInstance {
         EntityInstance::Simple {
@@ -432,6 +328,23 @@ mod tests {
             .ok_or_else(|| anyhow::anyhow!("transform has no origin reference"))?;
         cartesian_point(origin_id, entities, &index)
             .ok_or_else(|| anyhow::anyhow!("missing transform origin point #{origin_id}"))
+    }
+
+    #[test]
+    fn nonfinite_or_unrepresentable_pole_keys_are_not_interned() {
+        for value in [f64::NAN, f64::INFINITY, 1e30] {
+            let mut entities = vec![
+                point(1, [0.0, 0.0, 0.0]),
+                point(2, [value, 0.0, 0.0]),
+                point(3, [0.0, 1.0, 0.0]),
+                point(4, [value, 1.0, 0.0]),
+                curve(10, [1, 2]),
+                curve(20, [3, 4]),
+            ];
+            let stats = instance_translated_bspline_curves(&mut entities);
+            assert_eq!(stats.replicas, 0);
+            assert_eq!(stats.direct_aliases, 0);
+        }
     }
 
     #[test]

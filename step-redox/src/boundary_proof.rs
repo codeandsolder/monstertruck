@@ -224,8 +224,23 @@ impl AnalyticBoundaryDiagnostic {
 #[derive(Debug, Clone, Serialize)]
 pub struct AnalyticBoundaryComparison {
     pub equivalent: bool,
+    /// Face groups from the complete certified oriented-carrier bijection.
+    /// Empty when no full proof exists.
+    pub face_groups: Vec<BoundaryFaceGroup>,
     pub first: AnalyticBoundaryDiagnostic,
     pub second: AnalyticBoundaryDiagnostic,
+}
+
+/// A proven correspondence between authored face sets on one oriented
+/// analytic carrier.
+///
+/// Face partition may differ; individual disconnected
+/// components of a shared carrier are not asserted to correspond one-to-one.
+#[derive(Debug, Clone, Serialize)]
+pub struct BoundaryFaceGroup {
+    pub first_faces: Vec<u64>,
+    pub second_faces: Vec<u64>,
+    pub support: OrientedSupportKey,
 }
 
 #[derive(Debug, Clone)]
@@ -327,6 +342,7 @@ pub fn compare_analytic_boundaries(
         &first_index,
         &first_units,
         tolerance_mm,
+        true,
     );
     let second_index = build_index(second_entities);
     let second_units = SourceLengthUnits::new(second_entities, &second_index);
@@ -336,10 +352,19 @@ pub fn compare_analytic_boundaries(
         &second_index,
         &second_units,
         tolerance_mm,
+        true,
     );
-    let equivalent = compare_diagnostics(&first, &second);
+    let face_groups = first
+        .signature
+        .as_ref()
+        .zip(second.signature.as_ref())
+        .zip(first.witnesses.as_ref().zip(second.witnesses.as_ref()))
+        .and_then(|((a, b), (raw_a, raw_b))| {
+            cell_correspondence::face_correspondence(a, b, tolerance_mm, raw_a, raw_b)
+        });
     AnalyticBoundaryComparison {
-        equivalent,
+        equivalent: face_groups.is_some(),
+        face_groups: face_groups.unwrap_or_default(),
         first,
         second,
     }
@@ -352,11 +377,17 @@ pub(crate) fn physical_boundary_diagnostic(
     index: &HashMap<u64, usize>,
     units: &monstertruck_io::step::load::units::SourceLengthUnits,
     tolerance_mm: f64,
+    collect_faces: bool,
 ) -> AnalyticBoundaryDiagnostic {
     match units.model_space(solid_id) {
-        Ok(space) => {
-            analytic_boundary_diagnostic_at_accuracy(solid_id, entities, index, tolerance_mm, space)
-        }
+        Ok(space) => analytic_boundary_diagnostic_at_accuracy(
+            solid_id,
+            entities,
+            index,
+            tolerance_mm,
+            space,
+            collect_faces,
+        ),
         Err(error) => AnalyticBoundaryDiagnostic {
             solid_id,
             recovery_tolerance_mm: tolerance_mm,
@@ -403,6 +434,7 @@ pub(crate) fn analytic_boundary_diagnostic(
         index,
         recovery_tolerance_mm,
         StepModelSpace::AUTHORED,
+        false,
     )
 }
 
@@ -414,8 +446,12 @@ pub(crate) fn analytic_boundary_diagnostic_at_accuracy(
     index: &HashMap<u64, usize>,
     recovery_tolerance_mm: f64,
     space: StepModelSpace,
+    collect_faces: bool,
 ) -> AnalyticBoundaryDiagnostic {
     let mut witnesses = BoundaryProofContext::tracked(recovery_tolerance_mm, space);
+    if collect_faces {
+        witnesses.face_groups = Some(BTreeMap::new());
+    }
     match analytic_boundary_signature(solid_id, entities, index, &mut witnesses) {
         Ok(signature) => AnalyticBoundaryDiagnostic {
             solid_id,
@@ -495,6 +531,11 @@ fn analytic_boundary_signature(
     let mut supports = component_support.into_values().collect::<Vec<_>>();
     supports.sort();
     prove_all_supports_are_bounded(&supports, &chains)?;
+    if let Some(groups) = &mut cells.face_groups {
+        for (face_id, face) in face_ids.into_iter().zip(graph.faces) {
+            groups.entry(face.support).or_default().push(face_id);
+        }
+    }
 
     Ok(AnalyticBoundarySignature { supports, chains })
 }
@@ -1794,6 +1835,29 @@ mod tests {
                 assert!(result.first.supported, "{:?}", result.first.reason);
                 assert!(result.second.supported, "{:?}", result.second.reason);
                 assert_ne!(result.first.signature, result.second.signature);
+                if result.equivalent {
+                    let faces = brep::strict_closed_shell_faces(solid, &a, &build_index(&a))
+                        .expect("fixture faces");
+                    let expected: BTreeSet<_> = faces.into_iter().collect();
+                    let first: BTreeSet<_> = result
+                        .face_groups
+                        .iter()
+                        .flat_map(|group| group.first_faces.iter().copied())
+                        .collect();
+                    let second: BTreeSet<_> = result
+                        .face_groups
+                        .iter()
+                        .flat_map(|group| group.second_faces.iter().copied())
+                        .collect();
+                    assert_eq!(first, expected);
+                    assert_eq!(second, expected);
+                    assert!(result.face_groups.iter().all(|group| {
+                        group.first_faces.iter().collect::<BTreeSet<_>>()
+                            == group.second_faces.iter().collect::<BTreeSet<_>>()
+                    }));
+                } else {
+                    assert!(result.face_groups.is_empty());
+                }
                 result.equivalent
             };
             // The quantization grid is not a reconstruction tolerance.

@@ -73,6 +73,7 @@ pub(super) struct BoundaryProofContext {
     circle_fit_mm: BTreeMap<super::CircleLocusKey, f64>,
     line_fit_mm: BTreeMap<[PointKey; 2], f64>,
     chain_fit_mm: BTreeMap<BoundaryChainKey, f64>,
+    pub(super) face_groups: Option<BTreeMap<OrientedSupportKey, Vec<u64>>>,
 }
 
 impl BoundaryProofContext {
@@ -86,6 +87,7 @@ impl BoundaryProofContext {
             circle_fit_mm: BTreeMap::new(),
             line_fit_mm: BTreeMap::new(),
             chain_fit_mm: BTreeMap::new(),
+            face_groups: None,
         }
     }
 
@@ -99,6 +101,7 @@ impl BoundaryProofContext {
             circle_fit_mm: BTreeMap::new(),
             line_fit_mm: BTreeMap::new(),
             chain_fit_mm: BTreeMap::new(),
+            face_groups: None,
         }
     }
 
@@ -448,7 +451,50 @@ pub(super) fn compare(
         source: raw_b,
         tolerance_mm,
     };
-    matching::compare(a, b, &metric)
+    matching::match_supports(a, b, &metric)
+        .map(|witness| witness != matching::SupportMatch::Different)
+}
+
+/// Extract the same full-boundary proof's support bijection. The keys
+/// correspond to all authored faces on each oriented carrier, including
+/// a change of face partition. No nearest-face assignment is involved.
+pub(super) fn face_correspondence(
+    a: &AnalyticBoundarySignature,
+    b: &AnalyticBoundarySignature,
+    tolerance_mm: f64,
+    raw_a: &BoundaryProofContext,
+    raw_b: &BoundaryProofContext,
+) -> Option<Vec<super::BoundaryFaceGroup>> {
+    if a.supports.len() != b.supports.len() || a.chains.len() != b.chains.len() {
+        return None;
+    }
+    let metric = metric::Metric {
+        target: raw_a,
+        source: raw_b,
+        tolerance_mm,
+    };
+    let first = raw_a.face_groups.as_ref()?;
+    let second = raw_b.face_groups.as_ref()?;
+    let first_groups = first.values().collect::<Vec<_>>();
+    let mapping = match matching::match_supports(a, b, &metric)? {
+        matching::SupportMatch::Identity => (0..second.len()).collect(),
+        matching::SupportMatch::Mapped(mapping) => mapping,
+        matching::SupportMatch::Different => return None,
+    };
+    if mapping.len() != second.len() || first.len() != second.len() {
+        return None;
+    }
+    second
+        .iter()
+        .zip(mapping)
+        .map(|((support, faces), target)| {
+            Some(super::BoundaryFaceGroup {
+                first_faces: (*first_groups.get(target)?).clone(),
+                second_faces: faces.clone(),
+                support: support.clone(),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

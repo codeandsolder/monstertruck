@@ -11,3 +11,4 @@ categories = ["graphics", "game-development"]
 [dependencies]
 meshoptimizer-rs = { workspace = true }
 rustc-hash = { workspace = true }
+monstertruck-planar = { workspace = true }

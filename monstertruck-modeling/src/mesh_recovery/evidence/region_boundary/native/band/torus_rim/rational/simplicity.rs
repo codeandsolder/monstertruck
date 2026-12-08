@@ -32,9 +32,13 @@ fn tangent_separates(a: &Piece, b: &Piece, shift: f64, junction: Junction, frame
         return false;
     };
     let d = [a[0] + b[0], a[1] + b[1]];
-    [left, right]
-        .iter()
-        .all(|p| p.rates[0].scale(d[0]).add(p.rates[1].scale(d[1])).lo > 0.0)
+    [left, right].iter().all(|p| {
+        p.rates[0]
+            .scale(d[0])
+            .add_outward(p.rates[1].scale(d[1]))
+            .lo
+            > 0.0
+    })
 }
 
 fn disjoint(
@@ -126,7 +130,7 @@ fn sweep_images(pieces: &[Piece]) -> Vec<Image> {
                 piece,
                 shift,
                 base: image == 0.0,
-                interval: p.bounds[0].add(Interval::point(shift)),
+                interval: p.bounds[0].add_outward(Interval::point(shift)),
             });
         }
     }

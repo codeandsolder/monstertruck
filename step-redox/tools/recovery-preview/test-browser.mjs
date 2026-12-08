@@ -1,0 +1,407 @@
+import { pathToFileURL } from "node:url";
+import { resolve } from "node:path";
+
+const [yarugc, directory, chromium = "chromium"] = process.argv.slice(2);
+if (!yarugc || !directory) throw Error("Usage: node test-browser.mjs YARUGC SITE [CHROMIUM]");
+const { runBrowserTest } = await import(pathToFileURL(resolve(yarugc, ".github/scripts/browser-test.mjs")));
+
+await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, script: `
+    const check = (condition, message) => { if (!condition) throw Error(message); };
+    const settingsKey = "monstertruck.viewport.settings.v1";
+    function seedGraphics(reconstruction,scale_percent){
+      localStorage.setItem(settingsKey,JSON.stringify({graphics:{reconstruction,scale_percent,samples:1,vsync:true},bindings:[]}));
+    }
+    function checkRestoredGraphics(win,reconstruction,scale){
+      const restored=JSON.parse(win.localStorage.getItem(settingsKey));
+      check(restored.graphics.reconstruction===reconstruction&&restored.graphics.scale_percent===scale,"Restored graphics settings differ from requested mode: "+JSON.stringify(restored.graphics));
+      check(restored.bindings.some(binding=>binding.id==="wire"&&binding.shortcut),"Startup did not persist the reconciled default action registry");
+    }
+    seedGraphics("TemporalUpscale",59);
+    const iframe = document.createElement("iframe");
+    iframe.style.cssText = "width:1440px;height:950px;border:0";
+    const loaded = new Promise(resolve => iframe.addEventListener("load", resolve, {once:true}));
+    iframe.src = "/index.html";
+    document.body.append(iframe);
+    await loaded;
+    const d = iframe.contentDocument, w = iframe.contentWindow;
+    const errors = [];
+    w.console.error = (...args) => errors.push(args.map(String).join(" "));
+    const $ = id => d.getElementById(id);
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+    async function until(fn, description) {
+        const deadline = performance.now() + 90000;
+        while (!fn()) {
+            if (performance.now() > deadline) throw Error(description + ": " + $("activity").textContent);
+            await sleep(50);
+        }
+    }
+    await until(() => $("activity").textContent.startsWith("WebGPU ready") ||
+        !$("viewportError").hidden, "GPU initialization");
+    check($("viewportError").hidden, $("viewportError").textContent);
+    await sleep(500);
+    check($("viewportError").hidden, "Initial render: "+$("viewportError").textContent);
+    async function checkViewportSettings(doc, win, get) {
+      const button=get("graphicsSettings"), canvas=get("canvas"), wire=get("wire");
+      check(!button.disabled,"Settings unavailable after GPU initialization");
+      const send=(code,repeat=false)=>canvas.dispatchEvent(new win.KeyboardEvent("keydown",{code,key:code==="Escape"?"Escape":"w",repeat,bubbles:true,cancelable:true}));
+      const before=wire.getAttribute("aria-pressed");
+      button.click();
+      check(button.getAttribute("aria-pressed")==="true","Native settings did not open");
+      await sleep(500);
+      check(get("viewportError").hidden,"Settings overlay render failed: "+get("viewportError").textContent);
+      send("KeyW");
+      check(wire.getAttribute("aria-pressed")===before,"Modal leaked gameplay shortcut");
+      send("Escape",true);
+      check(button.getAttribute("aria-pressed")==="true","Repeating Escape closed the settings modal");
+      win.dispatchEvent(new win.Event("blur"));
+      win.dispatchEvent(new win.Event("focus"));
+      send("Escape");
+      check(button.getAttribute("aria-pressed")==="false","Escape did not close settings");
+      check(doc.activeElement===button,"Closing settings did not restore focus");
+      canvas.focus();
+      check(doc.activeElement===canvas,"Viewport keyboard focus missing");
+      send("KeyW");
+      check(wire.getAttribute("aria-pressed")!==before,"Viewport keybinding did not toggle wireframe");
+      send("KeyW");
+      check(wire.getAttribute("aria-pressed")===before,"Viewport keybinding did not restore wireframe");
+    }
+    checkRestoredGraphics(w,"TemporalUpscale",59);
+    await checkViewportSettings(d,w,$);
+    $("deviation").click();
+    await until(() => !$("sample").disabled, "Example manifest");
+    check($("sample").options.length >= 5, "Missing curated examples");
+    $("sample").value = "native_body_corpus_box.step";
+    $("sample").dispatchEvent(new w.Event("change"));
+    await until(() => $("activity").textContent.startsWith("Comparison finished") ||
+        $("activity").textContent.startsWith("Error:"), "Recovery");
+    check($("activity").textContent.startsWith("Comparison finished"), $("activity").textContent);
+    for (let i=0;i<3;i++) {
+        const status = $("status"+i).dataset.state;
+        check(status === "complete", "Stage "+i+": "+status+" "+errors.join(" | ")+" "+$("viewportError").textContent+" "+$("regions").textContent+" "+$("constructive").textContent);
+        const metrics = $("stats").children[i].querySelectorAll(".metric strong");
+        check(Number(metrics[0].textContent.replaceAll(",", "")) > 0, "No triangles in stage "+i);
+    }
+    for (const panel of [1,2]) {
+        const metric = $("stats").children[panel].querySelector('[data-metric="Sampled max"] strong');
+        check(metric.textContent.includes("mm") && parseFloat(metric.textContent) < 1e-8, "Unexpected box deviation: "+metric.textContent);
+    }
+    // Exercise the real GPU readback through the pointer event handler.
+    $("viewTabs").querySelector('[data-view="0"]').click();
+    $("fit").click();
+    $("clear").click();
+    await new Promise(resolve=>w.requestAnimationFrame(()=>w.requestAnimationFrame(resolve)));
+    const pickCanvas=$("canvas"),capture=pickCanvas.setPointerCapture;
+    function clickViewport(x,y){
+      pickCanvas.setPointerCapture=()=>{};
+      try{
+        const rect=pickCanvas.getBoundingClientRect();
+        const options={pointerId:1,button:0,clientX:rect.left+x*rect.width,clientY:rect.top+y*rect.height,bubbles:true};
+        for(const type of ["pointerdown","pointerup"])pickCanvas.dispatchEvent(new w.PointerEvent(type,options));
+      }finally{pickCanvas.setPointerCapture=capture;}
+    }
+    clickViewport(.5,.5);
+    await until(()=>$("selectionCount").textContent!=="No selection","GPU pixel selection");
+    check(parseInt($("selectionCount").textContent,10)===3,"Pixel selection did not cross-select all three panels");
+    const picked=$("selectionCount").textContent;
+    clickViewport(-.01,.5);
+    await sleep(100);
+    check($("selectionCount").textContent===picked,"Outside-frame query cleared selection");
+    $("viewTabs").querySelector('[data-view="-1"]').click();
+    $("clear").click();
+    const nativeGroups=$("constructive").querySelectorAll("[data-group-id]");
+    check(nativeGroups.length===6,"Box should have six certified native carrier groups");
+    nativeGroups[0].click();
+    check($("selection").textContent.includes("Certified native carrier group"),"Native carrier group missing");
+    check(parseInt($("selectionCount").textContent,10)===3,"Box native cross-selection must select exactly one face in each panel");
+    check($("stats").children[1].querySelector('[data-metric="Matched faces"] strong').textContent==="6 / 6","Missing certified face coverage");
+    $("nativeLinked").click();
+    $("meshLinked").click();
+    check($("constructive").querySelectorAll("[data-group-id]").length===1,"Native linked filter lost the selected carrier");
+    check($("regions").querySelectorAll("[data-group-id]").length===1,"Mesh linked filter lost the corresponding region");
+    const authoredRef=$("selection").querySelector(".ref").textContent;
+    $("nativeSearch").value=authoredRef;
+    $("nativeSearch").dispatchEvent(new w.Event("input"));
+    check($("constructive").querySelectorAll("[data-group-id]").length===1,"Native reference filter failed");
+    $("nativeSearch").value="";
+    $("nativeSearch").dispatchEvent(new w.Event("input"));
+    $("nativeLinked").click();$("meshLinked").click();
+    check($("constructive").querySelector("button"), "No constructive nodes");
+    $("constructive").querySelector("button").click();
+    const isolate = [...$("selection").querySelectorAll("button")].find(b => b.textContent === "Isolate this node");
+    check(isolate && !isolate.disabled, "Missing node isolation control");
+    isolate.click();
+    await until(() => $("activity").textContent.startsWith("Intermediate replay") && !$("nativeReset").disabled, "Node replay");
+    check($("nativeMode").textContent.includes("Intermediate"), "Intermediate mode not labelled");
+    check($("stats").children[1].textContent.includes("Not applicable"), "Intermediate claimed final proof");
+    $("nativeReset").click();
+    await until(() => $("activity").textContent.startsWith("Full recovered solid restored"), "Restore");
+    check($("nativeReset").hidden, "Restore did not reset isolation");
+    const region = $("regions").querySelector("button");
+    check(region, "No recovered regions");
+    region.click();
+    check(parseInt($("selectionCount").textContent, 10) >= 2, "Mesh-to-source correspondence failed");
+    check($("selection").querySelector(".ref"), "Missing authored reference");
+    check($("selection").querySelector(".parameters"), "Missing primitive parameters");
+    $("search").value = "ADVANCED_FACE";
+    $("search").dispatchEvent(new w.Event("input"));
+    const face = $("tree").querySelector(".tree-row");
+    check(face, "Missing source face");
+    face.click();
+    check(parseInt($("selectionCount").textContent,10) >= 2, "Source-to-mesh correspondence failed");
+    await until(() => $("selection").querySelector(".source-record"), "Authored entity record");
+    check($("selection").querySelector(".source-record").textContent.includes("ADVANCED_FACE("), "Wrong canonical record");
+    // Export must reflect the completed run rather than subsequently edited inputs.
+    let exported;
+    const createObjectURL=w.URL.createObjectURL,click=w.HTMLAnchorElement.prototype.click;
+    w.URL.createObjectURL=blob=>{exported=blob;return createObjectURL.call(w.URL,blob);};
+    w.HTMLAnchorElement.prototype.click=function(){};
+    $("tol").value="0.123";
+    check(!$("exportReport").disabled,"Comparison report unavailable");
+    $("exportReport").click();
+    w.URL.createObjectURL=createObjectURL;
+    w.HTMLAnchorElement.prototype.click=click;
+    check(exported,"No report generated");
+    const report=JSON.parse(await exported.text());
+    check(report.settings.tessellation_mm===0.01,"Report used edited rather than executed settings");
+    check(report.settings.deviation_samples_per_direction===2048,"Report lost measurement settings");
+    check(report.stages.every(stage=>stage.info.status==="complete"),"Report lost recovery stages");
+    check(report.stages[1].info.nodes.length>0&&report.stages[2].info.surface_deviation,"Report lost recovery evidence");
+    $("tol").value="0.01";
+    $("wire").click();
+    check($("wire").getAttribute("aria-pressed") === "true", "Wireframe control failed");
+    $("viewTabs").querySelector('[data-view="1"]').click();
+    check($("paneHeads").children[0].hidden && !$("paneHeads").children[1].hidden, "Single view failed");
+    $("fit").click();
+    $("clear").click();
+    check($("selectionCount").textContent === "No selection", "Clear failed");
+    await sleep(1000);
+    check($("viewportError").hidden, $("viewportError").textContent);
+    // Compare a nontrivial constructive graph, then replay an intermediate node.
+    $("deviation").click();
+    $("sample").value="boundary_boss_nested.step";
+    $("sample").dispatchEvent(new w.Event("change"));
+    await until(()=>$("filename").textContent.includes("Nested boss"),"Nested example open");
+    await until(()=>$("activity").textContent.startsWith("Comparison finished")||$("activity").textContent.startsWith("Error:"),"Nested boss recovery");
+    check($("status0").dataset.state==="complete","Nested source tessellation failed");
+    check($("status1").dataset.state==="complete","Nested native recovery failed: "+$("constructive").textContent);
+    const nestedNodes=$("constructive").querySelectorAll("button[data-node-id]");
+    check(nestedNodes.length>1,"Nested fixture did not expose a constructive graph");
+    nestedNodes[1].click();
+    const nestedIsolate=[...$("selection").querySelectorAll("button")].find(b=>b.textContent==="Isolate this node");
+    check(nestedIsolate&&!nestedIsolate.disabled,"No nested intermediate replay");
+    nestedIsolate.click();
+    await until(()=>$("activity").textContent.startsWith("Intermediate replay")&&!$("nativeReset").disabled,"Nested intermediate replay");
+    check($("stats").children[1].textContent.includes("Not applicable"),"Nested intermediate claimed final proof");
+    $("nativeReset").click();
+    await until(()=>$("activity").textContent.startsWith("Full recovered solid restored"),"Nested restore");
+    // Distinct repeated occurrences retain the same recovered definition and
+    // have independent root-space positions and orientations.
+    $("sample").value="native_repeated_box_assembly.step";
+    $("sample").dispatchEvent(new w.Event("change"));
+    await until(()=>$("filename").textContent.includes("Repeated box assembly"),"Assembly example open");
+    await until(()=>$("activity").textContent.startsWith("Comparison finished"),"Assembly recovery");
+    check($("assemblyMode").getAttribute("aria-pressed")==="true","Assembly hierarchy not selected");
+    const assemblyStats=$("stats").textContent;
+    const occurrence=path=>$("tree").querySelector('[data-occurrence-path="'+path+'"]');
+    occurrence("0:#363/0:#440").querySelector(".arrow").click();
+    occurrence("0:#363/0:#440/0:#420").click();
+    const placement=()=>JSON.parse($("selection").querySelector(".parameters pre").textContent);
+    const first=placement();
+    const close=(actual,expected)=>actual.every((v,i)=>Math.abs(v-expected[i])<1e-8);
+    check(close(first.child_to_root_mm.slice(0,3).map(row=>row[3]),[100,220,300]),"Wrong physical occurrence placement");
+    check($("assemblyAxes").getAttribute("aria-pressed")==="true","Assembly axes not applied");
+    $("assemblyAxes").click();
+    check($("assemblyAxes").getAttribute("aria-pressed")==="false","Definition axes toggle failed");
+    $("assemblyAxes").click();
+    occurrence("0:#363/0:#450").querySelector(".arrow").click();
+    occurrence("0:#363/0:#450/0:#430").click();
+    const second=placement();
+    check(close(second.child_to_root_mm.slice(0,3).map(row=>row[3]),[-60,200,300]),"Reversed relationship placement failed");
+    check($("stats").textContent===assemblyStats,"Repeated occurrence recomputed definition");
+    $("search").value="0:#15";
+    $("search").dispatchEvent(new w.Event("input"));
+    check($("tree").querySelectorAll('[data-body-key="0:#15"]').length===4,"Repeated body paths were collapsed");
+    $("search").value="";$("search").dispatchEvent(new w.Event("input"));
+    exported=null;
+    w.URL.createObjectURL=blob=>{exported=blob;return createObjectURL.call(w.URL,blob);};
+    w.HTMLAnchorElement.prototype.click=function(){};
+    $("exportReport").click();
+    w.URL.createObjectURL=createObjectURL;w.HTMLAnchorElement.prototype.click=click;
+    const assemblyReport=JSON.parse(await exported.text());
+    check(assemblyReport.assembly_occurrence.path.join("/")==="0:#363/0:#450/0:#430","Export lost occurrence identity");
+    check(assemblyReport.assembly_occurrence.displayed_in_assembly_axes,"Export lost selected axes");
+    check(assemblyReport.assembly_occurrence.center_in_root_mm.every(Number.isFinite),"Missing physical occurrence center");
+    const {indexAssembly,assemblyRows}=await import("/assembly.js");
+    const products=Array.from({length:51},(_,i)=>({key:String(i),name:i===50?"leaf":"part",identifier:"",representation:"",bodies:i===50?["body"]:[],usages:i===50?[]:[{key:"a"+i,child:String(i+1),name:""},{key:"b"+i,child:String(i+1),name:""}]}));
+    const huge=assemblyRows(indexAssembly([{products,roots:["0"],notes:[]}]),new Set(),"leaf",800);
+    check(huge.rows.length===800&&huge.more,"Repeated DAG search failed to honor row limit");
+    let visited=0;
+    const wide={key:"wide",bodies:[],usages:{*[Symbol.iterator](){for(let i=0;i<1000000;i++){visited++;yield {key:String(i),child:"child",name:""};}}}};
+    const wideModel=indexAssembly([{products:[wide,{key:"child",bodies:[],usages:[]}],roots:["wide"],notes:[]}]);
+    const limited=assemblyRows(wideModel,new Set(["wide"]),"",800);
+    check(limited.rows.length===800&&limited.more&&visited===800,"Wide assembly eagerly traversed siblings");
+    // On both phone orientations, the document controls must remain reachable.
+    for (const [width,height] of [[390,844],[844,390],[320,568]]) {
+        iframe.style.width=width+"px";iframe.style.height=height+"px";
+        await sleep(250);
+        const overflow=[...d.querySelectorAll("body *")].filter(el=>el.getBoundingClientRect().right>d.documentElement.clientWidth+1).slice(0,8).map(el=>el.tagName+"#"+el.id+"."+el.className+"="+Math.round(el.getBoundingClientRect().right));
+        check(d.documentElement.scrollWidth<=d.documentElement.clientWidth+1,"Horizontal overflow at "+width+"x"+height+": "+overflow.join(", "));
+        for (const id of ["body","tol","run","exportReport"]) {
+            const control=$(id);control.scrollIntoView({block:"center"});
+            await sleep(50);
+            const r=control.getBoundingClientRect();
+            const hit=d.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+            check(hit===control||control.contains(hit),"Unreachable "+id+" at "+width+"x"+height);
+        }
+        check($("viewportError").hidden,$("viewportError").textContent);
+    }
+    seedGraphics("Supersample",125);
+    const lodFrame=document.createElement("iframe");
+    lodFrame.style.cssText="width:1440px;height:950px;border:0";
+    const lodLoaded=new Promise(resolve=>lodFrame.addEventListener("load",resolve,{once:true}));
+    lodFrame.src="/lod.html";document.body.append(lodFrame);await lodLoaded;
+    const ld=lodFrame.contentDocument,lw=lodFrame.contentWindow,L=id=>ld.getElementById(id);
+    async function lodUntil(predicate,description){
+      const deadline=performance.now()+90000;
+      while(!predicate()){
+        if(performance.now()>deadline||L("activity").textContent.startsWith("Error:"))throw Error(description+": "+L("activity").textContent);
+        await sleep(50);
+      }
+    }
+    await lodUntil(()=>!L("welcomeSample").disabled,"LOD demo ready");
+    L("welcomeSample").click();
+    await lodUntil(()=>L("activity").textContent.startsWith("Comparison finished"),"LOD demo comparison");
+    check(L("viewportError").hidden,L("viewportError").textContent);
+    checkRestoredGraphics(lw,"Supersample",125);
+    await checkViewportSettings(ld,lw,L);
+    check(L("meshCount").textContent==="2"&&L("instanceCount").textContent==="3","LOD sharing lost");
+    check(L("status0").dataset.state==="complete"&&L("status1").dataset.state==="complete"&&L("status2").dataset.state==="complete","LOD panel failed");
+    L("instances").querySelector('[data-instance="1"]').click();
+    check(L("selectionCount").textContent==="Instance #1","LOD selection failed");
+    check(L("currentTiers").querySelectorAll(".tier-row").length>1,"No exact planar tier");
+    L("mode").value="tier";L("tier").value="0";L("mode").dispatchEvent(new lw.Event("change"));
+    await lodUntil(()=>!L("run").disabled,"LOD source ordinal");
+    const triangleCount=panel=>L("stats").children[panel].querySelector(".metric strong").textContent;
+    check(triangleCount(0)===triangleCount(1)&&triangleCount(0)===triangleCount(2),"Ordinal zero differs from source");
+    L("tier").value="1";L("tier").dispatchEvent(new lw.Event("change"));
+    await lodUntil(()=>!L("run").disabled,"LOD first ordinal");
+    check(triangleCount(1)!==triangleCount(0),"First tier did not reduce geometry");
+    check(L("currentTiers").querySelector(".tier-row.selected")?.textContent.startsWith("LOD 1"),"LOD tier highlight stale");
+    // Customize one definition without rebaking its repeated occurrences or the reference.
+    const beforeConfig=[triangleCount(0),triangleCount(1),triangleCount(2)];
+    L("generation").open=true;
+    const editorRoot=L("policyEditor");
+    const customize=[...editorRoot.querySelectorAll("button")].find(b=>b.textContent==="Customize mesh #0");
+    check(customize,"No mesh-specific configuration control");
+    customize.click();
+    check(editorRoot.textContent.includes("2 instances"),"Mesh policy does not reflect shared instances");
+    const planar=[...editorRoot.querySelectorAll("label")].find(l=>l.textContent==="Exact planar prepass").querySelector("input");
+    if(planar.checked)planar.click();
+    const firstTarget=editorRoot.querySelector(".policy-tier");
+    const triangleUnits=firstTarget.querySelector('select[aria-label="Tier triangle target units"]');
+    triangleUnits.value="triangles";triangleUnits.dispatchEvent(new lw.Event("change"));
+    const cap=[...editorRoot.querySelector(".policy-tier").querySelectorAll("label")].find(l=>l.textContent==="Triangles per mesh").querySelector("input");
+    cap.value="200";cap.dispatchEvent(new lw.Event("input"));
+    L("run").click();await lodUntil(()=>!L("run").disabled,"Apply exact triangle cap");
+    check(L("filemeta").textContent.includes("1 rebaked"),"Exact cap edit was not selective");
+    check(triangleCount(2)===beforeConfig[2],"Exact cap changed the external baseline");
+    while(editorRoot.querySelector(".policy-tier")){
+      const remove=[...editorRoot.querySelector(".policy-tier").querySelectorAll("button")].find(b=>b.textContent==="Remove");
+      remove.click();
+    }
+    check(!L("run").disabled,"Edited model cannot be applied");
+    L("run").click();
+    await lodUntil(()=>!L("run").disabled,"Apply per-mesh LOD policy");
+    check(triangleCount(0)===beforeConfig[0]&&triangleCount(2)===beforeConfig[2],"Editing current policy changed immutable source or external baseline");
+    check(Number(triangleCount(1).replaceAll(",",""))>Number(beforeConfig[1].replaceAll(",","")),"Disabling simplification did not restore selected mesh");
+    check(L("filemeta").textContent.includes("1 rebaked"),"Policy edit rebaked unchanged meshes");
+    check(L("selection").textContent.includes("Custom mesh override"),"Applied mesh override not shown");
+    const restore=[...editorRoot.querySelectorAll("button")].find(b=>b.textContent==="Restore model defaults");
+    restore.click();L("run").click();await lodUntil(()=>!L("run").disabled,"Restore model defaults");
+    check(triangleCount(1)===beforeConfig[1]&&triangleCount(2)===beforeConfig[2],"Restoring defaults changed original policy");
+    check(Number(L("budgetSlider").max)>0,"Error threshold slider was not derived from model");
+    L("generation").open=false;
+    let lodExport;const lodURL=lw.URL.createObjectURL,lodClick=lw.HTMLAnchorElement.prototype.click;
+    lw.URL.createObjectURL=blob=>{lodExport=blob;return lodURL.call(lw.URL,blob);};lw.HTMLAnchorElement.prototype.click=function(){};
+    L("exportReport").click();lw.URL.createObjectURL=lodURL;lw.HTMLAnchorElement.prototype.click=lodClick;
+    const configuredReport=JSON.parse(await lodExport.text());
+    check(configuredReport.settings.ordinal===1,"LOD report lost executed tier");
+    check(configuredReport.summary.config.default.targets.length===3&&Object.keys(configuredReport.summary.config.overrides).length===0,"LOD report lost applied generation policy");
+    for(const [width,height] of [[390,844],[320,568]]){
+      lodFrame.style.width=width+"px";lodFrame.style.height=height+"px";await sleep(250);
+      check(ld.documentElement.scrollWidth<=ld.documentElement.clientWidth+1,"LOD mobile overflow at "+width);
+    }
+    // Actual file drag events, including drops on loaded viewports and tabs.
+    function dropFiles(frame,files){
+      const win=frame.contentWindow,doc=frame.contentDocument;
+      const transfer=new win.DataTransfer();
+      for(const file of files)transfer.items.add(file);
+      const canvas=doc.getElementById("canvas");
+      for(const type of ["dragenter","dragover"]){
+        check(!canvas.dispatchEvent(new win.DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:transfer})),"File drag not accepted");
+      }
+      check(!doc.getElementById("fileDropOverlay").hidden,"Missing file drop overlay");
+      check(!canvas.dispatchEvent(new win.DragEvent("drop",{bubbles:true,cancelable:true,dataTransfer:transfer})),"Drop would navigate browser");
+    }
+    const {demoAsset}=await import("/lod-demo.js");
+    const lodBytes=JSON.stringify(demoAsset());
+    dropFiles(lodFrame,[new lw.File(["not a model"],"notes.txt")]);
+    check(!L("fileDropError").hidden&&L("fileDropOverlay").hidden,"Unsupported-file feedback missing");
+    check(L("filename").textContent.includes("Procedural tank"),"Unsupported drop replaced loaded asset");
+    dropFiles(lodFrame,[new lw.File([lodBytes],"one.lod.json"),new lw.File([lodBytes],"two.lod.json")]);
+    check(L("fileDropError").textContent.includes("one model"),"Multiple files were silently discarded");
+    dropFiles(lodFrame,[new lw.File([lodBytes],"Dropped vessel.LOD.JSON")]);
+    await lodUntil(()=>L("activity").textContent.startsWith("Comparison finished")&&L("filename").textContent==="Dropped vessel.LOD.JSON","LOD file drop");
+    check(L("fileDropOverlay").hidden&&L("fileDropError").hidden,"Drop feedback did not reset");
+    const stepBytes=await (await fetch("/examples/native_body_corpus_box.step")).arrayBuffer();
+    const transferred=()=>lodFrame.contentDocument.getElementById("filename")?.textContent;
+    const complete=()=>lodFrame.contentDocument.getElementById("activity")?.textContent.startsWith("Comparison finished");
+    dropFiles(lodFrame,[new lw.File([stepBytes],"Dropped box.STP")]);
+    await until(()=>lodFrame.contentWindow.location.pathname.endsWith("/index.html")&&transferred()==="Dropped box.STP"&&complete(),"Cross-tab STEP drop");
+    check(!lodFrame.contentWindow.location.hash,"Handoff token not consumed");
+    const stepWin=lodFrame.contentWindow;
+    dropFiles(lodFrame,[new stepWin.File([lodBytes],"Returned vessel.lod.json")]);
+    await until(()=>lodFrame.contentWindow.location.pathname.endsWith("/lod.html")&&transferred()==="Returned vessel.lod.json"&&complete(),"Cross-tab LOD drop");
+    check(!lodFrame.contentWindow.location.hash,"LOD handoff token not consumed");
+    // All consumed handoffs must have been removed from the local database.
+    const empty=await new Promise((resolve,reject)=>{
+      const req=lodFrame.contentWindow.indexedDB.open("monstertruck-file-handoff",1);
+      req.onerror=()=>reject(req.error);
+      req.onsuccess=()=>{
+        const db=req.result,tx=db.transaction("files","readonly");
+        const count=tx.objectStore("files").count();
+        count.onsuccess=()=>resolve(count.result===0);
+        count.onerror=()=>reject(count.error);tx.oncomplete=()=>db.close();
+      };
+    });
+    check(empty,"Consumed handoff retained local file data");
+    lodFrame.remove();
+    // A large metadata list must not allocate a DOM node for every row.
+    const {VirtualRows}=await import("/virtual-list.js");
+    const css=document.createElement("link");css.rel="stylesheet";css.href="/style.css";
+    await new Promise(resolve=>{css.onload=resolve;document.head.append(css);});
+    const host=document.createElement("div");
+    host.style.cssText="position:fixed;inset:0 auto auto 0;width:400px;height:220px;overflow:auto";
+    document.body.append(host);
+    let clicked=-1;
+    const view=new VirtualRows(host,value=>{
+        const row=document.createElement("button");
+        row.className="list-row virtual-row";row.textContent="Region "+value;
+        row.onclick=()=>{clicked=value;};return row;
+    });
+    view.setRows(Array.from({length:100000},(_,i)=>i),true);
+    check(host.querySelectorAll("button").length<50,"Virtual list mounted the entire dataset");
+    host.scrollTop=75000*28;
+    await sleep(100);
+    const target=host.querySelector('button[data-row-index="75000"]');
+    check(target&&target.textContent==="Region 75000","Virtual list failed to reach distant row");
+    target.click();check(clicked===75000,"Virtual row lost its backing identity");
+    target.focus({preventScroll:true});
+    target.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true}));
+    check(document.activeElement.dataset.rowIndex==="75001","Virtual keyboard navigation failed");
+    view.setRows([123,456],true);
+    check(host.querySelectorAll("button").length===2&&host.scrollTop===0,"Virtual list failed to shrink after filtering");
+    host.remove();css.remove();
+
+`});
+console.log("Recovery Lab: Chromium/WebGPU worker, box and nested constructive comparison, certified native selection, deviation, assembly placements, export, responsive controls, LOD comparison, model-specific policy edits, cross-tab file drops and 100000-row virtualization passed");

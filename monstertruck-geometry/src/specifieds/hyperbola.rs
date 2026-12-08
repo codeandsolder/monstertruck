@@ -1,8 +1,3 @@
-#![expect(
-    clippy::many_single_char_names,
-    reason = "a through d are polynomial coefficients in the analytic hyperbola solve"
-)]
-
 use super::{
     CurveParameter, EuclideanSpace, HashGen, KERNEL_EPSILON, MetricSpace, Origin,
     ParameterDivision1D, ParametricCurve, Point2, Point3, SearchNearestParameter, SearchParameter,
@@ -86,41 +81,6 @@ macro_rules! impl_v2_hyperbola {
 impl_v2_hyperbola!(Point2, Vector2);
 impl_v2_hyperbola!(Point3, Vector3);
 
-macro_rules! impl_v2_hyperbola_search {
-    ($point:ty) => {
-        impl v2::SearchNearestParameter<v2::CurveParameter<f64>> for UnitHyperbola<$point> {
-            type Point = $point;
-            #[inline]
-            fn search_nearest_parameter<H: Into<v2::SearchParameterHint1D<f64>>>(
-                &self,
-                pt: $point,
-                _: H,
-                _: usize,
-            ) -> Option<f64> {
-                SearchNearestParameter::<CurveParameter>::search_nearest_parameter(
-                    self, pt, None, 0,
-                )
-            }
-        }
-
-        impl v2::SearchParameter<v2::CurveParameter<f64>> for UnitHyperbola<$point> {
-            type Point = $point;
-            #[inline]
-            fn search_parameter<H: Into<v2::SearchParameterHint1D<f64>>>(
-                &self,
-                pt: $point,
-                _: H,
-                _: usize,
-            ) -> Option<f64> {
-                SearchParameter::<CurveParameter>::search_parameter(self, pt, None, 0)
-            }
-        }
-    };
-}
-
-impl_v2_hyperbola_search!(Point2);
-impl_v2_hyperbola_search!(Point3);
-
 impl<P> ParameterDivision1D for UnitHyperbola<P>
 where
     Self: ParametricCurve<Point = P>,
@@ -140,11 +100,10 @@ impl SearchNearestParameter<CurveParameter> for UnitHyperbola<Point2> {
         _: H,
         _: usize,
     ) -> Option<f64> {
-        let a = -p.y;
-        let b = p.x.mul_add(-p.x, p.y * p.y) / 4.0 + 1.0;
-        let c = -p.y;
-        let d = p.y * p.y / 4.0;
-        let y = solver::solve_quartic(a, b, c, d)
+        let cubic_and_linear = -p.y;
+        let quadratic = p.x.mul_add(-p.x, p.y * p.y) / 4.0 + 1.0;
+        let constant = p.y * p.y / 4.0;
+        let y = solver::solve_quartic(cubic_and_linear, quadratic, cubic_and_linear, constant)
             .into_iter()
             .filter_map(|z| if z.im.so_small() { Some(z.re) } else { None })
             .min_by(|s, t| {

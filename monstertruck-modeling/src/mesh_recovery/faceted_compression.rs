@@ -6,12 +6,13 @@
 //! triangulation overlay bounds the two-sided distance. Curved faces and
 //! non-triangular faces are never rewritten.
 
-use super::{edge_key, interval::Interval};
+use super::edge_key;
 use crate::{
     Curve, Edge, EdgeId, Face, InnerSpace, Plane, Point3, Shell, Surface, Vertex, VertexId, Wire,
     builder,
 };
 use monstertruck_planar::domain as planar;
+use monstertruck_planar::interval::Interval;
 use monstertruck_topology::shell::ShellCondition;
 use rustc_hash::FxHashMap;
 use std::ops::Range;
@@ -51,15 +52,15 @@ fn carrier_height_error(plane: Plane, points: [Point3; 3], axis: usize) -> Optio
     let normal: [Interval; 3] = std::array::from_fn(|i| {
         let j = (i + 1) % 3;
         let k = (i + 2) % 3;
-        u[j].mul(v[k]).sub(u[k].mul(v[j]))
+        u[j].mul_outward(v[k]).sub_outward(u[k].mul_outward(v[j]))
     });
     let origin = coordinates(plane.origin()).map(Interval::point);
     points.into_iter().try_fold(0.0_f64, |bound, p| {
         let xyz = coordinates(p).map(Interval::point);
         let residual = (0..3).fold(Interval::point(0.0), |sum, i| {
-            sum.add(xyz[i].sub(origin[i]).mul(normal[i]))
+            sum.add_outward(xyz[i].sub_outward(origin[i]).mul_outward(normal[i]))
         });
-        Some(bound.max(residual.div(normal[axis])?.magnitude()))
+        Some(bound.max(residual.checked_div(normal[axis])?.magnitude()))
     })
 }
 
@@ -241,8 +242,8 @@ impl Star {
             Some(max.max(carrier_height_error(Plane::new(a, b, c), [a, b, c], axis)?))
         })?;
         let bound = Interval::point(graph_error)
-            .add(Interval::point(input_error))
-            .add(Interval::point(output_error))
+            .add_outward(Interval::point(input_error))
+            .add_outward(Interval::point(output_error))
             .hi;
         (bound.is_finite() && bound <= limit).then_some((triangles, bound))
     }
@@ -281,7 +282,7 @@ impl Star {
             .map(|&point| {
                 let xyz = coordinates(point).map(Interval::point);
                 (0..3).fold(Interval::point(0.0), |sum, i| {
-                    sum.add(xyz[i].sub(center[i]).scale(slopes[i]))
+                    sum.add_outward(xyz[i].sub_outward(center[i]).scale(slopes[i]))
                 })
             })
             .reduce(Interval::union)?;

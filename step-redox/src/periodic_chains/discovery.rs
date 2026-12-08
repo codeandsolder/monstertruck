@@ -96,7 +96,13 @@ pub(super) fn translation_rows(
     for group in groups {
         let mut points = group
             .iter()
-            .map(|&id| (id, frame.map(|axis| dot(geoms[&id].center, axis))))
+            .filter_map(|&id| {
+                let projected = frame.map(|axis| dot(geoms[&id].center, axis));
+                projected
+                    .iter()
+                    .all(|value| value.is_finite())
+                    .then_some((id, projected))
+            })
             .collect::<Vec<_>>();
         points.sort_unstable_by(|a, b| {
             a.1[1]

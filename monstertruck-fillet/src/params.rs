@@ -85,7 +85,7 @@ impl RadiusSpec {
     /// so their representative domain samples are supplemented by checks at
     /// actual geometry evaluation sites.
     pub(crate) fn validated_upper_bound(&self) -> std::result::Result<f64, FilletError> {
-        const VARIABLE_RADIUS_SAMPLES: usize = 32;
+        const VARIABLE_RADIUS_SAMPLES: u32 = 32;
         let valid = |value: f64| {
             valid_radius_value(value)
                 .then_some(value)
@@ -97,9 +97,7 @@ impl RadiusSpec {
                 valid(radius).map(|radius| max.max(radius))
             }),
             Self::Variable(function) => (0..=VARIABLE_RADIUS_SAMPLES)
-                .map(|i| {
-                    function(crate::count_as_f64(i) / crate::count_as_f64(VARIABLE_RADIUS_SAMPLES))
-                })
+                .map(|i| function(f64::from(i) / f64::from(VARIABLE_RADIUS_SAMPLES)))
                 .try_fold(0.0f64, |max, radius| {
                     valid(radius).map(|radius| max.max(radius))
                 }),

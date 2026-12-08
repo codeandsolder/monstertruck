@@ -139,3 +139,23 @@ fn f32_f64_equivalence() {
         assert!((f64::from(p32.z) - p64.z).abs() < 1e-6);
     }
 }
+
+#[test]
+fn shared_line_search_rejects_nonfinite_and_zero_direction() {
+    let point = Point3::new(0.0, 0.0, 0.0);
+    for line in [
+        Line(point, point),
+        Line(point, Point3::new(f64::INFINITY, 0.0, 0.0)),
+    ] {
+        assert_eq!(line.search_nearest_parameter(point, None, 0), None);
+        assert_eq!(line.search_parameter(point, None, 0), None);
+    }
+    let point = Point3F32::new(0.0, 0.0, 0.0);
+    let line = Line(point, point);
+    assert_eq!(
+        SearchNearestParameter::<CurveParameter<f32>>::search_nearest_parameter(
+            &line, point, None, 0,
+        ),
+        None
+    );
+}

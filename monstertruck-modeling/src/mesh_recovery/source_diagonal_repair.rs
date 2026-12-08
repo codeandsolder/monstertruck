@@ -7,11 +7,12 @@
 use super::{
     AnalyticRecoveryError, EdgeIncidence, EdgeKey, MeshRecoveryError, NativeRecoveryOptions,
     candidate_mesh::assemble, component_partition::certified_partition, edge_key,
-    interval::Interval, source_edge_incidence, welded_source_polygons,
+    source_edge_incidence, welded_source_polygons,
 };
 use crate::Point3;
 use monstertruck_mesh::PolygonMesh;
 use monstertruck_planar::domain::turn;
+use monstertruck_planar::interval::Interval;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Physical and computational limits for source diagonal repair.
@@ -83,11 +84,11 @@ impl SourceDiagonalRepair {
 }
 
 fn difference(a: [f64; 2], b: [f64; 2]) -> [Interval; 2] {
-    std::array::from_fn(|i| Interval::point(a[i]).sub(Interval::point(b[i])))
+    std::array::from_fn(|i| Interval::point(a[i]).sub_outward(Interval::point(b[i])))
 }
 
 fn determinant(a: [Interval; 2], b: [Interval; 2]) -> Interval {
-    a[0].mul(b[1]).sub(a[1].mul(b[0]))
+    a[0].mul_outward(b[1]).sub_outward(a[1].mul_outward(b[0]))
 }
 
 // Boundary order is a,d,b,c. In a strictly convex projection the two
@@ -114,13 +115,17 @@ fn flip_bound(points: [Point3; 4]) -> Option<f64> {
             let offset = difference(d, a);
             let divisor = determinant(old, new);
             let unit = Interval::range(0.0, 1.0);
-            let old_t = determinant(offset, new).div(divisor)?.intersection(unit)?;
-            let new_t = determinant(offset, old).div(divisor)?.intersection(unit)?;
+            let old_t = determinant(offset, new)
+                .checked_div(divisor)?
+                .intersection(unit)?;
+            let new_t = determinant(offset, old)
+                .checked_div(divisor)?
+                .intersection(unit)?;
             let [ha, hd, hb, hc] = coords.map(|p| Interval::point(p[axis]));
             let error = ha
-                .sub(hd)
-                .add(hb.sub(ha).mul(old_t))
-                .sub(hc.sub(hd).mul(new_t));
+                .sub_outward(hd)
+                .add_outward(hb.sub_outward(ha).mul_outward(old_t))
+                .sub_outward(hc.sub_outward(hd).mul_outward(new_t));
             error.finite().then_some(error.magnitude())
         })
         .min_by(f64::total_cmp)

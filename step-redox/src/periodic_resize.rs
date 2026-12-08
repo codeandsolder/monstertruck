@@ -1,7 +1,9 @@
 use crate::math3::normalize as normalize3;
+use crate::numeric::exact_usize_to_f64;
 use crate::step_entities::{entity_ref, entity_ref_list, number as numeric_value};
-use crate::step_graph::{ReferenceGraph, entity_id, simple_record, visit_entity_refs};
+use crate::step_graph::{ReferenceGraph, build_index, entity_id, simple_record, visit_entity_refs};
 use anyhow::{Result, anyhow, bail};
+use graph_editor::GraphEditor;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter, Record};
@@ -41,6 +43,17 @@ fn insert_stretch_edge(
 }
 
 const COORD_TOL_MM: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.periodic_resize_mm;
+
+fn lattice_distance(intervals: usize, pitch: f64) -> Result<f64> {
+    let count = exact_usize_to_f64(intervals).ok_or_else(|| {
+        anyhow!("periodic interval count {intervals} is not exactly representable")
+    })?;
+    let distance = count * pitch;
+    if !pitch.is_finite() || pitch <= 0.0 || !distance.is_finite() {
+        bail!("invalid periodic distance: {intervals} intervals at pitch {pitch}");
+    }
+    Ok(distance)
+}
 
 fn collect_style_container_parents(
     entities: &[EntityInstance],
@@ -170,6 +183,9 @@ impl VertexLookup {
     }
 
     pub(crate) fn find(&self, point: [f64; 3]) -> Result<u64> {
+        if point.iter().any(|value| !value.is_finite()) {
+            bail!("nonfinite target vertex at {point:?}");
+        }
         let start = self
             .vertices
             .partition_point(|entry| entry.0[0] < point[0] - COORD_TOL_MM);
@@ -203,7 +219,6 @@ pub(crate) fn prune_detached_vertex_points(entities: &mut Vec<EntityInstance>) -
         return 0;
     }
     let references = ReferenceGraph::new(entities);
-    let refs = references.forward();
     let inbound = references.inbound();
 
     let seeds = entities
@@ -220,35 +235,7 @@ pub(crate) fn prune_detached_vertex_points(entities: &mut Vec<EntityInstance>) -
         return 0;
     }
 
-    let mut candidate = HashSet::<u64>::new();
-    let mut stack = seeds.iter().copied().collect::<Vec<_>>();
-    while let Some(id) = stack.pop() {
-        if !candidate.insert(id) {
-            continue;
-        }
-        stack.extend(refs.get(&id).into_iter().flatten().copied());
-    }
-
-    let mut delete = HashSet::<u64>::new();
-    loop {
-        let mut changed = false;
-        for &id in &candidate {
-            if delete.contains(&id) {
-                continue;
-            }
-            let all_dead = inbound
-                .get(&id)
-                .is_none_or(|parents| parents.iter().all(|parent| delete.contains(parent)));
-            if all_dead {
-                delete.insert(id);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-
+    let delete = references.prunable_descendant_closure(&build_index(entities), &seeds);
     let removed = delete.len();
     entities.retain(|entity| !delete.contains(&entity_id(entity)));
     removed

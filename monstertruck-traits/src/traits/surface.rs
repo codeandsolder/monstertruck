@@ -316,7 +316,7 @@ impl<S: ParametricSurface3D> ParametricSurface3D for Box<S> {
 }
 
 /// Two-dimensional closed parameter range for a surface.
-pub type SurfaceParameterRange = ((f64, f64), (f64, f64));
+pub type SurfaceParameterRange<T = f64> = ((T, T), (T, T));
 
 /// Bounded parametric surface.
 ///
