@@ -44,6 +44,17 @@ where
         .map_err(|error| TestCaseError::fail(format!("STEP fixture entity: {error:?}")))
 }
 
+/// Convert a decoded STEP entity while retaining its conversion error in the
+/// property-test counterexample instead of panicking during fixture setup.
+fn convert_step<T, U>(entity: T) -> std::result::Result<U, TestCaseError>
+where
+    T: TryInto<U>,
+    T::Error: std::fmt::Debug, {
+    entity
+        .try_into()
+        .map_err(|error| TestCaseError::fail(format!("STEP conversion: {error:?}")))
+}
+
 fn exec_test_near<THolder, T>(ans: T, step_str: &str) -> TestCaseResult
 where
     THolder: Holder<Table = Table>,
@@ -63,7 +74,7 @@ fn exec_cartesian_point(coord: [f64; 3]) -> TestCaseResult {
             "DATA;{}ENDSEC;",
             monstertruck_io::step::save::StepDisplay::new(pt, 1)
         ),
-    );
+    )?;
     let pt = Point3::from(coord);
     exec_test_near::<CartesianPointHolder, Point3>(
         pt,
@@ -71,7 +82,7 @@ fn exec_cartesian_point(coord: [f64; 3]) -> TestCaseResult {
             "DATA;{}ENDSEC;",
             monstertruck_io::step::save::StepDisplay::new(pt, 1)
         ),
-    );
+    )?;
     Ok(())
 }
 
@@ -92,7 +103,7 @@ fn exec_direction(dir_array: [f64; 2]) -> TestCaseResult {
             float_to_str(vec[0]),
             float_to_str(vec[1])
         ),
-    );
+    )?;
     let vec = dir_from_array(dir_array);
     exec_test_near::<DirectionHolder, Vector3>(
         vec,
@@ -102,7 +113,7 @@ fn exec_direction(dir_array: [f64; 2]) -> TestCaseResult {
             float_to_str(vec[1]),
             float_to_str(vec[2])
         ),
-    );
+    )?;
     Ok(())
 }
 
@@ -118,12 +129,12 @@ fn exec_vector(elem: [f64; 3]) -> TestCaseResult {
     exec_test_near::<VectorHolder, Vector2>(
         vec,
         &format!("DATA;{}ENDSEC;", StepDisplay::new(vec, 1)),
-    );
+    )?;
     let vec = Vector3::from(elem);
     exec_test_near::<VectorHolder, Vector3>(
         vec,
         &format!("DATA;{}ENDSEC;", StepDisplay::new(vec, 1)),
-    );
+    )?;
     Ok(())
 }
 
@@ -142,7 +153,7 @@ fn exec_placement(org_coord: [f64; 3]) -> TestCaseResult {
             "DATA;#1 = PLACEMENT('', #2);{}ENDSEC;",
             StepDisplay::new(org, 2)
         ),
-    );
+    )?;
     let org = Point3::from(org_coord);
     exec_test_near::<PlacementHolder, Point3>(
         org,
@@ -150,7 +161,7 @@ fn exec_placement(org_coord: [f64; 3]) -> TestCaseResult {
             "DATA;#1 = PLACEMENT('', #2);{}ENDSEC;",
             StepDisplay::new(org, 2)
         ),
-    );
+    )?;
     Ok(())
 }
 
@@ -361,9 +372,7 @@ fn assert_nurbs_curve_step_data_near(
     expected: &NurbsCurve<Vector4>,
 ) -> TestCaseResult {
     let parsed = step_to_entity::<RationalBsplineCurveHolder>(step_str)?;
-    let decoded: NurbsCurve<Vector4> = (&parsed)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let decoded: NurbsCurve<Vector4> = convert_step(&parsed)?;
     assert_bspline_curve_data_near(decoded.non_rationalized(), expected.non_rationalized());
     Ok(())
 }
@@ -394,9 +403,7 @@ fn exec_b_spline_curve_with_knots(
     let bsp = BsplineCurve::new_unchecked(knots, cps);
     let step_str = format!("DATA;{}ENDSEC;", StepDisplay::new(&bsp, 1));
     let bsp_step = step_to_entity::<BsplineCurveWithKnotsHolder>(&step_str)?;
-    let res: BsplineCurve<Point3> = (&bsp_step)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let res: BsplineCurve<Point3> = convert_step(&bsp_step)?;
     assert_bspline_curve_data_near(&res, &bsp);
     Ok(())
 }
@@ -466,9 +473,7 @@ fn exec_bezier_curve(degree: usize, ctrlpt_coords: Vec<[f64; 3]>) -> TestCaseRes
 {step_cps}ENDSEC;"
     );
     let bsp_step = step_to_entity::<BezierCurveHolder>(&step_str)?;
-    let res: BsplineCurve<Point3> = (&bsp_step)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let res: BsplineCurve<Point3> = convert_step(&bsp_step)?;
     let ans = BsplineCurve::new_unchecked(KnotVector::bezier_knot(degree), points);
     assert_bspline_curve_data_near(&res, &ans);
     Ok(())
@@ -503,9 +508,7 @@ fn exec_quasi_uniform_curve(
 {step_cps}ENDSEC;"
     );
     let bsp_step = step_to_entity::<QuasiUniformCurveHolder>(&step_str)?;
-    let res: BsplineCurve<Point3> = (&bsp_step)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let res: BsplineCurve<Point3> = convert_step(&bsp_step)?;
     let ans = BsplineCurve::new_unchecked(knots, points);
     assert_bspline_curve_data_near(&res, &ans);
     Ok(())
@@ -540,9 +543,7 @@ fn exec_uniform_curve(
 {step_cps}ENDSEC;"
     );
     let bsp_step = step_to_entity::<UniformCurveHolder>(&step_str)?;
-    let res: BsplineCurve<Point3> = (&bsp_step)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let res: BsplineCurve<Point3> = convert_step(&bsp_step)?;
     let ans = BsplineCurve::new_unchecked(knots, points);
     assert_bspline_curve_data_near(&res, &ans);
     Ok(())
@@ -758,9 +759,7 @@ fn exec_circle(
         StepDisplay::new(VectorAsDirection(ref_dir.normalize()), 5),
     );
     let step_circle = step_to_entity::<CircleHolder>(&step_str)?;
-    let ellipse: step_geometry::Ellipse<Point3, Matrix4> = (&step_circle)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let ellipse: step_geometry::Ellipse<Point3, Matrix4> = convert_step(&step_circle)?;
     let mat = Matrix4::from_cols(
         basis_x.extend(0.0),
         basis_y.extend(0.0),
@@ -809,9 +808,7 @@ fn exec_ellipse(
         StepDisplay::new(VectorAsDirection(ref_dir.normalize()), 5),
     );
     let step_ellipse = step_to_entity::<EllipseHolder>(&step_str)?;
-    let ellipse: step_geometry::Ellipse<Point3, Matrix4> = (&step_ellipse)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let ellipse: step_geometry::Ellipse<Point3, Matrix4> = convert_step(&step_ellipse)?;
     let mat = Matrix4::from_cols(
         basis_x.extend(0.0),
         basis_y.extend(0.0),
@@ -860,9 +857,7 @@ fn exec_hyperbola(
         StepDisplay::new(VectorAsDirection(ref_dir.normalize()), 5),
     );
     let step_hyperbola = step_to_entity::<HyperbolaHolder>(&step_str)?;
-    let hyperbola: step_geometry::Hyperbola<Point3, Matrix4> = (&step_hyperbola)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let hyperbola: step_geometry::Hyperbola<Point3, Matrix4> = convert_step(&step_hyperbola)?;
     let mat = Matrix4::from_cols(
         basis_x.extend(0.0),
         basis_y.extend(0.0),
@@ -910,9 +905,7 @@ fn exec_parabola(
         StepDisplay::new(VectorAsDirection(ref_dir.normalize()), 5),
     );
     let step_parabola = step_to_entity::<ParabolaHolder>(&step_str)?;
-    let parabola: step_geometry::Parabola<Point3, Matrix4> = (&step_parabola)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let parabola: step_geometry::Parabola<Point3, Matrix4> = convert_step(&step_parabola)?;
     let mat = Matrix4::from_cols(
         basis_x.extend(0.0),
         basis_y.extend(0.0),
@@ -998,9 +991,7 @@ fn exec_spherical_surface(
         StepDisplay::new(VectorAsDirection(ref_dir.normalize()), 5),
     );
     let step_sphere = step_to_entity::<ElementarySurfaceAnyHolder>(&step_str)?;
-    let sphere: step_geometry::ElementarySurface = (&step_sphere)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let sphere: step_geometry::ElementarySurface = convert_step(&step_sphere)?;
     let mat = Matrix4::from_cols(
         basis_x.extend(0.0),
         basis_y.extend(0.0),
@@ -1058,16 +1049,12 @@ fn exec_cylindrical_surface(
         StepDisplay::new(VectorAsDirection(ref_dir.normalize()), 5),
     );
     let step_cylinder0 = step_to_entity::<ElementarySurfaceAnyHolder>(&step_str0)?;
-    let cylinder0: step_geometry::ElementarySurface = (&step_cylinder0)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let cylinder0: step_geometry::ElementarySurface = convert_step(&step_cylinder0)?;
 
     // It has its own output, so test it accordingly.
     let step_str1 = format!("DATA;\n{}ENDSEC;", StepDisplay::new(&cylinder0, 1));
     let step_cylinder1 = step_to_entity::<ElementarySurfaceAnyHolder>(&step_str1)?;
-    let cylinder1: step_geometry::ElementarySurface = (&step_cylinder1)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let cylinder1: step_geometry::ElementarySurface = convert_step(&step_cylinder1)?;
 
     let mat = Matrix4::from_cols(
         basis_x.extend(0.0),
@@ -1142,9 +1129,7 @@ fn exec_toroidal_surface(
         StepDisplay::new(VectorAsDirection(ref_dir.normalize()), 5),
     );
     let step_toroidal = step_to_entity::<ElementarySurfaceAnyHolder>(&step_str)?;
-    let toroidal: step_geometry::ElementarySurface = (&step_toroidal)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let toroidal: step_geometry::ElementarySurface = convert_step(&step_toroidal)?;
     let mat = Matrix4::from_cols(
         basis_x.extend(0.0),
         basis_y.extend(0.0),
@@ -1215,16 +1200,12 @@ fn exec_conical_surface(
         StepDisplay::new(VectorAsDirection(ref_dir.normalize()), 5),
     );
     let step_conical = step_to_entity::<ElementarySurfaceAnyHolder>(&step_str)?;
-    let conical: step_geometry::ElementarySurface = (&step_conical)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let conical: step_geometry::ElementarySurface = convert_step(&step_conical)?;
 
     // It has its own output, so test it accordingly.
     let step_str1 = format!("DATA;\n{}ENDSEC;", StepDisplay::new(conical, 1));
     let step_cylinder1 = step_to_entity::<ElementarySurfaceAnyHolder>(&step_str1)?;
-    let conical1: step_geometry::ElementarySurface = (&step_cylinder1)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let conical1: step_geometry::ElementarySurface = convert_step(&step_cylinder1)?;
 
     (0..=10)
         .flat_map(move |i| (0..=10).map(move |j| (i, j)))
@@ -1431,9 +1412,7 @@ fn exec_b_spline_surface_with_knots(
     let bsp = BsplineSurface::new_unchecked((row_knots, column_knots), cps);
     let step_str = format!("DATA;{}ENDSEC;", StepDisplay::new(&bsp, 1));
     let bsp_step = step_to_entity::<BsplineSurfaceWithKnotsHolder>(&step_str)?;
-    let res: BsplineSurface<Point3> = (&bsp_step)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let res: BsplineSurface<Point3> = convert_step(&bsp_step)?;
     compare_bsp_surfaces(&res, &bsp);
     Ok(())
 }
@@ -1499,8 +1478,7 @@ fn exec_bezier_surface(
 {step_cps}ENDSEC;"
     );
     let bsp_step = step_to_entity::<BezierSurfaceHolder>(&step_str)?;
-    let res = BsplineSurface::<Point3>::try_from(&bsp_step)
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let res = convert_step::<_, BsplineSurface<Point3>>(&bsp_step)?;
     let ans = BsplineSurface::new_unchecked(
         (
             KnotVector::bezier_knot(row_degree),
@@ -1543,9 +1521,7 @@ fn exec_quasi_uniform_surface(
 {step_cps}ENDSEC;"
     );
     let bsp_step = step_to_entity::<QuasiUniformSurfaceHolder>(&step_str)?;
-    let res: BsplineSurface<Point3> = (&bsp_step)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let res: BsplineSurface<Point3> = convert_step(&bsp_step)?;
     let ans = BsplineSurface::new_unchecked((row_knots, column_knots), points);
     compare_bsp_surfaces(&res, &ans);
     Ok(())
@@ -1581,9 +1557,7 @@ fn exec_uniform_surface(
 {step_cps}ENDSEC;"
     );
     let bsp_step = step_to_entity::<UniformSurfaceHolder>(&step_str)?;
-    let res: BsplineSurface<Point3> = (&bsp_step)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let res: BsplineSurface<Point3> = convert_step(&bsp_step)?;
     let ans = BsplineSurface::new_unchecked((row_knots, column_knots), points);
     compare_bsp_surfaces(&res, &ans);
     Ok(())
@@ -1648,9 +1622,7 @@ fn exec_nurbs_surface_b_spline_surface_with_knots(
     let ans = NurbsSurface::<Vector4>::try_from_bspline_and_weights(bsp, weights)?;
     let step_str = format!("DATA;{}ENDSEC;", StepDisplay::new(&ans, 1));
     let bsp_step = step_to_entity::<RationalBsplineSurfaceHolder>(&step_str)?;
-    let res: NurbsSurface<Vector4> = (&bsp_step)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let res: NurbsSurface<Vector4> = convert_step(&bsp_step)?;
     compare_nurbs_surfaces(&res, &ans);
     Ok(())
 }
@@ -1715,9 +1687,7 @@ fn exec_nurbs_surface_bezier_surface(
 {step_cps}ENDSEC;"
     );
     let bsp_step = step_to_entity::<RationalBsplineSurfaceHolder>(&step_str)?;
-    let res: NurbsSurface<Vector4> = (&bsp_step)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let res: NurbsSurface<Vector4> = convert_step(&bsp_step)?;
     let bsp = BsplineSurface::new_unchecked(
         (
             KnotVector::bezier_knot(row_degree),
@@ -1781,9 +1751,7 @@ fn exec_nurbs_surface_quasi_uniform_surface(
 {step_cps}ENDSEC;"
     );
     let bsp_step = step_to_entity::<RationalBsplineSurfaceHolder>(&step_str)?;
-    let res: NurbsSurface<Vector4> = (&bsp_step)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let res: NurbsSurface<Vector4> = convert_step(&bsp_step)?;
     let bsp = BsplineSurface::new_unchecked((row_knots, column_knots), points);
     let ans = NurbsSurface::<Vector4>::try_from_bspline_and_weights(bsp, weights)?;
     compare_nurbs_surfaces(&res, &ans);
@@ -1841,9 +1809,7 @@ fn exec_nurbs_surface_uniform_surface(
 {step_cps}ENDSEC;"
     );
     let bsp_step = step_to_entity::<RationalBsplineSurfaceHolder>(&step_str)?;
-    let res: NurbsSurface<Vector4> = (&bsp_step)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let res: NurbsSurface<Vector4> = convert_step(&bsp_step)?;
     let bsp = BsplineSurface::new_unchecked((row_knots, column_knots), points);
     let ans = NurbsSurface::<Vector4>::try_from_bspline_and_weights(bsp, weights)?;
     compare_nurbs_surfaces(&res, &ans);
@@ -1876,9 +1842,7 @@ fn exec_surface_of_linear_extrusion(
         StepDisplay::new(&line, 4),
     );
     let step_surface = step_to_entity::<SurfaceOfLinearExtrusionHolder>(&step_str)?;
-    let surface: StepExtrusionSurface = (&step_surface)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let surface: StepExtrusionSurface = convert_step(&step_surface)?;
     (0..=100)
         .flat_map(move |i| (0..=100).map(move |j| (i, j)))
         .for_each(|(i, j)| {
@@ -1919,9 +1883,7 @@ fn exec_surface_of_revolution(
         StepDisplay::new(&line, 5),
     );
     let step_surface = step_to_entity::<SurfaceOfRevolutionHolder>(&step_str)?;
-    let surface: StepRevolutionSurface = (&step_surface)
-        .try_into()
-        .map_err(|error| TestCaseError::fail(format!("{error:?}")))?;
+    let surface: StepRevolutionSurface = convert_step(&step_surface)?;
     (0..=100)
         .flat_map(move |i| (0..=100).map(move |j| (i, j)))
         .for_each(|(i, j)| {

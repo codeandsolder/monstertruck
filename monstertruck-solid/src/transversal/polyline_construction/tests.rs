@@ -30,9 +30,8 @@ fn assert_chain(lines: &[(Point3, Point3)], closed: bool) -> anyhow::Result<()> 
     Ok(())
 }
 
-#[test]
-fn construct_polylines_positive0() -> anyhow::Result<()> {
-    let lines = [
+fn closed_chain_segments() -> [(Point3, Point3); 8] {
+    [
         (Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)),
         (Point3::new(1.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0)),
         (Point3::new(1.0, 1.0, 0.0), Point3::new(0.0, 0.0, 1.0)),
@@ -41,8 +40,12 @@ fn construct_polylines_positive0() -> anyhow::Result<()> {
         (Point3::new(0.0, 1.0, 0.0), Point3::new(1.0, 1.0, 0.0)),
         (Point3::new(1.0, 1.0, 1.0), Point3::new(0.0, 0.0, 0.0)),
         (Point3::new(1.0, 0.0, 1.0), Point3::new(0.0, 1.0, 1.0)),
-    ];
-    assert_chain(&lines, true)
+    ]
+}
+
+#[test]
+fn construct_polylines_positive0() -> anyhow::Result<()> {
+    assert_chain(&closed_chain_segments(), true)
 }
 
 #[test]
@@ -65,32 +68,18 @@ fn construct_polylines_positive1() {
 
 #[test]
 fn construct_polylines_positive2() -> anyhow::Result<()> {
-    let lines = [
-        (Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)),
-        (Point3::new(1.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0)),
-        (Point3::new(1.0, 1.0, 0.0), Point3::new(0.0, 0.0, 1.0)),
-        (Point3::new(0.0, 1.0, 1.0), Point3::new(1.0, 1.0, 1.0)),
-        (Point3::new(0.0, 0.0, 1.0), Point3::new(1.0, 0.0, 1.0)),
-        (Point3::new(1.0, 1.0, 0.0), Point3::new(1.0, 1.0, 0.0)),
-        (Point3::new(0.0, 1.0, 0.0), Point3::new(1.0, 1.0, 0.0)),
-        (Point3::new(1.0, 1.0, 1.0), Point3::new(0.0, 0.0, 0.0)),
-        (Point3::new(1.0, 0.0, 1.0), Point3::new(0.0, 1.0, 1.0)),
-    ];
+    let mut lines = closed_chain_segments().to_vec();
+    let point = lines[2].0;
+    lines.insert(5, (point, point));
     assert_chain(&lines, true)
 }
 
 #[test]
 fn construct_polylines_positive3() -> anyhow::Result<()> {
-    let lines = [
-        (Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)),
-        (Point3::new(1.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0)),
-        (Point3::new(1.0, 1.0, 0.0), Point3::new(0.0, 0.0, 1.0)),
-        (Point3::new(0.0, 1.0, 1.0), Point3::new(1.0, 1.0, 1.0)),
-        (Point3::new(0.0, 0.0, 1.0), Point3::new(1.0, 0.0, 1.0)),
-        (Point3::new(1.0, 1.0, 0.0), Point3::new(1.0, 1.0, 0.0)),
-        (Point3::new(0.0, 1.0, 0.0), Point3::new(1.0, 1.0, 0.0)),
-        (Point3::new(1.0, 0.0, 1.0), Point3::new(0.0, 1.0, 1.0)),
-    ];
+    let mut lines = closed_chain_segments().to_vec();
+    lines.remove(6);
+    let point = lines[2].0;
+    lines.insert(5, (point, point));
     assert_chain(&lines, false)
 }
 
