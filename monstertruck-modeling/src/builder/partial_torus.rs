@@ -18,7 +18,7 @@ fn test_surface_orientation(surface: &Surface, sign: f64) {
     let q = Point3::from_vec(Vector3::new(p.x, p.y, 0.0).normalize() * 0.75);
     let n0 = sign * (p - q).normalize();
     let n1 = surface.normal(u, v);
-    assert_near!(n0, n1)
+    assert_near!(n0, n1);
 }
 
 fn test_boundary_orientation(face: &Face) {
@@ -41,14 +41,14 @@ fn test_boundary_orientation(face: &Face) {
         let ((u0, v0), (u1, v1)) = (v[0], v[1]);
         sum + (u0 + u1) * (v1 - v0)
     });
-    assert!(area > 0.0)
+    assert!(area > 0.0);
 }
 
 fn test_shell(shell: &Shell, sign: f64) {
     shell.iter().for_each(|face| {
         test_boundary_orientation(face);
         test_surface_orientation(&face.oriented_surface(), sign);
-    })
+    });
 }
 
 #[test]

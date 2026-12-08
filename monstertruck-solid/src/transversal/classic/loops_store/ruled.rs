@@ -286,7 +286,7 @@ mod tests {
             (0.0, 2.0),
             (0.0, std::f64::consts::FRAC_PI_2),
             0.6731,
-            5.364572,
+            5.364_572,
             0.0,
         );
         let mut u_knots = original.knot_vector_u().clone();
@@ -336,21 +336,21 @@ mod tests {
             (0.0, 2.0),
             (0.0, std::f64::consts::FRAC_PI_2),
             0.6731,
-            5.364572,
+            5.364_572,
             0.0,
         );
         let inner = rational_circular_arc(
             (0.5, 1.0),
             (0.0, std::f64::consts::FRAC_PI_4),
             0.6731,
-            5.364572,
+            5.364_572,
             0.0,
         );
         let other = rational_circular_arc(
             (0.5, 1.0),
             (std::f64::consts::FRAC_PI_4, std::f64::consts::FRAC_PI_2),
             0.6731,
-            5.364572,
+            5.364_572,
             0.0,
         );
         assert!(common_circular_extrusion_cylinder(&outer, &inner));
@@ -362,7 +362,7 @@ mod tests {
                 (1.0, 0.5),
                 (0.0, std::f64::consts::FRAC_PI_4),
                 0.6731,
-                5.364572,
+                5.364_572,
                 0.0
             ),
         ));
@@ -374,7 +374,7 @@ mod tests {
             (0.0, 2.0),
             (0.0, std::f64::consts::FRAC_PI_2),
             0.6731,
-            5.364572,
+            5.364_572,
             0.0,
         );
         assert!(!common_circular_extrusion_cylinder(
@@ -383,7 +383,7 @@ mod tests {
                 (0.5, 1.0),
                 (0.0, std::f64::consts::FRAC_PI_4),
                 0.67311,
-                5.364572,
+                5.364_572,
                 0.0
             )
         ));
@@ -393,7 +393,7 @@ mod tests {
                 (0.5, 1.0),
                 (0.0, std::f64::consts::FRAC_PI_4),
                 0.6731,
-                5.364582,
+                5.364_582,
                 0.0
             )
         ));
@@ -403,7 +403,7 @@ mod tests {
                 (0.5, 1.0),
                 (0.0, std::f64::consts::FRAC_PI_4),
                 0.6731,
-                5.364572,
+                5.364_572,
                 0.001
             )
         ));
@@ -413,7 +413,7 @@ mod tests {
                 (2.01, 3.0),
                 (0.0, std::f64::consts::FRAC_PI_4),
                 0.6731,
-                5.364572,
+                5.364_572,
                 0.0
             )
         ));

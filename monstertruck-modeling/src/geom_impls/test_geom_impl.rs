@@ -62,7 +62,7 @@ fn multiple_boundary(points: [Point3; 4], radius_ratios: [f64; 4]) -> Vec<Vec<Po
         radii.push(radius_ratios[i] * dist);
         (0..=10)
             .map(|j| {
-                let theta = j as f64 / 10.0 * 2.0 * PI;
+                let theta = f64::from(j) / 10.0 * 2.0 * PI;
                 Point3::new(f64::sin(theta), f64::cos(theta), 0.0)
             })
             .collect()

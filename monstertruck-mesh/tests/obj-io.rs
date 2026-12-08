@@ -354,7 +354,7 @@ fn obj_preserves_full_f64_coordinates_and_attributes() -> Result<(), Box<dyn std
     let values = [
         1.0_f64,
         1.0_f64.next_up(),
-        -28.009999999999998,
+        -28.009_999_999_999_998,
         f64::MIN_POSITIVE,
         f64::from_bits(1),
         f64::MAX,

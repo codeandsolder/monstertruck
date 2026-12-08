@@ -46,9 +46,9 @@ proptest! {
 #[test]
 fn translated_thin_triangle_prism_centroid() {
     let p = [
-        Point3::new(14.312221632287216, -16.566792291698775, -0.05),
-        Point3::new(36.44493336734719, -28.610611536655092, -0.05),
-        Point3::new(-99.97206319143964, 45.623631436639286, -0.05),
+        Point3::new(14.312_221_632_287_216, -16.566_792_291_698_775, -0.05),
+        Point3::new(36.444_933_367_347_19, -28.610_611_536_655_092, -0.05),
+        Point3::new(-99.972_063_191_439_64, 45.623_631_436_639_286, -0.05),
     ];
     let v = Vertex::from_points(p);
     let edge = array![i => builder::line(&v[i], &v[(i + 1) % 3]); 3];
@@ -56,7 +56,7 @@ fn translated_thin_triangle_prism_centroid() {
     let solid: Solid = builder::extrude(&face, 0.1 * Vector3::unit_z());
     let solid = builder::transformed(
         &solid,
-        Matrix4::from_translation(Vector3::new(0., 0., 4.414880353919416)),
+        Matrix4::from_translation(Vector3::new(0., 0., 4.414_880_353_919_416)),
     );
     let msolid = solid.triangulation(0.05).collect_option().unwrap();
     assert!(
@@ -66,6 +66,10 @@ fn translated_thin_triangle_prism_centroid() {
     );
     assert_near!(
         msolid.center_of_gravity().to_point(),
-        Point3::new(-16.404969397268417, 0.14874253609513843, 4.414880353919416)
+        Point3::new(
+            -16.404_969_397_268_417,
+            0.148_742_536_095_138_43,
+            4.414_880_353_919_416
+        )
     );
 }

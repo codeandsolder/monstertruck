@@ -579,12 +579,12 @@ mod tests {
             id: 93481,
             entities,
         };
-        let plane = incident_edge_plane(125603, edge.id, entities)?;
+        let plane = incident_edge_plane(125_603, edge.id, entities)?;
         let bounds =
             bound_complete_step_edges_separation_by_plane(edge, edge, plane, 1.0e-8, 1.0e-10)?;
         assert!(bounds.source.lower > 1.5706e-4, "{bounds:?}");
         assert_eq!(bounds.minimum_source_to_target_mm, 0.0);
-        assert!(incident_edge_plane(125603, 11, entities).is_err());
+        assert!(incident_edge_plane(125_603, 11, entities).is_err());
 
         // The underlying source curve is still the same, but this broken
         // topological EDGE_CURVE now claims a different (zero-length) trim.
@@ -1191,12 +1191,12 @@ END-ISO-10303-21;"
         let edge = audit
             .incidences
             .iter()
-            .find(|edge| edge.edge_id == 93481 && edge.face_id == 125603)
+            .find(|edge| edge.edge_id == 93481 && edge.face_id == 125_603)
             .ok_or_else(|| anyhow!("radial source edge was not audited"))?;
         assert_eq!(edge.status, SourceCarrierIncidenceStatus::ExceedsTolerance);
         assert!(
             edge.bound
-                .is_some_and(|bounds| bounds.lower_mm > 0.00015706)
+                .is_some_and(|bounds| bounds.lower_mm > 0.000_157_06)
         );
         assert!(!audit.checked_bspline_incidences_are_within_tolerance());
         Ok(())

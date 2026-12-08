@@ -1116,7 +1116,7 @@ mod tests {
         assert_eq!(curves.len(), 2, "distinct trimmed regions stay distinct");
         for (polyline, exact_curve) in curves {
             assert_eq!(polyline.len(), 2);
-            for point in exact_curve.leader().iter() {
+            for point in exact_curve.leader() {
                 assert!(point.y.abs() < 1.0e-8 && point.z.abs() < 1.0e-8);
             }
         }

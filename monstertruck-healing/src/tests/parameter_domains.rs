@@ -149,7 +149,7 @@ fn native_trim_split_tolerance_is_relative_to_native_parameter_span() {
     for width in [1.0e-10, 1.0e-7, 1.0, 1.0e8] {
         let margin = trim_parameter_slack((0.0, width)).unwrap();
         assert!(margin >= width * policy.trim_parameter_relative);
-        assert!(margin < width * policy.trim_parameter_relative * 1.0000001);
+        assert!(margin < width * policy.trim_parameter_relative * 1.000_000_1);
     }
     assert!(trim_parameter_slack((2.0, 1.0)).is_none());
     assert!(trim_parameter_slack((1.0, 1.0)).is_none());

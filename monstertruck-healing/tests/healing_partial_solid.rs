@@ -142,7 +142,7 @@ fn the_refusal_distinguishes_an_open_shell_from_a_disconnected_one() {
     let edge_offset = disconnected.boundaries[0].edges.len();
     disconnected.boundaries[0]
         .vertices
-        .extend(second.boundaries[0].vertices.iter().cloned());
+        .extend(second.boundaries[0].vertices.iter().copied());
     for mut edge in second.boundaries[0].edges.iter().cloned() {
         edge.vertices = (
             edge.vertices.0 + vertex_offset,

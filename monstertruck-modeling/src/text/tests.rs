@@ -115,7 +115,7 @@ fn multiple_contours() {
         .collect();
 
     assert_eq!(wires.len(), 2);
-    assert!(wires.iter().all(|w| w.is_closed()));
+    assert!(wires.iter().all(monstertruck_topology::Wire::is_closed));
 }
 
 #[test]

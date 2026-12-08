@@ -846,7 +846,7 @@ mod numerical_period_tests {
                 periodic_parameter_slack(scale, &[0.0, scale], policy.mesh_periodic_span_relative)
                     .expect("finite positive period");
             assert!(slack >= scale * policy.mesh_periodic_span_relative);
-            assert!(slack < scale * (policy.mesh_periodic_span_relative * 1.000001));
+            assert!(slack < scale * (policy.mesh_periodic_span_relative * 1.000_001));
             assert!((scale * 0.75 - 0.5 * slack) + slack >= scale * 0.75);
             assert!((scale * 0.75 - 2.0 * slack) + slack < scale * 0.75);
         }

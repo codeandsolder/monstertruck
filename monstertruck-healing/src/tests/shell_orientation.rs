@@ -53,12 +53,18 @@ fn normalize_shell_orientation_repairs_flipped_face() {
 fn normalize_shell_orientation_keeps_consistent_shell_untouched() {
     use monstertruck_topology::shell::ShellCondition;
     let mut shell = oriented_tetrahedron();
-    let orientations: Vec<bool> = shell.iter().map(|face| face.orientation()).collect();
+    let orientations: Vec<bool> = shell
+        .iter()
+        .map(monstertruck_topology::Face::orientation)
+        .collect();
 
     let outcome = normalize_shell_orientation(&mut shell);
     assert_eq!(outcome, OrientationNormalization::default());
     assert_eq!(shell.shell_condition(), ShellCondition::Closed);
-    let after: Vec<bool> = shell.iter().map(|face| face.orientation()).collect();
+    let after: Vec<bool> = shell
+        .iter()
+        .map(monstertruck_topology::Face::orientation)
+        .collect();
     assert_eq!(orientations, after, "no face may be touched");
 }
 

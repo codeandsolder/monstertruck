@@ -27,9 +27,9 @@ fn test_split_closed_face_simple_cylinder_case() {
     impl ParameterBoundary2D<Surface> for Curve {
         fn parameter_boundary_2d(&self, surface: &Surface, tolerance: f64) -> Option<Vec<Point2>> {
             match self {
-                Curve::Line(c) => c.parameter_boundary_2d(surface, tolerance),
-                Curve::Arc(c) => c.parameter_boundary_2d(surface, tolerance),
-                Curve::ParameterCurve(c) => c.parameter_boundary_2d(surface, tolerance),
+                Self::Line(c) => c.parameter_boundary_2d(surface, tolerance),
+                Self::Arc(c) => c.parameter_boundary_2d(surface, tolerance),
+                Self::ParameterCurve(c) => c.parameter_boundary_2d(surface, tolerance),
             }
         }
     }
@@ -137,7 +137,7 @@ fn test_split_closed_face_simple_cylinder_case() {
     let curve0 = &edges[5].curve;
     let curve1 = Line(Point3::new(-1.0, 0.0, 1.0), Point3::new(-1.0, 0.0, 0.0));
     for i in 0..=10 {
-        let t = i as f64 / 10.0;
+        let t = f64::from(i) / 10.0;
         assert_near!(curve0.evaluate(t), curve1.evaluate(t));
     }
     assert_eq!(faces.len(), 2);
@@ -244,15 +244,15 @@ fn too_simple_cylinder() {
     }
     impl From<ParameterCurve<Line<Point2>, Surface>> for Curve {
         fn from(value: ParameterCurve<Line<Point2>, Surface>) -> Self {
-            Curve::ParameterCurve(value)
+            Self::ParameterCurve(value)
         }
     }
     type Surface = RevolutionSurface<Line<Point3>>;
     impl ParameterBoundary2D<Surface> for Curve {
         fn parameter_boundary_2d(&self, surface: &Surface, tolerance: f64) -> Option<Vec<Point2>> {
             match self {
-                Curve::Arc(c) => c.parameter_boundary_2d(surface, tolerance),
-                Curve::ParameterCurve(c) => c.parameter_boundary_2d(surface, tolerance),
+                Self::Arc(c) => c.parameter_boundary_2d(surface, tolerance),
+                Self::ParameterCurve(c) => c.parameter_boundary_2d(surface, tolerance),
             }
         }
     }
@@ -454,8 +454,8 @@ fn double_closed_boundary_cylinder() {
     impl ParameterBoundary2D<Surface> for Curve {
         fn parameter_boundary_2d(&self, surface: &Surface, tolerance: f64) -> Option<Vec<Point2>> {
             match self {
-                Curve::Arc(c) => c.parameter_boundary_2d(surface, tolerance),
-                Curve::ParameterCurve(c) => c.parameter_boundary_2d(surface, tolerance),
+                Self::Arc(c) => c.parameter_boundary_2d(surface, tolerance),
+                Self::ParameterCurve(c) => c.parameter_boundary_2d(surface, tolerance),
             }
         }
     }
@@ -737,8 +737,8 @@ fn many_closed_boundary_cylinder() {
     impl ParameterBoundary2D<Surface> for Curve {
         fn parameter_boundary_2d(&self, surface: &Surface, tolerance: f64) -> Option<Vec<Point2>> {
             match self {
-                Curve::Arc(c) => c.parameter_boundary_2d(surface, tolerance),
-                Curve::ParameterCurve(c) => c.parameter_boundary_2d(surface, tolerance),
+                Self::Arc(c) => c.parameter_boundary_2d(surface, tolerance),
+                Self::ParameterCurve(c) => c.parameter_boundary_2d(surface, tolerance),
             }
         }
     }

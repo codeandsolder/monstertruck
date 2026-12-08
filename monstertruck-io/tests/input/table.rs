@@ -742,12 +742,12 @@ ENDSEC;",
 #[test]
 fn oriented_shells_keep_distinct_types_and_shape_diagnostics() {
     let data = DataSection::from_str(
-        r#"DATA;
+        r"DATA;
 #1 = ORIENTED_OPEN_SHELL('open', *, #11, .F.);
 #2 = ORIENTED_CLOSED_SHELL('closed', *, #12, .T.);
 #3 = ORIENTED_OPEN_SHELL('missing orientation', *, #11);
 #4 = ORIENTED_CLOSED_SHELL('missing element', *, .T.);
-ENDSEC;"#,
+ENDSEC;",
     )
     .expect("STEP syntax must parse despite entity arity mismatches");
     let table = Table::from_data_section(&data);

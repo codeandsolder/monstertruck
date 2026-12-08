@@ -363,7 +363,7 @@ mod tests {
             .iter()
             .map(|line| {
                 assert_eq!(line.len(), 2);
-                for point in line.iter() {
+                for point in line {
                     assert!(point.y.abs() < 1.0e-10);
                     assert!(point.z.abs() < 1.0e-10);
                 }

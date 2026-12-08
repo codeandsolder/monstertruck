@@ -1539,7 +1539,7 @@ mod tests {
             .collect::<Vec<_>>();
         let mut output_ids = parts
             .iter()
-            .flat_map(|part| part.absolute_boundaries())
+            .flat_map(super::super::faces_classification::BooleanRegion::absolute_boundaries)
             .flat_map(|wire| wire.iter().map(Edge::id))
             .collect::<Vec<_>>();
         // Use equality rather than relying on stable allocation ordering of IDs.
@@ -1799,8 +1799,8 @@ mod tests {
             ProjectedEdge {
                 edge: vertical,
                 uv: vec![
-                    Point2::new(0.0, 0.6200002),
-                    Point2::new(0.0, 0.6199998),
+                    Point2::new(0.0, 0.620_000_2),
+                    Point2::new(0.0, 0.619_999_8),
                     Point2::new(0.0, 0.5),
                 ],
             },
@@ -1863,8 +1863,8 @@ mod tests {
             ProjectedEdge {
                 edge: fixture.edge(2, 3),
                 uv: vec![
-                    Point2::new(0.0, 0.6200002),
-                    Point2::new(0.0, 0.6199998),
+                    Point2::new(0.0, 0.620_000_2),
+                    Point2::new(0.0, 0.619_999_8),
                     Point2::new(0.0, 0.5),
                 ],
             },

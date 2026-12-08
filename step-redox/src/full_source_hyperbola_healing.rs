@@ -536,8 +536,8 @@ mod tests {
 
     fn request(edge_id: u64) -> FullSourceHyperbolaRepair {
         let (plane_face_id, cone_face_id) = match edge_id {
-            93481 => (125603, 58899),
-            120654 => (75450, 36791),
+            93481 => (125_603, 58899),
+            120_654 => (75450, 36791),
             _ => unreachable!("fixture has only two deliberately inconsistent source cubics"),
         };
         FullSourceHyperbolaRepair {
@@ -576,9 +576,9 @@ mod tests {
         let original_index = build_index(&original_section.entities);
         for repairs in [
             vec![request(93481)],
-            vec![request(120654)],
-            vec![request(93481), request(120654)],
-            vec![request(120654), request(93481)],
+            vec![request(120_654)],
+            vec![request(93481), request(120_654)],
+            vec![request(120_654), request(93481)],
         ] {
             let result = heal_step_document(fixture(), &repairs)?;
             assert_eq!(result.repairs.len(), repairs.len());
@@ -755,7 +755,7 @@ mod tests {
                 id: 93481,
                 entities: source,
             },
-            source_plane_face_id: 125603,
+            source_plane_face_id: 125_603,
             source_cone_face_id: 58899,
             source_coordinate_scale_mm: 1.0,
             endpoint_tolerance_mm: 1.0e-8,

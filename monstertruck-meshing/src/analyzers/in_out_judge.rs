@@ -391,7 +391,7 @@ fn benchmark_signed_ray_hierarchy_build() -> anyhow::Result<()> {
     for i in 0..count {
         faces.swap(
             i,
-            (i.wrapping_mul(2654435761_usize).wrapping_add(17)) % count,
+            (i.wrapping_mul(2_654_435_761_usize).wrapping_add(17)) % count,
         );
     }
     let mesh = PolygonMesh::new(

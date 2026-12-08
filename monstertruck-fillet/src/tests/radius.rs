@@ -74,7 +74,7 @@ fn per_edge_radius_two_edges() {
     let _poly = shell.robust_triangulation(0.001).to_polygon();
 }
 
-/// Per-edge radius count mismatch → PerEdgeRadiusMismatch error.
+/// Per-edge radius count mismatch → `PerEdgeRadiusMismatch` error.
 #[test]
 fn per_edge_radius_mismatch() {
     let (mut shell, edge, _) = build_box_shell();
@@ -97,7 +97,7 @@ fn per_edge_radius_mismatch() {
     );
 }
 
-/// Per-edge radius where one edge is too short → DegenerateEdge.
+/// Per-edge radius where one edge is too short → `DegenerateEdge`.
 #[test]
 fn per_edge_radius_degenerate() {
     let (mut shell, edge, _) = build_box_shell();

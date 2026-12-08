@@ -41,9 +41,9 @@ fn test_split_closed_face_cylinder_with_hole() {
     impl ParameterBoundary2D<Surface> for Curve {
         fn parameter_boundary_2d(&self, surface: &Surface, tolerance: f64) -> Option<Vec<Point2>> {
             match self {
-                Curve::Line(c) => c.parameter_boundary_2d(surface, tolerance),
-                Curve::Arc(c) => c.parameter_boundary_2d(surface, tolerance),
-                Curve::ParameterCurve(c) => c.parameter_boundary_2d(surface, tolerance),
+                Self::Line(c) => c.parameter_boundary_2d(surface, tolerance),
+                Self::Arc(c) => c.parameter_boundary_2d(surface, tolerance),
+                Self::ParameterCurve(c) => c.parameter_boundary_2d(surface, tolerance),
             }
         }
     }
@@ -186,14 +186,14 @@ fn test_split_closed_face_cylinder_with_hole() {
     let curve0 = &edges[7].curve;
     let curve1 = Line(Point3::new(-1.0, 0.0, 1.0), Point3::new(-1.0, 0.0, 0.75));
     for i in 0..=10 {
-        let t = i as f64 / 10.0;
+        let t = f64::from(i) / 10.0;
         assert_near!(curve0.evaluate(t), curve1.evaluate(t));
     }
     assert_eq!(edges[8].vertices, (4, 1));
     let curve0 = &edges[8].curve;
     let curve1 = Line(Point3::new(-1.0, 0.0, 0.25), Point3::new(-1.0, 0.0, 0.0));
     for i in 0..=10 {
-        let t = i as f64 / 10.0;
+        let t = f64::from(i) / 10.0;
         assert_near!(curve0.evaluate(t), curve1.evaluate(t));
     }
     assert_eq!(faces.len(), 2);
@@ -339,9 +339,9 @@ fn test_split_closed_face_cylinder_with_rotated_hole() {
     impl ParameterBoundary2D<Surface> for Curve {
         fn parameter_boundary_2d(&self, surface: &Surface, tolerance: f64) -> Option<Vec<Point2>> {
             match self {
-                Curve::Line(c) => c.parameter_boundary_2d(surface, tolerance),
-                Curve::Arc(c) => c.parameter_boundary_2d(surface, tolerance),
-                Curve::ParameterCurve(c) => c.parameter_boundary_2d(surface, tolerance),
+                Self::Line(c) => c.parameter_boundary_2d(surface, tolerance),
+                Self::Arc(c) => c.parameter_boundary_2d(surface, tolerance),
+                Self::ParameterCurve(c) => c.parameter_boundary_2d(surface, tolerance),
             }
         }
     }
@@ -488,14 +488,14 @@ fn test_split_closed_face_cylinder_with_rotated_hole() {
     let curve0 = &edges[9].curve;
     let curve1 = Line(Point3::new(-1.0, 0.0, 1.0), Point3::new(-1.0, 0.0, 0.75));
     for i in 0..=10 {
-        let t = i as f64 / 10.0;
+        let t = f64::from(i) / 10.0;
         assert_near!(curve0.evaluate(t), curve1.evaluate(t));
     }
     assert_eq!(edges[10].vertices, (6, 1));
     let curve0 = &edges[10].curve;
     let curve1 = Line(Point3::new(-1.0, 0.0, 0.25), Point3::new(-1.0, 0.0, 0.0));
     for i in 0..=10 {
-        let t = i as f64 / 10.0;
+        let t = f64::from(i) / 10.0;
         assert_near!(curve0.evaluate(t), curve1.evaluate(t));
     }
     assert_eq!(faces.len(), 2);

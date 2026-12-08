@@ -1346,7 +1346,7 @@ mod tests {
         assert_eq!(representation_items(&entities)[&rep].len(), 1);
         for entity in &entities {
             visit_entity_refs(entity, &mut |id| {
-                assert!(index.contains_key(&id), "dangling reference {id}")
+                assert!(index.contains_key(&id), "dangling reference {id}");
             });
         }
         Ok(())

@@ -61,9 +61,9 @@ fn bisect(label: &str, name: &str) {
             break;
         }
         if parses(header, body, mid) {
-            lo = mid
+            lo = mid;
         } else {
-            hi = mid
+            hi = mid;
         }
     }
     let start = body[..lo]

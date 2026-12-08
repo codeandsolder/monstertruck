@@ -195,7 +195,7 @@ mod tests {
                 // The final source strip is not a repeated meridian ring
                 // and has a small displacement inside the declared budget.
                 let b = if row == 4 { b + 0.04 * a.sin() } else { b };
-                let radius: f64 = if row == 4 { 0.500001 } else { 0.5 };
+                let radius: f64 = if row == 4 { 0.500_001 } else { 0.5 };
                 let (sa, ca) = a.sin_cos();
                 let (sb, cb) = b.sin_cos();
                 let rho = radius.mul_add(cb, 2.0);

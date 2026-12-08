@@ -3217,9 +3217,9 @@ mod projection_tests {
     #[test]
     fn sampled_endpoint_rejects_ambiguous_or_unsupported_exact_vertices() {
         let a = Vertex::new(Point3::new(0.0, 0.0, 0.0));
-        let b = Vertex::new(Point3::new(0.0, 0.000012, 0.0));
+        let b = Vertex::new(Point3::new(0.0, 0.000_012, 0.0));
         let far0 = Vertex::new(Point3::new(1.0, 0.0, 0.0));
-        let far1 = Vertex::new(Point3::new(1.0, 0.000012, 0.0));
+        let far1 = Vertex::new(Point3::new(1.0, 0.000_012, 0.0));
         let loops = Loops(vec![
             BoundaryWire::new(
                 vec![Edge::new_unchecked(
@@ -3245,7 +3245,7 @@ mod projection_tests {
             store
                 .supported_boundary_vertex(
                     0,
-                    Point3::new(0.0, 0.000006, 0.0),
+                    Point3::new(0.0, 0.000_006, 0.0),
                     0.001,
                     BooleanTolerance::new(KERNEL_EPSILON),
                     &Plane::xy()

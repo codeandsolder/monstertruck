@@ -151,7 +151,7 @@ fn max_curve_to_surface_residual(shell: &ModelShell) -> f64 {
             let (t0, t1) = edge.curve.range_tuple();
             (0..=64).map(move |i| {
                 edge.curve
-                    .evaluate(t0 + (t1 - t0) * i as f64 / 64.0)
+                    .evaluate(t0 + (t1 - t0) * f64::from(i) / 64.0)
                     .z
                     .abs()
             })

@@ -14,7 +14,7 @@ impl GeometricMapping<Point3> for LinearMapping {
 }
 impl GeometricMapping<Line> for LinearMapping {
     fn mapping(self) -> impl Fn(&Line) -> Line {
-        let point_mapping = GeometricMapping::<Point3>::mapping(LinearMapping);
+        let point_mapping = GeometricMapping::<Point3>::mapping(Self);
         move |Line(p, q): &Line| Line(point_mapping(p), point_mapping(q))
     }
 }
@@ -513,7 +513,7 @@ impl GeometricMapping<Point3> for CircleMapping {
 }
 impl GeometricMapping<Line> for CircleMapping {
     fn mapping(self) -> impl Fn(&Line) -> Line {
-        let point_mapping = GeometricMapping::<Point3>::mapping(CircleMapping);
+        let point_mapping = GeometricMapping::<Point3>::mapping(Self);
         move |line| Line(point_mapping(&line.0), point_mapping(&line.1))
     }
 }

@@ -679,7 +679,7 @@ fn ensure_face_stable_ids_assigns_unassigned_faces() -> std::result::Result<(), 
     assert!(solid.face_iter().all(|f| !f.stable_id().is_assigned()));
 
     solid.ensure_face_stable_ids()?;
-    let ids: Vec<StableId> = solid.face_iter().map(|f| f.stable_id()).collect();
+    let ids: Vec<StableId> = solid.face_iter().map(super::Face::stable_id).collect();
     assert_eq!(ids.len(), 6);
     assert!(ids.iter().all(|id| id.is_assigned()), "all faces assigned");
     let mut unique = ids.clone();
@@ -689,7 +689,7 @@ fn ensure_face_stable_ids_assigns_unassigned_faces() -> std::result::Result<(), 
 
     // Idempotent: a second call leaves already-assigned faces untouched.
     solid.ensure_face_stable_ids()?;
-    let ids_again: Vec<StableId> = solid.face_iter().map(|f| f.stable_id()).collect();
+    let ids_again: Vec<StableId> = solid.face_iter().map(super::Face::stable_id).collect();
     assert_eq!(ids, ids_again, "second call is a no-op for assigned faces");
     Ok(())
 }
