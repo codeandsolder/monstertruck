@@ -21,7 +21,7 @@ fn sub_tolerance_knot_range_is_not_zero_range() {
     let (a, b) = curve.range_tuple();
     assert!(b - a < KERNEL_EPSILON);
     for fraction in [0.0, 0.17, 0.5, 0.83, 1.0] {
-        let point = curve.evaluate(a + (b - a) * fraction);
+        let point = curve.evaluate(f64::mul_add(b - a, fraction, a));
         assert!(point.x.is_finite() && point.y.is_finite() && point.z.is_finite());
     }
 }
@@ -33,7 +33,7 @@ fn knot_normalization_preserves_tiny_range_curve_geometry() {
     let mut normalized = curve.clone();
     normalized.knot_normalize();
     for fraction in [0.0, 0.13, 0.37, 0.71, 1.0] {
-        let before = curve.evaluate(a + (b - a) * fraction);
+        let before = curve.evaluate(f64::mul_add(b - a, fraction, a));
         let after = normalized.evaluate(fraction);
         assert!(
             before.distance(after) <= 1.0e-10,
@@ -59,7 +59,7 @@ fn sub_tolerance_surface_knot_ranges_are_valid() {
         ],
     )
     .expect("finite nonzero surface parameter intervals are valid");
-    let point = surface.evaluate((ua + ub) * 0.5, (va + vb) * 0.5);
+    let point = surface.evaluate(f64::midpoint(ua, ub), f64::midpoint(va, vb));
     assert!(point.distance(Point3::new(0.5, 0.5, 0.0)) <= 1.0e-8);
 }
 
@@ -101,8 +101,8 @@ fn exact_multiplicity_and_compression_preserve_close_distinct_knots() {
 fn short_parameter_span_knot_insertion_and_cut_preserve_geometry() {
     let curve = tiny_curve();
     let (a, b) = curve.range_tuple();
-    let first = a + (b - a) * 0.25;
-    let second = a + (b - a) * 0.5;
+    let first = f64::mul_add(b - a, 0.25, a);
+    let second = f64::mul_add(b - a, 0.5, a);
     let mut left = curve.clone();
     left.add_knot(first);
     left.add_knot(second);

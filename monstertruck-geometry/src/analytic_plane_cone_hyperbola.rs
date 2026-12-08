@@ -298,7 +298,7 @@ mod tests {
         for i in -32..=32 {
             let t = f64::from(i) / 16.0;
             let p = curve.evaluate(t).unwrap();
-            assert!((p.x.hypot(p.y) - (0.5 + 1.5 * p.z)).abs() < 2.0e-14);
+            assert!((p.x.hypot(p.y) - 1.5f64.mul_add(p.z, 0.5)).abs() < 2.0e-14);
             assert!((p.y + 0.3).abs() < 1.0e-14);
             let (inverted, residual) = curve.parameter_at_vertex(p, 1.0e-12).unwrap();
             assert!((inverted - t).abs() < 1.0e-12);

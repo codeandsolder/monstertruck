@@ -78,7 +78,7 @@ fn verify_tnurcc_control_points(t: &Tnurcc<Point3>) {
         // Incoming edge of the point
         let point_edge =
             Arc::clone(p.read().incoming_edge.as_ref().unwrap_or_else(|| {
-                panic!("Point {} should have an incoming edge", p.read().index,)
+                panic!("Point {} should have an incoming edge", p.read().index)
             }));
 
         // Point-based iter will rotate around the current control point

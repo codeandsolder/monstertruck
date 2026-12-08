@@ -299,12 +299,14 @@ mod tests {
         // Deliberately place the secondary reference far along its axis,
         // as canonical cylinder keys do. Use a small half-turn intersection
         // far from the global origin, with a many-span near-exact leader.
-        let center = Point3::new(67.7545, 5.161372032, 0.0);
-        let secondary_origin = Point3::new(67.7545, 5.364572032, 1.679434121);
+        let center = Point3::new(67.7545, 5.161_372_032, 0.0);
+        let secondary_origin = Point3::new(67.7545, 5.364_572_032, 1.679_434_121);
         let primary = CylinderCarrier::new(center, Vector3::unit_z(), 0.1524).expect("primary");
         let secondary =
             CylinderCarrier::new(secondary_origin, Vector3::unit_x(), 0.3429).expect("secondary");
-        let height = (0.3429_f64.powi(2) - (center.y - secondary_origin.y).powi(2)).sqrt();
+        let height = 0.3429_f64
+            .mul_add(0.3429_f64, -(center.y - secondary_origin.y).powi(2))
+            .sqrt();
         let start = Point3::new(center.x - 0.1524, center.y, secondary_origin.z + height);
         let arc = CylinderIntersectionArc::new(
             primary,
@@ -318,13 +320,13 @@ mod tests {
         let leader = arc.bounded_leader(1.9e-10, 8192).expect("fine leader");
         let curve = NurbsCurve::from(leader.curve);
         let quantized_primary = CylinderCarrier::new(
-            Point3::new(67.7545, 5.1613720, 0.0),
+            Point3::new(67.7545, 5.161_372_0, 0.0),
             Vector3::unit_z(),
             0.1524,
         )
         .expect("quantized primary");
         let quantized_secondary = CylinderCarrier::new(
-            Point3::new(0.0, 5.3645720, 1.6794341),
+            Point3::new(0.0, 5.364_572_0, 1.679_434_1),
             Vector3::unit_x(),
             0.3429,
         )
@@ -362,7 +364,7 @@ mod tests {
         ));
         assert!(SourceIntersectionProposal::from_spline(primary, secondary, &one, 1e-9).is_none());
         let weight = std::f64::consts::FRAC_1_SQRT_2;
-        let mid = (1.0_f64 - 0.2 * 0.2).sqrt();
+        let mid = 0.2f64.mul_add(-0.2, 1.0_f64).sqrt();
         let mut points = vec![
             Vector4::new(0.2, 0.0, 1.0, 1.0),
             Vector4::new(0.2 * weight, 0.2 * weight, 1.0 * weight, weight),

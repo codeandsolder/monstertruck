@@ -755,13 +755,6 @@ pub(super) fn parameter_division_v_for_fillet<S>(
 
 #[test]
 fn zero_width_u_division_stays_finite() {
-    let sphere0 = Sphere::new(Point3::new(0.0, 0.0, 1.0), 2.0);
-    let sphere1 = Sphere::new(Point3::new(0.0, 0.0, -1.0), 2.0);
-    let edge_circle = Processor::with_transform(
-        UnitCircle::<Point3>::new(),
-        Matrix4::from_scale(f64::sqrt(3.0)),
-    );
-
     #[derive(Clone, Copy, Debug)]
     struct Radius;
     impl RadiusFunction for Radius {
@@ -777,6 +770,13 @@ fn zero_width_u_division_stays_finite() {
         }
     }
 
+    let sphere0 = Sphere::new(Point3::new(0.0, 0.0, 1.0), 2.0);
+    let sphere1 = Sphere::new(Point3::new(0.0, 0.0, -1.0), 2.0);
+    let edge_circle = Processor::with_transform(
+        UnitCircle::<Point3>::new(),
+        Matrix4::from_scale(f64::sqrt(3.0)),
+    );
+
     let fillet = RollingBallFilletSurface::new(edge_circle, sphere0, sphere1, Radius);
     let u = 0.375;
     let division = (fillet.parameter_division_u(((u, u), (0.2, 1.0)), 0.01))
@@ -788,13 +788,6 @@ fn zero_width_u_division_stays_finite() {
 
 #[test]
 fn fillet_between_two_spheres_deralgo() {
-    let sphere0 = Sphere::new(Point3::new(0.0, 0.0, 1.0), 2.0);
-    let sphere1 = Sphere::new(Point3::new(0.0, 0.0, -1.0), 2.0);
-    let edge_circle = Processor::with_transform(
-        UnitCircle::<Point3>::new(),
-        Matrix4::from_scale(f64::sqrt(3.0)),
-    );
-
     #[derive(Clone, Copy, Debug)]
     struct Radius;
     impl RadiusFunction for Radius {
@@ -810,9 +803,16 @@ fn fillet_between_two_spheres_deralgo() {
         }
     }
 
+    const N: usize = 20;
+    let sphere0 = Sphere::new(Point3::new(0.0, 0.0, 1.0), 2.0);
+    let sphere1 = Sphere::new(Point3::new(0.0, 0.0, -1.0), 2.0);
+    let edge_circle = Processor::with_transform(
+        UnitCircle::<Point3>::new(),
+        Matrix4::from_scale(f64::sqrt(3.0)),
+    );
+
     let fillet = RollingBallFilletSurface::new(edge_circle, sphere0, sphere1, Radius);
 
-    const N: usize = 20;
     for i in 1..N {
         let t = 2.0 * PI * crate::usize_to_f64(i) / crate::usize_to_f64(N);
         let cc = (fillet.contact_circle(t)).unwrap();

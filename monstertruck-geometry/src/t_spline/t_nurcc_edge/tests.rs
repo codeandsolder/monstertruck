@@ -7,21 +7,42 @@ use super::*;
 use crate::prelude::Point3;
 use monstertruck_core::tolerance::Origin;
 
-/// Tests if `connect` will properly connect two edges which share only one face.
-#[test]
-fn test_tnurcc_edge_connect_single_shared_face() {
-    use TnurccConnection::*;
-    use TnurccFaceSide::*;
+fn assert_connections<P>(
+    edge: &Arc<RwLock<TnurccEdge<P>>>,
+    other: &Arc<RwLock<TnurccEdge<P>>>,
+    expected: &[TnurccConnection],
+) {
+    let actual = edge.read().connection_orientation(other);
+    assert_eq!(actual.len(), expected.len());
+    for orientation in expected {
+        assert!(
+            actual.contains(orientation),
+            "missing orientation {orientation:?}: {actual:?}"
+        );
+    }
+}
+
+type FixturePoint = (f64, f64, f64);
+
+struct PrimaryEdgeFixture {
+    primary_origin: Arc<RwLock<TnurccControlPoint<FixturePoint>>>,
+    primary_dest: Arc<RwLock<TnurccControlPoint<FixturePoint>>>,
+    primary_edge: Arc<RwLock<TnurccEdge<FixturePoint>>>,
+    left_face: Arc<RwLock<TnurccFace<FixturePoint>>>,
+    right_face: Arc<RwLock<TnurccFace<FixturePoint>>>,
+}
+
+fn primary_edge_fixture() -> PrimaryEdgeFixture {
     // Primary control points
     let primary_origin = Arc::new(RwLock::new(TnurccControlPoint::new(0, (0.0, 0.0, 0.0))));
-    let prmiary_dest = Arc::new(RwLock::new(TnurccControlPoint::new(1, (0.0, 1.0, 0.0))));
+    let primary_dest = Arc::new(RwLock::new(TnurccControlPoint::new(1, (0.0, 1.0, 0.0))));
 
     // Primary edge
     let primary_edge = TnurccEdge::new(
         0,
         1.0,
         Arc::clone(&primary_origin),
-        Arc::clone(&prmiary_dest),
+        Arc::clone(&primary_dest),
     );
 
     // Faces for orientation
@@ -40,74 +61,89 @@ fn test_tnurcc_edge_connect_single_shared_face() {
     primary_edge.write().face_left = Some(Arc::clone(&left_face));
     primary_edge.write().face_right = Some(Arc::clone(&right_face));
 
+    PrimaryEdgeFixture {
+        primary_origin,
+        primary_dest,
+        primary_edge,
+        left_face,
+        right_face,
+    }
+}
+
+/// Tests if `connect` will properly connect two edges which share only one face.
+#[test]
+fn test_tnurcc_edge_connect_single_shared_face() {
+    use TnurccConnection::*;
+    use TnurccFaceSide::*;
+    let PrimaryEdgeFixture {
+        primary_origin,
+        primary_dest,
+        primary_edge,
+        left_face,
+        right_face,
+    } = primary_edge_fixture();
+
     // The four points which the secondary may connect to. Each on is located in a corner, bl = bottom left and so on.
     // The secondary vector will connect to one of these and one of the primary control points
-    let secondary_bl = Arc::new(RwLock::new(TnurccControlPoint::new(2, (-1.0, 0.0, 0.0))));
-    let secondary_br = Arc::new(RwLock::new(TnurccControlPoint::new(3, (1.0, 0.0, 0.0))));
-    let secondary_tr = Arc::new(RwLock::new(TnurccControlPoint::new(4, (1.0, 1.0, 0.0))));
-    let secondary_tl = Arc::new(RwLock::new(TnurccControlPoint::new(5, (-1.0, 1.0, 0.0))));
+    let corner_bottom_left = Arc::new(RwLock::new(TnurccControlPoint::new(2, (-1.0, 0.0, 0.0))));
+    let corner_bottom_right = Arc::new(RwLock::new(TnurccControlPoint::new(3, (1.0, 0.0, 0.0))));
+    let corner_top_right = Arc::new(RwLock::new(TnurccControlPoint::new(4, (1.0, 1.0, 0.0))));
+    let corner_top_left = Arc::new(RwLock::new(TnurccControlPoint::new(5, (-1.0, 1.0, 0.0))));
 
     // All possible valid configurations
-    let test_parameters = vec![
+    let test_parameters = [
         (
-            Arc::clone(&secondary_bl),   // Secondary origin
-            Arc::clone(&primary_origin), // Secondary dest
-            Left,                        // Common face
-            Left,                        // Secondary edge common face side
-            LeftCw,                      // Primary edge connection side
-            LeftAcw,                     // Secondary edge connectioin side
-        ),
-        (
-            Arc::clone(&prmiary_dest),
-            Arc::clone(&secondary_tl),
+            &corner_bottom_left,
+            &primary_origin,
             Left,
             Left,
+            LeftCw,
             LeftAcw,
-            LeftCw,
         ),
+        (&primary_dest, &corner_top_left, Left, Left, LeftAcw, LeftCw),
         (
-            Arc::clone(&secondary_br),
-            Arc::clone(&primary_origin),
+            &corner_bottom_right,
+            &primary_origin,
             Right,
             Right,
             RightAcw,
             RightCw,
         ),
         (
-            Arc::clone(&prmiary_dest),
-            Arc::clone(&secondary_tr),
+            &primary_dest,
+            &corner_top_right,
             Right,
             Right,
             RightCw,
             RightAcw,
         ),
         (
-            Arc::clone(&primary_origin),
-            Arc::clone(&secondary_bl),
+            &primary_origin,
+            &corner_bottom_left,
             Left,
             Right,
             LeftCw,
             RightAcw,
         ),
         (
-            Arc::clone(&secondary_tl),
-            Arc::clone(&prmiary_dest),
+            &corner_top_left,
+            &primary_dest,
             Left,
             Right,
             LeftAcw,
             RightCw,
         ),
         (
-            Arc::clone(&primary_origin),
-            Arc::clone(&secondary_br),
+            &primary_origin,
+            &corner_bottom_right,
             Right,
             Left,
             RightAcw,
             LeftCw,
         ),
         (
-            Arc::clone(&secondary_tr),
-            Arc::clone(&prmiary_dest),
+            &corner_top_right,
+            &primary_dest,
             Right,
             Left,
             RightCw,
@@ -116,7 +152,7 @@ fn test_tnurcc_edge_connect_single_shared_face() {
     ];
 
     for (org, dst, cmn_f, cmn_f_side, p_con_side, s_con_side) in test_parameters {
-        let secondary_edge = TnurccEdge::new(1, 1.0, Arc::clone(&org), Arc::clone(&dst));
+        let secondary_edge = TnurccEdge::new(1, 1.0, Arc::clone(org), Arc::clone(dst));
         let common_face = Arc::clone(if cmn_f == Left {
             &left_face
         } else {
@@ -138,49 +174,8 @@ fn test_tnurcc_edge_connect_single_shared_face() {
             (con_res.err()).unwrap()
         );
 
-        // Check if the primary edge is connected to the secondary
-        let primary_con_orientaion = primary_edge.read().connection_orientation(&secondary_edge);
-        assert_eq!(
-            primary_con_orientaion.len(),
-            1,
-            "Primary edge is not connected to secondary the correct number of times \
-            for secondary {:?}->{:?}.",
-            secondary_edge.read().origin.read().point,
-            secondary_edge.read().dest.read().point
-        );
-        let primary_con_orientaion = primary_con_orientaion[0];
-
-        // Check if the connection orientation is correct
-        assert_eq!(
-            p_con_side,
-            primary_con_orientaion,
-            "Primary edge is not correctly connected to secondary edge for \
-            secondary edge {:?}->{:?}.",
-            secondary_edge.read().origin.read().point,
-            secondary_edge.read().dest.read().point
-        );
-
-        // Check if the secondary edge is connected to the primary
-        let secondary_con_orientaion = secondary_edge.read().connection_orientation(&primary_edge);
-        assert_eq!(
-            secondary_con_orientaion.len(),
-            1,
-            "Secondary edge is not connected to primary the correct number of times \
-            for secondary {:?}->{:?}.",
-            secondary_edge.read().origin.read().point,
-            secondary_edge.read().dest.read().point
-        );
-        let secondary_con_orientaion = secondary_con_orientaion[0];
-
-        // Check if the connection orientation is correct
-        assert_eq!(
-            s_con_side,
-            secondary_con_orientaion,
-            "Secondary edge is not correctly connected to primary edge for \
-            secondary edge {:?}->{:?}.",
-            secondary_edge.read().origin.read().point,
-            secondary_edge.read().dest.read().point
-        );
+        assert_connections(&primary_edge, &secondary_edge, &[p_con_side]);
+        assert_connections(&secondary_edge, &primary_edge, &[s_con_side]);
 
         // Reset the primary edge.
         primary_edge
@@ -194,33 +189,13 @@ fn test_tnurcc_edge_connect_single_shared_face() {
 fn test_tnurcc_edge_connect_double_shared_face() {
     use TnurccConnection::*;
     use TnurccFaceSide::*;
-    // Primary control points
-    let primary_origin = Arc::new(RwLock::new(TnurccControlPoint::new(0, (0.0, 0.0, 0.0))));
-    let prmiary_dest = Arc::new(RwLock::new(TnurccControlPoint::new(1, (0.0, 1.0, 0.0))));
-
-    // The primary edge
-    let primary_edge = TnurccEdge::new(
-        0,
-        1.0,
-        Arc::clone(&primary_origin),
-        Arc::clone(&prmiary_dest),
-    );
-
-    // Faces
-    let left_face = Arc::new(RwLock::new(TnurccFace {
-        index: 0,
-        edge: Some(Arc::clone(&primary_edge)),
-        corners: [const { None }; 4],
-    }));
-    let right_face = Arc::new(RwLock::new(TnurccFace {
-        index: 1,
-        edge: Some(Arc::clone(&primary_edge)),
-        corners: [const { None }; 4],
-    }));
-
-    // Set the faces of the primary
-    primary_edge.write().face_left = Some(Arc::clone(&left_face));
-    primary_edge.write().face_right = Some(Arc::clone(&right_face));
+    let PrimaryEdgeFixture {
+        primary_origin,
+        primary_dest,
+        primary_edge,
+        left_face,
+        right_face,
+    } = primary_edge_fixture();
 
     // Two points which are on either side of the primary
     let secondary_top = Arc::new(RwLock::new(TnurccControlPoint::new(2, (0.0, 2.0, 0.0))));
@@ -230,13 +205,13 @@ fn test_tnurcc_edge_connect_double_shared_face() {
     let test_parameters = vec![
         (
             Arc::clone(&secondary_top), // Secondary origin
-            Arc::clone(&prmiary_dest),  // Secondary dest
+            Arc::clone(&primary_dest),  // Secondary dest
             Right,                      // left_face side
             [LeftAcw, RightCw],         // Secondary to primary connections
             [LeftAcw, RightCw],         // Primary to secondary connections
         ),
         (
-            Arc::clone(&prmiary_dest),
+            Arc::clone(&primary_dest),
             Arc::clone(&secondary_top),
             Left,
             [LeftCw, RightAcw],
@@ -283,51 +258,8 @@ fn test_tnurcc_edge_connect_double_shared_face() {
             (con_res.err()).unwrap()
         );
 
-        // Check if the primary edge is connected to the secondary
-        let primary_con_orientaion = primary_edge.read().connection_orientation(&secondary_edge);
-        assert_eq!(
-            primary_con_orientaion.len(),
-            2,
-            "Primary edge is not connected to secondary the correct number of times \
-            for secondary {:?}->{:?}.",
-            secondary_edge.read().origin.read().point,
-            secondary_edge.read().dest.read().point
-        );
-
-        // Check if the connection orientation is correct
-        for expect in &p_con_sides {
-            assert!(
-                primary_con_orientaion.contains(expect),
-                "Primary edge is not correctly connected to secondary edge for \
-                secondary edge {:?}->{:?}'s connection {}.",
-                secondary_edge.read().origin.read().point,
-                secondary_edge.read().dest.read().point,
-                *expect
-            );
-        }
-
-        // Check if the secondary edge is connected to the primary
-        let secondary_con_orientaion = secondary_edge.read().connection_orientation(&primary_edge);
-        assert_eq!(
-            secondary_con_orientaion.len(),
-            2,
-            "Secondary edge is not connected to primary the correct number of times \
-            for secondary {:?}->{:?}.",
-            secondary_edge.read().origin.read().point,
-            secondary_edge.read().dest.read().point
-        );
-
-        // Check if the connection orientation is correct
-        for expect in &s_con_sides {
-            assert!(
-                secondary_con_orientaion.contains(expect),
-                "Secondary edge is not correctly connected to primary edge for \
-                secondary edge {:?}->{:?}'s connection {}.",
-                secondary_edge.read().origin.read().point,
-                secondary_edge.read().dest.read().point,
-                *expect
-            );
-        }
+        assert_connections(&primary_edge, &secondary_edge, &p_con_sides);
+        assert_connections(&secondary_edge, &primary_edge, &s_con_sides);
 
         // Reset the primary edge.
         for i in 0..4 {

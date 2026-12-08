@@ -228,10 +228,10 @@ mod tests {
     fn interior_pole_and_relative_weight_errors_are_rejected() -> anyhow::Result<()> {
         let net = example().ok_or_else(|| anyhow::anyhow!("torus construction failed"))?;
         let mut points = net.control_points().clone();
-        points[1][1].z += points[1][1].w * 0.001;
+        points[1][1].z = f64::mul_add(points[1][1].w, 0.001, points[1][1].z);
         let displaced = BsplineSurface::new_unchecked(net.knot_vectors().clone(), points);
         assert!(certified_toroidal_tensor(&displaced, TOL).is_none());
-        let mut scaled = net.clone();
+        let mut scaled = net;
         scaled.control_points_mut().for_each(|p| *p *= 1.0e-30);
         assert!(certified_toroidal_tensor(&scaled, TOL).is_some());
         let mut points = scaled.control_points().clone();

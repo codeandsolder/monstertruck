@@ -905,14 +905,18 @@ fn test_t_mesh_clone() {
                                 let Some((Some(point), _)) = borrow.get(dir) else {
                                     return false;
                                 };
-                                Arc::clone(point)
+                                let point = Arc::clone(point);
+                                drop(borrow);
+                                point
                             };
                             let comp_point = {
                                 let borrow = p.1.read();
                                 let Some((Some(point), _)) = borrow.get(dir) else {
                                     return false;
                                 };
-                                Arc::clone(point)
+                                let point = Arc::clone(point);
+                                drop(borrow);
+                                point
                             };
 
                             if test_point.read().point() != comp_point.read().point() {
@@ -943,9 +947,9 @@ fn test_t_mesh_evaluate() {
     let mesh = Tmesh::new(points, 1.0);
 
     for s in 0..C {
-        let s = s as f64 / C as f64;
+        let s = crate::usize_to_f64(s) / crate::usize_to_f64(C);
         for t in 0..C {
-            let t = t as f64 / C as f64;
+            let t = crate::usize_to_f64(t) / crate::usize_to_f64(C);
             let p = (mesh.try_evaluate(s, t)).expect("Solvable T-mesh with s and t within bounds");
 
             assert!(
@@ -1111,9 +1115,9 @@ fn test_t_mesh_local_knot_insertion_no_edge_conditions() -> Result<()> {
     );
 
     for s in 0..N {
-        let s = s as f64 / N as f64;
+        let s = crate::usize_to_f64(s) / crate::usize_to_f64(N);
         for t in 0..N {
-            let t = t as f64 / N as f64;
+            let t = crate::usize_to_f64(t) / crate::usize_to_f64(N);
             let mesh_sub = mesh
                 .try_evaluate(s, t)
                 .expect("Parametric point is within bounds");
@@ -1294,9 +1298,9 @@ fn test_t_mesh_local_knot_insertion_force_ray_casting() {
     (test.try_absolute_local_knot_insertion((0.27, 0.52))).expect("Legal point insertion");
 
     for s in 0..N {
-        let s = s as f64 / N as f64;
+        let s = crate::usize_to_f64(s) / crate::usize_to_f64(N);
         for t in 0..N {
-            let t = t as f64 / N as f64;
+            let t = crate::usize_to_f64(t) / crate::usize_to_f64(N);
             let mesh_sub = (mesh.try_evaluate(s, t)).expect("Parametric point is within bounds");
             let test_sub = (test.try_evaluate(s, t)).expect("Parametric point is within bounds");
             assert!(
@@ -1327,12 +1331,12 @@ fn test_to_bspline_surface_accuracy() -> Result<()> {
     let bsp = mesh.to_bspline_surface(8)?;
 
     // Sample both surfaces on an interior grid and check max deviation.
-    let n = 20;
+    let sample_count = 20;
     let mut max_err = 0.0f64;
-    for i in 1..n {
-        let u = f64::from(i) / f64::from(n);
-        for j in 1..n {
-            let v = f64::from(j) / f64::from(n);
+    for i in 1..sample_count {
+        let u = f64::from(i) / f64::from(sample_count);
+        for j in 1..sample_count {
+            let v = f64::from(j) / f64::from(sample_count);
             let p_tmesh = ParametricSurface::evaluate(&mesh, u, v);
             let p_bsp = ParametricSurface::evaluate(&bsp, u, v);
             let err = (p_tmesh - p_bsp).magnitude();
@@ -1382,22 +1386,28 @@ fn make_derivative_test_mesh() -> Tmesh<Point3> {
 }
 
 /// Computes a finite-difference derivative for comparison with analytical derivatives.
-fn finite_diff_der(mesh: &Tmesh<Point3>, m: usize, n: usize, u: f64, v: f64) -> Vector3 {
-    let h = 1.0e-6;
-    if m == 0 && n == 0 {
-        let p = mesh
+fn finite_diff_der(
+    mesh: &Tmesh<Point3>,
+    u_order: usize,
+    v_order: usize,
+    u: f64,
+    v: f64,
+) -> Vector3 {
+    let step = 1.0e-6;
+    if u_order == 0 && v_order == 0 {
+        let point = mesh
             .try_evaluate(u, v)
             .expect("T-mesh evaluation should succeed");
-        return Vector3::new(p.x, p.y, p.z);
+        return Vector3::new(point.x, point.y, point.z);
     }
-    if m > 0 {
-        let fwd = finite_diff_der(mesh, m - 1, n, u + h, v);
-        let bwd = finite_diff_der(mesh, m - 1, n, u - h, v);
-        (fwd - bwd) / (2.0 * h)
+    if u_order > 0 {
+        let fwd = finite_diff_der(mesh, u_order - 1, v_order, u + step, v);
+        let bwd = finite_diff_der(mesh, u_order - 1, v_order, u - step, v);
+        (fwd - bwd) / (2.0 * step)
     } else {
-        let fwd = finite_diff_der(mesh, m, n - 1, u, v + h);
-        let bwd = finite_diff_der(mesh, m, n - 1, u, v - h);
-        (fwd - bwd) / (2.0 * h)
+        let fwd = finite_diff_der(mesh, u_order, v_order - 1, u, v + step);
+        let bwd = finite_diff_der(mesh, u_order, v_order - 1, u, v - step);
+        (fwd - bwd) / (2.0 * step)
     }
 }
 
@@ -1529,16 +1539,17 @@ fn test_refine_at_existing_edge() {
     (mesh.refine_at(0.3, 0.25)).expect("refine_at should succeed");
 
     // Verify surfaces match.
-    let n = 20;
-    for i in 0..n {
-        let u = f64::from(i) / f64::from(n);
-        for j in 0..n {
-            let v = f64::from(j) / f64::from(n);
-            let a = (mesh.try_evaluate(u, v)).expect("T-mesh evaluation should succeed");
-            let b = (reference.try_evaluate(u, v)).expect("T-mesh evaluation should succeed");
+    let sample_count = 20;
+    for i in 0..sample_count {
+        let u = f64::from(i) / f64::from(sample_count);
+        for j in 0..sample_count {
+            let v = f64::from(j) / f64::from(sample_count);
+            let actual = (mesh.try_evaluate(u, v)).expect("T-mesh evaluation should succeed");
+            let expected =
+                (reference.try_evaluate(u, v)).expect("T-mesh evaluation should succeed");
             assert!(
-                (a - b).so_small(),
-                "Surfaces differ at ({u}, {v}): refine_at={a:?}, direct={b:?}"
+                (actual - expected).so_small(),
+                "Surfaces differ at ({u}, {v}): refine_at={actual:?}, direct={expected:?}"
             );
         }
     }
@@ -1572,16 +1583,16 @@ fn test_refine_at_with_intermediate_edge() {
     (mesh.refine_at(0.3, 0.3)).expect("refine_at should succeed with intermediate edges");
 
     // Verify surface is unchanged (shape-preserving).
-    let n = 20;
-    for i in 0..n {
-        let u = f64::from(i) / f64::from(n);
-        for j in 0..n {
-            let v = f64::from(j) / f64::from(n);
-            let a = (mesh.try_evaluate(u, v)).expect("T-mesh evaluation should succeed");
-            let b = (original.try_evaluate(u, v)).expect("T-mesh evaluation should succeed");
+    let sample_count = 20;
+    for i in 0..sample_count {
+        let u = f64::from(i) / f64::from(sample_count);
+        for j in 0..sample_count {
+            let v = f64::from(j) / f64::from(sample_count);
+            let actual = (mesh.try_evaluate(u, v)).expect("T-mesh evaluation should succeed");
+            let expected = (original.try_evaluate(u, v)).expect("T-mesh evaluation should succeed");
             assert!(
-                (a - b).so_small(),
-                "Surface changed after refine_at at ({u}, {v}): refined={a:?}, original={b:?}"
+                (actual - expected).so_small(),
+                "Surface changed after refine_at at ({u}, {v}): refined={actual:?}, original={expected:?}"
             );
         }
     }
@@ -1609,15 +1620,15 @@ fn test_refine_at_shape_preserving() {
     (mesh.refine_at(0.6, 0.5)).expect("refine_at with intermediate should succeed");
 
     // Verify surface is unchanged.
-    let n = 20;
+    let sample_count = 20;
     let mut max_err = 0.0f64;
-    for i in 0..n {
-        let u = f64::from(i) / f64::from(n);
-        for j in 0..n {
-            let v = f64::from(j) / f64::from(n);
-            let a = (mesh.try_evaluate(u, v)).expect("T-mesh evaluation should succeed");
-            let b = (original.try_evaluate(u, v)).expect("T-mesh evaluation should succeed");
-            let err = (a - b).magnitude();
+    for i in 0..sample_count {
+        let u = f64::from(i) / f64::from(sample_count);
+        for j in 0..sample_count {
+            let v = f64::from(j) / f64::from(sample_count);
+            let actual = (mesh.try_evaluate(u, v)).expect("T-mesh evaluation should succeed");
+            let expected = (original.try_evaluate(u, v)).expect("T-mesh evaluation should succeed");
+            let err = (actual - expected).magnitude();
             max_err = max_err.max(err);
         }
     }
@@ -1656,12 +1667,12 @@ fn test_from_bspline_surface_round_trip() {
     let tmesh = (Tmesh::from_bspline_surface(&bsp)).expect("Conversion should succeed");
 
     // Sample both surfaces and compare.
-    let n = 15;
+    let sample_count = 15;
     let mut max_err = 0.0f64;
-    for i in 1..n {
-        let u = f64::from(i) / f64::from(n);
-        for j in 1..n {
-            let v = f64::from(j) / f64::from(n);
+    for i in 1..sample_count {
+        let u = f64::from(i) / f64::from(sample_count);
+        for j in 1..sample_count {
+            let v = f64::from(j) / f64::from(sample_count);
             let p_bsp = ParametricSurface::evaluate(&bsp, u, v);
             let p_tmesh = (tmesh.try_evaluate(u, v)).expect("T-mesh eval should succeed");
             let err = (p_bsp - p_tmesh).magnitude();
@@ -1685,7 +1696,7 @@ fn test_from_bspline_surface_structure() {
     let cps: Vec<Vec<Point3>> = (0..nu)
         .map(|i| {
             (0..nv)
-                .map(|j| Point3::new(i as f64, j as f64, 0.0))
+                .map(|j| Point3::new(crate::usize_to_f64(i), crate::usize_to_f64(j), 0.0))
                 .collect()
         })
         .collect();
@@ -1812,15 +1823,15 @@ fn test_adaptive_refine_curved_surface() {
     );
 
     // Verify shape preservation.
-    let n = 15;
+    let sample_count = 15;
     let mut max_err = 0.0f64;
-    for i in 0..n {
-        let u = f64::from(i) / f64::from(n);
-        for j in 0..n {
-            let v = f64::from(j) / f64::from(n);
-            let a = (mesh.try_evaluate(u, v)).expect("T-mesh evaluation should succeed");
-            let b = (original.try_evaluate(u, v)).expect("T-mesh evaluation should succeed");
-            let err = (a - b).magnitude();
+    for i in 0..sample_count {
+        let u = f64::from(i) / f64::from(sample_count);
+        for j in 0..sample_count {
+            let v = f64::from(j) / f64::from(sample_count);
+            let actual = (mesh.try_evaluate(u, v)).expect("T-mesh evaluation should succeed");
+            let expected = (original.try_evaluate(u, v)).expect("T-mesh evaluation should succeed");
+            let err = (actual - expected).magnitude();
             max_err = max_err.max(err);
         }
     }
