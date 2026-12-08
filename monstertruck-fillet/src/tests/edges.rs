@@ -249,9 +249,8 @@ fn fillet_edges_multi_chain() {
     // Both fillets should add faces.
     assert!(
         shell.len() >= initial_face_count + 2,
-        "expected at least 2 new fillet faces, got {} total (was {})",
-        shell.len(),
-        initial_face_count
+        "expected at least 2 new fillet faces, got {} total (was {initial_face_count})",
+        shell.len()
     );
 
     // The shell should triangulate cleanly.

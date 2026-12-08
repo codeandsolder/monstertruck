@@ -1701,8 +1701,7 @@ mod tests {
             );
             let result = session.evaluate(stage_root).map_err(|err| {
                 anyhow::anyhow!(
-                    "constructive stage {} ({}) failed: {err:#}",
-                    stage,
+                    "constructive stage {stage} ({}) failed: {err:#}",
                     stage_names[stage - 1]
                 )
             })?;
@@ -1714,14 +1713,12 @@ mod tests {
             let summary = kernel.summarize(&result);
             anyhow::ensure!(
                 summary.is_single_solid(),
-                "constructive stage {} ({}) is not one solid: {summary:?}",
-                stage,
+                "constructive stage {stage} ({}) is not one solid: {summary:?}",
                 stage_names[stage - 1]
             );
             anyhow::ensure!(
                 summary.faces == expected_faces[stage - 1],
-                "constructive stage {} ({}) faces={} expected={}",
-                stage,
+                "constructive stage {stage} ({}) faces={} expected={}",
                 stage_names[stage - 1],
                 summary.faces,
                 expected_faces[stage - 1]

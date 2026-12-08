@@ -2177,7 +2177,7 @@ mod tests {
         for inward in [false, true] {
             let mut faces = polygons.clone();
             if inward {
-                for f in faces.iter_mut() {
+                for f in &mut faces {
                     f.reverse();
                 }
             }

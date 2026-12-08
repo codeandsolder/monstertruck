@@ -94,7 +94,9 @@ pub(super) fn solid_angle_contains(mesh: &PolygonMesh, point: Point3) -> bool {
         let lb = b.magnitude();
         let lc = c.magnitude();
         let numerator = a.dot(b.cross(c));
-        let denominator = a.dot(b).mul_add(lc, la * lb * lc) + b.dot(c) * la + c.dot(a) * lb;
+        let denominator = c
+            .dot(a)
+            .mul_add(lb, a.dot(b).mul_add(lc, la * lb * lc) + b.dot(c) * la);
         winding = 2.0f64.mul_add(numerator.atan2(denominator), winding);
     }
     winding.abs() > std::f64::consts::TAU

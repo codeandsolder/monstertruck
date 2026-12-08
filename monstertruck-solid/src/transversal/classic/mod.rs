@@ -1260,7 +1260,7 @@ mod structural_classification_tests {
         ];
         let mut faces = vec![[0usize, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
         if reverse {
-            for face in faces.iter_mut() {
+            for face in &mut faces {
                 face.swap(1, 2);
             }
         }
@@ -1378,7 +1378,7 @@ mod structural_classification_tests {
         ];
         let mut faces = vec![[0usize, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
         if reverse {
-            for face in faces.iter_mut() {
+            for face in &mut faces {
                 face.swap(1, 2);
             }
         }

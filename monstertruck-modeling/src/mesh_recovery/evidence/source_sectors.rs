@@ -245,7 +245,7 @@ mod tests {
                     let q = quad.map(|v| v + offset);
                     let mut triangles = [[q[0], q[1], q[2]], [q[0], q[2], q[3]]];
                     if !positive {
-                        for t in triangles.iter_mut() {
+                        for t in &mut triangles {
                             t.reverse();
                         }
                     }

@@ -1665,10 +1665,10 @@ mod tests {
         let mut unresolved = Vec::new();
         for face in faces {
             let surface = brep::face_surface(face, entities, &index).context("face support")?;
-            if !index
+            if index
                 .get(&surface)
                 .and_then(|&position| crate::step_graph::simple_record(&entities[position]))
-                .is_some_and(|record| record.name == "SURFACE_OF_LINEAR_EXTRUSION")
+                .is_none_or(|record| record.name != "SURFACE_OF_LINEAR_EXTRUSION")
             {
                 continue;
             }

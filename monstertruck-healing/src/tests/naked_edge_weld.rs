@@ -248,7 +248,7 @@ fn zero_tolerance_is_an_exact_noop() {
 #[test]
 fn invalid_tolerance_is_refused() {
     let before = seam(4.0e-3);
-    for tolerance in [-1.0e-3, f64::NAN, f64::INFINITY, f64::NEG_INFINITY].into_iter() {
+    for tolerance in [-1.0e-3, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let mut shell = before.clone();
         let result = snap_naked_edges(&mut shell, tolerance);
         assert!(
@@ -444,7 +444,7 @@ fn refuses_a_three_face_join() {
         vertices: (base, base + 1),
         curve: bulged(v[base], v[base + 1], 0.1),
     });
-    for (a, b) in [(1, 2), (2, 3), (3, 0)].into_iter() {
+    for (a, b) in [(1, 2), (2, 3), (3, 0)] {
         before.edges.push(CompressedEdge {
             vertices: (base + a, base + b),
             curve: segment(v[base + a], v[base + b]),
@@ -548,7 +548,7 @@ fn hang_triangle(shell: &mut ModelShell, vertex: usize, far: [Point3; 2]) {
     shell.vertices.extend(far);
     let v = shell.vertices.clone();
     let e = shell.edges.len();
-    for (a, b) in [(vertex, base), (base, base + 1), (base + 1, vertex)].into_iter() {
+    for (a, b) in [(vertex, base), (base, base + 1), (base + 1, vertex)] {
         shell.edges.push(CompressedEdge {
             vertices: (a, b),
             curve: segment(v[a], v[b]),
@@ -667,7 +667,7 @@ fn a_closed_edge_that_exists_before_the_weld_does_not_block_it() {
 /// silent wrap in release) for a tolerance this small.
 #[test]
 fn tiny_tolerances_neither_panic_nor_weld_wrongly() {
-    for tolerance in [1.0e-300, 1.0e-320, 5.0e-324].into_iter() {
+    for tolerance in [1.0e-300, 1.0e-320, 5.0e-324] {
         [seam(4.0e-3), two_quads(0.0, 0.1, 0.1)]
             .into_iter()
             .for_each(|before| {
@@ -695,7 +695,7 @@ fn a_pair_ruled_out_by_creep_is_not_a_three_face_join() {
     ]);
     let v = before.vertices.clone();
     let e = before.edges.len();
-    for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 0)].into_iter() {
+    for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 0)] {
         before.edges.push(CompressedEdge {
             vertices: (base + a, base + b),
             curve: segment(v[base + a], v[base + b]),

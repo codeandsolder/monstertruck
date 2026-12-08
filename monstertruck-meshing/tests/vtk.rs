@@ -228,7 +228,7 @@ fn shell_topology() -> Shell<Point3, PolylineCurve<Point3>, PolygonMesh> {
     ];
     let polygon0 = PolygonMesh::new(
         StandardAttributes {
-            positions: [&p[0..4], &p[6..10], &q[0..4]].concat().clone(),
+            positions: [&p[0..4], &p[6..10], &q[0..4]].concat(),
             uv_coords: vec![
                 p[0].to_vec().truncate(),
                 p[1].to_vec().truncate(),

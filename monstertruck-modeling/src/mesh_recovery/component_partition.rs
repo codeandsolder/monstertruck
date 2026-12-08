@@ -192,7 +192,7 @@ mod tests {
         ];
         let mut faces = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
         if reversed {
-            for face in faces.iter_mut() {
+            for face in &mut faces {
                 face.reverse();
             }
         }

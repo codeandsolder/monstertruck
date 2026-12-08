@@ -131,9 +131,8 @@ fn verify_tnurcc_control_points(t: &Tnurcc<Point3>) {
         let acw_calc_valence = iter.count();
         assert!(
             acw_calc_valence == p.read().valence,
-            "Point {} anti-clockwise valence {} does not match recorded valence {}",
+            "Point {} anti-clockwise valence {acw_calc_valence} does not match recorded valence {}",
             p.read().index,
-            acw_calc_valence,
             p.read().valence,
         );
 
@@ -372,7 +371,7 @@ fn t_nurcc_test_subdivide_faces() {
                 let side = acw_traverse_edge
                     .read()
                     .face_side(f)
-                    .unwrap_or_else(|| panic!("Face should be connected to reference edge, error on ACW traversal {} face {}", i, f.read().index));
+                    .unwrap_or_else(|| panic!("Face should be connected to reference edge, error on ACW traversal {i} face {}", f.read().index));
                 match side {
                     TnurccFaceSide::Left => (acw_traverse_edge
                         .read()
@@ -392,7 +391,7 @@ fn t_nurcc_test_subdivide_faces() {
                 let side = cw_traverse_edge
                     .read()
                     .face_side(f)
-                    .unwrap_or_else(|| panic!("Face should be connected to reference edge, error on CW traversal {} face {}", i, f.read().index));
+                    .unwrap_or_else(|| panic!("Face should be connected to reference edge, error on CW traversal {i} face {}", f.read().index));
                 match side {
                     TnurccFaceSide::Left => (cw_traverse_edge
                         .read()

@@ -383,7 +383,7 @@ mod tests {
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn binary_writer_rejects_face_counts_above_format_limit_before_writing() {
-        #[derive(Clone, Copy)]
+        #[derive(Clone)]
         struct TooManyFaces;
 
         impl Iterator for TooManyFaces {

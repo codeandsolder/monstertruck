@@ -6044,8 +6044,8 @@ END-ISO-10303-21;
         );
         assert!(
             comparison.equivalent,
-            "Complete IR selected {:?}, but its exported boundary does not equal the source: {:?}",
-            recovered.source, comparison
+            "Complete IR selected {:?}, but its exported boundary does not equal the source: {comparison:?}",
+            recovered.source
         );
         Ok(())
     }

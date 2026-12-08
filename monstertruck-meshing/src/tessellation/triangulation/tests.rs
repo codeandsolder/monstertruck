@@ -496,7 +496,7 @@ fn trimmed_shell_isoparams_stay_inside_trim_domain() {
     );
     let curves = &output.face_isoparams[0];
 
-    assert_ne!(curves.as_slice().len(), 0);
+    assert_ne!(curves.len(), 0);
     assert!(output.shell.faces[0].surface.is_some());
     assert!(curves.iter().flatten().all(|point| {
         let inside_outer = point.x >= -1.0e-6

@@ -69,9 +69,8 @@ fn per_edge_radius_two_edges() {
 
     assert!(
         shell.len() >= initial_face_count + 2,
-        "expected at least 2 new fillet faces, got {} total (was {})",
-        shell.len(),
-        initial_face_count
+        "expected at least 2 new fillet faces, got {} total (was {initial_face_count})",
+        shell.len()
     );
     let _poly = shell.robust_triangulation(0.001).to_polygon();
 }

@@ -1721,9 +1721,8 @@ fn test_from_bspline_surface_structure() {
     assert_eq!(
         interior_count,
         (nu - 2) * (nv - 2),
-        "Expected {} interior points with 4 connections, got {}",
-        (nu - 2) * (nv - 2),
-        interior_count
+        "Expected {} interior points with 4 connections, got {interior_count}",
+        (nu - 2) * (nv - 2)
     );
 }
 

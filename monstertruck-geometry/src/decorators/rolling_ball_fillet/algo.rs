@@ -855,51 +855,45 @@ fn fillet_between_two_spheres_deralgo() {
                 (cc_ders_plus.center[m] - cc_ders_minus.center[m]) / (2.0 * eps);
             assert!(
                 (cc_ders.center[m + 1] - center_der_approx).magnitude() < eps,
-                "m = {m}: {:?} {:?}",
+                "m = {m}: {:?} {center_der_approx:?}",
                 cc_ders.center[m + 1],
-                center_der_approx,
             );
 
             let contact0_der_approx =
                 (cc_ders_plus.contact0[m] - cc_ders_minus.contact0[m]) / (2.0 * eps);
             assert!(
                 (cc_ders.contact0[m + 1] - contact0_der_approx).magnitude() < eps,
-                "m = {m}: {:?} {:?}",
+                "m = {m}: {:?} {contact0_der_approx:?}",
                 cc_ders.contact0[m + 1],
-                contact0_der_approx,
             );
 
             let contact1_der_approx =
                 (cc_ders_plus.contact1[m] - cc_ders_minus.contact1[m]) / (2.0 * eps);
             assert!(
                 (cc_ders.contact1[m + 1] - contact1_der_approx).magnitude() < eps,
-                "m = {m}: {:?} {:?}",
+                "m = {m}: {:?} {contact1_der_approx:?}",
                 cc_ders.contact1[m + 1],
-                contact1_der_approx,
             );
 
             let cross_der_approx = (cross_ders_plus[m] - cross_ders_minus[m]) / (2.0 * eps);
             assert!(
                 (cross_ders[m + 1] - cross_der_approx).magnitude() < eps,
-                "m = {m}: {:?} {:?}",
+                "m = {m}: {:?} {cross_der_approx:?}",
                 cross_ders[m + 1],
-                cross_der_approx,
             );
 
             let axis_der_approx = (axis_ders_plus[m] - axis_ders_minus[m]) / (2.0 * eps);
             assert!(
                 (axis_ders[m + 1] - axis_der_approx).magnitude() < eps,
-                "m = {m}: {:?} {:?}",
+                "m = {m}: {:?} {axis_der_approx:?}",
                 axis_ders[m + 1],
-                axis_der_approx,
             );
 
             let angle_der_approx = (angle_ders_plus[m] - angle_ders_minus[m]) / (2.0 * eps);
             assert!(
                 (angle_ders[m + 1] - angle_der_approx).abs() < eps,
-                "m = {m}: {:?} {:?}",
+                "m = {m}: {:?} {angle_der_approx:?}",
                 angle_ders[m + 1],
-                angle_der_approx,
             );
         }
     }

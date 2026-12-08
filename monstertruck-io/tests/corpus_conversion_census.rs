@@ -636,7 +636,7 @@ fn report(label: &str, bytes: &[u8], table: &Table, refusals: &Refusals, with_as
     eprintln!("\n=== {label}  ({} MB)", bytes.len() / 1_048_576);
     let swallowed: usize = refusals.values().map(|r| r.count).sum();
     eprintln!("  entity records SWALLOWED by push_instance (load still returned Ok): {swallowed}");
-    for ((name, error), r) in refusals.iter() {
+    for ((name, error), r) in refusals {
         eprintln!(
             "    {name:<52} x{:<6} e.g. #{:?}  {error}",
             r.count, r.sample_ids,
@@ -649,7 +649,7 @@ fn report(label: &str, bytes: &[u8], table: &Table, refusals: &Refusals, with_as
         census.faces_in_table,
     );
     eprintln!("  raw entity counts vs table entries:");
-    for name in SURFACE_ENTITIES.iter() {
+    for name in &SURFACE_ENTITIES {
         {
             let n = raw.get(*name).copied().unwrap_or(0);
             if n > 0 {
@@ -705,7 +705,7 @@ fn report(label: &str, bytes: &[u8], table: &Table, refusals: &Refusals, with_as
             table.product_definition_formation.len(),
         ),
     ];
-    for (field, raw_n, table_n) in guarded.iter() {
+    for (field, raw_n, table_n) in &guarded {
         if *raw_n > 0 || *table_n > 0 {
             let missing = raw_n.saturating_sub(*table_n);
             let flag = if missing > 0 { "  <<< MISSING" } else { "" };
@@ -806,7 +806,7 @@ fn corpus_conversion_census() {
     eprintln!("################ in-repo fixtures ################");
     let mut fixtures = repo_fixtures();
     fixtures.sort();
-    for path in fixtures.iter() {
+    for path in &fixtures {
         let name = path
             .file_name()
             .unwrap_or_default()

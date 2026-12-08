@@ -615,7 +615,7 @@ impl<P: Debug, C: Debug, S: Debug> Debug for DebugDisplay<'_, Solid<P, C, S>, So
 }
 
 #[cfg(test)]
-pub(super) fn cube() -> Solid<(), (), ()> {
+pub fn cube() -> Solid<(), (), ()> {
     use crate::*;
     let v = Vertex::from_points([(); 8]);
     let edge = [

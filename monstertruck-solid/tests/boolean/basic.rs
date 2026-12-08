@@ -235,7 +235,10 @@ fn revolved_cylinder_minus_axis_touching_radial_slot() -> Result<()> {
     let cylinder_radius: f64 = 2.0;
     let expected_removed = cylinder_radius.powi(2).mul_add(
         (half_slot_width / cylinder_radius).asin(),
-        half_slot_width * (cylinder_radius.powi(2) - half_slot_width.powi(2)).sqrt(),
+        half_slot_width
+            * half_slot_width
+                .mul_add(-half_slot_width, cylinder_radius.powi(2))
+                .sqrt(),
     );
     let host_volume = host.triangulation(0.01).to_polygon().volume();
     let result_volume = result.triangulation(0.01).to_polygon().volume();
@@ -364,7 +367,11 @@ fn union_of_hollow_tube_and_underslung_hook_preserves_both_volumes() -> Result<(
         .sum::<f64>()
         .abs()
         * 0.5;
-    let expected = 0.96_f64.mul_add(-0.96_f64, 1.36_f64.powi(2)) * 2.5 + section_area * 0.5;
+    let expected = f64::mul_add(
+        section_area,
+        0.5,
+        0.96_f64.mul_add(-0.96_f64, 1.36_f64.powi(2)) * 2.5,
+    );
     for (lhs, rhs) in [(&tube, &hook), (&hook, &tube)] {
         let result = monstertruck_solid::or(
             lhs,

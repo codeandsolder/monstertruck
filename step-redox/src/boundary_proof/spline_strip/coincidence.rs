@@ -774,10 +774,9 @@ mod tests {
         assert_eq!(independent_oblique.unresolved_strip_faces.len(), 0);
 
         eprintln!(
-            "manufacturer: {} source strip faces, {} independently bounded caps, max certified {} mm / source {:?} mm",
+            "manufacturer: {} source strip faces, {} independently bounded caps, max certified {maximum} mm / source {:?} mm",
             report.fully_certified_strip_faces,
             report.cap_witnesses.len(),
-            maximum,
             report.authored_uncertainty_mm
         );
         Ok(())

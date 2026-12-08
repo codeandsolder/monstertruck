@@ -643,16 +643,8 @@ mod tests {
         }
         let borrowed_reuse = start.elapsed();
         println!(
-            "signature census: solids={}, faces={}, serialized_bytes={}, runs={}, recompute={:?}, deep_clone={:?}, dominant_only={:?}, cache_build={:?}, borrowed_signature_and_dominant={:?}",
-            original.len(),
-            faces,
-            serialized_bytes,
-            runs,
-            recompute,
-            deep_clone,
-            dominant_only,
-            cache_build,
-            borrowed_reuse
+            "signature census: solids={}, faces={faces}, serialized_bytes={serialized_bytes}, runs={runs}, recompute={recompute:?}, deep_clone={deep_clone:?}, dominant_only={dominant_only:?}, cache_build={cache_build:?}, borrowed_signature_and_dominant={borrowed_reuse:?}",
+            original.len()
         );
         Ok(())
     }

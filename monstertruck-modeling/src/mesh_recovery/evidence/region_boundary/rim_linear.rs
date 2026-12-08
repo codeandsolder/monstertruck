@@ -799,7 +799,7 @@ mod tests {
                 let z = if row == 0 {
                     0.0
                 } else {
-                    0.3f64.mul_add(cos, 2.0) + 0.17 * sin
+                    0.17f64.mul_add(sin, 0.3f64.mul_add(cos, 2.0))
                 };
                 positions.push(Point3::new(cos, sin, z));
             }
@@ -905,7 +905,7 @@ mod tests {
                     let a = std::f64::consts::TAU * crate::usize_to_f64(i) / crate::usize_to_f64(n);
                     let (sin, cos) = a.sin_cos();
                     let (r, z) = if row == 2 {
-                        (1.00002, 0.3f64.mul_add(cos, 2.0) + 0.17 * sin)
+                        (1.00002, 0.17f64.mul_add(sin, 0.3f64.mul_add(cos, 2.0)))
                     } else {
                         (1.0, crate::usize_to_f64(row))
                     };
@@ -1117,7 +1117,7 @@ mod tests {
                 let z = if row == 0 {
                     0.0
                 } else {
-                    0.05f64.mul_add(sin, 0.7 * height) + 0.03 * cos
+                    0.03f64.mul_add(cos, 0.05f64.mul_add(sin, 0.7 * height))
                 };
                 let radius = 0.2f64.mul_add(z, 1.0);
                 positions.push(Point3::new(radius * cos, radius * sin, z));

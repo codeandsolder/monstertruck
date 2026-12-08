@@ -310,7 +310,7 @@ fn the_certified_box_contains_a_volume_the_vertex_box_does_not() {
         * f64::mul_add(
             (bore_radius * bore_radius),
             -half_x,
-            big_radius * big_radius * half_x - half_x.powi(3) / 3.0,
+            f64::mul_add((big_radius * big_radius), half_x, -(half_x.powi(3) / 3.0)),
         );
     let vertex_box = (2.0 * half_x) * (2.0 * trim) * (2.0 * bore_radius);
     assert!(

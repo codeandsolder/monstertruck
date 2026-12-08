@@ -8,7 +8,7 @@ use crate::cad_ir::{
 use anyhow::Result;
 
 /// Two original source-measured analytic arc terminal cutters.
-pub(crate) fn rounding_caps() -> Result<(CadModel, crate::cad_ir::NodeId, crate::cad_ir::NodeId)> {
+pub fn rounding_caps() -> Result<(CadModel, crate::cad_ir::NodeId, crate::cad_ir::NodeId)> {
     let xc = 67.7545_f64;
     let r = 0.1524_f64;
     let y0 = 5.161_372_032_35_f64;
@@ -139,7 +139,7 @@ pub(crate) fn rounding_caps() -> Result<(CadModel, crate::cad_ir::NodeId, crate:
 }
 
 /// Exact annular arc extrusion intersected with the source-measured taper.
-pub(crate) fn curved_lip() -> Result<(CadModel, crate::cad_ir::NodeId)> {
+pub fn curved_lip() -> Result<(CadModel, crate::cad_ir::NodeId)> {
     let x0 = 67.1195;
     let x1 = 68.3895;
     let y0: f64 = 5.351_872_032_35;

@@ -264,11 +264,8 @@ mod tests {
         let query_time = start.elapsed();
         assert_eq!(expected, actual);
         eprintln!(
-            "10,000 triangles, {} three-point queries: one-shot {:?}, index build {:?}, index queries {:?}, total speedup {:.2}x",
+            "10,000 triangles, {} three-point queries: one-shot {sweep_time:?}, index build {build_time:?}, index queries {query_time:?}, total speedup {:.2}x",
             queries.len(),
-            sweep_time,
-            build_time,
-            query_time,
             sweep_time.as_secs_f64() / (build_time + query_time).as_secs_f64()
         );
         Ok(())

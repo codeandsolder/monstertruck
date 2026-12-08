@@ -7,14 +7,8 @@ fn exec_compatible_with_bspcurve(ycoords: [f64; 7], mat: [f64; 9]) -> PResult {
     let knot_vec = KnotVector::uniform_knot(3, 4);
     let control_points: Vec<Point3> = ycoords
         .into_iter()
-        .enumerate()
-        .map(|(i, y)| {
-            Point3::new(
-                f64::from(u32::try_from(i).expect("fixture index fits u32")),
-                y,
-                0.0,
-            )
-        })
+        .zip(0_u32..)
+        .map(|(y, i)| Point3::new(f64::from(i), y, 0.0))
         .collect();
     let mut curve = BsplineCurve::new_unchecked(knot_vec, control_points);
     let mut processor = Processor::new(curve.clone());
@@ -75,18 +69,12 @@ fn exec_compatible_with_bspsurface(
     let knot_vecs = (knot_vec.clone(), knot_vec);
     let control_points: Vec<Vec<Point3>> = ycoords
         .iter()
-        .enumerate()
-        .map(|(i, arr)| {
+        .zip(0_u32..)
+        .map(|(arr, i)| {
             arr.iter()
                 .copied()
-                .enumerate()
-                .map(|(j, y)| {
-                    Point3::new(
-                        f64::from(u32::try_from(i).expect("fixture index fits u32")),
-                        f64::from(u32::try_from(j).expect("fixture index fits u32")),
-                        y,
-                    )
-                })
+                .zip(0_u32..)
+                .map(|(y, j)| Point3::new(f64::from(i), f64::from(j), y))
                 .collect()
         })
         .collect();

@@ -1,8 +1,38 @@
 use super::*;
 
+/// Each input edge must occur in the output exactly once, in either direction.
+/// No extra edges are allowed, and a closed chain must return to its start.
+fn assert_chain(lines: &[(Point3, Point3)], closed: bool) -> anyhow::Result<()> {
+    let mut expected = Vec::new();
+    let same_edge = |(a, b): (Point3, Point3), (c, d): (Point3, Point3)| {
+        (a.near(&c) && b.near(&d)) || (a.near(&d) && b.near(&c))
+    };
+    for &(front, back) in lines {
+        if !front.near(&back) && !expected.iter().any(|&edge| same_edge(edge, (front, back))) {
+            expected.push((front, back));
+        }
+    }
+    let polylines = construct_polylines(lines);
+    assert_eq!(polylines.len(), 1);
+    let chain = &polylines[0];
+    assert_eq!(chain.len(), expected.len() + 1);
+    assert_eq!(chain[0].near(&chain[chain.len() - 1]), closed);
+    for segment in chain.windows(2) {
+        let Some(index) = expected
+            .iter()
+            .position(|&edge| same_edge(edge, (segment[0], segment[1])))
+        else {
+            anyhow::bail!("unexpected or repeated polyline edge {segment:?}");
+        };
+        expected.swap_remove(index);
+    }
+    assert_eq!(expected.len(), 0);
+    Ok(())
+}
+
 #[test]
-fn construct_polylines_positive0() {
-    let lines = vec![
+fn construct_polylines_positive0() -> anyhow::Result<()> {
+    let lines = [
         (Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)),
         (Point3::new(1.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0)),
         (Point3::new(1.0, 1.0, 0.0), Point3::new(0.0, 0.0, 1.0)),
@@ -12,23 +42,7 @@ fn construct_polylines_positive0() {
         (Point3::new(1.0, 1.0, 1.0), Point3::new(0.0, 0.0, 0.0)),
         (Point3::new(1.0, 0.0, 1.0), Point3::new(0.0, 1.0, 1.0)),
     ];
-    let polyline = construct_polylines(&lines);
-    assert_eq!(polyline.len(), 1);
-    assert_eq!(polyline[0].len(), 9);
-
-    let mut sign = None;
-    for line in polyline[0].windows(2) {
-        let a = f64::mul_add(line[0][1], 2.0, line[0][0]) + line[0][2] * 4.0;
-        let b = f64::mul_add(line[1][1], 2.0, line[1][0]) + line[1][2] * 4.0;
-        let x = b - a;
-        assert!(f64::abs(x) == 1.0 || f64::abs(x) == 7.0);
-        let s = f64::signum(x * (x - 2.0) * (x + 2.0));
-        if let Some(sign) = sign {
-            assert!(s == sign);
-        } else {
-            sign = Some(s);
-        }
-    }
+    assert_chain(&lines, true)
 }
 
 #[test]
@@ -50,8 +64,8 @@ fn construct_polylines_positive1() {
 }
 
 #[test]
-fn construct_polylines_positive2() {
-    let lines = vec![
+fn construct_polylines_positive2() -> anyhow::Result<()> {
+    let lines = [
         (Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)),
         (Point3::new(1.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0)),
         (Point3::new(1.0, 1.0, 0.0), Point3::new(0.0, 0.0, 1.0)),
@@ -62,28 +76,12 @@ fn construct_polylines_positive2() {
         (Point3::new(1.0, 1.0, 1.0), Point3::new(0.0, 0.0, 0.0)),
         (Point3::new(1.0, 0.0, 1.0), Point3::new(0.0, 1.0, 1.0)),
     ];
-    let polyline = construct_polylines(&lines);
-    assert_eq!(polyline.len(), 1);
-    assert_eq!(polyline[0].len(), 9);
-
-    let mut sign = None;
-    for line in polyline[0].windows(2) {
-        let a = f64::mul_add(line[0][1], 2.0, line[0][0]) + line[0][2] * 4.0;
-        let b = f64::mul_add(line[1][1], 2.0, line[1][0]) + line[1][2] * 4.0;
-        let x = b - a;
-        assert!(f64::abs(x) == 1.0 || f64::abs(x) == 7.0);
-        let s = f64::signum(x * (x - 2.0) * (x + 2.0));
-        if let Some(sign) = sign {
-            assert!(s == sign);
-        } else {
-            sign = Some(s);
-        }
-    }
+    assert_chain(&lines, true)
 }
 
 #[test]
-fn construct_polylines_positive3() {
-    let lines = vec![
+fn construct_polylines_positive3() -> anyhow::Result<()> {
+    let lines = [
         (Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)),
         (Point3::new(1.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0)),
         (Point3::new(1.0, 1.0, 0.0), Point3::new(0.0, 0.0, 1.0)),
@@ -93,23 +91,7 @@ fn construct_polylines_positive3() {
         (Point3::new(0.0, 1.0, 0.0), Point3::new(1.0, 1.0, 0.0)),
         (Point3::new(1.0, 0.0, 1.0), Point3::new(0.0, 1.0, 1.0)),
     ];
-    let polyline = construct_polylines(&lines);
-    assert_eq!(polyline.len(), 1);
-    assert_eq!(polyline[0].len(), 8);
-
-    let mut sign = None;
-    for line in polyline[0].windows(2) {
-        let a = f64::mul_add(line[0][1], 2.0, line[0][0]) + line[0][2] * 4.0;
-        let b = f64::mul_add(line[1][1], 2.0, line[1][0]) + line[1][2] * 4.0;
-        let x = b - a;
-        assert!(f64::abs(x) == 1.0);
-        let s = f64::signum(x * (x - 2.0) * (x + 2.0));
-        if let Some(sign) = sign {
-            assert!(s == sign);
-        } else {
-            sign = Some(s);
-        }
-    }
+    assert_chain(&lines, false)
 }
 
 #[test]
