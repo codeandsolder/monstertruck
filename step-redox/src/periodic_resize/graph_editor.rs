@@ -7,6 +7,7 @@ use crate::step_graph::{
 };
 use anyhow::{Result, anyhow, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use monstertruck_io::step::load::StepModelSpace;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Name, Parameter, Record};
 
@@ -28,10 +29,14 @@ pub(super) struct GraphEditor<'a> {
     index: HashMap<u64, usize>,
     next_id: u64,
     initial_len: usize,
+    space: StepModelSpace,
 }
 
 impl<'a> GraphEditor<'a> {
-    pub(super) fn new(entities: &'a mut Vec<EntityInstance>) -> Result<Self> {
+    pub(super) fn new(
+        entities: &'a mut Vec<EntityInstance>,
+        space: StepModelSpace,
+    ) -> Result<Self> {
         let index = build_index(entities);
         let next_id = entities
             .iter()
@@ -46,6 +51,7 @@ impl<'a> GraphEditor<'a> {
             index,
             next_id,
             initial_len,
+            space,
         })
     }
 
@@ -63,10 +69,6 @@ impl<'a> GraphEditor<'a> {
             EntityInstance::Simple { record, .. } => Some(record.name.as_str()),
             EntityInstance::Complex { .. } => Some("COMPLEX"),
         }
-    }
-
-    pub(super) fn entity(&self, id: u64) -> Option<&EntityInstance> {
-        self.index.get(&id).map(|&idx| &self.entities[idx])
     }
 
     pub(super) fn simple_record(&self, id: u64) -> Option<&Record> {
@@ -123,6 +125,27 @@ impl<'a> GraphEditor<'a> {
         }
         params[1] = Parameter::List(faces.iter().copied().map(entity_ref).collect());
         Ok(())
+    }
+
+    pub(super) fn read_closed_solid(
+        &self,
+        solid: u64,
+        tolerance: f64,
+    ) -> Result<crate::reduced_brep::ReducedSolid> {
+        let reduced = crate::reduced_brep::ReducedSolid::from_step(
+            solid,
+            self.entities,
+            &self.index,
+            self.space,
+            tolerance,
+        )
+        .ok_or_else(|| anyhow!("cannot resolve edited housing #{solid}"))?;
+        if reduced.validate_closed_topology().is_none()
+            || !crate::periodic_chains::resize_proof::has_oriented_boundary(&reduced)
+        {
+            bail!("housing #{solid} has an open, disconnected or inconsistently oriented boundary");
+        }
+        Ok(reduced)
     }
 
     pub(super) fn descendant_closure(&self, seeds: &HashSet<u64>) -> HashSet<u64> {
@@ -349,6 +372,11 @@ impl<'a> GraphEditor<'a> {
         seeds: &HashSet<u64>,
         delta: [f64; 3],
     ) -> Result<HashMap<u64, u64>> {
+        let delta = StepModelSpace::new(self.space.scale().recip())
+            .and_then(|space| space.position(delta))
+            .ok_or_else(|| {
+                anyhow!("physical displacement is not representable in authored units")
+            })?;
         let mut ids = self
             .descendant_closure(seeds)
             .into_iter()
@@ -493,6 +521,11 @@ impl<'a> GraphEditor<'a> {
         Ok([va, vb])
     }
 
+    pub(super) fn bounded_edge(&self, edge: u64) -> Result<crate::brep::OrientedEdgeUse> {
+        crate::brep::oriented_edge_use(edge, self.entities, &self.index, self.space)
+            .ok_or_else(|| anyhow!("cannot resolve bounded edge #{edge}"))
+    }
+
     pub(super) fn vertex_coord(&self, vertex: u64) -> Result<[f64; 3]> {
         let record = self
             .simple_record(vertex)
@@ -527,11 +560,13 @@ impl<'a> GraphEditor<'a> {
         if coords.len() != 3 {
             bail!("point #{point} is not 3-D");
         }
-        Ok([
-            numeric_value(&coords[0]).ok_or_else(|| anyhow!("point coord is not numeric"))?,
-            numeric_value(&coords[1]).ok_or_else(|| anyhow!("point coord is not numeric"))?,
-            numeric_value(&coords[2]).ok_or_else(|| anyhow!("point coord is not numeric"))?,
-        ])
+        self.space
+            .position([
+                numeric_value(&coords[0]).ok_or_else(|| anyhow!("point coord is not numeric"))?,
+                numeric_value(&coords[1]).ok_or_else(|| anyhow!("point coord is not numeric"))?,
+                numeric_value(&coords[2]).ok_or_else(|| anyhow!("point coord is not numeric"))?,
+            ])
+            .ok_or_else(|| anyhow!("point #{point} is not representable in model space"))
     }
 
     pub(super) fn face_vertices(&self, face: u64) -> Result<HashSet<u64>> {
@@ -568,6 +603,26 @@ impl<'a> GraphEditor<'a> {
         let pa = dot(self.vertex_coord(va)?, axis);
         let pb = dot(self.vertex_coord(vb)?, axis);
         Ok((f64::midpoint(pa, pb), (pb - pa).abs()))
+    }
+
+    /// Move only the positive endpoint, preserving the prototype's
+    /// `EDGE_CURVE` endpoint order and therefore its `same_sense` semantics.
+    pub(super) fn extend_positive_edge(
+        &mut self,
+        prototype: u64,
+        axis: [f64; 3],
+        delta: [f64; 3],
+        find_vertex: &impl Fn([f64; 3]) -> Result<u64>,
+    ) -> Result<u64> {
+        let [va, vb] = self.edge_vertices(prototype)?;
+        let pa = self.vertex_coord(va)?;
+        let pb = self.vertex_coord(vb)?;
+        let (va, vb) = if dot(pa, axis) > dot(pb, axis) {
+            (find_vertex(add(pa, delta))?, vb)
+        } else {
+            (va, find_vertex(add(pb, delta))?)
+        };
+        self.make_edge_like(prototype, va, vb)
     }
 
     pub(super) fn make_edge_like(&mut self, prototype: u64, va: u64, vb: u64) -> Result<u64> {
@@ -651,6 +706,18 @@ impl<'a> GraphEditor<'a> {
                         end: va,
                     }
                 });
+            }
+            // The bound flag orients the entire wire relative to the face.
+            // Rebuilt bounds use T, so normalize the original traversal now.
+            match bparams.get(2) {
+                Some(Parameter::Enumeration(value)) if value == "T" => {}
+                Some(Parameter::Enumeration(value)) if value == "F" => {
+                    traversal.reverse();
+                    for step in &mut traversal {
+                        std::mem::swap(&mut step.start, &mut step.end);
+                    }
+                }
+                _ => bail!("bound #{bound} has invalid orientation"),
             }
             out.push(SourceLoop { outer, traversal });
         }

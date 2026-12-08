@@ -35,13 +35,13 @@ impl<'a> Boundary<'a> {
             .enumerate()
             .map(|(index, (key, _))| (*key, index))
             .collect::<BTreeMap<_, _>>();
-        let points = endpoints(signature)?.into_iter().collect::<Vec<_>>();
+        let points = endpoints(signature).into_iter().collect::<Vec<_>>();
         let chains = counts(&signature.chains)
             .into_iter()
             .map(|(key, count)| {
                 let pair = super::chain_support_keys(key);
                 let supports = [*indices.get(&pair[0])?, *indices.get(&pair[1])?];
-                let endpoints = match chain_endpoints(key).ok()? {
+                let endpoints = match chain_endpoints(key) {
                     Some([first, second]) => Some([
                         points.binary_search(&first).ok()?,
                         points.binary_search(&second).ok()?,

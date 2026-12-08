@@ -10,9 +10,17 @@
 #[cfg(feature = "cad-kernel-monstertruck")]
 use monstertruck_io::step::load::StepModelSpace;
 
+#[cfg(any(test, feature = "cad-kernel-monstertruck"))]
 use super::{BSplineSupport, certified_bspline_extraction_error_mm};
-use crate::math3::{add, distance, dot, mul, norm, normalize, sub};
-use monstertruck_geometry::{proof_bezier_spans, subdivide_homogeneous_bezier};
+use crate::math3::{add, dot, mul, norm, sub};
+#[cfg(any(test, feature = "cad-kernel-monstertruck"))]
+use crate::math3::{distance, normalize};
+#[cfg(any(test, feature = "cad-kernel-monstertruck"))]
+use monstertruck_geometry::proof_bezier_spans;
+use monstertruck_geometry::subdivide_homogeneous_bezier;
+
+mod ordered;
+pub(super) use ordered::certified_ordered_span_loci;
 
 const MAX_DEPTH: usize = 32;
 const MAX_COMPARISONS: usize = 262_144;
@@ -105,6 +113,7 @@ impl Span {
     }
 }
 
+#[cfg(any(test, feature = "cad-kernel-monstertruck"))]
 fn spans(spline: &BSplineSupport, axis: [f64; 3]) -> Option<Vec<Span>> {
     let extraction_error_mm = certified_bspline_extraction_error_mm(spline)?;
     let rational = spline.rational_curve()?;
@@ -121,6 +130,7 @@ fn spans(spline: &BSplineSupport, axis: [f64; 3]) -> Option<Vec<Span>> {
     Some(spans)
 }
 
+#[cfg(any(test, feature = "cad-kernel-monstertruck"))]
 fn reverse(mut spans: Vec<Span>, axis: [f64; 3]) -> Option<Vec<Span>> {
     spans.reverse();
     spans
@@ -148,7 +158,7 @@ fn extension(
 /// dehomogenized curve stays in the Euclidean convex hull of the mapped
 /// controls. Subtract a common affine function of the projected coordinate;
 /// the map differences therefore bound every pair at equal projection.
-fn pair_bound(a: &Span, b: &Span, axis: [f64; 3]) -> Option<f64> {
+fn pair_bounds(a: &Span, b: &Span, axis: [f64; 3]) -> Option<[f64; 2]> {
     let (anchor, slope) = [a, b]
         .into_iter()
         .find_map(|span| {
@@ -181,7 +191,25 @@ fn pair_bound(a: &Span, b: &Span, axis: [f64; 3]) -> Option<f64> {
     // The affine residual map has operator norm at most 1+|slope|;
     // propagate both dehomogenization/blossom errors through that map.
     let conditioning = 16.0 * (a.floor + b.floor) * (1.0 + norm(slope));
-    (radius.is_finite() && conditioning.is_finite()).then_some(radius + conditioning)
+    // A separating box in the same affine residual chart is also a
+    // lower bound whenever a common projected coordinate actually exists.
+    // Use this only to reject a disproved fit, never to certify proximity.
+    let gap: [f64; 3] = std::array::from_fn(|i| {
+        let extent = |points: &[[f64; 3]]| {
+            points
+                .iter()
+                .map(|p| p[i])
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), value| {
+                    (lo.min(value), hi.max(value))
+                })
+        };
+        let (alo, ahi) = extent(&aa);
+        let (blo, bhi) = extent(&bb);
+        (alo - bhi).max(blo - ahi).max(0.)
+    });
+    let lower = (norm(gap) - conditioning).max(0.);
+    (radius.is_finite() && conditioning.is_finite() && lower.is_finite())
+        .then_some([lower, radius + conditioning])
 }
 
 fn certify_pair(
@@ -199,7 +227,19 @@ fn certify_pair(
     if end + a.floor + b.floor < begin {
         return Some(());
     }
-    let upper = pair_bound(a, b, axis)?;
+    let [lower, upper] = pair_bounds(a, b, axis)?;
+    if lower > limit {
+        let range = |span: &Span| {
+            let first = dot(span.end(true)?, axis);
+            let last = dot(span.end(false)?, axis);
+            Some([first.min(last) + span.floor, first.max(last) - span.floor])
+        };
+        let [alo, ahi] = range(a)?;
+        let [blo, bhi] = range(b)?;
+        if alo.max(blo) <= ahi.min(bhi) {
+            return None;
+        }
+    }
     if upper <= limit {
         *proven = proven.max(upper);
         return Some(());
@@ -221,6 +261,7 @@ fn certify_pair(
 /// rounding). Check the exact coefficients before expensive interval
 /// subdivision, including the only equally exact alternative: reversing
 /// every coefficient and reflecting the full authored knot vector.
+#[cfg(any(test, feature = "cad-kernel-monstertruck"))]
 fn exactly_same_bspline(a: &BSplineSupport, b: &BSplineSupport) -> bool {
     if a == b {
         return true;
@@ -259,6 +300,7 @@ fn exactly_same_bspline(a: &BSplineSupport, b: &BSplineSupport) -> bool {
 /// This certificate proves proximity, **not exact identity** or equivalent
 /// occupied material. Keep it separate from strict boundary signatures.
 #[must_use = "The optional certified coincident spline loci outcome must be inspected to distinguish a value from absence."]
+#[cfg(any(test, feature = "cad-kernel-monstertruck"))]
 pub fn certified_coincident_spline_loci(
     a: &BSplineSupport,
     b: &BSplineSupport,
@@ -270,7 +312,7 @@ pub fn certified_coincident_spline_loci(
     let start_a = *a.control_points_mm.first()?;
     let end_a = *a.control_points_mm.last()?;
     let axis = normalize(sub(end_a, start_a), precision_mm)?;
-    let mut aa = spans(a, axis)?;
+    let aa = spans(a, axis)?;
     let mut bb = spans(b, axis)?;
     if exactly_same_bspline(a, b) {
         return Some(0.0);
@@ -285,6 +327,21 @@ pub fn certified_coincident_spline_loci(
         // The source basis may enumerate the same entire curve backward.
         bb = reverse(bb, axis)?;
     }
+    let mut work = MAX_COMPARISONS;
+    certify_aligned_spans(aa, bb, axis, precision_mm, &mut work)
+}
+
+/// Bound all pairs sharing a projected coordinate, with the same endpoint
+/// coverage and bounded extension allowance used by the proximity audit.
+fn certify_aligned_spans(
+    mut aa: Vec<Span>,
+    mut bb: Vec<Span>,
+    axis: [f64; 3],
+    precision_mm: f64,
+    work: &mut usize,
+) -> Option<f64> {
+    let a_start = aa.first()?.end(true)?;
+    let a_end = aa.last()?.end(false)?;
     let za = [dot(a_start, axis), dot(a_end, axis)];
     let zb = [
         dot(bb.first()?.end(true)?, axis),
@@ -313,46 +370,32 @@ pub fn certified_coincident_spline_loci(
         return None;
     }
     if za[0] > zlo {
-        aa.insert(
-            0,
-            extension(a_start, zlo - za[0], axis, aa.first()?.extraction_error_mm)?,
-        );
+        aa.insert(0, extension(a_start, zlo - za[0], axis, aa.first()?.floor)?);
     }
     if zb[0] > zlo {
         bb.insert(
             0,
-            extension(
-                bb.first()?.end(true)?,
-                zlo - zb[0],
-                axis,
-                bb.first()?.extraction_error_mm,
-            )?,
+            extension(bb.first()?.end(true)?, zlo - zb[0], axis, bb.first()?.floor)?,
         );
     }
     if za[1] < zhi {
-        aa.push(extension(
-            a_end,
-            zhi - za[1],
-            axis,
-            aa.last()?.extraction_error_mm,
-        )?);
+        aa.push(extension(a_end, zhi - za[1], axis, aa.last()?.floor)?);
     }
     if zb[1] < zhi {
         bb.push(extension(
             bb.last()?.end(false)?,
             zhi - zb[1],
             axis,
-            bb.last()?.extraction_error_mm,
+            bb.last()?.floor,
         )?);
     }
-    let mut work = MAX_COMPARISONS;
     let mut bound = 0.0_f64;
     for a in &aa {
         for b in &bb {
             if b.lo > a.hi + a.floor + b.floor || a.lo > b.hi + a.floor + b.floor {
                 continue;
             }
-            certify_pair(a, b, axis, precision_mm - margin, &mut work, &mut bound)?;
+            certify_pair(a, b, axis, precision_mm - margin, work, &mut bound)?;
         }
     }
     Some(bound + margin)
