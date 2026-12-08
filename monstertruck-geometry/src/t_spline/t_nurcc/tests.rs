@@ -390,6 +390,42 @@ fn uniform_refinement_matches_catmull_clark_at_every_level() -> Result<()> {
 }
 
 #[test]
+fn interval_compatibility_is_independent_of_parameter_scale() {
+    let (points, faces) = cube_spec();
+    for scale in [1.0e-300, 1.0, 1.0e300] {
+        let mut scaled = faces.clone();
+        for face in &mut scaled {
+            for (_, chain) in face {
+                for (_, interval) in chain {
+                    *interval *= scale;
+                }
+            }
+        }
+        assert!(Tnurcc::new(points.clone(), scaled.clone()).is_ok());
+        let mut invalid = scaled.clone();
+        invalid[0][0].1[0].1 *= 2.0;
+        assert!(matches!(
+            Tnurcc::new(points.clone(), invalid),
+            Err(Error::TnurccNonRectangularFace)
+        ));
+        let mut invalid = scaled.clone();
+        invalid[0][0].1[0].1 *= 2.0;
+        invalid[0][2].1[0].1 *= 2.0;
+        assert!(matches!(
+            Tnurcc::new(points.clone(), invalid),
+            Err(Error::TnurccMalformedFace)
+        ));
+        let mut invalid = scaled;
+        invalid[0][0].1[0].1 = 0.0;
+        invalid[0][2].1[0].1 = 0.0;
+        assert!(matches!(
+            Tnurcc::new(points.clone(), invalid),
+            Err(Error::TnurccMalformedFace)
+        ));
+    }
+}
+
+#[test]
 fn uniform_knot_scale_and_zero_intervals_remain_finite() -> Result<()> {
     let (points, faces) = cube_spec();
     let mut ordinary = Tnurcc::new(points.clone(), faces.clone())?;

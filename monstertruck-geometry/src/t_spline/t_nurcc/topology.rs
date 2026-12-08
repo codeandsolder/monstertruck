@@ -1,8 +1,7 @@
 //! Indexed, closed, orientable topology shared by construction, refinement
 //! and chart extraction. There are no reference cycles or per-edge locks.
 
-use super::{Error, Result, TnurccFaceSpec};
-use monstertruck_core::tolerance::Origin;
+use super::{Error, Result, TnurccFaceSpec, weight::Weight};
 use smallvec::SmallVec;
 use std::{
     collections::{HashMap, HashSet},
@@ -18,7 +17,7 @@ pub(super) struct Segment {
 fn authored_boundary(spec: TnurccFaceSpec, point_count: usize) -> Result<SmallVec<[Segment; 8]>> {
     let corners = spec.each_ref().map(|(origin, _)| *origin);
     let mut segments = SmallVec::new();
-    let mut dimensions = [0.0; 4];
+    let mut dimensions = [Weight::ZERO; 4];
     for (side, (origin, chain)) in spec.into_iter().enumerate() {
         if chain.is_empty() {
             return Err(Error::TnurccIncompleteFaceEdge);
@@ -37,14 +36,11 @@ fn authored_boundary(spec: TnurccFaceSpec, point_count: usize) -> Result<SmallVe
                 endpoints: [from, to],
                 interval,
             });
-            dimensions[side] += interval;
+            dimensions[side] = dimensions[side] + Weight::from_interval(interval);
             from = to;
         }
     }
-    if dimensions.iter().any(|length| !length.is_finite())
-        || !(dimensions[0] - dimensions[2]).so_small()
-        || !(dimensions[1] - dimensions[3]).so_small()
-    {
+    if !dimensions[0].same_interval(dimensions[2]) || !dimensions[1].same_interval(dimensions[3]) {
         return Err(Error::TnurccNonRectangularFace);
     }
     // Keep the historical reference-edge position, but rotate entire
@@ -264,7 +260,8 @@ impl Builder {
                 }
                 if edge.segment.endpoints == segment.endpoints
                     || edge.faces[0] == Some(face)
-                    || !(edge.segment.interval - segment.interval).so_small()
+                    || !Weight::from_interval(edge.segment.interval)
+                        .same_interval(Weight::from_interval(segment.interval))
                 {
                     return Err(Error::TnurccMalformedFace);
                 }

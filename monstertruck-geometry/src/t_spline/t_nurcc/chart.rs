@@ -6,8 +6,8 @@
 use super::{
     ControlPoint, Error, Result, Tmesh,
     topology::{EdgeUse, Topology},
+    weight::Weight,
 };
-use monstertruck_core::tolerance::Origin;
 use std::collections::{HashSet, VecDeque};
 
 const BOTTOM: usize = 0;
@@ -18,8 +18,7 @@ const LEFT: usize = 3;
 const fn opposite(side: usize) -> usize { (side + 2) % 4 }
 
 fn same_interval(first: f64, second: f64) -> bool {
-    let scale = first.max(second);
-    scale == 0.0 || ((first - second) / scale).so_small()
+    Weight::from_interval(first).same_interval(Weight::from_interval(second))
 }
 
 #[derive(Clone, Copy)]

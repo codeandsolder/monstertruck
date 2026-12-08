@@ -2,6 +2,7 @@
 //! exponent from the significand so products and relative weights remain
 //! meaningful even when the two parameter axes have very different scales.
 
+use monstertruck_core::tolerance::Origin;
 use std::ops::{Add, Mul};
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -62,6 +63,21 @@ impl Weight {
                 exponent,
             }
         }
+    }
+
+    /// Relative interval agreement, independent of the authored parameter scale.
+    /// A positive interval must never be treated as a zero-length crease.
+    pub(super) fn same_interval(self, other: Self) -> bool {
+        if self.is_zero() || other.is_zero() {
+            return self.is_zero() && other.is_zero();
+        }
+        let (small, large) = if self.exponent <= other.exponent {
+            (self, other)
+        } else {
+            (other, self)
+        };
+        let ratio = small.fraction_of(large);
+        ((1.0 - ratio) / ratio.max(1.0)).so_small()
     }
 
     /// Convert a nonnegative ratio, after all exponent-range-sensitive
