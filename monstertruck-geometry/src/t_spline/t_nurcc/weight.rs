@@ -71,13 +71,33 @@ impl Weight {
         if self.is_zero() || other.is_zero() {
             return self.is_zero() && other.is_zero();
         }
-        let (small, large) = if self.exponent <= other.exponent {
+        let (small, large) = if self
+            .exponent
+            .cmp(&other.exponent)
+            .then_with(|| self.significand.total_cmp(&other.significand))
+            .is_le()
+        {
             (self, other)
         } else {
             (other, self)
         };
-        let ratio = small.fraction_of(large);
-        ((1.0 - ratio) / ratio.max(1.0)).so_small()
+        (1.0 - small.fraction_of(large)).so_small()
+    }
+
+    /// Return the rounded binary64 interval without collapsing a positive
+    /// knot interval into the distinct zero-interval crease representation.
+    pub(super) fn to_interval(self) -> Option<f64> {
+        if self.is_zero() {
+            return Some(0.0);
+        }
+        let value = match self.exponent {
+            -1022..=1023 => self.significand * normal_power_of_two(self.exponent),
+            -1075..=-1023 => {
+                (self.significand * normal_power_of_two(self.exponent + 1022)) * f64::MIN_POSITIVE
+            }
+            _ => return None,
+        };
+        (value.is_finite() && value > 0.0).then_some(value)
     }
 
     /// Convert a nonnegative ratio, after all exponent-range-sensitive

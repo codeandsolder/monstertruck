@@ -236,15 +236,17 @@ impl RefinedFace<'_> {
     }
 
     /// Figure 10: half the average of the neighboring ORIGINAL intervals.
-    fn radial_interval(&self, position: usize) -> f64 {
+    fn radial_interval(&self, position: usize) -> Result<f64> {
         let count = self.ring.len();
-        f64::midpoint(
-            self.interval((position + count - 1) % count),
-            self.interval((position + 1) % count),
-        ) * 0.5
+        (Weight::from_interval(self.interval((position + count - 1) % count))
+            + Weight::from_interval(self.interval((position + 1) % count)))
+        .half()
+        .half()
+        .to_interval()
+        .ok_or(Error::TnurccUnrepresentableKnotInterval)
     }
 
-    fn quad(&self, position: usize) -> [Segment; 4] {
+    fn quad(&self, position: usize) -> Result<[Segment; 4]> {
         let previous = (position + self.ring.len() - 1) % self.ring.len();
         let usage = self.ring[position];
         let vertex = self.topology.endpoints(usage)[0];
@@ -254,16 +256,22 @@ impl RefinedFace<'_> {
             self.center,
             self.edge_offset + self.ring[previous].index,
         ];
+        let half = |position| {
+            Weight::from_interval(self.interval(position))
+                .half()
+                .to_interval()
+                .ok_or(Error::TnurccUnrepresentableKnotInterval)
+        };
         let intervals = [
-            self.interval(position) * 0.5,
-            self.radial_interval(position),
-            self.radial_interval(previous),
-            self.interval(previous) * 0.5,
+            half(position)?,
+            self.radial_interval(position)?,
+            self.radial_interval(previous)?,
+            half(previous)?,
         ];
-        std::array::from_fn(|side| Segment {
+        Ok(std::array::from_fn(|side| Segment {
             endpoints: [corners[side], corners[(side + 1) % 4]],
             interval: intervals[side],
-        })
+        }))
     }
 }
 
@@ -287,7 +295,7 @@ fn refined_topology(topology: &Topology, count: usize) -> Result<Topology> {
         // unequal opposite intervals. The paper explicitly permits these;
         // the input T-NURCC rectangular-side proof is not reapplied here.
         for position in 0..refined.ring.len() {
-            builder.add_face(refined.quad(position))?;
+            builder.add_face(refined.quad(position)?)?;
         }
     }
     builder.finish()

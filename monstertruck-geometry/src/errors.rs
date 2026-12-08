@@ -268,6 +268,9 @@ the number of control points: {1}"
     /// A T-NURCC face must have at least two points and one edge defining it.
     #[error("A T-NURCC face must have at least two points and one edge defining it.")]
     TnurccMalformedFace,
+    /// A positive refined T-NURCC knot interval cannot be represented in binary64.
+    #[error("A positive refined T-NURCC knot interval is not representable.")]
+    TnurccUnrepresentableKnotInterval,
     /// Missing face in T-NURCC constructor.
     #[error("Missing face in T-NURCC constructor.")]
     TnurccMissingFace,

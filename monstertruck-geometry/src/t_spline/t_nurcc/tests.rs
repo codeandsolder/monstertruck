@@ -703,6 +703,48 @@ fn periodic_chart_cuts_seams_and_preserves_nonuniform_spacing() -> Result<()> {
 }
 
 #[test]
+fn subnormal_refinement_preserves_positive_intervals_or_fails_transactionally() -> Result<()> {
+    let (points, faces) = cube_spec();
+    let scaled = faces
+        .into_iter()
+        .map(|face| {
+            face.map(|(origin, chain)| {
+                (
+                    origin,
+                    chain
+                        .into_iter()
+                        .map(|(vertex, _)| (vertex, f64::from_bits(2)))
+                        .collect(),
+                )
+            })
+        })
+        .collect();
+    let mut mesh = Tnurcc::new(points, scaled)?;
+    mesh.global_subdivide()?;
+    assert!(
+        mesh.topology
+            .edges
+            .iter()
+            .all(|edge| edge.segment.interval.to_bits() == 1)
+    );
+    let before = mesh.clone();
+    assert!(matches!(
+        mesh.global_subdivide(),
+        Err(Error::TnurccUnrepresentableKnotInterval)
+    ));
+    assert_eq!(mesh.points, before.points);
+    assert_eq!(mesh.topology.edges.len(), before.topology.edges.len());
+    assert!(
+        mesh.topology
+            .edges
+            .iter()
+            .all(|edge| edge.segment.interval.to_bits() == 1)
+    );
+    verify_topology(&mesh);
+    Ok(())
+}
+
+#[test]
 fn refinement_failure_leaves_the_original_index_topology_intact() -> Result<()> {
     let (mut points, faces) = cube_spec();
     points[0].x = f64::NAN;
