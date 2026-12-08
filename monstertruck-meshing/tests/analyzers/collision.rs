@@ -1,9 +1,9 @@
 use super::*;
 
 #[test]
-fn sphere_interference() {
-    let sphere0 = common::shapes::sphere(Point3::new(0.0, 0.0, -2.0), 1.0, 50, 50);
-    let sphere1 = common::shapes::sphere(Point3::new(0.0, 0.0, 2.0), 1.0, 50, 50);
+fn sphere_interference() -> anyhow::Result<()> {
+    let sphere0 = common::shapes::sphere(Point3::new(0.0, 0.0, -2.0), 1.0, 50, 50)?;
+    let sphere1 = common::shapes::sphere(Point3::new(0.0, 0.0, 2.0), 1.0, 50, 50)?;
     assert_eq!(
         sphere0.extract_interference(&sphere1),
         [] as [(
@@ -11,8 +11,8 @@ fn sphere_interference() {
             monstertruck_modeling::cgmath::Point3<f64>
         ); 0]
     );
-    let sphere0 = common::shapes::sphere(Point3::new(0.0, 0.0, -0.7), 1.0, 50, 50);
-    let sphere1 = common::shapes::sphere(Point3::new(0.0, 0.0, 0.7), 1.0, 50, 50);
+    let sphere0 = common::shapes::sphere(Point3::new(0.0, 0.0, -0.7), 1.0, 50, 50)?;
+    let sphere1 = common::shapes::sphere(Point3::new(0.0, 0.0, 0.7), 1.0, 50, 50)?;
     let instant = std::time::Instant::now();
     let segs = sphere0.extract_interference(&sphere1);
     println!("extract interference: {}s", instant.elapsed().as_secs_f64());
@@ -36,6 +36,7 @@ fn sphere_interference() {
         };
     }
     assert!(counter.near(&Point3::origin()));
+    Ok(())
 }
 
 #[test]
@@ -67,7 +68,7 @@ fn in_plane() {
 }
 
 #[test]
-fn collision_sphere() {
+fn collision_sphere() -> anyhow::Result<()> {
     let unit = Vector3::new(
         rand::random::<f64>(),
         rand::random::<f64>(),
@@ -75,17 +76,13 @@ fn collision_sphere() {
     )
     .normalize();
     let instant = std::time::Instant::now();
-    const N: usize = 10;
+    const N: u16 = 10;
     for i in 0..N {
-        let r = 10.0
-            * monstertruck_core::scalar::exact_usize_to_f64(i)
-                .expect("fixture integer is exactly representable")
-            / monstertruck_core::scalar::exact_usize_to_f64(N)
-                .expect("fixture integer is exactly representable");
+        let r = 10.0 * f64::from(i) / f64::from(N);
         let c0 = Point3::origin() + r * unit;
         let c1 = Point3::origin() - r * unit;
-        let sphere0 = common::shapes::sphere(c0, 5.0, 50, 50);
-        let sphere1 = common::shapes::sphere(c1, 5.0, 50, 50);
+        let sphere0 = common::shapes::sphere(c0, 5.0, 50, 50)?;
+        let sphere1 = common::shapes::sphere(c1, 5.0, 50, 50)?;
         if r < 5.0 {
             assert!(sphere0.collide_with(&sphere1).is_some());
         } else {
@@ -96,4 +93,5 @@ fn collision_sphere() {
         "10 times collision check: {}s",
         instant.elapsed().as_secs_f64()
     );
+    Ok(())
 }

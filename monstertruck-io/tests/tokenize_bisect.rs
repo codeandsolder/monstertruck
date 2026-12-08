@@ -24,9 +24,9 @@ fn corpus(name: &str) -> Option<std::path::PathBuf> {
 
 /// Largest `;`-terminated line boundary at or before `at`.
 fn cut_point(body: &str, at: usize) -> usize {
-    body[..at.min(body.len())]
+    body[..body.floor_char_boundary(at.min(body.len()))]
         .rfind(";\r\n")
-        .or_else(|| body[..at.min(body.len())].rfind(";\n"))
+        .or_else(|| body[..body.floor_char_boundary(at.min(body.len()))].rfind(";\n"))
         .map_or(0, |i| i + 1)
 }
 
@@ -35,14 +35,16 @@ fn parses(header: &str, body: &str, cut: usize) -> bool {
     Table::from_step(&text).is_ok()
 }
 
-fn bisect(label: &str, name: &str) {
+fn bisect(label: &str, name: &str) -> std::io::Result<()> {
     let Some(path) = corpus(name) else {
         eprintln!("SKIP {label}: absent");
-        return;
+        return Ok(());
     };
-    let raw = std::fs::read(&path).expect("readable");
-    let text: String = raw.iter().map(|&b| b as char).collect();
-    let di = text.find("DATA;").expect("has a DATA section") + "DATA;".len();
+    let raw = std::fs::read(&path)?;
+    let text: String = raw.iter().copied().map(char::from).collect();
+    let di = text.find("DATA;").ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "missing DATA section")
+    })? + "DATA;".len();
     let (header, body) = text.split_at(di);
     let body = body.trim_end_matches(|c: char| c.is_whitespace());
     let body = body.strip_suffix("END-ISO-10303-21;").unwrap_or(body);
@@ -51,7 +53,7 @@ fn bisect(label: &str, name: &str) {
 
     if parses(header, body, body.len()) {
         eprintln!("{label}: WHOLE BODY PARSES -- the refusal is in the trailer, not the data");
-        return;
+        return Ok(());
     }
     // invariant: lo parses, hi does not
     let (mut lo, mut hi) = (0usize, body.len());
@@ -72,17 +74,20 @@ fn bisect(label: &str, name: &str) {
     eprintln!(
         "{label}: first failing region at byte {lo}..{hi} of {}\n----\n{}\n----",
         body.len(),
-        &body[start..hi.min(start + 600)],
+        &body[body.floor_char_boundary(start)..body.floor_char_boundary(hi.min(start + 600))],
     );
+    Ok(())
 }
 
 #[test]
 #[ignore = "tokenizer bisection probe"]
-fn bisect_umc500() { bisect("UMC-500", "UMC-500_SS_Solid_Model_2019-06_r1.stp") }
+fn bisect_umc500() -> std::io::Result<()> {
+    bisect("UMC-500", "UMC-500_SS_Solid_Model_2019-06_r1.stp")
+}
 
 #[test]
 #[ignore = "tokenizer bisection probe"]
-fn bisect_ai14r() { bisect("Ai-14R", "Ai-14R.stp") }
+fn bisect_ai14r() -> std::io::Result<()> { bisect("Ai-14R", "Ai-14R.stp") }
 
 /// Minimal reproduction: a part-21 string containing an ESCAPED APOSTROPHE.
 ///
