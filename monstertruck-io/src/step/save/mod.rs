@@ -634,4 +634,5 @@ mod assembly;
 mod geometry;
 mod topology;
 pub use assembly::StepDesign;
+pub(crate) use geometry::LinearRevolutionFrame;
 pub use geometry::{MatrixAsAxis, VectorAsDirection};
