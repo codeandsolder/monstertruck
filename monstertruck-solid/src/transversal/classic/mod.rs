@@ -942,7 +942,20 @@ fn finalize<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     Solid::new(boundaries).map_err(|source| ShapeOpsError::InvalidOutputShell { operation, source })
 }
 
-/// Fold shells in source order, retaining the left-hand cavity semantics of difference.
+fn complete_boundary<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
+    solid: &Solid<Point3, C, S>,
+) -> std::borrow::Cow<'_, Shell<Point3, C, S>> {
+    match solid.boundaries().as_slice() {
+        [single] => std::borrow::Cow::Borrowed(single),
+        _ => std::borrow::Cow::Owned(solid.face_iter().cloned().collect()),
+    }
+}
+
+/// Classify each complete oriented material boundary against the other operand.
+/// Disconnected exterior shells are alternatives, not an intersection of
+/// their interiors; inward cavity shells contribute negative winding rather
+/// than becoming independent positive solids. All face-pair intersections
+/// must therefore share the same operand-wide signed material classifier.
 fn combine_solids<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     solid0: &Solid<Point3, C, S>,
     solid1: &Solid<Point3, C, S>,
@@ -950,31 +963,21 @@ fn combine_solids<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     mode: PairMode,
 ) -> ClassicResult<Solid<Point3, C, S>> {
     validate_tolerance(tol)?;
-    let mut left = solid0.boundaries().iter();
-    let mut right = solid1.boundaries().iter();
-    let Some(first_left) = left.next() else {
+    if solid0.is_empty() {
         return Ok(match mode {
             PairMode::AndOr(PartitionOutput::Union) => solid1.clone(),
             PairMode::AndOr(PartitionOutput::Intersection) | PairMode::Difference => Solid::empty(),
         });
-    };
-    let Some(first_right) = right.next() else {
+    }
+    if solid1.is_empty() {
         return Ok(match mode {
             PairMode::AndOr(PartitionOutput::Intersection) => Solid::empty(),
             PairMode::AndOr(PartitionOutput::Union) | PairMode::Difference => solid0.clone(),
         });
-    };
-    let left_mode = match mode {
-        PairMode::Difference => PairMode::AndOr(PartitionOutput::Intersection),
-        PairMode::AndOr(_) => mode,
-    };
-    let initial = process_one_pair_of_shells(first_left, first_right, tol, mode)?;
-    let combined = left
-        .map(|shell| (shell, left_mode))
-        .chain(right.map(|shell| (shell, mode)))
-        .try_fold(initial, |acc, (shell, pair_mode)| {
-            process_one_pair_of_shells(&acc, shell, tol, pair_mode)
-        })?;
+    }
+    let left = complete_boundary(solid0);
+    let right = complete_boundary(solid1);
+    let combined = process_one_pair_of_shells(&left, &right, tol, mode)?;
     let operation = match mode {
         PairMode::AndOr(output) => output.operation(),
         PairMode::Difference => "difference",
