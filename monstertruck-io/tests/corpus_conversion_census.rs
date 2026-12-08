@@ -326,10 +326,7 @@ fn census_faces(table: &Table) -> FileCensus {
         ..Default::default()
     };
     table.face_surface.iter().for_each(|(&face_id, holder)| {
-        let class = match face_geometry_id(holder) {
-            Some(id) => class_of(table, id),
-            None => Class::NotAReference,
-        };
+        let class = face_geometry_id(holder).map_or(Class::NotAReference, |id| class_of(table, id));
         let fate = fate_of(table, holder);
         census.converted.insert(face_id, fate == Fate::Converted);
         let tally = census.by_class.entry(class).or_default();
@@ -396,10 +393,10 @@ const fn entity_id(instance: &EntityInstance) -> u64 {
 /// total ISO-8859-1 fallback where not -- then build the table entity by entity,
 /// keeping the refusals.
 fn table_with_refusals(bytes: &[u8]) -> Result<(Table, Refusals), String> {
-    let text: String = match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_owned(),
-        Err(_) => bytes.iter().map(|&b| b as char).collect(),
-    };
+    let text = std::str::from_utf8(bytes).map_or_else(
+        |_| bytes.iter().copied().map(char::from).collect::<String>(),
+        str::to_owned,
+    );
     let exchange = step_p21::parser::parse(&text).map_err(|e| e.to_string())?;
     let section = exchange.data.first().ok_or("no DATA section")?;
     let mut table = Table::default();
@@ -629,9 +626,16 @@ fn assembly_depth(
 
 // ------------------------------------------------------------- reporting
 
-fn report(label: &str, bytes: &[u8], table: &Table, refusals: &Refusals, with_assembly: bool) {
+fn conversion_percentage(converted: usize, total: usize) -> Result<f64, String> {
+    let scalar = |count| {
+        monstertruck_core::scalar::exact_usize_to_f64(count)
+            .ok_or_else(|| format!("census count {count} is not exactly representable"))
+    };
+    Ok(100.0 * scalar(converted)? / scalar(total.max(1))?)
+}
+
+fn report_entity_counts(label: &str, bytes: &[u8], table: &Table, refusals: &Refusals) {
     let raw = raw_entity_counts(bytes);
-    let census = census_faces(table);
 
     eprintln!("\n=== {label}  ({} MB)", bytes.len() / 1_048_576);
     let swallowed: usize = refusals.values().map(|r| r.count).sum();
@@ -646,7 +650,7 @@ fn report(label: &str, bytes: &[u8], table: &Table, refusals: &Refusals, with_as
         "  faces: raw ADVANCED_FACE={} + FACE_SURFACE={}  ->  table.face_surface={}",
         raw.get("ADVANCED_FACE").copied().unwrap_or(0),
         raw.get("FACE_SURFACE").copied().unwrap_or(0),
-        census.faces_in_table,
+        table.face_surface.len(),
     );
     eprintln!("  raw entity counts vs table entries:");
     for name in &SURFACE_ENTITIES {
@@ -712,20 +716,18 @@ fn report(label: &str, bytes: &[u8], table: &Table, refusals: &Refusals, with_as
             eprintln!("    {field:<32} raw={raw_n:<7} table={table_n:<7} missing={missing}{flag}");
         }
     }
+}
 
+fn report_face_fates(label: &str, census: &FileCensus) -> Result<(), String> {
     eprintln!("  per-class face fates:");
     let mut converted_total = 0;
     let mut refused_total = 0;
     let mut panicked_total = 0;
-    census.by_class.iter().for_each(|(class, tally)| {
+    for (class, tally) in &census.by_class {
         converted_total += tally.converted;
         refused_total += tally.refused();
         panicked_total += tally.panics();
-        let pct = 100.0
-            * monstertruck_core::scalar::exact_usize_to_f64(tally.converted)
-                .expect("fixture integer is exactly representable")
-            / monstertruck_core::scalar::exact_usize_to_f64(tally.total())
-                .expect("fixture integer is exactly representable");
+        let pct = conversion_percentage(tally.converted, tally.total())?;
         eprintln!(
             "    {:<44} faces={:<7} converted={:<7} ({pct:>5.1}%) refused={:<7} PANICKED={}",
             class.label(),
@@ -743,15 +745,11 @@ fn report(label: &str, bytes: &[u8], table: &Table, refusals: &Refusals, with_as
         tally.panicked.iter().for_each(|(e, n)| {
             eprintln!("        PANIC x{n}: {e}");
         });
-    });
+    }
     eprintln!(
         "  TOTAL faces={} converted={converted_total} ({:.1}%) refused={refused_total} PANICKED={panicked_total}",
         census.faces_in_table,
-        100.0
-            * monstertruck_core::scalar::exact_usize_to_f64(converted_total)
-                .expect("fixture integer is exactly representable")
-            / monstertruck_core::scalar::exact_usize_to_f64(census.faces_in_table.max(1))
-                .expect("fixture integer is exactly representable"),
+        conversion_percentage(converted_total, census.faces_in_table)?,
     );
 
     // Internal consistency: every face landed in exactly one bucket.
@@ -761,39 +759,57 @@ fn report(label: &str, bytes: &[u8], table: &Table, refusals: &Refusals, with_as
         "{label}: buckets must partition the table's faces",
     );
 
+    Ok(())
+}
+
+fn report_assembly(label: &str, table: &Table, census: &FileCensus) {
+    let depth = assembly_depth(table, &census.converted);
+    eprintln!(
+        "  solids={} -> shells: full={} partial={} failed={} PANICKED={}",
+        depth.solids, depth.full, depth.partial, depth.failed, depth.panicked,
+    );
+    eprintln!(
+        "    faces listed by shells={} kept={} lost={} (of which unexplained={})",
+        depth.faces_listed,
+        depth.faces_kept,
+        depth.faces_listed.saturating_sub(depth.faces_kept),
+        depth.faces_lost_unexplained,
+    );
+    eprintln!(
+        "    cfs_faces refs that resolve to no face at all (silent)={}",
+        depth.face_refs_unresolvable,
+    );
+    eprintln!(
+        "    wires on kept faces: listed={} kept={} lost={}",
+        depth.wires_listed,
+        depth.wires_kept,
+        depth.wires_listed.saturating_sub(depth.wires_kept),
+    );
+    depth
+        .errors
+        .iter()
+        .for_each(|(e, n)| eprintln!("    shell error x{n}: {e}"));
+    assert_eq!(
+        depth.full + depth.partial + depth.failed + depth.panicked,
+        depth.solids,
+        "{label}: every solid must land in exactly one assembly bucket",
+    );
+}
+
+fn report(
+    label: &str,
+    bytes: &[u8],
+    table: &Table,
+    refusals: &Refusals,
+    with_assembly: bool,
+) -> Result<(), String> {
+    report_entity_counts(label, bytes, table, refusals);
+    let census = census_faces(table);
+    report_face_fates(label, &census)?;
     if with_assembly {
-        let depth = assembly_depth(table, &census.converted);
-        eprintln!(
-            "  solids={} -> shells: full={} partial={} failed={} PANICKED={}",
-            depth.solids, depth.full, depth.partial, depth.failed, depth.panicked,
-        );
-        eprintln!(
-            "    faces listed by shells={} kept={} lost={} (of which unexplained={})",
-            depth.faces_listed,
-            depth.faces_kept,
-            depth.faces_listed.saturating_sub(depth.faces_kept),
-            depth.faces_lost_unexplained,
-        );
-        eprintln!(
-            "    cfs_faces refs that resolve to no face at all (silent)={}",
-            depth.face_refs_unresolvable,
-        );
-        eprintln!(
-            "    wires on kept faces: listed={} kept={} lost={}",
-            depth.wires_listed,
-            depth.wires_kept,
-            depth.wires_listed.saturating_sub(depth.wires_kept),
-        );
-        depth
-            .errors
-            .iter()
-            .for_each(|(e, n)| eprintln!("    shell error x{n}: {e}"));
-        assert_eq!(
-            depth.full + depth.partial + depth.failed + depth.panicked,
-            depth.solids,
-            "{label}: every solid must land in exactly one assembly bucket",
-        );
+        report_assembly(label, table, &census);
     }
+    Ok(())
 }
 
 // ----------------------------------------------------------------- tests
@@ -801,7 +817,7 @@ fn report(label: &str, bytes: &[u8], table: &Table, refusals: &Refusals, with_as
 /// The census over the big-assembly corpus plus every in-repo STEP fixture.
 #[test]
 #[ignore = "conversion census -- ~1 GB of corpus, run explicitly"]
-fn corpus_conversion_census() {
+fn corpus_conversion_census() -> Result<(), String> {
     install_census_panic_hook();
     eprintln!("################ in-repo fixtures ################");
     let mut fixtures = repo_fixtures();
@@ -813,11 +829,10 @@ fn corpus_conversion_census() {
             .to_string_lossy()
             .into_owned();
         let Ok(bytes) = std::fs::read(path) else {
-            eprintln!("=== {name}  ABSENT");
-            return;
+            return Err(format!("fixture {name} is absent or unreadable"));
         };
         match table_with_refusals(&bytes) {
-            Ok((table, refusals)) => report(&name, &bytes, &table, &refusals, true),
+            Ok((table, refusals)) => report(&name, &bytes, &table, &refusals, true)?,
             Err(e) => eprintln!("=== {name}  TABLE-PARSE FAILED: {e}"),
         }
     }
@@ -825,7 +840,7 @@ fn corpus_conversion_census() {
     eprintln!("\n################ big-assembly corpus ################");
     let Some(root) = corpus_root() else {
         eprintln!("SKIP: corpus absent; run fixtures/step-bigassy/fetch.sh");
-        return;
+        return Ok(());
     };
     let assembly = std::env::var_os("MONSTERTRUCK_CENSUS_NO_ASSEMBLY").is_none();
     // The whole corpus does NOT fit in one test: this repo's nextest config is
@@ -838,15 +853,15 @@ fn corpus_conversion_census() {
     CORPUS_FILES
         .iter()
         .filter(|name| name.contains(&only))
-        .for_each(|name| {
+        .try_for_each(|name| {
             let Ok(bytes) = std::fs::read(root.join(name)) else {
                 eprintln!("=== {name}  ABSENT");
-                return;
+                return Ok(());
             };
             let started = std::time::Instant::now();
             match table_with_refusals(&bytes) {
                 Ok((table, refusals)) => {
-                    report(name, &bytes, &table, &refusals, assembly);
+                    report(name, &bytes, &table, &refusals, assembly)?;
                     eprintln!("  elapsed {:.1}s", started.elapsed().as_secs_f64());
                 }
                 Err(msg) => {
@@ -864,7 +879,8 @@ fn corpus_conversion_census() {
                     eprintln!("  {first}");
                 }
             }
-        });
+            Ok(())
+        })
 }
 
 /// A minimal DATA section carrying two faces that differ ONLY in the surface

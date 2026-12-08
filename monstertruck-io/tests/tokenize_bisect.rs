@@ -70,7 +70,7 @@ fn bisect(label: &str, name: &str) -> std::io::Result<()> {
     }
     let start = body[..lo]
         .rfind(";\r\n")
-        .map_or(lo.saturating_sub(200), |i| i + 3);
+        .map_or_else(|| lo.saturating_sub(200), |i| i + 3);
     eprintln!(
         "{label}: first failing region at byte {lo}..{hi} of {}\n----\n{}\n----",
         body.len(),
