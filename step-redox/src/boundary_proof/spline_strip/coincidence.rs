@@ -12,9 +12,9 @@ use monstertruck_io::step::load::StepModelSpace;
 
 #[cfg(any(test, feature = "cad-kernel-monstertruck"))]
 use super::{BSplineSupport, certified_bspline_extraction_error_mm};
+use crate::math3::{add, dot, mul, norm, sub};
 #[cfg(any(test, feature = "cad-kernel-monstertruck"))]
-use crate::math3::normalize;
-use crate::math3::{add, distance, dot, mul, norm, sub};
+use crate::math3::{distance, normalize};
 #[cfg(any(test, feature = "cad-kernel-monstertruck"))]
 use monstertruck_geometry::proof_bezier_spans;
 use monstertruck_geometry::subdivide_homogeneous_bezier;
