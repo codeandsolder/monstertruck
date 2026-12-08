@@ -1986,9 +1986,9 @@ dependencies = [
 
 [[package]]
 name = "kcl-api"
-version = "0.2.198"
+version = "0.2.199"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b72f6fa82383c9c3abf7aa936e17a97cf13b447cae95864f9c43ea0c4b67740"
+checksum = "3f5a7b1b7c89e0ecc291d52aed03e228cfce06bcb14aa9caa4038ec3ac4aa6dc"
 dependencies = [
  "euler",
  "indexmap 2.14.2",
@@ -2008,9 +2008,9 @@ dependencies = [
 
 [[package]]
 name = "kcl-engine-codec"
-version = "0.2.198"
+version = "0.2.199"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f286ac6fae94b445a60f515598ab24304d2e784c17149346687c95414272569"
+checksum = "61afbb4e56ff7a94663ce281db76f819d3d0053d2e5711f159ef759a83ca3f0d"
 dependencies = [
  "kittycad-modeling-cmds",
  "rmp-serde",
@@ -2019,9 +2019,9 @@ dependencies = [
 
 [[package]]
 name = "kcl-error"
-version = "0.2.198"
+version = "0.2.199"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a13f79e0a2862d6ed7c9d81492f256a817195069e8c2aaa116bab116149943ff"
+checksum = "19ad6d474b3bcbeb060e7a63ecfc5a646c893513cb336f12603035a18a3d017e"
 dependencies = [
  "miette",
  "schemars 0.8.22",
@@ -2033,9 +2033,9 @@ dependencies = [
 
 [[package]]
 name = "kcl-lib"
-version = "0.2.198"
+version = "0.2.199"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34168f6473c4af9dabf1d2aa890778a12f7927b2d3cf0ea91ad36e0ff8402f65"
+checksum = "32dd216e446340edce20814b54ec52ef9613776ea70456356932ec64171e395c"
 dependencies = [
  "ahash",
  "anyhow",
@@ -2111,9 +2111,9 @@ dependencies = [
 
 [[package]]
 name = "kcl-syntax"
-version = "0.2.198"
+version = "0.2.199"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0a91d95ddfa3228b54a9910ce5ae7e562312b8966bbde39a90601afa821a44f0"
+checksum = "6c71339d512707f487ed09c665607a6b50791e3d16e754dcc1f3101fdd6273fe"
 dependencies = [
  "logos",
 ]
@@ -2166,9 +2166,9 @@ dependencies = [
 
 [[package]]
 name = "kittycad-modeling-cmds"
-version = "0.2.265"
+version = "0.2.268"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "917d135929645d4c2d4739fa9c7fbccb522481128c00706b252b10e9edb97820"
+checksum = "8f13101d21d60c09f25bcd71042cb13a47c8978be9bc23bcbd8808fc3f27dcb1"
 dependencies = [
  "bon",
  "chrono",
@@ -3200,16 +3200,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "proc-macro-error-attr2"
-version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "96de42df36bb9bba5542fe9f1a054b8cc87e172759a1868aa05c1f3acc89dfc5"
-dependencies = [
- "proc-macro2",
- "quote",
-]
-
-[[package]]
 name = "proc-macro-error-attr3"
 version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3217,18 +3207,6 @@ checksum = "9e564d14133360e1ae169ffde5da25881b5fa47261665b8e5713c212c27799da"
 dependencies = [
  "proc-macro2",
  "quote",
-]
-
-[[package]]
-name = "proc-macro-error2"
-version = "2.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "11ec05c52be0a07b08061f7dd003e7d7092e0472bc731b4af7bb1ef876109802"
-dependencies = [
- "proc-macro-error-attr2",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -4178,7 +4156,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "step-p21"
 version = "0.1.1"
-source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=b761e5e4f85a2db48d54316829e5c53dec78facc#b761e5e4f85a2db48d54316829e5c53dec78facc"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=bea5d523ab62249ccecfb9dc2575a857485dc9b2#bea5d523ab62249ccecfb9dc2575a857485dc9b2"
 dependencies = [
  "Inflector",
  "derive_more",
@@ -4193,11 +4171,10 @@ dependencies = [
 [[package]]
 name = "step-p21-derive"
 version = "0.1.1"
-source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=b761e5e4f85a2db48d54316829e5c53dec78facc#b761e5e4f85a2db48d54316829e5c53dec78facc"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=bea5d523ab62249ccecfb9dc2575a857485dc9b2#bea5d523ab62249ccecfb9dc2575a857485dc9b2"
 dependencies = [
  "Inflector",
  "proc-macro-crate",
- "proc-macro-error2",
  "proc-macro2",
  "quote",
  "syn 3.0.10",

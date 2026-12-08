@@ -10,6 +10,7 @@ use super::{
     SearchNearestParameter, SearchParameter, SearchParameterHint2D, Sphere, SurfaceParameter,
     SurfaceParameterRange, Tolerance, Vector3, Vector4, Zero, nonpositive_tolerance,
 };
+use crate::{nearest_periodic_angle, parameter_hint_point};
 use std::f64::consts::PI;
 
 impl Sphere {
@@ -163,32 +164,6 @@ impl v2::BoundedSurface for Sphere {
 
 impl v2::ParametricSurface3D for Sphere {}
 
-impl v2::SearchNearestParameter<v2::SurfaceParameter<f64>> for Sphere {
-    type Point = Point3;
-    #[inline]
-    fn search_nearest_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
-        &self,
-        pt: Point3,
-        _: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        SearchNearestParameter::<SurfaceParameter>::search_nearest_parameter(self, pt, None, trials)
-    }
-}
-
-impl v2::SearchParameter<v2::SurfaceParameter<f64>> for Sphere {
-    type Point = Point3;
-    #[inline]
-    fn search_parameter<H: Into<v2::SearchParameterHint2D<f64>>>(
-        &self,
-        pt: Point3,
-        _: H,
-        trials: usize,
-    ) -> Option<(f64, f64)> {
-        SearchParameter::<SurfaceParameter>::search_parameter(self, pt, None, trials)
-    }
-}
-
 impl IncludeCurve<BsplineCurve<Point3>> for Sphere {
     #[inline]
     fn include(&self, curve: &BsplineCurve<Point3>) -> bool {
@@ -276,42 +251,9 @@ impl ParameterDivision2D for Sphere {
     }
 }
 
-/// The `v` seam twin of `nearest_periodic_angle` in `specifieds/torus.rs` --
-/// see that function for the measurement that produced this rule.
-///
-/// `2 * PI - acos(cosv)` is exactly `2 * PI` when `cosv` is exactly `1` and
-/// `radius[1] <= 0`, i.e. on the `v = 0` seam with a negative-zero `y`, and
-/// exactly `0` for the same point with a positive-zero `y`. Both spellings are
-/// correct and only the CALLER knows which one its parameter loop is written
-/// in, so the hint decides.
-///
-/// **Not observed failing on any in-repo fixture** -- ap224 carries no spheres
-/// and boxy carries neither spheres nor tori -- but spec 012 U1.2 put spheres
-/// on exactly this code path, so the branch is now as reachable as the torus
-/// one that WAS measured failing. Fixed here rather than left as the twin the
-/// ledger's C3 recurrence guard tells us to diff. `u` is NOT touched: a
-/// sphere's colatitude range `[0, PI]` is closed and non-periodic, so it has
-/// no seam. Unhinted callers are BYTE-IDENTICAL.
-#[inline]
-fn nearest_periodic_v(v: f64, hint: Option<f64>) -> f64 {
-    hint.map_or(v, |hint| {
-        (2.0 * PI).mul_add(((hint - v) / (2.0 * PI)).round(), v)
-    })
-}
-
-/// The `v` a [`SearchParameterHint2D`] carries, or `None`.
-///
-/// `Range` answers `None` deliberately: the pole branch below already reads
-/// `Parameter` and nothing else, and folding a range to a midpoint there would
-/// change an answer this change has no business changing.
-#[inline]
-const fn hint_v(hint: SearchParameterHint2D) -> Option<f64> {
-    match hint {
-        SearchParameterHint2D::Parameter(_, v) => Some(v),
-        SearchParameterHint2D::Range(..) | SearchParameterHint2D::None => None,
-    }
-}
-
+// The common angle lift disambiguates longitude at the seam in the caller's
+// chart. Colatitude remains non-periodic; at a pole only the hint determines
+// the longitude. Range hints are not point anchors.
 impl SearchParameter<SurfaceParameter> for Sphere {
     type Point = Point3;
     #[inline]
@@ -321,7 +263,7 @@ impl SearchParameter<SurfaceParameter> for Sphere {
         hint: H,
         _: usize,
     ) -> Option<(f64, f64)> {
-        let hint = hint_v(hint.into());
+        let hint = parameter_hint_point(hint.into()).map(|(_, longitude)| longitude);
         let radius = point - self.center;
         if (self.radius * self.radius).near(&radius.magnitude2()) {
             let radius = radius.normalize();
@@ -333,9 +275,9 @@ impl SearchParameter<SurfaceParameter> for Sphere {
             let v = if sinu.so_small() {
                 hint.unwrap_or(0.0)
             } else if radius[1] > 0.0 {
-                nearest_periodic_v(f64::acos(cosv), hint)
+                nearest_periodic_angle(f64::acos(cosv), hint)
             } else {
-                nearest_periodic_v(2.0f64.mul_add(PI, -f64::acos(cosv)), hint)
+                nearest_periodic_angle(2.0f64.mul_add(PI, -f64::acos(cosv)), hint)
             };
             Some((u, v))
         } else {
@@ -353,10 +295,10 @@ impl SearchNearestParameter<SurfaceParameter> for Sphere {
         hint: H,
         _: usize,
     ) -> Option<(f64, f64)> {
-        // The seam twin of the exact solver above; see [`nearest_periodic_v`].
+        // The seam twin of the exact solver above; see [`nearest_periodic_angle`].
         // `project_onto_surface_domain` ALTERNATES the two solvers, so teaching
         // only one would leave the defect reachable on every other attempt.
-        let hint = hint_v(hint.into());
+        let hint = parameter_hint_point(hint.into()).map(|(_, longitude)| longitude);
         let radial_vector = point - self.center;
         // When `point` coincides with `center`, every `(u, v)` on the
         // sphere is equidistant -- there is no unique nearest parameter.
@@ -387,7 +329,7 @@ impl SearchNearestParameter<SurfaceParameter> for Sphere {
             } else {
                 2.0f64.mul_add(PI, -f64::acos(cosv))
             };
-            nearest_periodic_v(v, hint)
+            nearest_periodic_angle(v, hint)
         };
         Some((u, v))
     }

@@ -4,7 +4,7 @@ use newton::Jacobian;
 use super::{
     CalcOutput, EuclideanSpace, HashGen, InnerSpace, KERNEL_EPSILON, Matrix2, Matrix3, MetricSpace,
     ParametricCurve3D, ParametricSurface, ParametricSurface3D, Point2, Point3,
-    SurfaceParameterRange, Tolerance, Vector2, Vector3, newton, scalar_from_usize,
+    SurfaceParameterRange, Tolerance, Vector2, Vector3, newton, uniform_grid,
 };
 
 /// Maximum recursion depth used by [`parameter_division`].
@@ -182,7 +182,7 @@ pub fn charge_presearch_nodes(nodes: u64) {
 #[inline]
 #[must_use = "The computed presearch nodes quantity is reported through this return value."]
 pub const fn presearch_nodes(division: usize) -> u64 {
-    let side = division as u64 + 1;
+    let side = (division as u64).saturating_add(1);
     side.saturating_mul(side)
 }
 
@@ -240,37 +240,16 @@ impl std::error::Error for DivisionTruncated {}
 pub fn presearch<S>(
     surface: &S,
     point: S::Point,
-    (urange, vrange): SurfaceParameterRange,
+    range: SurfaceParameterRange,
     division: usize,
 ) -> (f64, f64)
 where
     S: ParametricSurface,
     S::Point: MetricSpace<Metric = f64> + Copy,
 {
-    // Spec 014 W3: charged once, before the scan, so the unit is a deterministic
-    // function of the grid rather than of how far the scan got.
-    charge_presearch_nodes(presearch_nodes(division));
-    let ((u0, u1), (v0, v1)) = (urange, vrange);
-    if division == 0 {
-        let _ = surface.evaluate(u0, v0);
-        return (u0, v0);
-    }
-    let mut res = (0.0, 0.0);
-    let mut min = f64::INFINITY;
-    for i in 0..=division {
-        for j in 0..=division {
-            let p = scalar_from_usize(i) / scalar_from_usize(division);
-            let q = scalar_from_usize(j) / scalar_from_usize(division);
-            let u = f64::mul_add(u1, p, u0 * (1.0 - p));
-            let v = f64::mul_add(v1, q, v0 * (1.0 - q));
-            let dist = surface.evaluate(u, v).distance2(point);
-            if dist < min {
-                min = dist;
-                res = (u, v);
-            }
-        }
-    }
-    res
+    uniform_grid::nearest_surface_parameter(range, division, |(first, second)| {
+        surface.evaluate(first, second).distance2(point)
+    })
 }
 
 /// Vectors whose points returned by the surface that can be the target of [`search_nearest_parameter`].

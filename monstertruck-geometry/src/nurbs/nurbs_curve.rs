@@ -629,42 +629,6 @@ where V: HasScalar<Scalar = f64>
     fn cut(&mut self, t: f64) -> Self { Cut::cut(self, t) }
 }
 
-impl<V> v2::SearchNearestParameter<v2::CurveParameter<f64>> for NurbsCurve<V>
-where
-    V: HasScalar<Scalar = f64> + Homogeneous<Scalar = f64> + ControlPoint<f64, Diff = V>,
-    V::Point: MetricSpace<Metric = f64>,
-    <V::Point as EuclideanSpace>::Diff: InnerSpace + Tolerance,
-{
-    type Point = V::Point;
-    #[inline]
-    fn search_nearest_parameter<H: Into<v2::SearchParameterHint1D<f64>>>(
-        &self,
-        pt: V::Point,
-        _: H,
-        trials: usize,
-    ) -> Option<f64> {
-        SearchNearestParameter::<CurveParameter>::search_nearest_parameter(self, pt, None, trials)
-    }
-}
-
-impl<V> v2::SearchParameter<v2::CurveParameter<f64>> for NurbsCurve<V>
-where
-    V: HasScalar<Scalar = f64> + Homogeneous<Scalar = f64> + ControlPoint<f64, Diff = V>,
-    V::Point: MetricSpace<Metric = f64>,
-    <V::Point as EuclideanSpace>::Diff: InnerSpace + Tolerance,
-{
-    type Point = V::Point;
-    #[inline]
-    fn search_parameter<H: Into<v2::SearchParameterHint1D<f64>>>(
-        &self,
-        pt: V::Point,
-        _: H,
-        trials: usize,
-    ) -> Option<f64> {
-        SearchParameter::<CurveParameter>::search_parameter(self, pt, None, trials)
-    }
-}
-
 impl<V: Clone> Invertible for NurbsCurve<V> {
     #[inline]
     fn invert(&mut self) { self.0.invert(); }

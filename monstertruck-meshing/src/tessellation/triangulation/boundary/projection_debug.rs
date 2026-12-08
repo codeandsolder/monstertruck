@@ -87,22 +87,22 @@ fn sampled_nearest<S: PreMeshableSurface>(
     urange: (f64, f64),
     vrange: (f64, f64),
 ) -> ((f64, f64), f64) {
-    const GRID: usize = 96;
+    const GRID: u32 = 96;
     let (u0, u1) = urange;
     let (v0, v1) = vrange;
     let mut best = ((u0, v0), f64::INFINITY);
     for i in 0..=GRID {
-        let u = u0 + (u1 - u0) * crate::count_as_f64(i) / crate::count_as_f64(GRID);
+        let u = u0 + (u1 - u0) * f64::from(i) / f64::from(GRID);
         for j in 0..=GRID {
-            let v = v0 + (v1 - v0) * crate::count_as_f64(j) / crate::count_as_f64(GRID);
+            let v = v0 + (v1 - v0) * f64::from(j) / f64::from(GRID);
             let d = surface.evaluate(u, v).distance2(point);
             if d < best.1 {
                 best = ((u, v), d);
             }
         }
     }
-    let mut du = (u1 - u0) / crate::count_as_f64(GRID);
-    let mut dv = (v1 - v0) / crate::count_as_f64(GRID);
+    let mut du = (u1 - u0) / f64::from(GRID);
+    let mut dv = (v1 - v0) / f64::from(GRID);
     for _ in 0..60 {
         let ((bu, bv), _) = best;
         for i in -2i32..=2 {
@@ -121,27 +121,43 @@ fn sampled_nearest<S: PreMeshableSurface>(
     (best.0, best.1.sqrt())
 }
 
+/// The restart-relative location identifies the same vertex in all
+/// diagnostic messages, including the closing copy of the first vertex.
+#[derive(Clone, Copy)]
+pub(super) struct ProjectionLocation {
+    pub(super) start: usize,
+    pub(super) offset: usize,
+    pub(super) total: usize,
+}
+
+impl ProjectionLocation {
+    pub(super) const fn vertex(self) -> usize {
+        if self.total == 0 {
+            return 0;
+        }
+        let start = self.start % self.total;
+        let offset = self.offset % self.total;
+        let remaining = self.total - start;
+        if offset >= remaining {
+            offset - remaining
+        } else {
+            start + offset
+        }
+    }
+}
+
 /// One line per unprojectable boundary vertex. Print-only.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "diagnostic reporter names each independent projection datum explicitly"
-)]
 pub(super) fn report_projection_failure<S: PreMeshableSurface>(
     surface: &S,
     attempt: &str,
-    start: usize,
-    offset: usize,
-    total: usize,
+    location: ProjectionLocation,
     point: Point3,
     previous: Option<(f64, f64)>,
     raw: Option<(f64, f64)>,
 ) {
     let (urange, vrange) = surface.try_range_tuple();
-    let vertex = if total == 0 {
-        0
-    } else {
-        (start + offset) % total
-    };
+    let ProjectionLocation { start, total, .. } = location;
+    let vertex = location.vertex();
     let stage = match raw {
         None => "solver-none",
         Some(_) => "normalize-rejected",
@@ -242,6 +258,46 @@ pub(super) fn report_projection_outcome(attempt: &str, ok: bool) {
         eprintln!(
             "BPROJ_OUTCOME face={} attempt={attempt} ok={ok}",
             projection_debug_face(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostic_vertex_wraps_without_overflow() {
+        let location = ProjectionLocation {
+            start: 5,
+            offset: 3,
+            total: 7,
+        };
+        assert_eq!(location.vertex(), 1);
+        assert_eq!(
+            ProjectionLocation {
+                offset: 7,
+                ..location
+            }
+            .vertex(),
+            5
+        );
+        assert_eq!(
+            ProjectionLocation {
+                start: usize::MAX - 1,
+                offset: usize::MAX - 1,
+                total: usize::MAX
+            }
+            .vertex(),
+            usize::MAX - 2
+        );
+        assert_eq!(
+            ProjectionLocation {
+                total: 0,
+                ..location
+            }
+            .vertex(),
+            0
         );
     }
 }

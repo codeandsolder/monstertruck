@@ -1,5 +1,5 @@
-use super::division::SurfaceParameterRange;
 use super::surface::ParametricSurface;
+use crate::SurfaceParameterRange;
 
 /// Scalar-generic bounded parametric surface.
 ///

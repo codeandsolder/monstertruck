@@ -265,17 +265,10 @@ where
     C: BoundedCurve,
     C::Point: MetricSpace<Metric = f64> + Copy,
     H: Into<monstertruck_traits::SearchParameterHint1D>, {
-    use monstertruck_traits::SearchParameterHint1D;
-
-    match hint.into() {
-        SearchParameterHint1D::Parameter(parameter) => parameter,
-        SearchParameterHint1D::Range(start, end) => {
-            algo::curve::presearch(curve, point, (start, end), PRESEARCH_DIVISION)
-        }
-        SearchParameterHint1D::None => {
-            algo::curve::presearch(curve, point, curve.range_tuple(), PRESEARCH_DIVISION)
-        }
-    }
+    hint.into().resolve(
+        || curve.range_tuple(),
+        |range| algo::curve::presearch(curve, point, range, PRESEARCH_DIVISION),
+    )
 }
 
 /// Apply a selected exact or nearest-point solver after resolving its

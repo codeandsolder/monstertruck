@@ -79,7 +79,7 @@ rkyv = { version = "0.8", features = ["alloc"] }
 rclite = "0.4.2"
 rustc-hash = "2"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
-step-p21 = { git = "https://github.com/codeandsolder/step-p21-fast.git", rev = "b761e5e4f85a2db48d54316829e5c53dec78facc" }
+step-p21 = { git = "https://github.com/codeandsolder/step-p21-fast.git", rev = "bea5d523ab62249ccecfb9dc2575a857485dc9b2" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 smallvec = "1"
@@ -87,7 +87,7 @@ spade = "2"
 robust = "1.2"
 syn = { version = "3", features = ["derive", "printing"] }
 thiserror = { version = "2", default-features = false }
-ttf-parser = "0.25"
+skrifa = { version = "0.50", default-features = false, features = ["std"] }
 # `default-features = false` drops vtkio's compression feature, which is the
 # only thing pulling `lz4_flex` (RUSTSEC-2026-0041). Ported from upstream truck
 # d6625230. Gating `vtk` off by default hid the advisory from the default
@@ -135,3 +135,9 @@ opt-level = "z"
 
 [patch.crates-io]
 quick-xml = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "vtkio-xml-security-v0.0.1" }
+# Published family: spade and gpu-allocator use the same Hashbrown as wgpu.
+spade = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "hashbrown-017-v0.0.1" }
+gpu-allocator = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "hashbrown-017-v0.0.1" }
+# Keep Wayland support and window decorations while aligning native dependencies.
+winit = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "wayland-modernization-v0.0.2" }
+wayland-backend = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "wayland-modernization-v0.0.2" }
