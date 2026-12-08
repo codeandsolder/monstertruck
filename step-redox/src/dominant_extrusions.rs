@@ -267,6 +267,10 @@ fn surface_is_linear_extrusion_side(
         SolidSurfaceGeometrySignature::SplineExtrusion { extrusion_mm, .. } => {
             norm(*extrusion_mm) > GEOM_TOL_MM && parallel(*extrusion_mm, axis)
         }
+        SolidSurfaceGeometrySignature::LinearExtrusion { vector_mm, .. } => {
+            crate::math3::normalize(*vector_mm, 0.)
+                .is_some_and(|direction| parallel(direction, axis))
+        }
         SolidSurfaceGeometrySignature::Cone { .. }
         | SolidSurfaceGeometrySignature::Sphere { .. }
         | SolidSurfaceGeometrySignature::Torus { .. }
@@ -296,6 +300,9 @@ fn axial_alignment(surface: &SolidSurfaceGeometrySignature, axis: [f64; 3]) -> O
             axis: surface_axis, ..
         } => *surface_axis,
         SolidSurfaceGeometrySignature::SplineExtrusion { extrusion_mm, .. } => *extrusion_mm,
+        SolidSurfaceGeometrySignature::LinearExtrusion { vector_mm, .. } => {
+            crate::math3::normalize(*vector_mm, 0.)?
+        }
         SolidSurfaceGeometrySignature::Other { .. } => return None,
     };
     let length = norm(surface_axis);

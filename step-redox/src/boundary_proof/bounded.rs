@@ -5,8 +5,8 @@ use super::{
     BSplineSupport, BoundaryChainKey, BoundaryProofContext, CellKind, CircleLocusKey, CurveSupport,
     DIRECTION_Q, EdgeGeometry, OrientedSupportKey, POINT_Q_MM, PointKey, SupportLocusKey, brep,
     bspline_line_support, canonical_boundary_direction, circle_lies_on_support,
-    circle_section_of_plane_and_support, dequantize_scalar, dequantize_vector,
-    line_lies_on_support, line_segment_lies_on_cone, support_locus_key, support_pair_can_intersect,
+    circle_section_of_plane_and_support, dequantize_cone, dequantize_scalar, dequantize_vector,
+    support_locus_key, support_pair_can_intersect,
 };
 use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
 use monstertruck_geometry::{
@@ -34,8 +34,42 @@ const fn point(p: [f64; 3]) -> Point3 { Point3::new(p[0], p[1], p[2]) }
 const fn vector(v: [f64; 3]) -> Vector3 { Vector3::new(v[0], v[1], v[2]) }
 fn decode(p: PointKey) -> Option<[f64; 3]> { dequantize_vector(p, POINT_Q_MM) }
 
-fn sphere_or_torus(support: &SupportLocusKey) -> Option<AnalyticSupport> {
+/// Decode the canonical support used by the boundary graph into the
+/// shared whole-domain analytic incidence representation.
+pub(super) fn analytic_support(support: &SupportLocusKey) -> Option<AnalyticSupport> {
     match support {
+        SupportLocusKey::Plane { normal, offset_mm } => {
+            let raw = dequantize_vector(*normal, DIRECTION_Q)?;
+            let length = norm(raw);
+            let normal = normalize(raw, 0.)?;
+            Some(AnalyticSupport::Plane {
+                origin: point(mul(normal, dequantize_scalar(*offset_mm)? / length)),
+                normal: vector(normal),
+            })
+        }
+        SupportLocusKey::Cylinder {
+            axis,
+            closest_mm,
+            radius_mm,
+        } => Some(AnalyticSupport::Cylinder {
+            origin: point(decode(*closest_mm)?),
+            axis: vector(normalize(dequantize_vector(*axis, DIRECTION_Q)?, 0.)?),
+            radius: dequantize_scalar(*radius_mm)?,
+        }),
+        SupportLocusKey::Cone {
+            apex_mm,
+            axis,
+            slope,
+            positive_nappe,
+        } => {
+            let (apex, axis, slope) = dequantize_cone(*apex_mm, *axis, *slope)?;
+            Some(AnalyticSupport::Cone {
+                apex: point(apex),
+                axis: vector(normalize(axis, 0.)?),
+                slope,
+                positive_nappe: *positive_nappe,
+            })
+        }
         SupportLocusKey::Sphere {
             center_mm,
             radius_mm,
@@ -54,7 +88,7 @@ fn sphere_or_torus(support: &SupportLocusKey) -> Option<AnalyticSupport> {
             major_radius: dequantize_scalar(*major_radius_mm)?,
             minor_radius: dequantize_scalar(*minor_radius_mm)?,
         }),
-        _ => None,
+        SupportLocusKey::SplineStrip { .. } => None,
     }
 }
 
@@ -195,7 +229,7 @@ pub(super) fn circle_on_curved_support(
             }) {
                 return true;
             }
-            sphere_or_torus(support)
+            analytic_support(support)
                 .zip(full_circle(circle))
                 .is_some_and(|(support, curve)| {
                     certify_nurbs_curve_on_support(&curve, support, tolerance_mm).is_proven()
@@ -211,13 +245,9 @@ fn on_circle(p: [f64; 3], circle: brep::CircleSupport, tolerance_mm: f64) -> boo
     let radial = norm(sub(delta, mul(circle.normal, axial)));
     axial.hypot(radial - circle.radius_mm) <= tolerance_mm
 }
-pub(super) fn on_line(p: [f64; 3], line: brep::LineSupport, tolerance_mm: f64) -> bool {
-    normalize(line.direction, 0.)
-        .is_some_and(|direction| norm(cross(sub(p, line.origin_mm), direction)) <= tolerance_mm)
-}
 /// The trimmed literal line joins the two endpoint projections. Matching
 /// those projections at equal segment fraction bounds the complete locus.
-fn literal_line_fit(edge: &EdgeGeometry, line: brep::LineSupport) -> Option<f64> {
+pub(super) fn literal_line_fit(edge: &EdgeGeometry, line: brep::LineSupport) -> Option<f64> {
     let direction = normalize(line.direction, 0.0)?;
     [edge.start, edge.end]
         .into_iter()
@@ -227,22 +257,90 @@ fn literal_line_fit(edge: &EdgeGeometry, line: brep::LineSupport) -> Option<f64>
         })
 }
 
-fn line_incidence(
+/// Fit a *finite* source segment to one exact straight ruling. For planes
+/// its affine orthogonal projection is enough. On a cylinder or cone, both
+/// endpoint images use one common radial ray and the original axial
+/// stations. Their affine correspondence bounds the entire interval, not
+/// only the two point-to-surface distances. An infinite-line angular
+/// mismatch has no independent physical significance on a bounded edge.
+pub(super) fn straight_segment_support_fit(
+    ends: [PointKey; 2],
+    locus: &SupportLocusKey,
+    tolerance_mm: f64,
+) -> Option<f64> {
+    if ends[0] == ends[1] {
+        return None;
+    }
+    if let SupportLocusKey::SplineStrip { strip } = locus {
+        return super::spline_strip::generator_segment_fit(ends, strip, tolerance_mm);
+    }
+    let points = [decode(ends[0])?, decode(ends[1])?];
+    let support = analytic_support(locus)?;
+    let fit = match support {
+        AnalyticSupport::Plane { origin, normal } => {
+            let origin: [f64; 3] = origin.into();
+            let normal: [f64; 3] = normal.into();
+            points
+                .map(|p| dot(sub(p, origin), normal).abs())
+                .into_iter()
+                .reduce(f64::max)?
+        }
+        AnalyticSupport::Cylinder {
+            origin,
+            axis,
+            radius,
+        } => ruling_segment_fit(points, origin.into(), axis.into(), |_| Some(radius))?,
+        AnalyticSupport::Cone {
+            apex,
+            axis,
+            slope,
+            positive_nappe,
+        } => {
+            let axis: [f64; 3] = axis.into();
+            let axis = if positive_nappe { axis } else { mul(axis, -1.) };
+            ruling_segment_fit(points, apex.into(), axis, |height| {
+                (height > 0. && slope > 0.).then_some(height * slope)
+            })?
+        }
+        AnalyticSupport::Sphere { .. } | AnalyticSupport::Torus { .. } => return None,
+    };
+    (fit.is_finite() && fit <= tolerance_mm).then_some(fit)
+}
+
+/// Compare equal axial stations of one exact ruling and the actual chord.
+/// The difference is affine, so the endpoint maximum is a global bound.
+fn ruling_segment_fit(
+    points: [[f64; 3]; 2],
+    origin: [f64; 3],
+    axis: [f64; 3],
+    radius_at: impl Fn(f64) -> Option<f64>,
+) -> Option<f64> {
+    let relative = points.map(|p| sub(p, origin));
+    let heights = relative.map(|p| dot(p, axis));
+    let radial = std::array::from_fn::<_, 2, _>(|i| sub(relative[i], mul(axis, heights[i])));
+    let ray = normalize(add(radial[0], radial[1]), 0.)?;
+    let radii = [radius_at(heights[0])?, radius_at(heights[1])?];
+    if radii.into_iter().any(|r| !r.is_finite() || r <= 0.)
+        || heights[0].total_cmp(&heights[1]).is_eq()
+        || radial.into_iter().any(|p| dot(p, ray) <= 0.)
+    {
+        return None;
+    }
+    Some(distance(radial[0], mul(ray, radii[0])).max(distance(radial[1], mul(ray, radii[1]))))
+}
+
+fn chord_incidence_fit(
     edge: &EdgeGeometry,
-    line: brep::LineSupport,
     loci: &[SupportLocusKey; 2],
     tolerance_mm: f64,
-) -> bool {
-    edge.start != edge.end
-        && [edge.start, edge.end]
-            .into_iter()
-            .all(|p| decode(p).is_some_and(|p| on_line(p, line, tolerance_mm)))
-        && loci.iter().all(|locus| match locus {
-            SupportLocusKey::Cone { .. } => {
-                line_segment_lies_on_cone(line, [edge.start, edge.end], locus, tolerance_mm)
-            }
-            _ => line_lies_on_support(line, locus, tolerance_mm),
-        })
+) -> Option<f64> {
+    loci.iter().try_fold(0.0_f64, |fit, locus| {
+        Some(fit.max(straight_segment_support_fit(
+            [edge.start, edge.end],
+            locus,
+            tolerance_mm,
+        )?))
+    })
 }
 
 fn positive_angle(start: [f64; 3], end: [f64; 3], normal: [f64; 3]) -> f64 {
@@ -691,10 +789,18 @@ pub(super) fn classify(
     }
     match curve {
         CurveSupport::Line(line) => {
-            if !line_incidence(edge, *line, loci, tolerance_mm) {
+            let direction = normalize(line.direction, 0.)?;
+            if dot(sub(decode(edge.end)?, decode(edge.start)?), direction) == 0. {
                 return None;
             }
-            cells.record_line_fit([edge.start, edge.end], literal_line_fit(edge, *line)?)?;
+            let fit = literal_line_fit(edge, *line)?;
+            if fit + chord_incidence_fit(edge, loci, tolerance_mm)? > tolerance_mm {
+                return None;
+            }
+            // Incidence qualifies the edge on its carriers. The line witness
+            // measures only its displacement from the chord; adding incidence
+            // here would charge a separate carrier fit against curve matching.
+            cells.record_line_fit([edge.start, edge.end], fit)?;
             Some(BoundedEdge::Line)
         }
         CurveSupport::Circle(circle) => circle_arc(edge, *circle, None, loci, cells),
@@ -706,20 +812,6 @@ pub(super) fn classify(
             if let Some(key) = super::spline_strip::certified_edge(edge, spline, loci, tolerance_mm)
             {
                 return Some(BoundedEdge::Spline(key));
-            }
-            if let Some(line) = bspline_line_support(spline, tolerance_mm)
-                && line_incidence(edge, line, loci, tolerance_mm)
-                && let Some(bound) = bound_nurbs_segment_locus(
-                    &rational,
-                    point(decode(edge.start)?),
-                    point(decode(edge.end)?),
-                    tolerance_mm,
-                )
-                && cells
-                    .record_line_fit([edge.start, edge.end], bound)
-                    .is_some()
-            {
-                return Some(BoundedEdge::Line);
             }
             if let Some(arc) = CylinderSectionChart::new(loci)
                 .and_then(|chart| chart.certify(edge, &rational, tolerance_mm))
@@ -741,17 +833,38 @@ pub(super) fn classify(
                         x_direction: normalize(sub(decode(edge.start)?, center), 0.)?,
                     })
                 });
-            proposed
-                .and_then(|circle| circle_arc(edge, circle, Some(&rational), loci, cells))
-                .or_else(|| {
-                    circle_arc(
-                        edge,
-                        crate::circular_edges::propose_spline_circle(&rational, tolerance_mm)?,
-                        Some(&rational),
-                        loci,
-                        cells,
-                    )
-                })
+            // The incident carriers determine a canonical curved locus.
+            // Prefer a complete certificate on that locus before admitting a
+            // straight approximation: a small piece of a curved intersection
+            // may also be within tolerance of a chord, but choosing the chord
+            // would make normalization depend on the source edge partition.
+            if let Some(arc) =
+                proposed.and_then(|circle| circle_arc(edge, circle, Some(&rational), loci, cells))
+            {
+                return Some(arc);
+            }
+            if bspline_line_support(spline, tolerance_mm).is_some()
+                && let Some(incidence) = chord_incidence_fit(edge, loci, tolerance_mm)
+                && let Some(bound) = bound_nurbs_segment_locus(
+                    &rational,
+                    point(decode(edge.start)?),
+                    point(decode(edge.end)?),
+                    tolerance_mm - incidence,
+                )
+                && bound + incidence <= tolerance_mm
+                && cells
+                    .record_line_fit([edge.start, edge.end], bound)
+                    .is_some()
+            {
+                return Some(BoundedEdge::Line);
+            }
+            circle_arc(
+                edge,
+                crate::circular_edges::propose_spline_circle(&rational, tolerance_mm)?,
+                Some(&rational),
+                loci,
+                cells,
+            )
         }
         CurveSupport::Other { .. } => None,
     }
