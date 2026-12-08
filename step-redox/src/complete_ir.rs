@@ -33,6 +33,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Exchange};
 
+mod loft_reuse;
 mod native_peels;
 mod treatment_layers;
 
@@ -402,6 +403,31 @@ struct SelectedWholeSolid {
     /// This candidate passed the independent, oriented source-boundary check,
     /// not only a source-topology pattern recognizer.
     boundary_verification: BoundaryVerification,
+}
+
+impl SelectedWholeSolid {
+    /// Share loft definitions only after re-certifying the complete source solid.
+    /// A failed optional compaction cannot invalidate the already proven history.
+    fn compact_certified_lofts<K: CadKernel>(
+        &mut self,
+        proof: &SourceRecovery<'_, K>,
+        tolerance_mm: f64,
+    ) {
+        if !self.boundary_verification.is_certified() {
+            return;
+        }
+        let Some(model) = loft_reuse::candidate(&self.fragment.model, tolerance_mm) else {
+            return;
+        };
+        let root = self.fragment.root;
+        let Ok(cost) = model.complexity_score(root) else {
+            return;
+        };
+        if cost < self.complexity && proof.proves(&model, root, None).unwrap_or(false) {
+            self.fragment.model = model;
+            self.complexity = cost;
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -826,6 +852,9 @@ pub fn recover_complete_ir_with_kernel_document<
                 },
             );
         failures.extend(build.recovery.admit_kernel_candidate(source, candidate));
+        if let Some(selected) = build.recovery.selected.get_mut(&source) {
+            selected.compact_certified_lofts(&proof, source_accuracy_mm);
+        }
     }
     Ok(build.finish(KERNEL_COMPLETE_IR_SCHEMA, failures, Some(source_load)))
 }
