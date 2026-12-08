@@ -942,7 +942,63 @@ fn finalize<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     Solid::new(boundaries).map_err(|source| ShapeOpsError::InvalidOutputShell { operation, source })
 }
 
-/// Fold shells in source order, retaining the left-hand cavity semantics of difference.
+fn complete_boundary<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
+    solid: &Solid<Point3, C, S>,
+) -> std::borrow::Cow<'_, Shell<Point3, C, S>> {
+    match solid.boundaries().as_slice() {
+        [single] => std::borrow::Cow::Borrowed(single),
+        _ => std::borrow::Cow::Owned(solid.face_iter().cloned().collect()),
+    }
+}
+
+/// A union can be reduced associatively over independent exterior shells.
+/// Inward shells are subtractive material boundaries and cannot enter that
+/// reduction. Evaluate orientation on a complete mesh in a local coordinate
+/// frame to avoid cancellation from large world-space translations.
+fn independent_exterior_shell<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
+    shell: &Shell<Point3, C, S>,
+    tol: f64,
+) -> bool {
+    let meshed = shell.triangulation(BooleanTolerance::new(tol).mesh_seed);
+    if meshed.iter().any(|face| face.surface().is_none()) {
+        return false;
+    }
+    let mut polygon = meshed.to_polygon();
+    let Some(&origin) = polygon.positions().first() else {
+        return false;
+    };
+    for point in polygon.positions_mut() {
+        *point -= origin.to_vec();
+    }
+    let volume = polygon.volume();
+    volume.is_finite() && volume > 0.0
+}
+
+/// The associative union of exterior components avoids putting unrelated
+/// contact sheets into a single SSI arrangement. This is a material-set
+/// decomposition, not a recovery path after a failed Boolean.
+fn union_exterior_components<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
+    solid0: &Solid<Point3, C, S>,
+    solid1: &Solid<Point3, C, S>,
+    tol: f64,
+) -> ClassicResult<Shell<Point3, C, S>> {
+    let mode = PairMode::AndOr(PartitionOutput::Union);
+    let mut left = solid0.boundaries().iter();
+    let mut right = solid1.boundaries().iter();
+    let (Some(first_left), Some(first_right)) = (left.next(), right.next()) else {
+        return Ok(complete_boundary(if solid0.is_empty() { solid1 } else { solid0 }).into_owned());
+    };
+    let initial = process_one_pair_of_shells(first_left, first_right, tol, mode)?;
+    left.chain(right).try_fold(initial, |acc, shell| {
+        process_one_pair_of_shells(&acc, shell, tol, mode)
+    })
+}
+
+/// Classify each complete oriented material boundary against the other operand.
+/// Disconnected exterior shells are alternatives, not an intersection of
+/// their interiors; inward cavity shells contribute negative winding rather
+/// than becoming independent positive solids. All face-pair intersections
+/// must therefore share the same operand-wide signed material classifier.
 fn combine_solids<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     solid0: &Solid<Point3, C, S>,
     solid1: &Solid<Point3, C, S>,
@@ -950,31 +1006,32 @@ fn combine_solids<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     mode: PairMode,
 ) -> ClassicResult<Solid<Point3, C, S>> {
     validate_tolerance(tol)?;
-    let mut left = solid0.boundaries().iter();
-    let mut right = solid1.boundaries().iter();
-    let Some(first_left) = left.next() else {
+    if solid0.is_empty() {
         return Ok(match mode {
             PairMode::AndOr(PartitionOutput::Union) => solid1.clone(),
             PairMode::AndOr(PartitionOutput::Intersection) | PairMode::Difference => Solid::empty(),
         });
-    };
-    let Some(first_right) = right.next() else {
+    }
+    if solid1.is_empty() {
         return Ok(match mode {
             PairMode::AndOr(PartitionOutput::Intersection) => Solid::empty(),
             PairMode::AndOr(PartitionOutput::Union) | PairMode::Difference => solid0.clone(),
         });
+    }
+    let combined = if mode == PairMode::AndOr(PartitionOutput::Union)
+        && (solid0.boundaries().len() > 1 || solid1.boundaries().len() > 1)
+        && solid0
+            .boundaries()
+            .iter()
+            .chain(solid1.boundaries())
+            .all(|shell| independent_exterior_shell(shell, tol))
+    {
+        union_exterior_components(solid0, solid1, tol)?
+    } else {
+        let left = complete_boundary(solid0);
+        let right = complete_boundary(solid1);
+        process_one_pair_of_shells(&left, &right, tol, mode)?
     };
-    let left_mode = match mode {
-        PairMode::Difference => PairMode::AndOr(PartitionOutput::Intersection),
-        PairMode::AndOr(_) => mode,
-    };
-    let initial = process_one_pair_of_shells(first_left, first_right, tol, mode)?;
-    let combined = left
-        .map(|shell| (shell, left_mode))
-        .chain(right.map(|shell| (shell, mode)))
-        .try_fold(initial, |acc, (shell, pair_mode)| {
-            process_one_pair_of_shells(&acc, shell, tol, pair_mode)
-        })?;
     let operation = match mode {
         PairMode::AndOr(output) => output.operation(),
         PairMode::Difference => "difference",
