@@ -53,7 +53,7 @@ jobs:
           toolchain: ${{ steps.compiler.outputs.channel }}
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2
         with:
-          tool: cargo-rdme@2.1.0
+          tool: cargo-rdme@2.2.3
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
       - run: just readme-check
       - uses: codeandsolder/ci-workflows/.github/actions/actionlint-policy@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
