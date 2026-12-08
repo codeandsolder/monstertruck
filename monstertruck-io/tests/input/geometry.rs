@@ -998,6 +998,16 @@ fn exec_cylindrical_surface(
         });
 }
 
+#[test]
+fn cylindrical_surface_translated_meridian_roundoff() {
+    exec_cylindrical_surface(
+        [97.12522418577274, 82.23378444476303, 72.19065555430481],
+        [0.38092997753381236, 0.6197378489295281],
+        [0.128969266340198, 0.6509190620228711],
+        70.04745461881484,
+    );
+}
+
 proptest! {
     #[test]
     fn cylindrical_surface(
@@ -1154,7 +1164,7 @@ proptest! {
         dir_array in array::uniform2(0.0f64..1.0f64),
         ref_dir_array in array::uniform2(0.0f64..1.0f64),
         radius in 0.01f64..100.0f64,
-        semi_angle in 0.0f64..PI / 2.0,
+        semi_angle in f64::EPSILON..PI / 2.0,
     ) {
         exec_conical_surface(org_coord, dir_array, ref_dir_array, radius, semi_angle);
     }
@@ -1167,8 +1177,25 @@ fn conical_surface_near_antiparallel_reference_uses_valid_fallback_frame() {
         [0.7876648096415111, 0.8135818999952834],
         [0.2876552205890308, 0.18680033574742938],
         0.01,
-        0.0,
+        PI / 6.0,
     );
+}
+
+#[test]
+fn conical_surface_rejects_degenerate_semi_angles() {
+    for angle in [0.0, PI / 2.0, -PI / 2.0, PI] {
+        let source = format!(
+            "DATA;
+#1 = CONICAL_SURFACE('', #2, 1.0, {angle});
+#2 = AXIS2_PLACEMENT_3D('', #3, #4, #5);
+#3 = CARTESIAN_POINT('', (0.,0.,0.));
+#4 = DIRECTION('', (0.,0.,1.));
+#5 = DIRECTION('', (1.,0.,0.));
+ENDSEC;"
+        );
+        let holder = step_to_entity::<ElementarySurfaceAnyHolder>(&source);
+        assert!(step_geometry::ElementarySurface::try_from(&holder).is_err());
+    }
 }
 
 fn coords_to_points(
