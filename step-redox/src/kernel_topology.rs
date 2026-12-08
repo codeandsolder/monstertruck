@@ -523,8 +523,7 @@ fn boundary_feature_peel_patch(
     provenance: &crate::kernel_source_load::KernelTopologyProvenance,
 ) -> Result<KernelTopologyPatch> {
     let units = monstertruck_io::step::load::units::SourceLengthUnits::new(entities, index);
-    let space =
-        StepModelSpace::new(units.scale_mm(source.id)?).context("invalid physical source scale")?;
+    let space = units.model_space(source.id)?;
     let source_shell = crate::brep::manifold_shell(source.id, entities, index)
         .with_context(|| format!("source solid #{} has no readable shell", source.id))?;
     if peel

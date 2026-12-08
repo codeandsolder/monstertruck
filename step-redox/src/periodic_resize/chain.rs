@@ -1,14 +1,17 @@
-use super::chain_weld::{chain_apply_weld, plan_chain_expansion_welds, plan_chain_shrink_welds};
+use super::chain_weld::{
+    EdgeWeld, chain_apply_weld, plan_chain_expansion_welds, plan_chain_shrink_welds,
+};
 use super::graph_editor::{GraphEditor, SourceLoop};
 use super::{
-    COORD_TOL_MM, CoordinateVertices, SsRow, collect_style_container_parents, insert_stretch_edge,
+    COORD_TOL_MM, SsRow, VertexLookup, collect_style_container_parents, insert_stretch_edge,
     lattice_distance, list_params, normalize, require_face_only_direct_styles,
 };
 use crate::instances::{StyleRef, collect_styles_by_target};
-use crate::math3::{add, dot, scale};
+use crate::math3::{add, scale};
 use crate::periodic_chains::PeriodicChainPattern;
 use crate::step_graph::{ReferenceGraph, build_index, entity_ref_value};
 use anyhow::{Result, anyhow, bail};
+use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::EntityInstance;
@@ -77,7 +80,9 @@ impl<'a> ChainResizeContext<'a> {
             &touched_descendants,
         )?;
 
-        let graph = GraphEditor::new(entities)?;
+        let units = SourceLengthUnits::new(entities, &preflight_index);
+        let space = units.model_space(chain.solid_id)?;
+        let graph = GraphEditor::new(entities, space)?;
         let shell = graph
             .simple_record(chain.solid_id)
             .and_then(|record| {
@@ -188,14 +193,10 @@ struct ChainStretchRewrite<'a> {
     target_nonstretch: &'a HashSet<u64>,
     interfaces: Vec<ChainInterfaceSource<'a>>,
     vertex_map: &'a HashMap<u64, u64>,
-    edge_map: &'a HashMap<u64, u64>,
+    edge_map: &'a HashMap<u64, EdgeWeld>,
 }
 
 impl ChainStretchRewrite<'_> {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "topology recovery keeps sequential fail-closed proof stages explicit for auditability"
-    )]
     fn run(self, graph: &mut GraphEditor<'_>, prune_roots: &mut HashSet<u64>) -> Result<usize> {
         let target_faces_for_weld = self
             .target_nonstretch
@@ -210,10 +211,8 @@ impl ChainStretchRewrite<'_> {
             self.edge_map,
         )?;
 
-        let coord_vertices =
-            CoordinateVertices::from_faces(graph, self.target_nonstretch, |vertex| {
-                self.vertex_map.get(&vertex).copied().unwrap_or(vertex)
-            })?;
+        let vertices = VertexLookup::from_faces(graph, self.target_nonstretch, self.vertex_map)?;
+        let find_vertex = |point| vertices.find(point);
 
         let mut stretch_edges = self
             .stretch_faces
@@ -240,8 +239,7 @@ impl ChainStretchRewrite<'_> {
                 target_edge = self
                     .edge_map
                     .get(&target_edge)
-                    .copied()
-                    .unwrap_or(target_edge);
+                    .map_or(target_edge, |weld| weld.canonical);
                 for stretch in target_stretch {
                     insert_stretch_edge(&mut stretch_edges, stretch, target_edge)?;
                 }
@@ -268,23 +266,15 @@ impl ChainStretchRewrite<'_> {
         );
         let mut new_stretch_edges = 0usize;
         for (row, pair) in stretch_rows {
-            let [mut va, mut vb] = graph.edge_vertices(row.edge)?;
-            let mut pa = graph.vertex_coord(va)?;
-            let mut pb = graph.vertex_coord(vb)?;
-
             let target_edge = if row.span > chain_span {
-                if dot(pa, self.axis) > dot(pb, self.axis) {
-                    std::mem::swap(&mut va, &mut vb);
-                    std::mem::swap(&mut pa, &mut pb);
-                }
-                let nv = coord_vertices.find(add(pb, self.delta_total))?;
                 new_stretch_edges += 1;
-                graph.make_edge_like(row.edge, va, nv)?
+                graph.extend_positive_edge(row.edge, self.axis, self.delta_total, &find_vertex)?
             } else if row.center < chain_mid {
                 row.edge
             } else {
-                let nva = coord_vertices.find(add(pa, self.delta_total))?;
-                let nvb = coord_vertices.find(add(pb, self.delta_total))?;
+                let [va, vb] = graph.edge_vertices(row.edge)?;
+                let nva = find_vertex(add(graph.vertex_coord(va)?, self.delta_total))?;
+                let nvb = find_vertex(add(graph.vertex_coord(vb)?, self.delta_total))?;
                 new_stretch_edges += 1;
                 graph.make_edge_like(row.edge, nva, nvb)?
             };
@@ -441,7 +431,7 @@ pub fn expand_periodic_chain_positive(
     let weld_plan =
         plan_chain_expansion_welds(&graph, chain, &source_edge_faces, &unit_maps, &tail_map)?;
     weld_plan.seed_prune_roots(&mut prune_roots);
-    let seam_edge_pairs = weld_plan.seam_pairs.len();
+    let seam_edge_pairs = weld_plan.seam_pairs;
     let vertex_map = &weld_plan.vertex_map;
     let edge_map = &weld_plan.edge_map;
 
@@ -660,7 +650,7 @@ pub fn shrink_periodic_chain_positive(
     let mut prune_roots = remove_faces.clone();
     prune_roots.extend(tail_faces.iter().copied());
     weld_plan.seed_prune_roots(&mut prune_roots);
-    let seam_edge_pairs = weld_plan.seam_pairs.len();
+    let seam_edge_pairs = weld_plan.seam_pairs;
     let vertex_map = &weld_plan.vertex_map;
     let edge_map = &weld_plan.edge_map;
 
