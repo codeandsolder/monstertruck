@@ -465,7 +465,7 @@ mod tests {
         let mut entities = two_collinear_lines(0.5, 0.01);
         entities.extend([point(19, [0.0, 1.0e30, 0.0]), line(20, 19, 5)]);
         let index = build_index(&entities);
-        assert!(support_key(20, &entities, &index).is_none());
+        assert!(support_key(20, &entities, &index, StepModelSpace::AUTHORED).is_none());
     }
 
     #[test]
