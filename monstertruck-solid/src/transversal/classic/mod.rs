@@ -951,6 +951,49 @@ fn complete_boundary<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     }
 }
 
+/// A union can be reduced associatively over independent exterior shells.
+/// Inward shells are subtractive material boundaries and cannot enter that
+/// reduction. Evaluate orientation on a complete mesh in a local coordinate
+/// frame to avoid cancellation from large world-space translations.
+fn independent_exterior_shell<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
+    shell: &Shell<Point3, C, S>,
+    tol: f64,
+) -> bool {
+    let meshed = shell.triangulation(BooleanTolerance::new(tol).mesh_seed);
+    if meshed.iter().any(|face| face.surface().is_none()) {
+        return false;
+    }
+    let mut polygon = meshed.to_polygon();
+    let Some(&origin) = polygon.positions().first() else {
+        return false;
+    };
+    for point in polygon.positions_mut() {
+        *point -= origin.to_vec();
+    }
+    let volume = polygon.volume();
+    volume.is_finite() && volume > 0.0
+}
+
+/// The associative union of exterior components avoids putting unrelated
+/// contact sheets into a single SSI arrangement. This is a material-set
+/// decomposition, not a recovery path after a failed Boolean.
+fn union_exterior_components<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
+    solid0: &Solid<Point3, C, S>,
+    solid1: &Solid<Point3, C, S>,
+    tol: f64,
+) -> ClassicResult<Shell<Point3, C, S>> {
+    let mode = PairMode::AndOr(PartitionOutput::Union);
+    let mut left = solid0.boundaries().iter();
+    let mut right = solid1.boundaries().iter();
+    let (Some(first_left), Some(first_right)) = (left.next(), right.next()) else {
+        return Ok(complete_boundary(if solid0.is_empty() { solid1 } else { solid0 }).into_owned());
+    };
+    let initial = process_one_pair_of_shells(first_left, first_right, tol, mode)?;
+    left.chain(right).try_fold(initial, |acc, shell| {
+        process_one_pair_of_shells(&acc, shell, tol, mode)
+    })
+}
+
 /// Classify each complete oriented material boundary against the other operand.
 /// Disconnected exterior shells are alternatives, not an intersection of
 /// their interiors; inward cavity shells contribute negative winding rather
@@ -975,9 +1018,20 @@ fn combine_solids<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
             PairMode::AndOr(PartitionOutput::Union) | PairMode::Difference => solid0.clone(),
         });
     }
-    let left = complete_boundary(solid0);
-    let right = complete_boundary(solid1);
-    let combined = process_one_pair_of_shells(&left, &right, tol, mode)?;
+    let combined = if mode == PairMode::AndOr(PartitionOutput::Union)
+        && (solid0.boundaries().len() > 1 || solid1.boundaries().len() > 1)
+        && solid0
+            .boundaries()
+            .iter()
+            .chain(solid1.boundaries())
+            .all(|shell| independent_exterior_shell(shell, tol))
+    {
+        union_exterior_components(solid0, solid1, tol)?
+    } else {
+        let left = complete_boundary(solid0);
+        let right = complete_boundary(solid1);
+        process_one_pair_of_shells(&left, &right, tol, mode)?
+    };
     let operation = match mode {
         PairMode::AndOr(output) => output.operation(),
         PairMode::Difference => "difference",
