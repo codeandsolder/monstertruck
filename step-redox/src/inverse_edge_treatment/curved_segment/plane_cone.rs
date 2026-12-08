@@ -45,8 +45,7 @@ impl PlaneConeHyperbola {
         ends: [[f64; 3]; 2],
     ) -> Result<()> {
         let analytic = self.analytic;
-        let curve =
-            crate::source_edge_locus::complete_bspline_support(spline.clone(), ends, FIT_MM)?;
+        let curve = crate::source_edge_locus::complete_bspline_support(spline, ends, FIT_MM)?;
         // Positive rational weights and a strictly monotone transverse control
         // projection certify the same directed branch over the complete domain.
         let transverse: [f64; 3] = self.transverse().into();

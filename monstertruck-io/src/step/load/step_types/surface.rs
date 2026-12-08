@@ -5,9 +5,9 @@ use super::{
     Axis1Placement, Axis1PlacementHolder, Axis2Placement3d, Axis2Placement3dHolder, BsplineSurface,
     CartesianPoint, CartesianPointHolder, Curve3D, CurveAny, CurveAnyHolder, Deserialize,
     ElementarySurface, EuclideanSpace, Holder, InnerSpace, Invertible, KERNEL_EPSILON, KnotType,
-    KnotVector, Logical, Matrix4, NurbsSurface, PI, Point3, Result, RevolutionSurface, Serialize,
-    Sphere, StepConvertingError, StepExtrusionSurface, StepRevolutionSurface, Surface,
-    SweepSurface, Table, Torus, Transformed, Vector, Vector3, Vector4, VectorHolder, geom,
+    KnotVector, Logical, Matrix4, NurbsSurface, Point3, Result, RevolutionSurface, Serialize,
+    Sphere, StepConvertingError, StepExtrusionSurface, StepModelSpace, StepRevolutionSurface,
+    Surface, SweepSurface, Table, Torus, Transformed, Vector, Vector3, Vector4, VectorHolder, geom,
     quasi_uniform_knots, step_geometry, uniform_knots,
 };
 
@@ -24,15 +24,26 @@ pub enum SurfaceAny {
     Swept(Box<SweptSurfaceAny>),
 }
 
+impl SurfaceAny {
+    /// Convert with the source representation's geometric units.
+    ///
+    /// # Errors
+    /// Invalid or unsupported surface parameters cannot be converted.
+    pub fn to_surface(&self, space: StepModelSpace) -> Result<Surface, StepConvertingError> {
+        use SurfaceAny::{Bspline, Elementary, Swept};
+        let surface = match self {
+            Elementary(x) => Surface::Elementary(x.to_elementary(space)?),
+            Bspline(x) => x.as_ref().try_into()?,
+            Swept(x) => Surface::Sweep(x.as_ref().try_into()?),
+        };
+        Ok(space.geometry(surface))
+    }
+}
+
 impl TryFrom<&SurfaceAny> for Surface {
     type Error = StepConvertingError;
-    fn try_from(x: &SurfaceAny) -> Result<Self, Self::Error> {
-        use SurfaceAny::{Bspline, Elementary, Swept};
-        Ok(match x {
-            Elementary(x) => Self::Elementary(x.as_ref().try_into()?),
-            Bspline(x) => x.as_ref().try_into()?,
-            Swept(x) => Self::Sweep(x.as_ref().try_into()?),
-        })
+    fn try_from(value: &SurfaceAny) -> Result<Self, Self::Error> {
+        value.to_surface(StepModelSpace::AUTHORED)
     }
 }
 
@@ -63,21 +74,32 @@ pub enum ElementarySurfaceAny {
 /// semantics that a plain full torus does not encode. Invalid scalar domains and
 /// unsupported sheet selection therefore refuse typed before reaching geometry
 /// constructors.
-impl TryFrom<&ElementarySurfaceAny> for ElementarySurface {
-    type Error = StepConvertingError;
-    fn try_from(value: &ElementarySurfaceAny) -> Result<Self, Self::Error> {
+impl ElementarySurfaceAny {
+    fn to_elementary(
+        &self,
+        space: StepModelSpace,
+    ) -> Result<ElementarySurface, StepConvertingError> {
         use ElementarySurfaceAny::{
             ConicalSurface, CylindricalSurface, DegenerateToroidalSurface, Plane, SphericalSurface,
             ToroidalSurface,
         };
-        Ok(match value {
-            Plane(x) => Self::Plane(x.as_ref().into()),
-            SphericalSurface(x) => Self::Sphere(x.as_ref().into()),
-            CylindricalSurface(x) => Self::CylindricalSurface(x.as_ref().into()),
-            ToroidalSurface(x) => Self::ToroidalSurface(x.as_ref().try_into()?),
-            DegenerateToroidalSurface(x) => Self::ToroidalSurface(x.as_ref().try_into()?),
-            ConicalSurface(x) => Self::ConicalSurface(x.as_ref().into()),
+        Ok(match self {
+            Plane(x) => ElementarySurface::Plane(x.as_ref().into()),
+            SphericalSurface(x) => ElementarySurface::Sphere(x.as_ref().into()),
+            CylindricalSurface(x) => ElementarySurface::CylindricalSurface(x.as_ref().into()),
+            ToroidalSurface(x) => ElementarySurface::ToroidalSurface(x.as_ref().try_into()?),
+            DegenerateToroidalSurface(x) => {
+                ElementarySurface::ToroidalSurface(x.as_ref().try_into()?)
+            }
+            ConicalSurface(x) => ElementarySurface::ConicalSurface(x.to_cone(space)?),
         })
+    }
+}
+
+impl TryFrom<&ElementarySurfaceAny> for ElementarySurface {
+    type Error = StepConvertingError;
+    fn try_from(value: &ElementarySurfaceAny) -> Result<Self, Self::Error> {
+        value.to_elementary(StepModelSpace::AUTHORED)
     }
 }
 
@@ -299,36 +321,33 @@ pub struct ConicalSurface {
     semi_angle: f64,
 }
 
-fn normalize_conical_semi_angle(semi_angle: f64) -> f64 {
-    if semi_angle.abs() > PI {
-        semi_angle.to_radians()
-    } else {
-        semi_angle
-    }
-}
-
-impl From<&ConicalSurface> for step_geometry::ConicalSurface {
-    fn from(
-        ConicalSurface {
-            position,
-            radius,
-            semi_angle,
-            ..
-        }: &ConicalSurface,
-    ) -> Self {
-        let mat = Matrix4::from(position);
-        let p = Point3::new(*radius, 0.0, 0.0);
-        let semi_angle = normalize_conical_semi_angle(*semi_angle);
-        let v = Vector3::new(f64::tan(semi_angle), 0.0, 1.0);
+impl ConicalSurface {
+    fn to_cone(
+        &self,
+        space: StepModelSpace,
+    ) -> Result<step_geometry::ConicalSurface, StepConvertingError> {
+        let semi_angle = space
+            .angle_rad(self.semi_angle)
+            .ok_or("missing or invalid cone plane-angle measure")?;
+        if !self.radius.is_finite()
+            || self.radius < 0.
+            || semi_angle == 0.
+            || semi_angle.abs() >= std::f64::consts::FRAC_PI_2
+        {
+            return Err("invalid cone radius or semi-angle".into());
+        }
+        let mat = Matrix4::from(&self.position);
+        let p = Point3::new(self.radius, 0., 0.);
+        let v = Vector3::new(semi_angle.tan(), 0., 1.);
         let rev = RevolutionSurface::by_revolution(
             geom::Line(p, p + v),
             Point3::origin(),
             Vector3::unit_z(),
         );
-        let mut processor = Self::new(rev);
+        let mut processor = step_geometry::ConicalSurface::new(rev);
         processor.transform_by(mat);
         processor.invert();
-        processor
+        Ok(processor)
     }
 }
 
