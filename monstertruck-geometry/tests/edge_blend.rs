@@ -11,11 +11,12 @@ fn test_edge_blend_ders_by_bspline_surface(
     #[strategy = uniform2(0.0..=1.0)] [u, v]: [f64; 2],
     #[strategy = uniform2(0usize..=3)] [m, n]: [usize; 2],
 ) {
+    let stations = [0.0, 0.25, 0.5, 0.75, 1.0];
     let control_points0 = (0..=4)
         .map(|i| {
             vec![
-                Point3::new(-tangent0[i] / 4.0, 0.25 * i as f64, z0[i]),
-                Point3::new(0.0, 0.25 * i as f64, z0[i]),
+                Point3::new(-tangent0[i] / 4.0, stations[i], z0[i]),
+                Point3::new(0.0, stations[i], z0[i]),
             ]
         })
         .collect();
@@ -27,8 +28,8 @@ fn test_edge_blend_ders_by_bspline_surface(
     let control_points1 = (0..=4)
         .map(|i| {
             vec![
-                Point3::new(1.0, 0.25 * i as f64, z1[i]),
-                Point3::new(1.0 + tangent1[i] / 4.0, 0.25 * i as f64, z1[i]),
+                Point3::new(1.0, stations[i], z1[i]),
+                Point3::new(1.0 + tangent1[i] / 4.0, stations[i], z1[i]),
             ]
         })
         .collect();
@@ -51,10 +52,10 @@ fn test_edge_blend_ders_by_bspline_surface(
         .rev()
         .map(|i| {
             vec![
-                Point3::new(0.0, 0.25 * i as f64, z0[i]),
-                Point3::new(tangent0[i] / 3.0, 0.25 * i as f64, z0[i]),
-                Point3::new(1.0 - tangent1[i] / 3.0, 0.25 * i as f64, z1[i]),
-                Point3::new(1.0, 0.25 * i as f64, z1[i]),
+                Point3::new(0.0, stations[i], z0[i]),
+                Point3::new(tangent0[i] / 3.0, stations[i], z0[i]),
+                Point3::new(1.0 - tangent1[i] / 3.0, stations[i], z1[i]),
+                Point3::new(1.0, stations[i], z1[i]),
             ]
         })
         .collect();
