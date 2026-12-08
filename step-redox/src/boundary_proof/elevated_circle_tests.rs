@@ -1,4 +1,5 @@
 use super::*;
+use crate::brep::SplineExtrusionSupport;
 use monstertruck_geometry::{
     analytic_curve_incidence::{CircularArcFrame, certify_circular_arc_coverage},
     prelude::{BoundedCurve, Point3, Vector3},
@@ -38,12 +39,12 @@ fn degree_elevated_rational_circle_is_certified_on_the_entire_domain() {
         extrusion_mm: [0.0, 0.0, 2.0],
         max_residual_mm: 0.0,
     };
+    let mut context = BoundaryProofContext::new(TEST_BOUNDARY_TOL_MM, StepModelSpace::AUTHORED);
+    let key = surface
+        .certified_cylinder(context.tolerance_mm())
+        .and_then(|certificate| cylinder_certificate_key(certificate, true, &mut context));
     assert!(matches!(
-        spline_extrusion_cylinder_key(
-            &surface,
-            true,
-            &mut BoundaryProofContext::new(TEST_BOUNDARY_TOL_MM, StepModelSpace::AUTHORED)
-        ),
+        key,
         Some(OrientedSupportKey::Cylinder {
             radial_outward: true,
             ..
