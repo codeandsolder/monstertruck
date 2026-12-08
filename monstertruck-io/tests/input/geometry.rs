@@ -998,6 +998,16 @@ fn exec_cylindrical_surface(
         });
 }
 
+#[test]
+fn cylindrical_surface_translated_meridian_roundoff() {
+    exec_cylindrical_surface(
+        [97.12522418577274, 82.23378444476303, 72.19065555430481],
+        [0.38092997753381236, 0.6197378489295281],
+        [0.128969266340198, 0.6509190620228711],
+        70.04745461881484,
+    );
+}
+
 proptest! {
     #[test]
     fn cylindrical_surface(
