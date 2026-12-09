@@ -333,22 +333,25 @@ where P: ControlPoint<f64>
     }
 
     /// Returns the cartesian point corresponding to the parametric coordinates for `self`. Usually the
-    /// parametric coordinates are constrained from 0 to 1 for both `s` and `t` as this is the domain of
-    /// the T-mesh in parametric space. However, parameters are not checked or forcefully constrained,
-    /// as there is a domain of continuity outside the usual parameter range. This domain, however, is not
-    /// guaranteed, and should be accessed at your own risk.
+    /// parametric coordinates are between 0 and 1 for both `s` and `t`.
+    /// Parameters are not clamped to that range, but evaluation requires a finite
+    /// parameter and positive basis support.
     ///
     /// # Errors
     /// - `TmeshConnectionNotFound` if `self` contains a non-rectangular grid, in which case generating knot vectors will fail.
     ///
     /// - `TmeshControlPointNotFound` if `self` contains an edge condition inside of its mesh.
     ///
+    /// - `NonFiniteParameter` or `TmeshUndefinedParameter` if evaluation is undefined.
     /// - `Ok(P)` if the calculation succeeded. A `P` will be returned which is the T-mesh transformation
     ///   of `(s, t)` into cartesian space.
     ///
     /// # Borrows
     /// Immutably borrows every control point in `self`.
     pub fn try_evaluate(&self, s: f64, t: f64) -> Result<P> {
+        if !s.is_finite() || !t.is_finite() {
+            return Err(Error::NonFiniteParameter);
+        }
         // Generate knot vectors if stale.
         if self.knot_vectors.read().is_none() {
             self.generate_knot_vectors()?;
@@ -358,9 +361,11 @@ where P: ControlPoint<f64>
         let basis_evaluations: Vec<f64> = {
             let knot_vectors = self.knot_vectors.read();
             let all_kvs = knot_vectors.as_ref().ok_or(Error::TmeshMalformedMesh)?;
+            if all_kvs.len() != num {
+                return Err(Error::TmeshMalformedMesh);
+            }
             let evaluations = all_kvs
                 .iter()
-                .take(num)
                 .map(|kvs| {
                     basis_function(s, kvs.0.as_slice()) * basis_function(t, kvs.1.as_slice())
                 })
@@ -375,7 +380,14 @@ where P: ControlPoint<f64>
             .fold(P::origin(), |sum, (b, p)| sum + p.to_vec() * *b);
 
         let denominator: f64 = basis_evaluations.iter().sum();
-        Ok(numerator / denominator)
+        if !denominator.is_finite() || denominator <= 0.0 {
+            return Err(Error::TmeshUndefinedParameter);
+        }
+        let point = numerator / denominator;
+        if (0..P::DIM).any(|coordinate| !point[coordinate].is_finite()) {
+            return Err(Error::TmeshUndefinedParameter);
+        }
+        Ok(point)
     }
 }
 
@@ -777,19 +789,41 @@ where P: ControlPoint<f64> + Debug + Clone
         }
         let horizontal = normalized_cubic_centers(horizontal_knots, control_grid.len())?;
         let vertical = normalized_cubic_centers(vertical_knots, columns)?;
+        Self::from_rectangular_grid(
+            control_grid.iter().flatten().copied(),
+            &horizontal,
+            &vertical,
+        )
+    }
+
+    /// Construct a rectangular T-mesh from points in horizontal-major order.
+    pub(in crate::t_spline) fn from_rectangular_grid(
+        points: impl IntoIterator<Item = P>,
+        horizontal: &[f64],
+        vertical: &[f64],
+    ) -> Result<Self> {
         let count = horizontal
             .len()
             .checked_mul(vertical.len())
+            .filter(|&count| count > 0)
             .ok_or(Error::TmeshMalformedMesh)?;
-        let mut control_points = Vec::with_capacity(count);
-        for (row, &u) in control_grid.iter().zip(&horizontal) {
-            for (&point, &v) in row.iter().zip(&vertical) {
+        let mut control_points = Vec::new();
+        control_points
+            .try_reserve_exact(count)
+            .map_err(|_| Error::TmeshMalformedMesh)?;
+        let mut points = points.into_iter();
+        for &u in horizontal {
+            for &v in vertical {
+                let point = points.next().ok_or(Error::TmeshMalformedMesh)?;
                 let mut control = TmeshControlPoint::new(point, 0.0);
                 control.knot_coordinates = (u, v);
                 control_points.push(Arc::new(RwLock::new(control)));
             }
         }
-        connect_grid(&control_points, &horizontal, &vertical);
+        if points.next().is_some() {
+            return Err(Error::TmeshMalformedMesh);
+        }
+        connect_grid(&control_points, horizontal, vertical);
         initialize_boundary_weights(&control_points);
         Ok(Self {
             control_points,
