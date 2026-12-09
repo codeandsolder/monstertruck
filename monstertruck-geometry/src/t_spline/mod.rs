@@ -86,89 +86,9 @@ pub enum TmeshDirection {
     Left = 3,
 }
 
-/// # T-NURCC Control Point
-///
-/// Described in \[Sederberg et al. 2003\].
-#[derive(Debug)]
-struct TnurccControlPoint<P> {
-    index: usize,
-    valence: usize,
-    point: P, // The control point location in Cartesian space
-    incoming_edge: Option<Arc<RwLock<TnurccEdge<P>>>>,
-}
-
-struct TnurccAcwPointIter<P> {
-    point: Arc<RwLock<TnurccControlPoint<P>>>,
-    start: Arc<RwLock<TnurccEdge<P>>>,
-    cur: Option<Arc<RwLock<TnurccEdge<P>>>>,
-}
-
-#[derive(Debug)]
-struct TnurccFace<P> {
-    index: usize,
-    edge: Option<Arc<RwLock<TnurccEdge<P>>>>,
-    corners: [Option<Arc<RwLock<TnurccControlPoint<P>>>>; 4],
-}
-
-struct TnurccAcwFaceIter<P> {
-    face: Arc<RwLock<TnurccFace<P>>>,
-    start: Arc<RwLock<TnurccEdge<P>>>,
-    cur: Option<Arc<RwLock<TnurccEdge<P>>>>,
-}
-
-#[derive(Clone, PartialEq, Debug, Copy)]
-enum TnurccConnection {
-    LeftCw = 0,
-    LeftAcw = 1,
-    RightCw = 2,
-    RightAcw = 3,
-}
-
-#[derive(Clone, PartialEq, Debug, Copy)]
-enum TnurccVertexEnd {
-    Origin,
-    Dest,
-}
-
-#[derive(Clone, PartialEq, Debug, Copy)]
-enum TnurccFaceSide {
-    Left,
-    Right,
-}
-
-#[derive(Debug)]
-struct TnurccEdge<P> {
-    index: usize,
-    // Connections are always Some(con) if initialized through new
-    connections: [Option<Arc<RwLock<Self>>>; 4],
-
-    face_left: Option<Arc<RwLock<TnurccFace<P>>>>,
-    face_right: Option<Arc<RwLock<TnurccFace<P>>>>,
-
-    origin: Arc<RwLock<TnurccControlPoint<P>>>,
-    dest: Arc<RwLock<TnurccControlPoint<P>>>,
-
-    knot_interval: f64,
-}
-
-/// # T-NURCC
-///
-/// Described in \[Sederberg et al. 2003\], building on material from \[Sederberg et al. 1998\].
-#[derive(Debug)]
-pub struct Tnurcc<P> {
-    extraordinary_control_points: Vec<Arc<RwLock<TnurccControlPoint<P>>>>,
-    control_points: Vec<Arc<RwLock<TnurccControlPoint<P>>>>,
-    faces: Vec<Arc<RwLock<TnurccFace<P>>>>,
-    edges: Vec<Arc<RwLock<TnurccEdge<P>>>>,
-}
-
 mod t_mesh;
 mod t_mesh_control_point;
 mod t_mesh_direction;
-
 mod t_nurcc;
-mod t_nurcc_control_point;
-mod t_nurcc_edge;
-mod t_nurcc_enums;
-mod t_nurcc_face;
-mod t_nurcc_iter;
+
+pub use t_nurcc::{Tnurcc, TnurccFaceSpec};
