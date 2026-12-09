@@ -27,6 +27,7 @@ mod divide_face;
 mod faces_classification;
 mod intersection_curve;
 mod loops_store;
+mod manifold_sheets;
 pub(super) mod planar_contact;
 mod planar_union;
 #[cfg(test)]
@@ -891,6 +892,7 @@ fn finalize<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
         .iter()
         .any(|boundary| boundary.check_solid_boundary().is_err())
         && let Some(manifold_sheets) = partition_manifold_sheets(&shell)
+            .or_else(|| manifold_sheets::separate(&shell, BooleanTolerance::new(tol)))
     {
         boundaries = manifold_sheets;
     }
