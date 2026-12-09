@@ -167,3 +167,72 @@ preset. Click **Apply & compare** to commit edits. Only changed effective
 policies rebake; imported historical tiers and source geometry stay immutable.
 The budget slider snaps to the actual projected tier transitions of both
 catalogues at the selected extent. Reports include the executed configuration.
+
+### Error / triangle tradeoff
+
+The LOD sidebar plots exact changes in indexed triangle count over the union
+of reported projected-error thresholds from both baked catalogues. Its
+horizontal axis uses a log-like scale including zero; the displayed paths
+are quantized to subpixel bins, while selection and inverse budget searches
+retain every transition. Choose whole model or selected instance. Clicking
+the plot selects the nearest threshold. **Fit current** and **Fit external**
+find the lowest shared error budget meeting a requested triangle count for
+that catalogue; unreachable requests report the coarsest available count.
+Counts describe indexed triangles before degenerate filtering, not sampled
+surface error or a hard rendering cost guarantee. Neither search rebakes
+geometry. The pure transition sweep regression is included in the browser test.
+
+### Cluster hierarchy comparison
+
+In **LOD generation**, select **Cluster hierarchy (experimental)** to compare
+the actual retained MDAG builder and cut selector with the immutable historical
+whole-mesh tiers. The default hierarchy configuration follows KSP scenery
+(128 triangles per cluster, 24-bit quantization, 256 minimum source triangles,
+protected open/nonmanifold boundaries and UV seams). The existing planar,
+alpha-test and per-definition size policy also applies. Cluster-specific
+settings are global; whole-mesh numeric targets are retained when switching.
+Excluded definitions render their exact source geometry.
+
+Ordinal zero is always the exact original; ordinal one is the finest snapped
+cluster cut, followed by the complete DAG's coarsening transitions. These
+are error transitions, not homogeneous hierarchy depths. The comparison uses
+fixed orthographic projected scale, so each transition can be enumerated
+without duplicating its geometry. A reusable Monstertruck cut-cost sweep
+processes tied group replacements atomically; the actual backend cut selector
+is checked against the catalogue whenever geometry is emitted. A reported
+error floor includes maximum measured vertex snap displacement, not a
+continuous Hausdorff certificate. The instance inspector shows hierarchy
+depth, groups, pinned groups, stored triangles, snapped vertices and
+cluster counts. The existing sampled deviation mode independently compares
+the rendered cuts with the authored geometry. Vessel use is experimental;
+this is not KSP's live scenery eligibility, perspective visibility,
+streaming or GPU cluster rendering implementation.
+
+### Live camera LOD
+
+Live camera is the default comparison mode. Scroll the viewport or use
+the zoom buttons and Fit to change both catalogues at the applied pixel
+error budget. The projected extent follows Yarugc's normalized-frame
+orthographic camera and actual framebuffer dimensions, including the
+single/three-pane layout and display scaling. The common extent bounds
+both screen axes in every visible pane. The original source stays fixed.
+Only panels whose exact per-instance tier identities change require a
+new worker geometry cut and GPU upload; otherwise the existing buffers
+and sampled physical deviations are retained and projected errors updated.
+At most one worker request is in flight, with the newest camera projection
+checked on completion. The error/cost chart refreshes after zoom input settles.
+Editing generation controls never rebakes during zoom; Apply commits them.
+Fixed projected extent and explicit ordinal modes remain available for
+controlled comparisons. Sampled surface deviation is optional and adds
+work to changed cuts. Live mode is orthographic inspection, not a
+perspective cluster-streaming simulation.
+
+LOD reports use `monstertruck-lod-report-v2`: tier catalogues belong to
+`summary.mesh_catalogue`, indexed by each instance's `mesh` identifier.
+Instances carry placement metadata rather than copies of tier arrays. The
+imported asset format remains `monstertruck-lod-asset-v1`; unknown input fields
+are rejected. Geometry and deviation calculations subtract a shared placement
+origin before transforming into the comparison frame, preserving local detail
+under large common translations. Camera-only updates do not clone or serialize
+generation policies, rebake geometry, or allocate replacement selection records
+when the exact cut remains unchanged.
