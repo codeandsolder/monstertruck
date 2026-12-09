@@ -1,3 +1,4 @@
+import {projectedExtent} from "./live-cut.js";
 import initViewport,{create_viewport} from "./pkg/viewport/yarugc_inspection_web.js";
 
 const fitted=()=>({yaw:0.65,pitch:0.5,zoom:1.35,x:0,y:0});
@@ -18,9 +19,9 @@ function renderPaneHeads(root,panels){
   }));
 }
 
-export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOverlay,stats,wire,fit,settingsButton,clear,onPick,onError,onReady,onRestored}){
+export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOverlay,stats,wire,fit,settingsButton,clear,onPick,onError,onReady,onRestored,onProjection,zoomIn,zoomOut}){
   renderPaneHeads(paneHeads,panels);
-  let renderer=null,scheduled=false,drawFailed=false,drag=null;
+  let renderer=null,scheduled=false,drawFailed=false,drag=null,lastExtent=null;
   const settingsKey="monstertruck.viewport.settings.v1";
   let savedSettings;
   try{savedSettings=localStorage.getItem(settingsKey)??undefined;}catch{}
@@ -46,27 +47,43 @@ export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOv
   }
   let camera=fitted(),wireframe=false,active=matchMedia("(max-width:720px)").matches?0:-1;
   const cameraState=()=>new Float32Array([camera.yaw,camera.pitch,camera.zoom,camera.x,camera.y]);
+  function frameSize(){
+    const rect=canvas.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2);
+    return {w:Math.max(1,Math.round(rect.width*dpr)),h:Math.max(1,Math.round(rect.height*dpr)),dpr};
+  }
+  const extent=()=>{
+    const {w,h}=frameSize();
+    return projectedExtent(camera.zoom,w,h,active>=0?1:panels.length);
+  };
+  function changeZoom(factor){
+    camera.zoom=Math.max(.08,Math.min(100,camera.zoom*factor));invalidate();
+  }
   function invalidate(){
-    if(scheduled||!renderer)return;
+    if(scheduled||(!renderer&&!onProjection))return;
     scheduled=true;
     requestAnimationFrame(()=>{
       scheduled=false;
-      const rect=canvas.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2);
-      const w=Math.max(1,Math.round(rect.width*dpr)),h=Math.max(1,Math.round(rect.height*dpr));
+      const {w,h,dpr}=frameSize();
       if(canvas.width!==w)canvas.width=w;
       if(canvas.height!==h)canvas.height=h;
       try{
-        const settling=renderer.render(w,h,cameraState(),wireframe,active,dpr);
-        const update=renderer.take_settings_update();
-        if(update!==undefined&&update!==null){
-          try{localStorage.setItem(settingsKey,update);}catch{}
+        if(renderer){
+          const settling=renderer.render(w,h,cameraState(),wireframe,active,dpr);
+          const update=renderer.take_settings_update();
+          if(update!==undefined&&update!==null){
+            try{localStorage.setItem(settingsKey,update);}catch{}
+          }
+          const wasOpen=viewport.classList.contains("graphics-settings-open");
+          const open=syncModal();
+          if(wasOpen&&!open)settingsButton.focus({preventScroll:true});
+          if(settling||wasOpen!==open)invalidate();
         }
-        const wasOpen=viewport.classList.contains("graphics-settings-open");
-        const open=syncModal();
-        if(wasOpen&&!open)settingsButton.focus({preventScroll:true});
-        if(settling||wasOpen!==open)invalidate();
         if(drawFailed){drawFailed=false;onRestored();}
       }catch(error){drawFailed=true;onError(error);}
+      if(onProjection){
+        const next=projectedExtent(camera.zoom,w,h,active>=0?1:panels.length);
+        if(next!==lastExtent){lastExtent=next;onProjection(next);}
+      }
     });
   }
   function setView(index){
@@ -128,7 +145,17 @@ export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOv
   });
   canvas.addEventListener("pointercancel",()=>{drag=null;canvas.classList.remove("dragging");renderer?.settings_cancel_pointers();invalidate();});
   canvas.addEventListener("contextmenu",e=>e.preventDefault());
-  canvas.addEventListener("wheel",e=>{e.preventDefault();if(modalCursor(e)){const unit=e.deltaMode===1?16:e.deltaMode===2?canvas.clientHeight:1;const dpr=canvas.width/Math.max(1,canvas.clientWidth);renderer.settings_scroll(-e.deltaX*unit*dpr,-e.deltaY*unit*dpr);invalidate();return;}camera.zoom=Math.max(.08,Math.min(100,camera.zoom*Math.exp(-e.deltaY*.0015)));invalidate();},{passive:false});
+  canvas.addEventListener("wheel",e=>{
+    e.preventDefault();
+    const unit=e.deltaMode===1?16:e.deltaMode===2?canvas.clientHeight:1;
+    if(modalCursor(e)){
+      const dpr=canvas.width/Math.max(1,canvas.clientWidth);
+      renderer.settings_scroll(-e.deltaX*unit*dpr,-e.deltaY*unit*dpr);invalidate();return;
+    }
+    changeZoom(Math.exp(-e.deltaY*unit*.0015));
+  },{passive:false});
+  if(zoomIn)zoomIn.onclick=()=>changeZoom(1.5);
+  if(zoomOut)zoomOut.onclick=()=>changeZoom(1/1.5);
   new ResizeObserver(invalidate).observe(viewport);
   new ResizeObserver(invalidate).observe(canvas);
   settingsButton.onclick=()=>toggleSettings(!renderer?.settings_open());
@@ -163,5 +190,5 @@ export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOv
     try{await initViewport();renderer=await create_viewport(canvas,panels.length,savedSettings);settingsButton.disabled=false;onReady(renderer);invalidate();}
     catch(error){onError(error);onReady(null);}
   })();
-  return {ready,invalidate,setView,get renderer(){return renderer;}};
+  return {ready,invalidate,setView,get projectedExtent(){return extent();},get renderer(){return renderer;}};
 }
