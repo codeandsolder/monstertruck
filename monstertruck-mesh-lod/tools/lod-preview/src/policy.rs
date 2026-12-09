@@ -1,4 +1,5 @@
 //! Model-specific bake policies. The reference pipeline is deliberately immutable.
+use super::ClusterPolicy;
 use anyhow::{Result, ensure};
 use monstertruck_mesh_lod::{
     PlanarPrepass,
@@ -88,6 +89,9 @@ pub struct Policy {
 /// A global policy and explicit overrides for individual source mesh IDs.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct BakeConfig {
+    /// Select clustered generation instead of whole-mesh numeric tiers.
+    #[serde(default)]
+    pub cluster: Option<ClusterPolicy>,
     pub default: Policy,
     pub overrides: BTreeMap<usize, Policy>,
 }
@@ -203,6 +207,9 @@ impl Policy {
 
 impl BakeConfig {
     pub(super) fn validate(&self, mesh_count: usize) -> Result<()> {
+        if let Some(cluster) = &self.cluster {
+            cluster.validate()?;
+        }
         self.default.validate()?;
         for (&mesh, policy) in &self.overrides {
             ensure!(mesh < mesh_count, "Unknown mesh definition {mesh}");
