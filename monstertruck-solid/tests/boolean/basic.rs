@@ -484,3 +484,75 @@ fn intersection_and_difference_cover_every_disjoint_component() -> Result<()> {
     let reverse = monstertruck_solid::difference(&cutter, &disjoint, policy)?;
     assert_solid("difference removes both disjoint ends", &reverse, 0.5)
 }
+
+#[test]
+fn xor_crossing_disconnected_components_preserves_material_and_manifold_sheets() -> Result<()> {
+    let first = unit_cube(Point3::origin());
+    let second = unit_cube(Point3::new(3.0, 0.0, 0.0));
+    let cutter = primitive::cuboid(BoundingBox::from_iter([
+        Point3::new(0.5, 0.25, 0.25),
+        Point3::new(3.5, 0.75, 0.75),
+    ]));
+    let policy = monstertruck_solid::GeometryPolicy::standard(STRICT_TOL);
+    let disjoint = monstertruck_solid::or(&first, &second, policy)?;
+    for rotation in [0.0, 0.37] {
+        let axis = Vector3::new(1.0, 2.0, 3.0).normalize();
+        let transform = Matrix4::from_axis_angle(axis, Rad(rotation));
+        let lhs = builder::transformed(&disjoint, transform);
+        let rhs = builder::transformed(&cutter, transform);
+        for (lhs, rhs) in [(&lhs, &rhs), (&rhs, &lhs)] {
+            let result = monstertruck_solid::symmetric_difference(lhs, rhs, policy)?;
+            assert_eq!(result.boundaries().len(), 3);
+            assert!(result.is_geometric_consistent());
+            let mut used_edges = std::collections::HashSet::new();
+            let mut used_vertices = std::collections::HashSet::new();
+            for shell in result.boundaries() {
+                shell.check_solid_boundary()?;
+                let edges = shell
+                    .edge_iter()
+                    .map(|edge| edge.id())
+                    .collect::<std::collections::HashSet<_>>();
+                let vertices = shell
+                    .vertex_iter()
+                    .map(|vertex| vertex.id())
+                    .collect::<std::collections::HashSet<_>>();
+                assert!(used_edges.is_disjoint(&edges));
+                assert!(used_vertices.is_disjoint(&vertices));
+                used_edges.extend(edges);
+                used_vertices.extend(vertices);
+            }
+            assert_solid("XOR of separated cubes and crossing box", &result, 2.25)?;
+            let result_mesh = result.triangulation(0.01).to_polygon();
+            let left_mesh = lhs.triangulation(0.01).to_polygon();
+            let right_mesh = rhs.triangulation(0.01).to_polygon();
+            for x in [0.125, 0.75, 1.5, 2.5, 3.25, 3.875] {
+                for y in [0.125, 0.5, 0.875] {
+                    for z in [0.125, 0.5, 0.875] {
+                        let point = transform.transform_point(Point3::new(x, y, z));
+                        assert_eq!(
+                            solid_angle_contains(&result_mesh, point),
+                            solid_angle_contains(&left_mesh, point)
+                                ^ solid_angle_contains(&right_mesh, point),
+                            "XOR at {point:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn xor_face_touching_operands_removes_internal_interface() -> Result<()> {
+    let lhs = unit_cube(Point3::origin());
+    let rhs = unit_cube(Point3::new(1.0, 0.0, 0.0));
+    let result = monstertruck_solid::symmetric_difference(
+        &lhs,
+        &rhs,
+        monstertruck_solid::GeometryPolicy::standard(STRICT_TOL),
+    )?;
+    assert_eq!(result.boundaries().len(), 1);
+    result.boundaries()[0].check_solid_boundary()?;
+    assert_solid("XOR of face-adjacent cubes", &result, 2.0)
+}
