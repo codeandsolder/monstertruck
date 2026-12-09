@@ -435,10 +435,7 @@ fn split_seam_faces_resolves_doubled_seam_cylinder() {
         .iter()
         .map(|wire| {
             wire.iter()
-                .flat_map(|edge_use| {
-                    let (a, b) = shell.edges[edge_use.index].vertices;
-                    [a, b]
-                })
+                .flat_map(|edge_use| <[usize; 2]>::from(shell.edges[edge_use.index].vertices))
                 .collect()
         })
         .collect();

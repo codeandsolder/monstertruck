@@ -98,8 +98,8 @@ proptest::proptest! {
         w1 in 0.1f64..5.0,
     ) {
         use proptest::prelude::*;
-        let uc = unit_circle_arc(Rad(angle), w0, w1);
         const N: usize = 10;
+        let uc = unit_circle_arc(Rad(angle), w0, w1);
         for i in 0..=N {
             let t = monstertruck_core::scalar::exact_usize_to_f64(i).expect("fixture integer is exactly representable") / monstertruck_core::scalar::exact_usize_to_f64(N).expect("fixture integer is exactly representable");
             let p = uc.evaluate(t).to_vec();
@@ -670,7 +670,7 @@ mod profile_assembly_tests {
                 Point2::new(1.0, 0.0),
             ],
         );
-        let surfaces = [
+        let profile_variants = [
             ("round", expand_fillet(&relays, &surface0, &surface1), 6),
             ("chamfer", expand_chamfer(&relays, &surface0, &surface1), 2),
             ("ridge", expand_ridge(&relays, &surface0, &surface1), 3),
@@ -680,7 +680,7 @@ mod profile_assembly_tests {
                 3,
             ),
         ];
-        for (kind, surface, expected_rows) in surfaces {
+        for (kind, surface, expected_rows) in profile_variants {
             let surface = surface.unwrap_or_else(|| panic!("{kind}: cannot build profile"));
             assert_eq!(surface.control_points().len(), expected_rows, "{kind}");
             for v in [0.0, 0.25, 0.5, 0.75, 1.0] {

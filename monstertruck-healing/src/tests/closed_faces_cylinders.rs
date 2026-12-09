@@ -84,30 +84,12 @@ fn test_split_closed_face_simple_cylinder_case() {
     let faces = vec![Face {
         surface,
         boundaries: vec![vec![
-            CompressedEdgeIndex {
-                index: 1,
-                orientation: true,
-            },
-            CompressedEdgeIndex {
-                index: 2,
-                orientation: true,
-            },
-            CompressedEdgeIndex {
-                index: 4,
-                orientation: false,
-            },
-            CompressedEdgeIndex {
-                index: 3,
-                orientation: false,
-            },
-            CompressedEdgeIndex {
-                index: 2,
-                orientation: false,
-            },
-            CompressedEdgeIndex {
-                index: 0,
-                orientation: true,
-            },
+            edge_use(1, true),
+            edge_use(2, true),
+            edge_use(4, false),
+            edge_use(3, false),
+            edge_use(2, false),
+            edge_use(0, true),
         ]],
         orientation: true,
     }];
@@ -143,36 +125,19 @@ fn test_split_closed_face_simple_cylinder_case() {
     assert_eq!(faces.len(), 2);
     let i = faces
         .iter_mut()
-        .position(|face| {
-            face.boundaries[0].contains(&CompressedEdgeIndex {
-                index: 2,
-                orientation: true,
-            })
-        })
+        .position(|face| face.boundaries[0].contains(&edge_use(2, true)))
         .unwrap();
     if i == 1 {
         faces.swap(0, 1);
     }
     let i = faces[0].boundaries[0]
         .iter()
-        .position(|edge_index| {
-            *edge_index
-                == CompressedEdgeIndex {
-                    index: 2,
-                    orientation: true,
-                }
-        })
+        .position(|edge_index| *edge_index == edge_use(2, true))
         .unwrap();
     faces[0].boundaries[0].rotate_left(i);
     let i = faces[1].boundaries[0]
         .iter()
-        .position(|edge_index| {
-            *edge_index
-                == CompressedEdgeIndex {
-                    index: 3,
-                    orientation: false,
-                }
-        })
+        .position(|edge_index| *edge_index == edge_use(3, false))
         .unwrap();
     faces[1].boundaries[0].rotate_left(i);
 
@@ -181,44 +146,20 @@ fn test_split_closed_face_simple_cylinder_case() {
         vec![
             Face {
                 boundaries: vec![vec![
-                    CompressedEdgeIndex {
-                        index: 2,
-                        orientation: true,
-                    },
-                    CompressedEdgeIndex {
-                        index: 4,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 5,
-                        orientation: true,
-                    },
-                    CompressedEdgeIndex {
-                        index: 1,
-                        orientation: true,
-                    }
+                    edge_use(2, true),
+                    edge_use(4, false),
+                    edge_use(5, true),
+                    edge_use(1, true)
                 ]],
                 surface,
                 orientation: true,
             },
             Face {
                 boundaries: vec![vec![
-                    CompressedEdgeIndex {
-                        index: 3,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 2,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 0,
-                        orientation: true,
-                    },
-                    CompressedEdgeIndex {
-                        index: 5,
-                        orientation: false,
-                    },
+                    edge_use(3, false),
+                    edge_use(2, false),
+                    edge_use(0, true),
+                    edge_use(5, false),
                 ]],
                 surface,
                 orientation: true,
@@ -282,16 +223,7 @@ fn too_simple_cylinder() {
         Vector3::unit_z(),
     );
     let faces = vec![CompressedFace {
-        boundaries: vec![
-            vec![CompressedEdgeIndex {
-                index: 0,
-                orientation: true,
-            }],
-            vec![CompressedEdgeIndex {
-                index: 1,
-                orientation: false,
-            }],
-        ],
+        boundaries: vec![vec![edge_use(0, true)], vec![edge_use(1, false)]],
         surface,
         orientation: true,
     }];
@@ -332,36 +264,19 @@ fn too_simple_cylinder() {
     assert_eq!(faces.len(), 2);
     let i = faces
         .iter_mut()
-        .position(|face| {
-            face.boundaries[0].contains(&CompressedEdgeIndex {
-                index: 0,
-                orientation: true,
-            })
-        })
+        .position(|face| face.boundaries[0].contains(&edge_use(0, true)))
         .unwrap();
     if i == 1 {
         faces.swap(0, 1);
     }
     let i = faces[0].boundaries[0]
         .iter()
-        .position(|edge_index| {
-            *edge_index
-                == CompressedEdgeIndex {
-                    index: 0,
-                    orientation: true,
-                }
-        })
+        .position(|edge_index| *edge_index == edge_use(0, true))
         .unwrap();
     faces[0].boundaries[0].rotate_left(i);
     let i = faces[1].boundaries[0]
         .iter()
-        .position(|edge_index| {
-            *edge_index
-                == CompressedEdgeIndex {
-                    index: 2,
-                    orientation: true,
-                }
-        })
+        .position(|edge_index| *edge_index == edge_use(2, true))
         .unwrap();
     faces[1].boundaries[0].rotate_left(i);
 
@@ -370,44 +285,20 @@ fn too_simple_cylinder() {
         vec![
             Face {
                 boundaries: vec![vec![
-                    CompressedEdgeIndex {
-                        index: 0,
-                        orientation: true,
-                    },
-                    CompressedEdgeIndex {
-                        index: 5,
-                        orientation: true,
-                    },
-                    CompressedEdgeIndex {
-                        index: 1,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 4,
-                        orientation: false,
-                    },
+                    edge_use(0, true),
+                    edge_use(5, true),
+                    edge_use(1, false),
+                    edge_use(4, false),
                 ]],
                 surface,
                 orientation: true,
             },
             Face {
                 boundaries: vec![vec![
-                    CompressedEdgeIndex {
-                        index: 2,
-                        orientation: true,
-                    },
-                    CompressedEdgeIndex {
-                        index: 4,
-                        orientation: true,
-                    },
-                    CompressedEdgeIndex {
-                        index: 3,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 5,
-                        orientation: false,
-                    },
+                    edge_use(2, true),
+                    edge_use(4, true),
+                    edge_use(3, false),
+                    edge_use(5, false),
                 ]],
                 surface,
                 orientation: true,
@@ -416,50 +307,38 @@ fn too_simple_cylinder() {
     );
 }
 
+#[derive(
+    Clone, Debug, ParametricCurve, BoundedCurve, ParameterDivision1D, Cut, SearchNearestParameterD1,
+)]
+enum ParamCurve2D {
+    Line(Line<Point2>),
+    Arc(TrimmedCurve<Processor<UnitCircle<Point2>, Matrix3>>),
+}
+#[derive(
+    Clone, Debug, ParametricCurve, BoundedCurve, ParameterDivision1D, Cut, SearchNearestParameterD1,
+)]
+enum Curve {
+    Arc(TrimmedCurve<Processor<UnitCircle<Point3>, Matrix4>>),
+    ParameterCurve(ParameterCurve<ParamCurve2D, Surface>),
+}
+impl From<ParameterCurve<Line<Point2>, Surface>> for Curve {
+    fn from(value: ParameterCurve<Line<Point2>, Surface>) -> Self {
+        let (line, surface) = value.decompose();
+        Self::ParameterCurve(ParameterCurve::new(ParamCurve2D::Line(line), surface))
+    }
+}
+type Surface = RevolutionSurface<Line<Point3>>;
+impl ParameterBoundary2D<Surface> for Curve {
+    fn parameter_boundary_2d(&self, surface: &Surface, tolerance: f64) -> Option<Vec<Point2>> {
+        match self {
+            Self::Arc(c) => c.parameter_boundary_2d(surface, tolerance),
+            Self::ParameterCurve(c) => c.parameter_boundary_2d(surface, tolerance),
+        }
+    }
+}
+
 #[test]
 fn double_closed_boundary_cylinder() {
-    #[derive(
-        Clone,
-        Debug,
-        ParametricCurve,
-        BoundedCurve,
-        ParameterDivision1D,
-        Cut,
-        SearchNearestParameterD1,
-    )]
-    enum ParamCurve2D {
-        Line(Line<Point2>),
-        Arc(TrimmedCurve<Processor<UnitCircle<Point2>, Matrix3>>),
-    }
-    #[derive(
-        Clone,
-        Debug,
-        ParametricCurve,
-        BoundedCurve,
-        ParameterDivision1D,
-        Cut,
-        SearchNearestParameterD1,
-    )]
-    enum Curve {
-        Arc(TrimmedCurve<Processor<UnitCircle<Point3>, Matrix4>>),
-        ParameterCurve(ParameterCurve<ParamCurve2D, Surface>),
-    }
-    impl From<ParameterCurve<Line<Point2>, Surface>> for Curve {
-        fn from(value: ParameterCurve<Line<Point2>, Surface>) -> Self {
-            let (line, surface) = value.decompose();
-            Self::ParameterCurve(ParameterCurve::new(ParamCurve2D::Line(line), surface))
-        }
-    }
-    type Surface = RevolutionSurface<Line<Point3>>;
-    impl ParameterBoundary2D<Surface> for Curve {
-        fn parameter_boundary_2d(&self, surface: &Surface, tolerance: f64) -> Option<Vec<Point2>> {
-            match self {
-                Self::Arc(c) => c.parameter_boundary_2d(surface, tolerance),
-                Self::ParameterCurve(c) => c.parameter_boundary_2d(surface, tolerance),
-            }
-        }
-    }
-
     let vertices = vec![
         Point3::new(1.0, 0.0, 0.0),
         Point3::new(1.0, 0.0, 1.0),
@@ -516,22 +395,10 @@ fn double_closed_boundary_cylinder() {
     ];
     let faces = vec![CompressedFace {
         boundaries: vec![
-            vec![CompressedEdgeIndex {
-                index: 0,
-                orientation: true,
-            }],
-            vec![CompressedEdgeIndex {
-                index: 1,
-                orientation: false,
-            }],
-            vec![CompressedEdgeIndex {
-                index: 2,
-                orientation: false,
-            }],
-            vec![CompressedEdgeIndex {
-                index: 3,
-                orientation: false,
-            }],
+            vec![edge_use(0, true)],
+            vec![edge_use(1, false)],
+            vec![edge_use(2, false)],
+            vec![edge_use(3, false)],
         ],
         surface,
         orientation: true,
@@ -583,36 +450,19 @@ fn double_closed_boundary_cylinder() {
 
     let i = faces
         .iter_mut()
-        .position(|face| {
-            face.boundaries[0].contains(&CompressedEdgeIndex {
-                index: 0,
-                orientation: true,
-            })
-        })
+        .position(|face| face.boundaries[0].contains(&edge_use(0, true)))
         .unwrap();
     if i == 1 {
         faces.swap(0, 1);
     }
     let i = faces[0].boundaries[0]
         .iter()
-        .position(|edge_index| {
-            *edge_index
-                == CompressedEdgeIndex {
-                    index: 0,
-                    orientation: true,
-                }
-        })
+        .position(|edge_index| *edge_index == edge_use(0, true))
         .unwrap();
     faces[0].boundaries[0].rotate_left(i);
     let i = faces[1].boundaries[0]
         .iter()
-        .position(|edge_index| {
-            *edge_index
-                == CompressedEdgeIndex {
-                    index: 4,
-                    orientation: true,
-                }
-        })
+        .position(|edge_index| *edge_index == edge_use(4, true))
         .unwrap();
     faces[1].boundaries[0].rotate_left(i);
 
@@ -621,76 +471,28 @@ fn double_closed_boundary_cylinder() {
         vec![
             CompressedFace {
                 boundaries: vec![vec![
-                    CompressedEdgeIndex {
-                        index: 0,
-                        orientation: true,
-                    },
-                    CompressedEdgeIndex {
-                        index: 10,
-                        orientation: true,
-                    },
-                    CompressedEdgeIndex {
-                        index: 7,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 11,
-                        orientation: true,
-                    },
-                    CompressedEdgeIndex {
-                        index: 1,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 9,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 2,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 8,
-                        orientation: false,
-                    },
+                    edge_use(0, true),
+                    edge_use(10, true),
+                    edge_use(7, false),
+                    edge_use(11, true),
+                    edge_use(1, false),
+                    edge_use(9, false),
+                    edge_use(2, false),
+                    edge_use(8, false),
                 ]],
                 surface,
                 orientation: true,
             },
             CompressedFace {
                 boundaries: vec![vec![
-                    CompressedEdgeIndex {
-                        index: 4,
-                        orientation: true,
-                    },
-                    CompressedEdgeIndex {
-                        index: 8,
-                        orientation: true,
-                    },
-                    CompressedEdgeIndex {
-                        index: 6,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 9,
-                        orientation: true,
-                    },
-                    CompressedEdgeIndex {
-                        index: 5,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 11,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 3,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 10,
-                        orientation: false,
-                    },
+                    edge_use(4, true),
+                    edge_use(8, true),
+                    edge_use(6, false),
+                    edge_use(9, true),
+                    edge_use(5, false),
+                    edge_use(11, false),
+                    edge_use(3, false),
+                    edge_use(10, false),
                 ]],
                 surface,
                 orientation: true,
@@ -701,48 +503,6 @@ fn double_closed_boundary_cylinder() {
 
 #[test]
 fn many_closed_boundary_cylinder() {
-    #[derive(
-        Clone,
-        Debug,
-        ParametricCurve,
-        BoundedCurve,
-        ParameterDivision1D,
-        Cut,
-        SearchNearestParameterD1,
-    )]
-    enum ParamCurve2D {
-        Line(Line<Point2>),
-        Arc(TrimmedCurve<Processor<UnitCircle<Point2>, Matrix3>>),
-    }
-    #[derive(
-        Clone,
-        Debug,
-        ParametricCurve,
-        BoundedCurve,
-        ParameterDivision1D,
-        Cut,
-        SearchNearestParameterD1,
-    )]
-    enum Curve {
-        Arc(TrimmedCurve<Processor<UnitCircle<Point3>, Matrix4>>),
-        ParameterCurve(ParameterCurve<ParamCurve2D, Surface>),
-    }
-    impl From<ParameterCurve<Line<Point2>, Surface>> for Curve {
-        fn from(value: ParameterCurve<Line<Point2>, Surface>) -> Self {
-            let (line, surface) = value.decompose();
-            Self::ParameterCurve(ParameterCurve::new(ParamCurve2D::Line(line), surface))
-        }
-    }
-    type Surface = RevolutionSurface<Line<Point3>>;
-    impl ParameterBoundary2D<Surface> for Curve {
-        fn parameter_boundary_2d(&self, surface: &Surface, tolerance: f64) -> Option<Vec<Point2>> {
-            match self {
-                Self::Arc(c) => c.parameter_boundary_2d(surface, tolerance),
-                Self::ParameterCurve(c) => c.parameter_boundary_2d(surface, tolerance),
-            }
-        }
-    }
-
     const NUM_OF_CIRCLES: usize = 10;
 
     let vertices = {
@@ -804,16 +564,8 @@ fn many_closed_boundary_cylinder() {
         }));
         edges
     };
-    let mut boundaries = vec![vec![CompressedEdgeIndex {
-        index: 0,
-        orientation: true,
-    }]];
-    boundaries.extend((0..=NUM_OF_CIRCLES).map(|i| {
-        vec![CompressedEdgeIndex {
-            index: 1 + i,
-            orientation: false,
-        }]
-    }));
+    let mut boundaries = vec![vec![edge_use(0, true)]];
+    boundaries.extend((0..=NUM_OF_CIRCLES).map(|i| vec![edge_use(1 + i, false)]));
     let faces = vec![CompressedFace {
         boundaries,
         surface,
@@ -879,12 +631,7 @@ fn many_closed_boundary_cylinder() {
 
     let i = faces
         .iter_mut()
-        .position(|face| {
-            face.boundaries[0].contains(&CompressedEdgeIndex {
-                index: 0,
-                orientation: true,
-            })
-        })
+        .position(|face| face.boundaries[0].contains(&edge_use(0, true)))
         .unwrap();
     if i == 1 {
         faces.swap(0, 1);
@@ -897,13 +644,8 @@ fn many_closed_boundary_cylinder() {
         (0..=1).for_each(|fid| {
             let eid = faces[fid].boundaries[i][0].index;
             let p = vertices[edges[eid].vertices.0];
-            assert!(
-                f64::signum(p.y)
-                    == f64::signum(f64::powi(
-                        -1.0,
-                        i32::try_from(fid).expect("fixture index fits i32")
-                    ))
-            );
+            assert!(!p.y.is_nan());
+            assert_eq!(p.y.is_sign_positive(), fid.is_multiple_of(2));
         });
     });
 }

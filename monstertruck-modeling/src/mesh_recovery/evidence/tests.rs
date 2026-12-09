@@ -301,14 +301,16 @@ fn assert_chain_cover_is_exact(evidence: &MeshEvidence) {
 
 #[test]
 fn dense_planar_grid_preserves_linear_boundary_evidence_without_diagonals() {
-    let n = 64;
-    let stride = n + 1;
-    let positions = (0..=n)
-        .flat_map(|y| (0..=n).map(move |x| [crate::usize_to_f64(x), crate::usize_to_f64(y), 0.0]))
+    let grid_size = 64;
+    let stride = grid_size + 1;
+    let positions = (0..=grid_size)
+        .flat_map(|y| {
+            (0..=grid_size).map(move |x| [crate::usize_to_f64(x), crate::usize_to_f64(y), 0.0])
+        })
         .collect::<Vec<_>>();
-    let mut triangles = Vec::with_capacity(2 * n * n);
-    for y in 0..n {
-        for x in 0..n {
+    let mut triangles = Vec::with_capacity(2 * grid_size * grid_size);
+    for y in 0..grid_size {
+        for x in 0..grid_size {
             let a = y * stride + x;
             let b = a + 1;
             let c = a + stride;
@@ -318,8 +320,11 @@ fn dense_planar_grid_preserves_linear_boundary_evidence_without_diagonals() {
     }
     let source = make_mesh(&positions, &triangles);
     let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default()).unwrap();
-    assert_eq!(evidence.suppressed_interior_edge_count, 3 * n * n - 2 * n);
-    assert_eq!(evidence.edges.len(), 4 * n);
+    assert_eq!(
+        evidence.suppressed_interior_edge_count,
+        3 * grid_size * grid_size - 2 * grid_size
+    );
+    assert_eq!(evidence.edges.len(), 4 * grid_size);
     assert_eq!(evidence.chains.len(), 4);
     assert_eq!(evidence.parallel_bundles.len(), 2);
     assert_eq!(evidence.planar_supports.len(), 1);
@@ -336,7 +341,7 @@ fn dense_planar_grid_preserves_linear_boundary_evidence_without_diagonals() {
         evidence
             .chains
             .iter()
-            .all(|chain| chain.edge_indices.len() == n)
+            .all(|chain| chain.edge_indices.len() == grid_size)
     );
     assert_chain_cover_is_exact(&evidence);
 }

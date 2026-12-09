@@ -316,9 +316,8 @@ fn exec_polyline(length: usize, coords: Vec<[f64; 3]>) -> TestCaseResult {
         .concat();
     let index_slice = (0..length).map(|idx| 2 + idx);
     let step_str = format!(
-        "DATA;#1 = POLYLINE('', {});{}ENDSEC;",
-        IndexSliceDisplay(index_slice),
-        point_displays
+        "DATA;#1 = POLYLINE('', {});{point_displays}ENDSEC;",
+        IndexSliceDisplay(index_slice)
     );
     let polyline = step_to_entity::<PolylineHolder>(&step_str)?;
     let tpoly: PolylineCurve<Point3> = (&polyline).into();

@@ -2067,17 +2067,17 @@ mod tests {
 
     #[test]
     fn constructive_sequence_preserves_order_and_feature_provenance() -> Result<()> {
-        let fragments = (0..6)
+        let fragments = (0_u32..6)
             .map(|index| -> Result<CadModel> {
                 let mut model = CadModel::new();
                 let body = model.add_node(CadNode::Primitive(crate::cad_ir::Primitive::Box {
-                    size_mm: [index as f64 + 1.0, 1.0, 1.0],
+                    size_mm: [f64::from(index) + 1.0, 1.0, 1.0],
                 }));
                 model.add_root(body)?;
                 model.set_provenance(
                     body,
                     crate::cad_ir::Provenance {
-                        source_entity_ids: vec![index + 1],
+                        source_entity_ids: vec![u64::from(index) + 1],
                         proof: crate::cad_ir::ProofStatus::WithinTolerance,
                         max_residual_mm: Some(0.00014),
                     },

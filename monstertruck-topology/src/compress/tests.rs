@@ -61,8 +61,7 @@ fn face_mutations_keep_stable_id_sidecars_aligned() {
     assert_eq!(trimmed.face_stable_ids, Some(vec![StableId::new(21)]));
 }
 
-#[test]
-fn stable_id_lookup_requires_one_assigned_occurrence() {
+fn stable_id_lookup_fixture() -> CompressedTrimmedSolid<(), (), (), ()> {
     let shell = |vertex_ids: Vec<StableId>, edge_ids: Vec<StableId>, face_ids: Vec<StableId>| {
         CompressedTrimmedShell::<(), (), (), ()> {
             vertices: vec![(); vertex_ids.len()],
@@ -86,7 +85,7 @@ fn stable_id_lookup_requires_one_assigned_occurrence() {
             face_stable_ids: Some(face_ids),
         }
     };
-    let solid = CompressedTrimmedSolid {
+    CompressedTrimmedSolid {
         boundaries: vec![
             shell(
                 vec![StableId::new(11), StableId::new(12)],
@@ -101,7 +100,12 @@ fn stable_id_lookup_requires_one_assigned_occurrence() {
         ],
         id_allocator: None,
         attributes: None,
-    };
+    }
+}
+
+#[test]
+fn stable_id_lookup_requires_one_assigned_occurrence() {
+    let solid = stable_id_lookup_fixture();
 
     assert_eq!(
         solid.location_by_stable_id(StableId::new(13)),

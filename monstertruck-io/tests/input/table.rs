@@ -6,10 +6,7 @@ use step_p21::{
     tables::PlaceHolder,
 };
 
-#[test]
-fn read() {
-    let data_section = DataSection::from_str(
-        "DATA;
+const STEP_ENTITY_FIXTURE: &str = "DATA;
 #1 = CARTESIAN_POINT('Point', (0.1, 0.2, 0.3));
 #2 = DIRECTION('Dir', (1.0, 2.0, 3.0));
 #3 = VECTOR('Vector', #2, 2.0);
@@ -87,616 +84,642 @@ fn read() {
 
 #999 = HOGE('Dummy', #110, 3);
 ENDSEC;
-",
-    )
-    .unwrap();
-    let table = Table::from_data_section(&data_section);
-    let ans_table = Table {
-        cartesian_point: HashMap::from_iter(vec![(
-            1,
-            CartesianPointHolder {
-                label: "Point".to_string(),
-                coordinates: vec![0.1, 0.2, 0.3],
-            },
-        )]),
-        direction: HashMap::from_iter(vec![(
-            2,
-            DirectionHolder {
-                label: "Dir".to_string(),
-                direction_ratios: vec![1.0, 2.0, 3.0],
-            },
-        )]),
-        vector: HashMap::from_iter(vec![(
-            3,
-            VectorHolder {
-                label: "Vector".to_string(),
-                orientation: PlaceHolder::Ref(Name::Entity(2)),
-                magnitude: 2.0,
-            },
-        )]),
-        placement: HashMap::from_iter(vec![(
-            4,
-            PlacementHolder {
-                label: "Placement".to_string(),
+";
+
+fn placement_entities(table: &mut Table) {
+    table.cartesian_point = HashMap::from_iter(vec![(
+        1,
+        CartesianPointHolder {
+            label: "Point".to_string(),
+            coordinates: vec![0.1, 0.2, 0.3],
+        },
+    )]);
+    table.direction = HashMap::from_iter(vec![(
+        2,
+        DirectionHolder {
+            label: "Dir".to_string(),
+            direction_ratios: vec![1.0, 2.0, 3.0],
+        },
+    )]);
+    table.vector = HashMap::from_iter(vec![(
+        3,
+        VectorHolder {
+            label: "Vector".to_string(),
+            orientation: PlaceHolder::Ref(Name::Entity(2)),
+            magnitude: 2.0,
+        },
+    )]);
+    table.placement = HashMap::from_iter(vec![(
+        4,
+        PlacementHolder {
+            label: "Placement".to_string(),
+            location: PlaceHolder::Ref(Name::Entity(1)),
+        },
+    )]);
+    table.axis1_placement = HashMap::from_iter(vec![
+        (
+            5,
+            Axis1PlacementHolder {
+                label: "Axis1Placement_0".to_string(),
                 location: PlaceHolder::Ref(Name::Entity(1)),
+                direction: None,
             },
-        )]),
-        axis1_placement: HashMap::from_iter(vec![
-            (
-                5,
-                Axis1PlacementHolder {
-                    label: "Axis1Placement_0".to_string(),
-                    location: PlaceHolder::Ref(Name::Entity(1)),
-                    direction: None,
-                },
-            ),
-            (
-                6,
-                Axis1PlacementHolder {
-                    label: "Axis1Placement_1".to_string(),
-                    location: PlaceHolder::Ref(Name::Entity(1)),
-                    direction: Some(PlaceHolder::Ref(Name::Entity(2))),
-                },
-            ),
-        ]),
-        axis2_placement_2d: HashMap::from_iter(vec![
-            (
-                7,
-                Axis2Placement2dHolder {
-                    label: "Axis2Placement2d_0".to_string(),
-                    location: PlaceHolder::Ref(Name::Entity(1)),
-                    ref_direction: None,
-                },
-            ),
-            (
-                8,
-                Axis2Placement2dHolder {
-                    label: "Axis2Placement2d_1".to_string(),
-                    location: PlaceHolder::Ref(Name::Entity(1)),
-                    ref_direction: Some(PlaceHolder::Ref(Name::Entity(2))),
-                },
-            ),
-        ]),
-        axis2_placement_3d: HashMap::from_iter(vec![
-            (
-                9,
-                Axis2Placement3dHolder {
-                    label: "Axis2Placement3d_0".to_string(),
-                    location: PlaceHolder::Ref(Name::Entity(1)),
-                    axis: None,
-                    ref_direction: None,
-                },
-            ),
-            (
-                10,
-                Axis2Placement3dHolder {
-                    label: "Axis2Placement3d_1".to_string(),
-                    location: PlaceHolder::Ref(Name::Entity(1)),
-                    axis: Some(PlaceHolder::Ref(Name::Entity(2))),
-                    ref_direction: None,
-                },
-            ),
-            (
-                11,
-                Axis2Placement3dHolder {
-                    label: "Axis2Placement3d_2".to_string(),
-                    location: PlaceHolder::Ref(Name::Entity(1)),
-                    axis: None,
-                    ref_direction: Some(PlaceHolder::Ref(Name::Entity(2))),
-                },
-            ),
-            (
-                12,
-                Axis2Placement3dHolder {
-                    label: "Axis2Placement3d_3".to_string(),
-                    location: PlaceHolder::Ref(Name::Entity(1)),
-                    axis: Some(PlaceHolder::Ref(Name::Entity(2))),
-                    ref_direction: Some(PlaceHolder::Ref(Name::Entity(2))),
-                },
-            ),
-        ]),
-        line: HashMap::from_iter(vec![(
-            13,
-            LineHolder {
-                label: "Line".to_string(),
-                pnt: PlaceHolder::Ref(Name::Entity(1)),
-                dir: PlaceHolder::Ref(Name::Entity(3)),
+        ),
+        (
+            6,
+            Axis1PlacementHolder {
+                label: "Axis1Placement_1".to_string(),
+                location: PlaceHolder::Ref(Name::Entity(1)),
+                direction: Some(PlaceHolder::Ref(Name::Entity(2))),
             },
-        )]),
-        polyline: HashMap::from_iter(vec![(
-            14,
-            PolylineHolder {
-                label: "Polyline".to_string(),
-                points: vec![
-                    PlaceHolder::Ref(Name::Entity(1)),
-                    PlaceHolder::Ref(Name::Entity(1)),
-                    PlaceHolder::Ref(Name::Entity(1)),
+        ),
+    ]);
+    table.axis2_placement_2d = HashMap::from_iter(vec![
+        (
+            7,
+            Axis2Placement2dHolder {
+                label: "Axis2Placement2d_0".to_string(),
+                location: PlaceHolder::Ref(Name::Entity(1)),
+                ref_direction: None,
+            },
+        ),
+        (
+            8,
+            Axis2Placement2dHolder {
+                label: "Axis2Placement2d_1".to_string(),
+                location: PlaceHolder::Ref(Name::Entity(1)),
+                ref_direction: Some(PlaceHolder::Ref(Name::Entity(2))),
+            },
+        ),
+    ]);
+    table.axis2_placement_3d = HashMap::from_iter(vec![
+        (
+            9,
+            Axis2Placement3dHolder {
+                label: "Axis2Placement3d_0".to_string(),
+                location: PlaceHolder::Ref(Name::Entity(1)),
+                axis: None,
+                ref_direction: None,
+            },
+        ),
+        (
+            10,
+            Axis2Placement3dHolder {
+                label: "Axis2Placement3d_1".to_string(),
+                location: PlaceHolder::Ref(Name::Entity(1)),
+                axis: Some(PlaceHolder::Ref(Name::Entity(2))),
+                ref_direction: None,
+            },
+        ),
+        (
+            11,
+            Axis2Placement3dHolder {
+                label: "Axis2Placement3d_2".to_string(),
+                location: PlaceHolder::Ref(Name::Entity(1)),
+                axis: None,
+                ref_direction: Some(PlaceHolder::Ref(Name::Entity(2))),
+            },
+        ),
+        (
+            12,
+            Axis2Placement3dHolder {
+                label: "Axis2Placement3d_3".to_string(),
+                location: PlaceHolder::Ref(Name::Entity(1)),
+                axis: Some(PlaceHolder::Ref(Name::Entity(2))),
+                ref_direction: Some(PlaceHolder::Ref(Name::Entity(2))),
+            },
+        ),
+    ]);
+}
+
+fn spline_curve_entities(table: &mut Table) {
+    table.line = HashMap::from_iter(vec![(
+        13,
+        LineHolder {
+            label: "Line".to_string(),
+            pnt: PlaceHolder::Ref(Name::Entity(1)),
+            dir: PlaceHolder::Ref(Name::Entity(3)),
+        },
+    )]);
+    table.polyline = HashMap::from_iter(vec![(
+        14,
+        PolylineHolder {
+            label: "Polyline".to_string(),
+            points: vec![
+                PlaceHolder::Ref(Name::Entity(1)),
+                PlaceHolder::Ref(Name::Entity(1)),
+                PlaceHolder::Ref(Name::Entity(1)),
+                PlaceHolder::Ref(Name::Entity(1)),
+                PlaceHolder::Ref(Name::Entity(1)),
+                PlaceHolder::Ref(Name::Entity(1)),
+            ],
+        },
+    )]);
+    table.b_spline_curve_with_knots = HashMap::from_iter(vec![(
+        15,
+        BsplineCurveWithKnotsHolder {
+            label: "BsplineCurveWithKnots".to_string(),
+            degree: 2,
+            control_points_list: vec![
+                PlaceHolder::Ref(Name::Entity(1)),
+                PlaceHolder::Ref(Name::Entity(1)),
+                PlaceHolder::Ref(Name::Entity(1)),
+                PlaceHolder::Ref(Name::Entity(1)),
+                PlaceHolder::Ref(Name::Entity(1)),
+            ],
+            curve_form: BsplineCurveForm::Unspecified,
+            closed_curve: Logical::Unknown,
+            self_intersect: Logical::Unknown,
+            knot_multiplicities: vec![3, 1, 3],
+            knots: vec![0.0, 0.5, 1.0],
+            knot_spec: KnotType::Unspecified,
+        },
+    )]);
+    table.bezier_curve = HashMap::from_iter(vec![(
+        16,
+        BezierCurveHolder {
+            label: "BezierCurve".to_string(),
+            degree: 2,
+            control_points_list: vec![
+                PlaceHolder::Ref(Name::Entity(1)),
+                PlaceHolder::Ref(Name::Entity(1)),
+                PlaceHolder::Ref(Name::Entity(1)),
+                PlaceHolder::Ref(Name::Entity(1)),
+                PlaceHolder::Ref(Name::Entity(1)),
+            ],
+            curve_form: BsplineCurveForm::Unspecified,
+            closed_curve: Logical::Unknown,
+            self_intersect: Logical::Unknown,
+        },
+    )]);
+    table.quasi_uniform_curve = HashMap::from_iter(vec![(
+        17,
+        QuasiUniformCurveHolder {
+            label: "QuasiUniformCurve".to_string(),
+            degree: 2,
+            control_points_list: vec![
+                PlaceHolder::Ref(Name::Entity(1)),
+                PlaceHolder::Ref(Name::Entity(1)),
+                PlaceHolder::Ref(Name::Entity(1)),
+                PlaceHolder::Ref(Name::Entity(1)),
+                PlaceHolder::Ref(Name::Entity(1)),
+            ],
+            curve_form: BsplineCurveForm::Unspecified,
+            closed_curve: Logical::Unknown,
+            self_intersect: Logical::Unknown,
+        },
+    )]);
+    table.uniform_curve = HashMap::from_iter(vec![(
+        18,
+        UniformCurveHolder {
+            label: "UniformCurve".to_string(),
+            degree: 2,
+            control_points_list: vec![
+                PlaceHolder::Ref(Name::Entity(1)),
+                PlaceHolder::Ref(Name::Entity(1)),
+                PlaceHolder::Ref(Name::Entity(1)),
+                PlaceHolder::Ref(Name::Entity(1)),
+                PlaceHolder::Ref(Name::Entity(1)),
+            ],
+            curve_form: BsplineCurveForm::Unspecified,
+            closed_curve: Logical::Unknown,
+            self_intersect: Logical::Unknown,
+        },
+    )]);
+}
+
+fn rational_and_pcurve_entities(table: &mut Table) {
+    table.rational_b_spline_curve = HashMap::from_iter(vec![(
+        19,
+        RationalBsplineCurveHolder {
+            non_rational_b_spline_curve: PlaceHolder::Owned(
+                NonRationalBsplineCurveHolder::BsplineCurveWithKnots(BsplineCurveWithKnotsHolder {
+                    label: "RationalBsplineCurve".to_string(),
+                    degree: 2,
+                    control_points_list: vec![
+                        PlaceHolder::Ref(Name::Entity(1)),
+                        PlaceHolder::Ref(Name::Entity(1)),
+                        PlaceHolder::Ref(Name::Entity(1)),
+                        PlaceHolder::Ref(Name::Entity(1)),
+                        PlaceHolder::Ref(Name::Entity(1)),
+                    ],
+                    curve_form: BsplineCurveForm::Unspecified,
+                    closed_curve: Logical::Unknown,
+                    self_intersect: Logical::Unknown,
+                    knot_multiplicities: vec![3, 1, 3],
+                    knots: vec![0.0, 0.5, 1.0],
+                    knot_spec: KnotType::Unspecified,
+                }),
+            ),
+            weights_data: vec![1.0, 2.0, 3.0, 4.0, 5.0],
+        },
+    )]);
+    table.circle = HashMap::from_iter(vec![(
+        20,
+        CircleHolder {
+            label: "Circle".to_string(),
+            position: PlaceHolder::Ref(Name::Entity(7)),
+            radius: 10.0,
+        },
+    )]);
+    table.definitional_representation = HashMap::from_iter(vec![(
+        34,
+        DefinitionalRepresentationHolder {
+            label: "DefinitionalRepresentation".to_string(),
+            representation_item: vec![PlaceHolder::Ref(Name::Entity(13))],
+            context_of_items: PlaceHolder::Ref(Name::Entity(32)),
+        },
+    )]);
+    table.pcurve = HashMap::from_iter(vec![(
+        35,
+        PcurveHolder {
+            label: "Pcurve".to_string(),
+            basis_surface: PlaceHolder::Ref(Name::Entity(24)),
+            reference_to_curve: PlaceHolder::Ref(Name::Entity(33)),
+        },
+    )]);
+    table.surface_curve = HashMap::from_iter(vec![(
+        36,
+        SurfaceCurveHolder {
+            label: "SurfaceCurve".to_string(),
+            curve_3d: PlaceHolder::Ref(Name::Entity(20)),
+            associated_geometry: vec![
+                PlaceHolder::Ref(Name::Entity(21)),
+                PlaceHolder::Ref(Name::Entity(29)),
+            ],
+            master_representation: PreferredSurfaceCurveRepresentation::Curve3D,
+            kind: SurfaceCurveEntityKind::Surface,
+        },
+    )]);
+}
+
+fn surface_entities(table: &mut Table) {
+    table.plane = HashMap::from_iter(vec![(
+        21,
+        PlaneHolder {
+            label: "Plane".to_string(),
+            position: PlaceHolder::Ref(Name::Entity(9)),
+        },
+    )]);
+    table.b_spline_surface_with_knots = HashMap::from_iter(vec![(
+        22,
+        BsplineSurfaceWithKnotsHolder {
+            label: "BsplineSurfaceWithKnots".to_string(),
+            u_degree: 2,
+            v_degree: 2,
+            control_points_list: vec![
+                vec![
                     PlaceHolder::Ref(Name::Entity(1)),
                     PlaceHolder::Ref(Name::Entity(1)),
                     PlaceHolder::Ref(Name::Entity(1)),
                 ],
-            },
-        )]),
-        b_spline_curve_with_knots: HashMap::from_iter(vec![(
-            15,
-            BsplineCurveWithKnotsHolder {
-                label: "BsplineCurveWithKnots".to_string(),
-                degree: 2,
-                control_points_list: vec![
-                    PlaceHolder::Ref(Name::Entity(1)),
-                    PlaceHolder::Ref(Name::Entity(1)),
+                vec![
                     PlaceHolder::Ref(Name::Entity(1)),
                     PlaceHolder::Ref(Name::Entity(1)),
                     PlaceHolder::Ref(Name::Entity(1)),
                 ],
-                curve_form: BsplineCurveForm::Unspecified,
-                closed_curve: Logical::Unknown,
-                self_intersect: Logical::Unknown,
-                knot_multiplicities: vec![3, 1, 3],
-                knots: vec![0.0, 0.5, 1.0],
-                knot_spec: KnotType::Unspecified,
-            },
-        )]),
-        bezier_curve: HashMap::from_iter(vec![(
-            16,
-            BezierCurveHolder {
-                label: "BezierCurve".to_string(),
-                degree: 2,
-                control_points_list: vec![
-                    PlaceHolder::Ref(Name::Entity(1)),
-                    PlaceHolder::Ref(Name::Entity(1)),
+                vec![
                     PlaceHolder::Ref(Name::Entity(1)),
                     PlaceHolder::Ref(Name::Entity(1)),
                     PlaceHolder::Ref(Name::Entity(1)),
                 ],
-                curve_form: BsplineCurveForm::Unspecified,
-                closed_curve: Logical::Unknown,
-                self_intersect: Logical::Unknown,
-            },
-        )]),
-        quasi_uniform_curve: HashMap::from_iter(vec![(
-            17,
-            QuasiUniformCurveHolder {
-                label: "QuasiUniformCurve".to_string(),
-                degree: 2,
-                control_points_list: vec![
-                    PlaceHolder::Ref(Name::Entity(1)),
-                    PlaceHolder::Ref(Name::Entity(1)),
+            ],
+            surface_form: BsplineSurfaceForm::Unspecified,
+            u_closed: Logical::Unknown,
+            v_closed: Logical::Unknown,
+            self_intersect: Logical::Unknown,
+            u_multiplicities: vec![3, 3],
+            v_multiplicities: vec![3, 3],
+            u_knots: vec![0.0, 1.0],
+            v_knots: vec![0.0, 1.0],
+            knot_spec: KnotType::Unspecified,
+        },
+    )]);
+    table.surface_of_revolution = HashMap::from_iter(vec![(
+        23,
+        SurfaceOfRevolutionHolder {
+            label: "SurfaceOfRevolution".to_string(),
+            swept_curve: PlaceHolder::Ref(Name::Entity(20)),
+            axis_position: PlaceHolder::Ref(Name::Entity(5)),
+        },
+    )]);
+    table.spherical_surface = HashMap::from_iter(vec![(
+        24,
+        SphericalSurfaceHolder {
+            label: "SphericalSurface".to_string(),
+            position: PlaceHolder::Ref(Name::Entity(9)),
+            radius: 5.0,
+        },
+    )]);
+    table.cylindrical_surface = HashMap::from_iter(vec![(
+        25,
+        CylindricalSurfaceHolder {
+            label: "CylindricalSurface".to_string(),
+            position: PlaceHolder::Ref(Name::Entity(9)),
+            radius: 5.0,
+        },
+    )]);
+}
+
+fn polynomial_surface_entities(table: &mut Table) {
+    table.uniform_surface = HashMap::from_iter(vec![(
+        26,
+        UniformSurfaceHolder {
+            label: "UniformSurface".to_string(),
+            u_degree: 2,
+            v_degree: 2,
+            control_points_list: vec![
+                vec![
                     PlaceHolder::Ref(Name::Entity(1)),
                     PlaceHolder::Ref(Name::Entity(1)),
                     PlaceHolder::Ref(Name::Entity(1)),
                 ],
-                curve_form: BsplineCurveForm::Unspecified,
-                closed_curve: Logical::Unknown,
-                self_intersect: Logical::Unknown,
-            },
-        )]),
-        uniform_curve: HashMap::from_iter(vec![(
-            18,
-            UniformCurveHolder {
-                label: "UniformCurve".to_string(),
-                degree: 2,
-                control_points_list: vec![
-                    PlaceHolder::Ref(Name::Entity(1)),
-                    PlaceHolder::Ref(Name::Entity(1)),
+                vec![
                     PlaceHolder::Ref(Name::Entity(1)),
                     PlaceHolder::Ref(Name::Entity(1)),
                     PlaceHolder::Ref(Name::Entity(1)),
                 ],
-                curve_form: BsplineCurveForm::Unspecified,
-                closed_curve: Logical::Unknown,
-                self_intersect: Logical::Unknown,
-            },
-        )]),
-        rational_b_spline_curve: HashMap::from_iter(vec![(
-            19,
-            RationalBsplineCurveHolder {
-                non_rational_b_spline_curve: PlaceHolder::Owned(
-                    NonRationalBsplineCurveHolder::BsplineCurveWithKnots(
-                        BsplineCurveWithKnotsHolder {
-                            label: "RationalBsplineCurve".to_string(),
-                            degree: 2,
-                            control_points_list: vec![
-                                PlaceHolder::Ref(Name::Entity(1)),
-                                PlaceHolder::Ref(Name::Entity(1)),
+                vec![
+                    PlaceHolder::Ref(Name::Entity(1)),
+                    PlaceHolder::Ref(Name::Entity(1)),
+                    PlaceHolder::Ref(Name::Entity(1)),
+                ],
+            ],
+            surface_form: BsplineSurfaceForm::Unspecified,
+            u_closed: Logical::Unknown,
+            v_closed: Logical::Unknown,
+            self_intersect: Logical::Unknown,
+        },
+    )]);
+    table.quasi_uniform_surface = HashMap::from_iter(vec![(
+        27,
+        QuasiUniformSurfaceHolder {
+            label: "QuasiUniformSurface".to_string(),
+            u_degree: 2,
+            v_degree: 2,
+            control_points_list: vec![
+                vec![
+                    PlaceHolder::Ref(Name::Entity(1)),
+                    PlaceHolder::Ref(Name::Entity(1)),
+                    PlaceHolder::Ref(Name::Entity(1)),
+                ],
+                vec![
+                    PlaceHolder::Ref(Name::Entity(1)),
+                    PlaceHolder::Ref(Name::Entity(1)),
+                    PlaceHolder::Ref(Name::Entity(1)),
+                ],
+                vec![
+                    PlaceHolder::Ref(Name::Entity(1)),
+                    PlaceHolder::Ref(Name::Entity(1)),
+                    PlaceHolder::Ref(Name::Entity(1)),
+                ],
+            ],
+            surface_form: BsplineSurfaceForm::Unspecified,
+            u_closed: Logical::Unknown,
+            v_closed: Logical::Unknown,
+            self_intersect: Logical::Unknown,
+        },
+    )]);
+    table.bezier_surface = HashMap::from_iter(vec![(
+        28,
+        BezierSurfaceHolder {
+            label: "BezierSurface".to_string(),
+            u_degree: 2,
+            v_degree: 2,
+            control_points_list: vec![
+                vec![
+                    PlaceHolder::Ref(Name::Entity(1)),
+                    PlaceHolder::Ref(Name::Entity(1)),
+                    PlaceHolder::Ref(Name::Entity(1)),
+                ],
+                vec![
+                    PlaceHolder::Ref(Name::Entity(1)),
+                    PlaceHolder::Ref(Name::Entity(1)),
+                    PlaceHolder::Ref(Name::Entity(1)),
+                ],
+                vec![
+                    PlaceHolder::Ref(Name::Entity(1)),
+                    PlaceHolder::Ref(Name::Entity(1)),
+                    PlaceHolder::Ref(Name::Entity(1)),
+                ],
+            ],
+            surface_form: BsplineSurfaceForm::Unspecified,
+            u_closed: Logical::Unknown,
+            v_closed: Logical::Unknown,
+            self_intersect: Logical::Unknown,
+        },
+    )]);
+}
+
+fn rational_and_analytic_surfaces(table: &mut Table) {
+    table.rational_b_spline_surface = HashMap::from_iter(vec![(
+        37,
+        RationalBsplineSurfaceHolder {
+            non_rational_b_spline_surface: PlaceHolder::Owned(
+                NonRationalBsplineSurfaceHolder::BsplineSurfaceWithKnots(Box::new(
+                    BsplineSurfaceWithKnotsHolder {
+                        label: "RationalBsplineSurface".to_string(),
+                        u_degree: 2,
+                        v_degree: 2,
+                        control_points_list: vec![
+                            vec![
                                 PlaceHolder::Ref(Name::Entity(1)),
                                 PlaceHolder::Ref(Name::Entity(1)),
                                 PlaceHolder::Ref(Name::Entity(1)),
                             ],
-                            curve_form: BsplineCurveForm::Unspecified,
-                            closed_curve: Logical::Unknown,
-                            self_intersect: Logical::Unknown,
-                            knot_multiplicities: vec![3, 1, 3],
-                            knots: vec![0.0, 0.5, 1.0],
-                            knot_spec: KnotType::Unspecified,
-                        },
-                    ),
-                ),
-                weights_data: vec![1.0, 2.0, 3.0, 4.0, 5.0],
-            },
-        )]),
-        circle: HashMap::from_iter(vec![(
-            20,
-            CircleHolder {
-                label: "Circle".to_string(),
-                position: PlaceHolder::Ref(Name::Entity(7)),
-                radius: 10.0,
-            },
-        )]),
-        definitional_representation: HashMap::from_iter(vec![(
-            34,
-            DefinitionalRepresentationHolder {
-                label: "DefinitionalRepresentation".to_string(),
-                representation_item: vec![PlaceHolder::Ref(Name::Entity(13))],
-                context_of_items: PlaceHolder::Ref(Name::Entity(32)),
-            }
-        )]),
-        pcurve: HashMap::from_iter(vec![(
-            35,
-            PcurveHolder {
-                label: "Pcurve".to_string(),
-                basis_surface: PlaceHolder::Ref(Name::Entity(24)),
-                reference_to_curve: PlaceHolder::Ref(Name::Entity(33)),
-            }
-        )]),
-        surface_curve: HashMap::from_iter(vec![(
-            36,
-            SurfaceCurveHolder {
-                label: "SurfaceCurve".to_string(),
-                curve_3d: PlaceHolder::Ref(Name::Entity(20)),
-                associated_geometry: vec![
-                    PlaceHolder::Ref(Name::Entity(21)),
-                    PlaceHolder::Ref(Name::Entity(29)),
-                ],
-                master_representation: PreferredSurfaceCurveRepresentation::Curve3D,
-                kind: SurfaceCurveEntityKind::Surface,
-            }
-        )]),
-        plane: HashMap::from_iter(vec![(
-            21,
-            PlaneHolder {
-                label: "Plane".to_string(),
-                position: PlaceHolder::Ref(Name::Entity(9)),
-            },
-        )]),
-        b_spline_surface_with_knots: HashMap::from_iter(vec![(
-            22,
-            BsplineSurfaceWithKnotsHolder {
-                label: "BsplineSurfaceWithKnots".to_string(),
-                u_degree: 2,
-                v_degree: 2,
-                control_points_list: vec![
-                    vec![
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                    ],
-                    vec![
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                    ],
-                    vec![
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                    ],
-                ],
-                surface_form: BsplineSurfaceForm::Unspecified,
-                u_closed: Logical::Unknown,
-                v_closed: Logical::Unknown,
-                self_intersect: Logical::Unknown,
-                u_multiplicities: vec![3, 3],
-                v_multiplicities: vec![3, 3],
-                u_knots: vec![0.0, 1.0],
-                v_knots: vec![0.0, 1.0],
-                knot_spec: KnotType::Unspecified,
-            },
-        )]),
-        surface_of_revolution: HashMap::from_iter(vec![(
-            23,
-            SurfaceOfRevolutionHolder {
-                label: "SurfaceOfRevolution".to_string(),
-                swept_curve: PlaceHolder::Ref(Name::Entity(20)),
-                axis_position: PlaceHolder::Ref(Name::Entity(5)),
-            },
-        )]),
-        spherical_surface: HashMap::from_iter(vec![(
-            24,
-            SphericalSurfaceHolder {
-                label: "SphericalSurface".to_string(),
-                position: PlaceHolder::Ref(Name::Entity(9)),
-                radius: 5.0,
-            },
-        )]),
-        cylindrical_surface: HashMap::from_iter(vec![(
-            25,
-            CylindricalSurfaceHolder {
-                label: "CylindricalSurface".to_string(),
-                position: PlaceHolder::Ref(Name::Entity(9)),
-                radius: 5.0,
-            },
-        )]),
-        uniform_surface: HashMap::from_iter(vec![(
-            26,
-            UniformSurfaceHolder {
-                label: "UniformSurface".to_string(),
-                u_degree: 2,
-                v_degree: 2,
-                control_points_list: vec![
-                    vec![
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                    ],
-                    vec![
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                    ],
-                    vec![
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                    ],
-                ],
-                surface_form: BsplineSurfaceForm::Unspecified,
-                u_closed: Logical::Unknown,
-                v_closed: Logical::Unknown,
-                self_intersect: Logical::Unknown,
-            },
-        )]),
-        quasi_uniform_surface: HashMap::from_iter(vec![(
-            27,
-            QuasiUniformSurfaceHolder {
-                label: "QuasiUniformSurface".to_string(),
-                u_degree: 2,
-                v_degree: 2,
-                control_points_list: vec![
-                    vec![
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                    ],
-                    vec![
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                    ],
-                    vec![
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                    ],
-                ],
-                surface_form: BsplineSurfaceForm::Unspecified,
-                u_closed: Logical::Unknown,
-                v_closed: Logical::Unknown,
-                self_intersect: Logical::Unknown,
-            },
-        )]),
-        bezier_surface: HashMap::from_iter(vec![(
-            28,
-            BezierSurfaceHolder {
-                label: "BezierSurface".to_string(),
-                u_degree: 2,
-                v_degree: 2,
-                control_points_list: vec![
-                    vec![
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                    ],
-                    vec![
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                    ],
-                    vec![
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                    ],
-                ],
-                surface_form: BsplineSurfaceForm::Unspecified,
-                u_closed: Logical::Unknown,
-                v_closed: Logical::Unknown,
-                self_intersect: Logical::Unknown,
-            },
-        )]),
-        rational_b_spline_surface: HashMap::from_iter(vec![(
-            37,
-            RationalBsplineSurfaceHolder {
-                non_rational_b_spline_surface: PlaceHolder::Owned(NonRationalBsplineSurfaceHolder::BsplineSurfaceWithKnots(
-                    Box::new(BsplineSurfaceWithKnotsHolder {
-                label: "RationalBsplineSurface".to_string(),
-                u_degree: 2,
-                v_degree: 2,
-                control_points_list: vec![
-                    vec![
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                    ],
-                    vec![
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                    ],
-                    vec![
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                        PlaceHolder::Ref(Name::Entity(1)),
-                    ],
-                ],
-                surface_form: BsplineSurfaceForm::Unspecified,
-                u_closed: Logical::Unknown,
-                v_closed: Logical::Unknown,
-                self_intersect: Logical::Unknown,
-                u_multiplicities: vec![3, 3],
-                v_multiplicities: vec![3, 3],
-                u_knots: vec![0.0, 1.0],
-                v_knots: vec![0.0, 1.0],
-                knot_spec: KnotType::Unspecified,
-                }))),
-                weights_data: vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0], vec![7.0, 8.0, 9.0]]
-            }
-        )]),
-        toroidal_surface: HashMap::from_iter(vec![(
-            29,
-            ToroidalSurfaceHolder {
-                label: "ToroidalSurface".to_string(),
-                position: PlaceHolder::Ref(Name::Entity(9)),
-                major_radius: 5.0,
-                minor_radius: 2.0,
-            },
-        )]),
-        conical_surface: HashMap::from_iter(vec![(
-            30,
-            ConicalSurfaceHolder {
-                label: "ConicalSurface".to_string(),
-                position: PlaceHolder::Ref(Name::Entity(9)),
-                radius: 5.0,
-                semi_angle: 0.5,
-            }
-        )]),
-        surface_of_linear_extrusion: HashMap::from_iter(vec![(
-            31,
-            SurfaceOfLinearExtrusionHolder {
-                label: "SurfaceOfLinearExtrusion".to_string(),
-                swept_curve: PlaceHolder::Ref(Name::Entity(20)),
-                extrusion_axis: PlaceHolder::Ref(Name::Entity(3)),
-            },
-        )]),
+                            vec![
+                                PlaceHolder::Ref(Name::Entity(1)),
+                                PlaceHolder::Ref(Name::Entity(1)),
+                                PlaceHolder::Ref(Name::Entity(1)),
+                            ],
+                            vec![
+                                PlaceHolder::Ref(Name::Entity(1)),
+                                PlaceHolder::Ref(Name::Entity(1)),
+                                PlaceHolder::Ref(Name::Entity(1)),
+                            ],
+                        ],
+                        surface_form: BsplineSurfaceForm::Unspecified,
+                        u_closed: Logical::Unknown,
+                        v_closed: Logical::Unknown,
+                        self_intersect: Logical::Unknown,
+                        u_multiplicities: vec![3, 3],
+                        v_multiplicities: vec![3, 3],
+                        u_knots: vec![0.0, 1.0],
+                        v_knots: vec![0.0, 1.0],
+                        knot_spec: KnotType::Unspecified,
+                    },
+                )),
+            ),
+            weights_data: vec![
+                vec![1.0, 2.0, 3.0],
+                vec![4.0, 5.0, 6.0],
+                vec![7.0, 8.0, 9.0],
+            ],
+        },
+    )]);
+    table.toroidal_surface = HashMap::from_iter(vec![(
+        29,
+        ToroidalSurfaceHolder {
+            label: "ToroidalSurface".to_string(),
+            position: PlaceHolder::Ref(Name::Entity(9)),
+            major_radius: 5.0,
+            minor_radius: 2.0,
+        },
+    )]);
+    table.conical_surface = HashMap::from_iter(vec![(
+        30,
+        ConicalSurfaceHolder {
+            label: "ConicalSurface".to_string(),
+            position: PlaceHolder::Ref(Name::Entity(9)),
+            radius: 5.0,
+            semi_angle: 0.5,
+        },
+    )]);
+    table.surface_of_linear_extrusion = HashMap::from_iter(vec![(
+        31,
+        SurfaceOfLinearExtrusionHolder {
+            label: "SurfaceOfLinearExtrusion".to_string(),
+            swept_curve: PlaceHolder::Ref(Name::Entity(20)),
+            extrusion_axis: PlaceHolder::Ref(Name::Entity(3)),
+        },
+    )]);
+}
 
-        vertex_point: HashMap::from_iter(vec![(
-            100,
-            VertexPointHolder {
-                label: "VertexPoint".to_string(),
-                vertex_geometry: PlaceHolder::Ref(Name::Entity(1)),
+fn edge_and_bound_entities(table: &mut Table) {
+    table.vertex_point = HashMap::from_iter(vec![(
+        100,
+        VertexPointHolder {
+            label: "VertexPoint".to_string(),
+            vertex_geometry: PlaceHolder::Ref(Name::Entity(1)),
+        },
+    )]);
+    table.edge_curve = HashMap::from_iter(vec![(
+        101,
+        EdgeCurveHolder {
+            label: "EdgeCurve".to_string(),
+            edge_start: PlaceHolder::Ref(Name::Entity(100)),
+            edge_end: PlaceHolder::Ref(Name::Entity(100)),
+            edge_geometry: Some(PlaceHolder::Ref(Name::Entity(13))),
+            same_sense: true,
+        },
+    )]);
+    table.oriented_edge = HashMap::from_iter(vec![(
+        102,
+        OrientedEdgeHolder {
+            label: "OrientedEdge".to_string(),
+            edge_element: PlaceHolder::Ref(Name::Entity(101)),
+            orientation: false,
+        },
+    )]);
+    table.edge_loop = HashMap::from_iter(vec![(
+        103,
+        EdgeLoopHolder {
+            label: "EdgeLoop".to_string(),
+            edge_list: vec![
+                PlaceHolder::Ref(Name::Entity(101)),
+                PlaceHolder::Ref(Name::Entity(102)),
+            ],
+        },
+    )]);
+    table.face_bound = HashMap::from_iter(vec![
+        (
+            104,
+            FaceBoundHolder {
+                label: "FaceBound".to_string(),
+                bound: PlaceHolder::Ref(Name::Entity(103)),
+                orientation: true,
             },
-        )]),
-        edge_curve: HashMap::from_iter(vec![(
-            101,
-            EdgeCurveHolder {
-                label: "EdgeCurve".to_string(),
-                edge_start: PlaceHolder::Ref(Name::Entity(100)),
-                edge_end: PlaceHolder::Ref(Name::Entity(100)),
-                edge_geometry: Some(PlaceHolder::Ref(Name::Entity(13))),
+        ),
+        (
+            105,
+            FaceBoundHolder {
+                label: "FaceOuterBound".to_string(),
+                bound: PlaceHolder::Ref(Name::Entity(103)),
+                orientation: false,
+            },
+        ),
+    ]);
+}
+
+fn face_and_shell_entities(table: &mut Table) {
+    table.face_surface = HashMap::from_iter(vec![
+        (
+            106,
+            FaceSurfaceHolder {
+                label: "FaceSurface".to_string(),
+                bounds: vec![
+                    PlaceHolder::Ref(Name::Entity(104)),
+                    PlaceHolder::Ref(Name::Entity(105)),
+                ],
+                face_geometry: PlaceHolder::Ref(Name::Entity(21)),
                 same_sense: true,
             },
-        )]),
-        oriented_edge: HashMap::from_iter(vec![(
-            102,
-            OrientedEdgeHolder {
-                label: "OrientedEdge".to_string(),
-                edge_element: PlaceHolder::Ref(Name::Entity(101)),
-                orientation: false,
+        ),
+        (
+            107,
+            FaceSurfaceHolder {
+                label: "AdvancedFace".to_string(),
+                bounds: vec![
+                    PlaceHolder::Ref(Name::Entity(104)),
+                    PlaceHolder::Ref(Name::Entity(105)),
+                ],
+                face_geometry: PlaceHolder::Ref(Name::Entity(21)),
+                same_sense: true,
             },
-        )]),
-        edge_loop: HashMap::from_iter(vec![(
-            103,
-            EdgeLoopHolder {
-                label: "EdgeLoop".to_string(),
-                edge_list: vec![
-                    PlaceHolder::Ref(Name::Entity(101)),
-                    PlaceHolder::Ref(Name::Entity(102)),
+        ),
+    ]);
+    table.oriented_face = HashMap::from_iter(vec![(
+        108,
+        OrientedFaceHolder {
+            label: "OrientedFace".to_string(),
+            face_element: PlaceHolder::Ref(Name::Entity(106)),
+            orientation: false,
+        },
+    )]);
+    table.shell = HashMap::from_iter(vec![
+        (
+            109,
+            ShellHolder {
+                label: "OpenShell".to_string(),
+                cfs_faces: vec![
+                    PlaceHolder::Ref(Name::Entity(107)),
+                    PlaceHolder::Ref(Name::Entity(108)),
                 ],
             },
-        )]),
-        face_bound: HashMap::from_iter(vec![
-            (
-                104,
-                FaceBoundHolder {
-                    label: "FaceBound".to_string(),
-                    bound: PlaceHolder::Ref(Name::Entity(103)),
-                    orientation: true,
-                },
-            ),
-            (
-                105,
-                FaceBoundHolder {
-                    label: "FaceOuterBound".to_string(),
-                    bound: PlaceHolder::Ref(Name::Entity(103)),
-                    orientation: false,
-                },
-            ),
-        ]),
-        face_surface: HashMap::from_iter(vec![
-            (
-                106,
-                FaceSurfaceHolder {
-                    label: "FaceSurface".to_string(),
-                    bounds: vec![
-                        PlaceHolder::Ref(Name::Entity(104)),
-                        PlaceHolder::Ref(Name::Entity(105)),
-                    ],
-                    face_geometry: PlaceHolder::Ref(Name::Entity(21)),
-                    same_sense: true,
-                },
-            ),
-            (
-                107,
-                FaceSurfaceHolder {
-                    label: "AdvancedFace".to_string(),
-                    bounds: vec![
-                        PlaceHolder::Ref(Name::Entity(104)),
-                        PlaceHolder::Ref(Name::Entity(105)),
-                    ],
-                    face_geometry: PlaceHolder::Ref(Name::Entity(21)),
-                    same_sense: true,
-                },
-            ),
-        ]),
-        oriented_face: HashMap::from_iter(vec![(
-            108,
-            OrientedFaceHolder {
-                label: "OrientedFace".to_string(),
-                face_element: PlaceHolder::Ref(Name::Entity(106)),
+        ),
+        (
+            110,
+            ShellHolder {
+                label: "ClosedShell".to_string(),
+                cfs_faces: vec![
+                    PlaceHolder::Ref(Name::Entity(107)),
+                    PlaceHolder::Ref(Name::Entity(108)),
+                ],
+            },
+        ),
+    ]);
+    table.oriented_shell = HashMap::from_iter(vec![
+        (
+            111,
+            OrientedShellHolder {
+                label: "OrientedOpenShell".to_string(),
+                shell_element: PlaceHolder::Ref(Name::Entity(109)),
                 orientation: false,
             },
-        )]),
-        shell: HashMap::from_iter(vec![
-            (
-                109,
-                ShellHolder {
-                    label: "OpenShell".to_string(),
-                    cfs_faces: vec![
-                        PlaceHolder::Ref(Name::Entity(107)),
-                        PlaceHolder::Ref(Name::Entity(108)),
-                    ],
-                },
-            ),
-            (
-                110,
-                ShellHolder {
-                    label: "ClosedShell".to_string(),
-                    cfs_faces: vec![
-                        PlaceHolder::Ref(Name::Entity(107)),
-                        PlaceHolder::Ref(Name::Entity(108)),
-                    ],
-                },
-            ),
-        ]),
-        oriented_shell: HashMap::from_iter(vec![
-            (
-                111,
-                OrientedShellHolder {
-                    label: "OrientedOpenShell".to_string(),
-                    shell_element: PlaceHolder::Ref(Name::Entity(109)),
-                    orientation: false,
-                },
-            ),
-            (
-                112,
-                OrientedShellHolder {
-                    label: "OrientedClosedShell".to_string(),
-                    shell_element: PlaceHolder::Ref(Name::Entity(110)),
-                    orientation: true,
-                },
-            ),
-        ]),
-        dummy: HashMap::from_iter(vec![
+        ),
+        (
+            112,
+            OrientedShellHolder {
+                label: "OrientedClosedShell".to_string(),
+                shell_element: PlaceHolder::Ref(Name::Entity(110)),
+                orientation: true,
+            },
+        ),
+    ]);
+}
+
+fn unknown_entity_records(table: &mut Table) {
+    table.dummy = HashMap::from_iter(vec![
             (
                 999,
                 DummyHolder {
@@ -713,9 +736,23 @@ Record { name: \"REPRESENTATION_CONTEXT\", parameter: List([String(\"2D SPACE\")
                     is_simple: false,
                 }
             )
-        ]),
-        ..Default::default()
-    };
+        ]);
+}
+
+#[test]
+fn read() {
+    let data_section = DataSection::from_str(STEP_ENTITY_FIXTURE).unwrap();
+    let table = Table::from_data_section(&data_section);
+    let mut ans_table = Table::default();
+    placement_entities(&mut ans_table);
+    spline_curve_entities(&mut ans_table);
+    rational_and_pcurve_entities(&mut ans_table);
+    surface_entities(&mut ans_table);
+    polynomial_surface_entities(&mut ans_table);
+    rational_and_analytic_surfaces(&mut ans_table);
+    edge_and_bound_entities(&mut ans_table);
+    face_and_shell_entities(&mut ans_table);
+    unknown_entity_records(&mut ans_table);
     assert_eq!(table, ans_table);
 }
 

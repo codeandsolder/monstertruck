@@ -176,7 +176,13 @@ fn radius_callback_only_receives_normalized_domain_during_extensions() {
 fn invalid_radius_is_not_overridden_by_closed_wire_continuity_validation() {
     let (mut shell, edges, _) = build_5face_box();
     let wire: Wire = edges[..4].iter().cloned().collect();
-    let options = FilletOptions::variable(|t| if t == 1.0 { f64::NAN } else { 0.2 });
+    let options = FilletOptions::variable(|t| {
+        if t.to_bits() == 1.0_f64.to_bits() {
+            f64::NAN
+        } else {
+            0.2
+        }
+    });
     assert!(matches!(
         fillet_along_wire(&mut shell, &wire, &options),
         Err(super::FilletError::InvalidRadius),

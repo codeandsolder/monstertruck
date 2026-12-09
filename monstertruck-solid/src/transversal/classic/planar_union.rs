@@ -1533,7 +1533,7 @@ mod tests {
                 .iter()
                 .all(|part| part.absolute_boundaries().len() == 2 && !part.orientation())
         );
-        let mut original_ids = wires
+        let original_ids = wires
             .iter()
             .flat_map(|wire| wire.iter().map(Edge::id))
             .collect::<Vec<_>>();
@@ -1544,7 +1544,7 @@ mod tests {
             .collect::<Vec<_>>();
         // Use equality rather than relying on stable allocation ordering of IDs.
         assert_eq!(original_ids.len(), output_ids.len());
-        for id in original_ids.drain(..) {
+        for id in original_ids {
             let position = output_ids.iter().position(|other| *other == id).unwrap();
             output_ids.swap_remove(position);
         }

@@ -180,7 +180,7 @@ fn recovers_axis_along_y_with_nonzero_world_origin() {
 fn does_not_reinterpret_an_ellipse_as_a_cylinder() {
     let mut input = regular_cylinder(32, 2.0, 4.0, Vector3::unit_z());
     for vertex in input.positions_mut() {
-        vertex.x = f64::mul_add((vertex.x - 2.0), 1.2, 2.0);
+        vertex.x = f64::mul_add(vertex.x - 2.0, 1.2, 2.0);
     }
     assert!(
         recover_cylindrical_solid(&input, CylinderRecoveryOptions::default())
@@ -282,8 +282,8 @@ fn rejects_radially_bulged_middle_ring() {
     let mut input = segmented_cylinder(32, 2.0, 5.0, Vector3::unit_z(), 3, false);
     // Both cap rings remain perfect circles, but the interior is not cylindrical.
     for point in input.positions_mut().iter_mut().skip(32).take(32) {
-        point.x = f64::mul_add((point.x - 2.0), 1.03, 2.0);
-        point.y = f64::mul_add((point.y + 3.0), 1.03, -3.0);
+        point.x = f64::mul_add(point.x - 2.0, 1.03, 2.0);
+        point.y = f64::mul_add(point.y + 3.0, 1.03, -3.0);
     }
     assert!(
         recover_cylindrical_solid(&input, CylinderRecoveryOptions::default())

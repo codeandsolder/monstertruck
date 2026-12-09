@@ -400,8 +400,7 @@ mod tests {
             ];
             let points = [0.1_f64, 0.3, 0.5].map(|theta| {
                 let (sin, cos) = theta.sin_cos();
-                let z =
-                    f64::mul_add((2.0 * tilt), -cos, 1.0) / f64::mul_add((slope * tilt), cos, 1.0);
+                let z = f64::mul_add(2.0 * tilt, -cos, 1.0) / f64::mul_add(slope * tilt, cos, 1.0);
                 let radius = f64::mul_add(slope, z, 2.0);
                 Point3::new(radius * cos, radius * sin, z)
             });

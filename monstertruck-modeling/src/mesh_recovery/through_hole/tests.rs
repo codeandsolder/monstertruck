@@ -114,7 +114,7 @@ fn thirty_two_sided_source_hole_becomes_shared_circular_analytic_trim() {
 fn non_circular_hole_is_not_promoted_to_cylinder() {
     let mut mesh = perforated_prism(32, 1.0, 3.0, 4.0);
     for point in mesh.positions_mut().iter_mut().take(64) {
-        point.x = f64::mul_add((point.x - 3.0), 1.1, 3.0);
+        point.x = f64::mul_add(point.x - 3.0, 1.1, 3.0);
     }
     assert!(
         recover_cylindrical_through_hole(&mesh, CylinderRecoveryOptions::default())

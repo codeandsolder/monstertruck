@@ -39,7 +39,7 @@ fn test_boundary_orientation(face: &Face) {
         .collect::<Vec<_>>();
     let area = vec.windows(2).fold(0.0, |sum, v| {
         let ((u0, v0), (u1, v1)) = (v[0], v[1]);
-        f64::mul_add((u0 + u1), v1 - v0, sum)
+        f64::mul_add(u0 + u1, v1 - v0, sum)
     });
     assert!(area > 0.0);
 }

@@ -15,9 +15,9 @@ fn frame() -> Frame {
 }
 
 fn torus([u, v]: [f64; 2]) -> [f64; 3] {
-    let (a, b) = u.sin_cos();
-    let (c, d) = v.sin_cos();
-    [(3.0 + d) * b, (3.0 + d) * a, c]
+    let (sin_u, cos_u) = u.sin_cos();
+    let (sin_v, cos_v) = v.sin_cos();
+    [(3.0 + cos_v) * cos_u, (3.0 + cos_v) * sin_u, sin_v]
 }
 fn control(p: [f64; 3]) -> Control { [p[0], p[1], p[2], 1.0].map(Interval::point) }
 

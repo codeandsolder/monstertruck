@@ -532,17 +532,17 @@ mod tests {
             {
                 assert_eq!(transition.stations, pair);
                 assert_eq!(graph.transition_supports(id), Some(members.as_slice()));
-                let sampled = pair.iter().all(|&id| {
+                let sufficiently_sampled = pair.iter().all(|&id| {
                     graph.station_vertices(id).is_some_and(|v| v.len() >= 3)
                         && graph
                             .station(id)
                             .is_some_and(|s| s.transverse_span > options.station_resolution)
                 });
                 let normal = evidence.planar_supports[members[0]].normal;
-                assert_eq!(transition.sampled, sampled);
+                assert_eq!(transition.sampled, sufficiently_sampled);
                 assert_eq!(
                     transition.repeated,
-                    sampled
+                    sufficiently_sampled
                         && members.iter().any(|&id| normal
                             .cross(evidence.planar_supports[id].normal)
                             .magnitude()

@@ -741,7 +741,7 @@ mod trimmed_tests {
                 wire.iter()
                     .flat_map(|edge_use| {
                         let edge = &shell.edges[edge_use.index];
-                        [edge.vertices.0, edge.vertices.1]
+                        <[usize; 2]>::from(edge.vertices)
                     })
                     .collect::<BTreeSet<_>>()
             })

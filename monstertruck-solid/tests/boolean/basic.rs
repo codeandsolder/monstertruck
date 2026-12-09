@@ -412,7 +412,7 @@ fn four_component_union_can_join_disconnected_prefix() -> Result<()> {
         "bridging the disjoint components must produce one valid solid"
     );
 
-    let mut bridge_first = bridge.clone();
+    let mut bridge_first = bridge;
     for component in &separated {
         bridge_first = monstertruck_solid::or(&bridge_first, component, policy)?;
     }
@@ -447,7 +447,7 @@ fn boolean_operands_with_cavities_use_signed_material() -> Result<()> {
         assert_solid(
             "material with an isolated island in its void",
             &union,
-            0.890625,
+            0.890_625,
         )?;
         let mesh = union.triangulation(0.01).to_polygon();
         assert!(solid_angle_contains(&mesh, Point3::new(0.5, 0.5, 0.5)));
@@ -458,7 +458,7 @@ fn boolean_operands_with_cavities_use_signed_material() -> Result<()> {
     assert_solid(
         "symmetric difference with an island in a void",
         &xor,
-        0.890625,
+        0.890_625,
     )?;
     let residual = monstertruck_solid::difference(&hollow, &island, policy)?;
     assert_solid("subtracting material in a void", &residual, 0.875)?;
@@ -466,7 +466,7 @@ fn boolean_operands_with_cavities_use_signed_material() -> Result<()> {
     assert_solid(
         "subtracting a hollow operand from its island",
         &residual,
-        0.015625,
+        0.015_625,
     )
 }
 

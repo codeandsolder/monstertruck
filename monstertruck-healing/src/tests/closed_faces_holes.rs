@@ -123,41 +123,14 @@ fn test_split_closed_face_cylinder_with_hole() {
         surface,
         boundaries: vec![
             vec![
-                CompressedEdgeIndex {
-                    index: 1,
-                    orientation: true,
-                },
-                CompressedEdgeIndex {
-                    index: 2,
-                    orientation: true,
-                },
-                CompressedEdgeIndex {
-                    index: 4,
-                    orientation: false,
-                },
-                CompressedEdgeIndex {
-                    index: 3,
-                    orientation: false,
-                },
-                CompressedEdgeIndex {
-                    index: 2,
-                    orientation: false,
-                },
-                CompressedEdgeIndex {
-                    index: 0,
-                    orientation: true,
-                },
+                edge_use(1, true),
+                edge_use(2, true),
+                edge_use(4, false),
+                edge_use(3, false),
+                edge_use(2, false),
+                edge_use(0, true),
             ],
-            vec![
-                CompressedEdgeIndex {
-                    index: 6,
-                    orientation: false,
-                },
-                CompressedEdgeIndex {
-                    index: 5,
-                    orientation: false,
-                },
-            ],
+            vec![edge_use(6, false), edge_use(5, false)],
         ],
         orientation: true,
     }];
@@ -199,36 +172,19 @@ fn test_split_closed_face_cylinder_with_hole() {
     assert_eq!(faces.len(), 2);
     let i = faces
         .iter_mut()
-        .position(|face| {
-            face.boundaries[0].contains(&CompressedEdgeIndex {
-                index: 2,
-                orientation: true,
-            })
-        })
+        .position(|face| face.boundaries[0].contains(&edge_use(2, true)))
         .unwrap();
     if i == 1 {
         faces.swap(0, 1);
     }
     let i = faces[0].boundaries[0]
         .iter()
-        .position(|edge_index| {
-            *edge_index
-                == CompressedEdgeIndex {
-                    index: 2,
-                    orientation: true,
-                }
-        })
+        .position(|edge_index| *edge_index == edge_use(2, true))
         .unwrap();
     faces[0].boundaries[0].rotate_left(i);
     let i = faces[1].boundaries[0]
         .iter()
-        .position(|edge_index| {
-            *edge_index
-                == CompressedEdgeIndex {
-                    index: 3,
-                    orientation: false,
-                }
-        })
+        .position(|edge_index| *edge_index == edge_use(3, false))
         .unwrap();
     faces[1].boundaries[0].rotate_left(i);
 
@@ -237,60 +193,24 @@ fn test_split_closed_face_cylinder_with_hole() {
         vec![
             Face {
                 boundaries: vec![vec![
-                    CompressedEdgeIndex {
-                        index: 2,
-                        orientation: true,
-                    },
-                    CompressedEdgeIndex {
-                        index: 4,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 7,
-                        orientation: true,
-                    },
-                    CompressedEdgeIndex {
-                        index: 5,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 8,
-                        orientation: true,
-                    },
-                    CompressedEdgeIndex {
-                        index: 1,
-                        orientation: true,
-                    }
+                    edge_use(2, true),
+                    edge_use(4, false),
+                    edge_use(7, true),
+                    edge_use(5, false),
+                    edge_use(8, true),
+                    edge_use(1, true)
                 ]],
                 surface,
                 orientation: true,
             },
             Face {
                 boundaries: vec![vec![
-                    CompressedEdgeIndex {
-                        index: 3,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 2,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 0,
-                        orientation: true,
-                    },
-                    CompressedEdgeIndex {
-                        index: 8,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 6,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 7,
-                        orientation: false,
-                    },
+                    edge_use(3, false),
+                    edge_use(2, false),
+                    edge_use(0, true),
+                    edge_use(8, false),
+                    edge_use(6, false),
+                    edge_use(7, false),
                 ]],
                 surface,
                 orientation: true,
@@ -421,41 +341,14 @@ fn test_split_closed_face_cylinder_with_rotated_hole() {
         surface,
         boundaries: vec![
             vec![
-                CompressedEdgeIndex {
-                    index: 1,
-                    orientation: true,
-                },
-                CompressedEdgeIndex {
-                    index: 2,
-                    orientation: true,
-                },
-                CompressedEdgeIndex {
-                    index: 4,
-                    orientation: false,
-                },
-                CompressedEdgeIndex {
-                    index: 3,
-                    orientation: false,
-                },
-                CompressedEdgeIndex {
-                    index: 2,
-                    orientation: false,
-                },
-                CompressedEdgeIndex {
-                    index: 0,
-                    orientation: true,
-                },
+                edge_use(1, true),
+                edge_use(2, true),
+                edge_use(4, false),
+                edge_use(3, false),
+                edge_use(2, false),
+                edge_use(0, true),
             ],
-            vec![
-                CompressedEdgeIndex {
-                    index: 6,
-                    orientation: false,
-                },
-                CompressedEdgeIndex {
-                    index: 5,
-                    orientation: false,
-                },
-            ],
+            vec![edge_use(6, false), edge_use(5, false)],
         ],
         orientation: true,
     }];
@@ -501,36 +394,19 @@ fn test_split_closed_face_cylinder_with_rotated_hole() {
     assert_eq!(faces.len(), 2);
     let i = faces
         .iter_mut()
-        .position(|face| {
-            face.boundaries[0].contains(&CompressedEdgeIndex {
-                index: 2,
-                orientation: true,
-            })
-        })
+        .position(|face| face.boundaries[0].contains(&edge_use(2, true)))
         .unwrap();
     if i == 1 {
         faces.swap(0, 1);
     }
     let i = faces[0].boundaries[0]
         .iter()
-        .position(|edge_index| {
-            *edge_index
-                == CompressedEdgeIndex {
-                    index: 2,
-                    orientation: true,
-                }
-        })
+        .position(|edge_index| *edge_index == edge_use(2, true))
         .unwrap();
     faces[0].boundaries[0].rotate_left(i);
     let i = faces[1].boundaries[0]
         .iter()
-        .position(|edge_index| {
-            *edge_index
-                == CompressedEdgeIndex {
-                    index: 3,
-                    orientation: false,
-                }
-        })
+        .position(|edge_index| *edge_index == edge_use(3, false))
         .unwrap();
     faces[1].boundaries[0].rotate_left(i);
 
@@ -539,68 +415,26 @@ fn test_split_closed_face_cylinder_with_rotated_hole() {
         vec![
             Face {
                 boundaries: vec![vec![
-                    CompressedEdgeIndex {
-                        index: 2,
-                        orientation: true,
-                    },
-                    CompressedEdgeIndex {
-                        index: 4,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 9,
-                        orientation: true,
-                    },
-                    CompressedEdgeIndex {
-                        index: 5,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 7,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 10,
-                        orientation: true,
-                    },
-                    CompressedEdgeIndex {
-                        index: 1,
-                        orientation: true,
-                    }
+                    edge_use(2, true),
+                    edge_use(4, false),
+                    edge_use(9, true),
+                    edge_use(5, false),
+                    edge_use(7, false),
+                    edge_use(10, true),
+                    edge_use(1, true)
                 ]],
                 surface,
                 orientation: true,
             },
             Face {
                 boundaries: vec![vec![
-                    CompressedEdgeIndex {
-                        index: 3,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 2,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 0,
-                        orientation: true,
-                    },
-                    CompressedEdgeIndex {
-                        index: 10,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 6,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 8,
-                        orientation: false,
-                    },
-                    CompressedEdgeIndex {
-                        index: 9,
-                        orientation: false,
-                    },
+                    edge_use(3, false),
+                    edge_use(2, false),
+                    edge_use(0, true),
+                    edge_use(10, false),
+                    edge_use(6, false),
+                    edge_use(8, false),
+                    edge_use(9, false),
                 ]],
                 surface,
                 orientation: true,

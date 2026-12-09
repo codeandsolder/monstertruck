@@ -1894,27 +1894,27 @@ mod tests {
         holes: bool,
         point: impl Fn(f64, f64) -> Point3,
     ) -> Result<NativeTrimGraph, Box<dyn std::error::Error>> {
-        let n = 36_usize;
+        let ring_samples = 36_usize;
         let stations = 9_usize;
         let mut positions = Vec::new();
         for j in 0..stations {
             let fraction = crate::usize_to_f64(j) / crate::usize_to_f64(stations - 1);
-            for i in 0..n {
-                let angle = TAU * crate::usize_to_f64(i) / crate::usize_to_f64(n);
+            for i in 0..ring_samples {
+                let angle = TAU * crate::usize_to_f64(i) / crate::usize_to_f64(ring_samples);
                 positions.push(point(angle, fraction));
             }
         }
         let mut polygons = Vec::new();
         for j in 0..stations - 1 {
-            for i in 0..n {
+            for i in 0..ring_samples {
                 if holes && (2..4).contains(&j) && ((4..8).contains(&i) || (20..24).contains(&i)) {
                     continue;
                 }
                 let [a, b, c, d] = [
-                    j * n + i,
-                    j * n + (i + 1) % n,
-                    (j + 1) * n + (i + 1) % n,
-                    (j + 1) * n + i,
+                    j * ring_samples + i,
+                    j * ring_samples + (i + 1) % ring_samples,
+                    (j + 1) * ring_samples + (i + 1) % ring_samples,
+                    (j + 1) * ring_samples + i,
                 ];
                 polygons.extend([vec![a, b, c], vec![a, c, d]]);
             }
@@ -1953,11 +1953,11 @@ mod tests {
     }
 
     fn assert_spindle_band(holes: bool) -> Result<(), Box<dyn std::error::Error>> {
-        assert_perforated_band(spindle_band_fixture(holes)?, holes)
+        assert_perforated_band(&spindle_band_fixture(holes)?, holes)
     }
 
     fn assert_perforated_band(
-        native: NativeTrimGraph,
+        native: &NativeTrimGraph,
         holes: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(native.regions.len(), 1);
@@ -2013,7 +2013,7 @@ mod tests {
                 let radius = slope.mul_add(height, 4.0);
                 origin + Vector3::new(radius * cos, radius * sin, height)
             })?;
-            assert_perforated_band(native, true)?;
+            assert_perforated_band(&native, true)?;
         }
         Ok(())
     }
@@ -2034,7 +2034,7 @@ mod tests {
             let (sin, cos) = angle.sin_cos();
             origin + Vector3::new(3.0 * rho * cos, 3.0 * rho * sin, 3.0 * z)
         })?;
-        assert_perforated_band(native, true)
+        assert_perforated_band(&native, true)
     }
 
     #[test]
@@ -2147,23 +2147,25 @@ mod tests {
     #[test]
     fn complete_torus_is_a_degree_one_closed_four_chart_shell()
     -> Result<(), Box<dyn std::error::Error>> {
-        let n = 16_usize;
+        let ring_samples = 16_usize;
         let mut positions = Vec::new();
-        for i in 0..n {
-            let (sin, cos) = (TAU * crate::usize_to_f64(i) / crate::usize_to_f64(n)).sin_cos();
-            for j in 0..n {
-                let (z, rho) = (TAU * crate::usize_to_f64(j) / crate::usize_to_f64(n)).sin_cos();
+        for i in 0..ring_samples {
+            let (sin, cos) =
+                (TAU * crate::usize_to_f64(i) / crate::usize_to_f64(ring_samples)).sin_cos();
+            for j in 0..ring_samples {
+                let (z, rho) =
+                    (TAU * crate::usize_to_f64(j) / crate::usize_to_f64(ring_samples)).sin_cos();
                 positions.push(Point3::new((3.0 + rho) * cos, (3.0 + rho) * sin, z));
             }
         }
         let mut polygons = Vec::new();
-        for i in 0..n {
-            for j in 0..n {
+        for i in 0..ring_samples {
+            for j in 0..ring_samples {
                 let [a, b, c, d] = [
-                    i * n + j,
-                    ((i + 1) % n) * n + j,
-                    ((i + 1) % n) * n + (j + 1) % n,
-                    i * n + (j + 1) % n,
+                    i * ring_samples + j,
+                    ((i + 1) % ring_samples) * ring_samples + j,
+                    ((i + 1) % ring_samples) * ring_samples + (j + 1) % ring_samples,
+                    i * ring_samples + (j + 1) % ring_samples,
                 ];
                 polygons.extend([vec![a, b, c], vec![a, c, d]]);
             }
@@ -2519,15 +2521,15 @@ mod tests {
     fn tilted_planar_section_bounds_a_closed_toroidal_band()
     -> Result<(), Box<dyn std::error::Error>> {
         for both_variable in [false, true] {
-            let n = 24_usize;
+            let ring_samples = 24_usize;
             let stations = 4_usize;
             let mut positions = Vec::new();
             // Both parallel tilted planes have globally overlapping meridian ranges,
             // yet they are disjoint at every azimuth. Also retain the original
             // exact lower-ring case.
             for row in 0..stations {
-                for i in 0..n {
-                    let azimuth = TAU * crate::usize_to_f64(i) / crate::usize_to_f64(n);
+                for i in 0..ring_samples {
+                    let azimuth = TAU * crate::usize_to_f64(i) / crate::usize_to_f64(ring_samples);
                     let (sine, cosine) = azimuth.sin_cos();
                     let slope = 0.1 * cosine;
                     let meridian_at = |height: f64| {
@@ -2547,17 +2549,17 @@ mod tests {
             }
             let mut faces = Vec::new();
             for row in 0..stations - 1 {
-                for i in 0..n {
-                    let a = row * n + i;
-                    let b = row * n + (i + 1) % n;
-                    let c = b + n;
-                    let d = a + n;
+                for i in 0..ring_samples {
+                    let a = row * ring_samples + i;
+                    let b = row * ring_samples + (i + 1) % ring_samples;
+                    let c = b + ring_samples;
+                    let d = a + ring_samples;
                     faces.extend([vec![a, b, c], vec![a, c, d]]);
                 }
             }
             let patch_faces = faces.len();
-            faces.push((0..n).rev().collect());
-            faces.push(((stations - 1) * n..stations * n).collect());
+            faces.push((0..ring_samples).rev().collect());
+            faces.push(((stations - 1) * ring_samples..stations * ring_samples).collect());
             let (native, trims) =
                 torus_section_fixture(positions, faces, patch_faces, [3.0, 1.0], 0.2)?;
             assert!(

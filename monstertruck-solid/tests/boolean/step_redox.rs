@@ -3,17 +3,17 @@ use anyhow::Result;
 use monstertruck_meshing::prelude::*;
 use monstertruck_modeling::*;
 
+fn frame_matrix(origin: Point3, x: Vector3, y: Vector3, z: Vector3) -> Matrix4 {
+    Matrix4::from_cols(
+        Vector4::new(x.x, x.y, x.z, 0.0),
+        Vector4::new(y.x, y.y, y.z, 0.0),
+        Vector4::new(z.x, z.y, z.z, 0.0),
+        Vector4::new(origin.x, origin.y, origin.z, 1.0),
+    )
+}
+
 #[test]
 fn step_redox_122_two_core_union_regression() -> Result<()> {
-    fn frame_matrix(origin: Point3, x: Vector3, y: Vector3, z: Vector3) -> Matrix4 {
-        Matrix4::from_cols(
-            Vector4::new(x.x, x.y, x.z, 0.0),
-            Vector4::new(y.x, y.y, y.z, 0.0),
-            Vector4::new(z.x, z.y, z.z, 0.0),
-            Vector4::new(origin.x, origin.y, origin.z, 1.0),
-        )
-    }
-
     let small_uv = [
         [0.0, 0.0],
         [0.600_000_000_000_000_1, 0.0],
@@ -174,14 +174,6 @@ fn step_redox_122_two_core_union_regression() -> Result<()> {
 
 #[test]
 fn step_redox_38_three_core_union_regression() -> Result<()> {
-    fn frame_matrix(origin: Point3, x: Vector3, y: Vector3, z: Vector3) -> Matrix4 {
-        Matrix4::from_cols(
-            Vector4::new(x.x, x.y, x.z, 0.0),
-            Vector4::new(y.x, y.y, y.z, 0.0),
-            Vector4::new(z.x, z.y, z.z, 0.0),
-            Vector4::new(origin.x, origin.y, origin.z, 1.0),
-        )
-    }
     let point_on_arc = |center: [f64; 2], radius: f64, angle: f64| {
         Point3::new(
             radius.mul_add(angle.cos(), center[0]),
@@ -440,15 +432,6 @@ fn step_redox_38_three_core_union_regression() -> Result<()> {
 
 #[test]
 fn step_redox_173_edge_touching_cores_remain_distinct() -> Result<()> {
-    fn frame_matrix(origin: Point3, x: Vector3, y: Vector3, z: Vector3) -> Matrix4 {
-        Matrix4::from_cols(
-            Vector4::new(x.x, x.y, x.z, 0.0),
-            Vector4::new(y.x, y.y, y.z, 0.0),
-            Vector4::new(z.x, z.y, z.z, 0.0),
-            Vector4::new(origin.x, origin.y, origin.z, 1.0),
-        )
-    }
-
     let plate_uv = [
         [0.0, -2.800_000_000_000_000_3],
         [0.549_999_999_999_999_4, -2.800_000_000_000_000_3],
@@ -564,16 +547,7 @@ fn step_redox_173_edge_touching_cores_remain_distinct() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn step_redox_97_nine_core_union_regression() -> Result<()> {
-    fn frame_matrix(origin: Point3, x: Vector3, y: Vector3, z: Vector3) -> Matrix4 {
-        Matrix4::from_cols(
-            Vector4::new(x.x, x.y, x.z, 0.0),
-            Vector4::new(y.x, y.y, y.z, 0.0),
-            Vector4::new(z.x, z.y, z.z, 0.0),
-            Vector4::new(origin.x, origin.y, origin.z, 1.0),
-        )
-    }
+fn case_97_core_1() -> Result<Solid> {
     let c1_v = [
         builder::vertex(Point3::new(0.0, 0.0, 0.0)),
         builder::vertex(Point3::new(3.000_000_000_000_001, 0.0, 0.0)),
@@ -608,6 +582,10 @@ fn step_redox_97_nine_core_union_regression() -> Result<()> {
             Vector3::new(0.0, 1.357_196_610_018_297_8e-16, 1.0),
         ),
     );
+    Ok(c1)
+}
+
+fn case_97_core_2() -> Result<Solid> {
     let c2_v = [
         builder::vertex(Point3::new(
             -1.110_223_024_625_156_5e-16,
@@ -662,6 +640,10 @@ fn step_redox_97_nine_core_union_regression() -> Result<()> {
             Vector3::new(1.0, 0.0, 0.0),
         ),
     );
+    Ok(c2)
+}
+
+fn case_97_core_3() -> Result<Solid> {
     let c3_v = [
         builder::vertex(Point3::new(0.0, 0.0, 0.0)),
         builder::vertex(Point3::new(3.000_000_000_000_001, 0.0, 0.0)),
@@ -696,6 +678,10 @@ fn step_redox_97_nine_core_union_regression() -> Result<()> {
             Vector3::new(0.0, 3.973_242_249_618_784_4e-16, 1.0),
         ),
     );
+    Ok(c3)
+}
+
+fn case_97_core_4() -> Result<Solid> {
     let c4_v = [
         builder::vertex(Point3::new(
             -1.110_223_024_625_156_5e-16,
@@ -746,6 +732,10 @@ fn step_redox_97_nine_core_union_regression() -> Result<()> {
             Vector3::new(1.0, 0.0, 0.0),
         ),
     );
+    Ok(c4)
+}
+
+fn case_97_core_5() -> Result<Solid> {
     let c5_v = [
         builder::vertex(Point3::new(0.0, 0.0, 0.0)),
         builder::vertex(Point3::new(0.5, 0.0, 0.0)),
@@ -776,6 +766,10 @@ fn step_redox_97_nine_core_union_regression() -> Result<()> {
             Vector3::new(1.0, 0.0, 0.0),
         ),
     );
+    Ok(c5)
+}
+
+fn case_97_core_6() -> Result<Solid> {
     let c6_v = [
         builder::vertex(Point3::new(0.0, 0.0, 0.0)),
         builder::vertex(Point3::new(
@@ -826,6 +820,10 @@ fn step_redox_97_nine_core_union_regression() -> Result<()> {
             Vector3::new(1.0, 0.0, 0.0),
         ),
     );
+    Ok(c6)
+}
+
+fn case_97_core_7() -> Result<Solid> {
     let c7_v = [
         builder::vertex(Point3::new(0.0, 0.0, 0.0)),
         builder::vertex(Point3::new(
@@ -868,6 +866,10 @@ fn step_redox_97_nine_core_union_regression() -> Result<()> {
             Vector3::new(1.0, 0.0, 0.0),
         ),
     );
+    Ok(c7)
+}
+
+fn case_97_core_8() -> Result<Solid> {
     let c8_v = [
         builder::vertex(Point3::new(0.0, 0.0, 0.0)),
         builder::vertex(Point3::new(3.000_000_000_000_001, 0.0, 0.0)),
@@ -902,6 +904,10 @@ fn step_redox_97_nine_core_union_regression() -> Result<()> {
             Vector3::new(0.0, 0.622_392_292_213_570_8, 0.782_705_458_389_768_2),
         ),
     );
+    Ok(c8)
+}
+
+fn case_97_core_9() -> Result<Solid> {
     let c9_v = [
         builder::vertex(Point3::new(0.0, 0.0, 0.0)),
         builder::vertex(Point3::new(3.000_000_000_000_001, 0.0, 0.0)),
@@ -936,6 +942,20 @@ fn step_redox_97_nine_core_union_regression() -> Result<()> {
             Vector3::new(0.0, 1.0, 0.0),
         ),
     );
+    Ok(c9)
+}
+
+#[test]
+fn step_redox_97_nine_core_union_regression() -> Result<()> {
+    let c1 = case_97_core_1()?;
+    let c2 = case_97_core_2()?;
+    let c3 = case_97_core_3()?;
+    let c4 = case_97_core_4()?;
+    let c5 = case_97_core_5()?;
+    let c6 = case_97_core_6()?;
+    let c7 = case_97_core_7()?;
+    let c8 = case_97_core_8()?;
+    let c9 = case_97_core_9()?;
     let mut result = c1;
     for (index, rhs) in [&c2, &c3, &c4, &c5, &c6, &c7, &c8, &c9]
         .into_iter()
