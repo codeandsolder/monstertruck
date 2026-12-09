@@ -1262,15 +1262,16 @@ fn bspline_is_circular_section_of_supports(
     spline: &BSplineSupport,
     loci: &[SupportLocusKey; 2],
 ) -> bool {
+    use monstertruck_geometry::{
+        analytic_curve_incidence::{CircularArcFrame, certify_circular_arc_coverage},
+        prelude::{BoundedCurve, Point3, Vector3},
+    };
+
     const LOCUS_TOLERANCE_MM: f64 = TEST_BOUNDARY_TOL_MM;
     let section = circle_section_of_plane_and_support(&loci[0], &loci[1])
         .or_else(|| circle_section_of_plane_and_support(&loci[1], &loci[0]));
     let Some((center, axis, radius)) = section else {
         return false;
-    };
-    use monstertruck_geometry::{
-        analytic_curve_incidence::{CircularArcFrame, certify_circular_arc_coverage},
-        prelude::{BoundedCurve, Point3, Vector3},
     };
     spline.rational_curve().is_some_and(|curve| {
         CircularArcFrame::new(

@@ -599,19 +599,27 @@ fn refuses_a_weld_that_worsens_a_pinch() {
 /// any fixed set of samples. A real bound on the curve distance must see it.
 #[test]
 fn a_bump_between_samples_is_not_welded() {
-    [0.05, 0.5, 5.0].into_iter().for_each(|height| {
+    for height in [0.05, 0.5, 5.0] {
         let mut before = two_quads(0.0, 0.0, 0.0);
         let (spans, degree) = (256usize, 3usize);
         let count = spans + degree;
         let mut control: Vec<Point3> = (0..count)
-            .map(|i| p(1.0, 1.0 - monstertruck_core::scalar::exact_usize_to_f64(i).expect("fixture integer is exactly representable") / monstertruck_core::scalar::exact_usize_to_f64(count - 1).expect("fixture integer is exactly representable")))
+            .map(|i| {
+                p(
+                    1.0,
+                    1.0 - monstertruck_core::scalar::exact_usize_to_f64(i)
+                        .expect("fixture integer is exactly representable")
+                        / monstertruck_core::scalar::exact_usize_to_f64(count - 1)
+                            .expect("fixture integer is exactly representable"),
+                )
+            })
             .collect();
         control[4].x += height;
         control[5].x += height;
-        before.edges[7].curve = Curve::BsplineCurve(BsplineCurve::new(
-            KnotVector::uniform_knot(degree, spans),
-            control,
-        ).expect("valid bumped B-spline"));
+        before.edges[7].curve = Curve::BsplineCurve(
+            BsplineCurve::new(KnotVector::uniform_knot(degree, spans), control)
+                .expect("valid bumped B-spline"),
+        );
         before.edges[1].curve = segment(p(1.0, 0.0), p(1.0, 1.0));
         let mut shell = before.clone();
         let report = snap_naked_edges(&mut shell, 0.01).expect("no refusal");
@@ -622,7 +630,7 @@ fn a_bump_between_samples_is_not_welded() {
             report.skipped
         );
         assert_unchanged(&shell, &before);
-    });
+    }
 }
 
 /// The bound is a bound: on the welded seam it is at least the true distance
@@ -668,14 +676,12 @@ fn a_closed_edge_that_exists_before_the_weld_does_not_block_it() {
 #[test]
 fn tiny_tolerances_neither_panic_nor_weld_wrongly() {
     for tolerance in [1.0e-300, 1.0e-320, 5.0e-324] {
-        [seam(4.0e-3), two_quads(0.0, 0.1, 0.1)]
-            .into_iter()
-            .for_each(|before| {
-                let mut shell = before.clone();
-                let report = snap_naked_edges(&mut shell, tolerance).expect("valid tolerance");
-                assert!(!report.changed(), "tolerance {tolerance:e}");
-                assert_unchanged(&shell, &before);
-            });
+        for before in [seam(4.0e-3), two_quads(0.0, 0.1, 0.1)] {
+            let mut shell = before.clone();
+            let report = snap_naked_edges(&mut shell, tolerance).expect("valid tolerance");
+            assert!(!report.changed(), "tolerance {tolerance:e}");
+            assert_unchanged(&shell, &before);
+        }
     }
 }
 

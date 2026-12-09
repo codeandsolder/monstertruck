@@ -191,22 +191,25 @@ fn interference_paths_are_invariant_under_permutation_and_reversal() {
 #[test]
 fn branch_junctions_are_not_arbitrarily_routed_into_one_chain() {
     let p = |x, y| Point3::new(x, y, 0.0);
-    let a = p(-1.0, 0.0);
-    let b = p(0.0, 0.0);
-    let c = p(1.0, 0.0);
-    let d = p(0.0, 1.0);
-    let lines = vec![(b, c), (a, b), (b, d)];
+    let left = p(-1.0, 0.0);
+    let join = p(0.0, 0.0);
+    let right = p(1.0, 0.0);
+    let top = p(0.0, 1.0);
+    let lines = vec![(join, right), (left, join), (join, top)];
     let baseline = construct_polylines(&lines);
     assert_eq!(baseline.len(), 3, "a 3-way junction must expose three arms");
     assert!(baseline.iter().all(|chain| chain.len() == 2));
     assert_eq!(
         baseline
             .iter()
-            .filter(|chain| chain[0] == b || chain[1] == b)
+            .filter(|chain| chain[0] == join || chain[1] == join)
             .count(),
         3
     );
-    for permutation in [vec![(b, d), (a, b), (b, c)], vec![(c, b), (d, b), (b, a)]] {
+    for permutation in [
+        vec![(join, top), (left, join), (join, right)],
+        vec![(right, join), (top, join), (join, left)],
+    ] {
         assert_eq!(construct_polylines(&permutation), baseline);
     }
 }

@@ -2037,6 +2037,48 @@ mod tests {
         assert_perforated_band(&native, true)
     }
 
+    fn slanted_rim_cylinder_fixture(
+        ring: usize,
+        piecewise: bool,
+    ) -> Result<PolygonMesh, Box<dyn std::error::Error>> {
+        let mut positions = Vec::new();
+        for top in [false, true] {
+            for i in 0..ring {
+                let (sin, cos) =
+                    (TAU * crate::usize_to_f64(i) / crate::usize_to_f64(ring)).sin_cos();
+                let z = if top {
+                    0.4f64.mul_add(if piecewise { cos.abs() } else { cos }, 2.0)
+                } else {
+                    0.0
+                };
+                positions.push(Point3::new(cos, sin, z));
+            }
+        }
+        let mut faces = Vec::new();
+        for i in 0..ring {
+            let next = (i + 1) % ring;
+            faces.push(vec![i, next, next + ring, i + ring]);
+        }
+        faces.push((0..ring).rev().collect());
+        if piecewise {
+            faces.push((ring / 4..=3 * ring / 4).map(|i| ring + i).collect());
+            faces.push(
+                (3 * ring / 4..=5 * ring / 4)
+                    .map(|i| ring + i % ring)
+                    .collect(),
+            );
+        } else {
+            faces.push((ring..2 * ring).collect());
+        }
+        Ok(PolygonMesh::new(
+            StandardAttributes {
+                positions,
+                ..Default::default()
+            },
+            Faces::from_iter(faces),
+        )?)
+    }
+
     #[test]
     fn cylindrical_band_with_piecewise_slanted_rim_has_shared_chart_cuts()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -2048,42 +2090,7 @@ mod tests {
             slope: 0.0,
         };
         for piecewise in [false, true] {
-            let mut positions = Vec::new();
-            for top in [false, true] {
-                for i in 0..ring {
-                    let (sin, cos) =
-                        (TAU * crate::usize_to_f64(i) / crate::usize_to_f64(ring)).sin_cos();
-                    let z = if top {
-                        0.4f64.mul_add(if piecewise { cos.abs() } else { cos }, 2.0)
-                    } else {
-                        0.0
-                    };
-                    positions.push(Point3::new(cos, sin, z));
-                }
-            }
-            let mut faces = Vec::new();
-            for i in 0..ring {
-                let next = (i + 1) % ring;
-                faces.push(vec![i, next, next + ring, i + ring]);
-            }
-            faces.push((0..ring).rev().collect());
-            if piecewise {
-                faces.push((ring / 4..=3 * ring / 4).map(|i| ring + i).collect());
-                faces.push(
-                    (3 * ring / 4..=5 * ring / 4)
-                        .map(|i| ring + i % ring)
-                        .collect(),
-                );
-            } else {
-                faces.push((ring..2 * ring).collect());
-            }
-            let mesh = PolygonMesh::new(
-                StandardAttributes {
-                    positions,
-                    ..Default::default()
-                },
-                Faces::from_iter(faces),
-            )?;
+            let mesh = slanted_rim_cylinder_fixture(ring, piecewise)?;
             let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
             let index = RegionBoundaryIndex::new(&evidence)?;
             let mut supports = (0..ring)
@@ -2144,9 +2151,7 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn complete_torus_is_a_degree_one_closed_four_chart_shell()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn complete_torus_fixture() -> (Vec<Point3>, Vec<Vec<usize>>) {
         let ring_samples = 16_usize;
         let mut positions = Vec::new();
         for i in 0..ring_samples {
@@ -2170,6 +2175,13 @@ mod tests {
                 polygons.extend([vec![a, b, c], vec![a, c, d]]);
             }
         }
+        (positions, polygons)
+    }
+
+    #[test]
+    fn complete_torus_is_a_degree_one_closed_four_chart_shell()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (positions, polygons) = complete_torus_fixture();
         let carrier = SurfaceCarrier::CircularRevolution {
             axial_center: Point3::new(0.0, 0.0, 0.0),
             axis: Vector3::unit_z(),

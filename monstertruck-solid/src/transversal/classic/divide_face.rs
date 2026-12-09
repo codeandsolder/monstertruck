@@ -1061,20 +1061,20 @@ mod tests {
 
     #[test]
     fn non_simple_region_sampling_respects_touching_negative_notch() {
-        let a = Vertex::new(Point3::new(0.0, 0.0, 0.0));
-        let b = Vertex::new(Point3::new(4.0, 0.0, 0.0));
-        let c = Vertex::new(Point3::new(4.0, 4.0, 0.0));
-        let d = Vertex::new(Point3::new(0.0, 4.0, 0.0));
-        let e = Vertex::new(Point3::new(1.0, 0.0, 0.0));
-        let f = Vertex::new(Point3::new(0.0, 1.0, 0.0));
+        let origin = Vertex::new(Point3::new(0.0, 0.0, 0.0));
+        let right_bottom = Vertex::new(Point3::new(4.0, 0.0, 0.0));
+        let right_top = Vertex::new(Point3::new(4.0, 4.0, 0.0));
+        let left_top = Vertex::new(Point3::new(0.0, 4.0, 0.0));
+        let notch_bottom = Vertex::new(Point3::new(1.0, 0.0, 0.0));
+        let notch_top = Vertex::new(Point3::new(0.0, 1.0, 0.0));
         let boundary: Wire<_, _> = vec![
-            test_line(&a, &b),
-            test_line(&b, &c),
-            test_line(&c, &d),
-            test_line(&d, &a),
-            test_line(&a, &f),
-            test_line(&f, &e),
-            test_line(&e, &a),
+            test_line(&origin, &right_bottom),
+            test_line(&right_bottom, &right_top),
+            test_line(&right_top, &left_top),
+            test_line(&left_top, &origin),
+            test_line(&origin, &notch_top),
+            test_line(&notch_top, &notch_bottom),
+            test_line(&notch_bottom, &origin),
         ]
         .into();
 

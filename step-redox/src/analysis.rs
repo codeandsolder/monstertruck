@@ -558,15 +558,14 @@ mod tests {
         // Alternate execution order so unrelated CPU load doesn't skew
         // two long consecutive blocks differently.
         for iteration in 0..runs {
+            let start = Instant::now();
             if iteration % 2 == 0 {
-                let start = Instant::now();
                 black_box(cold.complete_ir()?);
                 cold_samples.push(start.elapsed());
                 let start = Instant::now();
                 black_box(warm.complete_ir()?);
                 cached_samples.push(start.elapsed());
             } else {
-                let start = Instant::now();
                 black_box(warm.complete_ir()?);
                 cached_samples.push(start.elapsed());
                 let start = Instant::now();

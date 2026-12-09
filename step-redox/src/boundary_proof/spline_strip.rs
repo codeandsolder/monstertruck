@@ -1149,7 +1149,7 @@ mod tests {
     use anyhow::{Context, Result};
 
     #[test]
-    fn strip_cap_requires_full_domain_incidence_on_neighboring_analytic_carrier() -> Result<()> {
+    fn strip_cap_requires_full_domain_incidence_on_neighboring_analytic_carrier() {
         use super::super::{DIRECTION_Q, SCALAR_Q_MM, quantize, vector_key};
 
         let cap = BSplineSupport {
@@ -1203,7 +1203,6 @@ mod tests {
         let mut displaced = cap;
         displaced.control_points_mm[1][0] += 0.1;
         assert!(certify(&displaced, &high, 1., 1e-5).is_none());
-        Ok(())
     }
 
     #[test]

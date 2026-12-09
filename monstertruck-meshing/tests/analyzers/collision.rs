@@ -69,6 +69,7 @@ fn in_plane() {
 
 #[test]
 fn collision_sphere() -> anyhow::Result<()> {
+    const N: u16 = 10;
     let unit = Vector3::new(
         rand::random::<f64>(),
         rand::random::<f64>(),
@@ -76,7 +77,6 @@ fn collision_sphere() -> anyhow::Result<()> {
     )
     .normalize();
     let instant = std::time::Instant::now();
-    const N: u16 = 10;
     for i in 0..N {
         let r = 10.0 * f64::from(i) / f64::from(N);
         let c0 = Point3::origin() + r * unit;

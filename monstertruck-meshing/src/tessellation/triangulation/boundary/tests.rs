@@ -302,13 +302,11 @@ fn cdt_insertion_splits_duplicate_seam_chords_through_existing_vertices() {
         (4_614_256_656_552_045_848, 4_591_506_709_037_279_730),
         (0, 4_585_802_930_648_964_192),
     ];
-    let loop_points = LOOP_POINT_BITS
-        .iter()
-        .map(|(u, v)| Point2::new(f64::from_bits(*u), f64::from_bits(*v)))
-        .collect::<Vec<_>>();
+
     let boundary = PolyBoundary::from_closed_loops(vec![
-        loop_points
-            .into_iter()
+        LOOP_POINT_BITS
+            .iter()
+            .map(|(u, v)| Point2::new(f64::from_bits(*u), f64::from_bits(*v)))
             .map(|uv| SurfacePoint::from((uv, Point3::new(uv.x, uv.y, 0.0))))
             .collect(),
     ]);

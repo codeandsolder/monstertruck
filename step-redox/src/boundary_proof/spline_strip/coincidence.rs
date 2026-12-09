@@ -671,6 +671,25 @@ mod tests {
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
+    fn independent_manufacturer_cap_precision_fixtures() -> anyhow::Result<()> {
+        let housing =
+            include_bytes!("../../../validation/fixtures/native_relief_housing_0914dda4.step");
+        let independent = audit_source_spline_cap_precision(housing, 0, 4138, None)?;
+        assert_eq!(independent.strip_faces, 112);
+        assert_eq!(independent.fully_certified_strip_faces, 112);
+        assert_eq!(independent.unresolved_strip_faces.len(), 0);
+        let oblique =
+            include_bytes!("../../../validation/fixtures/native_relief_oblique_8ddfec04.step");
+        let independent_oblique = audit_source_spline_cap_precision(oblique, 0, 5442, None)?;
+        assert_eq!(independent_oblique.strip_faces, 98);
+        assert_eq!(independent_oblique.fully_certified_strip_faces, 98);
+        assert_eq!(independent_oblique.unresolved_strip_faces.len(), 0);
+
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
     fn original_round_network_precision_qualified_spline_caps() -> anyhow::Result<()> {
         let original = include_bytes!(
             "../../../validation/fixtures/native_drafted_round_network_0b5a3544.step"
@@ -760,19 +779,6 @@ mod tests {
         assert!(
             audit_source_spline_cap_precision(absent_context.as_bytes(), 0, *solid, None).is_err()
         );
-        let housing =
-            include_bytes!("../../../validation/fixtures/native_relief_housing_0914dda4.step");
-        let independent = audit_source_spline_cap_precision(housing, 0, 4138, None)?;
-        assert_eq!(independent.strip_faces, 112);
-        assert_eq!(independent.fully_certified_strip_faces, 112);
-        assert_eq!(independent.unresolved_strip_faces.len(), 0);
-        let oblique =
-            include_bytes!("../../../validation/fixtures/native_relief_oblique_8ddfec04.step");
-        let independent_oblique = audit_source_spline_cap_precision(oblique, 0, 5442, None)?;
-        assert_eq!(independent_oblique.strip_faces, 98);
-        assert_eq!(independent_oblique.fully_certified_strip_faces, 98);
-        assert_eq!(independent_oblique.unresolved_strip_faces.len(), 0);
-
         eprintln!(
             "manufacturer: {} source strip faces, {} independently bounded caps, max certified {maximum} mm / source {:?} mm",
             report.fully_certified_strip_faces,

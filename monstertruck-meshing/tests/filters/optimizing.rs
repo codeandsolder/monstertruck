@@ -107,82 +107,66 @@ fn remove_degenerate_faces_test() {
     assert_eq!(mesh.faces().other_faces().len(), 1);
 }
 
-#[test]
-fn put_together_same_attrs_test() {
-    const N_POS: usize = 12 * 19;
-    const N_UV: usize = 13 * 18;
-    const N_NOR: usize = 14 * 17; // <- Largest!
+fn duplicate_attrs_fixture() -> anyhow::Result<PolygonMesh> {
+    const N_POS: u16 = 12 * 19;
+    const N_UV: u16 = 13 * 18;
+    const N_NOR: u16 = 14 * 17; // <- Largest!
 
     let positions = (0..N_POS)
-        .map(|i| {
-            Point3::new(
-                monstertruck_core::scalar::exact_usize_to_f64(i * 12 % 19)
-                    .expect("fixture integer is exactly representable"),
-                0.0,
-                0.0,
-            )
-        })
+        .map(|i| Point3::new(f64::from(i * 12 % 19), 0.0, 0.0))
         .collect::<Vec<_>>();
     let uv_coords = (0..N_UV)
-        .map(|i| {
-            Vector2::new(
-                monstertruck_core::scalar::exact_usize_to_f64(i * 13 % 18)
-                    .expect("fixture integer is exactly representable"),
-                0.0,
-            )
-        })
+        .map(|i| Vector2::new(f64::from(i * 13 % 18), 0.0))
         .collect::<Vec<_>>();
     let normals = (0..N_NOR)
-        .map(|i| {
-            Vector3::new(
-                monstertruck_core::scalar::exact_usize_to_f64(i * 14 % 17)
-                    .expect("fixture integer is exactly representable"),
-                0.0,
-                0.0,
-            )
-        })
+        .map(|i| Vector3::new(f64::from(i * 14 % 17), 0.0, 0.0))
         .collect::<Vec<_>>();
+    let (n_pos, n_uv, n_nor) = (usize::from(N_POS), usize::from(N_UV), usize::from(N_NOR));
     let mut faces = Faces::default();
-    for i in 0..N_NOR {
+    for i in 0..n_nor {
         match i % 4 {
             0 => faces.push([
-                [i % N_POS, (i + 15) % N_UV, (i * 24) % N_NOR],
-                [(i + 1) % N_POS, (i + 16) % N_UV, (i * 24 + 1) % N_NOR],
-                [(i + 2) % N_POS, (i + 17) % N_UV, (i * 24 + 2) % N_NOR],
+                [i % n_pos, (i + 15) % n_uv, (i * 24) % n_nor],
+                [(i + 1) % n_pos, (i + 16) % n_uv, (i * 24 + 1) % n_nor],
+                [(i + 2) % n_pos, (i + 17) % n_uv, (i * 24 + 2) % n_nor],
             ]),
             1 => faces.push([
-                [i % N_POS, (i + 15) % N_UV, (i * 24) % N_NOR],
-                [(i + 1) % N_POS, (i + 16) % N_UV, (i * 24 + 1) % N_NOR],
-                [(i + 2) % N_POS, (i + 17) % N_UV, (i * 24 + 2) % N_NOR],
-                [(i + 3) % N_POS, (i + 18) % N_UV, (i * 24 + 3) % N_NOR],
+                [i % n_pos, (i + 15) % n_uv, (i * 24) % n_nor],
+                [(i + 1) % n_pos, (i + 16) % n_uv, (i * 24 + 1) % n_nor],
+                [(i + 2) % n_pos, (i + 17) % n_uv, (i * 24 + 2) % n_nor],
+                [(i + 3) % n_pos, (i + 18) % n_uv, (i * 24 + 3) % n_nor],
             ]),
             2 => faces.push([
-                [i % N_POS, (i + 15) % N_UV, (i * 24) % N_NOR],
-                [(i + 1) % N_POS, (i + 16) % N_UV, (i * 24 + 1) % N_NOR],
-                [(i + 2) % N_POS, (i + 17) % N_UV, (i * 24 + 2) % N_NOR],
-                [(i + 3) % N_POS, (i + 18) % N_UV, (i * 24 + 3) % N_NOR],
-                [(i + 4) % N_POS, (i + 19) % N_UV, (i * 24 + 4) % N_NOR],
+                [i % n_pos, (i + 15) % n_uv, (i * 24) % n_nor],
+                [(i + 1) % n_pos, (i + 16) % n_uv, (i * 24 + 1) % n_nor],
+                [(i + 2) % n_pos, (i + 17) % n_uv, (i * 24 + 2) % n_nor],
+                [(i + 3) % n_pos, (i + 18) % n_uv, (i * 24 + 3) % n_nor],
+                [(i + 4) % n_pos, (i + 19) % n_uv, (i * 24 + 4) % n_nor],
             ]),
             3 => faces.push([
-                [i % N_POS, (i + 15) % N_UV, (i * 24) % N_NOR],
-                [(i + 1) % N_POS, (i + 16) % N_UV, (i * 24 + 1) % N_NOR],
-                [(i + 2) % N_POS, (i + 17) % N_UV, (i * 24 + 2) % N_NOR],
-                [(i + 3) % N_POS, (i + 18) % N_UV, (i * 24 + 3) % N_NOR],
-                [(i + 4) % N_POS, (i + 19) % N_UV, (i * 24 + 4) % N_NOR],
-                [(i + 5) % N_POS, (i + 20) % N_UV, (i * 24 + 5) % N_NOR],
+                [i % n_pos, (i + 15) % n_uv, (i * 24) % n_nor],
+                [(i + 1) % n_pos, (i + 16) % n_uv, (i * 24 + 1) % n_nor],
+                [(i + 2) % n_pos, (i + 17) % n_uv, (i * 24 + 2) % n_nor],
+                [(i + 3) % n_pos, (i + 18) % n_uv, (i * 24 + 3) % n_nor],
+                [(i + 4) % n_pos, (i + 19) % n_uv, (i * 24 + 4) % n_nor],
+                [(i + 5) % n_pos, (i + 20) % n_uv, (i * 24 + 5) % n_nor],
             ]),
             _ => {}
         }
     }
-    let mut mesh = PolygonMesh::new(
+    Ok(PolygonMesh::new(
         StandardAttributes {
             positions,
             uv_coords,
             normals,
         },
         faces,
-    )
-    .expect("fixture mesh is valid");
+    )?)
+}
+
+#[test]
+fn put_together_same_attrs_test() -> anyhow::Result<()> {
+    let mut mesh = duplicate_attrs_fixture()?;
     let attrs: Vec<_> = mesh
         .faces()
         .face_iter()
@@ -220,4 +204,5 @@ fn put_together_same_attrs_test() {
     assert_eq!(mesh.positions().len(), 19);
     assert_eq!(mesh.uv_coords().len(), 18);
     assert_eq!(mesh.normals().len(), 17);
+    Ok(())
 }

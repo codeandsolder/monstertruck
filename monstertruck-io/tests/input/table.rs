@@ -152,6 +152,10 @@ fn placement_entities(table: &mut Table) {
             },
         ),
     ]);
+    placement_3d_entities(table);
+}
+
+fn placement_3d_entities(table: &mut Table) {
     table.axis2_placement_3d = HashMap::from_iter(vec![
         (
             9,

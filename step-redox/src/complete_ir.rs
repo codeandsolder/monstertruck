@@ -5320,12 +5320,8 @@ END-ISO-10303-21;
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_curved_extrusions_reconstruct_executable_cad_from_real_step_exchange() -> Result<()> {
-        use crate::brep::SurfaceSupport;
-        use crate::cad_ir::{Curve2d, Profile2d, ProfileLoop};
-
-        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+    fn curved_extrusion_profiles() -> Vec<(&'static str, Vec<crate::cad_ir::Curve2d>)> {
+        use crate::cad_ir::Curve2d;
         let rectangle_tail = |right: f64| {
             [
                 Curve2d::Line {
@@ -5366,7 +5362,17 @@ END-ISO-10303-21;
         rational.extend(rectangle_tail(2.0));
         profiles.push(("rational spline wall", rational));
 
-        for (label, curves) in profiles {
+        profiles
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn native_curved_extrusions_reconstruct_executable_cad_from_real_step_exchange() -> Result<()> {
+        use crate::brep::SurfaceSupport;
+        use crate::cad_ir::{Profile2d, ProfileLoop};
+
+        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        for (label, curves) in curved_extrusion_profiles() {
             let mut model = CadModel::new();
             let source_root = model.add_node(CadNode::Extrude {
                 profile: Profile2d {

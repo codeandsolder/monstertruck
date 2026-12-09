@@ -3,7 +3,7 @@ use anyhow::Result;
 use monstertruck_meshing::prelude::*;
 use monstertruck_modeling::*;
 
-fn frame_matrix(origin: Point3, x: Vector3, y: Vector3, z: Vector3) -> Matrix4 {
+const fn frame_matrix(origin: Point3, x: Vector3, y: Vector3, z: Vector3) -> Matrix4 {
     Matrix4::from_cols(
         Vector4::new(x.x, x.y, x.z, 0.0),
         Vector4::new(y.x, y.y, y.z, 0.0),
@@ -12,8 +12,19 @@ fn frame_matrix(origin: Point3, x: Vector3, y: Vector3, z: Vector3) -> Matrix4 {
     )
 }
 
-#[test]
-fn step_redox_122_two_core_union_regression() -> Result<()> {
+fn point_on_arc(center: [f64; 2], radius: f64, angle: f64) -> Point3 {
+    Point3::new(
+        radius.mul_add(angle.cos(), center[0]),
+        radius.mul_add(angle.sin(), center[1]),
+        0.0,
+    )
+}
+
+fn arc_mid(center: [f64; 2], radius: f64, start: f64, end: f64) -> Point3 {
+    point_on_arc(center, radius, f64::midpoint(start, end))
+}
+
+fn case_122_small() -> Result<Solid> {
     let small_uv = [
         [0.0, 0.0],
         [0.600_000_000_000_000_1, 0.0],
@@ -56,7 +67,10 @@ fn step_redox_122_two_core_union_regression() -> Result<()> {
             ),
         ),
     );
+    Ok(small)
+}
 
+fn case_122_main() -> Result<Solid> {
     let main_uv = [
         [0.0, -0.400_000_000_000_000_13],
         [1.391_108_697_066_330_7, -0.399_999_999_999_952_5],
@@ -72,14 +86,6 @@ fn step_redox_122_two_core_union_regression() -> Result<()> {
         [0.0, 0.0],
     ];
     let main_vertices = main_uv.map(|[x, y]| builder::vertex(Point3::new(x, y, 0.0)));
-    let arc_mid = |center: [f64; 2], radius: f64, start: f64, end: f64| {
-        let angle = f64::midpoint(start, end);
-        Point3::new(
-            radius.mul_add(angle.cos(), center[0]),
-            radius.mul_add(angle.sin(), center[1]),
-            0.0,
-        )
-    };
     let main_wire: Wire = vec![
         builder::line(&main_vertices[0], &main_vertices[1]),
         builder::circle_arc::<Curve>(
@@ -152,39 +158,10 @@ fn step_redox_122_two_core_union_regression() -> Result<()> {
             ),
         ),
     );
-
-    let result = monstertruck_solid::or(
-        &main,
-        &small,
-        monstertruck_solid::GeometryPolicy::standard(STRICT_TOL),
-    )?;
-    anyhow::ensure!(result.is_geometric_consistent(), "union must be consistent");
-    let stats = assert_union_matches_operand_occupancy(
-        "step-redox case 122 core union",
-        &main,
-        &small,
-        &result,
-    )?;
-    anyhow::ensure!(
-        stats.lhs_only > 0 && stats.rhs_only > 0,
-        "case 122 oracle must sample material contributed uniquely by both operands: {stats:?}"
-    );
-    Ok(())
+    Ok(main)
 }
 
-#[test]
-fn step_redox_38_three_core_union_regression() -> Result<()> {
-    let point_on_arc = |center: [f64; 2], radius: f64, angle: f64| {
-        Point3::new(
-            radius.mul_add(angle.cos(), center[0]),
-            radius.mul_add(angle.sin(), center[1]),
-            0.0,
-        )
-    };
-    let arc_mid = |center: [f64; 2], radius: f64, start: f64, end: f64| {
-        point_on_arc(center, radius, f64::midpoint(start, end))
-    };
-
+fn case_38_plate() -> Result<Solid> {
     let plate_starts = [
         Point3::new(0.0, 0.0, 0.0),
         point_on_arc(
@@ -250,7 +227,10 @@ fn step_redox_38_three_core_union_regression() -> Result<()> {
             Vector3::new(1.0, 0.0, 0.0),
         ),
     );
+    Ok(plate)
+}
 
+fn case_38_hook() -> Result<Solid> {
     let hook_starts = [
         point_on_arc(
             [0.300_000_000_000_000_04, 0.0],
@@ -312,32 +292,10 @@ fn step_redox_38_three_core_union_regression() -> Result<()> {
             Vector3::new(1.204_669_080_539_451_6e-16, 1.0, 0.0),
         ),
     );
+    Ok(hook)
+}
 
-    let two_core = monstertruck_solid::or(
-        &plate,
-        &hook,
-        monstertruck_solid::GeometryPolicy::standard(STRICT_TOL),
-    )?;
-    anyhow::ensure!(
-        two_core.is_geometric_consistent(),
-        "two-core union must be consistent"
-    );
-    let two_core_stats = assert_union_matches_operand_occupancy(
-        "step-redox case 38 two-core union",
-        &plate,
-        &hook,
-        &two_core,
-    )?;
-    anyhow::ensure!(
-        two_core_stats.lhs_only > 0 && two_core_stats.rhs_only > 0,
-        "case 38 two-core oracle must see unique material from both operands: {two_core_stats:?}"
-    );
-
-    // Missing third strict core from the actual Step Redox admission. The historical
-    // two-core regression above exercises B+C, but the recovered solid is A+B+C.
-    // A and B are disjoint; `or(A, B)` therefore has two boundary shells, and
-    // `or(or(A, B), C)` must join both through C without misclassifying either
-    // coplanar interface.
+fn case_38_rounded() -> Result<Solid> {
     let rounded_starts = [
         Point3::new(0.0, 0.0, 0.0),
         Point3::new(0.399_999_999_999_997_7, 0.0, 0.0),
@@ -387,51 +345,10 @@ fn step_redox_38_three_core_union_regression() -> Result<()> {
             Vector3::unit_z(),
         ),
     );
-
-    let disconnected = monstertruck_solid::or(
-        &rounded,
-        &plate,
-        monstertruck_solid::GeometryPolicy::standard(STRICT_TOL),
-    )?;
-    anyhow::ensure!(
-        disconnected.is_geometric_consistent(),
-        "A+B disconnected union must be consistent"
-    );
-    assert_union_matches_operand_occupancy(
-        "step-redox case 38 disconnected A+B union",
-        &rounded,
-        &plate,
-        &disconnected,
-    )?;
-    anyhow::ensure!(
-        disconnected.boundaries().len() == 2,
-        "A+B must remain two disconnected boundary shells"
-    );
-
-    let result = monstertruck_solid::or(
-        &disconnected,
-        &hook,
-        monstertruck_solid::GeometryPolicy::standard(STRICT_TOL),
-    )?;
-    anyhow::ensure!(
-        result.is_geometric_consistent(),
-        "three-core union must be consistent"
-    );
-    let three_core_stats = assert_union_matches_operand_occupancy(
-        "step-redox case 38 three-core union",
-        &disconnected,
-        &hook,
-        &result,
-    )?;
-    anyhow::ensure!(
-        three_core_stats.lhs_only > 0 && three_core_stats.rhs_only > 0,
-        "case 38 three-core oracle must see retained A+B material and hook-only material: {three_core_stats:?}"
-    );
-    Ok(())
+    Ok(rounded)
 }
 
-#[test]
-fn step_redox_173_edge_touching_cores_remain_distinct() -> Result<()> {
+fn case_173_plate() -> Result<Solid> {
     let plate_uv = [
         [0.0, -2.800_000_000_000_000_3],
         [0.549_999_999_999_999_4, -2.800_000_000_000_000_3],
@@ -468,7 +385,10 @@ fn step_redox_173_edge_touching_cores_remain_distinct() -> Result<()> {
             Vector3::new(1.0, 0.0, -5.782_411_586_589_357e-16),
         ),
     );
+    Ok(plate)
+}
 
+fn case_173_rounded() -> Result<Solid> {
     let rounded_points = [
         Point3::new(0.0, 0.0, 0.0),
         Point3::new(0.100_000_000_000_000_09, -0.100_000_000_000_000_53, 0.0),
@@ -520,6 +440,114 @@ fn step_redox_173_edge_touching_cores_remain_distinct() -> Result<()> {
             Vector3::new(2.221_725_763_289_944_7e-17, 0.0, 1.0),
         ),
     );
+    Ok(rounded)
+}
+
+#[test]
+fn step_redox_122_two_core_union_regression() -> Result<()> {
+    let small = case_122_small()?;
+
+    let main = case_122_main()?;
+
+    let result = monstertruck_solid::or(
+        &main,
+        &small,
+        monstertruck_solid::GeometryPolicy::standard(STRICT_TOL),
+    )?;
+    anyhow::ensure!(result.is_geometric_consistent(), "union must be consistent");
+    let stats = assert_union_matches_operand_occupancy(
+        "step-redox case 122 core union",
+        &main,
+        &small,
+        &result,
+    )?;
+    anyhow::ensure!(
+        stats.lhs_only > 0 && stats.rhs_only > 0,
+        "case 122 oracle must sample material contributed uniquely by both operands: {stats:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn step_redox_38_three_core_union_regression() -> Result<()> {
+    let plate = case_38_plate()?;
+
+    let hook = case_38_hook()?;
+
+    let two_core = monstertruck_solid::or(
+        &plate,
+        &hook,
+        monstertruck_solid::GeometryPolicy::standard(STRICT_TOL),
+    )?;
+    anyhow::ensure!(
+        two_core.is_geometric_consistent(),
+        "two-core union must be consistent"
+    );
+    let two_core_stats = assert_union_matches_operand_occupancy(
+        "step-redox case 38 two-core union",
+        &plate,
+        &hook,
+        &two_core,
+    )?;
+    anyhow::ensure!(
+        two_core_stats.lhs_only > 0 && two_core_stats.rhs_only > 0,
+        "case 38 two-core oracle must see unique material from both operands: {two_core_stats:?}"
+    );
+
+    // Missing third strict core from the actual Step Redox admission. The historical
+    // two-core regression above exercises B+C, but the recovered solid is A+B+C.
+    // A and B are disjoint; `or(A, B)` therefore has two boundary shells, and
+    // `or(or(A, B), C)` must join both through C without misclassifying either
+    // coplanar interface.
+    let rounded = case_38_rounded()?;
+
+    let disconnected = monstertruck_solid::or(
+        &rounded,
+        &plate,
+        monstertruck_solid::GeometryPolicy::standard(STRICT_TOL),
+    )?;
+    anyhow::ensure!(
+        disconnected.is_geometric_consistent(),
+        "A+B disconnected union must be consistent"
+    );
+    assert_union_matches_operand_occupancy(
+        "step-redox case 38 disconnected A+B union",
+        &rounded,
+        &plate,
+        &disconnected,
+    )?;
+    anyhow::ensure!(
+        disconnected.boundaries().len() == 2,
+        "A+B must remain two disconnected boundary shells"
+    );
+
+    let result = monstertruck_solid::or(
+        &disconnected,
+        &hook,
+        monstertruck_solid::GeometryPolicy::standard(STRICT_TOL),
+    )?;
+    anyhow::ensure!(
+        result.is_geometric_consistent(),
+        "three-core union must be consistent"
+    );
+    let three_core_stats = assert_union_matches_operand_occupancy(
+        "step-redox case 38 three-core union",
+        &disconnected,
+        &hook,
+        &result,
+    )?;
+    anyhow::ensure!(
+        three_core_stats.lhs_only > 0 && three_core_stats.rhs_only > 0,
+        "case 38 three-core oracle must see retained A+B material and hook-only material: {three_core_stats:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn step_redox_173_edge_touching_cores_remain_distinct() -> Result<()> {
+    let plate = case_173_plate()?;
+
+    let rounded = case_173_rounded()?;
 
     let result = monstertruck_solid::or(
         &plate,

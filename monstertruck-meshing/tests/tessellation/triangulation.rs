@@ -12,14 +12,15 @@ const SHAPE_JSONS: &[&str] = &[
     concat!(dir!(), "torus.json"),
 ];
 
-fn read_jsons() -> Vec<Vec<u8>> {
-    let closure = |json| std::fs::read(json).unwrap();
-    SHAPE_JSONS.iter().map(closure).collect()
-}
+fn read_jsons() -> std::io::Result<Vec<Vec<u8>>> { SHAPE_JSONS.iter().map(std::fs::read).collect() }
 
 #[test]
 fn solid_is_closed() {
-    for (i, json) in read_jsons().into_iter().enumerate() {
+    for (i, json) in read_jsons()
+        .expect("shape fixtures exist")
+        .into_iter()
+        .enumerate()
+    {
         let solid: Solid = serde_json::from_reader(json.as_slice()).unwrap();
         let mut poly = solid.triangulation(0.01).to_polygon();
         poly.put_together_same_attrs(KERNEL_EPSILON * 2.0)
@@ -35,7 +36,11 @@ fn solid_is_closed() {
 
 #[test]
 fn csolid_is_closed() {
-    for (i, json) in read_jsons().into_iter().enumerate() {
+    for (i, json) in read_jsons()
+        .expect("shape fixtures exist")
+        .into_iter()
+        .enumerate()
+    {
         let solid: CompressedSolid = serde_json::from_reader(json.as_slice()).unwrap();
         let mut poly = solid.triangulation(0.01).to_polygon();
         poly.put_together_same_attrs(KERNEL_EPSILON * 2.0)
@@ -87,14 +92,14 @@ fn assert_torus_punched_cube_mesh(mut mesh: PolygonMesh) {
 
 #[test]
 fn torus_punched_cube_mesh_matches_analytic_geometry() {
-    let jsons = read_jsons();
+    let jsons = read_jsons().expect("shape fixtures exist");
     let solid: Solid = serde_json::from_slice(jsons[2].as_slice()).unwrap();
     assert_torus_punched_cube_mesh(solid.triangulation(0.005).to_polygon());
 }
 
 #[test]
 fn compressed_torus_punched_cube_mesh_matches_analytic_geometry() {
-    let jsons = read_jsons();
+    let jsons = read_jsons().expect("shape fixtures exist");
     let solid: CompressedSolid = serde_json::from_slice(jsons[2].as_slice()).unwrap();
     assert_torus_punched_cube_mesh(solid.triangulation(0.005).to_polygon());
 }
@@ -226,7 +231,7 @@ fn per_face_winding_consistency() -> Result<()> {
                     let e2 = positions[tri[2].pos] - positions[tri[0].pos];
                     let geo = e1.cross(e2);
                     let vtx: Vector3 = tri.iter().fold(Vector3::zero(), |s, v| {
-                        s + v.nor.map_or(Vector3::zero(), |idx| normals[idx])
+                        s + v.nor.map_or_else(Vector3::zero, |idx| normals[idx])
                     });
                     let dot = geo.dot(vtx);
                     if dot > 0.0 {

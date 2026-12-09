@@ -280,9 +280,7 @@ fn shell_sweep() {
             is_inner_plane,
             is_diagonal_plane,
         ) {
-            (_, false, true, _) => unreachable!(),
-            (true, _, _, true) => unreachable!(),
-            (false, _, true, _) => unreachable!(),
+            (_, false, true, _) | (true, _, _, true) | (false, _, true, _) => unreachable!(),
             (_, false, false, _) => Vector3::new(0.0, p.y - 0.5, 0.0) * 2.0,
             (true, true, false, false) => (p - Point3::new(0.5, 0.5, 0.5)) * 2.0,
             (true, true, true, false) => -(p - Point3::new(0.5, 0.5, 0.5)) * 4.0,
@@ -295,13 +293,10 @@ fn shell_sweep() {
             is_inner_plane,
             is_diagonal_plane,
         ) {
-            (_, false, true, _) => unreachable!(),
-            (true, _, _, true) => unreachable!(),
-            (false, _, true, _) => unreachable!(),
+            (_, false, true, _) | (true, _, _, true) | (false, _, true, _) => unreachable!(),
             (true, false, false, _) => 0.75,
-            (false, false, false, _) => 0.5,
+            (false, false, false, _) | (true, true, true, false) => 0.5,
             (_, true, false, false) => 1.0,
-            (true, true, true, false) => 0.5,
             (false, true, false, true) => f64::sqrt(2.0),
         };
         let expected_num_boundaries = if is_left_side && !is_side_plane { 2 } else { 1 };
@@ -472,9 +467,7 @@ fn shell_multi_sweep() {
             is_inner_plane,
             is_diagonal_plane,
         ) {
-            (_, false, true, _) => unreachable!(),
-            (true, _, _, true) => unreachable!(),
-            (false, _, true, _) => unreachable!(),
+            (_, false, true, _) | (true, _, _, true) | (false, _, true, _) => unreachable!(),
             (_, false, false, _) => Vector3::new(0.0, p.y - 1.0, 0.0),
             (true, true, false, false) => Vector3::new(p.x - 0.5, 0.0, p.z - 0.5) * 2.0,
             (true, true, true, false) => -Vector3::new(p.x - 0.5, 0.0, p.z - 0.5) * 4.0,
@@ -487,13 +480,10 @@ fn shell_multi_sweep() {
             is_inner_plane,
             is_diagonal_plane,
         ) {
-            (_, false, true, _) => unreachable!(),
-            (true, _, _, true) => unreachable!(),
-            (false, _, true, _) => unreachable!(),
+            (_, false, true, _) | (true, _, _, true) | (false, _, true, _) => unreachable!(),
             (true, false, false, _) => 0.75,
-            (false, false, false, _) => 0.5,
+            (false, false, false, _) | (true, true, true, false) => 0.5,
             (_, true, false, false) => 1.0,
-            (true, true, true, false) => 0.5,
             (false, true, false, true) => f64::sqrt(2.0),
         };
         let expected_num_boundaries = if is_left_side && !is_side_plane { 2 } else { 1 };
@@ -620,8 +610,7 @@ fn wire_closed_sweep() {
     });
 }
 
-#[test]
-fn face_closed_sweep() {
+fn face_closed_sweep_fixture() -> Face<Point3, Line, Surface> {
     let p = [
         Point3::new(0.0, 0.0, 2.0),
         Point3::new(0.0, 0.0, 1.0),
@@ -633,7 +622,7 @@ fn face_closed_sweep() {
         Point3::new(0.0, 0.75, 1.75),
     ];
     let v = Vertex::from_points(p);
-    let face = Face::new_unchecked(
+    Face::new_unchecked(
         vec![
             wire![
                 Edge::new_unchecked(&v[0], &v[1], Line(p[0], p[1])),
@@ -649,8 +638,12 @@ fn face_closed_sweep() {
             ],
         ],
         Plane::new(p[0], p[1], p[3]).into(),
-    );
+    )
+}
 
+#[test]
+fn face_closed_sweep() {
+    let face = face_closed_sweep_fixture();
     let solid = closed_sweep(&face);
     assert_eq!(solid.boundaries().len(), 2);
     let shell = &solid.boundaries()[0];

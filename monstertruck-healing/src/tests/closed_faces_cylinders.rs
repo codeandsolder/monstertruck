@@ -4,103 +4,7 @@ use std::f64::consts::PI;
 
 #[test]
 fn test_split_closed_face_simple_cylinder_case() {
-    type Surface = RevolutionSurface<Line<Point3>>;
-    #[derive(
-        Clone,
-        Debug,
-        ParametricCurve,
-        BoundedCurve,
-        ParameterDivision1D,
-        Cut,
-        SearchNearestParameterD1,
-    )]
-    enum Curve {
-        Line(Line<Point3>),
-        Arc(TrimmedCurve<Processor<UnitCircle<Point3>, Matrix4>>),
-        ParameterCurve(ParameterCurve<Line<Point2>, Surface>),
-    }
-    impl From<ParameterCurve<Line<Point2>, Surface>> for Curve {
-        fn from(value: ParameterCurve<Line<Point2>, Surface>) -> Self {
-            Self::ParameterCurve(value)
-        }
-    }
-    impl ParameterBoundary2D<Surface> for Curve {
-        fn parameter_boundary_2d(&self, surface: &Surface, tolerance: f64) -> Option<Vec<Point2>> {
-            match self {
-                Self::Line(c) => c.parameter_boundary_2d(surface, tolerance),
-                Self::Arc(c) => c.parameter_boundary_2d(surface, tolerance),
-                Self::ParameterCurve(c) => c.parameter_boundary_2d(surface, tolerance),
-            }
-        }
-    }
-
-    let vertices = vec![
-        Point3::new(1.0, 0.0, 0.0),
-        Point3::new(-1.0, 0.0, 0.0),
-        Point3::new(1.0, 0.0, 1.0),
-        Point3::new(-1.0, 0.0, 1.0),
-    ];
-
-    let translate = Matrix4::from_translation(Vector3::unit_z());
-    let edges = vec![
-        CompressedEdge {
-            vertices: (0, 1),
-            curve: Curve::Arc(TrimmedCurve::new(
-                Processor::new(UnitCircle::new()),
-                (0.0, PI),
-            )),
-        },
-        CompressedEdge {
-            vertices: (1, 0),
-            curve: Curve::Arc(TrimmedCurve::new(
-                Processor::new(UnitCircle::new()),
-                (PI, 2.0 * PI),
-            )),
-        },
-        CompressedEdge {
-            vertices: (0, 2),
-            curve: Curve::Line(Line(vertices[0], vertices[2])),
-        },
-        CompressedEdge {
-            vertices: (2, 3),
-            curve: Curve::Arc(TrimmedCurve::new(
-                Processor::new(UnitCircle::new()).transformed(translate),
-                (0.0, PI),
-            )),
-        },
-        CompressedEdge {
-            vertices: (3, 2),
-            curve: Curve::Arc(TrimmedCurve::new(
-                Processor::new(UnitCircle::new()).transformed(translate),
-                (PI, 2.0 * PI),
-            )),
-        },
-    ];
-    let surface = RevolutionSurface::by_revolution(
-        Line(vertices[2], vertices[0]),
-        Point3::origin(),
-        Vector3::unit_z(),
-    );
-    let faces = vec![Face {
-        surface,
-        boundaries: vec![vec![
-            edge_use(1, true),
-            edge_use(2, true),
-            edge_use(4, false),
-            edge_use(3, false),
-            edge_use(2, false),
-            edge_use(0, true),
-        ]],
-        orientation: true,
-    }];
-    let mut shell = CompressedShell {
-        vertices,
-        edges,
-        faces,
-        vertex_stable_ids: None,
-        edge_stable_ids: None,
-        face_stable_ids: None,
-    };
+    let (mut shell, surface) = test_split_closed_face_simple_cylinder_case_fixture();
 
     assert!(Shell::extract(shell.clone()).is_err());
 
@@ -170,72 +74,7 @@ fn test_split_closed_face_simple_cylinder_case() {
 
 #[test]
 fn too_simple_cylinder() {
-    #[derive(
-        Clone,
-        Debug,
-        ParametricCurve,
-        BoundedCurve,
-        ParameterDivision1D,
-        Cut,
-        SearchNearestParameterD1,
-    )]
-    enum Curve {
-        Arc(TrimmedCurve<Processor<UnitCircle<Point3>, Matrix4>>),
-        ParameterCurve(ParameterCurve<Line<Point2>, Surface>),
-    }
-    impl From<ParameterCurve<Line<Point2>, Surface>> for Curve {
-        fn from(value: ParameterCurve<Line<Point2>, Surface>) -> Self {
-            Self::ParameterCurve(value)
-        }
-    }
-    type Surface = RevolutionSurface<Line<Point3>>;
-    impl ParameterBoundary2D<Surface> for Curve {
-        fn parameter_boundary_2d(&self, surface: &Surface, tolerance: f64) -> Option<Vec<Point2>> {
-            match self {
-                Self::Arc(c) => c.parameter_boundary_2d(surface, tolerance),
-                Self::ParameterCurve(c) => c.parameter_boundary_2d(surface, tolerance),
-            }
-        }
-    }
-
-    let vertices = vec![Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 0.0, 1.0)];
-
-    let translation = Matrix4::from_translation(Vector3::unit_z());
-    let circle0 = TrimmedCurve::new(Processor::new(UnitCircle::new()), (0.0, 2.0 * PI));
-    let circle1 = TrimmedCurve::new(
-        Processor::new(UnitCircle::new()).transformed(translation),
-        (0.0, 2.0 * PI),
-    );
-    let edges = vec![
-        CompressedEdge {
-            vertices: (0, 0),
-            curve: Curve::Arc(circle0),
-        },
-        CompressedEdge {
-            vertices: (1, 1),
-            curve: Curve::Arc(circle1),
-        },
-    ];
-
-    let surface = RevolutionSurface::by_revolution(
-        Line(vertices[1], vertices[0]),
-        Point3::origin(),
-        Vector3::unit_z(),
-    );
-    let faces = vec![CompressedFace {
-        boundaries: vec![vec![edge_use(0, true)], vec![edge_use(1, false)]],
-        surface,
-        orientation: true,
-    }];
-
-    let mut shell = CompressedShell {
-        vertices,
-        edges,
-        faces,
-        vertex_stable_ids: None,
-        edge_stable_ids: None,
-        face_stable_ids: None,
-    };
+    let (mut shell, surface) = too_simple_cylinder_fixture();
 
     assert!(Shell::extract(shell.clone()).is_err());
     split_closed_edges(&mut shell);
@@ -339,78 +178,7 @@ impl ParameterBoundary2D<Surface> for Curve {
 
 #[test]
 fn double_closed_boundary_cylinder() {
-    let vertices = vec![
-        Point3::new(1.0, 0.0, 0.0),
-        Point3::new(1.0, 0.0, 1.0),
-        Point3::new(1.0, 0.0, 0.25),
-        Point3::new(-1.0, 0.0, 0.25),
-    ];
-    let surface = RevolutionSurface::by_revolution(
-        Line(vertices[1], vertices[0]),
-        Point3::origin(),
-        Vector3::unit_z(),
-    );
-    let edges = vec![
-        CompressedEdge {
-            vertices: (0, 0),
-            curve: Curve::Arc(TrimmedCurve::new(
-                Processor::new(UnitCircle::new()),
-                (0.0, 2.0 * PI),
-            )),
-        },
-        CompressedEdge {
-            vertices: (1, 1),
-            curve: Curve::Arc(TrimmedCurve::new(
-                Processor::new(UnitCircle::new())
-                    .transformed(Matrix4::from_translation(Vector3::unit_z())),
-                (0.0, 2.0 * PI),
-            )),
-        },
-        CompressedEdge {
-            vertices: (2, 2),
-            curve: Curve::ParameterCurve(ParameterCurve::new(
-                ParamCurve2D::Arc(TrimmedCurve::new(
-                    Processor::new(UnitCircle::new()).transformed(
-                        Matrix3::from_translation(Vector2::new(0.5, 0.0))
-                            * Matrix3::from_scale(0.25),
-                    ),
-                    (0.0, 2.0 * PI),
-                )),
-                surface,
-            )),
-        },
-        CompressedEdge {
-            vertices: (3, 3),
-            curve: Curve::ParameterCurve(ParameterCurve::new(
-                ParamCurve2D::Arc(TrimmedCurve::new(
-                    Processor::new(UnitCircle::new()).transformed(
-                        Matrix3::from_translation(Vector2::new(0.5, PI))
-                            * Matrix3::from_scale(0.25),
-                    ),
-                    (0.0, 2.0 * PI),
-                )),
-                surface,
-            )),
-        },
-    ];
-    let faces = vec![CompressedFace {
-        boundaries: vec![
-            vec![edge_use(0, true)],
-            vec![edge_use(1, false)],
-            vec![edge_use(2, false)],
-            vec![edge_use(3, false)],
-        ],
-        surface,
-        orientation: true,
-    }];
-    let mut shell = CompressedShell {
-        vertices,
-        edges,
-        faces,
-        vertex_stable_ids: None,
-        edge_stable_ids: None,
-        face_stable_ids: None,
-    };
+    let (mut shell, surface) = double_closed_boundary_cylinder_fixture();
 
     assert!(Shell::extract(shell.clone()).is_err());
     split_closed_edges(&mut shell);
@@ -503,82 +271,9 @@ fn double_closed_boundary_cylinder() {
 
 #[test]
 fn many_closed_boundary_cylinder() {
-    const NUM_OF_CIRCLES: usize = 10;
+    const NUM_OF_CIRCLES: usize = CIRCLE_COUNT as usize;
 
-    let vertices = {
-        let mut vertices = vec![Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 0.0, 1.0)];
-        vertices.extend((0..NUM_OF_CIRCLES).map(|i| {
-            let t = 2.0
-                * PI
-                * monstertruck_core::scalar::exact_usize_to_f64(i)
-                    .expect("fixture integer is exactly representable")
-                / monstertruck_core::scalar::exact_usize_to_f64(NUM_OF_CIRCLES)
-                    .expect("fixture integer is exactly representable");
-            Point3::new(f64::cos(t), f64::sin(t), 0.4)
-        }));
-        vertices
-    };
-    let surface = RevolutionSurface::by_revolution(
-        Line(vertices[1], vertices[0]),
-        Point3::origin(),
-        Vector3::unit_z(),
-    );
-    let edges = {
-        let mut edges = vec![
-            CompressedEdge {
-                vertices: (0, 0),
-                curve: Curve::Arc(TrimmedCurve::new(
-                    Processor::new(UnitCircle::new()),
-                    (0.0, 2.0 * PI),
-                )),
-            },
-            CompressedEdge {
-                vertices: (1, 1),
-                curve: Curve::Arc(TrimmedCurve::new(
-                    Processor::new(UnitCircle::new())
-                        .transformed(Matrix4::from_translation(Vector3::unit_z())),
-                    (0.0, 2.0 * PI),
-                )),
-            },
-        ];
-        edges.extend((0..NUM_OF_CIRCLES).map(|i| {
-            let t = 2.0
-                * PI
-                * monstertruck_core::scalar::exact_usize_to_f64(i)
-                    .expect("fixture integer is exactly representable")
-                / monstertruck_core::scalar::exact_usize_to_f64(NUM_OF_CIRCLES)
-                    .expect("fixture integer is exactly representable");
-            CompressedEdge {
-                vertices: (2 + i, 2 + i),
-                curve: Curve::ParameterCurve(ParameterCurve::new(
-                    ParamCurve2D::Arc(TrimmedCurve::new(
-                        Processor::new(UnitCircle::new()).transformed(
-                            Matrix3::from_translation(Vector2::new(0.5, t))
-                                * Matrix3::from_scale(0.1),
-                        ),
-                        (0.0, 2.0 * PI),
-                    )),
-                    surface,
-                )),
-            }
-        }));
-        edges
-    };
-    let mut boundaries = vec![vec![edge_use(0, true)]];
-    boundaries.extend((0..=NUM_OF_CIRCLES).map(|i| vec![edge_use(1 + i, false)]));
-    let faces = vec![CompressedFace {
-        boundaries,
-        surface,
-        orientation: true,
-    }];
-    let mut shell = CompressedShell {
-        vertices,
-        edges,
-        faces,
-        vertex_stable_ids: None,
-        edge_stable_ids: None,
-        face_stable_ids: None,
-    };
+    let (mut shell, _surface) = many_closed_boundary_cylinder_fixture();
 
     assert!(Shell::extract(shell.clone()).is_err());
     split_closed_edges(&mut shell);
@@ -648,4 +343,309 @@ fn many_closed_boundary_cylinder() {
             assert_eq!(p.y.is_sign_positive(), fid.is_multiple_of(2));
         });
     });
+}
+
+#[derive(
+    Clone, Debug, ParametricCurve, BoundedCurve, ParameterDivision1D, Cut, SearchNearestParameterD1,
+)]
+enum SimpleCylinderCurve {
+    Line(Line<Point3>),
+    Arc(TrimmedCurve<Processor<UnitCircle<Point3>, Matrix4>>),
+    ParameterCurve(ParameterCurve<Line<Point2>, Surface>),
+}
+impl From<ParameterCurve<Line<Point2>, Surface>> for SimpleCylinderCurve {
+    fn from(value: ParameterCurve<Line<Point2>, Surface>) -> Self { Self::ParameterCurve(value) }
+}
+impl ParameterBoundary2D<Surface> for SimpleCylinderCurve {
+    fn parameter_boundary_2d(&self, surface: &Surface, tolerance: f64) -> Option<Vec<Point2>> {
+        match self {
+            Self::Line(c) => c.parameter_boundary_2d(surface, tolerance),
+            Self::Arc(c) => c.parameter_boundary_2d(surface, tolerance),
+            Self::ParameterCurve(c) => c.parameter_boundary_2d(surface, tolerance),
+        }
+    }
+}
+
+fn test_split_closed_face_simple_cylinder_case_fixture() -> (
+    CompressedShell<Point3, SimpleCylinderCurve, Surface>,
+    Surface,
+) {
+    let vertices = vec![
+        Point3::new(1.0, 0.0, 0.0),
+        Point3::new(-1.0, 0.0, 0.0),
+        Point3::new(1.0, 0.0, 1.0),
+        Point3::new(-1.0, 0.0, 1.0),
+    ];
+
+    let translate = Matrix4::from_translation(Vector3::unit_z());
+    let edges = vec![
+        CompressedEdge {
+            vertices: (0, 1),
+            curve: SimpleCylinderCurve::Arc(TrimmedCurve::new(
+                Processor::new(UnitCircle::new()),
+                (0.0, PI),
+            )),
+        },
+        CompressedEdge {
+            vertices: (1, 0),
+            curve: SimpleCylinderCurve::Arc(TrimmedCurve::new(
+                Processor::new(UnitCircle::new()),
+                (PI, 2.0 * PI),
+            )),
+        },
+        CompressedEdge {
+            vertices: (0, 2),
+            curve: SimpleCylinderCurve::Line(Line(vertices[0], vertices[2])),
+        },
+        CompressedEdge {
+            vertices: (2, 3),
+            curve: SimpleCylinderCurve::Arc(TrimmedCurve::new(
+                Processor::new(UnitCircle::new()).transformed(translate),
+                (0.0, PI),
+            )),
+        },
+        CompressedEdge {
+            vertices: (3, 2),
+            curve: SimpleCylinderCurve::Arc(TrimmedCurve::new(
+                Processor::new(UnitCircle::new()).transformed(translate),
+                (PI, 2.0 * PI),
+            )),
+        },
+    ];
+    let surface = RevolutionSurface::by_revolution(
+        Line(vertices[2], vertices[0]),
+        Point3::origin(),
+        Vector3::unit_z(),
+    );
+    let faces = vec![Face {
+        surface,
+        boundaries: vec![vec![
+            edge_use(1, true),
+            edge_use(2, true),
+            edge_use(4, false),
+            edge_use(3, false),
+            edge_use(2, false),
+            edge_use(0, true),
+        ]],
+        orientation: true,
+    }];
+    let shell = CompressedShell {
+        vertices,
+        edges,
+        faces,
+        vertex_stable_ids: None,
+        edge_stable_ids: None,
+        face_stable_ids: None,
+    };
+    (shell, surface)
+}
+
+#[derive(
+    Clone, Debug, ParametricCurve, BoundedCurve, ParameterDivision1D, Cut, SearchNearestParameterD1,
+)]
+enum ClosedCylinderCurve {
+    Arc(TrimmedCurve<Processor<UnitCircle<Point3>, Matrix4>>),
+    ParameterCurve(ParameterCurve<Line<Point2>, Surface>),
+}
+impl From<ParameterCurve<Line<Point2>, Surface>> for ClosedCylinderCurve {
+    fn from(value: ParameterCurve<Line<Point2>, Surface>) -> Self { Self::ParameterCurve(value) }
+}
+impl ParameterBoundary2D<Surface> for ClosedCylinderCurve {
+    fn parameter_boundary_2d(&self, surface: &Surface, tolerance: f64) -> Option<Vec<Point2>> {
+        match self {
+            Self::Arc(c) => c.parameter_boundary_2d(surface, tolerance),
+            Self::ParameterCurve(c) => c.parameter_boundary_2d(surface, tolerance),
+        }
+    }
+}
+
+fn too_simple_cylinder_fixture() -> (
+    CompressedShell<Point3, ClosedCylinderCurve, Surface>,
+    Surface,
+) {
+    let vertices = vec![Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 0.0, 1.0)];
+
+    let translation = Matrix4::from_translation(Vector3::unit_z());
+    let circle0 = TrimmedCurve::new(Processor::new(UnitCircle::new()), (0.0, 2.0 * PI));
+    let circle1 = TrimmedCurve::new(
+        Processor::new(UnitCircle::new()).transformed(translation),
+        (0.0, 2.0 * PI),
+    );
+    let edges = vec![
+        CompressedEdge {
+            vertices: (0, 0),
+            curve: ClosedCylinderCurve::Arc(circle0),
+        },
+        CompressedEdge {
+            vertices: (1, 1),
+            curve: ClosedCylinderCurve::Arc(circle1),
+        },
+    ];
+
+    let surface = RevolutionSurface::by_revolution(
+        Line(vertices[1], vertices[0]),
+        Point3::origin(),
+        Vector3::unit_z(),
+    );
+    let faces = vec![CompressedFace {
+        boundaries: vec![vec![edge_use(0, true)], vec![edge_use(1, false)]],
+        surface,
+        orientation: true,
+    }];
+
+    let shell = CompressedShell {
+        vertices,
+        edges,
+        faces,
+        vertex_stable_ids: None,
+        edge_stable_ids: None,
+        face_stable_ids: None,
+    };
+    (shell, surface)
+}
+
+fn double_closed_boundary_cylinder_fixture() -> (CompressedShell<Point3, Curve, Surface>, Surface) {
+    let vertices = vec![
+        Point3::new(1.0, 0.0, 0.0),
+        Point3::new(1.0, 0.0, 1.0),
+        Point3::new(1.0, 0.0, 0.25),
+        Point3::new(-1.0, 0.0, 0.25),
+    ];
+    let surface = RevolutionSurface::by_revolution(
+        Line(vertices[1], vertices[0]),
+        Point3::origin(),
+        Vector3::unit_z(),
+    );
+    let edges = vec![
+        CompressedEdge {
+            vertices: (0, 0),
+            curve: Curve::Arc(TrimmedCurve::new(
+                Processor::new(UnitCircle::new()),
+                (0.0, 2.0 * PI),
+            )),
+        },
+        CompressedEdge {
+            vertices: (1, 1),
+            curve: Curve::Arc(TrimmedCurve::new(
+                Processor::new(UnitCircle::new())
+                    .transformed(Matrix4::from_translation(Vector3::unit_z())),
+                (0.0, 2.0 * PI),
+            )),
+        },
+        CompressedEdge {
+            vertices: (2, 2),
+            curve: Curve::ParameterCurve(ParameterCurve::new(
+                ParamCurve2D::Arc(TrimmedCurve::new(
+                    Processor::new(UnitCircle::new()).transformed(
+                        Matrix3::from_translation(Vector2::new(0.5, 0.0))
+                            * Matrix3::from_scale(0.25),
+                    ),
+                    (0.0, 2.0 * PI),
+                )),
+                surface,
+            )),
+        },
+        CompressedEdge {
+            vertices: (3, 3),
+            curve: Curve::ParameterCurve(ParameterCurve::new(
+                ParamCurve2D::Arc(TrimmedCurve::new(
+                    Processor::new(UnitCircle::new()).transformed(
+                        Matrix3::from_translation(Vector2::new(0.5, PI))
+                            * Matrix3::from_scale(0.25),
+                    ),
+                    (0.0, 2.0 * PI),
+                )),
+                surface,
+            )),
+        },
+    ];
+    let faces = vec![CompressedFace {
+        boundaries: vec![
+            vec![edge_use(0, true)],
+            vec![edge_use(1, false)],
+            vec![edge_use(2, false)],
+            vec![edge_use(3, false)],
+        ],
+        surface,
+        orientation: true,
+    }];
+    let shell = CompressedShell {
+        vertices,
+        edges,
+        faces,
+        vertex_stable_ids: None,
+        edge_stable_ids: None,
+        face_stable_ids: None,
+    };
+    (shell, surface)
+}
+
+const CIRCLE_COUNT: u16 = 10;
+
+fn many_closed_boundary_cylinder_fixture() -> (CompressedShell<Point3, Curve, Surface>, Surface) {
+    let vertices = {
+        let mut vertices = vec![Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 0.0, 1.0)];
+        vertices.extend((0_u16..CIRCLE_COUNT).map(|i| {
+            let t = 2.0 * PI * f64::from(i) / f64::from(CIRCLE_COUNT);
+            Point3::new(f64::cos(t), f64::sin(t), 0.4)
+        }));
+        vertices
+    };
+    let surface = RevolutionSurface::by_revolution(
+        Line(vertices[1], vertices[0]),
+        Point3::origin(),
+        Vector3::unit_z(),
+    );
+    let edges = {
+        let mut edges = vec![
+            CompressedEdge {
+                vertices: (0, 0),
+                curve: Curve::Arc(TrimmedCurve::new(
+                    Processor::new(UnitCircle::new()),
+                    (0.0, 2.0 * PI),
+                )),
+            },
+            CompressedEdge {
+                vertices: (1, 1),
+                curve: Curve::Arc(TrimmedCurve::new(
+                    Processor::new(UnitCircle::new())
+                        .transformed(Matrix4::from_translation(Vector3::unit_z())),
+                    (0.0, 2.0 * PI),
+                )),
+            },
+        ];
+        edges.extend((0_u16..CIRCLE_COUNT).map(|i| {
+            let t = 2.0 * PI * f64::from(i) / f64::from(CIRCLE_COUNT);
+            CompressedEdge {
+                vertices: (2 + usize::from(i), 2 + usize::from(i)),
+                curve: Curve::ParameterCurve(ParameterCurve::new(
+                    ParamCurve2D::Arc(TrimmedCurve::new(
+                        Processor::new(UnitCircle::new()).transformed(
+                            Matrix3::from_translation(Vector2::new(0.5, t))
+                                * Matrix3::from_scale(0.1),
+                        ),
+                        (0.0, 2.0 * PI),
+                    )),
+                    surface,
+                )),
+            }
+        }));
+        edges
+    };
+    let mut boundaries = vec![vec![edge_use(0, true)]];
+    boundaries.extend((0..=usize::from(CIRCLE_COUNT)).map(|i| vec![edge_use(1 + i, false)]));
+    let faces = vec![CompressedFace {
+        boundaries,
+        surface,
+        orientation: true,
+    }];
+    let shell = CompressedShell {
+        vertices,
+        edges,
+        faces,
+        vertex_stable_ids: None,
+        edge_stable_ids: None,
+        face_stable_ids: None,
+    };
+    (shell, surface)
 }

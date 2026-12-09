@@ -1581,6 +1581,77 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    fn verify_constructive_stages(
+        kernel: &crate::cad_kernel::monstertruck::MonstertruckKernel,
+        model: &CadModel,
+        stage_roots: &[NodeId],
+        output_folder: Option<&str>,
+    ) -> Result<()> {
+        use crate::cad_kernel::CadKernel;
+        let stage_names = ["base", "loft", "lip", "void", "upper-round", "lower-round"];
+        let expected_faces = [17, 31, 37, 47, 47, 47];
+        let mut evaluated = None;
+        let mut session = kernel.session(model)?;
+        for (index, &stage_root) in stage_roots.iter().enumerate() {
+            let stage = index + 1;
+            let start = std::time::Instant::now();
+            eprintln!(
+                "editable CAD constructive stage {stage} ({}) starting",
+                stage_names[index]
+            );
+            let result = session.evaluate(stage_root).map_err(|err| {
+                anyhow::anyhow!(
+                    "constructive stage {stage} ({}) failed: {err:#}",
+                    stage_names[stage - 1]
+                )
+            })?;
+            eprintln!(
+                "editable CAD constructive stage {stage} ({}) evaluated in {:.3} s",
+                stage_names[index],
+                start.elapsed().as_secs_f64(),
+            );
+            let summary = kernel.summarize(&result);
+            anyhow::ensure!(
+                summary.is_single_solid(),
+                "constructive stage {stage} ({}) is not one solid: {summary:?}",
+                stage_names[stage - 1]
+            );
+            anyhow::ensure!(
+                summary.faces == expected_faces[stage - 1],
+                "constructive stage {stage} ({}) faces={} expected={}",
+                stage_names[stage - 1],
+                summary.faces,
+                expected_faces[stage - 1]
+            );
+            if let Some(folder) = output_folder {
+                std::fs::write(
+                    std::path::Path::new(folder).join(format!(
+                        "mixed-editable-stage-{}.step",
+                        stage_names[stage - 1]
+                    )),
+                    kernel.to_step(&result)?,
+                )?;
+            }
+            evaluated = Some(result);
+        }
+        let evaluated = evaluated.ok_or_else(|| anyhow::anyhow!("no constructive result"))?;
+        let summary = kernel.summarize(&evaluated);
+        assert!(
+            summary.is_single_solid(),
+            "complete editable model must produce one body: {summary:?}"
+        );
+        assert_eq!(summary.faces, 47);
+        if let Some(folder) = output_folder {
+            let path = std::path::Path::new(folder);
+            std::fs::write(
+                path.join("mixed-complete-editable-cad-ir.step"),
+                kernel.to_step(&evaluated)?,
+            )?;
+        }
+        Ok(())
+    }
+
     /// Full source-measured CAD sketches exercised as one editable six-part
     /// constructive tree. The cap and lobe are extracted from the original
     /// STEP; the remaining analytic fixture models still need automatic
@@ -1688,67 +1759,7 @@ mod tests {
                 serde_json::to_vec_pretty(&model)?,
             )?;
         }
-        let stage_names = ["base", "loft", "lip", "void", "upper-round", "lower-round"];
-        let expected_faces = [17, 31, 37, 47, 47, 47];
-        let mut evaluated = None;
-        let mut session = kernel.session(&model)?;
-        for (index, &stage_root) in stage_roots.iter().enumerate() {
-            let stage = index + 1;
-            let start = std::time::Instant::now();
-            eprintln!(
-                "editable CAD constructive stage {stage} ({}) starting",
-                stage_names[index]
-            );
-            let result = session.evaluate(stage_root).map_err(|err| {
-                anyhow::anyhow!(
-                    "constructive stage {stage} ({}) failed: {err:#}",
-                    stage_names[stage - 1]
-                )
-            })?;
-            eprintln!(
-                "editable CAD constructive stage {stage} ({}) evaluated in {:.3} s",
-                stage_names[index],
-                start.elapsed().as_secs_f64(),
-            );
-            let summary = kernel.summarize(&result);
-            anyhow::ensure!(
-                summary.is_single_solid(),
-                "constructive stage {stage} ({}) is not one solid: {summary:?}",
-                stage_names[stage - 1]
-            );
-            anyhow::ensure!(
-                summary.faces == expected_faces[stage - 1],
-                "constructive stage {stage} ({}) faces={} expected={}",
-                stage_names[stage - 1],
-                summary.faces,
-                expected_faces[stage - 1]
-            );
-            if let Some(folder) = &output_folder {
-                std::fs::write(
-                    std::path::Path::new(folder).join(format!(
-                        "mixed-editable-stage-{}.step",
-                        stage_names[stage - 1]
-                    )),
-                    kernel.to_step(&result)?,
-                )?;
-            }
-            evaluated = Some(result);
-        }
-        let evaluated = evaluated.ok_or_else(|| anyhow::anyhow!("no constructive result"))?;
-        let summary = kernel.summarize(&evaluated);
-        assert!(
-            summary.is_single_solid(),
-            "complete editable model must produce one body: {summary:?}"
-        );
-        assert_eq!(summary.faces, 47);
-        if let Ok(folder) = std::env::var("MIXED_CONSTRUCTIVE_IR_OUTPUT_DIR") {
-            let path = std::path::Path::new(&folder);
-            std::fs::write(
-                path.join("mixed-complete-editable-cad-ir.step"),
-                kernel.to_step(&evaluated)?,
-            )?;
-        }
-        Ok(())
+        verify_constructive_stages(&kernel, &model, &stage_roots, output_folder.as_deref())
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]

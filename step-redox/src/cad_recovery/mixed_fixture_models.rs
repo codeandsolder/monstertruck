@@ -102,6 +102,12 @@ pub fn rounding_caps() -> Result<(CadModel, crate::cad_ir::NodeId, crate::cad_ir
         children: vec![band, top_round],
     });
 
+    let lower = lower_rounding_cap(&mut model, xc, r);
+    model.validate()?;
+    Ok((model, upper, lower))
+}
+
+fn lower_rounding_cap(model: &mut CadModel, xc: f64, r: f64) -> crate::cad_ir::NodeId {
     let yb = 6.177_372_032_36_f64;
     let zb = -3.057_665_878_55_f64;
     let bottom = model.add_node(CadNode::Extrude {
@@ -123,7 +129,7 @@ pub fn rounding_caps() -> Result<(CadModel, crate::cad_ir::NodeId, crate::cad_ir
         },
         vector_mm: [0.0, 0.0, 0.3302],
     });
-    let lower = model.add_node(CadNode::Transform {
+    model.add_node(CadNode::Transform {
         transform: RigidTransform {
             matrix: [
                 [0.0, 1.0, 0.0, 0.0],
@@ -133,9 +139,7 @@ pub fn rounding_caps() -> Result<(CadModel, crate::cad_ir::NodeId, crate::cad_ir
             ],
         },
         child: bottom,
-    });
-    model.validate()?;
-    Ok((model, upper, lower))
+    })
 }
 
 /// Exact annular arc extrusion intersected with the source-measured taper.

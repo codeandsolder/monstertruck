@@ -45,7 +45,7 @@ fn union_with_exact_step_redox_glyph_keeps_host() -> Result<()> {
         Matrix4::from_translation(Vector3::new(-6.0, -6.0, 0.0)),
     );
     let wire = GLYPH_WIRE.build();
-    let feature = thin_boss(vec![wire], 2.811_769_740_903_599_3, 4.551_081_467_681_284_7)?;
+    let feature = thin_boss(vec![wire], 2.811_769_740_903_599_3, 4.551_081_467_681_285)?;
     let result = checked_union(&host, &feature, "exact glyph union must stay consistent")?;
     assert_both_materials("exact glyph union", &host, &feature, &result)?;
 
@@ -54,7 +54,7 @@ fn union_with_exact_step_redox_glyph_keeps_host() -> Result<()> {
     let curved_boss_wire = GLYPH_CURVED_BOSS_WIRE.build();
     let curved_boss = thin_boss(
         vec![curved_boss_wire],
-        4.016_440_167_390_873_8,
+        4.016_440_167_390_874,
         4.742_352_985_454_922_5,
     )?;
     let before_curved_boss = result;

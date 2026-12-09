@@ -86,8 +86,8 @@ fn format_step_file(name: &str, data_section: &str) -> String {
     )
 }
 
-fn write_step(path: PathBuf, name: &str, data_section: String) {
-    fs::write(path, format_step_file(name, &data_section)).unwrap();
+fn write_step(path: PathBuf, name: &str, data_section: &str) {
+    fs::write(path, format_step_file(name, data_section)).unwrap();
 }
 
 fn dump_shell_step(name: &str, shell: &Shell) {
@@ -97,7 +97,7 @@ fn dump_shell_step(name: &str, shell: &Shell) {
     write_step(
         test_artifact_dir().join(format!("{name}.step")),
         name,
-        models.to_string(),
+        &models.to_string(),
     );
 }
 
@@ -107,7 +107,7 @@ where S: StepFormat + StepLength {
     write_step(
         test_artifact_dir().join(format!("{name}.step")),
         name,
-        entity,
+        &entity,
     );
 }
 
@@ -118,7 +118,7 @@ where S: StepFormat + StepLength {
     write_step(
         test_artifact_dir().join(format!("{name}.step")),
         name,
-        format!("{entity0}{entity1}"),
+        &format!("{entity0}{entity1}"),
     );
 }
 
