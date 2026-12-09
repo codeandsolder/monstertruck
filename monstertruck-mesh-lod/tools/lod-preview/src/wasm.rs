@@ -20,7 +20,9 @@ impl LodDocument {
 
     pub fn bake(&mut self, config: &str) -> Result<String, JsValue> {
         let config = serde_json::from_str(config).map_err(error)?;
-        self.0.bake(config).map_err(error)?;
+        self.0
+            .bake(config)
+            .map_err(|cause| error(format!("{cause:#}")))?;
         self.0.summary().map_err(error)
     }
 

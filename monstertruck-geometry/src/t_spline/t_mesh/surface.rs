@@ -54,8 +54,11 @@ impl Tmesh<Point3> {
         v: f64,
     ) -> Result<[[Vector3; 3]; 3]> {
         // Orders are at most 2 in each direction.
-
         const BINOM: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 2.0, 1.0]];
+
+        if !u.is_finite() || !v.is_finite() {
+            return Err(Error::NonFiniteParameter);
+        }
 
         if self.knot_vectors.read().is_none() {
             self.generate_knot_vectors()?;
@@ -111,6 +114,9 @@ impl Tmesh<Point3> {
         // derivative orders already assembled in the nested iteration.
         let mut derivatives = [[Vector3::new(0.0, 0.0, 0.0); 3]; 3];
         let weight = denominator[0][0];
+        if !weight.is_finite() || weight <= 0.0 {
+            return Err(Error::TmeshUndefinedParameter);
+        }
         for (row_order, row_coefficients) in BINOM.iter().enumerate().take(row_max + 1) {
             let row_columns = column_max.min(max_total - row_order);
             for (column_order, column_coefficients) in
@@ -128,7 +134,14 @@ impl Tmesh<Point3> {
                             * (row_factor * column_factor * denominator[row_term][column_term]);
                     }
                 }
-                derivatives[row_order][column_order] = value / weight;
+                let derivative = value / weight;
+                if !derivative.x.is_finite()
+                    || !derivative.y.is_finite()
+                    || !derivative.z.is_finite()
+                {
+                    return Err(Error::TmeshUndefinedParameter);
+                }
+                derivatives[row_order][column_order] = derivative;
             }
         }
 
