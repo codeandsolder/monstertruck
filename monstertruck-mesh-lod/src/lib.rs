@@ -6,6 +6,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+pub mod cluster_cut;
 mod planar;
 
 use backend::{
@@ -220,20 +221,22 @@ impl<const N: usize> CompactMesh<N> {
             bounds: EMPTY_BOUNDS,
         };
         for &global in indices {
-            let local = if let Some(&local) = remap.get(&global) {
-                local
-            } else {
-                let local = u32::try_from(mesh.source.len()).map_err(|_| Error::IndexOverflow)?;
-                let (position, attributes) = extract(&vertices[global as usize]);
-                extend_bounds(&mut mesh.bounds, position)?;
-                if !attributes.into_iter().all(f32::is_finite) {
-                    return Err(Error::NumericalFailure);
+            let local = match remap.entry(global) {
+                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let local =
+                        u32::try_from(mesh.source.len()).map_err(|_| Error::IndexOverflow)?;
+                    let (position, attributes) = extract(&vertices[global as usize]);
+                    extend_bounds(&mut mesh.bounds, position)?;
+                    if !attributes.into_iter().all(f32::is_finite) {
+                        return Err(Error::NumericalFailure);
+                    }
+                    mesh.source.push(global);
+                    mesh.positions.push(position);
+                    mesh.attributes.push(attributes);
+                    entry.insert(local);
+                    local
                 }
-                mesh.source.push(global);
-                mesh.positions.push(position);
-                mesh.attributes.push(attributes);
-                remap.insert(global, local);
-                local
             };
             mesh.indices.push(local);
         }
@@ -298,7 +301,9 @@ impl<const N: usize> CompactMesh<N> {
         budget: PlanarBudget<N>,
     ) -> Result<PlanarReduction<N>, Error> {
         let (indices, reduction) = planar::reduce(self, flags, budget)?;
-        self.indices = indices;
+        if let std::borrow::Cow::Owned(indices) = indices {
+            self.indices = indices;
+        }
         Ok(reduction)
     }
 
@@ -324,9 +329,7 @@ impl<const N: usize> CompactMesh<N> {
         }
         let reduced = match planar {
             PlanarPrepass::Skip => std::borrow::Cow::Borrowed(self.indices.as_slice()),
-            PlanarPrepass::Exact => {
-                std::borrow::Cow::Owned(planar::reduce(self, flags, PlanarBudget::EXACT)?.0)
-            }
+            PlanarPrepass::Exact => planar::reduce(self, flags, PlanarBudget::EXACT)?.0,
         };
         let mut levels: Vec<IndexLod> = Vec::new();
         if reduced.len() < self.indices.len() {
