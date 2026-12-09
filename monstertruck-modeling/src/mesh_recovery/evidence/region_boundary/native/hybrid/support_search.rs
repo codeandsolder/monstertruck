@@ -492,7 +492,7 @@ impl CoverSearch {
     // A failed geometric transaction can require both sides of a contact
     // to be released. Consider supersets only of observed failed-contact
     // support IDs, never arbitrary unrelated regions.
-    fn extend_rejected(&mut self, candidate: &CoverCandidate) {
+    fn defer_rejected(&mut self, candidate: &CoverCandidate) {
         self.deferred_rejected.push(candidate.clone());
     }
 
@@ -1177,9 +1177,7 @@ impl HybridSource<'_> {
                     last = error;
                 }
             }
-            if trials < options.max_trials {
-                search.extend_rejected(&candidate);
-            }
+            search.defer_rejected(&candidate);
         }
         Err(HybridRecoveryError::SupportSearch {
             states: search.states,
@@ -1444,7 +1442,7 @@ mod tests {
         search
             .queue_witnessed_cover(&first, &[vec![vec![6]]])
             .ok_or(HybridRecoveryError::NoSupportCandidate)?;
-        search.extend_rejected(&first);
+        search.defer_rejected(&first);
         let second = search
             .next_cover()
             .ok_or(HybridRecoveryError::NoSupportCandidate)?;
@@ -1452,14 +1450,14 @@ mod tests {
         search
             .queue_witnessed_cover(&second, &[vec![vec![7]]])
             .ok_or(HybridRecoveryError::NoSupportCandidate)?;
-        search.extend_rejected(&second);
+        search.defer_rejected(&second);
         let third = search
             .next_cover()
             .ok_or(HybridRecoveryError::NoSupportCandidate)?;
         assert_eq!(third.selected, vec![0, 6, 7]);
         // If even this transaction fails, the ordinary contact supersets
         // must remain available, without exceeding either bound.
-        search.extend_rejected(&third);
+        search.defer_rejected(&third);
         let fallback = search
             .next_cover()
             .ok_or(HybridRecoveryError::NoSupportCandidate)?;
@@ -1593,7 +1591,7 @@ mod tests {
             .next_cover()
             .ok_or(HybridRecoveryError::NoSupportCandidate)?;
         assert_eq!((first.cost, first.selected.as_slice()), (3, &[1][..]));
-        search.extend_rejected(&first);
+        search.defer_rejected(&first);
         assert_eq!(next_pair(&mut search), Some((4, vec![0, 2])));
         assert_eq!(next_pair(&mut search), Some((5, vec![0, 1])));
         assert_eq!(next_pair(&mut search), Some((5, vec![1, 2])));
@@ -1701,7 +1699,7 @@ mod tests {
         while let Some(candidate) = search.next_cover() {
             assert!(candidate.cost >= previous);
             previous = candidate.cost;
-            search.extend_rejected(&candidate);
+            search.defer_rejected(&candidate);
             assert!(actual.insert((candidate.cost, candidate.selected)));
         }
         assert_eq!(actual, covers);
@@ -1726,12 +1724,12 @@ mod tests {
             .next_cover()
             .ok_or(HybridRecoveryError::NoSupportCandidate)?;
         assert_eq!((first.cost, first.selected.as_slice()), (4, &[2, 3, 4][..]));
-        search.extend_rejected(&first);
+        search.defer_rejected(&first);
         let second = search
             .next_cover()
             .ok_or(HybridRecoveryError::NoSupportCandidate)?;
         assert_eq!((second.cost, second.selected.as_slice()), (6, &[0, 1][..]));
-        search.extend_rejected(&second);
+        search.defer_rejected(&second);
         assert_eq!(search.next_cover(), None);
         Ok(())
     }
