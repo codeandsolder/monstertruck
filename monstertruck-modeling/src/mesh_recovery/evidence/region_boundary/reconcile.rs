@@ -776,19 +776,52 @@ fn noncollinear(points: &[Point3], ids: &BTreeSet<usize>, tolerance: f64) -> boo
             .any(|&id| direction.cross(points[id] - origin).magnitude() > tolerance * span)
 }
 
-// Gauss-Newton with a rank-revealing orthogonal constraint basis in R³.
-// Near-dependent directions do not add unstable displacement components.
 pub(super) fn reconcile_point(
     source: Point3,
     carriers: &[SurfaceCarrier],
     options: ReconciliationOptions,
 ) -> Option<Point3> {
-    let mut point = source;
+    if let Some(point) = reconcile_from(source, source, carriers, options) {
+        return Some(point);
+    }
+    // Analytic proposals escape a rank-deficient near-tangent linearization.
+    // Every candidate still has to satisfy the entire incident constraint set.
+    carriers
+        .iter()
+        .flat_map(|&curved| {
+            carriers
+                .iter()
+                .filter_map(move |&plane| curved.plane_intersection_seeds(plane, source))
+                .flatten()
+        })
+        .filter_map(|seed| reconcile_from(source, seed, carriers, options))
+        .min_by(|a, b| {
+            (a - source)
+                .magnitude2()
+                .total_cmp(&(b - source).magnitude2())
+        })
+}
+
+// Gauss-Newton with a rank-revealing orthogonal constraint basis in R³.
+// Near-dependent directions do not add unstable displacement components.
+fn reconcile_from(
+    source: Point3,
+    mut point: Point3,
+    carriers: &[SurfaceCarrier],
+    options: ReconciliationOptions,
+) -> Option<Point3> {
+    let displacement = (point - source).magnitude();
+    if !displacement.is_finite() || displacement > options.max_displacement {
+        return None;
+    }
     for _ in 0..16 {
         let mut basis = Vec::<(Vector3, f64)>::new();
         let mut maximum = 0.0_f64;
         for &carrier in carriers {
             let (normal, error) = carrier.signed_constraint(point)?;
+            if !error.is_finite() {
+                return None;
+            }
             maximum = maximum.max(error.abs());
             let (orthogonal, rhs) =
                 basis
@@ -811,7 +844,8 @@ pub(super) fn reconcile_point(
                 sum + axis * value
             });
         point += delta;
-        if (point - source).magnitude() > options.max_displacement {
+        let displacement = (point - source).magnitude();
+        if !displacement.is_finite() || displacement > options.max_displacement {
             return None;
         }
     }
@@ -903,6 +937,64 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert!(place_plane(seed, &constraints, options()).is_none());
+    }
+
+    #[test]
+    fn meridian_fallback_resolves_near_tangent_junction_within_source_budget()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        let height = 0.049_999_96;
+        let source = Point3::new(0.600_000_000_1, 0.0, height);
+        let carriers = [
+            SurfaceCarrier::CircularRevolution {
+                axial_center: origin,
+                axis: Vector3::unit_z(),
+                radial_center: 0.6,
+                profile_radius: 0.05,
+            },
+            SurfaceCarrier::Plane {
+                origin: Point3::new(0.0, 0.0, height),
+                normal: Vector3::unit_z(),
+            },
+            SurfaceCarrier::Plane {
+                origin,
+                normal: Vector3::unit_y(),
+            },
+        ];
+        let policy = ReconciliationOptions {
+            max_displacement: 0.0001,
+            intersection_tolerance: 1.0e-12,
+            ..options()
+        };
+        let point =
+            reconcile_point(source, &carriers, policy).ok_or("near-tangent intersection")?;
+        assert!(point.x > 0.6);
+        assert!((point - source).magnitude() <= policy.max_displacement);
+        for carrier in carriers {
+            let (_, residual) = carrier.signed_constraint(point).ok_or("constraint")?;
+            assert!(residual.abs() <= policy.intersection_tolerance);
+        }
+        assert!(
+            reconcile_point(
+                source,
+                &carriers,
+                ReconciliationOptions {
+                    max_displacement: 0.00001,
+                    ..policy
+                }
+            )
+            .is_none()
+        );
+        let incompatible = [
+            carriers[0],
+            carriers[1],
+            SurfaceCarrier::Plane {
+                origin: source,
+                normal: Vector3::unit_x(),
+            },
+        ];
+        assert!(reconcile_point(source, &incompatible, policy).is_none());
+        Ok(())
     }
 
     #[test]
