@@ -196,6 +196,67 @@ impl SurfaceCarrier {
         }
     }
 
+    /// Candidate intersections with a plane at the azimuth of a reference
+    /// point. Circular profiles use both meridian roots; spherical profiles
+    /// instead use the exact plane/sphere intersection circle. These are
+    /// geometric proposals, not proof of finite trim ownership.
+    #[must_use = "intersection proposals must satisfy every incident carrier"]
+    pub fn plane_intersection_seeds(self, plane: Self, reference: Point3) -> Option<[Point3; 2]> {
+        let Self::Plane { origin, normal } = plane else {
+            return None;
+        };
+        let Self::CircularRevolution {
+            axial_center,
+            axis,
+            radial_center,
+            profile_radius,
+        } = self
+        else {
+            return None;
+        };
+        if !self.valid() || !plane.valid() || !finite_point(reference) {
+            return None;
+        }
+        if radial_center == 0.0 {
+            let distance = (axial_center - origin).dot(normal);
+            let circle_center = axial_center - normal * distance;
+            let radius = circle_chord_radius(profile_radius, distance)?;
+            let offset = reference - circle_center;
+            let transverse = offset - normal * offset.dot(normal);
+            let direction = if transverse.magnitude() > 0.0 {
+                transverse.normalize()
+            } else {
+                normal_basis(normal).0
+            };
+            return Some([
+                circle_center + direction * radius,
+                circle_center - direction * radius,
+            ]);
+        }
+        let relative = reference - axial_center;
+        let transverse = relative - axis * relative.dot(axis);
+        let length = transverse.magnitude();
+        if !length.is_finite() || length <= 0.0 {
+            return None;
+        }
+        let radial = transverse / length;
+        let radial_coeff = radial.dot(normal);
+        let axial_coeff = axis.dot(normal);
+        let projected_length = radial_coeff.hypot(axial_coeff);
+        if projected_length <= 64.0 * f64::EPSILON {
+            return None;
+        }
+        let center = axial_center + radial * radial_center;
+        let distance = (center - origin).dot(normal) / projected_length;
+        let projected =
+            radial * (radial_coeff / projected_length) + axis * (axial_coeff / projected_length);
+        let along =
+            axis * (radial_coeff / projected_length) - radial * (axial_coeff / projected_length);
+        let foot = center - projected * distance;
+        let radius = circle_chord_radius(profile_radius, distance)?;
+        Some([foot - along * radius, foot + along * radius])
+    }
+
     /// Bound the continuous residual on a finite source chord.
     /// This does not require the chord to be an intended analytic trim.
     #[must_use = "the witnessed and upper bounds have different meanings"]
@@ -449,6 +510,17 @@ pub fn unit(axis: Vector3) -> bool {
     (0.0..=64.0 * f64::EPSILON).contains(&(axis.magnitude2() - 1.0).abs())
 }
 
+// Factor the difference of squares and scale before multiplying. This keeps
+// near-tangent roots accurate without overflowing at large physical scales.
+fn circle_chord_radius(radius: f64, distance: f64) -> Option<f64> {
+    let distance = distance.abs();
+    if !distance.is_finite() || distance > radius {
+        return None;
+    }
+    let chord = radius * (((radius - distance) / radius) * (1.0 + distance / radius)).sqrt();
+    chord.is_finite().then_some(chord)
+}
+
 fn finite_point(p: Point3) -> bool { [p.x, p.y, p.z].into_iter().all(f64::is_finite) }
 
 fn residual(
@@ -542,6 +614,70 @@ mod tests {
             Matrix4::from_scale(1.0),
             true,
         )
+    }
+
+    #[test]
+    fn circular_plane_seeds_preserve_both_near_tangent_intersections() -> anyhow::Result<()> {
+        for scale in [1.0e-6, 1.0, 1.0e6] {
+            let center = Point3::new(0.0, 0.0, 0.0);
+            let major = 0.6 * scale;
+            let minor = 0.05 * scale;
+            let height = 0.049_999_96 * scale;
+            let carrier = SurfaceCarrier::CircularRevolution {
+                axial_center: center,
+                axis: Vector3::unit_z(),
+                radial_center: major,
+                profile_radius: minor,
+            };
+            let plane = SurfaceCarrier::Plane {
+                origin: Point3::new(0.0, 0.0, height),
+                normal: Vector3::unit_z(),
+            };
+            let points = carrier
+                .plane_intersection_seeds(plane, Point3::new(major, 0.0, height))
+                .ok_or_else(|| anyhow::anyhow!("two near-tangent roots"))?;
+            assert!(
+                points[0].x < major && points[1].x > major
+                    || points[1].x < major && points[0].x > major
+            );
+            for point in points {
+                assert!((point.z - height).abs() <= 1.0e-12 * scale);
+                assert!(((point.x - major).hypot(point.z) - minor).abs() <= 1.0e-12 * scale);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn spherical_plane_seeds_use_geometric_circle_even_on_axis() -> anyhow::Result<()> {
+        let center = Point3::new(0.0, 0.0, 0.0);
+        let sphere = SurfaceCarrier::CircularRevolution {
+            axial_center: center,
+            axis: Vector3::unit_z(),
+            radial_center: 0.0,
+            profile_radius: 2.0,
+        };
+        let plane = SurfaceCarrier::Plane {
+            origin: Point3::new(0.0, 0.0, 1.5),
+            normal: Vector3::unit_z(),
+        };
+        for reference in [Point3::new(0.0, 0.0, 1.5), Point3::new(1.0, 2.0, 1.5)] {
+            let points = sphere
+                .plane_intersection_seeds(plane, reference)
+                .ok_or_else(|| anyhow::anyhow!("circle roots"))?;
+            for point in points {
+                assert!((point.z - 1.5).abs() < 1.0e-12);
+                assert!(((point - center).magnitude() - 2.0).abs() < 1.0e-12);
+            }
+            assert!((points[0].x + points[1].x).abs() < 1.0e-12);
+            assert!((points[0].y + points[1].y).abs() < 1.0e-12);
+        }
+        let exterior = SurfaceCarrier::Plane {
+            origin: Point3::new(0.0, 0.0, 2.1),
+            normal: Vector3::unit_z(),
+        };
+        assert!(sphere.plane_intersection_seeds(exterior, center).is_none());
+        Ok(())
     }
 
     #[test]
