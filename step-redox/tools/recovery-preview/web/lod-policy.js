@@ -18,22 +18,26 @@ function button(label,action){
   const node=el("button",null,label);node.type="button";node.onclick=action;return node;
 }
 export class PolicyEditor{
-  #root;#status;#change;#draft=null;#defaults=null;#summary=null;#scope=null;#selected=null;#busy=false;
+  #root;#status;#change;#draft=null;#defaults=null;#summary=null;#scope=null;#selected=null;#busy=false;#dirty=false;#appliedSignature=null;
   constructor(root,status,onChange){this.#root=root;this.#status=status;this.#change=onChange;}
   get config(){return this.#draft;}
+  get dirty(){return this.#dirty;}
   reset(defaults=null,config=null){
     this.#defaults=defaults?clone(defaults):null;this.#draft=config?clone(config):null;
-    this.#summary=null;this.#scope=null;this.#selected=null;this.render();
+    this.#summary=null;this.#scope=null;this.#selected=null;this.#dirty=false;this.#appliedSignature=null;this.render();
   }
   load(summary){
-    this.#summary=summary;this.#draft=clone(summary.config);this.render();
+    this.#summary=summary;this.#draft=clone(summary.config);this.#appliedSignature=JSON.stringify(summary.config);this.#dirty=false;this.render();
   }
   select(mesh){if(this.#selected===mesh)return;this.#selected=mesh;this.render();}
-  setBusy(value){this.#busy=value;for(const control of this.#root.querySelectorAll("input,select,button"))control.disabled=value;}
+  setBusy(value){if(this.#busy===value)return;this.#busy=value;this.#syncBusy();}
+  #syncBusy(){for(const control of this.#root.querySelectorAll("input,select,button"))control.disabled=this.#busy;}
   #policy(){return this.#scope==null?this.#draft.default:this.#draft.overrides[this.#scope];}
-  #changed(){this.#status.textContent="Edited · apply";this.#change();}
+  #changed(){this.#dirty=JSON.stringify(this.#draft)!==this.#appliedSignature;this.#status.textContent=this.#dirty?"Edited · apply":"Applied";this.#change();}
   validate(){
     if(!this.#draft)return "Load a model first.";
+    const cluster=this.#draft.cluster;
+    if(cluster&&(!Number.isInteger(cluster.max_triangles)||cluster.max_triangles<4||cluster.max_triangles>256||!Number.isInteger(cluster.quantization_bits)||cluster.quantization_bits<8||cluster.quantization_bits>24||!Number.isSafeInteger(cluster.minimum_triangles)||cluster.minimum_triangles<0||cluster.minimum_triangles>4294967295))return "Cluster capacity 4–256 triangles, quantization 8–24 bits and nonnegative minimum required.";
     const policies=[["all",this.#draft.default],...Object.entries(this.#draft.overrides)];
     for(const [scope,policy] of policies){
       if(!Number.isSafeInteger(policy.minimum_triangles)||policy.minimum_triangles<0||policy.minimum_triangles>4294967295)return "Minimum triangles must be a nonnegative integer.";
@@ -61,6 +65,27 @@ export class PolicyEditor{
     this.#root.replaceChildren();
     if(!this.#draft||!this.#summary){this.#status.textContent="Load a model";return;}
     if(this.#scope!=null&&!Object.hasOwn(this.#draft.overrides,this.#scope))this.#scope=null;
+    const engine=el("label","policy-field","Generation algorithm");
+    const selector=el("select");selector.id="lodAlgorithm";
+    selector.append(new Option("Whole-mesh index tiers","numeric"),new Option("Cluster hierarchy (experimental)","cluster"));
+    selector.value=this.#draft.cluster?"cluster":"numeric";
+    selector.onchange=()=>{
+      this.#draft.cluster=selector.value==="cluster"?clone(this.#summary.cluster_defaults):null;
+      this.#changed();this.render();
+    };
+    engine.append(selector);this.#root.append(engine);
+    const cluster=this.#draft.cluster;
+    if(cluster){
+      const section=el("div","policy-tier");
+      section.append(el("strong",null,"Hierarchy settings"),
+        number("Max triangles per cluster",cluster.max_triangles,value=>{cluster.max_triangles=value;this.#changed();},{min:4,max:256,step:1}),
+        number("Quantization bits",cluster.quantization_bits,value=>{cluster.quantization_bits=value;this.#changed();},{min:8,max:24,step:1}),
+        number("Cluster minimum triangles",cluster.minimum_triangles,value=>{cluster.minimum_triangles=value;this.#changed();},{step:1}),
+        toggle("Lock geometric boundaries",cluster.lock_boundaries,value=>{cluster.lock_boundaries=value;this.#changed();}),
+        toggle("Protect primary/secondary UV seams",cluster.protect_uv,value=>{cluster.protect_uv=value;this.#changed();}),
+        el("p","small muted","Uses the actual cluster DAG builder and source-relative cut selector. Vessel clustering is experimental; excluded meshes retain source geometry."));
+      this.#root.append(section);
+    }
     const nav=el("div","policy-scope");
     nav.append(button("All meshes",()=>{this.#scope=null;this.render();}));
     const scope=el("select");scope.setAttribute("aria-label","Mesh policy scope");
@@ -90,6 +115,7 @@ export class PolicyEditor{
       toggle("Preserve alpha-tested meshes",policy.preserve_alpha_tested,value=>{policy.preserve_alpha_tested=value;this.#changed();this.render();}),
       number("Skip meshes below triangles",policy.minimum_triangles,value=>{policy.minimum_triangles=value;for(const refresh of estimates)refresh();this.#changed();},{step:1})
     );
+    if(!cluster){
     const note=el("p","small muted","Each numeric tier targets a percentage of the original triangles or an exact triangle cap per mesh. Error is relative to each mesh extent (%) or absolute (m); switching units reinterprets the stored limit. Topology and attributes may limit reduction.");
     this.#root.append(note);
     const rows=el("div","policy-tiers");
@@ -138,9 +164,10 @@ export class PolicyEditor{
       policy.targets.push({size:{kind:size.kind,value},error:last?.error??.0025,absolute:last?.absolute??false,lock_border:last?.lock_border??false,permissive:last?.permissive??false,prune:last?.prune??false});
       this.#changed();this.render();
     }));
+    }else this.#root.append(el("p","small muted","Cluster levels are generated by the hierarchy, not the whole-mesh target table. The numeric targets are retained when switching modes."));
     if(this.#scope!=null)this.#root.append(button("Use global policy for mesh #"+this.#scope,()=>{delete this.#draft.overrides[this.#scope];this.#scope=null;this.#changed();this.render();}));
     this.#root.append(button("Restore model defaults",()=>{this.#draft=clone(this.#defaults);this.#scope=null;this.#changed();this.render();}));
-    this.#status.textContent=JSON.stringify(this.#draft)===JSON.stringify(this.#summary.config)?"Applied":"Edited · apply";
-    this.setBusy(this.#busy);
+    this.#status.textContent=this.#dirty?"Edited · apply":"Applied";
+    this.#syncBusy();
   }
 }
