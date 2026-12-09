@@ -25,7 +25,7 @@ fn nonconforming_stl_cube_recovers_analytic_step_solid() {
         [0.0, 1.0, 1.0],
         [0.5, 0.0, 1.0],
     ];
-    let faces: [[usize; 3]; 13] = [
+    let indices: [[usize; 3]; 13] = [
         [0, 2, 1],
         [0, 3, 2],
         [4, 8, 6],
@@ -40,7 +40,7 @@ fn nonconforming_stl_cube_recovers_analytic_step_solid() {
         [3, 0, 4],
         [3, 4, 7],
     ];
-    let facets = faces.map(|indices| StlFace {
+    let facets = indices.map(|indices| StlFace {
         normal: [0.0, 0.0, 0.0],
         vertices: indices.map(|id| positions[id]),
     });
@@ -88,17 +88,16 @@ fn sampled_cylindrical_stl_roundtrips_as_analytic_step_cylinders() {
         CylinderRecoveryOptions, recover_cylindrical_solid,
     };
     use monstertruck_modeling::{InnerSpace, ParametricSurface, Vector3};
-    let sides = 32;
-    let rings = (0..2)
+    let sides = 32_u16;
+    let rings = (0_u16..2)
         .flat_map(|level| {
             (0..sides).map(move |i| {
-                let angle = std::f32::consts::TAU
-                    * f32::from(u16::try_from(i).expect("fixture index fits u16"))
-                    / f32::from(u16::try_from(sides).expect("fixture index fits u16"));
-                [2.0 * angle.cos(), 2.0 * angle.sin(), 3.0 * level as f32]
+                let angle = std::f32::consts::TAU * f32::from(i) / f32::from(sides);
+                [2.0 * angle.cos(), 2.0 * angle.sin(), 3.0 * f32::from(level)]
             })
         })
         .collect::<Vec<_>>();
+    let sides = usize::from(sides);
     let mut triangles = Vec::new();
     for i in 0..sides {
         let j = (i + 1) % sides;
@@ -237,29 +236,19 @@ fn faceted_through_hole_stl_roundtrips_as_mixed_planar_cylindrical_step() {
     assert_eq!((planes, cylinders), (6, 2));
 }
 
-#[test]
-fn shared_periodic_trim_graph_roundtrips_as_analytic_step_solid()
--> Result<(), Box<dyn std::error::Error>> {
+fn polygonal_cylinder_fixture() -> Result<monstertruck_mesh::PolygonMesh, Box<dyn std::error::Error>>
+{
     use monstertruck_mesh::{Faces, PolygonMesh, StandardAttributes};
-    use monstertruck_modeling::mesh_recovery::{
-        EvidenceOptions, NativeTrimOptions, RegionBoundaryIndex, SharedTrimOptions, SurfaceCarrier,
-        SurfaceRegionBudget, analyze_mesh_evidence,
-    };
-    use monstertruck_modeling::{Point3, Shell, Vector3};
-
-    let sides = 16_usize;
+    use monstertruck_modeling::Point3;
+    let sides = 16_u16;
     let mut positions = Vec::new();
     for z in [0.0, 3.0] {
         for i in 0..sides {
-            let (sin, cos) = (std::f64::consts::TAU
-                * monstertruck_core::scalar::exact_usize_to_f64(i)
-                    .expect("fixture integer is exactly representable")
-                / monstertruck_core::scalar::exact_usize_to_f64(sides)
-                    .expect("fixture integer is exactly representable"))
-            .sin_cos();
+            let (sin, cos) = (std::f64::consts::TAU * f64::from(i) / f64::from(sides)).sin_cos();
             positions.push(Point3::new(2.0 * cos, 2.0 * sin, z));
         }
     }
+    let sides = usize::from(sides);
     let mut faces = (0..sides)
         .map(|i| {
             let j = (i + 1) % sides;
@@ -268,13 +257,26 @@ fn shared_periodic_trim_graph_roundtrips_as_analytic_step_solid()
         .collect::<Vec<_>>();
     faces.push((0..sides).rev().collect());
     faces.push((sides..2 * sides).collect());
-    let mesh = PolygonMesh::new(
+    Ok(PolygonMesh::new(
         StandardAttributes {
             positions,
             ..Default::default()
         },
         Faces::from_iter(faces),
-    )?;
+    )?)
+}
+
+#[test]
+fn shared_periodic_trim_graph_roundtrips_as_analytic_step_solid()
+-> Result<(), Box<dyn std::error::Error>> {
+    use monstertruck_modeling::mesh_recovery::{
+        EvidenceOptions, NativeTrimOptions, RegionBoundaryIndex, SharedTrimOptions, SurfaceCarrier,
+        SurfaceRegionBudget, analyze_mesh_evidence,
+    };
+    use monstertruck_modeling::{Point3, Shell, Vector3};
+
+    let mesh = polygonal_cylinder_fixture()?;
+    let sides = 16;
     let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
     let boundary = RegionBoundaryIndex::new(&evidence)?;
     let mut supports = evidence.source_planar_support[..sides].to_vec();

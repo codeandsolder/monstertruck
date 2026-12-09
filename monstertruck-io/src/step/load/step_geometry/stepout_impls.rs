@@ -259,7 +259,9 @@ ENDSEC;\nEND-ISO-10303-21;\n"
                     .iter()
                     .map(|component| match component {
                         Parameter::Real(x) => x * x,
-                        Parameter::Integer(x) => (*x as f64).powi(2),
+                        Parameter::Integer(x) => monstertruck_core::scalar::exact_i64_to_f64(*x)
+                            .expect("fixture ratio exactly representable")
+                            .powi(2),
                         _ => panic!("DIRECTION has a non-numeric ratio"),
                     })
                     .sum::<f64>();

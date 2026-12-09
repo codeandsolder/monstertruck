@@ -7,11 +7,14 @@ where for<'a> StepDisplay<&'a T>: std::fmt::Display {
     assert_eq!(&display.to_string(), ans);
     assert_eq!(x.step_length(), length);
     let step = CompleteStepDisplay::new(display, StepHeaderDescriptor::default()).to_string();
-    step_p21::parser::parse(&step).unwrap();
+    assert!(
+        step_p21::parser::parse(&step).is_ok(),
+        "invalid emitted STEP: {step}"
+    );
 }
 
 #[test]
-fn geometry() {
+fn point_vector_and_curve_geometry() {
     step_test::<Point2>(
         Point2::new(0.0, 1.0),
         "#1 = CARTESIAN_POINT('', (0.0, 1.0));\n",
@@ -72,6 +75,10 @@ fn geometry() {
 #4 = CARTESIAN_POINT('', (0.5, 0.0));\n",
         4,
     );
+}
+
+#[test]
+fn circle_and_ellipse_geometry() {
     step_test::<Processor<TrimmedCurve<UnitCircle<Point2>>, Matrix3>>(
         Processor::new(TrimmedCurve::new(UnitCircle::new(), (0.0, 1.0))).transformed(
             Matrix3::from_cols(
@@ -136,6 +143,10 @@ fn geometry() {
 #5 = DIRECTION('', (0.0, 1.0, 0.0));\n",
         5,
     );
+}
+
+#[test]
+fn hyperbola_and_parabola_geometry() {
     step_test::<Processor<TrimmedCurve<UnitHyperbola<Point2>>, Matrix3>>(
         Processor::new(TrimmedCurve::new(UnitHyperbola::new(), (0.0, 1.0))).transformed(
             Matrix3::from_cols(
@@ -200,6 +211,10 @@ fn geometry() {
 #5 = DIRECTION('', (0.0, 1.0, 0.0));\n",
         5,
     );
+}
+
+#[test]
+fn parameter_curve_and_elementary_surface_geometry() {
     step_test::<ParameterCurve<Line<Point2>, Plane>>(
         ParameterCurve::new(
             Line(Point2::new(0.0, 0.0), Point2::new(3.0, 4.0)),
@@ -276,6 +291,10 @@ fn geometry() {
 #5 = DIRECTION('', (0.0, 1.0, 0.0));\n",
         5,
     );
+}
+
+#[test]
+fn spline_surface_geometry() {
     step_test::<BsplineSurface<Point2>>(
         BsplineSurface::new_unchecked(
             (KnotVector::bezier_knot(2), KnotVector::uniform_knot(2, 2)),

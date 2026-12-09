@@ -7,8 +7,8 @@ use super::*;
 
 #[test]
 fn projected_step_intersection_cannot_claim_its_leader_as_exact_nurbs() {
-    let plane_xy = Surface::Elementary(ElementarySurface::Plane(Plane::xy()));
-    let plane_xz = Surface::Elementary(ElementarySurface::Plane(Plane::new(
+    let horizontal_plane = Surface::Elementary(ElementarySurface::Plane(Plane::xy()));
+    let vertical_plane = Surface::Elementary(ElementarySurface::Plane(Plane::new(
         Point3::origin(),
         Point3::new(1.0, 0.0, 0.0),
         Point3::new(0.0, 0.0, 1.0),
@@ -32,8 +32,8 @@ fn projected_step_intersection_cannot_claim_its_leader_as_exact_nurbs() {
     ));
     assert!(direct.try_into_homogeneous_bspline_curve().is_some());
     let projected = Curve3D::IntersectionCurve(IntersectionCurve::new(
-        Box::new(plane_xy),
-        Box::new(plane_xz),
+        Box::new(horizontal_plane),
+        Box::new(vertical_plane),
         Box::new(leader),
     ));
     assert!(
