@@ -133,6 +133,7 @@ mod survey {
                 report.native_constructive_solids.len(),
             ),
             ("clipped_coaxial", report.clipped_coaxial_solids.len()),
+            ("formed_sheet_patch", report.formed_sheet_patch_solids.len()),
             ("extrusion_core_union", report.extrusion_core_unions.len()),
         ]
         .into_iter()

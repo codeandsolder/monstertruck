@@ -447,7 +447,17 @@ pub(super) fn carrier_residual(
     delta: [f64; 3],
     tolerance: f64,
 ) -> Option<f64> {
-    let same_sense = a.surface_forward == b.surface_forward;
+    let same_sense = match (&a.surface, &b.surface) {
+        (SurfaceSupport::Cylinder(first), SurfaceSupport::Cylinder(second)) => {
+            (a.surface_forward == first.chart_outward)
+                == (b.surface_forward == second.chart_outward)
+        }
+        (SurfaceSupport::Torus(first), SurfaceSupport::Torus(second)) => {
+            (a.surface_forward == first.chart_outward)
+                == (b.surface_forward == second.chart_outward)
+        }
+        _ => a.surface_forward == b.surface_forward,
+    };
     if !same_sense
         && !matches!(
             (&a.surface, &b.surface),

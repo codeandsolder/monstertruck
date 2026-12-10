@@ -6,14 +6,21 @@
 //! In particular, an oblique terminal ellipse is not a transverse circle
 //! and must not be used as an extrusion sketch.
 
-use super::{CadFragment, CadFragmentSource, SourceRecovery, solid::local_frame_transform};
+use super::{
+    CadFragment, CadFragmentSource, SourceRecovery,
+    bounded_clips::{ClipSet, HalfSpace, basis},
+    solid::local_frame_transform,
+    source_incidence::FaceIncidence,
+};
 use crate::{
-    brep::{CylinderSupport, SurfaceSupport},
-    cad_ir::{BooleanOp, CadModel, CadNode, Curve2d, NodeId, Primitive, Profile2d, ProfileLoop},
+    brep::{CylinderSupport, PlaneSupport, SurfaceSupport},
+    cad_ir::{CadModel, CadNode, Curve2d, NodeId, Profile2d, ProfileLoop},
     cad_kernel::CadKernel,
+    formed_sheet::SheetCylinderPair,
     math3::{add, cross, dot, mul, norm, normalize, sub},
     numeric::NUMERICAL_GEOMETRY_TOL_MM,
-    reduced_brep::ReducedSolid,
+    reduced_brep::{ReducedFace, ReducedSolid},
+    solid_extrusions::source_boundary_edge_witness_points,
 };
 use anyhow::Result;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
@@ -22,12 +29,6 @@ use std::f64::consts::{PI, TAU};
 const LENGTH: f64 = NUMERICAL_GEOMETRY_TOL_MM;
 const DIRECTION: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.solid_direction;
 
-#[derive(Clone, Copy)]
-struct Plane {
-    normal: [f64; 3],
-    offset: f64,
-}
-
 struct Band {
     origin: [f64; 3],
     axis: [f64; 3],
@@ -35,89 +36,118 @@ struct Band {
     y: [f64; 3],
     outer: f64,
     inner: Option<f64>,
-    planes: Vec<Plane>,
-    tolerance: f64,
-}
-
-fn basis(axis: [f64; 3]) -> Option<([f64; 3], [f64; 3])> {
-    let i = (0..3).min_by(|&a, &b| axis[a].abs().total_cmp(&axis[b].abs()))?;
-    let mut seed = [0.; 3];
-    seed[i] = 1.;
-    let x = normalize(cross(seed, axis), DIRECTION)?;
-    Some((x, cross(axis, x)))
+    clips: ClipSet,
 }
 
 impl Band {
-    fn from_solid(solid: &ReducedSolid) -> Option<Self> {
-        solid.validate_closed_topology()?;
-        let reference = solid.faces().find_map(|face| match face.surface {
-            SurfaceSupport::Cylinder(c) if face.surface_forward => Some(c),
-            _ => None,
-        })?;
+    fn new(reference: CylinderSupport, point: [f64; 3], tolerance: f64) -> Option<Self> {
         let axis = normalize(reference.axis, DIRECTION)?;
         let (x, y) = basis(axis)?;
         // Condition the coordinate frame near the actual bounded material.
-        let point = solid
-            .faces()
-            .flat_map(|face| face.loop_edges())
-            .next()?
-            .start_mm;
         let origin = add(
             reference.axis_origin_mm,
             mul(axis, dot(sub(point, reference.axis_origin_mm), axis)),
         );
-        let mut band = Self {
+        let band = Self {
             origin,
             axis,
             x,
             y,
             outer: reference.radius_mm,
             inner: None,
-            planes: Vec::new(),
-            tolerance: solid.recovery_tolerance_mm(),
+            clips: ClipSet::new(origin, tolerance),
         };
-        if !band.outer.is_finite() || band.outer <= LENGTH {
-            return None;
-        }
+        (band.outer.is_finite() && band.outer > LENGTH).then_some(band)
+    }
+
+    fn from_solid(solid: &ReducedSolid) -> Option<Self> {
+        solid.validate_closed_topology()?;
+        let tolerance = solid.recovery_tolerance_mm();
+        let reference = solid.faces().find_map(|face| {
+            let (cylinder, outward) = face.oriented_cylinder(tolerance.min(LENGTH))?;
+            outward.then_some(cylinder)
+        })?;
+        let point = solid
+            .faces()
+            .flat_map(ReducedFace::loop_edges)
+            .next()?
+            .start_mm;
+        let mut band = Self::new(reference, point, tolerance)?;
         for face in solid.faces() {
-            match face.surface {
-                SurfaceSupport::Cylinder(cylinder) => {
-                    band.add_cylinder(cylinder, face.surface_forward)?
-                }
-                SurfaceSupport::Plane(plane) => {
-                    let normal = mul(
-                        normalize(plane.normal, DIRECTION)?,
-                        if face.surface_forward { 1. } else { -1. },
-                    );
-                    let offset = dot(sub(plane.origin_mm, origin), normal);
-                    if !offset.is_finite() {
-                        return None;
-                    }
-                    if !band.planes.iter().any(|other| {
-                        norm(sub(other.normal, normal)) <= DIRECTION
-                            && (other.offset - offset).abs() <= LENGTH
-                    }) {
-                        band.planes.push(Plane { normal, offset });
-                    }
-                }
-                _ => return None,
+            if let Some((cylinder, outward)) = face.oriented_cylinder(tolerance.min(LENGTH)) {
+                band.add_cylinder(cylinder, outward)?;
+            } else if let SurfaceSupport::Plane(plane) = face.surface {
+                band.clips.add_source_plane(plane, face.surface_forward)?;
+            } else {
+                return None;
             }
         }
-        // A global half-space intersection cannot describe a re-entrant
-        // planar wall. Refuse those hypotheses before invoking the solver.
-        if solid
-            .faces()
-            .flat_map(|face| face.loop_edges())
-            .flat_map(|edge| [edge.start_mm, edge.end_mm])
-            .any(|point| {
-                band.planes.iter().any(|plane| {
-                    dot(sub(point, origin), plane.normal) > plane.offset + band.tolerance
-                })
-            })
-        {
+        band.clips
+            .contains_witnesses(solid.faces().flat_map(face_witnesses))
+            .then_some(band)
+    }
+
+    /// Build a local bend material proposal from the two actual skin
+    /// patches. Tangent flange interfaces close the bend radially; they
+    /// are not physical side walls and their tangent planes must not clip
+    /// the annulus. All other adjacent carriers preserve their material side.
+    fn from_bend_pair(
+        solid: &ReducedSolid,
+        pair: &SheetCylinderPair,
+        interfaces: &std::collections::BTreeMap<u64, PlaneSupport>,
+    ) -> Option<Self> {
+        let tolerance = solid.recovery_tolerance_mm();
+        let inner = solid.face(pair.inner_face_id)?;
+        let outer = solid.face(pair.outer_face_id)?;
+        let (inside, inner_outward) = inner.oriented_cylinder(tolerance.min(LENGTH))?;
+        let (outside, outer_outward) = outer.oriented_cylinder(tolerance.min(LENGTH))?;
+        if inner_outward || !outer_outward {
             return None;
         }
-        Some(band)
+        let point = outer.loop_edges().next()?.start_mm;
+        let mut band = Self::new(outside, point, tolerance)?;
+        band.add_cylinder(inside, false)?;
+        let graph = FaceIncidence::new(solid);
+        let points = [inner, outer]
+            .into_iter()
+            .flat_map(face_witnesses)
+            .collect::<Vec<_>>();
+        for skin in [inner, outer] {
+            for edge in skin.loop_edges() {
+                if let Some(plane) = interfaces.get(&edge.edge_id) {
+                    band.clips.add_source_plane(*plane, true)?;
+                    continue;
+                }
+                let owners = graph.owners(edge.edge_id)?;
+                if owners.len() == 2 && owners.iter().all(|owner| owner.id == skin.id) {
+                    continue; // authored periodic seam, not a physical wall
+                }
+                let neighbor = graph.neighbor(skin.id, edge.edge_id)?;
+                match neighbor.surface {
+                    SurfaceSupport::Plane(plane) => {
+                        band.clips
+                            .add_source_plane(plane, neighbor.surface_forward)?;
+                    }
+                    _ => {
+                        let (mut clip, outward) =
+                            neighbor.oriented_cylinder(tolerance.min(LENGTH))?;
+                        clip.axis = normalize(clip.axis, DIRECTION)?;
+                        // Same-axis partitions belong to the skin, not the
+                        // sidewall. Require their normalization first.
+                        if norm(cross(clip.axis, band.axis)) <= DIRECTION
+                            && norm(cross(sub(clip.axis_origin_mm, band.origin), band.axis))
+                                <= tolerance
+                        {
+                            return None;
+                        }
+                        band.clips.add_cylinder(clip, outward)?;
+                    }
+                }
+            }
+        }
+        band.clips
+            .contains_witnesses(points.into_iter())
+            .then_some(band)
     }
 
     fn add_cylinder(&mut self, cylinder: CylinderSupport, outward: bool) -> Option<()> {
@@ -126,17 +156,18 @@ impl Band {
         if !radius.is_finite()
             || radius <= LENGTH
             || norm(cross(axis, self.axis)) > DIRECTION
-            || norm(cross(sub(cylinder.axis_origin_mm, self.origin), self.axis)) > self.tolerance
+            || norm(cross(sub(cylinder.axis_origin_mm, self.origin), self.axis))
+                > self.clips.tolerance
         {
             return None;
         }
         if outward {
-            ((radius - self.outer).abs() <= self.tolerance).then_some(())
+            ((radius - self.outer).abs() <= self.clips.tolerance).then_some(())
         } else {
             if radius >= self.outer - LENGTH
                 || self
                     .inner
-                    .is_some_and(|inner| (inner - radius).abs() > self.tolerance)
+                    .is_some_and(|inner| (inner - radius).abs() > self.clips.tolerance)
             {
                 return None;
             }
@@ -148,7 +179,7 @@ impl Band {
     fn axial_bounds(&self) -> Option<[f64; 2]> {
         let mut low = f64::NEG_INFINITY;
         let mut high = f64::INFINITY;
-        for plane in &self.planes {
+        for plane in &self.clips.planes {
             let a = dot(plane.normal, self.axis);
             if a.abs() <= DIRECTION {
                 continue;
@@ -163,15 +194,31 @@ impl Band {
                 low = low.max(bound);
             }
         }
+        for clip in self.clips.cylinders.iter().filter(|clip| clip.outward) {
+            let axis = clip.support.axis;
+            let transverse = sub(self.axis, mul(axis, dot(self.axis, axis)));
+            let scale = norm(transverse);
+            if scale <= DIRECTION {
+                continue;
+            }
+            let normal = mul(transverse, scale.recip());
+            let center = dot(sub(clip.support.axis_origin_mm, self.origin), normal);
+            // Projection of the entire outer disk is at most R. The
+            // intersecting cylinder supplies a finite transverse strip.
+            let radius = clip.support.radius_mm + self.outer;
+            low = low.max((center - radius) / scale);
+            high = high.min((center + radius) / scale);
+        }
         (low.is_finite() && high.is_finite() && high - low > LENGTH).then_some([low, high])
     }
 
-    fn radial_plane(&self, plane: &Plane) -> bool {
+    fn radial_plane(&self, plane: &HalfSpace) -> bool {
         dot(plane.normal, self.axis).abs() <= DIRECTION && plane.offset.abs() <= LENGTH
     }
 
     fn angular_interval(&self) -> Option<[f64; 2]> {
         let normals = self
+            .clips
             .planes
             .iter()
             .filter(|plane| self.radial_plane(plane))
@@ -213,7 +260,7 @@ impl Band {
         (end - angle(start) > angle_tol).then_some([angle(start), end])
     }
 
-    fn axial_plane(&self, plane: &Plane) -> bool {
+    fn axial_plane(&self, plane: &HalfSpace) -> bool {
         norm(cross(plane.normal, self.axis)) <= DIRECTION
     }
 
@@ -264,7 +311,12 @@ impl Band {
         let clearance = 0.1 * (high - low).max(self.outer);
         let mut start = low - clearance;
         let mut end = high + clearance;
-        for plane in self.planes.iter().filter(|plane| self.axial_plane(plane)) {
+        for plane in self
+            .clips
+            .planes
+            .iter()
+            .filter(|plane| self.axial_plane(plane))
+        {
             let a = dot(plane.normal, self.axis);
             let at = plane.offset / a;
             if a > 0. {
@@ -290,43 +342,48 @@ impl Band {
                 self.axis,
             ),
         });
-        // Non-radial planes cut the disk in arbitrary directions, including
-        // oblique cylinder/plane intersections. Do not fit their elliptical
-        // trims to circular sketches.
+        // Clip the bounded base without fitting elliptical trims to circles.
         let span = self.outer.hypot(start.abs().max(end.abs()));
-        for plane in self
+        for &plane in self
+            .clips
             .planes
             .iter()
             .filter(|plane| !self.radial_plane(plane) && !self.axial_plane(plane))
         {
-            let Some((x, y)) = basis(plane.normal) else {
+            let Some(clipped) = self.clips.intersect_plane(&mut model, root, plane, span) else {
                 return Ok(None);
             };
-            let size = span + plane.offset.abs() + clearance;
-            if !size.is_finite() || size <= LENGTH {
-                return Ok(None);
-            }
-            let point = add(self.origin, mul(plane.normal, plane.offset));
-            let origin = sub(
-                sub(sub(point, mul(x, size)), mul(y, size)),
-                mul(plane.normal, size),
-            );
-            let child = model.add_node(CadNode::Primitive(Primitive::Box {
-                size_mm: [2. * size, 2. * size, size],
-            }));
-            let cutter = model.add_node(CadNode::Transform {
-                child,
-                transform: local_frame_transform(origin, x, y, plane.normal),
-            });
-            root = model.add_node(CadNode::Boolean {
-                op: BooleanOp::Intersection,
-                children: vec![root, cutter],
-            });
+            root = clipped;
         }
+        let Some(clipped) = self.clips.clip_cylinders(&mut model, root, span) else {
+            return Ok(None);
+        };
+        root = clipped;
         model.add_root(root)?;
         model.validate()?;
         Ok(Some((model, root)))
     }
+}
+
+pub(super) fn face_witnesses(face: &ReducedFace) -> impl Iterator<Item = [f64; 3]> + '_ {
+    face.loop_edges().flat_map(|edge| {
+        [edge.start_mm, edge.end_mm]
+            .into_iter()
+            .chain(source_boundary_edge_witness_points(edge))
+    })
+}
+
+/// Local component proposal, not a separately certified source solid.
+/// The assembly's complete oriented source boundary is the acceptance oracle.
+pub(super) fn propose_bend(
+    solid: &ReducedSolid,
+    pair: &SheetCylinderPair,
+    interfaces: &std::collections::BTreeMap<u64, PlaneSupport>,
+) -> Result<Option<(CadModel, NodeId)>> {
+    let Some(band) = Band::from_bend_pair(solid, pair, interfaces) else {
+        return Ok(None);
+    };
+    band.model()
 }
 
 pub(crate) fn propose(solid: &ReducedSolid) -> Result<Vec<CadFragment>> {
@@ -336,6 +393,7 @@ pub(crate) fn propose(solid: &ReducedSolid) -> Result<Vec<CadFragment>> {
     // A transverse sector or complete tube is already handled by ordinary
     // extrusion/revolution. This tier addresses nontrivial clipping.
     if !band
+        .clips
         .planes
         .iter()
         .any(|plane| !band.radial_plane(plane) && !band.axial_plane(plane))
@@ -377,7 +435,7 @@ pub(super) fn recover<K: CadKernel>(
 #[cfg(all(test, feature = "cad-kernel-monstertruck"))]
 mod tests {
     use super::*;
-    use crate::cad_kernel::monstertruck::MonstertruckKernel;
+    use crate::{cad_ir::BooleanOp, cad_kernel::monstertruck::MonstertruckKernel};
 
     #[test]
     fn oblique_annular_sector_recovers_from_original_carrier_equations() -> Result<()> {
@@ -480,6 +538,41 @@ mod tests {
             CadFragmentSource::ClippedCoaxialExtrusion { .. }
         ));
         assert!(source.proves(&fragment.model, fragment.root, None)?);
+        use crate::kernel_source_load::{SourceScope, SourceStepLoadInspector};
+        use crate::kernel_topology::SourceTopologyEditor;
+        let bytes = kernel.to_step(&evaluated)?;
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes.as_bytes())?.exchange,
+        )?;
+        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+        let [loaded] = load.solids.as_slice() else {
+            anyhow::bail!("expected one native sector");
+        };
+        let edited = kernel.edit_source_topology(&document, loaded.source, &[])?;
+        let native = kernel.edited_source_reduced_brep(&edited)?;
+        let mut sides = native
+            .faces()
+            .filter_map(|face| {
+                let (cylinder, outward) =
+                    face.oriented_cylinder(native.recovery_tolerance_mm().min(LENGTH))?;
+                Some((cylinder.radius_mm, outward))
+            })
+            .collect::<Vec<_>>();
+        sides.sort_by(|a, b| a.0.total_cmp(&b.0));
+        anyhow::ensure!(
+            sides.len() == 2 && !sides[0].1 && sides[1].1,
+            "native chart orientation lost material-side identity: {sides:?}"
+        );
+        let candidates = propose(&native)?;
+        let [native] = candidates.as_slice() else {
+            anyhow::bail!("expected one native clipped sector proposal");
+        };
+        let rebuilt = kernel.evaluate(&native.model, native.root)?;
+        anyhow::ensure!(
+            source.matches_evaluated_boundary(&rebuilt)?,
+            "native clipped sector boundary mismatch"
+        );
+
         Ok(())
     }
 }

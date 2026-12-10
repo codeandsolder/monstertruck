@@ -137,6 +137,8 @@ pub struct CompleteIr {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub clipped_coaxial_solids: Vec<SourceCadFragment>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub formed_sheet_patch_solids: Vec<SourceCadFragment>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub extrusion_core_unions: Vec<SourceCadFragment>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub kernel_recovery_failures: Vec<KernelRecoveryFailure>,
@@ -172,6 +174,7 @@ impl CompleteIr {
             self.same_domain_normalized_solids.as_slice(),
             self.native_constructive_solids.as_slice(),
             self.clipped_coaxial_solids.as_slice(),
+            self.formed_sheet_patch_solids.as_slice(),
             self.extrusion_core_unions.as_slice(),
         ]
         .into_iter()
@@ -614,6 +617,9 @@ impl CompleteIrBuildState {
             }),
             clipped_coaxial_solids: selected_category(&selected, |source| {
                 matches!(source, CadFragmentSource::ClippedCoaxialExtrusion { .. })
+            }),
+            formed_sheet_patch_solids: selected_category(&selected, |source| {
+                matches!(source, CadFragmentSource::FormedSheetPatchUnion { .. })
             }),
             extrusion_core_unions: selected_category(&selected, |source| {
                 matches!(
@@ -1261,7 +1267,7 @@ fn native_host_tiers<'a, K: SourceTopologyEditor>(
     has_proof: bool,
 ) -> impl Iterator<Item = (bool, Result<Vec<CadFragment>>)> + 'a {
     type Proposer = fn(&crate::reduced_brep::ReducedSolid) -> Result<Vec<CadFragment>>;
-    let tiers: [(bool, Proposer); 5] = [
+    let tiers: [(bool, Proposer); 6] = [
         (true, |solid| {
             rank_constructive_candidates(recover_typed_solid_fragments(solid)?)
         }),
@@ -1275,6 +1281,7 @@ fn native_host_tiers<'a, K: SourceTopologyEditor>(
         (false, |solid| {
             crate::cad_recovery::multi_axis_sheet::proposals(solid).collect()
         }),
+        (false, crate::cad_recovery::sheet_patch_assembly::propose),
         (false, |solid| {
             crate::cad_recovery::cap_cover::proposals(solid).collect()
         }),
@@ -1436,6 +1443,16 @@ fn translate_native_face_roles(
         | CadFragmentSource::SectionalLoftUnion { face_ids, .. }
         | CadFragmentSource::SectionalExtrusionUnion { face_ids, .. }
         | CadFragmentSource::SectionalExtrusionTransitions { face_ids, .. } => map(face_ids)?,
+        CadFragmentSource::FormedSheetPatchUnion {
+            face_ids,
+            skin_face_pairs,
+            ..
+        } => {
+            map(face_ids)?;
+            for pair in skin_face_pairs {
+                map(pair)?;
+            }
+        }
         CadFragmentSource::FormedSheetExtrusionUnion {
             face_ids,
             cap_face_ids,
@@ -3079,6 +3096,7 @@ const fn source_solid_id(source: &CadFragmentSource) -> u64 {
         | CadFragmentSource::SectionalExtrusionTransitions { solid_id, .. }
         | CadFragmentSource::ClippedCoaxialExtrusion { solid_id, .. }
         | CadFragmentSource::SectionalLoftUnion { solid_id, .. }
+        | CadFragmentSource::FormedSheetPatchUnion { solid_id, .. }
         | CadFragmentSource::FormedSheetExtrusionUnion { solid_id, .. }
         | CadFragmentSource::SourceCapExtrusionUnion { solid_id, .. }
         | CadFragmentSource::SignedCapAssembly { solid_id, .. }
@@ -3615,6 +3633,7 @@ mod tests {
             same_domain_normalized_solids: Vec::new(),
             native_constructive_solids: Vec::new(),
             clipped_coaxial_solids: Vec::new(),
+            formed_sheet_patch_solids: Vec::new(),
             extrusion_core_unions: Vec::new(),
             kernel_recovery_failures: Vec::new(),
             kernel_source_load: None,
