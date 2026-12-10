@@ -25,8 +25,8 @@ type RadialFaceSplits = (
 );
 
 fn split_original_faces(
-    source: Shell<Point3, Curve, Surface>,
-    cutter: Shell<Point3, Curve, Surface>,
+    source: &Shell<Point3, Curve, Surface>,
+    cutter: &Shell<Point3, Curve, Surface>,
     source_face: usize,
 ) -> RadialFaceSplits {
     let numeric =
@@ -62,7 +62,7 @@ fn radial_slot_bore_ssi_endpoints_remain_on_original_exact_trims() {
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), z| {
             (lo.min(z), hi.max(z))
         });
-    let (loops, geom, _) = split_original_faces(bore, cutter.boundaries()[0].clone(), 30);
+    let (loops, geom, _) = split_original_faces(&bore, &cutter.boundaries()[0], 30);
     let wires = &loops.geom[0][0];
     assert_eq!(
         wires.iter().map(|wire| wire.len()).collect::<Vec<_>>(),
@@ -94,7 +94,7 @@ fn radial_slot_curved_ssi_arcs_partition_the_flat_cutter_cap() {
         host.boundaries()[0][48].clone(),
     ]);
     let cap = Shell::from(vec![cutter.boundaries()[0][3].clone()]);
-    let (loops, _, geom) = split_original_faces(source, cap, 16);
+    let (loops, _, geom) = split_original_faces(&source, &cap, 16);
     assert_eq!(
         loops.geom[1][0]
             .iter()

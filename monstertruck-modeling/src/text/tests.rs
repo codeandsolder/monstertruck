@@ -115,7 +115,7 @@ fn multiple_contours() {
         .collect();
 
     assert_eq!(wires.len(), 2);
-    assert!(wires.iter().all(|w| w.is_closed()));
+    assert!(wires.iter().all(monstertruck_topology::Wire::is_closed));
 }
 
 #[test]
@@ -243,10 +243,11 @@ fn collection_and_variable_instances_preserve_advance_and_geometry() {
 fn empty_and_invalid_placement_are_distinguished() {
     let font = font(QUADRATIC);
     assert!(glyph_profile(&font, glyph(&font, ' '), &TextOptions::default()).is_err());
-    assert!(
+    assert_eq!(
         text_profile(&font, "   ", &TextOptions::default())
             .unwrap()
-            .is_empty()
+            .len(),
+        0
     );
     for scale in [0.0, -1.0, f64::INFINITY, f64::NAN] {
         let opts = TextOptions {

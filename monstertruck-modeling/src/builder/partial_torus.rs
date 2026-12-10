@@ -13,12 +13,12 @@ fn test_surface_orientation(surface: &Surface, sign: f64) {
     let (Some((u0, u1)), Some((v0, v1))) = rev.try_range_tuple() else {
         panic!();
     };
-    let (u, v) = ((u0 + u1) / 2.0, (v0 + v1) / 2.0);
+    let (u, v) = (f64::midpoint(u0, u1), f64::midpoint(v0, v1));
     let p = surface.evaluate(u, v);
     let q = Point3::from_vec(Vector3::new(p.x, p.y, 0.0).normalize() * 0.75);
     let n0 = sign * (p - q).normalize();
     let n1 = surface.normal(u, v);
-    assert_near!(n0, n1)
+    assert_near!(n0, n1);
 }
 
 fn test_boundary_orientation(face: &Face) {
@@ -31,7 +31,7 @@ fn test_boundary_orientation(face: &Face) {
             let (t0, t1) = curve.range_tuple();
             [
                 curve.evaluate(t0),
-                curve.evaluate((t0 + t1) / 2.0),
+                curve.evaluate(f64::midpoint(t0, t1)),
                 curve.evaluate(t1),
             ]
         })
@@ -39,16 +39,16 @@ fn test_boundary_orientation(face: &Face) {
         .collect::<Vec<_>>();
     let area = vec.windows(2).fold(0.0, |sum, v| {
         let ((u0, v0), (u1, v1)) = (v[0], v[1]);
-        sum + (u0 + u1) * (v1 - v0)
+        f64::mul_add(u0 + u1, v1 - v0, sum)
     });
-    assert!(area > 0.0)
+    assert!(area > 0.0);
 }
 
 fn test_shell(shell: &Shell, sign: f64) {
     shell.iter().for_each(|face| {
         test_boundary_orientation(face);
         test_surface_orientation(&face.oriented_surface(), sign);
-    })
+    });
 }
 
 #[test]

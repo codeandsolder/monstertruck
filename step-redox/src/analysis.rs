@@ -379,7 +379,7 @@ mod tests {
             solid_revolutions::detect_solid_surface_signatures(&session.exchange.data[0].entities);
         let first = session.solid_surface_signatures();
         assert_eq!(first, original.as_slice());
-        assert!(!first.is_empty());
+        assert_ne!(first, []);
         assert!(std::ptr::eq(first, session.solid_surface_signatures()));
 
         let expected = dominant_extrusions::detect_dominant_extrusion_candidates(&original);
@@ -558,15 +558,14 @@ mod tests {
         // Alternate execution order so unrelated CPU load doesn't skew
         // two long consecutive blocks differently.
         for iteration in 0..runs {
+            let start = Instant::now();
             if iteration % 2 == 0 {
-                let start = Instant::now();
                 black_box(cold.complete_ir()?);
                 cold_samples.push(start.elapsed());
                 let start = Instant::now();
                 black_box(warm.complete_ir()?);
                 cached_samples.push(start.elapsed());
             } else {
-                let start = Instant::now();
                 black_box(warm.complete_ir()?);
                 cached_samples.push(start.elapsed());
                 let start = Instant::now();
@@ -643,16 +642,8 @@ mod tests {
         }
         let borrowed_reuse = start.elapsed();
         println!(
-            "signature census: solids={}, faces={}, serialized_bytes={}, runs={}, recompute={:?}, deep_clone={:?}, dominant_only={:?}, cache_build={:?}, borrowed_signature_and_dominant={:?}",
-            original.len(),
-            faces,
-            serialized_bytes,
-            runs,
-            recompute,
-            deep_clone,
-            dominant_only,
-            cache_build,
-            borrowed_reuse
+            "signature census: solids={}, faces={faces}, serialized_bytes={serialized_bytes}, runs={runs}, recompute={recompute:?}, deep_clone={deep_clone:?}, dominant_only={dominant_only:?}, cache_build={cache_build:?}, borrowed_signature_and_dominant={borrowed_reuse:?}",
+            original.len()
         );
         Ok(())
     }

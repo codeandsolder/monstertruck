@@ -3,13 +3,6 @@ use std::f64::consts::PI;
 
 #[test]
 fn approx_fillet_between_two_spheres() {
-    let sphere0 = Sphere::new(Point3::new(0.0, 0.0, 10.0), 20.0);
-    let sphere1 = Sphere::new(Point3::new(0.0, 0.0, -10.0), 20.0);
-    let edge_circle = Processor::with_transform(
-        UnitCircle::<Point3>::new(),
-        Matrix4::from_scale(10.0 * f64::sqrt(3.0)),
-    );
-
     #[derive(Clone, Copy, Debug)]
     struct Radius;
     impl RadiusFunction for Radius {
@@ -24,6 +17,13 @@ fn approx_fillet_between_two_spheres() {
             5.0f64.mul_add(x, o)
         }
     }
+
+    let sphere0 = Sphere::new(Point3::new(0.0, 0.0, 10.0), 20.0);
+    let sphere1 = Sphere::new(Point3::new(0.0, 0.0, -10.0), 20.0);
+    let edge_circle = Processor::with_transform(
+        UnitCircle::<Point3>::new(),
+        Matrix4::from_scale(10.0 * f64::sqrt(3.0)),
+    );
 
     let fillet = RollingBallFilletSurface::new(edge_circle, sphere0, sphere1, Radius);
 

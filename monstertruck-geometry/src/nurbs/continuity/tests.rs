@@ -6,7 +6,7 @@ fn polynomial_surface(degree_u: usize, degree_v: usize) -> BsplineSurface<Point3
     let control_points = (0..=degree_u)
         .map(|u| {
             (0..=degree_v)
-                .map(|v| Point3::new(u as f64, v as f64, 0.0))
+                .map(|v| Point3::new(crate::usize_to_f64(u), crate::usize_to_f64(v), 0.0))
                 .collect()
         })
         .collect();

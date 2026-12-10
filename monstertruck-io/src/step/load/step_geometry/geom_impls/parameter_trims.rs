@@ -1358,7 +1358,7 @@ fn exact_nurbs_trim_on_plane_preserves_weights_and_curve() {
 
     let (t0, t1) = curve.range_tuple();
     for fraction in [0.0, 0.17, 0.5, 0.83, 1.0] {
-        let t = t0 + (t1 - t0) * fraction;
+        let t = f64::mul_add(t1 - t0, fraction, t0);
         let uv = trim_curve.evaluate(t);
         assert!(surface.evaluate(uv.x, uv.y).near(&curve.evaluate(t)));
     }
@@ -1413,7 +1413,7 @@ fn exact_bspline_trim_on_plane_preserves_curve() {
 
     let (t0, t1) = curve.range_tuple();
     for fraction in [0.0, 0.17, 0.5, 0.83, 1.0] {
-        let t = t0 + (t1 - t0) * fraction;
+        let t = f64::mul_add(t1 - t0, fraction, t0);
         let uv = trim_curve.evaluate(t);
         assert!(surface.evaluate(uv.x, uv.y).near(&curve.evaluate(t)));
     }
@@ -1494,7 +1494,7 @@ fn surface_curve_leader_rebuilds_trim_on_equivalent_cylinder() {
         .expect("3D leader must be reusable on a differently parameterized carrier");
     let (u0, u1) = trim.range_tuple();
     for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
-        let u = u0 + (u1 - u0) * fraction;
+        let u = f64::mul_add(u1 - u0, fraction, u0);
         let uv = trim.curve().evaluate(u);
         let point = surface.evaluate(uv.x, uv.y);
         assert!(curve.search_parameter(point, None, 100).is_some());
@@ -1524,7 +1524,7 @@ fn exact_line_trim_is_rebuilt_on_cylindrical_surface() {
         .expect("a cylinder generatrix has an exact linear UV trim");
     let (u0, u1) = trim.range_tuple();
     for fraction in [0.0, 0.25, 0.5, 0.75, 1.0] {
-        let u = u0 + (u1 - u0) * fraction;
+        let u = f64::mul_add(u1 - u0, fraction, u0);
         let uv = trim.curve().evaluate(u);
         let point = surface.evaluate(uv.x, uv.y);
         assert!(

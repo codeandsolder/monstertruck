@@ -16,8 +16,8 @@ fn bench_evaluate(c: &mut Criterion) {
     group.bench_function("f32", |b| {
         b.iter(|| {
             let mut sum = Point3F32::new(0.0, 0.0, 0.0);
-            for i in 0..1000 {
-                let t = i as f32 / 999.0;
+            for i in 0u16..1000 {
+                let t = f32::from(i) / 999.0;
                 let p = v2::ParametricCurve::evaluate(&line_f32, black_box(t));
                 let d = v2::ParametricCurve::derivative(&line_f32, black_box(t));
                 sum.x += p.x + d.x;

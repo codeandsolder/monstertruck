@@ -245,7 +245,9 @@ mod tests {
                     let q = quad.map(|v| v + offset);
                     let mut triangles = [[q[0], q[1], q[2]], [q[0], q[2], q[3]]];
                     if !positive {
-                        triangles.iter_mut().for_each(|t| t.reverse());
+                        for t in &mut triangles {
+                            t.reverse();
+                        }
                     }
                     triangles
                 })
@@ -286,14 +288,17 @@ mod tests {
                 sector_count += pairs.len();
             }
             assert_eq!(sector_count, 10);
-            let recovered = recover_analytic_mesh(&mesh, &Default::default())?;
+            let recovered = recover_analytic_mesh(
+                &mesh,
+                &crate::mesh_recovery::AnalyticRecoveryOptions::default(),
+            )?;
             let evidence = &recovered.evidence;
             assert_eq!(evidence.non_manifold_edge_count, 0);
             assert_eq!(evidence.inconsistent_winding_edge_count, 0);
             assert_eq!(evidence.provenance.separated_vertices.len(), 4);
             // Four perimeter edges and one coincident triangulation diagonal,
             // each with two globally certified pairings.
-            assert!(evidence.provenance.sector_pairs.is_empty());
+            assert_eq!(evidence.provenance.sector_pairs.len(), 0);
             let [certificate] = evidence.provenance.multiplicity_resolutions.as_slice() else {
                 return Err("complete contact partition certificate".into());
             };
@@ -337,12 +342,13 @@ mod tests {
             // cannot be assigned by arbitrarily pairing copies.
             Faces::from_iter([[0, 2, 1], [0, 1, 3], [0, 3, 2]].repeat(2)),
         )?;
-        let evidence = analyze_mesh_evidence(&mesh, Default::default())?;
+        let evidence =
+            analyze_mesh_evidence(&mesh, crate::mesh_recovery::EvidenceOptions::default())?;
         assert_eq!(evidence.non_manifold_edge_count, 3);
         assert_eq!(evidence.inconsistent_winding_edge_count, 3);
-        assert!(evidence.provenance.multiplicity_resolutions.is_empty());
-        assert!(evidence.provenance.sector_pairs.is_empty());
-        assert!(evidence.provenance.separated_vertices.is_empty());
+        assert_eq!(evidence.provenance.multiplicity_resolutions.len(), 0);
+        assert_eq!(evidence.provenance.sector_pairs.len(), 0);
+        assert_eq!(evidence.provenance.separated_vertices.len(), 0);
         Ok(())
     }
 }

@@ -749,7 +749,7 @@ mod numerical_split_tests {
         for width in [1.0e-12, 1.0e-8, 1.0, 1.0e8] {
             let slack = split_parameter_slack((0.0, width)).unwrap();
             assert!(slack >= width * policy.split_parameter_relative);
-            assert!(slack < width * policy.split_parameter_relative * 1.000001);
+            assert!(slack < width * policy.split_parameter_relative * 1.000_001);
         }
         let high_origin = split_parameter_slack((1.0e9, 1.0e9 + 1.0)).unwrap();
         let zero_origin = split_parameter_slack((0.0, 1.0)).unwrap();

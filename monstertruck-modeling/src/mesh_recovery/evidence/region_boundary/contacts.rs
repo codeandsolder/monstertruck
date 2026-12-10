@@ -194,7 +194,7 @@ mod tests {
         let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
         let index = RegionBoundaryIndex::new(&evidence)?;
         let graph = index.partition_contacts(&[7, 2])?;
-        assert!(graph.ambiguous_edges.is_empty());
+        assert_eq!(graph.ambiguous_edges, [] as [[usize; 2]; 0]);
         assert_eq!(graph.paths.len(), 3);
         assert_eq!(graph.paths.iter().map(|p| p.edges.len()).sum::<usize>(), 5);
         let shared = graph

@@ -437,7 +437,7 @@ mod tests {
             BsplineCurve::new_unchecked(
                 KnotVector::from(vec![0.0, 0.0, 0.5, 0.5 + 1.0e-9, 1.0, 1.0]),
                 (0..4)
-                    .map(|i| p(f64::from(i), 1.0, 0.1, 1.0 + 0.1 * f64::from(i)))
+                    .map(|i| p(f64::from(i), 1.0, 0.1, 0.1f64.mul_add(f64::from(i), 1.0)))
                     .collect(),
             ),
             BsplineCurve::new_unchecked(
@@ -459,7 +459,7 @@ mod tests {
                             0.2 * f64::from(i),
                             (f64::from(i) - 3.0).powi(2),
                             0.03 * f64::from(i),
-                            1.0 + 0.2 * f64::from(i),
+                            0.2f64.mul_add(f64::from(i), 1.0),
                         )
                     })
                     .collect(),

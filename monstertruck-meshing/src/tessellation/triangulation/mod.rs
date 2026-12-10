@@ -1512,7 +1512,7 @@ fn shell_create_polygon<S: PreMeshableSurface>(
 }
 
 #[test]
-#[ignore]
+#[ignore = "resource-backed repeated tessellation timing benchmark"]
 #[cfg(not(target_arch = "wasm32"))]
 fn par_bench() {
     use monstertruck_modeling::*;
