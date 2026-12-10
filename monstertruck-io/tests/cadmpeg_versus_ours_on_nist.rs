@@ -45,6 +45,7 @@ use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::Table;
 use monstertruck_meshing::prelude::*;
 use monstertruck_topology::shell::ShellCondition;
+use std::fmt::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
@@ -221,7 +222,7 @@ fn theirs(path: &std::path::Path) -> Result<(Meshed, String, Option<f64>), Strin
         *reasons.entry(refusal.reason.to_string()).or_default() += 1;
     }
     for (reason, count) in reasons {
-        summary.push_str(&format!("\n           refused {count} x {reason}"));
+        write!(summary, "\n           refused {count} x {reason}").map_err(|e| e.to_string())?;
     }
     let mut total = Meshed::default();
     let mut shells: Vec<&ImportedSheet> = Vec::new();
@@ -266,7 +267,7 @@ fn our_reader_against_the_bridge_on_the_nist_parts() {
         println!("{name}");
         println!(
             "  declared volume: {}",
-            declared.map_or("none".to_string(), |v| format!("{v:.7e}"))
+            declared.map_or_else(|| "none".to_string(), |v| format!("{v:.7e}"))
         );
         match &ours {
             Ok(meshed) => println!(
