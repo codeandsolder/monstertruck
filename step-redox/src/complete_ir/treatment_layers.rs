@@ -411,6 +411,51 @@ mod tests {
         let snapshot = kernel.edited_source_to_step(&edited)?;
         let exchange =
             monstertruck_io::step::load::ParsedStepSource::parse(snapshot.as_bytes())?.exchange;
+        let entities = &exchange.data[0].entities;
+        let index = crate::step_graph::build_index(entities);
+        let ids = entities
+            .iter()
+            .filter_map(|entity| {
+                let record = crate::step_graph::simple_record(entity)?;
+                (record.name == "MANIFOLD_SOLID_BREP").then(|| crate::step_graph::entity_id(entity))
+            })
+            .collect::<Vec<_>>();
+        let [id] = ids.as_slice() else {
+            anyhow::bail!("expected one normalized TE body");
+        };
+        let units = monstertruck_io::step::load::units::SourceLengthUnits::new(entities, &index);
+        let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, *id);
+        let diagnostic = crate::boundary_proof::physical_boundary_diagnostic(
+            *id, entities, &index, &units, tolerance, false,
+        );
+        eprintln!(
+            "TE HOST PROOF supported={} reason={:?}",
+            diagnostic.supported, diagnostic.reason
+        );
+        let reduced = crate::reduced_brep::ReducedSolid::from_step(
+            *id,
+            entities,
+            &index,
+            units.model_space(*id)?,
+            tolerance,
+        )
+        .context("normalized TE lacks reduced B-rep")?;
+        let proof =
+            crate::cad_recovery::SourceRecovery::from_physical(*id, entities, &index, &kernel);
+        let candidates = crate::cad_recovery::sectional::propose(&reduced)?;
+        eprintln!("TE HOST sectional candidates={}", candidates.len());
+        for (score, candidate) in candidates {
+            let evaluated = kernel.evaluate(&candidate.model, candidate.root);
+            eprintln!(
+                "TE HOST sectional score={score}; kernel={:?}; proof={:?}",
+                evaluated.as_ref().map(|shape| kernel.summarize(shape)),
+                evaluated
+                    .as_ref()
+                    .ok()
+                    .zip(proof.as_ref())
+                    .map(|(shape, proof)| proof.matches_evaluated_boundary(shape))
+            );
+        }
         let host = super::super::recognize_single_healed_host(
             &exchange,
             &kernel,
