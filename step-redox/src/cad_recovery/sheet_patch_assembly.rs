@@ -6,7 +6,7 @@
 
 use super::{
     CadFragment, CadFragmentSource, SourceRecovery,
-    bounded_clips::{ClipSet, basis},
+    bounded_clips::{ClipSet, HalfSpace, basis},
     clipped_coaxial::propose_bend,
     compose_union_models,
     solid::{local_frame_transform, recover_source_cap_extrusion_model},
@@ -377,6 +377,25 @@ fn clipped_flat_patch(
     };
     let origin = sub(point, mul(z, dot(sub(point, low.origin_mm), z)));
     let mut clips = ClipSet::new(origin, tolerance);
+    // Skin planes are already intrinsic slab boundaries, but they are
+    // also actual tangent continuations of a rounded terminal wall.
+    // Include them in finite-domain discovery and witness qualification.
+    let skin_planes = [
+        HalfSpace {
+            normal: a,
+            offset: dot(sub(low.origin_mm, origin), a),
+        },
+        HalfSpace {
+            normal: b,
+            offset: dot(sub(high.origin_mm, origin), b),
+        },
+    ];
+    for plane in skin_planes {
+        if clips.add_plane(plane).is_none() {
+            return Ok(None);
+        }
+    }
+
     for face in faces {
         for edge in face.loop_edges() {
             if let Some(plane) = interfaces.get(&edge.edge_id) {
@@ -453,24 +472,43 @@ fn clipped_flat_patch(
     {
         return Ok(None);
     }
+    // When a single tangent tool owns a skin plane, let that tool
+    // create the entire finite planar/curved boundary. Otherwise the
+    // slab's coincident cap would introduce an extra Boolean seam.
+    let zmin = if clips.plane_is_delegated(&skin_planes[0]) {
+        -clearance
+    } else {
+        0.
+    };
+    let zmax = if clips.plane_is_delegated(&skin_planes[1]) {
+        thickness + clearance
+    } else {
+        thickness
+    };
     let mut model = CadModel::new();
     let child = model.add_node(CadNode::Primitive(Primitive::Box {
-        size_mm: [xmax - xmin, ymax - ymin, thickness],
+        size_mm: [xmax - xmin, ymax - ymin, zmax - zmin],
     }));
     let mut root = model.add_node(CadNode::Transform {
         child,
-        transform: local_frame_transform(add(origin, add(mul(x, xmin), mul(y, ymin))), x, y, z),
+        transform: local_frame_transform(
+            add(origin, add(add(mul(x, xmin), mul(y, ymin)), mul(z, zmin))),
+            x,
+            y,
+            z,
+        ),
     });
     let span = xmin
         .abs()
         .max(xmax.abs())
         .hypot(ymin.abs().max(ymax.abs()))
-        .hypot(thickness);
-    for &plane in clips
-        .planes
-        .iter()
-        .filter(|plane| !clips.plane_is_delegated(plane))
-    {
+        .hypot(zmin.abs().max(zmax.abs()));
+    for &plane in clips.planes.iter().filter(|plane| {
+        !clips.plane_is_delegated(plane)
+            && !skin_planes
+                .iter()
+                .any(|&skin| ClipSet::same_plane(**plane, skin))
+    }) {
         let Some(clipped) = clips.intersect_plane(&mut model, root, plane, span) else {
             return Ok(None);
         };
@@ -756,6 +794,96 @@ mod tests {
             }
         }
         anyhow::bail!("local sheet assembly did not recover original boundary: {failures:?}")
+    }
+
+    #[test]
+    fn rounded_terminal_tangent_to_sheet_skin_preserves_both_skin_domains() -> Result<()> {
+        // Independent source: a single extrusion of an exact planar
+        // cross-section. The thin sheet has a convex cylindrical terminal
+        // tangent to its top skin and cut by its bottom skin.
+        let line = |start_mm, end_mm| Curve2d::Line { start_mm, end_mm };
+        let center = [3.5, -0.2];
+        let radius: f64 = 0.5;
+        let thickness = 0.3;
+        let angle = (0.2 / radius).asin();
+        let lower_tip = [center[0] + radius * angle.cos(), 0.];
+        let upper_tip = [center[0], thickness];
+        let mut original = CadModel::new();
+        let root = original.add_node(CadNode::Extrude {
+            profile: Profile2d {
+                loops: vec![ProfileLoop {
+                    curves: vec![
+                        line([0., 0.], lower_tip),
+                        Curve2d::CircleArc {
+                            center_mm: center,
+                            radius_mm: radius,
+                            start_angle_rad: angle,
+                            end_angle_rad: FRAC_PI_2,
+                        },
+                        line(upper_tip, [0., thickness]),
+                        line([0., thickness], [0., 0.]),
+                    ],
+                }],
+            },
+            vector_mm: [0., 0., 1.2],
+        });
+        original.add_root(root)?;
+        let kernel = MonstertruckKernel::project_standard();
+        let evaluated = kernel.evaluate(&original, root)?;
+        assert!(kernel.summarize(&evaluated).is_single_solid());
+        let bytes = kernel.to_step(&evaluated)?;
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes.as_bytes())?.exchange,
+        )?;
+        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+        let [loaded] = load.solids.as_slice() else {
+            anyhow::bail!("expected one thin sheet");
+        };
+        let entities = &document.as_ref().data[loaded.source.data_section].entities;
+        let index = crate::step_graph::build_index(entities);
+        let source = SourceRecovery::from_physical(loaded.source.id, entities, &index, &kernel)
+            .ok_or_else(|| anyhow::anyhow!("source rounded terminal lacks original proof"))?;
+        let edited = kernel.edit_source_topology(&document, loaded.source, &[])?;
+        let native = kernel.edited_source_reduced_brep(&edited)?;
+        for solid in [
+            source
+                .reduced_solid()
+                .ok_or_else(|| anyhow::anyhow!("missing source reduction"))?,
+            &native,
+        ] {
+            let mut skins = solid
+                .faces()
+                .filter_map(|face| {
+                    let SurfaceSupport::Plane(plane) = face.surface else {
+                        return None;
+                    };
+                    (plane.normal[1].abs() > 1. - DIRECTION)
+                        .then_some((face.id, plane.origin_mm[1]))
+                })
+                .collect::<Vec<_>>();
+            skins.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let [(low, _), (high, _)] = skins.as_slice() else {
+                anyhow::bail!("expected two planar skins");
+            };
+            let pair = SheetPlanePair {
+                negative_face_id: *low,
+                positive_face_id: *high,
+                normal: [0., 1., 0.],
+                mid_offset_mm: thickness * 0.5,
+                separation_mm: thickness,
+                projected_overlap_ratio: 1.,
+            };
+            let (model, root) = clipped_flat_patch(solid, &pair, &Interfaces::new())?
+                .ok_or_else(|| anyhow::anyhow!("no locally rounded planar patch"))?;
+            let result = kernel.evaluate(&model, root).map_err(|error| {
+                anyhow::anyhow!("rounded skin terminal evaluation failed: {error:#}")
+            })?;
+            anyhow::ensure!(
+                source.matches_evaluated_boundary(&result)?,
+                "rounded terminal changed material boundary"
+            );
+        }
+        Ok(())
     }
 
     #[test]
