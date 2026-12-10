@@ -168,6 +168,10 @@ impl<'a> ReleaseContext<'a> {
             || options.patch.budget.chord <= 0.0
             || !options.patch.intersection_tolerance.is_finite()
             || options.patch.intersection_tolerance <= 0.0
+            || options
+                .trim
+                .source_chord_budget
+                .is_some_and(|budget| !budget.is_finite() || budget <= 0.0)
             || permitted.iter().any(|&id| id >= count)
         {
             return Err(HybridRecoveryError::InvalidInput);
@@ -841,7 +845,14 @@ impl HybridSource<'_> {
         context: &ReleaseContext<'_>,
         limit: usize,
     ) -> Result<RefinedHybridRecovery, HybridRecoveryError> {
-        let options = context.options;
+        let mut options = context.options;
+        options.trim.source_chord_budget = match (
+            self.trims.source_chord_budget,
+            options.trim.source_chord_budget,
+        ) {
+            (Some(original), Some(requested)) => Some(original.min(requested)),
+            (original, requested) => original.or(requested),
+        };
         let index = RegionBoundaryIndex::new(self.evidence)?;
         let original = &self.reconciled.partition;
         let selection = context.expand(seed, limit)?;
@@ -858,7 +869,10 @@ impl HybridSource<'_> {
                 .all(|(support, region)| {
                     !selected_parents.contains(region) || selection.selected.contains(&support)
                 });
-        if whole_regions {
+        if whole_regions
+            && self.trims.source_chord_budget.map(f64::to_bits)
+                == options.trim.source_chord_budget.map(f64::to_bits)
+        {
             // No support ownership changed. Keep the exact existing
             // recognition/trim graph and native baseline; there is no
             // reason to fit all unchanged contacts again.
