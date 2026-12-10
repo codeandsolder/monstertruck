@@ -9,8 +9,9 @@ use monstertruck_geometry::{
 fn degree_elevated_rational_circle_is_certified_on_the_entire_domain() {
     // Degree elevation in homogeneous coordinates of the unit quarter-circle.
     let w = 0.5_f64.sqrt();
-    let q = (1.0 + 2.0 * w) / 3.0;
-    let inner = 2.0 * w / (1.0 + 2.0 * w);
+    let denominator = w.mul_add(2.0, 1.0);
+    let q = denominator / 3.0;
+    let inner = 2.0 * w / denominator;
     let mut profile = BSplineSupport {
         degree: 3,
         control_points_mm: vec![
