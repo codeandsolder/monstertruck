@@ -38,7 +38,7 @@ mod native_peels;
 mod treatment_layers;
 
 pub const COMPLETE_IR_SCHEMA: &str = "step-redox-complete-ir-v13";
-pub const KERNEL_COMPLETE_IR_SCHEMA: &str = "step-redox-complete-ir-v21";
+pub const KERNEL_COMPLETE_IR_SCHEMA: &str = "step-redox-complete-ir-v22";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReducedBrepMutationMode {
@@ -84,8 +84,9 @@ pub struct BodyScanSummary {
 
 /// One recovered CAD fragment qualified by its document-global source solid.
 ///
-/// Raw STEP entity IDs inside `fragment.source` and node provenance are local to
-/// `source_solid.data_section`.
+/// Authored STEP entity IDs inside `fragment.source` and node provenance are
+/// local to `source_solid.data_section`. `NativeConstructive` explicitly scopes
+/// its nested primitive face IDs to the kernel topology instead.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SourceCadFragment {
     pub source_solid: SourceEntity,
@@ -132,6 +133,8 @@ pub struct CompleteIr {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub same_domain_normalized_solids: Vec<SourceCadFragment>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub native_constructive_solids: Vec<SourceCadFragment>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub extrusion_core_unions: Vec<SourceCadFragment>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub kernel_recovery_failures: Vec<KernelRecoveryFailure>,
@@ -165,6 +168,7 @@ impl CompleteIr {
             self.boundary_feature_composites.as_slice(),
             self.edge_treatment_composites.as_slice(),
             self.same_domain_normalized_solids.as_slice(),
+            self.native_constructive_solids.as_slice(),
             self.extrusion_core_unions.as_slice(),
         ]
         .into_iter()
@@ -601,6 +605,9 @@ impl CompleteIrBuildState {
             }),
             same_domain_normalized_solids: selected_category(&selected, |source| {
                 matches!(source, CadFragmentSource::SameDomainNormalized { .. })
+            }),
+            native_constructive_solids: selected_category(&selected, |source| {
+                matches!(source, CadFragmentSource::NativeConstructive { .. })
             }),
             extrusion_core_unions: selected_category(&selected, |source| {
                 matches!(
@@ -1192,10 +1199,14 @@ fn recover_kernel_topology_normalized_fragment<
             }
             return Ok(None);
         }
+        let retained = kernel
+            .inspect_edited_source(&edited)?
+            .retained_source_topology;
+        let authored_faces = authored_native_face_ids(&retained, source.data_section);
         let mut structural = None;
         let mut evaluation_error = None;
         for mut host in hosts {
-            host.model.provenance.clear();
+            qualify_native_host_source(&mut host, &authored_faces);
             let evaluated = match kernel.evaluate(&host.model, host.root) {
                 Ok(evaluated) => evaluated,
                 Err(error) => {
@@ -1272,6 +1283,98 @@ pub(crate) fn recognize_native_edited_hosts<K: SourceTopologyEditor>(
 ) -> Result<Vec<CadFragment>> {
     let reduced = kernel.edited_source_reduced_brep(edited)?;
     rank_constructive_candidates(recover_typed_solid_fragments(&reduced)?)
+}
+
+/// Construct the bijective part of the retained source-face correspondence.
+/// A split source face or merged native face has no unique inverse.
+fn authored_native_face_ids(
+    provenance: &KernelTopologyProvenance,
+    data_section: usize,
+) -> BTreeMap<u64, u64> {
+    let mut by_native = BTreeMap::<u64, BTreeSet<u64>>::new();
+    let mut by_authored = BTreeMap::<u64, BTreeSet<u64>>::new();
+    for entry in &provenance.faces {
+        let Some(source) = entry.shell_member.or(entry.source) else {
+            continue;
+        };
+        if source.data_section != data_section {
+            continue;
+        }
+        let native_id = entry.topology_id.raw();
+        by_native.entry(native_id).or_default().insert(source.id);
+        by_authored.entry(source.id).or_default().insert(native_id);
+    }
+    by_native
+        .into_iter()
+        .filter_map(|(native, sources)| {
+            let &source = sources.first()?;
+            (sources.len() == 1 && by_authored.get(&source)?.len() == 1).then_some((native, source))
+        })
+        .collect()
+}
+
+fn qualify_native_host_source(host: &mut CadFragment, authored_faces: &BTreeMap<u64, u64>) {
+    // Primitive builders use their input topology IDs for node provenance as
+    // well as face roles. Clear the mixed native entity provenance; only face
+    // roles can currently be translated without losing identity information.
+    host.model.provenance.clear();
+    let mut translated = host.source.clone();
+    if translate_native_face_roles(&mut translated, authored_faces).is_some() {
+        host.source = translated;
+    } else {
+        let solid_id = source_solid_id(&host.source);
+        host.source = CadFragmentSource::NativeConstructive {
+            solid_id,
+            native_source: Box::new(host.source.clone()),
+        };
+    }
+}
+
+fn translate_native_face_roles(
+    source: &mut CadFragmentSource,
+    authored: &BTreeMap<u64, u64>,
+) -> Option<()> {
+    let map = |ids: &mut [u64]| -> Option<()> {
+        for id in ids {
+            *id = *authored.get(id)?;
+        }
+        Some(())
+    };
+    match source {
+        CadFragmentSource::SolidExtrusion {
+            cap_face_ids,
+            side_face_ids,
+            ..
+        }
+        | CadFragmentSource::SolidLoft {
+            cap_face_ids,
+            side_face_ids,
+            ..
+        } => {
+            map(cap_face_ids)?;
+            map(side_face_ids)?;
+        }
+        CadFragmentSource::SolidRevolution { face_ids, .. }
+        | CadFragmentSource::SolidSweep { face_ids, .. } => map(face_ids)?,
+        CadFragmentSource::RadialSlotRevolution {
+            base_face_ids,
+            slot_face_ids,
+            ..
+        } => {
+            map(base_face_ids)?;
+            map(slot_face_ids)?;
+        }
+        CadFragmentSource::RevolvedRoundTail {
+            head_face_ids,
+            tail_face_ids,
+            ..
+        } => {
+            map(head_face_ids)?;
+            map(tail_face_ids)?;
+        }
+        _ => return None,
+    }
+    Some(())
 }
 
 fn rank_constructive_candidates(candidates: Vec<CadFragment>) -> Result<Vec<CadFragment>> {
@@ -2890,7 +2993,8 @@ const fn source_solid_id(source: &CadFragmentSource) -> u64 {
         | CadFragmentSource::RuledEndExtension { solid_id, .. }
         | CadFragmentSource::BoundaryFeatureComposite { solid_id, .. }
         | CadFragmentSource::EdgeTreatmentComposite { solid_id, .. }
-        | CadFragmentSource::SameDomainNormalized { solid_id } => *solid_id,
+        | CadFragmentSource::SameDomainNormalized { solid_id }
+        | CadFragmentSource::NativeConstructive { solid_id, .. } => *solid_id,
     }
 }
 
@@ -3415,6 +3519,7 @@ mod tests {
             boundary_feature_composites: Vec::new(),
             edge_treatment_composites: Vec::new(),
             same_domain_normalized_solids: Vec::new(),
+            native_constructive_solids: Vec::new(),
             extrusion_core_unions: Vec::new(),
             kernel_recovery_failures: Vec::new(),
             kernel_source_load: None,
@@ -6445,6 +6550,41 @@ END-ISO-10303-21;
                 .into_iter()
                 .next()
                 .ok_or_else(|| anyhow::anyhow!("{name} was not reconstructed from native B-rep"))?;
+            let retained = kernel
+                .inspect_edited_source(&edited)?
+                .retained_source_topology;
+            let authored_faces = authored_native_face_ids(&retained, loaded.source.data_section);
+            let mut qualified = host.clone();
+            qualify_native_host_source(&mut qualified, &authored_faces);
+            let section = &document.as_ref().data[loaded.source.data_section];
+            let index = crate::step_graph::build_index(&section.entities);
+            let authored = crate::brep::solid_face_ids(loaded.source.id, &section.entities, &index)
+                .context("turning fixture has no authored faces")?
+                .into_iter()
+                .collect::<BTreeSet<_>>();
+            let CadFragmentSource::SolidRevolution { face_ids, .. } = &qualified.source else {
+                bail!(
+                    "{name}: expected uniquely qualified authored revolution faces, got {:?}",
+                    qualified.source
+                );
+            };
+            assert_eq!(
+                face_ids.iter().copied().collect::<BTreeSet<_>>(),
+                authored,
+                "{name}"
+            );
+            assert!(qualified.model.provenance.is_empty());
+
+            // A missing retained correspondence cannot leak native IDs into
+            // the authored identity namespace, even if numeric IDs coincide.
+            let mut unmapped = host.clone();
+            qualify_native_host_source(&mut unmapped, &BTreeMap::new());
+            assert!(matches!(
+                unmapped.source,
+                CadFragmentSource::NativeConstructive { solid_id, native_source }
+                    if solid_id == loaded.source.id && *native_source == host.source
+            ));
+            assert!(unmapped.model.provenance.is_empty());
             host.model.validate()?;
             let evaluated = kernel.evaluate(&host.model, host.root)?;
             let summary = kernel.summarize(&evaluated);
