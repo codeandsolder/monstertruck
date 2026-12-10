@@ -117,7 +117,7 @@ mod tests {
         let analytic = |angle: f64, sign: f64| {
             let (sin, cos) = angle.sin_cos();
             let y = 0.2 * sin;
-            Point3::new(0.2 * cos, y, sign * (0.25 - y * y).sqrt())
+            Point3::new(0.2 * cos, y, sign * f64::mul_add(y, -y, 0.25).sqrt())
         };
         for (sweep, sign) in [(PI, 1.0), (-PI, 1.0), (PI, -1.0), (-PI, -1.0)] {
             let guide = PolylineCurve(

@@ -143,7 +143,7 @@ fn diagonal_repair_keeps_aperture_contact_for_composition() -> Result<(), Box<dy
     use crate::mesh_recovery::{SourceDiagonalRepairOptions, repair_source_diagonals};
     for reversed in [false, true] {
         let original = collapsed_cube(reversed);
-        let mut mesh = original.clone();
+        let mut mesh = original;
         // Another unrelated ambiguous, open chord can be repaired, while
         // the independently closed recess and outer body retain theirs.
         mesh.merge(PolygonMesh::new_unchecked(

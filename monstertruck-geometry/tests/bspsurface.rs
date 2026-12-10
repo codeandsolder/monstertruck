@@ -18,6 +18,7 @@ fn checked_constructor_rejects_irregular_control_net() {
 
 #[test]
 fn test_substitution() {
+    const N: u32 = 100; // sample size
     let knot_vecs = (KnotVector::bezier_knot(1), KnotVector::bezier_knot(2));
     let control_points = vec![
         vec![
@@ -34,11 +35,10 @@ fn test_substitution() {
     let bspsurface = BsplineSurface::new_unchecked(knot_vecs, control_points);
 
     // bspsurface: (v, 2v(1 - v)(2u - 1) + u)
-    const N: usize = 100; // sample size
     for i in 0..=N {
-        let u = (i as f64) / (N as f64);
+        let u = f64::from(i) / f64::from(N);
         for j in 0..=N {
-            let v = (j as f64) / (N as f64);
+            let v = f64::from(j) / f64::from(N);
             assert_near2!(
                 bspsurface.evaluate(u, v),
                 Vector2::new(v, (2.0 * v * (1.0 - v)).mul_add(2.0f64.mul_add(u, -1.0), u)),
@@ -49,6 +49,7 @@ fn test_substitution() {
 
 #[test]
 fn test_uderivation() {
+    const N: u32 = 100; // sample size
     let knot_vecs = (KnotVector::bezier_knot(1), KnotVector::bezier_knot(2));
     let control_points = vec![
         vec![
@@ -65,11 +66,10 @@ fn test_uderivation() {
     let bspsurface = BsplineSurface::new_unchecked(knot_vecs, control_points);
 
     // bspsurface: (v, 2v(1 - v)(2u - 1) + u), uderivation: (0.0, 4v(1 - v) + 1)
-    const N: usize = 100; // sample size
     for i in 0..=N {
-        let u = (i as f64) / (N as f64);
+        let u = f64::from(i) / f64::from(N);
         for j in 0..=N {
-            let v = (j as f64) / (N as f64);
+            let v = f64::from(j) / f64::from(N);
             assert_near2!(
                 bspsurface.derivative_u(u, v),
                 Vector2::new(0.0, (4.0 * v).mul_add(1.0 - v, 1.0)),
@@ -80,6 +80,7 @@ fn test_uderivation() {
 
 #[test]
 fn test_vderivation() {
+    const N: u32 = 100; // sample size
     let knot_vecs = (KnotVector::bezier_knot(1), KnotVector::bezier_knot(2));
     let control_points = vec![
         vec![
@@ -96,11 +97,10 @@ fn test_vderivation() {
     let bspsurface = BsplineSurface::new_unchecked(knot_vecs, control_points);
 
     // bspsurface: (v, 2v(1 - v)(2u - 1) + u), vderivation: (1, -2(2u - 1)(2v - 1))
-    const N: usize = 100; // sample size
     for i in 0..=N {
-        let u = (i as f64) / (N as f64);
+        let u = f64::from(i) / f64::from(N);
         for j in 0..=N {
-            let v = (j as f64) / (N as f64);
+            let v = f64::from(j) / f64::from(N);
             assert_near2!(
                 bspsurface.derivative_v(u, v),
                 Vector2::new(
@@ -114,6 +114,7 @@ fn test_vderivation() {
 
 #[test]
 fn test_uuderivation() {
+    const N: u32 = 100; // sample size
     let knot_vecs = (KnotVector::bezier_knot(2), KnotVector::bezier_knot(2));
     let control_points = vec![
         vec![
@@ -136,11 +137,10 @@ fn test_uuderivation() {
 
     // bspsurface: (v, 2 u^2 v^2 - 2 u^2 v - 6 u v^2 + 6uv + 2v^2 + u - 2v)
     // uuder: (0, 4v(v - 1))
-    const N: usize = 100; // sample size
     for i in 0..=N {
-        let u = (i as f64) / (N as f64);
+        let u = f64::from(i) / f64::from(N);
         for j in 0..=N {
-            let v = (j as f64) / (N as f64);
+            let v = f64::from(j) / f64::from(N);
             assert_near2!(
                 bspsurface.derivative_uu(u, v),
                 Vector2::new(0.0, 4.0 * v * (v - 1.0)),
@@ -151,6 +151,7 @@ fn test_uuderivation() {
 
 #[test]
 fn test_uvderivation() {
+    const N: u32 = 100; // sample size
     let knot_vecs = (KnotVector::bezier_knot(2), KnotVector::bezier_knot(2));
     let control_points = vec![
         vec![
@@ -173,11 +174,10 @@ fn test_uvderivation() {
 
     // bspsurface: (v, 2 u^2 v^2 - 2 u^2 v - 6 u v^2 + 6uv + 2v^2 + u - 2v)
     // uvder: (0, 8uv - 4u - 12v + 6)
-    const N: usize = 100; // sample size
     for i in 0..=N {
-        let u = (i as f64) / (N as f64);
+        let u = f64::from(i) / f64::from(N);
         for j in 0..=N {
-            let v = (j as f64) / (N as f64);
+            let v = f64::from(j) / f64::from(N);
             assert_near2!(
                 bspsurface.derivative_uv(u, v),
                 Vector2::new(
@@ -191,6 +191,7 @@ fn test_uvderivation() {
 
 #[test]
 fn test_vvderivation() {
+    const N: u32 = 100; // sample size
     let knot_vecs = (KnotVector::bezier_knot(2), KnotVector::bezier_knot(2));
     let control_points = vec![
         vec![
@@ -213,11 +214,10 @@ fn test_vvderivation() {
 
     // bspsurface: (v, 2 u^2 v^2 - 2 u^2 v - 6 u v^2 + 6uv + 2v^2 + u - 2v)
     // vvder: (0, 4(u^2 - 3u + 1))
-    const N: usize = 100; // sample size
     for i in 0..=N {
-        let u = (i as f64) / (N as f64);
+        let u = f64::from(i) / f64::from(N);
         for j in 0..=N {
-            let v = (j as f64) / (N as f64);
+            let v = f64::from(j) / f64::from(N);
             assert_near2!(
                 bspsurface.derivative_vv(u, v),
                 Vector2::new(0.0, 4.0 * (3.0f64.mul_add(-u, u * u) + 1.0)),
@@ -236,6 +236,7 @@ proptest! {
         pts in prop::array::uniform16(prop::array::uniform16(prop::array::uniform3(-10f64..=10.0))),
         u_derivate in prop::bool::ANY,
     ) {
+        const EPS: f64 = 1.0e-4;
         prop_assume!(udegree > m + 1);
         prop_assume!(vdegree > n + 1);
         let knot_vector_u = KnotVector::uniform_knot(udegree, udiv);
@@ -251,7 +252,6 @@ proptest! {
             .collect::<Vec<Vec<_>>>();
         let bsp = BsplineSurface::new_unchecked((knot_vector_u, knot_vector_v), control_points);
 
-        const EPS: f64 = 1.0e-4;
         let (der0, der1) = if u_derivate {
             let der0 = bsp.derivative_mn(m + 1, n, u, v);
             let der1 = (bsp.derivative_mn(m, n, u + EPS, v) - bsp.derivative_mn(m, n, u - EPS, v)) / (2.0 * EPS);
@@ -508,12 +508,12 @@ fn ucut_knot_boundary_sweep_regression() {
         .into_iter()
         .filter(|knot| *knot > 0.0 && *knot < 1.0)
         .for_each(|knot| {
-            [-1.0e-9, 0.0, 1.0e-9].into_iter().for_each(|delta| {
+            for delta in [-1.0e-9, 0.0, 1.0e-9] {
                 let cut = knot + delta;
                 if (0.0..=1.0).contains(&cut) {
                     assert_u_seam_matches(&surface, cut, false);
                 }
-            });
+            }
         });
 }
 
@@ -525,11 +525,11 @@ fn vcut_knot_boundary_sweep_regression() {
         .into_iter()
         .filter(|knot| *knot > 0.0 && *knot < 1.0)
         .for_each(|knot| {
-            [-1.0e-9, 0.0, 1.0e-9].into_iter().for_each(|delta| {
+            for delta in [-1.0e-9, 0.0, 1.0e-9] {
                 let cut = knot + delta;
                 if (0.0..=1.0).contains(&cut) {
                     assert_v_seam_matches(&surface, cut, false);
                 }
-            });
+            }
         });
 }

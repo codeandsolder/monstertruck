@@ -32,9 +32,9 @@ fn stl_oi_test() {
         },
     ];
     let mut ascii = Vec::new();
-    stl::write(mesh.iter().cloned(), &mut ascii, StlType::Ascii).unwrap();
+    stl::write(mesh.iter().copied(), &mut ascii, StlType::Ascii).unwrap();
     let mut binary = Vec::new();
-    stl::write(mesh.iter().cloned(), &mut binary, StlType::Binary).unwrap();
+    stl::write(mesh.iter().copied(), &mut binary, StlType::Binary).unwrap();
     let amesh = StlReader::<&[u8]>::new(&ascii, StlType::Automatic)
         .unwrap()
         .collect::<Result<Vec<_>>>()
@@ -67,7 +67,7 @@ fn stl_io_test() {
         .collect::<Vec<_>>();
     assert_eq!(amesh, bmesh);
     let mut bytes = Vec::<u8>::new();
-    stl::write(bmesh.iter().cloned(), &mut bytes, StlType::Binary).unwrap();
+    stl::write(bmesh.iter().copied(), &mut bytes, StlType::Binary).unwrap();
     // Binary data is free from notational distortions except for the headers.
     assert_eq!(&bytes[80..], &binary_bunny[80..]);
 }
@@ -79,7 +79,7 @@ fn ascii_stl_header_includes_trailing_space() -> anyhow::Result<()> {
         vertices: [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
     }];
     let mut bytes = Vec::new();
-    stl::write(mesh.iter().cloned(), &mut bytes, StlType::Ascii)?;
+    stl::write(mesh.iter().copied(), &mut bytes, StlType::Ascii)?;
     let header = bytes
         .split(|byte| *byte == b'\n')
         .next()
@@ -104,15 +104,42 @@ fn through_polymesh() {
     let iter = StlReader::<&[u8]>::new(binary_bunny.as_slice(), StlType::Automatic).unwrap();
     for (face0, face1) in mesh.iter().zip(iter) {
         let face1 = face1.unwrap();
-        assert_near!(face0.vertices[0][0] as f64, face1.vertices[0][0] as f64);
-        assert_near!(face0.vertices[0][1] as f64, face1.vertices[0][1] as f64);
-        assert_near!(face0.vertices[0][2] as f64, face1.vertices[0][2] as f64);
-        assert_near!(face0.vertices[1][0] as f64, face1.vertices[1][0] as f64);
-        assert_near!(face0.vertices[1][1] as f64, face1.vertices[1][1] as f64);
-        assert_near!(face0.vertices[1][2] as f64, face1.vertices[1][2] as f64);
-        assert_near!(face0.vertices[2][0] as f64, face1.vertices[2][0] as f64);
-        assert_near!(face0.vertices[2][1] as f64, face1.vertices[2][1] as f64);
-        assert_near!(face0.vertices[2][2] as f64, face1.vertices[2][2] as f64);
+        assert_near!(
+            f64::from(face0.vertices[0][0]),
+            f64::from(face1.vertices[0][0])
+        );
+        assert_near!(
+            f64::from(face0.vertices[0][1]),
+            f64::from(face1.vertices[0][1])
+        );
+        assert_near!(
+            f64::from(face0.vertices[0][2]),
+            f64::from(face1.vertices[0][2])
+        );
+        assert_near!(
+            f64::from(face0.vertices[1][0]),
+            f64::from(face1.vertices[1][0])
+        );
+        assert_near!(
+            f64::from(face0.vertices[1][1]),
+            f64::from(face1.vertices[1][1])
+        );
+        assert_near!(
+            f64::from(face0.vertices[1][2]),
+            f64::from(face1.vertices[1][2])
+        );
+        assert_near!(
+            f64::from(face0.vertices[2][0]),
+            f64::from(face1.vertices[2][0])
+        );
+        assert_near!(
+            f64::from(face0.vertices[2][1]),
+            f64::from(face1.vertices[2][1])
+        );
+        assert_near!(
+            f64::from(face0.vertices[2][2]),
+            f64::from(face1.vertices[2][2])
+        );
         // This is not assert_near, since VTK is single precision.
         assert!(f32::abs(face0.normal[0] - face1.normal[0]) < 5.0e-4);
         assert!(f32::abs(face0.normal[1] - face1.normal[1]) < 5.0e-4);

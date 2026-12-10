@@ -1,18 +1,19 @@
 use super::*;
 
 #[test]
-fn sphere_distance() {
-    let sphere0 = common::shapes::sphere(Point3::origin(), 10.0, 50, 50);
-    let sphere1 = common::shapes::sphere(Point3::origin(), 11.0, 50, 50);
+fn sphere_distance() -> anyhow::Result<()> {
+    let sphere0 = common::shapes::sphere(Point3::origin(), 10.0, 50, 50)?;
+    let sphere1 = common::shapes::sphere(Point3::origin(), 11.0, 50, 50)?;
     assert!(sphere0.is_clung_to_by(sphere1.positions(), 1.01));
     assert!(sphere1.is_clung_to_by(sphere0.positions(), 1.01));
     assert!(!sphere0.is_clung_to_by(sphere1.positions(), 0.99));
     assert!(!sphere1.is_clung_to_by(sphere0.positions(), 0.99));
+    Ok(())
 }
 
 #[test]
-fn in_sphere() {
-    let sphere = common::shapes::sphere(Point3::origin(), 100.0, 500, 500);
+fn in_sphere() -> anyhow::Result<()> {
+    let sphere = common::shapes::sphere(Point3::origin(), 100.0, 500, 500)?;
     let polygon = PolygonMesh::new(
         StandardAttributes {
             positions: vec![
@@ -29,6 +30,7 @@ fn in_sphere() {
     )
     .expect("fixture mesh is valid");
     assert!(!polygon.is_clung_to_by(sphere.positions(), 0.1));
+    Ok(())
 }
 
 #[test]

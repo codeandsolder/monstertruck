@@ -368,7 +368,7 @@ mod tests {
             positions.push(Point3::new(
                 angle.cos(),
                 angle.sin(),
-                0.4 + 0.2 * f64::from(i),
+                0.2f64.mul_add(f64::from(i), 0.4),
             ));
         }
         let mesh = PolygonMesh::new(

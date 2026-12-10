@@ -72,6 +72,10 @@ fn source_radial_slot_exact_difference_preserves_material_and_manifold() -> Resu
         "radial-slot occupancy sample missed material or removed volume: surviving={surviving}, removed={removed}"
     );
 
+    assert_exact_root_arcs(&result)
+}
+
+fn assert_exact_root_arcs(result: &Solid) -> Result<()> {
     // Independently measured analytic STEP source, not a point inferred from
     // the Boolean result: the two slot-root planar/cylindrical SSI arcs have
     // radius 0.4826 mm about this exact source cylinder axis. Endpoints alone

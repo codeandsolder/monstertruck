@@ -612,7 +612,7 @@ mod tests {
             ];
             for support in supports {
                 assert!((certify_nurbs_curve_on_support(&curve, support, tolerance)).is_proven());
-                let far = rational_circle(radius + 2.0 * tolerance);
+                let far = rational_circle(2.0f64.mul_add(tolerance, radius));
                 assert!(!(certify_nurbs_curve_on_support(&far, support, tolerance)).is_proven());
             }
             let frame = CircularArcFrame::new(center, axis, radius, p(radius, 0.0, 0.0), tolerance)
@@ -726,8 +726,8 @@ mod tests {
             major_radius: 1.0001,
             minor_radius: 1.0,
         };
-        let near = rational_circle(2.00010001);
-        let far = rational_circle(2.0001002);
+        let near = rational_circle(2.000_100_01);
+        let far = rational_circle(2.000_100_2);
         assert!((certify_nurbs_curve_on_support(&near, ring, 1.0e-7)).is_proven());
         assert_eq!(
             certify_nurbs_curve_on_support(&far, ring, 1.0e-7),
@@ -799,7 +799,7 @@ mod tests {
         ];
         let near_distinct = BsplineCurve::new_unchecked(
             KnotVector::from(vec![0.0, 0.0, 0.5, 0.5 + 1.0e-9, 1.0, 1.0]),
-            controls.clone(),
+            controls,
         );
         assert!(
             (certify_bspline_curve_on_support(&near_distinct, point_support(), 1.0e-7)).is_proven()

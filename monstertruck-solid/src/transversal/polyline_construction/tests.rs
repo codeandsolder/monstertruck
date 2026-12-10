@@ -1,8 +1,37 @@
 use super::*;
 
-#[test]
-fn construct_polylines_positive0() {
-    let lines = vec![
+/// Each input edge must occur in the output exactly once, in either direction.
+/// No extra edges are allowed, and a closed chain must return to its start.
+fn assert_chain(lines: &[(Point3, Point3)], closed: bool) -> anyhow::Result<()> {
+    let mut expected = Vec::new();
+    let same_edge = |(a, b): (Point3, Point3), (c, d): (Point3, Point3)| {
+        (a.near(&c) && b.near(&d)) || (a.near(&d) && b.near(&c))
+    };
+    for &(front, back) in lines {
+        if !front.near(&back) && !expected.iter().any(|&edge| same_edge(edge, (front, back))) {
+            expected.push((front, back));
+        }
+    }
+    let polylines = construct_polylines(lines);
+    assert_eq!(polylines.len(), 1);
+    let chain = &polylines[0];
+    assert_eq!(chain.len(), expected.len() + 1);
+    assert_eq!(chain[0].near(&chain[chain.len() - 1]), closed);
+    for segment in chain.windows(2) {
+        let Some(index) = expected
+            .iter()
+            .position(|&edge| same_edge(edge, (segment[0], segment[1])))
+        else {
+            anyhow::bail!("unexpected or repeated polyline edge {segment:?}");
+        };
+        expected.swap_remove(index);
+    }
+    assert_eq!(expected.len(), 0);
+    Ok(())
+}
+
+fn closed_chain_segments() -> [(Point3, Point3); 8] {
+    [
         (Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)),
         (Point3::new(1.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0)),
         (Point3::new(1.0, 1.0, 0.0), Point3::new(0.0, 0.0, 1.0)),
@@ -11,24 +40,12 @@ fn construct_polylines_positive0() {
         (Point3::new(0.0, 1.0, 0.0), Point3::new(1.0, 1.0, 0.0)),
         (Point3::new(1.0, 1.0, 1.0), Point3::new(0.0, 0.0, 0.0)),
         (Point3::new(1.0, 0.0, 1.0), Point3::new(0.0, 1.0, 1.0)),
-    ];
-    let polyline = construct_polylines(&lines);
-    assert_eq!(polyline.len(), 1);
-    assert_eq!(polyline[0].len(), 9);
+    ]
+}
 
-    let mut sign = None;
-    for line in polyline[0].windows(2) {
-        let a = line[0][0] + line[0][1] * 2.0 + line[0][2] * 4.0;
-        let b = line[1][0] + line[1][1] * 2.0 + line[1][2] * 4.0;
-        let x = b - a;
-        assert!(f64::abs(x) == 1.0 || f64::abs(x) == 7.0);
-        let s = f64::signum(x * (x - 2.0) * (x + 2.0));
-        if let Some(sign) = sign {
-            assert!(s == sign);
-        } else {
-            sign = Some(s);
-        }
-    }
+#[test]
+fn construct_polylines_positive0() -> anyhow::Result<()> {
+    assert_chain(&closed_chain_segments(), true)
 }
 
 #[test]
@@ -50,66 +67,20 @@ fn construct_polylines_positive1() {
 }
 
 #[test]
-fn construct_polylines_positive2() {
-    let lines = vec![
-        (Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)),
-        (Point3::new(1.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0)),
-        (Point3::new(1.0, 1.0, 0.0), Point3::new(0.0, 0.0, 1.0)),
-        (Point3::new(0.0, 1.0, 1.0), Point3::new(1.0, 1.0, 1.0)),
-        (Point3::new(0.0, 0.0, 1.0), Point3::new(1.0, 0.0, 1.0)),
-        (Point3::new(1.0, 1.0, 0.0), Point3::new(1.0, 1.0, 0.0)),
-        (Point3::new(0.0, 1.0, 0.0), Point3::new(1.0, 1.0, 0.0)),
-        (Point3::new(1.0, 1.0, 1.0), Point3::new(0.0, 0.0, 0.0)),
-        (Point3::new(1.0, 0.0, 1.0), Point3::new(0.0, 1.0, 1.0)),
-    ];
-    let polyline = construct_polylines(&lines);
-    assert_eq!(polyline.len(), 1);
-    assert_eq!(polyline[0].len(), 9);
-
-    let mut sign = None;
-    for line in polyline[0].windows(2) {
-        let a = line[0][0] + line[0][1] * 2.0 + line[0][2] * 4.0;
-        let b = line[1][0] + line[1][1] * 2.0 + line[1][2] * 4.0;
-        let x = b - a;
-        assert!(f64::abs(x) == 1.0 || f64::abs(x) == 7.0);
-        let s = f64::signum(x * (x - 2.0) * (x + 2.0));
-        if let Some(sign) = sign {
-            assert!(s == sign);
-        } else {
-            sign = Some(s);
-        }
-    }
+fn construct_polylines_positive2() -> anyhow::Result<()> {
+    let mut lines = closed_chain_segments().to_vec();
+    let point = lines[2].0;
+    lines.insert(5, (point, point));
+    assert_chain(&lines, true)
 }
 
 #[test]
-fn construct_polylines_positive3() {
-    let lines = vec![
-        (Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)),
-        (Point3::new(1.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0)),
-        (Point3::new(1.0, 1.0, 0.0), Point3::new(0.0, 0.0, 1.0)),
-        (Point3::new(0.0, 1.0, 1.0), Point3::new(1.0, 1.0, 1.0)),
-        (Point3::new(0.0, 0.0, 1.0), Point3::new(1.0, 0.0, 1.0)),
-        (Point3::new(1.0, 1.0, 0.0), Point3::new(1.0, 1.0, 0.0)),
-        (Point3::new(0.0, 1.0, 0.0), Point3::new(1.0, 1.0, 0.0)),
-        (Point3::new(1.0, 0.0, 1.0), Point3::new(0.0, 1.0, 1.0)),
-    ];
-    let polyline = construct_polylines(&lines);
-    assert_eq!(polyline.len(), 1);
-    assert_eq!(polyline[0].len(), 8);
-
-    let mut sign = None;
-    for line in polyline[0].windows(2) {
-        let a = line[0][0] + line[0][1] * 2.0 + line[0][2] * 4.0;
-        let b = line[1][0] + line[1][1] * 2.0 + line[1][2] * 4.0;
-        let x = b - a;
-        assert!(f64::abs(x) == 1.0);
-        let s = f64::signum(x * (x - 2.0) * (x + 2.0));
-        if let Some(sign) = sign {
-            assert!(s == sign);
-        } else {
-            sign = Some(s);
-        }
-    }
+fn construct_polylines_positive3() -> anyhow::Result<()> {
+    let mut lines = closed_chain_segments().to_vec();
+    lines.remove(6);
+    let point = lines[2].0;
+    lines.insert(5, (point, point));
+    assert_chain(&lines, false)
 }
 
 #[test]
@@ -220,22 +191,25 @@ fn interference_paths_are_invariant_under_permutation_and_reversal() {
 #[test]
 fn branch_junctions_are_not_arbitrarily_routed_into_one_chain() {
     let p = |x, y| Point3::new(x, y, 0.0);
-    let a = p(-1.0, 0.0);
-    let b = p(0.0, 0.0);
-    let c = p(1.0, 0.0);
-    let d = p(0.0, 1.0);
-    let lines = vec![(b, c), (a, b), (b, d)];
+    let left = p(-1.0, 0.0);
+    let join = p(0.0, 0.0);
+    let right = p(1.0, 0.0);
+    let top = p(0.0, 1.0);
+    let lines = vec![(join, right), (left, join), (join, top)];
     let baseline = construct_polylines(&lines);
     assert_eq!(baseline.len(), 3, "a 3-way junction must expose three arms");
     assert!(baseline.iter().all(|chain| chain.len() == 2));
     assert_eq!(
         baseline
             .iter()
-            .filter(|chain| chain[0] == b || chain[1] == b)
+            .filter(|chain| chain[0] == join || chain[1] == join)
             .count(),
         3
     );
-    for permutation in [vec![(b, d), (a, b), (b, c)], vec![(c, b), (d, b), (b, a)]] {
+    for permutation in [
+        vec![(join, top), (left, join), (join, right)],
+        vec![(right, join), (top, join), (join, left)],
+    ] {
         assert_eq!(construct_polylines(&permutation), baseline);
     }
 }
@@ -269,7 +243,7 @@ fn quantized_node_representative_is_independent_of_input_order() {
     let p = |x| Point3::new(x, 0.0, 0.0);
     let a = p(0.0);
     let middle = p(1.0);
-    let middle_near = p(1.0 + 0.25 * KERNEL_EPSILON);
+    let middle_near = p(0.25f64.mul_add(KERNEL_EPSILON, 1.0));
     assert_eq!(
         PointIndex::from_point(middle),
         PointIndex::from_point(middle_near)
@@ -287,7 +261,7 @@ fn large_finite_interference_coordinates_are_preserved_and_stitched() {
     let x = f64::MAX;
     let a = Point3::new(x, 0.0, 0.0);
     let b = Point3::new(x, 1.0, 0.0);
-    let b_near = Point3::new(x, 1.0 + 0.5 * KERNEL_EPSILON, 0.0);
+    let b_near = Point3::new(x, 0.5f64.mul_add(KERNEL_EPSILON, 1.0), 0.0);
     let c = Point3::new(x, 2.0, 0.0);
 
     let polylines = construct_polylines(&[(a, b), (b_near, c)]);

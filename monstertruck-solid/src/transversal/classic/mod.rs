@@ -1096,41 +1096,42 @@ mod structural_classification_tests {
         builder::extrude(&face, Vector3::unit_z())
     }
 
+    fn flat_region(xlo: f64, xhi: f64, z: f64, key: usize) -> AltRegion<Curve, Surface> {
+        let points = [
+            Point3::new(xlo, 0.25, z),
+            Point3::new(xhi, 0.25, z),
+            Point3::new(xhi, 0.75, z),
+            Point3::new(xlo, 0.75, z),
+        ];
+        let vertices = points.map(Vertex::new);
+        let wire: Wire<Point3, AltCurve<Curve, Surface>> = (0..4)
+            .map(|index| {
+                let next = (index + 1) % 4;
+                Edge::new_unchecked(
+                    &vertices[index],
+                    &vertices[next],
+                    Alternative::FirstType(Curve::from(Line(points[index], points[next]))),
+                )
+            })
+            .collect();
+        AltRegion::new(
+            vec![wire],
+            Surface::Plane(Plane::new(
+                Point3::new(0.0, 0.0, z),
+                Point3::new(1.0, 0.0, z),
+                Point3::new(0.0, 1.0, z),
+            )),
+            true,
+            key,
+            key,
+        )
+    }
+
     #[test]
     fn preclassified_difference_regions_require_unanimous_geometric_corroboration() {
         let solid = unit_cube();
         let poly_shell = solid.boundaries()[0].triangulation(0.01);
         let winding = WindingClassifier::new(&poly_shell);
-        let flat_region = |xlo: f64, xhi: f64, z: f64, key: usize| {
-            let points = [
-                Point3::new(xlo, 0.25, z),
-                Point3::new(xhi, 0.25, z),
-                Point3::new(xhi, 0.75, z),
-                Point3::new(xlo, 0.75, z),
-            ];
-            let vertices = points.map(Vertex::new);
-            let wire: Wire<Point3, AltCurve<Curve, Surface>> = (0..4)
-                .map(|index| {
-                    let next = (index + 1) % 4;
-                    Edge::new_unchecked(
-                        &vertices[index],
-                        &vertices[next],
-                        Alternative::FirstType(Curve::from(Line(points[index], points[next]))),
-                    )
-                })
-                .collect();
-            AltRegion::new(
-                vec![wire],
-                Surface::Plane(Plane::new(
-                    Point3::new(0.0, 0.0, z),
-                    Point3::new(1.0, 0.0, z),
-                    Point3::new(0.0, 1.0, z),
-                )),
-                true,
-                key,
-                key,
-            )
-        };
         let outside = flat_region(0.25, 0.75, 1.5, 1);
         let inside = flat_region(0.25, 0.75, 0.5, 2);
         let crossing = flat_region(-0.3, 0.3, 0.5, 3);
@@ -1319,7 +1320,9 @@ mod structural_classification_tests {
         ];
         let mut faces = vec![[0usize, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
         if reverse {
-            faces.iter_mut().for_each(|face| face.swap(1, 2));
+            for face in &mut faces {
+                face.swap(1, 2);
+            }
         }
         PolygonMesh::new(
             StandardAttributes {
@@ -1389,7 +1392,7 @@ mod structural_classification_tests {
                 .collect(),
         );
         let samples = sample_points_on_face(&face, 1.0e-6).unwrap_or_default();
-        assert!(!samples.is_empty());
+        assert_ne!(samples, [] as [monstertruck_core::cgmath::Point3<f64>; 0]);
         assert!(samples.len() <= 9);
         assert!(
             samples
@@ -1418,7 +1421,7 @@ mod structural_classification_tests {
         let face = Face::new_unchecked(vec![Wire::from(edges)], Surface::Plane(Plane::xy()));
 
         let samples = sample_points_on_face(&face, 1.0e-6).unwrap_or_default();
-        assert!(!samples.is_empty());
+        assert_ne!(samples, [] as [monstertruck_core::cgmath::Point3<f64>; 0]);
         assert!(
             samples
                 .iter()
@@ -1435,7 +1438,9 @@ mod structural_classification_tests {
         ];
         let mut faces = vec![[0usize, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
         if reverse {
-            faces.iter_mut().for_each(|face| face.swap(1, 2));
+            for face in &mut faces {
+                face.swap(1, 2);
+            }
         }
         PolygonMesh::new(
             StandardAttributes {
@@ -1492,7 +1497,7 @@ mod structural_classification_tests {
             Face::new_unchecked(vec![wire(&outer), wire(&hole)], Surface::Plane(Plane::xy()));
 
         let samples = sample_points_on_face(&face, 1.0e-6).unwrap_or_default();
-        assert!(!samples.is_empty());
+        assert_ne!(samples, [] as [monstertruck_core::cgmath::Point3<f64>; 0]);
         assert!(samples.iter().all(|point| {
             let x = point.x;
             let y = point.y;

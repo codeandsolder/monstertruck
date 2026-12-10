@@ -743,7 +743,7 @@ mod tests {
                 let radius = if i == 0 || i == 4 || i == 8 {
                     1.0
                 } else {
-                    1.0 + 1.0e-6 * f64::from(i % 3)
+                    1.0e-6f64.mul_add(f64::from(i % 3), 1.0)
                 };
                 Point3::new(radius * cos, radius * sin, 0.0)
             })

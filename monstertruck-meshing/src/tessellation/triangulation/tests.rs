@@ -49,11 +49,11 @@ fn square_piece(surface: &Plane, min: f64, max: f64, ccw: bool) -> PolyBoundaryP
 }
 
 fn cylinder_patch_piece(surface: &RevolutionSurface<Line<Point3>>) -> PolyBoundaryPiece {
-    let lower = (0..=16).map(|index| Point2::new(0.0, TAU * index as f64 / 16.0));
+    let lower = (0..=16).map(|index| Point2::new(0.0, TAU * f64::from(index) / 16.0));
     let right = [Point2::new(0.5, TAU), Point2::new(1.0, TAU)];
     let upper = (0..=16)
         .rev()
-        .map(|index| Point2::new(1.0, TAU * index as f64 / 16.0));
+        .map(|index| Point2::new(1.0, TAU * f64::from(index) / 16.0));
     let left = [Point2::new(0.5, 0.0), Point2::new(0.0, 0.0)];
     PolyBoundaryPiece(
         lower
@@ -71,7 +71,7 @@ fn cylinder_ring_piece(
     reversed: bool,
 ) -> PolyBoundaryPiece {
     let mut boundary = (0..=16)
-        .map(|index| Point2::new(profile_parameter, TAU * index as f64 / 16.0))
+        .map(|index| Point2::new(profile_parameter, TAU * f64::from(index) / 16.0))
         .chain([Point2::new(profile_parameter, 0.0)])
         .collect::<Vec<_>>();
     if reversed {
@@ -91,7 +91,7 @@ fn shortened_cylinder_ring_piece(
     reversed: bool,
 ) -> PolyBoundaryPiece {
     let mut boundary = (0..=16)
-        .map(|index| Point2::new(profile_parameter, TAU * 0.95 * index as f64 / 16.0))
+        .map(|index| Point2::new(profile_parameter, TAU * 0.95 * f64::from(index) / 16.0))
         .chain([Point2::new(profile_parameter, 0.0)])
         .collect::<Vec<_>>();
     if reversed {
@@ -119,11 +119,11 @@ fn step_cylinder_surface() -> Processor<RevolutionSurface<Line<Point3>>, Matrix4
 fn double_lap_step_cylinder_piece(
     surface: &Processor<RevolutionSurface<Line<Point3>>, Matrix4>,
 ) -> PolyBoundaryPiece {
-    let lower = (0..=16).map(|index| Point2::new(-TAU + TAU * index as f64 / 16.0, 0.0));
+    let lower = (0..=16).map(|index| Point2::new(-TAU + TAU * f64::from(index) / 16.0, 0.0));
     let right = [Point2::new(0.0, 1.0), Point2::new(TAU, 1.0)];
     let upper = (0..=16)
         .rev()
-        .map(|index| Point2::new(TAU * index as f64 / 16.0, 1.0));
+        .map(|index| Point2::new(TAU * f64::from(index) / 16.0, 1.0));
     let left = [Point2::new(0.0, 0.0), Point2::new(-TAU, 0.0)];
     PolyBoundaryPiece(
         lower
@@ -141,7 +141,7 @@ fn shortened_step_cylinder_ring_piece(
     reversed: bool,
 ) -> PolyBoundaryPiece {
     let mut boundary = (0..=16)
-        .map(|index| Point2::new(TAU * 0.95 * index as f64 / 16.0, height_parameter))
+        .map(|index| Point2::new(TAU * 0.95 * f64::from(index) / 16.0, height_parameter))
         .chain([Point2::new(0.0, height_parameter)])
         .collect::<Vec<_>>();
     if reversed {
@@ -162,7 +162,12 @@ fn shifted_step_cylinder_ring_piece(
     reversed: bool,
 ) -> PolyBoundaryPiece {
     let mut boundary = (0..=16)
-        .map(|index| Point2::new(offset + TAU * 0.95 * index as f64 / 16.0, height_parameter))
+        .map(|index| {
+            Point2::new(
+                offset + TAU * 0.95 * f64::from(index) / 16.0,
+                height_parameter,
+            )
+        })
         .chain([Point2::new(offset, height_parameter)])
         .collect::<Vec<_>>();
     if reversed {
@@ -193,7 +198,7 @@ fn seam_crossing_step_cylinder_ring_piece_from(
     let mut boundary = (0..10)
         .map(|index| {
             Point2::new(
-                (start_angle - TAU * index as f64 / 10.0).rem_euclid(TAU),
+                (start_angle - TAU * f64::from(index) / 10.0).rem_euclid(TAU),
                 height_parameter,
             )
         })
@@ -213,12 +218,19 @@ fn seam_crossing_step_cylinder_ring_piece_from(
 fn seam_crossing_step_cylinder_patch_piece(
     surface: &Processor<RevolutionSurface<Line<Point3>>, Matrix4>,
 ) -> PolyBoundaryPiece {
-    let upper = (0..=4)
-        .map(|index| Point2::new((TAU - FRAC_PI_2 * index as f64 / 4.0).rem_euclid(TAU), 1.0));
+    let upper = (0..=4).map(|index| {
+        Point2::new(
+            (TAU - FRAC_PI_2 * f64::from(index) / 4.0).rem_euclid(TAU),
+            1.0,
+        )
+    });
     let left = [Point2::new(FRAC_PI_2 * 3.0, 0.0)];
-    let lower = (0..=4)
-        .rev()
-        .map(|index| Point2::new((TAU - FRAC_PI_2 * index as f64 / 4.0).rem_euclid(TAU), 0.0));
+    let lower = (0..=4).rev().map(|index| {
+        Point2::new(
+            (TAU - FRAC_PI_2 * f64::from(index) / 4.0).rem_euclid(TAU),
+            0.0,
+        )
+    });
     let close = [Point2::new(0.0, 1.0)];
     PolyBoundaryPiece(
         upper
@@ -251,8 +263,7 @@ fn parameter_curve_trim_samples_curved_surface_lift() {
     let direct = lifted
         .first()
         .zip(lifted.last())
-        .map(|(front, back)| front.distance(*back))
-        .unwrap_or(0.0);
+        .map_or(0.0, |(front, back)| front.distance(*back));
 
     assert!(
         uv_points.len() > 4,
@@ -274,7 +285,7 @@ fn shared_polyline_preserves_exact_trim_samples() {
         Line(Point2::new(TAU * 0.75, 8.0), Point2::new(-TAU * 0.25, 8.0)),
         surface,
     );
-    let trim_points = trim.exact_trim_boundary_2d(0.138564065);
+    let trim_points = trim.exact_trim_boundary_2d(0.138_564_065);
     let polyline = polyline_from_trim_curve(
         trim.surface(),
         &trim,
@@ -283,7 +294,7 @@ fn shared_polyline_preserves_exact_trim_samples() {
             trim.surface().evaluate(TAU * 0.75, 8.0),
             trim.surface().evaluate(-TAU * 0.25, 8.0),
         ],
-        0.138564065,
+        0.138_564_065,
     )
     .expect("exact trim should produce a shared edge polyline");
 
@@ -485,7 +496,7 @@ fn trimmed_shell_isoparams_stay_inside_trim_domain() {
     );
     let curves = &output.face_isoparams[0];
 
-    assert!(!curves.is_empty());
+    assert_ne!(curves.len(), 0);
     assert!(output.shell.faces[0].surface.is_some());
     assert!(curves.iter().flatten().all(|point| {
         let inside_outer = point.x >= -1.0e-6
@@ -546,7 +557,7 @@ fn periodic_full_rings_pair_into_cylinder_strip() {
         usize::MAX,
     );
 
-    assert!(!mesh.tri_faces().is_empty());
+    assert_ne!(mesh.tri_faces().len(), 0);
 }
 
 #[test]
@@ -570,7 +581,7 @@ fn periodic_ring_closed_by_wrap_completes_to_full_period() {
         boundary.uv_max().y - boundary.uv_min().y <= TAU + 0.01,
         "paired wrapped rings should not span multiple periods",
     );
-    let middle_v = (boundary.uv_min().y + boundary.uv_max().y) * 0.5;
+    let middle_v = f64::midpoint(boundary.uv_min().y, boundary.uv_max().y);
     assert!(boundary.include(Point2::new(0.5, middle_v)));
 
     let mesh = trimming_tessellation(
@@ -726,7 +737,7 @@ fn periodic_cylinder_loop_spanning_two_laps_collapses_to_one_lap() {
         usize::MAX,
     );
 
-    assert!(!mesh.tri_faces().is_empty());
+    assert_ne!(mesh.tri_faces().len(), 0);
 }
 
 #[test]
@@ -809,7 +820,7 @@ fn trimming_tessellation_is_invariant_to_annulus_loop_winding() {
         canonical_mesh.tri_faces().len(),
         reversed_mesh.tri_faces().len(),
     );
-    assert!(!canonical_mesh.tri_faces().is_empty());
+    assert_ne!(canonical_mesh.tri_faces().len(), 0);
 }
 
 #[test]
@@ -844,7 +855,7 @@ fn trimming_tessellation_is_invariant_to_single_loop_winding() {
         forward_mesh.tri_faces().len(),
         reversed_mesh.tri_faces().len()
     );
-    assert!(!forward_mesh.tri_faces().is_empty());
+    assert_ne!(forward_mesh.tri_faces().len(), 0);
 }
 
 #[test]

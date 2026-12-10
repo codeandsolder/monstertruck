@@ -308,7 +308,7 @@ mod totality_tests {
         let mesh =
             StructuredMesh::from_positions(Vec::new()).expect("empty structured mesh is valid");
         let polygon = mesh.destruct();
-        assert!(polygon.positions().is_empty());
+        assert_eq!(polygon.positions(), []);
         assert!(polygon.faces().is_empty());
     }
 }

@@ -190,26 +190,8 @@ fn continuous_vertex_lookup_crosses_cell_boundaries_and_rejects_ambiguity() -> a
     Ok(())
 }
 
-#[test]
-fn rational_seam_correspondence_bounds_entire_curve() -> anyhow::Result<()> {
-    let simple = |id, name: &str, params: Vec<Parameter>| EntityInstance::Simple {
-        id,
-        record: Record {
-            name: name.to_string(),
-            parameter: Parameter::List(params),
-        },
-    };
-    let point = |id, xyz: [f64; 3]| {
-        simple(
-            id,
-            "CARTESIAN_POINT",
-            vec![
-                Parameter::String(String::new()),
-                Parameter::List(xyz.into_iter().map(Parameter::Real).collect()),
-            ],
-        )
-    };
-    let curve = |id: u64, knot0: f64, knot1: f64, inner_weight: f64| EntityInstance::Complex {
+fn rational_seam_curve(id: u64, knot0: f64, knot1: f64, inner_weight: f64) -> EntityInstance {
+    EntityInstance::Complex {
         id,
         subsuper: step_p21::ast::SubSuperRecord(vec![
             Record {
@@ -261,6 +243,26 @@ fn rational_seam_correspondence_bounds_entire_curve() -> anyhow::Result<()> {
                 parameter: Parameter::List(vec![Parameter::String(String::new())]),
             },
         ]),
+    }
+}
+
+fn rational_seam_fixture() -> Vec<EntityInstance> {
+    let simple = |id, name: &str, params: Vec<Parameter>| EntityInstance::Simple {
+        id,
+        record: Record {
+            name: name.to_string(),
+            parameter: Parameter::List(params),
+        },
+    };
+    let point = |id, xyz: [f64; 3]| {
+        simple(
+            id,
+            "CARTESIAN_POINT",
+            vec![
+                Parameter::String(String::new()),
+                Parameter::List(xyz.into_iter().map(Parameter::Real).collect()),
+            ],
+        )
     };
     let edge = |id, curve| {
         simple(
@@ -276,7 +278,7 @@ fn rational_seam_correspondence_bounds_entire_curve() -> anyhow::Result<()> {
         )
     };
 
-    let mut entities = vec![
+    vec![
         point(1, [0.0, 0.0, 0.0]),
         point(2, [0.0, 0.2, 0.0]),
         point(3, [0.0, 0.4, 0.1]),
@@ -291,16 +293,20 @@ fn rational_seam_correspondence_bounds_entire_curve() -> anyhow::Result<()> {
             "VERTEX_POINT",
             vec![Parameter::String(String::new()), entity_ref(4)],
         ),
-        curve(10, 6.28318530714962, 7.8539816339151, 0.804737854131298),
-        curve(11, 6.28318530715069, 7.8539816339173, 0.8047378541310309),
-        curve(12, 6.28318530714962, 7.8539816339151, 0.805),
-        curve(14, 7.0, 6.0, 0.8),
+        rational_seam_curve(10, 6.28318530714962, 7.8539816339151, 0.804737854131298),
+        rational_seam_curve(11, 6.28318530715069, 7.8539816339173, 0.8047378541310309),
+        rational_seam_curve(12, 6.28318530714962, 7.8539816339151, 0.805),
+        rational_seam_curve(14, 7.0, 6.0, 0.8),
         edge(20, 10),
         edge(21, 11),
         edge(22, 12),
         edge(24, 14),
-    ];
+    ]
+}
 
+#[test]
+fn rational_seam_correspondence_bounds_entire_curve() -> anyhow::Result<()> {
+    let mut entities = rational_seam_fixture();
     let graph = GraphEditor::new(&mut entities, StepModelSpace::AUTHORED)?;
     let a = graph.bounded_edge(20)?;
     let b = graph.bounded_edge(21)?;

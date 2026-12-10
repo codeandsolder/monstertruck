@@ -536,8 +536,8 @@ mod tests {
 
     fn request(edge_id: u64) -> FullSourceHyperbolaRepair {
         let (plane_face_id, cone_face_id) = match edge_id {
-            93481 => (125603, 58899),
-            120654 => (75450, 36791),
+            93481 => (125_603, 58899),
+            120_654 => (75450, 36791),
             _ => unreachable!("fixture has only two deliberately inconsistent source cubics"),
         };
         FullSourceHyperbolaRepair {
@@ -567,6 +567,94 @@ mod tests {
         Ok((original, repaired))
     }
 
+    fn assert_repaired_source_edge(
+        detail: &FullSourceHyperbolaRepairEvidence,
+        table: &Table,
+        original: &[EntityInstance],
+        original_index: &HashMap<u64, usize>,
+        revised: &[EntityInstance],
+        index: &HashMap<u64, usize>,
+    ) -> Result<()> {
+        let (old_edge, new_edge) = original_and_repaired(
+            detail.original_edge_id,
+            "EDGE_CURVE",
+            original,
+            original_index,
+            revised,
+            index,
+        )?;
+        assert_eq!(old_edge[1], new_edge[1]);
+        assert_eq!(old_edge[2], new_edge[2]);
+        assert_eq!(reference(&old_edge[3])?, detail.original_basis_curve_id);
+        assert_eq!(reference(&new_edge[3])?, detail.new_intersection_curve_id);
+        assert_eq!(new_edge[4], Parameter::Enumeration("F".to_owned()));
+        assert!(detail.original_curve_same_sense);
+        assert!(!detail.healed_curve_same_sense);
+        let (old_plane, new_plane) = original_and_repaired(
+            detail.original_plane_face_id,
+            "ADVANCED_FACE",
+            original,
+            original_index,
+            revised,
+            index,
+        )?;
+        assert_eq!(old_plane[1], new_plane[1]);
+        assert_eq!(old_plane[3], new_plane[3]);
+        assert_eq!(reference(&new_plane[2])?, detail.new_plane_surface_id);
+        assert_eq!(reference(&old_plane[2])?, detail.original_plane_surface_id);
+        let new_int = named_entity_parameters(
+            detail.new_intersection_curve_id,
+            "INTERSECTION_CURVE",
+            revised,
+            index,
+        )
+        .ok_or_else(|| anyhow!("native analytic intersection missing"))?;
+        let Some(Parameter::List(associated)) = new_int.get(2) else {
+            bail!("new intersection has no typed associated surfaces");
+        };
+        assert_eq!(associated.len(), 2);
+        assert_eq!(reference(&associated[0])?, detail.new_plane_surface_id);
+        assert_eq!(reference(&associated[1])?, detail.original_cone_surface_id);
+        assert!(
+            detail
+                .new_geometry_entity_ids
+                .contains(&detail.new_intersection_curve_id)
+        );
+        assert!(
+            !detail
+                .new_geometry_entity_ids
+                .contains(&detail.original_cone_surface_id)
+        );
+        let owned =
+            <Table as EntityTable<EdgeCurveHolder>>::get_owned(table, detail.original_edge_id)?;
+        assert!(!owned.same_sense);
+        let curve = owned
+            .parse_curve3d(StepModelSpace::AUTHORED)
+            .map_err(|error| anyhow!("real source repaired native edge: {error}"))?;
+        let source_start_id = reference(&old_edge[1])?;
+        let source_end_id = reference(&old_edge[2])?;
+        let start = vertex_point(source_start_id, original, original_index)
+            .ok_or_else(|| anyhow!("source start vertex missing"))?;
+        let end = vertex_point(source_end_id, original, original_index)
+            .ok_or_else(|| anyhow!("source end vertex missing"))?;
+        let (a, b) = curve.parameter_range();
+        let (std::ops::Bound::Included(a), std::ops::Bound::Included(b)) = (a, b) else {
+            bail!("source healed native edge has no finite parameter bounds");
+        };
+        let point =
+            |xyz: [f64; 3]| monstertruck_geometry::prelude::Point3::new(xyz[0], xyz[1], xyz[2]);
+        assert!((curve.evaluate(a) - point(start)).magnitude() < 1.0e-8);
+        assert!((curve.evaluate(b) - point(end)).magnitude() < 1.0e-8);
+        assert!(detail.source_to_healed_locus_separation_lower_mm > 1.0e-5);
+        let boundary = &detail.replacement_plane_boundary;
+        assert_eq!(boundary.loop_count, 1);
+        assert_eq!(boundary.retained_edge_count, 17);
+        assert!(boundary.retained_max_residual_upper_mm <= boundary.source_tolerance_mm);
+        assert!(boundary.vertex_max_residual_upper_mm <= boundary.source_tolerance_mm);
+        assert!(boundary.healed_edge_residual_upper_mm <= boundary.source_tolerance_mm);
+        Ok(())
+    }
+
     #[test]
     fn both_independently_proved_repairs_keep_real_original_topology_and_vertices() -> Result<()> {
         let original = ParsedStepSource::parse(fixture())?;
@@ -576,9 +664,9 @@ mod tests {
         let original_index = build_index(&original_section.entities);
         for repairs in [
             vec![request(93481)],
-            vec![request(120654)],
-            vec![request(93481), request(120654)],
-            vec![request(120654), request(93481)],
+            vec![request(120_654)],
+            vec![request(93481), request(120_654)],
+            vec![request(120_654), request(93481)],
         ] {
             let result = heal_step_document(fixture(), &repairs)?;
             assert_eq!(result.repairs.len(), repairs.len());
@@ -604,87 +692,14 @@ mod tests {
             }
             let table = Table::from_step(&result.step)?;
             for detail in &result.repairs {
-                let (old_edge, new_edge) = original_and_repaired(
-                    detail.original_edge_id,
-                    "EDGE_CURVE",
-                    &original_section.entities,
-                    &original_index,
-                    &section.entities,
-                    &index,
-                )?;
-                assert_eq!(old_edge[1], new_edge[1]);
-                assert_eq!(old_edge[2], new_edge[2]);
-                assert_eq!(reference(&old_edge[3])?, detail.original_basis_curve_id);
-                assert_eq!(reference(&new_edge[3])?, detail.new_intersection_curve_id);
-                assert_eq!(new_edge[4], Parameter::Enumeration("F".to_owned()));
-                assert!(detail.original_curve_same_sense);
-                assert!(!detail.healed_curve_same_sense);
-                let (old_plane, new_plane) = original_and_repaired(
-                    detail.original_plane_face_id,
-                    "ADVANCED_FACE",
-                    &original_section.entities,
-                    &original_index,
-                    &section.entities,
-                    &index,
-                )?;
-                assert_eq!(old_plane[1], new_plane[1]);
-                assert_eq!(old_plane[3], new_plane[3]);
-                assert_eq!(reference(&new_plane[2])?, detail.new_plane_surface_id);
-                assert_eq!(reference(&old_plane[2])?, detail.original_plane_surface_id);
-                let new_int = named_entity_parameters(
-                    detail.new_intersection_curve_id,
-                    "INTERSECTION_CURVE",
-                    &section.entities,
-                    &index,
-                )
-                .ok_or_else(|| anyhow!("native analytic intersection missing"))?;
-                let Some(Parameter::List(associated)) = new_int.get(2) else {
-                    bail!("new intersection has no typed associated surfaces");
-                };
-                assert_eq!(associated.len(), 2);
-                assert_eq!(reference(&associated[0])?, detail.new_plane_surface_id);
-                assert_eq!(reference(&associated[1])?, detail.original_cone_surface_id);
-                assert!(
-                    detail
-                        .new_geometry_entity_ids
-                        .contains(&detail.new_intersection_curve_id)
-                );
-                assert!(
-                    !detail
-                        .new_geometry_entity_ids
-                        .contains(&detail.original_cone_surface_id)
-                );
-                let owned = <Table as EntityTable<EdgeCurveHolder>>::get_owned(
+                assert_repaired_source_edge(
+                    detail,
                     &table,
-                    detail.original_edge_id,
+                    &original_section.entities,
+                    &original_index,
+                    &section.entities,
+                    &index,
                 )?;
-                assert!(!owned.same_sense);
-                let curve = owned
-                    .parse_curve3d(StepModelSpace::AUTHORED)
-                    .map_err(|error| anyhow!("real source repaired native edge: {error}"))?;
-                let source_start_id = reference(&old_edge[1])?;
-                let source_end_id = reference(&old_edge[2])?;
-                let start =
-                    vertex_point(source_start_id, &original_section.entities, &original_index)
-                        .ok_or_else(|| anyhow!("source start vertex missing"))?;
-                let end = vertex_point(source_end_id, &original_section.entities, &original_index)
-                    .ok_or_else(|| anyhow!("source end vertex missing"))?;
-                let (a, b) = curve.parameter_range();
-                let (std::ops::Bound::Included(a), std::ops::Bound::Included(b)) = (a, b) else {
-                    bail!("source healed native edge has no finite parameter bounds");
-                };
-                let point = |xyz: [f64; 3]| {
-                    monstertruck_geometry::prelude::Point3::new(xyz[0], xyz[1], xyz[2])
-                };
-                assert!((curve.evaluate(a) - point(start)).magnitude() < 1.0e-8);
-                assert!((curve.evaluate(b) - point(end)).magnitude() < 1.0e-8);
-                assert!(detail.source_to_healed_locus_separation_lower_mm > 1.0e-5);
-                let boundary = &detail.replacement_plane_boundary;
-                assert_eq!(boundary.loop_count, 1);
-                assert_eq!(boundary.retained_edge_count, 17);
-                assert!(boundary.retained_max_residual_upper_mm <= boundary.source_tolerance_mm);
-                assert!(boundary.vertex_max_residual_upper_mm <= boundary.source_tolerance_mm);
-                assert!(boundary.healed_edge_residual_upper_mm <= boundary.source_tolerance_mm);
             }
         }
         Ok(())
@@ -729,7 +744,7 @@ mod tests {
     }
 
     #[test]
-    fn changed_and_conflicting_requests_fail_without_returning_a_partial_document() -> Result<()> {
+    fn changed_and_conflicting_requests_fail_without_returning_a_partial_document() {
         assert!(heal_step_document(fixture(), &[]).is_err());
         assert!(heal_step_document(fixture(), &[request(93481), request(93481)]).is_err());
         let mut wrong_face = request(93481);
@@ -741,7 +756,6 @@ mod tests {
         invalid = request(93481);
         invalid.data_section = 1;
         assert!(heal_step_document(fixture(), &[invalid]).is_err());
-        Ok(())
     }
 
     #[test]
@@ -755,7 +769,7 @@ mod tests {
                 id: 93481,
                 entities: source,
             },
-            source_plane_face_id: 125603,
+            source_plane_face_id: 125_603,
             source_cone_face_id: 58899,
             source_coordinate_scale_mm: 1.0,
             endpoint_tolerance_mm: 1.0e-8,
@@ -765,8 +779,8 @@ mod tests {
             analytic_geometry_with_local_refs(&candidate, f64::MIN_POSITIVE / 16.0).is_err(),
             "non-finite inverse STEP length transform must fail without panicking"
         );
-        let (mm, root_mm, _, _) = analytic_geometry_with_local_refs(&candidate, 1.0)?;
-        let (cm, root_cm, _, _) = analytic_geometry_with_local_refs(&candidate, 10.0)?;
+        let (mm, millimetre_root, _, _) = analytic_geometry_with_local_refs(&candidate, 1.0)?;
+        let (cm, centimetre_root, _, _) = analytic_geometry_with_local_refs(&candidate, 10.0)?;
         let mm_table = Table::from_data_section(&DataSection {
             meta: vec![],
             entities: mm,
@@ -777,18 +791,22 @@ mod tests {
         });
         let mm_holder =
             <Table as EntityTable<monstertruck_io::step::load::SurfaceCurveHolder>>::get_owned(
-                &mm_table, root_mm,
+                &mm_table,
+                millimetre_root,
             )?;
         let cm_holder =
             <Table as EntityTable<monstertruck_io::step::load::SurfaceCurveHolder>>::get_owned(
-                &cm_table, root_cm,
+                &cm_table,
+                centimetre_root,
             )?;
-        let curve_mm = monstertruck_io::step::load::step_geometry::Curve3D::try_from(&mm_holder)
-            .map_err(|err| anyhow!("mm original analytic geometry conversion: {err}"))?;
-        let curve_cm = monstertruck_io::step::load::step_geometry::Curve3D::try_from(&cm_holder)
-            .map_err(|err| anyhow!("cm original analytic geometry conversion: {err}"))?;
-        let millimetres = curve_mm.evaluate(0.5);
-        let centimetres = curve_cm.evaluate(0.5);
+        let millimetre_curve =
+            monstertruck_io::step::load::step_geometry::Curve3D::try_from(&mm_holder)
+                .map_err(|err| anyhow!("mm original analytic geometry conversion: {err}"))?;
+        let centimetre_curve =
+            monstertruck_io::step::load::step_geometry::Curve3D::try_from(&cm_holder)
+                .map_err(|err| anyhow!("cm original analytic geometry conversion: {err}"))?;
+        let millimetres = millimetre_curve.evaluate(0.5);
+        let centimetres = centimetre_curve.evaluate(0.5);
         let leader_point = |curve: &monstertruck_io::step::load::step_geometry::Curve3D|
             -> Result<monstertruck_geometry::prelude::Point3> {
             let monstertruck_io::step::load::step_geometry::Curve3D::IntersectionCurve(geometry) = curve
@@ -797,8 +815,8 @@ mod tests {
             };
             Ok(geometry.leader().evaluate(0.5))
         };
-        let mm_leader = leader_point(&curve_mm)?;
-        let cm_leader = leader_point(&curve_cm)?;
+        let mm_leader = leader_point(&millimetre_curve)?;
+        let cm_leader = leader_point(&centimetre_curve)?;
         let expected = candidate
             .analytic
             .evaluate(0.5)

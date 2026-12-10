@@ -740,7 +740,7 @@ mod tests {
             ];
             let points = [-0.4_f64, -0.2, 0.0, 0.2, 0.4].map(|angle| {
                 let rho = major + angle.cos();
-                Point3::new(0.4, (rho * rho - 0.16).sqrt(), angle.sin())
+                Point3::new(0.4, f64::mul_add(rho, rho, -0.16).sqrt(), angle.sin())
             });
             check_section(surfaces, &points)?;
             // The regular local section has no continuation through the
@@ -761,7 +761,7 @@ mod tests {
                 .map(|angle| frame.azimuth(positive, angle).map(|p| p.0).ok_or("azimuth"))
                 .collect::<Result<Vec<_>, _>>()?;
             check_section(carriers, &points)?;
-            let mut wrong = points.clone();
+            let mut wrong = points;
             wrong[1].z += 0.01;
             assert!(supplied_section(&wrong, &[0, 1, 2, 3], &carriers, 1.0e-8).is_none());
         }

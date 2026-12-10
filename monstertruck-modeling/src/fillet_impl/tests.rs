@@ -99,8 +99,7 @@ fn generic_round_fillet_preserves_modeling_consistency() {
             let back = edge.absolute_back().point();
             (front.near(&start) && back.near(&end)) || (front.near(&end) && back.near(&start))
         })
-        .expect("box edge must exist")
-        .clone();
+        .expect("box edge must exist");
 
     fillet_edges_generic(shell, &[selected], Some(&FilletOptions::constant(0.25)))
         .expect("round fillet should succeed");

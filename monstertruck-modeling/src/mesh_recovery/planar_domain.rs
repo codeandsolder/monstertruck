@@ -467,8 +467,8 @@ mod tests {
         };
         assert_eq!(check(&reversed), vec![[3, 7]]);
         assert_eq!(check(&partial), vec![[3, 7]]);
-        assert!(check(&adjacent).is_empty());
-        assert!(check(&nearby).is_empty());
+        assert_eq!(check(&adjacent), [] as [[usize; 2]; 0]);
+        assert_eq!(check(&nearby), [] as [[usize; 2]; 0]);
         assert!(has_intersection(
             &[Wire::from(vec![full, reversed])],
             p(0.0, 0.0),
@@ -506,8 +506,8 @@ mod tests {
         let axis = Vector3::unit_z();
         let check = |a, b| revolution_crossing_pairs(&[(3, a), (7, b)], origin, axis, 1e-8);
         assert_eq!(check(&bow, &level), vec![[3, 7]]);
-        assert!(check(&clear, &level).is_empty());
-        assert!(check(&bow, &opposite).is_empty());
+        assert_eq!(check(&clear, &level), [] as [[usize; 2]; 0]);
+        assert_eq!(check(&bow, &opposite), [] as [[usize; 2]; 0]);
         Ok(())
     }
 

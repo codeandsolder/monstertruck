@@ -92,7 +92,7 @@ fn exec_polygon_bgtest(
     instance: &PolygonInstance,
     answer: &[u8],
     id: usize,
-    out_dir: String,
+    out_dir: &str,
 ) -> common::TestResult<bool> {
     let buffer = common::render_one(scene, instance)?;
     let path = format!("{out_dir}polygon-bgtest-{id}.png");
@@ -101,8 +101,7 @@ fn exec_polygon_bgtest(
 }
 
 fn exec_polymesh_nontex_bind_group_test(backend: Backends, out_dir: &str) -> common::TestResult {
-    let out_dir = out_dir.to_string();
-    std::fs::create_dir_all(&out_dir)?;
+    std::fs::create_dir_all(out_dir)?;
     let instance = wgpu::Instance::new(InstanceDescriptor {
         backends: backend,
         ..InstanceDescriptor::new_without_display_handle()
@@ -127,11 +126,7 @@ fn exec_polymesh_nontex_bind_group_test(backend: Backends, out_dir: &str) -> com
             &inst_desc,
         )?;
         assert!(exec_polygon_bgtest(
-            &mut scene,
-            &instance,
-            &answer,
-            i,
-            out_dir.clone(),
+            &mut scene, &instance, &answer, i, out_dir,
         )?);
         let instance: PolygonInstance = polygon.to_instance(
             scene.device_handler(),
@@ -139,11 +134,7 @@ fn exec_polymesh_nontex_bind_group_test(backend: Backends, out_dir: &str) -> com
             &inst_desc,
         )?;
         assert!(!exec_polygon_bgtest(
-            &mut scene,
-            &instance,
-            &answer,
-            i,
-            out_dir.clone(),
+            &mut scene, &instance, &answer, i, out_dir,
         )?);
     }
     Ok(())
@@ -155,8 +146,7 @@ fn polymesh_nontex_bind_group_test() -> common::TestResult {
 }
 
 fn exec_polymesh_tex_bind_group_test(backend: Backends, out_dir: &str) -> common::TestResult {
-    let out_dir = out_dir.to_string();
-    std::fs::create_dir_all(&out_dir)?;
+    std::fs::create_dir_all(out_dir)?;
     let instance = wgpu::Instance::new(InstanceDescriptor {
         backends: backend,
         ..InstanceDescriptor::new_without_display_handle()
@@ -173,7 +163,7 @@ fn exec_polymesh_tex_bind_group_test(backend: Backends, out_dir: &str) -> common
         },
     );
     let buffer = common::random_texture(&mut scene)?;
-    let pngpath = out_dir.clone() + "random-texture.png";
+    let pngpath = format!("{out_dir}random-texture.png");
     common::save_buffer(pngpath, &buffer, PICTURE_SIZE)?;
     let mut state = nontex_inst_state();
     let image_buffer =
@@ -195,7 +185,7 @@ fn exec_polymesh_tex_bind_group_test(backend: Backends, out_dir: &str) -> common
             &instance,
             &buffer,
             i + 3,
-            out_dir.clone(),
+            out_dir,
         )?);
         let instance: PolygonInstance = polygon.to_instance(
             scene.device_handler(),
@@ -207,7 +197,7 @@ fn exec_polymesh_tex_bind_group_test(backend: Backends, out_dir: &str) -> common
             &instance,
             &buffer,
             i + 3,
-            out_dir.clone(),
+            out_dir,
         )?);
     }
     Ok(())

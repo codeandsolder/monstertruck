@@ -93,7 +93,7 @@ fn cylinder_planar_caps_carry_parameter_curves() -> Result<()> {
     Ok(())
 }
 
-fn curve_kind(curve: &Curve) -> &'static str {
+const fn curve_kind(curve: &Curve) -> &'static str {
     match curve {
         Curve::Line(_) => "Line",
         Curve::BsplineCurve(_) => "BsplineCurve",
@@ -103,7 +103,7 @@ fn curve_kind(curve: &Curve) -> &'static str {
     }
 }
 
-fn same_surface_kind(lhs: &Surface, rhs: &Surface) -> bool {
+const fn same_surface_kind(lhs: &Surface, rhs: &Surface) -> bool {
     matches!(
         (lhs, rhs),
         (Surface::Plane(_), Surface::Plane(_))

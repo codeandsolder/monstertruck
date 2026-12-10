@@ -1433,7 +1433,7 @@ mod tests {
         assert!(expected.len() > 1);
         match input.vertices(&plan) {
             Err(HybridRecoveryError::UnresolvedJunctions(vertices)) => {
-                assert_eq!(&*vertices, expected.as_slice())
+                assert_eq!(&*vertices, expected.as_slice());
             }
             _ => return Err("expected all failed exposed junctions".into()),
         }

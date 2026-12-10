@@ -847,26 +847,26 @@ mod weld_tests {
 
     #[test]
     fn weld_materializes_touching_negative_notch_as_simple_boundary() {
-        let a = Point3::new(0.0, 0.0, 0.0);
-        let b = Point3::new(4.0, 0.0, 0.0);
-        let c = Point3::new(4.0, 4.0, 0.0);
-        let d = Point3::new(0.0, 4.0, 0.0);
-        let e = Point3::new(1.0, 0.0, 0.0);
-        let f = Point3::new(0.0, 1.0, 0.0);
-        let va = Vertex::new(a);
-        let vb = Vertex::new(b);
-        let vc = Vertex::new(c);
-        let vd = Vertex::new(d);
-        let ve = Vertex::new(e);
-        let vf = Vertex::new(f);
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        let right_bottom = Point3::new(4.0, 0.0, 0.0);
+        let right_top = Point3::new(4.0, 4.0, 0.0);
+        let left_top = Point3::new(0.0, 4.0, 0.0);
+        let notch_bottom = Point3::new(1.0, 0.0, 0.0);
+        let notch_top = Point3::new(0.0, 1.0, 0.0);
+        let va = Vertex::new(origin);
+        let vb = Vertex::new(right_bottom);
+        let vc = Vertex::new(right_top);
+        let vd = Vertex::new(left_top);
+        let ve = Vertex::new(notch_bottom);
+        let vf = Vertex::new(notch_top);
         let wire: Wire<Point3, AltCurve<Curve, Surface>> = vec![
-            Edge::new_unchecked(&va, &vb, alt_line(a, b)),
-            Edge::new_unchecked(&vb, &vc, alt_line(b, c)),
-            Edge::new_unchecked(&vc, &vd, alt_line(c, d)),
-            Edge::new_unchecked(&vd, &va, alt_line(d, a)),
-            Edge::new_unchecked(&va, &vf, alt_line(a, f)),
-            Edge::new_unchecked(&vf, &ve, alt_line(f, e)),
-            Edge::new_unchecked(&ve, &va, alt_line(e, a)),
+            Edge::new_unchecked(&va, &vb, alt_line(origin, right_bottom)),
+            Edge::new_unchecked(&vb, &vc, alt_line(right_bottom, right_top)),
+            Edge::new_unchecked(&vc, &vd, alt_line(right_top, left_top)),
+            Edge::new_unchecked(&vd, &va, alt_line(left_top, origin)),
+            Edge::new_unchecked(&va, &vf, alt_line(origin, notch_top)),
+            Edge::new_unchecked(&vf, &ve, alt_line(notch_top, notch_bottom)),
+            Edge::new_unchecked(&ve, &va, alt_line(notch_bottom, origin)),
         ]
         .into();
         let surface = Surface::Plane(Plane::new(
@@ -886,9 +886,9 @@ mod weld_tests {
         assert!(
             boundary
                 .vertex_iter()
-                .all(|vertex| !vertex.point().near(&a))
+                .all(|vertex| !vertex.point().near(&origin))
         );
-        for expected in [b, c, d, e, f] {
+        for expected in [right_bottom, right_top, left_top, notch_bottom, notch_top] {
             assert!(
                 boundary
                     .vertex_iter()
@@ -930,8 +930,19 @@ mod weld_tests {
                 .expect("all exact cut points must be representable");
             assert_eq!(pieces.len(), 4);
             for (index, piece) in pieces.iter().enumerate() {
-                let a = Point3::new(index as f64, 0.0, 0.0);
-                let b = Point3::new(index as f64 + 1.0, 0.0, 0.0);
+                let a = Point3::new(
+                    monstertruck_core::scalar::exact_usize_to_f64(index)
+                        .expect("fixture integer is exactly representable"),
+                    0.0,
+                    0.0,
+                );
+                let b = Point3::new(
+                    monstertruck_core::scalar::exact_usize_to_f64(index)
+                        .expect("fixture integer is exactly representable")
+                        + 1.0,
+                    0.0,
+                    0.0,
+                );
                 assert!(piece.front().point().near(&a));
                 assert!(piece.back().point().near(&b));
                 assert!(
