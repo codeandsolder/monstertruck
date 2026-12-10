@@ -3,8 +3,8 @@
 //! weld: the two curves retain separate positions, carriers and topology.
 use super::sample_fit::fit_circle;
 use crate::{
-    BoundedCurve, Curve, Edge, Face, InnerSpace, KERNEL_EPSILON, NurbsCurve, ParametricCurve,
-    Point3, Shell, Surface, Vector3, Wire, builder,
+    BoundedCurve, Curve, Cut, Edge, Face, InnerSpace, KERNEL_EPSILON, NurbsCurve, ParametricCurve,
+    Point3, Shell, Surface, Vector3, Wire, builder, geometry::analytic_carrier,
 };
 use monstertruck_core::interval::Interval;
 use monstertruck_geometry::{
@@ -44,30 +44,30 @@ pub struct SynchronizedStripTrims {
 #[derive(Clone, Copy)]
 struct Chart {
     center: Point3,
-    normal: Vector3,
+    axis: Vector3,
     radius: f64,
 }
 
 impl Chart {
     fn radial(self, p: Point3) -> Vector3 {
         let d = p - self.center;
-        d - self.normal * d.dot(self.normal)
+        d - self.axis * d.dot(self.axis)
     }
 
     fn step(self, a: Point3, b: Point3) -> f64 {
         let (a, b) = (self.radial(a), self.radial(b));
-        self.normal.dot(a.cross(b)).atan2(a.dot(b))
+        self.axis.dot(a.cross(b)).atan2(a.dot(b))
     }
 
     fn support(self) -> AnalyticSupport {
         AnalyticSupport::Cylinder {
             origin: self.center,
-            axis: self.normal,
+            axis: self.axis,
             radius: self.radius,
         }
     }
 
-    fn fit(chain: &[Edge], normal: Vector3) -> Option<Self> {
+    fn fit(chain: &[Edge], axis: Vector3) -> Option<Self> {
         let mut points = Vec::new();
         for edge in chain {
             let curve = edge.oriented_curve();
@@ -76,18 +76,15 @@ impl Chart {
         }
         points.push(chain.last()?.back().point());
         let ids = (0..points.len()).collect::<Vec<_>>();
-        let (center, radius) = fit_circle(&points, &ids, normal)?;
+        let (center, radius) = fit_circle(&points, &ids, axis)?;
         let result = Self {
             center,
-            normal,
+            axis,
             radius,
         };
         points
             .iter()
-            .all(|&p| {
-                (result.radial(p).magnitude() - radius).abs() <= KERNEL_EPSILON
-                    && (p - center).dot(normal).abs() <= KERNEL_EPSILON
-            })
+            .all(|&p| (result.radial(p).magnitude() - radius).abs() <= KERNEL_EPSILON)
             .then_some(result)
     }
 }
@@ -140,7 +137,7 @@ fn certify_edge(edge: &Edge, chart: Chart, width: f64) -> Option<f64> {
         return None;
     }
     let bisector = (chart.radial(a).normalize() + chart.radial(b).normalize()).normalize();
-    let axes = [bisector, chart.normal.cross(bisector)];
+    let axes = [bisector, chart.axis.cross(bisector)];
     let net = edge.oriented_curve().try_into_homogeneous_bspline_curve()?;
     if !certify_nurbs_curve_on_support(&NurbsCurve::new(net.clone()), chart.support(), width)
         .is_proven()
@@ -234,43 +231,95 @@ fn two_chains(face: &Face) -> Option<[Vec<Edge>; 2]> {
     .then_some([first, second])
 }
 
-fn plan_face(face: &Face, width: f64) -> Option<EdgeCuts> {
+type CylinderAxes = FxHashMap<EdgeId<Curve>, Vec<Vector3>>;
+
+// The section of a cylinder by an oblique plane is generally an ellipse.
+// Its circular chart is transverse to the cylinder axis, not the plane
+// normal. Obtain that axis from the actual incident analytic surface.
+fn adjacent_cylinder_axes(shell: &Shell) -> CylinderAxes {
+    let mut result = CylinderAxes::default();
+    for face in shell {
+        let Some(carrier) = analytic_carrier(&face.surface()) else {
+            continue;
+        };
+        let AnalyticSupport::Cylinder { axis, .. } = carrier.support() else {
+            continue;
+        };
+        for edge in face.edge_iter() {
+            let axes = result.entry(edge.id()).or_default();
+            if !axes
+                .iter()
+                .any(|a| a.dot(axis).abs() >= 1.0 - 64.0 * f64::EPSILON)
+            {
+                axes.push(axis);
+            }
+        }
+    }
+    result
+}
+
+fn plan_face(face: &Face, width: f64, adjacent: &CylinderAxes) -> Option<EdgeCuts> {
     let Surface::Plane(plane) = face.surface() else {
         return None;
     };
     let chains = two_chains(face)?;
     for master in 0..2 {
-        let Some(mut chart) = Chart::fit(&chains[master], plane.normal()) else {
-            continue;
-        };
-        let first = chains[master].first()?;
-        if chart.step(first.front().point(), first.back().point()) < 0.0 {
-            chart.normal = -chart.normal;
+        let mut axes = Vec::<Vector3>::new();
+        for edge in &chains[master] {
+            for &axis in adjacent.get(&edge.id()).into_iter().flatten() {
+                if !axes
+                    .iter()
+                    .any(|a| a.dot(axis).abs() >= 1.0 - 64.0 * f64::EPSILON)
+                {
+                    axes.push(axis);
+                }
+            }
         }
-        if width >= chart.radius || chart.radius <= KERNEL_EPSILON {
-            continue;
-        }
-        // Reject unrelated wide planar faces before running curve proofs.
-        if chains
+        // An actual planar circle is also an independent chart candidate.
+        // Every proposed chart is checked against the entire master curve.
+        if !axes
             .iter()
-            .flatten()
-            .any(|e| (chart.radial(e.front().point()).magnitude() - chart.radius).abs() > width)
+            .any(|a| a.dot(plane.normal()).abs() >= 1.0 - 64.0 * f64::EPSILON)
         {
-            continue;
+            axes.push(plane.normal());
         }
-        let Some(a) = stations(&chains[master], chart, KERNEL_EPSILON) else {
-            continue;
-        };
-        let Some(b) = stations(&chains[1 - master], chart, width) else {
-            continue;
-        };
-        if (a.last()? - b.last()?).abs() * chart.radius > KERNEL_EPSILON {
-            continue;
-        }
-        let mut cuts = plan_chain(&chains[master], &a, &b, chart)?;
-        cuts.extend(plan_chain(&chains[1 - master], &b, &a, chart)?);
-        if cuts.iter().any(|(_, cuts)| !cuts.is_empty()) {
-            return Some(cuts);
+        for axis in axes {
+            let Some(mut chart) = Chart::fit(&chains[master], axis) else {
+                continue;
+            };
+            let first = chains[master].first()?;
+            if chart.step(first.front().point(), first.back().point()) < 0.0 {
+                chart.axis = -chart.axis;
+            }
+            if width >= chart.radius || chart.radius <= KERNEL_EPSILON {
+                continue;
+            }
+            if chains
+                .iter()
+                .flatten()
+                .any(|e| (chart.radial(e.front().point()).magnitude() - chart.radius).abs() > width)
+            {
+                continue;
+            }
+            let Some(a) = stations(&chains[master], chart, KERNEL_EPSILON) else {
+                continue;
+            };
+            let Some(b) = stations(&chains[1 - master], chart, width) else {
+                continue;
+            };
+            if (a.last()? - b.last()?).abs() * chart.radius > KERNEL_EPSILON {
+                continue;
+            }
+            let Some(mut cuts) = plan_chain(&chains[master], &a, &b, chart) else {
+                continue;
+            };
+            let Some(other) = plan_chain(&chains[1 - master], &b, &a, chart) else {
+                continue;
+            };
+            cuts.extend(other);
+            if cuts.iter().any(|(_, cuts)| !cuts.is_empty()) {
+                return Some(cuts);
+            }
         }
     }
     None
@@ -278,19 +327,34 @@ fn plan_face(face: &Face, width: f64) -> Option<EdgeCuts> {
 
 fn split_edge(edge: &Edge, cuts: &[f64], budget: f64) -> Option<(Vec<Edge>, f64)> {
     let original = edge.curve().try_into_homogeneous_bspline_curve()?;
-    let mut remainder = edge.absolute_clone();
+    let mut remainder = edge.curve();
+    // A native line's Cut reparameterizes the child to [0,1]. Represent
+    // that exact line as a degree-one NURBS for the same-domain proof.
+    if matches!(remainder, Curve::Line(_)) {
+        remainder = Curve::NurbsCurve(NurbsCurve::new(original.clone()));
+    }
+    let mut front = edge.absolute_front().clone();
     let mut pieces = Vec::new();
     for &t in cuts {
-        let point = remainder.curve().evaluate(t);
-        let vertex = builder::vertex(point);
-        let (left, right) = remainder.cut_with_parameter(&vertex, t)?;
-        if !left.is_geometric_consistent() || !right.is_geometric_consistent() {
+        let (a, b) = remainder.range_tuple();
+        if !(a < t && t < b) {
             return None;
         }
-        pieces.push(left);
-        remainder = right;
+        let vertex = builder::vertex(remainder.evaluate(t));
+        let next = remainder.cut(t);
+        let child = Edge::new(&front, &vertex, remainder).ok()?;
+        if !child.is_geometric_consistent() {
+            return None;
+        }
+        pieces.push(child);
+        front = vertex;
+        remainder = next;
     }
-    pieces.push(remainder);
+    let last = Edge::new(&front, edge.absolute_back(), remainder).ok()?;
+    if !last.is_geometric_consistent() {
+        return None;
+    }
+    pieces.push(last);
     let nets = pieces
         .iter()
         .map(|e| e.curve().try_into_homogeneous_bspline_curve())
@@ -351,13 +415,14 @@ pub fn synchronize_planar_strip_trims(
     {
         return None;
     }
+    let adjacent = adjacent_cylinder_axes(shell);
     let mut assigned = FxHashMap::<EdgeId<Curve>, Vec<f64>>::default();
     let mut replacements = FxHashMap::default();
     let mut faces = Vec::new();
     let mut added = 0usize;
     let mut deviation = 0.0_f64;
     for (index, face) in shell.iter().enumerate() {
-        let Some(plan) = plan_face(face, options.max_strip_width) else {
+        let Some(plan) = plan_face(face, options.max_strip_width, &adjacent) else {
             continue;
         };
         // Include unsplit edges in the assignment: another face may not
@@ -440,9 +505,7 @@ mod tests {
         Point3::new(radius * t.cos(), height + radius * t.sin(), 0.0)
     }
 
-    #[test]
-    fn subdivision_preserves_distinct_shared_trim_curves_at_matched_radial_stations()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn strip_face() -> Result<(Face, [crate::Vertex; 4]), Box<dyn std::error::Error>> {
         let a = builder::vertex(Point3::new(1.0, 0.0, 0.0));
         let b = builder::vertex(Point3::new(-1.0, 0.0, 0.0));
         let c = builder::vertex(point(0.4, 0.0));
@@ -461,6 +524,52 @@ mod tests {
                 Point3::new(0.0, 1.0, 0.0),
             )),
         )?;
+        Ok((face, [a, b, c, d]))
+    }
+
+    #[test]
+    fn subdivision_matches_oblique_sections_using_incident_cylinder_axis()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{Matrix4, Transform, Transformed};
+        let (face, _) = strip_face()?;
+        // Shear the circular sections onto an oblique plane while
+        // preserving their original transverse cylindrical coordinates.
+        let shear = Matrix4::new(
+            1.0, 0.0, 0.1, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        );
+        let oblique = face.mapped(
+            |p| shear.transform_point(*p),
+            |c| {
+                let mut c = c.clone();
+                c.transform_by(shear);
+                c
+            },
+            |s| {
+                let mut s = s.clone();
+                s.transform_by(shear);
+                s
+            },
+        );
+        let adjacent = oblique
+            .edge_iter()
+            .map(|edge| (edge.id(), vec![Vector3::unit_z()]))
+            .collect::<CylinderAxes>();
+        let plan = plan_face(&oblique, 0.01, &adjacent).ok_or("cylinder transverse chart")?;
+        assert_eq!(plan.iter().map(|(_, cuts)| cuts.len()).sum::<usize>(), 2);
+        for (edge, cuts) in plan {
+            if !cuts.is_empty() {
+                let (_, bound) =
+                    split_edge(&edge, &cuts, 1.0e-9).ok_or("certified subdivisions")?;
+                assert!(bound < 1.0e-9);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn subdivision_preserves_distinct_shared_trim_curves_at_matched_radial_stations()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (face, [a, b, c, d]) = strip_face()?;
         let shell: Shell = [face.clone(), face.inverse()].into_iter().collect();
         let result = synchronize_planar_strip_trims(
             &shell,
