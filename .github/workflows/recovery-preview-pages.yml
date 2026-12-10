@@ -115,6 +115,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers vulkan-tools
           vulkaninfo --summary
+      - name: Validate shared-boundary antenna recovery
+        run: node step-redox/tools/recovery-preview/test-wasm-shared-boundary.mjs target/recovery-preview-site
       - name: Validate built website in Chromium
         run: |
           node step-redox/tools/recovery-preview/test-browser.mjs target/recovery-preview-deps/yarugc target/recovery-preview-site "$(command -v google-chrome)"

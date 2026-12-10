@@ -10,7 +10,7 @@ use monstertruck_mesh::{InnerSpace, Point3, PolygonMesh};
 use monstertruck_meshing::{
     analyzers::{SampledSurfaceDistance, TriangleSurfaceIndex},
     tessellation::{
-        MeshableShape, StitchedShell, TriangulatedCompressedShell,
+        MeshStitchError, MeshableShape, StitchedShell, TriangulatedCompressedShell,
         stitch_compressed_shell_with_provenance,
     },
 };
@@ -404,6 +404,42 @@ impl SourceTessellation {
             .into_iter()
             .collect()
     }
+
+    fn report_stitch_failure(
+        &self,
+        stage: &mut Stage,
+        shell_index: usize,
+        offset: usize,
+        error: MeshStitchError,
+    ) -> Result<()> {
+        let message = format!("Shell {shell_index}: {error}");
+        let face = match error {
+            MeshStitchError::MissingFace(face)
+            | MeshStitchError::BoundaryMismatch(face)
+            | MeshStitchError::UnmatchedBoundary { face, .. } => Some(face),
+            MeshStitchError::InvalidSource | MeshStitchError::InvalidShell => None,
+        };
+        if let Some(face) = face {
+            // A refused face has no recovered geometry. Keep its actual
+            // authored identity available for source navigation regardless.
+            let sources = self.group_sources(offset + face);
+            let label = sources
+                .first()
+                .cloned()
+                .unwrap_or_else(|| format!("Shell {shell_index} face {face}"));
+            stage.info.status = "partial";
+            stage.add_group(
+                label,
+                "Shell stitching failure".into(),
+                sources,
+                0,
+                Some(message),
+            )?;
+        } else {
+            stage.partial(message);
+        }
+        Ok(())
+    }
 }
 
 /// One document owns its typed STEP resolver and cached source tessellation.
@@ -642,7 +678,7 @@ impl PreviewSession {
             let stitched = match stitch_compressed_shell_with_provenance(shell, KERNEL_EPSILON) {
                 Ok(value) => value,
                 Err(error) => {
-                    stage.partial(format!("Shell {shell_index}: {error}"));
+                    source.report_stitch_failure(&mut stage, shell_index, offset, error)?;
                     continue;
                 }
             };
@@ -1084,21 +1120,22 @@ fn add_mesh_component(
         let sources = evidence.sources.into_iter().collect();
         let faces = region.faces.as_ref().map_or(0, Vec::len);
         let diagnostic = region.faces.as_ref().err().map(ToString::to_string);
+        if diagnostic.is_some() {
+            stage.info.status = "partial";
+        }
         let group = stage.add_group(
             format!("{kind} · region {}", region.region),
             kind.into(),
             sources,
             faces,
-            diagnostic.clone(),
+            diagnostic,
         )?;
         if let Some(group_info) = stage.info.groups.last_mut() {
             group_info.parameters = parameters;
             group_info.input_polygons = Some(input_polygons);
         }
-        if let Some(error) = diagnostic {
-            stage.partial(error);
-        }
         if let Ok(faces) = &region.faces {
+            let mut refused_faces = 0;
             let region_shell: Shell = faces.iter().cloned().collect();
             let tessellated = region_shell.compress().triangulation(source.tolerance_mm);
             for face in &tessellated.faces {
@@ -1107,7 +1144,15 @@ fn add_mesh_component(
                 {
                     stage.add_mesh(mesh, face.orientation, group)?;
                 } else {
-                    stage.partial("Recovered face tessellation refused");
+                    refused_faces += 1;
+                }
+            }
+            if refused_faces != 0 {
+                stage.info.status = "partial";
+                if let Some(group_info) = stage.info.groups.last_mut() {
+                    group_info.diagnostic = Some(format!(
+                        "{refused_faces} recovered faces refused tessellation"
+                    ));
                 }
             }
             stage.info.topology_faces += faces.len();
@@ -1189,6 +1234,66 @@ const fn node_label(node: &CadNode) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stitch_failure_retains_the_authored_face_for_inspection() -> Result<()> {
+        let bytes = include_bytes!("../../../validation/fixtures/native_body_corpus_box.step");
+        let mut session = PreviewSession::open(bytes)?;
+        let body = session.summary().bodies.first().context("fixture body")?;
+        let source = session.tessellate(body.section, body.id.parse()?, 0.01, None)?;
+        let expected = source
+            .info
+            .groups
+            .first()
+            .context("source face")?
+            .sources
+            .clone();
+        assert!(!expected.is_empty());
+        // Fault injection: a shell missing an emitted face is not admitted
+        // into mesh recognition, but that authored face is inspectable.
+        session
+            .source
+            .as_mut()
+            .context("source tessellation")?
+            .shells[0]
+            .faces[0]
+            .surface = None;
+        let result = session.recover_mesh(0.01)?;
+        assert_eq!(result.info.status, "partial");
+        assert_eq!(result.info.triangles, 0);
+        let diagnostic = result
+            .info
+            .groups
+            .iter()
+            .find(|group| group.diagnostic.is_some())
+            .context("source-linked failure")?;
+        assert_eq!(diagnostic.sources, expected);
+        assert_eq!(diagnostic.polygons, 0);
+        assert_eq!(diagnostic.faces, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn split_ring_antenna_mesh_recovery() -> Result<()> {
+        let bytes = include_bytes!("../../../validation/fixtures/native_split_ring_antenna.step");
+        let mut session = PreviewSession::open(bytes)?;
+        let body = session.summary().bodies.first().context("fixture body")?;
+        let source = session.tessellate(body.section, body.id.parse()?, 0.01, None)?;
+        assert_eq!(source.info.status, "complete");
+        assert!(source.info.triangles > 0);
+        let mesh = session.recover_mesh(0.01)?;
+        assert_eq!(mesh.info.input_polygons, Some(source.info.triangles));
+        assert!(mesh.info.triangles > 0, "{:?}", mesh.info.notes);
+        let covered = mesh.info.covered_polygons.context("mesh coverage")?;
+        assert!(covered > 0 && covered <= source.info.triangles);
+        assert!(
+            mesh.info
+                .groups
+                .iter()
+                .any(|group| group.polygons > 0 && !group.sources.is_empty())
+        );
+        Ok(())
+    }
+
     #[test]
     fn nested_constructive_graph_replays_intermediate_solid() -> Result<()> {
         let bytes = include_bytes!("../../../validation/fixtures/boundary_boss_nested.step");
