@@ -26,13 +26,36 @@ pub(super) struct HalfSpace {
     pub offset: f64,
 }
 
+#[derive(Clone, Copy)]
+struct TangentGate {
+    inactive: HalfSpace,
+    tangent: HalfSpace,
+}
+
 #[derive(Clone)]
 pub(super) struct CylinderClip {
     pub support: CylinderSupport,
     pub outward: bool,
     /// The cylinder is not a material constraint in any of these
     /// halfspaces. A tangent continuation can therefore be retained.
-    pub inactive: Vec<HalfSpace>,
+    inactive: Vec<TangentGate>,
+}
+
+impl CylinderClip {
+    pub(super) fn is_global(&self) -> bool { self.inactive.is_empty() }
+
+    fn single_gate(&self) -> Option<(TangentGate, [f64; 3], [f64; 3], bool)> {
+        let [gate] = self.inactive.as_slice() else {
+            return None;
+        };
+        if !self.outward {
+            return None;
+        }
+        let x = gate.inactive.normal;
+        let y = cross(self.support.axis, x);
+        let direction = dot(y, gate.tangent.normal);
+        (direction.abs() > 1. - DIRECTION).then_some((*gate, x, y, direction > 0.))
+    }
 }
 
 pub(super) fn basis(axis: [f64; 3]) -> Option<([f64; 3], [f64; 3])> {
@@ -89,7 +112,7 @@ impl ClipSet {
         &mut self,
         mut support: CylinderSupport,
         outward: bool,
-        inactive: Vec<HalfSpace>,
+        inactive: Vec<TangentGate>,
     ) -> Option<()> {
         support.axis = normalize(support.axis, DIRECTION)?;
         if !support.radius_mm.is_finite()
@@ -108,9 +131,10 @@ impl ClipSet {
                 )) <= LENGTH
                 && old.inactive.len() == inactive.len()
                 && inactive.iter().all(|&gate| {
-                    old.inactive
-                        .iter()
-                        .any(|&other| Self::same_plane(gate, other))
+                    old.inactive.iter().any(|&other| {
+                        Self::same_plane(gate.inactive, other.inactive)
+                            && Self::same_plane(gate.tangent, other.tangent)
+                    })
                 })
         }) {
             self.cylinders.push(CylinderClip {
@@ -204,12 +228,27 @@ impl ClipSet {
                     normal: side,
                     offset: dot(sub(support.axis_origin_mm, self.origin), side),
                 };
-                if !inactive.iter().any(|&other| Self::same_plane(gate, other)) {
-                    inactive.push(gate);
+                if !inactive.iter().any(|other: &TangentGate| {
+                    Self::same_plane(gate, other.inactive)
+                        && Self::same_plane(tangent, other.tangent)
+                }) {
+                    inactive.push(TangentGate {
+                        inactive: gate,
+                        tangent,
+                    });
                 }
             }
         }
         self.add_cylinder_with_gates(support, outward, inactive)
+    }
+
+    /// The one-gate cylinder tool owns its actual tangent plane, so the
+    /// caller must not make a separate coincident planar Boolean cut.
+    pub(super) fn plane_is_delegated(&self, plane: &HalfSpace) -> bool {
+        self.cylinders.iter().any(|clip| {
+            clip.single_gate()
+                .is_some_and(|(gate, _, _, _)| Self::same_plane(*plane, gate.tangent))
+        })
     }
 
     pub(super) fn contains_witnesses(&self, points: impl Iterator<Item = [f64; 3]>) -> bool {
@@ -218,7 +257,8 @@ impl ClipSet {
                 dot(sub(point, self.origin), plane.normal) <= plane.offset + self.tolerance
             }) && self.cylinders.iter().all(|clip| {
                 if clip.inactive.iter().any(|gate| {
-                    dot(sub(point, self.origin), gate.normal) <= gate.offset + self.tolerance
+                    dot(sub(point, self.origin), gate.inactive.normal)
+                        <= gate.inactive.offset + self.tolerance
                 }) {
                     return true;
                 }
@@ -294,22 +334,21 @@ impl ClipSet {
             end_angle_rad,
         };
         let line = |start_mm, end_mm| Curve2d::Line { start_mm, end_mm };
-        let (x, y, profile, direct_gate) = if let [gate] = clip.inactive.as_slice()
-            && clip.outward
-            && dot(gate.normal, c.axis).abs() <= DIRECTION
-            && (dot(sub(origin, self.origin), gate.normal) - gate.offset).abs() <= LENGTH
+        let (x, y, profile, direct_gate) = if let Some((_gate, x, y, positive)) = clip.single_gate()
         {
-            let x = gate.normal;
-            let y = cross(c.axis, x);
             let size = span + norm(sub(origin, self.origin)) + radius + 0.1 * span.max(LENGTH);
-            let curves = vec![
-                line([-size, -size], [0., -size]),
-                line([0., -size], [0., -radius]),
-                arc(-FRAC_PI_2, FRAC_PI_2),
-                line([0., radius], [0., size]),
-                line([0., size], [-size, size]),
-                line([-size, size], [-size, -size]),
-            ];
+            let low = if positive { -size } else { -radius };
+            let high = if positive { radius } else { size };
+            let mut curves = vec![line([-size, low], [0., low])];
+            if positive {
+                curves.push(line([0., low], [0., -radius]));
+            }
+            curves.push(arc(-FRAC_PI_2, FRAC_PI_2));
+            if !positive {
+                curves.push(line([0., radius], [0., high]));
+            }
+            curves.push(line([0., high], [-size, high]));
+            curves.push(line([-size, high], [-size, low]));
             (
                 x,
                 y,
@@ -340,7 +379,8 @@ impl ClipSet {
             transform: local_frame_transform(sub(origin, mul(c.axis, extent)), x, y, c.axis),
         });
         if !direct_gate {
-            for &gate in &clip.inactive {
+            for gate in &clip.inactive {
+                let gate = gate.inactive;
                 let (op, plane) = if clip.outward {
                     (BooleanOp::Union, gate)
                 } else {
@@ -380,5 +420,120 @@ impl ClipSet {
             });
         }
         Some(root)
+    }
+}
+
+#[cfg(all(test, feature = "cad-kernel-monstertruck"))]
+mod tests {
+    use super::*;
+    use crate::{
+        cad_kernel::{CadKernel, monstertruck::MonstertruckKernel},
+        cad_recovery::SourceRecovery,
+        kernel_source_load::{SourceScope, SourceStepLoadInspector},
+        kernel_topology::SourceTopologyEditor,
+    };
+
+    #[test]
+    fn tangent_sidewall_tool_preserves_unrounded_planar_material() -> anyhow::Result<()> {
+        // Independent source is one extrusion of a finite profile, with
+        // a tangent continuation and a non-tangent terminal side.
+        let line = |start_mm, end_mm| Curve2d::Line { start_mm, end_mm };
+        let shoulder = 2. + 3_f64.sqrt();
+        let profile = Profile2d {
+            loops: vec![ProfileLoop {
+                curves: vec![
+                    line([0., 0.], [3., 0.]),
+                    line([3., 0.], [3., shoulder]),
+                    Curve2d::CircleArc {
+                        center_mm: [2., 2.],
+                        radius_mm: 2.,
+                        start_angle_rad: std::f64::consts::FRAC_PI_3,
+                        end_angle_rad: FRAC_PI_2,
+                    },
+                    line([2., 4.], [0., 4.]),
+                    line([0., 4.], [0., 0.]),
+                ],
+            }],
+        };
+        let mut original = CadModel::new();
+        let root = original.add_node(CadNode::Extrude {
+            profile,
+            vector_mm: [0., 0., 0.5],
+        });
+        original.add_root(root)?;
+        let kernel = MonstertruckKernel::project_standard();
+        let evaluated = kernel.evaluate(&original, root)?;
+        let bytes = kernel.to_step(&evaluated)?;
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes.as_bytes())?.exchange,
+        )?;
+        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+        let [loaded] = load.solids.as_slice() else {
+            anyhow::bail!("expected one rounded extrusion");
+        };
+        let entities = &document.as_ref().data[loaded.source.data_section].entities;
+        let index = crate::step_graph::build_index(entities);
+        let source = SourceRecovery::from_physical(loaded.source.id, entities, &index, &kernel)
+            .ok_or_else(|| anyhow::anyhow!("source rounded profile lacks original proof"))?;
+        let edited = kernel.edit_source_topology(&document, loaded.source, &[])?;
+        let native = kernel.edited_source_reduced_brep(&edited)?;
+        for solid in [
+            source
+                .reduced_solid()
+                .ok_or_else(|| anyhow::anyhow!("source reduction unavailable"))?,
+            &native,
+        ] {
+            let graph = FaceIncidence::new(solid);
+            let mut clips = ClipSet::new([0.; 3], solid.recovery_tolerance_mm());
+            let mut round = None;
+            for face in solid.faces() {
+                if let Some((cylinder, outward)) =
+                    face.oriented_cylinder(solid.recovery_tolerance_mm().min(LENGTH))
+                {
+                    anyhow::ensure!(
+                        outward && round.is_none(),
+                        "expected one convex rounded sidewall"
+                    );
+                    round = Some((face, cylinder));
+                } else if let SurfaceSupport::Plane(plane) = face.surface
+                    && (plane.normal[1].abs() - 1.).abs() <= DIRECTION
+                    && (plane.origin_mm[1] - 4.).abs() <= LENGTH
+                {
+                    clips
+                        .add_source_plane(plane, face.surface_forward)
+                        .ok_or_else(|| anyhow::anyhow!("invalid tangent plane"))?;
+                }
+            }
+            let (face, cylinder) =
+                round.ok_or_else(|| anyhow::anyhow!("missing exact rounded sidewall"))?;
+            clips
+                .add_incident_cylinder(face, &graph, cylinder, true)
+                .ok_or_else(|| anyhow::anyhow!("missing incident cylinder clip"))?;
+            let [plane] = clips.planes.as_slice() else {
+                anyhow::bail!("expected one tangent plane");
+            };
+            anyhow::ensure!(
+                clips.plane_is_delegated(plane),
+                "the tangent continuation was not recognized"
+            );
+            anyhow::ensure!(
+                clips.contains_witnesses(solid.faces().flat_map(face_witnesses)),
+                "local clip excludes authored material"
+            );
+            let mut model = CadModel::new();
+            let base = model.add_node(CadNode::Primitive(Primitive::Box {
+                size_mm: [3., 4.5, 0.5],
+            }));
+            let root = clips
+                .clip_cylinders(&mut model, base, 6.)
+                .ok_or_else(|| anyhow::anyhow!("missing bounded tangent tool"))?;
+            model.add_root(root)?;
+            let rebuilt = kernel.evaluate(&model, root)?;
+            anyhow::ensure!(
+                source.matches_evaluated_boundary(&rebuilt)?,
+                "local tangent clip changed the source's complete boundary"
+            );
+        }
+        Ok(())
     }
 }

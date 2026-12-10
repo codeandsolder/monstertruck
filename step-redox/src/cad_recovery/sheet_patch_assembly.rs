@@ -466,7 +466,11 @@ fn clipped_flat_patch(
         .max(xmax.abs())
         .hypot(ymin.abs().max(ymax.abs()))
         .hypot(thickness);
-    for &plane in &clips.planes {
+    for &plane in clips
+        .planes
+        .iter()
+        .filter(|plane| !clips.plane_is_delegated(plane))
+    {
         let Some(clipped) = clips.intersect_plane(&mut model, root, plane, span) else {
             return Ok(None);
         };

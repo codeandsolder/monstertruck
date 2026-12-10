@@ -202,7 +202,7 @@ impl Band {
             .clips
             .cylinders
             .iter()
-            .filter(|clip| clip.outward && clip.inactive.is_empty())
+            .filter(|clip| clip.outward && clip.is_global())
         {
             let axis = clip.support.axis;
             let transverse = sub(self.axis, mul(axis, dot(self.axis, axis)));
@@ -230,7 +230,7 @@ impl Band {
             .clips
             .planes
             .iter()
-            .filter(|plane| self.radial_plane(plane))
+            .filter(|plane| self.radial_plane(plane) && !self.clips.plane_is_delegated(plane))
             .map(|plane| [dot(plane.normal, self.x), dot(plane.normal, self.y)])
             .collect::<Vec<_>>();
         if normals.is_empty() {
@@ -324,7 +324,7 @@ impl Band {
             .clips
             .planes
             .iter()
-            .filter(|plane| self.axial_plane(plane))
+            .filter(|plane| self.axial_plane(plane) && !self.clips.plane_is_delegated(plane))
         {
             let a = dot(plane.normal, self.axis);
             let at = plane.offset / a;
@@ -353,12 +353,11 @@ impl Band {
         });
         // Clip the bounded base without fitting elliptical trims to circles.
         let span = self.outer.hypot(start.abs().max(end.abs()));
-        for &plane in self
-            .clips
-            .planes
-            .iter()
-            .filter(|plane| !self.radial_plane(plane) && !self.axial_plane(plane))
-        {
+        for &plane in self.clips.planes.iter().filter(|plane| {
+            !self.radial_plane(plane)
+                && !self.axial_plane(plane)
+                && !self.clips.plane_is_delegated(plane)
+        }) {
             let Some(clipped) = self.clips.intersect_plane(&mut model, root, plane, span) else {
                 return Ok(None);
             };
@@ -498,7 +497,9 @@ mod tests {
         });
         original.add_root(root)?;
         let kernel = MonstertruckKernel::project_standard();
-        let evaluated = kernel.evaluate(&original, root)?;
+        let evaluated = kernel.evaluate(&original, root).map_err(|error| {
+            anyhow::anyhow!("independent rounded-sector reference Boolean failed: {error:#}")
+        })?;
         assert!(kernel.summarize(&evaluated).is_single_solid());
         let bytes = kernel.to_step(&evaluated)?;
         use crate::kernel_source_load::{SourceScope, SourceStepLoadInspector};
@@ -545,7 +546,9 @@ mod tests {
             };
             let (model, root) = propose_bend(solid, &pair, &std::collections::BTreeMap::new())?
                 .ok_or_else(|| anyhow::anyhow!("missing locally clipped bend proposal"))?;
-            let result = kernel.evaluate(&model, root)?;
+            let result = kernel.evaluate(&model, root).map_err(|error| {
+                anyhow::anyhow!("locally clipped bend evaluation failed: {error:#}")
+            })?;
             anyhow::ensure!(
                 source.matches_evaluated_boundary(&result)?,
                 "locally active sidewall clipped valid bend material"
