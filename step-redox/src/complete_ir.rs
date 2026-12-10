@@ -989,7 +989,7 @@ fn recover_kernel_boundary_feature_fragment<
     let Some(edited) = edited else {
         return Ok(None);
     };
-    finish_native_boundary_feature_replay(kernel, target, edited, provenance, replay)
+    finish_native_boundary_feature_replay(kernel, target, edited, replay)
 }
 
 struct NativeBoundaryPass {
@@ -1121,7 +1121,6 @@ fn finish_native_boundary_feature_replay<
     kernel: &K,
     target: &native_peels::ReplayTarget<'_, '_, K>,
     mut edited: K::EditedSource,
-    provenance: &KernelTopologyProvenance,
     replay: Vec<RecoveredBoundaryFeatureFamily>,
 ) -> Result<Option<KernelRecoveryCandidate>> {
     let mut journal = native_peels::Journal::default();
@@ -1130,7 +1129,6 @@ fn finish_native_boundary_feature_replay<
         kernel,
         &mut edited,
         target,
-        provenance,
         native_peels::NextPeel::Treatment,
         None,
     )?
@@ -1201,7 +1199,6 @@ fn recover_kernel_topology_normalized_fragment<
         kernel,
         &mut edited,
         target,
-        &provenance,
         if same_domain_merges > 0 {
             native_peels::NextPeel::TreatmentThenBoundary
         } else {
@@ -5184,7 +5181,7 @@ END-ISO-10303-21;
             let [solid] = load.solids.as_slice() else {
                 bail!("{name}: expected one imported host");
             };
-            let provenance = solid
+            solid
                 .topology_provenance
                 .as_ref()
                 .context("missing native topology")?;
@@ -5234,7 +5231,6 @@ END-ISO-10303-21;
                         proof: Some(&proof),
                         mode: ReplayMode::General,
                     },
-                    provenance,
                     native_peels::NextPeel::Boundary,
                     None,
                 )?
@@ -5891,7 +5887,7 @@ END-ISO-10303-21;
             let [loaded] = load.solids.as_slice() else {
                 bail!("{name}: expected one imported solid");
             };
-            let provenance = loaded
+            loaded
                 .topology_provenance
                 .as_ref()
                 .context("round sweep source topology unavailable")?;
@@ -5905,7 +5901,6 @@ END-ISO-10303-21;
                         proof: None,
                         mode: ReplayMode::General,
                     },
-                    provenance,
                     native_peels::NextPeel::Boundary,
                     None,
                 )?
@@ -6517,6 +6512,27 @@ END-ISO-10303-21;
         assert_eq!(
             after.retained_source_topology.faces.len() + 1,
             provenance.faces.len()
+        );
+        let merged_lineage = after
+            .source_face_lineage
+            .values()
+            .find(|members| members.len() == 2)
+            .context("missing two-member normalized face lineage")?;
+        assert_eq!(
+            merged_lineage
+                .iter()
+                .map(|member| member.id)
+                .collect::<BTreeSet<_>>(),
+            provenance
+                .faces
+                .iter()
+                .filter(|entry| {
+                    entry.topology_id == patch.remove_faces[0]
+                        || entry.topology_id == patch.face_boundary_replacements[0].face
+                })
+                .filter_map(|entry| entry.shell_member.or(entry.source))
+                .map(|member| member.id)
+                .collect::<BTreeSet<_>>()
         );
         assert_eq!(kernel.normalize_edited_source(&mut native)?, 0);
         let direct = kernel.edited_source_reduced_brep(&native)?;

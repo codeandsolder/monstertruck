@@ -211,7 +211,7 @@ pub fn split_singular_compressed_trimmed_vertices<P: Clone, C, S, T>(
 }
 
 /// Diagnostics from a transactional same-domain face-unification pass.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SameDomainUnification {
     /// Distinct candidate face states whose supports were reported equivalent.
     /// An unchanged pair may be retried after another merge, preserving callback
@@ -228,6 +228,10 @@ pub struct SameDomainUnification {
     /// Candidates whose rebuilt shell failed face, closure, connectivity, or
     /// manifold validation.
     pub rejected_topology: usize,
+    /// Successful (survivor, removed) face pairs in input index space,
+    /// in commit order. These retain original identities across compaction
+    /// and allow a caller to compose many-to-one face lineage.
+    pub face_merges: Vec<(usize, usize)>,
 }
 
 /// Oriented relationship between two parameterized surfaces occupying the same support.
@@ -536,6 +540,9 @@ where
                 continue;
             }
             *shell = candidate;
+            report
+                .face_merges
+                .push((face_states[face_index0].0, face_states[face_index1].0));
             face_states[face_index0].1 += 1;
             face_states.remove(face_index1);
             report.accepted += 1;
@@ -839,6 +846,7 @@ mod trimmed_tests {
         )
         .expect("normalizer requires and must preserve a valid shell");
         assert_eq!(report.accepted, 1);
+        assert_eq!(report.face_merges, [(5, 6)]);
         assert_eq!(report.rejected_topology, 0);
         assert_eq!(report.rejected_missing_trim, 0);
         assert_eq!(shell.faces.len(), 6);

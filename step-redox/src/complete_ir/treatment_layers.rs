@@ -14,7 +14,7 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, ensure};
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 #[derive(Clone)]
 pub(super) struct ReplayLayer {
@@ -25,7 +25,7 @@ impl ReplayLayer {
     fn new(
         evidence: &[EdgeTreatmentEvidence],
         plan: PlannedTreatmentTransaction,
-        source_ids: impl Fn(u64) -> Result<u64>,
+        source_ids: impl Fn(u64) -> Result<Vec<u64>>,
     ) -> Result<(crate::kernel_topology::KernelTopologyPatch, Self)> {
         let replay = evidence
             .iter()
@@ -50,30 +50,15 @@ impl ReplayLayer {
                 .iter()
                 .copied()
                 .map(&source_ids)
-                .collect::<Result<_>>()?;
-            group.face_ids.sort_unstable();
+                .collect::<Result<Vec<_>>>()?
+                .into_iter()
+                .flatten()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
         }
         Ok((plan.patch, Self { groups }))
     }
-}
-
-pub(super) fn original_face_ids(
-    provenance: &KernelTopologyProvenance,
-) -> Result<BTreeMap<u64, u64>> {
-    let mut ids = BTreeMap::new();
-    for face in &provenance.faces {
-        let Some(source) = face.shell_member.or(face.source) else {
-            continue;
-        };
-        let id = face.topology_id.raw();
-        if let Some(previous) = ids.insert(id, source.id) {
-            ensure!(
-                previous == source.id,
-                "native face #{id} has ambiguous original provenance"
-            );
-        }
-    }
-    Ok(ids)
 }
 
 /// A layer commits all independent valid neighborhoods. Failed neighborhoods
@@ -82,7 +67,7 @@ fn apply_layer<K: SourceTopologyEditor>(
     kernel: &K,
     edited: &mut K::EditedSource,
     planned: Vec<PlannedTreatmentLayer>,
-    source_ids: impl Fn(u64) -> Result<u64>,
+    source_ids: impl Fn(u64) -> Result<Vec<u64>>,
 ) -> Result<Option<ReplayLayer>> {
     if planned.is_empty() {
         return Ok(None);
@@ -162,7 +147,7 @@ fn peel_loaded<K: SourceTopologyEditor>(
     if let Some(reduced) = authored {
         let initial = select_replayable_treatments(detect_reduced_edge_treatments(reduced));
         let first = plan_treatment_layer(reduced, source.data_section, &initial, provenance)
-            .and_then(|planned| apply_layer(kernel, &mut edited, planned, Ok));
+            .and_then(|planned| apply_layer(kernel, &mut edited, planned, |id| Ok(vec![id])));
         match first {
             Ok(Some(layer)) => layers.push(layer),
             Ok(None) => {}
@@ -174,7 +159,7 @@ fn peel_loaded<K: SourceTopologyEditor>(
     // solid. A parser refusal is not evidence that native recognition cannot
     // discover a treatment. Keep successful partial journals when the
     // remaining native fixed point is reached.
-    let (additional, reason) = peel_native(kernel, &mut edited, source.data_section, provenance)?;
+    let (additional, reason) = peel_native(kernel, &mut edited)?;
     let stop = if additional.is_empty() {
         match (authored_stop, reason) {
             (Some(authored), Some(native)) => Some(format!(
@@ -199,28 +184,25 @@ fn peel_loaded<K: SourceTopologyEditor>(
 pub(super) fn peel_native<K: SourceTopologyEditor>(
     kernel: &K,
     edited: &mut K::EditedSource,
-    section: usize,
-    provenance: &KernelTopologyProvenance,
 ) -> Result<(Vec<ReplayLayer>, Option<String>)> {
-    let original = original_face_ids(provenance)?;
     let mut layers = Vec::new();
     loop {
-        let faces = kernel.inspect_edited_source(edited)?.faces;
+        let state = kernel.inspect_edited_source(edited)?;
         let current = kernel.edited_source_reduced_brep(edited)?;
         let evidence = select_replayable_treatments(detect_reduced_edge_treatments(&current));
         let lookup = NativeTreatmentTopology::new(&current);
-        let next =
-            plan_treatment_layer(&current, section, &evidence, &lookup).and_then(|planned| {
+        let next = plan_treatment_layer(&current, state.source.data_section, &evidence, &lookup)
+            .and_then(|planned| {
                 apply_layer(kernel, edited, planned, |id| {
-                    original.get(&id).copied().with_context(|| {
-                        format!("native treatment face #{id} has no original STEP provenance")
-                    })
+                    state.authored_face_ids(crate::kernel_source_load::KernelTopologyId::from_raw(
+                        id,
+                    ))
                 })
             });
         match next {
             Ok(Some(layer)) => {
                 ensure!(
-                    kernel.inspect_edited_source(edited)?.faces < faces,
+                    kernel.inspect_edited_source(edited)?.faces < state.faces,
                     "native inverse treatment layer did not decrease face count"
                 );
                 layers.push(layer);
@@ -392,9 +374,12 @@ mod tests {
         let source = solid.source;
         let result = peel(&kernel, &document, source, provenance)?;
         let summary = kernel.inspect_edited_source(&result.edited)?;
-        let original = original_face_ids(provenance)?;
         let reduced = kernel.edited_source_reduced_brep(&result.edited)?;
-        assert!(reduced.faces().all(|face| original.contains_key(&face.id)));
+        assert!(reduced.faces().all(|face| {
+            summary.source_face_lineage.contains_key(
+                &crate::kernel_source_load::KernelTopologyId::from_raw(face.id),
+            )
+        }));
         let counts = result
             .layers
             .iter()
@@ -545,12 +530,7 @@ mod tests {
             "partitioned junction unexpectedly inverted before normalization"
         );
         assert_eq!(kernel.normalize_edited_source(&mut result.edited)?, 1);
-        let (layers, stop) = peel_native(
-            &kernel,
-            &mut result.edited,
-            solid.source.data_section,
-            provenance,
-        )?;
+        let (layers, stop) = peel_native(&kernel, &mut result.edited)?;
         assert!(
             !layers.is_empty(),
             "normalized terminal did not expose inverse round: {stop:?}"
@@ -571,6 +551,80 @@ mod tests {
             }
         }
         anyhow::bail!("replayed round did not certify the partitioned original")
+    }
+
+    #[test]
+    fn merged_round_replay_retains_all_authored_treatment_faces() -> Result<()> {
+        let bytes = include_bytes!("../../validation/fixtures/partitioned_round_carrier.step");
+        let kernel = MonstertruckKernel::project_standard();
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
+        )?;
+        let load = kernel
+            .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
+        let [solid] = load.solids.as_slice() else {
+            anyhow::bail!("expected one partitioned cylindrical treatment body");
+        };
+        let authored = source_reduced_solid(document.as_ref(), solid.source)?;
+        let rounds = authored
+            .faces()
+            .filter(|face| matches!(face.surface, crate::brep::SurfaceSupport::Cylinder(_)))
+            .map(|face| face.id)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(rounds.len(), 2);
+
+        let mut edited = kernel.edit_source_topology(&document, solid.source, &[])?;
+        assert_eq!(kernel.normalize_edited_source(&mut edited)?, 2);
+        let normalized = kernel.edited_source_reduced_brep(&edited)?;
+        let normalized_rounds = normalized
+            .faces()
+            .filter(|face| matches!(face.surface, crate::brep::SurfaceSupport::Cylinder(_)))
+            .collect::<Vec<_>>();
+        let [round] = normalized_rounds.as_slice() else {
+            anyhow::bail!("expected a single normalized cylindrical treatment");
+        };
+        let native_id = crate::kernel_source_load::KernelTopologyId::from_raw(round.id);
+        let state = kernel.inspect_edited_source(&edited)?;
+        assert_eq!(
+            state
+                .authored_face_ids(native_id)?
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+            rounds
+        );
+        let (layers, stop) = peel_native(&kernel, &mut edited)?;
+        assert!(
+            !layers.is_empty(),
+            "merged treatment did not invert: {stop:?}"
+        );
+        let entities = &document.as_ref().data[solid.source.data_section].entities;
+        let index = crate::step_graph::build_index(entities);
+        let proof = crate::cad_recovery::SourceRecovery::from_physical(
+            solid.source.id,
+            entities,
+            &index,
+            &kernel,
+        )
+        .context("missing original split-round boundary proof")?;
+        for host in super::super::recognize_native_edited_hosts(&kernel, &edited)? {
+            let recovered = replay(host, solid.source.id, layers.clone())?;
+            if !proof.proves(&recovered.model, recovered.root, None)? {
+                continue;
+            }
+            let crate::cad_recovery::CadFragmentSource::EdgeTreatmentComposite {
+                treatment_face_ids,
+                ..
+            } = recovered.source
+            else {
+                anyhow::bail!("expected editable treatment composite");
+            };
+            assert_eq!(
+                treatment_face_ids.into_iter().collect::<BTreeSet<_>>(),
+                rounds
+            );
+            return Ok(());
+        }
+        anyhow::bail!("merged treatment failed original split-round boundary qualification")
     }
 
     #[test]
