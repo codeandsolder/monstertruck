@@ -901,29 +901,6 @@ fn finalize<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
             continue;
         }
         let open_boundaries = boundary.extract_boundaries();
-        // Temporary investigation of the exact owning carrier and
-        // open-edge geometry in the issue 597 reproducer.
-        for wire in &open_boundaries {
-            for edge in wire.edge_iter() {
-                let curve = edge.curve();
-                let (lo, hi) = curve.range_tuple();
-                let owners = boundary
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, face)| face.edge_iter().any(|e| e.id() == edge.id()))
-                    .map(|(i, face)| {
-                        let support = face.surface().try_into_analytic_surface_kind();
-                        (i, face.orientation(), support)
-                    })
-                    .collect::<Vec<_>>();
-                eprintln!(
-                    "OPEN {:?}->{:?} midpoint={:?} owners={owners:?}",
-                    edge.front().point(),
-                    edge.back().point(),
-                    curve.evaluate(lo.midpoint(hi))
-                );
-            }
-        }
         let first_boundary = open_boundaries.first();
         let singular = boundary.singular_vertices();
         let mut edge_uses = Vec::<(EdgeId<C>, Edge<Point3, C>, usize)>::new();
