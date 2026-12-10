@@ -53,7 +53,7 @@ pub enum CadFragmentSource {
     },
     SolidLoft {
         solid_id: u64,
-        cap_face_ids: [u64; 2],
+        cap_face_groups: [Vec<u64>; 2],
         side_face_ids: Vec<u64>,
     },
     SolidRevolution {

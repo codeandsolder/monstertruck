@@ -37,8 +37,8 @@ mod loft_reuse;
 mod native_peels;
 mod treatment_layers;
 
-pub const COMPLETE_IR_SCHEMA: &str = "step-redox-complete-ir-v13";
-pub const KERNEL_COMPLETE_IR_SCHEMA: &str = "step-redox-complete-ir-v22";
+pub const COMPLETE_IR_SCHEMA: &str = "step-redox-complete-ir-v14";
+pub const KERNEL_COMPLETE_IR_SCHEMA: &str = "step-redox-complete-ir-v23";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReducedBrepMutationMode {
@@ -1345,13 +1345,18 @@ fn translate_native_face_roles(
             cap_face_ids,
             side_face_ids,
             ..
+        } => {
+            map(cap_face_ids)?;
+            map(side_face_ids)?;
         }
-        | CadFragmentSource::SolidLoft {
-            cap_face_ids,
+        CadFragmentSource::SolidLoft {
+            cap_face_groups,
             side_face_ids,
             ..
         } => {
-            map(cap_face_ids)?;
+            for group in cap_face_groups {
+                map(group)?;
+            }
             map(side_face_ids)?;
         }
         CadFragmentSource::SolidRevolution { face_ids, .. }
