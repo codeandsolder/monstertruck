@@ -1,7 +1,7 @@
 //! Loud, digest-safe diagnostics for silently dropped faces.
 //!
-//! When a face fails to tessellate it is emitted with `surface = None` (or an
-//! empty mesh). Historically this was *silent*: the meshed shell was quietly
+//! When a face fails to tessellate it is emitted with `surface = None`, an
+//! empty mesh, or polygons without physical area. Historically this was *silent*: the meshed shell was quietly
 //! missing a face and its volume was understated, with no signal at all (spec
 //! 006 corner-100 revolve-pole cap -> mesh `None` -> volume read flat; spec 007
 //! C3 periodic tube seam). This module is the tessellator-side analogue of the
@@ -84,9 +84,8 @@ fn census_enabled() -> bool { env::var_os("MT_FACE_DROP").is_some() || mesh_trac
 /// meshed successfully. This is the single source of truth for "is this a
 /// drop"; it is pure and side-effect free so it can be unit tested directly.
 ///
-/// `pub(crate)` so the opt-in strict meshing path
-/// ([`crate::tessellation::shell_to_polygon_strict`]) classifies a just-meshed
-/// shell's faces with the *same* logic the always-on warn floor uses.
+/// Viewers and other consumers can use the same classification as the
+/// always-on warning and census, rather than testing polygon counts alone.
 pub fn classify_face_drop(
     polygon: Option<&PolygonMesh>,
     is_untrimmed: bool,
