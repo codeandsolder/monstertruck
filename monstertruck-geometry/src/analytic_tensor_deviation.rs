@@ -171,6 +171,48 @@ fn validate_options(options: TensorDeviationOptions) -> Option<()> {
     .then_some(())
 }
 
+/// Certify Cartesian displacement between two rational Bernstein spans,
+/// with their respective parameter intervals mapped affinely onto [0, 1].
+/// The caller may reverse either control sequence to compare opposite senses.
+#[must_use = "a sampled coincidence is not a continuous curve certificate"]
+pub fn certify_bernstein_curve_deviation(
+    a: &[IntervalControl],
+    b: &[IntervalControl],
+    options: TensorDeviationOptions,
+) -> Option<f64> {
+    validate_options(options)?;
+    if a.len() < 2 || b.len() < 2 || a.len() > 65 || b.len() > 65 {
+        return None;
+    }
+    let mut origin = [0.0; 3];
+    for (axis, coordinate) in origin.iter_mut().enumerate() {
+        let value = a[0][axis].checked_div(a[0][3])?;
+        *coordinate = value.lo.midpoint(value.hi);
+    }
+    let translated = |controls: &[IntervalControl]| {
+        controls
+            .iter()
+            .map(|p| {
+                let mut q = *p;
+                for (axis, coordinate) in origin.iter().enumerate() {
+                    q[axis] = p[axis].sub_outward(p[3].scale(*coordinate));
+                }
+                q
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut remaining = MAX_PRODUCT_TERMS;
+    let net = difference_net(&vec![translated(a)], &vec![translated(b)], &mut remaining)?;
+    let mut proof = Proof {
+        options,
+        visited: 0,
+        upper: 0.0,
+        work: MAX_REFINEMENT_STEPS,
+    };
+    proof.visit(&net, 0)?;
+    Some(proof.upper)
+}
+
 fn common_nets(
     a: &BsplineSurface<Vector4>,
     b: &BsplineSurface<Vector4>,
