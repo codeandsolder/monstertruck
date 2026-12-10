@@ -449,22 +449,27 @@ fn step_redox_122_two_core_union_regression() -> Result<()> {
 
     let main = case_122_main()?;
 
-    let result = monstertruck_solid::or(
-        &main,
-        &small,
-        monstertruck_solid::GeometryPolicy::standard(STRICT_TOL),
-    )?;
-    anyhow::ensure!(result.is_geometric_consistent(), "union must be consistent");
-    let stats = assert_union_matches_operand_occupancy(
-        "step-redox case 122 core union",
-        &main,
-        &small,
-        &result,
-    )?;
-    anyhow::ensure!(
-        stats.lhs_only > 0 && stats.rhs_only > 0,
-        "case 122 oracle must sample material contributed uniquely by both operands: {stats:?}"
-    );
+    for (lhs, rhs) in [(&main, &small), (&small, &main)] {
+        let result = monstertruck_solid::or(
+            lhs,
+            rhs,
+            monstertruck_solid::GeometryPolicy::standard(STRICT_TOL),
+        )?;
+        anyhow::ensure!(
+            result.is_geometric_consistent(),
+            "union must be consistent in both operand orders"
+        );
+        let stats = assert_union_matches_operand_occupancy(
+            "step-redox case 122 core union",
+            lhs,
+            rhs,
+            &result,
+        )?;
+        anyhow::ensure!(
+            stats.lhs_only > 0 && stats.rhs_only > 0,
+            "case 122 oracle must sample material contributed uniquely by both operands: {stats:?}"
+        );
+    }
     Ok(())
 }
 
