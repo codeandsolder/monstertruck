@@ -57,23 +57,48 @@ fn spherical_cap_seam_preserves_curved_face() {
             StepModelSpace::AUTHORED,
         )
         .unwrap();
-    for tolerance in [0.01, 0.001, 0.0001] {
-        let meshed = shell.triangulation(tolerance);
-        let dome = meshed.faces[0]
-            .surface
-            .as_ref()
-            .expect("spherical face must tessellate");
-        let area: f64 = dome
-            .faces()
-            .triangle_iter()
-            .map(|tri| {
-                let [a, b, c] = tri.map(|v| dome.positions()[v.pos]);
-                (b - a).cross(c - a).magnitude() * 0.5
-            })
-            .sum();
-        assert!(
-            (area - 2.0 * std::f64::consts::PI * 0.13 * 0.057).abs() < 0.015,
-            "dome area {area} at {tolerance}"
-        );
+    // The loop's first edge is an arbitrary choice in STEP. Exercise every
+    // cyclic ordering, including a loop which meets the pole in its interior.
+    let mut shell = shell;
+    let edge_count = shell.faces[0].boundaries[0].len();
+    let radius = 0.13;
+    let height = 0.057;
+    let expected_area = 2.0 * std::f64::consts::PI * radius * height;
+    for rotation in 0..edge_count {
+        for tolerance in [0.01, 0.001, 0.0001] {
+            let meshed = shell.triangulation(tolerance);
+            let dome = meshed.faces[0]
+                .surface
+                .as_ref()
+                .expect("spherical face must tessellate");
+            let mut minimum = f64::INFINITY;
+            let mut maximum = f64::NEG_INFINITY;
+            let mut area = 0.0;
+            for triangle in dome.faces().triangle_iter() {
+                let [a, b, c] = triangle.map(|v| dome.positions()[v.pos]);
+                for point in [a, b, c] {
+                    minimum = minimum.min(point.z);
+                    maximum = maximum.max(point.z);
+                    assert!(
+                        (point.x.hypot(point.y).hypot(point.z) - radius).abs() <= KERNEL_EPSILON
+                    );
+                }
+                area += (b - a).cross(c - a).magnitude() * 0.5;
+            }
+            assert!((minimum - (radius - height)).abs() <= KERNEL_EPSILON);
+            assert!((maximum - radius).abs() <= KERNEL_EPSILON);
+            assert!(
+                (area - expected_area).abs()
+                    < 2.0 * std::f64::consts::PI * radius * tolerance + expected_area * 0.005,
+                "dome area {area} (expected {expected_area}) at {tolerance}, rotation {rotation}"
+            );
+            let stitched = monstertruck_meshing::tessellation::stitch_compressed_shell(
+                &meshed,
+                KERNEL_EPSILON,
+            )
+            .expect("source shell must preserve shared seam and rim sample identities");
+            assert_eq!(stitched.shell_condition(), ShellCondition::Closed);
+        }
+        shell.faces[0].boundaries[0].rotate_left(1);
     }
 }
