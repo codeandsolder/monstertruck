@@ -344,7 +344,13 @@ fn trimmed_geometric_slit_cleanup_requires_face_local_retrace() {
         Line(Point2::new(1.0, 0.0), Point2::new(0.0, 0.0)),
     );
     remove_geometric_trimmed_slit_boundaries(&mut slit, KERNEL_EPSILON);
-    assert!(slit.faces.is_empty());
+    assert_eq!(
+        slit.faces,
+        [] as [monstertruck_topology::compress::CompressedTrimmedFace<
+            (),
+            monstertruck_modeling::Line<monstertruck_core::cgmath::Point2<f64>>,
+        >; 0]
+    );
     assert_eq!(slit.face_stable_ids, Some(Vec::new()));
 
     // A periodic seam is the same 3-D span but two different UV loci. It must
@@ -429,10 +435,7 @@ fn split_seam_faces_resolves_doubled_seam_cylinder() {
         .iter()
         .map(|wire| {
             wire.iter()
-                .flat_map(|edge_use| {
-                    let (a, b) = shell.edges[edge_use.index].vertices;
-                    [a, b]
-                })
+                .flat_map(|edge_use| <[usize; 2]>::from(shell.edges[edge_use.index].vertices))
                 .collect()
         })
         .collect();

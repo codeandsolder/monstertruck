@@ -639,8 +639,8 @@ mod geodesic_regressions {
             }
             let plan = plan_chart(surface, vec![face], entities, &index, &graph)
                 .with_context(|| format!("spherical triangular face #{face}"))?;
-            assert!(plan.change.latitude_edge_ids.is_empty());
-            assert!(plan.change.meridian_edge_ids.is_empty());
+            assert_eq!(plan.change.latitude_edge_ids, [] as [u64; 0]);
+            assert_eq!(plan.change.meridian_edge_ids, [] as [u64; 0]);
             assert_eq!(plan.change.geodesic_edge_ids.len(), 3);
             let SurfaceSupport::Sphere(sphere) = brep::surface_support(
                 surface,
@@ -664,7 +664,7 @@ mod geodesic_regressions {
                     assert!(dot(chart.reference, v) > 0.25);
                 }
             }
-            let mut revised = entities.to_vec();
+            let mut revised = entities.clone();
             let mut next = entities.iter().map(entity_id).max().context("entity IDs")? + 1;
             let change = apply_chart(&mut revised, &index, &mut next, plan)?;
             assert_eq!(change.geodesic_edge_ids.len(), 3);
@@ -711,7 +711,7 @@ mod geodesic_regressions {
         let face = 2316;
         let circles =
             circles_for_faces(&[face], entities, &index).context("source geodesic circles")?;
-        let mut changed = entities.to_vec();
+        let mut changed = entities.clone();
         let set_false = |entities: &mut [EntityInstance], id, slot| -> Result<()> {
             let record = simple_record_mut(&mut entities[index[&id]])
                 .context("missing orientation record")?;
@@ -760,7 +760,7 @@ mod geodesic_regressions {
             .context("source face loops")?;
         let before = source_edges[0].edges[0].parameter_forward;
         let edge_id = source_edges[0].edges[0].edge_id;
-        let mut long_arc = entities.to_vec();
+        let mut long_arc = entities.clone();
         let curve =
             simple_record_mut(&mut long_arc[index[&edge_id]]).context("source EDGE_CURVE")?;
         let Parameter::List(params) = &mut curve.parameter else {
@@ -778,7 +778,7 @@ mod geodesic_regressions {
         assert!(
             great_circle_triangle_chart(sphere, &[2316], &long_arc, &index, &circles).is_none()
         );
-        let mut modified = entities.to_vec();
+        let mut modified = entities.clone();
         let selected = [2316];
         // Only a full triangular loop is eligible; adding a second boundary
         // changes the authored trimmed face and must be rejected.

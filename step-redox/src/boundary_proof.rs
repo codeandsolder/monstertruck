@@ -1262,15 +1262,16 @@ fn bspline_is_circular_section_of_supports(
     spline: &BSplineSupport,
     loci: &[SupportLocusKey; 2],
 ) -> bool {
+    use monstertruck_geometry::{
+        analytic_curve_incidence::{CircularArcFrame, certify_circular_arc_coverage},
+        prelude::{BoundedCurve, Point3, Vector3},
+    };
+
     const LOCUS_TOLERANCE_MM: f64 = TEST_BOUNDARY_TOL_MM;
     let section = circle_section_of_plane_and_support(&loci[0], &loci[1])
         .or_else(|| circle_section_of_plane_and_support(&loci[1], &loci[0]));
     let Some((center, axis, radius)) = section else {
         return false;
-    };
-    use monstertruck_geometry::{
-        analytic_curve_incidence::{CircularArcFrame, certify_circular_arc_coverage},
-        prelude::{BoundedCurve, Point3, Vector3},
     };
     spline.rational_curve().is_some_and(|curve| {
         CircularArcFrame::new(
@@ -2377,7 +2378,7 @@ mod tests {
         for point in &mut profile.control_points_mm {
             point[0] *= radius;
             point[1] *= radius;
-            point[2] = 2.0 * point[0] + point[1];
+            point[2] = 2.0f64.mul_add(point[0], point[1]);
         }
         let mut surface = brep::SplineExtrusionSupport {
             profile,

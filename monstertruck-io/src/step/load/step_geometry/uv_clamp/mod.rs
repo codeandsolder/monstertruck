@@ -284,7 +284,7 @@ pub struct ClampRow {
 
 impl ClampRow {
     #[cfg(test)]
-    fn is_empty(&self) -> bool {
+    const fn is_empty(&self) -> bool {
         self.calls == 0
             && self.periodic_calls == 0
             && self.unranged == 0
@@ -378,13 +378,12 @@ impl ClampCensus {
                         continue;
                     }
                     eprintln!(
-                        "[uv-clamp] {tag} {:<27} {:?} range={:<11} calls={:<8} moved={:<6} \
+                        "[uv-clamp] {tag} {:<27} {axis:?} range={:<11} calls={:<8} moved={:<6} \
                          to_min={:<6} to_max={:<6} max_move={:<12.3e} periodic_calls={:<8} \
                          wrapped={:<6} clamped={:<6} max_clamp={:<12.3e} degenerate={:<4} \
                          unranged={:<6} in={:<8} out_near={:<6} out_far={:<8} \
                          max_excess={:.3e}",
                         class.label(),
-                        axis,
                         if real { "measured" } else { "PLACEHOLDER" },
                         row.calls,
                         row.moved,
@@ -539,11 +538,11 @@ pub fn end_chain() {
 
 /// Snapshot of the census on the calling thread.
 #[cfg(test)]
-pub(crate) fn snapshot() -> ClampCensus { CENSUS.with(|census| *census.borrow()) }
+pub fn snapshot() -> ClampCensus { CENSUS.with(|census| *census.borrow()) }
 
 /// Clears the census on the calling thread.
 #[cfg(test)]
-pub(crate) fn reset() { CENSUS.with(|census| *census.borrow_mut() = ClampCensus::default()); }
+pub fn reset() { CENSUS.with(|census| *census.borrow_mut() = ClampCensus::default()); }
 
 #[cfg(test)]
 mod tests;

@@ -397,7 +397,7 @@ mod tests {
         let mut positions = Vec::new();
         let mut faces = Vec::new();
         for station in 0..stations {
-            let angle = 0.2 + 0.3 * crate::usize_to_f64(station);
+            let angle = 0.3f64.mul_add(crate::usize_to_f64(station), 0.2);
             let (sine, cosine) = angle.sin_cos();
             let radius = 0.5f64.mul_add(cosine, 2.0);
             let axial = 0.5f64.mul_add(sine, 3.0);
@@ -532,17 +532,17 @@ mod tests {
             {
                 assert_eq!(transition.stations, pair);
                 assert_eq!(graph.transition_supports(id), Some(members.as_slice()));
-                let sampled = pair.iter().all(|&id| {
+                let sufficiently_sampled = pair.iter().all(|&id| {
                     graph.station_vertices(id).is_some_and(|v| v.len() >= 3)
                         && graph
                             .station(id)
                             .is_some_and(|s| s.transverse_span > options.station_resolution)
                 });
                 let normal = evidence.planar_supports[members[0]].normal;
-                assert_eq!(transition.sampled, sampled);
+                assert_eq!(transition.sampled, sufficiently_sampled);
                 assert_eq!(
                     transition.repeated,
-                    sampled
+                    sufficiently_sampled
                         && members.iter().any(|&id| normal
                             .cross(evidence.planar_supports[id].normal)
                             .magnitude()
@@ -735,7 +735,7 @@ mod tests {
         );
         assert!(full.transitions().is_empty());
         let boundary = RegionBoundaryIndex::new(&evidence)?;
-        assert!(full.mixed_support_refinement_facets().is_empty());
+        assert_eq!(full.mixed_support_refinement_facets(), [] as [usize; 0]);
         assert!(full.discover_linear(&boundary).is_empty());
         assert_eq!(full.discover_circular(&boundary).seed_count, 0);
         let (count, screened) =
@@ -769,7 +769,7 @@ mod tests {
         assert!(full.station_vertices(count).is_none());
 
         assert!(fast.is_none());
-        assert!(full.mixed_support_refinement_facets().is_empty());
+        assert_eq!(full.mixed_support_refinement_facets(), [] as [usize; 0]);
         assert!(full.discover_linear(&boundary).is_empty());
         assert_eq!(full.discover_circular(&boundary).seed_count, 0);
         let (count, fast) = discovery_graph(
@@ -929,7 +929,11 @@ mod tests {
         };
         assert!((slope.abs() - 0.25).abs() < 1.0e-10);
         assert!(
-            (radius_at_origin + slope * (Point3::new(0.0, 0.0, 0.0) - origin).dot(axis) - 1.0)
+            (f64::mul_add(
+                slope,
+                (Point3::new(0.0, 0.0, 0.0) - origin).dot(axis),
+                radius_at_origin
+            ) - 1.0)
                 .abs()
                 < 1.0e-10
         );
@@ -997,7 +1001,7 @@ mod tests {
         )
         .ok_or("graph")?;
         let split = graph.mixed_support_refinement_facets();
-        assert!(!split.is_empty());
+        assert_ne!(split, [] as [usize; 0]);
         let (_, fast) = discovery_graph(
             &baseline,
             Point3::new(0.0, 0.0, 0.0),
@@ -1126,13 +1130,15 @@ mod tests {
         for sector in 0..2 {
             let base = positions.len();
             for station in 0..3 {
-                let angle = 0.2 + 0.3 * crate::usize_to_f64(station + sector * 2);
+                let angle = 0.3f64.mul_add(crate::usize_to_f64(station + sector * 2), 0.2);
                 let (sine, cosine) = angle.sin_cos();
                 let radius = 0.5f64.mul_add(cosine, 2.0);
                 let axial = 0.5f64.mul_add(sine, 3.0);
                 for sample in 0..ring {
-                    let azimuth =
-                        2.0 * crate::usize_to_f64(sector) + 0.2 * crate::usize_to_f64(sample);
+                    let azimuth = 0.2f64.mul_add(
+                        crate::usize_to_f64(sample),
+                        2.0 * crate::usize_to_f64(sector),
+                    );
                     let (sine, cosine) = azimuth.sin_cos();
                     positions.push(Point3::new(radius * cosine, radius * sine, axial));
                     if station < 2 && sample + 1 < ring {

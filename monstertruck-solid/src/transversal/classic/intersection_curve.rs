@@ -1116,7 +1116,7 @@ mod tests {
         assert_eq!(curves.len(), 2, "distinct trimmed regions stay distinct");
         for (polyline, exact_curve) in curves {
             assert_eq!(polyline.len(), 2);
-            for point in exact_curve.leader().iter() {
+            for point in exact_curve.leader() {
                 assert!(point.y.abs() < 1.0e-8 && point.z.abs() < 1.0e-8);
             }
         }
@@ -1219,7 +1219,7 @@ mod tests {
         assert_eq!(corrected[0], a.back());
         assert_eq!(*corrected.last().unwrap(), b.front());
         let middle = corrected[corrected.len() / 2];
-        assert!((middle.x * middle.x + middle.y * middle.y - 1.0).abs() < 1e-6);
+        assert!((f64::mul_add(middle.y, middle.y, middle.x * middle.x) - 1.0).abs() < 1e-6);
         // Chord midpoint would be strictly inside the circle.
         let chord_mid = a.back().midpoint(b.front());
         assert!(middle.distance(chord_mid) > 1e-6);
@@ -1331,7 +1331,15 @@ mod tests {
         .expect("transverse planes share an exact line");
         assert_eq!(recovered.leader().len(), 101);
         for (i, point) in recovered.leader().iter().enumerate() {
-            assert!((point.x - (-0.5 + i as f64 / 100.0)).abs() < 1.0e-6);
+            assert!(
+                (point.x
+                    - (-0.5
+                        + monstertruck_core::scalar::exact_usize_to_f64(i)
+                            .expect("fixture integer is exactly representable")
+                            / 100.0))
+                    .abs()
+                    < 1.0e-6
+            );
             assert!(point.y.abs() < 1.0e-6);
             assert!(point.z.abs() < 1.0e-6);
         }

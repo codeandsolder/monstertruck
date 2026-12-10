@@ -991,11 +991,12 @@ mod tests {
             catalogue["instances"][1]["mesh"]
         );
         assert!(catalogue["instances"][0].get("current").is_none());
-        assert!(
-            !catalogue["mesh_catalogue"][0]["current"]
+        assert_ne!(
+            catalogue["mesh_catalogue"][0]["current"]
                 .as_array()
                 .context("missing definition tiers")?
-                .is_empty()
+                .as_slice(),
+            [] as [serde_json::Value; 0]
         );
         Ok(())
     }

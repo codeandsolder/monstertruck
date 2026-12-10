@@ -4,7 +4,7 @@ use monstertruck_modeling::*;
 #[test]
 fn default_shell_template() {
     let cshell = Shell::new().compress();
-    let header: StepHeaderDescriptor = Default::default();
+    let header: StepHeaderDescriptor = StepHeaderDescriptor::default();
     let time_stamp = header.time_stamp.clone();
     let step_string = CompleteStepDisplay::new(StepModel::from(&cshell), header).to_string();
     assert_eq!(
@@ -53,7 +53,7 @@ fn default_solid_template() {
         "/../resources/shape/cube.json"
     ));
     let csolid: CompressedSolid = serde_json::from_reader(json.as_slice()).unwrap();
-    let header: StepHeaderDescriptor = Default::default();
+    let header: StepHeaderDescriptor = StepHeaderDescriptor::default();
     let time_stamp = header.time_stamp.clone();
     let step_string = CompleteStepDisplay::new(StepModel::from(&csolid), header).to_string();
     let lines = BufReader::new(step_string.as_bytes())

@@ -23,7 +23,7 @@ impl StepLength for MockShape {
 }
 
 #[test]
-fn step_design_emits_application_context_and_per_node_entities() -> anyhow::Result<()> {
+fn step_design_emits_application_context_and_per_node_entities() {
     let design: StepDesign<MockShape, Option<MockShape>, Matrix4> =
         StepDesign::from_model(MockShape);
     let output = format!("{design}");
@@ -49,11 +49,10 @@ fn step_design_emits_application_context_and_per_node_entities() -> anyhow::Resu
         output.contains("MOCK_SHAPE();"),
         "the node's shape entity should be rendered.",
     );
-    Ok(())
 }
 
 #[test]
-fn step_design_with_custom_application_context_round_trips() -> anyhow::Result<()> {
+fn step_design_with_custom_application_context_round_trips() {
     let mut assembly: Assembly<Option<MockShape>, PartAttributes, Matrix4, PartAttributes> =
         Assembly::new();
     assembly.create_node(NodeEntity {
@@ -78,7 +77,6 @@ fn step_design_with_custom_application_context_round_trips() -> anyhow::Result<(
         output.contains("PRODUCT('PART-0001', 'Mock part',"),
         "the PRODUCT entity should embed the supplied id and name. actual output:\n{output}",
     );
-    Ok(())
 }
 
 // Shape stub used by the round-trip test. The assembly nodes all use

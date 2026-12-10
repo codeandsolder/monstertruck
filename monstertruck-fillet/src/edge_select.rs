@@ -1109,8 +1109,8 @@ mod rematch_tests {
         let original = line(a, b);
         let (shell, ids) = manifold_shell(&[(a, b, original.clone()), (a, b, original.clone())]);
         let faces = build_edge_face_map(&shell);
-        assert_eq!(faces.get(&ids[0]).map(|faces| faces.len()), Some(2));
-        assert_eq!(faces.get(&ids[1]).map(|faces| faces.len()), Some(2));
+        assert_eq!(faces.get(&ids[0]).map(smallvec::SmallVec::len), Some(2));
+        assert_eq!(faces.get(&ids[1]).map(smallvec::SmallVec::len), Some(2));
         assert_eq!(
             rematch_selected_edge_ids(&shell, &original, &HashSet::new(), &faces),
             None

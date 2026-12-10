@@ -38,6 +38,7 @@ fn plane_cylinder(#[strategy = 0.0..=1.0] u: f64, #[strategy = 0.0..=1.0] v: f64
 
 #[property_test]
 fn test_ders(#[strategy = 0.0..=1.0] u: f64, #[strategy = 0.0..=1.0] v: f64) {
+    const EPS: f64 = 1.0e-4;
     #[rustfmt::skip]
     let surface0 = &BsplineSurface::<Point3>::new_unchecked(
         (KnotVector::bezier_knot(2), KnotVector::bezier_knot(2)),
@@ -71,8 +72,6 @@ fn test_ders(#[strategy = 0.0..=1.0] u: f64, #[strategy = 0.0..=1.0] v: f64) {
     let pt = surface.evaluate(u, v);
     let ders = surface.derivatives(3, u, v);
     assert_near!(pt.to_vec(), ders[0][0]);
-
-    const EPS: f64 = 1.0e-4;
 
     let upders = surface.derivatives(2, u + EPS, v);
     let umders = surface.derivatives(2, u - EPS, v);

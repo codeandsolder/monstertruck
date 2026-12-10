@@ -276,7 +276,13 @@ mod tests {
         assert!((circle.center - center).magnitude() < 1.0e-9);
         assert!(circle.max_vertex_radial_residual < 1.0e-9);
         assert!(
-            (circle.max_chord_radial_residual - 2.0 * (1.0 - (TAU / 32.0).cos())).abs() < 1.0e-9
+            2.0f64
+                .mul_add(
+                    -(1.0 - (TAU / 32.0).cos()),
+                    circle.max_chord_radial_residual
+                )
+                .abs()
+                < 1.0e-9
         );
         assert!((circle.signed_sweep_radians.abs() - TAU).abs() < 1.0e-12);
         Ok(())

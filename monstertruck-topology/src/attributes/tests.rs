@@ -56,8 +56,7 @@ fn attribute_iter() {
     attr.set(StableId::new(1), AttributeValue::F64(1.0));
     attr.set(StableId::new(2), AttributeValue::F64(2.0));
 
-    let collected: Vec<_> = attr.iter().collect();
-    assert_eq!(collected.len(), 2);
+    assert_eq!(attr.iter().count(), 2);
 }
 
 #[test]
