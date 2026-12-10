@@ -173,6 +173,7 @@ fn validate_options(options: TensorDeviationOptions) -> Option<()> {
 
 /// Certify Cartesian displacement between two rational Bernstein spans,
 /// with their respective parameter intervals mapped affinely onto [0, 1].
+///
 /// The caller may reverse either control sequence to compare opposite senses.
 #[must_use = "a sampled coincidence is not a continuous curve certificate"]
 pub fn certify_bernstein_curve_deviation(
