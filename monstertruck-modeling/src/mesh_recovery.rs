@@ -88,7 +88,12 @@ mod cylinder;
 mod through_hole;
 pub use cylinder::{CylinderRecoveryOptions, RecoveredCylinder, recover_cylindrical_solid};
 pub use through_hole::{RecoveredCylindricalThroughHole, recover_cylindrical_through_hole};
+mod bilinear_grid;
 mod evidence;
+pub use bilinear_grid::{
+    BilinearGridOptions, BilinearGridRecovery, BilinearGridTransaction,
+    stitch_bilinear_grid_patches,
+};
 mod faceted_compression;
 mod interval;
 mod planar_domain;
