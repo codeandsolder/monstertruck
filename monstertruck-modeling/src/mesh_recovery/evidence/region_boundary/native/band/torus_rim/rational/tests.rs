@@ -107,7 +107,7 @@ fn interval_extraction_covers_nonclamped_knots_and_tiny_active_spans()
             Vector4::new(-2.0, 4.0, 0.0, 1.0),
         ],
     )?;
-    let certified = controls::spans(&curve).ok_or("interval spans")?;
+    let certified = proof_interval_bezier_spans(&curve).ok_or("interval spans")?;
     let ordinary = monstertruck_geometry::proof_bezier_spans(&curve).ok_or("ordinary spans")?;
     assert_eq!(certified.len(), 4);
     for (bounds, approximate) in certified.iter().zip(ordinary) {
