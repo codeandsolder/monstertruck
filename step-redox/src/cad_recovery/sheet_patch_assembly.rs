@@ -724,6 +724,7 @@ pub(crate) fn describe_real_components<K: CadKernel>(
             }
             continue;
         };
+        let mut evaluated_parts = Vec::new();
         for patch in group {
             let ids = skin_ids(&evidence, patch);
             let closure = &closures[patch_index(&evidence, patch)];
@@ -742,6 +743,7 @@ pub(crate) fn describe_real_components<K: CadKernel>(
                     .map(|(model, root)| (model.nodes.len(), model.complexity_score(*root))))
             );
             if let Ok(Some((model, root))) = &result {
+                evaluated_parts.push((patch, model.clone(), *root));
                 let evaluated = kernel
                     .evaluate(model, *root)
                     .map(|shape| kernel.summarize(&shape));
@@ -782,6 +784,23 @@ pub(crate) fn describe_real_components<K: CadKernel>(
                         );
                     }
                 }
+            }
+        }
+        for count in 2..=evaluated_parts.len() {
+            let refs = evaluated_parts[..count]
+                .iter()
+                .map(|(_, model, root)| (model, *root))
+                .collect::<Vec<_>>();
+            let (model, root) = compose_union_models(&refs)?;
+            let result = kernel
+                .evaluate(&model, root)
+                .map(|shape| kernel.summarize(&shape));
+            eprintln!(
+                "  union prefix {count} through {:?}: {result:?}",
+                evaluated_parts[count - 1].0
+            );
+            if result.is_err() {
+                break;
             }
         }
     }

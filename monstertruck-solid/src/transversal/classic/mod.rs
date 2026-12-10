@@ -317,19 +317,45 @@ where
         + SearchParameter<SurfaceParameter, Point = Point3>
         + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
-    if let Some(face) = region.try_face() {
-        return classify_face_relation(winding, &face, tol)
-            .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index });
-    }
-    let points =
-        divide_face::sample_points_on_region(region.absolute_boundaries(), &region.surface(), tol)
-            .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index })?;
     let mut surface = region.surface();
     if !region.orientation() {
         surface.invert();
     }
-    classify_points_relation(winding, points, &surface, tol)
-        .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index })
+    let samples = if let Some(face) = region.try_face() {
+        let result = classify_face_relation(winding, &face, tol);
+        if result.is_some() {
+            return result.ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index });
+        }
+        classification::sample_points_on_face(&face, tol)
+    } else {
+        divide_face::sample_points_on_region(region.absolute_boundaries(), &region.surface(), tol)
+    };
+    let result = samples.as_ref().and_then(|points| {
+        classify_points_relation(winding, points.iter().copied(), &surface, tol)
+    });
+    if result.is_none() {
+        eprintln!(
+            "RELATION UNKNOWN shell={shell_index} key={} orientation={} vertices={:?} samples={:?}",
+            region.key(),
+            region.orientation(),
+            region
+                .absolute_boundaries()
+                .iter()
+                .map(|wire| wire
+                    .vertex_iter()
+                    .map(|vertex| vertex.point())
+                    .collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            samples.as_ref().map(|points| points
+                .iter()
+                .map(|&point| {
+                    let relation = classify_points_relation(winding, [point], &surface, tol);
+                    (point, relation)
+                })
+                .collect::<Vec<_>>())
+        );
+    }
+    result.ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index })
 }
 
 fn convert_alt_shell<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
