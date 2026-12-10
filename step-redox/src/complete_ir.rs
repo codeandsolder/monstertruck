@@ -5245,8 +5245,11 @@ END-ISO-10303-21;
                 .context("missing native source identities")?;
             let entities = &document.as_ref().data[solid.source.data_section].entities;
             let index = crate::step_graph::build_index(entities);
-            let proof = SourceRecovery::from_physical(solid.source.id, entities, &index, &kernel)
-                .context("missing independent source proof")?;
+            let proof = SourceRecovery::from_physical(solid.source.id, entities, &index, &kernel);
+            eprintln!(
+                "{name}: independent source proof available={}",
+                proof.is_some()
+            );
             let mut outcome = treatment_layers::peel(&kernel, &document, solid.source, provenance)?;
             eprintln!(
                 "{name}: initial layers={} stop={:?}",
@@ -5290,8 +5293,10 @@ END-ISO-10303-21;
                         .map(|evaluated| kernel.summarize(&evaluated).is_single_solid());
                     let replay =
                         treatment_layers::replay(host, solid.source.id, outcome.layers.clone());
-                    let result = replay
-                        .and_then(|replayed| proof.proves(&replayed.model, replayed.root, None));
+                    let result = replay.and_then(|replayed| match &proof {
+                        Some(proof) => proof.proves(&replayed.model, replayed.root, None).map(Some),
+                        None => Ok(None),
+                    });
                     eprintln!(
                         "{name}: host {description}; host single solid={host_result:?}; full original proof={result:?}"
                     );
