@@ -97,6 +97,10 @@ pub use faceted_compression::{
 };
 use monstertruck_planar::{edge_key, trace_oriented_boundary_cycles};
 pub use planar_domain::{PlanarDomainCertificate, certify_projected_planar_domain};
+mod microscopic_edges;
+pub use microscopic_edges::{
+    MicroscopicEdgeContraction, MicroscopicEdgeOptions, contract_microscopic_planar_edge,
+};
 mod planar_fans;
 pub use planar_fans::{PlanarFanOptions, PlanarFanSimplification, simplify_planar_fan_shell};
 mod sample_fit;
