@@ -121,6 +121,15 @@ pub(super) struct PeelOutcome<T> {
     pub stop: Option<String>,
 }
 
+fn inverse_treatment_evidence(
+    solid: &crate::reduced_brep::ReducedSolid,
+) -> Vec<EdgeTreatmentEvidence> {
+    let bends = crate::formed_sheet::retained_bend_faces(solid);
+    let mut evidence = detect_reduced_edge_treatments(solid);
+    evidence.retain(|item| !bends.contains(&item.treatment_face_id));
+    select_replayable_treatments(evidence)
+}
+
 /// Use authored first-layer evidence when available, but independently
 /// discover treatments on the kernel-owned solid even if that pass
 /// produced no viable transaction.
@@ -145,7 +154,7 @@ fn peel_loaded<K: SourceTopologyEditor>(
     let mut layers = Vec::new();
     let mut authored_stop = None;
     if let Some(reduced) = authored {
-        let initial = select_replayable_treatments(detect_reduced_edge_treatments(reduced));
+        let initial = inverse_treatment_evidence(reduced);
         let first = plan_treatment_layer(reduced, source.data_section, &initial, provenance)
             .and_then(|planned| apply_layer(kernel, &mut edited, planned, |id| Ok(vec![id])));
         match first {
@@ -189,7 +198,7 @@ pub(super) fn peel_native<K: SourceTopologyEditor>(
     loop {
         let state = kernel.inspect_edited_source(edited)?;
         let current = kernel.edited_source_reduced_brep(edited)?;
-        let evidence = select_replayable_treatments(detect_reduced_edge_treatments(&current));
+        let evidence = inverse_treatment_evidence(&current);
         let lookup = NativeTreatmentTopology::new(&current);
         let next = plan_treatment_layer(&current, state.source.data_section, &evidence, &lookup)
             .and_then(|planned| {
@@ -349,6 +358,89 @@ mod tests {
                 .edges
                 .iter()
                 .all(|edge| matches!(edge.selector, crate::cad_ir::EdgeSelector::Segment { .. }))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn inverse_treatments_preserve_actual_paired_sheet_bend_skins() -> Result<()> {
+        // Original supplier part has a constant-thickness paired bend.
+        // Its inward skin used to be peeled as a standalone edge fillet,
+        // leaving a sharp inside corner and destroying the bend pairing.
+        let bytes =
+            include_bytes!("../../validation/fixtures/native_terminal_sector_cada3171.step");
+        let kernel = MonstertruckKernel::project_standard();
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
+        )?;
+        let load = kernel
+            .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
+        let [solid] = load.solids.as_slice() else {
+            anyhow::bail!("expected one real formed sheet");
+        };
+        let provenance = solid
+            .topology_provenance
+            .as_ref()
+            .context("missing source identity")?;
+        let source = source_reduced_solid(document.as_ref(), solid.source)?;
+        let authored = crate::formed_sheet::retained_bend_faces(&source);
+        assert!(
+            authored.contains(&193) && authored.contains(&519),
+            "authored bend faces {authored:?}"
+        );
+
+        let native = kernel.edit_source_topology(&document, solid.source, &[])?;
+        let reduced = kernel.edited_source_reduced_brep(&native)?;
+        let state = kernel.inspect_edited_source(&native)?;
+        let native_bends = crate::formed_sheet::retained_bend_faces(&reduced);
+        let identities = native_bends
+            .iter()
+            .flat_map(|&id| {
+                state
+                    .authored_face_ids(crate::kernel_source_load::KernelTopologyId::from_raw(id))
+                    .unwrap_or_default()
+            })
+            .collect::<BTreeSet<_>>();
+        assert!(
+            identities.contains(&193) && identities.contains(&519),
+            "native bend identities {identities:?}"
+        );
+
+        let mut outcome = peel(&kernel, &document, solid.source, provenance)?;
+        loop {
+            let _ = kernel.normalize_edited_source(&mut outcome.edited)?;
+            let (layers, _) = peel_native(&kernel, &mut outcome.edited)?;
+            if layers.is_empty() {
+                break;
+            }
+            outcome.layers.extend(layers);
+        }
+        let remaining = kernel.edited_source_reduced_brep(&outcome.edited)?;
+        assert!(remaining.validate_closed_topology().is_some());
+        let state = kernel.inspect_edited_source(&outcome.edited)?;
+        let identities = crate::formed_sheet::retained_bend_faces(&remaining)
+            .iter()
+            .flat_map(|&id| {
+                state
+                    .authored_face_ids(crate::kernel_source_load::KernelTopologyId::from_raw(id))
+                    .unwrap_or_default()
+            })
+            .collect::<BTreeSet<_>>();
+        assert!(
+            identities.contains(&193) && identities.contains(&519),
+            "inverse editing destroyed paired skins: {identities:?}"
+        );
+        let removed = outcome
+            .layers
+            .iter()
+            .flat_map(|layer| &layer.groups)
+            .flat_map(|group| &group.face_ids)
+            .copied()
+            .collect::<BTreeSet<_>>();
+        assert!(!removed.contains(&193) && !removed.contains(&519));
+        assert!(
+            removed.contains(&232) && removed.contains(&661),
+            "unrelated terminal treatment was not removed: {removed:?}"
         );
         Ok(())
     }
