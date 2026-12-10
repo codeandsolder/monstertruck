@@ -9,6 +9,7 @@ keywords = ["geometry", "triangulation", "mesh"]
 categories = ["graphics", "algorithms"]
 
 [dependencies]
+monstertruck-core = { workspace = true }
 robust = { workspace = true }
 spade = { workspace = true }
 rustc-hash = { workspace = true }
