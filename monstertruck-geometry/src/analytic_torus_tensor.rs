@@ -5,6 +5,8 @@
 //! the entire homogeneous net must then agree with their tensor product.
 //! This is independent of degree, knot subdivision and parameter-axis order.
 
+mod orientation;
+
 use crate::{
     analytic_curve_incidence::{CircularArcFrame, certify_circular_arc_coverage, propose_circle},
     analytic_cylinder_intersection::project_positive_homogeneous_point,
@@ -158,7 +160,11 @@ fn certify_major_first(
         return None;
     }
     chart.max_deviation_mm += prove_tensor(net, &profiles, chart, boundary_radius, remaining)?;
-    (chart.max_deviation_mm <= tolerance).then_some(chart)
+    if chart.max_deviation_mm > tolerance {
+        return None;
+    }
+    orientation::certify_orientation(net, chart)?;
+    Some(chart)
 }
 
 /// Prove a finite, single-cover separable rational ring-torus chart.
@@ -238,6 +244,102 @@ mod tests {
         points[1][1] *= 1.01;
         let weighted = BsplineSurface::new_unchecked(scaled.knot_vectors().clone(), points);
         assert!(certified_toroidal_tensor(&weighted, TOL).is_none());
+        Ok(())
+    }
+    #[test]
+    fn fully_repeated_seam_requires_exact_rational_boundary_continuity() -> anyhow::Result<()> {
+        let original = example().ok_or_else(|| anyhow::anyhow!("torus construction failed"))?;
+        for transpose in [false, true] {
+            let mut net = original.clone();
+            if transpose {
+                net.swap_axes();
+            }
+            let degree = net.udegree();
+            let mut knots = net.knot_vector_u().as_ref().to_vec();
+            let seam = degree + 1;
+            assert!(
+                knots[seam] > knots[0]
+                    && knots[seam]
+                        < *knots
+                            .last()
+                            .ok_or_else(|| anyhow::anyhow!("missing knot"))?
+            );
+            assert_eq!(
+                knots[seam..]
+                    .iter()
+                    .take_while(|value| value.to_bits() == knots[seam].to_bits())
+                    .count(),
+                degree
+            );
+            knots.insert(seam, knots[seam]);
+            let mut points = net.control_points().clone();
+            points.insert(seam, points[seam - 1].clone());
+            // Independently rescale the entire right patch. Both sides
+            // have exactly the same rational seam despite unequal poles.
+            for point in points[seam..].iter_mut().flatten() {
+                *point *= 2.0;
+            }
+            let knots = (KnotVector::from(knots), net.knot_vector_v().clone());
+            let continuous = BsplineSurface::new_unchecked(knots.clone(), points.clone());
+            let chart = certified_toroidal_tensor(&continuous, TOL)
+                .ok_or_else(|| anyhow::anyhow!("exact rational seam rejected"))?;
+            assert_identity(chart);
+            assert_eq!(chart.outward, !transpose);
+            // A small discontinuity can pass a positional error test but
+            // cannot be a continuous chart, even with no orientation fold.
+            points[seam][1].z += 1.0e-10 * points[seam][1].w;
+            let disconnected = BsplineSurface::new_unchecked(knots, points);
+            assert!(certified_toroidal_tensor(&disconnected, TOL).is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn narrow_fold_is_rejected_even_within_the_tensor_position_budget() -> anyhow::Result<()> {
+        let net = example().ok_or_else(|| anyhow::anyhow!("torus construction failed"))?;
+        assert!(certified_toroidal_tensor(&net, TOL).is_some());
+        // Split the first quadratic rational arc with exact de Casteljau
+        // geometry, preserving a very narrow positive knot interval.
+        assert_eq!(net.udegree(), 2);
+        let t = 1.0e-9;
+        let points = net.control_points();
+        let blend = |a: &[Vector4], b: &[Vector4]| {
+            a.iter()
+                .zip(b)
+                .map(|(&a, &b)| a * (1.0 - t) + b * t)
+                .collect::<Vec<_>>()
+        };
+        let near = blend(&points[0], &points[1]);
+        let far = blend(&points[1], &points[2]);
+        let middle = blend(&near, &far);
+        let mut controls = vec![points[0].clone(), near, middle, far];
+        controls.extend_from_slice(&points[2..]);
+        let mut knots = net.knot_vector_u().as_ref().to_vec();
+        let split = knots[0] + t * (knots[3] - knots[0]);
+        knots.splice(3..3, [split, split]);
+        let knots = (KnotVector::from(knots), net.knot_vector_v().clone());
+        let regular = BsplineSurface::new_unchecked(knots.clone(), controls.clone());
+        assert!(certified_toroidal_tensor(&regular, TOL).is_some());
+        // Reverse the first u tangent at an interior meridian knot without
+        // changing either boundary circle or any weight. The displacement
+        // is smaller than the global positional proof budget.
+        let start = project_positive_homogeneous_point(points[0][2])
+            .ok_or_else(|| anyhow::anyhow!("invalid start pole"))?;
+        let next = project_positive_homogeneous_point(points[1][2])
+            .ok_or_else(|| anyhow::anyhow!("invalid adjacent pole"))?;
+        let tangent = (next - start).normalize();
+        let delta = tangent * (-2.0e-8 * controls[1][2].w);
+        controls[1][2].x += delta.x;
+        controls[1][2].y += delta.y;
+        controls[1][2].z += delta.z;
+        let folded = BsplineSurface::new_unchecked(knots, controls);
+        let profiles = TensorProfiles::new(&folded)
+            .ok_or_else(|| anyhow::anyhow!("folded profiles missing"))?;
+        let (candidate, radius) = profiles
+            .candidate(TOL)
+            .ok_or_else(|| anyhow::anyhow!("folded boundary circles changed"))?;
+        assert!(prove_tensor(&folded, &profiles, candidate, radius, TOL).is_some());
+        assert!(certified_toroidal_tensor(&folded, TOL).is_none());
         Ok(())
     }
 }
