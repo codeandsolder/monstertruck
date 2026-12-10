@@ -1468,6 +1468,77 @@ where
     )
 }
 
+/// Resolve an SSI endpoint on immutable original trim curves before
+/// consulting previously split intersection edges. A mesh-scale seed
+/// search only discovers candidates; the resulting point must be on the
+/// bounded original curve and both exact carriers.
+fn original_trim_contact<C, S>(
+    curves: [&[C]; 2],
+    surfaces: [&S; 2],
+    seed: Point3,
+    tolerances: BooleanTolerance,
+) -> Option<Point3>
+where
+    C: BoundedCurve<Point = Point3, Vector = Vector3>
+        + SearchParameter<CurveParameter, Point = Point3>
+        + SearchNearestParameter<CurveParameter, Point = Point3>,
+    S: ParametricSurface3D
+        + SearchParameter<SurfaceParameter, Point = Point3>
+        + SearchNearestParameter<SurfaceParameter, Point = Point3>,
+{
+    let mut candidates = Vec::<Point3>::new();
+    for operand in 0..2 {
+        for curve in curves[operand] {
+            let Some(parameter) = curve.search_nearest_parameter(seed, None, 25) else {
+                continue;
+            };
+            let projected = curve.evaluate(parameter);
+            if projected.distance(seed) > tolerances.mesh_seed
+                || ParameterKind::try_new(parameter, curve, tolerances).is_none()
+            {
+                continue;
+            }
+            let Some((point, parameter, _)) = curve_surface_projection(
+                curve,
+                Some(parameter),
+                surfaces[1 - operand],
+                None,
+                projected,
+                tolerances,
+                100,
+            ) else {
+                continue;
+            };
+            let Some(kind) = ParameterKind::try_new(parameter, curve, tolerances) else {
+                continue;
+            };
+            let (lo, hi) = curve.range_tuple();
+            let point = match kind {
+                ParameterKind::Front => curve.evaluate(lo),
+                ParameterKind::Back => curve.evaluate(hi),
+                ParameterKind::Inner(_) => point,
+            };
+            if point.distance(seed) > tolerances.mesh_seed
+                || !surfaces
+                    .iter()
+                    .all(|surface| on_other_carrier(point, *surface, tolerances))
+            {
+                continue;
+            }
+            if !candidates
+                .iter()
+                .any(|known| known.distance(point) <= tolerances.length)
+            {
+                candidates.push(point);
+            }
+        }
+    }
+    let [point] = candidates.as_slice() else {
+        return None;
+    };
+    Some(*point)
+}
+
 fn unique_nearby_loop_point<C>(
     lhs: &Loops<Point3, C>,
     rhs: &Loops<Point3, C>,
@@ -1516,6 +1587,7 @@ struct BranchContext<'a, C, S> {
     operand1: &'a mut OperandLoopStores<C>,
     face_indices: [usize; 2],
     surfaces: [&'a S; 2],
+    original_trims: [&'a [C]; 2],
     nearest_tolerance: f64,
     tolerances: BooleanTolerance,
     reuse_coincident: bool,
@@ -1900,23 +1972,34 @@ where
         + Send
         + Sync,
 {
-    let mut front = polyline.front();
-    let mut back = polyline.back();
-    if let Some(point) = unique_nearby_loop_point(
-        &context.operand0.geom[context.face_indices[0]],
-        &context.operand1.geom[context.face_indices[1]],
-        front,
-        context.tolerances,
-    ) {
-        front = point;
-    }
-    if let Some(point) = unique_nearby_loop_point(
-        &context.operand0.geom[context.face_indices[0]],
-        &context.operand1.geom[context.face_indices[1]],
-        back,
-        context.tolerances,
-    ) {
-        back = point;
+    let raw_front = polyline.front();
+    let raw_back = polyline.back();
+    let resolve = |seed| {
+        original_trim_contact(
+            context.original_trims,
+            context.surfaces,
+            seed,
+            context.tolerances,
+        )
+        .or_else(|| {
+            unique_nearby_loop_point(
+                &context.operand0.geom[context.face_indices[0]],
+                &context.operand1.geom[context.face_indices[1]],
+                seed,
+                context.tolerances,
+            )
+        })
+        .unwrap_or(seed)
+    };
+    let mut front = resolve(raw_front);
+    let mut back = resolve(raw_back);
+    // A nonzero branch near a common trim must not be collapsed merely
+    // because both seeds discovered the same source contact.
+    if front.distance(back) <= context.tolerances.length
+        && raw_front.distance(raw_back) > context.tolerances.length
+    {
+        front = raw_front;
+        back = raw_back;
     }
     // Canonicalization can collapse a numerically tiny SSI fragment to a point.
     if front.distance(back) <= context.tolerances.length {
@@ -2284,6 +2367,18 @@ where
     // every Cartesian pair (including pairs with no intersection).
     let surfaces =
         [geom_shell0, geom_shell1].map(|shell| shell.iter().map(Face::surface).collect::<Vec<_>>());
+    // Curves, not mutable Vertex handles: previous face-pair attachments
+    // must not change the original contact discovery domain.
+    let original_trims = [geom_shell0, geom_shell1].map(|shell| {
+        shell
+            .iter()
+            .map(|face| {
+                face.edge_iter()
+                    .map(|edge| edge.curve())
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    });
     let sampled_meshes =
         [poly_shell0, poly_shell1].map(|shell| shell.iter().map(Face::surface).collect::<Vec<_>>());
     let planar = sampled_meshes
@@ -2357,6 +2452,10 @@ where
                 operand1: &mut operand1,
                 face_indices: [face_index0, face_index1],
                 surfaces: [&surfaces[0][face_index0], &surfaces[1][face_index1]],
+                original_trims: [
+                    &original_trims[0][face_index0],
+                    &original_trims[1][face_index1],
+                ],
                 nearest_tolerance: boundary_search_tolerance,
                 tolerances: boolean_tolerance,
                 reuse_coincident: coplanar.partial_overlap,
