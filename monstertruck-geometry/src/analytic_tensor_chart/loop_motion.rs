@@ -1,7 +1,7 @@
 //! Interval proof of an entire fixed-endpoint polynomial boundary homotopy.
 use super::{
     Arc, Budget, MAX_CELLS, MAX_WORK, TensorChartOptions, box2, coordinates, dot, normalize,
-    separated, split_arc,
+    refine_pair, separated, split_arc,
 };
 use crate::prelude::{Plane, Point3};
 use monstertruck_core::interval::Interval;
@@ -198,20 +198,15 @@ fn pair(a: &Motion, b: &Motion, adjacent: bool, depth: usize, budget: &mut Budge
     if adjacent && monotone(a, b, axis, budget)? {
         return Some(());
     }
-    if depth >= budget.options.max_depth {
-        return None;
-    }
-    let aw = width(a, axis)?;
-    let bw = width(b, axis)?;
-    if aw >= bw {
-        let [first, last] = bisect(a, budget)?;
-        pair(&first, b, false, depth + 1, budget)?;
-        pair(&last, b, adjacent, depth + 1, budget)
-    } else {
-        let [first, last] = bisect(b, budget)?;
-        pair(a, &first, adjacent, depth + 1, budget)?;
-        pair(a, &last, false, depth + 1, budget)
-    }
+    refine_pair(
+        [a, b],
+        [width(a, axis)?, width(b, axis)?],
+        adjacent,
+        depth,
+        budget,
+        bisect,
+        pair,
+    )
 }
 
 type Interval3 = [Interval; 3];
