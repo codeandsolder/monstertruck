@@ -102,3 +102,34 @@ fn spherical_cap_seam_preserves_curved_face() {
         shell.faces[0].boundaries[0].rotate_left(1);
     }
 }
+
+#[test]
+fn spherical_cap_reversed_closed_rim_preserves_native_edge_chain() {
+    // Reversing the EDGE_CURVE and both uses leaves the represented solid
+    // unchanged, including the shared boundary orientation.
+    let source = include_str!("../fixtures/occt-spherical-cap-seam.step")
+        .replace(
+            "#52 = EDGE_CURVE('',#22,#22,#53,.T.);",
+            "#52 = EDGE_CURVE('',#22,#22,#53,.F.);",
+        )
+        .replace(
+            "#51 = ORIENTED_EDGE('',*,*,#52,.T.);",
+            "#51 = ORIENTED_EDGE('',*,*,#52,.F.);",
+        )
+        .replace(
+            "#82 = ORIENTED_EDGE('',*,*,#52,.F.);",
+            "#82 = ORIENTED_EDGE('',*,*,#52,.T.);",
+        );
+    let table = Table::from_step(&source).unwrap();
+    let shell = table
+        .to_compressed_trimmed_shell(
+            table.shell.values().next().unwrap(),
+            StepModelSpace::AUTHORED,
+        )
+        .unwrap();
+    let meshed = shell.triangulation(0.001);
+    let stitched =
+        monstertruck_meshing::tessellation::stitch_compressed_shell(&meshed, KERNEL_EPSILON)
+            .expect("reversing a closed edge and its uses must preserve shared sample identities");
+    assert_eq!(stitched.shell_condition(), ShellCondition::Closed);
+}
