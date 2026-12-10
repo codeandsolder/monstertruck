@@ -12,7 +12,7 @@ recovery pipelines for the selected solid. Native recovery caches the current
 body report; other solids are not imported for recovery. Only transferable
 geometry streams and JSON inspection metadata reach the UI. Yarugc owns retained
 WebGPU meshes, camera projection, ray picking, shading and selection updates.
-Picking uses the engine's shared spatial BVH. The application does not implement
+Picking uses asynchronous framebuffer-exact GPU depth/ID readback. The application does not implement
 a second CAD kernel or GPU renderer. Recovery graph, carrier and region lists
 use fixed-height DOM virtualization with source-reference search and a linked
 selection filter. The browser test exercises a 100,000-row list independently
@@ -47,9 +47,27 @@ or a substitute for the independent native boundary proof. RMS is the equal
 combination of the two directed RMS values. Partial surfaces and intermediate
 replays do not receive full-body deviation estimates. Measurement timing is
 reported separately from recovery. Disable sampling to avoid its index and
-memory costs. Export report saves the completed comparison settings, physical
-statistics, source and recovery identities, constructive graph, diagnostics, and
-any isolated intermediate replay as JSON; no file content is uploaded.
+memory costs.
+
+## Run diagnostics
+
+The inspector's **Run diagnostics** view keeps source tessellation, native and
+mesh recovery notes visible even when geometry is selected. It separates
+computation outcomes from GPU upload errors and intermediate replay failures.
+Search messages, kinds, region labels or section-qualified source references;
+filter by stage, inspect the full message, follow authored references or jump
+to the corresponding displayed region, and copy the filtered diagnostics.
+The list is virtualized.
+
+The run summary preserves the submitted settings and distinguishes queued,
+running, completed, partial, unrecovered, errored, cancelled and unexecuted
+stages. Cancelling retains only the results already received; the worker is
+reopened, and constructive replay requires a fresh comparison. Export report
+(`monstertruck-recovery-comparison-v2`) includes the run execution outcome,
+submitted settings, physical statistics, source and recovery identities,
+constructive graph, diagnostics and any isolated intermediate replay as JSON.
+A cancelled comparison with no results cannot be exported. No file content
+is uploaded.
 
 ## Build and run
 

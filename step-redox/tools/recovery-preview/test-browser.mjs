@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import "./test-budget.mjs";
 import "./test-live-cut.mjs";
 import "./test-catalogue.mjs";
+import "./test-diagnostics.mjs";
 
 const [yarugc, directory, chromium = "chromium"] = process.argv.slice(2);
 if (!yarugc || !directory) throw Error("Usage: node test-browser.mjs YARUGC SITE [CHROMIUM]");
@@ -84,6 +85,24 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
         const metrics = $("stats").children[i].querySelectorAll(".metric strong");
         check(Number(metrics[0].textContent.replaceAll(",", "")) > 0, "No triangles in stage "+i);
     }
+    $("diagnosticsTab").click();
+    check(!$("diagnosticsView").hidden&&$("evidenceView").hidden,"Diagnostics view did not replace evidence");
+    check($("runSummary").querySelector('[data-phase="finished"]'),"Run completion not recorded");
+    check($("runSummary").querySelectorAll('[data-outcome="complete"]').length===3,"Stage outcomes missing");
+    check($("runSummary").textContent.includes("2048 samples/direction")||
+      $("runSummary").textContent.includes("2,048 samples/direction"),"Executed settings missing");
+    $("evidenceTab").click();
+    // Cancel before the next worker response is delivered; no old result can survive.
+    $("run").click();$("cancel").click();
+    await until(()=>$("activity").textContent.startsWith("Cancelled · Run comparison"),"Cancel and reopen source");
+    $("diagnosticsTab").click();
+    check($("runSummary").querySelector('[data-phase="cancelled"]'),"Cancellation not retained");
+    check($("runSummary").querySelectorAll('[data-outcome="cancelled"]').length===3,"Uncomputed stages not marked cancelled");
+    check($("exportReport").disabled,"Cancelled run exported stale stages");
+    $("run").click();
+    await until(()=>$("activity").textContent.startsWith("Comparison finished"),"Rerun after cancellation");
+    check($("runSummary").querySelectorAll('[data-outcome="complete"]').length===3,"Rerun did not replace cancelled outcomes");
+    $("evidenceTab").click();
     for (const panel of [1,2]) {
         const metric = $("stats").children[panel].querySelector('[data-metric="Sampled max"] strong');
         check(metric.textContent.includes("mm") && parseFloat(metric.textContent) < 1e-8, "Unexpected box deviation: "+metric.textContent);
@@ -136,9 +155,32 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     await until(() => $("activity").textContent.startsWith("Intermediate replay") && !$("nativeReset").disabled, "Node replay");
     check($("nativeMode").textContent.includes("Intermediate"), "Intermediate mode not labelled");
     check($("stats").children[1].textContent.includes("Not applicable"), "Intermediate claimed final proof");
+    $("diagnosticsTab").click();
+    $("diagnosticStage").value="3";$("diagnosticStage").dispatchEvent(new w.Event("change"));
+    $("diagnosticSearch").value="final-body boundary proof";$("diagnosticSearch").dispatchEvent(new w.Event("input"));
+    const replayDiagnostic=$("diagnosticList").querySelector("button");
+    check(replayDiagnostic&&replayDiagnostic.textContent.includes("Intermediate replay"),"Replay diagnostic filter lost actual WASM note");
+    replayDiagnostic.click();
+    check($("diagnosticDetail").textContent.includes("final-body boundary proof does not apply"),"Diagnostic detail lost full replay message");
+    let copiedDiagnostics;
+    const writeDiagnostics=w.navigator.clipboard.writeText;
+    try{
+      w.navigator.clipboard.writeText=async text=>{copiedDiagnostics=text;};
+      $("copyDiagnostics").click();
+      check(copiedDiagnostics.includes("final-body boundary proof does not apply"),"Copied diagnostics lost replay message");
+      check(!copiedDiagnostics.includes("Native recovery · Stage note"),"Copied diagnostics ignored stage filter");
+    }finally{w.navigator.clipboard.writeText=writeDiagnostics;}
+    $("diagnosticSearch").value="no-such-diagnostic";$("diagnosticSearch").dispatchEvent(new w.Event("input"));
+    check($("copyDiagnostics").disabled&&!$("diagnosticDetail").textContent.includes("boundary proof does not apply"),"Filtered-out diagnostic remained active");
+    $("diagnosticSearch").value="";$("diagnosticSearch").dispatchEvent(new w.Event("input"));
+    $("evidenceTab").click();
     $("nativeReset").click();
     await until(() => $("activity").textContent.startsWith("Full recovered solid restored"), "Restore");
     check($("nativeReset").hidden, "Restore did not reset isolation");
+    $("diagnosticsTab").click();
+    check($("copyDiagnostics").disabled&&!$("diagnosticList").querySelector("button"),"Restored solid retained stale replay diagnostics");
+    $("diagnosticStage").value="all";$("diagnosticStage").dispatchEvent(new w.Event("change"));
+    $("evidenceTab").click();
     const region = $("regions").querySelector("button");
     check(region, "No recovered regions");
     region.click();
@@ -168,6 +210,8 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     check(report.settings.tessellation_mm===0.01,"Report used edited rather than executed settings");
     check(report.settings.deviation_samples_per_direction===2048,"Report lost measurement settings");
     check(report.stages.every(stage=>stage.info.status==="complete"),"Report lost recovery stages");
+    check(report.schema==="monstertruck-recovery-comparison-v2"&&report.execution.phase==="finished"&&
+      report.execution.stages.every(status=>status==="complete"),"Report lost execution state");
     check(report.stages[1].info.nodes.length>0&&report.stages[2].info.surface_deviation,"Report lost recovery evidence");
     $("tol").value="0.01";
     $("wire").click();
