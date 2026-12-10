@@ -62,6 +62,7 @@ pub use collapsed_aperture::{
 };
 mod component_groups;
 mod component_partition;
+mod narrow_hole;
 mod native_recovery;
 pub use analytic::{
     AnalyticDiscoveryStats, AnalyticRecoveryError, AnalyticRecoveryOptions,
@@ -71,6 +72,7 @@ pub use analytic::{
     discover_analytic_regions, recover_analytic_evidence, recover_analytic_mesh,
 };
 pub use component_partition::{RecoveryMeshComponent, partition_recovery_mesh};
+pub use narrow_hole::{NarrowHoleClosure, close_narrow_host_hole};
 pub use native_recovery::{
     NativeComponentReport, NativeHybridOptions, NativeMeshRecovery, NativeRecoveryOptions,
     recover_native_mesh,
