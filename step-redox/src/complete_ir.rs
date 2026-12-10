@@ -5352,7 +5352,7 @@ END-ISO-10303-21;
                 state.faces,
                 outcome.layers.len()
             );
-            crate::cad_recovery::sheet_patch_assembly::describe_real_components(&reduced)?;
+            crate::cad_recovery::sheet_patch_assembly::describe_real_components(&reduced, &kernel)?;
             for (_, proposals) in native_host_tiers(&kernel, &outcome.edited, true) {
                 let proposals = match proposals {
                     Ok(proposals) => proposals,

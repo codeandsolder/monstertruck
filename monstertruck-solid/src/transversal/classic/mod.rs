@@ -161,15 +161,38 @@ where
         + SearchParameter<SurfaceParameter, Point = Point3>
         + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
-    if let Some(face) = region.try_face() {
-        return classify_unknown_face(winding, &face, tol)
-            .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index });
-    }
-    let points =
+    let samples = if let Some(face) = region.try_face() {
+        let result = classify_unknown_face(winding, &face, tol);
+        if result.is_some() {
+            return result.ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index });
+        }
+        classification::sample_points_on_face(&face, tol)
+    } else {
         divide_face::sample_points_on_region(region.absolute_boundaries(), &region.surface(), tol)
-            .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index })?;
-    classify_points_inside(winding, points)
-        .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index })
+    };
+    let result = samples
+        .as_ref()
+        .and_then(|points| classify_points_inside(winding, points.iter().copied()));
+    if result.is_none() {
+        eprintln!(
+            "UNKNOWN region shell={shell_index} key={} orientation={} vertices={:?} samples={:?}",
+            region.key(),
+            region.orientation(),
+            region
+                .absolute_boundaries()
+                .iter()
+                .map(|wire| wire
+                    .vertex_iter()
+                    .map(|vertex| vertex.point())
+                    .collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            samples.as_ref().map(|points| points
+                .iter()
+                .map(|&point| (point, winding.inside(point)))
+                .collect::<Vec<_>>())
+        );
+    }
+    result.ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index })
 }
 
 #[derive(Clone, Copy)]

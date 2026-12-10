@@ -680,7 +680,10 @@ pub(super) fn recover<K: CadKernel>(
 }
 
 #[cfg(test)]
-pub(crate) fn describe_real_components(solid: &ReducedSolid) -> Result<()> {
+pub(crate) fn describe_real_components<K: CadKernel>(
+    solid: &ReducedSolid,
+    kernel: &K,
+) -> Result<()> {
     let Some(evidence) = formed_sheet::detect_from_reduced(solid, 1, 1) else {
         eprintln!("no paired skin evidence");
         return Ok(());
@@ -738,6 +741,26 @@ pub(crate) fn describe_real_components(solid: &ReducedSolid) -> Result<()> {
                     .as_ref()
                     .map(|(model, root)| (model.nodes.len(), model.complexity_score(*root))))
             );
+            if let Ok(Some((model, root))) = &result {
+                let evaluated = kernel
+                    .evaluate(model, *root)
+                    .map(|shape| kernel.summarize(&shape));
+                eprintln!("  local evaluation {patch:?}: {evaluated:?}");
+                if evaluated.is_err() {
+                    eprintln!("  failing local CAD IR: {model:?}");
+                    for (index, node) in model.nodes.iter().enumerate() {
+                        if matches!(node, CadNode::Boolean { .. }) {
+                            let id = NodeId(index);
+                            eprintln!(
+                                "    Boolean {id:?}: {:?}",
+                                kernel
+                                    .evaluate(model, id)
+                                    .map(|shape| kernel.summarize(&shape))
+                            );
+                        }
+                    }
+                }
+            }
             if !matches!(result, Ok(Some(_))) {
                 for id in ids {
                     let Some(face) = solid.face(id) else {
