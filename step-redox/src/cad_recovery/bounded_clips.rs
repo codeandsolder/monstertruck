@@ -30,6 +30,9 @@ pub(super) struct HalfSpace {
 struct TangentGate {
     inactive: HalfSpace,
     tangent: HalfSpace,
+    /// A finite convex round wholly on the outward radial side also
+    /// leaves the opposite radial halfspace unconstrained.
+    quadrant_only: bool,
 }
 
 #[derive(Clone)]
@@ -134,6 +137,7 @@ impl ClipSet {
                     old.inactive.iter().any(|&other| {
                         Self::same_plane(gate.inactive, other.inactive)
                             && Self::same_plane(gate.tangent, other.tangent)
+                            && gate.quadrant_only == other.quadrant_only
                     })
                 })
         }) {
@@ -228,6 +232,9 @@ impl ClipSet {
                     normal: side,
                     offset: dot(sub(support.axis_origin_mm, self.origin), side),
                 };
+                let quadrant_only = face_witnesses(face).all(|point| {
+                    dot(sub(point, support.axis_origin_mm), normal) >= -self.tolerance
+                });
                 if !inactive.iter().any(|other: &TangentGate| {
                     Self::same_plane(gate, other.inactive)
                         && Self::same_plane(tangent, other.tangent)
@@ -235,6 +242,7 @@ impl ClipSet {
                     inactive.push(TangentGate {
                         inactive: gate,
                         tangent,
+                        quadrant_only,
                     });
                 }
             }
@@ -259,6 +267,9 @@ impl ClipSet {
                 if clip.inactive.iter().any(|gate| {
                     dot(sub(point, self.origin), gate.inactive.normal)
                         <= gate.inactive.offset + self.tolerance
+                        || (gate.quadrant_only
+                            && dot(sub(point, clip.support.axis_origin_mm), gate.tangent.normal)
+                                <= self.tolerance)
                 }) {
                     return true;
                 }
@@ -334,21 +345,47 @@ impl ClipSet {
             end_angle_rad,
         };
         let line = |start_mm, end_mm| Curve2d::Line { start_mm, end_mm };
-        let (x, y, profile, direct_gate) = if let Some((_gate, x, y, positive)) = clip.single_gate()
+        let (x, y, profile, direct_gate) = if let Some((gate, x, y, positive)) = clip.single_gate()
         {
             let size = span + norm(sub(origin, self.origin)) + radius + 0.1 * span.max(LENGTH);
-            let low = if positive { -size } else { -radius };
-            let high = if positive { radius } else { size };
-            let mut curves = vec![line([-size, low], [0., low])];
-            if positive {
-                curves.push(line([0., low], [0., -radius]));
-            }
-            curves.push(arc(-FRAC_PI_2, FRAC_PI_2));
-            if !positive {
-                curves.push(line([0., radius], [0., high]));
-            }
-            curves.push(line([0., high], [-size, high]));
-            curves.push(line([-size, high], [-size, low]));
+            let curves = if gate.quadrant_only {
+                // Inactive negative x and negative outward radial halfspaces
+                // meet the actual quarter circle. The remote edges lie outside
+                // the entire base's enclosing sphere, not just its vertices.
+                if positive {
+                    vec![
+                        line([-size, -size], [size, -size]),
+                        line([size, -size], [size, 0.]),
+                        line([size, 0.], [radius, 0.]),
+                        arc(0., FRAC_PI_2),
+                        line([0., radius], [-size, radius]),
+                        line([-size, radius], [-size, -size]),
+                    ]
+                } else {
+                    vec![
+                        line([-size, -radius], [0., -radius]),
+                        arc(-FRAC_PI_2, 0.),
+                        line([radius, 0.], [size, 0.]),
+                        line([size, 0.], [size, size]),
+                        line([size, size], [-size, size]),
+                        line([-size, size], [-size, -radius]),
+                    ]
+                }
+            } else {
+                let low = if positive { -size } else { -radius };
+                let high = if positive { radius } else { size };
+                let mut curves = vec![line([-size, low], [0., low])];
+                if positive {
+                    curves.push(line([0., low], [0., -radius]));
+                }
+                curves.push(arc(-FRAC_PI_2, FRAC_PI_2));
+                if !positive {
+                    curves.push(line([0., radius], [0., high]));
+                }
+                curves.push(line([0., high], [-size, high]));
+                curves.push(line([-size, high], [-size, low]));
+                curves
+            };
             (
                 x,
                 y,
@@ -380,23 +417,31 @@ impl ClipSet {
         });
         if !direct_gate {
             for gate in &clip.inactive {
-                let gate = gate.inactive;
-                let (op, plane) = if clip.outward {
-                    (BooleanOp::Union, gate)
-                } else {
-                    (
-                        BooleanOp::Intersection,
-                        HalfSpace {
-                            normal: mul(gate.normal, -1.),
-                            offset: -gate.offset,
-                        },
-                    )
+                let extra = HalfSpace {
+                    normal: gate.tangent.normal,
+                    offset: dot(sub(c.axis_origin_mm, self.origin), gate.tangent.normal),
                 };
-                let halfspace = self.plane_tool(model, plane, span)?;
-                tool = model.add_node(CadNode::Boolean {
-                    op,
-                    children: vec![tool, halfspace],
-                });
+                for inactive in [Some(gate.inactive), gate.quadrant_only.then_some(extra)]
+                    .into_iter()
+                    .flatten()
+                {
+                    let (op, plane) = if clip.outward {
+                        (BooleanOp::Union, inactive)
+                    } else {
+                        (
+                            BooleanOp::Intersection,
+                            HalfSpace {
+                                normal: mul(inactive.normal, -1.),
+                                offset: -inactive.offset,
+                            },
+                        )
+                    };
+                    let halfspace = self.plane_tool(model, plane, span)?;
+                    tool = model.add_node(CadNode::Boolean {
+                        op,
+                        children: vec![tool, halfspace],
+                    });
+                }
             }
         }
         Some(tool)
