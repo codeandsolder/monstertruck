@@ -40,7 +40,7 @@ pub(super) fn links(
     lattice: &Lattice,
     event: Station,
 ) -> Option<[(usize, Link); 2]> {
-    let k = &lattice.stations[event.axis];
+    let k = &lattice.parameter_stations[event.axis];
     let left = k[event.index] - k[event.index - 1];
     let right = k[event.index + 1] - k[event.index];
     let ratio = -right / left;
@@ -147,6 +147,7 @@ fn solve_component(
     policies: &[EdgePolicy],
     mut scales: BTreeMap<Handle, f64>,
     options: GraphOptions,
+    proposal_factor: f64,
 ) -> Option<Handles> {
     let max_scale = scales.values().map(|x| x.abs()).fold(0.0, f64::max);
     if !max_scale.is_finite() || max_scale == 0.0 {
@@ -192,7 +193,7 @@ fn solve_component(
     let mut balls = Vec::new();
     for (&handle, &scale) in &scales {
         let base = baseline(shell, handle)? / scale;
-        let radius = options.geometry.max_deviation / scale.abs();
+        let radius = options.geometry.max_deviation * proposal_factor / scale.abs();
         // Reduce the 3D error ball to its intersection with the common
         // linear tangent subspace. Fixed roots are checked directly.
         if fixed.is_some() {
@@ -230,7 +231,7 @@ fn solve_component(
             } else {
                 b
             };
-            (finite(value) && value.dot(b) > 0.0).then_some((h, value))
+            (finite(value) && value.magnitude2() > 0.0).then_some((h, value))
         })
         .collect()
 }
@@ -243,6 +244,7 @@ pub(super) fn solve(
     policies: &[EdgePolicy],
     links: &[Link],
     options: GraphOptions,
+    proposal_factor: f64,
 ) -> Option<Handles> {
     let mut adjacency = BTreeMap::<Handle, Vec<(Handle, f64)>>::new();
     for l in links {
@@ -287,7 +289,13 @@ pub(super) fn solve(
             }
         }
         seen.extend(scales.keys().copied());
-        output.extend(solve_component(shell, policies, scales, options)?);
+        output.extend(solve_component(
+            shell,
+            policies,
+            scales,
+            options,
+            proposal_factor,
+        )?);
     }
     Some(output)
 }

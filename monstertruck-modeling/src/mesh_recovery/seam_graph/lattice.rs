@@ -19,6 +19,7 @@ pub(super) struct RimEdge {
 #[derive(Debug)]
 pub(super) struct Lattice {
     pub stations: [Vec<f64>; 2],
+    pub parameter_stations: [Vec<f64>; 2],
     // Per-axis pair of sides, in increasing axis parameter order.
     pub rims: [[Vec<RimEdge>; 2]; 2],
 }
@@ -104,7 +105,11 @@ impl Lattice {
                 }
             }
         }
-        (used.len() == wire.len()).then_some(Self { stations, rims })
+        (used.len() == wire.len()).then_some(Self {
+            parameter_stations: stations.clone(),
+            stations,
+            rims,
+        })
     }
 
     pub fn events(&self, face: usize) -> Vec<Station> {
@@ -120,35 +125,79 @@ pub(super) fn affine_controls([a, b]: [Point3; 2]) -> [Point3; 4] {
     [a, a + (b - a) / 3.0, b - (b - a) / 3.0, b]
 }
 
-// Compare actual binary64 cubic controls to exact degree-elevated affine
-// geometry. This includes the rounding of the degree elevation itself.
-pub(super) fn line_motion_bound(ends: [Point3; 2], controls: [Point3; 4]) -> Option<f64> {
-    if controls[0] != ends[0] || controls[3] != ends[1] {
-        return None;
+type DifferenceControl = [Interval; 3];
+type DifferenceArc = [DifferenceControl; 4];
+
+fn difference_norm(p: DifferenceControl) -> Option<Interval> {
+    p.into_iter()
+        .fold(Interval::point(0.0), |acc, x| acc.add_outward(x.square()))
+        .sqrt()
+}
+
+fn bisect_difference(arc: DifferenceArc) -> [DifferenceArc; 2] {
+    let mut work = arc;
+    let mut first = [arc[0]; 4];
+    let mut last = [arc[3]; 4];
+    for level in 1..4 {
+        for i in 0..4 - level {
+            work[i] = std::array::from_fn(|k| work[i][k].add_outward(work[i + 1][k]).scale(0.5));
+        }
+        first[level] = work[0];
+        last[3 - level] = work[3 - level];
     }
+    [first, last]
+}
+
+fn certify_difference(arc: DifferenceArc, cap: f64) -> Option<f64> {
+    let mut work = vec![(arc, 0usize)];
     let mut upper = 0.0_f64;
-    for (i, p) in controls.iter().enumerate().skip(1).take(2) {
-        let n = f64::from(u32::try_from(i).ok()?);
-        let norm = (0..3)
-            .map(|k| {
-                let a = Interval::point(ends[0][k]);
-                let b = Interval::point(ends[1][k]);
-                let ideal = b
-                    .sub_outward(a)
-                    .scale(n)
-                    .checked_div(Interval::point(3.0))?;
-                Some(
-                    Interval::point(p[k])
-                        .sub_outward(a)
-                        .sub_outward(ideal)
-                        .square(),
-                )
-            })
-            .try_fold(Interval::point(0.0), |acc, x| Some(acc.add_outward(x?)))?
-            .sqrt()?;
-        upper = upper.max(norm.hi);
+    let mut remaining = 4096usize;
+    while let Some((arc, depth)) = work.pop() {
+        remaining = remaining.checked_sub(1)?;
+        let norms = arc.map(difference_norm);
+        let norms = norms.into_iter().collect::<Option<Vec<_>>>()?;
+        let bound = norms.iter().map(|x| x.hi).fold(0.0, f64::max);
+        if bound <= cap {
+            upper = upper.max(bound);
+            continue;
+        }
+        if norms[0].lo > cap || norms[3].lo > cap || depth >= 24 {
+            return None;
+        }
+        work.extend(bisect_difference(arc).map(|child| (child, depth + 1)));
     }
     Some(upper)
+}
+
+// Compare actual binary64 cubic controls to exact degree-elevated affine
+// geometry. This includes the rounding of the degree elevation itself.
+// The endpoints are fixed, so the two nonzero Bernstein weights sum to
+// at most 3/4. Subdivide only if that sharper initial bound is insufficient.
+pub(super) fn line_motion_bound(ends: [Point3; 2], controls: [Point3; 4], cap: f64) -> Option<f64> {
+    if controls[0] != ends[0] || controls[3] != ends[1] || !cap.is_finite() || cap < 0.0 {
+        return None;
+    }
+    let mut diff = [[Interval::point(0.0); 3]; 4];
+    for (i, p) in controls.iter().enumerate().skip(1).take(2) {
+        let n = f64::from(u32::try_from(i).ok()?);
+        for k in 0..3 {
+            let a = Interval::point(ends[0][k]);
+            let b = Interval::point(ends[1][k]);
+            let ideal = b
+                .sub_outward(a)
+                .scale(n)
+                .checked_div(Interval::point(3.0))?;
+            diff[i][k] = Interval::point(p[k]).sub_outward(a).sub_outward(ideal);
+        }
+    }
+    let peak = difference_norm(diff[1])?
+        .hi
+        .max(difference_norm(diff[2])?.hi);
+    let initial = Interval::point(peak).scale(0.75).hi;
+    if initial <= cap {
+        return Some(initial);
+    }
+    certify_difference(diff, cap)
 }
 
 #[derive(Clone)]
@@ -265,7 +314,7 @@ impl Boundary {
                         *c
                     } else {
                         let c = affine_controls(ends);
-                        line_error = line_error.max(line_motion_bound(ends, c)?);
+                        line_error = line_error.max(line_motion_bound(ends, c, f64::MAX)?);
                         c
                     };
                     if !item.forward {
@@ -332,11 +381,16 @@ pub(super) fn recover_face(
     };
     let boundary = Boundary::from_lattice(shell, lattice, edges).ok_or("boundary")?;
     let axes: [Axis; 2] = std::array::from_fn(|axis| {
-        let stations = lattice.stations[axis].clone();
-        let mask = (0..stations.len())
+        let mask = (0..lattice.stations[axis].len())
             .map(|index| selected.contains(&Station { face, axis, index }))
             .collect::<Vec<_>>();
-        let cubic = boundary.cubic[axis] || mask.iter().any(|&m| m);
+        let smooth = mask.iter().any(|&m| m);
+        let stations = if smooth {
+            lattice.parameter_stations[axis].clone()
+        } else {
+            lattice.stations[axis].clone()
+        };
+        let cubic = boundary.cubic[axis] || smooth;
         Axis {
             stations,
             mask,
@@ -359,7 +413,20 @@ pub(super) fn recover_face(
         options.max_control_points,
     )
     .ok_or("reference_net")?;
-    let a = NurbsSurface::<Vector4>::from(source.clone());
+    // The source is degree-one on every cell. Replacing the station knots
+    // with an ordered sequence induces exactly a cell-wise affine parameter
+    // bijection, not a geometric approximation.
+    let linear_axes = axes.clone().map(|mut axis| {
+        axis.mask.fill(false);
+        axis.cubic = false;
+        axis
+    });
+    let reparameterized = BsplineSurface::new(
+        (linear_axes[0].knots(), linear_axes[1].knots()),
+        source.control_points().clone(),
+    )
+    .map_err(|_| "source_parameterization")?;
+    let a = NurbsSurface::<Vector4>::from(reparameterized);
     let b = NurbsSurface::<Vector4>::from(candidate.clone());
     let c = NurbsSurface::<Vector4>::from(reference);
     let g = options.geometry;
@@ -390,6 +457,13 @@ pub(super) fn recover_face(
             positive,
             deviation,
             seam_residual,
+            reparameterized_axes: std::array::from_fn(|axis| {
+                axes[axis]
+                    .stations
+                    .iter()
+                    .zip(&lattice.stations[axis])
+                    .any(|(a, b)| a.to_bits() != b.to_bits())
+            }),
             smooth_stations: std::array::from_fn(|axis| {
                 axes[axis]
                     .mask

@@ -95,8 +95,8 @@ pub use coupled_seams::{
 };
 mod seam_graph;
 pub use seam_graph::{
-    FaceCertificate, GraphOptions, PlaneCertificate, SeamGraphRecovery, Station,
-    recover_seam_graph, recover_seam_graph_stations,
+    FaceCertificate, GraphOptions, GraphParameterization, PlaneCertificate, SeamGraphRecovery,
+    Station, recover_seam_graph, recover_seam_graph_stations,
 };
 mod smooth_tensor;
 pub use smooth_tensor::{

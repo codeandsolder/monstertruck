@@ -3,7 +3,8 @@ use anyhow::{Context, Result, ensure};
 use monstertruck_modeling::{
     Curve, Point3, Shell, Surface,
     mesh_recovery::{
-        CoupledSeamOptions, GraphOptions, Station, recover_seam_graph, recover_seam_graph_stations,
+        CoupledSeamOptions, GraphOptions, GraphParameterization, Station, recover_seam_graph,
+        recover_seam_graph_stations,
     },
 };
 use monstertruck_topology::compress::CompressedShell;
@@ -19,7 +20,7 @@ fn main() -> Result<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     ensure!(
         args.len() >= 5,
-        "usage: mesh_recovery_seam_graph INPUT OUTPUT MAX_DEVIATION MAX_SEAM_RESIDUAL MAX_TRIALS [FACE:AXIS:STATION ...]"
+        "usage: mesh_recovery_seam_graph INPUT OUTPUT MAX_DEVIATION MAX_SEAM_RESIDUAL MAX_TRIALS [--chord-length] [FACE:AXIS:STATION ...]"
     );
     let input = PathBuf::from(&args[0]);
     let output = PathBuf::from(&args[1]);
@@ -36,6 +37,11 @@ fn main() -> Result<()> {
             max_segments: 256,
             max_trials: 128,
         },
+        parameterization: if args[5..].iter().any(|a| a == "--chord-length") {
+            GraphParameterization::CoordinatedChordLength
+        } else {
+            GraphParameterization::Original
+        },
         max_trials: args[4].to_str().context("max trials")?.parse()?,
         max_passes: 2,
         max_trial_faces: 128,
@@ -45,6 +51,7 @@ fn main() -> Result<()> {
     };
     let requested = args[5..]
         .iter()
+        .filter(|a| *a != "--chord-length")
         .map(|arg| {
             let parts = arg
                 .to_str()
@@ -84,11 +91,11 @@ fn main() -> Result<()> {
             "eligible_charts":recovery.eligible_charts,"eligible_stations":recovery.eligible_stations,
             "max_deviation":options.geometry.max_deviation,"max_seam_residual":options.geometry.max_seam_residual,
             "max_depth":options.geometry.max_depth,"max_cells":options.geometry.max_cells,
-            "max_trials":options.max_trials,"max_passes":options.max_passes,"max_trial_faces":options.max_trial_faces,
+            "parameterization":format!("{:?}",options.parameterization),"max_trials":options.max_trials,"max_passes":options.max_passes,"max_trial_faces":options.max_trial_faces,
             "max_vertex_handles":options.max_vertex_handles,"solver_iterations":options.solver_iterations,"max_control_points":options.max_control_points,
-            "trials":recovery.trials,"rejected":recovery.rejected,"seconds":start.elapsed().as_secs_f64(),
+            "trials":recovery.trials,"proposals":recovery.proposals,"rejected":recovery.rejected,"seconds":start.elapsed().as_secs_f64(),
             "selected":recovery.selected.iter().map(|s|json!([s.face,s.axis,s.index])).collect::<Vec<_>>(),
-            "charts":recovery.charts.iter().map(|c|json!({"face":c.face,"smooth_stations":c.smooth_stations,
+            "charts":recovery.charts.iter().map(|c|json!({"face":c.face,"smooth_stations":c.smooth_stations,"reparameterized_axes":c.reparameterized_axes,
                 "deviation":c.deviation,"seam_residual":c.seam_residual,"projection_axis":c.projection_axis,"positive":c.positive})).collect::<Vec<_>>(),
             "planes":recovery.planes.iter().map(|p|json!({"face":p.face,"deviation":p.deviation,"plane_residual":p.plane_residual})).collect::<Vec<_>>(),
             "edges":recovery.edges,

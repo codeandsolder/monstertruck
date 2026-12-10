@@ -10,6 +10,7 @@
 //! local edits never accumulate an unaccounted deviation budget.
 mod handles;
 mod lattice;
+mod parametrize;
 
 use super::coupled_seams::{
     CoupledSeamOptions, NativeShell, line_points, planar_motion, polynomial_points,
@@ -36,11 +37,22 @@ pub struct Station {
     pub index: usize,
 }
 
+/// Source parameterization policy for coupled spline reconstruction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GraphParameterization {
+    /// Preserve every original knot value.
+    Original,
+    /// Coordinate chord-length ratios across shared station pairs.
+    CoordinatedChordLength,
+}
+
 /// Explicit resource and continuous geometry limits.
 #[derive(Clone, Copy, Debug)]
 pub struct GraphOptions {
     /// Source displacement, seam residual and proof limits.
     pub geometry: CoupledSeamOptions,
+    /// Source-locus-preserving station parameter proposal.
+    pub parameterization: GraphParameterization,
     /// Maximum total attempted station bundles.
     pub max_trials: usize,
     /// Maximum search passes through all eligible stations.
@@ -62,6 +74,8 @@ pub struct FaceCertificate {
     pub face: usize,
     /// Selected original C1 stations in both tensor axes.
     pub smooth_stations: [Vec<usize>; 2],
+    /// Axes reparameterized by a strictly increasing piecewise-affine map.
+    pub reparameterized_axes: [bool; 2],
     /// Full original-to-replacement same-parameter displacement.
     pub deviation: f64,
     /// Complete shared-boundary residual, including affine elevation rounding.
@@ -102,6 +116,8 @@ pub struct SeamGraphRecovery {
     pub edges: BTreeMap<usize, f64>,
     /// Actual trial count.
     pub trials: usize,
+    /// Number of bounded handle-radius proposals across the attempted bundles.
+    pub proposals: usize,
     /// Failed proposal or proof stages.
     pub rejected: BTreeMap<&'static str, usize>,
 }
@@ -123,7 +139,7 @@ struct Graph<'a> {
 
 impl<'a> Graph<'a> {
     fn new(source: &'a NativeShell, options: GraphOptions) -> Option<Self> {
-        let lattices = (0..source.faces.len())
+        let mut lattices = (0..source.faces.len())
             .filter_map(|i| {
                 Some((
                     i,
@@ -131,6 +147,9 @@ impl<'a> Graph<'a> {
                 ))
             })
             .collect::<BTreeMap<_, _>>();
+        if options.parameterization == GraphParameterization::CoordinatedChordLength {
+            parametrize::coordinate(source, &mut lattices)?;
+        }
         let planar = source
             .faces
             .iter()
@@ -191,6 +210,7 @@ struct State {
     charts: BTreeMap<usize, (BsplineSurface<Point3>, FaceCertificate)>,
     planes: BTreeMap<usize, PlaneCertificate>,
     trials: usize,
+    proposals: usize,
     rejected: BTreeMap<&'static str, usize>,
 }
 
@@ -230,16 +250,22 @@ impl State {
             return false;
         }
         self.trials += 1;
-        match graph.plan(self, events) {
-            Ok(trial) => {
-                self.install(trial);
-                true
-            }
-            Err(reason) => {
-                *self.rejected.entry(reason).or_default() += 1;
-                false
+        let mut reason = "handle_constraints";
+        // Endpoint control shifts can be larger than actual cubic motion.
+        // 4/3 is safe for two equally displaced handles and 9/4 for one;
+        // every proposal still requires the complete actual curve proof.
+        for factor in [1.0, 4.0 / 3.0, 9.0 / 4.0] {
+            self.proposals += 1;
+            match graph.plan(self, events, factor) {
+                Ok(trial) => {
+                    self.install(trial);
+                    return true;
+                }
+                Err(failure) => reason = failure,
             }
         }
+        *self.rejected.entry(reason).or_default() += 1;
+        false
     }
 }
 
@@ -299,6 +325,7 @@ impl Graph<'_> {
         &self,
         state: &State,
         events: &[Station],
+        proposal_factor: f64,
     ) -> Option<(Constraints, Handles)> {
         let mut constraints = Constraints::new();
         for &event in events {
@@ -318,7 +345,13 @@ impl Graph<'_> {
         }
         let mut handles = Handles::new();
         for links in constraints.values() {
-            handles.extend(solve(self.source, &self.policies, links, self.options)?);
+            handles.extend(solve(
+                self.source,
+                &self.policies,
+                links,
+                self.options,
+                proposal_factor,
+            )?);
         }
         Some((constraints, handles))
     }
@@ -347,9 +380,7 @@ impl Graph<'_> {
                     .unwrap_or(baseline(self.source, key)?);
                 controls[if end == 0 { 1 } else { 2 }] = ends[end] + h;
             }
-            if line_motion_bound(ends, controls)? > self.options.geometry.max_deviation {
-                return None;
-            }
+            line_motion_bound(ends, controls, self.options.geometry.max_deviation)?;
             let changed = if controls == baseline_controls {
                 output.remove(&edge).is_some()
             } else {
@@ -373,8 +404,12 @@ impl Graph<'_> {
         for e in self.source.faces[face].boundaries.iter().flatten() {
             if let Some(&c) = edges.get(&e.index) {
                 deviation = deviation.max(
-                    line_motion_bound(line_points(self.source, e.index).ok_or("plane_line")?, c)
-                        .ok_or("edge_bound")?,
+                    line_motion_bound(
+                        line_points(self.source, e.index).ok_or("plane_line")?,
+                        c,
+                        self.options.geometry.max_deviation,
+                    )
+                    .ok_or("edge_bound")?,
                 );
                 updates.insert(e.index, c.to_vec());
             }
@@ -401,9 +436,14 @@ impl Graph<'_> {
         }))
     }
 
-    fn plan(&self, state: &State, events: &[Station]) -> Result<Trial, &'static str> {
+    fn plan(
+        &self,
+        state: &State,
+        events: &[Station],
+        proposal_factor: f64,
+    ) -> Result<Trial, &'static str> {
         let (constraints, handles) = self
-            .constraint_update(state, events)
+            .constraint_update(state, events, proposal_factor)
             .ok_or("handle_constraints")?;
         let (edges, mut affected) = self.edge_update(state, &handles).ok_or("edge_motion")?;
         let mut selected = state.selected.clone();
@@ -493,7 +533,14 @@ fn finish(
     let mut output = graph.source.clone();
     let mut edge_reports = BTreeMap::new();
     for (&i, &c) in &state.edges {
-        edge_reports.insert(i, line_motion_bound(line_points(graph.source, i)?, c)?);
+        edge_reports.insert(
+            i,
+            line_motion_bound(
+                line_points(graph.source, i)?,
+                c,
+                graph.options.geometry.max_deviation,
+            )?,
+        );
         output.edges[i].curve = curve_for(graph.source, i, &state.edges)?;
     }
     let mut charts = Vec::new();
@@ -518,6 +565,7 @@ fn finish(
         planes: state.planes.into_values().collect(),
         edges: edge_reports,
         trials: state.trials,
+        proposals: state.proposals,
         rejected: state.rejected,
     })
 }

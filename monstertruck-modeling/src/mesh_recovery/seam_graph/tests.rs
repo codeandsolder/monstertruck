@@ -45,6 +45,7 @@ fn options() -> GraphOptions {
             max_segments: 256,
             max_trials: 128,
         },
+        parameterization: GraphParameterization::Original,
         max_trials: 64,
         max_passes: 2,
         max_trial_faces: 32,
@@ -259,5 +260,47 @@ fn bicubic_receiver_accepts_two_independent_neighbor_axes() -> anyhow::Result<()
         .ok_or_else(|| anyhow::anyhow!("receiver"))?;
     assert!(receiver.smooth_stations.iter().all(Vec::is_empty));
     assert!(output.shell.is_geometric_consistent());
+    Ok(())
+}
+
+#[test]
+fn chord_parameterization_reconciles_original_incompatible_ratios() -> anyhow::Result<()> {
+    let input = sleeve(true)?;
+    let requested = [
+        Station {
+            face: 0,
+            axis: 0,
+            index: 1,
+        },
+        Station {
+            face: 1,
+            axis: 0,
+            index: 1,
+        },
+    ];
+    let mut policy = options();
+    policy.parameterization = GraphParameterization::CoordinatedChordLength;
+    let output = recover_seam_graph_stations(&input, policy, &requested)
+        .ok_or_else(|| anyhow::anyhow!("coordinated graph"))?;
+    assert_eq!(output.selected, requested, "{:?}", output.rejected);
+    assert!(output.charts.iter().any(|c| c.reparameterized_axes[0]));
+    assert_eq!(input.compress().vertices, output.shell.compress().vertices);
+    assert!(output.shell.is_geometric_consistent());
+    Ok(())
+}
+
+#[test]
+fn cubic_line_motion_is_bounded_over_the_actual_curve_not_its_control_hull() -> anyhow::Result<()> {
+    let ends = [Point3::new(0., 0., 0.), Point3::new(1., 0., 0.)];
+    let mut curve = affine_controls(ends);
+    curve[1].y = 0.12;
+    let bound = line_motion_bound(ends, curve, 0.06)
+        .ok_or_else(|| anyhow::anyhow!("true cubic departure is below 0.06"))?;
+    assert!((0.053_333_333_333_333_33..=0.06).contains(&bound));
+    assert!(line_motion_bound(ends, curve, 0.05).is_none());
+    curve[2].y = -0.12;
+    let bound = line_motion_bound(ends, curve, 0.04)
+        .ok_or_else(|| anyhow::anyhow!("opposing cubic control offsets"))?;
+    assert!((0.034_641_016_151_377_54..=0.04).contains(&bound));
     Ok(())
 }
