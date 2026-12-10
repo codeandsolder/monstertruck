@@ -18,12 +18,12 @@ jobs:
           persist-credentials: false
       - name: Resolve repository compiler
         id: compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@a8aced33d59dcddd17d36215c53c8aca5e09c131 # main
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@34fc0b62e0ce19a21b6fd92acc34535107967a26 # main
       - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
         with:
           toolchain: ${{ steps.compiler.outputs.channel }}
       - name: Setup mandatory sccache
-        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@a8aced33d59dcddd17d36215c53c8aca5e09c131 # main
+        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@34fc0b62e0ce19a21b6fd92acc34535107967a26 # main
         with:
           rust-toolchain: ${{ steps.compiler.outputs.channel }}
           cache-scope: step-recovery-release
@@ -62,4 +62,4 @@ jobs:
           if-no-files-found: warn
       - name: Finalize mandatory sccache
         if: always()
-        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@a8aced33d59dcddd17d36215c53c8aca5e09c131 # main
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@34fc0b62e0ce19a21b6fd92acc34535107967a26 # main
