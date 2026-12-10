@@ -69,7 +69,7 @@ fn exact_line(edge: &CompressedEdge<Curve>, points: &[Point3]) -> bool {
         if line.0 == points[edge.vertices.0] && line.1 == points[edge.vertices.1])
 }
 
-fn incident(edge: &CompressedEdge<Curve>, vertex: usize) -> bool {
+const fn incident(edge: &CompressedEdge<Curve>, vertex: usize) -> bool {
     edge.vertices.0 == vertex || edge.vertices.1 == vertex
 }
 
@@ -217,9 +217,10 @@ fn contract(
     })
 }
 
-/// Contract one eligible microscopic straight edge, retaining every native
-/// face and its carrier and orientation. All coedges of the removed edge
-/// are updated together, including third faces incident to the moved vertex.
+/// Contract one eligible microscopic straight edge without removing faces.
+///
+/// Retain each native carrier and orientation. All coedges of the removed
+/// edge are updated together, including third faces incident to the moved vertex.
 ///
 /// Candidates are ordered by length, then original compressed edge index;
 /// each endpoint is tried as the retained vertex. Ambiguous or unprovable
