@@ -86,6 +86,7 @@ fn census_enabled() -> bool { env::var_os("MT_FACE_DROP").is_some() || mesh_trac
 ///
 /// Viewers and other consumers can use the same classification as the
 /// always-on warning and census, rather than testing polygon counts alone.
+#[must_use = "A missing physical face invalidates a complete tessellation"]
 pub fn classify_face_drop(
     polygon: Option<&PolygonMesh>,
     is_untrimmed: bool,
