@@ -171,7 +171,7 @@ mod tests {
         let (children, bound) = remesh_polygon(&original, &candidate, &[0, 1, 2], 0, &cuts)
             .ok_or("valid source correspondence")?;
         assert_eq!(children.len(), 3);
-        assert!(bound >= 0.03 && bound < 0.030000000001);
+        assert!((0.03..0.030000000001).contains(&bound));
         let boundary = planar::boundary(children.iter().map(Vec::as_slice)).ok_or("one disk")?;
         assert_eq!(boundary.len(), 1);
         assert_eq!(boundary[0].len(), 5);
