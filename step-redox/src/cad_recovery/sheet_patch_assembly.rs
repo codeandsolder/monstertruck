@@ -225,6 +225,59 @@ fn orient_joint(
     orient_interface(solid, faces, support).or_else(|| orient_planar_seam(faces, support, edge_ids))
 }
 
+/// A tangent generator can be partitioned where the adjoining flange
+/// changes thickness or terminates. The whole connected collinear generator
+/// is still the radial boundary of this bend. Only extend along actual
+/// straight coedges on the same skin, through shared source vertices.
+fn extend_generator_interface(
+    face: &ReducedFace,
+    plane: PlaneSupport,
+    seeds: &[u64],
+    tolerance: f64,
+) -> BTreeSet<u64> {
+    let edges = face.loop_edges().collect::<Vec<_>>();
+    let mut selected = edges
+        .iter()
+        .filter(|edge| seeds.contains(&edge.edge_id))
+        .map(|edge| edge.edge_id)
+        .collect::<BTreeSet<_>>();
+    loop {
+        let mut added = Vec::new();
+        for edge in &edges {
+            if selected.contains(&edge.edge_id)
+                || !matches!(edge.support, CurveSupport::Line(_))
+                || [edge.start_mm, edge.end_mm]
+                    .into_iter()
+                    .any(|point| dot(sub(point, plane.origin_mm), plane.normal).abs() > tolerance)
+            {
+                continue;
+            }
+            if edges.iter().any(|prior| {
+                if !selected.contains(&prior.edge_id)
+                    || !matches!(prior.support, CurveSupport::Line(_))
+                    || ![edge.start_vertex, edge.end_vertex]
+                        .into_iter()
+                        .any(|vertex| vertex == prior.start_vertex || vertex == prior.end_vertex)
+                {
+                    return false;
+                }
+                let Some(direction) = normalize(sub(prior.end_mm, prior.start_mm), LENGTH) else {
+                    return false;
+                };
+                [edge.start_mm, edge.end_mm]
+                    .into_iter()
+                    .all(|point| norm(cross(sub(point, prior.start_mm), direction)) <= tolerance)
+            }) {
+                added.push(edge.edge_id);
+            }
+        }
+        if added.is_empty() {
+            return selected;
+        }
+        selected.extend(added);
+    }
+}
+
 fn interfaces(
     solid: &ReducedSolid,
     evidence: &FormedSheetEvidence,
@@ -253,7 +306,22 @@ fn interfaces(
         }
         for (patch, plane) in [(adjacency.patch_a, a), (adjacency.patch_b, b)] {
             let entries = &mut interfaces[patch_index(evidence, patch)];
-            for &edge in &adjacency.source_edge_ids {
+            let mut ids = adjacency
+                .source_edge_ids
+                .iter()
+                .copied()
+                .collect::<BTreeSet<_>>();
+            if matches!(patch, SheetPatchId::Cylinder(_)) {
+                for face in skin_faces(solid, skin_ids(evidence, patch))? {
+                    ids.extend(extend_generator_interface(
+                        face,
+                        plane,
+                        &adjacency.source_edge_ids,
+                        solid.recovery_tolerance_mm(),
+                    ));
+                }
+            }
+            for edge in ids {
                 if entries.insert(edge, plane).is_some() {
                     return None;
                 }
@@ -708,6 +776,37 @@ mod tests {
             }
         }
         anyhow::bail!("local sheet assembly did not recover original boundary: {failures:?}")
+    }
+
+    #[test]
+    fn split_supplier_bend_generator_retains_the_complete_interface() -> Result<()> {
+        let bytes =
+            include_bytes!("../../validation/fixtures/native_terminal_sector_cada3171.step");
+        let kernel = MonstertruckKernel::project_standard();
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
+        )?;
+        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+        let [loaded] = load.solids.as_slice() else {
+            anyhow::bail!("expected one real formed sheet");
+        };
+        let solid = crate::kernel_topology::source_reduced_solid(document.as_ref(), loaded.source)?;
+        let outer = solid
+            .face(519)
+            .ok_or_else(|| anyhow::anyhow!("missing outer bend"))?;
+        let edge = outer
+            .loop_edges()
+            .find(|edge| edge.edge_id == 1219)
+            .ok_or_else(|| anyhow::anyhow!("missing paired tangent generator"))?;
+        let plane = PlaneSupport {
+            origin_mm: edge.start_mm,
+            normal: [0., -1., 0.],
+            max_residual_mm: 0.,
+        };
+        let extended =
+            extend_generator_interface(outer, plane, &[1219], solid.recovery_tolerance_mm());
+        assert_eq!(extended, BTreeSet::from([1219, 1203]));
+        Ok(())
     }
 
     #[test]
