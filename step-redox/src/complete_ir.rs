@@ -1236,26 +1236,29 @@ fn recover_kernel_topology_normalized_fragment<
     else {
         return Ok(None);
     };
-    if !matches!(
+    let replayed_features = matches!(
         fragment.source,
         CadFragmentSource::EdgeTreatmentComposite { .. }
             | CadFragmentSource::BoundaryFeatureComposite { .. }
-    ) {
+    );
+    if !replayed_features {
+        // The native host's face identities may be newly allocated by the
+        // normalization. Keep the original solid identity, not its edited
+        // face IDs. This changes provenance, not boundary qualification.
         fragment.source = CadFragmentSource::SameDomainNormalized {
             solid_id: source.id,
         };
-        return Ok(Some(KernelRecoveryCandidate::structural(fragment)));
     }
-    if !kernel.supports_step_export() {
-        return Ok(Some(KernelRecoveryCandidate::structural(fragment)));
+    // Journal::finish has qualified the complete replay against the original
+    // boundary whenever that proof is available, even for an empty journal
+    // following representation-only same-domain normalization.
+    if let Some(proof) = proof {
+        return Ok(Some(KernelRecoveryCandidate::certified(fragment, proof)));
     }
-    // A closed replay is only a candidate. Export-capable kernels must
-    // certify the reconstructed occupied boundary against the original,
-    // not merely the intermediate peeled host.
-    let Some(proof) = proof else {
+    if replayed_features && kernel.supports_step_export() {
         bail!("native edge-treatment replay lacks a supported source boundary proof");
-    };
-    Ok(Some(KernelRecoveryCandidate::certified(fragment, proof)))
+    }
+    Ok(Some(KernelRecoveryCandidate::structural(fragment)))
 }
 
 /// Recognize constructive hosts from the edited native B-rep, with no STEP
@@ -6267,6 +6270,32 @@ END-ISO-10303-21;
             kernel.summarize(&kernel.evaluate(&legacy.model, legacy.root)?),
             "native and previously exported host must have equal evaluated topology"
         );
+
+        let entities = &document.as_ref().data[solid.source.data_section].entities;
+        let index = crate::step_graph::build_index(entities);
+        let proof = SourceRecovery::from_physical(solid.source.id, entities, &index, &kernel)
+            .context("partitioned solid has no original boundary proof")?;
+        let normalized = recover_kernel_topology_normalized_fragment(
+            &document,
+            &native_peels::ReplayTarget {
+                source: solid.source,
+                proof: Some(&proof),
+                mode: ReplayMode::General,
+            },
+            &source_load,
+            &kernel,
+        )?
+        .context("native normalization did not recover the partitioned solid")?;
+        assert!(matches!(
+            normalized.fragment.source,
+            CadFragmentSource::SameDomainNormalized { solid_id } if solid_id == solid.source.id
+        ));
+        assert_eq!(
+            normalized.boundary_verification,
+            BoundaryVerification::Original
+        );
+        let rebuilt = kernel.evaluate(&normalized.fragment.model, normalized.fragment.root)?;
+        assert!(proof.matches_evaluated_boundary(&rebuilt)?);
 
         let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
         assert_eq!(report.schema, KERNEL_COMPLETE_IR_SCHEMA);
