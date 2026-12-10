@@ -2,7 +2,7 @@ import {installFileDrop} from "./file-drop.js";
 import {assemblyRows,indexAssembly,occurrenceInfo} from "./assembly.js";
 import {VirtualRows} from "./virtual-list.js";
 import {inspectionView} from "./viewport.js";
-import {collectDiagnostics,executionSummary,filterDiagnostics} from "./diagnostics.js";
+import {collectDiagnostics,emptyPanelNotice,executionSummary,filterDiagnostics} from "./diagnostics.js";
 const $ = id => document.getElementById(id);
 const fmt = new Intl.NumberFormat(undefined, {maximumFractionDigits:2});
 const n = value => value == null ? "—" : fmt.format(value);
@@ -711,6 +711,13 @@ function renderDiagnostics(reset=false){
     $("diagnosticSearch").value="";$("diagnosticStage").value="all";clearDiagnosticSelection();
   }
   const execution=executionSummary(stages,runPhase,activePanel,runError,replayIssue);
+  for(const [panel,outcome] of execution.stages.entries()){
+    const root=$("paneOverlay").children[panel].querySelector(".pane-notice");
+    const notice=emptyPanelNotice(visibleStage(panel),outcome,panel===1&&!!featureStage,renderErrors[panel]);
+    root.hidden=!notice;
+    root.replaceChildren();
+    if(notice)root.append(el("strong",null,notice.title),el("span",null,notice.message));
+  }
   const summary=$("runSummary");summary.replaceChildren();
   const outcome=el("strong",null,({idle:"No comparison",running:"Comparison running",finished:"Comparison finished",cancelled:"Comparison cancelled",failed:"Comparison failed"})[runPhase]);
   outcome.dataset.phase=runPhase;summary.append(outcome);

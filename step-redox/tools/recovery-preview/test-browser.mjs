@@ -99,9 +99,11 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     check($("runSummary").querySelector('[data-phase="cancelled"]'),"Cancellation not retained");
     check($("runSummary").querySelectorAll('[data-outcome="cancelled"]').length===3,"Uncomputed stages not marked cancelled");
     check($("exportReport").disabled,"Cancelled run exported stale stages");
+    check([...$("paneOverlay").querySelectorAll(".pane-notice")].every(node=>!node.hidden&&node.textContent.includes("Cancelled")),"Cancelled panels were left unexplained");
     $("run").click();
     await until(()=>$("activity").textContent.startsWith("Comparison finished"),"Rerun after cancellation");
     check($("runSummary").querySelectorAll('[data-outcome="complete"]').length===3,"Rerun did not replace cancelled outcomes");
+    check([...$("paneOverlay").querySelectorAll(".pane-notice")].every(node=>node.hidden),"Successful geometry still covered by empty-panel notice");
     $("evidenceTab").click();
     for (const panel of [1,2]) {
         const metric = $("stats").children[panel].querySelector('[data-metric="Sampled max"] strong');
