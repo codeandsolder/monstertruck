@@ -16,6 +16,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use step_p21::ast::EntityInstance;
 
+mod axial_envelope;
 mod bounded_clips;
 mod cap_assembly;
 pub(crate) mod cap_cover;

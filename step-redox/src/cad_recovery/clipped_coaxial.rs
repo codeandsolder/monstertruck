@@ -8,6 +8,7 @@
 
 use super::{
     CadFragment, CadFragmentSource, SourceRecovery,
+    axial_envelope::AxialEnvelope,
     bounded_clips::{ClipSet, HalfSpace, basis},
     solid::local_frame_transform,
     source_incidence::{FaceIncidence, face_witnesses},
@@ -36,6 +37,7 @@ struct Band {
     outer: f64,
     inner: Option<f64>,
     clips: ClipSet,
+    envelopes: Vec<AxialEnvelope>,
 }
 
 impl Band {
@@ -55,6 +57,7 @@ impl Band {
             outer: reference.radius_mm,
             inner: None,
             clips: ClipSet::new(origin, tolerance),
+            envelopes: Vec::new(),
         };
         (band.outer.is_finite() && band.outer > LENGTH).then_some(band)
     }
@@ -81,8 +84,14 @@ impl Band {
                 return None;
             }
         }
+        let planes = solid
+            .faces()
+            .filter(|face| matches!(face.surface, SurfaceSupport::Plane(_)))
+            .collect::<Vec<_>>();
+        let points = solid.faces().flat_map(face_witnesses).collect::<Vec<_>>();
+        band.qualify_axial_envelopes(&planes, &points)?;
         band.clips
-            .contains_witnesses(solid.faces().flat_map(face_witnesses))
+            .contains_witnesses(points.into_iter())
             .then_some(band)
     }
 
@@ -112,6 +121,7 @@ impl Band {
             .flat_map(face_witnesses)
             .collect::<Vec<_>>();
         let mut cylindrical_sidewalls = std::collections::BTreeMap::new();
+        let mut planar_sidewalls = std::collections::BTreeMap::new();
         for skin in [inner, outer] {
             for edge in skin.loop_edges() {
                 if let Some(plane) = interfaces.get(&edge.edge_id) {
@@ -127,6 +137,7 @@ impl Band {
                     SurfaceSupport::Plane(plane) => {
                         band.clips
                             .add_source_plane(plane, neighbor.surface_forward)?;
+                        planar_sidewalls.insert(neighbor.id, neighbor);
                     }
                     _ => {
                         let (mut clip, outward) =
@@ -145,6 +156,8 @@ impl Band {
                 }
             }
         }
+        let planes = planar_sidewalls.into_values().collect::<Vec<_>>();
+        band.qualify_axial_envelopes(&planes, &points)?;
         for (_, (face, clip, outward)) in cylindrical_sidewalls {
             band.clips
                 .add_incident_cylinder(face, &graph, clip, outward)?;
@@ -152,6 +165,49 @@ impl Band {
         band.clips
             .contains_witnesses(points.into_iter())
             .then_some(band)
+    }
+
+    fn qualify_axial_envelopes(
+        &mut self,
+        faces: &[&ReducedFace],
+        points: &[[f64; 3]],
+    ) -> Option<()> {
+        for upper in [false, true] {
+            let violated = self.clips.planes.iter().any(|plane| {
+                let axial = dot(plane.normal, self.axis);
+                axial.abs() > DIRECTION
+                    && (axial > 0.) == upper
+                    && points.iter().any(|&point| {
+                        dot(sub(point, self.origin), plane.normal)
+                            > plane.offset + self.clips.tolerance
+                    })
+            });
+            if !violated {
+                continue;
+            }
+            let (envelope, replaced) = AxialEnvelope::from_faces(
+                self.origin,
+                self.axis,
+                self.outer,
+                upper,
+                faces,
+                self.clips.tolerance,
+            )?;
+            if !points
+                .iter()
+                .all(|&point| envelope.contains(point, self.clips.tolerance))
+            {
+                return None;
+            }
+            self.clips.planes.retain(|plane| {
+                !replaced.iter().any(|other| {
+                    norm(sub(plane.normal, other.normal)) <= DIRECTION
+                        && (plane.offset - other.offset).abs() <= LENGTH
+                })
+            });
+            self.envelopes.push(envelope);
+        }
+        Some(())
     }
 
     fn add_cylinder(&mut self, cylinder: CylinderSupport, outward: bool) -> Option<()> {
@@ -193,6 +249,14 @@ impl Band {
             let radial = norm(cross(plane.normal, self.axis)) * self.outer;
             let bound = (plane.offset + radial) / a;
             if a > 0. {
+                high = high.min(bound);
+            } else {
+                low = low.max(bound);
+            }
+        }
+        for envelope in &self.envelopes {
+            let (upper, bound) = envelope.bound();
+            if upper {
                 high = high.min(bound);
             } else {
                 low = low.max(bound);
@@ -363,6 +427,9 @@ impl Band {
             };
             root = clipped;
         }
+        for envelope in &self.envelopes {
+            root = envelope.intersect(&mut model, root, start, end)?;
+        }
         let Some(clipped) = self.clips.clip_cylinders(&mut model, root, span) else {
             return Ok(None);
         };
@@ -392,11 +459,12 @@ pub(crate) fn propose(solid: &ReducedSolid) -> Result<Vec<CadFragment>> {
     };
     // A transverse sector or complete tube is already handled by ordinary
     // extrusion/revolution. This tier addresses nontrivial clipping.
-    if !band
-        .clips
-        .planes
-        .iter()
-        .any(|plane| !band.radial_plane(plane) && !band.axial_plane(plane))
+    if band.envelopes.is_empty()
+        && !band
+            .clips
+            .planes
+            .iter()
+            .any(|plane| !band.radial_plane(plane) && !band.axial_plane(plane))
     {
         return Ok(Vec::new());
     }
@@ -438,10 +506,10 @@ mod tests {
     use crate::{cad_ir::BooleanOp, cad_kernel::monstertruck::MonstertruckKernel};
 
     #[test]
-    fn tangent_sidewall_rounding_preserves_the_unrounded_bend_domain() -> Result<()> {
-        // Independent source: intersect a quarter-annular solid with one
-        // rounded profile extruded sideways. Its top remains planar on
-        // one side of the tangent generator and cylindrical on the other.
+    fn stepped_axial_end_preserves_the_complete_annular_material() -> Result<()> {
+        // Independent source: intersect a single swept quarter-annulus
+        // with a prism whose axial height has two flat stations joined
+        // by an oblique transition. Neither flat cap is a global constraint.
         let mut original = CadModel::new();
         let arc = |radius_mm, start_angle_rad, end_angle_rad| Curve2d::CircleArc {
             center_mm: [0., 0.],
@@ -449,37 +517,34 @@ mod tests {
             start_angle_rad,
             end_angle_rad,
         };
-        let line = |start_mm, end_mm| Curve2d::Line { start_mm, end_mm };
         let sector = original.add_node(CadNode::Extrude {
             profile: Profile2d {
                 loops: vec![ProfileLoop {
                     curves: vec![
                         arc(2., 0., PI * 0.5),
-                        line([0., 2.], [0., 1.5]),
+                        Curve2d::Line {
+                            start_mm: [0., 2.],
+                            end_mm: [0., 1.5],
+                        },
                         arc(1.5, PI * 0.5, 0.),
-                        line([1.5, 0.], [2., 0.]),
+                        Curve2d::Line {
+                            start_mm: [1.5, 0.],
+                            end_mm: [2., 0.],
+                        },
                     ],
                 }],
             },
             vector_mm: [0., 0., 5.],
         });
         let clip = original.add_node(CadNode::Extrude {
-            profile: Profile2d {
-                loops: vec![ProfileLoop {
-                    curves: vec![
-                        line([-1., -1.], [2.4, -1.]),
-                        line([2.4, -1.], [2.4, 1.8]),
-                        Curve2d::CircleArc {
-                            center_mm: [1.2, 1.8],
-                            radius_mm: 1.2,
-                            start_angle_rad: 0.,
-                            end_angle_rad: PI * 0.5,
-                        },
-                        line([1.2, 3.], [-1., 3.]),
-                        line([-1., 3.], [-1., -1.]),
-                    ],
-                }],
-            },
+            profile: Profile2d::polygon(vec![
+                [-1., -1.],
+                [3., -1.],
+                [3., 3.],
+                [1.3, 3.],
+                [0.7, 2.],
+                [-1., 2.],
+            ])?,
             vector_mm: [0., 0., 4.],
         });
         let clip = original.add_node(CadNode::Transform {
@@ -498,7 +563,7 @@ mod tests {
         original.add_root(root)?;
         let kernel = MonstertruckKernel::project_standard();
         let evaluated = kernel.evaluate(&original, root).map_err(|error| {
-            anyhow::anyhow!("independent rounded-sector reference Boolean failed: {error:#}")
+            anyhow::anyhow!("independent stepped sector evaluation failed: {error:#}")
         })?;
         assert!(kernel.summarize(&evaluated).is_single_solid());
         let bytes = kernel.to_step(&evaluated)?;
@@ -509,49 +574,32 @@ mod tests {
         )?;
         let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
         let [loaded] = load.solids.as_slice() else {
-            anyhow::bail!("expected one rounded sector");
+            anyhow::bail!("expected one stepped sector");
         };
         let entities = &document.as_ref().data[loaded.source.data_section].entities;
         let index = crate::step_graph::build_index(entities);
         let source = SourceRecovery::from_physical(loaded.source.id, entities, &index, &kernel)
-            .ok_or_else(|| anyhow::anyhow!("source rounded sector lacks boundary proof"))?;
+            .ok_or_else(|| anyhow::anyhow!("missing original stepped-sector proof"))?;
         let edited = kernel.edit_source_topology(&document, loaded.source, &[])?;
         let native = kernel.edited_source_reduced_brep(&edited)?;
         for solid in [
             source
                 .reduced_solid()
-                .ok_or_else(|| anyhow::anyhow!("source reduction unavailable"))?,
+                .ok_or_else(|| anyhow::anyhow!("missing source reduction"))?,
             &native,
         ] {
-            let mut skins = solid
-                .faces()
-                .filter_map(|face| {
-                    let (support, outward) =
-                        face.oriented_cylinder(solid.recovery_tolerance_mm().min(LENGTH))?;
-                    (support.axis[2].abs() > 1. - DIRECTION).then_some((face.id, support, outward))
-                })
-                .collect::<Vec<_>>();
-            skins.sort_by(|a, b| a.1.radius_mm.total_cmp(&b.1.radius_mm));
-            let [(inner_id, inner, false), (outer_id, outer, true)] = skins.as_slice() else {
-                anyhow::bail!("expected two coaxial sheet skins: {skins:?}");
+            let proposals = propose(solid)?;
+            let [proposal] = proposals.as_slice() else {
+                anyhow::bail!("missing continuous axial envelope");
             };
-            let pair = SheetCylinderPair {
-                inner_face_id: *inner_id,
-                outer_face_id: *outer_id,
-                inner_radius_mm: inner.radius_mm,
-                outer_radius_mm: outer.radius_mm,
-                mid_radius_mm: inner.radius_mm.midpoint(outer.radius_mm),
-                axis_origin_mm: outer.axis_origin_mm,
-                axis: outer.axis,
-            };
-            let (model, root) = propose_bend(solid, &pair, &std::collections::BTreeMap::new())?
-                .ok_or_else(|| anyhow::anyhow!("missing locally clipped bend proposal"))?;
-            let result = kernel.evaluate(&model, root).map_err(|error| {
-                anyhow::anyhow!("locally clipped bend evaluation failed: {error:#}")
-            })?;
+            let result = kernel
+                .evaluate(&proposal.model, proposal.root)
+                .map_err(|error| {
+                    anyhow::anyhow!("reconstructed stepped sector evaluation failed: {error:#}")
+                })?;
             anyhow::ensure!(
                 source.matches_evaluated_boundary(&result)?,
-                "locally active sidewall clipped valid bend material"
+                "axial envelope changed the complete oriented source boundary"
             );
         }
         Ok(())
