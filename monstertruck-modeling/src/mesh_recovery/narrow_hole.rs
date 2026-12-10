@@ -109,7 +109,6 @@ fn subdivide(
             return None;
         }
         boxes.push(local);
-        Some(())
     } else {
         if depth == 0 {
             return None;
@@ -117,8 +116,8 @@ fn subdivide(
         for half in span.split()? {
             subdivide(&half, frame, step, depth - 1, boxes)?;
         }
-        Some(())
     }
+    Some(())
 }
 
 fn chart_boxes(spans: &[IntervalBezierSpan], frame: &Frame, limit: f64) -> Option<Vec<Triple>> {
@@ -169,7 +168,8 @@ fn toroidal_bound(spans: &[IntervalBezierSpan], surface: &Surface, limit: f64) -
         return None;
     };
     let t = torus.transform();
-    if [t.x.w, t.y.w, t.z.w, t.w.w] != [0.0, 0.0, 0.0, 1.0] {
+    // Require the exact affine homogeneous row; signed zero is valid.
+    if [t.x.w, t.y.w, t.z.w].into_iter().any(|w| w != 0.0) || (t.w.w - 1.0) != 0.0 {
         return None;
     }
     let frame = Frame::new(
@@ -245,8 +245,27 @@ fn rim_spans(original: &Compressed, edges: &[usize]) -> Option<Vec<IntervalBezie
     Some(spans)
 }
 
-/// Cancel a planar cap whose entire boundary is shared with one interior
-/// wire of a host plane or locally nonwrapping torus chart. The input must
+type EdgeUses = BTreeMap<usize, Vec<(usize, usize, bool)>>;
+
+fn edge_uses(original: &Compressed) -> EdgeUses {
+    let mut uses = BTreeMap::<usize, Vec<(usize, usize, bool)>>::new();
+    for (fi, face) in original.faces.iter().enumerate() {
+        for (wi, wire) in face.boundaries.iter().enumerate() {
+            for edge in wire {
+                uses.entry(edge.index).or_default().push((
+                    fi,
+                    wi,
+                    edge.orientation == face.orientation,
+                ));
+            }
+        }
+    }
+    uses
+}
+
+/// Cancel a planar cap sharing an entire interior host wire.
+///
+/// The host is a plane or locally nonwrapping torus chart. The input must
 /// use the native recovery convention of exterior wire first. No other curves,
 /// carriers or vertices are modified. Both winding domains must fit inside
 /// the explicit additional deviation budget relative to their common rim.
@@ -264,18 +283,7 @@ pub fn close_narrow_host_hole(shell: &Shell, limit: f64) -> Option<NarrowHoleClo
     }
     let original = shell.compress();
     let components = shell.connected_components().len();
-    let mut uses = BTreeMap::<usize, Vec<(usize, usize, bool)>>::new();
-    for (fi, face) in original.faces.iter().enumerate() {
-        for (wi, wire) in face.boundaries.iter().enumerate() {
-            for edge in wire {
-                uses.entry(edge.index).or_default().push((
-                    fi,
-                    wi,
-                    edge.orientation == face.orientation,
-                ));
-            }
-        }
-    }
+    let uses = edge_uses(&original);
     for (cap, face) in original.faces.iter().enumerate() {
         let Surface::Plane(plane) = &face.surface else {
             continue;
