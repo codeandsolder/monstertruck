@@ -302,21 +302,12 @@ where
     })
 }
 
-fn classify_relation<C, S>(
+fn classify_relation<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     winding: &WindingClassifier,
-    region: &faces_classification::BooleanRegion<Point3, C, S>,
+    region: &AltRegion<C, S>,
     tol: f64,
     shell_index: usize,
-) -> ClassicResult<FaceRelation>
-where
-    C: PolylineableCurve + ParameterDivision1D<Point = Point3> + Clone,
-    S: MeshableSurface
-        + Clone
-        + Invertible
-        + ParametricSurface3D
-        + SearchParameter<SurfaceParameter, Point = Point3>
-        + SearchNearestParameter<SurfaceParameter, Point = Point3>,
-{
+) -> ClassicResult<FaceRelation> {
     let mut surface = region.surface();
     if !region.orientation() {
         surface.invert();
@@ -334,6 +325,29 @@ where
         classify_points_relation(winding, points.iter().copied(), &surface, tol)
     });
     if result.is_none() {
+        eprintln!(
+            "RELATION CARRIER {:?}",
+            region.surface().try_into_analytic_surface_kind()
+        );
+        for wire in region.absolute_boundaries() {
+            for edge in wire.iter() {
+                let curve = edge.oriented_curve();
+                let (lo, hi) = curve.range_tuple();
+                let points = (0..=4)
+                    .map(|i| curve.evaluate(lo + (hi - lo) * f64::from(i) / 4.))
+                    .collect::<Vec<_>>();
+                match &curve {
+                    Alternative::FirstType(_) => eprintln!("  ORIGINAL points={points:?}"),
+                    Alternative::SecondType(ssi) => eprintln!(
+                        "  SSI points={points:?} carriers={:?} / {:?}; leader={:?}",
+                        ssi.surface0().try_into_analytic_surface_kind(),
+                        ssi.surface1().try_into_analytic_surface_kind(),
+                        ssi.leader()
+                    ),
+                }
+            }
+        }
+
         eprintln!(
             "RELATION UNKNOWN shell={shell_index} key={} orientation={} vertices={:?} samples={:?}",
             region.key(),
