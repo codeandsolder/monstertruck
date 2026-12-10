@@ -100,6 +100,11 @@ pub use planar_domain::{PlanarDomainCertificate, certify_projected_planar_domain
 mod planar_fans;
 pub use planar_fans::{PlanarFanOptions, PlanarFanSimplification, simplify_planar_fan_shell};
 mod sample_fit;
+mod screw_region;
+pub use screw_region::{
+    ScrewCarrier, ScrewRegionDiscovery, ScrewRegionEvidence, ScrewRegionOptions,
+    discover_screw_regions,
+};
 mod seams;
 pub use evidence::{
     AxialRadialStation, CanceledSourceSheet, CarrierCoincidenceEvidence, CarrierResidual,
