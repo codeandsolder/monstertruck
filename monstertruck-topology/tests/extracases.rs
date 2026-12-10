@@ -58,5 +58,8 @@ fn singular_vertices_in_certain_boundaries() {
     ]
     .into();
     assert_eq!(shell.shell_condition(), ShellCondition::Oriented);
-    assert!(shell.singular_vertices().is_empty());
+    assert_eq!(
+        shell.singular_vertices(),
+        [] as [monstertruck_topology::Vertex<()>; 0]
+    );
 }

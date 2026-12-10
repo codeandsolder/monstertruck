@@ -81,9 +81,9 @@ proptest! {
         small_radius in 0.1f64..=5.0,
         u_derivate in prop::bool::ANY,
     ) {
+        const EPS: f64 = 1.0e-4;
         let torus = Torus::new_unchecked(Point3::from(center), large_radius, small_radius);
 
-        const EPS: f64 = 1.0e-4;
         let (der0, der1) = if u_derivate {
             let der0 = torus.derivative_mn(m + 1, n, u, v);
             let der1 = (torus.derivative_mn(m, n, u + EPS, v) - torus.derivative_mn(m, n, u - EPS, v)) / (2.0 * EPS);
@@ -107,6 +107,7 @@ proptest! {
 /// must land on that point rather than on the other sheet.
 #[test]
 fn torus_parameter_recovery_is_sound_in_ring_horn_and_spindle_regimes() {
+    const N: u32 = 24;
     let cases: [(&str, f64, f64); 5] = [
         ("Rocky_House witness spindle", 0.633_974_596_215_563, 1.0),
         ("NissanGT-R spindle |major|", 20.852_342_325_613_467, 29.5),
@@ -118,15 +119,14 @@ fn torus_parameter_recovery_is_sound_in_ring_horn_and_spindle_regimes() {
             0.099_999_999_999_987_88,
         ),
     ];
-    const N: usize = 24;
     for (label, large_radius, small_radius) in cases {
         let torus = Torus::new_unchecked(Point3::origin(), large_radius, small_radius);
         let tol = 1.0e-9 * (large_radius + small_radius);
         for i in 0..N {
             // Offsets keep the samples off periodic seams and singular axis points.
-            let u = 2.0 * PI * (i as f64 + 0.37) / N as f64;
+            let u = 2.0 * PI * (f64::from(i) + 0.37) / f64::from(N);
             for j in 0..N {
-                let v = 2.0 * PI * (j as f64 + 0.21) / N as f64;
+                let v = 2.0 * PI * (f64::from(j) + 0.21) / f64::from(N);
                 let point = torus.evaluate(u, v);
                 let (eu, ev) = torus
                     .search_parameter(point, Some((u, v)), 100)
@@ -152,6 +152,7 @@ fn torus_parameter_recovery_is_sound_in_ring_horn_and_spindle_regimes() {
 /// oracle: the exact solver may beat it, but must never be measurably worse.
 #[test]
 fn spindle_torus_nearest_parameter_matches_dense_meridian_reference() {
+    const SAMPLES: u32 = 16_384;
     let torus = Torus::new_unchecked(Point3::new(0.2, -0.4, 0.7), 0.7, 1.3);
     let queries = [
         Point3::new(0.2, -0.4, 0.7),
@@ -161,25 +162,25 @@ fn spindle_torus_nearest_parameter_matches_dense_meridian_reference() {
         Point3::new(0.2, -0.4, 3.1),
         Point3::new(-0.3, -0.9, 0.65),
     ];
-    const SAMPLES: usize = 16_384;
     for point in queries {
         let (u, v) = torus
             .search_nearest_parameter(point, None, 100)
             .expect("spindle nearest-point solver must return a candidate");
         let got = torus.evaluate(u, v).distance2(point);
         let relative = point - torus.center();
-        let rho = (relative.x * relative.x + relative.y * relative.y).sqrt();
+        let rho = relative.x.hypot(relative.y);
         let mut sampled = f64::INFINITY;
         for i in 0..SAMPLES {
-            let sv = 2.0 * PI * i as f64 / SAMPLES as f64;
-            let q = torus.large_radius() + torus.small_radius() * sv.cos();
-            let dz = relative.z - torus.small_radius() * sv.sin();
+            let sv = 2.0 * PI * f64::from(i) / f64::from(SAMPLES);
+            let q = torus.small_radius().mul_add(sv.cos(), torus.large_radius());
+            let dz = torus.small_radius().mul_add(-sv.sin(), relative.z);
             let dr = rho - q.abs();
-            sampled = sampled.min(dr * dr + dz * dz);
+            sampled = sampled.min(dz.mul_add(dz, dr * dr));
         }
         let scale = (torus.large_radius() + torus.small_radius() + relative.magnitude()).max(1.0);
         assert!(
-            got <= sampled + (2.0 * PI / SAMPLES as f64 * scale).powi(2),
+            got <= (2.0 * PI / f64::from(SAMPLES) * scale)
+                .mul_add(2.0 * PI / f64::from(SAMPLES) * scale, sampled),
             "nearest point worse than dense meridian reference: got {got}, sampled {sampled}, point {point:?}",
         );
     }
@@ -308,7 +309,7 @@ fn exact_inverse_is_conditioned_at_meridian_extrema() {
     for (major, minor) in [(0.0762, 0.1778), (2.0, 1.0), (1.0, 1.0)] {
         let torus = Torus::new_unchecked(Point3::new(41.4274, -8.2296, 3.8608), major, minor);
         for u in [0.0, 0.37, PI, 5.2] {
-            for v in [-PI * 0.5, PI * 0.5, PI * 0.5 - 1.0e-8] {
+            for v in [-PI * 0.5, PI * 0.5, PI.mul_add(0.5, -1.0e-8)] {
                 let point = torus.evaluate(u, v) + Vector3::unit_z() * (v.signum() * 1.0e-11);
                 let (ru, rv) = torus.search_parameter(point, Some((u, v)), 1).unwrap();
                 assert!(torus.evaluate(ru, rv).distance(point) < 1.0e-10);

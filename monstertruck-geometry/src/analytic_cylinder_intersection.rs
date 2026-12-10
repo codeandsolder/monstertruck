@@ -352,7 +352,7 @@ mod tests {
         );
         // At angle zero, the primary generator is at x=2.4, y=-1.
         // Its positive secondary transverse root is z=3.4+sqrt(2)*1.2.
-        let start = Point3::new(2.4, -1., 3.4 + 2.0_f64.sqrt() * 1.2);
+        let start = Point3::new(2.4, -1., 2.0_f64.sqrt().mul_add(1.2, 3.4));
         let arc = CylinderIntersectionArc::new(
             primary,
             secondary,

@@ -3,6 +3,7 @@ use proptest::prelude::*;
 
 #[test]
 fn nurbs_circle() {
+    const N: u32 = 10;
     let knot_vec = KnotVector::bezier_knot(2);
     let control_points = vec![
         Vector3::new(1.0, 0.0, 1.0),
@@ -11,9 +12,8 @@ fn nurbs_circle() {
     ];
     let curve = NurbsCurve::new(BsplineCurve::new_unchecked(knot_vec, control_points));
 
-    const N: usize = 10;
     for i in 0..=N {
-        let t = i as f64 / N as f64;
+        let t = f64::from(i) / f64::from(N);
         let p = curve.evaluate(t).to_vec();
         assert_near!(p.magnitude(), 1.0);
         let der = curve.derivative(t);
@@ -31,6 +31,7 @@ proptest! {
         pts in prop::array::uniform16(prop::array::uniform3(-10f64..=10.0)),
         weights in prop::array::uniform16(0.5f64..=10.0),
     ) {
+        const EPS: f64 = 1.0e-4;
         prop_assume!(degree > n + 1);
         let knot_vec = KnotVector::uniform_knot(degree, div);
         let control_points = pts[0..degree + div]
@@ -40,7 +41,6 @@ proptest! {
             .collect::<Vec<_>>();
         let bsp = NurbsCurve::new(BsplineCurve::new_unchecked(knot_vec, control_points));
 
-        const EPS: f64 = 1.0e-4;
         let der0 = bsp.derivative_n(n + 1, t);
         let der1 = (bsp.derivative_n(n, t + EPS) - bsp.derivative_n(n, t - EPS)) / (2.0 * EPS);
         prop_assert!((der0 - der1).magnitude() <= 0.01 * der0.magnitude());
@@ -94,8 +94,8 @@ fn exec_concat_positive_test(
     let mut part1 = part0.cut(t);
     part1.transform_control_points(|vec| *vec *= w);
     prop_assert_near!(part0.back(), part1.front());
-    concat_random_test(&part0, &part1, 10).expect("curves concatenate");
-    Ok(())
+    concat_random_test(&part0, &part1, 10)
+        .map_err(|error| TestCaseError::fail(format!("curves concatenate: {error:?}")))
 }
 
 proptest! {

@@ -880,7 +880,7 @@ mod tests {
     }
 
     #[test]
-    fn native_circle_sweep_compares_projected_ellipse_not_authored_plane() -> anyhow::Result<()> {
+    fn native_circle_sweep_compares_projected_ellipse_not_authored_plane() {
         let delta = [3., 4., 5.];
         let circle = CircleSupport {
             center_mm: [1., 2., 3.],
@@ -917,7 +917,6 @@ mod tests {
             linear_extrusion_residual(&source, &target, [0.; 3], 10., delta, false)
                 .is_some_and(|r| r >= 0.39)
         );
-        Ok(())
     }
 
     #[test]

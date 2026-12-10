@@ -1032,8 +1032,8 @@ fn fused_nurbs_projection_derivatives_match_original_component_calls_exactly() {
                 .map(|v| {
                     let u = f64::from(u);
                     let v = f64::from(v);
-                    let w = 1.0 + 0.25 * u + 0.13 * v;
-                    Vector4::new(w * (3.0 + u), w * (5.0 + v), w * (u * v + u * u), w)
+                    let w = 0.13f64.mul_add(v, 0.25f64.mul_add(u, 1.0));
+                    Vector4::new(w * (3.0 + u), w * (5.0 + v), w * u * (u + v), w)
                 })
                 .collect::<Vec<_>>()
         })
@@ -1090,7 +1090,7 @@ fn adaptive_index_keeps_exact_generic_presearch_minimum_after_hot_cache_threshol
         Point3::new(3.0, 2.0, 0.0),
         Point3::new(2.51, 1.50, 0.0),
         Point3::new(2.5 + 1.0e-11, 1.5, 0.0),
-        Point3::new(2.49999999999, 1.5, 0.0),
+        Point3::new(2.499_999_999_99, 1.5, 0.0),
         Point3::new(f64::NAN, 1.0, 0.0),
     ];
     for point in positions {
@@ -1148,48 +1148,22 @@ fn reusable_presearch_grid_matches_uncached_scan_and_invalidates_on_edits() {
     let another = Point3::new(3.7, 1.9, 0.2);
     let builds = || PRESEARCH_BUILDS.with(std::cell::Cell::get);
     let initial = builds();
-    let expected = algo::surface::presearch(&surface, first, full, PRESEARCH_DIVISION);
-    assert_eq!(
-        surface.presearch_separable(first, full, PRESEARCH_DIVISION),
-        expected,
-    );
-    assert_eq!(builds(), initial + 1);
-    let expected = algo::surface::presearch(&surface, another, full, PRESEARCH_DIVISION);
-    assert_eq!(
-        surface.presearch_separable(another, full, PRESEARCH_DIVISION),
-        expected,
-        "cached grid must retain the exact nearest seed for a second point",
-    );
-    assert_eq!(
-        builds(),
-        initial + 1,
-        "same surface and range must hit the cache"
-    );
-
+    let assert_presearch = |candidate: &NurbsSurface<Vector4>, point, range, count| {
+        assert_eq!(
+            candidate.presearch_separable(point, range, PRESEARCH_DIVISION),
+            algo::surface::presearch(candidate, point, range, PRESEARCH_DIVISION),
+            "cached presearch must agree with uncached scan",
+        );
+        assert_eq!(builds(), initial + count);
+    };
+    assert_presearch(&surface, first, full, 1);
+    assert_presearch(&surface, another, full, 1);
     let range = ((0.125, 0.875), (0.0625, 0.9375));
-    let expected = algo::surface::presearch(&surface, first, range, PRESEARCH_DIVISION);
-    assert_eq!(
-        surface.presearch_separable(first, range, PRESEARCH_DIVISION),
-        expected,
-    );
-    assert_eq!(
-        builds(),
-        initial + 2,
-        "different ranges must get different grids"
-    );
+    assert_presearch(&surface, first, range, 2);
 
     let mut changed = surface.clone();
     changed.transform_control_points(|point| point.x += 0.1875);
-    let expected = algo::surface::presearch(&changed, first, full, PRESEARCH_DIVISION);
-    assert_eq!(
-        changed.presearch_separable(first, full, PRESEARCH_DIVISION),
-        expected,
-    );
-    assert_eq!(
-        builds(),
-        initial + 3,
-        "surface mutation must invalidate the cached grid"
-    );
+    assert_presearch(&changed, first, full, 3);
 
     let mut reparameterized = surface.clone();
     reparameterized
@@ -1197,25 +1171,14 @@ fn reusable_presearch_grid_matches_uncached_scan_and_invalidates_on_edits() {
         .knot_vecs
         .0
         .transform(1.5, 0.0);
-    let reparameterized_range = reparameterized.range_tuple();
-    assert_eq!(
-        reparameterized.presearch_separable(first, reparameterized_range, PRESEARCH_DIVISION,),
-        algo::surface::presearch(
-            &reparameterized,
-            first,
-            reparameterized_range,
-            PRESEARCH_DIVISION,
-        ),
-        "changing knots must rebuild the surface seed grid",
-    );
-    assert_eq!(builds(), initial + 4);
+    assert_presearch(&reparameterized, first, reparameterized.range_tuple(), 4);
 
     // Repeatedly insert more distinct surfaces than the bounded cache holds.
     // No stale geometry or unbounded growth is permitted.
     for index in 0..=MAX_PRESEARCH_GRIDS_PER_THREAD {
         let mut translated = surface.clone();
         translated.transform_control_points(|point| {
-            point.x += crate::usize_to_f64(index + 1) * 0.125;
+            point.x = crate::usize_to_f64(index + 1).mul_add(0.125, point.x);
         });
         let expected = algo::surface::presearch(&translated, first, full, PRESEARCH_DIVISION);
         assert_eq!(

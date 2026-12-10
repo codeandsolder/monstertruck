@@ -907,7 +907,7 @@ mod fillet_pcurve_edge_tests {
             .expect("the second endpoint lies on the parameterized carrier");
         let curve = edge.oriented_curve();
         for t in [0.0, 0.2, 0.5, 0.8, 1.0] {
-            let expected = Point3::new(t, 0.2 + 0.6 * t, 0.0);
+            let expected = Point3::new(t, 0.6f64.mul_add(t, 0.2), 0.0);
             let actual = curve.evaluate(t);
             assert!(
                 (actual - expected).magnitude() < 1.0e-9,

@@ -798,16 +798,16 @@ fn tmesh_chart_connections_are_reciprocal_and_evaluable() -> Result<()> {
     let mesh = make_cube()?.to_tmesh(2)?;
     assert!(mesh.control_points().len() > 20);
     for point in mesh.control_points() {
-        let guard = point.read();
         for direction in TmeshDirection::iter() {
-            let Some((Some(other), interval)) = guard.get(direction) else {
+            let connection = point.read().get(direction).cloned();
+            let Some((Some(other), interval)) = connection else {
                 continue;
             };
-            let other = other.read();
-            let Some((Some(back), reverse_interval)) = other.get(direction.flip()) else {
+            let reverse_connection = other.read().get(direction.flip()).cloned();
+            let Some((Some(back), reverse_interval)) = reverse_connection else {
                 return Err(Error::TmeshMalformedMesh);
             };
-            assert!(Arc::ptr_eq(back, point));
+            assert!(Arc::ptr_eq(&back, point));
             assert_eq!(interval.to_bits(), reverse_interval.to_bits());
         }
     }

@@ -352,7 +352,13 @@ fn dense_planar_grid_collapses_without_losing_boundary_segments() {
     let mut positions = Vec::new();
     for y in 0..=N {
         for x in 0..=N {
-            positions.push([x as f64, y as f64, 0.0]);
+            positions.push([
+                monstertruck_core::scalar::exact_usize_to_f64(x)
+                    .expect("fixture integer is exactly representable"),
+                monstertruck_core::scalar::exact_usize_to_f64(y)
+                    .expect("fixture integer is exactly representable"),
+                0.0,
+            ]);
         }
     }
     let mut triangles = Vec::new();
@@ -504,9 +510,21 @@ fn thin_nonzero_triangle_retains_an_accurate_normal() -> Result<(), MeshRecovery
     // Exact f64 coordinates from a real CAD tessellation. The midpoint
     // is not exactly collinear, despite an area near 8e-17.
     let points = [
-        Point3::new(12.255500000000033, -2.2866252039089234, 2.1843830485733986),
-        Point3::new(12.390948778270976, -2.3694207929078286, 2.20970281338093),
-        Point3::new(12.323224389135504, -2.3280229984083767, 2.1970429309771644),
+        Point3::new(
+            12.255_500_000_000_033,
+            -2.286_625_203_908_923_4,
+            2.184_383_048_573_398_6,
+        ),
+        Point3::new(
+            12.390_948_778_270_976,
+            -2.369_420_792_907_828_6,
+            2.209_702_813_380_93,
+        ),
+        Point3::new(
+            12.323_224_389_135_504,
+            -2.328_022_998_408_376_7,
+            2.197_042_930_977_164_4,
+        ),
     ];
     let polygon = input_polygon_from_ids(&points, vec![0, 1, 2], 0, KERNEL_EPSILON)?;
     assert!(

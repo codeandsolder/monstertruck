@@ -392,7 +392,7 @@ mod tests {
             Point3::new(0.0, 1.0, 0.1),
         ];
         let bound = flip_bound(p).ok_or("no bound")?;
-        assert!((0.1..0.100001).contains(&bound));
+        assert!((0.1..0.100_001).contains(&bound));
         assert!(flip_bound([p[0], p[2], p[1], p[3]]).is_none());
         Ok(())
     }

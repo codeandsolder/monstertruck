@@ -9,6 +9,5 @@ fn occt_assy() {
     let assy = table.step_assy().unwrap();
     assert_eq!(assy.len(), 3);
     let top = assy.top_nodes().next().unwrap();
-    let paths = assy.maximal_paths_iter(top.index()).collect::<Vec<_>>();
-    assert_eq!(paths.len(), 5);
+    assert_eq!(assy.maximal_paths_iter(top.index()).count(), 5);
 }

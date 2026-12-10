@@ -115,7 +115,7 @@ fn exact_bspline_boundary_rejects_five_checkpoint_false_positive() {
         KnotVector::bezier_knot(5),
         z.into_iter()
             .enumerate()
-            .map(|(index, z)| Point3::new(index as f64 / 5.0, 0.0, z))
+            .map(|(index, z)| Point3::new(crate::usize_to_f64(index) / 5.0, 0.0, z))
             .collect(),
     )
     .expect("valid degree-5 regression curve");

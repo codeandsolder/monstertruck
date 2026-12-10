@@ -1600,7 +1600,7 @@ mod tests {
         let observations = [
             (0., 1),
             (pitch + 0.006, 2),
-            (pitch * 2. - 0.003, 3),
+            (f64::mul_add(pitch, 2., -0.003), 3),
             (pitch * 3., 4),
         ];
         let (_, residual) = fit_dense_row(&observations, 0.01)
@@ -1641,10 +1641,13 @@ mod tests {
         for row in 0..4_u32 {
             for site in 0..9_u32 {
                 let id = u64::from(row * 9 + site + 1);
-                let noise = [
-                    -0.0007, 0.0003, -0.0001, 0.00065, -0.0004, 0.0002, 0.0001, -0.0006, 0.0004,
-                ][usize::try_from(site)?]
-                    + f64::from(row) * 0.00003;
+                let noise = f64::mul_add(
+                    f64::from(row),
+                    0.00003,
+                    [
+                        -0.0007, 0.0003, -0.0001, 0.00065, -0.0004, 0.0002, 0.0001, -0.0006, 0.0004,
+                    ][usize::try_from(site)?],
+                );
                 let center = crate::math3::add(
                     mul(axis, f64::from(site).mul_add(pitch, -7.123)),
                     mul(

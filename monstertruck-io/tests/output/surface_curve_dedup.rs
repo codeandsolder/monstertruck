@@ -31,8 +31,11 @@ fn surface_is_emitted_once_per_face_not_per_edge() {
     let face_count = compressed.boundaries[0].faces.len();
     assert_eq!(face_count, 6, "a cube has six faces");
 
-    let step =
-        CompleteStepDisplay::new(StepModel::from(&compressed), Default::default()).to_string();
+    let step = CompleteStepDisplay::new(
+        StepModel::from(&compressed),
+        StepHeaderDescriptor::default(),
+    )
+    .to_string();
 
     // The associations still exist (each shared edge lies on two faces).
     assert!(
@@ -53,8 +56,11 @@ fn surface_is_emitted_once_per_face_not_per_edge() {
 #[test]
 fn deduped_surface_curve_still_reloads() {
     let compressed = unit_cube().compress();
-    let step =
-        CompleteStepDisplay::new(StepModel::from(&compressed), Default::default()).to_string();
+    let step = CompleteStepDisplay::new(
+        StepModel::from(&compressed),
+        StepHeaderDescriptor::default(),
+    )
+    .to_string();
 
     // Structurally valid and reloads to the same face set.
     assert_eq!(count(&step, "PARAMETRIC_REPRESENTATION_CONTEXT()"), 0);
@@ -73,8 +79,11 @@ fn deduped_surface_curve_still_reloads() {
 #[test]
 fn exact_pcurves_reference_their_existing_face_surfaces() {
     let compressed = unit_cube().compress_with_parameter_curves(KERNEL_EPSILON * 100.0);
-    let step =
-        CompleteStepDisplay::new(StepModel::from(&compressed), Default::default()).to_string();
+    let step = CompleteStepDisplay::new(
+        StepModel::from(&compressed),
+        StepHeaderDescriptor::default(),
+    )
+    .to_string();
     assert_eq!(count(&step, "= PLANE("), 6);
     assert_eq!(count(&step, "= PCURVE("), 24);
     assert_eq!(count(&step, "PARAMETRIC_REPRESENTATION_CONTEXT()"), 1);
@@ -121,7 +130,7 @@ fn shared_context_indices_do_not_overlap_across_models() {
     let first = unit_cube().compress_with_parameter_curves(KERNEL_EPSILON * 100.0);
     let second = unit_cube().compress_with_parameter_curves(KERNEL_EPSILON * 100.0);
     let models: StepModels<_, _, _> = [&first, &second].into_iter().collect();
-    let step = CompleteStepDisplay::new(models, Default::default()).to_string();
+    let step = CompleteStepDisplay::new(models, StepHeaderDescriptor::default()).to_string();
     assert_eq!(count(&step, "= PCURVE("), 48);
     assert_eq!(count(&step, "PARAMETRIC_REPRESENTATION_CONTEXT()"), 2);
     let entity_ids = step

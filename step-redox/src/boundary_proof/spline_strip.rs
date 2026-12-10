@@ -1149,7 +1149,7 @@ mod tests {
     use anyhow::{Context, Result};
 
     #[test]
-    fn strip_cap_requires_full_domain_incidence_on_neighboring_analytic_carrier() -> Result<()> {
+    fn strip_cap_requires_full_domain_incidence_on_neighboring_analytic_carrier() {
         use super::super::{DIRECTION_Q, SCALAR_Q_MM, quantize, vector_key};
 
         let cap = BSplineSupport {
@@ -1203,7 +1203,6 @@ mod tests {
         let mut displaced = cap;
         displaced.control_points_mm[1][0] += 0.1;
         assert!(certify(&displaced, &high, 1., 1e-5).is_none());
-        Ok(())
     }
 
     #[test]
@@ -1304,7 +1303,7 @@ mod tests {
         reversed.control_points_mm.reverse();
         reversed.knots.reverse();
         for k in &mut reversed.knots {
-            *k = 16. - 4. * *k;
+            *k = 4.0f64.mul_add(-*k, 16.);
         }
         let CurveEvidence {
             key: other,
@@ -1508,7 +1507,7 @@ mod tests {
         );
         // Varying cap height is valid while all generators remain positive.
         for point in &mut high.control_points_mm {
-            point[2] += 0.5 * point[0];
+            point[2] = 0.5f64.mul_add(point[0], point[2]);
         }
         let nonparallel = strip_loop(&low, high.clone())?;
         let expected = canonical_strip(&[low.clone(), high.clone()], false, true, None, &mut cells)
@@ -1665,10 +1664,10 @@ mod tests {
         let mut unresolved = Vec::new();
         for face in faces {
             let surface = brep::face_surface(face, entities, &index).context("face support")?;
-            if !index
+            if index
                 .get(&surface)
                 .and_then(|&position| crate::step_graph::simple_record(&entities[position]))
-                .is_some_and(|record| record.name == "SURFACE_OF_LINEAR_EXTRUSION")
+                .is_none_or(|record| record.name != "SURFACE_OF_LINEAR_EXTRUSION")
             {
                 continue;
             }

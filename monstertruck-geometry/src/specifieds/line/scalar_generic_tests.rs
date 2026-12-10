@@ -131,9 +131,9 @@ fn f32_f64_equivalence() {
         Line(Point3F32::new(1.0, 2.0, 3.0), Point3F32::new(4.0, 5.0, 6.0));
     let line_f64: Line<Point3> = Line(Point3::new(1.0, 2.0, 3.0), Point3::new(4.0, 5.0, 6.0));
 
-    for &t in &[0.0, 0.25, 0.5, 0.75, 1.0] {
-        let p32 = v2::ParametricCurve::evaluate(&line_f32, t as f32);
-        let p64 = v2::ParametricCurve::evaluate(&line_f64, t);
+    for t in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+        let p32 = v2::ParametricCurve::evaluate(&line_f32, t);
+        let p64 = v2::ParametricCurve::evaluate(&line_f64, f64::from(t));
         assert!((f64::from(p32.x) - p64.x).abs() < 1e-6);
         assert!((f64::from(p32.y) - p64.y).abs() < 1e-6);
         assert!((f64::from(p32.z) - p64.z).abs() < 1e-6);

@@ -176,7 +176,10 @@ mod tests {
                 [1, 2, 3],
             ]),
         )?;
-        let recovered = recover_analytic_mesh(&mesh, &Default::default())?;
+        let recovered = recover_analytic_mesh(
+            &mesh,
+            &crate::mesh_recovery::AnalyticRecoveryOptions::default(),
+        )?;
         let provenance = &recovered.evidence.provenance;
         assert_eq!(provenance.original_polygon_count, 6);
         assert_eq!(provenance.original_polygon_ids, [0, 2, 3, 4, 5]);
@@ -221,12 +224,12 @@ mod tests {
         let missing =
             PolygonMesh::new(attributes.clone(), Faces::from_iter([[0, 3, 1], [0, 1, 2]]))?;
         assert!(matches!(
-            analyze_mesh_evidence(&missing, Default::default()),
+            analyze_mesh_evidence(&missing, crate::mesh_recovery::EvidenceOptions::default()),
             Err(MeshRecoveryError::DegeneratePolygon(1))
         ));
         let bowtie = PolygonMesh::new(attributes, Faces::from_iter([[0, 4, 1, 3]]))?;
         assert!(matches!(
-            analyze_mesh_evidence(&bowtie, Default::default()),
+            analyze_mesh_evidence(&bowtie, crate::mesh_recovery::EvidenceOptions::default()),
             Err(MeshRecoveryError::DegeneratePolygon(0))
         ));
         Ok(())

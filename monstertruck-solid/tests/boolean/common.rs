@@ -94,8 +94,10 @@ pub(super) fn solid_angle_contains(mesh: &PolygonMesh, point: Point3) -> bool {
         let lb = b.magnitude();
         let lc = c.magnitude();
         let numerator = a.dot(b.cross(c));
-        let denominator = la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb;
-        winding += 2.0 * numerator.atan2(denominator);
+        let denominator = c
+            .dot(a)
+            .mul_add(lb, b.dot(c).mul_add(la, a.dot(b).mul_add(lc, la * lb * lc)));
+        winding = 2.0f64.mul_add(numerator.atan2(denominator), winding);
     }
     winding.abs() > std::f64::consts::TAU
 }
@@ -157,9 +159,9 @@ pub(super) fn assert_union_matches_operand_occupancy(
             for fy in fractions {
                 for fz in fractions {
                     let point = Point3::new(
-                        min.x + diagonal.x * fx,
-                        min.y + diagonal.y * fy,
-                        min.z + diagonal.z * fz,
+                        f64::mul_add(diagonal.x, fx, min.x),
+                        f64::mul_add(diagonal.y, fy, min.y),
+                        f64::mul_add(diagonal.z, fz, min.z),
                     );
                     let in_lhs = solid_angle_contains(&lhs_mesh, point);
                     let in_rhs = solid_angle_contains(&rhs_mesh, point);

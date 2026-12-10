@@ -678,7 +678,7 @@ mod isolated_root_tests {
     #[test]
     fn every_isolated_body_receives_one_transferable_product_root() -> Result<()> {
         let source = parse_exchange(BOX)?;
-        let mut orphaned = source.clone();
+        let mut orphaned = source;
         for section in &mut orphaned.data {
             section.entities.retain(|entity| {
                 step_graph::simple_record(entity)
@@ -720,13 +720,13 @@ mod isolated_root_tests {
                 shape_definition_root_for_representation(representation_id, &section.entities)
                     .context("isolated solid lacks a product root")?;
             let index = step_graph::build_index(&section.entities);
-            let roots: Vec<_> = section
+            let root_count = section
                 .entities
                 .iter()
                 .filter_map(step_graph::simple_record)
                 .filter(|record| record.name == "SHAPE_DEFINITION_REPRESENTATION")
-                .collect();
-            assert_eq!(roots.len(), 1);
+                .count();
+            assert_eq!(root_count, 1);
             assert!(index.contains_key(&root));
             let closure = step_entities::closure_from(definition, &section.entities, &index);
             let types: HashSet<_> = closure

@@ -1571,7 +1571,7 @@ fn stable_ids_survive_compress_extract() -> std::result::Result<(), StableIdExha
         face.set_stable_id(alloc.allocate()?);
     }
 
-    let orig_sids: Vec<_> = shell.face_iter().map(|f| f.stable_id()).collect();
+    let orig_sids: Vec<_> = shell.face_iter().map(super::Face::stable_id).collect();
     let compressed = shell.compress();
 
     // All face stable IDs should appear in the compressed form.
@@ -1580,7 +1580,10 @@ fn stable_ids_survive_compress_extract() -> std::result::Result<(), StableIdExha
 
     // Extract and verify.
     let extracted_shell = Shell::extract(compressed).unwrap();
-    let ext_sids: Vec<_> = extracted_shell.face_iter().map(|f| f.stable_id()).collect();
+    let ext_sids: Vec<_> = extracted_shell
+        .face_iter()
+        .map(super::Face::stable_id)
+        .collect();
     assert_eq!(orig_sids, ext_sids);
     Ok(())
 }
@@ -1591,7 +1594,7 @@ fn trimmed_compression_preserves_topology_stable_ids()
     let mut cube = solid::cube();
     cube.ensure_topology_stable_ids()?;
     let plain = cube.boundaries()[0].compress();
-    let trimmed = plain.with_face_trims(|_, _| None::<()>);
+    let trimmed = plain.with_face_trims(|(), ()| None::<()>);
 
     assert_eq!(trimmed.vertex_stable_ids, plain.vertex_stable_ids);
     assert_eq!(trimmed.edge_stable_ids, plain.edge_stable_ids);
@@ -1606,7 +1609,7 @@ fn runtime_trimmed_roundtrip_preserves_topology_stable_ids()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut cube = solid::cube();
     cube.ensure_topology_stable_ids()?;
-    let source = cube.boundaries()[0].compress_with_face_trims(|_, _| None::<()>);
+    let source = cube.boundaries()[0].compress_with_face_trims(|_, ()| None::<()>);
     let runtime: crate::trimmed::TrimmedShell<_, _, _, ()> = source.clone().try_into()?;
     let roundtrip = CompressedTrimmedShell::from(&runtime);
 
@@ -1621,7 +1624,7 @@ fn trimmed_extract_rejects_misaligned_stable_id_sidecars()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     let mut cube = solid::cube();
     cube.ensure_topology_stable_ids()?;
-    let mut trimmed = cube.boundaries()[0].compress_with_face_trims(|_, _| None::<()>);
+    let mut trimmed = cube.boundaries()[0].compress_with_face_trims(|_, ()| None::<()>);
     if let Some(ids) = &mut trimmed.vertex_stable_ids {
         ids.pop();
     }
@@ -1640,7 +1643,7 @@ fn trimmed_extract_rejects_misaligned_stable_id_sidecars()
 fn runtime_trimmed_solid_assigns_stable_ids_without_erasing_trims()
 -> std::result::Result<(), StableIdExhausted> {
     let cube = solid::cube();
-    let mut trimmed = cube.to_trimmed_with_face_trims(|_, _| None::<()>);
+    let mut trimmed = cube.to_trimmed_with_face_trims(|_, ()| None::<()>);
     let before = CompressedTrimmedSolid::from(&trimmed);
     assert!(before.boundaries.iter().all(|shell| {
         shell.vertex_stable_ids.is_none()
@@ -1685,7 +1688,7 @@ fn compressed_solid_trim_roundtrip_preserves_allocator_and_attributes()
     compressed.id_allocator = Some(allocator);
     compressed.attributes = Some(attributes);
 
-    let trimmed = compressed.with_face_trims(|_, _| None::<()>);
+    let trimmed = compressed.with_face_trims(|(), ()| None::<()>);
     assert_eq!(trimmed.id_allocator, compressed.id_allocator);
     assert_eq!(trimmed.attributes, compressed.attributes);
     assert_eq!(trimmed.erase_trims(), compressed);
@@ -1708,7 +1711,7 @@ fn runtime_trimmed_solid_preserves_allocator_and_attributes()
     let allocator_peek = solid.id_allocator().peek();
     let attributes = solid.attributes().clone();
 
-    let trimmed = solid.to_trimmed_with_face_trims(|_, _| None::<()>);
+    let trimmed = solid.to_trimmed_with_face_trims(|_, ()| None::<()>);
     assert_eq!(trimmed.id_allocator().peek(), allocator_peek);
     assert_eq!(trimmed.attributes(), &attributes);
 
