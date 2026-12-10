@@ -1,5 +1,5 @@
 //! CAD-specific interval distance and angular lift certificates.
-use monstertruck_planar::interval::Interval;
+use monstertruck_core::interval::Interval;
 
 // Bound the distance to the affine point (1-t)*a+t*b. The parameter
 // is a chosen representable interior value, not a claimed exact projection.

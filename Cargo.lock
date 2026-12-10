@@ -1872,6 +1872,7 @@ dependencies = [
 name = "monstertruck-planar"
 version = "0.4.1"
 dependencies = [
+ "monstertruck-core",
  "robust",
  "rustc-hash 2.1.4",
  "spade",
