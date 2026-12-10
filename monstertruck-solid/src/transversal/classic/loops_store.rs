@@ -345,6 +345,108 @@ impl<P: Copy, C: Clone> Loops<P, C> {
         self.push(r#loop);
     }
 
+    /// Reuse an incoming finite trim across every qualified use while
+    /// retaining all other contours. Build the edge/vertex remap before
+    /// mutating any loop: several independent vertex identities can
+    /// describe the same physical endpoint, and a distinct curve can
+    /// share that endpoint without sharing the incoming locus.
+    fn canonicalize_coincident_edges(
+        &mut self,
+        incoming: &Edge<P, C>,
+        length_tol: f64,
+        same_path: impl Fn(&Edge<P, C>) -> bool,
+    ) -> bool
+    where
+        P: MetricSpace<Metric = f64>,
+    {
+        let direction = |edge: &Edge<P, C>| {
+            let forward = edge.front().point().distance(incoming.front().point()) <= length_tol
+                && edge.back().point().distance(incoming.back().point()) <= length_tol;
+            let reverse = edge.front().point().distance(incoming.back().point()) <= length_tol
+                && edge.back().point().distance(incoming.front().point()) <= length_tol;
+            match (forward, reverse) {
+                (true, false) => Some(true),
+                (false, true) => Some(false),
+                _ => None,
+            }
+        };
+        let mut vertices = HashMap::<VertexId<P>, Vertex<P>>::default();
+        let mut edges = HashMap::<EdgeId<C>, Edge<P, C>>::default();
+        let mut seen = HashSet::default();
+        for edge in self.iter().flat_map(|wire| wire.iter()) {
+            if !seen.insert(edge.id()) {
+                continue;
+            }
+            let Some(forward) = direction(edge) else {
+                continue;
+            };
+            if !same_path(edge) {
+                continue;
+            }
+            let replacement = if forward {
+                incoming.clone()
+            } else {
+                incoming.inverse()
+            };
+            for (old, new) in [
+                (edge.front(), replacement.front()),
+                (edge.back(), replacement.back()),
+            ] {
+                if vertices
+                    .get(&old.id())
+                    .is_some_and(|known| known.id() != new.id())
+                {
+                    return false;
+                }
+                vertices.insert(old.id(), new.clone());
+            }
+            edges.insert(
+                edge.id(),
+                if edge.orientation() {
+                    replacement
+                } else {
+                    replacement.inverse()
+                },
+            );
+        }
+        if edges.is_empty() {
+            return false;
+        }
+        // Every other incident edge follows the vertex remap but keeps
+        // its own geometric curve. Never silently collapse an unrelated
+        // curve whose two vertices would become identical.
+        for edge in self.iter().flat_map(|wire| wire.iter()) {
+            if edges.contains_key(&edge.id()) {
+                continue;
+            }
+            let a = edge.absolute_front();
+            let b = edge.absolute_back();
+            let mapped_a = vertices.get(&a.id()).unwrap_or(a);
+            let mapped_b = vertices.get(&b.id()).unwrap_or(b);
+            if mapped_a.id() == mapped_b.id() {
+                return false;
+            }
+            if mapped_a.id() != a.id() || mapped_b.id() != b.id() {
+                edges.insert(
+                    edge.id(),
+                    Edge::new_unchecked(mapped_a, mapped_b, edge.curve()),
+                );
+            }
+        }
+        for wire in self.iter_mut() {
+            for edge in wire.iter_mut() {
+                if let Some(replacement) = edges.get(&edge.id()) {
+                    *edge = if edge.orientation() {
+                        replacement.clone()
+                    } else {
+                        replacement.inverse()
+                    };
+                }
+            }
+        }
+        true
+    }
+
     fn reuse_coincident_edge(&mut self, edge0: &Edge<P, C>, tolerances: BooleanTolerance) -> bool
     where
         P: Tolerance + MetricSpace<Metric = f64>,
@@ -369,53 +471,7 @@ impl<P: Copy, C: Clone> Loops<P, C> {
                     tolerances,
                 ) == CurveCoincidence::SampledValidation
         };
-        let coincident = self.iter().flat_map(|wire| wire.iter()).find_map(|edge| {
-            let same_direction = edge.front().point().distance(edge0.front().point())
-                <= tolerances.length
-                && edge.back().point().distance(edge0.back().point()) <= tolerances.length;
-            let opposite_direction = edge.front().point().distance(edge0.back().point())
-                <= tolerances.length
-                && edge.back().point().distance(edge0.front().point()) <= tolerances.length;
-            (same_direction || opposite_direction)
-                .then(|| curves_sampled_match(edge))
-                .filter(|matched| *matched)
-                .map(|_| (edge.front().clone(), edge.back().clone(), same_direction))
-        });
-        let Some((old_front, old_back, same_direction)) = coincident else {
-            return false;
-        };
-        let (new_front, new_back) = if same_direction {
-            (edge0.front().clone(), edge0.back().clone())
-        } else {
-            (edge0.back().clone(), edge0.front().clone())
-        };
-        let mut emap = HashMap::default();
-        if old_front.id() != new_front.id() {
-            self.change_vertex(&old_front, &new_front, &mut emap);
-        }
-        if old_back.id() != new_back.id() {
-            self.change_vertex(&old_back, &new_back, &mut emap);
-        }
-        self.iter_mut().for_each(|wire| {
-            wire.iter_mut().for_each(|edge| {
-                let same_direction = edge.front().point().distance(edge0.front().point())
-                    <= tolerances.length
-                    && edge.back().point().distance(edge0.back().point()) <= tolerances.length;
-                let opposite_direction = edge.front().point().distance(edge0.back().point())
-                    <= tolerances.length
-                    && edge.back().point().distance(edge0.front().point()) <= tolerances.length;
-                // Matching vertex pairs alone do not identify a
-                // curve: a distinct lens may share both endpoints.
-                if (same_direction || opposite_direction) && curves_sampled_match(edge) {
-                    *edge = if same_direction {
-                        edge0.clone()
-                    } else {
-                        edge0.inverse()
-                    };
-                }
-            });
-        });
-        true
+        self.canonicalize_coincident_edges(edge0, tolerances.length, curves_sampled_match)
     }
 
     fn add_edge(
@@ -602,20 +658,7 @@ impl<C> Loops<Point3, C> {
         if !length_tol.is_finite() || length_tol <= 0.0 {
             return false;
         }
-        let same_endpoints = |edge: &Edge<Point3, C>| {
-            if edge.front().point().distance(incoming.front().point()) <= length_tol
-                && edge.back().point().distance(incoming.back().point()) <= length_tol
-            {
-                Some(true)
-            } else if edge.front().point().distance(incoming.back().point()) <= length_tol
-                && edge.back().point().distance(incoming.front().point()) <= length_tol
-            {
-                Some(false)
-            } else {
-                None
-            }
-        };
-        let same_path = |edge: &Edge<Point3, C>, _same_direction: bool| {
+        let same_path = |edge: &Edge<Point3, C>| {
             // Trimmed curves can have unrelated parameterizations (especially
             // after STEP import and independent SSI reconstruction). Equality
             // at a normalized parameter fraction is NOT geometric equality.
@@ -673,43 +716,7 @@ impl<C> Loops<Point3, C> {
             };
             samples_on(&a, &b) && samples_on(&b, &a)
         };
-        let matching = self.iter().flat_map(|wire| wire.iter()).find_map(|edge| {
-            let direction = same_endpoints(edge)?;
-            same_path(edge, direction)
-                .then(|| (edge.front().clone(), edge.back().clone(), direction))
-        });
-        let Some((old_front, old_back, direction)) = matching else {
-            return false;
-        };
-        let (new_front, new_back) = if direction {
-            (incoming.front().clone(), incoming.back().clone())
-        } else {
-            (incoming.back().clone(), incoming.front().clone())
-        };
-        let mut map = HashMap::default();
-        if old_front.id() != new_front.id() {
-            self.change_vertex(&old_front, &new_front, &mut map);
-        }
-        if old_back.id() != new_back.id() {
-            self.change_vertex(&old_back, &new_back, &mut map);
-        }
-
-        // Only canonicalize edges individually proven to coincide. Another
-        // contour can share both vertices without describing the same trim.
-        self.iter_mut().for_each(|wire| {
-            wire.iter_mut().for_each(|edge| {
-                if let Some(direction) = same_endpoints(edge)
-                    && same_path(edge, direction)
-                {
-                    *edge = if direction {
-                        incoming.clone()
-                    } else {
-                        incoming.inverse()
-                    };
-                }
-            });
-        });
-        true
+        self.canonicalize_coincident_edges(incoming, length_tol, same_path)
     }
 
     fn has_partitioned_coincident_path(
@@ -3582,6 +3589,51 @@ mod projection_tests {
         assert_eq!(lower_pieces.len(), 2);
         assert!(lower_pieces.iter().any(|wire| has(wire, &a)));
         assert!(lower_pieces.iter().any(|wire| has(wire, &f)));
+    }
+
+    #[test]
+    fn divider_reuse_preserves_every_independently_allocated_contour() {
+        let line = |a: &Vertex<Point3>, b: &Vertex<Point3>| {
+            Edge::new_unchecked(a, b, PolylineCurve(vec![a.point(), b.point()]))
+        };
+        let a = Vertex::new(Point3::new(0.0, 0.0, 0.0));
+        let b = Vertex::new(Point3::new(1.0, 0.0, 0.0));
+        let c = Vertex::new(Point3::new(0.5, 1.0, 0.0));
+        let d = Vertex::new(Point3::new(0.5, -1.0, 0.0));
+        let a2 = Vertex::new(a.point());
+        let b2 = Vertex::new(b.point());
+        let upper = BoundaryWire::new(
+            vec![line(&a, &b), line(&b, &c), line(&c, &a)].into(),
+            ShapesOpStatus::Or,
+        );
+        let lower = BoundaryWire::new(
+            vec![line(&b2, &a2), line(&a2, &d), line(&d, &b2)].into(),
+            ShapesOpStatus::And,
+        );
+        let incoming = line(&Vertex::new(a.point()), &Vertex::new(b.point()));
+        for imprint in [false, true] {
+            let mut loops = Loops(vec![upper.clone(), lower.clone()]);
+            assert!(if imprint {
+                loops.reuse_imprinted_coincident_edge(&incoming, 1.0e-6)
+            } else {
+                loops.reuse_coincident_edge(&incoming, BooleanTolerance::new(1.0e-6))
+            });
+            assert_eq!(loops.len(), 2);
+            for (wire, original) in loops.iter().zip([&upper, &lower]) {
+                assert!(wire.is_closed() && wire.is_simple());
+                assert_eq!(wire.status(), original.status());
+                assert_eq!(wire.len(), original.len());
+                assert_eq!(wire[0].id(), incoming.id());
+                assert_eq!(
+                    wire.vertex_iter().map(|v| v.point()).collect::<Vec<_>>(),
+                    original
+                        .vertex_iter()
+                        .map(|v| v.point())
+                        .collect::<Vec<_>>()
+                );
+            }
+            assert_ne!(loops[0][0].orientation(), loops[1][0].orientation());
+        }
     }
 
     #[test]
