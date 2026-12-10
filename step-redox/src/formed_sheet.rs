@@ -15,6 +15,8 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 use step_p21::ast::EntityInstance;
 
+mod bend_ownership;
+pub(crate) use bend_ownership::retained_bend_faces;
 mod reference_skin;
 #[cfg(test)]
 use reference_skin::closest_axis_intersection;
