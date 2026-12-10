@@ -349,6 +349,129 @@ mod tests {
         Ok(())
     }
 
+    /// Focused diagnostic of the actual automatic inverse/replay pipeline for
+    /// the authored antenna. Explicit surgery of selected faces alone cannot
+    /// establish that the automatic planner or host recognizers succeed.
+    #[test]
+    #[ignore = "manual split-ring constructive recovery investigation"]
+    fn native_split_ring_antenna_recovery_diagnostic() -> Result<()> {
+        use crate::cad_recovery::SourceRecovery;
+        use monstertruck_io::step::load::units::SourceLengthUnits;
+
+        let bytes = include_bytes!("../../validation/fixtures/native_split_ring_antenna.step");
+        let kernel = MonstertruckKernel::project_standard();
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
+        )?;
+        let load = kernel
+            .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
+        let solid = load
+            .solids
+            .iter()
+            .find(|item| item.source.id == 4570)
+            .context("antenna source missing")?;
+        let source = solid.source;
+        let provenance = solid
+            .topology_provenance
+            .as_ref()
+            .context("antenna provenance missing")?;
+        let entities = &document.as_ref().data[source.data_section].entities;
+        let index = crate::step_graph::build_index(entities);
+        let units = SourceLengthUnits::new(entities, &index);
+        let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, source.id);
+        let kernel = kernel.for_source_recovery(tolerance);
+        let boundary = crate::boundary_proof::physical_boundary_diagnostic(
+            source.id, entities, &index, &units, tolerance, false,
+        );
+        eprintln!(
+            "source boundary: supported={}, reason={:?}",
+            boundary.supported, boundary.reason
+        );
+        let reduced = source_reduced_solid(document.as_ref(), source)?;
+        let evidence = detect_reduced_edge_treatments(&reduced);
+        let selected = select_replayable_treatments(evidence.clone());
+        let ids = |items: &[EdgeTreatmentEvidence]| {
+            items
+                .iter()
+                .map(|item| item.treatment_face_id)
+                .collect::<Vec<_>>()
+        };
+        eprintln!(
+            "detected treatments: {:?}; replayable: {:?}",
+            ids(&evidence),
+            ids(&selected)
+        );
+        match plan_treatment_layer(&reduced, source.data_section, &selected, provenance) {
+            Ok(plans) => eprintln!(
+                "planned neighborhoods: {:?}",
+                plans
+                    .iter()
+                    .map(|plan| ids(&plan.evidence))
+                    .collect::<Vec<_>>()
+            ),
+            Err(error) => eprintln!("initial treatment planning: {error:#}"),
+        }
+        let result = peel(&kernel, &document, source, provenance)?;
+        let mut edited = result.edited;
+        let before = kernel.inspect_edited_source(&edited)?;
+        eprintln!(
+            "peeled: {} faces, layers={:?}, stop={:?}",
+            before.faces,
+            result
+                .layers
+                .iter()
+                .map(|layer| layer
+                    .groups
+                    .iter()
+                    .map(|group| &group.face_ids)
+                    .collect::<Vec<_>>())
+                .collect::<Vec<_>>(),
+            result.stop
+        );
+        assert_eq!(before.boundary_shells, 1);
+        let merges = kernel.normalize_edited_source(&mut edited)?;
+        eprintln!(
+            "normalized: {} faces, {merges} merges",
+            kernel.inspect_edited_source(&edited)?.faces
+        );
+        let native = super::super::recognize_native_edited_host(&kernel, &edited)?;
+        eprintln!(
+            "native host: {:?}",
+            native.as_ref().map(|host| &host.source)
+        );
+        let snapshot = kernel.edited_source_to_step(&edited)?;
+        let exchange =
+            monstertruck_io::step::load::ParsedStepSource::parse(snapshot.as_bytes())?.exchange;
+        let recognized = super::super::recognize_single_healed_host(
+            &exchange,
+            &kernel,
+            None,
+            crate::cad_kernel::ReplayMode::General,
+        )?;
+        eprintln!(
+            "certified snapshot host: {:?}",
+            recognized.as_ref().map(|host| &host.source)
+        );
+        if let Some(host) = native.or(recognized) {
+            let fragment = replay(host, source.id, result.layers)?;
+            match kernel.evaluate(&fragment.model, fragment.root) {
+                Ok(rebuilt) => {
+                    let proof =
+                        SourceRecovery::from_units(source.id, entities, &index, &kernel, &units);
+                    eprintln!(
+                        "forward replay: single solid={}, original boundary={:?}",
+                        kernel.summarize(&rebuilt).is_single_solid(),
+                        proof
+                            .as_ref()
+                            .map(|proof| proof.matches_evaluated_boundary(&rebuilt))
+                    );
+                }
+                Err(error) => eprintln!("forward replay failed: {error:#}"),
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn native_treatment_layers_real_te_outer_layer() -> Result<()> {
         let bytes = crate::inverse_edge_treatment::te_treatment_fixture()?;
