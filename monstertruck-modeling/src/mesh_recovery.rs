@@ -43,7 +43,6 @@ mod source_boundary_completion;
 mod source_diagonal_repair;
 mod source_sliver_repair;
 mod strip_trims;
-pub use strip_trims::{StripTrimOptions, SynchronizedStripTrims, synchronize_planar_strip_trims};
 pub use source_boundary_completion::{
     AnnularCompletionCandidate, AnnularCompletionReport, BoundaryCompletionCandidate,
     BoundaryCompletionEvidence, BoundaryCompletionOptions, BoundaryCompletionReport,
@@ -57,6 +56,7 @@ pub use source_diagonal_repair::{
 pub use source_sliver_repair::{
     SourceSliverCandidate, SourceSliverRepair, source_sliver_candidate,
 };
+pub use strip_trims::{StripTrimOptions, SynchronizedStripTrims, synchronize_planar_strip_trims};
 mod collapsed_aperture;
 pub use collapsed_aperture::{
     AperturePolygonOrigin, CollapsedApertureCandidate, CollapsedApertureEvidence,
