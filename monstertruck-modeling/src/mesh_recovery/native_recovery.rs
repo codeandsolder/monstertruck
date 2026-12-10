@@ -340,7 +340,7 @@ mod tests {
             original.extend_from_slice(part.original_polygons);
         })?;
         assert_eq!(result.reversed_source_polygons, [1]);
-        assert!(result.unresolved_source_winding.is_empty());
+        assert_eq!(result.unresolved_source_winding, [] as [usize; 0]);
         assert_eq!(original, [0, 1, 2, 3]);
         assert_eq!(result.shell.ok_or("closed shell")?.len(), 4);
         Ok(())

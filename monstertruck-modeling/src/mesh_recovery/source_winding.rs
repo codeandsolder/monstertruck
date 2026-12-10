@@ -171,12 +171,12 @@ mod tests {
         let original = mesh(5, [vec![0, 1, 2], vec![1, 2, 3], vec![2, 3, 4]]);
         let repaired = repair_source_winding(&original)?;
         assert_eq!(repaired.reversed_polygons, [1]);
-        assert!(repaired.unresolved_polygons.is_empty());
+        assert_eq!(repaired.unresolved_polygons, [] as [usize; 0]);
         assert_eq!(repaired.mesh.positions(), original.positions());
         assert_cycles(&repaired.mesh, &[&[0, 1, 2], &[1, 3, 2], &[2, 3, 4]]);
         let repeat = repair_source_winding(&repaired.mesh)?;
         assert!(matches!(repeat.mesh, Cow::Borrowed(_)));
-        assert!(repeat.reversed_polygons.is_empty());
+        assert_eq!(repeat.reversed_polygons, [] as [usize; 0]);
         Ok(())
     }
 
@@ -184,7 +184,7 @@ mod tests {
     fn tied_component_preserves_both_original_cycles() -> Result<(), MeshRecoveryError> {
         let original = mesh(4, [vec![0, 1, 2], vec![1, 2, 3]]);
         let repaired = repair_source_winding(&original)?;
-        assert!(repaired.reversed_polygons.is_empty());
+        assert_eq!(repaired.reversed_polygons, [] as [usize; 0]);
         assert_eq!(repaired.unresolved_polygons, [0, 1]);
         assert!(matches!(repaired.mesh, Cow::Borrowed(_)));
         Ok(())
@@ -231,7 +231,7 @@ mod tests {
         // edge has its endpoints interchanged.
         let original = mesh(6, [vec![0, 1, 3, 2], vec![2, 3, 5, 4], vec![4, 5, 0, 1]]);
         let repaired = repair_source_winding(&original)?;
-        assert!(repaired.reversed_polygons.is_empty());
+        assert_eq!(repaired.reversed_polygons, [] as [usize; 0]);
         assert_eq!(repaired.unresolved_polygons, [0, 1, 2]);
         Ok(())
     }
