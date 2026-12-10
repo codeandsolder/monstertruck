@@ -10,7 +10,7 @@ use monstertruck_mesh::{InnerSpace, Point3, PolygonMesh};
 use monstertruck_meshing::{
     analyzers::{SampledSurfaceDistance, TriangleSurfaceIndex},
     tessellation::{
-        MeshableShape, StitchedShell, TriangulatedCompressedShell,
+        MeshableShape, StitchedShell, TriangulatedCompressedShell, classify_face_drop,
         stitch_compressed_shell_with_provenance,
     },
 };
@@ -565,19 +565,22 @@ impl PreviewSession {
                 .first()
                 .cloned()
                 .unwrap_or_else(|| format!("Imported face {index}"));
-            let missing = face.surface.as_ref().is_none_or(|m| m.faces().is_empty());
+            let drop = classify_face_drop(
+                face.surface.as_ref(),
+                face.boundaries.iter().all(Vec::is_empty),
+            );
             let group = stage.add_group(
                 label,
                 "STEP face".into(),
                 sources,
                 1,
-                missing.then(|| "Face tessellation refused".into()),
+                drop.map(|reason| format!("Face tessellation refused: {reason}")),
             )?;
             if let Some(mesh) = &face.surface {
                 stage.add_mesh(mesh, face.orientation, group)?;
             }
-            if missing {
-                stage.partial(format!("Face {index} produced no mesh"));
+            if let Some(reason) = drop {
+                stage.partial(format!("Face {index} produced no usable mesh: {reason}"));
             }
             stage.info.topology_faces += 1;
         }
@@ -837,12 +840,16 @@ impl PreviewSession {
                     let group = groups
                         .next()
                         .context("missing native face selection group")?;
-                    if let Some(mesh) = &face.surface
-                        && !mesh.faces().is_empty()
-                    {
+                    if let Some(mesh) = &face.surface {
                         stage.add_mesh(mesh, face.orientation, group)?;
-                    } else {
-                        stage.partial("Recovered solid face tessellation refused");
+                    }
+                    if let Some(reason) = classify_face_drop(
+                        face.surface.as_ref(),
+                        face.boundaries.iter().all(Vec::is_empty),
+                    ) {
+                        stage.partial(format!(
+                            "Recovered solid face tessellation refused: {reason}"
+                        ));
                     }
                     stage.info.topology_faces += 1;
                 }
@@ -1102,12 +1109,14 @@ fn add_mesh_component(
             let region_shell: Shell = faces.iter().cloned().collect();
             let tessellated = region_shell.compress().triangulation(source.tolerance_mm);
             for face in &tessellated.faces {
-                if let Some(mesh) = &face.surface
-                    && !mesh.faces().is_empty()
-                {
+                if let Some(mesh) = &face.surface {
                     stage.add_mesh(mesh, face.orientation, group)?;
-                } else {
-                    stage.partial("Recovered face tessellation refused");
+                }
+                if let Some(reason) = classify_face_drop(
+                    face.surface.as_ref(),
+                    face.boundaries.iter().all(Vec::is_empty),
+                ) {
+                    stage.partial(format!("Recovered face tessellation refused: {reason}"));
                 }
             }
             stage.info.topology_faces += faces.len();

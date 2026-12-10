@@ -932,6 +932,31 @@ fn classify_face_drop_maps_each_silent_drop() {
         Some(FaceDropReason::EmptyTessellation),
     );
 
+    // Nonempty index buffers alone do not prove a face has physical area.
+    let degenerate = PolygonMesh::new(
+        StandardAttributes {
+            positions: vec![
+                Point3::origin(),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(2.0, 0.0, 0.0),
+            ],
+            ..Default::default()
+        },
+        Faces::from_tri_and_quad_faces(
+            vec![[0, 1, 2].map(|pos| StandardVertex {
+                pos,
+                uv: None,
+                nor: None,
+            })],
+            Vec::new(),
+        ),
+    )
+    .expect("valid indexed but zero-area polygon");
+    assert_eq!(
+        classify_face_drop(Some(&degenerate), false),
+        Some(FaceDropReason::DegenerateTessellation),
+    );
+
     // A real, non-empty tessellation is not a drop.
     let profile = Line(Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 0.0, 10.0));
     let surface = RevolutionSurface::by_revolution(profile, Point3::origin(), Vector3::unit_z());
