@@ -705,14 +705,77 @@ fn recognize_planar_loft(
 /// is an implied interface, not an invented source face.
 pub struct RuledEndExtension {
     pub fragment: CadFragment,
-    pub tip_face_id: u64,
+    pub tip_face_ids: Vec<u64>,
     pub axis: [f64; 3],
     pub shoulder_point_mm: [f64; 3],
     pub tip_point_mm: [f64; 3],
 }
 
 fn terminal_extensions(solid: &ReducedSolid, allow_extended: bool) -> Vec<RuledEndExtension> {
+    let mut extensions = recognize_terminal_extensions(solid, allow_extended, &BTreeMap::new());
+    let Some((view, members)) = solid.coalesced_planar_view() else {
+        return extensions;
+    };
+    for candidate in recognize_terminal_extensions(&view, allow_extended, &members) {
+        // A second view of an already recognized tip is not an additional
+        // Boolean operand. Replace a direct interpretation only if the
+        // merged witness contains all its authored face roles.
+        let overlapping = extensions.iter().filter(|existing| {
+            existing
+                .tip_face_ids
+                .iter()
+                .any(|id| candidate.tip_face_ids.contains(id))
+        });
+        let mut overlaps = false;
+        let mut extends = true;
+        for existing in overlapping {
+            overlaps = true;
+            extends &= extends_terminal_witness(&candidate, existing);
+        }
+        if !overlaps || extends {
+            extensions.retain(|existing| {
+                !existing
+                    .tip_face_ids
+                    .iter()
+                    .any(|id| candidate.tip_face_ids.contains(id))
+            });
+            extensions.push(candidate);
+        }
+    }
+    extensions.sort_by(|a, b| a.tip_face_ids.cmp(&b.tip_face_ids));
+    extensions
+}
+
+fn extends_terminal_witness(candidate: &RuledEndExtension, existing: &RuledEndExtension) -> bool {
+    let (
+        CadFragmentSource::RuledEndExtension {
+            wall_face_ids: new_walls,
+            ..
+        },
+        CadFragmentSource::RuledEndExtension {
+            wall_face_ids: old_walls,
+            ..
+        },
+    ) = (&candidate.fragment.source, &existing.fragment.source)
+    else {
+        return false;
+    };
+    existing
+        .tip_face_ids
+        .iter()
+        .all(|id| candidate.tip_face_ids.contains(id))
+        && old_walls.iter().all(|id| new_walls.contains(id))
+        && (candidate.tip_face_ids.len() > existing.tip_face_ids.len()
+            || new_walls.len() > old_walls.len())
+}
+
+fn recognize_terminal_extensions(
+    solid: &ReducedSolid,
+    allow_extended: bool,
+    members: &BTreeMap<u64, Vec<u64>>,
+) -> Vec<RuledEndExtension> {
     let topology = Topology::new(solid);
+    let face_group = |id| members.get(&id).cloned().unwrap_or_else(|| vec![id]);
     solid
         .faces()
         .filter_map(|cap| {
@@ -722,14 +785,19 @@ fn terminal_extensions(solid: &ReducedSolid, allow_extended: bool) -> Vec<RuledE
             }
             let frame = walk.frame;
             let shoulder_point_mm = add(frame.origin, mul(frame.axis, walk.depth));
+            let tip_face_ids = face_group(cap.id);
             let source = CadFragmentSource::RuledEndExtension {
                 solid_id: topology.solid.solid_id(),
-                tip_face_id: cap.id,
-                wall_face_ids: walk.wall_ids.clone(),
+                tip_face_ids: tip_face_ids.clone(),
+                wall_face_ids: walk
+                    .wall_ids
+                    .iter()
+                    .flat_map(|&id| face_group(id))
+                    .collect(),
             };
             Some(RuledEndExtension {
                 fragment: walk.model(source)?,
-                tip_face_id: cap.id,
+                tip_face_ids,
                 axis: frame.axis,
                 shoulder_point_mm,
                 tip_point_mm: frame.origin,
@@ -1125,6 +1193,86 @@ mod terminal_extension_tests {
         Ok(())
     }
 
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn partitioned_ruled_end_preserves_the_original_lobe_boundary() -> anyhow::Result<()> {
+        use crate::brep::LineSupport;
+        use crate::cad_kernel::{CadKernel, monstertruck::MonstertruckKernel};
+        use anyhow::Context;
+        let bytes = include_bytes!("../validation/fixtures/native_beveled_l_hook.step");
+        let source = ParsedStepSource::parse(bytes)?.exchange;
+        let entities = &source.data[0].entities;
+        let index = build_index(entities);
+        let tolerance = crate::source_accuracy::source_recovery_tolerance_mm(84, entities, &index);
+        let reduced =
+            ReducedSolid::from_step(84, entities, &index, StepModelSpace::AUTHORED, tolerance)
+                .context("missing real elbow source")?;
+        let expected = detect_ruled_end_extensions(&reduced);
+        let original = expected
+            .iter()
+            .find(|end| end.tip_face_ids == [330])
+            .context("missing original ruled end")?;
+        let mut faces = reduced.faces().cloned().collect::<Vec<_>>();
+        let cap = faces
+            .iter_mut()
+            .find(|face| face.id == 330)
+            .context("missing tip cap")?;
+        let [wire] = cap.loops.as_mut_slice() else {
+            anyhow::bail!("expected a single tip wire");
+        };
+        let [a, b, c, d] = <[OrientedEdgeUse; 4]>::try_from(wire.edges.clone())
+            .map_err(|_| anyhow::anyhow!("expected a quadrilateral tip"))?;
+        let mut diagonal = OrientedEdgeUse {
+            oriented_edge_id: 1_000_000_001,
+            edge_id: 1_000_000_002,
+            curve_id: 1_000_000_003,
+            curve_same_sense: true,
+            parameter_forward: true,
+            start_vertex: c.start_vertex,
+            end_vertex: a.start_vertex,
+            start_mm: c.start_mm,
+            end_mm: a.start_mm,
+            support: CurveSupport::Line(LineSupport {
+                origin_mm: c.start_mm,
+                direction: sub(a.start_mm, c.start_mm),
+            }),
+        };
+        wire.edges = vec![a, b, diagonal.clone()];
+        let mut second = cap.clone();
+        second.id = 1_000_000_004;
+        diagonal.oriented_edge_id = 1_000_000_005;
+        diagonal.parameter_forward = false;
+        std::mem::swap(&mut diagonal.start_vertex, &mut diagonal.end_vertex);
+        std::mem::swap(&mut diagonal.start_mm, &mut diagonal.end_mm);
+        second.loops[0].bound_id = 1_000_000_006;
+        second.loops[0].loop_id = 1_000_000_007;
+        second.loops[0].edges = vec![diagonal, c, d];
+        faces.push(second);
+        let partitioned = ReducedSolid::from_native_faces(84, faces, tolerance);
+        assert!(partitioned.validate_closed_topology().is_some());
+        let recovered = detect_ruled_end_extensions(&partitioned);
+        assert_eq!(recovered.len(), expected.len());
+        let end = recovered
+            .iter()
+            .find(|end| end.tip_face_ids == [330, 1_000_000_004])
+            .context("partitioned ruled tip lost its complete face group")?;
+        let kernel = MonstertruckKernel::project_standard();
+        let original_solid = kernel.evaluate(&original.fragment.model, original.fragment.root)?;
+        let original_step = kernel.to_step(&original_solid)?;
+        let original_exchange = ParsedStepSource::parse(original_step.as_bytes())?.exchange;
+        let entities = &original_exchange.data[0].entities;
+        let index = build_index(entities);
+        let ids = crate::brep::manifold_solid_ids(entities);
+        let [id] = ids.as_slice() else {
+            anyhow::bail!("original lobe must be one solid");
+        };
+        let proof =
+            crate::cad_recovery::SourceRecovery::from_physical(*id, entities, &index, &kernel)
+                .context("original lobe boundary unavailable")?;
+        assert!(proof.proves(&end.fragment.model, end.fragment.root, None)?);
+        Ok(())
+    }
+
     #[test]
     fn discovers_exact_planar_beveled_ends_of_mixed_analytic_elbow() -> anyhow::Result<()> {
         let bytes = include_bytes!("../validation/fixtures/native_beveled_l_hook.step");
@@ -1146,19 +1294,19 @@ mod terminal_extension_tests {
             .into_iter()
             .filter_map(|extension| match extension.fragment.source {
                 CadFragmentSource::RuledEndExtension { wall_face_ids, .. } => {
-                    Some((extension.tip_face_id, wall_face_ids))
+                    Some((extension.tip_face_ids, wall_face_ids))
                 }
                 _ => None,
             })
             .collect::<Vec<_>>();
-        ends.sort_unstable_by_key(|entry| entry.0);
+        ends.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(
             ends.len(),
             2,
             "both source end treatments must be reconstructed"
         );
-        assert_eq!(ends[0].0, 330);
-        assert_eq!(ends[1].0, 355);
+        assert_eq!(ends[0].0, [330]);
+        assert_eq!(ends[1].0, [355]);
         Ok(())
     }
 }
