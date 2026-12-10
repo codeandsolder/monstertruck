@@ -107,7 +107,7 @@ impl ClipSet {
         })
     }
 
-    fn same_plane(a: HalfSpace, b: HalfSpace) -> bool {
+    pub(super) fn same_plane(a: HalfSpace, b: HalfSpace) -> bool {
         norm(sub(a.normal, b.normal)) <= DIRECTION && (a.offset - b.offset).abs() <= LENGTH
     }
 
