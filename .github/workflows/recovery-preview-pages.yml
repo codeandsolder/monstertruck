@@ -69,24 +69,24 @@ jobs:
           git merge-base --is-ancestor HEAD origin/main
       - name: Resolve Monstertruck compiler
         id: monstertruck-compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@7f7207bf30084053ea56f878e0ee5b7d1c6a7b03 # main
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@d2c40c5f7e149ae40284f96a9ecbab7fa31e421a # main
       - name: Resolve Yarugc compiler
         id: yarugc-compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@7f7207bf30084053ea56f878e0ee5b7d1c6a7b03 # main
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@d2c40c5f7e149ae40284f96a9ecbab7fa31e421a # main
         with:
           repository-path: target/recovery-preview-deps/yarugc
       - name: Install Monstertruck compiler
-        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@7f7207bf30084053ea56f878e0ee5b7d1c6a7b03 # main
+        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@d2c40c5f7e149ae40284f96a9ecbab7fa31e421a # main
         with:
           toolchain: ${{ steps.monstertruck-compiler.outputs.channel }}
           targets: wasm32-unknown-unknown
       - name: Install Yarugc compiler
-        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@7f7207bf30084053ea56f878e0ee5b7d1c6a7b03 # main
+        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@d2c40c5f7e149ae40284f96a9ecbab7fa31e421a # main
         with:
           toolchain: ${{ steps.yarugc-compiler.outputs.channel }}
           targets: wasm32-unknown-unknown
       - name: Setup mandatory sccache
-        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@7f7207bf30084053ea56f878e0ee5b7d1c6a7b03 # main
+        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@d2c40c5f7e149ae40284f96a9ecbab7fa31e421a # main
         with:
           rust-toolchain: ${{ steps.monstertruck-compiler.outputs.channel }}
           cache-scope: recovery-preview-website
@@ -120,7 +120,7 @@ jobs:
           node step-redox/tools/recovery-preview/test-browser.mjs target/recovery-preview-deps/yarugc target/recovery-preview-site "$(command -v google-chrome)"
       - name: Finalize mandatory sccache
         if: always()
-        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@7f7207bf30084053ea56f878e0ee5b7d1c6a7b03 # main
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@d2c40c5f7e149ae40284f96a9ecbab7fa31e421a # main
       - name: Upload static site
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
