@@ -136,7 +136,7 @@ pub mod t_spline;
 mod analytic_bezier_partition;
 pub use analytic_bezier_partition::{
     IntervalBezierSpan, IntervalControl, ProofBezierSpan, RationalControlBounds,
-    proof_bezier_spans, proof_interval_bezier_spans,
+    certify_rational_curve_subdivision, proof_bezier_spans, proof_interval_bezier_spans,
 };
 mod analytic_bezier_refinement;
 pub use analytic_bezier_refinement::{
