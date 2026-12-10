@@ -136,34 +136,56 @@ pub(super) struct PeelOutcome<T> {
     pub stop: Option<String>,
 }
 
-/// Apply first-layer STEP-backed evidence, then redetect from the exact
-/// edited native geometry after each committed removal. No intermediate
-/// serialization, reimport, or stale face/carrier geometry.
+/// Use authored first-layer evidence when available, but independently
+/// discover treatments on the kernel-owned solid even if that pass
+/// produced no viable transaction.
 pub(super) fn peel<K: SourceTopologyEditor>(
     kernel: &K,
     document: &K::Document,
     source: SourceEntity,
     provenance: &KernelTopologyProvenance,
 ) -> Result<PeelOutcome<K::EditedSource>> {
-    let mut edited = kernel.edit_source_topology(document, source, &[])?;
+    let reduced = source_reduced_solid(document.as_ref(), source).ok();
+    let edited = kernel.edit_source_topology(document, source, &[])?;
+    peel_loaded(kernel, edited, source, provenance, reduced.as_ref())
+}
+
+fn peel_loaded<K: SourceTopologyEditor>(
+    kernel: &K,
+    mut edited: K::EditedSource,
+    source: SourceEntity,
+    provenance: &KernelTopologyProvenance,
+    authored: Option<&crate::reduced_brep::ReducedSolid>,
+) -> Result<PeelOutcome<K::EditedSource>> {
     let mut layers = Vec::new();
-    let mut stop = None;
-    if let Ok(reduced) = source_reduced_solid(document.as_ref(), source) {
-        let initial = select_replayable_treatments(detect_reduced_edge_treatments(&reduced));
-        let first = plan_treatment_layer(&reduced, source.data_section, &initial, provenance)
+    let mut authored_stop = None;
+    if let Some(reduced) = authored {
+        let initial = select_replayable_treatments(detect_reduced_edge_treatments(reduced));
+        let first = plan_treatment_layer(reduced, source.data_section, &initial, provenance)
             .and_then(|planned| apply_layer(kernel, &mut edited, planned, Ok));
         match first {
             Ok(Some(layer)) => layers.push(layer),
             Ok(None) => {}
-            Err(error) => stop = Some(format!("{error:#}")),
+            Err(error) => authored_stop = Some(format!("{error:#}")),
         }
     }
-    if !layers.is_empty() {
-        let (additional, reason) =
-            peel_native(kernel, &mut edited, source.data_section, provenance)?;
-        layers.extend(additional);
-        stop = reason;
-    }
+
+    // Always use fresh native geometry, including the unmodified imported
+    // solid. A parser refusal is not evidence that native recognition cannot
+    // discover a treatment. Keep successful partial journals when the
+    // remaining native fixed point is reached.
+    let (additional, reason) = peel_native(kernel, &mut edited, source.data_section, provenance)?;
+    let stop = if additional.is_empty() {
+        match (authored_stop, reason) {
+            (Some(authored), Some(native)) => Some(format!(
+                "authored discovery: {authored}; native discovery: {native}"
+            )),
+            (authored, native) => native.or(authored),
+        }
+    } else {
+        reason
+    };
+    layers.extend(additional);
     Ok(PeelOutcome {
         edited,
         layers,
@@ -438,6 +460,67 @@ mod tests {
             "replayed TE differs from the original analytic boundary"
         );
         Ok(())
+    }
+
+    #[test]
+    fn native_treatment_discovery_without_authored_reduced_brep() -> Result<()> {
+        use crate::cad_ir::{
+            CadModel, CadNode, EdgeSelector, EdgeTreatmentEdge, EdgeTreatmentProfile, Primitive,
+        };
+        let kernel = MonstertruckKernel::project_standard();
+        let mut model = CadModel::new();
+        let host = model.add_node(CadNode::Primitive(Primitive::Box { size_mm: [5.0; 3] }));
+        let root = model.add_node(CadNode::EdgeTreatment {
+            child: host,
+            profile: EdgeTreatmentProfile::Round,
+            edges: vec![EdgeTreatmentEdge {
+                selector: EdgeSelector::Segment {
+                    start_mm: [0.0; 3],
+                    end_mm: [0.0, 0.0, 5.0],
+                },
+                radius_mm: 0.5,
+            }],
+        });
+        model.add_root(root)?;
+        let bytes = kernel.to_step(&kernel.evaluate(&model, root)?)?;
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes.as_bytes())?.exchange,
+        )?;
+        let load = kernel
+            .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
+        let [solid] = load.solids.as_slice() else {
+            anyhow::bail!("expected one authored rounded body");
+        };
+        let provenance = solid
+            .topology_provenance
+            .as_ref()
+            .context("missing authored topology identities")?;
+        let edited = kernel.edit_source_topology(&document, solid.source, &[])?;
+        let original_faces = kernel.inspect_edited_source(&edited)?.faces;
+        let result = peel_loaded(&kernel, edited, solid.source, provenance, None)?;
+        assert!(
+            !result.layers.is_empty(),
+            "native discovery failed: {:?}",
+            result.stop
+        );
+        assert!(kernel.inspect_edited_source(&result.edited)?.faces < original_faces);
+
+        let entities = &document.as_ref().data[solid.source.data_section].entities;
+        let index = crate::step_graph::build_index(entities);
+        let proof = crate::cad_recovery::SourceRecovery::from_physical(
+            solid.source.id,
+            entities,
+            &index,
+            &kernel,
+        )
+        .context("missing original boundary proof")?;
+        for host in super::super::recognize_native_edited_hosts(&kernel, &result.edited)? {
+            let recovered = replay(host, solid.source.id, result.layers.clone())?;
+            if proof.proves(&recovered.model, recovered.root, None)? {
+                return Ok(());
+            }
+        }
+        anyhow::bail!("native-only inverse treatment did not certify the full authored boundary")
     }
 
     #[test]
