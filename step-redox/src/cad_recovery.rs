@@ -136,7 +136,7 @@ pub enum CadFragmentSource {
     /// witnessed planar wall rings; never a recovered complete source body.
     RuledEndExtension {
         solid_id: u64,
-        tip_face_id: u64,
+        tip_face_ids: Vec<u64>,
         wall_face_ids: Vec<u64>,
     },
     BoundaryFeatureComposite {
@@ -794,7 +794,7 @@ impl<'a, 's, K: CadKernel> CoreUnionEvidence<'a, 's, K> {
         }
         let mut tips = Vec::with_capacity(self.extensions.len());
         for extension in &self.extensions {
-            tips.push(extension.tip_face_id);
+            tips.extend(&extension.tip_face_ids);
             axes.push(extension.axis);
             fragments.push(extension.fragment.clone());
         }
@@ -898,7 +898,7 @@ fn recover_auto_proven_partial_cap_ruled_ends_fragment<K: CadKernel>(
         }
         let tip_face_ids = aligned
             .iter()
-            .map(|ext| ext.tip_face_id)
+            .flat_map(|ext| ext.tip_face_ids.iter().copied())
             .collect::<Vec<_>>();
         let cap_face_id = cap.cap_face_id;
         let (cap_model, cap_root) = solid::recover_source_cap_extrusion_model(&cap)?;
