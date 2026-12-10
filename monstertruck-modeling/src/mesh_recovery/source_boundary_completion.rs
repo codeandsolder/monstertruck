@@ -20,8 +20,14 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 
 mod annular;
+mod remesh;
+mod strip;
 pub use annular::{
     AnnularCompletionCandidate, AnnularCompletionReport, source_annular_completion_candidates,
+};
+pub use strip::{
+    CompletedStrip, StripCompletionCandidate, StripCompletionOptions,
+    source_strip_completion_candidate,
 };
 
 /// Physical and work limits for explicit boundary completion hypotheses.

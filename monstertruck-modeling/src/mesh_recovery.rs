@@ -45,8 +45,9 @@ mod source_sliver_repair;
 pub use source_boundary_completion::{
     AnnularCompletionCandidate, AnnularCompletionReport, BoundaryCompletionCandidate,
     BoundaryCompletionEvidence, BoundaryCompletionOptions, BoundaryCompletionReport,
-    BoundaryPolygonOrigin, source_annular_completion_candidates,
-    source_boundary_completion_candidates,
+    BoundaryPolygonOrigin, CompletedStrip, StripCompletionCandidate, StripCompletionOptions,
+    source_annular_completion_candidates, source_boundary_completion_candidates,
+    source_strip_completion_candidate,
 };
 pub use source_diagonal_repair::{
     DiagonalPolygonOrigin, SourceDiagonalFlip, SourceDiagonalRepair, SourceDiagonalRepairOptions,
