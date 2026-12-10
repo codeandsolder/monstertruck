@@ -20,6 +20,7 @@ mod cap_assembly;
 pub(crate) mod cap_cover;
 mod cap_separation;
 mod channel_round_ends;
+pub(crate) mod clipped_coaxial;
 pub(crate) mod multi_axis_sheet;
 mod proposal_extent;
 pub(crate) mod sectional;
@@ -100,6 +101,11 @@ pub enum CadFragmentSource {
         solid_id: u64,
         face_ids: Vec<u64>,
         slabs: usize,
+    },
+    /// Coaxial cylindrical material bounded by exact oriented planar clips.
+    ClippedCoaxialExtrusion {
+        solid_id: u64,
+        face_ids: Vec<u64>,
     },
     /// Source-derived extrusion groups of a folded sheet with nonparallel bends.
     FormedSheetExtrusionUnion {
@@ -983,6 +989,7 @@ enum MaterialFamily {
     JoinedCores,
     CapRuledEnds,
     Sectional,
+    ClippedCoaxial,
     FormedSheet,
     CapCover,
     SignedCaps,
@@ -1139,6 +1146,11 @@ pub(crate) fn recover_proven_material_fragment<K: CadKernel>(
     best.consider(
         family,
         sectional::recover(source, best.ceiling(ceiling, family)),
+    )?;
+    let family = MaterialFamily::ClippedCoaxial;
+    best.consider(
+        family,
+        clipped_coaxial::recover(source, best.ceiling(ceiling, family)),
     )?;
     let family = MaterialFamily::FormedSheet;
     best.consider(

@@ -38,7 +38,7 @@ mod native_peels;
 mod treatment_layers;
 
 pub const COMPLETE_IR_SCHEMA: &str = "step-redox-complete-ir-v14";
-pub const KERNEL_COMPLETE_IR_SCHEMA: &str = "step-redox-complete-ir-v23";
+pub const KERNEL_COMPLETE_IR_SCHEMA: &str = "step-redox-complete-ir-v24";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReducedBrepMutationMode {
@@ -135,6 +135,8 @@ pub struct CompleteIr {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub native_constructive_solids: Vec<SourceCadFragment>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub clipped_coaxial_solids: Vec<SourceCadFragment>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub extrusion_core_unions: Vec<SourceCadFragment>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub kernel_recovery_failures: Vec<KernelRecoveryFailure>,
@@ -169,6 +171,7 @@ impl CompleteIr {
             self.edge_treatment_composites.as_slice(),
             self.same_domain_normalized_solids.as_slice(),
             self.native_constructive_solids.as_slice(),
+            self.clipped_coaxial_solids.as_slice(),
             self.extrusion_core_unions.as_slice(),
         ]
         .into_iter()
@@ -608,6 +611,9 @@ impl CompleteIrBuildState {
             }),
             native_constructive_solids: selected_category(&selected, |source| {
                 matches!(source, CadFragmentSource::NativeConstructive { .. })
+            }),
+            clipped_coaxial_solids: selected_category(&selected, |source| {
+                matches!(source, CadFragmentSource::ClippedCoaxialExtrusion { .. })
             }),
             extrusion_core_unions: selected_category(&selected, |source| {
                 matches!(
@@ -1255,7 +1261,7 @@ fn native_host_tiers<'a, K: SourceTopologyEditor>(
     has_proof: bool,
 ) -> impl Iterator<Item = (bool, Result<Vec<CadFragment>>)> + 'a {
     type Proposer = fn(&crate::reduced_brep::ReducedSolid) -> Result<Vec<CadFragment>>;
-    let tiers: [(bool, Proposer); 4] = [
+    let tiers: [(bool, Proposer); 5] = [
         (true, |solid| {
             rank_constructive_candidates(recover_typed_solid_fragments(solid)?)
         }),
@@ -1265,6 +1271,7 @@ fn native_host_tiers<'a, K: SourceTopologyEditor>(
                 .map(|(_, fragment)| fragment)
                 .collect())
         }),
+        (false, crate::cad_recovery::clipped_coaxial::propose),
         (false, |solid| {
             crate::cad_recovery::multi_axis_sheet::proposals(solid).collect()
         }),
@@ -1425,6 +1432,7 @@ fn translate_native_face_roles(
         }
         CadFragmentSource::SolidRevolution { face_ids, .. }
         | CadFragmentSource::SolidSweep { face_ids, .. }
+        | CadFragmentSource::ClippedCoaxialExtrusion { face_ids, .. }
         | CadFragmentSource::SectionalLoftUnion { face_ids, .. }
         | CadFragmentSource::SectionalExtrusionUnion { face_ids, .. }
         | CadFragmentSource::SectionalExtrusionTransitions { face_ids, .. } => map(face_ids)?,
@@ -3069,6 +3077,7 @@ const fn source_solid_id(source: &CadFragmentSource) -> u64 {
         | CadFragmentSource::ExtrusionCoreUnion { solid_id, .. }
         | CadFragmentSource::SectionalExtrusionUnion { solid_id, .. }
         | CadFragmentSource::SectionalExtrusionTransitions { solid_id, .. }
+        | CadFragmentSource::ClippedCoaxialExtrusion { solid_id, .. }
         | CadFragmentSource::SectionalLoftUnion { solid_id, .. }
         | CadFragmentSource::FormedSheetExtrusionUnion { solid_id, .. }
         | CadFragmentSource::SourceCapExtrusionUnion { solid_id, .. }
@@ -3605,6 +3614,7 @@ mod tests {
             edge_treatment_composites: Vec::new(),
             same_domain_normalized_solids: Vec::new(),
             native_constructive_solids: Vec::new(),
+            clipped_coaxial_solids: Vec::new(),
             extrusion_core_unions: Vec::new(),
             kernel_recovery_failures: Vec::new(),
             kernel_source_load: None,
