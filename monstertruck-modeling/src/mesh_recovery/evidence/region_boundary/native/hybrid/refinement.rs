@@ -266,6 +266,26 @@ impl<'a> ReleaseContext<'a> {
             .collect()
     }
 
+    // A failed native edge can be constrained by any retained carrier at
+    // either endpoint, not just the two supports along its source chords.
+    fn edge_repair_choices(
+        &self,
+        edges: &[RegionBoundaryEdge],
+        selected: &[usize],
+    ) -> Vec<Vec<usize>> {
+        let mut alternatives = self.contact_choices(edges, selected);
+        let vertices = edges
+            .iter()
+            .flat_map(|edge| edge.vertices)
+            .collect::<BTreeSet<_>>();
+        alternatives.extend(
+            vertices
+                .into_iter()
+                .flat_map(|vertex| self.junction_choices(vertex, selected)),
+        );
+        alternatives
+    }
+
     // A facet's original polygon is retained even after a connected patch
     // coalesces its internal triangulation. Only its actual edge neighbors
     // and incident junction constraints are relevant local repairs.
@@ -414,16 +434,10 @@ impl<'a> ReleaseContext<'a> {
                 })
                 .collect(),
             HybridRecoveryError::RetainedTrim { source_edges, .. } => {
-                vec![self.contact_choices(source_edges, selected)]
+                vec![self.edge_repair_choices(source_edges, selected)]
             }
             HybridRecoveryError::LiftedEdge { edge, .. } => {
-                let mut alternatives = self.contact_choices(std::slice::from_ref(edge), selected);
-                alternatives.extend(
-                    edge.vertices
-                        .iter()
-                        .flat_map(|&id| self.junction_choices(id, selected)),
-                );
-                vec![alternatives]
+                vec![self.edge_repair_choices(std::slice::from_ref(edge), selected)]
             }
             HybridRecoveryError::Patch {
                 source_polygon: Some(polygon),
@@ -437,10 +451,7 @@ impl<'a> ReleaseContext<'a> {
             } => {
                 let mut alternatives = vec![supports.to_vec()];
                 for path in source_paths {
-                    alternatives.extend(self.contact_choices(path, selected));
-                    for vertex in path.iter().flat_map(|edge| edge.vertices) {
-                        alternatives.extend(self.junction_choices(vertex, selected));
-                    }
+                    alternatives.extend(self.edge_repair_choices(path, selected));
                 }
                 for &vertex in vertices {
                     alternatives.extend(self.junction_choices(vertex, selected));
@@ -1194,14 +1205,82 @@ mod tests {
             source_edges: Box::new([edge]),
             error: NativeTrimError::EdgeGeometry,
         };
-        assert_eq!(
-            context.repair_choices(&trim, &[left]),
-            vec![vec![vec![right]]]
-        );
+        let choices = context.repair_choices(&trim, &[left]);
+        assert_eq!(choices.len(), 1);
+        assert!(choices[0].contains(&vec![right]));
+        assert!(choices[0].iter().all(|ids| !ids.contains(&left)));
         let limited = ReleaseContext::new(&evidence, &partition, &[left], options(0.25, 10))?;
         assert_eq!(
             limited.repair_choices(&crossing, &[left]),
             vec![Vec::<Vec<usize>>::new()]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn failed_trim_can_release_a_third_carrier_at_its_endpoint()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::mesh_recovery::NativeTrimError;
+        let (evidence, partition, _, sphere) = spherical_fixture()?;
+        let (edge, incident) = evidence
+            .support_interfaces
+            .iter()
+            .find_map(|interface| {
+                let [left, right] = interface.supports;
+                if [left, right]
+                    .iter()
+                    .any(|&id| partition.region_by_support[id] == sphere)
+                {
+                    return None;
+                }
+                for (&vertices, &[a, b]) in interface
+                    .source_edges
+                    .iter()
+                    .zip(&interface.source_polygon_pairs)
+                {
+                    for vertex in vertices {
+                        let group = evidence
+                            .planar_supports
+                            .iter()
+                            .enumerate()
+                            .filter(|(id, support)| {
+                                partition.region_by_support[*id] == sphere
+                                    && support.source_vertices().contains(&vertex)
+                            })
+                            .map(|(id, _)| id)
+                            .collect::<Vec<_>>();
+                        if !group.is_empty() {
+                            return Some((
+                                RegionBoundaryEdge {
+                                    vertices,
+                                    interior_polygon: a,
+                                    exterior_polygon: Some(b),
+                                },
+                                group,
+                            ));
+                        }
+                    }
+                }
+                None
+            })
+            .ok_or("contact with third incident carrier")?;
+        let permitted = (0..evidence.planar_supports.len()).collect::<Vec<_>>();
+        let error = HybridRecoveryError::RetainedTrim {
+            trim: usize::MAX,
+            source_edges: Box::new([edge]),
+            error: NativeTrimError::EdgeGeometry,
+        };
+        let context = ReleaseContext::new(&evidence, &partition, &permitted, options(0.25, 100))?;
+        assert!(context.repair_choices(&error, &[])[0].contains(&incident));
+        let restricted = permitted
+            .into_iter()
+            .filter(|id| *id != incident[0])
+            .collect::<Vec<_>>();
+        let context = ReleaseContext::new(&evidence, &partition, &restricted, options(0.25, 100))?;
+        assert!(
+            context.repair_choices(&error, &[])[0]
+                .iter()
+                .all(|choice| !choice.iter().any(|id| incident.contains(id)))
         );
         Ok(())
     }
