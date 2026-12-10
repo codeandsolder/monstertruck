@@ -10,7 +10,7 @@ use super::{
     CadFragment, CadFragmentSource, SourceRecovery,
     bounded_clips::{ClipSet, HalfSpace, basis},
     solid::local_frame_transform,
-    source_incidence::FaceIncidence,
+    source_incidence::{FaceIncidence, face_witnesses},
 };
 use crate::{
     brep::{CylinderSupport, PlaneSupport, SurfaceSupport},
@@ -20,7 +20,6 @@ use crate::{
     math3::{add, cross, dot, mul, norm, normalize, sub},
     numeric::NUMERICAL_GEOMETRY_TOL_MM,
     reduced_brep::{ReducedFace, ReducedSolid},
-    solid_extrusions::source_boundary_edge_witness_points,
 };
 use anyhow::Result;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
@@ -112,6 +111,7 @@ impl Band {
             .into_iter()
             .flat_map(face_witnesses)
             .collect::<Vec<_>>();
+        let mut cylindrical_sidewalls = std::collections::BTreeMap::new();
         for skin in [inner, outer] {
             for edge in skin.loop_edges() {
                 if let Some(plane) = interfaces.get(&edge.edge_id) {
@@ -140,10 +140,14 @@ impl Band {
                         {
                             return None;
                         }
-                        band.clips.add_cylinder(clip, outward)?;
+                        cylindrical_sidewalls.insert(neighbor.id, (neighbor, clip, outward));
                     }
                 }
             }
+        }
+        for (_, (face, clip, outward)) in cylindrical_sidewalls {
+            band.clips
+                .add_incident_cylinder(face, &graph, clip, outward)?;
         }
         band.clips
             .contains_witnesses(points.into_iter())
@@ -194,7 +198,12 @@ impl Band {
                 low = low.max(bound);
             }
         }
-        for clip in self.clips.cylinders.iter().filter(|clip| clip.outward) {
+        for clip in self
+            .clips
+            .cylinders
+            .iter()
+            .filter(|clip| clip.outward && clip.is_global())
+        {
             let axis = clip.support.axis;
             let transverse = sub(self.axis, mul(axis, dot(self.axis, axis)));
             let scale = norm(transverse);
@@ -221,7 +230,7 @@ impl Band {
             .clips
             .planes
             .iter()
-            .filter(|plane| self.radial_plane(plane))
+            .filter(|plane| self.radial_plane(plane) && !self.clips.plane_is_delegated(plane))
             .map(|plane| [dot(plane.normal, self.x), dot(plane.normal, self.y)])
             .collect::<Vec<_>>();
         if normals.is_empty() {
@@ -315,7 +324,7 @@ impl Band {
             .clips
             .planes
             .iter()
-            .filter(|plane| self.axial_plane(plane))
+            .filter(|plane| self.axial_plane(plane) && !self.clips.plane_is_delegated(plane))
         {
             let a = dot(plane.normal, self.axis);
             let at = plane.offset / a;
@@ -344,12 +353,11 @@ impl Band {
         });
         // Clip the bounded base without fitting elliptical trims to circles.
         let span = self.outer.hypot(start.abs().max(end.abs()));
-        for &plane in self
-            .clips
-            .planes
-            .iter()
-            .filter(|plane| !self.radial_plane(plane) && !self.axial_plane(plane))
-        {
+        for &plane in self.clips.planes.iter().filter(|plane| {
+            !self.radial_plane(plane)
+                && !self.axial_plane(plane)
+                && !self.clips.plane_is_delegated(plane)
+        }) {
             let Some(clipped) = self.clips.intersect_plane(&mut model, root, plane, span) else {
                 return Ok(None);
             };
@@ -363,14 +371,6 @@ impl Band {
         model.validate()?;
         Ok(Some((model, root)))
     }
-}
-
-pub(super) fn face_witnesses(face: &ReducedFace) -> impl Iterator<Item = [f64; 3]> + '_ {
-    face.loop_edges().flat_map(|edge| {
-        [edge.start_mm, edge.end_mm]
-            .into_iter()
-            .chain(source_boundary_edge_witness_points(edge))
-    })
 }
 
 /// Local component proposal, not a separately certified source solid.
@@ -436,6 +436,126 @@ pub(super) fn recover<K: CadKernel>(
 mod tests {
     use super::*;
     use crate::{cad_ir::BooleanOp, cad_kernel::monstertruck::MonstertruckKernel};
+
+    #[test]
+    fn tangent_sidewall_rounding_preserves_the_unrounded_bend_domain() -> Result<()> {
+        // Independent source: intersect a quarter-annular solid with one
+        // rounded profile extruded sideways. Its top remains planar on
+        // one side of the tangent generator and cylindrical on the other.
+        let mut original = CadModel::new();
+        let arc = |radius_mm, start_angle_rad, end_angle_rad| Curve2d::CircleArc {
+            center_mm: [0., 0.],
+            radius_mm,
+            start_angle_rad,
+            end_angle_rad,
+        };
+        let line = |start_mm, end_mm| Curve2d::Line { start_mm, end_mm };
+        let sector = original.add_node(CadNode::Extrude {
+            profile: Profile2d {
+                loops: vec![ProfileLoop {
+                    curves: vec![
+                        arc(2., 0., PI * 0.5),
+                        line([0., 2.], [0., 1.5]),
+                        arc(1.5, PI * 0.5, 0.),
+                        line([1.5, 0.], [2., 0.]),
+                    ],
+                }],
+            },
+            vector_mm: [0., 0., 5.],
+        });
+        let clip = original.add_node(CadNode::Extrude {
+            profile: Profile2d {
+                loops: vec![ProfileLoop {
+                    curves: vec![
+                        line([-1., -1.], [2.4, -1.]),
+                        line([2.4, -1.], [2.4, 1.8]),
+                        Curve2d::CircleArc {
+                            center_mm: [1.2, 1.8],
+                            radius_mm: 1.2,
+                            start_angle_rad: 0.,
+                            end_angle_rad: PI * 0.5,
+                        },
+                        line([1.2, 3.], [-1., 3.]),
+                        line([-1., 3.], [-1., -1.]),
+                    ],
+                }],
+            },
+            vector_mm: [0., 0., 4.],
+        });
+        let clip = original.add_node(CadNode::Transform {
+            child: clip,
+            transform: local_frame_transform(
+                [0., 3., 0.],
+                [1., 0., 0.],
+                [0., 0., 1.],
+                [0., -1., 0.],
+            ),
+        });
+        let root = original.add_node(CadNode::Boolean {
+            op: BooleanOp::Intersection,
+            children: vec![sector, clip],
+        });
+        original.add_root(root)?;
+        let kernel = MonstertruckKernel::project_standard();
+        let evaluated = kernel.evaluate(&original, root).map_err(|error| {
+            anyhow::anyhow!("independent rounded-sector reference Boolean failed: {error:#}")
+        })?;
+        assert!(kernel.summarize(&evaluated).is_single_solid());
+        let bytes = kernel.to_step(&evaluated)?;
+        use crate::kernel_source_load::{SourceScope, SourceStepLoadInspector};
+        use crate::kernel_topology::SourceTopologyEditor;
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes.as_bytes())?.exchange,
+        )?;
+        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+        let [loaded] = load.solids.as_slice() else {
+            anyhow::bail!("expected one rounded sector");
+        };
+        let entities = &document.as_ref().data[loaded.source.data_section].entities;
+        let index = crate::step_graph::build_index(entities);
+        let source = SourceRecovery::from_physical(loaded.source.id, entities, &index, &kernel)
+            .ok_or_else(|| anyhow::anyhow!("source rounded sector lacks boundary proof"))?;
+        let edited = kernel.edit_source_topology(&document, loaded.source, &[])?;
+        let native = kernel.edited_source_reduced_brep(&edited)?;
+        for solid in [
+            source
+                .reduced_solid()
+                .ok_or_else(|| anyhow::anyhow!("source reduction unavailable"))?,
+            &native,
+        ] {
+            let mut skins = solid
+                .faces()
+                .filter_map(|face| {
+                    let (support, outward) =
+                        face.oriented_cylinder(solid.recovery_tolerance_mm().min(LENGTH))?;
+                    (support.axis[2].abs() > 1. - DIRECTION).then_some((face.id, support, outward))
+                })
+                .collect::<Vec<_>>();
+            skins.sort_by(|a, b| a.1.radius_mm.total_cmp(&b.1.radius_mm));
+            let [(inner_id, inner, false), (outer_id, outer, true)] = skins.as_slice() else {
+                anyhow::bail!("expected two coaxial sheet skins: {skins:?}");
+            };
+            let pair = SheetCylinderPair {
+                inner_face_id: *inner_id,
+                outer_face_id: *outer_id,
+                inner_radius_mm: inner.radius_mm,
+                outer_radius_mm: outer.radius_mm,
+                mid_radius_mm: inner.radius_mm.midpoint(outer.radius_mm),
+                axis_origin_mm: outer.axis_origin_mm,
+                axis: outer.axis,
+            };
+            let (model, root) = propose_bend(solid, &pair, &std::collections::BTreeMap::new())?
+                .ok_or_else(|| anyhow::anyhow!("missing locally clipped bend proposal"))?;
+            let result = kernel.evaluate(&model, root).map_err(|error| {
+                anyhow::anyhow!("locally clipped bend evaluation failed: {error:#}")
+            })?;
+            anyhow::ensure!(
+                source.matches_evaluated_boundary(&result)?,
+                "locally active sidewall clipped valid bend material"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn oblique_annular_sector_recovers_from_original_carrier_equations() -> Result<()> {
