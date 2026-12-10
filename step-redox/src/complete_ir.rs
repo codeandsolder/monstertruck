@@ -5315,7 +5315,13 @@ END-ISO-10303-21;
                 proof.is_some(),
                 diagnostic.reason
             );
-            let mut outcome = treatment_layers::peel(&kernel, &document, solid.source, provenance)?;
+            let mut outcome = treatment_layers::peel(
+                &kernel,
+                &document,
+                solid.source,
+                provenance,
+                treatment_layers::TreatmentPolicy::PreserveSheetBends,
+            )?;
             eprintln!(
                 "{name}: initial layers={} stop={:?}",
                 outcome.layers.len(),
@@ -5323,7 +5329,11 @@ END-ISO-10303-21;
             );
             loop {
                 let merged = kernel.normalize_edited_source(&mut outcome.edited)?;
-                let (layers, stop) = treatment_layers::peel_native(&kernel, &mut outcome.edited)?;
+                let (layers, stop) = treatment_layers::peel_native(
+                    &kernel,
+                    &mut outcome.edited,
+                    treatment_layers::TreatmentPolicy::PreserveSheetBends,
+                )?;
                 eprintln!(
                     "{name}: normalized merges={merged}; layers={} stop={stop:?}",
                     layers.len()
