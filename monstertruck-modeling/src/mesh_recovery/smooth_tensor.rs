@@ -159,7 +159,11 @@ fn axis_choices(knots: &KnotVector, count: usize, limit: usize) -> Option<Vec<Ax
     Some(choices)
 }
 
-const fn chart_options(options: SmoothTensorOptions, axis: usize, positive: bool) -> TensorChartOptions {
+const fn chart_options(
+    options: SmoothTensorOptions,
+    axis: usize,
+    positive: bool,
+) -> TensorChartOptions {
     TensorChartOptions {
         projection_axis: axis,
         positive,
@@ -168,7 +172,10 @@ const fn chart_options(options: SmoothTensorOptions, axis: usize, positive: bool
     }
 }
 
-const fn deviation_options(options: SmoothTensorOptions, max_deviation: f64) -> TensorDeviationOptions {
+const fn deviation_options(
+    options: SmoothTensorOptions,
+    max_deviation: f64,
+) -> TensorDeviationOptions {
     TensorDeviationOptions {
         max_deviation,
         max_depth: options.max_depth,

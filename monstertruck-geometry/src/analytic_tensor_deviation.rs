@@ -400,10 +400,8 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn degree_mismatch_and_interior_bump_require_full_domain_proof() -> anyhow::Result<()> {
-        let flat = affine(vec![0., 0., 1., 1.], &[0., 1.], 0., 1.);
-        let bump = BsplineSurface::new_unchecked(
+    fn interior_bump() -> BsplineSurface<Vector4> {
+        BsplineSurface::new_unchecked(
             (KnotVector::bezier_knot(2), KnotVector::bezier_knot(2)),
             (0..3)
                 .map(|i| {
@@ -419,7 +417,13 @@ mod tests {
                         .collect()
                 })
                 .collect(),
-        );
+        )
+    }
+
+    #[test]
+    fn degree_mismatch_and_interior_bump_require_full_domain_proof() -> anyhow::Result<()> {
+        let flat = affine(vec![0., 0., 1., 1.], &[0., 1.], 0., 1.);
+        let bump = interior_bump();
         let proof = certify_tensor_deviation(&flat, &bump, options(0.100_001))
             .ok_or_else(|| anyhow::anyhow!("interior maximum"))?;
         assert!(proof.upper_bound >= 0.1 && proof.upper_bound <= 0.100_001);
@@ -452,23 +456,7 @@ mod tests {
     #[test]
     fn rim_certificate_does_not_spend_interior_error() -> anyhow::Result<()> {
         let flat = affine(vec![0., 0., 1., 1.], &[0., 1.], 0., 1.);
-        let bump = BsplineSurface::new_unchecked(
-            (KnotVector::bezier_knot(2), KnotVector::bezier_knot(2)),
-            (0..3)
-                .map(|i| {
-                    (0..3)
-                        .map(|j| {
-                            Vector4::new(
-                                f64::from(i) * 0.5,
-                                f64::from(j) * 0.5,
-                                if i == 1 && j == 1 { 0.4 } else { 0. },
-                                1.,
-                            )
-                        })
-                        .collect()
-                })
-                .collect(),
-        );
+        let bump = interior_bump();
         let rim = certify_tensor_rim_deviation(&flat, &bump, options(1e-10))
             .ok_or_else(|| anyhow::anyhow!("fixed rim"))?;
         assert!(rim.side_upper_bounds.iter().all(|&x| x <= 1e-10));

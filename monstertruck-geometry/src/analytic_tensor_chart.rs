@@ -170,6 +170,33 @@ fn separated(a: [Interval; 2], b: [Interval; 2]) -> bool {
     (0..2).any(|i| a[i].hi < b[i].lo || b[i].hi < a[i].lo)
 }
 
+// A pair shares at most the trailing endpoint of its first member and
+// the leading endpoint of its second. Refinement must preserve adjacency
+// only in the subpair containing that endpoint, for static and moving arcs.
+fn refine_pair<T>(
+    [a, b]: [&T; 2],
+    widths: [f64; 2],
+    adjacent: bool,
+    depth: usize,
+    budget: &mut Budget,
+    split: impl Fn(&T, &mut Budget) -> Option<[T; 2]>,
+    visit: impl Fn(&T, &T, bool, usize, &mut Budget) -> Option<()>,
+) -> Option<()> {
+    if depth >= budget.options.max_depth {
+        return None;
+    }
+    let depth = depth + 1;
+    if widths[0] >= widths[1] {
+        let [first, last] = split(a, budget)?;
+        visit(&first, b, false, depth, budget)?;
+        visit(&last, b, adjacent, depth, budget)
+    } else {
+        let [first, last] = split(b, budget)?;
+        visit(a, &first, adjacent, depth, budget)?;
+        visit(a, &last, false, depth, budget)
+    }
+}
+
 fn disjoint_arcs(
     a: &Arc,
     b: &Arc,
@@ -190,22 +217,16 @@ fn disjoint_arcs(
         // places their open arcs on opposite sides of its level line.
         return Some(());
     }
-    if depth >= budget.options.max_depth {
-        return None;
-    }
-    // Refine the wider projected hull. At an adjacent join the only
-    // surviving adjacency is the pair containing the shared endpoint.
-    let awidth = abox.iter().map(|x| x.width()).fold(0.0, f64::max);
-    let bwidth = bbox.iter().map(|x| x.width()).fold(0.0, f64::max);
-    if awidth >= bwidth {
-        let [first, last] = split_arc(a, budget)?;
-        disjoint_arcs(&first, b, false, depth + 1, budget)?;
-        disjoint_arcs(&last, b, adjacent, depth + 1, budget)
-    } else {
-        let [first, last] = split_arc(b, budget)?;
-        disjoint_arcs(a, &first, adjacent, depth + 1, budget)?;
-        disjoint_arcs(a, &last, false, depth + 1, budget)
-    }
+    let widths = [abox, bbox].map(|bounds| bounds.iter().map(|x| x.width()).fold(0.0, f64::max));
+    refine_pair(
+        [a, b],
+        widths,
+        adjacent,
+        depth,
+        budget,
+        split_arc,
+        disjoint_arcs,
+    )
 }
 
 fn partitions(surface: &BsplineSurface<Vector4>) -> Option<[Vec<f64>; 2]> {
