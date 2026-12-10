@@ -207,12 +207,29 @@ fn two_chains(face: &Face) -> Option<[Vec<Edge>; 2]> {
     if edges.len() < 3 || edges.len() > 1024 {
         return None;
     }
+    // A long curved segment can turn through a right angle without a
+    // corner at its endpoint. Chord directions therefore depend on the
+    // existing segmentation and cannot classify the two turnarounds.
+    // Use oriented one-sided derivatives instead.
+    let tangents = edges
+        .iter()
+        .map(|edge| {
+            let curve = edge.oriented_curve();
+            let (a, b) = curve.range_tuple();
+            let first = curve.derivative(a);
+            let last = curve.derivative(b);
+            let lengths = [first.magnitude(), last.magnitude()];
+            lengths
+                .iter()
+                .all(|l| l.is_finite() && *l > 0.0)
+                .then(|| [first / lengths[0], last / lengths[1]])
+        })
+        .collect::<Option<Vec<_>>>()?;
     let cusps = (0..edges.len())
         .filter(|&i| {
-            let p = edges[i].front().point();
-            let a = edges[(i + edges.len() - 1) % edges.len()].front().point() - p;
-            let b = edges[i].back().point() - p;
-            a.dot(b) > 0.0
+            let incoming = tangents[(i + edges.len() - 1) % edges.len()][1];
+            let outgoing = tangents[i][0];
+            incoming.dot(outgoing) < 0.0
         })
         .collect::<Vec<_>>();
     let [a, b] = cusps.as_slice() else {
@@ -571,6 +588,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let (face, [a, b, c, d]) = strip_face()?;
         let shell: Shell = [face.clone(), face.inverse()].into_iter().collect();
+        assert_eq!(shell.shell_condition(), ShellCondition::Closed);
         let result = synchronize_planar_strip_trims(
             &shell,
             StripTrimOptions {
