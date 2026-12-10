@@ -2,8 +2,8 @@
 use anyhow::{Context, Result, ensure};
 use monstertruck_mesh::obj;
 use monstertruck_modeling::mesh_recovery::{
-    AnalyticRecoveryOptions, AperturePolygonOrigin, NativeHybridOptions, NativeRecoveryOptions,
-    SurfaceRegionBudget, collapsed_aperture_candidates,
+    AnalyticRecoveryOptions, AperturePolygonOrigin, NativeRecoveryOptions,
+    collapsed_aperture_candidates,
 };
 use serde_json::json;
 use std::{
@@ -15,15 +15,8 @@ use std::{
 #[path = "common/candidate_recovery.rs"]
 mod candidate_recovery;
 
-fn read_positive_usize(arg: Option<std::ffi::OsString>) -> Result<usize> {
-    let value = arg
-        .context("expected positive work limit")?
-        .to_str()
-        .context("non-UTF8 work limit")?
-        .parse::<usize>()?;
-    ensure!(value > 0, "work limits must be positive");
-    Ok(value)
-}
+#[path = "common/recovery_policy.rs"]
+mod recovery_policy;
 
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
@@ -38,16 +31,9 @@ fn main() -> Result<()> {
     let options = match args.next() {
         None => None,
         Some(flag) if flag == "--recover" => Some(None),
-        Some(flag) if flag == "--recover-hybrid" => Some(Some(NativeHybridOptions {
-            budget: SurfaceRegionBudget {
-                vertex: budget,
-                chord: budget,
-            },
-            max_released_polygons: read_positive_usize(args.next())?,
-            max_states_per_component: read_positive_usize(args.next())?,
-            max_trials_per_component: read_positive_usize(args.next())?,
-            simplify_planar_fans: true,
-        })),
+        Some(flag) if flag == "--recover-hybrid" => {
+            Some(Some(recovery_policy::hybrid_options(budget, &mut args)?))
+        }
         Some(_) => anyhow::bail!("unknown option"),
     };
     ensure!(
