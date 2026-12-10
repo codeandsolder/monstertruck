@@ -201,19 +201,19 @@ fn builder() -> std::result::Result<(), Box<dyn std::error::Error>> {
     monstertruck_topology::prelude!(Point3, Curve3D, Surface);
 
     // cube
-    let v = builder::vertices([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)]);
-    let e = builder::line(&v[0], &v[1]);
-    let f = builder::extrude(&e, Vector3::unit_y());
-    let cube: Solid = builder::extrude(&f, Vector3::unit_z());
+    let vertices = builder::vertices([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)]);
+    let edge = builder::line(&vertices[0], &vertices[1]);
+    let face = builder::extrude(&edge, Vector3::unit_y());
+    let cube: Solid = builder::extrude(&face, Vector3::unit_z());
     let mut poly = cube.triangulation(0.1).to_polygon();
     poly.put_together_same_attrs(1.0e-3).remove_unused_attrs();
     assert_eq!(poly.shell_condition(), ShellCondition::Closed);
 
     // cylinder
-    let v = builder::vertices([(1.0, 0.0, 1.0), (1.0, 0.0, 0.0)]);
-    let e = builder::line(&v[0], &v[1]);
+    let vertices = builder::vertices([(1.0, 0.0, 1.0), (1.0, 0.0, 0.0)]);
+    let edge = builder::line(&vertices[0], &vertices[1]);
     let mut shell = builder::revolve(
-        &e,
+        &edge,
         Point3::origin(),
         Vector3::unit_z(),
         builder::SweepAngle::Closed,
@@ -229,17 +229,17 @@ fn builder() -> std::result::Result<(), Box<dyn std::error::Error>> {
     assert_eq!(poly.shell_condition(), ShellCondition::Closed);
 
     // torus
-    let v = builder::vertex((1.5, 0.0, 0.0));
-    let w = builder::revolve(
-        &v,
+    let vertices = builder::vertex((1.5, 0.0, 0.0));
+    let wire = builder::revolve(
+        &vertices,
         Point3::new(1.0, 0.0, 0.0),
         Vector3::unit_y(),
         builder::SweepAngle::Closed,
         2,
     )?;
-    let f = builder::try_attach_plane([w])?;
+    let face = builder::try_attach_plane([wire])?;
     let torus: Solid = builder::revolve(
-        &f,
+        &face,
         Point3::origin(),
         Vector3::unit_z(),
         builder::SweepAngle::Closed,
@@ -250,11 +250,11 @@ fn builder() -> std::result::Result<(), Box<dyn std::error::Error>> {
     assert_eq!(poly.shell_condition(), ShellCondition::Closed);
 
     // cylinder hole
-    let v = builder::vertex((-1.0, -1.0, -1.0));
-    let e = builder::extrude(&v, 2.0 * Vector3::unit_x());
-    let f = builder::extrude(&e, 2.0 * Vector3::unit_y());
-    let s: Solid = builder::extrude(&f, 2.0 * Vector3::unit_z());
-    let mut shell = s.into_boundaries().pop().unwrap();
+    let vertices = builder::vertex((-1.0, -1.0, -1.0));
+    let edge = builder::extrude(&vertices, 2.0 * Vector3::unit_x());
+    let face = builder::extrude(&edge, 2.0 * Vector3::unit_y());
+    let body: Solid = builder::extrude(&face, 2.0 * Vector3::unit_z());
+    let mut shell = body.into_boundaries().pop().unwrap();
     let line = builder::line(
         &builder::vertex((0.5, 0.0, 1.0)),
         &builder::vertex((0.5, 0.0, -1.0)),

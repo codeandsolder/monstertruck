@@ -10,8 +10,8 @@ struct Segment {
 }
 
 impl Segment {
-    fn new(p: Point3, q: Point3) -> Segment {
-        Segment {
+    const fn new(p: Point3, q: Point3) -> Self {
+        Self {
             ends: (p, q),
             range: (0.0, 1.0),
         }
@@ -52,8 +52,8 @@ impl BoundedCurve for Segment {
 impl ParameterTransform for Segment {
     #[inline]
     fn parameter_transform(&mut self, scalar: f64, r#move: f64) -> &mut Self {
-        self.range.0 = self.range.0 * scalar + r#move;
-        self.range.1 = self.range.1 * scalar + r#move;
+        self.range.0 = self.range.0.mul_add(scalar, r#move);
+        self.range.1 = self.range.1.mul_add(scalar, r#move);
         self
     }
 }
@@ -62,11 +62,11 @@ impl Cut for Segment {
     #[inline]
     fn cut(&mut self, t: f64) -> Self {
         let p = self.evaluate(t);
-        let res = Segment {
+        let res = Self {
             ends: (p, self.ends.1),
             range: (t, self.range.1),
         };
-        *self = Segment {
+        *self = Self {
             ends: (self.ends.0, p),
             range: (self.range.0, t),
         };
@@ -74,8 +74,8 @@ impl Cut for Segment {
     }
 }
 
-impl Concat<Segment> for Segment {
-    type Output = Segment;
+impl Concat<Self> for Segment {
+    type Output = Self;
     #[inline]
     fn try_concat(&self, rhs: &Self) -> std::result::Result<Self, ConcatError<Point3>> {
         if !self.range.1.near(&rhs.range.0) {
@@ -89,7 +89,7 @@ impl Concat<Segment> for Segment {
         {
             Err(ConcatError::DisconnectedPoints(self.ends.1, rhs.ends.0))
         } else {
-            Ok(Segment {
+            Ok(Self {
                 ends: (self.ends.0, rhs.ends.1),
                 range: (self.range.0, rhs.range.1),
             })
@@ -109,7 +109,7 @@ impl SearchParameter<CurveParameter> for Segment {
         let r = self.ends.1 - self.ends.0;
         let t = p.dot(r) / r.dot(r);
         if (p - t * r).so_small() && -KERNEL_EPSILON < t && t < 1.0 + KERNEL_EPSILON {
-            Some(self.range.0 + (self.range.1 - self.range.0) * t)
+            Some((self.range.1 - self.range.0).mul_add(t, self.range.0))
         } else {
             None
         }
@@ -119,7 +119,7 @@ impl SearchParameter<CurveParameter> for Segment {
 impl Invertible for Segment {
     #[inline]
     fn invert(&mut self) {
-        *self = Segment {
+        *self = Self {
             ends: (self.ends.1, self.ends.0),
             range: self.range,
         };

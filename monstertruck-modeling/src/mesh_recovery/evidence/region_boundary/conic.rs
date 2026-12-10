@@ -400,8 +400,8 @@ mod tests {
             ];
             let points = [0.1_f64, 0.3, 0.5].map(|theta| {
                 let (sin, cos) = theta.sin_cos();
-                let z = (1.0 - 2.0 * tilt * cos) / (1.0 + slope * tilt * cos);
-                let radius = 2.0 + slope * z;
+                let z = f64::mul_add(2.0 * tilt, -cos, 1.0) / f64::mul_add(slope * tilt, cos, 1.0);
+                let radius = f64::mul_add(slope, z, 2.0);
                 Point3::new(radius * cos, radius * sin, z)
             });
             let section =
@@ -413,8 +413,8 @@ mod tests {
             ));
             let revolution = Surface::Revolution(Processor::new(RevolutionSurface::by_revolution(
                 Curve::Line(Line(
-                    Point3::new(2.0 - slope * 1.9, 0.0, -1.9),
-                    Point3::new(2.0 + slope * 2.0, 0.0, 2.0),
+                    Point3::new(f64::mul_add(slope, -1.9, 2.0), 0.0, -1.9),
+                    Point3::new(f64::mul_add(slope, 2.0, 2.0), 0.0, 2.0),
                 )),
                 origin,
                 axis,

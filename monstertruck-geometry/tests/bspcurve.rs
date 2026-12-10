@@ -12,6 +12,7 @@ fn checked_constructor_rejects_empty_control_points() {
 
 #[test]
 fn test_substitution() {
+    const N: u32 = 100; // sample size
     let knot_vec = KnotVector::from(vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]);
     let control_points = vec![
         Vector2::new(-1.0, 1.0),
@@ -21,15 +22,15 @@ fn test_substitution() {
     let bspcurve = BsplineCurve::new_unchecked(knot_vec, control_points);
 
     // bspcurve coincides with (t, t * t) in the range [-1.0..1.0].
-    const N: usize = 100; // sample size
     for i in 0..=N {
-        let t = -1.0 + 2.0 * (i as f64) / (N as f64);
+        let t = -1.0 + 2.0 * f64::from(i) / f64::from(N);
         assert_near2!(bspcurve.evaluate(t), Vector2::new(t, t * t));
     }
 }
 
 #[test]
 fn test_derivation() {
+    const N: u32 = 100; // sample size
     let knot_vec = KnotVector::bezier_knot(2);
     let control_points = vec![
         Vector2::new(0.0, 0.0),
@@ -39,15 +40,15 @@ fn test_derivation() {
     let bspcurve = BsplineCurve::new_unchecked(knot_vec, control_points);
 
     // `bpscurve = (t, t^2), derived = (1, 2t)`
-    const N: usize = 100; // sample size
     for i in 0..=N {
-        let t = 1.0 / (N as f64) * (i as f64);
+        let t = 1.0 / f64::from(N) * f64::from(i);
         assert_near2!(bspcurve.derivative(t), Vector2::new(1.0, 2.0 * t));
     }
 }
 
 #[test]
 fn test_2nd_derivation() {
+    const N: u32 = 100; // sample size
     let knot_vec = KnotVector::bezier_knot(3);
     let control_points = vec![
         Vector2::new(0.0, 0.0),
@@ -58,9 +59,8 @@ fn test_2nd_derivation() {
     let bspcurve = BsplineCurve::new_unchecked(knot_vec, control_points);
 
     // bpscurve = (4t^3 - 6t^2 + 3t, -3t^2 + 3t), derived2 = (24t - 12, -6)
-    const N: usize = 100; // sample size
     for i in 0..=N {
-        let t = 1.0 / (N as f64) * (i as f64);
+        let t = 1.0 / f64::from(N) * f64::from(i);
         assert_near2!(
             bspcurve.derivative_2(t),
             Vector2::new(24.0f64.mul_add(t, -12.0), -6.0)
@@ -77,6 +77,7 @@ proptest! {
         div in 1usize..=10,
         pts in prop::array::uniform16(prop::array::uniform3(-10f64..=10.0))
     ) {
+        const EPS: f64 = 1.0e-4;
         prop_assume!(degree > n + 1);
         let knot_vec = KnotVector::uniform_knot(degree, div);
         let control_points = pts[0..degree + div]
@@ -85,7 +86,6 @@ proptest! {
             .collect::<Vec<_>>();
         let bsp = BsplineCurve::new_unchecked(knot_vec, control_points);
 
-        const EPS: f64 = 1.0e-4;
         let der0 = bsp.derivative_n(n + 1, t);
         let der1 = (bsp.derivative_n(n, t + EPS) - bsp.derivative_n(n, t - EPS)) / (2.0 * EPS);
         prop_assert!((der0 - der1).magnitude() < 0.01 * der0.magnitude());
@@ -203,13 +203,14 @@ fn test_parameter_division() {
         let pt1 = bspcurve.evaluate(div[i]);
         assert_eq!(pt1, pts[i]);
         let value_middle = pt0 + (pt1 - pt0) / 2.0;
-        let param_middle = bspcurve.evaluate((div[i - 1] + div[i]) / 2.0);
+        let param_middle = bspcurve.evaluate(f64::midpoint(div[i - 1], div[i]));
         assert!(value_middle.distance(param_middle) < tol);
     }
 }
 
 #[test]
 fn test_invert() {
+    const N: u32 = 100;
     let knot_vec = KnotVector::uniform_knot(2, 2);
     let control_points = vec![
         Vector2::new(1.0, 2.0),
@@ -221,9 +222,8 @@ fn test_invert() {
     let mut bspcurve1 = bspcurve0.clone();
     bspcurve1.invert();
 
-    const N: usize = 100;
     for i in 0..=N {
-        let t = (i as f64) / (N as f64);
+        let t = f64::from(i) / f64::from(N);
         assert_near2!(bspcurve0.evaluate(t), bspcurve1.evaluate(1.0 - t));
     }
 }
@@ -231,12 +231,12 @@ fn test_invert() {
 #[test]
 #[ignore = "documents a known numerical edge case pending dedicated stabilization"]
 fn bsp_bench() {
-    const N: usize = 1000000;
+    const N: u32 = 1_000_000;
     let instant = std::time::Instant::now();
 
     let knot_vec = KnotVector::uniform_knot(3, 10);
     for i in 0..=N {
-        let t = i as f64 / N as f64;
+        let t = f64::from(i) / f64::from(N);
         let x = knot_vec.try_bspline_basis_functions(3, 0, t).unwrap();
         assert_near!(x.values().iter().sum::<f64>(), 1.0);
     }
@@ -277,7 +277,7 @@ fn cut_near_domain_end_regression() {
     let mut front = curve.clone();
     let tail = front.cut(1.0 + 7.0e-7);
 
-    assert!(!tail.control_points().is_empty());
+    assert_ne!(tail.control_points().as_slice(), []);
     assert_eq!(tail.control_points().len(), 1);
     assert_near!(tail.back(), curve.back());
     for i in 0..=20 {

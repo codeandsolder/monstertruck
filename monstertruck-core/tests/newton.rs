@@ -46,7 +46,7 @@ proptest! {
                 derivation: e.mul_add(e.mul_add(3.0 * cubic, 2.0 * quadratic), 1.0),
             }
         };
-        let result = solve(&function, root + delta, 100, KERNEL_EPSILON)
+        let result = solve(function, root + delta, 100, KERNEL_EPSILON)
             .map_err(|log| TestCaseError::fail(log.to_string()))?;
         prop_assert_near!(result, root);
         prop_assert_near!(function(result).value, 0.0);

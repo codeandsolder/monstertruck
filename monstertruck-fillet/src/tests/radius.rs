@@ -14,7 +14,9 @@ use super::{
 fn variable_radius_closed_wire() {
     // Closed-wire continuity requires equal endpoint radii.
     fillet_closed_top_loop(&FilletOptions {
-        radius: RadiusSpec::Variable(Box::new(|t| 0.15 + 0.05 * (std::f64::consts::PI * t).sin())),
+        radius: RadiusSpec::Variable(Box::new(|t| {
+            0.05f64.mul_add((std::f64::consts::PI * t).sin(), 0.15)
+        })),
         ..Default::default()
     });
 }
@@ -39,7 +41,7 @@ fn variable_radius_open_wire() {
 
     // Variable radius where f(0)=0.1, f(1)=0.3 -- NOT equal, would fail on closed wire.
     let var_opts = FilletOptions {
-        radius: RadiusSpec::Variable(Box::new(|t| 0.1 + 0.2 * t)),
+        radius: RadiusSpec::Variable(Box::new(|t| 0.2f64.mul_add(t, 0.1))),
         ..Default::default()
     };
     fillet_along_wire(&mut shell, &boundary, &var_opts).unwrap();
@@ -67,14 +69,13 @@ fn per_edge_radius_two_edges() {
 
     assert!(
         shell.len() >= initial_face_count + 2,
-        "expected at least 2 new fillet faces, got {} total (was {})",
-        shell.len(),
-        initial_face_count
+        "expected at least 2 new fillet faces, got {} total (was {initial_face_count})",
+        shell.len()
     );
     let _poly = shell.robust_triangulation(0.001).to_polygon();
 }
 
-/// Per-edge radius count mismatch → PerEdgeRadiusMismatch error.
+/// Per-edge radius count mismatch → `PerEdgeRadiusMismatch` error.
 #[test]
 fn per_edge_radius_mismatch() {
     let (mut shell, edge, _) = build_box_shell();
@@ -97,7 +98,7 @@ fn per_edge_radius_mismatch() {
     );
 }
 
-/// Per-edge radius where one edge is too short → DegenerateEdge.
+/// Per-edge radius where one edge is too short → `DegenerateEdge`.
 #[test]
 fn per_edge_radius_degenerate() {
     let (mut shell, edge, _) = build_box_shell();
@@ -175,7 +176,13 @@ fn radius_callback_only_receives_normalized_domain_during_extensions() {
 fn invalid_radius_is_not_overridden_by_closed_wire_continuity_validation() {
     let (mut shell, edges, _) = build_5face_box();
     let wire: Wire = edges[..4].iter().cloned().collect();
-    let options = FilletOptions::variable(|t| if t == 1.0 { f64::NAN } else { 0.2 });
+    let options = FilletOptions::variable(|t| {
+        if t.to_bits() == 1.0_f64.to_bits() {
+            f64::NAN
+        } else {
+            0.2
+        }
+    });
     assert!(matches!(
         fillet_along_wire(&mut shell, &wire, &options),
         Err(super::FilletError::InvalidRadius),

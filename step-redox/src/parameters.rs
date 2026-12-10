@@ -279,6 +279,6 @@ mod tests {
             pattern([0.0; 3], 1),
             pattern([f64::NAN, 0.0, 0.0], 1),
         ];
-        assert!(detect_count_parameters(&rows, &[body(vec![0])]).is_empty());
+        assert_eq!(detect_count_parameters(&rows, &[body(vec![0])]).len(), 0);
     }
 }

@@ -11,9 +11,9 @@ proptest! {
         radius in 0.1f64..=10.0,
         u_derivate in prop::bool::ANY,
     ) {
+        const EPS: f64 = 1.0e-4;
         let sphere = Sphere::new(Point3::from(center), radius);
 
-        const EPS: f64 = 1.0e-4;
         let (der0, der1) = if u_derivate {
             let der0 = sphere.derivative_mn(m + 1, n, u, v);
             let der1 = (sphere.derivative_mn(m, n, u + EPS, v) - sphere.derivative_mn(m, n, u - EPS, v)) / (2.0 * EPS);
@@ -56,7 +56,7 @@ fn exec_search_parameter_test(
 #[test]
 fn search_parameter_round_trip_accepts_pole_coordinate_non_uniqueness() {
     let sphere = Sphere::new(Point3::origin(), 0.1);
-    let source = (0.0, 3.1563508335340376);
+    let source = (0.0, 3.156_350_833_534_037_6);
     let point = sphere.evaluate(source.0, source.1);
     let result = sphere.search_parameter(point, None, 100);
 
@@ -135,14 +135,14 @@ proptest! {
 
 #[test]
 fn sphere_derivation_test() {
+    const N: u32 = 100;
     let center = Point3::new(1.0, 2.0, 3.0);
     let radius = 4.56;
     let sphere = Sphere::new(center, radius);
-    const N: usize = 100;
     for i in 0..N {
         for j in 0..N {
-            let u = PI * i as f64 / N as f64;
-            let v = 2.0 * PI * j as f64 / N as f64;
+            let u = PI * f64::from(i) / f64::from(N);
+            let v = 2.0 * PI * f64::from(j) / f64::from(N);
             let normal = sphere.normal(u, v);
             assert!(normal.dot(sphere.derivative_u(u, v)).so_small());
             assert!(normal.dot(sphere.derivative_v(u, v)).so_small());
@@ -233,19 +233,22 @@ fn a_chord_coarser_than_the_radius_divides_instead_of_panicking() {
     let range = ((0.0, PI), (0.0, 2.0 * PI));
 
     for tol in [0.002, 0.005, 5.0, 5000.0] {
-        let (udiv, vdiv) = sphere.parameter_division(range, tol);
+        let (polar_samples, azimuth_samples) = sphere.parameter_division(range, tol);
         assert!(
-            udiv.len() >= 2 && vdiv.len() >= 2,
+            polar_samples.len() >= 2 && azimuth_samples.len() >= 2,
             "tol {tol} must still yield a division, got {}x{}",
-            udiv.len(),
-            vdiv.len(),
+            polar_samples.len(),
+            azimuth_samples.len(),
         );
-        assert!((udiv[0] - range.0.0).abs() <= 1.0e-12);
-        assert!((*udiv.last().unwrap() - range.0.1).abs() <= 1.0e-12);
-        assert!((vdiv[0] - range.1.0).abs() <= 1.0e-12);
-        assert!((*vdiv.last().unwrap() - range.1.1).abs() <= 1.0e-12);
+        assert!((polar_samples[0] - range.0.0).abs() <= 1.0e-12);
+        assert!((*polar_samples.last().unwrap() - range.0.1).abs() <= 1.0e-12);
+        assert!((azimuth_samples[0] - range.1.0).abs() <= 1.0e-12);
+        assert!((*azimuth_samples.last().unwrap() - range.1.1).abs() <= 1.0e-12);
         assert!(
-            udiv.iter().chain(vdiv.iter()).all(|t| t.is_finite()),
+            polar_samples
+                .iter()
+                .chain(azimuth_samples.iter())
+                .all(|t| t.is_finite()),
             "tol {tol} produced a non-finite parameter",
         );
     }
@@ -254,9 +257,12 @@ fn a_chord_coarser_than_the_radius_divides_instead_of_panicking() {
     for tol in [1.0e-3, 1.0e-2, 1.0e-1, 1.0, 10.0, 53.0, 100.0] {
         let effective_ratio = f64::min(tol / big.radius(), 1.0);
         let max_delta = 2.0 * f64::acos(1.0 - effective_ratio);
-        let (udiv, vdiv) = big.parameter_division(range, tol);
+        let (polar_samples, azimuth_samples) = big.parameter_division(range, tol);
 
-        for (label, division, expected_range) in [("u", &udiv, range.0), ("v", &vdiv, range.1)] {
+        for (label, division, expected_range) in [
+            ("u", &polar_samples, range.0),
+            ("v", &azimuth_samples, range.1),
+        ] {
             assert!(
                 (division[0] - expected_range.0).abs() <= 1.0e-12
                     && (*division.last().unwrap() - expected_range.1).abs() <= 1.0e-12,

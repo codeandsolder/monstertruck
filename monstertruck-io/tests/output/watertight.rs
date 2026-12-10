@@ -114,7 +114,8 @@ fn solid_fixtures_export_closed_manifolds() -> anyhow::Result<()> {
         let json = std::fs::read(json_file)?;
         let solid: CompressedSolid = serde_json::from_reader(json.as_slice())?;
         let step =
-            CompleteStepDisplay::new(StepModel::from(&solid), Default::default()).to_string();
+            CompleteStepDisplay::new(StepModel::from(&solid), StepHeaderDescriptor::default())
+                .to_string();
 
         assert_closed_manifold(json_file, &step)?;
     }

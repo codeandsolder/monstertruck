@@ -585,7 +585,8 @@ mod tests {
                     [1, 5, 6],
                 ]),
             )?;
-            let evidence = analyze_mesh_evidence(&mesh, Default::default())?;
+            let evidence =
+                analyze_mesh_evidence(&mesh, crate::mesh_recovery::EvidenceOptions::default())?;
             assert_eq!(evidence.non_manifold_edge_count, 0);
             assert_eq!(evidence.inconsistent_winding_edge_count, 0);
             assert_eq!(

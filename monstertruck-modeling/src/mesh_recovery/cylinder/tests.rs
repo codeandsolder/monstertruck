@@ -26,9 +26,19 @@ fn segmented_cylinder(
                 } else {
                     0.0
                 };
-                let angle = std::f64::consts::TAU * (i as f64 + offset) / divisions as f64;
+                let angle = std::f64::consts::TAU
+                    * (monstertruck_core::scalar::exact_usize_to_f64(i)
+                        .expect("fixture integer is exactly representable")
+                        + offset)
+                    / monstertruck_core::scalar::exact_usize_to_f64(divisions)
+                        .expect("fixture integer is exactly representable");
                 origin
-                    + axis * (height * level as f64 / levels as f64)
+                    + axis
+                        * (height
+                            * monstertruck_core::scalar::exact_usize_to_f64(level)
+                                .expect("fixture integer is exactly representable")
+                            / monstertruck_core::scalar::exact_usize_to_f64(levels)
+                                .expect("fixture integer is exactly representable"))
                     + u * (radius * angle.cos())
                     + v * (radius * angle.sin())
             })
@@ -170,7 +180,7 @@ fn recovers_axis_along_y_with_nonzero_world_origin() {
 fn does_not_reinterpret_an_ellipse_as_a_cylinder() {
     let mut input = regular_cylinder(32, 2.0, 4.0, Vector3::unit_z());
     for vertex in input.positions_mut() {
-        vertex.x = 2.0 + (vertex.x - 2.0) * 1.2;
+        vertex.x = f64::mul_add(vertex.x - 2.0, 1.2, 2.0);
     }
     assert!(
         recover_cylindrical_solid(&input, CylinderRecoveryOptions::default())
@@ -272,8 +282,8 @@ fn rejects_radially_bulged_middle_ring() {
     let mut input = segmented_cylinder(32, 2.0, 5.0, Vector3::unit_z(), 3, false);
     // Both cap rings remain perfect circles, but the interior is not cylindrical.
     for point in input.positions_mut().iter_mut().skip(32).take(32) {
-        point.x = 2.0 + (point.x - 2.0) * 1.03;
-        point.y = -3.0 + (point.y + 3.0) * 1.03;
+        point.x = f64::mul_add(point.x - 2.0, 1.03, 2.0);
+        point.y = f64::mul_add(point.y + 3.0, 1.03, -3.0);
     }
     assert!(
         recover_cylindrical_solid(&input, CylinderRecoveryOptions::default())

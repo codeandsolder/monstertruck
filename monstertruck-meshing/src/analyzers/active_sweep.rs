@@ -56,5 +56,5 @@ fn indexed_sweep_preserves_swap_remove_order() {
         }
         assert_eq!(sweep.indices(), reference);
     }
-    assert!(sweep.indices().is_empty());
+    assert_eq!(sweep.indices().len(), 0);
 }

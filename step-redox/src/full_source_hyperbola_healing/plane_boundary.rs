@@ -351,9 +351,9 @@ mod tests {
             for i in 0..=20 {
                 let p = net.evaluate(f64::from(i) / 20.0);
                 let residual = if hyperbola {
-                    (p.x * p.x - p.y * p.y - 4.0).abs()
+                    (f64::mul_add(p.y, -p.y, p.x * p.x) - 4.0).abs()
                 } else {
-                    (p.y * p.y - 8.0 * p.x).abs()
+                    8.0f64.mul_add(-p.x, p.y * p.y).abs()
                 };
                 assert!(residual < 1.0e-12, "conic residual {residual}");
             }

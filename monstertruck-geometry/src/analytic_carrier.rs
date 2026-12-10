@@ -576,7 +576,7 @@ mod tests {
     }
 
     #[test]
-    fn sheared_and_perspective_spheres_are_refused() -> anyhow::Result<()> {
+    fn sheared_and_perspective_spheres_are_refused() {
         let sphere = Sphere::new(point(0.0, 0.0, 0.0), 2.0);
         let shear = Matrix4::from_cols(
             Vector4::new(1.0, 0.0, 0.0, 0.0),
@@ -588,7 +588,6 @@ mod tests {
         let mut perspective = Matrix4::from_scale(1.0);
         perspective.z.w = 0.1;
         assert!(AnalyticCarrier::sphere(&Processor::with_transform(sphere, perspective)).is_none());
-        Ok(())
     }
 
     #[test]
@@ -609,12 +608,11 @@ mod tests {
     }
 
     #[test]
-    fn ring_torus_has_global_orientation_but_spindle_does_not() -> anyhow::Result<()> {
+    fn ring_torus_has_global_orientation_but_spindle_does_not() {
         let ring = Processor::new(Torus::new_unchecked(point(0.0, 0.0, 0.0), 3.0, 1.0));
         let spindle = Processor::new(Torus::new_unchecked(point(0.0, 0.0, 0.0), 1.0, 2.0));
         assert!(AnalyticCarrier::torus(&ring).is_some());
         assert!(AnalyticCarrier::torus(&spindle).is_none());
-        Ok(())
     }
 
     #[test]

@@ -3,11 +3,12 @@ use proptest::prelude::*;
 type PResult = std::result::Result<(), TestCaseError>;
 
 fn exec_compatible_with_bspcurve(ycoords: [f64; 7], mat: [f64; 9]) -> PResult {
+    const N: u32 = 100;
     let knot_vec = KnotVector::uniform_knot(3, 4);
     let control_points: Vec<Point3> = ycoords
         .into_iter()
-        .enumerate()
-        .map(|(i, y)| Point3::new(i as f64, y, 0.0))
+        .zip(0_u32..)
+        .map(|(y, i)| Point3::new(f64::from(i), y, 0.0))
         .collect();
     let mut curve = BsplineCurve::new_unchecked(knot_vec, control_points);
     let mut processor = Processor::new(curve.clone());
@@ -18,9 +19,8 @@ fn exec_compatible_with_bspcurve(ycoords: [f64; 7], mat: [f64; 9]) -> PResult {
     processor.transform_by(mat);
     prop_assert_eq!(curve.parameter_range(), processor.parameter_range());
 
-    const N: usize = 100;
     for i in 0..=N {
-        let t = i as f64 / N as f64;
+        let t = f64::from(i) / f64::from(N);
         prop_assert_near!(ParametricCurve::evaluate(&curve, t), processor.evaluate(t));
         prop_assert_near!(
             ParametricCurve::derivative(&curve, t),
@@ -36,7 +36,7 @@ fn exec_compatible_with_bspcurve(ycoords: [f64; 7], mat: [f64; 9]) -> PResult {
     processor.invert();
     prop_assert_eq!(curve.parameter_range(), processor.parameter_range());
     for i in 0..=N {
-        let t = i as f64 / N as f64;
+        let t = f64::from(i) / f64::from(N);
         prop_assert_near!(ParametricCurve::evaluate(&curve, t), processor.evaluate(t));
         prop_assert_near!(
             ParametricCurve::derivative(&curve, t),
@@ -69,12 +69,12 @@ fn exec_compatible_with_bspsurface(
     let knot_vecs = (knot_vec.clone(), knot_vec);
     let control_points: Vec<Vec<Point3>> = ycoords
         .iter()
-        .enumerate()
-        .map(|(i, arr)| {
+        .zip(0_u32..)
+        .map(|(arr, i)| {
             arr.iter()
                 .copied()
-                .enumerate()
-                .map(|(j, y)| Point3::new(i as f64, j as f64, y))
+                .zip(0_u32..)
+                .map(|(y, j)| Point3::new(f64::from(i), f64::from(j), y))
                 .collect()
         })
         .collect();
@@ -88,52 +88,23 @@ fn exec_compatible_with_bspsurface(
     processor.transform_by(mat);
     assert_eq!(surface.range_tuple(), processor.range_tuple());
 
-    let pt0 = ParametricSurface::evaluate(&surface, u, v);
-    let pt1 = processor.evaluate(u, v);
-    prop_assert_near!(pt0, pt1);
-    let uder0 = surface.derivative_u(u, v);
-    let uder1 = processor.derivative_u(u, v);
-    prop_assert_near!(uder0, uder1);
-    let vder0 = surface.derivative_v(u, v);
-    let vder1 = processor.derivative_v(u, v);
-    prop_assert_near!(vder0, vder1);
-    let uuder0 = surface.derivative_uu(u, v);
-    let uuder1 = processor.derivative_uu(u, v);
-    prop_assert_near!(uuder0, uuder1);
-    let uvder0 = surface.derivative_uv(u, v);
-    let uvder1 = processor.derivative_uv(u, v);
-    prop_assert_near!(uvder0, uvder1);
-    let vvder0 = surface.derivative_vv(u, v);
-    let vvder1 = processor.derivative_vv(u, v);
-    prop_assert_near!(vvder0, vvder1);
-    let n0 = surface.normal(u, v);
-    let n1 = processor.normal(u, v);
-    prop_assert_near!(n0, n1);
-
-    surface.swap_axes();
-    processor.invert();
-    prop_assert_eq!(surface.range_tuple(), processor.range_tuple());
-    let pt0 = ParametricSurface::evaluate(&surface, u, v);
-    let pt1 = processor.evaluate(u, v);
-    prop_assert_near!(pt0, pt1);
-    let uder0 = surface.derivative_u(u, v);
-    let uder1 = processor.derivative_u(u, v);
-    prop_assert_near!(uder0, uder1);
-    let vder0 = surface.derivative_v(u, v);
-    let vder1 = processor.derivative_v(u, v);
-    prop_assert_near!(vder0, vder1);
-    let uuder0 = surface.derivative_uu(u, v);
-    let uuder1 = processor.derivative_uu(u, v);
-    prop_assert_near!(uuder0, uuder1);
-    let uvder0 = surface.derivative_uv(u, v);
-    let uvder1 = processor.derivative_uv(u, v);
-    prop_assert_near!(uvder0, uvder1);
-    let vvder0 = surface.derivative_vv(u, v);
-    let vvder1 = processor.derivative_vv(u, v);
-    prop_assert_near!(vvder0, vvder1);
-    let n0 = surface.normal(u, v);
-    let n1 = processor.normal(u, v);
-    prop_assert_near!(n0, n1);
+    for invert in [false, true] {
+        if invert {
+            surface.swap_axes();
+            processor.invert();
+            prop_assert_eq!(surface.range_tuple(), processor.range_tuple());
+        }
+        prop_assert_near!(
+            ParametricSurface::evaluate(&surface, u, v),
+            processor.evaluate(u, v)
+        );
+        prop_assert_near!(surface.derivative_u(u, v), processor.derivative_u(u, v));
+        prop_assert_near!(surface.derivative_v(u, v), processor.derivative_v(u, v));
+        prop_assert_near!(surface.derivative_uu(u, v), processor.derivative_uu(u, v));
+        prop_assert_near!(surface.derivative_uv(u, v), processor.derivative_uv(u, v));
+        prop_assert_near!(surface.derivative_vv(u, v), processor.derivative_vv(u, v));
+        prop_assert_near!(surface.normal(u, v), processor.normal(u, v));
+    }
     Ok(())
 }
 

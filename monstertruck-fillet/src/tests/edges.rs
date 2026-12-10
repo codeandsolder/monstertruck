@@ -249,16 +249,15 @@ fn fillet_edges_multi_chain() {
     // Both fillets should add faces.
     assert!(
         shell.len() >= initial_face_count + 2,
-        "expected at least 2 new fillet faces, got {} total (was {})",
-        shell.len(),
-        initial_face_count
+        "expected at least 2 new fillet faces, got {} total (was {initial_face_count})",
+        shell.len()
     );
 
     // The shell should triangulate cleanly.
     let _poly = shell.robust_triangulation(0.001).to_polygon();
 }
 
-/// Edge too short for requested fillet radius → DegenerateEdge error.
+/// Edge too short for requested fillet radius → `DegenerateEdge` error.
 #[test]
 fn fillet_rejects_degenerate_edge() {
     let (mut shell, edge, _) = build_box_shell();
@@ -287,7 +286,7 @@ fn cut_face_five_edge_boundary() {
     // Build a planar pentagon: vertices at unit-circle positions.
     let pts: Vec<Point3> = (0..5)
         .map(|i| {
-            let angle = 2.0 * std::f64::consts::PI * (i as f64) / 5.0;
+            let angle = 2.0 * std::f64::consts::PI * f64::from(i) / 5.0;
             Point3::new(angle.cos(), angle.sin(), 0.0)
         })
         .collect();

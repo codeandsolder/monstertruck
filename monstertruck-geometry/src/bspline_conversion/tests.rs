@@ -12,7 +12,9 @@ fn as_nurbs(surface: BsplineSurface<Vector4>) -> NurbsSurface<Vector4> {
     NurbsSurface::new(surface)
 }
 
-fn grid_params() -> impl Iterator<Item = f64> { (0..GRID).map(|i| i as f64 / (GRID - 1) as f64) }
+fn grid_params() -> impl Iterator<Item = f64> {
+    (0..GRID).map(|i| crate::usize_to_f64(i) / crate::usize_to_f64(GRID - 1))
+}
 
 /// Exact `param -> angle` map of the full rational-quadratic unit circle the
 /// conversion uses. The map is non-linear inside each 90-degree arc, so it
@@ -47,12 +49,12 @@ fn meridian_colatitude(s: f64) -> f64 {
 
 fn torus_surface_residual(torus: &Torus, point: Point3) -> f64 {
     let c = torus.center();
-    let rho = ((point.x - c.x).powi(2) + (point.y - c.y).powi(2)).sqrt();
+    let rho = (point.x - c.x).hypot(point.y - c.y);
     let z = point.z - c.z;
     // A spindle has two signed-radial branches q = +/-rho.  Ring tori only
     // reach the positive branch, so the same residual covers all regimes.
-    let positive = ((rho - torus.large_radius()).powi(2) + z * z).sqrt();
-    let negative = ((-rho - torus.large_radius()).powi(2) + z * z).sqrt();
+    let positive = z.mul_add(z, (rho - torus.large_radius()).powi(2)).sqrt();
+    let negative = z.mul_add(z, (-rho - torus.large_radius()).powi(2)).sqrt();
     (positive.min(negative) - torus.small_radius()).abs()
 }
 
@@ -515,7 +517,7 @@ fn trimmed_cone_stays_an_exact_cone() {
         Vector3::unit_z(),
     ));
     cone.invert();
-    let conv = as_nurbs(
+    let converted_surface = as_nurbs(
         (cone.try_into_homogeneous_bspline_surface_over(Some(((0.0, 1.0), (10.0, 40.0)))))
             .expect("cone converts")
             .surface,
@@ -523,7 +525,7 @@ fn trimmed_cone_stays_an_exact_cone() {
     for s in grid_params() {
         for t in grid_params() {
             let v = 30.0f64.mul_add(t, 10.0);
-            let point = conv.evaluate(s, v);
+            let point = converted_surface.evaluate(s, v);
             let radius = point.x.hypot(point.y);
             // On this cone radius == 1 + height and height == v.
             assert!((point.z - v).abs() <= 1.0e-9 * 40.0, "height at ({s},{v})");
@@ -551,13 +553,13 @@ fn transformed_torus_via_processor_lies_on_surface() {
     );
     let transform = Matrix4::from_translation(Vector3::new(5.0, -3.0, 2.0)) * rot_x;
     let placed = Processor::with_transform(torus, transform);
-    let conv =
+    let converted_surface =
         as_nurbs((placed.try_into_homogeneous_bspline_surface()).expect("placed torus converts"));
     let inv = (transform.invert()).expect("rigid transform is invertible");
     let tol = 1.0e-9 * (torus.large_radius() + torus.small_radius());
     for s in grid_params() {
         for t in grid_params() {
-            let got = conv.evaluate(s, t);
+            let got = converted_surface.evaluate(s, t);
             let local_h = inv * got.to_homogeneous();
             let local = Point3::new(
                 local_h.x / local_h.w,

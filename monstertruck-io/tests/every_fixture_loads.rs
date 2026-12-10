@@ -56,11 +56,12 @@ fn corpus_dir(corpus: &Corpus) -> PathBuf {
 }
 
 /// Every `.step`/`.stp` file in `dir`, sorted so failure output is stable.
-fn step_files(dir: &Path) -> Vec<PathBuf> {
-    let entries = std::fs::read_dir(dir)
-        .unwrap_or_else(|err| panic!("fixture directory {} is unreadable: {err}", dir.display()));
+fn step_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let entries = std::fs::read_dir(dir)?
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
     let mut files: Vec<PathBuf> = entries
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .into_iter()
         .filter(|path| {
             path.extension()
                 .and_then(|ext| ext.to_str())
@@ -70,7 +71,7 @@ fn step_files(dir: &Path) -> Vec<PathBuf> {
         })
         .collect();
     files.sort();
-    files
+    Ok(files)
 }
 
 #[test]
@@ -86,7 +87,16 @@ fn every_fixture_in_the_repository_loads() {
             dir.display(),
         );
 
-        let files = step_files(&dir);
+        let files = match step_files(&dir) {
+            Ok(files) => files,
+            Err(err) => {
+                failures.push(format!(
+                    "fixture directory {} is unreadable: {err}",
+                    dir.display()
+                ));
+                continue;
+            }
+        };
         assert!(
             files.len() >= corpus.minimum_files,
             "{} holds {} STEP files, expected at least {}. A directory that moved \

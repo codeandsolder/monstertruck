@@ -307,7 +307,7 @@ mod tests {
             bail!("manufacturer source has no single DATA section");
         };
         let source = &section.entities;
-        [(93481, 125603, 58899), (120654, 75450, 36791)]
+        [(93481, 125_603, 58899), (120_654, 75450, 36791)]
             .into_iter()
             .map(|(edge_id, plane, cone)| {
                 let candidate = crate::source_edge_healing::propose_plane_cone_hyperbola_healing(
@@ -396,13 +396,11 @@ ENDSEC;\nEND-ISO-10303-21;\n"
                 candidate.evidence.source_coordinate_scale_mm,
             )?;
             let (low, high) = curve.parameter_range();
-            let start_t = match low {
-                std::ops::Bound::Included(t) => t,
-                _ => bail!("native edge lost its finite parameter start"),
+            let std::ops::Bound::Included(start_t) = low else {
+                bail!("native edge lost its finite parameter start")
             };
-            let end_t = match high {
-                std::ops::Bound::Included(t) => t,
-                _ => bail!("native edge lost its finite parameter end"),
+            let std::ops::Bound::Included(end_t) = high else {
+                bail!("native edge lost its finite parameter end")
             };
             let first = curve.evaluate(start_t);
             let last = curve.evaluate(end_t);

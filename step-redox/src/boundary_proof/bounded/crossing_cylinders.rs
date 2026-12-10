@@ -449,42 +449,27 @@ mod tests {
         let reversed = new_arc(end, -PI, IntersectionBranch::Positive)?;
         let complement = new_arc(origin, -PI, IntersectionBranch::Positive)?;
         let (key, arc) = certify(whole, &loci, 1)?;
-        let (key_a, a) = certify(half_a, &loci, 2)?;
-        let (key_b, b) = certify(half_b, &loci, 3)?;
-        let (key_r, r) = certify(reversed, &loci, 4)?;
-        let (key_c, c) = certify(complement, &loci, 5)?;
+        let (key_a, first_half) = certify(half_a, &loci, 2)?;
+        let (key_b, second_half) = certify(half_b, &loci, 3)?;
+        let (key_r, reverse_arc) = certify(reversed, &loci, 4)?;
+        let (key_c, complement_arc) = certify(complement, &loci, 5)?;
         assert_eq!(key, key_a);
         assert_eq!(key, key_b);
         assert_eq!(key, key_r);
         assert_eq!(key, key_c);
-        let expected =
-            normalize_intersections(&supports, key, &[arc], &mut BoundaryProofContext::default())
-                .map_err(anyhow::Error::msg)?;
-        assert_eq!(
-            normalize_intersections(
-                &supports,
-                key,
-                &[b, a],
-                &mut BoundaryProofContext::default()
-            )
-            .map_err(anyhow::Error::msg)?,
-            expected
-        );
-        assert_eq!(
-            normalize_intersections(&supports, key, &[r], &mut BoundaryProofContext::default())
-                .map_err(anyhow::Error::msg)?,
-            expected
-        );
-        assert_ne!(
-            normalize_intersections(&supports, key, &[c], &mut BoundaryProofContext::default())
-                .map_err(anyhow::Error::msg)?,
-            expected
-        );
+        let normalize = |key, arcs: &[_]| {
+            normalize_intersections(&supports, key, arcs, &mut BoundaryProofContext::default())
+                .map_err(anyhow::Error::msg)
+        };
+        let expected = normalize(key, &[arc])?;
+        assert_eq!(normalize(key, &[second_half, first_half])?, expected);
+        assert_eq!(normalize(key, &[reverse_arc])?, expected);
+        assert_ne!(normalize(key, &[complement_arc])?, expected);
         assert!(
             normalize_intersections(
                 &supports,
                 key,
-                &[arc, a, b],
+                &[arc, first_half, second_half],
                 &mut BoundaryProofContext::default()
             )
             .is_err()
@@ -497,21 +482,12 @@ mod tests {
         )?;
         let (negative_key, negative_arc) = certify(negative, &loci, 6)?;
         assert_ne!(key, negative_key);
-        assert_ne!(
-            normalize_intersections(
-                &supports,
-                negative_key,
-                &[negative_arc],
-                &mut BoundaryProofContext::default()
-            )
-            .map_err(anyhow::Error::msg)?,
-            expected
-        );
+        assert_ne!(normalize(negative_key, &[negative_arc])?, expected);
         // Endpoints match, but an off-carrier interior must not qualify.
         let mut leader = whole.bounded_leader(1e-9, 8192).context("leader")?.curve;
         let mid_control = leader.control_points().len() / 2;
         *leader.control_point_mut(mid_control) += Vector3::unit_z() * 0.001;
-        let e = EdgeGeometry {
+        let deformed_edge = EdgeGeometry {
             start: arc.start,
             end: arc.end,
             start_vertex: 1,
@@ -522,7 +498,7 @@ mod tests {
         };
         assert!(
             certify_crossing_cylinders(
-                &e,
+                &deformed_edge,
                 &NurbsCurve::from(leader),
                 &loci,
                 crate::boundary_proof::TEST_BOUNDARY_TOL_MM

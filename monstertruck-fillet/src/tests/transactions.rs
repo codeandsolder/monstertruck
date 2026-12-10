@@ -56,7 +56,7 @@ fn late_chain_failure_fixture() -> (Shell, [EdgeId; 5], FilletOptions) {
     // processed before the separate two-edge closed chain below.
     let (mut shell, box_edges, _) = build_5face_box();
     let radius = FilletOptions {
-        radius: RadiusSpec::Variable(Box::new(|t| 0.15 + 0.05 * t)),
+        radius: RadiusSpec::Variable(Box::new(|t| 0.05f64.mul_add(t, 0.15))),
         ..Default::default()
     };
     let open_edges = [box_edges[0].id(), box_edges[1].id(), box_edges[2].id()];

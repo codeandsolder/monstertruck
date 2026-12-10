@@ -734,7 +734,10 @@ mod tests {
             .ok_or("sphere pole")?;
         assert_eq!(normal, Vector3::unit_z());
         assert_eq!(residual, 0.0);
-        let recovered = crate::mesh_recovery::recover_analytic_mesh(&mesh, &Default::default())?;
+        let recovered = crate::mesh_recovery::recover_analytic_mesh(
+            &mesh,
+            &crate::mesh_recovery::AnalyticRecoveryOptions::default(),
+        )?;
         assert_eq!(recovered.native.regions.len(), 1);
         assert!(recovered.complete_shell().is_some());
         Ok(())
@@ -829,9 +832,7 @@ mod tests {
         assert!(fit_sphere(&points, &(0..points.len()).collect::<Vec<_>>()).is_none());
     }
 
-    #[test]
-    fn cospherical_planar_closure_does_not_poison_spherical_growth()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn spherical_closure_fixture() -> (Vec<Point3>, Vec<Vec<usize>>, Vec<usize>) {
         let rings = 8_usize;
         let sides = 24_usize;
         let mut positions = vec![Point3::new(0.0, 0.0, 1.0)];
@@ -858,9 +859,16 @@ mod tests {
                 polygons.push(vec![a + j, b + j, b + k, a + k]);
             }
         }
-        let spherical_polygons = polygons.len();
         let cap_start = 1 + (rings - 1) * sides;
         let rim = (cap_start..cap_start + sides).rev().collect::<Vec<_>>();
+        (positions, polygons, rim)
+    }
+
+    #[test]
+    fn cospherical_planar_closure_does_not_poison_spherical_growth()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (positions, polygons, rim) = spherical_closure_fixture();
+        let spherical_polygons = polygons.len();
         for triangulated in [false, true] {
             let mut faces = polygons.clone();
             if triangulated {

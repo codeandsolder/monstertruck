@@ -383,7 +383,7 @@ mod tests {
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn binary_writer_rejects_face_counts_above_format_limit_before_writing() {
-        #[derive(Clone, Copy)]
+        #[derive(Clone)]
         struct TooManyFaces;
 
         impl Iterator for TooManyFaces {
@@ -401,6 +401,6 @@ mod tests {
         let mut output = Vec::new();
         let error = write(TooManyFaces, &mut output, StlType::Binary).unwrap_err();
         assert!(error.to_string().contains("at most"));
-        assert!(output.is_empty());
+        assert_eq!(output, [] as [u8; 0]);
     }
 }
