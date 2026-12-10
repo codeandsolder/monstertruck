@@ -736,6 +736,32 @@ impl HybridSource<'_> {
         result.map(|side| side.into_iter().collect())
     }
 
+    fn source_domain_releases(
+        &self,
+        partition: &SurfaceRegionPartition,
+        region: usize,
+        vertex: usize,
+    ) -> Vec<Vec<usize>> {
+        let implicated = self
+            .evidence
+            .planar_supports
+            .iter()
+            .enumerate()
+            .filter_map(|(id, support)| support.source_vertices().contains(&vertex).then_some(id))
+            .collect::<Vec<_>>();
+        let local = implicated
+            .iter()
+            .copied()
+            .filter(|&support| partition.region_by_support[support] == region)
+            .collect::<Vec<_>>();
+        if local.is_empty() {
+            return Vec::new();
+        }
+        std::iter::once(local)
+            .chain(implicated.into_iter().map(|id| vec![id]))
+            .collect()
+    }
+
     fn chart_choices(
         &self,
         partition: &SurfaceRegionPartition,
@@ -743,7 +769,9 @@ impl HybridSource<'_> {
         native: &NativeTrimGraph,
     ) -> CrossingChoices {
         let mut choices = BTreeSet::new();
-        for region in native.regions.iter().filter(|r| r.requires_chart_cut) {
+        for region in native.regions.iter().filter(|r| {
+            r.requires_chart_cut || matches!(r.faces, Err(NativeTrimError::SourceDomainCoverage(_)))
+        }) {
             let whole = partition
                 .region_by_support
                 .iter()
@@ -758,6 +786,12 @@ impl HybridSource<'_> {
             // a localized span or an affected cycle. These are hypotheses,
             // not assertions that a chart proof failed for geometric reasons.
             let mut fallback = vec![whole];
+            let missing = if let Err(NativeTrimError::SourceDomainCoverage(vertex)) = region.faces {
+                fallback.extend(self.source_domain_releases(partition, region.region, vertex));
+                true
+            } else {
+                false
+            };
             if let Some(boundary) = graph
                 .regions
                 .iter()
@@ -770,10 +804,12 @@ impl HybridSource<'_> {
                         let trim = &graph.trims[reference.trim];
                         // Release the other side of a complete variable-rim
                         // path, independent of the analytic carrier family.
-                        if matches!(
-                            trim.geometry,
-                            SharedTrimGeometry::Line(_) | SharedTrimGeometry::Circle(_)
-                        ) {
+                        if !missing
+                            && matches!(
+                                trim.geometry,
+                                SharedTrimGeometry::Line(_) | SharedTrimGeometry::Circle(_)
+                            )
+                        {
                             continue;
                         }
                         for ordinal in 0..trim.source_edges.len() {

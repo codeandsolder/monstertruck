@@ -558,6 +558,7 @@ fn failed_face_diagnostics(
     refined.recovery.native.regions.iter().filter(|r|r.faces.is_err()).map(|r| {
         let obstacles=r.face_obstacles.iter().map(|o|match *o {
             NativeFaceObstacle::PinchedVertex(vertex)=>json!({"pinched_vertex":vertex}),
+            NativeFaceObstacle::MissingSourceVertex(vertex)=>json!({"missing_source_vertex":vertex}),
             NativeFaceObstacle::SharedEdge{trim,ordinal,endpoints_consistent,on_carrier}=>{
                 let contact=&refined.trims.trims[trim];
                 let edge=refined.recovery.native.trims[trim].as_ref().ok().and_then(|edges|edges.get(ordinal));
