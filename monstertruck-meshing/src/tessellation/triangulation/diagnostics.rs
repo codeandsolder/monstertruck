@@ -24,7 +24,7 @@
 //! unchanged. Escalating a drop to a hard/typed error is deliberately **out of
 //! scope** here (it changes outcomes and needs a user decision -- see D1b).
 
-use super::{PolygonMesh, PreMeshableSurface, env, mesh_trace_enabled};
+use super::{InnerSpace, PolygonMesh, PreMeshableSurface, env, mesh_trace_enabled};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Why a face produced no usable mesh (was silently dropped).
@@ -41,6 +41,8 @@ pub enum FaceDropReason {
     /// A mesh was produced but is empty (zero faces): the face contributes
     /// nothing to the output shell yet reports no failure.
     EmptyTessellation,
+    /// Every emitted triangle has zero or non-finite physical area.
+    DegenerateTessellation,
 }
 
 impl FaceDropReason {
@@ -51,6 +53,7 @@ impl FaceDropReason {
             Self::UnboundedDomain => "unbounded-domain",
             Self::BoundaryProjectionFailed => "boundary-projection-failed",
             Self::EmptyTessellation => "empty-tessellation",
+            Self::DegenerateTessellation => "degenerate-tessellation",
         }
     }
 }
@@ -84,7 +87,7 @@ fn census_enabled() -> bool { env::var_os("MT_FACE_DROP").is_some() || mesh_trac
 /// `pub(crate)` so the opt-in strict meshing path
 /// ([`crate::tessellation::shell_to_polygon_strict`]) classifies a just-meshed
 /// shell's faces with the *same* logic the always-on warn floor uses.
-pub const fn classify_face_drop(
+pub fn classify_face_drop(
     polygon: Option<&PolygonMesh>,
     is_untrimmed: bool,
 ) -> Option<FaceDropReason> {
@@ -92,6 +95,15 @@ pub const fn classify_face_drop(
         None if is_untrimmed => Some(FaceDropReason::UnboundedDomain),
         None => Some(FaceDropReason::BoundaryProjectionFailed),
         Some(mesh) if mesh.faces().is_empty() => Some(FaceDropReason::EmptyTessellation),
+        Some(mesh)
+            if !mesh.faces().triangle_iter().any(|tri| {
+                let [a, b, c] = tri.map(|vertex| mesh.positions()[vertex.pos]);
+                let area2 = (b - a).cross(c - a).magnitude2();
+                area2.is_finite() && area2 > 0.0
+            }) =>
+        {
+            Some(FaceDropReason::DegenerateTessellation)
+        }
         Some(_) => None,
     }
 }
