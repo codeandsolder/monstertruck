@@ -957,10 +957,15 @@ mod terminal_extension_tests {
         let proof =
             crate::cad_recovery::SourceRecovery::from_physical(16, entities, &index, &kernel)
                 .ok_or_else(|| anyhow::anyhow!("partitioned authored boundary is not supported"))?;
-        let solid = proof
-            .reduced_solid()
-            .ok_or_else(|| anyhow::anyhow!("missing partitioned source topology"))?;
-        let recovered = detect_sectioned_planar_loft(solid).ok_or_else(|| {
+        let solid = ReducedSolid::from_step(
+            16,
+            entities,
+            &index,
+            StepModelSpace::AUTHORED,
+            crate::source_accuracy::source_recovery_tolerance_mm(16, entities, &index),
+        )
+        .ok_or_else(|| anyhow::anyhow!("missing partitioned source topology"))?;
+        let recovered = detect_sectioned_planar_loft(&solid).ok_or_else(|| {
             anyhow::anyhow!("partitioned three-station pentagonal loft was not recognized")
         })?;
         let CadFragmentSource::SolidLoft {
