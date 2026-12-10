@@ -291,34 +291,45 @@ impl<'a> Group<'a> {
             .collect();
         let mut found = None::<([Point3; 2], f64)>;
         let mut range = None::<Interval>;
-        for (i, &a) in ids.iter().enumerate() {
-            for &b in ids.iter().skip(i + 1) {
-                let [a, b] = [self.points[a], self.points[b]];
-                let [x, y] = project(a, axis);
-                let [u, v] = project(b, axis);
-                let transverse = Interval::point(x)
-                    .sub_outward(Interval::point(u))
-                    .square()
-                    .add_outward(Interval::point(y).sub_outward(Interval::point(v)).square())
+        for (i, &first_id) in ids.iter().enumerate() {
+            for &second_id in ids.iter().skip(i + 1) {
+                let first = self.points[first_id];
+                let second = self.points[second_id];
+                let first_projection = project(first, axis);
+                let second_projection = project(second, axis);
+                let transverse = first_projection
+                    .into_iter()
+                    .zip(second_projection)
+                    .fold(Interval::point(0.0), |sum, (left, right)| {
+                        sum.add_outward(
+                            Interval::point(left)
+                                .sub_outward(Interval::point(right))
+                                .square(),
+                        )
+                    })
                     .sqrt()?
                     .hi;
                 if transverse > options.positional_uncertainty {
                     continue;
                 }
-                let h = Interval::point(a[axis]).sub_outward(Interval::point(b[axis]));
-                let gap = h.magnitude();
-                if gap <= options.positional_uncertainty {
+                let height =
+                    Interval::point(first[axis]).sub_outward(Interval::point(second[axis]));
+                if !height.directed() {
                     continue;
                 }
+                let gap_range = Interval::range(height.lo.abs(), height.hi.abs());
+                if gap_range.lo <= options.positional_uncertainty {
+                    continue;
+                }
+                let gap = gap_range.hi;
                 // A larger conflicting observation must not disappear just
                 // because it exceeds the allowed displacement.
                 if !gap.is_finite() || gap * 0.5 > options.max_deviation {
                     return None;
                 }
-                let gap_range = Interval::range(h.lo.abs(), h.hi.abs());
                 range = Some(range.map_or(gap_range, |r| r.union(gap_range)));
                 if found.as_ref().is_none_or(|(_, old)| gap < *old) {
-                    found = Some(([a, b], gap));
+                    found = Some(([first, second], gap));
                 }
             }
         }
@@ -522,6 +533,7 @@ fn separate_group(
 }
 
 /// Generate a bounded hypothesis for reverse-coincident source sheets.
+///
 /// Requires a coherent, nonoverlapping axial chart and a surviving,
 /// independently closed scaffold with unambiguous thickness evidence.
 /// Unrelated or unprovable groups are preserved unchanged.
@@ -545,16 +557,15 @@ pub fn separate_coincident_source_sheets(
     let mut separations = Vec::new();
     let mut bound = 0.0_f64;
     for ids in vertex_groups(points.len(), &polygons) {
-        if ids.len() <= options.max_group_polygons {
-            if let Some((new_points, replacement, evidence)) =
+        if ids.len() <= options.max_group_polygons
+            && let Some((new_points, replacement, evidence)) =
                 Group::discover(&points, &polygons, &ids).and_then(|g| separate_group(&g, options))
-            {
-                points = new_points;
-                faces.extend(replacement);
-                bound = bound.max(evidence.deviation_upper_bound);
-                separations.push(evidence);
-                continue;
-            }
+        {
+            points = new_points;
+            faces.extend(replacement);
+            bound = bound.max(evidence.deviation_upper_bound);
+            separations.push(evidence);
+            continue;
         }
         faces.extend(
             ids.into_iter()
@@ -622,7 +633,7 @@ mod tests {
             .unwrap();
         assert_eq!(result.separations.len(), 1);
         assert_eq!(result.separations[0].axis, 2);
-        assert!((0.01..0.010001).contains(&result.deviation_upper_bound));
+        assert!((0.01..0.010_001).contains(&result.deviation_upper_bound));
         let sources: BTreeSet<_> = result
             .polygon_origins
             .iter()
