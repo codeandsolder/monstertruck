@@ -37,3 +37,12 @@ impl<'a> FaceIncidence<'a> {
         }
     }
 }
+
+/// Endpoint and finite trim witnesses for proposal screening, not proof.
+pub(super) fn face_witnesses(face: &ReducedFace) -> impl Iterator<Item = [f64; 3]> + '_ {
+    face.loop_edges().flat_map(|edge| {
+        [edge.start_mm, edge.end_mm]
+            .into_iter()
+            .chain(crate::solid_extrusions::source_boundary_edge_witness_points(edge))
+    })
+}
