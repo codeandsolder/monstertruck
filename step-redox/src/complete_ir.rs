@@ -817,6 +817,21 @@ pub fn recover_complete_ir_with_kernel_document<
         } else {
             None
         };
+        let candidates = build.direct_candidates.remove(&source).unwrap_or_default();
+        // Direct authored features have canonical priority on an equal score.
+        // Certify them before deciding whether native inverse recovery is
+        // necessary; a parser proposal alone is not a successful recovery.
+        if let Some(proof) = &proof {
+            let candidate = recover_verified_direct_constructive_fragment(
+                proof,
+                candidates,
+                build.recovery.certified_ceiling(source),
+            )
+            .map(|candidate| {
+                candidate.map(|fragment| KernelRecoveryCandidate::certified(fragment, proof))
+            });
+            failures.extend(build.recovery.admit_kernel_candidate(source, candidate));
+        }
         failures.extend(recover_native_histories(
             &mut build.recovery,
             &native_peels::ReplayTarget {
@@ -829,22 +844,9 @@ pub fn recover_complete_ir_with_kernel_document<
             kernel,
             index,
         ));
-        let candidates = build.direct_candidates.remove(&source).unwrap_or_default();
         let Some(proof) = proof else {
             continue;
         };
-        // A direct source feature is the canonical representation on an
-        // equal score. Prove it before searching alternative decompositions;
-        // strictly cheaper certified material candidates can still replace it.
-        let candidate = recover_verified_direct_constructive_fragment(
-            &proof,
-            candidates,
-            build.recovery.certified_ceiling(source),
-        )
-        .map(|candidate| {
-            candidate.map(|fragment| KernelRecoveryCandidate::certified(fragment, &proof))
-        });
-        failures.extend(build.recovery.admit_kernel_candidate(source, candidate));
         let candidate =
             recover_proven_material_fragment(&proof, build.recovery.certified_ceiling(source)).map(
                 |candidate| {
@@ -876,7 +878,7 @@ fn recover_native_histories<K: CadKernel + SourceStepLoadInspector + SourceTopol
         &[ReplayMode::General][..]
     };
     for &mode in modes {
-        if recovery.selected.contains_key(&source) {
+        if recovery.has_constructive_recovery(source, initial.proof.is_some()) {
             break;
         }
         let target = native_peels::ReplayTarget {
@@ -887,7 +889,7 @@ fn recover_native_histories<K: CadKernel + SourceStepLoadInspector + SourceTopol
         let candidate =
             recover_kernel_boundary_feature_fragment(&target, source_load, document, kernel, index);
         failures.extend(recovery.admit_replay_candidate(source, candidate, mode));
-        if !recovery.selected.contains_key(&source) {
+        if !recovery.has_constructive_recovery(source, initial.proof.is_some()) {
             let candidate =
                 recover_kernel_topology_normalized_fragment(document, &target, source_load, kernel);
             failures.extend(recovery.admit_replay_candidate(source, candidate, mode));
@@ -1370,6 +1372,16 @@ impl KernelRecoveryCandidate {
 }
 
 impl WholeSolidRecoveryState {
+    /// Structural proposals may suppress further work only when independent
+    /// source evidence is unavailable. Descriptive candidates never satisfy
+    /// a constructive recovery search.
+    fn has_constructive_recovery(&self, source: SourceEntity, require_certificate: bool) -> bool {
+        self.selected.get(&source).is_some_and(|selected| {
+            is_constructive_source(&selected.fragment.source)
+                && (!require_certificate || selected.boundary_verification.is_certified())
+        })
+    }
+
     fn certified_ceiling(&self, source: SourceEntity) -> Option<u64> {
         self.selected
             .get(&source)
@@ -6301,21 +6313,75 @@ END-ISO-10303-21;
         assert_eq!(report.schema, KERNEL_COMPLETE_IR_SCHEMA);
         assert_eq!(report.semantically_recovered_solid_count, 1);
         assert_eq!(report.unrecovered_solid_count, 0);
-        // The native normalization is proven independently above. Complete
-        // IR may prefer a simpler body if the *original source* independently
-        // admits that entire constructive boundary.
-        let exact =
+        assert_eq!(report.source_boundary_verified_solids, [solid.source]);
+        let material =
             recover_auto_proven_extrusion_core_union_fragment(input, 0, solid.source.id, &kernel)?
-                .ok_or_else(|| anyhow::anyhow!("normalized source has no exact simple CAD"))?;
+                .context("partitioned solid has no independently proven material alternative")?;
         let chosen = selected_unique_source_fragment(&report)?;
-        assert_eq!(
-            *chosen, exact,
-            "source-proof selection changed the admitted CAD"
+        assert!(
+            chosen.model.complexity_score(chosen.root)?
+                < material.model.complexity_score(material.root)?,
+            "certified seam removal must enable a simpler constructive representation"
         );
+        let rebuilt = kernel.evaluate(&chosen.model, chosen.root)?;
+        assert!(proof.matches_evaluated_boundary(&rebuilt)?);
         assert_eq!(
             report.kernel_recovery_failures,
             Vec::<KernelRecoveryFailure>::new()
         );
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn native_coplanar_normalization_replaces_uncertified_constructive_guess() -> Result<()> {
+        let input = include_bytes!("../validation/fixtures/coplanar_partitioned_extrusion.step");
+        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange,
+        )?;
+        let source_load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+        let [solid] = source_load.solids.as_slice() else {
+            bail!("expected a single source solid");
+        };
+        let source = solid.source;
+        let entities = &document.as_ref().data[source.data_section].entities;
+        let index = crate::step_graph::build_index(entities);
+        let proof = SourceRecovery::from_physical(source.id, entities, &index, &kernel)
+            .context("partitioned solid has no original boundary proof")?;
+        let guess = constructive_fragment(source.id, 1)?;
+        let evaluated = kernel.evaluate(&guess.model, guess.root)?;
+        assert!(!proof.matches_evaluated_boundary(&evaluated)?);
+        let mut recovery = WholeSolidRecoveryState::new(&[SourceSolidSummary {
+            source,
+            faces: 0,
+            edges: 0,
+            closure_entities: 0,
+        }]);
+        recovery.add_candidates([SourceCadFragment {
+            source_solid: source,
+            fragment: guess,
+        }])?;
+        let failures = recover_native_histories(
+            &mut recovery,
+            &native_peels::ReplayTarget {
+                source,
+                proof: Some(&proof),
+                mode: ReplayMode::General,
+            },
+            &source_load,
+            &document,
+            &kernel,
+            &index,
+        );
+        assert!(failures.is_empty(), "{failures:?}");
+        let selected = &recovery.selected[&source];
+        assert_eq!(
+            selected.boundary_verification,
+            BoundaryVerification::Original
+        );
+        let evaluated = kernel.evaluate(&selected.fragment.model, selected.fragment.root)?;
+        assert!(proof.matches_evaluated_boundary(&evaluated)?);
         Ok(())
     }
 
