@@ -139,16 +139,13 @@ impl Cells {
         Self { faces, uses }
     }
 
-    fn edge(&self, cell: Placement, side: usize) -> &Edge {
-        // Placements are created only from the indexed eligible cells.
-        &self.faces[cell.face]
-            .as_ref()
-            .expect("eligible grid cell")
-            .edges[(cell.rotation + side) % 4]
+    fn edge(&self, cell: Placement, side: usize) -> Option<&Edge> {
+        let eligible = self.faces.get(cell.face)?.as_ref()?;
+        Some(&eligible.edges[(cell.rotation + side) % 4])
     }
 
     fn neighbor(&self, cell: Placement, side: usize) -> Option<Placement> {
-        let edge = self.edge(cell, side);
+        let edge = self.edge(cell, side)?;
         let [a, b] = self.uses.get(&edge.id())?.as_slice() else {
             return None;
         };
@@ -164,7 +161,7 @@ impl Cells {
             face,
             rotation: (local + 4 - opposite) % 4,
         };
-        let other = self.edge(result, opposite);
+        let other = self.edge(result, opposite)?;
         (edge.orientation() != other.orientation()).then_some(result)
     }
 }
@@ -231,21 +228,21 @@ impl Grid {
         Some(result)
     }
 
-    fn rim(&self, cells: &Cells) -> Wire {
+    fn rim(&self, cells: &Cells) -> Option<Wire> {
         let mut wire = Wire::new();
         for &p in &self.rows[0] {
-            wire.push_back(cells.edge(p, 0).clone());
+            wire.push_back(cells.edge(p, 0)?.clone());
         }
         for r in &self.rows {
-            wire.push_back(cells.edge(r[r.len() - 1], 1).clone());
+            wire.push_back(cells.edge(r[r.len() - 1], 1)?.clone());
         }
         for &p in self.rows[self.rows.len() - 1].iter().rev() {
-            wire.push_back(cells.edge(p, 2).clone());
+            wire.push_back(cells.edge(p, 2)?.clone());
         }
         for r in self.rows.iter().rev() {
-            wire.push_back(cells.edge(r[0], 3).clone());
+            wire.push_back(cells.edge(r[0], 3)?.clone());
         }
-        wire
+        Some(wire)
     }
 
     fn certified_net(&self, cells: &Cells) -> Option<Vec<Vec<Point3>>> {
@@ -272,7 +269,7 @@ impl Grid {
                     .into_iter()
                     .enumerate()
                 {
-                    let vertex = cells.edge(p, side).front();
+                    let vertex = cells.edge(p, side)?.front();
                     let slot = &mut nodes[x][y];
                     if let Some(old) = slot {
                         if old.id() != vertex.id() {
@@ -301,7 +298,7 @@ impl Grid {
         // the simple exterior boundary has degree one. This proves an
         // injective chart of the whole rectangular union.
         let projected = self
-            .rim(cells)
+            .rim(cells)?
             .iter()
             .map(|e| project(e.front().point(), self.axis))
             .collect::<Vec<_>>();
@@ -337,7 +334,7 @@ impl Grid {
             ))
         };
         let surface = BsplineSurface::new((knots(net.len())?, knots(net[0].len())?), net).ok()?;
-        let face = Face::new(vec![self.rim(cells)], Surface::BsplineSurface(surface)).ok()?;
+        let face = Face::new(vec![self.rim(cells)?], Surface::BsplineSurface(surface)).ok()?;
         face.is_geometric_consistent().then_some(face)
     }
 }
@@ -383,13 +380,9 @@ fn select(cells: &Cells, options: BilinearGridOptions) -> FxHashMap<usize, Repla
         else {
             continue;
         };
-        let seed = grid
-            .rows
-            .iter()
-            .flatten()
-            .map(|p| p.face)
-            .min()
-            .expect("nonempty lattice");
+        let Some(seed) = grid.rows.iter().flatten().map(|p| p.face).min() else {
+            continue;
+        };
         for p in grid.rows.iter().flatten() {
             available[p.face] = false;
         }
