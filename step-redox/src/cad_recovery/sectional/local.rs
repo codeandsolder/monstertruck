@@ -83,11 +83,11 @@ fn plane_segments(face: &ReducedFace, frame: Frame, limits: [f64; 2]) -> Option<
             {
                 return None;
             }
-            let entry = if face.surface_forward == wire.orientation {
-                b < a
-            } else {
-                a < b
-            };
+            // The section tangent already uses the physical outward
+            // normal. FACE_BOUND orientation alone determines the
+            // physical edge traversal; composing the surface sense
+            // again reverses intervals on reversed carriers.
+            let entry = if wire.orientation { b < a } else { a < b };
             hits.push(Hit {
                 order: dot(sub(edge.start_mm, frame.origin), tangent),
                 edge: edge.edge_id,
