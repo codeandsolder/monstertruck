@@ -155,9 +155,32 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     await until(() => $("activity").textContent.startsWith("Intermediate replay") && !$("nativeReset").disabled, "Node replay");
     check($("nativeMode").textContent.includes("Intermediate"), "Intermediate mode not labelled");
     check($("stats").children[1].textContent.includes("Not applicable"), "Intermediate claimed final proof");
+    $("diagnosticsTab").click();
+    $("diagnosticStage").value="3";$("diagnosticStage").dispatchEvent(new w.Event("change"));
+    $("diagnosticSearch").value="final-body boundary proof";$("diagnosticSearch").dispatchEvent(new w.Event("input"));
+    const replayDiagnostic=$("diagnosticList").querySelector("button");
+    check(replayDiagnostic&&replayDiagnostic.textContent.includes("Intermediate replay"),"Replay diagnostic filter lost actual WASM note");
+    replayDiagnostic.click();
+    check($("diagnosticDetail").textContent.includes("final-body boundary proof does not apply"),"Diagnostic detail lost full replay message");
+    let copiedDiagnostics;
+    const writeDiagnostics=w.navigator.clipboard.writeText;
+    try{
+      w.navigator.clipboard.writeText=async text=>{copiedDiagnostics=text;};
+      $("copyDiagnostics").click();
+      check(copiedDiagnostics.includes("final-body boundary proof does not apply"),"Copied diagnostics lost replay message");
+      check(!copiedDiagnostics.includes("Native recovery · Stage note"),"Copied diagnostics ignored stage filter");
+    }finally{w.navigator.clipboard.writeText=writeDiagnostics;}
+    $("diagnosticSearch").value="no-such-diagnostic";$("diagnosticSearch").dispatchEvent(new w.Event("input"));
+    check($("copyDiagnostics").disabled&&!$("diagnosticDetail").textContent.includes("boundary proof does not apply"),"Filtered-out diagnostic remained active");
+    $("diagnosticSearch").value="";$("diagnosticSearch").dispatchEvent(new w.Event("input"));
+    $("evidenceTab").click();
     $("nativeReset").click();
     await until(() => $("activity").textContent.startsWith("Full recovered solid restored"), "Restore");
     check($("nativeReset").hidden, "Restore did not reset isolation");
+    $("diagnosticsTab").click();
+    check($("copyDiagnostics").disabled&&!$("diagnosticList").querySelector("button"),"Restored solid retained stale replay diagnostics");
+    $("diagnosticStage").value="all";$("diagnosticStage").dispatchEvent(new w.Event("change"));
+    $("evidenceTab").click();
     const region = $("regions").querySelector("button");
     check(region, "No recovered regions");
     region.click();

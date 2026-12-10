@@ -689,8 +689,13 @@ function showInspector(diagnostics){
 }
 $("evidenceTab").onclick=()=>showInspector(false);
 $("diagnosticsTab").onclick=()=>showInspector(true);
+function clearDiagnosticSelection(){
+  selectedDiagnostic=null;
+  $("diagnosticDetail").textContent="Select a diagnostic for its full message and source references.";
+}
 function applyDiagnosticFilter(resetScroll=true){
   visibleDiagnostics=filterDiagnostics(diagnosticRows,$("diagnosticStage").value,$("diagnosticSearch").value);
+  if(selectedDiagnostic&&!visibleDiagnostics.includes(selectedDiagnostic))clearDiagnosticSelection();
   diagnosticView.setRows(visibleDiagnostics.length?visibleDiagnostics:[{empty:true,message:diagnosticRows.length?"No matching diagnostics":"No diagnostic messages"}],resetScroll);
   $("copyDiagnostics").disabled=!visibleDiagnostics.length;
 }
@@ -703,8 +708,7 @@ $("copyDiagnostics").onclick=async()=>{
 };
 function renderDiagnostics(reset=false){
   if(reset){
-    $("diagnosticSearch").value="";$("diagnosticStage").value="all";selectedDiagnostic=null;
-    $("diagnosticDetail").textContent="Select a diagnostic for its full message and source references.";
+    $("diagnosticSearch").value="";$("diagnosticStage").value="all";clearDiagnosticSelection();
   }
   const execution=executionSummary(stages,runPhase,activePanel,runError,replayIssue);
   const summary=$("runSummary");summary.replaceChildren();
@@ -724,10 +728,7 @@ function renderDiagnostics(reset=false){
     const previous=selectedDiagnostic;
     const current=diagnosticRows.find(row=>row.panel===previous.panel&&row.kind===previous.kind&&row.group===previous.group&&row.message===previous.message&&row.label===previous.label&&row.sources===previous.sources);
     if(current)showDiagnostic(current);
-    else{
-      selectedDiagnostic=null;
-      $("diagnosticDetail").textContent="Select a diagnostic for its full message and source references.";
-    }
+    else clearDiagnosticSelection();
   }
   $("diagnosticCount").textContent=n(diagnosticRows.length);
   applyDiagnosticFilter(reset);
