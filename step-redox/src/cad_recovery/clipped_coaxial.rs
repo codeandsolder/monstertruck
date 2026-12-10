@@ -439,8 +439,42 @@ mod tests {
         let index = crate::step_graph::build_index(&entities);
         let source = SourceRecovery::from_physical(id, &entities, &index, &kernel)
             .ok_or_else(|| anyhow::anyhow!("missing original oblique boundary proof"))?;
-        let fragment = recover(&source, None)?
-            .ok_or_else(|| anyhow::anyhow!("clipped annulus was not source-certified"))?;
+        let reduced = source
+            .reduced_solid()
+            .ok_or_else(|| anyhow::anyhow!("source reduction unavailable"))?;
+        let candidates = propose(reduced)?;
+        anyhow::ensure!(
+            !candidates.is_empty(),
+            "no coaxial proposal; source faces: {:?}",
+            reduced
+                .faces()
+                .map(|f| (f.id, f.surface_forward, &f.surface))
+                .collect::<Vec<_>>()
+        );
+        let [fragment] = candidates.as_slice() else {
+            anyhow::bail!("expected one canonical clipped sector proposal");
+        };
+        let rebuilt = kernel
+            .evaluate(&fragment.model, fragment.root)
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "clipped proposal evaluation failed: {error:#}; model={:?}",
+                    fragment.model
+                )
+            })?;
+        anyhow::ensure!(
+            kernel.summarize(&rebuilt).is_single_solid(),
+            "clipped sector not one solid"
+        );
+        anyhow::ensure!(
+            source.matches_evaluated_boundary(&rebuilt)?,
+            "clipped sector boundary mismatch; model={:?}",
+            fragment.model
+        );
+        anyhow::ensure!(
+            recover(&source, None)?.is_some(),
+            "clipped sector material admission failed"
+        );
         assert!(matches!(
             fragment.source,
             CadFragmentSource::ClippedCoaxialExtrusion { .. }
