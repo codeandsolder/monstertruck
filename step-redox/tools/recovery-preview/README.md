@@ -63,7 +63,7 @@ The run summary preserves the submitted settings and distinguishes queued,
 running, completed, partial, unrecovered, errored, cancelled and unexecuted
 stages. Cancelling retains only the results already received; the worker is
 reopened, and constructive replay requires a fresh comparison. Export report
-(`monstertruck-recovery-comparison-v2`) includes the run execution outcome,
+(`monstertruck-recovery-comparison-v3`) includes the run execution outcome,
 submitted settings, physical statistics, source and recovery identities,
 constructive graph, diagnostics and any isolated intermediate replay as JSON.
 A cancelled comparison with no results cannot be exported. No file content
@@ -111,7 +111,7 @@ STEP solids are recovered individually in definition space. The Assembly tab nav
 The full authored reference graph includes multiple DATA sections. Files without
 importable manifold solids can still be inspected as a reference graph.
 An unrecovered or partial result is displayed as such, never replaced with
-original geometry. Browser rendering requires WebGPU.
+original geometry. Browser rendering requires WebGPU. A terminal device failure closes the GPU settings modal, stops rendering and leaves CPU analysis, source inspection and JSON export available. Both reports record the independent viewport failure; reopen the page to restore rendering.
 
 ## KSP LOD Lab
 
@@ -245,7 +245,7 @@ controlled comparisons. Sampled surface deviation is optional and adds
 work to changed cuts. Live mode is orthographic inspection, not a
 perspective cluster-streaming simulation.
 
-LOD reports use `monstertruck-lod-report-v2`: tier catalogues belong to
+LOD reports use `monstertruck-lod-report-v3`: tier catalogues belong to
 `summary.mesh_catalogue`, indexed by each instance's `mesh` identifier.
 Instances carry placement metadata rather than copies of tier arrays. The
 imported asset format remains `monstertruck-lod-asset-v1`; unknown input fields
