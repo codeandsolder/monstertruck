@@ -625,7 +625,7 @@ mod tests {
             .into_iter()
             .map(|(a, b)| CompressedEdge {
                 vertices: (a, b),
-                curve: PolylineCurve(vec![vertices[a], vertices[b]]),
+                curve: monstertruck_mesh::PolylineCurve(vec![vertices[a], vertices[b]]),
             })
             .collect();
         let face = CompressedFace {

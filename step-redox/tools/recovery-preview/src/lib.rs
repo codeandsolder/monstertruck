@@ -1227,6 +1227,34 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn spherical_cap_source_preview_has_a_complete_dome_and_disk() -> Result<()> {
+        let bytes = include_bytes!(
+            "../../../../monstertruck-io/tests/fixtures/occt-spherical-cap-seam.step"
+        );
+        let mut session = PreviewSession::open(bytes)?;
+        let body = session.summary().bodies.first().context("fixture body")?;
+        let section = body.section;
+        let id = body.id.parse()?;
+        let source = session.tessellate(section, id, 0.001, None)?;
+        assert_eq!(source.info.status, "complete", "{:?}", source.info.notes);
+        assert_eq!(source.info.topology_faces, 2);
+        let dome = source
+            .info
+            .groups
+            .iter()
+            .find(|group| group.sources.iter().any(|id| id == "0:#17"))
+            .context("authored spherical face")?;
+        assert!(dome.diagnostic.is_none());
+        let exact_area = 2.0 * std::f64::consts::PI * 0.13 * 0.057;
+        assert!((dome.surface_area_mm2 - exact_area).abs() < 0.001);
+        let native = session.recover_native()?;
+        assert_eq!(native.info.status, "complete", "{:?}", native.info.notes);
+        assert_eq!(native.info.native_boundary_verified, Some(true));
+        assert!((source.info.surface_area_mm2 - native.info.surface_area_mm2).abs() < 0.002);
+        Ok(())
+    }
+
     fn group_bounds(stage: &Stage, group: u32) -> ([f32; 3], [f32; 3]) {
         let mut minimum = [f32::INFINITY; 3];
         let mut maximum = [f32::NEG_INFINITY; 3];
