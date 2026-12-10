@@ -617,7 +617,10 @@ mod tests {
                 [[i, j, j + 4], [i, j + 4, i + 4]]
             })
             .collect::<Vec<_>>();
-        let source = polygons.iter().map(|p| p.as_slice()).collect::<Vec<_>>();
+        let source = polygons
+            .iter()
+            .map(<[usize; 3]>::as_slice)
+            .collect::<Vec<_>>();
         let patch = approximate_boundary_patch(
             &points,
             &source,
@@ -663,7 +666,7 @@ mod tests {
             &source,
             &[PrescribedSourceEdge {
                 vertices: [0, 1],
-                edge: curved.clone(),
+                edge: curved,
             }],
             BoundaryPatchOptions::new(SurfaceRegionBudget {
                 vertex: 1e-5,

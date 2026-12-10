@@ -1533,18 +1533,18 @@ mod tests {
                 .iter()
                 .all(|part| part.absolute_boundaries().len() == 2 && !part.orientation())
         );
-        let mut original_ids = wires
+        let original_ids = wires
             .iter()
             .flat_map(|wire| wire.iter().map(Edge::id))
             .collect::<Vec<_>>();
         let mut output_ids = parts
             .iter()
-            .flat_map(|part| part.absolute_boundaries())
+            .flat_map(super::super::faces_classification::BooleanRegion::absolute_boundaries)
             .flat_map(|wire| wire.iter().map(Edge::id))
             .collect::<Vec<_>>();
         // Use equality rather than relying on stable allocation ordering of IDs.
         assert_eq!(original_ids.len(), output_ids.len());
-        for id in original_ids.drain(..) {
+        for id in original_ids {
             let position = output_ids.iter().position(|other| *other == id).unwrap();
             output_ids.swap_remove(position);
         }
@@ -1799,8 +1799,8 @@ mod tests {
             ProjectedEdge {
                 edge: vertical,
                 uv: vec![
-                    Point2::new(0.0, 0.6200002),
-                    Point2::new(0.0, 0.6199998),
+                    Point2::new(0.0, 0.620_000_2),
+                    Point2::new(0.0, 0.619_999_8),
                     Point2::new(0.0, 0.5),
                 ],
             },
@@ -1863,8 +1863,8 @@ mod tests {
             ProjectedEdge {
                 edge: fixture.edge(2, 3),
                 uv: vec![
-                    Point2::new(0.0, 0.6200002),
-                    Point2::new(0.0, 0.6199998),
+                    Point2::new(0.0, 0.620_000_2),
+                    Point2::new(0.0, 0.619_999_8),
                     Point2::new(0.0, 0.5),
                 ],
             },

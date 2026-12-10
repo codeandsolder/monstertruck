@@ -31,6 +31,7 @@ proptest! {
 
     #[test]
     fn cylinder_case(t in 0.0..=2.0 * PI, n in 0usize..=4) {
+        const EPS: f64 = 1.0e-4;
         let line0 = Line(Point3::new(1.0, 0.0, 2.0), Point3::new(-1.0, 0.0, 2.0));
         let cylinder0 = RevolutionSurface::by_revolution(line0, Point3::origin(), Vector3::unit_x());
         let line1 = Line(Point3::new(1.0, 0.0, 1.0), Point3::new(1.0, 0.0, -1.0));
@@ -53,7 +54,6 @@ proptest! {
         let diff = (t - t0).abs();
         prop_assert!(diff.near(&0.0) || diff.near(&(2.0 * PI)));
 
-        const EPS: f64 = 1.0e-4;
         let v0 = curve.derivative_n(n + 1, t);
         let v1 = (curve.derivative_n(n, t + EPS) - curve.derivative_n(n, t - EPS)) / (2.0 * EPS);
         prop_assert!((v0 - v1).magnitude() < EPS * 10.0, "{v0:?} {v1:?}");

@@ -20,7 +20,7 @@ impl Unit {
         }
     }
 
-    fn declare(self, source: String) -> Result<String> {
+    fn declare(self, source: &str) -> Result<String> {
         const OLD: &str = "SI_UNIT(.MILLI.,.METRE.)";
         anyhow::ensure!(source.contains(OLD), "missing millimetre context in export");
         match self {
@@ -67,7 +67,7 @@ fn cylinder(unit: Unit, physical_shift_mm: f64) -> Result<(u64, Vec<EntityInstan
         child: cylinder,
     });
     model.add_root(root)?;
-    let source = unit.declare(kernel.to_step(&kernel.evaluate(&model, root)?)?)?;
+    let source = unit.declare(&kernel.to_step(&kernel.evaluate(&model, root)?)?)?;
     let parsed = ParsedStepSource::parse(source.as_bytes())?.exchange;
     let [section] = parsed.data.as_slice() else {
         anyhow::bail!("one source section required")
@@ -189,9 +189,18 @@ fn missing_or_conflicting_physical_units_do_not_admit_geometry() -> Result<()> {
 }
 
 fn assert_no_physical_recognizers(entities: &[EntityInstance]) {
-    assert!(crate::solid_revolutions::detect_solid_surface_signatures(entities).is_empty());
-    assert!(crate::solid_extrusions::detect_solid_extrusions(entities).is_empty());
-    assert!(crate::solid_revolutions::detect_solid_revolutions(entities).is_empty());
+    assert_eq!(
+        crate::solid_revolutions::detect_solid_surface_signatures(entities).len(),
+        0
+    );
+    assert_eq!(
+        crate::solid_extrusions::detect_solid_extrusions(entities).len(),
+        0
+    );
+    assert_eq!(
+        crate::solid_revolutions::detect_solid_revolutions(entities).len(),
+        0
+    );
 }
 
 #[test]

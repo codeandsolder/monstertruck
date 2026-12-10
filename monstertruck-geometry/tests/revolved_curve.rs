@@ -3,15 +3,15 @@ use std::f64::consts::{FRAC_PI_2, PI};
 
 #[test]
 fn revolve_test() {
+    const N: u32 = 100;
     let pt0 = Point3::new(0.0, 2.0, 1.0);
     let pt1 = Point3::new(1.0, 0.0, 0.0);
     let curve = BsplineCurve::new_unchecked(KnotVector::bezier_knot(1), vec![pt0, pt1]);
     let surface = RevolutionSurface::by_revolution(curve, Point3::origin(), Vector3::unit_y());
-    const N: usize = 100;
     for i in 0..=N {
         for j in 0..=N {
-            let u = i as f64 / N as f64;
-            let v = 2.0 * PI * j as f64 / N as f64;
+            let u = f64::from(i) / f64::from(N);
+            let v = 2.0 * PI * f64::from(j) / f64::from(N);
             let res = surface.evaluate(u, v);
             let ans = Point3::new(
                 (1.0 - u).mul_add(f64::sin(v), u * f64::cos(v)),
@@ -19,34 +19,36 @@ fn revolve_test() {
                 (1.0 - u).mul_add(f64::cos(v), -u * f64::sin(v)),
             );
             assert_near!(res, ans);
-            let res_uder = surface.derivative_u(u, v);
-            let ans_uder =
-                Vector3::new(f64::cos(v) - f64::sin(v), -2.0, -f64::sin(v) - f64::cos(v));
-            assert_near!(res_uder, ans_uder);
-            let res_vder = surface.derivative_v(u, v);
-            let ans_vder = Vector3::new(
-                (1.0 - u).mul_add(f64::cos(v), -u * f64::sin(v)),
-                0.0,
-                (1.0 - u).mul_add(-f64::sin(v), -u * f64::cos(v)),
+            let meridian = surface.derivative_u(u, v);
+            let azimuth = surface.derivative_v(u, v);
+            assert_near!(
+                meridian,
+                Vector3::new(f64::cos(v) - f64::sin(v), -2.0, -f64::sin(v) - f64::cos(v))
             );
-            assert_near!(res_vder, ans_vder);
-            let res_uuder = surface.derivative_uu(u, v);
-            let ans_uuder = Vector3::zero();
-            assert_near!(res_uuder, ans_uuder);
-            let res_uvder = surface.derivative_uv(u, v);
-            let ans_uvder =
-                Vector3::new(-f64::sin(v) - f64::cos(v), 0.0, -f64::cos(v) + f64::sin(v));
-            assert_near!(res_uvder, ans_uvder);
-            let res_vvder = surface.derivative_vv(u, v);
-            let ans_vvder = Vector3::new(
-                (1.0 - u).mul_add(-f64::sin(v), -u * f64::cos(v)),
-                0.0,
-                (1.0 - u).mul_add(-f64::cos(v), u * f64::sin(v)),
+            assert_near!(
+                azimuth,
+                Vector3::new(
+                    (1.0 - u).mul_add(f64::cos(v), -u * f64::sin(v)),
+                    0.0,
+                    (1.0 - u).mul_add(-f64::sin(v), -u * f64::cos(v)),
+                )
             );
-            assert_near!(res_vvder, ans_vvder);
+            assert_near!(surface.derivative_uu(u, v), Vector3::zero());
+            assert_near!(
+                surface.derivative_uv(u, v),
+                Vector3::new(-f64::sin(v) - f64::cos(v), 0.0, -f64::cos(v) + f64::sin(v))
+            );
+            assert_near!(
+                surface.derivative_vv(u, v),
+                Vector3::new(
+                    (1.0 - u).mul_add(-f64::sin(v), -u * f64::cos(v)),
+                    0.0,
+                    (1.0 - u).mul_add(-f64::cos(v), u * f64::sin(v)),
+                )
+            );
             let normal = surface.normal(u, v);
-            assert!(normal.dot(res_uder).so_small());
-            assert!(normal.dot(res_vder).so_small());
+            assert!(normal.dot(meridian).so_small());
+            assert!(normal.dot(azimuth).so_small());
         }
     }
 }

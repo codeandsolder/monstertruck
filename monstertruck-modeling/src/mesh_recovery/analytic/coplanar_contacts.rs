@@ -238,7 +238,11 @@ mod tests {
         let mut positions = Vec::new();
         for z in [0.0, 2.0] {
             for i in 0..n {
-                let theta = std::f64::consts::TAU * i as f64 / n as f64;
+                let theta = std::f64::consts::TAU
+                    * monstertruck_core::scalar::exact_usize_to_f64(i)
+                        .expect("fixture integer is exactly representable")
+                    / monstertruck_core::scalar::exact_usize_to_f64(n)
+                        .expect("fixture integer is exactly representable");
                 positions.push(Point3::new(theta.cos(), theta.sin(), z));
             }
         }

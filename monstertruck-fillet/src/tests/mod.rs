@@ -40,7 +40,7 @@ fn test_artifact_dir() -> PathBuf {
 fn step_polyline(curve: &Curve) -> PolylineCurve<Point3> {
     let (t0, t1) = curve.range_tuple();
     let points = (0..=32)
-        .map(|i| t0 + (t1 - t0) * (i as f64) / 32.0)
+        .map(|i| t0 + (t1 - t0) * f64::from(i) / 32.0)
         .map(|t| curve.evaluate(t))
         .collect();
     PolylineCurve(points)
@@ -86,8 +86,8 @@ fn format_step_file(name: &str, data_section: &str) -> String {
     )
 }
 
-fn write_step(path: PathBuf, name: &str, data_section: String) {
-    fs::write(path, format_step_file(name, &data_section)).unwrap();
+fn write_step(path: PathBuf, name: &str, data_section: &str) {
+    fs::write(path, format_step_file(name, data_section)).unwrap();
 }
 
 fn dump_shell_step(name: &str, shell: &Shell) {
@@ -97,7 +97,7 @@ fn dump_shell_step(name: &str, shell: &Shell) {
     write_step(
         test_artifact_dir().join(format!("{name}.step")),
         name,
-        models.to_string(),
+        &models.to_string(),
     );
 }
 
@@ -107,7 +107,7 @@ where S: StepFormat + StepLength {
     write_step(
         test_artifact_dir().join(format!("{name}.step")),
         name,
-        entity,
+        &entity,
     );
 }
 
@@ -118,7 +118,7 @@ where S: StepFormat + StepLength {
     write_step(
         test_artifact_dir().join(format!("{name}.step")),
         name,
-        format!("{entity0}{entity1}"),
+        &format!("{entity0}{entity1}"),
     );
 }
 

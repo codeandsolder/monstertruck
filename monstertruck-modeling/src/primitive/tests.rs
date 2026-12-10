@@ -19,12 +19,12 @@ use crate::*;
 /// the domain rectangle disagree with the true trim window.
 ///
 /// The one-line repair (`v[(i + 1) % 4]`) turns this green, but it is NOT
-/// yet landable: the loops_store seam cut on that face currently depends on
+/// yet landable: the `loops_store` seam cut on that face currently depends on
 /// the enlarged rectangle. With the canonical frame, the finding-006 guard
 /// row `SW-B3-PLANE-SPHERE-DIFFERENCE-Iab-T00-S1-D07-Ga` oversplits face 4
 /// (3 loops `[4,9,9]` -> 4 loops `[4,4,10,9]`, an extra kept `And`
 /// fragment) and regresses from `pi/12` to `3/2 * pi/12` -- a SILENT-WRONG
-/// solid, plus a 1 s -> 14 s cost. Un-ignore together with the loops_store
+/// solid, plus a 1 s -> 14 s cost. Un-ignore together with the `loops_store`
 /// fix that makes the seam cut independent of the domain rectangle.
 #[test]
 #[ignore = "RED witness: the canonical-frame repair regresses the 006 guard \

@@ -607,7 +607,7 @@ mod tests {
         let minor = 1.8;
         let meridian = 1.2_f64;
         let point = |angle: f64| {
-            let radial = major + minor * meridian.cos();
+            let radial = f64::mul_add(minor, meridian.cos(), major);
             Point3::new(
                 radial * angle.cos(),
                 radial * angle.sin(),

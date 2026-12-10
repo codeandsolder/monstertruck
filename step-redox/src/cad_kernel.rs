@@ -2336,8 +2336,7 @@ pub mod monstertruck {
         /// paired ruled-lobe construction. Dimensions in this test are taken
         /// from one real STEP source; production recognition must derive them
         /// from topology rather than reuse this fixture.
-        #[test]
-        fn real_bored_extrusion_with_two_ruled_lobes() -> Result<()> {
+        fn bored_extrusion_with_ruled_lobes_fixture() -> Result<(CadModel, NodeId)> {
             use crate::cad_ir::BooleanOp;
             use std::f64::consts::TAU;
 
@@ -2437,6 +2436,12 @@ pub mod monstertruck {
             model.add_root(root)?;
             model.validate()?;
 
+            Ok((model, root))
+        }
+
+        #[test]
+        fn real_bored_extrusion_with_two_ruled_lobes() -> Result<()> {
+            let (model, root) = bored_extrusion_with_ruled_lobes_fixture()?;
             let kernel = MonstertruckKernel::project_standard();
             let evaluated = kernel.evaluate(&model, root)?;
             assert!(kernel.summarize(&evaluated).is_single_solid());

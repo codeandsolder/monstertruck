@@ -320,8 +320,7 @@ mod tests {
         ] {
             assert!(
                 removed.contains(&id),
-                "spherical round network retained #{id}: {:?}",
-                stop
+                "spherical round network retained #{id}: {stop:?}"
             );
         }
         let spherical_faces = std::collections::BTreeSet::from([

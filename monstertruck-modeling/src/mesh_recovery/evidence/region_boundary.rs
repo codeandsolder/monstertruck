@@ -514,7 +514,7 @@ mod tests {
         let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
         let index = RegionBoundaryIndex::new(&evidence)?;
         let region = index.boundary(&[0, 1])?;
-        assert!(index.pinch_gaps(&region).is_empty());
+        assert_eq!(index.pinch_gaps(&region).len(), 0);
         assert_eq!(region.source_polygon_count, 2);
         assert_eq!(region.loops.len(), 2);
         assert_eq!(region.pinched_vertices.len(), 1);
@@ -574,7 +574,7 @@ mod tests {
                 .copied()
                 .filter(|id| !sector.added_support_indices.contains(id))
                 .collect::<Vec<_>>();
-            assert!(index.boundary(&remaining)?.pinched_vertices.is_empty());
+            assert_eq!(index.boundary(&remaining)?.pinched_vertices.len(), 0);
         }
         let gaps = index.pinch_gaps(&region);
         assert_eq!(gaps.len(), 2);
@@ -593,7 +593,7 @@ mod tests {
             let mut union = selected.to_vec();
             union.extend(gap.added_support_indices);
             let completed = index.boundary(&union)?;
-            assert!(completed.pinched_vertices.is_empty());
+            assert_eq!(completed.pinched_vertices.len(), 0);
             assert_eq!(completed.source_polygon_count, 4);
             assert_eq!(completed.loops.len(), 1);
         }

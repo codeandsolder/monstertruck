@@ -702,7 +702,13 @@ mod trimmed_tests {
                 edge((4, 0)),
             ],
             faces: vec![CompressedTrimmedFace {
-                boundaries: vec![(0..6).map(|i| edge_use(i, 100 + i as u32)).collect()],
+                boundaries: vec![
+                    (0..6)
+                        .map(|i| {
+                            edge_use(i, 100 + u32::try_from(i).expect("fixture index fits u32"))
+                        })
+                        .collect(),
+                ],
                 orientation: true,
                 surface: (),
             }],
@@ -735,7 +741,7 @@ mod trimmed_tests {
                 wire.iter()
                     .flat_map(|edge_use| {
                         let edge = &shell.edges[edge_use.index];
-                        [edge.vertices.0, edge.vertices.1]
+                        <[usize; 2]>::from(edge.vertices)
                     })
                     .collect::<BTreeSet<_>>()
             })
@@ -753,16 +759,15 @@ mod trimmed_tests {
             shell.try_into().expect("repaired face must extract");
     }
 
-    #[test]
-    fn same_domain_unification_removes_only_the_internal_partition() {
-        fn use_(index: usize, orientation: bool) -> CompressedEdgeUse<u32> {
+    fn split_top_cube(second_side_support: u8) -> CompressedTrimmedShell<(), u32, u8, u32> {
+        fn use_(index: u16, orientation: bool) -> CompressedEdgeUse<u32> {
             CompressedEdgeUse {
-                index,
+                index: usize::from(index),
                 orientation,
-                trim_curve: Some(index as u32),
+                trim_curve: Some(u32::from(index)),
             }
         }
-        fn face(surface: u8, uses: &[(usize, bool)]) -> CompressedTrimmedFace<u8, u32> {
+        fn face(surface: u8, uses: &[(u16, bool)]) -> CompressedTrimmedFace<u8, u32> {
             CompressedTrimmedFace {
                 boundaries: vec![
                     uses.iter()
@@ -792,20 +797,20 @@ mod trimmed_tests {
             (3, 7), // verticals
             (4, 6), // top partition
         ];
-        let mut shell = CompressedTrimmedShell {
+        CompressedTrimmedShell {
             vertices: vec![(); 8],
             edges: edge_vertices
                 .into_iter()
-                .enumerate()
-                .map(|(index, vertices)| CompressedEdge {
-                    vertices,
-                    curve: index as u32,
-                })
+                .zip(0_u32..)
+                .map(|(vertices, curve)| CompressedEdge { vertices, curve })
                 .collect(),
             faces: vec![
                 face(0, &[(3, false), (2, false), (1, false), (0, false)]),
                 face(1, &[(0, true), (9, true), (4, false), (8, false)]),
-                face(2, &[(1, true), (10, true), (5, false), (9, false)]),
+                face(
+                    second_side_support,
+                    &[(1, true), (10, true), (5, false), (9, false)],
+                ),
                 face(3, &[(2, true), (11, true), (6, false), (10, false)]),
                 face(4, &[(3, true), (8, true), (7, false), (11, false)]),
                 face(9, &[(4, true), (5, true), (12, false)]),
@@ -814,7 +819,12 @@ mod trimmed_tests {
             vertex_stable_ids: None,
             edge_stable_ids: None,
             face_stable_ids: None,
-        };
+        }
+    }
+
+    #[test]
+    fn same_domain_unification_removes_only_the_internal_partition() {
+        let mut shell = split_top_cube(2);
 
         let before: TrimmedShell<(), u32, u8, u32> =
             shell.clone().try_into().expect("fixture must extract");
@@ -841,11 +851,8 @@ mod trimmed_tests {
             .collect::<BTreeSet<_>>();
         assert_eq!(top_edges, BTreeSet::from([4, 5, 6, 7]));
         assert!(!top_edges.contains(&12));
-        assert!(
-            top.boundaries[0]
-                .iter()
-                .all(|edge_use| edge_use.trim_curve == Some(edge_use.index as u32 + 100))
-        );
+        assert!(top.boundaries[0].iter().all(|edge_use| edge_use.trim_curve
+            == Some(u32::try_from(edge_use.index).expect("fixture index fits u32") + 100)));
 
         let after: TrimmedShell<(), u32, u8, u32> =
             shell.try_into().expect("normalized shell must extract");
@@ -858,66 +865,9 @@ mod trimmed_tests {
     fn same_domain_unification_does_not_recount_unchanged_local_failure() {
         use std::cell::Cell;
 
-        fn use_(index: usize, orientation: bool) -> CompressedEdgeUse<u32> {
-            CompressedEdgeUse {
-                index,
-                orientation,
-                trim_curve: Some(index as u32),
-            }
-        }
-        fn face(surface: u8, uses: &[(usize, bool)]) -> CompressedTrimmedFace<u8, u32> {
-            CompressedTrimmedFace {
-                boundaries: vec![
-                    uses.iter()
-                        .map(|&(index, orientation)| use_(index, orientation))
-                        .collect(),
-                ],
-                orientation: true,
-                surface,
-            }
-        }
-
-        let edge_vertices = [
-            (0, 1),
-            (1, 2),
-            (2, 3),
-            (3, 0),
-            (4, 5),
-            (5, 6),
-            (6, 7),
-            (7, 4),
-            (0, 4),
-            (1, 5),
-            (2, 6),
-            (3, 7),
-            (4, 6),
-        ];
-        let mut shell = CompressedTrimmedShell {
-            vertices: vec![(); 8],
-            edges: edge_vertices
-                .into_iter()
-                .enumerate()
-                .map(|(index, vertices)| CompressedEdge {
-                    vertices,
-                    curve: index as u32,
-                })
-                .collect(),
-            faces: vec![
-                face(0, &[(3, false), (2, false), (1, false), (0, false)]),
-                // These two adjacent side faces deliberately report the same support.
-                // Their merge fails immediately because edge 0 cannot be retrimmed.
-                face(1, &[(0, true), (9, true), (4, false), (8, false)]),
-                face(1, &[(1, true), (10, true), (5, false), (9, false)]),
-                face(3, &[(2, true), (11, true), (6, false), (10, false)]),
-                face(4, &[(3, true), (8, true), (7, false), (11, false)]),
-                // This independent top partition succeeds, forcing a rescan.
-                face(9, &[(4, true), (5, true), (12, false)]),
-                face(9, &[(12, true), (6, true), (7, true)]),
-            ],
-            vertex_stable_ids: None,
-            edge_stable_ids: None,
-            face_stable_ids: None,
-        };
+        // A second candidate with shared side support fails retrimming; the
+        // independent top partition succeeds and triggers a rescan.
+        let mut shell = split_top_cube(1);
 
         let failed_curve_calls = Cell::new(0usize);
         let report = unify_same_domain_compressed_trimmed_faces(

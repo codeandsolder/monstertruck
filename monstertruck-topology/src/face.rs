@@ -1301,10 +1301,10 @@ fn invert_mapped_face() {
     let face1 = face0.mapped(
         &move |i: &usize| *i + 10,
         &move |j: &usize| *j + 1000,
-        &move |k: &usize| *k + 100000,
+        &move |k: &usize| *k + 100_000,
     );
 
-    assert_eq!(face0.surface() + 100000, face1.surface(),);
+    assert_eq!(face0.surface() + 100_000, face1.surface(),);
     assert_eq!(face0.orientation(), face1.orientation());
     let biters0 = face0.boundary_iters();
     let biters1 = face1.boundary_iters();

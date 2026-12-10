@@ -915,9 +915,7 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn near_vertex_splits_crossing_curved_domain_without_welding()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn crossing_domain_fixture() -> (PolygonMesh, Vec<Point3>, usize) {
         let parameters: [(f64, f64); 7] = [
             (0.44, 0.0),
             (0.46, 0.0),
@@ -946,7 +944,13 @@ mod tests {
             faces.push(vec![i, j, count + i]);
             faces.push(vec![j, count + j, count + i]);
         }
-        let input = mesh(points.clone(), faces);
+        (mesh(points.clone(), faces), points, count)
+    }
+
+    #[test]
+    fn near_vertex_splits_crossing_curved_domain_without_welding()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (input, points, count) = crossing_domain_fixture();
         let evidence = analyze_mesh_evidence(&input, EvidenceOptions::default())?;
         let source = Source::new(&evidence).ok_or("source")?;
         let ids = points[..count]

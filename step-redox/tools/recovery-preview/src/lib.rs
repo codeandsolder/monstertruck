@@ -1221,9 +1221,15 @@ mod tests {
     fn group_bounds(stage: &Stage, group: u32) -> ([f32; 3], [f32; 3]) {
         let mut minimum = [f32::INFINITY; 3];
         let mut maximum = [f32::NEG_INFINITY; 3];
-        for (triangle, &id) in stage.vertices.chunks_exact(18).zip(&stage.triangle_groups) {
+        for (triangle, &id) in stage
+            .vertices
+            .as_chunks::<18>()
+            .0
+            .iter()
+            .zip(&stage.triangle_groups)
+        {
             if id == group {
-                for vertex in triangle.chunks_exact(6) {
+                for vertex in triangle.as_chunks::<6>().0 {
                     for axis in 0..3 {
                         minimum[axis] = minimum[axis].min(vertex[axis]);
                         maximum[axis] = maximum[axis].max(vertex[axis]);

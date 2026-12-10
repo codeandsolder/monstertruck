@@ -3,7 +3,7 @@ use monstertruck_meshing::prelude::*;
 use monstertruck_topology::*;
 use vtkio::model::*;
 
-fn truck_simple_cube() -> PolygonMesh {
+fn truck_simple_cube() -> anyhow::Result<PolygonMesh> {
     let positions = vec![
         Point3::new(0.0, 0.0, 0.0),
         Point3::new(1.0, 0.0, 0.0),
@@ -25,14 +25,13 @@ fn truck_simple_cube() -> PolygonMesh {
     ]
     .into_iter()
     .collect();
-    PolygonMesh::new(
+    Ok(PolygonMesh::new(
         StandardAttributes {
             positions,
             ..Default::default()
         },
         faces,
-    )
-    .expect("fixture mesh is valid")
+    )?)
 }
 
 fn vtk_simple_cube() -> DataSet {
@@ -72,8 +71,9 @@ fn vtk_simple_cube() -> DataSet {
 }
 
 #[test]
-fn polygon() {
-    assert_eq!(truck_simple_cube().to_data_set(), vtk_simple_cube());
+fn polygon() -> anyhow::Result<()> {
+    assert_eq!(truck_simple_cube()?.to_data_set(), vtk_simple_cube());
+    Ok(())
 }
 
 #[test]
@@ -91,7 +91,7 @@ fn vertex() {
                 },
                 types: vec![CellType::Vertex],
             },
-            data: Default::default(),
+            data: vtkio::model::Attributes::default(),
         }))],
     };
     assert_eq!(data, ans_data);
@@ -123,7 +123,7 @@ fn edge() {
                 },
                 types: vec![CellType::PolyLine, CellType::Vertex, CellType::Vertex],
             },
-            data: Default::default(),
+            data: vtkio::model::Attributes::default(),
         }))],
     };
     assert_eq!(data, ans_data);
@@ -143,7 +143,7 @@ fn edge() {
                 },
                 types: vec![CellType::PolyLine, CellType::Vertex, CellType::Vertex],
             },
-            data: Default::default(),
+            data: vtkio::model::Attributes::default(),
         }))],
     };
     assert_eq!(data, ans_data);
@@ -187,48 +187,16 @@ fn wire() {
                     CellType::Vertex,
                 ],
             },
-            data: Default::default(),
+            data: vtkio::model::Attributes::default(),
         }))],
     };
     assert_eq!(data, ans_data);
 }
 
-fn shell_topology() -> Shell<Point3, PolylineCurve<Point3>, PolygonMesh> {
-    let p = [
-        Point3::new(0.0, 0.0, 0.0),
-        Point3::new(1.0, 0.0, 0.0),
-        Point3::new(0.0, 1.0, 0.0),
-        Point3::new(1.0, 1.0, 0.0),
-        Point3::new(0.0, 0.0, -1.0),
-        Point3::new(1.0, 0.0, -1.0),
-        Point3::new(0.5, 0.25, 0.0),
-        Point3::new(0.75, 0.5, 0.0),
-        Point3::new(0.5, 0.75, 0.0),
-        Point3::new(0.25, 0.5, 0.0),
-    ];
-    let v = Vertex::from_points(p);
-    let q = [
-        Point3::new(0.75, 0.25, 0.0),
-        Point3::new(0.75, 0.75, 0.0),
-        Point3::new(0.25, 0.75, 0.0),
-        Point3::new(0.25, 0.25, 0.0),
-    ];
-    let e = [
-        Edge::new_unchecked(&v[0], &v[1], PolylineCurve(vec![p[0], p[1]])),
-        Edge::new_unchecked(&v[1], &v[3], PolylineCurve(vec![p[1], p[3]])),
-        Edge::new_unchecked(&v[3], &v[2], PolylineCurve(vec![p[3], p[2]])),
-        Edge::new_unchecked(&v[2], &v[0], PolylineCurve(vec![p[2], p[0]])),
-        Edge::new_unchecked(&v[0], &v[4], PolylineCurve(vec![p[0], p[4]])),
-        Edge::new_unchecked(&v[4], &v[5], PolylineCurve(vec![p[4], p[5]])),
-        Edge::new_unchecked(&v[5], &v[1], PolylineCurve(vec![p[5], p[1]])),
-        Edge::new_unchecked(&v[6], &v[7], PolylineCurve(vec![p[6], q[0], p[7]])),
-        Edge::new_unchecked(&v[7], &v[8], PolylineCurve(vec![p[7], q[1], p[8]])),
-        Edge::new_unchecked(&v[8], &v[9], PolylineCurve(vec![p[8], q[2], p[9]])),
-        Edge::new_unchecked(&v[9], &v[6], PolylineCurve(vec![p[9], q[3], p[6]])),
-    ];
-    let polygon0 = PolygonMesh::new(
+fn face_with_hole_mesh(p: &[Point3; 10], q: &[Point3; 4]) -> anyhow::Result<PolygonMesh> {
+    Ok(PolygonMesh::new(
         StandardAttributes {
-            positions: [&p[0..4], &p[6..10], &q[0..4]].concat().to_owned(),
+            positions: [&p[0..4], &p[6..10], &q[0..4]].concat(),
             uv_coords: vec![
                 p[0].to_vec().truncate(),
                 p[1].to_vec().truncate(),
@@ -307,8 +275,43 @@ fn shell_topology() -> Shell<Point3, PolylineCurve<Point3>, PolygonMesh> {
                 (7, Some(7), Some(0)),
             ],
         ]),
-    )
-    .expect("fixture mesh is valid");
+    )?)
+}
+
+fn shell_topology() -> anyhow::Result<Shell<Point3, PolylineCurve<Point3>, PolygonMesh>> {
+    let p = [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(1.0, 0.0, 0.0),
+        Point3::new(0.0, 1.0, 0.0),
+        Point3::new(1.0, 1.0, 0.0),
+        Point3::new(0.0, 0.0, -1.0),
+        Point3::new(1.0, 0.0, -1.0),
+        Point3::new(0.5, 0.25, 0.0),
+        Point3::new(0.75, 0.5, 0.0),
+        Point3::new(0.5, 0.75, 0.0),
+        Point3::new(0.25, 0.5, 0.0),
+    ];
+    let v = Vertex::from_points(p);
+    let q = [
+        Point3::new(0.75, 0.25, 0.0),
+        Point3::new(0.75, 0.75, 0.0),
+        Point3::new(0.25, 0.75, 0.0),
+        Point3::new(0.25, 0.25, 0.0),
+    ];
+    let e = [
+        Edge::new_unchecked(&v[0], &v[1], PolylineCurve(vec![p[0], p[1]])),
+        Edge::new_unchecked(&v[1], &v[3], PolylineCurve(vec![p[1], p[3]])),
+        Edge::new_unchecked(&v[3], &v[2], PolylineCurve(vec![p[3], p[2]])),
+        Edge::new_unchecked(&v[2], &v[0], PolylineCurve(vec![p[2], p[0]])),
+        Edge::new_unchecked(&v[0], &v[4], PolylineCurve(vec![p[0], p[4]])),
+        Edge::new_unchecked(&v[4], &v[5], PolylineCurve(vec![p[4], p[5]])),
+        Edge::new_unchecked(&v[5], &v[1], PolylineCurve(vec![p[5], p[1]])),
+        Edge::new_unchecked(&v[6], &v[7], PolylineCurve(vec![p[6], q[0], p[7]])),
+        Edge::new_unchecked(&v[7], &v[8], PolylineCurve(vec![p[7], q[1], p[8]])),
+        Edge::new_unchecked(&v[8], &v[9], PolylineCurve(vec![p[8], q[2], p[9]])),
+        Edge::new_unchecked(&v[9], &v[6], PolylineCurve(vec![p[9], q[3], p[6]])),
+    ];
+    let polygon0 = face_with_hole_mesh(&p, &q)?;
     let polygon1 = PolygonMesh::new(
         StandardAttributes {
             positions: vec![p[0], p[1], p[4], p[5]],
@@ -326,10 +329,9 @@ fn shell_topology() -> Shell<Point3, PolylineCurve<Point3>, PolygonMesh> {
             (2, Some(0), Some(0)),
             (0, Some(2), Some(0)),
         ]]),
-    )
-    .expect("fixture mesh is valid");
+    )?;
 
-    vec![
+    Ok(vec![
         Face::new(
             vec![
                 vec![e[0].clone(), e[1].clone(), e[2].clone(), e[3].clone()].into(),
@@ -342,19 +344,17 @@ fn shell_topology() -> Shell<Point3, PolylineCurve<Point3>, PolygonMesh> {
                 .into(),
             ],
             polygon0,
-        )
-        .unwrap(),
+        )?,
         Face::new(
             vec![vec![e[0].clone(), e[6].inverse(), e[5].inverse(), e[4].inverse()].into()],
             polygon1,
-        )
-        .unwrap()
+        )?
         .inverse(),
     ]
-    .into()
+    .into())
 }
 
-fn shell_unstructured_grid() -> DataSet {
+fn expected_top_piece() -> Piece<UnstructuredGridPiece> {
     #[rustfmt::skip]
     let points: Vec<f64> = vec![
         0.0, 0.0, 0.0,
@@ -385,21 +385,7 @@ fn shell_unstructured_grid() -> DataSet {
         0.25, 0.75,
         0.25, 0.5,
     ];
-    #[rustfmt::skip]
-    let normals: Vec<f64> = vec![
-        0.0, 0.0, 1.0,
-        0.0, 0.0, 1.0,
-        0.0, 0.0, 1.0,
-        0.0, 0.0, 1.0,
-        0.0, 0.0, 1.0,
-        0.0, 0.0, 1.0,
-        0.0, 0.0, 1.0,
-        0.0, 0.0, 1.0,
-        0.0, 0.0, 1.0,
-        0.0, 0.0, 1.0,
-        0.0, 0.0, 1.0,
-        0.0, 0.0, 1.0,
-    ];
+    let normals = [0.0, 0.0, 1.0].repeat(12);
     #[rustfmt::skip]
     let connectivity: Vec<u64> = vec![
         0, 1, 2,
@@ -428,37 +414,13 @@ fn shell_unstructured_grid() -> DataSet {
         3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 38, 40, 42, 44, 47, 50, 53, 56, 57, 58, 59,
         60, 61, 62, 63, 64,
     ];
-    let types = vec![
-        CellType::Polygon,
-        CellType::Polygon,
-        CellType::Polygon,
-        CellType::Polygon,
-        CellType::Polygon,
-        CellType::Polygon,
-        CellType::Polygon,
-        CellType::Polygon,
-        CellType::Polygon,
-        CellType::Polygon,
-        CellType::Polygon,
-        CellType::Polygon,
-        CellType::PolyLine,
-        CellType::PolyLine,
-        CellType::PolyLine,
-        CellType::PolyLine,
-        CellType::PolyLine,
-        CellType::PolyLine,
-        CellType::PolyLine,
-        CellType::PolyLine,
-        CellType::Vertex,
-        CellType::Vertex,
-        CellType::Vertex,
-        CellType::Vertex,
-        CellType::Vertex,
-        CellType::Vertex,
-        CellType::Vertex,
-        CellType::Vertex,
-    ];
-    let piece0 = Piece::Inline(Box::new(UnstructuredGridPiece {
+    let types = [
+        vec![CellType::Polygon; 12],
+        vec![CellType::PolyLine; 8],
+        vec![CellType::Vertex; 8],
+    ]
+    .concat();
+    Piece::Inline(Box::new(UnstructuredGridPiece {
         points: IOBuffer::F64(points),
         cells: Cells {
             cell_verts: VertexNumbers::XML {
@@ -482,7 +444,10 @@ fn shell_unstructured_grid() -> DataSet {
             ],
             ..Default::default()
         },
-    }));
+    }))
+}
+
+fn expected_side_piece() -> Piece<UnstructuredGridPiece> {
     #[rustfmt::skip]
     let points: Vec<f64> = vec![
         0.0, 0.0, 0.0,
@@ -525,7 +490,7 @@ fn shell_unstructured_grid() -> DataSet {
         CellType::Vertex,
         CellType::Vertex,
     ];
-    let piece1 = Piece::Inline(Box::new(UnstructuredGridPiece {
+    Piece::Inline(Box::new(UnstructuredGridPiece {
         points: IOBuffer::F64(points),
         cells: Cells {
             cell_verts: VertexNumbers::XML {
@@ -549,16 +514,19 @@ fn shell_unstructured_grid() -> DataSet {
             ],
             ..Default::default()
         },
-    }));
+    }))
+}
+
+fn shell_unstructured_grid() -> DataSet {
     DataSet::UnstructuredGrid {
         meta: None,
-        pieces: vec![piece0, piece1],
+        pieces: vec![expected_top_piece(), expected_side_piece()],
     }
 }
 
 #[test]
-fn face() {
-    let data = shell_topology()[0].to_data_set();
+fn face() -> anyhow::Result<()> {
+    let data = shell_topology()?[0].to_data_set();
     let DataSet::UnstructuredGrid { pieces, .. } = shell_unstructured_grid() else {
         unreachable!()
     };
@@ -567,17 +535,20 @@ fn face() {
         pieces: vec![pieces[0].clone()],
     };
     assert_eq!(data, ans_data);
+    Ok(())
 }
 
 #[test]
-fn shell() {
-    assert_eq!(shell_topology().to_data_set(), shell_unstructured_grid());
+fn shell() -> anyhow::Result<()> {
+    assert_eq!(shell_topology()?.to_data_set(), shell_unstructured_grid());
+    Ok(())
 }
 
 #[test]
-fn cshell() {
+fn cshell() -> anyhow::Result<()> {
     assert_eq!(
-        shell_topology().compress().to_data_set(),
+        shell_topology()?.compress().to_data_set(),
         shell_unstructured_grid()
     );
+    Ok(())
 }

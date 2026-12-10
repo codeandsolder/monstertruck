@@ -564,7 +564,7 @@ mod tests {
             );
             if uncertainty < 1e-8 {
                 assert!(selected.iter().all(Option::is_none));
-                assert!(provenance.multiplicity_resolutions.is_empty());
+                assert_eq!(provenance.multiplicity_resolutions.len(), 0);
             } else {
                 assert!(selected.iter().all(Option::is_some));
                 assert!(selected[..6].iter().all(|id| *id == selected[0]));
@@ -615,7 +615,8 @@ mod tests {
                     },
                     Faces::from_iter(faces),
                 )?;
-                let evidence = analyze_mesh_evidence(&mesh, Default::default())?;
+                let evidence =
+                    analyze_mesh_evidence(&mesh, crate::mesh_recovery::EvidenceOptions::default())?;
                 assert_eq!(evidence.non_manifold_edge_count, 0);
                 assert_eq!(evidence.provenance.original_polygon_ids.len(), copies * 4);
                 let cert = &evidence.provenance.multiplicity_resolutions[0];
@@ -646,7 +647,10 @@ mod tests {
             for reversed in [false, true] {
                 for shuffle in [false, true] {
                     let mesh = pyramids(alternate, reversed, shuffle)?;
-                    let evidence = analyze_mesh_evidence(&mesh, Default::default())?;
+                    let evidence = analyze_mesh_evidence(
+                        &mesh,
+                        crate::mesh_recovery::EvidenceOptions::default(),
+                    )?;
                     assert_eq!(evidence.non_manifold_edge_count, 0);
                     assert_eq!(evidence.provenance.original_polygon_ids.len(), 12);
                     assert_eq!(evidence.provenance.multiplicity_resolutions.len(), 1);

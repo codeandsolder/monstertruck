@@ -2697,7 +2697,7 @@ mod tests {
         )
         .ok_or_else(|| anyhow::anyhow!("source box"))?;
         assert_eq!(solid.recovery_tolerance_mm(), 0.05);
-        assert_eq!(solid.clone().recovery_tolerance_mm(), 0.05);
+        assert_eq!(solid.recovery_tolerance_mm(), 0.05);
         let extrusions = detect_solid_extrusions(entities);
         let extrusion = extrusions
             .iter()

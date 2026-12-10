@@ -548,8 +548,8 @@ mod tests {
             bail!("fixture must have exactly one STEP DATA section");
         };
         for (edge_id, plane_face, cone_face, plane_coedge, cone_coedge, minimum) in [
-            (93481, 125603, 58899, 127890, 139074, 1.57e-4),
-            (120654, 75450, 36791, 6237, 55873, 8.38e-5),
+            (93481, 125_603, 58899, 127_890, 139_074, 1.57e-4),
+            (120_654, 75450, 36791, 6237, 55873, 8.38e-5),
         ] {
             let candidate = propose_plane_cone_hyperbola_healing(HyperbolaHealingRequest {
                 solid_id: 15385,
@@ -650,7 +650,7 @@ mod tests {
                 id: 93481,
                 entities: &exchange.data[0].entities,
             },
-            source_plane_face_id: 125603,
+            source_plane_face_id: 125_603,
             source_cone_face_id: 58899,
             source_coordinate_scale_mm: 1.0,
             endpoint_tolerance_mm: 1.0e-8,

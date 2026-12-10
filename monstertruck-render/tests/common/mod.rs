@@ -89,7 +89,7 @@ impl Rendered for Plane<'_> {
                                 shader_location: 0,
                             }],
                         })],
-                        compilation_options: Default::default(),
+                        compilation_options: PipelineCompilationOptions::default(),
                     },
                     fragment: Some(FragmentState {
                         module: &module,
@@ -99,7 +99,7 @@ impl Rendered for Plane<'_> {
                             blend: Some(BlendState::REPLACE),
                             write_mask: ColorWrites::ALL,
                         })],
-                        compilation_options: Default::default(),
+                        compilation_options: PipelineCompilationOptions::default(),
                     }),
                     primitive: PrimitiveState {
                         topology: PrimitiveTopology::TriangleList,
@@ -112,8 +112,8 @@ impl Rendered for Plane<'_> {
                         format: TextureFormat::Depth32Float,
                         depth_write_enabled: Some(true),
                         depth_compare: Some(wgpu::CompareFunction::Less),
-                        stencil: Default::default(),
-                        bias: Default::default(),
+                        stencil: StencilState::default(),
+                        bias: DepthBiasState::default(),
                     }),
                     multisample: MultisampleState {
                         count: scene_desc.backend_buffer.sample_count,
@@ -163,10 +163,10 @@ pub fn init_device(instance: &Instance) -> TestResult<DeviceHandler> {
         eprintln!("{:?}", adapter.get_info());
         let (device, queue) = adapter
             .request_device(&DeviceDescriptor {
-                required_features: Default::default(),
+                required_features: Features::default(),
                 required_limits: Limits::default(),
-                memory_hints: Default::default(),
-                trace: Default::default(),
+                memory_hints: MemoryHints::default(),
+                trace: Trace::default(),
                 experimental_features: ExperimentalFeatures::disabled(),
                 label: None,
             })
@@ -175,7 +175,7 @@ pub fn init_device(instance: &Instance) -> TestResult<DeviceHandler> {
     })
 }
 
-pub fn swap_chain_descriptor(size: (u32, u32)) -> SurfaceConfiguration {
+pub const fn swap_chain_descriptor(size: (u32, u32)) -> SurfaceConfiguration {
     SurfaceConfiguration {
         usage: TextureUsages::RENDER_ATTACHMENT,
         format: TextureFormat::Rgba8Unorm,
