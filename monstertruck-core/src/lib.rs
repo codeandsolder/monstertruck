@@ -41,6 +41,8 @@ pub mod id;
 pub use id::{StableId, StableIdAllocator, StableIdExhausted};
 /// User-facing geometry accuracy contracts.
 pub mod geometry_policy;
+/// Outward-rounded interval arithmetic for numerical certificates.
+pub mod interval;
 pub mod newton;
 /// Scalar trait hierarchy for scalar-generic kernel infrastructure.
 pub mod scalar;

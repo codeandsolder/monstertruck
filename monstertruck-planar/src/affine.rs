@@ -1,6 +1,7 @@
 //! Common affine graph residual bounds for piecewise-linear fields.
 
-use crate::{interval::Interval, predicates::affine_samples};
+use crate::predicates::affine_samples;
+use monstertruck_core::interval::Interval;
 
 /// Fixed affine reference over two projected coordinates.
 ///

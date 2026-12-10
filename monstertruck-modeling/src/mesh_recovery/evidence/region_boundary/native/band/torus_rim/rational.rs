@@ -5,7 +5,6 @@
 //! incidence allowance. No actual edge geometry or source budget changes.
 //! No tensor-circle assumption is made for a general section spline.
 mod cap;
-mod controls;
 mod domain;
 pub(in super::super::super) use domain::missing_source_vertex;
 mod halfspace;
@@ -22,9 +21,12 @@ use super::{BandContext, Ring, signed_delta};
 use crate::mesh_recovery::SurfaceCarrier;
 use crate::mesh_recovery::interval::angle;
 use crate::{Edge, InnerSpace, ParametricCurve, Point3, Vector3};
-use controls::{Control, Controls};
+use monstertruck_core::interval::Interval;
 use monstertruck_geometry::prelude::TryIntoHomogeneousBsplineCurve;
-use monstertruck_planar::interval::Interval;
+use monstertruck_geometry::{
+    IntervalBezierSpan as Controls, IntervalControl as Control, RationalControlBounds,
+    proof_interval_bezier_spans,
+};
 use std::f64::consts::{PI, TAU};
 
 const MAX_PIECES: usize = 8192;
@@ -151,36 +153,12 @@ impl Frame {
         Some(self.orient([angle(x, y)?, height]))
     }
     fn rates(self, controls: &[Control]) -> Option<[Interval; 2]> {
-        let hull = |i: usize| controls.iter().map(|p| p[i]).reduce(Interval::union);
-        let weight = hull(3)?;
-        if weight.lo <= 0.0 {
-            return None;
-        }
-        let degree = crate::usize_to_f64(controls.len() - 1);
-        let derivative = |i: usize| {
-            controls
-                .windows(2)
-                .map(|p| p[1][i].sub_outward(p[0][i]).scale(degree))
-                .reduce(Interval::union)
-        };
-        let weight_rate = derivative(3)?;
-        let cartesian = |i: usize| -> Option<Interval> {
-            let mut bounds = controls
-                .first()?
-                .get(i)?
-                .checked_div(controls.first()?[3])?;
-            for point in &controls[1..] {
-                bounds = bounds.union(point[i].checked_div(point[3])?);
-            }
-            Some(bounds)
-        };
-        let [x, y, z] = [cartesian(0)?, cartesian(1)?, cartesian(2)?];
-        let rate = |i: usize, p: Interval| {
-            derivative(i)?
-                .sub_outward(p.mul_outward(weight_rate))
-                .checked_div(weight)
-        };
-        let [dx, dy, dz] = [rate(0, x)?, rate(1, y)?, rate(2, z)?];
+        let bounds = RationalControlBounds::from_controls(controls)?;
+        let [x, y, z] = bounds.position;
+        let [dx, dy, dz] = bounds.derivative(
+            controls.windows(2).map(|p| (&p[0], &p[1])),
+            controls.len().checked_sub(1)?,
+        )?;
         if let Chart::Orthographic { hemisphere } = self.chart {
             if hemisphere && z.lo <= self.height_resolution {
                 return None;
@@ -279,7 +257,7 @@ impl Piece {
         ]
     }
     fn split(&self, frame: Frame) -> Option<[Self; 2]> {
-        let [a, b] = self.controls.split();
+        let [a, b] = self.controls.split()?;
         let first = Self::new(frame, a, self.start, self.edge)?;
         let second = Self::new(frame, b, first.end, self.edge)?;
         Some([first, second])
@@ -310,7 +288,7 @@ fn append(
     if depth == 0 {
         return None;
     }
-    let [a, b] = controls.split();
+    let [a, b] = controls.split()?;
     let mid = append(frame, &a, reference, edge, depth - 1, pieces)?;
     append(frame, &b, mid, edge, depth - 1, pieces)
 }
@@ -388,7 +366,7 @@ fn lift_cycle(
             .oriented_curve()
             .try_into_homogeneous_bspline_curve()
             .ok_or(Rejection::Span(edge_id))?;
-        let mut spans = controls::spans(&curve).ok_or(Rejection::Span(edge_id))?;
+        let mut spans = proof_interval_bezier_spans(&curve).ok_or(Rejection::Span(edge_id))?;
         let first = spans
             .first_mut()
             .and_then(|span| span.values.first_mut())
