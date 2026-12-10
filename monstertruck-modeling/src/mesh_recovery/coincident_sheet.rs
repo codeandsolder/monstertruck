@@ -248,10 +248,26 @@ impl<'a> Group<'a> {
                 }
             })
             .collect::<Option<_>>()?;
-        let loops = domain::boundary(positive.iter().map(<[usize; 3]>::as_slice))?;
         let projected: Vec<_> = self.points.iter().map(|&p| project(p, axis)).collect();
-        if !domain::valid_domain(&projected, &loops) {
-            return None;
+        // Distinct chart vertices may not collapse to the same 2-D point.
+        // This excludes point-pinched charts even when triangle interiors
+        // do not overlap.
+        let vertices: BTreeSet<_> = positive.iter().flatten().copied().collect();
+        let mut keys = FxHashSet::default();
+        for id in vertices {
+            if !keys.insert(projected[id].map(coordinate_key)) {
+                return None;
+            }
+        }
+        // A single scaffold may carry several disjoint coincident sheets.
+        // Certify each connected chart, then check all triangle pairs across
+        // the complete collection, not merely those within one sheet.
+        let rings: Vec<_> = positive.iter().map(|p| p.to_vec()).collect();
+        for ids in vertex_groups(self.points.len(), &rings) {
+            let loops = domain::boundary(ids.iter().map(|&id| rings[id].as_slice()))?;
+            if !domain::valid_domain(&projected, &loops) {
+                return None;
+            }
         }
         for (i, &tri) in positive.iter().enumerate() {
             if positive[i + 1..]
@@ -291,8 +307,13 @@ impl<'a> Group<'a> {
                 }
                 let h = Interval::point(a[axis]).sub_outward(Interval::point(b[axis]));
                 let gap = h.magnitude();
-                if gap <= options.positional_uncertainty || gap * 0.5 > options.max_deviation {
+                if gap <= options.positional_uncertainty {
                     continue;
+                }
+                // A larger conflicting observation must not disappear just
+                // because it exceeds the allowed displacement.
+                if !gap.is_finite() || gap * 0.5 > options.max_deviation {
+                    return None;
                 }
                 let gap_range = Interval::range(h.lo.abs(), h.hi.abs());
                 range = Some(range.map_or(gap_range, |r| r.union(gap_range)));
@@ -433,9 +454,9 @@ impl Construction<'_> {
     }
 }
 
-fn point_key(p: Point3) -> [u64; 3] {
-    [p.x, p.y, p.z].map(|x| if x == 0.0 { 0 } else { x.to_bits() })
-}
+fn coordinate_key(x: f64) -> u64 { if x == 0.0 { 0 } else { x.to_bits() } }
+
+fn point_key(p: Point3) -> [u64; 3] { [p.x, p.y, p.z].map(coordinate_key) }
 
 fn separate_group(
     group: &Group<'_>,
@@ -601,7 +622,7 @@ mod tests {
             .unwrap();
         assert_eq!(result.separations.len(), 1);
         assert_eq!(result.separations[0].axis, 2);
-        assert!(result.deviation_upper_bound >= 0.01 && result.deviation_upper_bound < 0.010001);
+        assert!((0.01..0.010001).contains(&result.deviation_upper_bound));
         let sources: BTreeSet<_> = result
             .polygon_origins
             .iter()
@@ -616,6 +637,77 @@ mod tests {
             source_edge_incidence(polys.iter().map(Vec::as_slice))
                 .values()
                 .all(|u| matches!(u.as_slice(),[a,b] if a.1!=b.1))
+        );
+    }
+
+    fn multiple_sheets_fixture(other_thickness: f64) -> PolygonMesh {
+        let mut points = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.0, -1.0, 0.0),
+            Point3::new(0.0, -1.0, 0.0),
+        ];
+        points.extend([
+            Point3::new(0.0, 0.0, -0.02),
+            Point3::new(1.0, 0.0, -0.02),
+            Point3::new(1.0, -1.0, -other_thickness),
+            Point3::new(0.0, -1.0, -0.02),
+            Point3::new(0.5, 1.0, 0.0),
+            Point3::new(0.5, -2.0, 0.0),
+        ]);
+        let mut faces = vec![
+            [0, 3, 2],
+            [0, 2, 1],
+            [4, 6, 7],
+            [4, 5, 6],
+            [0, 1, 8],
+            [0, 8, 1],
+            [2, 3, 9],
+            [2, 9, 3],
+        ];
+        let ring = [0, 3, 2, 1];
+        for (a, b) in domain::edges(&ring) {
+            faces.extend([[b, a, a + 4], [b, a + 4, b + 4]]);
+        }
+        PolygonMesh::new_unchecked(
+            StandardAttributes {
+                positions: points,
+                ..Default::default()
+            },
+            Faces::from_iter(faces),
+        )
+    }
+
+    #[test]
+    fn disjoint_sheet_domains_on_one_scaffold_are_both_recovered() {
+        let mesh = multiple_sheets_fixture(0.02);
+        let result = separate_coincident_source_sheets(&mesh, options())
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.separations.len(), 1);
+        assert_eq!(result.separations[0].pairs.len(), 2);
+        assert_eq!(result.separations[0].contacts.len(), 2);
+        let (_, polys) = welded_source_polygons(&result.mesh).unwrap();
+        assert!(
+            source_edge_incidence(polys.iter().map(Vec::as_slice))
+                .values()
+                .all(|u| matches!(u.as_slice(), [a,b] if a.1 != b.1))
+        );
+        assert!(
+            mesh.positions()
+                .iter()
+                .all(|p| result.mesh.positions().contains(p))
+        );
+    }
+
+    #[test]
+    fn conflicting_thickness_is_not_discarded_by_the_budget() {
+        let mut limits = options();
+        limits.max_deviation = 0.015;
+        assert!(
+            separate_coincident_source_sheets(&multiple_sheets_fixture(0.04), limits)
+                .unwrap()
+                .is_none()
         );
     }
 
