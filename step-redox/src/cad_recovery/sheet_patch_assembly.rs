@@ -10,7 +10,7 @@ use super::{
     clipped_coaxial::propose_bend,
     compose_union_models,
     solid::{local_frame_transform, recover_source_cap_extrusion_model},
-    source_incidence::{FaceIncidence, face_witnesses},
+    source_incidence::{FaceIncidence, edge_extent, face_witnesses},
 };
 use crate::{
     brep::{CurveSupport, OrientedEdgeUse, PlaneSupport, SurfaceSupport},
@@ -338,39 +338,6 @@ fn outward(face: &ReducedFace, plane: PlaneSupport) -> Option<[f64; 3]> {
     ))
 }
 
-/// Conservative support range of the entire edge, not its sampled trim.
-/// Positive rational weights place the complete curve in its control hull.
-fn edge_extent(edge: &OrientedEdgeUse, origin: [f64; 3], axis: [f64; 3]) -> Option<[f64; 2]> {
-    let parameter = |point| dot(sub(point, origin), axis);
-    let mut low = parameter(edge.start_mm).min(parameter(edge.end_mm));
-    let mut high = parameter(edge.start_mm).max(parameter(edge.end_mm));
-    match &edge.support {
-        CurveSupport::Line(_) => {}
-        CurveSupport::Circle(circle) => {
-            let center = parameter(circle.center_mm);
-            let extent = circle.radius_mm * norm(cross(normalize(circle.normal, DIRECTION)?, axis));
-            low = low.min(center - extent);
-            high = high.max(center + extent);
-        }
-        CurveSupport::BSpline(spline) => {
-            if spline
-                .weights
-                .as_ref()
-                .is_some_and(|weights| weights.iter().any(|w| !w.is_finite() || *w <= 0.))
-            {
-                return None;
-            }
-            for &point in &spline.control_points_mm {
-                let t = parameter(point);
-                low = low.min(t);
-                high = high.max(t);
-            }
-        }
-        CurveSupport::Other { .. } => return None,
-    }
-    (low.is_finite() && high.is_finite()).then_some([low, high])
-}
-
 fn face_extent(
     face: &ReducedFace,
     origin: [f64; 3],
@@ -598,7 +565,10 @@ fn flat_patch(
     if let Some(model) = clipped_flat_patch(solid, pair, interfaces)? {
         return Ok(Some(model));
     }
-    super::sheet_planar_loft::propose(solid, pair, interfaces)
+    if let Some(model) = super::sheet_planar_loft::propose(solid, pair, interfaces)? {
+        return Ok(Some(model));
+    }
+    super::sectional::propose_local_patch(solid, pair, interfaces)
 }
 
 fn component_proposal(
