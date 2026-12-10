@@ -1,15 +1,17 @@
 //! Invert a straight edge treatment, retaining bounded neighboring edges.
 //! At a terminal shoulder a tangent contact is also an existing corner of
 //! a third face. Preserve that corner and connect it to the sharp edge in
-//! the intersection of the carrier and terminal planes.
+//! the intersection of the carrier and terminal planes. If the sharp point
+//! is inside a retained edge shared with an additional face, partition that
+//! edge instead of disconnecting the additional face's boundary.
 use super::{
     CurveSupport, DIR_TOL, EdgeTreatmentEvidence, EndpointEdit, GEOM_TOL_MM, KernelFaceSplice,
     KernelNewEdge, KernelPatchCurve, KernelPatchEdgeRef, KernelPatchEdgeUse, KernelPatchVertexRef,
     KernelTopologyPatch, OrientedEdgeUse, ReducedFace, ReducedSolid, SurfaceSupport,
     TreatmentTopology, carrier_run_neighbors, curved_segment, distance, dot, edge_face_users,
-    edges_form_one_cyclic_run, face, normalize, normalize_retained_edge_rewrites,
-    point_to_unit_line_distance, sub, terminal_run_edges, topology_edges, topology_face,
-    topology_vertex, unique_face_edges,
+    edges_form_one_cyclic_run, face, native_oriented_face_edges, normalize,
+    normalize_retained_edge_rewrites, point_to_unit_line_distance, sub, terminal_run_edges,
+    topology_edge, topology_edges, topology_face, topology_vertex, unique_face_edges,
 };
 use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,7 +24,22 @@ struct SharpSegment<'a> {
 
 struct Contact {
     edit: EndpointEdit,
-    terminal_face: Option<u64>,
+    action: ContactAction,
+}
+
+enum ContactAction {
+    Rewrite,
+    Bridge {
+        terminal_face: u64,
+        split_neighbor: Option<SplitNeighbor>,
+    },
+}
+
+/// The other incident face keeps the entire original edge locus. It must
+/// acquire both the shortened retained edge and the complementary segment.
+struct SplitNeighbor {
+    face_id: u64,
+    coedge: OrientedEdgeUse,
 }
 
 struct CarrierPlan {
@@ -102,18 +119,82 @@ impl SharpSegment<'_> {
             return None;
         };
         let direction = normalize(line.direction, DIR_TOL)?;
-        let (old_vertex, old_point) = if previous {
-            (edge.end_vertex, edge.end_mm)
+        let (old_vertex, old_point, other_point) = if previous {
+            (edge.end_vertex, edge.end_mm, edge.start_mm)
         } else {
-            (edge.start_vertex, edge.start_mm)
+            (edge.start_vertex, edge.start_mm, edge.end_mm)
         };
         let new_point = self.points[target];
-        let terminal_face =
-            if point_to_unit_line_distance(new_point, line.origin_mm, direction) <= GEOM_TOL_MM {
-                None
-            } else {
-                Some(self.shoulder_terminal(carrier, edge, old_vertex, old_point, new_point)?)
+        let users = edge_face_users(self.solid, edge.edge_id);
+        let other_id = *users.iter().find(|id| **id != carrier.id)?;
+        if users.len() != 2 || !users.contains(&carrier.id) {
+            return None;
+        }
+        let on_line =
+            point_to_unit_line_distance(new_point, line.origin_mm, direction) <= GEOM_TOL_MM;
+        let old_to_other = sub(other_point, old_point);
+        let length = distance(old_point, other_point);
+        let inward = normalize(old_to_other, DIR_TOL)?;
+        let projected = dot(sub(new_point, old_point), inward);
+        // Do not collapse or invert a bounded retained edge.
+        if on_line && projected >= length - GEOM_TOL_MM {
+            return None;
+        }
+
+        // If the retained edge is also on the terminal boundary run, its
+        // rewrite closes both incident faces directly.
+        let directly_shared = self.terminals.get(&other_id).is_some_and(|run| {
+            let Ok(terminal) = face(self.solid, other_id) else {
+                return false;
             };
+            let Ok((before, after)) = carrier_run_neighbors(terminal, run) else {
+                return false;
+            };
+            (before.edge_id == edge.edge_id && before.end_vertex == old_vertex)
+                || (after.edge_id == edge.edge_id && after.start_vertex == old_vertex)
+        });
+
+        let action = if on_line && directly_shared {
+            ContactAction::Rewrite
+        } else {
+            let terminal_face =
+                self.shoulder_terminal(carrier, edge, old_vertex, old_point, new_point)?;
+            // The new endpoint lies in the existing retained line, not in
+            // an extension. Preserve its other incident face by splitting
+            // that line into a carrier interval and a terminal interval.
+            let split_neighbor = if on_line && projected > GEOM_TOL_MM {
+                let other = face(self.solid, other_id).ok()?;
+                let mut uses = other
+                    .loops
+                    .iter()
+                    .flat_map(|wire| native_oriented_face_edges(other, wire))
+                    .filter(|coedge| coedge.edge_id == edge.edge_id);
+                let coedge = uses.next()?;
+                if uses.next().is_some()
+                    || ![coedge.start_vertex, coedge.end_vertex].contains(&old_vertex)
+                    || distance(
+                        old_point,
+                        if coedge.start_vertex == old_vertex {
+                            coedge.start_mm
+                        } else {
+                            coedge.end_mm
+                        },
+                    ) > GEOM_TOL_MM
+                {
+                    return None;
+                }
+                Some(SplitNeighbor {
+                    face_id: other_id,
+                    coedge,
+                })
+            } else {
+                None
+            };
+            ContactAction::Bridge {
+                terminal_face,
+                split_neighbor,
+            }
+        };
         Some(Contact {
             edit: EndpointEdit {
                 carrier_face_id: carrier.id,
@@ -123,7 +204,7 @@ impl SharpSegment<'_> {
                 new_point,
                 replacement_curve: None,
             },
-            terminal_face,
+            action,
         })
     }
 
@@ -260,7 +341,11 @@ impl SegmentEdits {
         let mut splice = plan.splice;
         for (i, contact) in plan.contacts.into_iter().enumerate() {
             let edit = contact.edit;
-            let Some(terminal_face) = contact.terminal_face else {
+            let ContactAction::Bridge {
+                terminal_face,
+                split_neighbor,
+            } = contact.action
+            else {
                 self.rewrites.push(edit);
                 continue;
             };
@@ -290,14 +375,39 @@ impl SegmentEdits {
                 new_vertex: edit.new_vertex,
                 edge_index,
             });
-            let use_ = KernelPatchEdgeUse {
-                edge: KernelPatchEdgeRef::New(edge_index),
-                orientation: i == 0,
-            };
-            if i == 0 {
-                splice.replacement.insert(0, use_);
+            if let Some(neighbor) = split_neighbor {
+                let retained = topology_edge(provenance, section, edit.edge.edge_id)?;
+                let retained_use = KernelPatchEdgeUse {
+                    edge: KernelPatchEdgeRef::Existing(retained),
+                    orientation: neighbor.coedge.parameter_forward
+                        == neighbor.coedge.curve_same_sense,
+                };
+                let starts_at_old = neighbor.coedge.start_vertex == edit.old_vertex;
+                let connector_use = KernelPatchEdgeUse {
+                    edge: KernelPatchEdgeRef::New(edge_index),
+                    orientation: starts_at_old,
+                };
+                let replacement = if starts_at_old {
+                    vec![connector_use, retained_use]
+                } else {
+                    vec![retained_use, connector_use]
+                };
+                self.splices.push(KernelFaceSplice {
+                    face: topology_face(provenance, section, neighbor.face_id)?,
+                    remove_edges: vec![retained],
+                    replacement,
+                });
+                self.rewrites.push(edit);
             } else {
-                splice.replacement.push(use_);
+                let use_ = KernelPatchEdgeUse {
+                    edge: KernelPatchEdgeRef::New(edge_index),
+                    orientation: i == 0,
+                };
+                if i == 0 {
+                    splice.replacement.insert(0, use_);
+                } else {
+                    splice.replacement.push(use_);
+                }
             }
         }
         self.splices.push(splice);
@@ -390,4 +500,147 @@ pub(super) fn plan_segment_patch(
         face_boundary_replacements: Vec::new(),
         require_unused_edges: topology_edges(provenance, section, treatment_edges)?,
     })
+}
+
+#[cfg(all(test, feature = "cad-kernel-monstertruck"))]
+mod tests {
+    use super::*;
+    use crate::{
+        cad_kernel::monstertruck::MonstertruckKernel,
+        edge_treatments::detect_reduced_edge_treatments,
+        kernel_source_load::SourceStepLoadInspector,
+        kernel_topology::{KernelEditedSourceEvidence, SourceTopologyEditor},
+    };
+
+    fn source_face(state: &KernelEditedSourceEvidence, authored: u64) -> Result<u64> {
+        let ids = state
+            .source_face_lineage
+            .iter()
+            .filter_map(|(id, members)| {
+                members
+                    .iter()
+                    .any(|member| member.id == authored)
+                    .then_some(id.raw())
+            })
+            .collect::<Vec<_>>();
+        let [id] = ids.as_slice() else {
+            anyhow::bail!("source face #{authored} has no unique current native face");
+        };
+        Ok(*id)
+    }
+
+    /// The extra incident face must retain its entire original oriented
+    /// planar boundary. New line intervals may split old ones, but cannot
+    /// shorten, extend, reverse, or double-cover any part of the old wire.
+    fn assert_same_line_boundary(before: &ReducedFace, after: &ReducedFace) -> Result<()> {
+        assert_eq!(before.surface, after.surface);
+        assert_eq!(before.surface_forward, after.surface_forward);
+        let [old] = before.loops.as_slice() else {
+            anyhow::bail!("expected a single source wire");
+        };
+        let [new] = after.loops.as_slice() else {
+            anyhow::bail!("expected a single edited wire");
+        };
+        let old = native_oriented_face_edges(before, old);
+        let new = native_oriented_face_edges(after, new);
+        let mut intervals = vec![Vec::<(f64, f64)>::new(); old.len()];
+        for edge in new {
+            ensure!(
+                matches!(edge.support, CurveSupport::Line(_)),
+                "nonlinear retained face edge"
+            );
+            let mut candidates = old.iter().enumerate().filter_map(|(i, original)| {
+                let direction = normalize(sub(original.end_mm, original.start_mm), DIR_TOL)?;
+                let length = distance(original.start_mm, original.end_mm);
+                let params = [edge.start_mm, edge.end_mm].map(|point| {
+                    let parameter = dot(sub(point, original.start_mm), direction);
+                    (point_to_unit_line_distance(point, original.start_mm, direction)
+                        <= GEOM_TOL_MM
+                        && parameter >= -GEOM_TOL_MM
+                        && parameter <= length + GEOM_TOL_MM)
+                        .then_some(parameter)
+                });
+                let [Some(a), Some(b)] = params else {
+                    return None;
+                };
+                (b > a).then_some((i, a, b))
+            });
+            let (i, a, b) = candidates
+                .next()
+                .context("edited boundary left original line interval")?;
+            ensure!(candidates.next().is_none(), "ambiguous original interval");
+            intervals[i].push((a, b));
+        }
+        for (original, mut spans) in old.iter().zip(intervals) {
+            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut at = 0.;
+            for (a, b) in spans {
+                assert!(
+                    (a - at).abs() <= GEOM_TOL_MM,
+                    "retained interval gap or overlap"
+                );
+                at = b;
+            }
+            assert!((at - distance(original.start_mm, original.end_mm)).abs() <= GEOM_TOL_MM);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn real_terminal_sectors_preserve_adjacent_planar_material() -> Result<()> {
+        // Extracted from corpus 0101b0aa92694b96a10579aa783a53aa,
+        // solid #29507 (canonical fingerprint cada31717e7308ef753ffd1c406a7580).
+        // The two acute slot rounds end at planar faces with opposite-
+        // orientation coplanar neighbors. Simple endpoint rewrites open
+        // both neighbors; their original bounded rectangles must survive.
+        let bytes =
+            include_bytes!("../../validation/fixtures/native_terminal_sector_cada3171.step");
+        let kernel = MonstertruckKernel::project_standard();
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
+        )?;
+        let load = kernel
+            .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
+        let [loaded] = load.solids.as_slice() else {
+            anyhow::bail!("expected one real slot body");
+        };
+        for source_round in [232, 661] {
+            let mut edited = kernel.edit_source_topology(&document, loaded.source, &[])?;
+            kernel.normalize_edited_source(&mut edited)?;
+            let before = kernel.inspect_edited_source(&edited)?;
+            let reduced = kernel.edited_source_reduced_brep(&edited)?;
+            let target = source_face(&before, source_round)?;
+            let selected = detect_reduced_edge_treatments(&reduced)
+                .into_iter()
+                .filter(|item| item.treatment_face_id == target && item.carrier_pair_unique)
+                .collect::<Vec<_>>();
+            let [item] = selected.as_slice() else {
+                anyhow::bail!("expected one certified round for #{source_round}: {selected:?}");
+            };
+            let lookup = super::super::NativeTreatmentTopology::new(&reduced);
+            let patch = super::super::plan_edge_treatment_patch(
+                &reduced,
+                item,
+                loaded.source.data_section,
+                &lookup,
+            )?;
+            kernel
+                .apply_edited_source_patches(&mut edited, &[patch])
+                .with_context(|| {
+                    format!(
+                        "real slot round #{source_round} did not preserve the closed native shell"
+                    )
+                })?;
+            let after = kernel.inspect_edited_source(&edited)?;
+            assert_eq!(after.boundary_shells, 1);
+            assert_eq!(after.faces + 1, before.faces);
+            let rebuilt = kernel.edited_source_reduced_brep(&edited)?;
+            for neighbor in [262, 1166] {
+                let id = source_face(&before, neighbor)?;
+                assert_eq!(source_face(&after, neighbor)?, id);
+                assert_same_line_boundary(face(&reduced, id)?, face(&rebuilt, id)?)?;
+            }
+        }
+        Ok(())
+    }
 }
