@@ -26,6 +26,7 @@ pub(crate) mod multi_axis_sheet;
 mod proposal_extent;
 pub(crate) mod sectional;
 pub(crate) mod sheet_patch_assembly;
+mod sheet_planar_loft;
 mod signed_caps;
 mod solid;
 mod source_incidence;

@@ -165,6 +165,66 @@ fn orient_interface(
     }
 }
 
+/// Orient a planar joint by the material-side conormal of the actual
+/// seam coedge, not by distant portions of a potentially re-entrant face.
+fn orient_planar_seam(
+    faces: [&ReducedFace; 2],
+    support: PlaneSupport,
+    edge_ids: &[u64],
+) -> Option<PlaneSupport> {
+    let mut sign = None;
+    for face in faces {
+        let SurfaceSupport::Plane(plane) = face.surface else {
+            return None;
+        };
+        let face_normal = outward(face, plane)?;
+        let mut found = false;
+        for wire in &face.loops {
+            for edge in wire
+                .edges
+                .iter()
+                .filter(|edge| edge_ids.contains(&edge.edge_id))
+            {
+                let direction = normalize(sub(edge.end_mm, edge.start_mm), LENGTH)?;
+                let tangent = mul(direction, if wire.orientation { 1. } else { -1. });
+                let inward = normalize(cross(face_normal, tangent), DIRECTION)?;
+                let side = dot(inward, support.normal);
+                if side.abs() <= DIRECTION {
+                    return None;
+                }
+                let reverse = side > 0.;
+                if sign.is_some_and(|previous| previous != reverse) {
+                    return None;
+                }
+                sign = Some(reverse);
+                found = true;
+            }
+        }
+        if !found {
+            return None;
+        }
+    }
+    Some(PlaneSupport {
+        normal: if sign? {
+            mul(support.normal, -1.)
+        } else {
+            support.normal
+        },
+        ..support
+    })
+}
+
+fn orient_joint(
+    solid: &ReducedSolid,
+    faces: [&ReducedFace; 2],
+    support: PlaneSupport,
+    edge_ids: &[u64],
+) -> Option<PlaneSupport> {
+    // The global test is sufficient for a convex component. A lanced
+    // tab or re-entrant flange instead needs the local seam conormal.
+    orient_interface(solid, faces, support).or_else(|| orient_planar_seam(faces, support, edge_ids))
+}
+
 fn interfaces(
     solid: &ReducedSolid,
     evidence: &FormedSheetEvidence,
@@ -176,15 +236,17 @@ fn interfaces(
             continue;
         }
         let support = interface_support(solid, evidence, adjacency)?;
-        let a = orient_interface(
+        let a = orient_joint(
             solid,
             skin_faces(solid, skin_ids(evidence, adjacency.patch_a))?,
             support,
+            &adjacency.source_edge_ids,
         )?;
-        let b = orient_interface(
+        let b = orient_joint(
             solid,
             skin_faces(solid, skin_ids(evidence, adjacency.patch_b))?,
             support,
+            &adjacency.source_edge_ids,
         )?;
         if dot(a.normal, b.normal) > -1. + DIRECTION {
             return None;
@@ -272,7 +334,7 @@ fn face_extent(
 /// A planar paired patch may itself have oblique side walls. Bound a
 /// finite source-thickness slab and clip by the actual incident supports.
 /// A translated nonconvex or holed patch uses its exact cap sketch instead.
-fn flat_patch(
+fn clipped_flat_patch(
     solid: &ReducedSolid,
     pair: &SheetPlanePair,
     interfaces: &Interfaces,
@@ -409,6 +471,17 @@ fn flat_patch(
     model.add_root(root)?;
     model.validate()?;
     Ok(Some((model, root)))
+}
+
+fn flat_patch(
+    solid: &ReducedSolid,
+    pair: &SheetPlanePair,
+    interfaces: &Interfaces,
+) -> Result<Option<(CadModel, NodeId)>> {
+    if let Some(model) = clipped_flat_patch(solid, pair, interfaces)? {
+        return Ok(Some(model));
+    }
+    super::sheet_planar_loft::propose(solid, pair, interfaces)
 }
 
 fn component_proposal(
