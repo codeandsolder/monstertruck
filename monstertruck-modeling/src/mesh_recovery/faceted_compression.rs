@@ -19,25 +19,58 @@ use std::ops::Range;
 
 mod overlay;
 
-/// Explicit additional approximation allowance, in model units.
+/// Explicit approximation and work allowance, in model units.
 #[derive(Clone, Copy, Debug)]
 pub struct FacetedCompressionOptions {
-    /// Maximum two-sided deviation from the input faceted geometry.
+    /// Maximum two-sided deviation from the original input geometry.
     /// The caller must reserve this separately from earlier recovery errors.
     pub max_additional_deviation: f64,
+    /// Maximum number of disjoint-star passes.
+    pub max_passes: usize,
 }
 
-/// Compressed shell and face-level provenance for a single disjoint pass.
+/// One local, bidirectionally bounded replacement transaction.
+#[derive(Debug)]
+pub struct FacetedCompressionTransaction {
+    /// Original face indices in the immediately preceding shell.
+    pub input_faces: Vec<usize>,
+    /// Replacement face range in the immediately following shell.
+    pub output_faces: Range<usize>,
+    /// Cartesian coordinate axis dropped by the common graph projection.
+    pub projection_axis: usize,
+    /// Replacement triangles in their oriented boundary order.
+    pub triangles: Vec<[Point3; 3]>,
+    /// Two-sided deviation of this replacement from its input region.
+    pub local_deviation_upper_bound: f64,
+    /// Largest possible cumulative deviation through this region.
+    pub accumulated_deviation_upper_bound: f64,
+}
+
+/// Face-level provenance and bounds for a single disjoint pass.
+#[derive(Debug)]
+pub struct FacetedCompressionPass {
+    /// Replacement face range for each input face, in input order.
+    pub original_to_compressed: Vec<Range<usize>>,
+    /// Disjoint local transactions. Faces not in a transaction are unchanged.
+    pub transactions: Vec<FacetedCompressionTransaction>,
+    /// Number of removed interior vertices.
+    pub removed_vertices: usize,
+    /// Maximum local additional deviation across this pass.
+    pub local_deviation_upper_bound: f64,
+    /// Maximum cumulative deviation along any face correspondence path.
+    pub accumulated_deviation_upper_bound: f64,
+}
+
+/// Compressed shell and the complete sequence of bounded transactions.
 #[derive(Debug)]
 pub struct FacetedCompression {
     /// Native shell with unchanged external edges of each replaced star.
     pub shell: Shell,
-    /// Replacement face range for every input face. A replaced star maps
-    /// all its original faces to the same range.
-    pub original_to_compressed: Vec<Range<usize>>,
+    /// Nonempty compression passes in execution order.
+    pub passes: Vec<FacetedCompressionPass>,
     /// Number of removed interior vertices.
     pub removed_vertices: usize,
-    /// Maximum additional two-sided deviation across disjoint stars.
+    /// Certified two-sided deviation from the original input shell.
     pub deviation_upper_bound: f64,
 }
 
@@ -159,24 +192,31 @@ impl Star {
             .collect()
     }
 
-    fn proposal(&self, shell: &Shell, limit: f64) -> Option<Replacement> {
+    fn proposal(self, shell: &Shell, inherited: f64, limit: f64) -> Option<Proposal> {
         let points = self.points();
         let ring = (0..self.boundary.len()).collect::<Vec<_>>();
-        let mut best = None::<(Vec<[usize; 3]>, f64)>;
+        let mut best = None::<(Vec<[usize; 3]>, f64, usize)>;
         for axis in 0..3 {
             let Some((triangles, bound)) = self.project(shell, &points, &ring, axis, limit) else {
                 continue;
             };
-            if best.as_ref().is_none_or(|(_, previous)| bound < *previous) {
-                best = Some((triangles, bound));
+            if best
+                .as_ref()
+                .is_none_or(|(_, previous, _)| bound < *previous)
+            {
+                best = Some((triangles, bound, axis));
             }
         }
-        let (triangles, bound) = best?;
-        let faces = self.assemble(&triangles)?;
-        Some(Replacement {
-            originals: self.faces.clone(),
-            faces,
+        let (triangles, bound, axis) = best?;
+        let accumulated = Interval::point(inherited)
+            .add_outward(Interval::point(bound))
+            .hi;
+        Some(Proposal {
+            star: self,
+            triangles,
             bound,
+            accumulated,
+            axis,
         })
     }
 
@@ -329,10 +369,17 @@ impl Star {
     }
 }
 
-struct Replacement {
-    originals: Vec<usize>,
-    faces: Vec<Face>,
+struct Proposal {
+    star: Star,
+    triangles: Vec<[usize; 3]>,
     bound: f64,
+    accumulated: f64,
+    axis: usize,
+}
+
+struct Replacement {
+    faces: Vec<Face>,
+    proposal: Proposal,
 }
 
 fn incidence(shell: &Shell) -> Vec<(Vertex, Vec<usize>)> {
@@ -353,11 +400,140 @@ fn incidence(shell: &Shell) -> Vec<(Vertex, Vec<usize>)> {
     vertices
 }
 
-/// Compress disjoint complete triangular vertex stars.
+struct CompressionPass {
+    shell: Shell,
+    face_bounds: Vec<f64>,
+    report: FacetedCompressionPass,
+}
+
+// Each face starts with zero ancestry error. A replacement has a two-sided
+// correspondence between its input and output unions. Every output face
+// inherits the maximum input-face error plus the local bound. For a forward
+// witness starting on any original face, follow successive replacement
+// correspondences; at every step the current face's bound dominates the
+// length of the path so far. Reverse witnesses follow the same relation in
+// reverse. Thus the maximum final face bound, rather than a sum of unrelated
+// pass maxima, bounds the complete shell in both directions.
+fn compress_pass(shell: &Shell, face_bounds: &[f64], limit: f64) -> Option<CompressionPass> {
+    let mut proposals = Vec::new();
+    for (center, faces) in incidence(shell) {
+        let inherited = faces
+            .iter()
+            .map(|&id| face_bounds[id])
+            .fold(0.0_f64, f64::max);
+        let remaining = (limit - inherited).next_down();
+        if remaining <= 0.0 {
+            continue;
+        }
+        let Some(star) = Star::new(shell, &faces, &center) else {
+            continue;
+        };
+        let Some(proposal) = star.proposal(shell, inherited, remaining) else {
+            continue;
+        };
+        if proposal.accumulated <= limit {
+            proposals.push(proposal);
+        }
+    }
+    // Every successful interior-star removal saves exactly two faces. Prefer
+    // the cheapest cumulative replacements, preserving expensive regions'
+    // budget rather than depending on arbitrary input face enumeration.
+    proposals.sort_unstable_by(|a, b| {
+        a.accumulated
+            .total_cmp(&b.accumulated)
+            .then_with(|| a.bound.total_cmp(&b.bound))
+            .then_with(|| a.star.faces.cmp(&b.star.faces))
+    });
+    let mut membership = (0..shell.len()).collect::<Vec<_>>();
+    let mut replacements = FxHashMap::<usize, Replacement>::default();
+    for proposal in proposals {
+        if proposal
+            .star
+            .faces
+            .iter()
+            .any(|&id| membership[id] != id || replacements.contains_key(&id))
+        {
+            continue;
+        }
+        let Some(faces) = proposal.star.assemble(&proposal.triangles) else {
+            continue;
+        };
+        let seed = *proposal.star.faces.first()?;
+        for &id in &proposal.star.faces {
+            membership[id] = seed;
+        }
+        replacements.insert(seed, Replacement { faces, proposal });
+    }
+    let removed_vertices = replacements.len();
+    let mut original_to_compressed = vec![0..0; shell.len()];
+    let mut result = Shell::new();
+    let mut output_bounds = Vec::new();
+    let mut transactions = Vec::with_capacity(removed_vertices);
+    let mut local_bound = 0.0_f64;
+    for (id, &seed) in membership.iter().enumerate() {
+        if seed != id {
+            original_to_compressed[id] = original_to_compressed[seed].clone();
+            continue;
+        }
+        let first = result.len();
+        if let Some(replacement) = replacements.remove(&id) {
+            let proposal = replacement.proposal;
+            let points = proposal.star.points();
+            let triangles = proposal
+                .triangles
+                .iter()
+                .map(|tri| tri.map(|i| points[i]))
+                .collect();
+            output_bounds.extend(std::iter::repeat_n(
+                proposal.accumulated,
+                replacement.faces.len(),
+            ));
+            result.extend(replacement.faces);
+            local_bound = local_bound.max(proposal.bound);
+            transactions.push(FacetedCompressionTransaction {
+                input_faces: proposal.star.faces,
+                output_faces: first..result.len(),
+                projection_axis: proposal.axis,
+                triangles,
+                local_deviation_upper_bound: proposal.bound,
+                accumulated_deviation_upper_bound: proposal.accumulated,
+            });
+        } else {
+            result.push(shell[id].clone());
+            output_bounds.push(face_bounds[id]);
+        }
+        original_to_compressed[id] = first..result.len();
+    }
+    let accumulated = output_bounds.iter().copied().fold(0.0_f64, f64::max);
+    if accumulated > limit
+        || result.len() != shell.len().checked_sub(removed_vertices.checked_mul(2)?)?
+        || result.shell_condition() != shell.shell_condition()
+        || result.connected_components().len() != shell.connected_components().len()
+        || !result.singular_vertices().is_empty()
+        || !result.is_geometric_consistent()
+    {
+        return None;
+    }
+    Some(CompressionPass {
+        shell: result,
+        face_bounds: output_bounds,
+        report: FacetedCompressionPass {
+            original_to_compressed,
+            transactions,
+            removed_vertices,
+            local_deviation_upper_bound: local_bound,
+            accumulated_deviation_upper_bound: accumulated,
+        },
+    })
+}
+
+/// Compress complete triangular vertex stars with local error propagation.
 ///
-/// No retained vertex or shared boundary edge is moved. Old and new local polygonal domains are
-/// bounded in both directions; no global embedding or original spline identity
-/// is inferred. Repeated passes require separately accounted allowances.
+/// No retained vertex or shared boundary edge is moved. Old and new local
+/// polygonal domains are bounded in both directions. The original budget is
+/// propagated along local correspondence paths across all passes; unrelated
+/// modifications do not consume each other's geometric allowance.
+/// No global embedding or original spline identity is inferred.
 ///
 /// Returns None for invalid input or a failed shell-level transaction.
 #[must_use = "the returned shell and deviation bound form one transaction"]
@@ -366,67 +542,37 @@ pub fn compress_faceted_shell(
     options: FacetedCompressionOptions,
 ) -> Option<FacetedCompression> {
     let limit = options.max_additional_deviation;
-    let condition = shell.shell_condition();
     if !limit.is_finite()
         || limit < 0.0
-        || !matches!(condition, ShellCondition::Closed | ShellCondition::Oriented)
+        || options.max_passes == 0
+        || !matches!(
+            shell.shell_condition(),
+            ShellCondition::Closed | ShellCondition::Oriented
+        )
         || !shell.singular_vertices().is_empty()
         || !shell.is_geometric_consistent()
     {
         return None;
     }
-    let mut membership = (0..shell.len()).collect::<Vec<_>>();
-    let mut replacements = FxHashMap::default();
-    let mut bound = 0.0_f64;
+    let mut shell = shell.clone();
+    let mut face_bounds = vec![0.0; shell.len()];
+    let mut passes = Vec::new();
     let mut removed_vertices = 0;
-    for (center, faces) in incidence(shell) {
-        if faces
-            .iter()
-            .any(|&id| membership[id] != id || replacements.contains_key(&id))
-        {
-            continue;
+    for _ in 0..options.max_passes {
+        let pass = compress_pass(&shell, &face_bounds, limit)?;
+        if pass.report.removed_vertices == 0 {
+            break;
         }
-        let Some(star) = Star::new(shell, &faces, &center) else {
-            continue;
-        };
-        let Some(replacement) = star.proposal(shell, limit) else {
-            continue;
-        };
-        let seed = *replacement.originals.first()?;
-        for &id in &replacement.originals {
-            membership[id] = seed;
-        }
-        bound = bound.max(replacement.bound);
-        removed_vertices += 1;
-        replacements.insert(seed, replacement.faces);
-    }
-    let mut original_to_compressed = vec![0..0; shell.len()];
-    let mut result = Shell::new();
-    for (id, &seed) in membership.iter().enumerate() {
-        if seed == id {
-            let first = result.len();
-            if let Some(faces) = replacements.remove(&id) {
-                result.extend(faces);
-            } else {
-                result.push(shell[id].clone());
-            }
-            original_to_compressed[id] = first..result.len();
-        } else {
-            original_to_compressed[id] = original_to_compressed[seed].clone();
-        }
-    }
-    if result.shell_condition() != condition
-        || result.connected_components().len() != shell.connected_components().len()
-        || !result.singular_vertices().is_empty()
-        || !result.is_geometric_consistent()
-    {
-        return None;
+        removed_vertices += pass.report.removed_vertices;
+        shell = pass.shell;
+        face_bounds = pass.face_bounds;
+        passes.push(pass.report);
     }
     Some(FacetedCompression {
-        shell: result,
-        original_to_compressed,
+        shell,
+        passes,
         removed_vertices,
-        deviation_upper_bound: bound,
+        deviation_upper_bound: face_bounds.into_iter().fold(0.0_f64, f64::max),
     })
 }
 
@@ -496,6 +642,7 @@ mod tests {
                 &input,
                 FacetedCompressionOptions {
                     max_additional_deviation: 0.01,
+                    max_passes: 1,
                 },
             )
             .ok_or("small budget")?;
@@ -504,6 +651,7 @@ mod tests {
                 &input,
                 FacetedCompressionOptions {
                     max_additional_deviation: 0.021,
+                    max_passes: 1,
                 },
             )
             .ok_or("bounded compression")?;
@@ -513,7 +661,7 @@ mod tests {
             assert!(result.deviation_upper_bound >= 0.02 && result.deviation_upper_bound <= 0.021);
             assert_eq!(boundary_uses(&result.shell), original);
             assert!(
-                result
+                result.passes[0]
                     .original_to_compressed
                     .iter()
                     .all(|r| !r.is_empty() && r.end <= result.shell.len())
@@ -543,6 +691,7 @@ mod tests {
                 &shell,
                 FacetedCompressionOptions {
                     max_additional_deviation: 0.02,
+                    max_passes: 1,
                 },
             )
             .ok_or("compression")?;
@@ -579,6 +728,7 @@ mod tests {
             &input,
             FacetedCompressionOptions {
                 max_additional_deviation: 0.02,
+                max_passes: 1,
             },
         )
         .ok_or("overlay compression")?;
@@ -590,6 +740,72 @@ mod tests {
     }
 
     #[test]
+    fn disjoint_regions_do_not_spend_each_others_error_allowance()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // One isolated tall star uses nearly the entire allowance. A
+        // separate shallow, nonplanar grid requires several passes.
+        let mut input = patch(&square(), Point3::new(0.0, 0.0, 0.08), false)?;
+        let n = 5;
+        let points = (0..n)
+            .flat_map(|j| {
+                (0..n).map(move |i| {
+                    let x = f64::from(i);
+                    let y = f64::from(j);
+                    Point3::new(x + 10.0, y, 0.001 * (x * x + 0.7 * y * y + 0.2 * x * y))
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut triangles = Vec::new();
+        for j in 0..n - 1 {
+            for i in 0..n - 1 {
+                let a = usize::try_from(j * n + i)?;
+                let width = usize::try_from(n)?;
+                triangles.extend([[a, a + 1, a + width + 1], [a, a + width + 1, a + width]]);
+            }
+        }
+        let mesh = PolygonMesh::new(
+            StandardAttributes {
+                positions: points,
+                ..Default::default()
+            },
+            Faces::from_iter(triangles),
+        )?;
+        let grid = super::super::recover_planar_mesh(
+            &mesh,
+            super::super::PlanarRecoveryOptions::default(),
+        )?
+        .shell;
+        input.extend(grid);
+        let result = compress_faceted_shell(
+            &input,
+            FacetedCompressionOptions {
+                max_additional_deviation: 0.081,
+                max_passes: 16,
+            },
+        )
+        .ok_or("local compression")?;
+        assert!(result.passes.len() >= 2);
+        assert!(result.removed_vertices >= 7);
+        assert_eq!(
+            result.shell.len(),
+            input.len() - 2 * result.removed_vertices
+        );
+        assert_eq!(boundary_uses(&input), boundary_uses(&result.shell));
+        assert_eq!(
+            input.connected_components().len(),
+            result.shell.connected_components().len()
+        );
+        assert!((0.08..0.081).contains(&result.deviation_upper_bound));
+        let sum: f64 = result
+            .passes
+            .iter()
+            .map(|p| p.local_deviation_upper_bound)
+            .sum();
+        assert!(sum > result.deviation_upper_bound);
+        Ok(())
+    }
+
+    #[test]
     fn open_spokes_cannot_be_cancelled() -> Result<(), Box<dyn std::error::Error>> {
         let input = patch(&square(), Point3::new(0., 0., 0.02), false)?;
         let shell = input.iter().take(3).cloned().collect::<Shell>();
@@ -597,6 +813,7 @@ mod tests {
             &shell,
             FacetedCompressionOptions {
                 max_additional_deviation: 1.0,
+                max_passes: 1,
             },
         )
         .ok_or("open patch")?;

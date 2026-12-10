@@ -93,7 +93,8 @@ mod faceted_compression;
 mod interval;
 mod planar_domain;
 pub use faceted_compression::{
-    FacetedCompression, FacetedCompressionOptions, compress_faceted_shell,
+    FacetedCompression, FacetedCompressionOptions, FacetedCompressionPass,
+    FacetedCompressionTransaction, compress_faceted_shell,
 };
 use monstertruck_planar::{edge_key, trace_oriented_boundary_cycles};
 pub use planar_domain::{PlanarDomainCertificate, certify_projected_planar_domain};
