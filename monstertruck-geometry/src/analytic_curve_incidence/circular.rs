@@ -99,12 +99,23 @@ fn span_sweep(rays: &[[f64; 2]], tolerance: f64) -> Option<f64> {
     if !sweep.is_finite() || sweep == 0.0 || sweep.abs() > std::f64::consts::PI + tolerance {
         return None;
     }
-    // A common half-plane is required; do not accept angular backtracking
-    // or a Bernstein polygon with a turn hidden by angle normalization.
+    // Adjacent principal angles establish a consistently unwrapped
+    // control-ray order within one half-plane. The derivative numerator
+    // uses ordered cross products, not principal angles: at antipodal
+    // endpoints atan2 may return either sign of pi for the same valid
+    // semicircle. Its cross product is zero in either representation.
     let direction = sweep.signum();
+    if rays
+        .windows(2)
+        .any(|pair| direction * angle_between(pair[0], pair[1]) < -tolerance)
+    {
+        return None;
+    }
+    let cross_tolerance = tolerance.sin();
     for (i, &a) in rays.iter().enumerate() {
         for &b in &rays[i + 1..] {
-            if direction * angle_between(a, b) < -tolerance {
+            let cross = a[0].mul_add(b[1], -a[1] * b[0]);
+            if direction * cross < -cross_tolerance {
                 return None;
             }
         }
