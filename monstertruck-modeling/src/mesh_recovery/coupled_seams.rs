@@ -110,53 +110,12 @@ fn linear_axis(knots: &KnotVector, n: usize) -> Option<Vec<f64>> {
     Some(knots[1..=n].to_vec())
 }
 
-fn find_strip(
+fn exact_rectangular_rim(
     shell: &NativeShell,
-    face: usize,
-    uses: &[Vec<usize>],
-    options: CoupledSeamOptions,
-) -> Option<Strip> {
-    let f = shell.faces.get(face)?;
-    let Surface::BsplineSurface(s) = &f.surface else {
-        return None;
-    };
-    let net = s.control_points();
-    let nv = net.first()?.len();
-    let nu = net.len();
-    if net.iter().any(|r| r.len() != nv) {
-        return None;
-    }
-    let u = linear_axis(s.knot_vector_u(), nu)?;
-    let v = linear_axis(s.knot_vector_v(), nv)?;
-    let (rows, stations, longitudinal_u, transverse) = if nu == 2 && nv > 2 {
-        (
-            [net[0].clone(), net[1].clone()],
-            v,
-            false,
-            s.knot_vector_u().clone(),
-        )
-    } else if nv == 2 && nu > 2 {
-        (
-            [
-                net.iter().map(|r| r[0]).collect(),
-                net.iter().map(|r| r[1]).collect(),
-            ],
-            u,
-            true,
-            s.knot_vector_v().clone(),
-        )
-    } else {
-        return None;
-    };
-    if stations.len() - 1 > options.max_segments {
-        return None;
-    }
-    let [wire] = f.boundaries.as_slice() else {
-        return None;
-    };
-    if wire.len() != 2 * stations.len() {
-        return None;
-    }
+    wire: &[monstertruck_topology::compress::CompressedEdgeIndex],
+    rows: &[Vec<Point3>; 2],
+    longitudinal_u: bool,
+) -> Option<()> {
     // Require an exact complete rectangular rim, not merely nearby edge
     // endpoints. Every segment is matched by its actual native line geometry.
     let mut rim = rows[0].clone();
@@ -171,13 +130,63 @@ fn find_strip(
             Some(p[usize::from(!e.orientation)])
         })
         .collect::<Option<Vec<_>>>()?;
-    if !(0..rim.len()).any(|start| {
-        rim.iter()
-            .enumerate()
-            .all(|(i, p)| *p == actual[(i + start) % rim.len()])
-    }) {
+    (0..rim.len())
+        .any(|start| {
+            rim.iter()
+                .enumerate()
+                .all(|(i, p)| *p == actual[(i + start) % rim.len()])
+        })
+        .then_some(())
+}
+
+fn find_strip(
+    shell: &NativeShell,
+    face: usize,
+    uses: &[Vec<usize>],
+    options: CoupledSeamOptions,
+) -> Option<Strip> {
+    let source_face = shell.faces.get(face)?;
+    let Surface::BsplineSurface(surface) = &source_face.surface else {
+        return None;
+    };
+    let net = surface.control_points();
+    let nv = net.first()?.len();
+    let nu = net.len();
+    if net.iter().any(|r| r.len() != nv) {
         return None;
     }
+    let u_stations = linear_axis(surface.knot_vector_u(), nu)?;
+    let v_stations = linear_axis(surface.knot_vector_v(), nv)?;
+    let (rows, stations, longitudinal_u, transverse) = if nu == 2 && nv > 2 {
+        (
+            [net[0].clone(), net[1].clone()],
+            v_stations,
+            false,
+            surface.knot_vector_u().clone(),
+        )
+    } else if nv == 2 && nu > 2 {
+        (
+            [
+                net.iter().map(|r| r[0]).collect(),
+                net.iter().map(|r| r[1]).collect(),
+            ],
+            u_stations,
+            true,
+            surface.knot_vector_v().clone(),
+        )
+    } else {
+        return None;
+    };
+    if stations.len() - 1 > options.max_segments {
+        return None;
+    }
+    let [wire] = source_face.boundaries.as_slice() else {
+        return None;
+    };
+    if wire.len() != 2 * stations.len() {
+        return None;
+    }
+    exact_rectangular_rim(shell, wire, &rows, longitudinal_u)?;
     let mut matched = BTreeSet::new();
     let mut sides = [Vec::new(), Vec::new()];
     for (row, output) in rows.iter().zip(&mut sides) {
@@ -332,7 +341,7 @@ fn tangent_choices(shell: &NativeShell, strip: &Strip, budget: f64) -> Vec<Optio
                 sides[i - 1].plane == sides[i].plane,
             )
         };
-        *choice = solve(0).zip(solve(1)).map(|(a, b)| [a, b]);
+        *choice = solve(0).zip(solve(1)).map(Into::into);
     }
     choices
 }
@@ -419,29 +428,29 @@ const fn deviation_options(options: CoupledSeamOptions, bound: f64) -> TensorDev
 }
 
 fn common_chart(
-    a: &NurbsSurface<Vector4>,
-    b: &NurbsSurface<Vector4>,
+    source: &NurbsSurface<Vector4>,
+    candidate: &NurbsSurface<Vector4>,
     options: CoupledSeamOptions,
 ) -> Option<(usize, bool)> {
-    let net = a.control_points();
-    let p = net.first()?.first()?;
-    let q = net.get(1)?.first()?;
-    let r = net.first()?.get(1)?;
+    let net = source.control_points();
+    let origin = net.first()?.first()?;
+    let first = net.get(1)?.first()?;
+    let second = net.first()?.get(1)?;
     // Source is the polynomial lift (all weights one).
     let xyz = |v: &Vector4| Vector3::new(v.x, v.y, v.z);
-    let n = (xyz(q) - xyz(p)).cross(xyz(r) - xyz(p));
+    let normal = (xyz(first) - xyz(origin)).cross(xyz(second) - xyz(origin));
     let mut axes = [0, 1, 2];
-    axes.sort_unstable_by(|&a, &b| n[b].abs().total_cmp(&n[a].abs()));
+    axes.sort_unstable_by(|&left, &right| normal[right].abs().total_cmp(&normal[left].abs()));
     for axis in axes {
-        let positive = n[axis] > 0.0;
+        let positive = normal[axis] > 0.0;
         let policy = TensorChartOptions {
             projection_axis: axis,
             positive,
             max_depth: options.max_depth,
             max_cells: options.max_cells,
         };
-        if certify_tensor_chart(a.non_rationalized(), policy).is_some()
-            && certify_tensor_chart(b.non_rationalized(), policy).is_some()
+        if certify_tensor_chart(source.non_rationalized(), policy).is_some()
+            && certify_tensor_chart(candidate.non_rationalized(), policy).is_some()
         {
             return Some((axis, positive));
         }
@@ -663,7 +672,9 @@ fn plan(
 }
 
 /// Recover genuine C1 longitudinal charts while updating their shared planar
-/// boundary curves atomically. No vertex or edge-use is moved or replaced.
+/// boundary curves atomically.
+///
+/// No vertex or edge-use is moved or replaced.
 /// Both long rims must have planar neighboring carriers, and every affected
 /// planar trim loop must admit a complete continuous isotopy certificate.
 /// Other neighbors and geometries are untouched.
