@@ -330,7 +330,10 @@ mod tests {
         assert_eq!(after.edges.len(), 6);
         assert_eq!(after.vertices.len(), 4);
         assert_eq!(result.shell.shell_condition(), ShellCondition::Closed);
-        assert!(result.shell.singular_vertices().is_empty());
+        assert_eq!(
+            result.shell.singular_vertices(),
+            [] as [monstertruck_topology::Vertex<Point3>; 0]
+        );
         assert_eq!(result.affected_faces.len(), 2);
         assert!(result.displacement_upper_bound >= 1e-10);
         assert!(result.deviation_upper_bound <= 1e-7);
