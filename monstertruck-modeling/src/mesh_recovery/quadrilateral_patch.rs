@@ -531,7 +531,7 @@ mod tests {
             max_cells_per_triangle: 4096,
         }
     }
-    fn rim(shell: &Shell) -> BTreeSet<(EdgeId, bool)> {
+    fn rim(shell: &Shell) -> rustc_hash::FxHashSet<(EdgeId, bool)> {
         shell
             .extract_boundaries()
             .iter()
