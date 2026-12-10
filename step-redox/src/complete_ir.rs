@@ -1163,6 +1163,59 @@ fn recover_kernel_topology_normalized_fragment<
     source_load: &KernelSourceLoadEvidence,
     kernel: &K,
 ) -> Result<Option<KernelRecoveryCandidate>> {
+    use treatment_layers::TreatmentPolicy::{All, PreserveSheetBends};
+    let ordinary = recover_kernel_topology_normalized_fragment_with_policy(
+        document,
+        target,
+        source_load,
+        kernel,
+        All,
+    );
+    // A bend and a fillet can share the same local surface geometry. Do not
+    // remove the ordinary treatment history from the search: a formed-sheet
+    // history is a distinct, proof-qualified alternative.
+    if target.proof.is_none() || matches!(&ordinary, Ok(Some(_))) {
+        return ordinary;
+    }
+    let has_bends = crate::kernel_topology::source_reduced_solid(document.as_ref(), target.source)
+        .map(|solid| !crate::formed_sheet::retained_bend_faces(&solid).is_empty())
+        .or_else(|_| {
+            let edited = kernel.edit_source_topology(document, target.source, &[])?;
+            let solid = kernel.edited_source_reduced_brep(&edited)?;
+            Ok::<_, anyhow::Error>(!crate::formed_sheet::retained_bend_faces(&solid).is_empty())
+        })
+        .unwrap_or(false);
+    if !has_bends {
+        return ordinary;
+    }
+    match recover_kernel_topology_normalized_fragment_with_policy(
+        document,
+        target,
+        source_load,
+        kernel,
+        PreserveSheetBends,
+    ) {
+        Ok(Some(candidate)) => Ok(Some(candidate)),
+        Ok(None) => ordinary,
+        Err(sheet_error) => match ordinary {
+            Err(ordinary_error) => Err(sheet_error.context(format!(
+                "ordinary treatment history also failed: {ordinary_error:#}"
+            ))),
+            Ok(None) => Err(sheet_error),
+            Ok(Some(candidate)) => Ok(Some(candidate)),
+        },
+    }
+}
+
+fn recover_kernel_topology_normalized_fragment_with_policy<
+    K: CadKernel + SourceStepLoadInspector + SourceTopologyEditor,
+>(
+    document: &K::Document,
+    target: &native_peels::ReplayTarget<'_, '_, K>,
+    source_load: &KernelSourceLoadEvidence,
+    kernel: &K,
+    policy: treatment_layers::TreatmentPolicy,
+) -> Result<Option<KernelRecoveryCandidate>> {
     let source = target.source;
     let proof = target.proof;
     let Some(load) = source_load
@@ -1183,7 +1236,7 @@ fn recover_kernel_topology_normalized_fragment<
         mut edited,
         layers,
         stop,
-    } = treatment_layers::peel(kernel, document, source, &provenance)
+    } = treatment_layers::peel(kernel, document, source, &provenance, policy)
         .context("peel dependency-ordered native edge treatments")?;
     if kernel.inspect_edited_source(&edited)?.faces == 0 {
         return Ok(None);
@@ -1205,7 +1258,7 @@ fn recover_kernel_topology_normalized_fragment<
         }
         return Ok(candidate);
     }
-    let mut journal = native_peels::Journal::default();
+    let mut journal = native_peels::Journal::with_treatment_policy(policy);
     journal.treatment(layers);
     let Some(mut fragment) = journal.finish(
         kernel,
