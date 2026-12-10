@@ -159,7 +159,7 @@ fn axis_choices(knots: &KnotVector, count: usize, limit: usize) -> Option<Vec<Ax
     Some(choices)
 }
 
-fn chart_options(options: SmoothTensorOptions, axis: usize, positive: bool) -> TensorChartOptions {
+const fn chart_options(options: SmoothTensorOptions, axis: usize, positive: bool) -> TensorChartOptions {
     TensorChartOptions {
         projection_axis: axis,
         positive,
@@ -168,7 +168,7 @@ fn chart_options(options: SmoothTensorOptions, axis: usize, positive: bool) -> T
     }
 }
 
-fn deviation_options(options: SmoothTensorOptions, max_deviation: f64) -> TensorDeviationOptions {
+const fn deviation_options(options: SmoothTensorOptions, max_deviation: f64) -> TensorDeviationOptions {
     TensorDeviationOptions {
         max_deviation,
         max_depth: options.max_depth,
@@ -512,7 +512,7 @@ mod tests {
                             let x = f64::from(i) / 4.0;
                             let y = f64::from(j) / 4.0;
                             let z = if curved_rim {
-                                0.12 * x * x + 0.12 * y * y
+                                (0.12 * y).mul_add(y, 0.12 * x * x)
                             } else {
                                 0.4 * x * (1.0 - x) * y * (1.0 - y)
                             };
