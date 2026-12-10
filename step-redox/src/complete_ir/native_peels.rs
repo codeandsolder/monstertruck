@@ -4,7 +4,7 @@
 
 use super::{
     CadFragment, CadFragmentSource, CadKernel, RecoveredBoundaryFeatureFamily,
-    compose_boundary_feature_fragment, prepare_native_boundary_pass, recognize_native_edited_host,
+    compose_boundary_feature_fragment, prepare_native_boundary_pass, recognize_native_edited_hosts,
     recognize_single_healed_host, treatment_layers,
 };
 use crate::{
@@ -135,10 +135,12 @@ impl Journal {
         target: &ReplayTarget<'_, '_, K>,
     ) -> Result<Option<CadFragment>> {
         let mut native_error = None;
-        if let Some(host) = recognize_native_edited_host(kernel, edited)? {
+        for host in recognize_native_edited_hosts(kernel, edited)? {
             match self.evaluate_replay(kernel, host, target, None) {
                 Ok(fragment) => return Ok(Some(fragment)),
-                Err(error) => native_error = Some(error),
+                Err(error) => {
+                    native_error.get_or_insert(error);
+                }
             }
         }
         // Serialize the edited host once, only when native recognition is
@@ -565,7 +567,9 @@ mod tests {
                     .all(|id| expected_original.values().any(|original| original == id))
         }));
         assert_eq!(kernel.inspect_edited_source(&edited)?.faces, 6);
-        let host = super::super::recognize_native_edited_host(&kernel, &edited)?
+        let host = super::super::recognize_native_edited_hosts(&kernel, &edited)?
+            .into_iter()
+            .next()
             .context("peeled box was not recognized")?;
         let mut journal = Journal::default();
         journal.treatment(layers);

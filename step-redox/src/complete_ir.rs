@@ -1183,29 +1183,45 @@ fn recover_kernel_topology_normalized_fragment<
         if target.mode == ReplayMode::AnalyticOnly {
             return Ok(None);
         }
-        let Some(mut host) = recognize_native_edited_host(kernel, &edited)? else {
+        let hosts = recognize_native_edited_hosts(kernel, &edited)?;
+        if hosts.is_empty() {
             if let Some(reason) = stop {
                 bail!("inverse treatment fixed point: {reason}");
             }
             return Ok(None);
-        };
-        host.model.provenance.clear();
-        // Reuse the evaluated native proposal for its source-boundary
-        // certificate. Otherwise a more expensive certified representation
-        // could outrank the same independently provable native construction
-        // simply because its provider supplied only structural evidence.
-        let evaluated = kernel.evaluate(&host.model, host.root)?;
-        if !kernel.summarize(&evaluated).is_single_solid() {
-            return Ok(None);
         }
-        if let Some(proof) = proof
-            && proof
-                .matches_evaluated_boundary(&evaluated)
-                .unwrap_or(false)
+        let mut structural = None;
+        let mut evaluation_error = None;
+        for mut host in hosts {
+            host.model.provenance.clear();
+            let evaluated = match kernel.evaluate(&host.model, host.root) {
+                Ok(evaluated) => evaluated,
+                Err(error) => {
+                    evaluation_error.get_or_insert(error);
+                    continue;
+                }
+            };
+            if !kernel.summarize(&evaluated).is_single_solid() {
+                continue;
+            }
+            if let Some(proof) = proof
+                && proof
+                    .matches_evaluated_boundary(&evaluated)
+                    .unwrap_or(false)
+            {
+                return Ok(Some(KernelRecoveryCandidate::certified(host, proof)));
+            }
+            structural.get_or_insert_with(|| KernelRecoveryCandidate::structural(host));
+            if proof.is_none() {
+                break;
+            }
+        }
+        if structural.is_none()
+            && let Some(error) = evaluation_error
         {
-            return Ok(Some(KernelRecoveryCandidate::certified(host, proof)));
+            return Err(error);
         }
-        return Ok(Some(KernelRecoveryCandidate::structural(host)));
+        return Ok(structural);
     }
     let mut journal = native_peels::Journal::default();
     journal.treatment(layers);
@@ -1242,25 +1258,24 @@ fn recover_kernel_topology_normalized_fragment<
     Ok(Some(KernelRecoveryCandidate::certified(fragment, proof)))
 }
 
-/// Recognize exact analytic hosts from the edited native B-rep, with no STEP
-/// serialization. Unknown surface/curve classes remain unclassified in the
-/// native view; the existing general STEP recognizer handles those separately.
-fn recognize_native_edited_host<K: SourceTopologyEditor>(
+/// Recognize constructive hosts from the edited native B-rep, with no STEP
+/// serialization. The same typed primitive collection serves direct STEP
+/// recovery and native edits; a candidate is not an admission certificate.
+pub(crate) fn recognize_native_edited_hosts<K: SourceTopologyEditor>(
     kernel: &K,
     edited: &K::EditedSource,
-) -> Result<Option<CadFragment>> {
+) -> Result<Vec<CadFragment>> {
     let reduced = kernel.edited_source_reduced_brep(edited)?;
-    if let Some(extrusion) = crate::solid_extrusions::detect_solid_extrusion_from_reduced(&reduced)
-    {
-        return recover_solid_extrusion_fragment(&extrusion).map(Some);
-    }
-    if let Some(loft) = crate::solid_lofts::detect_sectioned_planar_loft(&reduced) {
-        return Ok(Some(loft));
-    }
-    crate::solid_revolutions::detect_solid_revolution_from_reduced(&reduced)
-        .as_ref()
-        .map(crate::cad_recovery::recover_solid_revolution_fragment)
-        .transpose()
+    rank_constructive_candidates(recover_typed_solid_fragments(&reduced)?)
+}
+
+fn rank_constructive_candidates(candidates: Vec<CadFragment>) -> Result<Vec<CadFragment>> {
+    let mut ranked = candidates
+        .into_iter()
+        .map(|fragment| Ok((fragment.model.complexity_score(fragment.root)?, fragment)))
+        .collect::<Result<Vec<_>>>()?;
+    ranked.sort_by_key(|(cost, _)| *cost);
+    Ok(ranked.into_iter().map(|(_, fragment)| fragment).collect())
 }
 
 fn recognize_single_healed_host<K: CadKernel>(
@@ -1289,16 +1304,14 @@ fn recognize_single_healed_host<K: CadKernel>(
     // Direct constructive candidates are tried in canonical complexity order,
     // not evaluated eagerly. A rejected candidate cannot suppress another
     // executable representation of the same host.
-    let mut candidates = candidates
+    let candidates = candidates
         .into_iter()
         .filter(|fragment| {
             source_solid_id(&fragment.source) == *solid_id
                 && is_constructive_source(&fragment.source)
         })
-        .map(|fragment| Ok((fragment.model.complexity_score(fragment.root)?, fragment)))
-        .collect::<Result<Vec<_>>>()?;
-    candidates.sort_by_key(|(cost, _)| *cost);
-    for (_, fragment) in candidates {
+        .collect();
+    for fragment in rank_constructive_candidates(candidates)? {
         if acceptance.is_none_or(|accept| accept(&fragment.model, fragment.root, None)) {
             return Ok(Some(fragment));
         }
@@ -4472,7 +4485,7 @@ END-ISO-10303-21;
             let reduced = kernel.edited_source_reduced_brep(&edited)?;
             assert!(reduced.validate_closed_topology().is_some());
             if healed_faces == 6 {
-                assert!(recognize_native_edited_host(&kernel, &edited)?.is_some());
+                assert!(!recognize_native_edited_hosts(&kernel, &edited)?.is_empty());
             }
         }
         Ok(())
@@ -5435,7 +5448,9 @@ END-ISO-10303-21;
                     .map(|face| &face.surface)
                     .collect::<Vec<_>>()
             );
-            let host = recognize_native_edited_host(&kernel, &native)?
+            let host = recognize_native_edited_hosts(&kernel, &native)?
+                .into_iter()
+                .next()
                 .ok_or_else(|| anyhow::anyhow!("{label}: native CAD reconstruction failed"))?;
             host.model.validate()?;
             let rebuilt = kernel.evaluate(&host.model, host.root)?;
@@ -5586,6 +5601,40 @@ END-ISO-10303-21;
                 include_bytes!("../validation/fixtures/open_round_two_bend_d.step").as_slice(),
             ),
         ] {
+            // The edited-native replay must reconstruct the same complete
+            // swept host without going through a serialized STEP snapshot.
+            let document = kernel.resolve_source_exchange(
+                monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange,
+            )?;
+            let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+            let [loaded] = load.solids.as_slice() else {
+                bail!("{name}: expected one imported solid");
+            };
+            let provenance = loaded
+                .topology_provenance
+                .as_ref()
+                .context("round sweep source topology unavailable")?;
+            let mut edited = kernel.edit_source_topology(&document, loaded.source, &[])?;
+            let native = native_peels::Journal::default()
+                .finish(
+                    &kernel,
+                    &mut edited,
+                    &native_peels::ReplayTarget {
+                        source: loaded.source,
+                        proof: None,
+                        mode: ReplayMode::General,
+                    },
+                    provenance,
+                    native_peels::NextPeel::Boundary,
+                    None,
+                )?
+                .with_context(|| format!("{name}: no native swept host"))?;
+            assert!(matches!(
+                native.source,
+                CadFragmentSource::SolidSweep { closed: false, .. }
+            ));
+            let rebuilt = kernel.evaluate(&native.model, native.root)?;
+            assert!(kernel.summarize(&rebuilt).is_single_solid(), "{name}");
             let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
             assert_eq!(report.body_count, 1, "{name}");
             assert_eq!(
@@ -6193,9 +6242,12 @@ END-ISO-10303-21;
         let exact_host = crate::solid_extrusions::detect_solid_extrusion_from_reduced(&direct)
             .ok_or_else(|| anyhow::anyhow!("native planar extrusion recognition failed"))?;
         assert_eq!(exact_host.height_mm, 1.0);
-        let native_fragment = recognize_native_edited_host(&kernel, &native)?.ok_or_else(|| {
-            anyhow::anyhow!("native edited host was not constructively recovered")
-        })?;
+        let native_fragment = recognize_native_edited_hosts(&kernel, &native)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                anyhow::anyhow!("native edited host was not constructively recovered")
+            })?;
         native_fragment.model.validate()?;
         let legacy_snapshot = kernel.edited_source_to_step(&native)?;
         let legacy_document = kernel.resolve_source_exchange(
@@ -6294,7 +6346,9 @@ END-ISO-10303-21;
                 })
                 .count();
             assert!(analytic > 0, "{name} lost native analytic surfaces");
-            let host = recognize_native_edited_host(&kernel, &edited)?
+            let host = recognize_native_edited_hosts(&kernel, &edited)?
+                .into_iter()
+                .next()
                 .ok_or_else(|| anyhow::anyhow!("{name} was not reconstructed from native B-rep"))?;
             host.model.validate()?;
             let evaluated = kernel.evaluate(&host.model, host.root)?;
