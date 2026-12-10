@@ -5,7 +5,7 @@
 //! the independent whole-solid reconstruction proof.
 use super::{
     CadFragment, CadFragmentSource, SourceRecovery,
-    cap_assembly::{AssemblyFrame, proven_cap_assembly},
+    cap_assembly::{AssemblyFrame, compose_caps},
 };
 use crate::brep::{CurveSupport, SurfaceSupport};
 
@@ -236,44 +236,50 @@ fn assembly_frame(
     )
 }
 
+/// Generate editable bend-group assemblies on either authored or native
+/// topology. No material claim is made until the caller proves the whole
+/// boundary (including any pending forward journal).
+pub(crate) fn proposals(solid: &ReducedSolid) -> impl Iterator<Item = Result<CadFragment>> + '_ {
+    let caps = formed_sheet::detect_from_reduced(solid, 2, 1)
+        .filter(|_| solid.validate_closed_topology().is_some())
+        .and_then(|evidence| recover_caps(&evidence, solid));
+    caps.into_iter().flat_map(move |caps| {
+        let frame = assembly_frame(&caps, solid);
+        std::iter::once(None)
+            .chain(frame.map(Some))
+            .map(move |frame| {
+                let (model, root) = compose_caps(&caps, frame, None)?;
+                Ok(CadFragment {
+                    source: CadFragmentSource::FormedSheetExtrusionUnion {
+                        solid_id: solid.solid_id(),
+                        face_ids: solid.faces().map(|face| face.id).collect(),
+                        cap_face_ids: caps.iter().map(|cap| cap.cap_face_id).collect(),
+                    },
+                    model,
+                    root,
+                })
+            })
+    })
+}
+
 pub(super) fn recover<K: CadKernel>(
     source: &SourceRecovery<'_, K>,
     ceiling: Option<u64>,
 ) -> Result<Option<CadFragment>> {
-    let solid_id = source.solid_id;
     let Some(solid) = source.reduced_solid() else {
         return Ok(None);
     };
-    let Some(evidence) = formed_sheet::detect_from_reduced(solid, 2, 1) else {
-        return Ok(None);
-    };
-    if solid.validate_closed_topology().is_none() {
-        return Ok(None);
-    }
-    let Some(caps) = recover_caps(&evidence, solid) else {
-        return Ok(None);
-    };
-    let frame = assembly_frame(&caps, solid);
-    let mut selected = None;
-    for frame in std::iter::once(None).chain(frame.map(Some)) {
-        if let Some((model, root)) = proven_cap_assembly(&caps, frame, source, ceiling)? {
-            selected = Some((model, root));
-            break;
+    for proposal in proposals(solid) {
+        let mut fragment = proposal?;
+        if source
+            .proves(&fragment.model, fragment.root, ceiling)
+            .unwrap_or(false)
+        {
+            super::set_proven_source_boundary(&mut fragment.model, fragment.root, solid)?;
+            return Ok(Some(fragment));
         }
     }
-    let Some((mut model, root)) = selected else {
-        return Ok(None);
-    };
-    let face_ids = super::set_proven_source_boundary(&mut model, root, solid)?;
-    Ok(Some(CadFragment {
-        source: CadFragmentSource::FormedSheetExtrusionUnion {
-            solid_id,
-            face_ids,
-            cap_face_ids: caps.iter().map(|cap| cap.cap_face_id).collect(),
-        },
-        model,
-        root,
-    }))
+    Ok(None)
 }
 #[cfg(all(test, feature = "cad-kernel-monstertruck"))]
 mod tests {
