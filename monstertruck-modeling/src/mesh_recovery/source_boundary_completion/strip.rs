@@ -413,7 +413,8 @@ fn section_at(
     }
     for _ in 0..64 {
         let t = lo.midpoint(hi);
-        if t == lo || t == hi {
+        // Stop only when no representable interior midpoint remains.
+        if t <= lo || t >= hi {
             break;
         }
         let f = residual(t)?;
@@ -455,27 +456,36 @@ fn sample_stations(
     let sign = chart
         .step(points[paths[0][0]], points[paths[0][1]])
         .signum();
-    let a = chart.stations(points, &paths[0], sign)?;
-    let b = chart.stations(points, &paths[1], sign)?;
+    let reference_angles = chart.stations(points, &paths[0], sign)?;
+    let opposing_angles = chart.stations(points, &paths[1], sign)?;
     let tolerance = options
         .boundary
         .fit_tolerance
         .min(options.max_strip_width * 0.1);
     let angle_tolerance = tolerance / chart.radius;
-    if (a.last()? - b.last()?).abs() > angle_tolerance {
+    if (reference_angles.last()? - opposing_angles.last()?).abs() > angle_tolerance {
         return None;
     }
-    let mut i = 0;
-    let mut j = 0;
+    let mut reference_index = 0;
+    let mut opposing_index = 0;
     let mut output = Vec::new();
-    while i < a.len() || j < b.len() {
-        let (t, u) = (
-            a.get(i).copied().unwrap_or(f64::INFINITY),
-            b.get(j).copied().unwrap_or(f64::INFINITY),
+    while reference_index < reference_angles.len() || opposing_index < opposing_angles.len() {
+        let (reference_angle, opposing_angle) = (
+            reference_angles
+                .get(reference_index)
+                .copied()
+                .unwrap_or(f64::INFINITY),
+            opposing_angles
+                .get(opposing_index)
+                .copied()
+                .unwrap_or(f64::INFINITY),
         );
-        let take_a = t <= u + angle_tolerance;
-        let take_b = u <= t + angle_tolerance;
-        let ids = [take_a.then(|| paths[0][i]), take_b.then(|| paths[1][j])];
+        let take_a = reference_angle <= opposing_angle + angle_tolerance;
+        let take_b = opposing_angle <= reference_angle + angle_tolerance;
+        let ids = [
+            take_a.then(|| paths[0][reference_index]),
+            take_b.then(|| paths[1][opposing_index]),
+        ];
         let endpoint = ids[0].is_some() && ids[0] == ids[1];
         if ids
             .iter()
@@ -522,8 +532,8 @@ fn sample_stations(
             ids,
             points: [reference, opposing],
         });
-        i += usize::from(take_a);
-        j += usize::from(take_b);
+        reference_index += usize::from(take_a);
+        opposing_index += usize::from(take_b);
         if output.len() > options.boundary.max_boundary_vertices {
             return None;
         }
@@ -766,7 +776,7 @@ fn strip_triangles(
     }
     // A consistently oriented triangulated disk with a simple projected
     // boundary has degree one in its interior; no folded strip cells.
-    let boundary = planar::boundary(triangles.iter().map(|tri| tri.as_slice()))?;
+    let boundary = planar::boundary(triangles.iter().map(<[usize; 3]>::as_slice))?;
     let [actual] = boundary.as_slice() else {
         return None;
     };
@@ -797,6 +807,28 @@ fn observed_bound(
     // of its vertices. Its maximum distance to a fixed retained point on
     // the new planar domain is bounded by the maximum vertex distance.
     max.is_finite().then_some(max)
+}
+
+fn affected_retained_polygons(
+    index: &Index<'_>,
+    moved: &BTreeSet<usize>,
+    cuts: &EdgeCuts,
+    edits: &Edits,
+) -> Option<BTreeSet<usize>> {
+    let mut affected_polygons = BTreeSet::new();
+    for &v in moved {
+        affected_polygons.extend(index.vertex_uses[v].iter().copied());
+    }
+    for key in cuts.keys() {
+        affected_polygons.extend(index.source.incidence.get(key)?.iter().map(|(id, _)| *id));
+    }
+    if affected_polygons
+        .iter()
+        .any(|id| edits.removed.contains(id))
+    {
+        return None;
+    }
+    Some(affected_polygons)
 }
 
 fn apply_proposal(
@@ -830,19 +862,7 @@ fn apply_proposal(
         return None;
     }
     let fills = strip_triangles(index, proposal, &trial, &chains)?;
-    let mut affected_polygons = BTreeSet::new();
-    for &v in &moved {
-        affected_polygons.extend(index.vertex_uses[v].iter().copied());
-    }
-    for key in cuts.keys() {
-        affected_polygons.extend(index.source.incidence.get(key)?.iter().map(|(id, _)| *id));
-    }
-    if affected_polygons
-        .iter()
-        .any(|id| edits.removed.contains(id))
-    {
-        return None;
-    }
+    let affected_polygons = affected_retained_polygons(index, &moved, &cuts, edits)?;
     let mut combined = edits.cuts.clone();
     combined.extend(cuts);
     let limit = options
@@ -971,8 +991,27 @@ fn unique_used_positions(positions: &[Point3], facets: &Facets) -> bool {
     })
 }
 
-/// Generate one compatible batch of narrow partial-strip hypotheses using
-/// only source positions, directed incidence and independently recovered
+fn retained_facets(index: &Index<'_>, edits: &mut Edits) -> Facets {
+    let mut facets = Vec::new();
+    for (id, &polygon) in index.source.polygons.iter().enumerate() {
+        if edits.removed.contains(&id) {
+            continue;
+        }
+        let origin = BoundaryPolygonOrigin::Source(
+            index.source.evidence.provenance.original_polygon_ids[id],
+        );
+        if let Some(replacements) = edits.replacements.remove(&id) {
+            facets.extend(replacements.into_iter().map(|p| (p, origin)));
+        } else {
+            facets.push((polygon.to_vec(), origin));
+        }
+    }
+    facets
+}
+
+/// Generate one compatible batch of narrow partial-strip hypotheses.
+///
+/// Uses only source positions, directed incidence and independently recovered
 /// curved carriers. The source remains immutable. No original missing CAD
 /// domain, global solid occupancy or native export validity is implied.
 ///
@@ -1022,20 +1061,7 @@ pub fn source_strip_completion_candidate(
         return Ok(None);
     }
     limited |= trials >= options.boundary.max_trials;
-    let mut facets = Vec::new();
-    for (id, &polygon) in index.source.polygons.iter().enumerate() {
-        if edits.removed.contains(&id) {
-            continue;
-        }
-        let origin = BoundaryPolygonOrigin::Source(
-            index.source.evidence.provenance.original_polygon_ids[id],
-        );
-        if let Some(replacements) = edits.replacements.remove(&id) {
-            facets.extend(replacements.into_iter().map(|p| (p, origin)));
-        } else {
-            facets.push((polygon.to_vec(), origin));
-        }
-    }
+    let mut facets = retained_facets(&index, &mut edits);
     if coplanar_clear(&positions, &facets, &strips, options.boundary.fit_tolerance).is_none() {
         return Ok(None);
     }
