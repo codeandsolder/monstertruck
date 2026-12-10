@@ -46,7 +46,7 @@
     <div class="pane-heads grid-panes" id="paneHeads"></div>
     <div class="viewport" id="viewport">
       <canvas id="canvas" tabindex="0" aria-label="Synchronized 3D geometry comparison"></canvas>
-      <div id="paneOverlay" class="grid-panes pane-overlay" aria-hidden="true"><div data-panel="0"></div><div data-panel="1"></div><div data-panel="2"></div></div>
+      <div id="paneOverlay" class="grid-panes pane-overlay"><div data-panel="0"><div class="pane-notice" hidden></div></div><div data-panel="1"><div class="pane-notice" hidden></div></div><div data-panel="2"><div class="pane-notice" hidden></div></div></div>
       <div id="welcome" class="welcome"><div class="welcome-icon">◇</div><h1>See what the geometry becomes.</h1><p>Drop a STEP model anywhere to compare its original tessellation with two independent recovery paths.</p><button class="primary" id="welcomeOpen">Open a model</button><button id="welcomeSample">Explore an example</button></div>
       <div id="viewportError" class="viewport-error" hidden></div>
       <div class="viewport-hint"><span>Drop files anywhere · Drag to orbit · Scroll to zoom · Click to select</span><span id="scale"></span></div>
