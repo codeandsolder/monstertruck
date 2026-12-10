@@ -28,3 +28,13 @@ assert.deepEqual(emptyPanelNotice({status:"partial",triangles:0,notes:["Shell 0:
 assert.deepEqual(emptyPanelNotice({status:"complete",triangles:63446},"complete",false,"Buffer allocation failed"),{title:"GPU upload failed",message:"Buffer allocation failed"});
 assert.equal(emptyPanelNotice(null,"cancelled",false,null).title,"Cancelled");
 assert.equal(emptyPanelNotice(null,"idle",false,null),null);
+
+const mesh = {groups:[
+  {id:1,label:"Tiny",diagnostic:"Unresolved trim",input_polygons:1},
+  {id:2,label:"Largest",diagnostic:"Unresolved trim",input_polygons:1000},
+  {id:3,label:"Covered",input_polygons:2000},
+  {id:4,label:"Medium",diagnostic:"Invalid vertex",input_polygons:20},
+]};
+assert.deepEqual(collectDiagnostics([null,null,mesh],[null,null,null],null,null,null)
+  .map(row=>[row.label,row.inputPolygons]),[["Largest",1000],["Medium",20],["Tiny",1]]);
+assert.equal(mesh.groups[0].id,1,"Diagnostic ranking must not change GPU group identity");
