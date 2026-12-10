@@ -11,8 +11,8 @@ use crate::{
     Curve, Edge, EdgeId, Face, InnerSpace, Plane, Point3, Shell, Surface, Vertex, VertexId, Wire,
     builder,
 };
+use monstertruck_core::interval::Interval;
 use monstertruck_planar::domain as planar;
-use monstertruck_planar::interval::Interval;
 use monstertruck_topology::shell::ShellCondition;
 use rustc_hash::FxHashMap;
 use std::ops::Range;

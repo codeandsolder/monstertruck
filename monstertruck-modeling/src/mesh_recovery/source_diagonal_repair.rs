@@ -10,9 +10,9 @@ use super::{
     source_edge_incidence, welded_source_polygons,
 };
 use crate::Point3;
+use monstertruck_core::interval::Interval;
 use monstertruck_mesh::PolygonMesh;
 use monstertruck_planar::domain::turn;
-use monstertruck_planar::interval::Interval;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Physical and computational limits for source diagonal repair.
