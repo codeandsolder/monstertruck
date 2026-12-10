@@ -704,9 +704,7 @@ fn candidate_chains(
                 }
                 start = Some(original);
             } else {
-                if start.is_none() {
-                    return None;
-                }
+                start?;
                 inserted.push(id);
             }
         }
@@ -752,9 +750,9 @@ fn strip_triangles(
         if cell.first() == cell.last() {
             cell.pop();
         }
-        match cell.as_slice() {
-            &[a, b, c] => triangles.push([a, b, c]),
-            &[a, b, c, d] => triangles.extend([[a, b, c], [a, c, d]]),
+        match *cell.as_slice() {
+            [a, b, c] => triangles.push([a, b, c]),
+            [a, b, c, d] => triangles.extend([[a, b, c], [a, c, d]]),
             _ => return None,
         }
     }
