@@ -287,7 +287,7 @@ mod tests {
             assert_eq!(chart.outward, !transpose);
             // A small discontinuity can pass a positional error test but
             // cannot be a continuous chart, even with no orientation fold.
-            points[seam][1].z += 1.0e-10 * points[seam][1].w;
+            points[seam][1].z = 1.0e-10_f64.mul_add(points[seam][1].w, points[seam][1].z);
             let disconnected = BsplineSurface::new_unchecked(knots, points);
             assert!(certified_toroidal_tensor(&disconnected, TOL).is_none());
         }
@@ -301,7 +301,7 @@ mod tests {
         // Split the first quadratic rational arc with exact de Casteljau
         // geometry, preserving a very narrow positive knot interval.
         assert_eq!(net.udegree(), 2);
-        let t = 1.0e-9;
+        let t: f64 = 1.0e-9;
         let points = net.control_points();
         let blend = |a: &[Vector4], b: &[Vector4]| {
             a.iter()
@@ -315,7 +315,7 @@ mod tests {
         let mut controls = vec![points[0].clone(), near, middle, far];
         controls.extend_from_slice(&points[2..]);
         let mut knots = net.knot_vector_u().as_ref().to_vec();
-        let split = knots[0] + t * (knots[3] - knots[0]);
+        let split = t.mul_add(knots[3] - knots[0], knots[0]);
         knots.splice(3..3, [split, split]);
         let knots = (KnotVector::from(knots), net.knot_vector_v().clone());
         let regular = BsplineSurface::new_unchecked(knots.clone(), controls.clone());
@@ -325,9 +325,9 @@ mod tests {
         // is smaller than the global positional proof budget.
         let start = project_positive_homogeneous_point(points[0][2])
             .ok_or_else(|| anyhow::anyhow!("invalid start pole"))?;
-        let next = project_positive_homogeneous_point(points[1][2])
+        let adjacent = project_positive_homogeneous_point(points[1][2])
             .ok_or_else(|| anyhow::anyhow!("invalid adjacent pole"))?;
-        let tangent = (next - start).normalize();
+        let tangent = (adjacent - start).normalize();
         let delta = tangent * (-2.0e-8 * controls[1][2].w);
         controls[1][2].x += delta.x;
         controls[1][2].y += delta.y;
