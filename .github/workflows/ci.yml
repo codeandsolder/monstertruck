@@ -67,7 +67,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@e1bd1451f64d5e6d4c0ee555b3e8ffd67391eb85 # main
         id: compiler
-      - uses: dtolnay/rust-toolchain@6a52aad76a94a5fbc50d567bb5be24419801c1fb # nightly
+      - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
         with:
           toolchain: ${{ steps.compiler.outputs.channel }}
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2
