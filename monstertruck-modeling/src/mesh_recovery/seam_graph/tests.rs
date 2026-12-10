@@ -304,3 +304,82 @@ fn cubic_line_motion_is_bounded_over_the_actual_curve_not_its_control_hull() -> 
     assert!((0.034_641_016_151_377_54..=0.04).contains(&bound));
     Ok(())
 }
+
+#[test]
+fn joint_motion_recovers_opposing_control_offsets_within_continuous_budget() -> anyhow::Result<()> {
+    use super::handles::{Link, solve};
+    use crate::{InnerSpace, Line, Vector3};
+    use monstertruck_topology::compress::CompressedEdge;
+    // The central edge is constrained at both ends by immovable tangent
+    // extensions. Each required handle offset is 0.3, exceeding the
+    // independent 2.25*0.1 control budget, but the two opposite offsets
+    // produce a real maximum cubic displacement of sqrt(3)*0.05.
+    let points = vec![
+        Point3::new(0., 0., 0.),
+        Point3::new(3., 0., 0.),
+        Point3::new(-3., -0.9, 0.),
+        Point3::new(6., 0.9, 0.),
+    ];
+    let shell = NativeShell {
+        edges: [(0, 1), (0, 2), (1, 3)]
+            .map(|(a, b)| CompressedEdge {
+                vertices: (a, b),
+                curve: Curve::Line(Line(points[a], points[b])),
+            })
+            .to_vec(),
+        vertices: points,
+        faces: Vec::new(),
+        vertex_stable_ids: None,
+        edge_stable_ids: None,
+        face_stable_ids: None,
+    };
+    let policies = [
+        EdgePolicy {
+            movable: true,
+            planes: Vec::new(),
+        },
+        EdgePolicy::default(),
+        EdgePolicy::default(),
+    ];
+    let h = |edge, end| Handle { edge, end };
+    let constraints = BTreeMap::from([
+        (
+            0,
+            vec![Link {
+                first: h(1, 0),
+                last: h(0, 0),
+                ratio: -1.0,
+            }],
+        ),
+        (
+            1,
+            vec![Link {
+                first: h(2, 0),
+                last: h(0, 1),
+                ratio: -1.0,
+            }],
+        ),
+    ]);
+    let policy = options();
+    assert!(
+        constraints
+            .values()
+            .all(|l| solve(&shell, &policies, l, policy, 2.25).is_none())
+    );
+    let result = joint::solve(&shell, &policies, &constraints, &Handles::new(), policy)
+        .ok_or_else(|| anyhow::anyhow!("joint curve feasibility"))?;
+    let ends = [shell.vertices[0], shell.vertices[1]];
+    let controls = [
+        ends[0],
+        ends[0] + result[&h(0, 0)],
+        ends[1] + result[&h(0, 1)],
+        ends[1],
+    ];
+    assert!((result[&h(0, 0)] - Vector3::new(1., 0.3, 0.)).magnitude() < 1e-12);
+    assert!((result[&h(0, 1)] - Vector3::new(-1., -0.3, 0.)).magnitude() < 1e-12);
+    let bound = line_motion_bound(ends, controls, 0.1)
+        .ok_or_else(|| anyhow::anyhow!("actual cubic departure"))?;
+    assert!((0.086_602_540_378_443_86..=0.1).contains(&bound));
+    assert!(line_motion_bound(ends, controls, 0.08).is_none());
+    Ok(())
+}

@@ -142,13 +142,21 @@ fn choose_root(
     (finite(x) && balls.iter().all(|b| b.contains(x))).then_some(x)
 }
 
-fn solve_component(
+// One connected weighted tangent group. Each handle is a signed scalar
+// multiple of a common root, restricted to the incident plane subspace.
+// Unsupported edge endpoints prescribe that root rather than moving.
+pub(super) struct Component {
+    pub scales: BTreeMap<Handle, f64>,
+    pub normals: Vec<Vector3>,
+    pub fixed: Option<Vector3>,
+}
+
+fn component(
     shell: &NativeShell,
     policies: &[EdgePolicy],
     mut scales: BTreeMap<Handle, f64>,
     options: GraphOptions,
-    proposal_factor: f64,
-) -> Option<Handles> {
+) -> Option<Component> {
     let max_scale = scales.values().map(|x| x.abs()).fold(0.0, f64::max);
     if !max_scale.is_finite() || max_scale == 0.0 {
         return None;
@@ -161,8 +169,6 @@ fn solve_component(
     }
     let mut normals = Vec::new();
     let mut fixed = None;
-    let mut initial = Vector3::new(0., 0., 0.);
-    let mut weight = 0.0;
     for (&handle, &scale) in &scales {
         let p = policies.get(handle.edge)?;
         let base = baseline(shell, handle)?;
@@ -184,11 +190,34 @@ fn solve_component(
                 fixed = Some(x);
             }
         }
-        initial += base * scale;
-        weight = scale.mul_add(scale, weight);
     }
     if normals.len() >= 3 && fixed.is_none() {
         return None;
+    }
+    Some(Component {
+        scales,
+        normals,
+        fixed,
+    })
+}
+
+fn solve_component(
+    shell: &NativeShell,
+    policies: &[EdgePolicy],
+    component: Component,
+    options: GraphOptions,
+    proposal_factor: f64,
+) -> Option<Handles> {
+    let Component {
+        scales,
+        normals,
+        fixed,
+    } = component;
+    let mut initial = Vector3::new(0., 0., 0.);
+    let mut weight = 0.0;
+    for (&handle, &scale) in &scales {
+        initial += baseline(shell, handle)? * scale;
+        weight = scale.mul_add(scale, weight);
     }
     let mut balls = Vec::new();
     for (&handle, &scale) in &scales {
@@ -236,16 +265,13 @@ fn solve_component(
         .collect()
 }
 
-/// Build all weighted components at a single vertex. No edge endpoint at
-/// another vertex participates, so adding a station only invalidates local
-/// handle solutions and their incident charts.
-pub(super) fn solve(
+/// Discover the weighted tangent groups without choosing their roots.
+pub(super) fn components(
     shell: &NativeShell,
     policies: &[EdgePolicy],
     links: &[Link],
     options: GraphOptions,
-    proposal_factor: f64,
-) -> Option<Handles> {
+) -> Option<Vec<Component>> {
     let mut adjacency = BTreeMap::<Handle, Vec<(Handle, f64)>>::new();
     for l in links {
         adjacency
@@ -261,7 +287,7 @@ pub(super) fn solve(
         return None;
     }
     let mut seen = BTreeSet::new();
-    let mut output = BTreeMap::new();
+    let mut output = Vec::new();
     for &root in adjacency.keys() {
         if seen.contains(&root) {
             continue;
@@ -289,10 +315,25 @@ pub(super) fn solve(
             }
         }
         seen.extend(scales.keys().copied());
+        output.push(component(shell, policies, scales, options)?);
+    }
+    Some(output)
+}
+
+// Retain the inexpensive independent vertex proposal for the common case.
+pub(super) fn solve(
+    shell: &NativeShell,
+    policies: &[EdgePolicy],
+    links: &[Link],
+    options: GraphOptions,
+    proposal_factor: f64,
+) -> Option<Handles> {
+    let mut output = Handles::new();
+    for component in components(shell, policies, links, options)? {
         output.extend(solve_component(
             shell,
             policies,
-            scales,
+            component,
             options,
             proposal_factor,
         )?);

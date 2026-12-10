@@ -9,6 +9,7 @@
 //! Each trial rebuilds affected geometry from the original source; accepted
 //! local edits never accumulate an unaccounted deviation budget.
 mod handles;
+mod joint;
 mod lattice;
 mod parametrize;
 
@@ -23,6 +24,12 @@ use handles::{Constraints, Handle, Handles, baseline, links, solve};
 use lattice::{Lattice, affine_controls, line_motion_bound, recover_face};
 use monstertruck_topology::{Edge, Vertex, shell::ShellCondition};
 use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Copy)]
+enum HandleProposal {
+    Radius(f64),
+    Joint,
+}
 
 type EdgeControls = BTreeMap<usize, [Point3; 4]>;
 
@@ -256,9 +263,14 @@ impl State {
         // Endpoint control shifts can be larger than actual cubic motion.
         // 4/3 is safe for two equally displaced handles and 9/4 for one;
         // every proposal still requires the complete actual curve proof.
-        for factor in [1.0, 4.0 / 3.0, 9.0 / 4.0] {
+        for proposal in [
+            HandleProposal::Radius(1.0),
+            HandleProposal::Radius(4.0 / 3.0),
+            HandleProposal::Radius(9.0 / 4.0),
+            HandleProposal::Joint,
+        ] {
             self.proposals += 1;
-            match graph.plan(self, events, factor) {
+            match graph.plan(self, events, proposal) {
                 Ok(trial) => {
                     self.install(trial);
                     return true;
@@ -327,7 +339,7 @@ impl Graph<'_> {
         &self,
         state: &State,
         events: &[Station],
-        proposal_factor: f64,
+        proposal: HandleProposal,
     ) -> Option<(Constraints, Handles)> {
         let mut constraints = Constraints::new();
         for &event in events {
@@ -345,6 +357,16 @@ impl Graph<'_> {
                     .push(link);
             }
         }
+        let HandleProposal::Radius(proposal_factor) = proposal else {
+            let handles = joint::solve(
+                self.source,
+                &self.policies,
+                &constraints,
+                &state.handles,
+                self.options,
+            )?;
+            return Some((constraints, handles));
+        };
         let mut handles = Handles::new();
         for links in constraints.values() {
             handles.extend(solve(
@@ -442,10 +464,10 @@ impl Graph<'_> {
         &self,
         state: &State,
         events: &[Station],
-        proposal_factor: f64,
+        proposal: HandleProposal,
     ) -> Result<Trial, &'static str> {
         let (constraints, handles) = self
-            .constraint_update(state, events, proposal_factor)
+            .constraint_update(state, events, proposal)
             .ok_or("handle_constraints")?;
         let (edges, mut affected) = self.edge_update(state, &handles).ok_or("edge_motion")?;
         let mut selected = state.selected.clone();
