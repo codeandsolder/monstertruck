@@ -2578,7 +2578,45 @@ fn replayable_edge_treatment(
             }
             (EdgeTreatmentProfile::Round, radius)
         }
-        crate::edge_treatments::EdgeTreatmentKind::ConicalChamfer => return None,
+        crate::edge_treatments::EdgeTreatmentKind::ConicalChamfer => {
+            // A cap/cylinder rim has orthogonal carriers. Bind the first
+            // physical setback to the cap, not to the STEP face ordering.
+            // Other cone carrier combinations still need a native operator.
+            let [first, second] = item.inferred_setbacks_mm?;
+            let [cap, side] = match item
+                .carriers
+                .each_ref()
+                .map(|carrier| carrier.support.as_str())
+            {
+                ["plane", "cylinder"] => [first, second],
+                ["cylinder", "plane"] => [second, first],
+                _ => return None,
+            };
+            let crate::edge_treatments::EdgeTreatmentVirtualEdge::Circle {
+                normal, radius_mm, ..
+            } = item.virtual_edge
+            else {
+                return None;
+            };
+            if !cap.is_finite() || !side.is_finite() || cap <= 0.0 || side <= 0.0 {
+                return None;
+            }
+            // Equal meridian setbacks computed from opposite parameterized
+            // half-cones can differ by arithmetic roundoff. Do not collapse
+            // actual asymmetric authored dimensions to the imported tolerance.
+            let roundoff = 128.0 * f64::EPSILON * cap.max(side).max(radius_mm);
+            if (cap - side).abs() <= roundoff {
+                (EdgeTreatmentProfile::Chamfer, cap.midpoint(side))
+            } else {
+                (
+                    EdgeTreatmentProfile::CarrierChamfer {
+                        first_carrier_normal: normal,
+                        second_setback_mm: side,
+                    },
+                    cap,
+                )
+            }
+        }
     };
     Some((
         profile,
@@ -3668,6 +3706,25 @@ mod tests {
         assert!(replayable_edge_treatment(&evidence).is_none());
         evidence.inferred_setbacks_mm = Some([0.5, f64::NAN]);
         assert!(replayable_edge_treatment(&evidence).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn authored_conical_chamfers_are_forward_replayable() -> Result<()> {
+        let input = include_bytes!("../validation/fixtures/native_split_ring_antenna.step");
+        let evidence = crate::detect_edge_treatment_evidence_bytes(input)?;
+        let selected = select_replayable_treatments(evidence);
+        for (face, setback) in [(131, 0.21), (1542, 0.21), (4057, 0.25), (4159, 0.25)] {
+            let item = selected
+                .iter()
+                .find(|item| item.treatment_face_id == face)
+                .with_context(|| format!("authored chamfer #{face} was not selected"))?;
+            let (profile, edge) = replayable_edge_treatment(item)
+                .with_context(|| format!("no replay profile for #{face}"))?;
+            assert_eq!(profile, EdgeTreatmentProfile::Chamfer);
+            assert!((edge.radius_mm - setback).abs() <= 1.0e-9);
+            assert!(matches!(edge.selector, EdgeSelector::Circle { .. }));
+        }
         Ok(())
     }
 

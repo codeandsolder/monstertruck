@@ -1,5 +1,6 @@
-//! Orthogonal tangent cap-rim rolling ball: exact straight cylinders and
-//! circular tori, with one shared meridian at each original wire vertex.
+//! Orthogonal tangent cap-rim treatments: exact straight cylinders and
+//! circular tori for rounds, planes and cones for chamfers. Each original
+//! wire vertex owns one shared meridian.
 //! This is a local analytic construction; full solid interference and source
 //! equivalence are separate admission obligations.
 use super::{ANGULAR, Incidence, certify_generated_face, line_axis, orient};
@@ -51,7 +52,7 @@ impl Side {
         edge.oriented_curve().transformed(transform)
     }
 
-    fn surface(self, cap: &Edge, normal: Vector3, offset: f64) -> Option<Surface> {
+    fn round_surface(self, cap: &Edge, normal: Vector3, offset: f64) -> Option<Surface> {
         match self {
             Self::Planar { .. } => {
                 let start = cap.front().point();
@@ -95,6 +96,79 @@ impl Side {
                 Some(surface)
             }
         }
+    }
+    fn chamfer_surface(self, cap: &Edge, side: &Edge, normal: Vector3) -> Option<Surface> {
+        let start = cap.front().point();
+        let other = side.front().point();
+        let mut surface = match self {
+            Self::Planar { .. } => Surface::Plane(Plane::new(start, cap.back().point(), other)),
+            Self::Circular { center, .. } => {
+                // Revolve the actual finite straight meridian about the
+                // original certified circular carrier axis.
+                Surface::Revolution(Processor::new(RevolutionSurface::by_revolution(
+                    Curve::Line(Line(start, other)),
+                    center,
+                    normal,
+                )))
+            }
+        };
+        // In both convex and reentrant cases the outward bevel normal
+        // has a positive component along the oriented cap normal.
+        let alignment = surface.normal(0.5, 0.0).dot(normal);
+        if !alignment.is_finite() || alignment.abs() <= ANGULAR {
+            return None;
+        }
+        if alignment < 0.0 {
+            surface.invert();
+        }
+        Some(surface)
+    }
+}
+
+/// A carrier-bound chamfer associates its first setback with the planar
+/// cap, independently of cap orientation and shell traversal order.
+#[derive(Clone, Copy)]
+pub(super) enum RimProfile {
+    Round,
+    Chamfer,
+    CarrierChamfer {
+        cap_normal: Vector3,
+        side_setback: f64,
+    },
+}
+
+#[derive(Clone, Copy)]
+struct RimOffsets {
+    cap: f64,
+    side: f64,
+    round: bool,
+}
+
+impl RimProfile {
+    fn offsets(self, size: f64, normal: Vector3, convex: bool) -> Option<RimOffsets> {
+        let side = match self {
+            Self::Round | Self::Chamfer => size,
+            Self::CarrierChamfer {
+                cap_normal,
+                side_setback,
+            } => {
+                if !cap_normal.magnitude().near(&1.0)
+                    || cap_normal.cross(normal).magnitude() > ANGULAR
+                {
+                    return None;
+                }
+                side_setback
+            }
+        };
+        if !side.is_finite() || side <= KERNEL_EPSILON {
+            return None;
+        }
+        let sign = if convex { 1.0 } else { -1.0 };
+        Some(RimOffsets {
+            cap: size * sign,
+            side: side * sign,
+            round: matches!(self, Self::Round),
+        })
     }
 }
 
@@ -147,7 +221,6 @@ impl RimEdge {
         edge: Edge,
         cap: usize,
         normal: Vector3,
-        radius: f64,
     ) -> Option<Self> {
         let source = incidence.edges.get(&edge.id())?;
         let [first, second] = source.uses.as_slice() else {
@@ -217,16 +290,6 @@ impl RimEdge {
             _ => return None,
         };
         let convex = rim_convexity(&edge, side, normal)?;
-        let sense = if convex { 1.0 } else { -1.0 };
-        if let Side::Circular {
-            radius: original,
-            sense: radial,
-            ..
-        } = side
-            && (radial * sense).mul_add(-radius, original) <= radius + KERNEL_EPSILON
-        {
-            return None;
-        }
         Some(Self {
             edge,
             side_face,
@@ -242,7 +305,7 @@ struct Junction {
     meridian: Edge,
 }
 
-fn junctions(rim: &[RimEdge], normal: Vector3, radius: f64) -> Option<Vec<Junction>> {
+fn junctions(rim: &[RimEdge], normal: Vector3, offsets: RimOffsets) -> Option<Vec<Junction>> {
     let mut seen = Set::default();
     rim.iter()
         .enumerate()
@@ -257,11 +320,16 @@ fn junctions(rim: &[RimEdge], normal: Vector3, radius: f64) -> Option<Vec<Juncti
             if (previous.side.outward(point) - outward).magnitude() > ANGULAR {
                 return None;
             }
-            let cap = Vertex::new(point - outward * radius);
-            let side = Vertex::new(point - normal * radius);
-            let center = point - (outward + normal) * radius;
-            let middle = center + (outward + normal) * (radius * std::f64::consts::FRAC_1_SQRT_2);
-            let meridian = builder::try_circle_arc(&cap, &side, middle).ok()?;
+            let cap = Vertex::new(point - outward * offsets.cap);
+            let side = Vertex::new(point - normal * offsets.side);
+            let meridian = if offsets.round {
+                let center = point - (outward + normal) * offsets.cap;
+                let middle =
+                    center + (outward + normal) * (offsets.cap * std::f64::consts::FRAC_1_SQRT_2);
+                builder::try_circle_arc(&cap, &side, middle).ok()?
+            } else {
+                builder::line(&cap, &side)
+            };
             Some(Junction {
                 cap,
                 side,
@@ -283,18 +351,44 @@ impl Patch {
         start: &Junction,
         end: &Junction,
         normal: Vector3,
-        radius: f64,
+        offsets: RimOffsets,
     ) -> Option<Self> {
-        let cap = Edge::new(&start.cap, &end.cap, rim.side.cap_curve(&rim.edge, radius)).ok()?;
+        if let Side::Circular {
+            radius: original,
+            sense,
+            ..
+        } = rim.side
+        {
+            let contact_radius = sense.mul_add(-offsets.cap, original);
+            // Reject collapsed/reversed cap arcs, and spindle round patches.
+            let minimum = if offsets.round {
+                offsets.cap.abs()
+            } else {
+                0.0
+            };
+            if contact_radius <= minimum + KERNEL_EPSILON {
+                return None;
+            }
+        }
+        let cap = Edge::new(
+            &start.cap,
+            &end.cap,
+            rim.side.cap_curve(&rim.edge, offsets.cap),
+        )
+        .ok()?;
         let side = Edge::new(
             &start.side,
             &end.side,
             rim.edge
                 .oriented_curve()
-                .transformed(Matrix4::from_translation(-normal * radius)),
+                .transformed(Matrix4::from_translation(-normal * offsets.side)),
         )
         .ok()?;
-        let surface = rim.side.surface(&cap, normal, radius)?;
+        let surface = if offsets.round {
+            rim.side.round_surface(&cap, normal, offsets.cap)?
+        } else {
+            rim.side.chamfer_surface(&cap, &side, normal)?
+        };
         let wire = Wire::from(vec![
             cap.inverse(),
             start.meridian.clone(),
@@ -423,14 +517,19 @@ fn replace_faces(
     Some(result)
 }
 
-pub(super) fn try_round_tangent_rim(shell: &Shell, edges: &[Edge], radii: &[f64]) -> Option<Shell> {
-    let radius = *radii.first()?;
-    if !radius.is_finite()
-        || radius <= KERNEL_EPSILON
-        || edges.len() != radii.len()
-        || radii
+pub(super) fn try_tangent_rim(
+    shell: &Shell,
+    edges: &[Edge],
+    sizes: &[f64],
+    profile: RimProfile,
+) -> Option<Shell> {
+    let size = *sizes.first()?;
+    if !size.is_finite()
+        || size <= KERNEL_EPSILON
+        || edges.len() != sizes.len()
+        || sizes
             .iter()
-            .any(|r| !r.is_finite() || (r - radius).abs() > KERNEL_EPSILON)
+            .any(|r| !r.is_finite() || (r - size).abs() > KERNEL_EPSILON)
     {
         return None;
     }
@@ -455,15 +554,22 @@ pub(super) fn try_round_tangent_rim(shell: &Shell, edges: &[Edge], radii: &[f64]
     let incidence = Incidence::new(shell);
     let rim = wire
         .iter()
-        .map(|edge| RimEdge::new(shell, &incidence, edge.clone(), cap, normal, radius))
+        .map(|edge| RimEdge::new(shell, &incidence, edge.clone(), cap, normal))
         .collect::<Option<Vec<_>>>()?;
     let convex = rim.first()?.convex;
     if rim.iter().any(|edge| edge.convex != convex) {
         return None;
     }
-    let offset = if convex { radius } else { -radius };
-    let junctions = junctions(&rim, normal, offset)?;
-    let retained = trim_generators(&incidence, &rim, &junctions, &selected, normal, offset)?;
+    let offsets = profile.offsets(size, normal, convex)?;
+    let junctions = junctions(&rim, normal, offsets)?;
+    let retained = trim_generators(
+        &incidence,
+        &rim,
+        &junctions,
+        &selected,
+        normal,
+        offsets.side,
+    )?;
     let patches = rim
         .iter()
         .enumerate()
@@ -473,7 +579,7 @@ pub(super) fn try_round_tangent_rim(shell: &Shell, edges: &[Edge], radii: &[f64]
                 &junctions[i],
                 &junctions[(i + 1) % junctions.len()],
                 normal,
-                offset,
+                offsets,
             )
         })
         .collect::<Option<Vec<_>>>()?;

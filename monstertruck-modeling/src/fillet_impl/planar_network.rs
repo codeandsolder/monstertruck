@@ -986,8 +986,9 @@ pub(super) fn try_round_planar_network(
     edges: &[Edge],
     radii: &[f64],
 ) -> Option<Shell> {
-    planar_network(shell, edges, radii, PlanarTreatment::Round)
-        .or_else(|| tangent_rim::try_round_tangent_rim(shell, edges, radii))
+    planar_network(shell, edges, radii, PlanarTreatment::Round).or_else(|| {
+        tangent_rim::try_tangent_rim(shell, edges, radii, tangent_rim::RimProfile::Round)
+    })
 }
 
 pub(super) fn try_chamfer_planar_network(
@@ -995,7 +996,9 @@ pub(super) fn try_chamfer_planar_network(
     edges: &[Edge],
     setbacks: &[f64],
 ) -> Option<Shell> {
-    planar_network(shell, edges, setbacks, PlanarTreatment::Chamfer)
+    planar_network(shell, edges, setbacks, PlanarTreatment::Chamfer).or_else(|| {
+        tangent_rim::try_tangent_rim(shell, edges, setbacks, tangent_rim::RimProfile::Chamfer)
+    })
 }
 
 pub(super) fn try_carrier_chamfer(
@@ -1014,6 +1017,17 @@ pub(super) fn try_carrier_chamfer(
             second_setback,
         },
     )
+    .or_else(|| {
+        tangent_rim::try_tangent_rim(
+            shell,
+            edges,
+            setbacks,
+            tangent_rim::RimProfile::CarrierChamfer {
+                cap_normal: first_normal,
+                side_setback: second_setback,
+            },
+        )
+    })
 }
 
 pub(super) fn planar_chamfer_radii(

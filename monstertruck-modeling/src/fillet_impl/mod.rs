@@ -52,7 +52,7 @@ pub fn try_round_planar_edges(
     true
 }
 
-/// Attempt native planar chamfer construction without general solver
+/// Attempt native planar seam or tangent cap-rim chamfer construction without general solver
 /// fallback. Failure leaves the shell unchanged.
 #[must_use = "check whether analytic construction succeeded before considering fallback"]
 pub fn try_chamfer_planar_edges(
@@ -67,14 +67,14 @@ pub fn try_chamfer_planar_edges(
     true
 }
 
-/// Form planar chamfers using physical, equal setbacks measured from the
-/// sharp seam on each carrier.
+/// Form planar seam and tangent cap-rim chamfers using physical, equal
+/// setbacks measured from the sharp seam on each carrier.
 ///
 /// The native graph edits only incident topology; unsupported corner topology
 /// may use the generic solver with the correctly
 /// converted auxiliary rolling radii.
 /// # Errors
-/// Returns an error for nonplanar or invalid selections, or failed construction.
+/// Returns an error for unsupported or invalid selections, or failed construction.
 pub fn chamfer_planar_edges(
     shell: &mut crate::Shell,
     edges: &[crate::Edge],
@@ -86,7 +86,7 @@ pub fn chamfer_planar_edges(
     }
     let radii = planar_network::planar_chamfer_radii(shell, edges, setbacks).ok_or(
         FilletError::UnsupportedGeometry {
-            context: "chamfer requires certified straight seams and convex planar carriers",
+            context: "chamfer requires certified planar seams or a compatible tangent cap rim",
         },
     )?;
     fillet_edges(
@@ -100,8 +100,8 @@ pub fn chamfer_planar_edges(
     )
 }
 
-/// Form exact unequal planar bevels, with the first setback attached to a
-/// specified carrier normal independently of face iteration order.
+/// Form exact unequal bevels, with the first setback attached to a
+/// specified planar carrier normal independently of face iteration order.
 /// # Errors
 /// Returns an error if the selected topology does not support native construction.
 pub fn chamfer_carrier_edges(
@@ -114,7 +114,7 @@ pub fn chamfer_carrier_edges(
     let rebuilt =
         planar_network::try_carrier_chamfer(shell, edges, setbacks, first_normal, second_setback)
             .ok_or(monstertruck_fillet::FilletError::UnsupportedGeometry {
-            context: "carrier-bound planar chamfer construction failed",
+            context: "carrier-bound chamfer construction failed",
         })?;
     *shell = rebuilt;
     Ok(())

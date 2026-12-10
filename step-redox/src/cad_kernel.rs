@@ -3245,6 +3245,117 @@ pub mod monstertruck {
         }
 
         #[test]
+        fn native_circular_rim_chamfers_match_explicit_meridian_solids() -> Result<()> {
+            let kernel = MonstertruckKernel::project_standard();
+            let axis = Axis3 {
+                origin_mm: [0.0; 3],
+                direction: [0.0, 1.0, 0.0],
+            };
+            let revolved = |model: &mut CadModel, points: &[[f64; 2]]| {
+                model.add_node(CadNode::Revolve {
+                    profile: Profile2d {
+                        loops: vec![ProfileLoop {
+                            curves: points
+                                .iter()
+                                .zip(points.iter().cycle().skip(1))
+                                .map(|(&start_mm, &end_mm)| Curve2d::Line { start_mm, end_mm })
+                                .collect(),
+                        }],
+                    },
+                    axis,
+                    angle_rad: std::f64::consts::TAU,
+                })
+            };
+            for (cap, side) in [(0.2, 0.2), (0.25, 0.4)] {
+                let profile = if cap == side {
+                    EdgeTreatmentProfile::Chamfer
+                } else {
+                    EdgeTreatmentProfile::CarrierChamfer {
+                        first_carrier_normal: axis.direction,
+                        second_setback_mm: side,
+                    }
+                };
+                // External convex rim, internal bore rim, and reentrant
+                // shoulder. Reference geometry is authored independently as
+                // the final meridian profile, with no treatment operation.
+                for (host, expected, radius, height) in [
+                    (
+                        vec![[0.0, 0.0], [3.0, 0.0], [3.0, 2.0], [0.0, 2.0]],
+                        vec![
+                            [0.0, 0.0],
+                            [3.0, 0.0],
+                            [3.0, 2.0 - side],
+                            [3.0 - cap, 2.0],
+                            [0.0, 2.0],
+                        ],
+                        3.0,
+                        2.0,
+                    ),
+                    (
+                        vec![[1.0, 0.0], [3.0, 0.0], [3.0, 2.0], [1.0, 2.0]],
+                        vec![
+                            [1.0, 0.0],
+                            [3.0, 0.0],
+                            [3.0, 2.0],
+                            [1.0 + cap, 2.0],
+                            [1.0, 2.0 - side],
+                        ],
+                        1.0,
+                        2.0,
+                    ),
+                    (
+                        vec![
+                            [0.0, 0.0],
+                            [4.0, 0.0],
+                            [4.0, 1.0],
+                            [2.0, 1.0],
+                            [2.0, 3.0],
+                            [0.0, 3.0],
+                        ],
+                        vec![
+                            [0.0, 0.0],
+                            [4.0, 0.0],
+                            [4.0, 1.0],
+                            [2.0 + cap, 1.0],
+                            [2.0, 1.0 + side],
+                            [2.0, 3.0],
+                            [0.0, 3.0],
+                        ],
+                        2.0,
+                        1.0,
+                    ),
+                ] {
+                    let mut model = CadModel::new();
+                    let child = revolved(&mut model, &host);
+                    let root = model.add_node(CadNode::EdgeTreatment {
+                        child,
+                        profile,
+                        edges: vec![EdgeTreatmentEdge {
+                            selector: EdgeSelector::Circle {
+                                center_mm: [0.0, height, 0.0],
+                                normal: axis.direction,
+                                radius_mm: radius,
+                            },
+                            radius_mm: cap,
+                        }],
+                    });
+                    model.add_root(root)?;
+                    let actual =
+                        kernel.evaluate_replay(&model, root, None, ReplayMode::AnalyticOnly)?;
+                    assert!(kernel.summarize(&actual).is_single_solid());
+                    let mut reference = CadModel::new();
+                    let reference_root = revolved(&mut reference, &expected);
+                    reference.add_root(reference_root)?;
+                    let expected = kernel.evaluate(&reference, reference_root)?;
+                    assert_same_analytic_boundary(&kernel, &actual, &expected).with_context(
+                        || format!("cap {cap}, side {side}, radius {radius}, height {height}"),
+                    )?;
+                }
+            }
+            Ok(())
+        }
+
+        #[test]
         fn evaluates_round_circle_edge_treatment() -> Result<()> {
             let mut model = CadModel::new();
             let cylinder = model.add_node(CadNode::Primitive(Primitive::Cylinder {
