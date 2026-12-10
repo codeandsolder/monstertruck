@@ -39,9 +39,14 @@ impl Default for PlanarRecoveryOptions {
 mod analytic;
 mod candidate_mesh;
 mod carrier_identity;
+mod coincident_sheet;
 mod source_boundary_completion;
 mod source_diagonal_repair;
 mod source_sliver_repair;
+pub use coincident_sheet::{
+    CoincidentSheetCandidate, CoincidentSheetOptions, SheetPolygonOrigin, SheetSeparation,
+    separate_coincident_source_sheets,
+};
 pub use source_boundary_completion::{
     AnnularCompletionCandidate, AnnularCompletionReport, BoundaryCompletionCandidate,
     BoundaryCompletionEvidence, BoundaryCompletionOptions, BoundaryCompletionReport,
