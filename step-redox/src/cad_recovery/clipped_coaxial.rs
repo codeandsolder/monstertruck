@@ -569,6 +569,44 @@ mod tests {
             anyhow::anyhow!("independent rounded-sector reference Boolean failed: {error:#}")
         })?;
         assert!(kernel.summarize(&evaluated).is_single_solid());
+        // A closed shell alone is insufficient: the planar cap must meet
+        // both annular skins at the exact tangent generator x=1.2, z=3.
+        let bytes = kernel.to_step(&evaluated)?;
+        use crate::kernel_source_load::{SourceScope, SourceStepLoadInspector};
+        use crate::kernel_topology::SourceTopologyEditor;
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes.as_bytes())?.exchange,
+        )?;
+        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+        let [loaded] = load.solids.as_slice() else {
+            anyhow::bail!("expected one rounded sector");
+        };
+        let edited = kernel.edit_source_topology(&document, loaded.source, &[])?;
+        let native = kernel.edited_source_reduced_brep(&edited)?;
+        let tolerance = native.recovery_tolerance_mm();
+        let top = native
+            .faces()
+            .filter(|face| {
+                matches!(face.surface, crate::brep::SurfaceSupport::Plane(plane)
+                if (plane.origin_mm[2] - 3.).abs() <= tolerance
+                    && (plane.normal[2].abs() - 1.).abs() <= tolerance)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            top.len(),
+            1,
+            "the planar cap must survive the tangent transition"
+        );
+        for expected in [[1.2, 0.9, 3.], [1.2, 1.6, 3.]] {
+            assert!(
+                top[0].loop_edges().any(|edge| {
+                    [edge.start_mm, edge.end_mm].into_iter().any(|point| {
+                        crate::math3::norm(crate::math3::sub(point, expected)) <= tolerance
+                    })
+                }),
+                "missing exact tangent generator endpoint {expected:?}"
+            );
+        }
         Ok(())
     }
 
