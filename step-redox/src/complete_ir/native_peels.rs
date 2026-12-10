@@ -36,6 +36,10 @@ pub(super) struct Journal {
 pub(super) enum NextPeel {
     Boundary,
     Treatment,
+    /// Normalization changed the geometry since both discovery passes.
+    /// Retry treatments first, but still inspect boundary features if
+    /// treatment inversion reaches a fixed point without progress.
+    TreatmentThenBoundary,
 }
 
 /// The original unpeeled source, not the intermediate host, is the
@@ -224,7 +228,7 @@ impl Journal {
                     next = NextPeel::Treatment;
                     stop = None;
                 }
-                NextPeel::Treatment => {
+                NextPeel::Treatment | NextPeel::TreatmentThenBoundary => {
                     let (layers, reason) = treatment_layers::peel_native(
                         kernel,
                         edited,
@@ -233,11 +237,18 @@ impl Journal {
                     )?;
                     if layers.is_empty() {
                         stop = reason.or(stop);
+                        if matches!(next, NextPeel::TreatmentThenBoundary) {
+                            next = NextPeel::Boundary;
+                            continue;
+                        }
                         break;
                     }
                     self.treatment(layers);
-                    kernel.normalize_edited_source(edited)?;
-                    next = NextPeel::Boundary;
+                    next = if kernel.normalize_edited_source(edited)? > 0 {
+                        NextPeel::TreatmentThenBoundary
+                    } else {
+                        NextPeel::Boundary
+                    };
                     stop = reason;
                 }
             }

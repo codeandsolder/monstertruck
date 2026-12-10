@@ -524,6 +524,56 @@ mod tests {
     }
 
     #[test]
+    fn coplanar_terminal_normalization_exposes_native_round_inverse() -> Result<()> {
+        let bytes = include_bytes!("../../validation/fixtures/partitioned_round_terminal.step");
+        let kernel = MonstertruckKernel::project_standard();
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
+        )?;
+        let load = kernel
+            .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
+        let [solid] = load.solids.as_slice() else {
+            anyhow::bail!("expected one partitioned rounded body");
+        };
+        let provenance = solid
+            .topology_provenance
+            .as_ref()
+            .context("missing original identities")?;
+        let mut result = peel(&kernel, &document, solid.source, provenance)?;
+        assert!(
+            result.layers.is_empty(),
+            "partitioned junction unexpectedly inverted before normalization"
+        );
+        assert_eq!(kernel.normalize_edited_source(&mut result.edited)?, 1);
+        let (layers, stop) = peel_native(
+            &kernel,
+            &mut result.edited,
+            solid.source.data_section,
+            provenance,
+        )?;
+        assert!(
+            !layers.is_empty(),
+            "normalized terminal did not expose inverse round: {stop:?}"
+        );
+        let entities = &document.as_ref().data[solid.source.data_section].entities;
+        let index = crate::step_graph::build_index(entities);
+        let proof = crate::cad_recovery::SourceRecovery::from_physical(
+            solid.source.id,
+            entities,
+            &index,
+            &kernel,
+        )
+        .context("missing partitioned source boundary proof")?;
+        for host in super::super::recognize_native_edited_hosts(&kernel, &result.edited)? {
+            let recovered = replay(host, solid.source.id, layers.clone())?;
+            if proof.proves(&recovered.model, recovered.root, None)? {
+                return Ok(());
+            }
+        }
+        anyhow::bail!("replayed round did not certify the partitioned original")
+    }
+
+    #[test]
     fn original_spherical_round_treatments_reconstruct_and_prove_the_whole_body() -> Result<()> {
         let bytes =
             include_bytes!("../../validation/fixtures/native_round_treatment_abda7f6d.step");

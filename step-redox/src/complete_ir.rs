@@ -1202,7 +1202,11 @@ fn recover_kernel_topology_normalized_fragment<
         &mut edited,
         target,
         &provenance,
-        native_peels::NextPeel::Boundary,
+        if same_domain_merges > 0 {
+            native_peels::NextPeel::TreatmentThenBoundary
+        } else {
+            native_peels::NextPeel::Boundary
+        },
         stop,
     )?
     else {
