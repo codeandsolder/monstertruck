@@ -90,6 +90,11 @@ pub use cylinder::{CylinderRecoveryOptions, RecoveredCylinder, recover_cylindric
 pub use through_hole::{RecoveredCylindricalThroughHole, recover_cylindrical_through_hole};
 mod evidence;
 mod faceted_compression;
+mod quadrilateral_patch;
+pub use quadrilateral_patch::{
+    QuadrilateralPatch, QuadrilateralPatchOptions, QuadrilateralPatchRecovery,
+    QuadrilateralPatchTransaction, reconstruct_quadrilateral_patch, recover_quadrilateral_patches,
+};
 mod interval;
 mod planar_domain;
 pub use faceted_compression::{

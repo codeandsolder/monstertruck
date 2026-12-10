@@ -46,7 +46,7 @@ const fn coordinates(p: Point3) -> [f64; 3] { [p.x, p.y, p.z] }
 // Evaluate a plane as a graph over the two retained coordinates.
 // All arithmetic is outward-rounded; the axis component must be
 // separated from zero. The plane axes are the actual kernel vectors.
-fn carrier_height_error(plane: Plane, points: [Point3; 3], axis: usize) -> Option<f64> {
+pub(super) fn carrier_height_error(plane: Plane, points: [Point3; 3], axis: usize) -> Option<f64> {
     let u = [plane.axis_u().x, plane.axis_u().y, plane.axis_u().z].map(Interval::point);
     let v = [plane.axis_v().x, plane.axis_v().y, plane.axis_v().z].map(Interval::point);
     let normal: [Interval; 3] = std::array::from_fn(|i| {
@@ -64,7 +64,7 @@ fn carrier_height_error(plane: Plane, points: [Point3; 3], axis: usize) -> Optio
     })
 }
 
-fn exact_line(edge: &Edge) -> bool {
+pub(super) fn exact_line(edge: &Edge) -> bool {
     matches!(edge.oriented_curve(), Curve::Line(line)
         if line.0 == edge.front().point() && line.1 == edge.back().point())
 }
