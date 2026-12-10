@@ -15,6 +15,9 @@ use std::collections::BTreeMap;
 pub(super) type EdgeCuts = BTreeMap<[usize; 2], Vec<usize>>;
 
 pub(super) fn point_distance(a: Point3, b: Point3) -> Option<f64> {
+    if a == b {
+        return Some(0.0);
+    }
     (0..3)
         .fold(Interval::point(0.0), |sum, i| {
             sum.add_outward(
@@ -58,9 +61,16 @@ pub(super) fn remesh_polygon(
         maximum = maximum.max(delta);
     }
     for (a, b) in planar::edges(polygon) {
+        let (key, _) = edge_key(a, b);
+        let Some(inserted) = cuts.get(&key) else {
+            continue;
+        };
+        let [a, b] = key;
         let ab = original[b] - original[a];
         let mut previous = 0.0;
-        for v in oriented_cuts(cuts, a, b) {
+        // Always compute the parameter in canonical edge order. The
+        // affine correspondence is shared even by opposite edge uses.
+        for &v in inserted {
             changed = true;
             let t = (candidate[v] - original[a]).dot(ab) / ab.magnitude2();
             if !(previous < t && t < 1.0) {
@@ -77,6 +87,20 @@ pub(super) fn remesh_polygon(
     }
     if !changed {
         return Some((vec![polygon.to_vec()], 0.0));
+    }
+    let boundary = planar::edges(polygon)
+        .flat_map(|(a, b)| std::iter::once(a).chain(oriented_cuts(cuts, a, b)))
+        .map(|v| candidate[v])
+        .collect::<Vec<_>>();
+    let boundary_projection = project(&boundary, source.origin, source.normal);
+    let boundary_ids = (0..boundary.len()).collect::<Vec<_>>();
+    // Reject a folded projected patch, not merely a reversed child.
+    // Consistent child orientation plus a simple original-oriented
+    // boundary gives a degree-one projected domain.
+    if planar::orientation(&boundary_projection, &boundary_ids)?
+        != planar::orientation(&projection, &ids)?
+    {
+        return None;
     }
     let mut children = triangles
         .into_iter()

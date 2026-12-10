@@ -2,7 +2,7 @@
 //! tessellated incompatibly. Preserve both radii, even when the intervening
 //! planar region is much thinner than a source chord's sagitta.
 use super::{
-    BoundaryCompletionOptions, BoundaryPolygonOrigin, Source, manifold_links, project,
+    BoundaryCompletionOptions, BoundaryPolygonOrigin, Source, manifold_links,
     remesh::{EdgeCuts, remesh_polygon},
     triangulate_oriented,
 };

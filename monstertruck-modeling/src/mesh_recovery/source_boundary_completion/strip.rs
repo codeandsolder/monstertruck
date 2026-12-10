@@ -499,11 +499,24 @@ fn sample_stations(
                 options.boundary.fit_tolerance,
             )?;
             if let Some(id) = ids[1] {
-                if point_distance(root, points[id])? > options.boundary.fit_tolerance {
+                let delta = point_distance(root, points[id])?;
+                if delta > options.boundary.fit_tolerance {
                     return None;
                 }
+                // Root evaluation need not rewrite an original sample
+                // already at the same station within arithmetic error.
+                let scale = [root.x, root.y, root.z, chart.radius]
+                    .into_iter()
+                    .map(f64::abs)
+                    .fold(1.0_f64, f64::max);
+                if delta <= 128.0 * f64::EPSILON * scale {
+                    points[id]
+                } else {
+                    root
+                }
+            } else {
+                root
             }
-            root
         };
         output.push(Station {
             ids,
@@ -526,12 +539,12 @@ fn fits(points: &[Point3], ids: &[usize], carrier: SurfaceCarrier, tolerance: f6
     })
 }
 
-fn find_proposal(
+fn find_proposals(
     index: &Index<'_>,
     ring: &[usize],
     options: StripCompletionOptions,
     trials: &mut usize,
-) -> Option<Proposal> {
+) -> Option<Vec<Proposal>> {
     let points = &index.source.evidence.positions;
     let tolerance = options.boundary.fit_tolerance;
     let plane = PlaneFrame::from_ring(points, ring, tolerance)?;
@@ -540,8 +553,8 @@ fn find_proposal(
     let regions = paths
         .each_ref()
         .map(|p| index.supported_regions(p, &removed));
-    let mut best: Option<(f64, Proposal)> = None;
-    for master in 0..2 {
+    let mut candidates = Vec::<(f64, Proposal)>::new();
+    'enumerate: for master in 0..2 {
         let ordered = [paths[master].clone(), paths[1 - master].clone()];
         for &r in &regions[master] {
             let Some(carrier @ SurfaceCarrier::LinearRevolution { axis, .. }) = index.carrier(r)
@@ -567,7 +580,7 @@ fn find_proposal(
             }
             for &s in &regions[1 - master] {
                 if *trials >= options.boundary.max_trials {
-                    return best.map(|(_, p)| p);
+                    break 'enumerate;
                 }
                 *trials += 1;
                 if r == s {
@@ -603,23 +616,30 @@ fn find_proposal(
                     )
                     .map(|(_, f)| f.abs())
                     .fold(0.0_f64, f64::max);
-                if best.as_ref().is_none_or(|(score, _)| residual < *score) {
-                    best = Some((
-                        residual,
-                        Proposal {
-                            plane,
-                            paths: ordered.clone(),
-                            removed: removed.clone(),
-                            regions: [r, s],
-                            stations,
-                            width,
-                        },
-                    ));
-                }
+                candidates.push((
+                    residual,
+                    Proposal {
+                        plane,
+                        paths: ordered.clone(),
+                        removed: removed.clone(),
+                        regions: [r, s],
+                        stations,
+                        width,
+                    },
+                ));
             }
         }
     }
-    best.map(|(_, proposal)| proposal)
+    candidates.sort_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then_with(|| a.1.regions.cmp(&b.1.regions))
+    });
+    Some(
+        candidates
+            .into_iter()
+            .map(|(_, proposal)| proposal)
+            .collect(),
+    )
 }
 
 struct Applied {
@@ -633,6 +653,7 @@ struct Applied {
 struct Edits {
     cuts: EdgeCuts,
     moved: BTreeSet<usize>,
+    strip_vertices: BTreeSet<usize>,
     removed: BTreeSet<usize>,
     replacements: BTreeMap<usize, Vec<Vec<usize>>>,
     bounds: BTreeMap<usize, f64>,
@@ -804,6 +825,9 @@ fn apply_proposal(
     // global candidate at a time; no complete source remesh per proposal.
     let mut trial = positions.clone();
     let (chains, moved, cuts) = candidate_chains(proposal, &mut trial)?;
+    if moved.iter().any(|id| edits.strip_vertices.contains(id)) {
+        return None;
+    }
     if cuts.keys().any(|key| edits.cuts.contains_key(key)) {
         return None;
     }
@@ -864,6 +888,9 @@ fn apply_proposal(
         .extend(replacements.values().flatten().flatten().copied());
     edits.cuts = combined;
     edits.moved.extend(moved);
+    edits
+        .strip_vertices
+        .extend(chains.iter().flatten().copied());
     edits.removed.extend(&proposal.removed);
     edits.replacements.extend(replacements);
     edits.bounds.extend(bounds);
@@ -982,11 +1009,15 @@ pub fn source_strip_completion_candidate(
             limited = true;
             continue;
         }
-        if let Some(proposal) = find_proposal(&index, ring, options, &mut trials)
-            && let Some(strip) =
-                apply_proposal(&index, &proposal, &mut positions, &mut edits, options, i)
-        {
-            strips.push(strip);
+        if let Some(proposals) = find_proposals(&index, ring, options, &mut trials) {
+            for proposal in proposals {
+                if let Some(strip) =
+                    apply_proposal(&index, &proposal, &mut positions, &mut edits, options, i)
+                {
+                    strips.push(strip);
+                    break;
+                }
+            }
         }
     }
     if strips.is_empty() {
