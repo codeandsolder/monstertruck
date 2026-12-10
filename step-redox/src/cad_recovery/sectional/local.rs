@@ -128,7 +128,35 @@ fn segments(face: &ReducedFace, frame: Frame, limits: [f64; 2]) -> Option<Segmen
     let mut analytic = face.clone();
     analytic.surface = SurfaceSupport::Cylinder(support);
     analytic.surface_forward = outward == support.chart_outward;
-    let trim = circular::CylinderTrim::new(&analytic, frame)?;
+    for edge in analytic.loops.iter_mut().flat_map(|wire| &mut wire.edges) {
+        if matches!(edge.support, CurveSupport::BSpline(_)) {
+            let a = dot(sub(edge.start_mm, support.axis_origin_mm), support.axis);
+            let b = dot(sub(edge.end_mm, support.axis_origin_mm), support.axis);
+            if (a - b).abs() <= frame.tolerance_mm {
+                let center_mm = crate::math3::add(support.axis_origin_mm, mul(support.axis, a));
+                let x_direction = normalize(sub(edge.start_mm, center_mm), DIRECTION)?;
+                let expected = crate::brep::CircleSupport {
+                    center_mm,
+                    normal: support.axis,
+                    radius_mm: support.radius_mm,
+                    x_direction,
+                };
+                *edge = crate::circular_edges::normalize_circular_edge(
+                    edge,
+                    Some(expected),
+                    frame.tolerance_mm,
+                )?;
+            }
+        }
+    }
+    let trim = circular::CylinderTrim::new(&analytic, frame).or_else(|| {
+        #[cfg(test)]
+        eprintln!(
+            "LOCAL invalid cylinder face={} support={:?}, edges={:?}",
+            face.id, face.surface, face.loops
+        );
+        None
+    })?;
     let mut graph = SliceGraph::default();
     trim.add_slice(&mut graph, limits[0].midpoint(limits[1]))?;
     // The local trace enters and leaves through actual finite generators.
@@ -149,6 +177,8 @@ fn local_profiles(
     let mut starts = Vec::new();
     for id in seeds {
         let map = plane_segments(incidence.face(id)?, frame, limits)?;
+        #[cfg(test)]
+        eprintln!("LOCAL seed={id} limits={limits:?} segments={map:?}");
         starts.extend(map.keys().map(|&edge| (id, edge)));
         cache.insert(id, map);
     }
@@ -171,7 +201,11 @@ fn local_profiles(
             if let std::collections::btree_map::Entry::Vacant(entry) = cache.entry(face) {
                 entry.insert(segments(incidence.face(face)?, frame, limits)?);
             }
-            let (end, curve) = cache.get(&face)?.get(&edge)?;
+            let (end, curve) = cache.get(&face)?.get(&edge).or_else(|| {
+                #[cfg(test)]
+                eprintln!("LOCAL missing segment face={face} edge={edge}; available={:?}; face geometry={:?}", cache.get(&face), incidence.face(face));
+                None
+            })?;
             if let Some(previous) = ring.last()
                 && super::distance2(
                     RecoveredProfileCurve::end_point(previous)?,
@@ -191,6 +225,8 @@ fn local_profiles(
         }
         rings.push(ring);
     }
+    #[cfg(test)]
+    eprintln!("LOCAL rings={rings:?}");
     section_profiles(&rings)
 }
 
@@ -258,6 +294,8 @@ pub(in crate::cad_recovery) fn propose_local_patch(
     );
     levels.sort_by(f64::total_cmp);
     levels.dedup_by(|a, b| (*a - *b).abs() <= IDENTITY_MM);
+    #[cfg(test)]
+    eprintln!("LOCAL frame axis={axis:?}, seeds={ids:?}, levels={levels:?}");
     let incidence = FaceIncidence::new(solid);
     let mut spans: Vec<(f64, f64, Vec<Profile2d>)> = Vec::new();
     for bounds in levels.windows(2) {
