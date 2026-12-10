@@ -151,14 +151,7 @@ fn segments(face: &ReducedFace, frame: Frame, limits: [f64; 2]) -> Option<Segmen
             }
         }
     }
-    let trim = circular::CylinderTrim::new(&analytic, frame).or_else(|| {
-        #[cfg(test)]
-        eprintln!(
-            "LOCAL invalid cylinder face={} support={:?}, edges={:?}",
-            face.id, face.surface, face.loops
-        );
-        None
-    })?;
+    let trim = circular::CylinderTrim::new(&analytic, frame)?;
     let mut graph = SliceGraph::default();
     trim.add_slice(&mut graph, limits[0].midpoint(limits[1]))?;
     // The local trace enters and leaves through actual finite generators.
@@ -179,8 +172,6 @@ fn local_profiles(
     let mut starts = Vec::new();
     for id in seeds {
         let map = plane_segments(incidence.face(id)?, frame, limits)?;
-        #[cfg(test)]
-        eprintln!("LOCAL seed={id} limits={limits:?} segments={map:?}");
         starts.extend(map.keys().map(|&edge| (id, edge)));
         cache.insert(id, map);
     }
@@ -203,11 +194,7 @@ fn local_profiles(
             if let std::collections::btree_map::Entry::Vacant(entry) = cache.entry(face) {
                 entry.insert(segments(incidence.face(face)?, frame, limits)?);
             }
-            let (end, curve) = cache.get(&face)?.get(&edge).or_else(|| {
-                #[cfg(test)]
-                eprintln!("LOCAL missing segment face={face} edge={edge}; available={:?}; face geometry={:?}", cache.get(&face), incidence.face(face));
-                None
-            })?;
+            let (end, curve) = cache.get(&face)?.get(&edge)?;
             if let Some(previous) = ring.last()
                 && super::distance2(
                     RecoveredProfileCurve::end_point(previous)?,
@@ -227,8 +214,6 @@ fn local_profiles(
         }
         rings.push(ring);
     }
-    #[cfg(test)]
-    eprintln!("LOCAL rings={rings:?}");
     section_profiles(&rings)
 }
 
@@ -296,8 +281,6 @@ pub(in crate::cad_recovery) fn propose_local_patch(
     );
     levels.sort_by(f64::total_cmp);
     levels.dedup_by(|a, b| (*a - *b).abs() <= IDENTITY_MM);
-    #[cfg(test)]
-    eprintln!("LOCAL frame axis={axis:?}, seeds={ids:?}, levels={levels:?}");
     let incidence = FaceIncidence::new(solid);
     let mut spans: Vec<(f64, f64, Vec<Profile2d>)> = Vec::new();
     for bounds in levels.windows(2) {
