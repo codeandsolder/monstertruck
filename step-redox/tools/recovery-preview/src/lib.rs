@@ -18,7 +18,7 @@ use monstertruck_modeling::{
     Shell,
     mesh_recovery::{
         AnalyticRecoveryOptions, EvidenceOptions, NativeComponentReport, NativeRecoveryOptions,
-        SurfaceCarrier, recover_native_mesh,
+        RecoveredAnalyticMesh, SharedTrimGeometry, SurfaceCarrier, recover_native_mesh,
     },
 };
 use serde::Serialize;
@@ -1089,6 +1089,83 @@ fn region_evidence(
     Ok(regions)
 }
 
+/// Keep local failure evidence proportional to the failed contact graph,
+/// not the Cartesian product of regions and shared trims. Region IDs and
+/// original vertex IDs are component-local.
+fn failed_contact_evidence(
+    recovery: &RecoveredAnalyticMesh,
+) -> HashMap<usize, Vec<serde_json::Value>> {
+    use serde_json::json;
+    let partition = &recovery.reconciled.partition;
+    let mut by_region = HashMap::<usize, Vec<serde_json::Value>>::new();
+    for (trim_id, (trim, native)) in recovery
+        .trims
+        .trims
+        .iter()
+        .zip(&recovery.native.trims)
+        .enumerate()
+    {
+        let Err(error) = native else { continue };
+        let incident = std::iter::once(trim.regions.0).chain(trim.regions.1);
+        let geometry = match trim.geometry {
+            SharedTrimGeometry::Line(_) => "line",
+            SharedTrimGeometry::Circle(_) => "circle",
+            SharedTrimGeometry::Conic(_) => "conic",
+            SharedTrimGeometry::ToroidalSection(_) => "toroidal section",
+            SharedTrimGeometry::LinearSection(_) => "linear section",
+            SharedTrimGeometry::Unresolved => "unresolved",
+        };
+        let ids = trim
+            .source_edges
+            .iter()
+            .flat_map(|edge| edge.vertices)
+            .collect::<BTreeSet<_>>();
+        let mut sides = Vec::new();
+        for region in incident.clone() {
+            let carrier = partition.carriers.get(region).copied().flatten();
+            let (kind, parameters) = carrier_description(carrier);
+            let residual = |positions: &[Point3]| -> Option<f64> {
+                let carrier = carrier?;
+                ids.iter().try_fold(0.0_f64, |maximum, &id| {
+                    let point = *positions.get(id)?;
+                    Some(maximum.max(carrier.measure_segment(point, point)?.witnessed_max))
+                })
+            };
+            sides.push(json!({
+                "region": region,
+                "kind": kind,
+                "carrier": parameters,
+                "source_vertex_residual_mm": residual(&recovery.evidence.positions),
+                "reconciled_vertex_residual_mm": residual(&recovery.reconciled.positions)
+            }));
+        }
+        let endpoints = trim
+            .source_edges
+            .first()
+            .zip(trim.source_edges.last())
+            .map(|(first, last)| [first.vertices[0], last.vertices[1]]);
+        let points = endpoints.and_then(|ids| {
+            let a = recovery.evidence.positions.get(ids[0])?;
+            let b = recovery.evidence.positions.get(ids[1])?;
+            Some([[a.x, a.y, a.z], [b.x, b.y, b.z]])
+        });
+        let record = json!({
+            "trim": trim_id,
+            "contact_path": trim.contact_path,
+            "geometry": geometry,
+            "error": error.to_string(),
+            "source_edges": trim.source_edges.len(),
+            "endpoint_vertices": endpoints,
+            "source_endpoints_mm": points,
+            "incident_carriers": sides
+        });
+        for region in incident {
+            by_region.entry(region).or_default().push(record.clone());
+        }
+    }
+    by_region
+}
+
 fn add_mesh_component(
     stage: &mut Stage,
     source: &SourceTessellation,
@@ -1112,9 +1189,10 @@ fn add_mesh_component(
         &partition.region_by_polygon,
         &recovery.evidence.provenance.original_polygon_ids,
     )?;
+    let mut failed_contacts = failed_contact_evidence(recovery);
     for region in &recovery.native.regions {
         let carrier = partition.carriers.get(region.region).copied().flatten();
-        let (kind, parameters) = carrier_description(carrier);
+        let (kind, mut parameters) = carrier_description(carrier);
         let evidence = regions.remove(&region.region).unwrap_or_default();
         let input_polygons = evidence.polygons.len();
         let sources = evidence.sources.into_iter().collect();
@@ -1122,6 +1200,33 @@ fn add_mesh_component(
         let diagnostic = region.faces.as_ref().err().map(ToString::to_string);
         if diagnostic.is_some() {
             stage.info.status = "partial";
+            let contacts = failed_contacts.remove(&region.region).unwrap_or_default();
+            if let Some(object) = parameters
+                .as_mut()
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                object.insert("failed_contacts".into(), serde_json::Value::Array(contacts));
+                object.insert(
+                    "chart_obstacles".into(),
+                    serde_json::json!(
+                        region
+                            .chart_obstacles
+                            .iter()
+                            .map(|obstacle| format!("{obstacle:?}"))
+                            .collect::<Vec<_>>()
+                    ),
+                );
+                object.insert(
+                    "face_obstacles".into(),
+                    serde_json::json!(
+                        region
+                            .face_obstacles
+                            .iter()
+                            .map(|obstacle| format!("{obstacle:?}"))
+                            .collect::<Vec<_>>()
+                    ),
+                );
+            }
         }
         let group = stage.add_group(
             format!("{kind} · region {}", region.region),

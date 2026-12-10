@@ -32,3 +32,12 @@ assert.equal(emptyPanelNotice(null,"idle",false,null),null);
 const lost=collectDiagnostics([null,null,null],[null,null,null],null,null,null,"Device destroyed");
 assert.deepEqual(lost,[{panel:5,kind:"GPU device",message:"Device destroyed"}]);
 assert.deepEqual(filterDiagnostics(lost,"5","destroyed"),lost);
+const mesh = {groups:[
+  {id:1,label:"Tiny",diagnostic:"Unresolved trim",input_polygons:1},
+  {id:2,label:"Largest",diagnostic:"Unresolved trim",input_polygons:1000},
+  {id:3,label:"Covered",input_polygons:2000},
+  {id:4,label:"Medium",diagnostic:"Invalid vertex",input_polygons:20},
+]};
+assert.deepEqual(collectDiagnostics([null,null,mesh],[null,null,null],null,null,null)
+  .map(row=>[row.label,row.inputPolygons]),[["Largest",1000],["Medium",20],["Tiny",1]]);
+assert.equal(mesh.groups[0].id,1,"Diagnostic ranking must not change GPU group identity");
