@@ -1,0 +1,23 @@
+import assert from "node:assert/strict";
+import {collectDiagnostics, executionSummary, filterDiagnostics} from "./web/diagnostics.js";
+
+const source={status:"complete",notes:["Skipped invalid trim"],groups:[]};
+const native={status:"partial",notes:["Unresolved union"],groups:[
+  {id:7,label:"Cylinder",diagnostic:"Open boundary",sources:["0:#123"]},
+  {id:8,label:"Plane",diagnostic:null,sources:["0:#124"]},
+]};
+assert.deepEqual(executionSummary([null,null,null],"running",1,null,null).stages,["queued","running","queued"]);
+assert.deepEqual(executionSummary([source,native,null],"cancelled",null,null,null).stages,["complete","partial","cancelled"]);
+assert.deepEqual(executionSummary([source,null,null],"failed",null,"Worker crashed",null),{
+  phase:"failed",stages:["complete","not run","not run"],error:"Worker crashed",replay_issue:null
+});
+const replay={status:"partial",notes:["Intermediate only"],groups:[{id:7,label:"Cone",diagnostic:"Missing cap",sources:["0:#333"]}]};
+const rows=collectDiagnostics([source,native,null],[null,"GPU upload failed",null],replay,"Replay cancelled","Worker crashed");
+assert.deepEqual(rows.map(row=>[row.panel,row.kind]),[[0,"Stage note"],[1,"Stage note"],[1,"Region"],[1,"GPU upload"],[3,"Replay note"],[3,"Region"],[3,"Replay"],[4,"Worker"]]);
+assert.equal(filterDiagnostics(rows,"all","  INVALID TRIM ")[0].panel,0);
+assert.deepEqual(filterDiagnostics(rows,"all","0:#123").map(row=>row.group),[7]);
+assert.deepEqual(filterDiagnostics(rows,"3","cap").map(row=>row.label),["Cone"]);
+assert.deepEqual(filterDiagnostics(rows,"1","cap"),[]);
+assert.equal(filterDiagnostics(rows,"all","").length,8);
+assert.equal(collectDiagnostics([null,null,null],[null,null,null],null,null,null).length,0);
+console.log("Recovery diagnostics: outcome, cancellation, failure, provenance and filter checks passed");

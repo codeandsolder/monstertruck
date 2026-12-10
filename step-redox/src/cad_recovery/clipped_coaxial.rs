@@ -506,6 +506,111 @@ mod tests {
     use crate::{cad_ir::BooleanOp, cad_kernel::monstertruck::MonstertruckKernel};
 
     #[test]
+    fn boolean_tangent_transition_closes_annular_sector() -> Result<()> {
+        // Independent source: intersect a quarter-annular solid with one
+        // rounded profile extruded sideways. Its top remains planar on
+        // one side of the tangent generator and cylindrical on the other.
+        let mut original = CadModel::new();
+        let arc = |radius_mm, start_angle_rad, end_angle_rad| Curve2d::CircleArc {
+            center_mm: [0., 0.],
+            radius_mm,
+            start_angle_rad,
+            end_angle_rad,
+        };
+        let line = |start_mm, end_mm| Curve2d::Line { start_mm, end_mm };
+        let sector = original.add_node(CadNode::Extrude {
+            profile: Profile2d {
+                loops: vec![ProfileLoop {
+                    curves: vec![
+                        arc(2., 0., PI * 0.5),
+                        line([0., 2.], [0., 1.5]),
+                        arc(1.5, PI * 0.5, 0.),
+                        line([1.5, 0.], [2., 0.]),
+                    ],
+                }],
+            },
+            vector_mm: [0., 0., 5.],
+        });
+        let clip = original.add_node(CadNode::Extrude {
+            profile: Profile2d {
+                loops: vec![ProfileLoop {
+                    curves: vec![
+                        line([-1., -1.], [2.4, -1.]),
+                        line([2.4, -1.], [2.4, 1.8]),
+                        Curve2d::CircleArc {
+                            center_mm: [1.2, 1.8],
+                            radius_mm: 1.2,
+                            start_angle_rad: 0.,
+                            end_angle_rad: PI * 0.5,
+                        },
+                        line([1.2, 3.], [-1., 3.]),
+                        line([-1., 3.], [-1., -1.]),
+                    ],
+                }],
+            },
+            vector_mm: [0., 0., 4.],
+        });
+        let clip = original.add_node(CadNode::Transform {
+            child: clip,
+            transform: local_frame_transform(
+                [0., 3., 0.],
+                [1., 0., 0.],
+                [0., 0., 1.],
+                [0., -1., 0.],
+            ),
+        });
+        let root = original.add_node(CadNode::Boolean {
+            op: BooleanOp::Intersection,
+            children: vec![sector, clip],
+        });
+        original.add_root(root)?;
+        let kernel = MonstertruckKernel::project_standard();
+        let evaluated = kernel.evaluate(&original, root).map_err(|error| {
+            anyhow::anyhow!("independent rounded-sector reference Boolean failed: {error:#}")
+        })?;
+        assert!(kernel.summarize(&evaluated).is_single_solid());
+        // A closed shell alone is insufficient: the planar cap must meet
+        // both annular skins at the exact tangent generator x=1.2, z=3.
+        let bytes = kernel.to_step(&evaluated)?;
+        use crate::kernel_source_load::{SourceScope, SourceStepLoadInspector};
+        use crate::kernel_topology::SourceTopologyEditor;
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes.as_bytes())?.exchange,
+        )?;
+        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+        let [loaded] = load.solids.as_slice() else {
+            anyhow::bail!("expected one rounded sector");
+        };
+        let edited = kernel.edit_source_topology(&document, loaded.source, &[])?;
+        let native = kernel.edited_source_reduced_brep(&edited)?;
+        let tolerance = native.recovery_tolerance_mm();
+        let top = native
+            .faces()
+            .filter(|face| {
+                matches!(face.surface, crate::brep::SurfaceSupport::Plane(plane)
+                if (plane.origin_mm[2] - 3.).abs() <= tolerance
+                    && (plane.normal[2].abs() - 1.).abs() <= tolerance)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            top.len(),
+            1,
+            "the planar cap must survive the tangent transition"
+        );
+        for expected in [[1.2, 0.9, 3.], [1.2, 1.6, 3.]] {
+            assert!(
+                top[0].loop_edges().any(|edge| {
+                    [edge.start_mm, edge.end_mm].into_iter().any(|point| {
+                        crate::math3::norm(crate::math3::sub(point, expected)) <= tolerance
+                    })
+                }),
+                "missing exact tangent generator endpoint {expected:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn stepped_axial_end_preserves_the_complete_annular_material() -> Result<()> {
         // Independent source: intersect a single swept quarter-annulus
         // with a prism whose axial height has two flat stations joined
