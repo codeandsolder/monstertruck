@@ -143,6 +143,30 @@ impl Journal {
                 }
             }
         }
+        // A sectional decomposition is a proposal, not a host-equivalence
+        // certificate. Try it directly on the native oriented boundary only
+        // when the complete forward history can be proved against the
+        // original source. No intermediate STEP snapshot is needed.
+        if target.proof.is_some() {
+            match kernel
+                .edited_source_reduced_brep(edited)
+                .and_then(|solid| crate::cad_recovery::sectional::propose(&solid))
+            {
+                Ok(candidates) => {
+                    for (_, host) in candidates {
+                        match self.evaluate_replay(kernel, host, target, None) {
+                            Ok(fragment) => return Ok(Some(fragment)),
+                            Err(error) => {
+                                native_error.get_or_insert(error);
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    native_error.get_or_insert(error);
+                }
+            }
+        }
         // Serialize the edited host once, only when native recognition is
         // insufficient. Each material candidate must prove this intermediate
         // boundary and pass the full forward replay before ranking.

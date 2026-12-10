@@ -385,16 +385,13 @@ fn sectional_model(
     Ok(Some((model, root)))
 }
 
-pub fn recover<K: CadKernel>(
-    source: &SourceRecovery<'_, K>,
-    ceiling: Option<u64>,
-) -> Result<Option<CadFragment>> {
-    let solid_id = source.solid_id;
-    let Some(solid) = source.reduced_solid() else {
-        return Ok(None);
-    };
+/// Generate sectional candidates from an oriented analytic B-rep, independent
+/// of its source format and admission policy. The caller must qualify every
+/// returned candidate against the actual source boundary.
+pub(crate) fn propose(solid: &ReducedSolid) -> Result<Vec<(u64, CadFragment)>> {
+    let solid_id = solid.solid_id();
     let Some(axes) = source_axes(solid) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let Some(origin) = solid
         .faces()
@@ -402,7 +399,7 @@ pub fn recover<K: CadKernel>(
         .next()
         .map(|edge| edge.start_mm)
     else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let face_ids = || solid.faces().map(|face| face.id).collect::<Vec<_>>();
     let mut candidates = Vec::new();
@@ -414,12 +411,14 @@ pub fn recover<K: CadKernel>(
             for (model, root, slabs) in ruled::models(solid, frame)? {
                 candidates.push((
                     model.complexity_score(root)?,
-                    model,
-                    root,
-                    CadFragmentSource::SectionalLoftUnion {
-                        solid_id,
-                        face_ids: face_ids(),
-                        slabs,
+                    CadFragment {
+                        source: CadFragmentSource::SectionalLoftUnion {
+                            solid_id,
+                            face_ids: face_ids(),
+                            slabs,
+                        },
+                        model,
+                        root,
                     },
                 ));
             }
@@ -439,42 +438,55 @@ pub fn recover<K: CadKernel>(
         if let Some((model, root)) = transitions::model(solid, frame, &levels, &sections[0])? {
             candidates.push((
                 model.complexity_score(root)?,
-                model,
-                root,
-                CadFragmentSource::SectionalExtrusionTransitions {
-                    solid_id,
-                    face_ids: face_ids(),
-                    slabs,
+                CadFragment {
+                    source: CadFragmentSource::SectionalExtrusionTransitions {
+                        solid_id,
+                        face_ids: face_ids(),
+                        slabs,
+                    },
+                    model,
+                    root,
                 },
             ));
         }
         if let Some((model, root)) = sectional_model(frame, &levels, &sections)? {
             candidates.push((
                 model.complexity_score(root)?,
-                model,
-                root,
-                CadFragmentSource::SectionalExtrusionUnion {
-                    solid_id,
-                    face_ids: face_ids(),
-                    slabs,
+                CadFragment {
+                    source: CadFragmentSource::SectionalExtrusionUnion {
+                        solid_id,
+                        face_ids: face_ids(),
+                        slabs,
+                    },
+                    model,
+                    root,
                 },
             ));
         }
     }
-    candidates.sort_by_key(|c| c.0);
-    for (cost, mut model, root, candidate_source) in candidates {
+    candidates.sort_by_key(|candidate| candidate.0);
+    Ok(candidates)
+}
+
+pub fn recover<K: CadKernel>(
+    source: &SourceRecovery<'_, K>,
+    ceiling: Option<u64>,
+) -> Result<Option<CadFragment>> {
+    let Some(solid) = source.reduced_solid() else {
+        return Ok(None);
+    };
+    for (cost, mut fragment) in propose(solid)? {
         if ceiling.is_some_and(|limit| cost >= limit) {
             break;
         }
-        if !source.proves(&model, root, None).unwrap_or(false) {
+        if !source
+            .proves(&fragment.model, fragment.root, None)
+            .unwrap_or(false)
+        {
             continue;
         }
-        super::set_proven_source_boundary(&mut model, root, solid)?;
-        return Ok(Some(CadFragment {
-            source: candidate_source,
-            model,
-            root,
-        }));
+        super::set_proven_source_boundary(&mut fragment.model, fragment.root, solid)?;
+        return Ok(Some(fragment));
     }
     Ok(None)
 }

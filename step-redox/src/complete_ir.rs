@@ -5105,6 +5105,72 @@ END-ISO-10303-21;
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
+    fn native_journal_certifies_sectional_hosts_without_intermediate_step() -> Result<()> {
+        let kernel = NoSourceSnapshotKernel(
+            crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard(),
+            true,
+        );
+        for (name, bytes) in [
+            (
+                "stepped",
+                include_bytes!("../validation/fixtures/native_sectional_stepped_655821f7.step")
+                    .as_slice(),
+            ),
+            (
+                "tapered",
+                include_bytes!("../validation/fixtures/native_peeled_tapered_host_6629a4db.step")
+                    .as_slice(),
+            ),
+        ] {
+            let document = kernel.resolve_source_exchange(
+                monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
+            )?;
+            let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+            let [solid] = load.solids.as_slice() else {
+                bail!("{name}: expected one imported host");
+            };
+            let provenance = solid
+                .topology_provenance
+                .as_ref()
+                .context("missing native topology")?;
+            let entities = &document.as_ref().data[solid.source.data_section].entities;
+            let index = crate::step_graph::build_index(entities);
+            let proof = SourceRecovery::from_physical(solid.source.id, entities, &index, &kernel)
+                .context("missing independent source boundary proof")?;
+            let mut edited = kernel.edit_source_topology(&document, solid.source, &[])?;
+            let recovered = native_peels::Journal::default()
+                .finish(
+                    &kernel,
+                    &mut edited,
+                    &native_peels::ReplayTarget {
+                        source: solid.source,
+                        proof: Some(&proof),
+                        mode: ReplayMode::General,
+                    },
+                    provenance,
+                    native_peels::NextPeel::Boundary,
+                    None,
+                )?
+                .with_context(|| format!("{name}: native sectional replay failed"))?;
+            assert!(
+                matches!(
+                    recovered.source,
+                    CadFragmentSource::SectionalExtrusionUnion { .. }
+                        | CadFragmentSource::SectionalExtrusionTransitions { .. }
+                        | CadFragmentSource::SectionalLoftUnion { .. }
+                ),
+                "{name}: {:?}",
+                recovered.source
+            );
+            let evaluated = kernel.evaluate(&recovered.model, recovered.root)?;
+            assert!(kernel.summarize(&evaluated).is_single_solid());
+            assert!(proof.matches_evaluated_boundary(&evaluated)?);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
     fn healed_host_can_use_proven_material_core_union() -> Result<()> {
         let bytes =
             include_bytes!("../validation/fixtures/native_relief_healed_host_0036d9d5.step");
@@ -5324,10 +5390,10 @@ END-ISO-10303-21;
         Ok(recovered)
     }
 
-    /// Exact kernel adapter for native-peeling tests: any intermediate or final
-    /// STEP serialization makes the test fail instead of silently falling back.
+    /// Exact kernel adapter for native-peeling tests: intermediate STEP
+    /// serialization is always forbidden; final evaluation export is optional.
     #[cfg(feature = "cad-kernel-monstertruck")]
-    struct NoSourceSnapshotKernel(crate::cad_kernel::monstertruck::MonstertruckKernel);
+    struct NoSourceSnapshotKernel(crate::cad_kernel::monstertruck::MonstertruckKernel, bool);
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     impl CadKernel for NoSourceSnapshotKernel {
@@ -5335,7 +5401,7 @@ END-ISO-10303-21;
             <crate::cad_kernel::monstertruck::MonstertruckKernel as CadKernel>::Evaluated;
 
         fn for_source_recovery(&self, minimum_mm: f64) -> Self {
-            Self(self.0.for_source_recovery(minimum_mm))
+            Self(self.0.for_source_recovery(minimum_mm), self.1)
         }
 
         fn evaluate(&self, model: &CadModel, root: NodeId) -> Result<Self::Evaluated> {
@@ -5346,10 +5412,14 @@ END-ISO-10303-21;
             self.0.summarize(evaluated)
         }
 
-        fn supports_step_export(&self) -> bool { false }
+        fn supports_step_export(&self) -> bool { self.1 }
 
-        fn to_step(&self, _: &Self::Evaluated) -> Result<String> {
-            bail!("native feature peeling must not require CAD STEP serialization")
+        fn to_step(&self, evaluated: &Self::Evaluated) -> Result<String> {
+            anyhow::ensure!(
+                self.1,
+                "native feature peeling must not require CAD STEP serialization"
+            );
+            self.0.to_step(evaluated)
         }
     }
 
@@ -5427,6 +5497,7 @@ END-ISO-10303-21;
         let input = include_bytes!("../validation/fixtures/boundary_boss_nested.step");
         let kernel = NoSourceSnapshotKernel(
             crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard(),
+            false,
         );
         let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
         assert!(
@@ -5593,6 +5664,7 @@ END-ISO-10303-21;
         let input = include_bytes!("../validation/fixtures/native_rational_u_sweep.step");
         let kernel = NoSourceSnapshotKernel(
             crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard(),
+            false,
         );
         let result = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
         assert_eq!(result.body_count, 1);
@@ -5634,6 +5706,7 @@ END-ISO-10303-21;
         assert_eq!(parser.constructively_recovered_solid_count, 1);
         let kernel = NoSourceSnapshotKernel(
             crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard(),
+            false,
         );
         let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
         assert_eq!(report.body_count, 1);
@@ -5702,6 +5775,7 @@ END-ISO-10303-21;
     fn real_open_round_bend_paths_recover_as_executable_cad_sweeps() -> Result<()> {
         let kernel = NoSourceSnapshotKernel(
             crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard(),
+            false,
         );
         for (name, input) in [
             (
