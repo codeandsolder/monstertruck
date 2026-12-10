@@ -234,6 +234,24 @@ impl SharpSegment<'_> {
             ])
         });
         let contacts = candidates.next().with_context(|| {
+            #[cfg(test)]
+            {
+                eprintln!(
+                    "REFUSED SEGMENT carrier={} points={:?} terminals={:?}",
+                    carrier.id, self.points, self.terminals
+                );
+                for edge in [&previous, &next] {
+                    eprintln!(
+                        "  neighbor edge={} start={:?} end={:?} support={:?} users={:?}",
+                        edge.edge_id,
+                        edge.start_mm,
+                        edge.end_mm,
+                        edge.support,
+                        edge_face_users(self.solid, edge.edge_id)
+                    );
+                }
+            }
+
             format!(
                 "proven inverse segment does not meet retained neighbors on carrier face #{}",
                 carrier.id
