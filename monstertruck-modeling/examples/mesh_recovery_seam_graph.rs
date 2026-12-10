@@ -20,7 +20,7 @@ fn main() -> Result<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     ensure!(
         args.len() >= 5,
-        "usage: mesh_recovery_seam_graph INPUT OUTPUT MAX_DEVIATION MAX_SEAM_RESIDUAL MAX_TRIALS [--chord-length] [FACE:AXIS:STATION ...]"
+        "usage: mesh_recovery_seam_graph INPUT OUTPUT MAX_DEVIATION MAX_SEAM_RESIDUAL MAX_TRIALS [--chord-length|--feasible-chord] [FACE:AXIS:STATION ...]"
     );
     let input = PathBuf::from(&args[0]);
     let output = PathBuf::from(&args[1]);
@@ -37,7 +37,9 @@ fn main() -> Result<()> {
             max_segments: 256,
             max_trials: 128,
         },
-        parameterization: if args[5..].iter().any(|a| a == "--chord-length") {
+        parameterization: if args[5..].iter().any(|a| a == "--feasible-chord") {
+            GraphParameterization::FeasibleChordLength
+        } else if args[5..].iter().any(|a| a == "--chord-length") {
             GraphParameterization::CoordinatedChordLength
         } else {
             GraphParameterization::Original
@@ -51,7 +53,7 @@ fn main() -> Result<()> {
     };
     let requested = args[5..]
         .iter()
-        .filter(|a| *a != "--chord-length")
+        .filter(|a| *a != "--chord-length" && *a != "--feasible-chord")
         .map(|arg| {
             let parts = arg
                 .to_str()

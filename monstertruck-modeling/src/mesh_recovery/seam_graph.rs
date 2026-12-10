@@ -44,6 +44,8 @@ pub enum GraphParameterization {
     Original,
     /// Coordinate chord-length ratios across shared station pairs.
     CoordinatedChordLength,
+    /// Choose shared chord-length ratios within feasible endpoint-ball intervals.
+    FeasibleChordLength,
 }
 
 /// Explicit resource and continuous geometry limits.
@@ -147,9 +149,6 @@ impl<'a> Graph<'a> {
                 ))
             })
             .collect::<BTreeMap<_, _>>();
-        if options.parameterization == GraphParameterization::CoordinatedChordLength {
-            parametrize::coordinate(source, &mut lattices)?;
-        }
         let planar = source
             .faces
             .iter()
@@ -169,7 +168,7 @@ impl<'a> Graph<'a> {
                 uses.get_mut(edge.index)?.push(i);
             }
         }
-        let policies = uses
+        let policies: Vec<EdgePolicy> = uses
             .iter()
             .map(|u| {
                 let movable = u.len() == 2
@@ -182,6 +181,9 @@ impl<'a> Graph<'a> {
                 }
             })
             .collect();
+        if options.parameterization != GraphParameterization::Original {
+            parametrize::coordinate(source, &mut lattices, &policies, options)?;
+        }
         Some(Self {
             source,
             lattices,

@@ -72,7 +72,7 @@ pub(super) fn baseline(shell: &NativeShell, h: Handle) -> Option<Vector3> {
 
 fn finite(v: Vector3) -> bool { [v.x, v.y, v.z].iter().all(|x| x.is_finite()) }
 
-fn add_normal(normals: &mut Vec<Vector3>, n: Vector3) -> Option<()> {
+pub(super) fn add_normal(normals: &mut Vec<Vector3>, n: Vector3) -> Option<()> {
     if !finite(n) {
         return None;
     }
@@ -90,7 +90,7 @@ fn add_normal(normals: &mut Vec<Vector3>, n: Vector3) -> Option<()> {
     Some(())
 }
 
-fn project(mut x: Vector3, normals: &[Vector3]) -> Vector3 {
+pub(super) fn project(mut x: Vector3, normals: &[Vector3]) -> Vector3 {
     for &n in normals {
         x -= n * x.dot(n);
     }

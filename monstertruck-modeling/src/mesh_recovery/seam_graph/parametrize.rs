@@ -7,16 +7,19 @@
 //! Events that traverse the same two topological endpoint handles must have
 //! the same interval ratio (or its reciprocal on a reversed axis). Solve
 //! these equality components in log space before constructing any knots.
+mod feasibility;
 use super::super::coupled_seams::NativeShell;
 use super::{
-    Station,
+    EdgePolicy, GraphOptions, GraphParameterization, Station,
     handles::{Handle, links},
     lattice::Lattice,
 };
 use crate::{Point3, Surface};
+use feasibility::{LogInterval, choose, pair_interval};
 use std::collections::{BTreeMap, BTreeSet};
 
 type EventRatios = BTreeMap<Station, f64>;
+type EventIntervals = BTreeMap<Station, LogInterval>;
 type PairEvents = BTreeMap<(Handle, Handle), Vec<(Station, i8)>>;
 
 fn chord(a: Point3, b: Point3) -> f64 {
@@ -48,9 +51,12 @@ fn preferred_lengths(net: &[Vec<Point3>], axis: usize) -> Option<Vec<f64>> {
 fn inventory(
     source: &NativeShell,
     lattices: &BTreeMap<usize, Lattice>,
-) -> Option<(EventRatios, PairEvents)> {
+    policies: &[EdgePolicy],
+    options: GraphOptions,
+) -> Option<(EventRatios, PairEvents, EventIntervals)> {
     let mut preferred = BTreeMap::new();
     let mut pairs = PairEvents::new();
+    let mut intervals = EventIntervals::new();
     for (&face, lattice) in lattices {
         let Surface::BsplineSurface(surface) = &source.faces[face].surface else {
             return None;
@@ -72,6 +78,16 @@ fn inventory(
             let Some(event_links) = links(source, lattice, event) else {
                 continue;
             };
+            if options.parameterization == GraphParameterization::FeasibleChordLength
+                && let Some((a, b)) = pair_interval(source, policies, event_links[0].1, options)
+                    .zip(pair_interval(source, policies, event_links[1].1, options))
+            {
+                let lo = a[0].max(b[0]);
+                let hi = a[1].min(b[1]);
+                if lo <= hi {
+                    intervals.insert(event, [lo, hi]);
+                }
+            }
             for (_, link) in event_links {
                 let (pair, sign) = if link.first < link.last {
                     ((link.first, link.last), 1)
@@ -82,10 +98,14 @@ fn inventory(
             }
         }
     }
-    Some((preferred, pairs))
+    Some((preferred, pairs, intervals))
 }
 
-fn reconcile(preferred: &EventRatios, pairs: PairEvents) -> Option<EventRatios> {
+fn reconcile(
+    preferred: &EventRatios,
+    pairs: PairEvents,
+    intervals: &EventIntervals,
+) -> Option<EventRatios> {
     let mut adjacent = BTreeMap::<Station, Vec<(Station, i8)>>::new();
     for events in pairs.into_values() {
         let Some(&(first, sign)) = events.first() else {
@@ -126,6 +146,18 @@ fn reconcile(preferred: &EventRatios, pairs: PairEvents) -> Option<EventRatios> 
                 .iter()
                 .map(|(e, &sign)| preferred[e] * f64::from(sign) / count)
                 .sum::<f64>()
+        };
+        let mean = if reversed_cycle {
+            0.0
+        } else {
+            let component = signs
+                .iter()
+                .filter_map(|(event, &sign)| {
+                    let [lo, hi] = *intervals.get(event)?;
+                    Some(if sign > 0 { [lo, hi] } else { [-hi, -lo] })
+                })
+                .collect::<Vec<_>>();
+            choose(&component, mean)
         };
         if !mean.is_finite() {
             return None;
@@ -176,9 +208,11 @@ fn stations(original: &[f64], ratios: impl Iterator<Item = f64>) -> Option<Vec<f
 pub(super) fn coordinate(
     source: &NativeShell,
     lattices: &mut BTreeMap<usize, Lattice>,
+    policies: &[EdgePolicy],
+    options: GraphOptions,
 ) -> Option<()> {
-    let (preferred, pairs) = inventory(source, lattices)?;
-    let ratios = reconcile(&preferred, pairs)?;
+    let (preferred, pairs, intervals) = inventory(source, lattices, policies, options)?;
+    let ratios = reconcile(&preferred, pairs, &intervals)?;
     for (&face, lattice) in lattices {
         for axis in 0..2 {
             let original = &lattice.stations[axis];
