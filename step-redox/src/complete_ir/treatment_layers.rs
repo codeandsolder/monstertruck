@@ -654,15 +654,21 @@ mod tests {
             provenance,
             TreatmentPolicy::All,
         )?;
+        // A more capable native inverse may now handle this partition
+        // before normalization. Either ordering must retain the complete
+        // original boundary, not just a particular intermediate topology.
+        kernel.normalize_edited_source(&mut result.edited)?;
+        let (additional, stop) = peel_native(&kernel, &mut result.edited, TreatmentPolicy::All)?;
+        result.layers.extend(additional);
         assert!(
-            result.layers.is_empty(),
-            "partitioned junction unexpectedly inverted before normalization"
+            !result.layers.is_empty(),
+            "partitioned terminal did not expose inverse round: {stop:?}"
         );
-        assert_eq!(kernel.normalize_edited_source(&mut result.edited)?, 1);
-        let (layers, stop) = peel_native(&kernel, &mut result.edited, TreatmentPolicy::All)?;
         assert!(
-            !layers.is_empty(),
-            "normalized terminal did not expose inverse round: {stop:?}"
+            kernel
+                .edited_source_reduced_brep(&result.edited)?
+                .validate_closed_topology()
+                .is_some()
         );
         let entities = &document.as_ref().data[solid.source.data_section].entities;
         let index = crate::step_graph::build_index(entities);
@@ -674,7 +680,7 @@ mod tests {
         )
         .context("missing partitioned source boundary proof")?;
         for host in super::super::recognize_native_edited_hosts(&kernel, &result.edited)? {
-            let recovered = replay(host, solid.source.id, layers.clone())?;
+            let recovered = replay(host, solid.source.id, result.layers.clone())?;
             if proof.proves(&recovered.model, recovered.root, None)? {
                 return Ok(());
             }
