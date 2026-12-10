@@ -59,13 +59,28 @@ fn sleeve(conflicting_parameters: bool) -> anyhow::Result<Shell> {
     // The asymmetric intermediate cross section prevents the construction
     // from degenerating into planar neighbors.
     let mut points = Vec::new();
-    for x in [0., 1., 2.] {
-        let middle = if x == 1.0 { 1.0 } else { 0.0 };
+    for (x, middle) in [(0., 0.), (1., 1.), (2., 0.)] {
         points.extend([
-            Point3::new(x, -1.0 + 0.02 * middle, -1.0 - 0.01 * middle),
-            Point3::new(x, 1.0 + 0.07 * middle, -1.0 + 0.03 * middle),
-            Point3::new(x, 1.0 - 0.04 * middle, 1.0 + 0.09 * middle),
-            Point3::new(x, -1.0 - 0.03 * middle, 1.0 + 0.04 * middle),
+            Point3::new(
+                x,
+                0.02_f64.mul_add(middle, -1.0),
+                0.01_f64.mul_add(-middle, -1.0),
+            ),
+            Point3::new(
+                x,
+                0.07_f64.mul_add(middle, 1.0),
+                0.03_f64.mul_add(middle, -1.0),
+            ),
+            Point3::new(
+                x,
+                0.04_f64.mul_add(-middle, 1.0),
+                0.09_f64.mul_add(middle, 1.0),
+            ),
+            Point3::new(
+                x,
+                0.03_f64.mul_add(-middle, -1.0),
+                0.04_f64.mul_add(middle, 1.0),
+            ),
         ]);
     }
     let mut builder = FixtureBuilder::new(&points);
@@ -208,7 +223,7 @@ fn jointly_selected_stations_share_weighted_tangents_and_reject_inconsistent_cyc
     let incompatible = sleeve(true)?;
     let rejected = recover_seam_graph_stations(&incompatible, options(), &requested)
         .ok_or_else(|| anyhow::anyhow!("incompatible graph"))?;
-    assert!(rejected.selected.is_empty());
+    assert_eq!(rejected.selected, [] as [Station; 0]);
     assert_eq!(rejected.rejected.get("handle_constraints"), Some(&1));
     assert_eq!(
         serde_json::to_value(incompatible.compress())?,

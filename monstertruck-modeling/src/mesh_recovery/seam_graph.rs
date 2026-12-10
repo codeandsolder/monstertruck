@@ -574,7 +574,8 @@ fn run(
     finish(shell, &graph, state, eligible_stations)
 }
 
-/// Recover a locally maximal set of C1 lattice stations under bounded search.
+/// Recover C1 lattice stations under bounded greedy search.
+///
 /// Each accepted change is an atomic shared-curve, tensor and planar trim
 /// transaction; receivers on either tensor axis are rebuilt from the source.
 #[must_use = "use the returned native shell and proof inventory together"]

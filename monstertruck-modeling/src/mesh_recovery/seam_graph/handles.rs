@@ -105,7 +105,7 @@ struct Ball {
 impl Ball {
     fn contains(self, x: Vector3) -> bool {
         (x - self.center).magnitude()
-            <= self.radius + 1e-12 * self.radius.max(self.center.magnitude())
+            <= 1e-12_f64.mul_add(self.radius.max(self.center.magnitude()), self.radius)
     }
     fn project(self, x: Vector3) -> Vector3 {
         let delta = x - self.center;
@@ -165,7 +165,14 @@ fn solve_component(
     for (&handle, &scale) in &scales {
         let p = policies.get(handle.edge)?;
         let base = baseline(shell, handle)?;
-        if !p.movable {
+        if p.movable {
+            for &f in &p.planes {
+                let Surface::Plane(plane) = &shell.faces.get(f)?.surface else {
+                    return None;
+                };
+                add_normal(&mut normals, plane.normal())?;
+            }
+        } else {
             let x = base / scale;
             if let Some(existing) = fixed {
                 let residual: Vector3 = x - existing;
@@ -175,16 +182,9 @@ fn solve_component(
             } else {
                 fixed = Some(x);
             }
-        } else {
-            for &f in &p.planes {
-                let Surface::Plane(plane) = &shell.faces.get(f)?.surface else {
-                    return None;
-                };
-                add_normal(&mut normals, plane.normal())?;
-            }
         }
         initial += base * scale;
-        weight += scale * scale;
+        weight = scale.mul_add(scale, weight);
     }
     if normals.len() >= 3 && fixed.is_none() {
         return None;

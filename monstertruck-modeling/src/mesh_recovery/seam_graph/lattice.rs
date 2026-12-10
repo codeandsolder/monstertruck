@@ -285,15 +285,15 @@ impl Boundary {
     fn install(&self, net: &mut [Vec<Point3>], axes: &[Axis; 2]) -> Option<()> {
         let nu = net.len();
         let nv = net.first()?.len();
-        for side in 0..2 {
-            let row = axes[0].compress(self.curves[0][side].iter().copied())?;
+        for (side, curves) in self.curves[0].iter().enumerate() {
+            let row = axes[0].compress(curves.iter().copied())?;
             let j = if side == 0 { 0 } else { nv - 1 };
             for (dest, p) in net.iter_mut().zip(row) {
                 dest[j] = p;
             }
         }
-        for side in 0..2 {
-            let row = axes[1].compress(self.curves[1][side].iter().copied())?;
+        for (side, curves) in self.curves[1].iter().enumerate() {
+            let row = axes[1].compress(curves.iter().copied())?;
             let i = if side == 0 { 0 } else { nu - 1 };
             if net[i].first() != row.first() || net[i].last() != row.last() {
                 return None;
