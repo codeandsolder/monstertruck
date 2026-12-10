@@ -186,8 +186,8 @@ mod tests {
                     let angle = 0.12 + 1.5 * f64::from(v) / 50.0;
                     let p = Point3::new(
                         67.1195 + 1.27 * f64::from(u) / 50.0,
-                        5.36457 + 0.6731 * angle.cos(),
-                        1.67943 + 0.6731 * angle.sin(),
+                        0.6731f64.mul_add(angle.cos(), 5.36457),
+                        0.6731f64.mul_add(angle.sin(), 1.67943),
                     );
                     (0.0, 0.0, p)
                 })
@@ -198,7 +198,7 @@ mod tests {
             let a = sample3[index].2;
             let b = sample3[(index + 51).min(sample3.len() - 1)].2;
             for delta in [-1.0e-10, 0.0, 1.0e-10] {
-                let point = Point3::new((a.x + b.x) / 2.0 + delta, a.y, a.z);
+                let point = Point3::new(f64::midpoint(a.x, b.x) + delta, a.y, a.z);
                 assert_eq!(tree.nearest(&sample3, point), exhaustive(&sample3, point));
             }
         }

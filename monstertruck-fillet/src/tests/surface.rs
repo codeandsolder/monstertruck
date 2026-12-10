@@ -124,7 +124,7 @@ fn create_fillet() {
     )
     .unwrap();
 
-    let shell: Shell = [face0, face1, fillet].into();
+    let shell: Shell = <[Face; 3]>::from((face0, face1, fillet)).into();
     let _poly = shell.robust_triangulation(0.001).to_polygon();
     dump_shell_step("fillet-shell", &shell);
 }
@@ -198,7 +198,7 @@ fn create_fillet_with_side() {
         None,
         Some(&face[2]),
         &FilletOptions {
-            radius: RadiusSpec::Variable(Box::new(|t| 0.3 + 0.3 * t)),
+            radius: RadiusSpec::Variable(Box::new(|t| 0.3f64.mul_add(t, 0.3))),
             ..Default::default()
         },
     )
@@ -210,8 +210,7 @@ fn create_fillet_with_side() {
     dump_shell_step("fillet-with-edge", &shell);
 }
 
-#[test]
-fn fillet_to_nurbs() {
+fn nurbs_cylinder_fixture() -> (Shell, Edge) {
     let p = [
         Point3::new(0.0, 0.0, 1.0),
         Point3::new(1.0, 0.0, 1.0),
@@ -303,21 +302,26 @@ fn fillet_to_nurbs() {
         ),
     ]
     .into();
+    (shell, edge[1].clone())
+}
 
+#[test]
+fn fillet_to_nurbs() {
+    let (shell, edge) = nurbs_cylinder_fixture();
     let _poly = shell.triangulation(0.001).to_polygon();
     dump_shell_step("cylinder", &shell);
 
     let (face0, face1, fillet) = fillet(
         &shell[0],
         &shell[1],
-        edge[1].id(),
+        edge.id(),
         &FilletOptions {
             radius: RadiusSpec::Constant(0.3),
             ..Default::default()
         },
     )
     .unwrap();
-    let shell: Shell = [face0, face1, fillet].into();
+    let shell: Shell = <[Face; 3]>::from((face0, face1, fillet)).into();
 
     let _poly = shell.triangulation(0.001).to_polygon();
     dump_shell_step("fillet-cylinder", &shell);

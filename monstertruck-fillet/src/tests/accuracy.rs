@@ -30,7 +30,7 @@ fn radius_error_bounds() {
     // u=0 contact curve: fillet touches face1 (y=0 plane).
     // Points should be on that plane (dy≈0) at distance radius from face2 (dx≈radius).
     for j in 0..=n {
-        let v = j as f64 / n as f64;
+        let v = f64::from(j) / f64::from(n);
         let pt = fillet_surface.evaluate(0.0, v);
         let dy = pt.y.abs();
         let dx = (pt.x - 1.0).abs();
@@ -44,7 +44,7 @@ fn radius_error_bounds() {
     // u=1 contact curve: fillet touches face2 (x=1 plane).
     // Points should be on that plane (dx≈0) at distance radius from face1 (dy≈radius).
     for j in 0..=n {
-        let v = j as f64 / n as f64;
+        let v = f64::from(j) / f64::from(n);
         let pt = fillet_surface.evaluate(1.0, v);
         let dx = (pt.x - 1.0).abs();
         let dy = pt.y.abs();
@@ -58,8 +58,8 @@ fn radius_error_bounds() {
     // Interior: all points should be inside the fillet pocket (0 < dx < radius, 0 < dy < radius).
     for i in 1..n {
         for j in 0..=n {
-            let u = i as f64 / n as f64;
-            let v = j as f64 / n as f64;
+            let u = f64::from(i) / f64::from(n);
+            let v = f64::from(j) / f64::from(n);
             let pt = fillet_surface.evaluate(u, v);
             let dx = (pt.x - 1.0).abs();
             let dy = pt.y.abs();
@@ -145,7 +145,7 @@ fn continuity_at_wire_joins() {
         let n = 4;
         let mut prev_normal = None;
         for j in 0..=n {
-            let v = j as f64 / n as f64;
+            let v = f64::from(j) / f64::from(n);
             let normal = s.normal(0.5, v);
             if let Some(prev) = prev_normal {
                 let dot: f64 = normal.dot(prev);

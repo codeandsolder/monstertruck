@@ -26,7 +26,7 @@ impl SearchNearestParameter<CurveParameter> for Probe {
             SearchParameterHint1D::Range(low, high) => low + high,
             SearchParameterHint1D::None => 0.0,
         };
-        Some(self.0 + pt + hint + trials as f64)
+        Some(self.0 + pt + hint + monstertruck_core::scalar::exact_usize_to_f64(trials)?)
     }
 }
 
@@ -56,11 +56,14 @@ impl SearchNearestParameter<SurfaceParameter> for Probe {
         trials: usize,
     ) -> Option<(f64, f64)> {
         let hint = match hint.into() {
-            SearchParameterHint2D::Parameter(u, v) => (u, v),
-            SearchParameterHint2D::Range((u, _), (v, _)) => (u, v),
+            SearchParameterHint2D::Parameter(u, v)
+            | SearchParameterHint2D::Range((u, _), (v, _)) => (u, v),
             SearchParameterHint2D::None => (0.0, 0.0),
         };
-        Some((self.0 + pt + hint.0, self.0 + pt + hint.1 + trials as f64))
+        Some((
+            self.0 + pt + hint.0,
+            self.0 + pt + hint.1 + monstertruck_core::scalar::exact_usize_to_f64(trials)?,
+        ))
     }
 }
 
@@ -83,19 +86,19 @@ impl SearchParameter<SurfaceParameter> for Probe {
 #[derive(
     SearchNearestParameterD1, SearchNearestParameterD2, SearchParameterD1, SearchParameterD2,
 )]
-struct Wrapped<T: Copy>(T)
-where T: core::fmt::Debug;
+struct Wrapped<T>(T)
+where T: Copy + core::fmt::Debug;
 
 #[derive(
     SearchNearestParameterD1, SearchNearestParameterD2, SearchParameterD1, SearchParameterD2,
 )]
-enum Choice<T: Copy>
-where T: core::fmt::Debug {
+enum Choice<T>
+where T: Copy + core::fmt::Debug {
     Tuple(T),
     Named { value: T },
 }
 
-fn assert_matches_probe<T>(derived: &T, source: &Probe)
+fn assert_matches_probe<T>(derived: &T, source: Probe)
 where T: SearchNearestParameter<CurveParameter, Point = f64>
         + SearchNearestParameter<SurfaceParameter, Point = f64>
         + SearchParameter<CurveParameter, Point = f64>
@@ -110,7 +113,7 @@ where T: SearchNearestParameter<CurveParameter, Point = f64>
             trials
         ),
         <Probe as SearchNearestParameter<CurveParameter>>::search_nearest_parameter(
-            source,
+            &source,
             point,
             Some(0.5),
             trials
@@ -124,7 +127,7 @@ where T: SearchNearestParameter<CurveParameter, Point = f64>
             trials
         ),
         <Probe as SearchParameter<CurveParameter>>::search_parameter(
-            source,
+            &source,
             point,
             (0.25, 0.75),
             trials
@@ -138,7 +141,7 @@ where T: SearchNearestParameter<CurveParameter, Point = f64>
             trials
         ),
         <Probe as SearchNearestParameter<SurfaceParameter>>::search_nearest_parameter(
-            source,
+            &source,
             point,
             (0.1, 0.2),
             trials
@@ -152,7 +155,7 @@ where T: SearchNearestParameter<CurveParameter, Point = f64>
             trials
         ),
         <Probe as SearchParameter<SurfaceParameter>>::search_parameter(
-            source,
+            &source,
             point,
             ((0.1, 0.4), (0.2, 0.5)),
             trials
@@ -163,7 +166,7 @@ where T: SearchNearestParameter<CurveParameter, Point = f64>
 #[test]
 fn generic_tuple_and_both_enum_variant_shapes_delegate_all_searches() {
     let probe = Probe(0.25);
-    assert_matches_probe(&Wrapped(probe), &probe);
-    assert_matches_probe(&Choice::Tuple(probe), &probe);
-    assert_matches_probe(&Choice::Named { value: probe }, &probe);
+    assert_matches_probe(&Wrapped(probe), probe);
+    assert_matches_probe(&Choice::Tuple(probe), probe);
+    assert_matches_probe(&Choice::Named { value: probe }, probe);
 }

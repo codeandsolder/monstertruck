@@ -1676,10 +1676,8 @@ mod tests {
             let position = f64::from(site).mul_add(1.537, 0.123);
             write!(
                 data,
-                "#{}=CARTESIAN_POINT('',({position:.9},0.,0.));#{}=AXIS2_PLACEMENT_3D('',#{},#4,#5);#{}=MAPPED_ITEM('',#8,#{});#{}=STYLED_ITEM('',(#9),#{});",
-                id,
+                "#{id}=CARTESIAN_POINT('',({position:.9},0.,0.));#{}=AXIS2_PLACEMENT_3D('',#{id},#4,#5);#{}=MAPPED_ITEM('',#8,#{});#{}=STYLED_ITEM('',(#9),#{});",
                 id + 1,
-                id,
                 id + 2,
                 id + 1,
                 id + 3,

@@ -532,8 +532,7 @@ mod tests {
         })
     }
 
-    #[test]
-    fn independently_segmented_caps_and_generators_are_proven_without_edge_pairs() {
+    fn independently_segmented_caps_fixture() -> (FaceInfo, FaceInfo, FaceInfo) {
         let bottom = face(
             10,
             plane(0.),
@@ -564,7 +563,7 @@ mod tests {
             line(9, [0., 0., 1.], [0., 0., 0.6]),
             line(10, [0., 0., 0.6], [0., 0., 0.]),
         ];
-        let mut side = face(
+        let side = face(
             30,
             SurfaceSupport::Plane(PlaneSupport {
                 origin_mm: [0., 0., 0.],
@@ -573,6 +572,12 @@ mod tests {
             }),
             wall,
         );
+        (bottom, top, side)
+    }
+
+    #[test]
+    fn independently_segmented_caps_and_generators_are_proven_without_edge_pairs() {
+        let (bottom, top, mut side) = independently_segmented_caps_fixture();
         let bottom_ids = bottom.loop_edges.iter().map(|e| e.edge_id).collect();
         let top_ids = top.loop_edges.iter().map(|e| e.edge_id).collect();
         for _ in 0..side.loop_edges.len() {

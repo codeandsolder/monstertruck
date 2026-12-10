@@ -877,7 +877,7 @@ mod tests {
         let curve = Table::recover_from_support_pair(0, front, back, &cylinder_hint, &plane_hint)
             .expect("one proven path plus one native support should recover the edge");
         let (t0, t1) = curve.range_tuple();
-        let midpoint = curve.evaluate((t0 + t1) * 0.5);
+        let midpoint = curve.evaluate(f64::midpoint(t0, t1));
         assert!(midpoint.x > 0.5);
         assert!(midpoint.y > 0.5);
         assert!(midpoint.z.abs() <= GEOMETRY_TOLERANCE);
@@ -973,7 +973,7 @@ mod tests {
         let curve = Table::recover_from_support_pair(0, front, back, &cylinder_hint, &plane_hint)
             .expect("the short seam-crossing branch is uniquely proven");
         let (t0, t1) = curve.range_tuple();
-        let midpoint = curve.evaluate((t0 + t1) * 0.5);
+        let midpoint = curve.evaluate(f64::midpoint(t0, t1));
         assert!(
             midpoint.x > 0.99,
             "recovery took the long periodic branch: {midpoint:?}"

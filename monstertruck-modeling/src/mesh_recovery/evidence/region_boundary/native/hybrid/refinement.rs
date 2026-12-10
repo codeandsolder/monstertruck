@@ -1165,10 +1165,9 @@ mod tests {
                 .iter()
                 .all(|choice| { sphere_supports.iter().all(|id| !choice.contains(id)) })
         );
-        assert!(
-            context
-                .junction_choices(evidence.positions.len(), &selected)
-                .is_empty()
+        assert_eq!(
+            context.junction_choices(evidence.positions.len(), &selected),
+            [] as [std::vec::Vec<usize>; 0]
         );
         Ok(())
     }
@@ -1335,23 +1334,21 @@ mod tests {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
-        assert!(!expected.is_empty());
+        assert_ne!(expected, [] as [usize; 0]);
         let alternatives = context.facet_restoration(&failure(native), &[support]);
         assert_eq!(alternatives.len(), 1);
         assert!(alternatives[0].contains(&expected));
-        assert!(
-            context
-                .facet_restoration(&failure(source.clone()), &[support])
-                .is_empty()
+        assert_eq!(
+            context.facet_restoration(&failure(source.clone()), &[support]),
+            [] as [std::vec::Vec<std::vec::Vec<usize>>; 0]
         );
         let restricted =
             ReleaseContext::new(&evidence, &partition, &[support], options(0.25, 100))?;
         let mut reversed = source.clone();
         reversed.reverse();
-        assert!(
-            restricted
-                .facet_restoration(&failure(reversed), &[support])
-                .is_empty()
+        assert_eq!(
+            restricted.facet_restoration(&failure(reversed), &[support]),
+            [] as [std::vec::Vec<std::vec::Vec<usize>>; 0]
         );
         Ok(())
     }

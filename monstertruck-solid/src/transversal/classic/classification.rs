@@ -351,11 +351,11 @@ mod vote_tests {
 
         let samples = sample_points_on_face(&face, 1.0e-6)
             .expect("a trimmed two-edge face must admit interior samples");
-        assert!(!samples.is_empty());
+        assert_ne!(samples, [] as [monstertruck_core::cgmath::Point3<f64>; 0]);
         assert!(samples.iter().all(|p| p.x.is_finite()
             && p.y.is_finite()
             && p.z.abs() < 1.0e-8
-            && p.x * p.x + p.y * p.y < 1.0));
+            && f64::mul_add(p.y, p.y, p.x * p.x) < 1.0));
         // The no-mesh direct-UV path is exercised by the nine-core
         // STEP regression; it is not universally necessary when the
         // tessellator already provides valid samples for a curved face.

@@ -16,9 +16,9 @@ fn frame() -> Frame {
 }
 
 fn torus([u, v]: [f64; 2]) -> [f64; 3] {
-    let (a, b) = u.sin_cos();
-    let (c, d) = v.sin_cos();
-    [(3.0 + d) * b, (3.0 + d) * a, c]
+    let (sin_u, cos_u) = u.sin_cos();
+    let (sin_v, cos_v) = v.sin_cos();
+    [(3.0 + cos_v) * cos_u, (3.0 + cos_v) * sin_u, sin_v]
 }
 fn control(p: [f64; 3]) -> Control { [p[0], p[1], p[2], 1.0].map(Interval::point) }
 
@@ -160,7 +160,7 @@ fn linear_chart_does_not_wrap_axial_coordinates() {
     let first = [Interval::point(0.0), Interval::point(1.0)];
     let values = vec![
         control([3.0, 0.0, 1.0]),
-        control([3.0, 0.0, 1.0 + 2.0 * TAU]),
+        control([3.0, 0.0, 2.0f64.mul_add(TAU, 1.0)]),
     ];
     let piece = Piece::new(
         frame,
@@ -174,7 +174,7 @@ fn linear_chart_does_not_wrap_axial_coordinates() {
     .expect("regular long generator");
     assert!(
         piece.end[1]
-            .sub_outward(Interval::point(1.0 + 2.0 * TAU))
+            .sub_outward(Interval::point(2.0f64.mul_add(TAU, 1.0)))
             .magnitude()
             < 1e-9
     );

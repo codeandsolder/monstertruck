@@ -21,9 +21,9 @@ fn oriented_tetrahedron() -> Shell<(), (), ()> {
     let wire = |edges: [Edge<(), ()>; 3]| -> Wire<(), ()> { edges.to_vec().into() };
     [
         Face::new_unchecked(vec![wire([e01.clone(), e12.clone(), e02.inverse()])], ()),
-        Face::new_unchecked(vec![wire([e02.clone(), e23.clone(), e03.inverse()])], ()),
-        Face::new_unchecked(vec![wire([e03.clone(), e13.inverse(), e01.inverse()])], ()),
-        Face::new_unchecked(vec![wire([e13.clone(), e23.inverse(), e12.inverse()])], ()),
+        Face::new_unchecked(vec![wire([e02, e23.clone(), e03.inverse()])], ()),
+        Face::new_unchecked(vec![wire([e03, e13.inverse(), e01.inverse()])], ()),
+        Face::new_unchecked(vec![wire([e13, e23.inverse(), e12.inverse()])], ()),
     ]
     .into_iter()
     .collect()
@@ -53,12 +53,18 @@ fn normalize_shell_orientation_repairs_flipped_face() {
 fn normalize_shell_orientation_keeps_consistent_shell_untouched() {
     use monstertruck_topology::shell::ShellCondition;
     let mut shell = oriented_tetrahedron();
-    let orientations: Vec<bool> = shell.iter().map(|face| face.orientation()).collect();
+    let orientations: Vec<bool> = shell
+        .iter()
+        .map(monstertruck_topology::Face::orientation)
+        .collect();
 
     let outcome = normalize_shell_orientation(&mut shell);
     assert_eq!(outcome, OrientationNormalization::default());
     assert_eq!(shell.shell_condition(), ShellCondition::Closed);
-    let after: Vec<bool> = shell.iter().map(|face| face.orientation()).collect();
+    let after: Vec<bool> = shell
+        .iter()
+        .map(monstertruck_topology::Face::orientation)
+        .collect();
     assert_eq!(orientations, after, "no face may be touched");
 }
 

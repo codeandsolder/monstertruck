@@ -562,37 +562,11 @@ mod tests {
     const ORIGINAL: &[u8] =
         include_bytes!("../../validation/fixtures/native_drafted_round_network_0b5a3544.step");
 
-    #[test]
-    fn original_manufacturer_private_proposal_preserves_every_source_entity() -> Result<()> {
-        let source = ParsedStepSource::parse(ORIGINAL)?.exchange;
-        let original = &source.data[0].entities;
-        let proposal = propose_source_cap_rechart(ORIGINAL, 0, 3877)?;
-        let updated = &proposal.exchange.data[0].entities;
-        let manifest = &proposal.manifest;
-        eprintln!(
-            "proposed private source cap replacements: {}, original proof={} rechart proof={} reason={:?}",
-            manifest.patches.len(),
-            manifest.source_boundary_supported,
-            manifest.proof_view_boundary_supported,
-            manifest.proof_view_boundary_reason
-        );
-        assert_eq!(
-            manifest.certified_cap_locus_target_mm.to_bits(),
-            crate::boundary_proof::ANALYTIC_BOUNDARY_PROOF_TOL_MM.to_bits()
-        );
-        assert!(manifest.patches.len() >= 10);
-        assert!(
-            manifest
-                .patches
-                .iter()
-                .all(|p| p.source_to_private_locus_upper_mm
-                    <= manifest.certified_cap_locus_target_mm)
-        );
-        assert!(manifest.proof_view_boundary_supported);
-        assert!(!manifest.source_boundary_supported);
-        assert!(!manifest.cap_recharted_boundary_supported);
-        assert_eq!(manifest.reconciled_face_senses.len(), 10);
-        assert_eq!(updated.len(), original.len() + manifest.patches.len());
+    fn assert_rechart_preserves_source_entities(
+        original: &[EntityInstance],
+        updated: &[EntityInstance],
+        manifest: &SourceCapRechartManifest,
+    ) -> Result<()> {
         let original_index = build_index(original);
         let updated_index = build_index(updated);
         let by_edge = manifest
@@ -649,6 +623,41 @@ mod tests {
                 assert_eq!(item, changed, "original STEP entity #{id} was mutated");
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn original_manufacturer_private_proposal_preserves_every_source_entity() -> Result<()> {
+        let source = ParsedStepSource::parse(ORIGINAL)?.exchange;
+        let original = &source.data[0].entities;
+        let proposal = propose_source_cap_rechart(ORIGINAL, 0, 3877)?;
+        let updated = &proposal.exchange.data[0].entities;
+        let manifest = &proposal.manifest;
+        eprintln!(
+            "proposed private source cap replacements: {}, original proof={} rechart proof={} reason={:?}",
+            manifest.patches.len(),
+            manifest.source_boundary_supported,
+            manifest.proof_view_boundary_supported,
+            manifest.proof_view_boundary_reason
+        );
+        assert_eq!(
+            manifest.certified_cap_locus_target_mm.to_bits(),
+            crate::boundary_proof::ANALYTIC_BOUNDARY_PROOF_TOL_MM.to_bits()
+        );
+        assert!(manifest.patches.len() >= 10);
+        assert!(
+            manifest
+                .patches
+                .iter()
+                .all(|p| p.source_to_private_locus_upper_mm
+                    <= manifest.certified_cap_locus_target_mm)
+        );
+        assert!(manifest.proof_view_boundary_supported);
+        assert!(!manifest.source_boundary_supported);
+        assert!(!manifest.cap_recharted_boundary_supported);
+        assert_eq!(manifest.reconciled_face_senses.len(), 10);
+        assert_eq!(updated.len(), original.len() + manifest.patches.len());
+        assert_rechart_preserves_source_entities(original, updated, manifest)?;
         let step = crate::step_io::write_exchange(&proposal.exchange)?;
         assert_eq!(
             manifest.source_sha256,

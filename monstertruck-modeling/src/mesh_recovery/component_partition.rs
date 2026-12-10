@@ -192,7 +192,9 @@ mod tests {
         ];
         let mut faces = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
         if reversed {
-            faces.iter_mut().for_each(|face| face.reverse());
+            for face in &mut faces {
+                face.reverse();
+            }
         }
         PolygonMesh::new_unchecked(
             StandardAttributes {

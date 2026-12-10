@@ -40,7 +40,7 @@ fn chamfer_single_edge() {
     let _poly = shell.robust_triangulation(0.001).to_polygon();
 }
 
-/// Chamfer along an open wire (same topology as fillet_semi_cube).
+/// Chamfer along an open wire (same topology as `fillet_semi_cube`).
 #[test]
 fn chamfer_semi_cube() { exercise_open_wire_profile(FilletProfile::Chamfer); }
 
@@ -74,7 +74,7 @@ fn ridge_single_edge() {
     let _poly = shell.robust_triangulation(0.001).to_polygon();
 }
 
-/// Ridge along an open wire (same topology as chamfer_semi_cube).
+/// Ridge along an open wire (same topology as `chamfer_semi_cube`).
 #[test]
 fn ridge_semi_cube() { exercise_open_wire_profile(FilletProfile::Ridge); }
 

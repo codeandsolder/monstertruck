@@ -615,7 +615,7 @@ impl<P: Debug, C: Debug, S: Debug> Debug for DebugDisplay<'_, Solid<P, C, S>, So
 }
 
 #[cfg(test)]
-pub(super) fn cube() -> Solid<(), (), ()> {
+pub fn cube() -> Solid<(), (), ()> {
     use crate::*;
     let v = Vertex::from_points([(); 8]);
     let edge = [
@@ -679,7 +679,7 @@ fn ensure_face_stable_ids_assigns_unassigned_faces() -> std::result::Result<(), 
     assert!(solid.face_iter().all(|f| !f.stable_id().is_assigned()));
 
     solid.ensure_face_stable_ids()?;
-    let ids: Vec<StableId> = solid.face_iter().map(|f| f.stable_id()).collect();
+    let ids: Vec<StableId> = solid.face_iter().map(super::Face::stable_id).collect();
     assert_eq!(ids.len(), 6);
     assert!(ids.iter().all(|id| id.is_assigned()), "all faces assigned");
     let mut unique = ids.clone();
@@ -689,7 +689,7 @@ fn ensure_face_stable_ids_assigns_unassigned_faces() -> std::result::Result<(), 
 
     // Idempotent: a second call leaves already-assigned faces untouched.
     solid.ensure_face_stable_ids()?;
-    let ids_again: Vec<StableId> = solid.face_iter().map(|f| f.stable_id()).collect();
+    let ids_again: Vec<StableId> = solid.face_iter().map(super::Face::stable_id).collect();
     assert_eq!(ids, ids_again, "second call is a no-op for assigned faces");
     Ok(())
 }
@@ -766,7 +766,7 @@ fn ensure_vertex_stable_ids_preserves_id_found_only_on_back_endpoint()
         .filter(|vertex| vertex.id() == target_id)
         .map(|vertex| vertex.stable_id())
         .collect();
-    assert!(!target_ids.is_empty());
+    assert_ne!(target_ids, [] as [monstertruck_core::StableId; 0]);
     assert!(target_ids.iter().all(|&id| id == existing_id));
     assert!(
         solid

@@ -375,7 +375,7 @@ mod tests {
         // This ratio is independent of whether the underlying torus is 1 mm
         // or 1 km across. A fixed world-size multiplier could admit it.
         for radius in [1.0e-6, 1.0, 1.0e9] {
-            let close = radius * (1.0 + 2.0 * f64::EPSILON);
+            let close = radius * 2.0f64.mul_add(f64::EPSILON, 1.0);
             let far = radius * (1.0 + 1.0e-10);
             assert_eq!(torus_sine_with_roundoff(close / radius), Some(1.0));
             assert_eq!(torus_sine_with_roundoff(-close / radius), Some(-1.0));
@@ -390,7 +390,7 @@ mod tests {
     fn periodic_parameter_unwrapping_does_not_assume_spatial_epsilon() {
         let period = 1.0e-9;
         let unwrapped = unwrap_parameter_component(3.2 * period, 0.0, Some(period));
-        assert!((unwrapped - 0.2 * period).abs() <= 1.0e-15);
+        assert!(0.2f64.mul_add(-period, unwrapped).abs() <= 1.0e-15);
         assert_eq!(unwrap_parameter_component(5.0, 0.0, Some(0.0)), 5.0);
     }
 

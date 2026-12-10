@@ -16,7 +16,8 @@ fn parse_solid() {
         let json = std::fs::read(json_file).unwrap();
         let solid: CompressedSolid = serde_json::from_reader(json.as_slice()).unwrap();
         let step_string =
-            CompleteStepDisplay::new(StepModel::from(&solid), Default::default()).to_string();
+            CompleteStepDisplay::new(StepModel::from(&solid), StepHeaderDescriptor::default())
+                .to_string();
         step_p21::parser::parse(&step_string).unwrap_or_else(|e| {
             panic!(
                 "failed to parse step from {json_file}\n[Error Message]\n{e}[STEP file]\n{step_string}"
@@ -32,7 +33,8 @@ fn parse_shell() {
         let mut solid: CompressedSolid = serde_json::from_reader(json.as_slice()).unwrap();
         let shell = solid.boundaries.pop().unwrap();
         let step_string =
-            CompleteStepDisplay::new(StepModel::from(&shell), Default::default()).to_string();
+            CompleteStepDisplay::new(StepModel::from(&shell), StepHeaderDescriptor::default())
+                .to_string();
         step_p21::parser::parse(&step_string).unwrap_or_else(|e| {
             panic!(
                 "failed to parse step from {json_file}\n[Error Message]\n{e}[STEP file]\n{step_string}"
@@ -50,8 +52,11 @@ fn parse_solids() {
             serde_json::from_reader(json.as_slice()).unwrap()
         })
         .collect();
-    let step_string =
-        CompleteStepDisplay::new(StepModels::from_iter(&solids), Default::default()).to_string();
+    let step_string = CompleteStepDisplay::new(
+        StepModels::from_iter(&solids),
+        StepHeaderDescriptor::default(),
+    )
+    .to_string();
     step_p21::parser::parse(&step_string).unwrap_or_else(|e| {
         panic!("failed to parse step\n[Error Message]\n{e}[STEP file]\n{step_string}")
     });

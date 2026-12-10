@@ -46,14 +46,11 @@
 //! and `ensure_winding_matches_normals` in `monstertruck-meshing` for the
 //! second.
 
-use monstertruck_io::step::load::StepModelSpace;
-use monstertruck_io::step::load::{
-    Table,
-    step_geometry::{Curve3D, StepParameterCurve, Surface as StepSurface},
-};
+mod common;
+use common::{TestResult, compressed_fixture};
+use monstertruck_io::step::load::step_geometry::{Curve3D, Surface as StepSurface};
 use monstertruck_meshing::prelude::*;
 use monstertruck_modeling::*;
-use monstertruck_topology::compress::CompressedTrimmedSolid;
 
 const TOL: f64 = 1.0e-3;
 
@@ -62,38 +59,19 @@ const TOL: f64 = 1.0e-3;
 /// low at this chord.
 const BAND: f64 = 5.0e-3;
 
-type StepTrimmedSolid = CompressedTrimmedSolid<Point3, Curve3D, StepSurface, StepParameterCurve>;
-
-fn table(name: &str) -> Table {
-    let path = format!("{}/../resources/step/{name}", env!("CARGO_MANIFEST_DIR"));
-    let bytes = std::fs::read(&path).unwrap_or_else(|err| panic!("{path}: {err}"));
-    Table::from_step_bytes(&bytes).unwrap_or_else(|err| panic!("{path}: {err:?}"))
-}
-
-fn compressed(table: &Table) -> StepTrimmedSolid {
-    let (_, holder) = table
-        .manifold_solid_brep
-        .iter()
-        .next()
-        .expect("every fixture here has exactly one MANIFOLD_SOLID_BREP");
-    table
-        .to_compressed_trimmed_solid(holder, StepModelSpace::AUTHORED)
-        .expect("the fixture must compress")
-}
-
-/// The production extraction path, exactly as `user_fixture_boolean_tests`'s
-/// `try_extract` runs it: compress -> heal -> erase trims -> map.
-fn extract(name: &str) -> Solid {
-    let csolid = compressed(&table(name));
-    monstertruck_healing::extract_healed_trimmed_solid(csolid, TOL)
-        .unwrap_or_else(|err| panic!("{name}: must heal: {err:?}"))
-        .erase_trims()
-        .try_mapped(
-            |point| Some(*point),
-            |curve: &Curve3D| Curve::try_from(curve).ok(),
-            |surface: &StepSurface| Surface::try_from(surface).ok(),
-        )
-        .unwrap_or_else(|| panic!("{name}: must map to modeling geometry"))
+/// Compress, heal, erase trims and map, propagating each failed stage.
+fn extract(name: &str) -> TestResult<Solid> {
+    let csolid = compressed_fixture(name)?;
+    Ok(
+        monstertruck_healing::extract_healed_trimmed_solid(csolid, TOL)?
+            .erase_trims()
+            .try_mapped(
+                |point| Some(*point),
+                |curve: &Curve3D| Curve::try_from(curve).ok(),
+                |surface: &StepSurface| Surface::try_from(surface).ok(),
+            )
+            .ok_or("fixture must map to modeling geometry")?,
+    )
 }
 
 /// Measures one row and REPORTS it; returns the complaint if it is out of band.
@@ -114,12 +92,6 @@ fn signed_volume_row(label: &str, solid: &Solid, closed_form: f64) -> Option<Str
     })
 }
 
-fn assert_signed_volume(label: &str, solid: &Solid, closed_form: f64) {
-    if let Some(complaint) = signed_volume_row(label, solid, closed_form) {
-        panic!("{complaint}");
-    }
-}
-
 /// The five analytic in-repo fixtures against their own closed forms, SIGNED.
 ///
 /// `occt-cube` measured -1000 and `occt-sphere` -523.253857 before spec 013 V1.
@@ -136,7 +108,10 @@ fn step_loaded_shells_carry_their_closed_form_signed_volume() {
         ("occt-torus.step", 2.0 * PI * PI * 10.0 * 4.0),
     ]
     .into_iter()
-    .filter_map(|(name, closed_form)| signed_volume_row(name, &extract(name), closed_form))
+    .filter_map(|(name, closed_form)| match extract(name) {
+        Ok(solid) => signed_volume_row(name, &solid, closed_form),
+        Err(err) => Some(format!("{name}: {err}")),
+    })
     .collect();
 
     assert!(
@@ -161,7 +136,8 @@ fn the_primitive_cuboid_control_is_exact_and_positive() {
         Point3::new(0.0, 0.0, 0.0),
         Point3::new(10.0, 10.0, 10.0),
     ]));
-    assert_signed_volume("primitive::cuboid", &cuboid, 1000.0);
+    let complaint = signed_volume_row("primitive::cuboid", &cuboid, 1000.0);
+    assert!(complaint.is_none(), "{complaint:?}");
 }
 
 /// The FIRST of C15's two mechanisms, pinned where it happens rather than three
@@ -188,8 +164,8 @@ fn the_primitive_cuboid_control_is_exact_and_positive() {
 /// it "does NOT decide global outwardness", and that is true and by design; the
 /// defect is that it was handed an inconsistent shell at all.
 #[test]
-fn occt_cube_shell_is_consistently_oriented_as_loaded() {
-    let csolid = compressed(&table("occt-cube.step"));
+fn occt_cube_shell_is_consistently_oriented_as_loaded() -> TestResult {
+    let csolid = compressed_fixture("occt-cube.step")?;
     let trimmed = monstertruck_topology::trimmed::TrimmedSolid::try_from(csolid)
         .expect("the cube compresses to a valid trimmed solid");
     for shell in trimmed.boundaries() {
@@ -208,4 +184,5 @@ fn occt_cube_shell_is_consistently_oriented_as_loaded() {
              came to measure -1000 (ledger C15)",
         );
     }
+    Ok(())
 }

@@ -43,7 +43,7 @@ fn rational_instance(surface: bool, basis: &str) -> EntityInstance {
         (true, "uniform") => "UNIFORM_SURFACE()",
         _ => unreachable!(),
     };
-    let mut records = vec![
+    let mut records = [
         bounded,
         bspline,
         extra,
@@ -52,17 +52,6 @@ fn rational_instance(surface: bool, basis: &str) -> EntityInstance {
         weights,
         representation,
     ];
-    if surface {
-        records = vec![
-            bounded,
-            bspline,
-            extra,
-            base_curve,
-            weights,
-            representation,
-            base,
-        ];
-    }
     records.sort_by_key(|record| record.split('(').next().expect("valid test record"));
     let source = format!("#101=({});", records.join(" "));
     EntityInstance::from_str(&source).expect("valid complex STEP record")

@@ -193,7 +193,8 @@ fn interpolation_holds_across_degrees_and_a_dense_bezier_basis() {
         let knot_vec = KnotVector::uniform_knot(degree, n - degree);
         let pts: Vec<(f64, Point3)> = (0..n)
             .map(|i| {
-                let t = i as f64 / (n - 1) as f64;
+                let t = f64::from(u32::try_from(i).expect("fixture index fits u32"))
+                    / f64::from(u32::try_from(n - 1).expect("fixture count fits u32"));
                 (
                     t,
                     Point3::new(3.0 * t, f64::sin(4.0 * t), t.mul_add(t, -1.0)),
@@ -216,7 +217,8 @@ fn interpolation_holds_across_degrees_and_a_dense_bezier_basis() {
         let n = degree + 1;
         let pts: Vec<(f64, Point3)> = (0..n)
             .map(|i| {
-                let t = i as f64 / (n - 1) as f64;
+                let t = f64::from(u32::try_from(i).expect("fixture index fits u32"))
+                    / f64::from(u32::try_from(n - 1).expect("fixture count fits u32"));
                 (t, Point3::new(2.0 * t, 1.0 - t, f64::cos(3.0 * t)))
             })
             .collect();

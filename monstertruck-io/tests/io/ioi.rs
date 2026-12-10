@@ -23,20 +23,21 @@ const STEP_FILES: &[&str] = &[
 #[ignore = "abc-0000 roundtrip loses shell closure -- pre-existing red on record since #10 (gated 2026-07-13)"]
 #[test]
 fn ioi() {
-    STEP_FILES.iter().for_each(|file_name| {
+    for file_name in STEP_FILES {
         println!("{file_name}");
         let input = [STEP_DIRECTORY, file_name].concat();
         let step_string = std::fs::read_to_string(input).unwrap();
         let table = Table::from_step(&step_string).unwrap();
-        table.shell.values().for_each(|step_shell| {
+        for step_shell in table.shell.values() {
             let cshell = table
                 .to_compressed_shell(step_shell, StepModelSpace::AUTHORED)
                 .unwrap();
             let step_string =
-                CompleteStepDisplay::new(StepModel::from(&cshell), Default::default()).to_string();
+                CompleteStepDisplay::new(StepModel::from(&cshell), StepHeaderDescriptor::default())
+                    .to_string();
             println!("{step_string}");
             let table = Table::from_step(&step_string).unwrap();
-            table.shell.values().for_each(|step_shell| {
+            for step_shell in table.shell.values() {
                 let cshell = table
                     .to_compressed_shell(step_shell, StepModelSpace::AUTHORED)
                     .unwrap();
@@ -51,7 +52,7 @@ fn ioi() {
                     ShellCondition::Closed,
                     "{file_name}"
                 );
-            });
-        });
-    });
+            }
+        }
+    }
 }

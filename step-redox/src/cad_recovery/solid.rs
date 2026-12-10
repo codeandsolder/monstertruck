@@ -1766,7 +1766,7 @@ mod tests {
         let [target_id] = matching_edges.as_slice() else {
             bail!("radial rebuild edge endpoint correspondence is ambiguous: {matching_edges:?}");
         };
-        let plane = incident_edge_plane(125603, source_id, original)?;
+        let plane = incident_edge_plane(125_603, source_id, original)?;
         let bound = bound_complete_step_edges_separation_by_plane(
             StepEdge {
                 id: source_id,

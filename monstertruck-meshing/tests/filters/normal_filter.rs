@@ -106,8 +106,8 @@ fn add_naive_normals_test() {
 }
 
 #[test]
-fn add_smooth_normals() {
-    let mut sphere = common::shapes::sphere(Point3::origin(), 1.0, 20, 10);
+fn add_smooth_normals() -> anyhow::Result<()> {
+    let mut sphere = common::shapes::sphere(Point3::origin(), 1.0, 20, 10)?;
     sphere
         .put_together_same_attrs(KERNEL_EPSILON)
         .remove_degenerate_faces()
@@ -136,4 +136,5 @@ fn add_smooth_normals() {
         // Smooth normal must be nearer truth normal than naive normal.
         assert!(p0.distance(n0) > p1.distance(n1));
     }
+    Ok(())
 }

@@ -35,7 +35,7 @@ fn large_torus() -> Solid {
 }
 
 #[test]
-#[ignore]
+#[ignore = "million-face allocation and timing benchmark"]
 fn main() {
     let instant = std::time::Instant::now();
     large_torus();

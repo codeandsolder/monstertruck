@@ -791,6 +791,40 @@ mod tests {
         next: u64,
     }
 
+    fn cap_features_fixture(
+        entities: &mut Vec<EntityInstance>,
+        next: &mut u64,
+        style: u64,
+    ) -> Vec<CapFeature> {
+        (0_u32..8)
+            .map(|station| {
+                let loop_id = push_simple(entities, next, "EDGE_LOOP", Vec::new());
+                let bound = push_simple(
+                    entities,
+                    next,
+                    "FACE_BOUND",
+                    vec![
+                        Parameter::String(String::new()),
+                        entity_ref(loop_id),
+                        Parameter::Enumeration("T".to_string()),
+                    ],
+                );
+                let faces = std::array::from_fn(|_| {
+                    push_simple(entities, next, "ADVANCED_FACE", Vec::new())
+                });
+                CapFeature {
+                    faces,
+                    interface_bound: bound,
+                    interface_loop: loop_id,
+                    center: [f64::from(station), 0.0, 0.0],
+                    topology_key: "same topology".to_string(),
+                    style_assignments: vec![style],
+                    bound_orientation: "T".to_string(),
+                }
+            })
+            .collect()
+    }
+
     /// The geometry recognizer is tested independently. These records exercise
     /// the transactional emission stage using an already proven cap family.
     fn cap_fixture() -> CapFixture {
@@ -809,33 +843,7 @@ mod tests {
             "GEOMETRIC_REPRESENTATION_CONTEXT",
             Vec::new(),
         );
-        let features = (0_u32..8)
-            .map(|station| {
-                let loop_id = push_simple(&mut entities, &mut next, "EDGE_LOOP", Vec::new());
-                let bound = push_simple(
-                    &mut entities,
-                    &mut next,
-                    "FACE_BOUND",
-                    vec![
-                        Parameter::String(String::new()),
-                        entity_ref(loop_id),
-                        Parameter::Enumeration("T".to_string()),
-                    ],
-                );
-                let faces = std::array::from_fn(|_| {
-                    push_simple(&mut entities, &mut next, "ADVANCED_FACE", Vec::new())
-                });
-                CapFeature {
-                    faces,
-                    interface_bound: bound,
-                    interface_loop: loop_id,
-                    center: [f64::from(station), 0.0, 0.0],
-                    topology_key: "same topology".to_string(),
-                    style_assignments: vec![style],
-                    bound_orientation: "T".to_string(),
-                }
-            })
-            .collect::<Vec<_>>();
+        let features = cap_features_fixture(&mut entities, &mut next, style);
         let plane = push_simple(
             &mut entities,
             &mut next,
@@ -984,11 +992,11 @@ mod tests {
     fn common_cap_center_uses_native_recovery_accuracy() {
         assert!(same_point(
             [1.0, 2.0, 3.0],
-            [1.0, 2.0, 3.0 + 0.5 * NATIVE_STEP_RECOVERY_MM]
+            [1.0, 2.0, 0.5f64.mul_add(NATIVE_STEP_RECOVERY_MM, 3.0)]
         ));
         assert!(!same_point(
             [1.0, 2.0, 3.0],
-            [1.0, 2.0, 3.0 + 2.0 * NATIVE_STEP_RECOVERY_MM]
+            [1.0, 2.0, 2.0f64.mul_add(NATIVE_STEP_RECOVERY_MM, 3.0)]
         ));
     }
 }
