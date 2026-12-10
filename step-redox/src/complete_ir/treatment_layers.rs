@@ -455,6 +455,63 @@ mod tests {
                     .zip(proof.as_ref())
                     .map(|(shape, proof)| proof.matches_evaluated_boundary(shape))
             );
+            if let Ok(ref shape) = evaluated {
+                let rebuilt = monstertruck_io::step::load::ParsedStepSource::parse(
+                    kernel.to_step(shape)?.as_bytes(),
+                )?
+                .exchange;
+                let output_entities = &rebuilt.data[0].entities;
+                let output_index = crate::step_graph::build_index(output_entities);
+                let output_id = output_entities
+                    .iter()
+                    .find_map(|entity| {
+                        let record = crate::step_graph::simple_record(entity)?;
+                        (record.name == "MANIFOLD_SOLID_BREP")
+                            .then(|| crate::step_graph::entity_id(entity))
+                    })
+                    .context("missing evaluated solid")?;
+                let output_units = monstertruck_io::step::load::units::SourceLengthUnits::new(
+                    output_entities,
+                    &output_index,
+                );
+                let output = crate::boundary_proof::physical_boundary_diagnostic(
+                    output_id,
+                    output_entities,
+                    &output_index,
+                    &output_units,
+                    tolerance,
+                    false,
+                );
+                eprintln!(
+                    "TE HOST output boundary supported={} reason={:?}",
+                    output.supported, output.reason
+                );
+                if let (Some(a), Some(b)) = (&diagnostic.signature, &output.signature) {
+                    eprintln!(
+                        "TE HOST signature supports {}/{} chains {}/{}",
+                        a.supports.len(),
+                        b.supports.len(),
+                        a.chains.len(),
+                        b.chains.len()
+                    );
+                    fn difference<T: Ord + std::fmt::Debug>(a: &[T], b: &[T], name: &str) {
+                        let mut counts = std::collections::BTreeMap::new();
+                        for item in a {
+                            *counts.entry(item).or_insert(0_i32) += 1;
+                        }
+                        for item in b {
+                            *counts.entry(item).or_insert(0) -= 1;
+                        }
+                        for (item, count) in counts {
+                            if count != 0 {
+                                eprintln!("TE HOST {name} delta={count}: {item:?}");
+                            }
+                        }
+                    }
+                    difference(&a.supports, &b.supports, "support");
+                    difference(&a.chains, &b.chains, "chain");
+                }
+            }
         }
         let host = super::super::recognize_single_healed_host(
             &exchange,
