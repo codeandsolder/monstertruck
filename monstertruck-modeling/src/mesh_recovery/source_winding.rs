@@ -22,8 +22,10 @@ pub struct SourceWindingRepair<'a> {
 }
 
 /// Correct locally inconsistent source polygon winding using only exact
-/// coordinate incidence and a unique minimum number of reversals. Open
-/// components can be repaired, but remain open. Consistent inward-oriented
+/// coordinate incidence and a unique minimum number of reversals.
+///
+/// Open components can be repaired, but remain open.
+/// Consistent inward-oriented
 /// components remain inward-oriented; this is not material classification.
 /// Nonmanifold contacts and contradictory or tied parity assignments are
 /// not arbitrarily resolved. Polygon IDs, all coordinates and authored
