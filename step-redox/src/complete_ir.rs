@@ -5246,9 +5246,21 @@ END-ISO-10303-21;
             let entities = &document.as_ref().data[solid.source.data_section].entities;
             let index = crate::step_graph::build_index(entities);
             let proof = SourceRecovery::from_physical(solid.source.id, entities, &index, &kernel);
+            let units = SourceLengthUnits::new(entities, &index);
+            let tolerance =
+                crate::source_accuracy::recovery_tolerance_for_units(&units, solid.source.id);
+            let diagnostic = crate::boundary_proof::physical_boundary_diagnostic(
+                solid.source.id,
+                entities,
+                &index,
+                &units,
+                tolerance,
+                false,
+            );
             eprintln!(
-                "{name}: independent source proof available={}",
-                proof.is_some()
+                "{name}: independent source proof available={}; reason={:?}",
+                proof.is_some(),
+                diagnostic.reason
             );
             let mut outcome = treatment_layers::peel(&kernel, &document, solid.source, provenance)?;
             eprintln!(

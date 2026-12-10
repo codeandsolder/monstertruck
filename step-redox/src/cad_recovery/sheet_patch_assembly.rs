@@ -587,15 +587,17 @@ pub(crate) fn describe_real_components(solid: &ReducedSolid) -> Result<()> {
                 eprintln!(
                     "interface {adjacency:?}: support={plane:?}; material sides={:?}",
                     plane.and_then(|plane| Some([
-                        orient_interface(
+                        orient_joint(
                             solid,
                             skin_faces(solid, skin_ids(&evidence, adjacency.patch_a))?,
-                            plane
+                            plane,
+                            &adjacency.source_edge_ids,
                         )?,
-                        orient_interface(
+                        orient_joint(
                             solid,
                             skin_faces(solid, skin_ids(&evidence, adjacency.patch_b))?,
-                            plane
+                            plane,
+                            &adjacency.source_edge_ids,
                         )?,
                     ]))
                 );
