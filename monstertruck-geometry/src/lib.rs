@@ -134,7 +134,10 @@ pub mod decorators;
 pub mod t_spline;
 
 mod analytic_bezier_partition;
-pub use analytic_bezier_partition::{ProofBezierSpan, proof_bezier_spans};
+pub use analytic_bezier_partition::{
+    IntervalBezierSpan, IntervalControl, ProofBezierSpan, RationalControlBounds,
+    proof_bezier_spans, proof_interval_bezier_spans,
+};
 mod analytic_bezier_refinement;
 pub use analytic_bezier_refinement::{
     MaximumBracket, refine_maximum, subdivide_homogeneous_bezier,

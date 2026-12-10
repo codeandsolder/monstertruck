@@ -1,5 +1,5 @@
 //! Continuous halfspace proof for actual positive-weight rational curves.
-use super::{Control, Controls, Interval, MAX_DEPTH, MAX_PIECES, controls};
+use super::{Control, Controls, Interval, MAX_DEPTH, MAX_PIECES, proof_interval_bezier_spans};
 use crate::{Edge, Point3, Vector3};
 use monstertruck_geometry::prelude::TryIntoHomogeneousBsplineCurve;
 
@@ -42,8 +42,7 @@ impl Halfspace {
         }
         controls
             .split()
-            .iter()
-            .all(|span| self.span(span, depth - 1, work))
+            .is_some_and(|spans| spans.iter().all(|span| self.span(span, depth - 1, work)))
     }
 
     fn vertex(self, point: Point3) -> bool {
@@ -70,7 +69,7 @@ pub(in super::super::super::super) fn curve_inside_halfspace(
     let Some(curve) = edge.curve().try_into_homogeneous_bspline_curve() else {
         return false;
     };
-    let Some(spans) = controls::spans(&curve) else {
+    let Some(spans) = proof_interval_bezier_spans(&curve) else {
         return false;
     };
     let mut work = MAX_PIECES;
