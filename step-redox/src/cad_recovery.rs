@@ -16,6 +16,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use step_p21::ast::EntityInstance;
 
+mod bounded_clips;
 mod cap_assembly;
 pub(crate) mod cap_cover;
 mod cap_separation;
@@ -24,6 +25,7 @@ pub(crate) mod clipped_coaxial;
 pub(crate) mod multi_axis_sheet;
 mod proposal_extent;
 pub(crate) mod sectional;
+pub(crate) mod sheet_patch_assembly;
 mod signed_caps;
 mod solid;
 mod source_incidence;
@@ -106,6 +108,12 @@ pub enum CadFragmentSource {
     ClippedCoaxialExtrusion {
         solid_id: u64,
         face_ids: Vec<u64>,
+    },
+    /// Editable local paired-skin patches with actual oblique side clips.
+    FormedSheetPatchUnion {
+        solid_id: u64,
+        face_ids: Vec<u64>,
+        skin_face_pairs: Vec<[u64; 2]>,
     },
     /// Source-derived extrusion groups of a folded sheet with nonparallel bends.
     FormedSheetExtrusionUnion {
@@ -991,6 +999,7 @@ enum MaterialFamily {
     Sectional,
     ClippedCoaxial,
     FormedSheet,
+    FormedSheetPatch,
     CapCover,
     SignedCaps,
 }
@@ -1156,6 +1165,11 @@ pub(crate) fn recover_proven_material_fragment<K: CadKernel>(
     best.consider(
         family,
         multi_axis_sheet::recover(source, best.ceiling(ceiling, family)),
+    )?;
+    let family = MaterialFamily::FormedSheetPatch;
+    best.consider(
+        family,
+        sheet_patch_assembly::recover(source, best.ceiling(ceiling, family)),
     )?;
     let family = MaterialFamily::CapCover;
     best.consider(

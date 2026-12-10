@@ -53,6 +53,23 @@ impl ReducedFace {
         })
     }
 
+    /// Cylindrical material support, independent of the authored chart's
+    /// direction. Retain the original swept chart for other recognizers and
+    /// for the independent boundary proof.
+    pub(crate) fn oriented_cylinder(
+        &self,
+        tolerance_mm: f64,
+    ) -> Option<(brep::CylinderSupport, bool)> {
+        if let SurfaceSupport::Cylinder(cylinder) = self.surface {
+            return Some((cylinder, self.surface_forward == cylinder.chart_outward));
+        }
+        let certificate = self.surface.certified_swept_cylinder(tolerance_mm)?;
+        Some((
+            certificate.support,
+            self.surface_forward == certificate.support.chart_outward,
+        ))
+    }
+
     pub fn loop_edges(&self) -> impl Iterator<Item = &OrientedEdgeUse> {
         self.loops.iter().flat_map(|loop_| loop_.edges.iter())
     }

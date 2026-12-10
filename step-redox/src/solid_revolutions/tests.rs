@@ -267,6 +267,7 @@ fn cylinder_profile_accepts_bounded_noisy_trim_vertices() -> anyhow::Result<()> 
                 axis: [0.0, 0.0, 1.0],
                 x_direction: [1.0, 0.0, 0.0],
                 radius_mm: 1.0,
+                chart_outward: true,
             }),
             vec![
                 test_circle_edge(
@@ -481,6 +482,7 @@ fn cone_profile_uses_neighbor_constraint_plus_repeated_trim_circle() -> anyhow::
             axis: [0.0, 0.0, 1.0],
             x_direction: [1.0, 0.0, 0.0],
             radius_mm: 1.5,
+            chart_outward: true,
         }),
         vec![bottom],
     );
@@ -526,6 +528,7 @@ fn split_hemisphere_faces(cylinder_radius_mm: f64) -> Vec<FaceInfo> {
         axis: [0.0, 0.0, 1.0],
         x_direction: [1.0, 0.0, 0.0],
         radius_mm: cylinder_radius_mm,
+        chart_outward: true,
     };
     let plane = brep::PlaneSupport {
         origin_mm: [0.0, 0.0, 2.0],
@@ -948,6 +951,7 @@ fn split_quarter_torus_faces(
         axis: [0.0, 0.0, 1.0],
         x_direction: [1.0, 0.0, 0.0],
         radius_mm: torus_major_radius_mm + torus_minor_radius_mm,
+        chart_outward: true,
     };
     let bottom_plane = brep::PlaneSupport {
         origin_mm: [0.0, 0.0, 1.0],

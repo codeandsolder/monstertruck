@@ -1616,7 +1616,7 @@ fn oriented_support_key(
                 axis: axis_key,
                 closest_mm: cells.point(closest)?,
                 radius_mm: cells.scalar(CellKind::Radius, cylinder.radius_mm)?,
-                radial_outward: forward,
+                radial_outward: forward == cylinder.chart_outward,
             };
             cells.support_with_fit(key, 0.0)
         }
@@ -1699,7 +1699,7 @@ fn cylinder_certificate_key(
         axis: axis_key,
         closest_mm: cells.point(closest)?,
         radius_mm,
-        radial_outward: forward == certificate.radial_outward,
+        radial_outward: forward == cylinder.chart_outward,
     };
     cells.support_with_fit(key, certificate.max_residual_mm)
 }

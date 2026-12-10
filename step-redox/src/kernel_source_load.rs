@@ -854,6 +854,7 @@ mod monstertruck_adapter {
                     axis: [axis.x, axis.y, axis.z],
                     x_direction: circle.x_direction,
                     radius_mm: circle.radius_mm,
+                    chart_outward: normal.dot(axis) > 0.,
                 }));
             }
         }
@@ -890,6 +891,7 @@ mod monstertruck_adapter {
                 axis: [axis.x, axis.y, axis.z],
                 x_direction: native_radial_direction(axis),
                 radius_mm: radius,
+                chart_outward: certificate.is_some_and(AnalyticCarrier::positive_orientation),
             }),
             Some(AnalyticSupport::Cone {
                 apex,

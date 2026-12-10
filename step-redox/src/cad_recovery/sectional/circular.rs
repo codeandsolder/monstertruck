@@ -188,7 +188,7 @@ impl CylinderTrim {
         Some(Self {
             center,
             radius,
-            outward: face.surface_forward,
+            outward: face.surface_forward == cylinder.chart_outward,
             generators: generators.into_values().collect(),
             arcs,
         })

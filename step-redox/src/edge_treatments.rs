@@ -1386,6 +1386,7 @@ mod tests {
             axis: [0.0, 0.0, 1.0],
             x_direction: [1.0, 0.0, 0.0],
             radius_mm: 2.37,
+            chart_outward: true,
         };
         let origin = [0.0, 0.0, 0.0];
         let axis = [0.0, 0.0, 1.0];
