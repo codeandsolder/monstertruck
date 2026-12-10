@@ -200,7 +200,6 @@ impl Journal {
         kernel: &K,
         edited: &mut K::EditedSource,
         target: &ReplayTarget<'_, '_, K>,
-        provenance: &KernelTopologyProvenance,
         mut next: NextPeel,
         mut stop: Option<String>,
     ) -> Result<Option<CadFragment>> {
@@ -215,12 +214,8 @@ impl Journal {
             }
             match next {
                 NextPeel::Boundary => {
-                    let families = peel_projected_features(
-                        kernel,
-                        edited,
-                        provenance,
-                        self.next_boundary_pass(),
-                    )?;
+                    let families =
+                        peel_projected_features(kernel, edited, self.next_boundary_pass())?;
                     if families.is_empty() {
                         break;
                     }
@@ -229,12 +224,7 @@ impl Journal {
                     stop = None;
                 }
                 NextPeel::Treatment | NextPeel::TreatmentThenBoundary => {
-                    let (layers, reason) = treatment_layers::peel_native(
-                        kernel,
-                        edited,
-                        target.source.data_section,
-                        provenance,
-                    )?;
+                    let (layers, reason) = treatment_layers::peel_native(kernel, edited)?;
                     if layers.is_empty() {
                         stop = reason.or(stop);
                         if matches!(next, NextPeel::TreatmentThenBoundary) {
@@ -270,7 +260,6 @@ impl Journal {
 fn peel_projected_features<K: CadKernel + SourceTopologyEditor>(
     kernel: &K,
     edited: &mut K::EditedSource,
-    original: &KernelTopologyProvenance,
     first_pass: usize,
 ) -> Result<Vec<RecoveredBoundaryFeatureFamily>> {
     let projection = kernel.edited_source_step_projection(edited)?;
@@ -285,7 +274,7 @@ fn peel_projected_features<K: CadKernel + SourceTopologyEditor>(
     let index = crate::step_graph::build_index(&entities);
     let units = monstertruck_io::step::load::units::SourceLengthUnits::new(&entities, &index);
     let space = units.model_space(source.id)?;
-    let old_ids = treatment_layers::original_face_ids(original)?;
+    let original = kernel.inspect_edited_source(edited)?;
     let mut families = Vec::new();
     let mut native = kernel.edited_source_reduced_brep(edited)?;
     let mut pass = first_pass;
@@ -317,6 +306,29 @@ fn peel_projected_features<K: CadKernel + SourceTopologyEditor>(
             expected.len() < native.faces().count(),
             "projected feature does not decrease face count"
         );
+        for family in &mut prepared.families {
+            for member in std::iter::once(&mut family.source_member).chain(&mut family.members) {
+                member.face_ids = member
+                    .face_ids
+                    .iter()
+                    .map(|id| {
+                        let native = projection
+                            .topology
+                            .face_for_source_id(0, *id)
+                            .context("projected feature member has no native identity")?;
+                        original.authored_face_ids(native)
+                    })
+                    .collect::<Result<Vec<_>>>()?
+                    .into_iter()
+                    .flatten()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                // Snapshot bound IDs are private to its exchange.
+                member.interface_bound_ids.clear();
+            }
+            family.original_source_ids = true;
+        }
         kernel.apply_edited_source_patches(edited, &[prepared.patch])?;
         apply_boundary_feature_peel_plan(&mut entities, &index, &prepared.plan)?;
         native = kernel.edited_source_reduced_brep(edited)?;
@@ -324,23 +336,7 @@ fn peel_projected_features<K: CadKernel + SourceTopologyEditor>(
             native.faces().map(|face| face.id).collect::<BTreeSet<_>>() == expected,
             "projected feature transaction changed unexpected native face identities"
         );
-        for mut family in prepared.families {
-            for member in std::iter::once(&mut family.source_member).chain(&mut family.members) {
-                member.face_ids = member
-                    .face_ids
-                    .iter()
-                    .filter_map(|id| {
-                        let native = projection.topology.face_for_source_id(0, *id)?;
-                        old_ids.get(&native.raw()).copied()
-                    })
-                    .collect();
-                // Snapshot bound IDs are private to its exchange. They must
-                // never leak into original document provenance.
-                member.interface_bound_ids.clear();
-            }
-            family.original_source_ids = true;
-            families.push(family);
-        }
+        families.extend(prepared.families);
         pass += 1;
     }
 }
@@ -456,7 +452,7 @@ mod tests {
         )?;
         let (
             _,
-            provenance,
+            _provenance,
             treatment_layers::PeelOutcome {
                 mut edited,
                 layers,
@@ -492,7 +488,7 @@ mod tests {
                 proven.insert(id);
             }
         }
-        let families = peel_projected_features(&kernel, &mut edited, &provenance, 0)?;
+        let families = peel_projected_features(&kernel, &mut edited, 0)?;
         let faces = kernel.inspect_edited_source(&edited)?.faces;
         eprintln!(
             "strict tool proofs={}, peeled families={}, remaining faces={faces}",
@@ -575,8 +571,12 @@ mod tests {
             }),
             "inverse-created edges must receive their current native identities in the projection"
         );
-        let expected_original = treatment_layers::original_face_ids(&provenance)?;
-        let families = peel_projected_features(&kernel, &mut edited, &provenance, 0)?;
+        let expected_original = provenance
+            .faces
+            .iter()
+            .filter_map(|entry| entry.shell_member.or(entry.source).map(|source| source.id))
+            .collect::<BTreeSet<_>>();
+        let families = peel_projected_features(&kernel, &mut edited, 0)?;
         assert_eq!(families.len(), 1, "expected a single restored boss family");
         assert!(families[0].members.iter().all(|member| {
             member.interface_bound_ids.is_empty()
@@ -584,7 +584,7 @@ mod tests {
                 && member
                     .face_ids
                     .iter()
-                    .all(|id| expected_original.values().any(|original| original == id))
+                    .all(|id| expected_original.contains(id))
         }));
         assert_eq!(kernel.inspect_edited_source(&edited)?.faces, 6);
         let host = super::super::recognize_native_edited_hosts(&kernel, &edited)?
