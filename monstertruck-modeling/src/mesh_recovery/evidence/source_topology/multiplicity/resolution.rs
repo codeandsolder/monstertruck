@@ -4,7 +4,7 @@
 //! It is not a volume cutoff, a geometry edit, or a claim of exact overlap.
 use super::{InputPolygon, SourcePlanarCollapse};
 use crate::Point3;
-use monstertruck_planar::interval::Interval;
+use monstertruck_core::interval::Interval;
 use std::collections::BTreeMap;
 
 pub(super) struct Filter<'a> {

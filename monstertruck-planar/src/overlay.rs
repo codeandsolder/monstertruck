@@ -6,9 +6,10 @@
 
 use crate::{
     domain,
-    interval::Interval,
     spatial::{Bounds, Entry, Tree},
 };
+
+use monstertruck_core::interval::Interval;
 
 type Point = [f64; 2];
 type Vector = [Interval; 2];
