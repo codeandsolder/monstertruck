@@ -63,27 +63,38 @@ pub(super) fn compact_axis(
             vertices.extend(evidence.source_polygon_vertices(polygon)?.iter().copied());
         }
     }
-    let mut vectors = vertices
+    let source_and_native = vertices
         .iter()
-        .map(|&id| points.get(id).map(|p| *p - center))
+        .map(|&id| Some([*evidence.positions.get(id)?, *points.get(id)?]))
         .collect::<Option<Vec<_>>>()?;
+    let mut vectors = source_and_native
+        .iter()
+        .flatten()
+        .map(|point| *point - center)
+        .collect::<Vec<_>>();
     let edges = boundary
         .loops
         .iter()
         .flatten()
-        .map(|r| trims.get(r.trim)?.as_ref().ok())
+        .map(|r| {
+            trims
+                .get(r.trim)?
+                .as_ref()
+                .ok()
+                .filter(|edges| !edges.is_empty())
+        })
         .collect::<Option<Vec<_>>>()?
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
     let certify = |direction| {
-        vertices.iter().all(|&id| {
-            points
-                .get(id)
-                .is_some_and(|&point| point_inside_halfspace(point, center, direction, margin))
-        }) && edges
+        source_and_native
             .iter()
-            .all(|edge| curve_inside_halfspace(edge, center, direction, margin))
+            .flatten()
+            .all(|&point| point_inside_halfspace(point, center, direction, margin))
+            && edges
+                .iter()
+                .all(|edge| curve_inside_halfspace(edge, center, direction, margin))
     };
     if let Some(direction) = separator(&vectors, margin)
         && certify(direction)
@@ -109,6 +120,84 @@ pub(super) fn compact_axis(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reconciled_octant_cannot_hide_antipodal_source_vertices()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            Curve, builder,
+            mesh_recovery::{EvidenceOptions, OrientedTrim, analyze_mesh_evidence},
+        };
+        use monstertruck_mesh::{Faces, PolygonMesh, StandardAttributes};
+        let source = [
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(-1.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+        ];
+        let reconciled = [
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+            Point3::new(0.0, 0.0, 1.0),
+        ];
+        let make_evidence =
+            |positions: [Point3; 3]| -> Result<MeshEvidence, Box<dyn std::error::Error>> {
+                let mesh = PolygonMesh::new(
+                    StandardAttributes {
+                        positions: positions.to_vec(),
+                        ..Default::default()
+                    },
+                    Faces::from_iter([[0, 1, 2]]),
+                )?;
+                Ok(analyze_mesh_evidence(&mesh, EvidenceOptions::default())?)
+            };
+        let mut evidence = make_evidence(source)?;
+        let positions = evidence
+            .positions
+            .iter()
+            .map(|point| {
+                let index = source
+                    .iter()
+                    .position(|p| p == point)
+                    .ok_or("source point")?;
+                Ok(reconciled[index])
+            })
+            .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
+        let vertices = builder::vertices(reconciled);
+        let center = Point3::new(0.0, 0.0, 0.0);
+        let edges = (0..3)
+            .map(|id| {
+                let next = (id + 1) % 3;
+                let middle =
+                    center + ((reconciled[id] - center) + (reconciled[next] - center)).normalize();
+                builder::circle_arc::<Curve>(&vertices[id], &vertices[next], middle)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let boundary = RegionTrimLoops {
+            loops: vec![vec![OrientedTrim {
+                trim: 0,
+                reversed: false,
+            }]],
+            pinched_vertices: Vec::new(),
+        };
+        let trims = [Ok(edges)];
+        let supports = (0..evidence.planar_supports.len()).collect::<Vec<_>>();
+        assert!(
+            compact_axis(
+                center, &boundary, &trims, &evidence, &supports, &positions, 1.0e-8
+            )
+            .is_none()
+        );
+        // The same native octant and ownership really do admit a compact
+        // chart when the source positions also lie in that octant.
+        evidence.positions.clone_from(&positions);
+        assert!(
+            compact_axis(
+                center, &boundary, &trims, &evidence, &supports, &positions, 1.0e-8
+            )
+            .is_some()
+        );
+        Ok(())
+    }
+
     #[test]
     fn separating_direction_is_not_the_sample_centroid() {
         let mut points = vec![Vector3::new(1.0, 1.0, 0.0); 80];
