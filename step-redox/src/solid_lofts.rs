@@ -653,7 +653,22 @@ fn walk_loft(topology: &Topology<'_>, cap: &ReducedFace, allow_extended: bool) -
 /// Recognize a complete planar ruled loft using source cap-to-cap wall
 /// correspondence. A general polygon and any number of stages are supported.
 pub fn detect_sectioned_planar_loft(solid: &ReducedSolid) -> Option<CadFragment> {
+    if let Some(fragment) = recognize_planar_loft(solid, &BTreeMap::new()) {
+        return Some(fragment);
+    }
+    // Source face partitioning is a representation choice. Recognize on
+    // the proven coplanar semantic view while retaining all original
+    // cap and side member identities in the constructive fragment.
+    let (view, members) = solid.coalesced_planar_view()?;
+    recognize_planar_loft(&view, &members)
+}
+
+fn recognize_planar_loft(
+    solid: &ReducedSolid,
+    members: &BTreeMap<u64, Vec<u64>>,
+) -> Option<CadFragment> {
     solid.validate_closed_topology()?;
+    let face_group = |id| members.get(&id).cloned().unwrap_or_else(|| vec![id]);
     let topology = Topology::new(solid);
     solid
         .faces()
@@ -672,11 +687,12 @@ pub fn detect_sectioned_planar_loft(solid: &ReducedSolid) -> Option<CadFragment>
             };
             let side_face_ids = solid
                 .faces()
-                .filter_map(|f| (!cap_face_ids.contains(&f.id)).then_some(f.id))
+                .filter(|f| !cap_face_ids.contains(&f.id))
+                .flat_map(|f| face_group(f.id))
                 .collect();
             let source = CadFragmentSource::SolidLoft {
                 solid_id: solid.solid_id(),
-                cap_face_ids,
+                cap_face_groups: cap_face_ids.map(face_group),
                 side_face_ids,
             };
             Some((span, walk.model(source)?))
@@ -926,6 +942,69 @@ mod terminal_extension_tests {
         assert!(
             matches!(recovered.model.node(recovered.root)?, CadNode::Loft { sections } if sections.len() == 2)
         );
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn partitioned_pentagonal_loft_preserves_all_authored_face_roles() -> anyhow::Result<()> {
+        use crate::cad_kernel::{CadKernel, monstertruck::MonstertruckKernel};
+        let bytes = include_bytes!("../validation/fixtures/partitioned_pentagonal_loft.step");
+        let exchange = ParsedStepSource::parse(bytes)?.exchange;
+        let entities = &exchange.data[0].entities;
+        let index = build_index(entities);
+        let kernel = MonstertruckKernel::project_standard();
+        let proof =
+            crate::cad_recovery::SourceRecovery::from_physical(16, entities, &index, &kernel)
+                .ok_or_else(|| anyhow::anyhow!("partitioned authored boundary is not supported"))?;
+        let solid = proof
+            .reduced_solid()
+            .ok_or_else(|| anyhow::anyhow!("missing partitioned source topology"))?;
+        let recovered = detect_sectioned_planar_loft(solid).ok_or_else(|| {
+            anyhow::anyhow!("partitioned three-station pentagonal loft was not recognized")
+        })?;
+        let CadFragmentSource::SolidLoft {
+            cap_face_groups,
+            side_face_ids,
+            ..
+        } = &recovered.source
+        else {
+            anyhow::bail!("expected one typed editable loft");
+        };
+        assert_eq!(cap_face_groups.each_ref().map(Vec::len), [3, 3]);
+        assert_eq!(side_face_ids.len(), 20);
+        let source_faces = solid.faces().map(|f| f.id).collect::<BTreeSet<_>>();
+        assert_eq!(
+            cap_face_groups
+                .iter()
+                .flatten()
+                .chain(side_face_ids)
+                .copied()
+                .collect::<BTreeSet<_>>(),
+            source_faces
+        );
+        let CadNode::Loft { sections } = recovered.model.node(recovered.root)? else {
+            anyhow::bail!("expected single loft node");
+        };
+        assert_eq!(sections.len(), 3);
+        assert!(
+            sections
+                .iter()
+                .all(|section| section.profile.loops[0].curves.len() == 5)
+        );
+        assert!(proof.proves(&recovered.model, recovered.root, None)?);
+
+        let report = crate::complete_ir::recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
+        assert_eq!(report.constructively_recovered_solid_count, 1);
+        assert_eq!(
+            report.source_boundary_verified_solids,
+            [report.body_scan.solids[0].source]
+        );
+        let [loft] = report.solid_lofts.as_slice() else {
+            anyhow::bail!("complete IR did not select the certified loft");
+        };
+        let evaluated = kernel.evaluate(&loft.fragment.model, loft.fragment.root)?;
+        assert!(proof.matches_evaluated_boundary(&evaluated)?);
         Ok(())
     }
 
