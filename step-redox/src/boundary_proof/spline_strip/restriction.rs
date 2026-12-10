@@ -598,7 +598,7 @@ mod tests {
         let [start, end] = trim_endpoints(&child)?;
         let tolerance = 2. * POINT_Q_MM;
         let mut point = end.mm;
-        point[2] += 0.9 * tolerance;
+        point[2] = 0.9_f64.mul_add(tolerance, point[2]);
         let within = TrimEndpoint::new(point).context("within")?;
         let fit = profile_piece(&parent.key, &child, [start, within], tolerance)
             .context("raw endpoint within tolerance")?;
