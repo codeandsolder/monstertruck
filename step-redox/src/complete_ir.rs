@@ -5219,6 +5219,90 @@ END-ISO-10303-21;
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
+    fn native_sheet_target_fixedpoint_diagnostic() -> Result<()> {
+        let cases: &[(&str, &[u8])] = &[
+            (
+                "29507/cada3171",
+                include_bytes!("../validation/fixtures/native_terminal_sector_cada3171.step"),
+            ),
+            (
+                "30036/98de9cb1",
+                include_bytes!("../validation/fixtures/native_fixedpoint_host_98de9cb1.step"),
+            ),
+        ];
+        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        for &(name, bytes) in cases {
+            let document = kernel.resolve_source_exchange(
+                monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
+            )?;
+            let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+            let [solid] = load.solids.as_slice() else {
+                bail!("expected one real source body");
+            };
+            let provenance = solid
+                .topology_provenance
+                .as_ref()
+                .context("missing native source identities")?;
+            let entities = &document.as_ref().data[solid.source.data_section].entities;
+            let index = crate::step_graph::build_index(entities);
+            let proof = SourceRecovery::from_physical(solid.source.id, entities, &index, &kernel)
+                .context("missing independent source proof")?;
+            let mut outcome = treatment_layers::peel(&kernel, &document, solid.source, provenance)?;
+            eprintln!(
+                "{name}: initial layers={} stop={:?}",
+                outcome.layers.len(),
+                outcome.stop
+            );
+            loop {
+                let merged = kernel.normalize_edited_source(&mut outcome.edited)?;
+                let (layers, stop) = treatment_layers::peel_native(&kernel, &mut outcome.edited)?;
+                eprintln!(
+                    "{name}: normalized merges={merged}; layers={} stop={stop:?}",
+                    layers.len()
+                );
+                if layers.is_empty() {
+                    break;
+                }
+                outcome.layers.extend(layers);
+            }
+            let state = kernel.inspect_edited_source(&outcome.edited)?;
+            let reduced = kernel.edited_source_reduced_brep(&outcome.edited)?;
+            assert_eq!(state.boundary_shells, 1);
+            assert!(reduced.validate_closed_topology().is_some());
+            eprintln!(
+                "{name}: residual faces={}, layers={}",
+                state.faces,
+                outcome.layers.len()
+            );
+            crate::cad_recovery::sheet_patch_assembly::describe_real_components(&reduced)?;
+            for (_, proposals) in native_host_tiers(&kernel, &outcome.edited, true) {
+                let proposals = match proposals {
+                    Ok(proposals) => proposals,
+                    Err(error) => {
+                        eprintln!("{name}: tier error {error:#}");
+                        continue;
+                    }
+                };
+                for host in proposals {
+                    let description = format!("{:?}", host.source);
+                    let host_result = kernel
+                        .evaluate(&host.model, host.root)
+                        .map(|evaluated| kernel.summarize(&evaluated).is_single_solid());
+                    let replay =
+                        treatment_layers::replay(host, solid.source.id, outcome.layers.clone());
+                    let result = replay
+                        .and_then(|replayed| proof.proves(&replayed.model, replayed.root, None));
+                    eprintln!(
+                        "{name}: host {description}; host single solid={host_result:?}; full original proof={result:?}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
     fn native_journal_certifies_cap_assemblies_without_intermediate_step() -> Result<()> {
         let kernel = NoSourceSnapshotKernel(
             crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard(),

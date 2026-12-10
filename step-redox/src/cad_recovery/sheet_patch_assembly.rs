@@ -489,6 +489,90 @@ pub(super) fn recover<K: CadKernel>(
     Ok(None)
 }
 
+#[cfg(test)]
+pub(crate) fn describe_real_components(solid: &ReducedSolid) -> Result<()> {
+    let Some(evidence) = formed_sheet::detect_from_reduced(solid, 1, 1) else {
+        eprintln!("no paired skin evidence");
+        return Ok(());
+    };
+    eprintln!(
+        "paired sheet thickness={}, cylinders={:?}, planes={:?}, adjacencies={:?}",
+        evidence.thickness_mm,
+        evidence.cylinder_pairs,
+        evidence.plane_pairs,
+        evidence.patch_adjacencies
+    );
+    let graph = FaceIncidence::new(solid);
+    for group in components(&evidence) {
+        eprintln!("component={group:?}");
+        let Some(closures) = interfaces(solid, &evidence, &group) else {
+            for adjacency in &evidence.patch_adjacencies {
+                if !group.contains(&adjacency.patch_a) || !group.contains(&adjacency.patch_b) {
+                    continue;
+                }
+                let plane = interface_support(solid, &evidence, adjacency);
+                eprintln!(
+                    "interface {adjacency:?}: support={plane:?}; material sides={:?}",
+                    plane.and_then(|plane| Some([
+                        orient_interface(
+                            solid,
+                            skin_faces(solid, skin_ids(&evidence, adjacency.patch_a))?,
+                            plane
+                        )?,
+                        orient_interface(
+                            solid,
+                            skin_faces(solid, skin_ids(&evidence, adjacency.patch_b))?,
+                            plane
+                        )?,
+                    ]))
+                );
+            }
+            continue;
+        };
+        for patch in group {
+            let ids = skin_ids(&evidence, patch);
+            let closure = &closures[patch_index(&evidence, patch)];
+            let result = match patch {
+                SheetPatchId::Plane(index) => {
+                    flat_patch(solid, &evidence.plane_pairs[index], closure)
+                }
+                SheetPatchId::Cylinder(index) => {
+                    propose_bend(solid, &evidence.cylinder_pairs[index], closure)
+                }
+            };
+            eprintln!(
+                "patch {patch:?}, faces={ids:?}: {:?}",
+                result.as_ref().map(|model| model
+                    .as_ref()
+                    .map(|(model, root)| (model.nodes.len(), model.complexity_score(*root))))
+            );
+            if !matches!(result, Ok(Some(_))) {
+                for id in ids {
+                    let Some(face) = solid.face(id) else {
+                        continue;
+                    };
+                    eprintln!(
+                        " skin={id}, forward={}, support={:?}",
+                        face.surface_forward, face.surface
+                    );
+                    for edge in face.loop_edges() {
+                        let neighbor = graph.neighbor(id, edge.edge_id);
+                        eprintln!(
+                            "  edge={} {} -> {}: closure={:?}; neighbor={:?}",
+                            edge.edge_id,
+                            edge.start_vertex,
+                            edge.end_vertex,
+                            closure.get(&edge.edge_id),
+                            neighbor.map(|face| (face.id, face.surface_forward, &face.surface))
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(all(test, feature = "cad-kernel-monstertruck"))]
 mod tests {
     use super::*;
