@@ -2,6 +2,7 @@ import {installFileDrop} from "./file-drop.js";
 import {assemblyRows,indexAssembly,occurrenceInfo} from "./assembly.js";
 import {VirtualRows} from "./virtual-list.js";
 import {inspectionView} from "./viewport.js";
+import {collectDiagnostics,executionSummary,filterDiagnostics} from "./diagnostics.js";
 const $ = id => document.getElementById(id);
 const fmt = new Intl.NumberFormat(undefined, {maximumFractionDigits:2});
 const n = value => value == null ? "—" : fmt.format(value);
@@ -16,6 +17,7 @@ let selected = new Set(), selectedWhole = false, detail = null, entitySelection 
 let expanded = new Set(), showAll = false, treeLimit = 800;
 let documentIntent = 0, comparisonOptions = null, comparisonBody = null, sourceRoots = [];
 let renderErrors = [null,null,null];
+let runPhase="idle",activePanel=null,runError=null,replayIssue=null,replayPending=false;
 let assembly=indexAssembly([]),assemblyExpanded=new Set(),sourceMode="step",currentOccurrence=null,assemblyAxes=true;
 
 function el(tag, cls, value) {
@@ -84,7 +86,8 @@ function setBusy(value) {
 function resetStages() {
   stages=[null,null,null];renderErrors=[null,null,null];comparisonOptions=null;comparisonBody=null;$("exportReport").disabled=true;featureStage=null;nativeReady=false;nativeControls();renderer?.clear();
   for(let i=0;i<3;i++){state(i,"idle");renderStats(i);}
-  clearSelection();renderRecoveryLists();$("scale").textContent="";invalidate();
+  runPhase="idle";activePanel=null;runError=null;replayIssue=null;replayPending=false;
+  clearSelection();renderRecoveryLists();renderDiagnostics(true);$("scale").textContent="";invalidate();
 }
 function resetDocument() {
   doc=null;entities=new Map();incoming=new Map();sourceRoots=[];currentBody=null;expanded=new Set();treeLimit=800;
@@ -98,7 +101,7 @@ function newWorker() {
   const current=new Worker(new URL("./worker.js",import.meta.url),{type:"module"});
   worker=current;
   current.onmessage=({data})=>{if(worker===current)onWorker(data);};
-  current.onerror=e=>{if(worker!==current)return;activity("Worker error: "+e.message);setBusy(false);};
+  current.onerror=e=>{if(worker!==current)return;workerFailed("Worker error: "+e.message);};
 }
 async function openFile(input) {
   documentIntent++;file=input;const token=++request;pendingBody=null;reopening=false;newWorker();resetDocument();setBusy(true);
@@ -145,13 +148,17 @@ function runComparison() {
   const options=validInputs();if(!currentBody||!options)return false;
   const token=++request;resetStages();comparisonOptions=options;comparisonBody={...currentBody};setBusy(true);
   for(let i=0;i<3;i++)state(i,"queued");
-  activity("Starting comparison for "+currentBody.key);
+  runPhase="running";activePanel=null;
+  activity("Starting comparison for "+currentBody.key);renderDiagnostics(true);
   worker.postMessage({type:"run",request:token,section:currentBody.section,id:currentBody.id,...options});
   return true;
 }
 async function cancel() {
   if(!file)return;
   const body=currentBody?.key;
+  if(runPhase==="running"){runPhase="cancelled";activePanel=null;}
+  if(replayPending){replayIssue="Replay cancelled; rerun comparison to replay or restore geometry.";replayPending=false;}
+  renderDiagnostics();
   const token=++request;newWorker();setBusy(true);pendingBody=body;reopening=true;
   activity("Computation cancelled · Reopening source index");
   for(let i=0;i<3;i++)if(!stages[i])state(i,"idle","Cancelled");
@@ -162,10 +169,16 @@ function previewNode(node) {
   if(busy||!nativeReady)return;
   if(detail)detail.recordPending=false;
   const token=++request;
-  setBusy(true);
+  replayPending=true;replayIssue=null;setBusy(true);renderDiagnostics();
   worker.postMessage({type:"preview",request:token,node});
 }
 $("nativeReset").onclick=()=>previewNode(null);
+function workerFailed(message) {
+  if(runPhase==="running"){runPhase="failed";activePanel=null;}
+  if(replayPending){replayIssue=message;replayPending=false;}
+  else runError=message;
+  activity(message);setBusy(false);renderDiagnostics();
+}
 function onWorker(data) {
   if(data.request!==request)return;
   switch(data.type) {
@@ -197,7 +210,7 @@ function onWorker(data) {
       if(wasCancelled)activity("Cancelled · Run comparison to restart");else runComparison();
       break;
     }
-    case "working":state(data.panel,"working");activity(titles[data.panel]+" · Computing in WASM worker");break;
+    case "working":activePanel=data.panel;state(data.panel,"working");activity(titles[data.panel]+" · Computing in WASM worker");break;
     case "stage": {
       stages[data.panel]=data.info;
       if(data.panel===1){featureStage=null;nativeReady=data.info.root!=null;nativeControls();}
@@ -220,23 +233,23 @@ function onWorker(data) {
     }
     case "feature-working":activity("Replaying constructive node · Computing in WASM worker");break;
     case "feature": {
-      if(!data.info.triangles){activity(data.info.notes.join(" · ") || "No solid geometry for this node");break;}
+      if(!data.info.triangles){replayIssue=data.info.notes.join(" · ") || "No solid geometry for this node";activity(replayIssue);break;}
       try { renderer?.set_mesh(1,data.vertices,data.groups,data.info.groups.length); }
-      catch(error){gpuError(error);activity("Feature upload failed: "+String(error));break;}
-      renderErrors[1]=null;
+      catch(error){gpuError(error);replayIssue="Feature upload failed: "+String(error);activity(replayIssue);break;}
       featureStage=data.info.preview_node==null?null:data.info;
-      if(!featureStage)stages[1]=data.info;
+      if(!featureStage){stages[1]=data.info;renderErrors[1]=null;}
       state(1,data.info.status,featureStage?(data.info.status==="partial"?"Partial replay":"Intermediate"):undefined);
       nativeControls();renderStats(1);renderRecoveryLists();applySelection();invalidate();
       activity(featureStage?"Intermediate replay · Final body proof does not apply":"Full recovered solid restored");
       break;
     }
-    case "feature-error":activity("Feature replay: "+data.error);break;
-    case "feature-done":setBusy(false);break;
+    case "feature-error":replayIssue=data.error;activity("Feature replay: "+data.error);break;
+    case "feature-done":replayPending=false;setBusy(false);break;
     case "stage-error":stages[data.panel]={status:"error",notes:[data.error],groups:[],nodes:[]};state(data.panel,"error");renderStats(data.panel);renderRecoveryLists();applySelection();break;
-    case "done":setBusy(false);activity("Comparison finished · Select geometry or a source entity to inspect correspondence");break;
-    case "error":setBusy(false);activity("Error: "+data.error);$("tree").replaceChildren(el("div","note",data.error));break;
+    case "done":runPhase="finished";activePanel=null;setBusy(false);activity("Comparison finished · Select geometry or a source entity to inspect correspondence");break;
+    case "error":workerFailed("Error: "+data.error);if(!doc)$("tree").replaceChildren(el("div","note",data.error));break;
   }
+  if(data.type!=="entity-record")renderDiagnostics();
 }
 function bodyMeta(){
   const root=$("bodymeta");
@@ -259,7 +272,8 @@ $("run").onclick=runComparison;$("cancel").onclick=cancel;
 $("exportReport").onclick=()=>{
   if(busy||!comparisonBody||!comparisonOptions)return;
   const report={
-    schema:"monstertruck-recovery-comparison-v1",
+    schema:"monstertruck-recovery-comparison-v2",
+    execution:executionSummary(stages,runPhase,activePanel,runError,replayIssue),
     source:{name:file?.name??null,bytes:doc?.bytes??null,encoding:doc?.encoding??null,body:comparisonBody},
     settings:{tessellation_mm:comparisonOptions.tolerance,mesh_chord_budget_mm:comparisonOptions.chord,deviation_samples_per_direction:comparisonOptions.deviationSamples},
     stages:stages.map((info,panel)=>({panel:titles[panel],info,render_error:renderErrors[panel]})),
@@ -297,6 +311,7 @@ function relatedSourceEntities(keys) {
 }
 function pickEntity(key) {
   const e=entities.get(key);if(!e)return;
+  showInspector(false);
   selected=relatedSourceEntities([key]);selectedWhole=selected.has(currentBody?.key);
   detail={entityKey:key,label:e.kinds.join(" + "),sources:[key],description:e.label||"",refs:e.references};entitySelection++;applySelection();requestSourceRecord();
 }
@@ -316,6 +331,7 @@ function requestSourceRecord() {
 }
 function pickGroup(panel,id){
   const g=visibleStage(panel)?.groups.find(g=>g.id===id);if(!g)return;
+  showInspector(false);
   selectedWhole=!(panel===1&&featureStage)&&g.sources.includes(currentBody?.key);
   selected=panel===1&&featureStage?featureEvidence(g.sources):new Set(g.sources);detail={groupStage:visibleStage(panel),groupId:id,label:g.label,kind:g.kind,sources:g.sources,description:g.diagnostic||"",faces:g.faces,polygons:g.polygons,inputPolygons:g.input_polygons,surfaceArea:g.surface_area_mm2,parameters:g.parameters};applySelection();
 }
@@ -363,7 +379,7 @@ function renderSelection(){
   const root=$("selection");root.replaceChildren();
   if(!detail){
     root.textContent="Select a face, recovered region, or source entity.";
-    for(const note of stages[0]?.notes??[])root.append(el("p","note",note));
+
     return;
   }
   root.append(el("strong",null,detail.label));
@@ -638,3 +654,83 @@ function renderRecoveryLists(){
   }
 }
 renderRecoveryLists();
+
+const diagnosticTitles=[...titles,"Intermediate replay","Worker"];
+let diagnosticRows=[],visibleDiagnostics=[],selectedDiagnostic=null;
+const diagnosticView=new VirtualRows($("diagnosticList"),row=>{
+  if(row.empty)return el("div","virtual-empty",row.message);
+  const button=el("button","list-row virtual-row");
+  button.title=row.message;
+  button.append(el("span","virtual-label",row.label?row.label+": "+row.message:row.message),
+    el("span","secondary",diagnosticTitles[row.panel]));
+  button.onclick=()=>showDiagnostic(row);
+  return button;
+});
+function showDiagnostic(row){
+  selectedDiagnostic=row;
+  const root=$("diagnosticDetail");root.replaceChildren();
+  root.append(el("strong",null,diagnosticTitles[row.panel]+" · "+row.kind));
+  if(row.label)root.append(el("p",null,row.label));
+  root.append(el("p","diagnostic-message",row.message));
+  for(const key of row.sources??[]){
+    const button=entityRef(key),navigate=button.onclick;
+    button.onclick=()=>{showInspector(false);navigate();};root.append(button);
+  }
+  if(row.group!=null&&(row.panel!==1||!featureStage)){
+    const button=el("button","ref","Inspect region");
+    button.onclick=()=>{showInspector(false);pickGroup(row.panel===3?1:row.panel,row.group);};
+    root.append(button);
+  }
+}
+function showInspector(diagnostics){
+  $("evidenceTab").setAttribute("aria-pressed",String(!diagnostics));
+  $("diagnosticsTab").setAttribute("aria-pressed",String(diagnostics));
+  $("evidenceView").hidden=diagnostics;$("diagnosticsView").hidden=!diagnostics;
+}
+$("evidenceTab").onclick=()=>showInspector(false);
+$("diagnosticsTab").onclick=()=>showInspector(true);
+function clearDiagnosticSelection(){
+  selectedDiagnostic=null;
+  $("diagnosticDetail").textContent="Select a diagnostic for its full message and source references.";
+}
+function applyDiagnosticFilter(resetScroll=true){
+  visibleDiagnostics=filterDiagnostics(diagnosticRows,$("diagnosticStage").value,$("diagnosticSearch").value);
+  if(selectedDiagnostic&&!visibleDiagnostics.includes(selectedDiagnostic))clearDiagnosticSelection();
+  diagnosticView.setRows(visibleDiagnostics.length?visibleDiagnostics:[{empty:true,message:diagnosticRows.length?"No matching diagnostics":"No diagnostic messages"}],resetScroll);
+  $("copyDiagnostics").disabled=!visibleDiagnostics.length;
+}
+$("diagnosticStage").onchange=()=>applyDiagnosticFilter();
+$("diagnosticSearch").oninput=()=>applyDiagnosticFilter();
+$("copyDiagnostics").onclick=async()=>{
+  const text=visibleDiagnostics.map(row=>diagnosticTitles[row.panel]+" · "+row.kind+"\n"+(row.label?row.label+": ":"")+row.message+(row.sources?.length?"\nReferences: "+row.sources.join(", "):"")).join("\n\n");
+  try{await navigator.clipboard.writeText(text);activity("Filtered diagnostics copied");}
+  catch(error){activity("Clipboard: "+String(error));}
+};
+function renderDiagnostics(reset=false){
+  if(reset){
+    $("diagnosticSearch").value="";$("diagnosticStage").value="all";clearDiagnosticSelection();
+  }
+  const execution=executionSummary(stages,runPhase,activePanel,runError,replayIssue);
+  const summary=$("runSummary");summary.replaceChildren();
+  const outcome=el("strong",null,({idle:"No comparison",running:"Comparison running",finished:"Comparison finished",cancelled:"Comparison cancelled",failed:"Comparison failed"})[runPhase]);
+  outcome.dataset.phase=runPhase;summary.append(outcome);
+  for(const [panel,status] of execution.stages.entries()){
+    const item=el("span","run-stage",["Source","Native","Mesh"][panel]+": "+status);
+    item.dataset.outcome=status;summary.append(item);
+  }
+  if(replayPending)summary.append(el("span","run-stage","Replay running"));
+  if(comparisonOptions){
+    const settings=comparisonOptions;
+    summary.append(el("span","run-settings","Executed: "+mm(settings.tolerance)+" tessellation · "+mm(settings.chord)+" chord · "+n(settings.deviationSamples)+" samples/direction"));
+  }
+  diagnosticRows=collectDiagnostics(stages,renderErrors,featureStage,replayIssue,runError);
+  if(selectedDiagnostic){
+    const previous=selectedDiagnostic;
+    const current=diagnosticRows.find(row=>row.panel===previous.panel&&row.kind===previous.kind&&row.group===previous.group&&row.message===previous.message&&row.label===previous.label&&row.sources===previous.sources);
+    if(current)showDiagnostic(current);
+    else clearDiagnosticSelection();
+  }
+  $("diagnosticCount").textContent=n(diagnosticRows.length);
+  applyDiagnosticFilter(reset);
+}
+renderDiagnostics(true);
