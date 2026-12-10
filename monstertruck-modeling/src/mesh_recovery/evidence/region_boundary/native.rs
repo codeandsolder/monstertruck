@@ -1648,6 +1648,44 @@ mod tests {
             native_options(),
         )?)
     }
+    fn cylindrical_fixture_wire(
+        domain: &[[f64; 2]],
+        origin: Point3,
+        axis: Vector3,
+        radius: f64,
+    ) -> Result<Wire, Box<dyn std::error::Error>> {
+        let (u, v) = normal_basis(axis);
+        let vertices: Vec<_> = domain
+            .iter()
+            .map(|&[theta, z]| {
+                builder::vertex(origin + (u * theta.cos() + v * theta.sin()) * radius + axis * z)
+            })
+            .collect();
+        let mut edges = Vec::with_capacity(domain.len());
+        for (i, &[theta, z]) in domain.iter().enumerate() {
+            let j = (i + 1) % domain.len();
+            let [next, height] = domain[j];
+            let edge = if (theta - next).abs() < 1e-12 {
+                builder::line(&vertices[i], &vertices[j])
+            } else {
+                if (z - height).abs() >= 1e-12 {
+                    return Err("cylinder fixture edge must be axial or circular".into());
+                }
+                native_circle_edge(
+                    &vertices[i],
+                    &vertices[j],
+                    origin + axis * z,
+                    axis,
+                    radius,
+                    next - theta,
+                    native_options().intersection_tolerance,
+                )?
+            };
+            edges.push(edge);
+        }
+        Ok(edges.into_iter().collect())
+    }
+
     #[test]
     fn finite_cylinder_domain_witness_distinguishes_notch_from_carrier()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1706,28 +1744,8 @@ mod tests {
             [0.8, 2.],
             [0., 2.],
         ];
-        let vertices = domain.map(|p| builder::vertex(point(p)));
-        let mut edges = Vec::new();
-        for (i, [theta, z]) in domain.into_iter().enumerate() {
-            let j = (i + 1) % domain.len();
-            let [next, height] = domain[j];
-            let edge = if (theta - next).abs() < 1e-12 {
-                builder::line(&vertices[i], &vertices[j])
-            } else {
-                assert!((z - height).abs() < 1e-12);
-                native_circle_edge(
-                    &vertices[i],
-                    &vertices[j],
-                    origin + axis * z,
-                    axis,
-                    1.0,
-                    next - theta,
-                    native_options().intersection_tolerance,
-                )?
-            };
-            edges.push(edge);
-        }
-        let face = Face::new(vec![edges.into_iter().collect::<Wire>()], surface.clone())?;
+        let wire = cylindrical_fixture_wire(&domain, origin, axis, 1.0)?;
+        let face = Face::new(vec![wire], surface.clone())?;
         assert!(face.is_geometric_consistent());
         let context = band::BandContext {
             carrier,
@@ -1976,7 +1994,7 @@ mod tests {
                 origin,
                 v,
                 1.0,
-                PI * 0.5 - latitude,
+                PI.mul_add(0.5, -latitude),
                 tol,
             )?,
             native_circle_edge(
@@ -1994,7 +2012,7 @@ mod tests {
                 origin,
                 u,
                 1.0,
-                PI * 0.5 - latitude,
+                PI.mul_add(0.5, -latitude),
                 tol,
             )?,
         ]);
