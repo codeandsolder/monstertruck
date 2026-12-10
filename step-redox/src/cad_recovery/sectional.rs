@@ -25,6 +25,8 @@ use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::BTreeMap;
 
 mod circular;
+mod local;
+pub(super) use local::propose_local_patch;
 mod ruled;
 mod transitions;
 

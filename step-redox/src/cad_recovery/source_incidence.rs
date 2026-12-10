@@ -1,5 +1,11 @@
 //! Section-local adjacency of actual source face and edge identities.
-use crate::reduced_brep::{ReducedFace, ReducedSolid};
+use crate::{
+    brep::{CurveSupport, OrientedEdgeUse},
+    math3::{cross, dot, norm, normalize, sub},
+    reduced_brep::{ReducedFace, ReducedSolid},
+};
+use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+const DIRECTION: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.solid_direction;
 use std::collections::BTreeMap;
 
 pub(super) struct FaceIncidence<'a> {
@@ -45,4 +51,41 @@ pub(super) fn face_witnesses(face: &ReducedFace) -> impl Iterator<Item = [f64; 3
             .into_iter()
             .chain(crate::solid_extrusions::source_boundary_edge_witness_points(edge))
     })
+}
+
+/// Conservative support range of the entire edge, not its sampled trim.
+/// Positive rational weights place the complete curve in its control hull.
+pub(super) fn edge_extent(
+    edge: &OrientedEdgeUse,
+    origin: [f64; 3],
+    axis: [f64; 3],
+) -> Option<[f64; 2]> {
+    let parameter = |point| dot(sub(point, origin), axis);
+    let mut low = parameter(edge.start_mm).min(parameter(edge.end_mm));
+    let mut high = parameter(edge.start_mm).max(parameter(edge.end_mm));
+    match &edge.support {
+        CurveSupport::Line(_) => {}
+        CurveSupport::Circle(circle) => {
+            let center = parameter(circle.center_mm);
+            let extent = circle.radius_mm * norm(cross(normalize(circle.normal, DIRECTION)?, axis));
+            low = low.min(center - extent);
+            high = high.max(center + extent);
+        }
+        CurveSupport::BSpline(spline) => {
+            if spline
+                .weights
+                .as_ref()
+                .is_some_and(|weights| weights.iter().any(|w| !w.is_finite() || *w <= 0.))
+            {
+                return None;
+            }
+            for &point in &spline.control_points_mm {
+                let t = parameter(point);
+                low = low.min(t);
+                high = high.max(t);
+            }
+        }
+        CurveSupport::Other { .. } => return None,
+    }
+    (low.is_finite() && high.is_finite()).then_some([low, high])
 }
