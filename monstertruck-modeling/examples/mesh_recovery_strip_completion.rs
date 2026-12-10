@@ -104,6 +104,6 @@ fn main() -> Result<()> {
             &mut row,
         )?;
     }
-    println!("{}", row);
+    println!("{row}");
     Ok(())
 }

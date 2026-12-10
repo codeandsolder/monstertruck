@@ -1125,17 +1125,18 @@ mod tests {
     use crate::mesh_recovery::{AnalyticRecoveryOptions, recover_analytic_mesh};
     use monstertruck_mesh::{Faces, StandardAttributes};
 
-    fn arc(fraction: f64, offset: f64, z: f64) -> Point3 {
-        if fraction == 0.0 {
+    fn arc(index: u32, segments: u32, offset: f64, z: f64) -> Point3 {
+        if index == 0 {
             return Point3::new(1.0, 0.0, z);
         }
-        if fraction == 1.0 {
+        if index == segments {
             return Point3::new(-1.0, 0.0, z);
         }
+        let fraction = f64::from(index) / f64::from(segments);
         let start = (-offset).atan2(1.0);
-        let t = fraction.mul_add(std::f64::consts::PI - 2.0 * start, start);
+        let t = fraction.mul_add((-2.0_f64).mul_add(start, std::f64::consts::PI), start);
         let radius = 1.0_f64.hypot(offset);
-        Point3::new(radius * t.cos(), offset + radius * t.sin(), z)
+        Point3::new(radius * t.cos(), radius.mul_add(t.sin(), offset), z)
     }
 
     fn two_cylinders() -> PolygonMesh {
@@ -1151,7 +1152,7 @@ mod tests {
                         row.push(usize::from(i != 0));
                     } else {
                         row.push(positions.len());
-                        positions.push(arc(f64::from(i) / f64::from(segments), offset, z));
+                        positions.push(arc(i, segments, offset, z));
                     }
                 }
                 rows.push(row);
@@ -1203,12 +1204,12 @@ mod tests {
             origin: Point3::new(0.0, 0.0, 0.0),
             normal: Vector3::unit_z(),
         };
-        let mut positions = vec![arc(0.0, 0.0, 0.0), arc(1.0, 0.0, 0.0)];
+        let mut positions = vec![arc(0, 1, 0.0, 0.0), arc(1, 1, 0.0, 0.0)];
         let mut paths = [vec![0], vec![0]];
         for (side, count, offset) in [(0, 16, 0.0), (1, 13, 0.001)] {
             for i in 1..count {
                 paths[side].push(positions.len());
-                positions.push(arc(f64::from(i) / f64::from(count), offset, 0.0));
+                positions.push(arc(i, count, offset, 0.0));
             }
             paths[side].push(1);
         }
