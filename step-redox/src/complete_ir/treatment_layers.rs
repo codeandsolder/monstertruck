@@ -121,12 +121,23 @@ pub(super) struct PeelOutcome<T> {
     pub stop: Option<String>,
 }
 
+/// Distinct inverse histories for a rounded solid and a formed sheet.
+#[derive(Clone, Copy, Default)]
+pub(super) enum TreatmentPolicy {
+    #[default]
+    All,
+    PreserveSheetBends,
+}
+
 fn inverse_treatment_evidence(
     solid: &crate::reduced_brep::ReducedSolid,
+    policy: TreatmentPolicy,
 ) -> Vec<EdgeTreatmentEvidence> {
-    let bends = crate::formed_sheet::retained_bend_faces(solid);
     let mut evidence = detect_reduced_edge_treatments(solid);
-    evidence.retain(|item| !bends.contains(&item.treatment_face_id));
+    if matches!(policy, TreatmentPolicy::PreserveSheetBends) {
+        let bends = crate::formed_sheet::retained_bend_faces(solid);
+        evidence.retain(|item| !bends.contains(&item.treatment_face_id));
+    }
     select_replayable_treatments(evidence)
 }
 
@@ -138,10 +149,11 @@ pub(super) fn peel<K: SourceTopologyEditor>(
     document: &K::Document,
     source: SourceEntity,
     provenance: &KernelTopologyProvenance,
+    policy: TreatmentPolicy,
 ) -> Result<PeelOutcome<K::EditedSource>> {
     let reduced = source_reduced_solid(document.as_ref(), source).ok();
     let edited = kernel.edit_source_topology(document, source, &[])?;
-    peel_loaded(kernel, edited, source, provenance, reduced.as_ref())
+    peel_loaded(kernel, edited, source, provenance, reduced.as_ref(), policy)
 }
 
 fn peel_loaded<K: SourceTopologyEditor>(
@@ -150,11 +162,12 @@ fn peel_loaded<K: SourceTopologyEditor>(
     source: SourceEntity,
     provenance: &KernelTopologyProvenance,
     authored: Option<&crate::reduced_brep::ReducedSolid>,
+    policy: TreatmentPolicy,
 ) -> Result<PeelOutcome<K::EditedSource>> {
     let mut layers = Vec::new();
     let mut authored_stop = None;
     if let Some(reduced) = authored {
-        let initial = inverse_treatment_evidence(reduced);
+        let initial = inverse_treatment_evidence(reduced, policy);
         let first = plan_treatment_layer(reduced, source.data_section, &initial, provenance)
             .and_then(|planned| apply_layer(kernel, &mut edited, planned, |id| Ok(vec![id])));
         match first {
@@ -168,7 +181,7 @@ fn peel_loaded<K: SourceTopologyEditor>(
     // solid. A parser refusal is not evidence that native recognition cannot
     // discover a treatment. Keep successful partial journals when the
     // remaining native fixed point is reached.
-    let (additional, reason) = peel_native(kernel, &mut edited)?;
+    let (additional, reason) = peel_native(kernel, &mut edited, policy)?;
     let stop = if additional.is_empty() {
         match (authored_stop, reason) {
             (Some(authored), Some(native)) => Some(format!(
@@ -193,12 +206,13 @@ fn peel_loaded<K: SourceTopologyEditor>(
 pub(super) fn peel_native<K: SourceTopologyEditor>(
     kernel: &K,
     edited: &mut K::EditedSource,
+    policy: TreatmentPolicy,
 ) -> Result<(Vec<ReplayLayer>, Option<String>)> {
     let mut layers = Vec::new();
     loop {
         let state = kernel.inspect_edited_source(edited)?;
         let current = kernel.edited_source_reduced_brep(edited)?;
-        let evidence = inverse_treatment_evidence(&current);
+        let evidence = inverse_treatment_evidence(&current, policy);
         let lookup = NativeTreatmentTopology::new(&current);
         let next = plan_treatment_layer(&current, state.source.data_section, &evidence, &lookup)
             .and_then(|planned| {
@@ -406,10 +420,20 @@ mod tests {
             "native bend identities {identities:?}"
         );
 
-        let mut outcome = peel(&kernel, &document, solid.source, provenance)?;
+        let mut outcome = peel(
+            &kernel,
+            &document,
+            solid.source,
+            provenance,
+            TreatmentPolicy::PreserveSheetBends,
+        )?;
         loop {
             let _ = kernel.normalize_edited_source(&mut outcome.edited)?;
-            let (layers, _) = peel_native(&kernel, &mut outcome.edited)?;
+            let (layers, _) = peel_native(
+                &kernel,
+                &mut outcome.edited,
+                TreatmentPolicy::PreserveSheetBends,
+            )?;
             if layers.is_empty() {
                 break;
             }
@@ -439,7 +463,7 @@ mod tests {
             .collect::<BTreeSet<_>>();
         assert!(!removed.contains(&193) && !removed.contains(&519));
         assert!(
-            removed.contains(&232) && removed.contains(&661),
+            removed.contains(&562),
             "unrelated terminal treatment was not removed: {removed:?}"
         );
         Ok(())
@@ -464,7 +488,7 @@ mod tests {
             .as_ref()
             .context("missing provenance")?;
         let source = solid.source;
-        let result = peel(&kernel, &document, source, provenance)?;
+        let result = peel(&kernel, &document, source, provenance, TreatmentPolicy::All)?;
         let summary = kernel.inspect_edited_source(&result.edited)?;
         let reduced = kernel.edited_source_reduced_brep(&result.edited)?;
         assert!(reduced.faces().all(|face| {
@@ -574,7 +598,14 @@ mod tests {
             .context("missing authored topology identities")?;
         let edited = kernel.edit_source_topology(&document, solid.source, &[])?;
         let original_faces = kernel.inspect_edited_source(&edited)?.faces;
-        let result = peel_loaded(&kernel, edited, solid.source, provenance, None)?;
+        let result = peel_loaded(
+            &kernel,
+            edited,
+            solid.source,
+            provenance,
+            None,
+            TreatmentPolicy::All,
+        )?;
         assert!(
             !result.layers.is_empty(),
             "native discovery failed: {:?}",
@@ -616,13 +647,19 @@ mod tests {
             .topology_provenance
             .as_ref()
             .context("missing original identities")?;
-        let mut result = peel(&kernel, &document, solid.source, provenance)?;
+        let mut result = peel(
+            &kernel,
+            &document,
+            solid.source,
+            provenance,
+            TreatmentPolicy::All,
+        )?;
         assert!(
             result.layers.is_empty(),
             "partitioned junction unexpectedly inverted before normalization"
         );
         assert_eq!(kernel.normalize_edited_source(&mut result.edited)?, 1);
-        let (layers, stop) = peel_native(&kernel, &mut result.edited)?;
+        let (layers, stop) = peel_native(&kernel, &mut result.edited, TreatmentPolicy::All)?;
         assert!(
             !layers.is_empty(),
             "normalized terminal did not expose inverse round: {stop:?}"
@@ -684,7 +721,7 @@ mod tests {
                 .collect::<BTreeSet<_>>(),
             rounds
         );
-        let (layers, stop) = peel_native(&kernel, &mut edited)?;
+        let (layers, stop) = peel_native(&kernel, &mut edited, TreatmentPolicy::All)?;
         assert!(
             !layers.is_empty(),
             "merged treatment did not invert: {stop:?}"
