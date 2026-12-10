@@ -42,6 +42,7 @@ mod carrier_identity;
 mod source_boundary_completion;
 mod source_diagonal_repair;
 mod source_sliver_repair;
+mod source_winding;
 pub use source_boundary_completion::{
     AnnularCompletionCandidate, AnnularCompletionReport, BoundaryCompletionCandidate,
     BoundaryCompletionEvidence, BoundaryCompletionOptions, BoundaryCompletionReport,
@@ -55,6 +56,7 @@ pub use source_diagonal_repair::{
 pub use source_sliver_repair::{
     SourceSliverCandidate, SourceSliverRepair, source_sliver_candidate,
 };
+pub use source_winding::{SourceWindingRepair, repair_source_winding};
 mod collapsed_aperture;
 pub use collapsed_aperture::{
     AperturePolygonOrigin, CollapsedApertureCandidate, CollapsedApertureEvidence,
