@@ -414,7 +414,7 @@ struct CompressionPass {
 // length of the path so far. Reverse witnesses follow the same relation in
 // reverse. Thus the maximum final face bound, rather than a sum of unrelated
 // pass maxima, bounds the complete shell in both directions.
-fn compress_pass(shell: &Shell, face_bounds: &[f64], limit: f64) -> Option<CompressionPass> {
+fn ordered_proposals(shell: &Shell, face_bounds: &[f64], limit: f64) -> Vec<Proposal> {
     let mut proposals = Vec::new();
     for (center, faces) in incidence(shell) {
         let inherited = faces
@@ -444,6 +444,11 @@ fn compress_pass(shell: &Shell, face_bounds: &[f64], limit: f64) -> Option<Compr
             .then_with(|| a.bound.total_cmp(&b.bound))
             .then_with(|| a.star.faces.cmp(&b.star.faces))
     });
+    proposals
+}
+
+fn compress_pass(shell: &Shell, face_bounds: &[f64], limit: f64) -> Option<CompressionPass> {
+    let proposals = ordered_proposals(shell, face_bounds, limit);
     let mut membership = (0..shell.len()).collect::<Vec<_>>();
     let mut replacements = FxHashMap::<usize, Replacement>::default();
     for proposal in proposals {
@@ -751,7 +756,11 @@ mod tests {
                 (0..n).map(move |i| {
                     let x = f64::from(i);
                     let y = f64::from(j);
-                    Point3::new(x + 10.0, y, 0.001 * (x * x + 0.7 * y * y + 0.2 * x * y))
+                    Point3::new(
+                        x + 10.0,
+                        y,
+                        0.001 * (0.2 * x).mul_add(y, (0.7 * y).mul_add(y, x * x)),
+                    )
                 })
             })
             .collect::<Vec<_>>();
