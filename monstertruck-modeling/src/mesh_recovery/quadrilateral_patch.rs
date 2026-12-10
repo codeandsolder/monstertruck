@@ -587,18 +587,17 @@ mod tests {
     #[test]
     fn arbitrary_interior_triangulation_has_the_same_bounded_chart()
     -> Result<(), Box<dyn std::error::Error>> {
-        let coords = [
-            [0., 0.],
-            [1., 0.],
-            [1., 1.],
-            [0., 1.],
-            [0.33, 0.5],
-            [0.67, 0.5],
-        ];
+        // Interior samples are slightly off the bilinear surface so the
+        // planar ingester does not collapse coplanar neighboring triangles.
         let shell = patch(
-            coords
-                .map(|[x, y]| Point3::new(x, y, 0.08 * x * y))
-                .to_vec(),
+            vec![
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(1.0, 1.0, 0.08),
+                Point3::new(0.0, 1.0, 0.0),
+                Point3::new(0.33, 0.5, 0.0142),
+                Point3::new(0.67, 0.5, 0.0248),
+            ],
             vec![
                 [0, 1, 5],
                 [0, 5, 4],
