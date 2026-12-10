@@ -15,6 +15,11 @@ use crate::{
 };
 use monstertruck_core::interval::Interval;
 
+mod loop_motion;
+pub use loop_motion::{
+    PlanarLoopMotionCertificate, PolynomialArcMotion, certify_planar_loop_motion,
+};
+
 const MAX_CELLS: usize = 1 << 20;
 const MAX_WORK: usize = 1 << 26;
 

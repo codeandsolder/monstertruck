@@ -21,6 +21,9 @@ impl Plane {
     #[inline]
     #[must_use = "Ignoring this result discards the origin."]
     pub const fn origin(&self) -> Point3 { self.o }
+    /// Return the three stored defining points without rounded axis reconstruction.
+    #[must_use]
+    pub const fn defining_points(&self) -> [Point3; 3] { [self.o, self.p, self.q] }
     /// Returns the u-axis
     #[inline]
     #[must_use = "Ignoring this result discards the u-axis."]

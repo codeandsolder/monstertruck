@@ -88,7 +88,11 @@ mod cylinder;
 mod through_hole;
 pub use cylinder::{CylinderRecoveryOptions, RecoveredCylinder, recover_cylindrical_solid};
 pub use through_hole::{RecoveredCylindricalThroughHole, recover_cylindrical_through_hole};
+mod coupled_seams;
 mod evidence;
+pub use coupled_seams::{
+    CoupledSeamOptions, CoupledSeamRecovery, CoupledSeamTransaction, recover_coupled_planar_seams,
+};
 mod smooth_tensor;
 pub use smooth_tensor::{
     SmoothTensorCandidate, SmoothTensorFaceReport, SmoothTensorOptions, SmoothTensorRecovery,
