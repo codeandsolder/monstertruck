@@ -89,6 +89,12 @@ mod through_hole;
 pub use cylinder::{CylinderRecoveryOptions, RecoveredCylinder, recover_cylindrical_solid};
 pub use through_hole::{RecoveredCylindricalThroughHole, recover_cylindrical_through_hole};
 mod evidence;
+mod smooth_tensor;
+pub use smooth_tensor::{
+    SmoothTensorCandidate, SmoothTensorFaceReport, SmoothTensorOptions, SmoothTensorRecovery,
+    SmoothTensorSearch, SmoothTensorTransaction, propose_smooth_tensor,
+    recover_smooth_tensor_patches,
+};
 mod faceted_compression;
 mod interval;
 mod planar_domain;
