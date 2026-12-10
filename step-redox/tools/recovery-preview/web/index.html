@@ -55,12 +55,24 @@
       <div data-panel="0"></div><div data-panel="1"></div><div data-panel="2"></div>
     </div>
     <section class="inspector">
-      <div class="section-title">INSPECTION <span id="selectionCount" class="count">No selection</span></div>
-      <div class="inspect-grid">
+      <div class="section-title inspector-heading"><span>INSPECTION</span><div class="inspector-tabs" role="group" aria-label="Inspector view"><button id="evidenceTab" aria-pressed="true">Evidence</button><button id="diagnosticsTab" aria-pressed="false">Run diagnostics <span id="diagnosticCount">0</span></button></div><span id="selectionCount" class="count">No selection</span></div>
+      <div class="inspect-grid" id="evidenceView">
         <section><h2>Selection &amp; source evidence</h2><div id="selection" class="detail-body muted">Select a face, recovered region, or source entity.</div></section>
         <section><h2>Constructive recovery graph <button id="nativeReset" hidden disabled>Restore solid</button></h2><div class="recovery-filter"><input id="nativeSearch" type="search" placeholder="Filter graph &amp; faces…" aria-label="Filter native recovery"><button id="nativeLinked" aria-pressed="false" title="Only show selected and linked recovery rows">Linked</button></div><div id="constructive" class="detail-body recovery-list muted">Native recovery nodes appear here.</div></section>
         <section><h2>Mesh regions &amp; diagnostics</h2><div class="recovery-filter"><input id="meshSearch" type="search" placeholder="Filter regions…" aria-label="Filter mesh recovery"><button id="meshLinked" aria-pressed="false" title="Only show selected and linked recovery rows">Linked</button></div><div id="regions" class="detail-body recovery-list muted">Mesh recovery regions appear here.</div></section>
       </div>
+      <section id="diagnosticsView" class="diagnostics-view" hidden aria-label="Run diagnostics">
+        <div id="runSummary" class="run-summary"></div>
+        <div class="diagnostic-toolbar">
+          <select id="diagnosticStage" aria-label="Diagnostic stage"><option value="all">All stages</option><option value="0">Source tessellation</option><option value="1">Native recovery</option><option value="2">Mesh recovery</option><option value="3">Intermediate replay</option><option value="4">Worker</option></select>
+          <input id="diagnosticSearch" type="search" placeholder="Search messages, references…" aria-label="Search diagnostics">
+          <button id="copyDiagnostics" disabled>Copy filtered</button>
+        </div>
+        <div class="diagnostic-content">
+          <div id="diagnosticList" class="detail-body recovery-list" aria-label="Diagnostic messages"></div>
+          <div id="diagnosticDetail" class="detail-body" aria-label="Diagnostic detail">Select a diagnostic for its full message and source references.</div>
+        </div>
+      </section>
     </section>
   </main>
 </div>
