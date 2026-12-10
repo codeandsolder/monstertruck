@@ -42,8 +42,11 @@ fn cylinder_planar_caps_survive_step_roundtrip()
     let compressed = solid.compress_with_parameter_curves(tolerance);
 
     // Save the trimmed solid (with parameter curves) to a STEP file.
-    let step_text =
-        CompleteStepDisplay::new(StepModel::from(&compressed), Default::default()).to_string();
+    let step_text = CompleteStepDisplay::new(
+        StepModel::from(&compressed),
+        StepHeaderDescriptor::default(),
+    )
+    .to_string();
 
     // Sanity: the trim machinery serialized parameter curves at all. This is a
     // weak global count (lateral faces contribute PCURVEs too, so it does not by

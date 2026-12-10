@@ -803,7 +803,7 @@ mod tests {
         counts.sort_unstable();
         assert_eq!(counts, [1, 2]);
         let mut boundaries = Vec::new();
-        for face in regions.iter() {
+        for face in &regions {
             let component: ModelSolid = builder::extrude(face, Vector3::unit_z());
             boundaries.extend(component.into_boundaries());
         }

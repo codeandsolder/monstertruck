@@ -38,7 +38,7 @@ fn pcurve_load_path_populates_trim_curves() -> anyhow::Result<()> {
         .faces
         .iter()
         .flat_map(|face| &face.boundaries)
-        .map(|wire| wire.len())
+        .map(std::vec::Vec::len)
         .sum();
     let trim_curves_present: usize = trimmed
         .faces

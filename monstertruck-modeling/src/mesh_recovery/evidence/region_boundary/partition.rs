@@ -989,7 +989,8 @@ mod tests {
                 },
                 Faces::from_iter([[0, 1, 2]]),
             )?;
-            let evidence = analyze_mesh_evidence(&mesh, Default::default())?;
+            let evidence =
+                analyze_mesh_evidence(&mesh, crate::mesh_recovery::EvidenceOptions::default())?;
             let index = RegionBoundaryIndex::new(&evidence)?;
             assert!(!index.support_normal_admissible(0, carrier, expected * 0.9));
             assert!(index.support_normal_admissible(0, carrier, expected * 1.1));
@@ -1081,7 +1082,7 @@ mod tests {
             partition.contacts,
             index.partition_contacts(&evidence.source_planar_support)?
         );
-        assert!(partition.selected_proposals.is_empty());
+        assert_eq!(partition.selected_proposals, [] as [usize; 0]);
         Ok(())
     }
 }

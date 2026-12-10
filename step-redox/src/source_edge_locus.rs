@@ -645,12 +645,12 @@ mod tests {
             id: 93481,
             entities,
         };
-        let plane = incident_edge_plane(125603, edge.id, entities)?;
+        let plane = incident_edge_plane(125_603, edge.id, entities)?;
         let bounds =
             bound_complete_step_edges_separation_by_plane(edge, edge, plane, 1.0e-8, 1.0e-10)?;
         assert!(bounds.source.lower > 1.5706e-4, "{bounds:?}");
         assert_eq!(bounds.minimum_source_to_target_mm, 0.0);
-        assert!(incident_edge_plane(125603, 11, entities).is_err());
+        assert!(incident_edge_plane(125_603, 11, entities).is_err());
 
         // The underlying source curve is still the same, but this broken
         // topological EDGE_CURVE now claims a different (zero-length) trim.
@@ -1205,7 +1205,7 @@ END-ISO-10303-21;"
         let unexamined = inspect(&line)?;
         assert_eq!(unexamined.planar_faces, 1);
         assert_eq!(unexamined.non_bspline_edge_incidences, 1);
-        assert!(unexamined.incidences.is_empty());
+        assert_eq!(unexamined.incidences.len(), 0);
         assert!(!unexamined.checked_bspline_incidences_are_within_tolerance());
         assert_eq!(unexamined.unresolved_curve_edge_incidences, 0);
 
@@ -1216,7 +1216,7 @@ END-ISO-10303-21;"
         let unknown = inspect(&malformed)?;
         assert_eq!(unknown.non_bspline_edge_incidences, 0);
         assert_eq!(unknown.unresolved_curve_edge_incidences, 1);
-        assert!(unknown.incidences.is_empty());
+        assert_eq!(unknown.incidences.len(), 0);
         assert!(!unknown.checked_bspline_incidences_are_within_tolerance());
         Ok(())
     }
@@ -1257,12 +1257,12 @@ END-ISO-10303-21;"
         let edge = audit
             .incidences
             .iter()
-            .find(|edge| edge.edge_id == 93481 && edge.face_id == 125603)
+            .find(|edge| edge.edge_id == 93481 && edge.face_id == 125_603)
             .ok_or_else(|| anyhow!("radial source edge was not audited"))?;
         assert_eq!(edge.status, SourceCarrierIncidenceStatus::ExceedsTolerance);
         assert!(
             edge.bound
-                .is_some_and(|bounds| bounds.lower_mm > 0.00015706)
+                .is_some_and(|bounds| bounds.lower_mm > 0.000_157_06)
         );
         assert!(!audit.checked_bspline_incidences_are_within_tolerance());
         Ok(())

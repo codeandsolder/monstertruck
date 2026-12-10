@@ -199,8 +199,8 @@ mod tests {
                 .expect("valid polynomial");
         assert!(bound.lower <= 1.0 && bound.upper >= 1.0);
         assert!(bound.upper - bound.lower < 1.0e-9, "{bound:?}");
-        assert!(bound.within(1.000001));
-        assert!(bound.exceeds(0.999999));
+        assert!(bound.within(1.000_001));
+        assert!(bound.exceeds(0.999_999));
     }
 
     #[test]
@@ -242,7 +242,10 @@ mod tests {
         let bound =
             bound_nurbs_curves_separation_by_plane(&source, &target, origin, normal, 1.0e-10)
                 .expect("finite complete curves");
-        assert!(bound.minimum_source_to_target_mm > 0.00014999, "{bound:?}");
+        assert!(
+            bound.minimum_source_to_target_mm > 0.000_149_99,
+            "{bound:?}"
+        );
         assert!(bound.target.upper < 1.0e-8, "{bound:?}");
 
         let reverse =

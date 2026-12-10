@@ -29,8 +29,11 @@ fn modeling_cylinder_saves_as_cylindrical_surface() {
     let radius = 3.0;
     let surface = modeling_cylinder(origin, axis, radius, 2.0);
 
-    let text =
-        CompleteStepDisplay::new(StepDisplay::new(&surface, 1), Default::default()).to_string();
+    let text = CompleteStepDisplay::new(
+        StepDisplay::new(&surface, 1),
+        StepHeaderDescriptor::default(),
+    )
+    .to_string();
 
     // The analytic entity must appear verbatim, not a rational B-spline degrade.
     assert!(

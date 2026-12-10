@@ -525,10 +525,10 @@ fn closest_native_period_representation_has_no_arbitrary_turn_limit() {
     for period in [1.0e-9, 1.0, 1.0e9] {
         let displaced = 10_001.25 * period;
         let matched = get_mindiff(displaced, 0.0, period).expect("valid positive period");
-        assert!((matched - 0.25 * period).abs() <= 1.0e-8 * period);
+        assert!(0.25f64.mul_add(-period, matched).abs() <= 1.0e-8 * period);
         let opposite =
             get_mindiff(-10_001.25 * period, 0.0, period).expect("valid positive period");
-        assert!((opposite + 0.25 * period).abs() <= 1.0e-8 * period);
+        assert!(0.25f64.mul_add(period, opposite).abs() <= 1.0e-8 * period);
         assert_eq!(
             get_mindiff(0.25 * period, 0.25 * period, period),
             Some(0.25 * period)
@@ -718,20 +718,36 @@ fn healing_divisor_periodic_offsets_exceeding_ten_thousand_turns() {
     let period = std::f64::consts::TAU;
     let mut vertices = HashMap::default();
     vertices.insert(0, Point2::new(0.0, 0.0));
-    vertices.insert(1, Point2::new(1.0, 0.4 * period + 10001.0 * period));
-    vertices.insert(2, Point2::new(0.25, 0.1 * period + 10001.0 * period));
-    vertices.insert(3, Point2::new(0.75, 0.3 * period - 10001.0 * period));
-    vertices.insert(4, Point2::new(0.5, -0.5 * period + 10001.0 * period));
+    vertices.insert(
+        1,
+        Point2::new(1.0, 10001.0f64.mul_add(period, 0.4 * period)),
+    );
+    vertices.insert(
+        2,
+        Point2::new(0.25, 10001.0f64.mul_add(period, 0.1 * period)),
+    );
+    vertices.insert(
+        3,
+        Point2::new(0.75, 10001.0f64.mul_add(-period, 0.3 * period)),
+    );
+    vertices.insert(
+        4,
+        Point2::new(0.5, 10001.0f64.mul_add(period, -0.5 * period)),
+    );
 
     let q = nearest_periodic_parameter(vertices[&1], vertices[&0], (None, Some(period))).unwrap();
-    assert!((q.y - 0.4 * period).abs() < 1e-8);
+    assert!(0.4f64.mul_add(-period, q.y).abs() < 1e-8);
     let copies = periodic_candidates_near_segment(
         vertices[&2],
         Point2::new(0.5, 0.2 * period),
         (None, Some(period)),
     )
     .unwrap();
-    assert!(copies.iter().any(|p| (p.y - 0.1 * period).abs() < 1e-8));
+    assert!(
+        copies
+            .iter()
+            .any(|p| 0.1f64.mul_add(-period, p.y).abs() < 1e-8)
+    );
     let selected = enumerate_vertices_on_divisor((0, 1), &vertices, &surface, 1e-6)
         .expect("four vertices on divisor despite >10000-turn offsets");
     assert_eq!(

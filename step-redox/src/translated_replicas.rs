@@ -239,14 +239,14 @@ mod tests {
                 .resolve(&mut entities, &name, [0.1; 3], |_| Some(f64::NAN))
                 .is_none()
         );
-        assert!(entities.is_empty());
+        assert_eq!(entities, [] as [step_p21::ast::EntityInstance; 0]);
         cache.next_id = Some(u64::MAX - 1);
         assert!(
             cache
                 .resolve(&mut entities, &name, [0.1; 3], |_| Some(0.0))
                 .is_none()
         );
-        assert!(entities.is_empty());
+        assert_eq!(entities, [] as [step_p21::ast::EntityInstance; 0]);
         assert_eq!(cache.emitted_count(), 0);
     }
 

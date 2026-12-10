@@ -162,7 +162,7 @@ const SWEPT_CORPUS_FILES: [&str; 1] = ["Ai-14R.stp"];
 /// Samples per boundary edge, endpoints included. The required extent is a
 /// min/max over samples, so this only has to be dense enough not to miss the
 /// extreme of a curved edge.
-const SAMPLES_PER_EDGE: usize = 33;
+const SAMPLES_PER_EDGE: u32 = 33;
 
 /// Model-space points on this face's boundary, taken from the edge curves alone.
 ///
@@ -211,7 +211,7 @@ fn resolve<H: Clone>(map: &HashMap<u64, H>, place: &PlaceHolder<H>) -> Option<H>
     match place {
         PlaceHolder::Owned(holder) => Some(holder.clone()),
         PlaceHolder::Ref(Name::Entity(id)) => map.get(id).cloned(),
-        _ => None,
+        PlaceHolder::Ref(_) => None,
     }
 }
 
@@ -224,7 +224,7 @@ fn sample_curve(curve: &Curve3D, out: &mut Vec<Point3>) {
     }
     let n = SAMPLES_PER_EDGE - 1;
     for index in 0..=n {
-        let t = t0 + (t1 - t0) * index as f64 / n as f64;
+        let t = t0 + (t1 - t0) * f64::from(index) / f64::from(n);
         let p = curve.evaluate(t);
         if finite(p.to_vec()) {
             out.push(p);
@@ -279,7 +279,7 @@ impl Extent {
 
 /// Grid resolution for the bracketing pass over the profile parameter, then this
 /// many ternary-search rounds around the winning bracket.
-const PROFILE_GRID: usize = 129;
+const PROFILE_GRID: u32 = 129;
 const REFINE_ROUNDS: usize = 40;
 
 /// Required extent of an extrusion, measured against the analytic
@@ -408,14 +408,14 @@ fn argmin_on_span(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
     let mut best = a;
     let mut best_value = f(a);
     for index in 1..PROFILE_GRID {
-        let u = a + (b - a) * index as f64 / (PROFILE_GRID - 1) as f64;
+        let u = a + (b - a) * f64::from(index) / f64::from(PROFILE_GRID - 1);
         let value = f(u);
         if value < best_value {
             best_value = value;
             best = u;
         }
     }
-    let step = (b - a) / (PROFILE_GRID - 1) as f64;
+    let step = (b - a) / f64::from(PROFILE_GRID - 1);
     let (mut lo, mut hi) = ((best - step).max(a), (best + step).min(b));
     for _ in 0..REFINE_ROUNDS {
         let m0 = lo + (hi - lo) / 3.0;
@@ -502,7 +502,7 @@ fn net_fidelity(emitted: &ModelingSurface, analytic: &Surface, pairs: &[FramePai
 ///   therefore the arc knots: the quarter turns.
 fn fidelity_pairs(surface: &Surface, profile_span: (f64, f64)) -> Vec<FramePair> {
     let (p0, p1) = profile_span;
-    let profile = |i: usize, n: usize| p0 + (p1 - p0) * i as f64 / n as f64;
+    let profile = |i: u32, n: u32| p0 + (p1 - p0) * f64::from(i) / f64::from(n);
     match surface {
         Surface::Sweep(SweepSurface::RevolutionSurface(_)) => (0..=4)
             .flat_map(|q| {
@@ -551,6 +551,7 @@ struct ClassReport {
     worst_shortfall: f64,
     total_shortfall: f64,
     worst_ratio: f64,
+    // Nonnegative finite float bit patterns preserve numeric ordering.
     ratio_histogram: BTreeMap<u64, usize>,
     worst_residual: f64,
 }
@@ -649,7 +650,7 @@ impl ClassReport {
             self.worst_ratio = self.worst_ratio.max(ratio);
             *self
                 .ratio_histogram
-                .entry(ratio.ceil().max(0.0) as u64)
+                .entry(ratio.ceil().max(0.0).abs().to_bits())
                 .or_default() += 1;
         }
     }
@@ -678,7 +679,7 @@ impl ClassReport {
         let rate = if measured == 0 {
             0.0
         } else {
-            100.0 * truncated as f64 / measured as f64
+            100.0 * count_as_f64(truncated) / count_as_f64(measured)
         };
         println!(
             "    EXTENT: measured={measured:5}  covered={:5}  TRUNCATED={truncated:5} \
@@ -698,7 +699,7 @@ impl ClassReport {
             let rows = self
                 .ratio_histogram
                 .iter()
-                .map(|(bucket, count)| format!("<={bucket}x: {count}"))
+                .map(|(bucket, count)| format!("<={}x: {count}", f64::from_bits(*bucket)))
                 .collect::<Vec<_>>()
                 .join("  ");
             println!(
@@ -734,6 +735,15 @@ fn swept_surface_extent_oracle() {
         println!("\n== {name} ==");
         report_file(&table);
     }
+}
+
+// Split the count into exactly representable words before rounding once to f64.
+fn count_as_f64(count: usize) -> f64 {
+    let bytes = (count as u64).to_le_bytes();
+    let (low, high) = bytes.split_at(4);
+    let low = u32::from_le_bytes([low[0], low[1], low[2], low[3]]);
+    let high = u32::from_le_bytes([high[0], high[1], high[2], high[3]]);
+    f64::from(high).mul_add(4_294_967_296.0, f64::from(low))
 }
 
 fn report_file(table: &Table) {
@@ -807,10 +817,10 @@ fn extrusion_fixture(control_points: Vec<Point3>, degree: usize, axis: Vector3) 
     ))
 }
 
-fn as_extrusion(surface: &Surface) -> &StepExtrusionSurface {
+const fn as_extrusion(surface: &Surface) -> Option<&StepExtrusionSurface> {
     match surface {
-        Surface::Sweep(SweepSurface::ExtrusionSurface(extrusion)) => extrusion,
-        _ => panic!("fixture is not an extrusion"),
+        Surface::Sweep(SweepSurface::ExtrusionSurface(extrusion)) => Some(extrusion),
+        _ => None,
     }
 }
 
@@ -829,7 +839,7 @@ fn emitted_extrusion_net_matches_the_analytic_surface() {
         2,
         Vector3::new(0.0, 0.0, 7.5),
     );
-    let analytic = as_extrusion(&surface);
+    let analytic = as_extrusion(&surface).expect("fixture is an extrusion");
     let (u0, u1) = analytic.entity_curve().try_range_tuple().unwrap();
     let emitted = ModelingSurface::try_from(&surface).expect("extrusion converts");
     let fidelity = net_fidelity(&emitted, &surface, &fidelity_pairs(&surface, (u0, u1)));
@@ -891,6 +901,7 @@ fn extrusion_nets_are_indexed_profile_by_sweep() {
         "the profile axis keeps the profile's degree"
     );
     let profile_span = as_extrusion(&wide)
+        .expect("fixture is an extrusion")
         .entity_curve()
         .try_range_tuple()
         .unwrap();
@@ -916,7 +927,7 @@ fn extrusion_nets_are_indexed_profile_by_sweep() {
         1,
         Vector3::new(0.0, 0.0, 4.0),
     );
-    let analytic = as_extrusion(&narrow);
+    let analytic = as_extrusion(&narrow).expect("fixture is an extrusion");
     let emitted = ModelingSurface::try_from(&narrow).expect("extrusion converts");
     let (u0, u1) = analytic.entity_curve().try_range_tuple().unwrap();
     // (0.25, 0.75) is the point that used to read [1, 1, 0.667] instead of
@@ -948,7 +959,7 @@ fn oracle_separates_a_truncating_boundary_from_a_covered_one() {
         1,
         Vector3::new(0.0, 0.0, 4.0),
     );
-    let extrusion = as_extrusion(&surface);
+    let extrusion = as_extrusion(&surface).expect("fixture is an extrusion");
     let (u0, u1) = extrusion.entity_curve().try_range_tuple().unwrap();
     let on_surface = |u: f64, v: f64| ParametricSurface::evaluate(extrusion, u, v);
 

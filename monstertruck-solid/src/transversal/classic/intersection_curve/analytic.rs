@@ -363,7 +363,7 @@ mod tests {
             .iter()
             .map(|line| {
                 assert_eq!(line.len(), 2);
-                for point in line.iter() {
+                for point in line {
                     assert!(point.y.abs() < 1.0e-10);
                     assert!(point.z.abs() < 1.0e-10);
                 }
@@ -490,12 +490,14 @@ mod tests {
         assert_eq!(segments_x(&pieces), [(-2.0, -0.01), (0.01, 2.0)]);
 
         let far = square_xz(3.0, 4.0, -1.0, 1.0);
-        assert!(planar_intersection(xy, &a, zx, &far).unwrap().is_empty());
+        assert_eq!(
+            planar_intersection(xy, &a, zx, &far).unwrap(),
+            [] as [monstertruck_modeling::PolylineCurve<monstertruck_core::cgmath::Point3<f64>>; 0]
+        );
         let touching = square_xz(2.0, 3.0, -1.0, 1.0);
-        assert!(
-            planar_intersection(xy, &a, zx, &touching)
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            planar_intersection(xy, &a, zx, &touching).unwrap(),
+            [] as [monstertruck_modeling::PolylineCurve<monstertruck_core::cgmath::Point3<f64>>; 0]
         );
     }
 

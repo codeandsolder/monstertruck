@@ -57,7 +57,9 @@ fn cylinder() -> NurbsSurface<Vector4> {
 /// Projects both evaluations of `trim`'s meeting point -- a neighbouring
 /// face's sample of it can be either, a rounding apart -- and requires each
 /// to land at the trim's start.
-fn assert_projects_to_start(trim: &ParameterCurve<BsplineCurve<Point2>, NurbsSurface<Vector4>>) {
+fn assert_projects_to_start(
+    trim: &ParameterCurve<BsplineCurve<Point2>, NurbsSurface<Vector4>>,
+) -> anyhow::Result<()> {
     let (start, end) = trim.range_tuple();
     assert!(
         trim.evaluate(start).near(&trim.evaluate(end)),
@@ -66,13 +68,14 @@ fn assert_projects_to_start(trim: &ParameterCurve<BsplineCurve<Point2>, NurbsSur
     for at in [start, end] {
         let (parameter, uv) = trim
             .project_boundary_point(trim.evaluate(at), None, KERNEL_EPSILON)
-            .expect("the start of the trim projects onto it");
+            .ok_or_else(|| anyhow::anyhow!("the start of the trim projects onto it"))?;
         assert!(
             (parameter - start).abs() < (parameter - end).abs(),
             "the point at {at} projected to {parameter} (uv {uv:?}), \
              the far end of [{start}, {end}]"
         );
     }
+    Ok(())
 }
 
 /// A circle's trim, from `(from, v)` to `(to, v)`.
@@ -89,15 +92,15 @@ fn circle_trim(
 }
 
 #[test]
-fn a_trim_running_up_the_seam_projects_its_start_to_its_start() {
-    assert_projects_to_start(&circle_trim(0.0, TAU, 0.0));
+fn a_trim_running_up_the_seam_projects_its_start_to_its_start() -> anyhow::Result<()> {
+    assert_projects_to_start(&circle_trim(0.0, TAU, 0.0))
 }
 
 /// The case a real part hit: the top circle of a hole, taken in its trim
 /// loop's direction, runs `u` down from 2π.
 #[test]
-fn a_trim_running_down_the_seam_projects_its_start_to_its_start() {
-    assert_projects_to_start(&circle_trim(TAU, 0.0, 1.0));
+fn a_trim_running_down_the_seam_projects_its_start_to_its_start() -> anyhow::Result<()> {
+    assert_projects_to_start(&circle_trim(TAU, 0.0, 1.0))
 }
 
 #[test]

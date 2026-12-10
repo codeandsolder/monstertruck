@@ -512,7 +512,10 @@ mod removal_tests {
                 (0..columns)
                     .map(|index| {
                         let v = crate::usize_to_f64(index);
-                        Vector2::new(u + 0.15 * v * (2.0 - v), v + 0.23 * u * (2.0 - u))
+                        Vector2::new(
+                            (0.15 * v).mul_add(2.0 - v, u),
+                            f64::mul_add(0.23 * u, 2.0 - u, v),
+                        )
                     })
                     .collect::<Vec<_>>()
             })

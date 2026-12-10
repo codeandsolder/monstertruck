@@ -6,9 +6,9 @@ use std::f64::consts::PI;
 
 /// create uniform unit vector from [0.0f64..1.0f64; 2]
 fn dir_from_array(arr: [f64; 2]) -> Vector3 {
-    let z = 2.0 * arr[1] - 1.0;
+    let z = 2.0f64.mul_add(arr[1], -1.0);
     let theta = 2.0 * PI * arr[0];
-    let r = f64::sqrt(f64::max(1.0 - z * z, 0.0));
+    let r = f64::sqrt(f64::max(z.mul_add(-z, 1.0), 0.0));
     Vector3::new(r * f64::cos(theta), r * f64::sin(theta), z)
 }
 
@@ -23,7 +23,7 @@ proptest! {
     ) {
         let p = array![i => Point3::new(p[i][0], p[i][1], -h / 2.0); 3];
         let (a, b) = (p[1] - p[0], p[2] - p[0]);
-        let volume = (a.x * b.y - a.y * b.x) * h * 0.5;
+        let volume = f64::mul_add(a.y, -b.x, a.x * b.y) * h * 0.5;
         let mut grav = p[0] + a / 3.0 + b / 3.0;
         grav.z = 0.0;
 
@@ -46,9 +46,9 @@ proptest! {
 #[test]
 fn translated_thin_triangle_prism_centroid() {
     let p = [
-        Point3::new(14.312221632287216, -16.566792291698775, -0.05),
-        Point3::new(36.44493336734719, -28.610611536655092, -0.05),
-        Point3::new(-99.97206319143964, 45.623631436639286, -0.05),
+        Point3::new(14.312_221_632_287_216, -16.566_792_291_698_775, -0.05),
+        Point3::new(36.444_933_367_347_19, -28.610_611_536_655_092, -0.05),
+        Point3::new(-99.972_063_191_439_64, 45.623_631_436_639_286, -0.05),
     ];
     let v = Vertex::from_points(p);
     let edge = array![i => builder::line(&v[i], &v[(i + 1) % 3]); 3];
@@ -56,7 +56,7 @@ fn translated_thin_triangle_prism_centroid() {
     let solid: Solid = builder::extrude(&face, 0.1 * Vector3::unit_z());
     let solid = builder::transformed(
         &solid,
-        Matrix4::from_translation(Vector3::new(0., 0., 4.414880353919416)),
+        Matrix4::from_translation(Vector3::new(0., 0., 4.414_880_353_919_416)),
     );
     let msolid = solid.triangulation(0.05).collect_option().unwrap();
     assert!(
@@ -66,6 +66,10 @@ fn translated_thin_triangle_prism_centroid() {
     );
     assert_near!(
         msolid.center_of_gravity().to_point(),
-        Point3::new(-16.404969397268417, 0.14874253609513843, 4.414880353919416)
+        Point3::new(
+            -16.404_969_397_268_417,
+            0.148_742_536_095_138_43,
+            4.414_880_353_919_416
+        )
     );
 }

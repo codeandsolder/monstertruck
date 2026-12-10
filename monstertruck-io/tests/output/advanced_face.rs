@@ -22,8 +22,11 @@ fn unit_cube() -> Solid {
 #[test]
 fn shell_faces_serialize_as_advanced_face() {
     let compressed = unit_cube().compress();
-    let step =
-        CompleteStepDisplay::new(StepModel::from(&compressed), Default::default()).to_string();
+    let step = CompleteStepDisplay::new(
+        StepModel::from(&compressed),
+        StepHeaderDescriptor::default(),
+    )
+    .to_string();
 
     assert!(
         step.contains("ADVANCED_FACE"),
@@ -46,8 +49,11 @@ fn advanced_face_reloads_to_the_same_face_set() {
     let face_count = compressed.boundaries[0].faces.len();
     assert_eq!(face_count, 6, "a cube has six faces");
 
-    let step =
-        CompleteStepDisplay::new(StepModel::from(&compressed), Default::default()).to_string();
+    let step = CompleteStepDisplay::new(
+        StepModel::from(&compressed),
+        StepHeaderDescriptor::default(),
+    )
+    .to_string();
 
     let table = Table::from_step(&step).unwrap();
     let step_shell = table

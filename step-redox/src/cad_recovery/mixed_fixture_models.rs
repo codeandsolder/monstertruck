@@ -8,7 +8,7 @@ use crate::cad_ir::{
 use anyhow::Result;
 
 /// Two original source-measured analytic arc terminal cutters.
-pub(crate) fn rounding_caps() -> Result<(CadModel, crate::cad_ir::NodeId, crate::cad_ir::NodeId)> {
+pub fn rounding_caps() -> Result<(CadModel, crate::cad_ir::NodeId, crate::cad_ir::NodeId)> {
     let xc = 67.7545_f64;
     let r = 0.1524_f64;
     let y0 = 5.161_372_032_35_f64;
@@ -19,10 +19,10 @@ pub(crate) fn rounding_caps() -> Result<(CadModel, crate::cad_ir::NodeId, crate:
     // Extend the analytical carrier beyond the intersecting feature.
     // Its artificial face boundaries are not part of the target CAD.
     // This also avoids a redundant coplanar interface in the CSG solver.
-    let y1 = y0 + 2.0 * r;
+    let y1 = 2.0f64.mul_add(r, y0);
     let band_y0 = y0 - 0.03;
-    let lower_z = |y: f64| cz + (inner_r.powi(2) - (y - cy).powi(2)).sqrt();
-    let upper_z = |y: f64| cz + (outer_r.powi(2) - (y - cy).powi(2)).sqrt();
+    let lower_z = |y: f64| cz + (y - cy).mul_add(-(y - cy), inner_r.powi(2)).sqrt();
+    let upper_z = |y: f64| cz + (y - cy).mul_add(-(y - cy), outer_r.powi(2)).sqrt();
     let lower_angle = |y: f64| (lower_z(y) - cz).atan2(y - cy);
     let upper_angle = |y: f64| (upper_z(y) - cz).atan2(y - cy);
 
@@ -54,7 +54,7 @@ pub(crate) fn rounding_caps() -> Result<(CadModel, crate::cad_ir::NodeId, crate:
                 ],
             }],
         },
-        vector_mm: [0.0, 0.0, 2.0 * r + 0.04],
+        vector_mm: [0.0, 0.0, 2.0f64.mul_add(r, 0.04)],
     });
     let band = model.add_node(CadNode::Transform {
         transform: RigidTransform {
@@ -102,6 +102,12 @@ pub(crate) fn rounding_caps() -> Result<(CadModel, crate::cad_ir::NodeId, crate:
         children: vec![band, top_round],
     });
 
+    let lower = lower_rounding_cap(&mut model, xc, r);
+    model.validate()?;
+    Ok((model, upper, lower))
+}
+
+fn lower_rounding_cap(model: &mut CadModel, xc: f64, r: f64) -> crate::cad_ir::NodeId {
     let yb = 6.177_372_032_36_f64;
     let zb = -3.057_665_878_55_f64;
     let bottom = model.add_node(CadNode::Extrude {
@@ -123,7 +129,7 @@ pub(crate) fn rounding_caps() -> Result<(CadModel, crate::cad_ir::NodeId, crate:
         },
         vector_mm: [0.0, 0.0, 0.3302],
     });
-    let lower = model.add_node(CadNode::Transform {
+    model.add_node(CadNode::Transform {
         transform: RigidTransform {
             matrix: [
                 [0.0, 1.0, 0.0, 0.0],
@@ -133,13 +139,11 @@ pub(crate) fn rounding_caps() -> Result<(CadModel, crate::cad_ir::NodeId, crate:
             ],
         },
         child: bottom,
-    });
-    model.validate()?;
-    Ok((model, upper, lower))
+    })
 }
 
 /// Exact annular arc extrusion intersected with the source-measured taper.
-pub(crate) fn curved_lip() -> Result<(CadModel, crate::cad_ir::NodeId)> {
+pub fn curved_lip() -> Result<(CadModel, crate::cad_ir::NodeId)> {
     let x0 = 67.1195;
     let x1 = 68.3895;
     let y0: f64 = 5.351_872_032_35;
@@ -150,8 +154,8 @@ pub(crate) fn curved_lip() -> Result<(CadModel, crate::cad_ir::NodeId)> {
     let cz = 1.679_434_121_45;
     let lower_r: f64 = 0.3429;
     let upper_r: f64 = 0.6731;
-    let lower_at_y0 = cz + (lower_r.powi(2) - (y0 - cy).powi(2)).sqrt();
-    let upper_at_y0 = cz + (upper_r.powi(2) - (y0 - cy).powi(2)).sqrt();
+    let lower_at_y0 = cz + (y0 - cy).mul_add(-(y0 - cy), lower_r.powi(2)).sqrt();
+    let upper_at_y0 = cz + (y0 - cy).mul_add(-(y0 - cy), upper_r.powi(2)).sqrt();
 
     let profile = Profile2d {
         loops: vec![ProfileLoop {

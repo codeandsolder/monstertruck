@@ -204,7 +204,7 @@ mod tests {
         let builds = || PRESEARCH_BUILDS.with(Cell::get);
         let initial = builds();
         for i in 0..SPATIAL_INDEX_MIN_QUERIES + 2 {
-            let q = Point3::new(2.1 + crate::usize_to_f64(i % 61) * 0.03, 0.25, 0.5);
+            let q = Point3::new(crate::usize_to_f64(i % 61).mul_add(0.03, 2.1), 0.25, 0.5);
             check(&surface, q, full, 50);
         }
         assert_eq!(builds(), initial + 1);
@@ -226,7 +226,7 @@ mod tests {
         check(&surface, point, subdomain, 50);
         check(&surface, Point3::new(f64::NAN, 0., 0.), subdomain, 50);
         check(&surface, point, full, 12);
-        let mut changed = surface.clone();
+        let mut changed = surface;
         changed.control_points[1][0].y += 0.07;
         check(&changed, point, full, 50);
         assert_eq!(builds(), initial + 4);

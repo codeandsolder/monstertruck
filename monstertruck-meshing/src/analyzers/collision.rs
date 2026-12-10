@@ -314,9 +314,9 @@ fn cached_collision_matches_original_order_and_narrow_phase() -> anyhow::Result<
         let mut faces = Vec::new();
         for row in 0..12 {
             for col in 0..9 {
-                let x = f64::from(col) * 0.2 - 0.6;
-                let y = f64::from(row) * 0.2 - 0.9;
-                let z = shift + f64::from((row + col) % 3) * 0.07;
+                let x = f64::mul_add(f64::from(col), 0.2, -0.6);
+                let y = f64::mul_add(f64::from(row), 0.2, -0.9);
+                let z = f64::mul_add(f64::from((row + col) % 3), 0.07, shift);
                 let triangle = if vertical {
                     [
                         Point3::new(x, z, y),
@@ -382,7 +382,13 @@ fn cached_collision_matches_original_order_and_narrow_phase() -> anyhow::Result<
             assert_eq!(left.extract_interference(right), expected, "shift={shift}");
             assert_eq!(left.collide_with(right), expected.first().copied());
             if shift == 0.0 {
-                assert!(!expected.is_empty());
+                assert_ne!(
+                    expected,
+                    [] as [(
+                        monstertruck_mesh::cgmath::Point3<f64>,
+                        monstertruck_mesh::cgmath::Point3<f64>
+                    ); 0]
+                );
             }
         }
     }

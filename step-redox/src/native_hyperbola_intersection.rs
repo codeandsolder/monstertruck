@@ -93,7 +93,7 @@ mod tests {
         let [section] = exchange.data.as_slice() else {
             bail!("manufacturer input must have exactly one DATA section");
         };
-        [(93481, 125603, 58899), (120654, 75450, 36791)]
+        [(93481, 125_603, 58899), (120_654, 75450, 36791)]
             .into_iter()
             .map(|(edge, plane, cone)| {
                 propose_plane_cone_hyperbola_healing(HyperbolaHealingRequest {

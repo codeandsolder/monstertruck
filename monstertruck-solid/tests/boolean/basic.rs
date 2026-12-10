@@ -233,9 +233,13 @@ fn revolved_cylinder_minus_axis_touching_radial_slot() -> Result<()> {
     // integral, so meshing bias in the unchanged cylinder cancels.
     let half_slot_width: f64 = 0.25;
     let cylinder_radius: f64 = 2.0;
-    let expected_removed = half_slot_width
-        * (cylinder_radius.powi(2) - half_slot_width.powi(2)).sqrt()
-        + cylinder_radius.powi(2) * (half_slot_width / cylinder_radius).asin();
+    let expected_removed = cylinder_radius.powi(2).mul_add(
+        (half_slot_width / cylinder_radius).asin(),
+        half_slot_width
+            * half_slot_width
+                .mul_add(-half_slot_width, cylinder_radius.powi(2))
+                .sqrt(),
+    );
     let host_volume = host.triangulation(0.01).to_polygon().volume();
     let result_volume = result.triangulation(0.01).to_polygon().volume();
     let removed_volume = host_volume - result_volume;
@@ -358,12 +362,16 @@ fn union_of_hollow_tube_and_underslung_hook_preserves_both_volumes() -> Result<(
         .enumerate()
         .map(|(i, &(y0, z0))| {
             let (y1, z1) = yz[(i + 1) % yz.len()];
-            y0 * z1 - y1 * z0
+            f64::mul_add(y1, -z0, y0 * z1)
         })
         .sum::<f64>()
         .abs()
         * 0.5;
-    let expected = (1.36_f64.powi(2) - 0.96_f64.powi(2)) * 2.5 + section_area * 0.5;
+    let expected = f64::mul_add(
+        section_area,
+        0.5,
+        0.96_f64.mul_add(-0.96_f64, 1.36_f64.powi(2)) * 2.5,
+    );
     for (lhs, rhs) in [(&tube, &hook), (&hook, &tube)] {
         let result = monstertruck_solid::or(
             lhs,
@@ -404,7 +412,7 @@ fn four_component_union_can_join_disconnected_prefix() -> Result<()> {
         "bridging the disjoint components must produce one valid solid"
     );
 
-    let mut bridge_first = bridge.clone();
+    let mut bridge_first = bridge;
     for component in &separated {
         bridge_first = monstertruck_solid::or(&bridge_first, component, policy)?;
     }
@@ -439,7 +447,7 @@ fn boolean_operands_with_cavities_use_signed_material() -> Result<()> {
         assert_solid(
             "material with an isolated island in its void",
             &union,
-            0.890625,
+            0.890_625,
         )?;
         let mesh = union.triangulation(0.01).to_polygon();
         assert!(solid_angle_contains(&mesh, Point3::new(0.5, 0.5, 0.5)));
@@ -450,7 +458,7 @@ fn boolean_operands_with_cavities_use_signed_material() -> Result<()> {
     assert_solid(
         "symmetric difference with an island in a void",
         &xor,
-        0.890625,
+        0.890_625,
     )?;
     let residual = monstertruck_solid::difference(&hollow, &island, policy)?;
     assert_solid("subtracting material in a void", &residual, 0.875)?;
@@ -458,7 +466,7 @@ fn boolean_operands_with_cavities_use_signed_material() -> Result<()> {
     assert_solid(
         "subtracting a hollow operand from its island",
         &residual,
-        0.015625,
+        0.015_625,
     )
 }
 

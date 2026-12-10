@@ -615,7 +615,7 @@ mod tests {
         assert!(shell.vertices.iter().all(|vertex| {
             [vertex.point.x, vertex.point.y, vertex.point.z]
                 .into_iter()
-                .all(|coordinate| coordinate.abs() == 0.5)
+                .all(|coordinate| coordinate.abs().to_bits() == 0.5_f64.to_bits())
         }));
 
         let mut wire_uses = Vec::new();
