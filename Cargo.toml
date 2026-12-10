@@ -46,7 +46,7 @@ anyhow = "1"
 array-macro = "2"
 bytemuck = { version = "1", features = ["derive"] }
 cgmath = { version = "0.18", features = ["serde"] }
-jiff = { version = "0.2.46", default-features = false, features = ["std", "js"] }
+jiff = { version = "1.0.0", default-features = false, features = ["std", "js"] }
 clap = { version = "4", features = ["derive"] }
 criterion = { version = "0.8", features = ["html_reports"] }
 console_error_panic_hook = "0.1"
