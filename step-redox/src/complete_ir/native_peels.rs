@@ -30,6 +30,7 @@ enum ReplayStep {
 #[derive(Default)]
 pub(super) struct Journal {
     steps: Vec<ReplayStep>,
+    treatment_policy: treatment_layers::TreatmentPolicy,
 }
 
 #[derive(Clone, Copy)]
@@ -51,6 +52,13 @@ pub(super) struct ReplayTarget<'a, 's, K: CadKernel> {
 }
 
 impl Journal {
+    pub(super) fn with_treatment_policy(policy: treatment_layers::TreatmentPolicy) -> Self {
+        Self {
+            steps: Vec::new(),
+            treatment_policy: policy,
+        }
+    }
+
     pub(super) fn boundary(&mut self, families: Vec<RecoveredBoundaryFeatureFamily>) {
         if !families.is_empty() {
             self.steps.push(ReplayStep::Boundary(families));
@@ -224,7 +232,8 @@ impl Journal {
                     stop = None;
                 }
                 NextPeel::Treatment | NextPeel::TreatmentThenBoundary => {
-                    let (layers, reason) = treatment_layers::peel_native(kernel, edited)?;
+                    let (layers, reason) =
+                        treatment_layers::peel_native(kernel, edited, self.treatment_policy)?;
                     if layers.is_empty() {
                         stop = reason.or(stop);
                         if matches!(next, NextPeel::TreatmentThenBoundary) {
@@ -438,7 +447,13 @@ mod tests {
             .topology_provenance
             .clone()
             .context("missing original identity journal")?;
-        let outcome = treatment_layers::peel(kernel, document, source, &provenance)?;
+        let outcome = treatment_layers::peel(
+            kernel,
+            document,
+            source,
+            &provenance,
+            treatment_layers::TreatmentPolicy::All,
+        )?;
         Ok((source, provenance, outcome))
     }
 
