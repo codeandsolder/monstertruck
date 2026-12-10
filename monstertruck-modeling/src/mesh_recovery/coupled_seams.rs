@@ -14,7 +14,7 @@ use monstertruck_geometry::{
 use monstertruck_topology::{compress::CompressedShell, shell::ShellCondition};
 use std::collections::{BTreeMap, BTreeSet};
 
-type NativeShell = CompressedShell<Point3, Curve, Surface>;
+pub(super) type NativeShell = CompressedShell<Point3, Curve, Surface>;
 
 /// Continuous error and work policy for coupled strip smoothing.
 #[derive(Clone, Copy, Debug)]
@@ -90,14 +90,14 @@ struct Strip {
     sides: [Vec<Side>; 2],
 }
 
-fn line_points(shell: &NativeShell, edge: usize) -> Option<[Point3; 2]> {
+pub(super) fn line_points(shell: &NativeShell, edge: usize) -> Option<[Point3; 2]> {
     let edge = shell.edges.get(edge)?;
     let a = *shell.vertices.get(edge.vertices.0)?;
     let b = *shell.vertices.get(edge.vertices.1)?;
     matches!(&edge.curve,Curve::Line(line) if line.0==a && line.1==b).then_some([a, b])
 }
 
-fn linear_axis(knots: &KnotVector, n: usize) -> Option<Vec<f64>> {
+pub(super) fn linear_axis(knots: &KnotVector, n: usize) -> Option<Vec<f64>> {
     if n < 2
         || knots.len() != n.checked_add(2)?
         || knots[0].to_bits() != knots[1].to_bits()
@@ -419,7 +419,10 @@ fn tensor(
     }
 }
 
-const fn deviation_options(options: CoupledSeamOptions, bound: f64) -> TensorDeviationOptions {
+pub(super) const fn deviation_options(
+    options: CoupledSeamOptions,
+    bound: f64,
+) -> TensorDeviationOptions {
     TensorDeviationOptions {
         max_deviation: bound,
         max_depth: options.max_depth,
@@ -427,7 +430,7 @@ const fn deviation_options(options: CoupledSeamOptions, bound: f64) -> TensorDev
     }
 }
 
-fn common_chart(
+pub(super) fn common_chart(
     source: &NurbsSurface<Vector4>,
     candidate: &NurbsSurface<Vector4>,
     options: CoupledSeamOptions,
@@ -458,7 +461,7 @@ fn common_chart(
     None
 }
 
-fn polynomial_points(shell: &NativeShell, edge: usize) -> Option<Vec<Point3>> {
+pub(super) fn polynomial_points(shell: &NativeShell, edge: usize) -> Option<Vec<Point3>> {
     let item = shell.edges.get(edge)?;
     if let Some(p) = line_points(shell, edge) {
         return Some(p.to_vec());
@@ -481,7 +484,7 @@ fn polynomial_points(shell: &NativeShell, edge: usize) -> Option<Vec<Point3>> {
     Some(controls.clone())
 }
 
-fn planar_motion(
+pub(super) fn planar_motion(
     shell: &NativeShell,
     face: usize,
     updates: &BTreeMap<usize, Vec<Point3>>,

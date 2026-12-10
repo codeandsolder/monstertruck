@@ -93,6 +93,11 @@ mod evidence;
 pub use coupled_seams::{
     CoupledSeamOptions, CoupledSeamRecovery, CoupledSeamTransaction, recover_coupled_planar_seams,
 };
+mod seam_graph;
+pub use seam_graph::{
+    FaceCertificate, GraphOptions, PlaneCertificate, SeamGraphRecovery, Station,
+    recover_seam_graph, recover_seam_graph_stations,
+};
 mod smooth_tensor;
 pub use smooth_tensor::{
     SmoothTensorCandidate, SmoothTensorFaceReport, SmoothTensorOptions, SmoothTensorRecovery,
