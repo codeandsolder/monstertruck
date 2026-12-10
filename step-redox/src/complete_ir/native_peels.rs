@@ -4,7 +4,7 @@
 
 use super::{
     CadFragment, CadFragmentSource, CadKernel, RecoveredBoundaryFeatureFamily,
-    compose_boundary_feature_fragment, prepare_native_boundary_pass, recognize_native_edited_hosts,
+    compose_boundary_feature_fragment, native_host_tiers, prepare_native_boundary_pass,
     recognize_single_healed_host, treatment_layers,
 };
 use crate::{
@@ -135,25 +135,10 @@ impl Journal {
         target: &ReplayTarget<'_, '_, K>,
     ) -> Result<Option<CadFragment>> {
         let mut native_error = None;
-        for host in recognize_native_edited_hosts(kernel, edited)? {
-            match self.evaluate_replay(kernel, host, target, None) {
-                Ok(fragment) => return Ok(Some(fragment)),
-                Err(error) => {
-                    native_error.get_or_insert(error);
-                }
-            }
-        }
-        // A sectional decomposition is a proposal, not a host-equivalence
-        // certificate. Try it directly on the native oriented boundary only
-        // when the complete forward history can be proved against the
-        // original source. No intermediate STEP snapshot is needed.
-        if target.proof.is_some() {
-            match kernel
-                .edited_source_reduced_brep(edited)
-                .and_then(|solid| crate::cad_recovery::sectional::propose(&solid))
-            {
-                Ok(candidates) => {
-                    for (_, host) in candidates {
+        for (_, candidates) in native_host_tiers(kernel, edited, target.proof.is_some()) {
+            match candidates {
+                Ok(hosts) => {
+                    for host in hosts {
                         match self.evaluate_replay(kernel, host, target, None) {
                             Ok(fragment) => return Ok(Some(fragment)),
                             Err(error) => {

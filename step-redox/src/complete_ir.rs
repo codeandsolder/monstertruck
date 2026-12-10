@@ -1187,54 +1187,13 @@ fn recover_kernel_topology_normalized_fragment<
     // rational spline extrusion). Do not needlessly serialize that source or
     // mislabel direct recovery as a topology-normalization operation.
     if unchanged {
-        // An unchanged structural host cannot be admitted by the restricted
-        // pass. Avoid evaluating it twice before the general pass.
-        if target.mode == ReplayMode::AnalyticOnly {
-            return Ok(None);
-        }
-        let hosts = recognize_native_edited_hosts(kernel, &edited)?;
-        if hosts.is_empty() {
-            if let Some(reason) = stop {
-                bail!("inverse treatment fixed point: {reason}");
-            }
-            return Ok(None);
-        }
-        let retained = kernel
-            .inspect_edited_source(&edited)?
-            .retained_source_topology;
-        let authored_faces = authored_native_face_ids(&retained, source.data_section);
-        let mut structural = None;
-        let mut evaluation_error = None;
-        for mut host in hosts {
-            qualify_native_host_source(&mut host, &authored_faces);
-            let evaluated = match kernel.evaluate(&host.model, host.root) {
-                Ok(evaluated) => evaluated,
-                Err(error) => {
-                    evaluation_error.get_or_insert(error);
-                    continue;
-                }
-            };
-            if !kernel.summarize(&evaluated).is_single_solid() {
-                continue;
-            }
-            if let Some(proof) = proof
-                && proof
-                    .matches_evaluated_boundary(&evaluated)
-                    .unwrap_or(false)
-            {
-                return Ok(Some(KernelRecoveryCandidate::certified(host, proof)));
-            }
-            structural.get_or_insert_with(|| KernelRecoveryCandidate::structural(host));
-            if proof.is_none() {
-                break;
-            }
-        }
-        if structural.is_none()
-            && let Some(error) = evaluation_error
+        let candidate = recover_unchanged_native_host(kernel, &edited, target)?;
+        if candidate.is_none()
+            && let Some(reason) = stop
         {
-            return Err(error);
+            bail!("inverse treatment fixed point: {reason}");
         }
-        return Ok(structural);
+        return Ok(candidate);
     }
     let mut journal = native_peels::Journal::default();
     journal.treatment(layers);
@@ -1283,6 +1242,90 @@ pub(crate) fn recognize_native_edited_hosts<K: SourceTopologyEditor>(
 ) -> Result<Vec<CadFragment>> {
     let reduced = kernel.edited_source_reduced_brep(edited)?;
     rank_constructive_candidates(recover_typed_solid_fragments(&reduced)?)
+}
+
+/// Lazily try primitive hosts before sectional decompositions. Sectional
+/// models are eligible only with independent original-boundary evidence;
+/// structural admission alone is insufficient for those Boolean proposals.
+fn native_host_tiers<'a, K: SourceTopologyEditor>(
+    kernel: &'a K,
+    edited: &'a K::EditedSource,
+    has_proof: bool,
+) -> impl Iterator<Item = (bool, Result<Vec<CadFragment>>)> + 'a {
+    std::iter::once_with(move || (true, recognize_native_edited_hosts(kernel, edited))).chain(
+        has_proof.then_some(()).into_iter().map(move |()| {
+            (
+                false,
+                kernel.edited_source_reduced_brep(edited).and_then(|solid| {
+                    Ok(crate::cad_recovery::sectional::propose(&solid)?
+                        .into_iter()
+                        .map(|(_, fragment)| fragment)
+                        .collect())
+                }),
+            )
+        }),
+    )
+}
+
+/// Recover a native body even if no inverse edit was needed. Use the same
+/// proposal tiers as feature replay and preserve authored face roles when
+/// correspondence is unique.
+fn recover_unchanged_native_host<K: CadKernel + SourceTopologyEditor>(
+    kernel: &K,
+    edited: &K::EditedSource,
+    target: &native_peels::ReplayTarget<'_, '_, K>,
+) -> Result<Option<KernelRecoveryCandidate>> {
+    let retained = kernel
+        .inspect_edited_source(edited)?
+        .retained_source_topology;
+    let authored = authored_native_face_ids(&retained, target.source.data_section);
+    let mut structural = None;
+    let mut evaluation_error = None;
+    for (allow_structural, candidates) in native_host_tiers(kernel, edited, target.proof.is_some())
+    {
+        let hosts = match candidates {
+            Ok(hosts) => hosts,
+            Err(error) => {
+                evaluation_error.get_or_insert(error);
+                continue;
+            }
+        };
+        for mut host in hosts {
+            qualify_native_host_source(&mut host, &authored);
+            let evaluated = match kernel.evaluate_replay(&host.model, host.root, None, target.mode)
+            {
+                Ok(evaluated) => evaluated,
+                Err(error) => {
+                    evaluation_error.get_or_insert(error);
+                    continue;
+                }
+            };
+            if !kernel.summarize(&evaluated).is_single_solid() {
+                continue;
+            }
+            if let Some(proof) = target.proof {
+                match proof.matches_evaluated_boundary(&evaluated) {
+                    Ok(true) => return Ok(Some(KernelRecoveryCandidate::certified(host, proof))),
+                    Ok(false) => {}
+                    Err(error) => {
+                        evaluation_error.get_or_insert(error);
+                    }
+                }
+            }
+            if allow_structural && target.mode == ReplayMode::General {
+                structural.get_or_insert_with(|| KernelRecoveryCandidate::structural(host));
+                if target.proof.is_none() {
+                    return Ok(structural);
+                }
+            }
+        }
+    }
+    if structural.is_none()
+        && let Some(error) = evaluation_error
+    {
+        return Err(error);
+    }
+    Ok(structural)
 }
 
 /// Construct the bijective part of the retained source-face correspondence.
@@ -1360,7 +1403,10 @@ fn translate_native_face_roles(
             map(side_face_ids)?;
         }
         CadFragmentSource::SolidRevolution { face_ids, .. }
-        | CadFragmentSource::SolidSweep { face_ids, .. } => map(face_ids)?,
+        | CadFragmentSource::SolidSweep { face_ids, .. }
+        | CadFragmentSource::SectionalLoftUnion { face_ids, .. }
+        | CadFragmentSource::SectionalExtrusionUnion { face_ids, .. }
+        | CadFragmentSource::SectionalExtrusionTransitions { face_ids, .. } => map(face_ids)?,
         CadFragmentSource::RadialSlotRevolution {
             base_face_ids,
             slot_face_ids,
@@ -5143,6 +5189,38 @@ END-ISO-10303-21;
             let proof = SourceRecovery::from_physical(solid.source.id, entities, &index, &kernel)
                 .context("missing independent source boundary proof")?;
             let mut edited = kernel.edit_source_topology(&document, solid.source, &[])?;
+            let target = native_peels::ReplayTarget {
+                source: solid.source,
+                proof: Some(&proof),
+                mode: ReplayMode::General,
+            };
+            let direct = recover_unchanged_native_host(&kernel, &edited, &target)?
+                .with_context(|| format!("{name}: unmodified native sectional recovery failed"))?;
+            assert!(matches!(
+                direct.boundary_verification,
+                BoundaryVerification::Original
+            ));
+            let original_faces = crate::brep::solid_face_ids(solid.source.id, entities, &index)
+                .context("missing authored solid faces")?;
+            match &direct.fragment.source {
+                CadFragmentSource::SectionalExtrusionUnion { face_ids, .. }
+                | CadFragmentSource::SectionalExtrusionTransitions { face_ids, .. }
+                | CadFragmentSource::SectionalLoftUnion { face_ids, .. } => {
+                    assert_eq!(
+                        face_ids.iter().copied().collect::<BTreeSet<_>>(),
+                        original_faces.into_iter().collect::<BTreeSet<_>>()
+                    );
+                }
+                CadFragmentSource::NativeConstructive { native_source, .. } => {
+                    assert!(matches!(
+                        native_source.as_ref(),
+                        CadFragmentSource::SectionalExtrusionUnion { .. }
+                            | CadFragmentSource::SectionalExtrusionTransitions { .. }
+                            | CadFragmentSource::SectionalLoftUnion { .. }
+                    ));
+                }
+                other => bail!("{name}: unexpected native sectional source {other:?}"),
+            }
             let recovered = native_peels::Journal::default()
                 .finish(
                     &kernel,
