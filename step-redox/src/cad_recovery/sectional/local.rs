@@ -57,7 +57,8 @@ fn plane_segments(face: &ReducedFace, frame: Frame, limits: [f64; 2]) -> Option<
     let mut hits = Vec::new();
     let mut blockers = Vec::new();
     let level = limits[0].midpoint(limits[1]);
-    for wire in &face.loops {
+    let loops = crate::brep::normalize_straight_spline_loops(face.loops.clone());
+    for wire in &loops {
         for edge in &wire.edges {
             let a = frame.axial(edge.start_mm);
             let b = frame.axial(edge.end_mm);
@@ -126,6 +127,7 @@ fn segments(face: &ReducedFace, frame: Frame, limits: [f64; 2]) -> Option<Segmen
     }
     let (support, outward) = face.oriented_cylinder(frame.tolerance_mm.min(IDENTITY_MM))?;
     let mut analytic = face.clone();
+    analytic.loops = crate::brep::normalize_straight_spline_loops(analytic.loops);
     analytic.surface = SurfaceSupport::Cylinder(support);
     analytic.surface_forward = outward == support.chart_outward;
     for edge in analytic.loops.iter_mut().flat_map(|wire| &mut wire.edges) {

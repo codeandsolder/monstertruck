@@ -13,7 +13,7 @@ use super::{
     source_incidence::{FaceIncidence, edge_extent, face_witnesses},
 };
 use crate::{
-    brep::{CurveSupport, OrientedEdgeUse, PlaneSupport, SurfaceSupport},
+    brep::{CurveSupport, PlaneSupport, SurfaceSupport},
     cad_ir::{CadModel, CadNode, NodeId, Primitive},
     cad_kernel::CadKernel,
     formed_sheet::{self, FormedSheetEvidence, SheetPatchAdjacency, SheetPatchId, SheetPlanePair},
