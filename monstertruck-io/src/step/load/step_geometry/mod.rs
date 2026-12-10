@@ -217,6 +217,73 @@ impl SurfaceCurve3D {
             })
     }
 
+    /// Bind an authored pcurve to the actual edge interval. STEP LINEs are
+    /// infinite carriers; their converted unit segment is not the edge trim.
+    /// Recover the exact finite trim from the spatial leader and retain the
+    /// authored periodic branch when the reconstructed curve lies on that line.
+    pub(crate) fn bounded_parameter_curve_on(
+        &self,
+        authored: &StepParameterCurve,
+        surface: &Surface,
+    ) -> Option<StepParameterCurve> {
+        let source = authored.surface().as_ref();
+        let candidate = if source == surface {
+            authored.clone()
+        } else {
+            let map = same_domain::affine_same_domain_parameter_map(source, surface)?;
+            StepParameterCurve::new(authored.curve().transformed(map), Box::new(surface.clone()))
+        };
+        if self.parameter_curve_sanity_matches_leader_on_surface(&candidate, surface) {
+            return Some(candidate);
+        }
+        let Curve2D::Line(line) = candidate.curve().as_ref() else {
+            return None;
+        };
+        let direction = line.1 - line.0;
+        let length2 = direction.magnitude2();
+        if !length2.is_finite() || length2 <= 0.0 {
+            return None;
+        }
+        let trim = StepParameterCurve::try_from(CurveTrimRef::new(self.leader(), surface)).ok()?;
+        // Only a structurally linear reconstructed UV curve can be certified
+        // to lie on the authored line by testing its defining points.
+        let points = match trim.curve().as_ref() {
+            Curve2D::Line(line) => vec![line.0, line.1],
+            Curve2D::BsplineCurve(spline) if spline.degree() == 1 => {
+                spline.control_points().to_vec()
+            }
+            _ => return None,
+        };
+        let anchor = *points.first()?;
+        let closest = line.0 + direction * ((anchor - line.0).dot(direction) / length2);
+        let mut shift = Vector2::new(0.0, 0.0);
+        for (axis, period) in [surface.period_u(), surface.period_v()]
+            .into_iter()
+            .enumerate()
+        {
+            if let Some(period) = period {
+                shift[axis] = ((closest[axis] - anchor[axis]) / period).round() * period;
+            }
+        }
+        let on_line = |point: Point2| {
+            let offset = point + shift - line.0;
+            let residual = offset - direction * (offset.dot(direction) / length2);
+            residual.magnitude() <= KERNEL_EPSILON
+        };
+        if !points.into_iter().all(on_line) {
+            return None;
+        }
+        let map = Matrix3::from_cols(
+            Vector3::unit_x(),
+            Vector3::unit_y(),
+            Vector3::new(shift.x, shift.y, 1.0),
+        );
+        let bounded =
+            StepParameterCurve::new(trim.curve().transformed(map), Box::new(surface.clone()));
+        self.parameter_curve_sanity_matches_leader_on_surface(&bounded, surface)
+            .then_some(bounded)
+    }
+
     /// Returns an associated parameter curve expressed in `surface`'s chart.
     ///
     /// Existing STEP pcurves are preferred over reconstructing trims from 3-D
@@ -233,17 +300,7 @@ impl SurfaceCurve3D {
             let SurfaceCurveAssociatedGeometry::ParameterCurve(curve) = entry else {
                 return None;
             };
-            let source = curve.surface().as_ref();
-            if source == surface {
-                return self
-                    .parameter_curve_sanity_matches_leader_on_surface(curve, surface)
-                    .then(|| curve.clone());
-            }
-            let map = same_domain::affine_same_domain_parameter_map(source, surface)?;
-            let candidate =
-                StepParameterCurve::new(curve.curve().transformed(map), Box::new(surface.clone()));
-            self.parameter_curve_sanity_matches_leader_on_surface(&candidate, surface)
-                .then_some(candidate)
+            self.bounded_parameter_curve_on(curve, surface)
         })
     }
 }

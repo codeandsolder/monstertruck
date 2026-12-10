@@ -11,7 +11,7 @@ use monstertruck_meshing::{
     analyzers::{SampledSurfaceDistance, TriangleSurfaceIndex},
     tessellation::{
         MeshStitchError, MeshableShape, StitchedShell, TriangulatedCompressedShell,
-        stitch_compressed_shell_with_provenance,
+        classify_face_drop, stitch_compressed_shell_with_provenance,
     },
 };
 use monstertruck_modeling::{
@@ -601,19 +601,22 @@ impl PreviewSession {
                 .first()
                 .cloned()
                 .unwrap_or_else(|| format!("Imported face {index}"));
-            let missing = face.surface.as_ref().is_none_or(|m| m.faces().is_empty());
+            let drop = classify_face_drop(
+                face.surface.as_ref(),
+                face.boundaries.iter().all(Vec::is_empty),
+            );
             let group = stage.add_group(
                 label,
                 "STEP face".into(),
                 sources,
                 1,
-                missing.then(|| "Face tessellation refused".into()),
+                drop.map(|reason| format!("Face tessellation refused: {reason}")),
             )?;
             if let Some(mesh) = &face.surface {
                 stage.add_mesh(mesh, face.orientation, group)?;
             }
-            if missing {
-                stage.partial(format!("Face {index} produced no mesh"));
+            if let Some(reason) = drop {
+                stage.partial(format!("Face {index} produced no usable mesh: {reason}"));
             }
             stage.info.topology_faces += 1;
         }
@@ -873,12 +876,16 @@ impl PreviewSession {
                     let group = groups
                         .next()
                         .context("missing native face selection group")?;
-                    if let Some(mesh) = &face.surface
-                        && !mesh.faces().is_empty()
-                    {
+                    if let Some(mesh) = &face.surface {
                         stage.add_mesh(mesh, face.orientation, group)?;
-                    } else {
-                        stage.partial("Recovered solid face tessellation refused");
+                    }
+                    if let Some(reason) = classify_face_drop(
+                        face.surface.as_ref(),
+                        face.boundaries.iter().all(Vec::is_empty),
+                    ) {
+                        stage.partial(format!(
+                            "Recovered solid face tessellation refused: {reason}"
+                        ));
                     }
                     stage.info.topology_faces += 1;
                 }
@@ -1244,11 +1251,15 @@ fn add_mesh_component(
             let region_shell: Shell = faces.iter().cloned().collect();
             let tessellated = region_shell.compress().triangulation(source.tolerance_mm);
             for face in &tessellated.faces {
-                if let Some(mesh) = &face.surface
-                    && !mesh.faces().is_empty()
-                {
+                if let Some(mesh) = &face.surface {
                     stage.add_mesh(mesh, face.orientation, group)?;
-                } else {
+                }
+                if classify_face_drop(
+                    face.surface.as_ref(),
+                    face.boundaries.iter().all(Vec::is_empty),
+                )
+                .is_some()
+                {
                     refused_faces += 1;
                 }
             }
@@ -1425,6 +1436,34 @@ mod tests {
             replay.vertices, native.vertices,
             "intermediate must not substitute final solid"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn spherical_cap_source_preview_has_a_complete_dome_and_disk() -> Result<()> {
+        let bytes = include_bytes!(
+            "../../../../monstertruck-io/tests/fixtures/occt-spherical-cap-seam.step"
+        );
+        let mut session = PreviewSession::open(bytes)?;
+        let body = session.summary().bodies.first().context("fixture body")?;
+        let section = body.section;
+        let id = body.id.parse()?;
+        let source = session.tessellate(section, id, 0.001, None)?;
+        assert_eq!(source.info.status, "complete", "{:?}", source.info.notes);
+        assert_eq!(source.info.topology_faces, 2);
+        let dome = source
+            .info
+            .groups
+            .iter()
+            .find(|group| group.sources.iter().any(|id| id == "0:#17"))
+            .context("authored spherical face")?;
+        assert!(dome.diagnostic.is_none());
+        let exact_area = 2.0 * std::f64::consts::PI * 0.13 * 0.057;
+        assert!((dome.surface_area_mm2 - exact_area).abs() < 0.001);
+        let native = session.recover_native()?;
+        assert_eq!(native.info.status, "complete", "{:?}", native.info.notes);
+        assert_eq!(native.info.native_boundary_verified, Some(true));
+        assert!((source.info.surface_area_mm2 - native.info.surface_area_mm2).abs() < 0.002);
         Ok(())
     }
 
