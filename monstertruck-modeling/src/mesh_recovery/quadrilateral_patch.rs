@@ -80,7 +80,7 @@ pub struct QuadrilateralPatchRecovery {
 type Box3 = [I; 3];
 type Cell = [Box3; 4];
 
-fn xyz(p: Point3) -> [f64; 3] { [p.x, p.y, p.z] }
+const fn xyz(p: Point3) -> [f64; 3] { [p.x, p.y, p.z] }
 fn point(p: Point3) -> Box3 { xyz(p).map(I::point) }
 
 fn projection(p: Point3, axis: usize) -> [f64; 2] { [p[(axis + 1) % 3], p[(axis + 2) % 3]] }
@@ -307,8 +307,8 @@ impl Region {
     }
 
     fn certificate(&self, axis: usize, options: QuadrilateralPatchOptions) -> Option<f64> {
-        let q = self.corners;
-        let first = turn(q[0], q[1], q[2], axis);
+        let corners = self.corners;
+        let first = turn(corners[0], corners[1], corners[2], axis);
         if !first.is_finite() || first == 0.0 {
             return None;
         }
@@ -317,16 +317,17 @@ impl Region {
         // bilinear chart with a nonzero, constant-sign Jacobian throughout
         // the square; its exact line boundary is the original rim.
         if !(0..4).all(|i| {
-            let t = turn(q[i], q[(i + 1) % 4], q[(i + 2) % 4], axis) * orientation;
-            t.is_finite() && t > 0.0
+            let orientation_test =
+                turn(corners[i], corners[(i + 1) % 4], corners[(i + 2) % 4], axis) * orientation;
+            orientation_test.is_finite() && orientation_test > 0.0
         }) {
             return None;
         }
-        let root = q.map(point);
+        let root = corners.map(point);
         self.triangles.iter().try_fold(0.0_f64, |peak, tri| {
             let [a, b, c] = tri.points;
-            let t = turn(a, b, c, axis) * orientation;
-            if !t.is_finite() || t <= 0.0 {
+            let orientation_test = turn(a, b, c, axis) * orientation;
+            if !orientation_test.is_finite() || orientation_test <= 0.0 {
                 return None;
             }
             // The common simple, oriented perimeter and strictly positive
