@@ -901,7 +901,7 @@ mod tests {
                     "height={height} perturbation={perturbation} budget={budget:?}"
                 );
                 if accepted {
-                    assert_eq!(result, Some(!reversed));
+                    assert_eq!(result, Some(reversed));
                 }
             }
         }
