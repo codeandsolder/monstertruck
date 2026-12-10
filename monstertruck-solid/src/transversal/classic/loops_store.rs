@@ -14,7 +14,7 @@
 use super::{
     curve_equivalence::{
         CurveCoincidence, validate_endpoint_aligned_coincidence, validate_sampled_coincidence,
-        validate_sampled_containment,
+        validate_sampled_containment, validate_shared_endpoint_interior_coincidence,
     },
     intersection_curve,
     tolerance::BooleanTolerance,
@@ -353,11 +353,21 @@ impl<P: Copy, C: Clone> Loops<P, C> {
             + SearchNearestParameter<CurveParameter, Point = P>
             + Invertible, {
         let curves_sampled_match = |edge: &Edge<P, C>| {
-            validate_sampled_coincidence::<P, _>(
-                &edge.oriented_curve(),
-                &edge0.oriented_curve(),
-                tolerances,
-            ) == CurveCoincidence::SampledValidation
+            let lhs = edge.oriented_curve();
+            let rhs = edge0.oriented_curve();
+            // The boundary attachment has already established the
+            // endpoints. SSI nearest-point inversion at a hard endpoint
+            // may fail, even though its complete finite trim agrees.
+            // Check endpoints directly and project the interiors both
+            // ways, using the existing bounded validation policy.
+            validate_sampled_coincidence(&lhs, &rhs, tolerances)
+                == CurveCoincidence::SampledValidation
+                || validate_shared_endpoint_interior_coincidence(
+                    &lhs,
+                    &rhs,
+                    &[edge0.front().point(), edge0.back().point()],
+                    tolerances,
+                ) == CurveCoincidence::SampledValidation
         };
         let coincident = self.iter().flat_map(|wire| wire.iter()).find_map(|edge| {
             let same_direction = edge.front().point().distance(edge0.front().point())
@@ -394,10 +404,14 @@ impl<P: Copy, C: Clone> Loops<P, C> {
                 let opposite_direction = edge.front().point().distance(edge0.back().point())
                     <= tolerances.length
                     && edge.back().point().distance(edge0.front().point()) <= tolerances.length;
-                if same_direction {
-                    *edge = edge0.clone();
-                } else if opposite_direction {
-                    *edge = edge0.inverse();
+                // Matching vertex pairs alone do not identify a
+                // curve: a distinct lens may share both endpoints.
+                if (same_direction || opposite_direction) && curves_sampled_match(edge) {
+                    *edge = if same_direction {
+                        edge0.clone()
+                    } else {
+                        edge0.inverse()
+                    };
                 }
             });
         });
@@ -2458,7 +2472,9 @@ where
                 ],
                 nearest_tolerance: boundary_search_tolerance,
                 tolerances: boolean_tolerance,
-                reuse_coincident: coplanar.partial_overlap,
+                reuse_coincident: coplanar.partial_overlap
+                    || (supports.planes[0][face_index0].is_some()
+                        && supports.planes[1][face_index1].is_some()),
                 endpoint_registry: &mut endpoint_registry,
             };
             add_face_pair_branches(
@@ -3534,6 +3550,38 @@ mod projection_tests {
         assert_eq!(lower_pieces.len(), 2);
         assert!(lower_pieces.iter().any(|wire| has(wire, &a)));
         assert!(lower_pieces.iter().any(|wire| has(wire, &f)));
+    }
+
+    #[test]
+    fn divider_reuses_only_coincident_trims_not_a_distinct_lens() {
+        let a = Vertex::new(Point3::new(0.0, 0.0, 0.0));
+        let b = Vertex::new(Point3::new(1.0, 0.0, 0.0));
+        let straight = |front: &Vertex<Point3>, back: &Vertex<Point3>| {
+            Edge::new_unchecked(
+                front,
+                back,
+                PolylineCurve(vec![front.point(), back.point()]),
+            )
+        };
+        let base = straight(&a, &b);
+        let curved = Edge::new_unchecked(
+            &b,
+            &a,
+            PolylineCurve(vec![b.point(), Point3::new(0.5, 0.01, 0.0), a.point()]),
+        );
+        let mut loops = Loops(vec![BoundaryWire::new(
+            vec![base, curved.clone()].into(),
+            ShapesOpStatus::Unknown,
+        )]);
+        let incoming = straight(&a, &b);
+        let tolerance = BooleanTolerance::new(1.0e-6);
+        assert!(loops.reuse_coincident_edge(&incoming, tolerance));
+        assert_eq!(loops.len(), 1);
+        assert_eq!(loops[0].len(), 2);
+        assert_eq!(loops[0][0].id(), incoming.id());
+        assert_eq!(loops[0][1].id(), curved.id());
+        assert!(loops[0].is_closed());
+        assert!(loops[0][1].curve().evaluate(0.5).y > 0.0);
     }
 
     #[test]
