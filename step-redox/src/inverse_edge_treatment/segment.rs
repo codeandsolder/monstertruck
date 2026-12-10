@@ -154,11 +154,12 @@ impl SharpSegment<'_> {
                 || (after.edge_id == edge.edge_id && after.start_vertex == old_vertex)
         });
 
-        let action = if on_line && directly_shared {
-            ContactAction::Rewrite
+        let shoulder = if on_line && directly_shared {
+            None
         } else {
-            let terminal_face =
-                self.shoulder_terminal(carrier, edge, old_vertex, old_point, new_point)?;
+            self.shoulder_terminal(carrier, edge, old_vertex, old_point, new_point)
+        };
+        let action = if let Some(terminal_face) = shoulder {
             // The new endpoint lies in the existing retained line, not in
             // an extension. Preserve its other incident face by splitting
             // that line into a carrier interval and a terminal interval.
@@ -194,6 +195,16 @@ impl SharpSegment<'_> {
                 terminal_face,
                 split_neighbor,
             }
+        } else if on_line {
+            // The retained line itself already reaches the sharp endpoint.
+            // If there is no distinct shoulder sector, this is a shared
+            // endpoint rewrite, possibly coupled to other inverse edits at
+            // the same vertex. The layer transaction must close every
+            // incident wire and preserve geometric consistency; an
+            // independent incomplete rewrite cannot commit.
+            ContactAction::Rewrite
+        } else {
+            return None;
         };
         Some(Contact {
             edit: EndpointEdit {
