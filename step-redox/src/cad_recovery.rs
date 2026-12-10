@@ -152,6 +152,13 @@ pub enum CadFragmentSource {
     SameDomainNormalized {
         solid_id: u64,
     },
+    /// A constructive native host whose face roles cannot all be translated
+    /// bijectively to authored STEP faces. The nested primitive's face IDs
+    /// are kernel topology identities, not STEP entity numbers.
+    NativeConstructive {
+        solid_id: u64,
+        native_source: Box<CadFragmentSource>,
+    },
 }
 
 /// Compose two or more already-recovered CAD fragments into a union model.
