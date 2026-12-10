@@ -71,6 +71,47 @@ fn face_local_trim_orientation_is_not_reversed_by_edge_orientation() {
 }
 
 #[test]
+fn shared_samples_survive_projected_trims_without_authored_pcurves() {
+    let surface = Plane::xy();
+    let uv = [
+        Point2::new(0.0, 0.0),
+        Point2::new(1.0, 0.0),
+        Point2::new(1.0, 1.0),
+        Point2::new(0.0, 1.0),
+    ];
+    // The topological edge chain is slightly offset from the face carrier,
+    // but every shared point remains within the requested chord allowance.
+    let shared = uv.map(|p| Point3::new(p.x, p.y, 1e-5));
+    let curves = [
+        trim_line(surface, uv[0], uv[1]),
+        trim_line(surface, uv[2], uv[1]),
+        trim_line(surface, uv[2], uv[3]),
+        trim_line(surface, uv[0], uv[3]),
+    ];
+    let wire = (0..4).map(|i| {
+        (
+            i % 2 == 0,
+            None::<&ParameterCurve<Line<Point2>, Plane>>,
+            &curves[i],
+            monstertruck_mesh::PolylineCurve(vec![shared[i], shared[(i + 1) % 4]]),
+        )
+    });
+    let search = |surface: &Plane, point: Point3, hint| surface.search_parameter(point, hint, 100);
+    let piece = PolyBoundaryPiece::try_new_from_aligned_trimmed(&surface, wire, &search, 1e-3)
+        .expect("shared trim chain fits the face within tolerance");
+    assert!(piece.is_cdt_compatible());
+    let emitted = piece
+        .0
+        .iter()
+        .map(|sample| sample.point)
+        .collect::<Vec<_>>();
+    assert_eq!(emitted, [shared.as_slice(), &shared[..1]].concat());
+    for (sample, expected_uv) in piece.0.iter().zip(uv.into_iter().chain([uv[0]])) {
+        assert!(sample.uv.near(&expected_uv));
+    }
+}
+
+#[test]
 fn exact_trim_orientation_is_aligned_to_oriented_edge_endpoints() {
     let surface = Plane::xy();
     let trim = trim_line(surface, Point2::new(0.0, 0.0), Point2::new(1.0, 0.0));
@@ -350,6 +391,57 @@ fn approximate_trim_inverse_is_refined_on_the_actual_carrier() {
     )
     .expect("plane inverse should recover the actual spatial sample");
     assert!(Point2::new(refined.0, refined.1).near(&actual));
+}
+
+#[test]
+fn shared_trim_projection_stays_on_finite_carrier_within_chord_budget() {
+    use monstertruck_geometry::prelude::{BsplineSurface, KnotVector};
+    let surface = BsplineSurface::new_unchecked(
+        (KnotVector::bezier_knot(1), KnotVector::bezier_knot(1)),
+        vec![
+            vec![Point3::new(0.0, 0.0, 0.0), Point3::new(0.0, 1.0, 0.0)],
+            vec![Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 1.0, 0.0)],
+        ],
+    );
+    let chart = TrimChart::new(&surface);
+    let search = |surface: &BsplineSurface<Point3>, point: Point3, hint| {
+        surface.search_parameter(point, hint, 100)
+    };
+    let tolerance = 1e-3;
+    let point = Point3::new(1.00001, 0.4, 0.0);
+    let hint = Some((1.0, 0.39));
+    let found = PolyBoundaryPiece::search_trim_sample(&chart, &search, point, hint, tolerance)
+        .expect("nearby source edge fits the represented boundary");
+    assert_eq!(found.0, 1.0);
+    assert!((found.1 - 0.4).abs() < 1e-6);
+    assert!(surface.evaluate(found.0, found.1).distance(point) <= tolerance);
+    let refined = PolyBoundaryPiece::refine_trim_sample(
+        &chart,
+        &search,
+        point,
+        Point2::new(1.00001, 0.4),
+        hint,
+        tolerance,
+    )
+    .expect("out-of-domain trim hint projects onto the represented boundary");
+    assert_eq!(refined.0, 1.0);
+    assert!((refined.1 - 0.4).abs() < 1e-6);
+
+    let outside = Point3::new(1.01, 0.4, 0.0);
+    assert!(
+        PolyBoundaryPiece::search_trim_sample(&chart, &search, outside, hint, tolerance).is_none()
+    );
+    assert!(
+        PolyBoundaryPiece::refine_trim_sample(
+            &chart,
+            &search,
+            outside,
+            Point2::new(1.01, 0.4),
+            hint,
+            tolerance,
+        )
+        .is_none()
+    );
 }
 
 #[test]
