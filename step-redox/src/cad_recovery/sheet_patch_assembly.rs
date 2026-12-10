@@ -7,10 +7,10 @@
 use super::{
     CadFragment, CadFragmentSource, SourceRecovery,
     bounded_clips::{ClipSet, basis},
-    clipped_coaxial::{face_witnesses, propose_bend},
+    clipped_coaxial::propose_bend,
     compose_union_models,
     solid::{local_frame_transform, recover_source_cap_extrusion_model},
-    source_incidence::FaceIncidence,
+    source_incidence::{FaceIncidence, face_witnesses},
 };
 use crate::{
     brep::{CurveSupport, OrientedEdgeUse, PlaneSupport, SurfaceSupport},
@@ -371,6 +371,7 @@ fn clipped_flat_patch(
     let tolerance = solid.recovery_tolerance_mm();
     let mut neighbors = BTreeSet::new();
     let mut axial_sides = true;
+    let mut cylindrical_sidewalls = BTreeMap::new();
     let Some(point) = faces[0].loop_edges().next().map(|edge| edge.start_mm) else {
         return Ok(None);
     };
@@ -403,10 +404,16 @@ fn clipped_flat_patch(
                     return Ok(None);
                 };
                 axial_sides &= norm(cross(cylinder.axis, z)) <= DIRECTION;
-                if clips.add_cylinder(cylinder, outward).is_none() {
-                    return Ok(None);
-                }
+                cylindrical_sidewalls.insert(neighbor.id, (neighbor, cylinder, outward));
             }
+        }
+    }
+    for (_, (face, cylinder, outward)) in cylindrical_sidewalls {
+        if clips
+            .add_incident_cylinder(face, &graph, cylinder, outward)
+            .is_none()
+        {
+            return Ok(None);
         }
     }
     if axial_sides && let Some(cap) = translated_source_cap_proposal(solid, ids) {
