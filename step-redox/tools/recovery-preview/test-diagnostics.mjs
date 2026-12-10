@@ -41,3 +41,11 @@ const mesh = {groups:[
 assert.deepEqual(collectDiagnostics([null,null,mesh],[null,null,null],null,null,null)
   .map(row=>[row.label,row.inputPolygons]),[["Largest",1000],["Medium",20],["Tiny",1]]);
 assert.equal(mesh.groups[0].id,1,"Diagnostic ranking must not change GPU group identity");
+
+const screw={sources:["0:#123"],input_polygons:1500,parameters:{pitch_per_turn_mm:.8,filled_facet_bound_mm:.009}};
+const hypotheses=collectDiagnostics([null,null,{screw_candidates:[screw]}],[null,null,null],null,null,null);
+assert.equal(hypotheses.length,1);
+assert.equal(hypotheses[0].kind,"Screw hypothesis");
+assert.equal(hypotheses[0].inputPolygons,1500);
+assert.deepEqual(hypotheses[0].parameters,screw.parameters);
+assert.deepEqual(filterDiagnostics(hypotheses,"2","#123"),hypotheses);

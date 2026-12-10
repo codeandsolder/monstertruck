@@ -11,6 +11,11 @@ export function collectDiagnostics(stages, renderErrors, replay, replayIssue, ru
   const rows = [];
   for (const [panel, stage] of stages.entries()) {
     for (const message of stage?.notes ?? []) rows.push({panel, kind:"Stage note", message});
+    for (const candidate of stage?.screw_candidates ?? []) {
+      rows.push({panel, kind:"Screw hypothesis", label:"Measured screw carrier",
+        message:"Bounded carrier fit; shared native trim construction pending",
+        sources:candidate.sources, inputPolygons:candidate.input_polygons, parameters:candidate.parameters});
+    }
     // Rank mesh failures by affected input coverage, not arbitrary region
     // order. A single large failed carrier can dwarf hundreds of tiny ones.
     const failed = (stage?.groups ?? []).filter(group => group.diagnostic);

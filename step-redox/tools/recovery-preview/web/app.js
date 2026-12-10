@@ -680,6 +680,11 @@ function showDiagnostic(row){
   if(row.label)root.append(el("p",null,row.label));
   root.append(el("p","diagnostic-message",row.message));
   if(row.inputPolygons!=null)root.append(el("p",null,n(row.inputPolygons)+" affected input polygons"));
+  if(row.parameters){
+    const disclosure=el("details","parameters");disclosure.open=true;
+    disclosure.append(el("summary",null,"Measured carrier evidence"),el("pre",null,JSON.stringify(row.parameters,null,2)));
+    root.append(disclosure);
+  }
   for(const key of row.sources??[]){
     const button=entityRef(key),navigate=button.onclick;
     button.onclick=()=>{showInspector(false);navigate();};root.append(button);

@@ -556,6 +556,130 @@ pub fn discover_screw_regions(
     Some(result)
 }
 
+/// Discover screw carriers at refused rotational/planar interfaces. Axes
+/// come from independently placed carriers, never from authored CAD data.
+/// Hypotheses remain separate from native partition ownership until shared
+/// screw trims and finite chart topology can be constructed and certified.
+#[must_use = "the returned candidates retain source chart evidence"]
+pub fn discover_contact_screw_regions(
+    recovery: &super::RecoveredAnalyticMesh,
+    options: ScrewRegionOptions,
+) -> ScrewRegionDiscovery {
+    use super::SurfaceCarrier;
+    let partition = &recovery.reconciled.partition;
+    let evidence = &recovery.evidence;
+    let eligible = partition
+        .region_by_support
+        .iter()
+        .map(|&id| matches!(partition.carriers[id], Some(SurfaceCarrier::Plane { .. })))
+        .collect::<Vec<_>>();
+    let mut weights = vec![0_usize; partition.carriers.len()];
+    for (support, &region) in evidence
+        .planar_supports
+        .iter()
+        .zip(&partition.region_by_support)
+    {
+        weights[region] += support.source_face_indices.len();
+    }
+    let mut by_region = std::collections::BTreeMap::<usize, BTreeSet<usize>>::new();
+    for (trim, native) in recovery.trims.trims.iter().zip(&recovery.native.trims) {
+        if native.is_ok() {
+            continue;
+        }
+        let Some(right) = trim.regions.1 else {
+            continue;
+        };
+        let left = trim.regions.0;
+        for (rotation, plane, reverse) in [(left, right, false), (right, left, true)] {
+            if !matches!(
+                partition.carriers[plane],
+                Some(SurfaceCarrier::Plane { .. })
+            ) || !matches!(
+                partition.carriers[rotation],
+                Some(SurfaceCarrier::LinearRevolution { .. })
+                    | Some(SurfaceCarrier::CircularRevolution { .. })
+            ) {
+                continue;
+            }
+            for edge in &trim.source_edges {
+                let polygon = if reverse {
+                    Some(edge.interior_polygon)
+                } else {
+                    edge.exterior_polygon
+                };
+                if let Some(support) = polygon
+                    .and_then(|id| evidence.source_planar_support.get(id))
+                    .copied()
+                    && eligible[support]
+                {
+                    by_region.entry(rotation).or_default().insert(support);
+                }
+            }
+        }
+    }
+    // Place the anchor using the strongest existing rotational region.
+    // Axis equivalence is measured over the physical source extent, so
+    // nearly parallel axes may not drift apart across a long component.
+    let mut ranked = by_region.into_iter().collect::<Vec<_>>();
+    ranked.sort_unstable_by(|a, b| weights[b.0].cmp(&weights[a.0]).then(a.0.cmp(&b.0)));
+    let Some(&reference) = evidence.positions.first() else {
+        return ScrewRegionDiscovery::default();
+    };
+    let extent = evidence
+        .positions
+        .iter()
+        .map(|&point| (point - reference).magnitude())
+        .fold(0.0_f64, f64::max);
+    let mut axes = Vec::<(Point3, Vector3, BTreeSet<usize>)>::new();
+    for (region, seeds) in ranked {
+        let (origin, axis) = match partition.carriers[region] {
+            Some(SurfaceCarrier::LinearRevolution { origin, axis, .. }) => (origin, axis),
+            Some(SurfaceCarrier::CircularRevolution {
+                axial_center,
+                axis,
+                radial_center,
+                ..
+            }) if radial_center > crate::KERNEL_EPSILON => (axial_center, axis),
+            _ => continue,
+        };
+        let center = origin + axis * (reference - origin).dot(axis);
+        if let Some((_, _, existing)) = axes.iter_mut().find(|(other, direction, _)| {
+            (center - *other).magnitude() + extent * axis.cross(*direction).magnitude()
+                <= options.vertex_tolerance * 0.1
+        }) {
+            existing.extend(seeds);
+        } else {
+            axes.push((center, axis, seeds));
+        }
+    }
+    let mut result = ScrewRegionDiscovery::default();
+    for (origin, axis, seeds) in axes {
+        let seeds = seeds.into_iter().collect::<Vec<_>>();
+        let Some(found) =
+            discover_screw_regions(evidence, origin, axis, &eligible, &seeds, options)
+        else {
+            continue;
+        };
+        result.seed_trials += found.seed_trials;
+        result.limited |= found.limited;
+        for region in found.regions {
+            if !result
+                .regions
+                .iter()
+                .any(|existing| existing.supports == region.supports)
+            {
+                result.regions.push(region);
+            }
+        }
+    }
+    result.regions.sort_unstable_by(|a, b| {
+        b.source_polygons
+            .cmp(&a.source_polygons)
+            .then(a.supports.cmp(&b.supports))
+    });
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

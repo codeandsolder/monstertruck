@@ -103,7 +103,7 @@ mod sample_fit;
 mod screw_region;
 pub use screw_region::{
     ScrewCarrier, ScrewRegionDiscovery, ScrewRegionEvidence, ScrewRegionOptions,
-    discover_screw_regions,
+    discover_contact_screw_regions, discover_screw_regions,
 };
 mod seams;
 pub use evidence::{

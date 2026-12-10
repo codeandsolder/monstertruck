@@ -18,7 +18,8 @@ use monstertruck_modeling::{
     Shell,
     mesh_recovery::{
         AnalyticRecoveryOptions, EvidenceOptions, NativeComponentReport, NativeRecoveryOptions,
-        RecoveredAnalyticMesh, SharedTrimGeometry, SurfaceCarrier, recover_native_mesh,
+        RecoveredAnalyticMesh, ScrewRegionOptions, SharedTrimGeometry, SurfaceCarrier,
+        discover_contact_screw_regions, recover_native_mesh,
     },
 };
 use serde::Serialize;
@@ -178,6 +179,15 @@ struct DistanceReference {
     samples: NonZeroU32,
 }
 
+/// A measured non-native carrier candidate. Never included in recovered
+/// face or polygon coverage until a shared native trim proof exists.
+#[derive(Debug, Serialize)]
+pub struct ScrewCandidateReport {
+    pub sources: Vec<String>,
+    pub input_polygons: usize,
+    pub parameters: serde_json::Value,
+}
+
 #[derive(Debug, Serialize)]
 pub struct StageInfo {
     pub status: &'static str,
@@ -191,6 +201,7 @@ pub struct StageInfo {
     pub topology_faces: usize,
     pub groups: Vec<SelectionGroup>,
     pub notes: Vec<String>,
+    pub screw_candidates: Vec<ScrewCandidateReport>,
     pub nodes: Vec<ConstructiveNode>,
     pub root: Option<usize>,
     /// Intermediate replay node; absent for a full-body comparison.
@@ -229,6 +240,7 @@ impl Stage {
                 topology_faces: 0,
                 groups: Vec::new(),
                 notes: Vec::new(),
+                screw_candidates: Vec::new(),
                 nodes: Vec::new(),
                 root: None,
                 preview_node: None,
@@ -1166,6 +1178,86 @@ fn failed_contact_evidence(
     by_region
 }
 
+fn report_screw_candidates(
+    stage: &mut Stage,
+    source: &SourceTessellation,
+    stitched: &StitchedShell,
+    offset: usize,
+    component: &NativeComponentReport<'_>,
+    recovery: &RecoveredAnalyticMesh,
+) -> Result<()> {
+    let Some(chord_budget) = recovery.trims.source_chord_budget else {
+        return Ok(());
+    };
+    // Separate fit from discretization: reserve most of the known filled
+    // facet allowance for chord curvature, not displacement of vertices.
+    let options = ScrewRegionOptions {
+        vertex_tolerance: 0.1 * chord_budget,
+        chord_budget,
+        max_seed_trials: 32,
+        max_subdivision_depth: 6,
+    };
+    let found = discover_contact_screw_regions(recovery, options);
+    if found.limited {
+        stage.info.notes.push(format!(
+            "Screw carrier discovery reached its seed budget after {} trials",
+            found.seed_trials
+        ));
+    }
+    for region in found.regions {
+        let mut sources = BTreeSet::new();
+        let mut polygons = BTreeSet::new();
+        for support in region.supports {
+            for &local in &recovery.evidence.planar_supports[support].source_face_indices {
+                let original = recovery.evidence.provenance.original_polygon_ids[local];
+                let polygon = *component
+                    .original_polygons
+                    .get(original)
+                    .context("missing screw component provenance")?;
+                let face = *stitched
+                    .polygon_sources
+                    .get(polygon)
+                    .context("missing screw stitched provenance")?;
+                polygons.insert(polygon);
+                sources.extend(source.group_sources(offset + face));
+            }
+        }
+        let carrier = region.carrier;
+        let (lo_theta, hi_theta, lo_r, hi_r) = region.vertex_chart.iter().fold(
+            (
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ),
+            |(lo, hi, rmin, rmax), &(_, [theta, r])| {
+                (lo.min(theta), hi.max(theta), rmin.min(r), rmax.max(r))
+            },
+        );
+        stage.info.screw_candidates.push(ScrewCandidateReport {
+            sources: sources.into_iter().collect(),
+            input_polygons: polygons.len(),
+            parameters: serde_json::json!({
+                "axis_origin_mm": [carrier.origin.x, carrier.origin.y, carrier.origin.z],
+                "axis": [carrier.axis.x, carrier.axis.y, carrier.axis.z],
+                "reference_direction": [carrier.reference.x, carrier.reference.y, carrier.reference.z],
+                "advance_per_radian_mm": carrier.advance,
+                "pitch_per_turn_mm": carrier.advance * std::f64::consts::TAU,
+                "radial_slope": carrier.radial_slope,
+                "axial_intercept_mm": carrier.intercept,
+                "unwrapped_angle_range_rad": [lo_theta, hi_theta],
+                "radius_range_mm": [lo_r, hi_r],
+                "vertex_residual_mm": region.max_vertex_residual,
+                "vertex_budget_mm": options.vertex_tolerance,
+                "filled_facet_bound_mm": region.max_facet_bound,
+                "chord_budget_mm": chord_budget,
+                "pinched_boundary_vertices": region.pinched_vertices,
+            }),
+        });
+    }
+    Ok(())
+}
+
 fn add_mesh_component(
     stage: &mut Stage,
     source: &SourceTessellation,
@@ -1180,6 +1272,7 @@ fn add_mesh_component(
             return Ok(());
         }
     };
+    report_screw_candidates(stage, source, stitched, offset, component, recovery)?;
     let partition = &recovery.reconciled.partition;
     let mut regions = region_evidence(
         source,
