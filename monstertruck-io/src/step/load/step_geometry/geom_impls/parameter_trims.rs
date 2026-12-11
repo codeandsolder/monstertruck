@@ -1335,12 +1335,11 @@ fn spherical_latitudes_and_polar_meridians_have_exact_step_chart_trims() {
     let radius = 3.0;
     let latitude: f64 = 0.6;
     let longitude: f64 = 1.2;
-    let latitude_transform =
-        Matrix4::from_translation(Vector3::unit_z() * (radius * latitude.sin()))
-            * Matrix4::from_scale(radius * latitude.cos());
-    let meridian_transform = Matrix4::from_angle_z(Rad(longitude))
-        * Matrix4::from_angle_x(Rad(FRAC_PI_2))
-        * Matrix4::from_scale(radius);
+    let latitude_transform = Matrix4::new_translation(&(Vector3::z() * (radius * latitude.sin())))
+        * Matrix4::new_scaling(radius * latitude.cos());
+    let meridian_transform = Matrix4::from_axis_angle(&Vector3::z_axis(), longitude)
+        * Matrix4::from_axis_angle(&Vector3::x_axis(), FRAC_PI_2)
+        * Matrix4::new_scaling(radius);
     let latitude_curve = Curve3D::Conic(Conic3D::Ellipse(Processor::with_transform(
         TrimmedCurve::new(UnitCircle::<Point3>::new(), (0.0, TAU)),
         latitude_transform,

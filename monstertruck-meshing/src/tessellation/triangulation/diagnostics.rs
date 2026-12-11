@@ -24,7 +24,7 @@
 //! unchanged. Escalating a drop to a hard/typed error is deliberately **out of
 //! scope** here (it changes outcomes and needs a user decision -- see D1b).
 
-use super::{InnerSpace, PolygonMesh, PreMeshableSurface, env, mesh_trace_enabled};
+use super::{PolygonMesh, PreMeshableSurface, env, mesh_trace_enabled};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Why a face produced no usable mesh (was silently dropped).
@@ -100,7 +100,7 @@ pub fn classify_face_drop(
         Some(mesh)
             if !mesh.faces().triangle_iter().any(|tri| {
                 let [a, b, c] = tri.map(|vertex| mesh.positions()[vertex.pos]);
-                let area2 = (b - a).cross(c - a).magnitude2();
+                let area2 = (b - a).cross(&(c - a)).norm_squared();
                 area2.is_finite() && area2 > 0.0
             }) =>
         {

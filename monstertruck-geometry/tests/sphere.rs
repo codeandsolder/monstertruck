@@ -389,6 +389,6 @@ fn nearest_spherical_inverse_does_not_replace_small_nonzero_radial_vectors() {
     let (u, v) = sphere
         .search_nearest_parameter(near_center, None, 0)
         .expect("nonzero radial direction determines the nearest point");
-    let expected = Point3::origin() + near_center.to_vec().normalize() * 2.0;
+    let expected = Point3::origin() + near_center.position_vector().normalize() * 2.0;
     assert!(sphere.evaluate(u, v).distance(expected) < 1.0e-13);
 }

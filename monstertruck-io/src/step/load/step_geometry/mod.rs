@@ -240,7 +240,7 @@ impl SurfaceCurve3D {
             return None;
         };
         let direction = line.1 - line.0;
-        let length2 = direction.magnitude2();
+        let length2 = direction.norm_squared();
         if !length2.is_finite() || length2 <= 0.0 {
             return None;
         }
@@ -255,7 +255,7 @@ impl SurfaceCurve3D {
             _ => return None,
         };
         let anchor = *points.first()?;
-        let closest = line.0 + direction * ((anchor - line.0).dot(direction) / length2);
+        let closest = line.0 + direction * ((anchor - line.0).dot(&direction) / length2);
         let mut shift = Vector2::new(0.0, 0.0);
         for (axis, period) in [surface.period_u(), surface.period_v()]
             .into_iter()
@@ -267,17 +267,17 @@ impl SurfaceCurve3D {
         }
         let on_line = |point: Point2| {
             let offset = point + shift - line.0;
-            let residual = offset - direction * (offset.dot(direction) / length2);
-            residual.magnitude() <= KERNEL_EPSILON
+            let residual = offset - direction * (offset.dot(&direction) / length2);
+            residual.norm() <= KERNEL_EPSILON
         };
         if !points.into_iter().all(on_line) {
             return None;
         }
-        let map = Matrix3::from_cols(
-            Vector3::unit_x(),
-            Vector3::unit_y(),
+        let map = Matrix3::from_columns(&[
+            Vector3::x(),
+            Vector3::y(),
             Vector3::new(shift.x, shift.y, 1.0),
-        );
+        ]);
         let bounded =
             StepParameterCurve::new(trim.curve().transformed(map), Box::new(surface.clone()));
         self.parameter_curve_sanity_matches_leader_on_surface(&bounded, surface)
