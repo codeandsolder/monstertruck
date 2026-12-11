@@ -48,7 +48,7 @@ impl MeshEvidence {
         options: EvidenceOptions,
     ) -> Result<Option<Self>, MeshRecoveryError> {
         validate_evidence_options(options)?;
-        if self.non_manifold_edge_count == 0 {
+        if self.source.non_manifold_edge_count == 0 {
             return Ok(None);
         }
         let polygons = (0..self.source_planar_support.len())
@@ -56,7 +56,7 @@ impl MeshEvidence {
                 let ids = self
                     .source_polygon_vertices(id)
                     .ok_or(MeshRecoveryError::DegeneratePolygon(id))?;
-                input_polygon_from_ids(&self.positions, ids.to_vec(), id, KERNEL_EPSILON)
+                input_polygon_from_ids(&self.source.positions, ids.to_vec(), id, KERNEL_EPSILON)
             })
             .collect::<Result<Vec<_>, _>>()?;
         let incidence = source_edge_incidence(polygons.iter().map(|p| p.vertices.as_slice()));
@@ -96,7 +96,11 @@ impl MeshEvidence {
                 .vertices
                 .iter()
                 .chain(&b.vertices)
-                .map(|&id| (self.positions[id] - first.origin).dot(first.normal).abs())
+                .map(|&id| {
+                    (self.source.positions[id] - first.origin)
+                        .dot(first.normal)
+                        .abs()
+                })
                 .fold(0.0_f64, f64::max);
             if residual > KERNEL_EPSILON.min(options.planar_support.distance_tolerance) {
                 continue;
@@ -117,12 +121,12 @@ impl MeshEvidence {
                     first
                         .source_face_indices
                         .iter()
-                        .map(|&id| self.provenance.original_polygon_ids[id])
+                        .map(|&id| self.source.provenance.original_polygon_ids[id])
                         .collect(),
                     second
                         .source_face_indices
                         .iter()
-                        .map(|&id| self.provenance.original_polygon_ids[id])
+                        .map(|&id| self.source.provenance.original_polygon_ids[id])
                         .collect(),
                 ],
                 resolved_edges,
@@ -136,13 +140,13 @@ impl MeshEvidence {
             .into_iter()
             .enumerate()
             .filter(|(id, _)| !removed.contains(id))
-            .map(|(id, polygon)| (self.provenance.original_polygon_ids[id], polygon))
+            .map(|(id, polygon)| (self.source.provenance.original_polygon_ids[id], polygon))
             .unzip();
-        let mut provenance = self.provenance.clone();
+        let mut provenance = self.source.provenance.clone();
         provenance.original_polygon_ids = original_polygon_ids;
         provenance.canceled_sheets.extend(canceled_sheets);
         Ok(Some(analyze_welded_evidence(
-            self.positions.clone(),
+            self.source.positions.clone(),
             &retained,
             options,
             provenance,
@@ -280,14 +284,14 @@ mod tests {
         )?;
         let options = EvidenceOptions::default();
         let source = analyze_mesh_evidence(&mesh, options)?;
-        assert_eq!(source.non_manifold_edge_count, 1);
+        assert_eq!(source.source.non_manifold_edge_count, 1);
         let result = source
             .normalize_coincident_sheets(options)?
             .ok_or("cancel pair")?;
-        assert_eq!(result.provenance.original_polygon_ids, vec![0, 1]);
-        assert_eq!(result.non_manifold_edge_count, 0);
+        assert_eq!(result.source.provenance.original_polygon_ids, vec![0, 1]);
+        assert_eq!(result.source.non_manifold_edge_count, 0);
         assert_eq!(result.planar_supports.len(), 1);
-        assert_eq!(result.provenance.canceled_sheets.len(), 1);
+        assert_eq!(result.source.provenance.canceled_sheets.len(), 1);
         assert_eq!(source.source_planar_support.len(), 6);
         Ok(())
     }
@@ -325,7 +329,7 @@ mod tests {
         let result = source
             .normalize_coincident_sheets(options)?
             .ok_or("canceled sheets")?;
-        let provenance = &result.provenance;
+        let provenance = &result.source.provenance;
         assert_eq!(provenance.original_polygon_count, 7);
         assert_eq!(provenance.original_polygon_ids, [1, 2]);
         assert_eq!(provenance.collapsed_facets.len(), 1);
@@ -339,11 +343,11 @@ mod tests {
         assert_eq!(canceled, [3, 4, 5, 6]);
         let refined = result.refine_source_facets(&[0])?;
         assert_eq!(
-            refined.provenance.original_polygon_ids,
+            refined.source.provenance.original_polygon_ids,
             provenance.original_polygon_ids
         );
         assert_eq!(
-            refined.provenance.collapsed_facets,
+            refined.source.provenance.collapsed_facets,
             provenance.collapsed_facets
         );
         Ok(())

@@ -180,7 +180,7 @@ mod tests {
             &mesh,
             &crate::mesh_recovery::AnalyticRecoveryOptions::default(),
         )?;
-        let provenance = &recovered.evidence.provenance;
+        let provenance = &recovered.evidence.source.provenance;
         assert_eq!(provenance.original_polygon_count, 6);
         assert_eq!(provenance.original_polygon_ids, [0, 2, 3, 4, 5]);
         let [collapsed] = provenance.collapsed_facets.as_slice() else {

@@ -66,7 +66,7 @@ fn affected_groups(
         }
     }
     let atomic = (0..count).map(|id| groups.root(id)).collect::<Vec<_>>();
-    let mut incident = vec![Vec::new(); evidence.positions.len()];
+    let mut incident = vec![Vec::new(); evidence.source.positions.len()];
     for (polygon, &support) in evidence.source_planar_support.iter().enumerate() {
         if let Some(vertices) = evidence.source_polygon_vertices(polygon) {
             for &vertex in vertices {

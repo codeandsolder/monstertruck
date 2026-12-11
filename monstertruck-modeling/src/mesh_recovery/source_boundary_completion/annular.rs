@@ -180,7 +180,7 @@ impl<'a> Domain<'a> {
             .collect::<Vec<_>>();
         let first = *removed.first()?;
         let oriented = input_polygon_from_ids(
-            &source.evidence.positions,
+            &source.evidence.source.positions,
             source.polygons[first].to_vec(),
             first,
             KERNEL_EPSILON,
@@ -262,7 +262,7 @@ fn measure_rim(
         .copied()
         .chain(rim.first().copied())
         .collect::<Vec<_>>();
-    let curves = measure_path_curves(&source.evidence.positions, &ids)?;
+    let curves = measure_path_curves(&source.evidence.source.positions, &ids)?;
     let circle = curves.circle?;
     let limit = options.fit_tolerance;
     if circle.max_plane_residual > limit
@@ -382,13 +382,14 @@ fn add_subdivisions(
         if domain.removed.binary_search(&id).is_ok() {
             continue;
         }
-        let origin = BoundaryPolygonOrigin::Source(evidence.provenance.original_polygon_ids[id]);
+        let origin =
+            BoundaryPolygonOrigin::Source(evidence.source.provenance.original_polygon_ids[id]);
         if !planar::edges(polygon).any(|edge| cuts.contains_key(&edge_key(edge.0, edge.1).0)) {
             result.push((polygon.to_vec(), origin));
             continue;
         }
         let (children, displacement) =
-            remesh_polygon(&evidence.positions, positions, polygon, id, cuts)?;
+            remesh_polygon(&evidence.source.positions, positions, polygon, id, cuts)?;
         maximum = maximum.max(displacement);
         result.extend(children.into_iter().map(|child| (child, origin)));
     }
@@ -487,7 +488,7 @@ fn complete(
     domain: &Domain<'_>,
     options: BoundaryCompletionOptions,
 ) -> Option<AnnularCompletionCandidate> {
-    let mut positions = domain.source.evidence.positions.clone();
+    let mut positions = domain.source.evidence.source.positions.clone();
     let limit = options.max_boundary_vertices;
     let (outer, cuts) = refine_outer(domain, &mut positions, limit)?;
     let mut rings = [domain.rims[0].clone(), outer];
@@ -540,7 +541,14 @@ fn complete(
     let replaced_planar_polygons = domain
         .removed
         .iter()
-        .map(|&id| domain.source.evidence.provenance.original_polygon_ids[id])
+        .map(|&id| {
+            domain
+                .source
+                .evidence
+                .source
+                .provenance
+                .original_polygon_ids[id]
+        })
         .collect();
     let (mesh, polygon_origins) = assemble(&positions, facets);
     Some(AnnularCompletionCandidate {

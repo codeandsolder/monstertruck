@@ -107,7 +107,7 @@ impl<'a> Index<'a> {
     }
 
     fn with_source(recovery: &'a RecoveredAnalyticMesh, source: Source<'a>) -> Self {
-        let mut vertex_uses = vec![Vec::new(); source.evidence.positions.len()];
+        let mut vertex_uses = vec![Vec::new(); source.evidence.source.positions.len()];
         for (i, polygon) in source.polygons.iter().enumerate() {
             for &v in *polygon {
                 vertex_uses[v].push(i);
@@ -574,7 +574,7 @@ fn find_proposals(
     options: StripCompletionOptions,
     trials: &mut usize,
 ) -> Option<Vec<Proposal>> {
-    let points = &index.source.evidence.positions;
+    let points = &index.source.evidence.source.positions;
     let tolerance = options.boundary.fit_tolerance;
     let plane = PlaneFrame::from_ring(points, ring, tolerance)?;
     let (exposed, removed) = expose_paths(index, ring, plane, options.boundary)?;
@@ -909,7 +909,7 @@ fn apply_proposal(
             continue;
         }
         let (children, bound) = remesh_polygon(
-            &index.source.evidence.positions,
+            &index.source.evidence.source.positions,
             &trial,
             index.source.polygons[id],
             id,
@@ -946,7 +946,7 @@ fn apply_proposal(
         replaced_polygons: proposal
             .removed
             .iter()
-            .map(|&id| index.source.evidence.provenance.original_polygon_ids[id])
+            .map(|&id| index.source.evidence.source.provenance.original_polygon_ids[id])
             .collect(),
         carrier_regions: proposal.regions,
         stations: proposal.stations.len(),
@@ -1027,7 +1027,7 @@ fn retained_facets(index: &Index<'_>, edits: &mut Edits) -> Facets {
             continue;
         }
         let origin = BoundaryPolygonOrigin::Source(
-            index.source.evidence.provenance.original_polygon_ids[id],
+            index.source.evidence.source.provenance.original_polygon_ids[id],
         );
         if let Some(replacements) = edits.replacements.remove(&id) {
             facets.extend(replacements.into_iter().map(|p| (p, origin)));
@@ -1060,7 +1060,7 @@ pub fn source_strip_completion_candidate(
     let Some(index) = Index::new(recovery) else {
         return Ok(None);
     };
-    let mut positions = index.source.evidence.positions.clone();
+    let mut positions = index.source.evidence.source.positions.clone();
     let mut edits = Edits::default();
     let mut strips = Vec::new();
     let mut trials = 0usize;

@@ -276,7 +276,7 @@ impl RegionBoundaryIndex<'_> {
         positions: &[Point3],
         options: NativeTrimOptions,
     ) -> Result<NativeTrimGraph, NativeTrimError> {
-        if positions.len() != self.evidence.positions.len()
+        if positions.len() != self.evidence.source.positions.len()
             || partition.region_by_support.len() != self.evidence.planar_supports.len()
             || !options.max_vertex_displacement.is_finite()
             || options.max_vertex_displacement <= 0.0
@@ -302,7 +302,7 @@ impl RegionBoundaryIndex<'_> {
             &intervals,
             options,
             graph.source_chord_budget.map(|budget| NativeSourceLocus {
-                source: &self.evidence.positions,
+                source: &self.evidence.source.positions,
                 fitted: positions,
                 budget,
             }),
@@ -511,8 +511,12 @@ impl RegionAssemblyInput<'_> {
         if radial_center.abs() > crate::KERNEL_EPSILON {
             return None;
         }
-        let alternate =
-            sphere_chart::rim_axis(axial_center, boundary, self.graph, &self.evidence.positions)?;
+        let alternate = sphere_chart::rim_axis(
+            axial_center,
+            boundary,
+            self.graph,
+            &self.evidence.source.positions,
+        )?;
         if axis.cross(alternate).magnitude() <= self.options.angular_resolution {
             return None;
         }
@@ -1722,11 +1726,12 @@ mod tests {
             )
             .ok_or("carrier proposal")?;
         let partition = index.select_surface_partition(&[proposal], evidence, 100)?;
-        let trims = index.assemble_shared_trims(&partition, &evidence.positions, trim_options())?;
+        let trims =
+            index.assemble_shared_trims(&partition, &evidence.source.positions, trim_options())?;
         Ok(index.construct_native_trims(
             &partition,
             &trims,
-            &evidence.positions,
+            &evidence.source.positions,
             native_options(),
         )?)
     }
@@ -1802,7 +1807,7 @@ mod tests {
             carrier,
             &evidence,
             &supports,
-            &evidence.positions,
+            &evidence.source.positions,
             native_options(),
         )?;
         assert!(outward);
@@ -1835,7 +1840,7 @@ mod tests {
             outward,
             evidence: &evidence,
             supports: &supports,
-            positions: &evidence.positions,
+            positions: &evidence.source.positions,
             graph: &graph,
             lifted_deviations: &[],
             options: native_options(),
@@ -1846,7 +1851,7 @@ mod tests {
         assert!(
             uv[3..]
                 .iter()
-                .any(|&p| (evidence.positions[witness] - point(p)).magnitude() < 1e-8)
+                .any(|&p| (evidence.source.positions[witness] - point(p)).magnitude() < 1e-8)
         );
         assert!(
             band::missing_source_vertex(
@@ -1882,7 +1887,7 @@ mod tests {
             carrier,
             &evidence,
             &supports,
-            &evidence.positions,
+            &evidence.source.positions,
             native_options(),
         )?;
         let wire = |coords: [[f64; 2]; 4]| {
@@ -1912,7 +1917,7 @@ mod tests {
             outward,
             evidence: &evidence,
             supports: &supports,
-            positions: &evidence.positions,
+            positions: &evidence.source.positions,
             graph: &graph,
             lifted_deviations: &[],
             options: native_options(),
@@ -1998,7 +2003,7 @@ mod tests {
             carrier,
             &evidence,
             &supports,
-            &evidence.positions,
+            &evidence.source.positions,
             native_options(),
         )?;
         let graph = SharedTrimGraph {
@@ -2016,7 +2021,7 @@ mod tests {
             outward,
             evidence: &evidence,
             supports: &supports,
-            positions: &evidence.positions,
+            positions: &evidence.source.positions,
             graph: &graph,
             lifted_deviations: &[],
             options: native_options(),
@@ -2027,7 +2032,7 @@ mod tests {
         assert!(
             points[3..]
                 .iter()
-                .any(|&p| (evidence.positions[witness] - p).magnitude() < 1e-8)
+                .any(|&p| (evidence.source.positions[witness] - p).magnitude() < 1e-8)
         );
         assert!(
             band::missing_source_vertex(
@@ -2131,11 +2136,12 @@ mod tests {
         let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
         let index = RegionBoundaryIndex::new(&evidence)?;
         let partition = index.select_surface_partition(&[], &evidence, 100)?;
-        let trims = index.assemble_shared_trims(&partition, &evidence.positions, trim_options())?;
+        let trims =
+            index.assemble_shared_trims(&partition, &evidence.source.positions, trim_options())?;
         let native = index.construct_native_trims(
             &partition,
             &trims,
-            &evidence.positions,
+            &evidence.source.positions,
             native_options(),
         )?;
         assert_eq!(native.trims.len(), 12);
@@ -2588,8 +2594,11 @@ mod tests {
                 )
                 .ok_or("cylinder")?;
             let partition = index.select_surface_partition(&[proposal], &evidence, 100)?;
-            let trims =
-                index.assemble_shared_trims(&partition, &evidence.positions, trim_options())?;
+            let trims = index.assemble_shared_trims(
+                &partition,
+                &evidence.source.positions,
+                trim_options(),
+            )?;
             assert!(
                 trims
                     .trims
@@ -2599,7 +2608,7 @@ mod tests {
             let native = index.construct_native_trims(
                 &partition,
                 &trims,
-                &evidence.positions,
+                &evidence.source.positions,
                 native_options(),
             )?;
             assert!(
@@ -2695,12 +2704,15 @@ mod tests {
                 )
                 .ok_or("torus")?;
             let partition = index.select_surface_partition(&[proposal], &evidence, 100)?;
-            let trims =
-                index.assemble_shared_trims(&partition, &evidence.positions, trim_options())?;
+            let trims = index.assemble_shared_trims(
+                &partition,
+                &evidence.source.positions,
+                trim_options(),
+            )?;
             let native = index.construct_native_trims(
                 &partition,
                 &trims,
-                &evidence.positions,
+                &evidence.source.positions,
                 native_options(),
             )?;
             assert_eq!(native.regions.len(), 1);
@@ -2729,7 +2741,7 @@ mod tests {
                 carrier,
                 &evidence,
                 &supports,
-                &evidence.positions,
+                &evidence.source.positions,
                 native_options(),
             )?;
             assert_eq!(outward, !inward);
@@ -2739,7 +2751,7 @@ mod tests {
                 outward,
                 evidence: &evidence,
                 supports: &supports[1..],
-                positions: &evidence.positions,
+                positions: &evidence.source.positions,
                 graph: &trims,
                 lifted_deviations: &[],
                 options: native_options(),
@@ -2998,11 +3010,12 @@ mod tests {
             )
             .ok_or("torus patch")?;
         let partition = index.select_surface_partition(&[proposal], &evidence, 100)?;
-        let trims = index.assemble_shared_trims(&partition, &evidence.positions, trim_options())?;
+        let trims =
+            index.assemble_shared_trims(&partition, &evidence.source.positions, trim_options())?;
         let native = index.construct_native_trims(
             &partition,
             &trims,
-            &evidence.positions,
+            &evidence.source.positions,
             native_options(),
         )?;
         Ok((native, trims))
@@ -3230,7 +3243,8 @@ mod tests {
             )
             .ok_or("carrier proposal")?;
         let partition = index.select_surface_partition(&[proposal], &evidence, 100)?;
-        let trims = index.assemble_shared_trims(&partition, &evidence.positions, trim_options())?;
+        let trims =
+            index.assemble_shared_trims(&partition, &evidence.source.positions, trim_options())?;
         // The larger allowance exceeds the radius of the largest common
         // open-hemisphere certificate of these octant vertices. It is an
         // authorization, not evidence that the actual trims have moved.
@@ -3238,7 +3252,7 @@ mod tests {
             let native = index.construct_native_trims(
                 &partition,
                 &trims,
-                &evidence.positions,
+                &evidence.source.positions,
                 NativeTrimOptions {
                     max_vertex_displacement: displacement,
                     ..native_options()

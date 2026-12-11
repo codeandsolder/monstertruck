@@ -165,13 +165,13 @@ impl<'a> Source<'a> {
         evidence: &'a MeshEvidence,
         boundary: impl FnOnce(&[&[usize]]) -> Option<Vec<Vec<usize>>>,
     ) -> Option<Self> {
-        let provenance = &evidence.provenance;
+        let provenance = &evidence.source.provenance;
         // A geometry-only candidate must not silently collapse an earlier
         // source multiplicity or separated closed-component certificate.
         if provenance.original_polygon_ids.len() != provenance.original_polygon_count
             || !provenance.separated_vertices.is_empty()
-            || evidence.non_manifold_edge_count != 0
-            || evidence.inconsistent_winding_edge_count != 0
+            || evidence.source.non_manifold_edge_count != 0
+            || evidence.source.inconsistent_winding_edge_count != 0
         {
             return None;
         }
@@ -188,7 +188,7 @@ impl<'a> Source<'a> {
         })
     }
 
-    fn point(&self, id: usize) -> Point3 { self.evidence.positions[id] }
+    fn point(&self, id: usize) -> Point3 { self.evidence.source.positions[id] }
 
     fn edge_polygon(&self, a: usize, b: usize) -> Option<usize> {
         let [(id, forward)] = self.incidence.get(&edge_key(a, b).0)?.as_slice() else {
@@ -296,7 +296,7 @@ fn subdivide_facet(
     let [start, end] = edge;
     let polygon = source.edge_polygon(start, end)?;
     let (replacement, bound) = subdivide_observed_facet(
-        &source.evidence.positions,
+        &source.evidence.source.positions,
         source.polygons[polygon],
         polygon,
         edge,
@@ -450,6 +450,7 @@ fn overlaps_observed(
 ) -> bool {
     let fits = source
         .evidence
+        .source
         .positions
         .iter()
         .map(|&p| {
@@ -502,7 +503,7 @@ fn fill_cycles(
     options: BoundaryCompletionOptions,
 ) -> Option<(Vec<[usize; 3]>, f64)> {
     let origin = source.point(*loops.first()?.first()?);
-    let projection = project(&source.evidence.positions, origin, normal);
+    let projection = project(&source.evidence.source.positions, origin, normal);
     if let [a, b] = loops
         && !separate_disks(&projection, a, b)
     {
@@ -519,7 +520,7 @@ fn fill_cycles(
                 return None;
             }
             input_polygon_from_ids(
-                &source.evidence.positions,
+                &source.evidence.source.positions,
                 triangle.to_vec(),
                 0,
                 KERNEL_EPSILON,
@@ -591,7 +592,14 @@ fn candidate(
     let mut faces = Vec::with_capacity(source.polygons.len() + fills.len());
     let mut affected = FxHashSet::default();
     for (id, &polygon) in source.polygons.iter().enumerate() {
-        let original = Original(*source.evidence.provenance.original_polygon_ids.get(id)?);
+        let original = Original(
+            *source
+                .evidence
+                .source
+                .provenance
+                .original_polygon_ids
+                .get(id)?,
+        );
         if let Some(insert) = insertion.filter(|i| i.polygon == id) {
             for triangle in &insert.replacement {
                 affected.extend(triangle);
@@ -623,7 +631,7 @@ fn candidate(
     if edges(&remaining) != edges(&expected) || !manifold_links(&faces, &affected) {
         return None;
     }
-    let (mesh, polygon_origins) = assemble(&source.evidence.positions, faces);
+    let (mesh, polygon_origins) = assemble(&source.evidence.source.positions, faces);
     Some(BoundaryCompletionCandidate {
         mesh,
         polygon_origins,
@@ -633,7 +641,7 @@ fn candidate(
             carrier,
             insertion: insertion.map(|i| (i.vertex, i.edge)),
             subdivided_polygon: insertion
-                .map(|i| source.evidence.provenance.original_polygon_ids[i.polygon]),
+                .map(|i| source.evidence.source.provenance.original_polygon_ids[i.polygon]),
             observed_facet_deviation: insertion.map_or(0.0, |i| i.bound),
             inferred_carrier_deviation: bound,
             remaining_boundary_edges: edges(&remaining).len(),
@@ -891,7 +899,7 @@ mod tests {
         for candidate in report.candidates {
             assert_eq!(candidate.evidence().remaining_boundary_edges, 4);
             assert!(candidate.evidence().boundary.iter().all(|&id| {
-                let p = analytic.evidence.positions[id];
+                let p = analytic.evidence.source.positions[id];
                 p.x.abs() <= 1.0 && p.y.abs() <= 1.0
             }));
             assert_eq!(
@@ -975,6 +983,7 @@ mod tests {
             .iter()
             .map(|p| {
                 evidence
+                    .source
                     .positions
                     .iter()
                     .position(|q| q == p)

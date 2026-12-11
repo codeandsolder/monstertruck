@@ -617,15 +617,18 @@ mod tests {
                 )?;
                 let evidence =
                     analyze_mesh_evidence(&mesh, crate::mesh_recovery::EvidenceOptions::default())?;
-                assert_eq!(evidence.non_manifold_edge_count, 0);
-                assert_eq!(evidence.provenance.original_polygon_ids.len(), copies * 4);
-                let cert = &evidence.provenance.multiplicity_resolutions[0];
+                assert_eq!(evidence.source.non_manifold_edge_count, 0);
+                assert_eq!(
+                    evidence.source.provenance.original_polygon_ids.len(),
+                    copies * 4
+                );
+                let cert = &evidence.source.provenance.multiplicity_resolutions[0];
                 assert_eq!(
                     cert.method,
                     super::SourceMultiplicityMethod::UniformOrientedCoverage
                 );
                 assert_eq!(cert.pairs.len(), copies * 6);
-                assert!(evidence.provenance.canceled_sheets.is_empty());
+                assert!(evidence.source.provenance.canceled_sheets.is_empty());
                 let volume = evidence.closed_source_volume().ok_or("closed source")?;
                 let expected = f64::from(u32::try_from(copies)?) / 6.0;
                 assert!((volume - if reversed { -expected } else { expected }).abs() < 1e-12);
@@ -651,12 +654,12 @@ mod tests {
                         &mesh,
                         crate::mesh_recovery::EvidenceOptions::default(),
                     )?;
-                    assert_eq!(evidence.non_manifold_edge_count, 0);
-                    assert_eq!(evidence.provenance.original_polygon_ids.len(), 12);
-                    assert_eq!(evidence.provenance.multiplicity_resolutions.len(), 1);
-                    assert_eq!(evidence.provenance.separated_vertices.len(), 4);
-                    assert!(evidence.provenance.canceled_sheets.is_empty());
-                    let cert = &evidence.provenance.multiplicity_resolutions[0];
+                    assert_eq!(evidence.source.non_manifold_edge_count, 0);
+                    assert_eq!(evidence.source.provenance.original_polygon_ids.len(), 12);
+                    assert_eq!(evidence.source.provenance.multiplicity_resolutions.len(), 1);
+                    assert_eq!(evidence.source.provenance.separated_vertices.len(), 4);
+                    assert!(evidence.source.provenance.canceled_sheets.is_empty());
+                    let cert = &evidence.source.provenance.multiplicity_resolutions[0];
                     assert_eq!(
                         cert.equivalent_fragments.len(),
                         if alternate { 1 } else { 2 }

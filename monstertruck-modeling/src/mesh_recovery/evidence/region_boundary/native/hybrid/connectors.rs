@@ -236,7 +236,7 @@ mod tests {
         let index = RegionBoundaryIndex::new(&evidence)?;
         let trims = index.assemble_shared_trims(
             &partition,
-            &evidence.positions,
+            &evidence.source.positions,
             SharedTrimOptions {
                 absolute_tolerance: 1.0e-7,
                 relative_tolerance: 1.0e-5,
@@ -250,12 +250,12 @@ mod tests {
             angular_resolution: 1.0e-8,
         };
         let native =
-            index.construct_native_trims(&partition, &trims, &evidence.positions, strict)?;
+            index.construct_native_trims(&partition, &trims, &evidence.source.positions, strict)?;
         let discovery =
             recover_analytic_evidence(&evidence, &AnalyticRecoveryOptions::default())?.discovery;
         let reconciled = ReconciledPartition {
             partition,
-            positions: evidence.positions.clone(),
+            positions: evidence.source.positions.clone(),
             planes: Vec::new(),
             max_displacement: 0.0,
             rejected: 0,
