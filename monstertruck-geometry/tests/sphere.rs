@@ -1,6 +1,6 @@
 use monstertruck_geometry::prelude::*;
 use proptest::prelude::*;
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
 proptest! {
     #[test]
@@ -359,4 +359,36 @@ fn rational_curve_inclusion_accepts_true_spherical_arc() {
         ],
     ));
     assert!(IncludeCurve::include(&sphere, &arc));
+}
+
+#[test]
+fn spherical_inverse_preserves_small_transverse_displacements_and_seam_angles() {
+    // Atan2 preserves both angular coordinates without subtracting nearly
+    // equal squared lengths. Exercise the exact and nearest query paths.
+    let sphere = Sphere::new(Point3::origin(), 3.0);
+    for polar in [1.0e-9, 0.6, PI - 1.0e-9] {
+        for longitude in [1.0e-9, 1.2, TAU - 1.0e-9] {
+            let point = sphere.evaluate(polar, longitude);
+            for projected in [
+                sphere.search_parameter(point, Some((polar, longitude)), 0),
+                sphere.search_nearest_parameter(point, Some((polar, longitude)), 0),
+            ] {
+                let (u, v) = projected.expect("finite spherical inverse");
+                assert!(sphere.evaluate(u, v).distance(point) < 1.0e-13);
+                assert!((u - polar).abs() < 1.0e-13);
+                assert!((v - longitude).abs() < 1.0e-13);
+            }
+        }
+    }
+}
+
+#[test]
+fn nearest_spherical_inverse_does_not_replace_small_nonzero_radial_vectors() {
+    let sphere = Sphere::new(Point3::origin(), 2.0);
+    let near_center = Point3::new(1.0e-9, -2.0e-9, 3.0e-9);
+    let (u, v) = sphere
+        .search_nearest_parameter(near_center, None, 0)
+        .expect("nonzero radial direction determines the nearest point");
+    let expected = Point3::origin() + near_center.to_vec().normalize() * 2.0;
+    assert!(sphere.evaluate(u, v).distance(expected) < 1.0e-13);
 }
