@@ -10,6 +10,7 @@ use super::{
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
 use num_traits::ToPrimitive;
 mod cylinder;
+mod plane_cylinder;
 
 /// Convert a polyline leader to an exactly equivalent degree-1 B-spline.
 ///
@@ -451,6 +452,14 @@ pub(super) fn altshell_to_shell<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
                 };
                 let start = target.absolute_front().point();
                 let end = target.absolute_back().point();
+                // The original SSI trace supplies the selected finite branch.
+                // Materialize the exact section, not a numerically projected
+                // wrapper whose endpoints are subsequently deformed by snapping.
+                if let Some(exact) = plane_cylinder::section(intersection, [start, end], tolerances)
+                {
+                    target.set_curve(C::from(exact));
+                    continue;
+                }
                 let on_carrier = |surface: &S, point: Point3| {
                     surface
                         .search_parameter(point, None, 100)

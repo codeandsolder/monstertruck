@@ -234,7 +234,7 @@ pub mod monstertruck {
     use std::collections::HashMap;
 
     mod circular_selection;
-    mod conic;
+    use monstertruck_geometry::analytic_conic as conic;
     mod cylinder_boundary_export;
     mod cylinder_surface_export;
     mod parallel_prisms;

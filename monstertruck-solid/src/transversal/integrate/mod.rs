@@ -54,6 +54,7 @@ pub trait ShapeOpsCurve<S: ShapeOpsSurface>:
     + Cut
     + Clone
     + TryFrom<ParameterCurve<Line<Point2>, S>>
+    + From<NurbsCurve<Vector4>>
     + Invertible
     + From<
         SurfaceCurve<
@@ -83,6 +84,7 @@ impl<C, S: ShapeOpsSurface> ShapeOpsCurve<S> for C where C: ParametricCurve3D
         + Cut
         + Clone
         + TryFrom<ParameterCurve<Line<Point2>, S>>
+        + From<NurbsCurve<Vector4>>
         + Invertible
         + From<
             SurfaceCurve<
