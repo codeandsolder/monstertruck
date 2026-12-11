@@ -273,6 +273,10 @@ fn internal_ring(patch: &mut KernelTopologyPatch, frame: Frame, meridian: [f64; 
     Ring { halves, seams }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Preserve original coedge identities and generate all split rim replacements in the same topology transaction."
+)]
 fn external_ring(
     patch: &mut KernelTopologyPatch,
     frame: Frame,
@@ -334,18 +338,14 @@ fn external_ring(
         let mut previous = ids.vertex(start_id)?;
         let mut replacement = Vec::new();
         for next_angle in cuts.iter().copied().chain(std::iter::once(end)) {
-            let next = if next_angle == end {
+            let next = if next_angle.to_bits() == end.to_bits() {
                 ids.vertex(end_id)?
             } else {
-                let seam = if (next_angle - TAU).abs() < angular_tol {
-                    0
-                } else {
-                    1
-                };
+                let seam = usize::from((next_angle - TAU).abs() >= angular_tol);
                 ensure!(seams[seam].is_none(), "overlapping stock rim cuts");
-                let endpoint = new_vertex(patch, frame.point(meridian, next_angle));
-                seams[seam] = Some(endpoint);
-                endpoint.vertex
+                let split_vertex = new_vertex(patch, frame.point(meridian, next_angle));
+                seams[seam] = Some(split_vertex);
+                split_vertex.vertex
             };
             let use_ = if cuts.is_empty() {
                 Use {
@@ -516,7 +516,7 @@ pub(super) fn plan(
     let internal = solid
         .faces()
         .filter(|face| replaced.contains(&face.id))
-        .flat_map(|face| face.loop_edges())
+        .flat_map(crate::reduced_brep::ReducedFace::loop_edges)
         .map(|e| e.edge_id)
         .filter(|id| !exterior.contains(id))
         .collect::<BTreeSet<_>>();

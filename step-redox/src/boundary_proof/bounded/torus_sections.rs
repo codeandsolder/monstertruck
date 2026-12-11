@@ -80,7 +80,9 @@ pub(super) fn certify_torus_section(
             if delta >= PI {
                 return None;
             }
-            let fit = coverage.max_deviation_mm + chart.speed_bound() * delta;
+            let fit = chart
+                .speed_bound()
+                .mul_add(delta, coverage.max_deviation_mm);
             let endpoints_fit = [(ends[0], start), (ends[1], end)].into_iter().try_fold(
                 0.0_f64,
                 |acc, (key, angle)| {
@@ -177,7 +179,9 @@ pub(in crate::boundary_proof) fn torus_section_correspondence(
     }
     let shift = (start_b - start_a + PI).rem_euclid(TAU) - PI;
     let delta = shift.abs().max((shift + sweep_b - sweep_a).abs());
-    let bound = a.same_angle_correspondence(b)? + b.speed_bound() * delta;
+    let bound = b
+        .speed_bound()
+        .mul_add(delta, a.same_angle_correspondence(b)?);
     bound.is_finite().then_some(bound)
 }
 

@@ -1062,6 +1062,10 @@ pub mod monstertruck {
         Ok(Solid::new(shells)?)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "All revolution construction branches share the same validated profile and placement."
+    )]
     fn revolve_wires(mut wires: Vec<Wire>, axis: Axis3, angle_rad: f64) -> Result<Solid> {
         if !angle_rad.is_finite() || angle_rad == 0.0 {
             bail!("revolution angle must be finite and nonzero");
@@ -3367,6 +3371,10 @@ pub mod monstertruck {
         }
 
         #[test]
+        #[expect(
+            clippy::too_many_lines,
+            reason = "Compare both interrupted rim cases to independent geometric terminal conditions."
+        )]
         fn native_interrupted_circular_rounds_follow_planar_terminals() -> Result<()> {
             use monstertruck_geometry::{
                 analytic_torus_plane_section::TorusPlaneSection,
@@ -3377,7 +3385,7 @@ pub mod monstertruck {
             let tolerance = 1.0e-6;
             for (radius, offset, bore) in [(1.0_f64, 0.2_f64, false), (0.35, 0.075, true)] {
                 let angle = (offset / radius).acos();
-                let y = (radius.powi(2) - offset.powi(2)).sqrt();
+                let y = radius.mul_add(radius, -offset.powi(2)).sqrt();
                 let arc = |radius_mm, start_angle_rad, end_angle_rad| Curve2d::CircleArc {
                     center_mm: [0.0; 2],
                     radius_mm,
@@ -3388,7 +3396,7 @@ pub mod monstertruck {
                 let curves = if bore {
                     let outer = 2.0_f64;
                     let a = (offset / outer).acos();
-                    let b = (outer.powi(2) - offset.powi(2)).sqrt();
+                    let b = outer.mul_add(outer, -offset.powi(2)).sqrt();
                     vec![
                         arc(outer, -a, a),
                         line([offset, b], [offset, y]),
@@ -3426,7 +3434,7 @@ pub mod monstertruck {
                     .solid()
                     .boundaries()
                     .iter()
-                    .flat_map(|shell| shell.edge_iter())
+                    .flat_map(monstertruck_topology::Shell::edge_iter)
                     .filter(|edge| {
                         edge.front().point().z.abs() < tolerance
                             && edge.back().point().z.abs() < tolerance
@@ -3442,7 +3450,7 @@ pub mod monstertruck {
                     .solid()
                     .boundaries()
                     .iter()
-                    .flat_map(|shell| shell.edge_iter())
+                    .flat_map(monstertruck_topology::Shell::edge_iter)
                     .map(|edge| edge.id())
                     .collect::<std::collections::HashSet<_>>();
                 assert!(untouched.is_subset(&retained));
@@ -3482,7 +3490,7 @@ pub mod monstertruck {
                         let sign = cap.y.signum();
                         let expected_cap = Point3::new(
                             offset,
-                            sign * (major.powi(2) - offset.powi(2)).sqrt(),
+                            sign * major.mul_add(major, -offset.powi(2)).sqrt(),
                             2.0,
                         );
                         let expected_side = Point3::new(offset, sign * y, 2.0 - fillet);
@@ -3516,6 +3524,14 @@ pub mod monstertruck {
         }
 
         #[test]
+        #[expect(
+            clippy::too_many_lines,
+            reason = "Compare several distinct chamfer carriers with independently authored meridian solids."
+        )]
+        #[expect(
+            clippy::float_cmp,
+            reason = "The table deliberately uses equal or unequal authored setbacks, not measured floating-point geometry."
+        )]
         fn native_circular_rim_chamfers_match_explicit_meridian_solids() -> Result<()> {
             let kernel = MonstertruckKernel::project_standard();
             let axis = Axis3 {
@@ -3619,7 +3635,7 @@ pub mod monstertruck {
                         .solid()
                         .boundaries()
                         .iter()
-                        .flat_map(|shell| shell.edge_iter())
+                        .flat_map(monstertruck_topology::Shell::edge_iter)
                         .filter(|edge| {
                             edge.front().point().y.abs() <= 1.0e-9
                                 && edge.back().point().y.abs() <= 1.0e-9
@@ -3635,7 +3651,7 @@ pub mod monstertruck {
                         .solid()
                         .boundaries()
                         .iter()
-                        .flat_map(|shell| shell.edge_iter())
+                        .flat_map(monstertruck_topology::Shell::edge_iter)
                         .map(|edge| edge.id())
                         .collect::<std::collections::HashSet<_>>();
                     assert!(

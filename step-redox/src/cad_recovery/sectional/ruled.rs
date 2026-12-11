@@ -368,7 +368,7 @@ pub(super) fn models(solid: &ReducedSolid, frame: Frame) -> Result<Vec<(CadModel
             .map(|(key, section)| {
                 section_table
                     .entry(key.clone())
-                    .or_insert((ab[0].midpoint(ab[1]), section));
+                    .or_insert_with(|| (ab[0].midpoint(ab[1]), section));
                 key
             })
             .collect::<Vec<_>>();

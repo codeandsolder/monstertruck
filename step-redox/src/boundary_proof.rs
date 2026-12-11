@@ -821,6 +821,10 @@ const fn curve_description(curve: Option<&CurveSupport>) -> &'static str {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "One boundary transaction assembles the support and trim incidence graph before admitting it."
+)]
 fn group_physical_boundaries(
     graph: &BoundaryGraph,
     union_find: &mut UnionFind,

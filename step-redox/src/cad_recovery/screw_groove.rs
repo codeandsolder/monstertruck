@@ -25,7 +25,7 @@ mod stock;
 mod trim;
 pub use stock::{ScrewStockBand, ScrewStockEnvelope};
 pub use trim::ScrewGrooveTrimCertificate;
-pub(crate) use trim::{CertifiedScrewBoundary, CertifiedScrewChain, CertifiedScrewStrip};
+pub use trim::{CertifiedScrewBoundary, CertifiedScrewChain, CertifiedScrewStrip};
 
 /// A connected external screw groove, with the original authored sweep
 /// domain (which can extend beyond the actual trimmed groove at both ends).
@@ -99,7 +99,12 @@ impl RationalScrewGroove {
         let mut points = self.meridian_mm.clone();
         if radial_clearance_mm > 0.0 {
             let outer = self.mouth_radius_mm + radial_clearance_mm;
-            points.push([outer, points.last().expect("nonempty profile")[1]]);
+            points.push([
+                outer,
+                points
+                    .last()
+                    .ok_or_else(|| anyhow::anyhow!("missing screw groove profile"))?[1],
+            ]);
             points.push([outer, points[0][1]]);
         }
         // Choose a right-handed profile frame facing the sweep motion.
@@ -113,7 +118,7 @@ impl RationalScrewGroove {
         let area = points
             .iter()
             .zip(points.iter().cycle().skip(1))
-            .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+            .map(|(a, b)| a[1].mul_add(-b[0], a[0] * b[1]))
             .sum::<f64>();
         ensure!(
             area.is_finite() && area.abs() > 0.0,
@@ -262,6 +267,10 @@ fn coaxial_mouth(
         && (cylinder.radius_mm - radius).abs() <= tolerance
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Traverse the complete shared-edge-connected meridian and validate its physical mouth."
+)]
 fn connected_profile(
     solid: &ReducedSolid,
     strips: &[Strip<'_>],
@@ -279,12 +288,11 @@ fn connected_profile(
             }
             for (p, point) in x.section.iter().enumerate() {
                 for (q, other) in y.section.iter().enumerate() {
-                    if point.distance(*other) <= tolerance {
-                        if links[i][p].replace((j, q)).is_some()
-                            || links[j][q].replace((i, p)).is_some()
-                        {
-                            return None;
-                        }
+                    if point.distance(*other) <= tolerance
+                        && (links[i][p].replace((j, q)).is_some()
+                            || links[j][q].replace((i, p)).is_some())
+                    {
+                        return None;
                     }
                 }
             }
@@ -464,7 +472,7 @@ pub(super) fn detect_in_solid(
 /// Discover and prove screw families under the caller's physical boundary
 /// comparison budget. Only independently qualified families contribute
 /// witnesses. Unsupported regions still fail the ordinary boundary proof.
-pub(crate) fn certified_screw_boundaries(
+pub fn certified_screw_boundaries(
     solid_id: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
@@ -485,6 +493,7 @@ pub(crate) fn certified_screw_boundaries(
 }
 
 /// Discover connected screw groove tool candidates in physical millimetres.
+///
 /// The authored rational sweep and the mouth support are retained separately
 /// from the trim: no source solid is admitted by this detector alone.
 #[must_use]
@@ -708,6 +717,10 @@ mod tests {
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Check reversed and perturbed groove charts against the same physical-boundary oracle."
+    )]
     fn native_antenna_screw_groove_whole_boundary_comparison() -> Result<()> {
         use crate::boundary_proof::{
             OrientedSupportKey, compare_diagnostics, physical_boundary_diagnostic,
@@ -739,7 +752,7 @@ mod tests {
             authored
                 .signature
                 .as_ref()
-                .unwrap()
+                .ok_or_else(|| anyhow::anyhow!("missing authored signature"))?
                 .supports
                 .iter()
                 .filter(|key| matches!(key, OrientedSupportKey::ScrewStrip { .. }))
@@ -815,6 +828,10 @@ mod tests {
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Exercise disjoint, rounded and interfering bores with the same independently generated stock."
+    )]
     fn native_screw_cut_retains_hollow_host_and_unaffected_edges() -> Result<()> {
         use crate::cad_ir::{BooleanOp, EdgeSelector, EdgeTreatmentEdge, EdgeTreatmentProfile};
         use crate::cad_kernel::{CadKernel, ReplayMode, monstertruck::MonstertruckKernel};
@@ -837,7 +854,7 @@ mod tests {
         // A hollow turned host with shoulders extending beyond both stock
         // ends. Neither the bore nor these additional shoulders belongs
         // to the local screw tool's synthetic envelope.
-        let middle = (first[1] + last[1]) * 0.5;
+        let middle = first[1].midpoint(last[1]);
         let make_host = |bore: f64, pocket: Option<f64>| -> Result<(CadModel, NodeId)> {
             let mut profile = vec![[bore, first[1] - 1.0], [first[0], first[1] - 1.0]];
             profile.extend_from_slice(&envelope);
@@ -915,9 +932,9 @@ mod tests {
                 )
                 .is_some()
             })
-            .map(|face| face.id())
+            .map(monstertruck_topology::Face::id)
             .collect::<Vec<_>>();
-        assert!(!bore_faces.is_empty());
+        ensure!(!bore_faces.is_empty(), "fixture bore faces missing");
         assert!(
             bore_faces
                 .iter()
@@ -976,9 +993,9 @@ mod tests {
             .solid()
             .face_iter()
             .filter(|f| matches!(f.surface(), monstertruck_modeling::Surface::Torus(_)))
-            .map(|f| f.id())
+            .map(monstertruck_topology::Face::id)
             .collect::<Vec<_>>();
-        assert!(!tori.is_empty());
+        ensure!(!tori.is_empty(), "fixture toroidal round missing");
         let cut = rational_screw_stock_cut_host(
             rounded.solid(),
             groove.motion,
@@ -1036,8 +1053,8 @@ mod tests {
         assert!((groove.motion.pitch_mm() - 0.8).abs() < 1e-8);
         let points = &groove.meridian_mm;
         assert_eq!(points.len(), 4);
-        assert!((points[1][0] - 2.6669873).abs() < 1e-8);
-        assert!((points[2][0] - 2.6669873).abs() < 1e-8);
+        assert!((points[1][0] - 2.666_987_3).abs() < 1e-8);
+        assert!((points[2][0] - 2.666_987_3).abs() < 1e-8);
         assert!(((points[1][1] - points[2][1]).abs() - 0.2).abs() < 1e-8);
         assert!(((points[0][1] - points[3][1]).abs() - 0.7).abs() < 1e-8);
         let stock = groove
@@ -1050,7 +1067,7 @@ mod tests {
         };
         for (band, expected_radii, height) in [
             (first, [2.65, 3.1], 0.45),
-            (middle, [3.1, 3.1], 3.3047485804994),
+            (middle, [3.1, 3.1], 3.304_748_580_499_4),
             (last, [3.1, 2.65], 0.45),
         ] {
             for (p, r) in band.endpoints_mm.iter().zip(expected_radii) {

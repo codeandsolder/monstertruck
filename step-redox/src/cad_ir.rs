@@ -75,6 +75,10 @@ impl CadModel {
     ///
     /// # Errors
     /// Returns an error if the model contains invalid child/root references, an invalid proof record, an underspecified boolean, or a cycle.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Validate the complete CAD DAG and its cross-node invariants in one pass."
+    )]
     pub fn validate(&self) -> Result<()> {
         for &root in &self.roots {
             self.require_node(root)?;
@@ -127,7 +131,6 @@ impl CadModel {
                 // minimum of three must not reject curved sections.
                 let valid_loop =
                     |loop_: &ProfileLoop| match loop_.curves.as_slice() {
-                        [] => false,
                         [
                             Curve2d::CircleArc {
                                 radius_mm,
@@ -141,7 +144,7 @@ impl CadModel {
                                 .abs()
                                 <= monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES
                                     .cad_axis_locus_mm,
-                        [_] => false,
+                        [] | [_] => false,
                         [a, b] => !matches!((a, b), (Curve2d::Line { .. }, Curve2d::Line { .. })),
                         _ => true,
                     };
@@ -637,11 +640,9 @@ impl SweepSegment3d {
         else {
             return None;
         };
-        let [x, y, z] = axis.origin_mm;
-        let [a, b, c] = axis.direction;
         RationalScrewMotion::new(
-            Point3::new(x, y, z),
-            Vector3::new(a, b, c),
+            Point3::from(axis.origin_mm),
+            Vector3::from(axis.direction),
             angle_rad,
             axial_travel_mm,
             spans,

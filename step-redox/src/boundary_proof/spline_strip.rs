@@ -190,7 +190,12 @@ fn weight_ratios(weights: &[f64]) -> Option<Vec<u64>> {
 /// polynomial/rational B-spline to homogeneous Bernstein conversion.
 /// The strict key proof only needs to know whether this fits a quarter of
 /// its coordinate quantum; a geometric proximity proof also needs the value.
+#[expect(
+    clippy::float_cmp,
+    reason = "The interval and floating extractors must produce the identical original knot partition."
+)]
 fn certified_bspline_extraction_error_mm(spline: &BSplineSupport) -> Option<f64> {
+    use monstertruck_core::interval::Interval;
     let (lo, hi) = super::bspline_domain(spline)?;
     let n = spline.control_points_mm.len();
     let order = spline.degree.checked_add(1)?;
@@ -206,7 +211,6 @@ fn certified_bspline_extraction_error_mm(spline: &BSplineSupport) -> Option<f64>
     // enclosures of the original Cartesian poles and weights. Knot widths
     // are not themselves an error estimate: a clamped, arbitrarily short
     // Bezier span requires no extraction blends at all.
-    use monstertruck_core::interval::Interval;
     let weights = spline.weights.clone().unwrap_or_else(|| vec![1.0; n]);
     if weights.len() != n || weights.iter().any(|w| !w.is_finite() || *w <= 0.0) {
         return None;
@@ -303,15 +307,11 @@ pub(super) fn certified_rational_curve_pair(
             control_points_mm: points,
             weights: Some(net.control_points().iter().map(|p| p.w).collect()),
         };
-        Some(certified_bspline_extraction_error_mm(&spline)? + 4096. * f64::EPSILON * scale)
+        Some((4096. * f64::EPSILON).mul_add(scale, certified_bspline_extraction_error_mm(&spline)?))
     };
     affine_correspondence::certify_ranges(
-        proof_bezier_spans(a.non_rationalized())?,
-        ar,
-        af,
-        proof_bezier_spans(b.non_rationalized())?,
-        br,
-        bf,
+        (proof_bezier_spans(a.non_rationalized())?, ar, af),
+        (proof_bezier_spans(b.non_rationalized())?, br, bf),
         error(a)? + error(b)?,
         tolerance,
     )
@@ -320,7 +320,11 @@ pub(super) fn certified_rational_curve_pair(
 /// Prove an authored curve against a finite restriction of an independently
 /// constructed rational carrier. Parameter endpoints are proposals only;
 /// the ordered Bernstein correspondence certifies both complete loci.
-pub(crate) fn certified_rational_curve_restriction(
+#[expect(
+    clippy::too_many_lines,
+    reason = "One finite correspondence proof keeps endpoint extensions and error accounting in a single scope."
+)]
+pub fn certified_rational_curve_restriction(
     parent: &monstertruck_geometry::prelude::NurbsCurve<Vector4>,
     range: [f64; 2],
     child: &BSplineSupport,
@@ -413,7 +417,7 @@ pub(crate) fn certified_rational_curve_restriction(
             }
             bound = bound.max(d);
         }
-        Some(bound + 2. * parent_error)
+        Some(2.0_f64.mul_add(parent_error, bound))
     };
     // These are numerical slivers only; the physical tolerance is not
     // used to erase ordinary finite features at the edge ends.

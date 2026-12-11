@@ -553,6 +553,10 @@ struct CompleteIrBuildState {
 }
 
 impl CompleteIrBuildState {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Assemble the versioned report from the same authoritative selected-fragment map."
+    )]
     fn finish(
         self,
         schema: &'static str,

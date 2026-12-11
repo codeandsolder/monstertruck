@@ -13,6 +13,10 @@ struct Span {
     poles: Vec<Vector4>,
 }
 
+#[expect(
+    clippy::float_cmp,
+    reason = "Exact normalized knot partition coverage is required; approximate equality would erase spans."
+)]
 fn normalized(spans: Vec<ProofBezierSpan>, range: [f64; 2], forward: bool) -> Option<Vec<Span>> {
     let [lo, hi] = range;
     if lo >= hi || lo < spans.first()?.start || hi > spans.last()?.end {
@@ -155,38 +159,34 @@ pub(super) fn certify(
 ) -> Option<f64> {
     let child_range = [child.first()?.start, child.last()?.end];
     certify_ranges(
-        parent,
-        range,
-        true,
-        child,
-        child_range,
-        forward,
+        (parent, range, true),
+        (child, child_range, forward),
         input_error,
         tolerance,
     )
 }
 
 /// The same complete correspondence for two finite restrictions.
+#[expect(
+    clippy::float_cmp,
+    reason = "The next knot is selected from the exact endpoints, and each original positive span must be visited."
+)]
 pub(super) fn certify_ranges(
-    parent: Vec<ProofBezierSpan>,
-    range: [f64; 2],
-    parent_forward: bool,
-    child: Vec<ProofBezierSpan>,
-    child_range: [f64; 2],
-    forward: bool,
+    parent: (Vec<ProofBezierSpan>, [f64; 2], bool),
+    child: (Vec<ProofBezierSpan>, [f64; 2], bool),
     input_error: f64,
     tolerance: f64,
 ) -> Option<f64> {
-    let a = normalized(parent, range, parent_forward)?;
-    let b = normalized(child, child_range, forward)?;
-    if !continuous(&a, input_error) || !continuous(&b, input_error) {
+    let parent_spans = normalized(parent.0, parent.1, parent.2)?;
+    let child_spans = normalized(child.0, child.1, child.2)?;
+    if !continuous(&parent_spans, input_error) || !continuous(&child_spans, input_error) {
         return None;
     }
-    let (mut i, mut j) = (0, 0);
+    let (mut parent_index, mut child_index) = (0, 0);
     let mut cursor = 0.0_f64;
     let mut maximum = 0.0_f64;
-    while i < a.len() && j < b.len() {
-        let (p, q) = (&a[i], &b[j]);
+    while parent_index < parent_spans.len() && child_index < child_spans.len() {
+        let (p, q) = (&parent_spans[parent_index], &child_spans[child_index]);
         let next = p.end.min(q.end);
         if next <= cursor {
             return None;
@@ -206,13 +206,14 @@ pub(super) fn certify_ranges(
         maximum = maximum.max(fit);
         cursor = next;
         if p.end == next {
-            i += 1;
+            parent_index += 1;
         }
         if q.end == next {
-            j += 1;
+            child_index += 1;
         }
     }
-    (i == a.len() && j == b.len() && cursor == 1.0).then_some(maximum)
+    (parent_index == parent_spans.len() && child_index == child_spans.len() && cursor == 1.0)
+        .then_some(maximum)
 }
 
 #[cfg(test)]

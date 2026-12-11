@@ -403,6 +403,10 @@ fn split_circles(ring: &ProfileLoop) -> ProfileLoop {
     }
 }
 
+#[expect(
+    clippy::float_cmp,
+    reason = "Analytic loft fast path requires identical authored center and angular interval, not approximate geometry."
+)]
 fn aligned_circular_sections(sections: &[LoftSection], profiles: &[Vec<ProfileLoop>]) -> bool {
     sections.windows(2).zip(profiles.windows(2)).all(|(s, p)| {
         let axis = normal(&s[0]);

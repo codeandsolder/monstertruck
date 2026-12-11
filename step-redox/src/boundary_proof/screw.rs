@@ -10,8 +10,9 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use step_p21::ast::EntityInstance;
 
-/// Exact generated rational curve and finite parameter interval. IEEE
-/// coefficient bits are retained rather than quantizing rational weights.
+/// Exact generated rational curve and finite parameter interval.
+///
+/// IEEE coefficient bits are retained rather than quantizing rational weights.
 /// Geometric comparison uses a continuous ordered Bernstein certificate,
 /// not equality of these representation keys.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -80,6 +81,7 @@ impl ScrewTrimKey {
 }
 
 /// The two complete control rows of a finite rational screw surface.
+///
 /// Corresponding spans share the same rational motion basis; comparison
 /// tries both profile orderings and motion directions, including their
 /// exact effect on the material-side orientation.
@@ -116,12 +118,12 @@ impl ScrewStripKey {
         first_forward: bool,
         second_forward: bool,
     ) -> Option<f64> {
-        let n = self.rows[0].len();
+        let pole_count = self.rows[0].len();
         if self
             .rows
             .iter()
             .chain(&other.rows)
-            .any(|row| row.len() != n)
+            .any(|row| row.len() != pole_count)
         {
             return None;
         }
@@ -137,19 +139,22 @@ impl ScrewStripKey {
                 let mut hi = 0.0_f64;
                 for (i, row) in self.rows.iter().enumerate() {
                     let other_row = &other.rows[if swap { 1 - i } else { i }];
-                    for (j, p) in row.iter().enumerate() {
-                        let p = Vector4::from(p.map(f64::from_bits));
-                        let q = Vector4::from(
-                            other_row[if reverse { n - 1 - j } else { j }].map(f64::from_bits),
+                    for (j, pole) in row.iter().enumerate() {
+                        let first_pole = Vector4::from(pole.map(f64::from_bits));
+                        let second_pole = Vector4::from(
+                            other_row[if reverse { pole_count - 1 - j } else { j }]
+                                .map(f64::from_bits),
                         );
-                        if p.w <= 0. || q.w <= 0. {
+                        if first_pole.w <= 0. || second_pole.w <= 0. {
                             return None;
                         }
-                        let a = p.truncate() / p.w;
-                        let b = q.truncate() / q.w;
-                        pole_error = pole_error.max((a - b).magnitude());
-                        extent = extent.max(a.magnitude()).max(b.magnitude());
-                        let ratio = q.w / p.w;
+                        let first_position = first_pole.truncate() / first_pole.w;
+                        let second_position = second_pole.truncate() / second_pole.w;
+                        pole_error = pole_error.max((first_position - second_position).magnitude());
+                        extent = extent
+                            .max(first_position.magnitude())
+                            .max(second_position.magnitude());
+                        let ratio = second_pole.w / first_pole.w;
                         lo = lo.min(ratio);
                         hi = hi.max(ratio);
                     }
@@ -158,9 +163,8 @@ impl ScrewStripKey {
                 // changes the expectation of the projected control points
                 // by no more than diameter*(max ratio-min ratio)/min ratio.
                 if lo > 0. && hi.is_finite() {
-                    let bound = pole_error
-                        + 2. * extent * (hi - lo) / lo
-                        + 4096. * f64::EPSILON * extent.max(1.);
+                    let bound = (4096. * f64::EPSILON)
+                        .mul_add(extent.max(1.), pole_error + 2. * extent * (hi - lo) / lo);
                     best = best.min(bound);
                 }
             }
@@ -186,11 +190,11 @@ pub(super) struct Boundary {
 impl Boundary {
     fn insert_strip(
         &mut self,
-        strip: CertifiedScrewStrip,
+        strip: &CertifiedScrewStrip,
         cells: &mut BoundaryProofContext,
     ) -> Option<()> {
         let key = OrientedSupportKey::ScrewStrip {
-            strip: Box::new(ScrewStripKey::new(&strip)?),
+            strip: Box::new(ScrewStripKey::new(strip)?),
             outward_positive: strip.forward,
         };
         let key = cells.support_with_fit(key, strip.residual_mm)?;
@@ -202,7 +206,7 @@ impl Boundary {
 
     fn insert_chain(
         &mut self,
-        chain: CertifiedScrewChain,
+        chain: &CertifiedScrewChain,
         cells: &mut BoundaryProofContext,
     ) -> Option<()> {
         let mut endpoints_mm = chain.endpoints_mm.map(|p| cells.point(p));
@@ -249,10 +253,10 @@ impl Boundary {
             cells.space(),
             cells.tolerance_mm(),
         ) {
-            for strip in boundary.strips {
+            for strip in &boundary.strips {
                 result.insert_strip(strip, cells)?;
             }
-            for chain in boundary.chains {
+            for chain in &boundary.chains {
                 result.insert_chain(chain, cells)?;
             }
         }

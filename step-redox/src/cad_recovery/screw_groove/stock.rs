@@ -86,7 +86,7 @@ impl Carrier {
         })
     }
 
-    fn radius(self, z: f64) -> f64 { self.slope.mul_add(z, self.intercept) }
+    const fn radius(self, z: f64) -> f64 { self.slope.mul_add(z, self.intercept) }
 
     /// Full angular and axial carrier correspondence, not a vertex sample.
     /// At each station, pair circles by a rigid rotation of their radial
@@ -103,9 +103,10 @@ impl Carrier {
                     return None;
                 }
                 let center_delta = self.local_origin + self.axis * (z - reference_z) - axis * z;
-                let fit = center_delta.magnitude()
-                    + (actual_radius - radius).abs()
-                    + actual_radius * angular;
+                let fit = actual_radius.mul_add(
+                    angular,
+                    center_delta.magnitude() + (actual_radius - radius).abs(),
+                );
                 fit.is_finite().then_some(bound.max(fit))
             })
     }
@@ -213,10 +214,10 @@ fn rim_geometry(
     let center = Point3::from(circle.center_mm) - motion.origin();
     let z = center.dot(motion.axis());
     let point = [circle.radius_mm, z];
-    let fit = center.cross(motion.axis()).magnitude()
-        + (circle.radius_mm - carrier.radius(z)).abs()
-        + circle.radius_mm * normal.cross(motion.axis()).magnitude() * std::f64::consts::SQRT_2
-        + curve_fit;
+    let fit = (circle.radius_mm * normal.cross(motion.axis()).magnitude()).mul_add(
+        std::f64::consts::SQRT_2,
+        center.cross(motion.axis()).magnitude() + (circle.radius_mm - carrier.radius(z)).abs(),
+    ) + curve_fit;
     if !z.is_finite()
         || !circle.radius_mm.is_finite()
         || circle.radius_mm <= tolerance

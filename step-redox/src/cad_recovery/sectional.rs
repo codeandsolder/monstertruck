@@ -135,7 +135,7 @@ fn stations(solid: &ReducedSolid, frame: Frame) -> Option<Vec<f64>> {
         match face.surface {
             SurfaceSupport::Plane(_) => valid_planar_face(face, frame, false)?,
             SurfaceSupport::Cylinder(_) => {
-                circular::RotationalTrim::new(face, frame).map(|_| ())?
+                circular::RotationalTrim::new(face, frame).map(|_| ())?;
             }
             _ => return None,
         }

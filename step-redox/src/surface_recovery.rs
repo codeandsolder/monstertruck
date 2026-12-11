@@ -1325,6 +1325,7 @@ mod tests {
 
     #[test]
     fn real_antenna_screw_strips_share_pitch_and_authored_rational_motion() -> anyhow::Result<()> {
+        use monstertruck_geometry::prelude::*;
         let bytes = include_bytes!("../validation/fixtures/native_split_ring_antenna.step");
         let exchange = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
         let entities = &exchange.data[0].entities;
@@ -1349,7 +1350,6 @@ mod tests {
         }
         // The entire three-strip groove shares one axial motion; the
         // origin may differ along that axis for different meridian stations.
-        use monstertruck_geometry::prelude::*;
         let reference = charts[0].motion;
         for chart in &charts[1..] {
             assert!(chart.motion.axis().dot(reference.axis()) > 1.0 - 1.0e-12);

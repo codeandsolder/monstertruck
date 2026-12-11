@@ -101,6 +101,10 @@ pub(super) struct RotationalTrim {
 }
 
 impl RotationalTrim {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Certify the entire rotational trim, including all angular and axial partitions."
+    )]
     pub(super) fn new(face: &ReducedFace, frame: Frame) -> Option<Self> {
         let (origin, axis, radius, slope) = match face.surface {
             SurfaceSupport::Cylinder(c) => (c.axis_origin_mm, c.axis, c.radius_mm, 0.),

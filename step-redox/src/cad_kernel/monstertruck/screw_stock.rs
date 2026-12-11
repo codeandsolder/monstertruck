@@ -131,15 +131,18 @@ fn stock_profile(
     }
     let (_, points) = meridian(&polygon(profile, placement)?, motion)?;
     let n = points.len();
-    let axes = points.iter().filter(|p| p[0] == 0.0).count();
-    if axes != 2 {
+    let axis_vertices = points.iter().filter(|p| p[0] == 0.0).count();
+    if axis_vertices != 2 {
         return None;
     }
     let start = (0..n).find(|&i| points[i][0] == 0.0 && points[(i + 1) % n][0] > 0.0)?;
     let first = points[start][1];
     let mut stock = Vec::new();
     let mut i = (start + 1) % n;
-    while points[i][0] > 0.0 {
+    for _ in 0..n {
+        if points[i][0] <= 0.0 {
+            break;
+        }
         stock.push(points[i]);
         i = (i + 1) % n;
     }
@@ -182,17 +185,15 @@ fn cutter_profile(
     Some((motion, radial, points))
 }
 
-fn operands(
-    model: &CadModel,
-    op: BooleanOp,
-    children: &[NodeId],
-) -> Option<(
-    ScrewStockPartition,
-    RationalScrewMotion,
-    Vector3,
-    Vec<[f64; 2]>,
-    Vec<[f64; 2]>,
-)> {
+struct Operands {
+    partition: ScrewStockPartition,
+    motion: RationalScrewMotion,
+    radial: Vector3,
+    profile: Vec<[f64; 2]>,
+    envelope: Vec<[f64; 2]>,
+}
+
+fn operands(model: &CadModel, op: BooleanOp, children: &[NodeId]) -> Option<Operands> {
     let [a, b] = children else {
         return None;
     };
@@ -208,7 +209,13 @@ fn operands(
     };
     let (motion, radial, profile) = cutter;
     let envelope = stock_profile(model, stock, motion)?;
-    Some((partition, motion, radial, profile, envelope))
+    Some(Operands {
+        partition,
+        motion,
+        radial,
+        profile,
+        envelope,
+    })
 }
 
 pub(super) fn evaluate(
@@ -216,7 +223,14 @@ pub(super) fn evaluate(
     op: BooleanOp,
     children: &[NodeId],
 ) -> anyhow::Result<Option<Solid>> {
-    let Some((partition, motion, radial, profile, envelope)) = operands(model, op, children) else {
+    let Some(Operands {
+        partition,
+        motion,
+        radial,
+        profile,
+        envelope,
+    }) = operands(model, op, children)
+    else {
         return Ok(None);
     };
     match rational_screw_stock_boolean(motion, radial, &profile, &envelope, partition) {
@@ -254,7 +268,13 @@ pub(super) fn evaluate_clipped_host(
     else {
         return Ok(ClippedHost::NotApplicable);
     };
-    let Some((_, motion, radial, cutter, stock)) = operands(model, BooleanOp::Intersection, clip)
+    let Some(Operands {
+        motion,
+        radial,
+        profile: cutter,
+        envelope: stock,
+        ..
+    }) = operands(model, BooleanOp::Intersection, clip)
     else {
         return Ok(ClippedHost::NotApplicable);
     };

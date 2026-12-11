@@ -36,14 +36,14 @@ pub struct ScrewGrooveTrimCertificate {
 /// The independently generated carrier and all actual trim witnesses used
 /// by the local proof. The boundary-signature provider consumes these
 /// exact same witnesses, rather than reconstructing a second hypothesis.
-pub(crate) struct CertifiedScrewStrip {
+pub struct CertifiedScrewStrip {
     pub face_id: u64,
     pub rows: [Curve; 2],
     pub forward: bool,
     pub residual_mm: f64,
 }
 
-pub(crate) struct CertifiedScrewChain {
+pub struct CertifiedScrewChain {
     pub edge_ids: Vec<u64>,
     pub curve: Curve,
     pub range: [f64; 2],
@@ -52,7 +52,7 @@ pub(crate) struct CertifiedScrewChain {
     pub residual_mm: f64,
 }
 
-pub(crate) struct CertifiedScrewBoundary {
+pub struct CertifiedScrewBoundary {
     pub certificate: ScrewGrooveTrimCertificate,
     pub strips: Vec<CertifiedScrewStrip>,
     pub chains: Vec<CertifiedScrewChain>,
@@ -168,7 +168,11 @@ impl<'a> Chart<'a> {
             .map(|p| p[1])
             .fold(f64::NEG_INFINITY, f64::max);
         ensure!(
-            hi - lo < groove.motion.pitch_mm().abs() - 2.0 * groove.motion.max_axial_deviation_mm(),
+            hi - lo
+                < 2.0_f64.mul_add(
+                    -groove.motion.max_axial_deviation_mm(),
+                    groove.motion.pitch_mm().abs()
+                ),
             "screw chart can overlap itself between revolutions"
         );
         let travel = groove.motion.axial_travel_mm();
@@ -182,8 +186,12 @@ impl<'a> Chart<'a> {
         })
     }
 
-    fn motion(&self) -> RationalScrewMotion { self.groove.motion }
+    const fn motion(&self) -> RationalScrewMotion { self.groove.motion }
 
+    #[expect(
+        clippy::float_cmp,
+        reason = "A zero-width finite rail is degenerate; positive intervals must not be coalesced."
+    )]
     fn rail(&self, point: [f64; 2], upper_section: bool) -> Result<Expected> {
         let [r, z] = point;
         let mut range = [
@@ -297,8 +305,8 @@ impl<'a> Chart<'a> {
         for index in 0..motion.spans() {
             let i = f64::from(u32::try_from(index)?);
             let start = i * step * sign;
-            let (sin, cos) = start.sin_cos();
-            let x = phase * cos + motion.axis().cross(phase) * sin;
+            let (sine, cosine) = start.sin_cos();
+            let x = phase * cosine + motion.axis().cross(phase) * sine;
             let angle = motion.axis().dot(x.cross(radial)).atan2(x.dot(radial)) * sign;
             if angle < -angle_margin || angle > step + angle_margin {
                 continue;
@@ -361,6 +369,10 @@ fn chain<'a>(edges: &[&'a OrientedEdgeUse]) -> Result<Vec<&'a OrientedEdgeUse>> 
     Ok(result)
 }
 
+#[expect(
+    clippy::float_cmp,
+    reason = "Reject exactly ambiguous endpoint assignment; physical fit is separately bounded."
+)]
 fn prove_chain(
     chart: &Chart<'_>,
     expected: &Expected,
@@ -488,6 +500,10 @@ fn face_groups<'a>(
 
 /// Re-read each authored surface and certify its full net against this
 /// specific proposed meridian and motion, including chart handedness.
+#[expect(
+    clippy::float_cmp,
+    reason = "The direct and reversed chart hypotheses require an unambiguous lower residual."
+)]
 fn source_chart_orientation(
     solid: &ReducedSolid,
     groove: &RationalScrewGroove,
@@ -500,7 +516,7 @@ fn source_chart_orientation(
     let area = points
         .iter()
         .zip(points.iter().cycle().skip(1))
-        .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+        .map(|(a, b)| a[1].mul_add(-b[0], a[0] * b[1]))
         .sum::<f64>();
     ensure!(
         area.is_finite() && area.abs() > KERNEL_EPSILON * KERNEL_EPSILON,
@@ -533,10 +549,16 @@ fn source_chart_orientation(
             "authored strip section does not match the proposed meridian"
         );
         bound = bound.max(direct.min(reverse) + aligned.residual);
-        let forward = (!chart.sweep_along_u)
-            ^ aligned.reversed_motion
-            ^ (reverse < direct)
-            ^ (!face.surface_forward);
+        // Two complemented flags cancel. The chart orientation is the parity
+        // of the four independent coordinate and material-side reversals.
+        let forward = [
+            chart.sweep_along_u,
+            aligned.reversed_motion,
+            reverse < direct,
+            face.surface_forward,
+        ]
+        .into_iter()
+        .fold(false, |parity, reversed| parity ^ reversed);
         ensure!(
             forward == cutter_inside_positive,
             "authored screw face #{id} has incorrect material orientation"
@@ -546,6 +568,10 @@ fn source_chart_orientation(
     Ok((orientations, bound))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Complete local trim ownership and material-side proof share one error budget."
+)]
 pub(super) fn certify_geometry(
     solid: &ReducedSolid,
     groove: &RationalScrewGroove,
@@ -651,7 +677,7 @@ pub(super) fn certify_geometry(
             chains
                 .entry(ids.clone())
                 .and_modify(|previous| {
-                    previous.residual_mm = previous.residual_mm.max(chart_error + fit)
+                    previous.residual_mm = previous.residual_mm.max(chart_error + fit);
                 })
                 .or_insert(CertifiedScrewChain {
                     edge_ids: ids,
