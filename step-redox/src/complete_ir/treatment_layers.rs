@@ -472,6 +472,168 @@ mod tests {
         Ok(())
     }
 
+    /// Trace the restored host through normal recovery and then attempt the
+    /// independently executable screw subtraction. A closed result alone
+    /// is not a certificate of the original antenna.
+    #[test]
+    #[ignore = "manual screw subtraction and host recovery investigation"]
+    fn native_antenna_screw_groove_host_and_replay_diagnostic() -> Result<()> {
+        use super::super::native_peels::{Journal, NextPeel, ReplayTarget};
+        use crate::{
+            cad_ir::BooleanOp,
+            cad_kernel::ReplayMode,
+            cad_recovery::{
+                ConstructiveStep, SourceRecovery, compose_constructive_sequence_model,
+                detect_rational_screw_grooves,
+            },
+        };
+        use monstertruck_io::step::load::{ParsedStepSource, units::SourceLengthUnits};
+
+        let kernel = MonstertruckKernel::project_standard();
+        let document = kernel.resolve_source_exchange(
+            ParsedStepSource::parse(include_bytes!(
+                "../../validation/fixtures/native_split_ring_antenna.step"
+            ))?
+            .exchange,
+        )?;
+        let load = kernel
+            .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
+        let solid = load
+            .solids
+            .iter()
+            .find(|item| item.source.id == 4570)
+            .context("antenna source missing")?;
+        let source = solid.source;
+        let provenance = solid
+            .topology_provenance
+            .as_ref()
+            .context("missing provenance")?;
+        let exchange = document.as_ref();
+        let entities = &exchange.data[source.data_section].entities;
+        let grooves = detect_rational_screw_grooves(entities);
+        let [groove] = grooves.as_slice() else {
+            anyhow::bail!("expected one groove")
+        };
+        let kernel = kernel
+            .for_source_recovery(source_reduced_solid(exchange, source)?.recovery_tolerance_mm());
+        eprintln!(
+            "local trim certificate: {:?}",
+            groove.certify_local_trim(exchange, source)
+        );
+        let patch = groove.restoration_patch(exchange, source, provenance)?;
+        let mut edited = kernel.edit_source_topology(&document, source, &[patch])?;
+        eprintln!(
+            "restored stock faces: {}",
+            kernel.inspect_edited_source(&edited)?.faces
+        );
+        let merges = kernel.normalize_edited_source(&mut edited)?;
+        eprintln!(
+            "restored stock normalized: {} faces, {merges} merges",
+            kernel.inspect_edited_source(&edited)?.faces
+        );
+        let projected = kernel.edited_source_step_projection(&edited)?;
+        let entities = &projected.exchange.data[projected.source.data_section].entities;
+        let index = crate::step_graph::build_index(entities);
+        let units = SourceLengthUnits::new(entities, &index);
+        let tolerance =
+            crate::source_accuracy::recovery_tolerance_for_units(&units, projected.source.id);
+        let boundary = crate::boundary_proof::physical_boundary_diagnostic(
+            projected.source.id,
+            entities,
+            &index,
+            &units,
+            tolerance,
+            false,
+        );
+        eprintln!(
+            "healed boundary supported={}, reason={:?}",
+            boundary.supported, boundary.reason
+        );
+        let proof = SourceRecovery::from_physical(projected.source.id, entities, &index, &kernel);
+        let target = ReplayTarget {
+            source,
+            proof: proof.as_ref(),
+            mode: ReplayMode::General,
+        };
+        let host = Journal::default().finish(
+            &kernel,
+            &mut edited,
+            &target,
+            provenance,
+            NextPeel::Treatment,
+            None,
+        );
+        let host = match host {
+            Ok(Some(host)) => {
+                eprintln!(
+                    "restored host: {:?}; proof available={}",
+                    host.source,
+                    proof.is_some()
+                );
+                Some(host)
+            }
+            Ok(None) => {
+                eprintln!("restored host not recognized");
+                None
+            }
+            Err(error) => {
+                eprintln!("restored host recovery failed: {error:#}");
+                None
+            }
+        };
+        // Isolate subtraction geometry from the full host recovery. Even if
+        // the host cannot yet be reconstructed, the stock can be evaluated.
+        let (stock_model, stock_root) = groove.stock_model()?;
+        let (host_model, host_root) = host
+            .as_ref()
+            .map_or((&stock_model, stock_root), |host| (&host.model, host.root));
+        let (tool, tool_root) = groove.tool_model(0.1)?;
+        let (model, root) = compose_constructive_sequence_model(&[
+            ConstructiveStep {
+                model: host_model,
+                root: host_root,
+                operation: None,
+            },
+            ConstructiveStep {
+                model: &tool,
+                root: tool_root,
+                operation: Some(BooleanOp::Difference),
+            },
+        ])?;
+        eprintln!(
+            "starting native screw subtraction (full host={})",
+            host.is_some()
+        );
+        match kernel.evaluate(&model, root) {
+            Ok(rebuilt) => {
+                eprintln!(
+                    "subtraction single solid={}",
+                    kernel.summarize(&rebuilt).is_single_solid()
+                );
+                let exported = ParsedStepSource::parse(kernel.to_step(&rebuilt)?.as_bytes())?;
+                let recovered = detect_rational_screw_grooves(&exported.exchange.data[0].entities);
+                eprintln!("replayed screw groove families: {}", recovered.len());
+                let index = crate::step_graph::build_index(&exported.exchange.data[0].entities);
+                for groove in recovered {
+                    let source = monstertruck_io::step::load::source::StepSection::new(
+                        0,
+                        &exported.exchange.data[0].entities,
+                        &index,
+                    )
+                    .entity(groove.solid_id)
+                    .context("replayed solid missing")?
+                    .source();
+                    eprintln!(
+                        "replayed local trim certificate: {:?}",
+                        groove.certify_local_trim(&exported.exchange, source)
+                    );
+                }
+            }
+            Err(error) => eprintln!("native screw subtraction failed: {error:#}"),
+        }
+        Ok(())
+    }
+
     #[test]
     fn native_treatment_layers_real_te_outer_layer() -> Result<()> {
         let bytes = crate::inverse_edge_treatment::te_treatment_fixture()?;
