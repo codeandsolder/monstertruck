@@ -291,13 +291,8 @@ fn try_fit(
         return Ok(Err(JointFitRejection::SourceSampling(violation)));
     }
     let trim = options.trim_options(evidence);
-    if !can_improve_trims(
-        assembly,
-        &candidate,
-        &evidence.source.positions,
-        regions,
-        trim,
-    ) {
+    let source_positions = &evidence.source.positions;
+    if !can_improve_trims(assembly, &candidate, source_positions, regions, trim) {
         return Ok(Err(JointFitRejection::TrimPreflight));
     }
     let trims = boundary.assemble_shared_trims(&candidate.partition, &candidate.positions, trim)?;
