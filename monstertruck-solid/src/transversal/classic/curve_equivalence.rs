@@ -2,7 +2,9 @@ use super::tolerance::BooleanTolerance;
 use monstertruck_core::{
     cgmath64::MetricSpace, scalar::lift_periodic_parameter, tolerance::DEFAULT_NUMERICAL_TOLERANCES,
 };
-use monstertruck_traits::{BoundedCurve, CurveParameter, ParametricCurve, SearchNearestParameter};
+use monstertruck_traits::{
+    BoundedCurve, CurveParameter, ParameterDivision1D, ParametricCurve, SearchNearestParameter,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CurveCoincidence {
@@ -73,6 +75,48 @@ where
                 let point = curve.evaluate(f64::mul_add(t1 - t0, fraction, t0));
                 trimmed_nearest_parameter(other, point, None, tolerances).is_some()
             })
+    };
+    if samples_on(lhs, rhs) && samples_on(rhs, lhs) {
+        CurveCoincidence::SampledValidation
+    } else {
+        CurveCoincidence::Distinct
+    }
+}
+
+/// Symmetric adaptive path evidence for destructive edge canonicalization.
+pub(super) fn validate_adaptive_coincidence<P, C>(
+    lhs: &C,
+    rhs: &C,
+    tolerances: BooleanTolerance,
+) -> CurveCoincidence
+where
+    P: MetricSpace<Metric = f64> + Clone,
+    C: BoundedCurve<Point = P>
+        + ParameterDivision1D<Point = P>
+        + SearchNearestParameter<CurveParameter, Point = P>,
+{
+    let samples_on = |curve: &C, other: &C| {
+        let (lo, hi) = curve.range_tuple();
+        if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+            return false;
+        }
+        let (parameters, points) = curve.parameter_division((lo, hi), tolerances.length);
+        if parameters.len() != points.len()
+            || parameters.first() != Some(&lo)
+            || parameters.last() != Some(&hi)
+            || parameters.windows(2).any(|pair| pair[0] >= pair[1])
+            || parameters.iter().any(|t| !t.is_finite())
+        {
+            return false;
+        }
+        let coarse = (0..=16).map(|i| curve.evaluate((hi - lo).mul_add(f64::from(i) / 16.0, lo)));
+        let mut previous = None;
+        points.into_iter().chain(coarse).all(|point| {
+            let nearest = trimmed_nearest_parameter(other, point.clone(), previous, tolerances)
+                .or_else(|| trimmed_nearest_parameter(other, point, None, tolerances));
+            previous = nearest;
+            nearest.is_some()
+        })
     };
     if samples_on(lhs, rhs) && samples_on(rhs, lhs) {
         CurveCoincidence::SampledValidation

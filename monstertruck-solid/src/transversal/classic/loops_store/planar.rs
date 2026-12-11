@@ -635,9 +635,7 @@ where
                 continue;
             }
 
-            if target[face_index]
-                .reuse_imprinted_coincident_edge(edge, BooleanTolerance::new(tol).length)
-            {
+            if target[face_index].reuse_coincident_edge(edge, BooleanTolerance::new(tol)) {
                 continue;
             }
             let mut emap = HashMap::default();

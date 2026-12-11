@@ -13,7 +13,7 @@
 
 use super::{
     curve_equivalence::{
-        CurveCoincidence, trimmed_nearest_parameter, validate_endpoint_aligned_coincidence,
+        CurveCoincidence, validate_adaptive_coincidence, validate_endpoint_aligned_coincidence,
         validate_sampled_coincidence, validate_sampled_containment,
     },
     intersection_curve,
@@ -304,73 +304,112 @@ impl<P: Copy, C: Clone> Loops<P, C> {
         self.push(r#loop);
     }
 
-    fn reuse_coincident_edge(&mut self, edge0: &Edge<P, C>, tolerances: BooleanTolerance) -> bool
+    /// Canonicalize coincident paths and every incident vertex in one transaction.
+    /// The incoming edge may match several independently imported wires. Replacing
+    /// only their shared edge without remapping adjacent edges breaks continuity.
+    fn reuse_coincident_edge(
+        &mut self,
+        incoming: &Edge<P, C>,
+        tolerances: BooleanTolerance,
+    ) -> bool
     where
         P: Tolerance + MetricSpace<Metric = f64>,
-        C: ParametricCurve<Point = P>
-            + BoundedCurve<Point = P>
+        C: BoundedCurve<Point = P>
+            + ParameterDivision1D<Point = P>
             + SearchNearestParameter<CurveParameter, Point = P>
-            + Invertible, {
-        let curves_sampled_match = |edge: &Edge<P, C>| {
-            validate_sampled_coincidence::<P, _>(
-                &edge.oriented_curve(),
-                &edge0.oriented_curve(),
-                tolerances,
-            ) == CurveCoincidence::SampledValidation
-        };
-        let coincident = self.iter().flat_map(|wire| wire.iter()).find_map(|edge| {
-            let same_direction = edge.front().point().distance(edge0.front().point())
-                <= tolerances.length
-                && edge.back().point().distance(edge0.back().point()) <= tolerances.length;
-            let opposite_direction = edge.front().point().distance(edge0.back().point())
-                <= tolerances.length
-                && edge.back().point().distance(edge0.front().point()) <= tolerances.length;
-            (same_direction || opposite_direction)
-                .then(|| curves_sampled_match(edge))
-                .filter(|matched| *matched)
-                .map(|_| (edge.front().clone(), edge.back().clone(), same_direction))
-        });
-        let Some((old_front, old_back, same_direction)) = coincident else {
+            + Invertible,
+    {
+        let length = tolerances.length;
+        if !length.is_finite() || length <= 0.0 {
             return false;
-        };
-        let (new_front, new_back) = if same_direction {
-            (edge0.front().clone(), edge0.back().clone())
-        } else {
-            (edge0.back().clone(), edge0.front().clone())
-        };
-        let mut emap = HashMap::default();
-        if old_front.id() != new_front.id() {
-            self.change_vertex(&old_front, &new_front, &mut emap);
         }
-        if old_back.id() != new_back.id() {
-            self.change_vertex(&old_back, &new_back, &mut emap);
-        }
-        // Matching endpoints identify candidates, not an entire curve.
-        // Another real divider can share those vertices (a lens). Only
-        // replace each individually validated path, including inverse uses.
-        let mut matched = HashMap::default();
-        self.iter_mut().for_each(|wire| {
-            wire.iter_mut().for_each(|edge| {
-                let same_direction = edge.front().point().distance(edge0.front().point())
-                    <= tolerances.length
-                    && edge.back().point().distance(edge0.back().point()) <= tolerances.length;
-                let opposite_direction = edge.front().point().distance(edge0.back().point())
-                    <= tolerances.length
-                    && edge.back().point().distance(edge0.front().point()) <= tolerances.length;
-                if !(same_direction || opposite_direction)
-                    || !*matched
-                        .entry(edge.id())
-                        .or_insert_with(|| curves_sampled_match(edge))
-                {
-                    return;
+        let mut vertices = HashMap::<VertexId<P>, Vertex<P>>::default();
+        let mut replacements = HashMap::<EdgeId<C>, Edge<P, C>>::default();
+        let mut visited = HashSet::default();
+        let curve = incoming.curve();
+        for edge in self.iter().flat_map(|wire| wire.iter()) {
+            if !visited.insert(edge.id()) {
+                continue;
+            }
+            let front = edge.absolute_front();
+            let back = edge.absolute_back();
+            let same = front.point().distance(incoming.front().point()) <= length
+                && back.point().distance(incoming.back().point()) <= length;
+            let reverse = front.point().distance(incoming.back().point()) <= length
+                && back.point().distance(incoming.front().point()) <= length;
+            let oriented = match (same, reverse) {
+                (true, false) => incoming.clone(),
+                (false, true) => incoming.inverse(),
+                (true, true) if front == incoming.front() && back == incoming.back() => {
+                    incoming.clone()
                 }
-                *edge = if same_direction {
-                    edge0.clone()
+                (true, true) if front == incoming.back() && back == incoming.front() => {
+                    incoming.inverse()
+                }
+                _ => continue,
+            };
+            if edge.id() != incoming.id()
+                && validate_adaptive_coincidence(&edge.curve(), &curve, tolerances)
+                    != CurveCoincidence::SampledValidation
+            {
+                continue;
+            }
+            for (old, new) in [(front, oriented.front()), (back, oriented.back())] {
+                if vertices
+                    .get(&old.id())
+                    .is_some_and(|existing| existing != new)
+                    || ((old == incoming.front() || old == incoming.back()) && old != new)
+                {
+                    return false;
+                }
+                vertices.insert(old.id(), new.clone());
+            }
+            replacements.insert(edge.id(), oriented);
+        }
+        if replacements.is_empty() {
+            return false;
+        }
+
+        // Preflight the complete wire set before committing. Distinct paths
+        // sharing the matched endpoints are retained, with canonical vertices.
+        let mut candidate = self.clone();
+        for wire in candidate.iter_mut() {
+            let was_closed = wire.is_closed();
+            let was_continuous = wire.is_continuous();
+            for edge in wire.iter_mut() {
+                let id = edge.id();
+                if !replacements.contains_key(&id) {
+                    let front = edge.absolute_front();
+                    let back = edge.absolute_back();
+                    let new_front = vertices.get(&front.id()).unwrap_or(front);
+                    let new_back = vertices.get(&back.id()).unwrap_or(back);
+                    if new_front == front && new_back == back {
+                        continue;
+                    }
+                    let curve = edge.curve();
+                    let (lo, hi) = curve.range_tuple();
+                    if new_front == new_back
+                        || !(curve.evaluate(lo).distance(new_front.point()) <= length
+                            && curve.evaluate(hi).distance(new_back.point()) <= length)
+                    {
+                        return false;
+                    }
+                    let mut replacement = Edge::new_unchecked(new_front, new_back, curve);
+                    replacement.set_stable_id(edge.stable_id());
+                    replacements.insert(id, replacement);
+                }
+                let replacement = &replacements[&id];
+                *edge = if edge.orientation() {
+                    replacement.clone()
                 } else {
-                    edge0.inverse()
+                    replacement.inverse()
                 };
-            });
-        });
+            }
+            if (was_closed && !wire.is_closed()) || (was_continuous && !wire.is_continuous()) {
+                return false;
+            }
+        }
+        *self = candidate;
         true
     }
 
@@ -385,6 +424,7 @@ impl<P: Copy, C: Clone> Loops<P, C> {
         P: Tolerance + MetricSpace<Metric = f64>,
         C: ParametricCurve<Point = P>
             + BoundedCurve<Point = P>
+            + ParameterDivision1D<Point = P>
             + SearchNearestParameter<CurveParameter, Point = P>
             + Invertible,
     {
@@ -532,145 +572,6 @@ where
 }
 
 impl<C> Loops<Point3, C> {
-    /// Canonicalize an edge already present in this face's trim arrangement.
-    ///
-    /// Independent STEP carriers may represent the same physical edge with
-    /// slightly different parameterizations and sub-kernel geometric noise.
-    /// The imprint stage is explicitly allowed the caller's Boolean length
-    /// tolerance, unlike the kernel-global exact incidence methods. Require
-    /// matching oriented endpoints AND agreement of the whole sampled path;
-    /// otherwise a genuine thin lens sharing its endpoints must not collapse.
-    fn reuse_imprinted_coincident_edge(
-        &mut self,
-        incoming: &Edge<Point3, C>,
-        length_tol: f64,
-    ) -> bool
-    where
-        C: ParametricCurve<Point = Point3>
-            + BoundedCurve<Point = Point3>
-            + ParameterDivision1D<Point = Point3>
-            + SearchNearestParameter<CurveParameter, Point = Point3>
-            + Invertible
-            + Clone,
-    {
-        // Reject an invalid tolerance; silently clamping it would change
-        // which distinct trimmed edges can be welded into one identity.
-        if !length_tol.is_finite() || length_tol <= 0.0 {
-            return false;
-        }
-        let same_endpoints = |edge: &Edge<Point3, C>| {
-            if edge.front().point().distance(incoming.front().point()) <= length_tol
-                && edge.back().point().distance(incoming.back().point()) <= length_tol
-            {
-                Some(true)
-            } else if edge.front().point().distance(incoming.back().point()) <= length_tol
-                && edge.back().point().distance(incoming.front().point()) <= length_tol
-            {
-                Some(false)
-            } else {
-                None
-            }
-        };
-        let same_path = |edge: &Edge<Point3, C>, _same_direction: bool| {
-            // Trimmed curves can have unrelated parameterizations (especially
-            // after STEP import and independent SSI reconstruction). Equality
-            // at a normalized parameter fraction is NOT geometric equality.
-            // Require both directed paths to project back onto the other
-            // exact curve within the caller's actual length tolerance.
-            let a = edge.curve();
-            let b = incoming.curve();
-            let samples_on = |curve: &C, other: &C| {
-                let (t0, t1) = curve.range_tuple();
-                // The adaptive division has *already evaluated* every
-                // returned point on the exact curve. Do not throw those
-                // results away and redo millions of expensive 4D SSI solves
-                // merely to re-check their exact same parameter.
-                let (parameters, points) = curve.parameter_division((t0, t1), length_tol);
-                if parameters.len() != points.len() {
-                    return false;
-                }
-                let mut previous = None;
-                let mut verify = |point: Point3| {
-                    let nearest = |hint| {
-                        trimmed_nearest_parameter(
-                            other,
-                            point,
-                            hint,
-                            BooleanTolerance::new(length_tol),
-                        )
-                    };
-                    let parameter = nearest(previous).or_else(|| nearest(None));
-                    parameter.inspect(|&found| previous = Some(found)).is_some()
-                };
-                let dense = parameters
-                    .into_iter()
-                    .zip(points)
-                    .map(|(parameter, point)| {
-                        let fraction = (parameter - t0) / (t1 - t0);
-                        // Original validation normalized and reconstructed every
-                        // parameter. Reuse the stored exact evaluation when those
-                        // floating-point operations return exactly the same bits.
-                        // Otherwise retain the original re-evaluation to preserve
-                        // all existing strict acceptance behavior, even at seams.
-                        let mapped = (t1 - t0).mul_add(fraction, t0);
-                        (
-                            fraction,
-                            if mapped.to_bits() == parameter.to_bits() {
-                                point
-                            } else {
-                                curve.evaluate(mapped)
-                            },
-                        )
-                    });
-                let coarse = (0..=16).map(|i| {
-                    let fraction = f64::from(i) / 16.0;
-                    (fraction, curve.evaluate((t1 - t0).mul_add(fraction, t0)))
-                });
-                dense.chain(coarse).all(|(fraction, point)| {
-                    fraction.is_finite() && (0.0..=1.0).contains(&fraction) && verify(point)
-                })
-            };
-            samples_on(&a, &b) && samples_on(&b, &a)
-        };
-        let matching = self.iter().flat_map(|wire| wire.iter()).find_map(|edge| {
-            let direction = same_endpoints(edge)?;
-            same_path(edge, direction)
-                .then(|| (edge.front().clone(), edge.back().clone(), direction))
-        });
-        let Some((old_front, old_back, direction)) = matching else {
-            return false;
-        };
-        let (new_front, new_back) = if direction {
-            (incoming.front().clone(), incoming.back().clone())
-        } else {
-            (incoming.back().clone(), incoming.front().clone())
-        };
-        let mut map = HashMap::default();
-        if old_front.id() != new_front.id() {
-            self.change_vertex(&old_front, &new_front, &mut map);
-        }
-        if old_back.id() != new_back.id() {
-            self.change_vertex(&old_back, &new_back, &mut map);
-        }
-
-        // Only canonicalize edges individually proven to coincide. Another
-        // contour can share both vertices without describing the same trim.
-        self.iter_mut().for_each(|wire| {
-            wire.iter_mut().for_each(|edge| {
-                if let Some(direction) = same_endpoints(edge)
-                    && same_path(edge, direction)
-                {
-                    *edge = if direction {
-                        incoming.clone()
-                    } else {
-                        incoming.inverse()
-                    };
-                }
-            });
-        });
-        true
-    }
-
     fn has_partitioned_coincident_path(
         &self,
         edge0: &Edge<Point3, C>,
@@ -1776,6 +1677,7 @@ impl<C> OperandLoopStores<C> {
     ) where
         C: ParametricCurve<Point = Point3>
             + BoundedCurve<Point = Point3>
+            + ParameterDivision1D<Point = Point3>
             + SearchNearestParameter<CurveParameter, Point = Point3>
             + Invertible
             + Clone,
@@ -1943,6 +1845,7 @@ where
     C: SearchNearestParameter<CurveParameter, Point = Point3>
         + SearchParameter<CurveParameter, Point = Point3>
         + Cut<Point = Point3, Vector = Vector3>
+        + ParameterDivision1D<Point = Point3>
         + From<IntersectionCurve<PolylineCurve, S, S>>
         + Invertible
         + Send
@@ -2273,6 +2176,7 @@ where
     C: SearchNearestParameter<CurveParameter, Point = Point3>
         + SearchParameter<CurveParameter, Point = Point3>
         + Cut<Point = Point3, Vector = Vector3>
+        + ParameterDivision1D<Point = Point3>
         + From<IntersectionCurve<PolylineCurve, S, S>>
         + Invertible
         + Send
@@ -3689,6 +3593,58 @@ mod projection_tests {
     }
 
     #[test]
+    fn canonicalizing_multiple_imported_edges_preserves_all_wire_connections() {
+        let line = |front: &Vertex<Point3>, back: &Vertex<Point3>| {
+            Edge::new_unchecked(
+                front,
+                back,
+                PolylineCurve(vec![front.point(), back.point()]),
+            )
+        };
+        let a = Vertex::new(Point3::new(0.0, 0.0, 0.0));
+        let b = Vertex::new(Point3::new(1.0, 0.0, 0.0));
+        let incoming = line(&a, &b);
+        let mut loops = Loops(
+            [1.0, -1.0]
+                .into_iter()
+                .map(|y| {
+                    let x = Vertex::new(a.point());
+                    let z = Vertex::new(b.point());
+                    let tip = Vertex::new(Point3::new(0.5, y, 0.0));
+                    BoundaryWire::new(
+                        vec![line(&x, &z), line(&z, &tip), line(&tip, &x)].into(),
+                        ShapesOpStatus::Unknown,
+                    )
+                })
+                .collect(),
+        );
+        assert!(loops.reuse_coincident_edge(&incoming, BooleanTolerance::new(1.0e-6)));
+        assert!(loops.iter().all(|wire| wire.is_closed()));
+        assert!(loops.iter().all(|wire| wire[0].id() == incoming.id()));
+    }
+
+    #[test]
+    fn canonicalization_preserves_lens_between_fixed_sample_positions() {
+        let a = Vertex::new(Point3::new(0.0, 0.0, 0.0));
+        let b = Vertex::new(Point3::new(1.0, 0.0, 0.0));
+        let straight = Edge::new_unchecked(&a, &b, PolylineCurve(vec![a.point(), b.point()]));
+        let lens = Edge::new_unchecked(
+            &a,
+            &b,
+            PolylineCurve(
+                (0..=64)
+                    .map(|i| Point3::new(f64::from(i) / 64.0, if i == 1 { 0.01 } else { 0.0 }, 0.0))
+                    .collect(),
+            ),
+        );
+        let mut loops = Loops(vec![BoundaryWire::new(
+            vec![straight].into(),
+            ShapesOpStatus::Unknown,
+        )]);
+        assert!(!loops.reuse_coincident_edge(&lens, BooleanTolerance::new(1.0e-6)));
+    }
+
+    #[test]
     fn imprint_reuses_wiggled_same_edge_within_explicit_boolean_tolerance() {
         let a = Vertex::new(Point3::new(0.0, 0.0, 0.0));
         let b = Vertex::new(Point3::new(1.0, 0.0, 0.0));
@@ -3730,7 +3686,7 @@ mod projection_tests {
             ]),
         );
         assert!(
-            loops.reuse_imprinted_coincident_edge(&incoming, 1.0e-5),
+            loops.reuse_coincident_edge(&incoming, BooleanTolerance::new(1.0e-5)),
             "a tolerance-supported coincident source edge must be reused"
         );
         assert_eq!(loops.len(), 1);
@@ -3744,7 +3700,7 @@ mod projection_tests {
                 vec![smooth, line(&b, &c), line(&c, &d), line(&d, &a)].into(),
                 ShapesOpStatus::Or,
             )])
-            .reuse_imprinted_coincident_edge(&incoming, 1.0e-6),
+            .reuse_coincident_edge(&incoming, BooleanTolerance::new(1.0e-6)),
             "the same noise is distinguishable under a tighter Boolean tolerance"
         );
     }
@@ -3781,7 +3737,7 @@ mod projection_tests {
             ShapesOpStatus::Unknown,
         )]);
         assert!(
-            loops.reuse_imprinted_coincident_edge(&incoming, 1.0e-6),
+            loops.reuse_coincident_edge(&incoming, BooleanTolerance::new(1.0e-6)),
             "spatially identical curves with unrelated knot parameters must share an imprint edge"
         );
         assert_eq!(loops[0][0].id(), incoming.id());
@@ -3821,13 +3777,16 @@ mod projection_tests {
             ShapesOpStatus::Unknown,
         )]);
         assert!(
-            !existing.reuse_imprinted_coincident_edge(&candidate(&[0.0, 5.0e-5, 0.0]), 1.0e-5,),
+            !existing.reuse_coincident_edge(
+                &candidate(&[0.0, 5.0e-5, 0.0]),
+                BooleanTolerance::new(1.0e-5)
+            ),
             "a nonzero thin lens beyond requested tolerance cannot collapse"
         );
         assert!(
-            !existing.reuse_imprinted_coincident_edge(
+            !existing.reuse_coincident_edge(
                 &candidate(&[0.0, 4.0e-5, 0.0, -4.0e-5, 0.0]),
-                1.0e-5,
+                BooleanTolerance::new(1.0e-5),
             ),
             "matching endpoints and midpoint must not hide a distinct path"
         );
