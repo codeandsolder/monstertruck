@@ -124,23 +124,42 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
         const metric = $("stats").children[panel].querySelector('[data-metric="Sampled max"] strong');
         check(metric.textContent.includes("mm") && parseFloat(metric.textContent) < 1e-8, "Unexpected box deviation: "+metric.textContent);
     }
+    // Observe the actual shared camera supplied to the renderer rather than
+    // inferring camera movement from a selection highlight.
+    const {InspectionViewport}=await w.Function("return import('/pkg/viewport/yarugc_inspection_web.js')")();
+    const renderFrame=InspectionViewport.prototype.render;
+    let presentedCameras=[];
+    InspectionViewport.prototype.render=function(controls,...rest){
+      const result=renderFrame.call(this,controls,...rest);
+      presentedCameras.push(Array.from(controls.camera_state()));
+      return result;
+    };
     // Exercise the real GPU readback through the pointer event handler.
     $("viewTabs").querySelector('[data-view="0"]').click();
     $("fit").click();
     $("clear").click();
     await new Promise(resolve=>w.requestAnimationFrame(()=>w.requestAnimationFrame(resolve)));
     const pickCanvas=$("canvas"),capture=pickCanvas.setPointerCapture;
-    function clickViewport(x,y){
+    function clickViewport(x,y,jitter=0){
       pickCanvas.setPointerCapture=()=>{};
       try{
         const rect=pickCanvas.getBoundingClientRect();
         const options={pointerId:1,pointerType:"mouse",isPrimary:true,button:0,clientX:rect.left+x*rect.width,clientY:rect.top+y*rect.height,bubbles:true};
         pickCanvas.dispatchEvent(new w.PointerEvent("pointerdown",{...options,buttons:1}));
-        pickCanvas.dispatchEvent(new w.PointerEvent("pointerup",{...options,buttons:0}));
+        const end={...options,clientX:options.clientX+jitter};
+        if(jitter)pickCanvas.dispatchEvent(new w.PointerEvent("pointermove",{...end,button:-1,buttons:1}));
+        pickCanvas.dispatchEvent(new w.PointerEvent("pointerup",{...end,buttons:0}));
       }finally{pickCanvas.setPointerCapture=capture;}
     }
-    clickViewport(.5,.5);
-    await until(()=>$("selectionCount").textContent!=="No selection","GPU pixel selection");
+    const beforePick=presentedCameras.at(-1);
+    check(beforePick,"No presented camera before pixel selection");
+    presentedCameras=[];
+    clickViewport(.5,.5,2);
+    await until(()=>$("selectionCount").textContent!=="No selection","GPU pixel selection with pointer jitter");
+    await new Promise(resolve=>w.requestAnimationFrame(()=>w.requestAnimationFrame(resolve)));
+    check(presentedCameras.length>0&&presentedCameras.every(camera=>camera.every((value,i)=>value===beforePick[i])),
+      "A click with pointer jitter rotated or panned the comparison");
+    InspectionViewport.prototype.render=renderFrame;
     check(parseInt($("selectionCount").textContent,10)===3,"Pixel selection did not cross-select all three panels");
     const picked=$("selectionCount").textContent;
     clickViewport(-.01,.5);
@@ -251,14 +270,58 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     check($("status1").dataset.state==="complete","Nested native recovery failed: "+$("constructive").textContent);
     const nestedNodes=$("constructive").querySelectorAll("button[data-node-id]");
     check(nestedNodes.length>1,"Nested fixture did not expose a constructive graph");
+    const rootId=nestedNodes[0].dataset.nodeId, childId=nestedNodes[1].dataset.nodeId;
     nestedNodes[1].click();
-    const nestedIsolate=[...$("selection").querySelectorAll("button")].find(b=>b.textContent==="Isolate this node");
-    check(nestedIsolate&&!nestedIsolate.disabled,"No nested intermediate replay");
-    nestedIsolate.click();
-    await until(()=>$("activity").textContent.startsWith("Intermediate replay")&&!$("nativeReset").disabled,"Nested intermediate replay");
+    await until(()=>$("activity").textContent.startsWith("Intermediate replay")&&!$("nativeReset").disabled,"Single-click nested intermediate replay");
+    check($("nativeMode").textContent.includes("Isolated node "+childId+" ·"),"Wrong graph operation replayed");
+    check([...$("constructive").querySelectorAll("button[data-node-id].selected")].every(row=>row.dataset.nodeId===childId),"Graph selection leaked to other nodes");
+    check($("constructive").querySelector('[data-node-id="'+childId+'"]').getAttribute("aria-pressed")==="true","Selected graph operation missing");
     check($("stats").children[1].textContent.includes("Not applicable"),"Nested intermediate claimed final proof");
+    $("constructive").querySelector('[data-node-id="'+rootId+'"]').click();
+    await until(()=>$("activity").textContent.startsWith("Full recovered solid restored"),"Graph root restores final solid");
+    check($("nativeReset").hidden,"Root selection left the intermediate visible");
+    // Selecting a node and immediately selecting the root must not leave the
+    // earlier replay visible after the worker finishes.
+    $("constructive").querySelector('[data-node-id="'+childId+'"]').click();
+    $("constructive").querySelector('[data-node-id="'+rootId+'"]').click();
+    await until(()=>$("nativeReset").hidden&&$("run").disabled===false,"Latest graph selection wins");
+    check($("constructive").querySelector('[data-node-id="'+rootId+'"]').getAttribute("aria-pressed")==="true","Root selection lost during replay");
+    // A real recovered revolution exposes its local generating profile
+    // without replacing the placed 3D result with sketch-local geometry.
+    $("sample").value="native_conical_frustum.step";
+    $("sample").dispatchEvent(new w.Event("change"));
+    await until(()=>$("filename").textContent.includes("Conical frustum"),"Frustum example open");
+    await until(()=>$("activity").textContent.startsWith("Comparison finished"),"Frustum recovery");
+    const revolution=[...$("constructive").querySelectorAll("button[data-node-path]")].find(row=>row.textContent.includes("Revolution"));
+    check(revolution,"Missing recovered revolution occurrence");
+    const revolutionPath=revolution.dataset.nodePath;
+    revolution.click();
+    check($("selection").querySelector(".profile-sketch svg"),"Recovered base sketch is not visible");
+    check($("selection").querySelectorAll(".profile-sketch .profile-curve").length>=4,"Frustum sketch lost its profile boundary");
+    check($("selection").querySelector(".profile-sketch .profile-axis"),"Revolution sketch lost its axis");
+    await until(()=>$("activity").textContent.startsWith("Intermediate replay")&&!$("nativeReset").disabled,"Placed revolution replay");
+    check([...$("constructive").querySelectorAll("button[data-node-path].selected")].every(row=>row.dataset.nodePath===revolutionPath),"Selection leaked between occurrence paths");
+    check($("selection").querySelector(".profile-sketch svg"),"Replay removed the selected sketch");
     $("nativeReset").click();
-    await until(()=>$("activity").textContent.startsWith("Full recovered solid restored"),"Nested restore");
+    await until(()=>$("activity").textContent.startsWith("Full recovered solid restored"),"Restore frustum");
+    // The U-shaped authored sweep is recovered as a rational extrusion.
+    // The displayed profile must include actual curved samples, not merely
+    // endpoints or the spline control polygon.
+    $("sample").value="native_rational_u_sweep.step";
+    $("sample").dispatchEvent(new w.Event("change"));
+    await until(()=>$("filename").textContent.includes("U-shaped sweep"),"Rational extrusion example open");
+    await until(()=>$("activity").textContent.startsWith("Comparison finished"),"Rational extrusion recovery");
+    const extrusion=[...$("constructive").querySelectorAll("button[data-node-path]")].find(row=>row.textContent.includes("Extrusion"));
+    check(extrusion,"Missing recovered rational extrusion");
+    extrusion.click();
+    const extrusionProfile=$("selection").querySelector(".profile-sketch svg");
+    check(extrusionProfile,"Extrusion base sketch is missing");
+    check([...extrusionProfile.querySelectorAll(".profile-curve")].some(curve=>curve.getAttribute("points").split(" ").length>2),
+      "Rational extrusion profile lost its curved boundary");
+    check(!extrusionProfile.querySelector(".profile-axis,.profile-axis-point"),"Extrusion acquired a spurious revolution axis");
+    await until(()=>$("activity").textContent.startsWith("Intermediate replay")&&!$("nativeReset").disabled,"Placed rational extrusion replay");
+    $("nativeReset").click();
+    await until(()=>$("activity").textContent.startsWith("Full recovered solid restored"),"Restore extrusion");
     // Distinct repeated occurrences retain the same recovered definition and
     // have independent root-space positions and orientations.
     $("sample").value="native_repeated_box_assembly.step";
