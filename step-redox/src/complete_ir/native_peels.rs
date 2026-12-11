@@ -186,7 +186,7 @@ impl Journal {
     /// not to the whole inverse process. Try both families before declaring
     /// a fixed point. Any committed reduction invalidates previous
     /// exhaustion evidence and makes the other family eligible again.
-    fn advance<K: SourceTopologyEditor>(
+    fn advance<K: CadKernel + SourceTopologyEditor>(
         &mut self,
         kernel: &K,
         edited: &mut K::EditedSource,
