@@ -1081,8 +1081,8 @@ mod tests {
         config.overrides.insert(0, override_policy);
         session.bake(config.clone())?;
         assert_eq!(session.rebaked_meshes, 1);
-        assert!(session.baked[0].current.tiers().is_empty());
-        assert!(!session.baked[1].current.tiers().is_empty());
+        assert_eq!(session.baked[0].current.tiers(), [] as [Tier; 0]);
+        assert_ne!(session.baked[1].current.tiers(), [] as [Tier; 0]);
         assert_eq!(
             session.baked[0]
                 .external
@@ -1095,7 +1095,7 @@ mod tests {
         assert_eq!(session.rebaked_meshes, 0);
         config.overrides.insert(99, config.default.clone());
         assert!(session.bake(config).is_err());
-        assert!(session.baked[0].current.tiers().is_empty());
+        assert_eq!(session.baked[0].current.tiers(), [] as [Tier; 0]);
         Ok(())
     }
 
