@@ -56,13 +56,13 @@ const identityOrientation=[1,0,0,0,1,0,0,0,1];
 function updateOrientation(){
   const transform=currentOccurrence?.body===currentBody?.key?currentOccurrence?.transform_mm:null;
   const control=$("assemblyAxes");
-  control.hidden=!transform;control.disabled=!renderer;
-  let applied=!!transform&&assemblyAxes;
-  if(renderer){
+  control.hidden=!transform;control.disabled=!view.controlsReady;
+  let applied=!!transform&&assemblyAxes&&view.controlsReady;
+  if(view.controlsReady){
     try{
-      renderer.set_orientation(new Float32Array(applied?transform.slice(0,3).flatMap(row=>row.slice(0,3)):identityOrientation));
+      view.setOrientation(new Float32Array(applied?transform.slice(0,3).flatMap(row=>row.slice(0,3)):identityOrientation));
     }catch(error){
-      renderer.set_orientation(new Float32Array(identityOrientation));
+      view.setOrientation(new Float32Array(identityOrientation));
       applied=false;assemblyAxes=false;control.disabled=true;
       activity("Assembly orientation: "+String(error));
     }
