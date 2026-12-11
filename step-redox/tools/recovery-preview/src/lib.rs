@@ -1231,7 +1231,7 @@ mod tests {
             Ok(builder::revolve(
                 &wire,
                 Point3::new(0.0, 0.0, 0.0),
-                Vector3::unit_y(),
+                Vector3::y(),
                 builder::SweepAngle::Closed,
                 2,
             )?)

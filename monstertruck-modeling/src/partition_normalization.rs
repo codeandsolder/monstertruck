@@ -188,7 +188,7 @@ mod analytic_face_component_tests {
         builder::revolve(
             &wire,
             Point3::origin(),
-            Vector3::unit_y(),
+            Vector3::y(),
             builder::SweepAngle::Closed,
             2,
         )
