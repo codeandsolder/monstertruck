@@ -419,6 +419,12 @@ fn incident_patch_clips(
     })
 }
 
+struct PatchBounds {
+    planar: [f64; 4],
+    thickness: f64,
+    clearance: f64,
+}
+
 fn clipped_patch_bounds(
     solid: &ReducedSolid,
     faces: [&ReducedFace; 2],
@@ -426,7 +432,7 @@ fn clipped_patch_bounds(
     origin: [f64; 3],
     axes: [[f64; 3]; 2],
     thickness: f64,
-) -> Option<([f64; 4], f64)> {
+) -> Option<PatchBounds> {
     let [x, y] = axes;
     let tolerance = solid.recovery_tolerance_mm();
     let extent = |axis| {
@@ -453,7 +459,58 @@ fn clipped_patch_bounds(
     {
         return None;
     }
-    Some(([xmin, xmax, ymin, ymax], clearance))
+    Some(PatchBounds {
+        planar: [xmin, xmax, ymin, ymax],
+        thickness,
+        clearance,
+    })
+}
+
+/// Construct the enclosing slab and its conservative clipping span.
+fn bounded_patch_slab(
+    model: &mut CadModel,
+    clips: &ClipSet,
+    skin_planes: [HalfSpace; 2],
+    origin: [f64; 3],
+    [x, y, z]: [[f64; 3]; 3],
+    bounds: PatchBounds,
+) -> (NodeId, f64) {
+    let PatchBounds {
+        planar: [xmin, xmax, ymin, ymax],
+        thickness,
+        clearance,
+    } = bounds;
+    // When a single tangent tool owns a skin plane, let that tool
+    // create the entire finite planar/curved boundary. Otherwise the
+    // slab's coincident cap would introduce an extra Boolean seam.
+    let zmin = if clips.plane_is_delegated(&skin_planes[0]) {
+        -clearance
+    } else {
+        0.
+    };
+    let zmax = if clips.plane_is_delegated(&skin_planes[1]) {
+        thickness + clearance
+    } else {
+        thickness
+    };
+    let child = model.add_node(CadNode::Primitive(Primitive::Box {
+        size_mm: [xmax - xmin, ymax - ymin, zmax - zmin],
+    }));
+    let root = model.add_node(CadNode::Transform {
+        child,
+        transform: local_frame_transform(
+            add(origin, add(add(mul(x, xmin), mul(y, ymin)), mul(z, zmin))),
+            x,
+            y,
+            z,
+        ),
+    });
+    let span = xmin
+        .abs()
+        .max(xmax.abs())
+        .hypot(ymin.abs().max(ymax.abs()))
+        .hypot(zmin.abs().max(zmax.abs()));
+    (root, span)
 }
 
 /// A planar paired patch may itself have oblique side walls. Bound a
@@ -526,42 +583,13 @@ fn clipped_flat_patch(
     let Some((x, y)) = basis(z) else {
         return Ok(None);
     };
-    let Some(([xmin, xmax, ymin, ymax], clearance)) =
-        clipped_patch_bounds(solid, faces, &neighbors, origin, [x, y], thickness)
+    let Some(bounds) = clipped_patch_bounds(solid, faces, &neighbors, origin, [x, y], thickness)
     else {
         return Ok(None);
     };
-    // When a single tangent tool owns a skin plane, let that tool
-    // create the entire finite planar/curved boundary. Otherwise the
-    // slab's coincident cap would introduce an extra Boolean seam.
-    let zmin = if clips.plane_is_delegated(&skin_planes[0]) {
-        -clearance
-    } else {
-        0.
-    };
-    let zmax = if clips.plane_is_delegated(&skin_planes[1]) {
-        thickness + clearance
-    } else {
-        thickness
-    };
     let mut model = CadModel::new();
-    let child = model.add_node(CadNode::Primitive(Primitive::Box {
-        size_mm: [xmax - xmin, ymax - ymin, zmax - zmin],
-    }));
-    let mut root = model.add_node(CadNode::Transform {
-        child,
-        transform: local_frame_transform(
-            add(origin, add(add(mul(x, xmin), mul(y, ymin)), mul(z, zmin))),
-            x,
-            y,
-            z,
-        ),
-    });
-    let span = xmin
-        .abs()
-        .max(xmax.abs())
-        .hypot(ymin.abs().max(ymax.abs()))
-        .hypot(zmin.abs().max(zmax.abs()));
+    let (mut root, span) =
+        bounded_patch_slab(&mut model, &clips, skin_planes, origin, [x, y, z], bounds);
     for &plane in clips.planes.iter().filter(|plane| {
         !clips.plane_is_delegated(plane)
             && !skin_planes
