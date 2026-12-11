@@ -250,7 +250,7 @@ impl SurfaceCurve3D {
         let points = match trim.curve().as_ref() {
             Curve2D::Line(line) => vec![line.0, line.1],
             Curve2D::BsplineCurve(spline) if spline.degree() == 1 => {
-                spline.control_points().to_vec()
+                spline.control_points().clone()
             }
             _ => return None,
         };
