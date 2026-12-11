@@ -102,18 +102,23 @@ async fn verify_pixel_selection(app: &Frame) -> Result<()> {
     app.click_query("#viewTabs [data-view='0']")?;
     app.click("fit")?;
     app.click("clear")?;
-    sleep(120).await?;
+    app.presented_frames().await?;
     let before = app.report().await?["viewport_camera"].clone();
     assert!(
         before["zoom"].as_f64().is_some_and(|zoom| zoom > 0.),
         "report retains the actual navigation camera"
     );
+    app.presented_frames().await?;
     app.click_viewport(0.5, 0.5, 2)?;
     app.wait("real GPU selection with two-pixel jitter", || {
-        Ok(app.text("selectionCount")?.starts_with("3 "))
+        Ok(app.text("selectionCount")? != "No selection")
     })
     .await?;
     let picked = app.text("selectionCount")?;
+    assert!(
+        picked.starts_with("3 "),
+        "Pixel pick must cross-select exactly one group per panel: {picked}"
+    );
     let after = app.report().await?["viewport_camera"].clone();
     assert_eq!(
         before, after,

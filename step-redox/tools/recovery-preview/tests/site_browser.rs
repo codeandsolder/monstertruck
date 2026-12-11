@@ -275,6 +275,25 @@ impl Frame {
         }
     }
 
+    async fn presented_frames(&self) -> Result<()> {
+        let win = self
+            .0
+            .content_window()
+            .ok_or_else(|| error("application window unavailable"))?;
+        for _ in 0..2 {
+            let frame = Promise::new(&mut |resolve, reject| {
+                let callback = Closure::once_into_js(move |_: f64| {
+                    let _ = resolve.call0(&JsValue::UNDEFINED);
+                });
+                if let Err(cause) = win.request_animation_frame(callback.unchecked_ref()) {
+                    let _ = reject.call1(&JsValue::UNDEFINED, &cause);
+                }
+            });
+            JsFuture::from(frame).await?;
+        }
+        Ok(())
+    }
+
     async fn comparison_finished(&self, description: &str) -> Result<()> {
         self.wait(description, || {
             Ok(self.text("activity")?.starts_with("Comparison finished"))
