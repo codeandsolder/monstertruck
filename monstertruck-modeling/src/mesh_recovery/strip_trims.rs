@@ -15,7 +15,9 @@ use monstertruck_geometry::{
 use monstertruck_topology::{EdgeId, shell::ShellCondition};
 use rustc_hash::FxHashMap;
 
-const PARALLEL_DOT_MIN: f64 = 1.0 - 64.0 * f64::EPSILON;
+// The roundoff allowance is an exact power-of-two multiple of epsilon.
+const PARALLEL_DOT_SLACK: f64 = 64.0 * f64::EPSILON;
+const PARALLEL_DOT_MIN: f64 = 1.0 - PARALLEL_DOT_SLACK;
 
 /// Independent physical and work limits for synchronizing narrow native strips.
 #[derive(Clone, Copy, Debug)]
