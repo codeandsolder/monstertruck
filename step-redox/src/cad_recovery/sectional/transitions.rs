@@ -1,10 +1,11 @@
 //! Reconstruct a constant extrusion host with material changes at witnessed
 //! transverse stations.  Unlike a slab union, this preserves continuous
 //! analytic side faces across station boundaries.
-use super::{DIRECTION, Frame, IDENTITY_MM, extrusion_node, section_profiles};
+use super::{
+    DIRECTION, Frame, IDENTITY_MM, continuity::same_region, extrusion_node, section_profiles,
+};
 use crate::brep::SurfaceSupport;
 use crate::cad_ir::{BooleanOp, CadModel, CadNode, NodeId, Profile2d};
-use crate::math2::distance;
 use crate::math3::{cross, dot, norm, normalize};
 use crate::profile_curves::RecoveredProfileCurve;
 use crate::reduced_brep::ReducedSolid;
@@ -17,88 +18,6 @@ struct Event {
     station_index: usize,
     removes: bool,
     loops: Vec<Vec<RecoveredProfileCurve>>,
-}
-
-fn same_curve(first: &RecoveredProfileCurve, second: &RecoveredProfileCurve) -> bool {
-    match (first, second) {
-        (
-            RecoveredProfileCurve::Line {
-                start_mm: first_start,
-                end_mm: first_end,
-                ..
-            },
-            RecoveredProfileCurve::Line {
-                start_mm: second_start,
-                end_mm: second_end,
-                ..
-            },
-        ) => {
-            distance(*first_start, *second_start) <= IDENTITY_MM
-                && distance(*first_end, *second_end) <= IDENTITY_MM
-        }
-        (
-            RecoveredProfileCurve::CircleArc {
-                center_mm: first_center,
-                radius_mm: first_radius,
-                start_angle_rad: first_start,
-                end_angle_rad: first_end,
-                ..
-            },
-            RecoveredProfileCurve::CircleArc {
-                center_mm: second_center,
-                radius_mm: second_radius,
-                start_angle_rad: second_start,
-                end_angle_rad: second_end,
-                ..
-            },
-        ) => {
-            distance(*first_center, *second_center) <= IDENTITY_MM
-                && (first_radius - second_radius).abs() <= IDENTITY_MM
-                && ((first_end - first_start) - (second_end - second_start)).abs()
-                    * first_radius.max(*second_radius)
-                    <= IDENTITY_MM
-                && first
-                    .start_point()
-                    .zip(second.start_point())
-                    .is_some_and(|(left, right)| distance(left, right) <= IDENTITY_MM)
-                && first
-                    .end_point()
-                    .zip(second.end_point())
-                    .is_some_and(|(left, right)| distance(left, right) <= IDENTITY_MM)
-        }
-        _ => false,
-    }
-}
-
-fn same_ring(first: &[RecoveredProfileCurve], second: &[RecoveredProfileCurve]) -> bool {
-    first.len() == second.len()
-        && (0..first.len()).any(|offset| {
-            first
-                .iter()
-                .zip(second.iter().cycle().skip(offset))
-                .all(|(a, b)| same_curve(a, b))
-        })
-}
-
-fn same_region(first: &Event, second: &Event) -> bool {
-    if first.loops.len() != second.loops.len() {
-        return false;
-    }
-    let mut used = vec![false; second.loops.len()];
-    for ring in &first.loops {
-        let matches = second
-            .loops
-            .iter()
-            .enumerate()
-            .filter(|(i, other)| !used[*i] && same_ring(ring, other))
-            .map(|(i, _)| i)
-            .collect::<Vec<_>>();
-        let [index] = matches.as_slice() else {
-            return false;
-        };
-        used[*index] = true;
-    }
-    true
 }
 
 fn events(solid: &ReducedSolid, frame: Frame, levels: &[f64]) -> Option<Vec<Event>> {
@@ -182,7 +101,7 @@ pub(super) fn model(
                 !consumed[*j]
                     && other.station_index == event.station_index + 1
                     && event.removes != other.removes
-                    && same_region(event, other)
+                    && same_region(&event.loops, &other.loops)
             })
             .map(|(j, _)| j)
             .collect::<Vec<_>>();
@@ -198,7 +117,7 @@ pub(super) fn model(
                     !consumed[*k]
                         && other.station_index == event.station_index
                         && other.removes != inverse.removes
-                        && same_region(other, inverse)
+                        && same_region(&other.loops, &inverse.loops)
                 })
                 .count()
                 == 1
