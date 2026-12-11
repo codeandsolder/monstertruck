@@ -12,6 +12,7 @@ const n=v=>v==null?"—":fmt.format(v);
 const precise=v=>v==null?"—":Number(v).toPrecision(4);
 const el=(tag,cls,value)=>{const item=document.createElement(tag);if(cls)item.className=cls;if(value!=null)item.textContent=value;return item;};
 let worker=null,request=0,file=null,summary=null,busy=false,selected=0,stages=[null,null,null],settings=null,rerun=false,completed=false,renderErrors=[null,null,null],thresholds=[0],curve=null,curveSignature=null,projectionTimer=null,liveUpdates=0,retainedUpdates=0;
+let viewportFailure=null;
 const activity=value=>{$("activity").textContent=value;};
 const gpuError=error=>{$("viewportError").hidden=false;$("viewportError").textContent="WebGPU: "+String(error);};
 const view=inspectionView({
@@ -22,8 +23,9 @@ const view=inspectionView({
   ],
   paneOverlay:$("paneOverlay"),stats:$("stats"),wire:$("wire"),fit:$("fit"),settingsButton:$("graphicsSettings"),clear:$("clear"),
   zoomIn:$("zoomIn"),zoomOut:$("zoomOut"),onProjection:projectionChanged,
-  onPick:(_panel,id)=>selectInstance(id),onError:gpuError,onRestored:()=>{$("viewportError").hidden=true;},
-  onReady:renderer=>{activity(renderer?"WebGPU ready · Open an asset":"Geometry statistics available; GPU initialization failed");}
+  onPick:(_panel,id)=>selectInstance(id),onError:gpuError,onRestored:()=>{if(!viewportFailure)$("viewportError").hidden=true;},
+  onReady:()=>{activity("WebGPU ready · Open an asset");},
+  onUnavailable:message=>{viewportFailure=message;gpuError(message+" · Reopen the app to restore rendering.");}
 });
 const editor=new PolicyEditor($("policyEditor"),$("policyStatus"),()=>{
   controls();
@@ -135,7 +137,7 @@ async function openFile(input,planar=null,config=null){
   if(file!==input){$("mode").value="live";$("extent").value="9";$("budget").value="1";$("tier").value="0";$("generation").open=false;}
   newWorker();file=input;reset();busy=true;labels();controls();
   $("filename").textContent=input.name;$("filemeta").textContent=n(input.size/1024)+" KiB · Local asset";
-  $("welcome").hidden=true;$("viewportError").hidden=true;activity("Reading immutable mesh definitions…");
+  $("welcome").hidden=true;if(!viewportFailure)$("viewportError").hidden=true;activity("Reading immutable mesh definitions…");
   try{
     await view.ready;
     const bytes=await input.arrayBuffer();if(token!==request)return;
@@ -276,7 +278,7 @@ for(const id of ["sample","welcomeSample"]){$(id).disabled=false;$(id).onclick=s
 installFileDrop({mode:"lod",input:$("file"),open:input=>openFile(input),onError:activity});
 $("exportReport").onclick=()=>{
   if(busy||!completed||!summary||!stages.every(Boolean))return;
-  const report={schema:"monstertruck-lod-report-v2",summary,settings,stages:stages.map((info,panel)=>({info,render_error:renderErrors[panel]}))};
+  const report={schema:"monstertruck-lod-report-v3",viewport_failure:viewportFailure,summary,settings,stages:stages.map((info,panel)=>({info,render_error:renderErrors[panel]}))};
   const link=el("a");const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)+"\n"],{type:"application/json"}));
   link.href=url;link.download="lod-comparison.json";document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 };

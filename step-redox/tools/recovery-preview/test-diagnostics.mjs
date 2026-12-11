@@ -38,3 +38,6 @@ const mesh = {groups:[
 assert.deepEqual(collectDiagnostics([null,null,mesh],[null,null,null],null,null,null)
   .map(row=>[row.label,row.inputPolygons]),[["Largest",1000],["Medium",20],["Tiny",1]]);
 assert.equal(mesh.groups[0].id,1,"Diagnostic ranking must not change GPU group identity");
+const lost=collectDiagnostics([null,null,null],[null,null,null],null,null,null,"Device destroyed");
+assert.deepEqual(lost,[{panel:5,kind:"GPU device",message:"Device destroyed"}]);
+assert.deepEqual(filterDiagnostics(lost,"5","destroyed"),lost);

@@ -21,14 +21,14 @@ on:
         description: Full commit SHA of Yarugc main containing the inspection renderer
         required: true
         type: string
-        default: 40844070324911ac4d4e329f8b4195c379a9e6cf
+        default: b807277ec01247647564617111feb3bc9529829e
       publish:
         description: Publish to GitHub Pages (otherwise upload a static-site artifact)
         default: false
         type: boolean
 
 env:
-  RECOVERY_RENDERER_REVISION: ${{ inputs.yarugc_revision || '40844070324911ac4d4e329f8b4195c379a9e6cf' }}
+  RECOVERY_RENDERER_REVISION: ${{ inputs.yarugc_revision || 'b807277ec01247647564617111feb3bc9529829e' }}
 
 permissions:
   contents: read

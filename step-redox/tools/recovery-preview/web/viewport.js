@@ -19,9 +19,9 @@ function renderPaneHeads(root,panels){
   }));
 }
 
-export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOverlay,stats,wire,fit,settingsButton,clear,onPick,onError,onReady,onRestored,onProjection,zoomIn,zoomOut}){
+export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOverlay,stats,wire,fit,settingsButton,clear,onPick,onError,onReady,onUnavailable,onRestored,onProjection,zoomIn,zoomOut}){
   renderPaneHeads(paneHeads,panels);
-  let renderer=null,scheduled=false,drawFailed=false,drag=null,lastExtent=null;
+  let renderer=null,scheduled=false,drawFailed=false,drag=null,lastExtent=null,failure=null;
   const settingsKey="monstertruck.viewport.settings.v1";
   let savedSettings;
   try{savedSettings=localStorage.getItem(settingsKey)??undefined;}catch{}
@@ -38,6 +38,17 @@ export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOv
     syncModal();
     if(open)canvas.focus({preventScroll:true});else settingsButton.focus({preventScroll:true});
     invalidate();
+  }
+  function unavailable(error){
+    if(failure!==null)return;
+    failure=String(error);
+    // Stop presenting before notifying the host. A dead device cannot recover
+    // by retrying uploads or submitting another frame.
+    renderer=null;drag=null;drawFailed=false;
+    canvas.classList.remove("dragging");
+    settingsButton.disabled=true;
+    syncModal();
+    onUnavailable(failure);
   }
   function modalCursor(event){
     if(!renderer?.settings_open())return false;
@@ -143,10 +154,11 @@ export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOv
       try{
         const p=framebufferPosition(e);
         if(!p)return;
-        const hit=await renderer.pick(p.x,p.y);
-        if(hit!==undefined)onPick(...hit);
+        const current=renderer;
+        const hit=await current.pick(p.x,p.y);
+        if(renderer===current&&hit!==undefined)onPick(...hit);
       }
-      catch(error){onError(error);}
+      catch(error){if(renderer)onError(error);}
     }
   });
   canvas.addEventListener("pointercancel",()=>{drag=null;canvas.classList.remove("dragging");renderer?.settings_cancel_pointers();invalidate();});
@@ -193,8 +205,18 @@ export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOv
   fit.onclick=()=>{camera=fitted();invalidate();};
   setView(active);
   const ready=(async()=>{
-    try{await initViewport();renderer=await create_viewport(canvas,panels.length,savedSettings);settingsButton.disabled=false;onReady(renderer);invalidate();}
-    catch(error){onError(error);onReady(null);}
+    try{
+      await initViewport();
+      renderer=await create_viewport(canvas,panels.length,savedSettings);
+      const current=renderer;
+      // The subscription is independent of requestAnimationFrame, so it
+      // reports a device loss even when the viewport is idle or occluded.
+      void current.wait_for_gpu_failure().then(
+        message=>{if(renderer===current)unavailable(message);},
+        error=>{if(renderer===current)unavailable(error);}
+      );
+      settingsButton.disabled=false;onReady(renderer);invalidate();
+    }catch(error){unavailable(error);}
   })();
-  return {ready,invalidate,setView,get projectedExtent(){return extent();},get renderer(){return renderer;}};
+  return {ready,invalidate,setView,get projectedExtent(){return extent();},get renderer(){return renderer;},get failure(){return failure;}};
 }
