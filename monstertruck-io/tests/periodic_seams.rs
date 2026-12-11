@@ -288,9 +288,8 @@ fn stepped_cylinder_winding_cut_preserves_axial_native_edge() -> anyhow::Result<
 #[test]
 fn radial_slot_half_cone_preserves_authored_rim_and_closes_shell() -> anyhow::Result<()> {
     let source = include_bytes!("../../step-redox/validation/fixtures/production_radial_slot.step");
-    let imported = ParsedStepSource::parse(source)?
-        .resolve(StepCoordinateSpace::Millimetres)
-        .import_solid(0, 15385)?;
+    let document = ParsedStepSource::parse(source)?.resolve(StepCoordinateSpace::Millimetres);
+    let imported = document.import_solid(0, 15_385)?;
     let shell = imported
         .solid
         .boundaries
@@ -300,7 +299,7 @@ fn radial_slot_half_cone_preserves_authored_rim_and_closes_shell() -> anyhow::Re
         .provenance
         .faces
         .iter()
-        .position(|face| face.source.face_surface_id == Some(140138))
+        .position(|face| face.source.face_surface_id == Some(140_138))
         .context("missing half-conical cap")?;
     // The apex is outside the nominal generator interval. The authored
     // half-circle lies on the negative X side of its reference circle.
