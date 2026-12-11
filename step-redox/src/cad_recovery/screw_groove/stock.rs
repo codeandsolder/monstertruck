@@ -37,6 +37,11 @@ pub struct ScrewStockEnvelope {
 struct Carrier {
     slope: f64,
     intercept: f64,
+    /// Reference circle center relative to the screw origin, and carrier
+    /// axis directed along the screw axis. Retain the spatial misalignment
+    /// so the eventual finite band can charge it against the proof budget.
+    local_origin: Vector3,
+    axis: Vector3,
 }
 
 impl Carrier {
@@ -54,7 +59,7 @@ impl Carrier {
             ),
             _ => return None,
         };
-        let axis = Vector3::from(axis);
+        let axis = Vector3::from(axis).normalize();
         let local = Point3::from(origin) - motion.origin();
         if axis.cross(motion.axis()).magnitude()
             > monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES.angular
@@ -65,12 +70,40 @@ impl Carrier {
         {
             return None;
         }
-        let slope = slope * axis.dot(motion.axis()).signum();
+        let sign = axis.dot(motion.axis()).signum();
+        let slope = slope * sign;
         let intercept = slope.mul_add(-local.dot(motion.axis()), radius);
-        intercept.is_finite().then_some(Self { slope, intercept })
+        intercept.is_finite().then_some(Self {
+            slope,
+            intercept,
+            local_origin: local,
+            axis: axis * sign,
+        })
     }
 
     fn radius(self, z: f64) -> f64 { self.slope.mul_add(z, self.intercept) }
+
+    /// Full angular and axial carrier correspondence, not a vertex sample.
+    /// At each station, pair circles by a rigid rotation of their radial
+    /// frames. Center and radius differences are affine in station and
+    /// their norms convex, so both meridian endpoints bound the whole band.
+    fn finite_band_bound(self, endpoints: [[f64; 2]; 2], axis: Vector3) -> Option<f64> {
+        let reference_z = self.local_origin.dot(axis);
+        let angular = self.axis.cross(axis).magnitude() * std::f64::consts::SQRT_2;
+        endpoints
+            .into_iter()
+            .try_fold(0.0_f64, |bound, [radius, z]| {
+                let actual_radius = self.radius(z);
+                if actual_radius <= 0.0 || radius <= 0.0 {
+                    return None;
+                }
+                let center_delta = self.local_origin + self.axis * (z - reference_z) - axis * z;
+                let fit = center_delta.magnitude()
+                    + (actual_radius - radius).abs()
+                    + actual_radius * angular;
+                fit.is_finite().then_some(bound.max(fit))
+            })
+    }
 
     fn same(self, other: Self, tolerance: f64) -> bool {
         (self.slope - other.slope).abs()
@@ -204,6 +237,7 @@ fn recover_band(
                 .iter_mut()
                 .find(|rim| (rim.point[0] - point[0]).hypot(rim.point[1] - point[1]) <= tolerance)
             {
+                residual = residual.max((rim.point[0] - point[0]).hypot(rim.point[1] - point[1]));
                 rim.edges.insert(edge.edge_id);
             } else {
                 rims.push(Rim {
@@ -225,9 +259,16 @@ fn recover_band(
     {
         return None;
     }
+    let endpoints = [lower.point, upper.point];
+    for item in group {
+        residual = residual.max(item.carrier.finite_band_bound(endpoints, motion.axis())?);
+    }
+    if residual > tolerance {
+        return None;
+    }
     Some((
         ScrewStockBand {
-            endpoints_mm: [lower.point, upper.point],
+            endpoints_mm: endpoints,
             face_ids: ids.into_iter().collect(),
             lower_interface_edges: lower.edges.iter().copied().collect(),
             upper_interface_edges: upper.edges.iter().copied().collect(),
@@ -306,7 +347,8 @@ pub(super) fn recover(
         let b = pair[1].endpoints_mm[0];
         // Real shared circular boundary edges, not just touching projected
         // meridian points, establish the connection between consecutive bands.
-        if (a[0] - b[0]).hypot(a[1] - b[1]) > tolerance
+        let fit = (a[0] - b[0]).hypot(a[1] - b[1]);
+        if fit > tolerance
             || !pair[0]
                 .upper_interface_edges
                 .iter()
@@ -314,6 +356,7 @@ pub(super) fn recover(
         {
             return None;
         }
+        residual = residual.max(fit);
     }
     Some(ScrewStockEnvelope {
         bands,
