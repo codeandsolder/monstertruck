@@ -1,6 +1,6 @@
 //! Exact projected-error sweep of the normalized, baked tier catalogue.
 
-use super::{SelectedTier, Tier};
+use super::{SelectedTier, Summary, Tier};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, num::NonZeroU32};
@@ -140,10 +140,40 @@ impl BudgetCatalogue {
     /// # Errors
     /// Malformed JSON or invalid definition reference.
     pub fn from_summary(summary: &str) -> Result<Self> {
-        let WireCatalogue {
+        Self::validate(serde_json::from_str(summary)?)
+    }
+
+    /// Construct directly from the baked typed catalogue, without a JSON roundtrip.
+    pub(super) fn from_baked(summary: Summary<'_>) -> Result<Self> {
+        Self::validate(WireCatalogue {
+            mesh_catalogue: summary
+                .mesh_catalogue
+                .into_iter()
+                .map(|mesh| Definition {
+                    id: mesh.id,
+                    triangles: mesh.triangles,
+                    current: mesh.current,
+                    external: mesh.external,
+                })
+                .collect(),
+            instances: summary
+                .instances
+                .into_iter()
+                .map(|instance| Instance {
+                    id: instance.id,
+                    mesh: instance.mesh,
+                    scale: instance.scale,
+                })
+                .collect(),
+        })
+    }
+
+    fn validate(
+        WireCatalogue {
             mesh_catalogue,
             instances,
-        } = serde_json::from_str(summary)?;
+        }: WireCatalogue,
+    ) -> Result<Self> {
         for (index, mesh) in mesh_catalogue.iter().enumerate() {
             ensure!(mesh.id == index, "invalid mesh definition identity");
             mesh.validate()?;

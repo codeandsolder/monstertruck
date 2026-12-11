@@ -157,6 +157,18 @@ Export a stock craft with the private KSP-native command:
 ksp-native --export-lod-preview "$KSP_ROOT" "$CRAFT_FILE" "$OUTPUT.lod.json"
 ```
 
+Validate exported assets directly with the native shared engine (no browser
+site, Node, or generated Wasm required):
+
+```sh
+cargo run --locked --release -p monstertruck-lod-preview --bin validate-lod-assets -- "$OUTPUT.lod.json"
+```
+
+The command reports numeric and clustered cuts, immutable reference tiers,
+cluster storage, representative projected-error transitions and sampled
+deviation. It rejects disagreement between catalogue predictions and actual
+geometry.
+
 Open the file in the LOD tab. The schema
 `monstertruck-lod-asset-v1` has metre-space source meshes (`vertices` as
 16 floats: position XYZ, normal XYZ, primary UV, RGB, secondary UV,

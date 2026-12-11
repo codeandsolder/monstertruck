@@ -15,6 +15,9 @@ pub use budget::{BudgetCatalogue, BudgetCurve, BudgetPoint, CataloguePanel, Repr
 mod demo;
 pub use demo::demo_asset;
 
+mod validation;
+pub use validation::{AssetValidation, validate_asset};
+
 mod cluster;
 pub use cluster::ClusterPolicy;
 use cluster::{ClusterInfo, ClusterMesh};
@@ -258,7 +261,7 @@ impl Frame {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Tier {
     pub triangles: usize,
     pub error_m: f32,
@@ -607,7 +610,9 @@ impl LodSession {
     /// Serialize the compact instance/tier catalogue after baking.
     /// # Errors
     /// Reports invalid instance identity or serialization failure.
-    pub fn summary(&self) -> Result<String> {
+    pub fn summary(&self) -> Result<String> { Ok(serde_json::to_string(&self.summary_data()?)?) }
+
+    fn summary_data(&self) -> Result<Summary<'_>> {
         ensure!(
             self.baked.len() == self.asset.meshes.len(),
             "bake the LOD catalogue first"
@@ -630,7 +635,7 @@ impl LodSession {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(serde_json::to_string(&Summary {
+        Ok(Summary {
             name: &self.asset.name,
             policy: self.asset.policy,
             external_backend: self
@@ -646,7 +651,7 @@ impl LodSession {
             rebaked_meshes: self.rebaked_meshes,
             bake_ms: self.bake_ms,
             instances,
-        })?)
+        })
     }
 
     /// Build a deterministic orthographic error-budget cut of one tier family.

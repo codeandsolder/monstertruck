@@ -1,6 +1,5 @@
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
-import "./test-catalogue.mjs";
 import "./test-diagnostics.mjs";
 
 const [yarugc, directory, chromium = "chromium"] = process.argv.slice(2);
