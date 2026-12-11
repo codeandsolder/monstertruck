@@ -4,12 +4,14 @@
 
 use js_sys::{Date, Promise};
 use serde_json::{Value, json};
+use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use web_sys::{
-    Document, Element, Event, EventInit, HtmlElement, HtmlIFrameElement, HtmlInputElement,
-    HtmlSelectElement, KeyboardEvent, KeyboardEventInit, WheelEvent, WheelEventInit, Window,
+    Document, Element, Event, EventInit, HtmlAnchorElement, HtmlDetailsElement, HtmlElement,
+    HtmlIFrameElement, HtmlInputElement, HtmlSelectElement, KeyboardEvent, KeyboardEventInit,
+    PointerEvent, PointerEventInit, Response, WheelEvent, WheelEventInit, Window,
 };
 
 wasm_bindgen_test_configure!(run_in_browser);
@@ -59,7 +61,7 @@ impl Frame {
         let doc = win
             .document()
             .ok_or_else(|| error("document unavailable"))?;
-        let frame: HtmlIFrameElement = doc.create_element("iframe")?.dyn_into()?;
+        let frame: HtmlIFrameElement = doc.create_element("iframe")?.unchecked_into();
         frame.set_attribute("style", "width:1440px;height:950px;border:0")?;
         frame.set_src(path);
         let body = doc
@@ -101,6 +103,90 @@ impl Frame {
             .ok_or_else(|| error(format!("missing {selector}")))
     }
 
+    fn query_text(&self, selector: &str) -> Result<String> {
+        Ok(self.query(selector)?.text_content().unwrap_or_default())
+    }
+
+    fn click_query(&self, selector: &str) -> Result<()> {
+        self.query(selector)?
+            .unchecked_into::<HtmlElement>()
+            .click();
+        Ok(())
+    }
+
+    fn attribute(&self, selector: &str, name: &str) -> Result<String> {
+        self.query(selector)?
+            .get_attribute(name)
+            .ok_or_else(|| error(format!("missing {name} on {selector}")))
+    }
+
+    fn named(&self, selector: &str, text: &str) -> Result<Element> {
+        let nodes = self.doc()?.query_selector_all(selector)?;
+        for index in 0..nodes.length() {
+            if let Some(node) = nodes.item(index)
+                && node.text_content().is_some_and(|content| content == text)
+            {
+                return Ok(node.unchecked_into());
+            }
+        }
+        Err(error(format!("missing {selector} with text {text}")))
+    }
+
+    async fn report(&self) -> Result<Value> {
+        let doc = self.doc()?;
+        let url = Rc::new(RefCell::new(None));
+        let captured = Rc::clone(&url);
+        // Observe the actual generated download anchor, including its blob
+        // URL, without starting a browser download or changing application data.
+        let callback = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+            if let Some(target) = event.target() {
+                let element: Element = target.unchecked_into();
+                if element.tag_name() != "A" {
+                    return;
+                }
+                let anchor: HtmlAnchorElement = element.unchecked_into();
+                if anchor.download().is_empty() {
+                    return;
+                }
+                event.prevent_default();
+                *captured.borrow_mut() = Some(anchor.href());
+            }
+        });
+        doc.add_event_listener_with_callback_and_bool(
+            "click",
+            callback.as_ref().unchecked_ref(),
+            true,
+        )?;
+        let clicked = self.click("exportReport");
+        doc.remove_event_listener_with_callback_and_bool(
+            "click",
+            callback.as_ref().unchecked_ref(),
+            true,
+        )?;
+        clicked?;
+        let url = url
+            .borrow_mut()
+            .take()
+            .ok_or_else(|| error("report did not generate a download"))?;
+        let win = self
+            .0
+            .content_window()
+            .ok_or_else(|| error("application window unavailable"))?;
+        let response: Response = JsFuture::from(win.fetch_with_str(&url))
+            .await?
+            .unchecked_into();
+        assert!(
+            response.ok(),
+            "report blob fetch failed: {}",
+            response.status()
+        );
+        let value = JsFuture::from(response.text()?)
+            .await?
+            .as_string()
+            .ok_or_else(|| error("report is not text"))?;
+        serde_json::from_str(&value).map_err(|cause| error(cause.to_string()))
+    }
+
     fn count(&self, selector: &str) -> Result<u32> {
         Ok(self.doc()?.query_selector_all(selector)?.length())
     }
@@ -124,7 +210,10 @@ impl Frame {
     }
 
     fn set_value(&self, id: &str, value: &str, events: &[&str]) -> Result<()> {
-        let element = self.element(id)?;
+        Self::set_element_value(self.element(id)?, value, events)
+    }
+
+    fn set_element_value(element: Element, value: &str, events: &[&str]) -> Result<()> {
         if element.tag_name() == "SELECT" {
             element
                 .clone()
@@ -142,6 +231,34 @@ impl Frame {
             element.dispatch_event(&Event::new_with_event_init_dict(event, &init)?)?;
         }
         Ok(())
+    }
+
+    fn policy_label(&self, text: &str) -> Result<Element> {
+        self.named("#policyEditor label", text)?
+            .query_selector("input")?
+            .ok_or_else(|| error(format!("missing input for {text}")))
+    }
+
+    fn policy_value(&self, label: &str, value: &str) -> Result<()> {
+        Self::set_element_value(self.policy_label(label)?, value, &["input"])
+    }
+
+    fn policy_button(&self, text: &str) -> Result<()> {
+        self.named("#policyEditor button", text)?
+            .unchecked_into::<HtmlElement>()
+            .click();
+        Ok(())
+    }
+
+    fn generation_open(&self, open: bool) -> Result<()> {
+        self.element("generation")?
+            .unchecked_into::<HtmlDetailsElement>()
+            .set_open(open);
+        Ok(())
+    }
+
+    async fn ready(&self, description: &str) -> Result<()> {
+        self.wait(description, || Ok(!self.disabled("run")?)).await
     }
 
     async fn wait(&self, description: &str, predicate: impl Fn() -> Result<bool>) -> Result<()> {
@@ -316,211 +433,7 @@ fn parse_number(value: &str) -> Result<f64> {
         .map_err(|cause: std::num::ParseFloatError| error(cause.to_string()))
 }
 
-#[wasm_bindgen_test]
-async fn recovery_cancellation_and_rerun() -> Result<()> {
-    let app = Frame::open("/index.html", "TemporalUpscale", 59).await?;
-    app.wait("WebGPU initialized", || {
-        Ok(app.text("activity")?.starts_with("WebGPU ready") || !app.hidden("viewportError")?)
-    })
-    .await?;
-    app.assert_gpu()?;
-    app.settings("TemporalUpscale", 59).await?;
-    app.click("deviation")?;
-    app.wait("curated example manifest", || Ok(!app.disabled("sample")?))
-        .await?;
-    assert!(app.count("#sample option")? >= 5, "curated examples loaded");
-    app.set_value("sample", "native_body_corpus_box.step", &["change"])?;
-    app.comparison_finished("recover box in real worker")
-        .await?;
-    for panel in 0..3 {
-        assert_eq!(
-            app.element(&format!("status{panel}"))?
-                .get_attribute("data-state")
-                .as_deref(),
-            Some("complete"),
-            "panel {panel} completed"
-        );
-        assert!(app.triangles(panel)? > 0, "panel {panel} has geometry");
-    }
-    app.click("diagnosticsTab")?;
-    assert!(
-        !app.hidden("diagnosticsView")? && app.hidden("evidenceView")?,
-        "diagnostics replaces evidence"
-    );
-    assert_eq!(
-        app.count("#runSummary [data-outcome=complete]")?,
-        3,
-        "all stages recorded"
-    );
-    assert!(
-        app.text("runSummary")?
-            .replace(',', "")
-            .contains("2048 samples/direction"),
-        "executed sampling budget retained"
-    );
-    app.click("evidenceTab")?;
-    app.click("run")?;
-    app.click("cancel")?;
-    app.wait("cancelled worker reopened source", || {
-        Ok(app
-            .text("activity")?
-            .starts_with("Cancelled · Run comparison"))
-    })
-    .await?;
-    app.click("diagnosticsTab")?;
-    assert_eq!(
-        app.count("#runSummary [data-phase=cancelled]")?,
-        1,
-        "cancellation recorded"
-    );
-    assert_eq!(
-        app.count("#runSummary [data-outcome=cancelled]")?,
-        3,
-        "uncomputed stages marked cancelled"
-    );
-    assert!(
-        app.disabled("exportReport")?,
-        "cancelled run cannot export stale results"
-    );
-    assert_eq!(
-        app.count("#paneOverlay .pane-notice:not([hidden])")?,
-        3,
-        "empty panels have explanatory notices"
-    );
-    app.click("run")?;
-    app.comparison_finished("rerun after cancellation").await?;
-    assert_eq!(
-        app.count("#runSummary [data-outcome=complete]")?,
-        3,
-        "rerun replaces cancelled outcomes"
-    );
-    assert_eq!(
-        app.count("#paneOverlay .pane-notice:not([hidden])")?,
-        0,
-        "no obsolete empty-panel notice"
-    );
-    app.assert_gpu()
-}
-
-#[wasm_bindgen_test]
-async fn lod_live_projection_coalesces_without_rebaking() -> Result<()> {
-    let app = Frame::open("/lod.html", "Supersample", 125).await?;
-    app.wait("LOD demo ready", || Ok(!app.disabled("welcomeSample")?))
-        .await?;
-    app.click("welcomeSample")?;
-    app.comparison_finished("LOD demo").await?;
-    app.assert_gpu()?;
-    app.settings("Supersample", 125).await?;
-    assert_eq!(app.text("meshCount")?, "2", "unique mesh count");
-    assert_eq!(app.text("instanceCount")?, "3", "shared instance count");
-    assert_eq!(app.value("mode")?, "live", "live camera is the default");
-    assert!(app.hidden("extent")?, "manual extent hidden in live mode");
-    let fitted = app.live_extent()?;
-    let bake_identity = app.text("filemeta")?;
-    let source = app.triangles(0)?;
-    assert!(fitted > 0.0, "fitted extent initialized");
-    let slider: HtmlInputElement = app.element("budgetSlider")?.unchecked_into();
-    let max: u32 = slider
-        .max()
-        .parse()
-        .map_err(|cause: std::num::ParseIntError| error(cause.to_string()))?;
-    app.set_value(
-        "budgetSlider",
-        &(max / 2).max(1).to_string(),
-        &["input", "change"],
-    )?;
-    app.wait("apply actual projected error budget", || app.ready_live())
-        .await?;
-    let budget = parse_number(&app.value("budget")?)?;
-    assert!(budget > 0.0, "positive error threshold");
-    app.wheel(10_000.0)?;
-    app.wait("live zoom out", || {
-        Ok(app.ready_live()? && app.live_extent()? < fitted * 0.2)
-    })
-    .await?;
-    let coarse = app.cuts()?;
-    app.wheel(-6_000.0)?;
-    sleep(16).await?;
-    app.wheel(500.0)?;
-    app.wheel(-10_000.0)?;
-    app.wait("rapid live zoom in and latest projection", || {
-        Ok(app.ready_live()? && app.live_extent()? > fitted * 10.0)
-    })
-    .await?;
-    let fine = app.cuts()?;
-    assert!(
-        fine.iter().zip(coarse).all(|(&f, c)| f >= c) && fine != coarse,
-        "zoom changes both real cut comparisons monotonically"
-    );
-    assert_eq!(app.triangles(0)?, source, "source geometry retained");
-    assert_eq!(
-        app.text("filemeta")?,
-        bake_identity,
-        "camera movement must not rebake"
-    );
-    assert_eq!(
-        app.value("budget")?.parse::<f64>().map(f64::to_bits).ok(),
-        Some(budget.to_bits()),
-        "budget unchanged by zoom"
-    );
-    app.set_value("budget", "0", &["change"])?;
-    app.wait("zero-error cut", || app.ready_live()).await?;
-    let zero = app.cuts()?;
-    let retained_before = unchanged_projections(&app)?;
-    app.click("fit")?;
-    app.wait("live fit", || {
-        Ok(app.ready_live()? && (app.live_extent()? - fitted).abs() < 1.0)
-    })
-    .await?;
-    assert_eq!(app.cuts()?, zero, "zero-error projection retains cut");
-    assert!(
-        unchanged_projections(&app)? > retained_before,
-        "unchanged geometry reused instead of uploaded again"
-    );
-    app.click("zoomIn")?;
-    app.wait("zoom button updates live projection", || {
-        Ok(app.ready_live()? && app.live_extent()? > fitted * 1.4)
-    })
-    .await?;
-    app.click("zoomOut")?;
-    app.wait("zoom out button restores fitted extent", || {
-        Ok(app.ready_live()? && (app.live_extent()? - fitted).abs() < 1.0)
-    })
-    .await?;
-    app.set_value("budget", "1", &["change"])?;
-    app.wait("restore live budget", || app.ready_live()).await?;
-    app.set_value("tier", "0", &[])?;
-    app.set_value("mode", "tier", &["change"])?;
-    app.wait("source ordinal", || Ok(!app.disabled("run")?))
-        .await?;
-    assert_eq!(app.cuts()?, [source; 2], "ordinal zero is exact source");
-    app.wheel(8000.0)?;
-    sleep(150).await?;
-    assert_eq!(
-        app.cuts()?,
-        [source; 2],
-        "manual ordinal stays fixed while zooming"
-    );
-    assert!(
-        !app.disabled("run")?,
-        "manual zoom does not schedule another cut"
-    );
-
-    app.assert_gpu()
-}
-
-fn unchanged_projections(app: &Frame) -> Result<u64> {
-    let status = app.text("liveStatus")?;
-    let prefix = status
-        .split_once(" unchanged projections")
-        .ok_or_else(|| error(format!("missing retained projection counter: {status}")))?
-        .0;
-    let count = prefix
-        .split_whitespace()
-        .last()
-        .ok_or_else(|| error("missing retained projection count"))?;
-    count
-        .replace(',', "")
-        .parse()
-        .map_err(|cause: std::num::ParseIntError| error(cause.to_string()))
-}
+#[path = "site_browser/lod.rs"]
+mod lod;
+#[path = "site_browser/recovery.rs"]
+mod recovery;

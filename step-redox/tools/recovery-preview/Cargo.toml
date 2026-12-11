@@ -29,7 +29,7 @@ wasm-bindgen-test.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
 web-sys = { workspace = true, features = [
-    "Document", "DomRect", "Element", "Event", "EventInit", "EventTarget",
+    "Document", "DomRect", "HtmlAnchorElement", "Response", "HtmlDetailsElement", "PointerEvent", "PointerEventInit", "Element", "Event", "EventInit", "EventTarget",
     "HtmlElement", "HtmlIFrameElement", "HtmlInputElement", "HtmlSelectElement",
     "KeyboardEvent", "KeyboardEventInit", "Node", "NodeList", "Storage",
     "WheelEvent", "WheelEventInit", "Window",
