@@ -831,20 +831,19 @@ where
     if len < 2 {
         return None;
     }
-    let recover_triple = |point: Point3| {
-        ic.search_nearest_point(point, None, None, 100).or_else(|| {
-            let p0 = ic
-                .surface0()
-                .search_parameter(point, None, 100)
-                .or_else(|| ic.surface0().search_nearest_parameter(point, None, 100))?;
-            let p1 = ic
-                .surface1()
-                .search_parameter(point, None, 100)
-                .or_else(|| ic.surface1().search_nearest_parameter(point, None, 100))?;
-            let q0 = ic.surface0().evaluate(p0.0, p0.1);
-            let q1 = ic.surface1().evaluate(p1.0, p1.1);
-            Some((q0.midpoint(q1), p0.into(), p1.into()))
-        })
+    let independent_projection = |point: Point3, hints: Option<((f64, f64), (f64, f64))>| {
+        let (hint0, hint1) = hints.map_or((None, None), |(a, b)| (Some(a), Some(b)));
+        let p0 = ic
+            .surface0()
+            .search_parameter(point, hint0, 100)
+            .or_else(|| ic.surface0().search_nearest_parameter(point, hint0, 100))?;
+        let p1 = ic
+            .surface1()
+            .search_parameter(point, hint1, 100)
+            .or_else(|| ic.surface1().search_nearest_parameter(point, hint1, 100))?;
+        let q0 = ic.surface0().evaluate(p0.0, p0.1);
+        let q1 = ic.surface1().evaluate(p1.0, p1.1);
+        Some((q0.midpoint(q1), p0.into(), p1.into()))
     };
     // The original rescanning algorithm discarded the exact UV solution at
     // every sampled SSI vertex. On NURBS supports this makes the *next* point
@@ -858,31 +857,48 @@ where
     let leader_tol = tolerances.mesh_seed;
     for index in 0..len {
         if index == len - 1 && raw[0].distance(raw[index]) <= tolerances.length {
-            let first = polyline[0];
+            let first: Point3 = polyline[0];
+            if first.distance(raw[index]) > leader_tol {
+                return None;
+            }
             polyline.push(first);
             break;
         }
         let parameter = index.to_f64()?;
         let point = raw[index];
         let tangent = ic.leader().derivative(parameter);
+        // A solver may converge to a different turn of a periodic carrier,
+        // or return a stationary point where two disjoint surfaces have
+        // different nearest points. Validate the returned UV witness once
+        // and reuse it for continuation. Never discard the witness and try
+        // a second unhinted global inverse just to validate the 3-D point.
+        let valid = |&(candidate, uv0, uv1): &(Point3, Point2, Point2)| {
+            let a = ic.surface0().evaluate(uv0.x, uv0.y);
+            let b = ic.surface1().evaluate(uv1.x, uv1.y);
+            a.distance(b) <= support_tol
+                && a.distance(candidate) <= support_tol
+                && b.distance(candidate) <= support_tol
+                && candidate.distance(point) <= leader_tol
+        };
         let continuation = prior
             .filter(|_| tangent.magnitude2() > tolerances.length * tolerances.length)
             .and_then(|(uv0, uv1)| {
                 ic.search_intersection_in_plane(point, tangent, Some(uv0), Some(uv1), 100)
             })
-            .filter(|(candidate, uv0, uv1)| {
-                // Newton convergence alone is not a correctness certificate.
-                // Both carriers must agree on the SAME 3-D point and the
-                // candidate must remain on the mesh-identified local branch.
-                ic.surface0()
-                    .evaluate(uv0.x, uv0.y)
-                    .distance(ic.surface1().evaluate(uv1.x, uv1.y))
-                    <= support_tol
-                    && candidate.distance(point) <= leader_tol
-            });
+            .filter(valid);
         let (q, uv0, uv1) = continuation
-            .or_else(|| ic.search_triple(parameter, 100))
-            .or_else(|| recover_triple(point))?;
+            .or_else(|| {
+                prior
+                    .and_then(|(a, b)| ic.search_nearest_point(point, Some(a), Some(b), 100))
+                    .filter(valid)
+            })
+            .or_else(|| {
+                prior
+                    .and_then(|hints| independent_projection(point, Some(hints)))
+                    .filter(valid)
+            })
+            .or_else(|| ic.search_triple(parameter, 100).filter(valid))
+            .or_else(|| independent_projection(point, None).filter(valid))?;
         prior = Some(((uv0.x, uv0.y), (uv1.x, uv1.y)));
         polyline.push(q);
     }
@@ -944,34 +960,14 @@ where
     // fragments onto both exact surfaces before attempting cross-gap joins.
     // Keep kernel-precision verification strict; only the mesh seed may move
     // up to the underlying discretization error.
-    let projection_tol = tolerances.mesh_seed;
     let support_tol = tolerances.surface_support_residual();
     let exact_fragments = polylines
         .into_iter()
+        .filter(|raw| raw.len() >= 2)
         .map(|raw| {
-            let recovered = build_intersection_curve(
-                surface0.clone(),
-                surface1.clone(),
-                raw.clone(),
-                tolerances,
-            )?;
-            let corrected = recovered.leader().clone();
-            if corrected.len() != raw.len() {
-                return None;
-            }
-            let valid = raw.iter().zip(corrected.iter()).all(|(before, after)| {
-                if before.distance(*after) > projection_tol {
-                    return false;
-                }
-                let on = |surface: &S| {
-                    let uv = surface
-                        .search_parameter(*after, None, 100)
-                        .or_else(|| surface.search_nearest_parameter(*after, None, 100));
-                    uv.is_some_and(|(u, v)| surface.evaluate(u, v).distance(*after) <= support_tol)
-                };
-                on(surface0) && on(surface1)
-            });
-            valid.then_some(corrected)
+            let recovered =
+                build_intersection_curve(surface0.clone(), surface1.clone(), raw, tolerances)?;
+            Some(recovered.leader().clone())
         })
         .collect::<Option<Vec<_>>>()?;
     // This pass repairs numerical fragmentation introduced by tessellation.
@@ -1310,6 +1306,25 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn intersection_projection_rejects_disjoint_carriers_and_remote_branches() {
+        let base = Plane::xy();
+        let disjoint = Plane::new(
+            Point3::new(0.0, 0.0, 0.1),
+            Point3::new(1.0, 0.0, 0.1),
+            Point3::new(0.0, 1.0, 0.1),
+        );
+        let raw = PolylineCurve(vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)]);
+        let tol = BooleanTolerance::new(1.0e-6);
+        assert!(build_intersection_curve(base, disjoint, raw.clone(), tol).is_none());
+        let remote = Plane::new(
+            Point3::new(0.0, 0.1, 0.0),
+            Point3::new(1.0, 0.1, 0.0),
+            Point3::new(0.0, 0.1, 1.0),
+        );
+        assert!(build_intersection_curve(base, remote, raw, tol).is_none());
     }
 
     #[test]
