@@ -20,6 +20,9 @@ use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
 use std::collections::{BTreeSet, HashMap};
 use step_p21::ast::EntityInstance;
 
+mod stock;
+pub use stock::{ScrewStockBand, ScrewStockEnvelope};
+
 /// A connected external screw groove, with the original authored sweep
 /// domain (which can extend beyond the actual trimmed groove at both ends).
 #[derive(Debug, Clone)]
@@ -34,6 +37,8 @@ pub struct RationalScrewGroove {
     pub radial_direction: Vector3,
     pub mouth_radius_mm: f64,
     pub max_chart_residual_mm: f64,
+    /// Witnessed local outer stock; absent when the source interfaces do not suffice.
+    pub stock: Option<ScrewStockEnvelope>,
 }
 
 impl RationalScrewGroove {
@@ -342,6 +347,7 @@ fn connected_profile(
         radial_direction,
         mouth_radius_mm: radius,
         max_chart_residual_mm: residual,
+        stock: None,
     })
 }
 
@@ -398,7 +404,8 @@ fn detect_in_solid(
                 }
             }
         }
-        if let Some(candidate) = connected_profile(solid, &strips, &family, motion) {
+        if let Some(mut candidate) = connected_profile(solid, &strips, &family, motion) {
+            candidate.stock = stock::recover(solid, &candidate);
             result.push(candidate);
         }
     }
@@ -445,12 +452,42 @@ mod tests {
         assert!((points[2][0] - 2.6669873).abs() < 1e-8);
         assert!(((points[1][1] - points[2][1]).abs() - 0.2).abs() < 1e-8);
         assert!(((points[0][1] - points[3][1]).abs() - 0.7).abs() < 1e-8);
+        let stock = groove
+            .stock
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("source stock bands missing"))?;
+        assert_eq!(stock.bands.len(), 3);
+        let [first, middle, last] = stock.bands.as_slice() else {
+            unreachable!()
+        };
+        for (band, expected_radii, height) in [
+            (first, [2.65, 3.1], 0.45),
+            (middle, [3.1, 3.1], 3.3047485804994),
+            (last, [3.1, 2.65], 0.45),
+        ] {
+            for (p, r) in band.endpoints_mm.iter().zip(expected_radii) {
+                assert!((p[0] - r).abs() < 1e-8);
+            }
+            assert!((band.endpoints_mm[1][1] - band.endpoints_mm[0][1] - height).abs() < 1e-7);
+        }
+        #[cfg(feature = "cad-kernel-monstertruck")]
+        let (stock_model, stock_root) = groove.stock_model()?;
+        let (clipped_model, clipped_root) = groove.clipped_tool_model(0.01)?;
+        assert!(matches!(
+            clipped_model.node(clipped_root)?,
+            CadNode::Boolean {
+                op: crate::cad_ir::BooleanOp::Intersection,
+                ..
+            }
+        ));
         let (model, root) = groove.tool_model(0.01)?;
         assert!(matches!(model.node(root)?, CadNode::Sweep { .. }));
         #[cfg(feature = "cad-kernel-monstertruck")]
         {
             use crate::cad_kernel::{CadKernel, monstertruck::MonstertruckKernel};
             let kernel = MonstertruckKernel::project_standard();
+            let stock = kernel.evaluate(&stock_model, stock_root)?;
+            assert!(kernel.summarize(&stock).is_single_solid());
             let evaluated = kernel.evaluate(&model, root)?;
             assert!(kernel.summarize(&evaluated).is_single_solid());
         }
