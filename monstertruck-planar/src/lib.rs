@@ -2,7 +2,8 @@
 
 use std::{collections::HashMap, hash::BuildHasher};
 
-mod spatial;
+/// Closed-box spatial index shared by planar and rational chart certificates.
+pub mod spatial;
 
 /// Affine graph residual certificates.
 pub mod affine;

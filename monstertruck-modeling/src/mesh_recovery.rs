@@ -39,14 +39,23 @@ impl Default for PlanarRecoveryOptions {
 mod analytic;
 mod candidate_mesh;
 mod carrier_identity;
+mod coincident_sheet;
 mod source_boundary_completion;
 mod source_diagonal_repair;
 mod source_sliver_repair;
+mod source_winding;
+pub use coincident_sheet::{
+    CoincidentSheetCandidate, CoincidentSheetOptions, SheetPolygonOrigin, SheetSeparation,
+    separate_coincident_source_sheets,
+};
+mod strip_trims;
 pub use source_boundary_completion::{
     AnnularCompletionCandidate, AnnularCompletionReport, BoundaryCompletionCandidate,
     BoundaryCompletionEvidence, BoundaryCompletionOptions, BoundaryCompletionReport,
-    BoundaryPolygonOrigin, source_annular_completion_candidates,
-    source_boundary_completion_candidates,
+    BoundaryPolygonOrigin, CompletedStrip, PinchedRimCompletion, PinchedRimOptions, PinchedRimPath,
+    StripCompletionCandidate, StripCompletionOptions, source_annular_completion_candidates,
+    source_boundary_completion_candidates, source_pinched_rim_completion,
+    source_strip_completion_candidate,
 };
 pub use source_diagonal_repair::{
     DiagonalPolygonOrigin, SourceDiagonalFlip, SourceDiagonalRepair, SourceDiagonalRepairOptions,
@@ -55,6 +64,8 @@ pub use source_diagonal_repair::{
 pub use source_sliver_repair::{
     SourceSliverCandidate, SourceSliverRepair, source_sliver_candidate,
 };
+pub use source_winding::{SourceWindingRepair, repair_source_winding};
+pub use strip_trims::{StripTrimOptions, SynchronizedStripTrims, synchronize_planar_strip_trims};
 mod collapsed_aperture;
 pub use collapsed_aperture::{
     AperturePolygonOrigin, CollapsedApertureCandidate, CollapsedApertureEvidence,
@@ -62,6 +73,7 @@ pub use collapsed_aperture::{
 };
 mod component_groups;
 mod component_partition;
+mod narrow_hole;
 mod native_recovery;
 pub use analytic::{
     AnalyticDiscoveryStats, AnalyticRecoveryError, AnalyticRecoveryOptions,
@@ -71,6 +83,7 @@ pub use analytic::{
     discover_analytic_regions, recover_analytic_evidence, recover_analytic_mesh,
 };
 pub use component_partition::{RecoveryMeshComponent, partition_recovery_mesh};
+pub use narrow_hole::{NarrowHoleClosure, close_narrow_host_hole};
 pub use native_recovery::{
     NativeComponentReport, NativeHybridOptions, NativeMeshRecovery, NativeRecoveryOptions,
     recover_native_mesh,
@@ -88,18 +101,58 @@ mod cylinder;
 mod through_hole;
 pub use cylinder::{CylinderRecoveryOptions, RecoveredCylinder, recover_cylindrical_solid};
 pub use through_hole::{RecoveredCylindricalThroughHole, recover_cylindrical_through_hole};
+mod coupled_seams;
 mod evidence;
+pub use coupled_seams::{
+    CoupledSeamOptions, CoupledSeamRecovery, CoupledSeamTransaction, recover_coupled_planar_seams,
+};
+mod seam_graph;
+pub use seam_graph::{
+    FaceCertificate, GraphOptions, GraphParameterization, PlaneCertificate, SeamGraphRecovery,
+    Station, recover_seam_graph, recover_seam_graph_stations,
+};
+mod shell_detail;
+pub use shell_detail::{
+    RegionDetail, SeamDetail, ShellDetailError, ShellDetailOptions, ShellDetailRecovery,
+    ShellDetailStage, recover_shell_detail,
+};
+mod smooth_tensor;
+pub use smooth_tensor::{
+    SmoothTensorCandidate, SmoothTensorFaceReport, SmoothTensorOptions, SmoothTensorRecovery,
+    SmoothTensorSearch, SmoothTensorTransaction, propose_smooth_tensor,
+    recover_smooth_tensor_patches,
+};
+mod bilinear_grid;
+pub use bilinear_grid::{
+    BilinearGridOptions, BilinearGridRecovery, BilinearGridTransaction,
+    stitch_bilinear_grid_patches,
+};
 mod faceted_compression;
+mod quadrilateral_patch;
+pub use quadrilateral_patch::{
+    QuadrilateralPatch, QuadrilateralPatchOptions, QuadrilateralPatchRecovery,
+    QuadrilateralPatchTransaction, reconstruct_quadrilateral_patch, recover_quadrilateral_patches,
+};
 mod interval;
 mod planar_domain;
 pub use faceted_compression::{
-    FacetedCompression, FacetedCompressionOptions, compress_faceted_shell,
+    FacetedCompression, FacetedCompressionOptions, FacetedCompressionPass,
+    FacetedCompressionTransaction, compress_faceted_shell,
 };
 use monstertruck_planar::{edge_key, trace_oriented_boundary_cycles};
 pub use planar_domain::{PlanarDomainCertificate, certify_projected_planar_domain};
+mod microscopic_edges;
+pub use microscopic_edges::{
+    MicroscopicEdgeContraction, MicroscopicEdgeOptions, contract_microscopic_planar_edge,
+};
 mod planar_fans;
 pub use planar_fans::{PlanarFanOptions, PlanarFanSimplification, simplify_planar_fan_shell};
 mod sample_fit;
+mod screw_region;
+pub use screw_region::{
+    ScrewCarrier, ScrewChartDomain, ScrewRegionDiscovery, ScrewRegionEvidence, ScrewRegionOptions,
+    ScrewStripApproximation, discover_contact_screw_regions, discover_screw_regions,
+};
 mod seams;
 pub use evidence::{
     AxialRadialStation, CanceledSourceSheet, CarrierCoincidenceEvidence, CarrierResidual,

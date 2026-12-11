@@ -1,15 +1,20 @@
 use monstertruck_io::step::load::StepModelSpace;
 #[cfg(feature = "cad-kernel-monstertruck")]
 mod precision_rechart;
-use crate::math3::{cross, distance, dot, norm, normalize as normalize3, sub};
+#[cfg(test)]
+use crate::math3::distance;
+use crate::math3::{cross, dot, norm, normalize as normalize3, sub};
 use crate::step_entities::{
-    cartesian_point, entity_ref, finite_numeric_list as numeric_parameter_list,
+    ClampedKnotLayout, cartesian_point, entity_ref, finite_numeric_list as numeric_parameter_list,
     integer_value as integer, normalized_expanded_knots, number, positive_integer_list,
 };
 use crate::step_graph::{
     build_index, entity_id, entity_ref_value, simple_record, visit_entity_refs,
 };
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
+use monstertruck_geometry::analytic_affine_sweep::{
+    affine_sweep_coordinates, certify_affine_sweep,
+};
 #[cfg(feature = "cad-kernel-monstertruck")]
 pub use precision_rechart::{
     SourceCapPrecisionPatch, SourceCapRechartManifest, SourceCapRechartProposal,
@@ -18,11 +23,9 @@ pub use precision_rechart::{
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter, Record, SubSuperRecord};
 
-// Geometry below 10 nm is exporter noise for the ECAD/display corpus.  Do not
-// let sub-1e-5 mm differences prevent semantic recovery; parameter/weight
-// checks remain stricter where they affect the actual STEP parameterization.
+// Use the original source's physical precision for recovery. Parameter
+// identity remains a separate requirement for changing an authored chart.
 const GEOMETRY_TOLERANCE: f64 = NATIVE_STEP_RECOVERY_MM;
-const WEIGHT_TOLERANCE: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.surface_weight_relative;
 const PARAMETER_TOLERANCE: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.surface_parameter;
 
 #[derive(Debug, Default, Clone)]
@@ -31,17 +34,6 @@ pub struct VExtrusionStats {
     pub rational_surfaces_recovered: usize,
     pub profile_curves_created: usize,
     pub orphan_points_removed: usize,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct VExtrusionEvidence {
-    pub surface_id: u64,
-    pub degree: usize,
-    pub control_points_mm: Vec<[f64; 3]>,
-    pub knots: Vec<f64>,
-    pub weights: Option<Vec<f64>>,
-    pub extrusion_mm: [f64; 3],
-    pub max_residual_mm: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -86,7 +78,6 @@ struct Candidate {
     surface_id: u64,
     profile: SplineProfile,
     extrusion: [f64; 3],
-    max_residual_mm: f64,
     old_points: Vec<u64>,
 }
 
@@ -293,12 +284,6 @@ fn parse_complex_rational_surface(subsuper: &SubSuperRecord) -> Option<ParsedSur
         return None;
     }
 
-    // Keep the transform parameterization-preserving for existing p-curves.
-    // With degree 1, two V poles, clamped multiplicities (2,2), and knots
-    // exactly spanning [0,1], the STEP B-spline surface is
-    // S(u,v) = C(u) + v * D, exactly the native extrusion parameterization.
-    // A different knot interval would describe the same locus but a different
-    // V parameter mapping and would require rewriting every trimming p-curve.
     let Parameter::List(rational_params) = &rational.parameter else {
         return None;
     };
@@ -392,62 +377,48 @@ fn detect_v_extrusion(
     // S(u,v) = profile(u) + v*D. U-sweep recovery would swap the
     // surface parameters and was observed to change how OCCT rebuilds
     // trims/pcurves even when the surface locus itself is exact.
-    if surface.v_degree != 1
-        || !is_not_true(&surface.v_closed)
-        || !canonical_unit_linear_v(&surface.v_multiplicities, &surface.v_knots)?
+    if !is_not_true(&surface.v_closed)
         || surface.control_points.len() < 2
-        || surface.control_points.iter().any(|row| row.len() != 2)
+        || !geometry_tolerance_mm.is_finite()
+        || geometry_tolerance_mm < 0.0
     {
         return None;
     }
 
-    if !geometry_tolerance_mm.is_finite() || geometry_tolerance_mm < 0.0 {
-        return None;
-    }
-    let mut shared_delta = None;
-    let mut max_residual_mm = 0.0_f64;
-    let mut profile_points = Vec::with_capacity(surface.control_points.len());
-    let mut profile_weights = surface
+    let columns = surface.control_points.first()?.len();
+    let coordinates = unit_affine_v_coordinates(surface, columns)?;
+    // Validate the profile as well: the tensor-product identity assumes
+    // valid nonnegative partition-of-unity basis functions in both axes.
+    continuous_expanded_knots(
+        surface.u_degree,
+        surface.control_points.len(),
+        &positive_integer_list(&surface.u_multiplicities)?,
+        &numeric_parameter_list(&surface.u_knots)?,
+    )?;
+
+    let pole = |row: usize, column: usize| {
+        let point = space.position(cartesian_point(
+            surface.control_points[row][column],
+            entities,
+            index,
+        )?)?;
+        let weight = match &surface.weights {
+            Some(weights) => number(&weights[row][column])?,
+            None => 1.0,
+        };
+        Some((point, weight))
+    };
+    let (extrusion, _) = certify_affine_sweep(
+        surface.control_points.len(),
+        &coordinates,
+        pole,
+        geometry_tolerance_mm,
+    )?;
+    let profile_points = surface.control_points.iter().map(|row| row[0]).collect();
+    let profile_weights = surface
         .weights
         .as_ref()
-        .map(|_| Vec::with_capacity(surface.control_points.len()));
-
-    for (row_idx, point_row) in surface.control_points.iter().enumerate() {
-        let p0 = space.position(cartesian_point(point_row[0], entities, index)?)?;
-        let p1 = space.position(cartesian_point(point_row[1], entities, index)?)?;
-        let delta = sub(p1, p0);
-        // The fit allowance does not define the minimum thickness of an
-        // authored wall. Only a numerically degenerate extrusion is invalid.
-        let length = norm(delta);
-        if !length.is_finite() || length <= DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm {
-            return None;
-        }
-        if let Some(expected) = shared_delta {
-            let residual = distance(delta, expected);
-            if !residual.is_finite() || residual > geometry_tolerance_mm {
-                return None;
-            }
-            max_residual_mm = max_residual_mm.max(residual);
-        } else {
-            shared_delta = Some(delta);
-        }
-
-        if let Some(weights) = &surface.weights {
-            let weight_row = weights.get(row_idx)?;
-            let w0 = number(weight_row.first()?)?;
-            let w1 = number(weight_row.get(1)?)?;
-            if !w0.is_finite()
-                || !w1.is_finite()
-                || w0 <= 0.0
-                || w1 <= 0.0
-                || (w1 - w0).abs() > WEIGHT_TOLERANCE
-            {
-                return None;
-            }
-            profile_weights.as_mut()?.push(weight_row[0].clone());
-        }
-        profile_points.push(point_row[0]);
-    }
+        .map(|rows| rows.iter().map(|row| row[0].clone()).collect());
 
     let old_points = surface.control_points.iter().flatten().copied().collect();
     Some(Candidate {
@@ -463,8 +434,7 @@ fn detect_v_extrusion(
             knots: surface.u_knots.clone(),
             knot_spec: surface.knot_spec.clone(),
         },
-        extrusion: shared_delta?,
-        max_residual_mm,
+        extrusion,
         old_points,
     })
 }
@@ -643,55 +613,62 @@ pub fn analyze_toroidal_surface(
     })
 }
 
-pub fn analyze_v_extrusion_surface(
+/// Recognize the affine carrier without rewriting its authored UV chart.
+pub fn analyze_affine_extrusion_surface(
     surface_id: u64,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
-    geometry_tolerance_mm: f64,
+    tolerance_mm: f64,
     space: StepModelSpace,
-) -> Option<VExtrusionEvidence> {
+) -> Option<crate::brep::SplineExtrusionSupport> {
+    use monstertruck_geometry::prelude::*;
     let parsed = parse_surface(surface_id, entities, index)?;
-    let candidate = detect_v_extrusion(
-        surface_id,
-        &parsed,
-        entities,
-        index,
-        geometry_tolerance_mm,
-        space,
+    let rows = parsed.control_points.len();
+    let columns = parsed.control_points.first()?.len();
+    let u_knots = continuous_expanded_knots(
+        parsed.u_degree,
+        rows,
+        &positive_integer_list(&parsed.u_multiplicities)?,
+        &numeric_parameter_list(&parsed.u_knots)?,
     )?;
-    let control_points_mm = candidate
-        .profile
-        .points
+    let v_knots = continuous_expanded_knots(
+        parsed.v_degree,
+        columns,
+        &positive_integer_list(&parsed.v_multiplicities)?,
+        &numeric_parameter_list(&parsed.v_knots)?,
+    )?;
+    let controls = parsed
+        .control_points
         .iter()
-        .map(|&id| space.position(cartesian_point(id, entities, index)?))
+        .enumerate()
+        .map(|(i, row)| {
+            row.iter()
+                .enumerate()
+                .map(|(j, &id)| {
+                    let [x, y, z] = space.position(cartesian_point(id, entities, index)?)?;
+                    let weight = match &parsed.weights {
+                        Some(weights) => number(&weights[i][j])?,
+                        None => 1.0,
+                    };
+                    (weight.is_finite() && weight > 0.0).then_some(Vector4::new(
+                        x * weight,
+                        y * weight,
+                        z * weight,
+                        weight,
+                    ))
+                })
+                .collect::<Option<Vec<_>>>()
+        })
         .collect::<Option<Vec<_>>>()?;
-    let multiplicities = positive_integer_list(&candidate.profile.multiplicities)?;
-    let knot_values = numeric_parameter_list(&candidate.profile.knots)?;
-    let knots = normalized_expanded_knots(
-        candidate.profile.degree,
-        control_points_mm.len(),
-        &multiplicities,
-        &knot_values,
-    )?;
-    let weights = match candidate.profile.weights.as_ref() {
-        Some(items) => Some(
-            items
-                .iter()
-                .map(|item| number(item).filter(|value| value.is_finite() && *value > 0.0))
-                .collect::<Option<Vec<_>>>()?,
+    let net = BsplineSurface::new(
+        (
+            KnotVector::try_from(u_knots).ok()?,
+            KnotVector::try_from(v_knots).ok()?,
         ),
-        None => None,
-    };
-
-    Some(VExtrusionEvidence {
-        surface_id,
-        degree: candidate.profile.degree,
-        control_points_mm,
-        knots,
-        weights,
-        extrusion_mm: candidate.extrusion,
-        max_residual_mm: candidate.max_residual_mm,
-    })
+        controls,
+    )
+    .ok()?;
+    crate::brep::SplineExtrusionSupport::from_affine_net(&net, tolerance_mm)
 }
 
 /// Return both actual boundary control polygons of a linear tensor-product
@@ -787,6 +764,19 @@ pub fn boundary_strip_profiles(
         })
     };
     Some(([profile(0)?, profile(1)?], swapped))
+}
+
+fn continuous_expanded_knots(
+    degree: usize,
+    control_points: usize,
+    multiplicities: &[usize],
+    knot_values: &[f64],
+) -> Option<Vec<f64>> {
+    let layout = ClampedKnotLayout::new(degree, control_points, multiplicities, knot_values)?;
+    if !layout.has_continuous_spans() {
+        return None;
+    }
+    layout.normalized()
 }
 
 impl SplineProfile {
@@ -915,30 +905,30 @@ fn targeted_inbound_counts(
     out
 }
 
-fn canonical_unit_linear_v(multiplicities: &Parameter, knots: &Parameter) -> Option<bool> {
-    let Parameter::List(multiplicities) = multiplicities else {
-        return Some(false);
-    };
-    let Parameter::List(knots) = knots else {
-        return Some(false);
-    };
-    if multiplicities.len() != 2 || knots.len() != 2 {
-        return Some(false);
+/// Greville abscissae are the unique B-spline coefficients of the
+/// identity function on a clamped, nondegenerate knot interval. Retain the
+/// unit chart so the native STEP extrusion has the same parameter order.
+fn unit_affine_v_coordinates(surface: &ParsedSurface, columns: usize) -> Option<Vec<f64>> {
+    let multiplicities = positive_integer_list(&surface.v_multiplicities)?;
+    let knots = numeric_parameter_list(&surface.v_knots)?;
+    let start = *knots.first()?;
+    let end = *knots.last()?;
+    if start.abs() > PARAMETER_TOLERANCE || (end - 1.0).abs() > PARAMETER_TOLERANCE {
+        return None;
     }
-    if integer(&multiplicities[0])? != 2 || integer(&multiplicities[1])? != 2 {
-        return Some(false);
-    }
-    let v0 = number(&knots[0])?;
-    let v1 = number(&knots[1])?;
+    let expanded = normalized_expanded_knots(surface.v_degree, columns, &multiplicities, &knots)?;
     Some(
-        v0.is_finite()
-            && v1.is_finite()
-            && v0.abs() <= PARAMETER_TOLERANCE
-            && (v1 - 1.0).abs() <= PARAMETER_TOLERANCE,
+        affine_sweep_coordinates(surface.v_degree, columns, &expanded)?
+            .into_iter()
+            .map(|coordinate| coordinate.mul_add(end - start, start))
+            .collect(),
     )
 }
 
 fn normalize(vector: [f64; 3]) -> Option<[f64; 3]> { normalize3(vector, 0.0) }
+
+#[cfg(test)]
+mod affine_tests;
 
 #[cfg(test)]
 mod tests {

@@ -2,7 +2,8 @@
 //! tessellated incompatibly. Preserve both radii, even when the intervening
 //! planar region is much thinner than a source chord's sagitta.
 use super::{
-    BoundaryCompletionOptions, BoundaryPolygonOrigin, Source, manifold_links, project,
+    BoundaryCompletionOptions, BoundaryPolygonOrigin, Source, manifold_links,
+    remesh::{EdgeCuts, remesh_polygon},
     triangulate_oriented,
 };
 use crate::{
@@ -16,7 +17,7 @@ use crate::{
 use monstertruck_mesh::PolygonMesh;
 use monstertruck_planar::{domain as planar, predicates as planar_predicates};
 use rustc_hash::FxHashSet;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// Explicit replacement of an incompletely sampled planar annulus.
 #[derive(Debug)]
@@ -90,8 +91,6 @@ pub struct AnnularCompletionReport {
     /// Enumeration stopped at the trial or candidate limit.
     pub limited: bool,
 }
-
-type EdgeCuts = BTreeMap<[usize; 2], Vec<usize>>;
 
 struct Frame {
     origin: Point3,
@@ -348,7 +347,12 @@ fn refine_outer(
                     .collect::<Vec<_>>();
                 ring.extend(&ids);
                 if !ids.is_empty() {
-                    cuts.insert([a, b], ids);
+                    let (key, forward) = edge_key(a, b);
+                    let mut ids = ids;
+                    if !forward {
+                        ids.reverse();
+                    }
+                    cuts.insert(key, ids);
                 }
                 break;
             }
@@ -366,54 +370,6 @@ fn refine_outer(
 
 type Facets = Vec<(Vec<usize>, BoundaryPolygonOrigin)>;
 
-// Split only original triangle edges. A previously split edge cannot
-// remove another original edge, so sequential fans handle any number of
-// subdivided sides without adding an off-carrier interior sample. Replacing
-// every inserted vertex by its corresponding original chord point yields
-// the same subdivision of the original triangle, hence a piecewise affine
-// map with both directed distance bounds given by the largest displacement.
-fn split_triangle(
-    positions: &[Point3],
-    triangle: [usize; 3],
-    cuts: &EdgeCuts,
-    normal: Vector3,
-) -> Option<(Vec<[usize; 3]>, f64)> {
-    let mut children = vec![triangle];
-    let mut maximum = 0.0_f64;
-    for (a, b) in planar::edges(&triangle) {
-        let Some(new) = cuts.get(&[a, b]) else {
-            continue;
-        };
-        let index = children
-            .iter()
-            .position(|t| planar::edges(t).any(|e| e == (a, b)))?;
-        let old = children.swap_remove(index);
-        let opposite = *old.iter().find(|&&id| id != a && id != b)?;
-        let ab = positions[b] - positions[a];
-        let mut previous = 0.0;
-        for &p in new {
-            let t = (positions[p] - positions[a]).dot(ab) / ab.magnitude2();
-            if !(previous < t && t < 1.0) {
-                return None;
-            }
-            previous = t;
-            maximum = maximum.max((positions[p] - (positions[a] + ab * t)).magnitude());
-        }
-        let chain = std::iter::once(a)
-            .chain(new.iter().copied())
-            .chain([b])
-            .collect::<Vec<_>>();
-        children.extend(chain.windows(2).map(|p| [p[0], p[1], opposite]));
-    }
-    if children.iter().any(|t| {
-        let [a, b, c] = t.map(|id| positions[id]);
-        (b - a).cross(c - a).dot(normal) <= 0.0
-    }) {
-        return None;
-    }
-    Some((children, maximum))
-}
-
 fn add_subdivisions(
     domain: &Domain<'_>,
     positions: &[Point3],
@@ -427,32 +383,14 @@ fn add_subdivisions(
             continue;
         }
         let origin = BoundaryPolygonOrigin::Source(evidence.provenance.original_polygon_ids[id]);
-        if !planar::edges(polygon).any(|edge| cuts.contains_key(&<[usize; 2]>::from(edge))) {
+        if !planar::edges(polygon).any(|edge| cuts.contains_key(&edge_key(edge.0, edge.1).0)) {
             result.push((polygon.to_vec(), origin));
             continue;
         }
-        let source =
-            input_polygon_from_ids(positions, polygon.to_vec(), id, KERNEL_EPSILON).ok()?;
-        let mut polygon_deviation = 0.0_f64;
-        let local = polygon.iter().map(|&i| positions[i]).collect::<Vec<_>>();
-        let projection = project(&local, source.origin, source.normal);
-        let ids = (0..polygon.len()).collect::<Vec<_>>();
-        let triangles = triangulate_oriented(&projection, &ids)?;
-        for tri in triangles {
-            let tri = tri.map(|i| polygon[i]);
-            let (children, displacement) = split_triangle(positions, tri, cuts, source.normal)?;
-            polygon_deviation = polygon_deviation.max(displacement);
-            for child in children {
-                input_polygon_from_ids(positions, child.to_vec(), id, KERNEL_EPSILON).ok()?;
-                result.push((child.to_vec(), origin));
-            }
-        }
-        // Account for original polygon's planar residual when triangulated.
-        let residual = local
-            .iter()
-            .map(|&p| (p - source.origin).dot(source.normal).abs())
-            .fold(0.0_f64, f64::max);
-        maximum = maximum.max(residual.mul_add(2.0, polygon_deviation));
+        let (children, displacement) =
+            remesh_polygon(&evidence.positions, positions, polygon, id, cuts)?;
+        maximum = maximum.max(displacement);
+        result.extend(children.into_iter().map(|child| (child, origin)));
     }
     Some((result, maximum))
 }

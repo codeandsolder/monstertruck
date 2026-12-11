@@ -571,6 +571,22 @@ fn embedded_sweep_profiles(
     })
 }
 
+/// Keep the source point separate from its canonical topology identity.
+#[derive(Clone, Copy)]
+struct TrimEndpoint {
+    key: PointKey,
+    mm: [f64; 3],
+}
+
+impl TrimEndpoint {
+    fn new(mm: [f64; 3]) -> Option<Self> {
+        Some(Self {
+            key: point_key(mm)?,
+            mm,
+        })
+    }
+}
+
 /// The topological trim vertices are shared by the incident faces and
 /// adjacent pieces. The spline's endpoint evaluations may straddle a
 /// coordinate-key cell boundary despite being within the proof budget.
@@ -578,13 +594,16 @@ fn curve_matches_edge(
     spline: &BSplineSupport,
     edge: &EdgeGeometry,
     tolerance_mm: f64,
-) -> Option<(CurveEvidence, [PointKey; 2])> {
+) -> Option<(CurveEvidence, [TrimEndpoint; 2], f64)> {
     let evidence = curve_evidence(spline)?;
-    let actual = if edge.parameter_forward == evidence.forward {
-        [edge.start, edge.end]
-    } else {
-        [edge.end, edge.start]
-    };
+    let [start, end] = edge.points_mm;
+    let mut actual = [TrimEndpoint::new(start)?, TrimEndpoint::new(end)?];
+    if actual.map(|point| point.key) != [edge.start, edge.end] {
+        return None;
+    }
+    if edge.parameter_forward != evidence.forward {
+        actual.reverse();
+    }
     let mut expected = [
         *spline.control_points_mm.first()?,
         *spline.control_points_mm.last()?,
@@ -593,20 +612,23 @@ fn curve_matches_edge(
         expected.reverse();
     }
     let expected_keys = evidence.key.ends();
-    let bound = |point: PointKey, end: [f64; 3]| {
-        decode(point).is_some_and(|point| {
-            distance(point, end) + POINT_Q_MM * 3.0_f64.sqrt() / 2. <= tolerance_mm
-        })
+    let fit = |point: TrimEndpoint, end: [f64; 3]| {
+        let error = distance(point.mm, end);
+        (error.is_finite() && error <= tolerance_mm).then_some(error)
     };
-    if actual[0] == actual[1] || !bound(actual[0], expected[0]) || !bound(actual[1], expected[1]) {
+    if actual[0].key == actual[1].key {
         return None;
     }
+    let fit_mm = fit(actual[0], expected[0])?.max(fit(actual[1], expected[1])?);
     // Preserve the authored curve sense. If quantized endpoints do not
     // identify the direction exactly and both matches are plausible, refuse.
-    if actual != expected_keys && bound(actual[0], expected[1]) && bound(actual[1], expected[0]) {
+    if actual.map(|point| point.key) != expected_keys
+        && fit(actual[0], expected[1]).is_some()
+        && fit(actual[1], expected[0]).is_some()
+    {
         return None;
     }
-    Some((evidence, actual))
+    Some((evidence, actual, fit_mm))
 }
 
 /// Coverage of an independently certified restriction of a canonical cap.
@@ -665,8 +687,8 @@ fn generator_piece(parent: [PointKey; 2], edge: &EdgeGeometry, tolerance_mm: f64
                 Point3::from(end),
                 tolerance_mm,
             )?;
-            let (evidence, ends) = curve_matches_edge(spline, edge, tolerance_mm)?;
-            let direction = if ends[0] == edge.start {
+            let (evidence, ends, endpoint_fit) = curve_matches_edge(spline, edge, tolerance_mm)?;
+            let direction = if ends[0].key == edge.start {
                 direction
             } else {
                 mul(direction, -1.)
@@ -674,7 +696,7 @@ fn generator_piece(parent: [PointKey; 2], edge: &EdgeGeometry, tolerance_mm: f64
             if !monotone_profile(&evidence.key, direction) {
                 return None;
             }
-            fit
+            fit.max(endpoint_fit)
         }
         _ => return None,
     };
@@ -719,6 +741,7 @@ fn full_trim(
     for edge in &boundary.edges {
         let ends = [point_key(edge.start_mm)?, point_key(edge.end_mm)?];
         let geometry = EdgeGeometry {
+            points_mm: [edge.start_mm, edge.end_mm],
             start: ends[0],
             end: ends[1],
             start_vertex: edge.start_vertex,
@@ -746,7 +769,7 @@ fn full_trim(
         let CurveSupport::BSpline(spline) = &geometry.support else {
             return None;
         };
-        let (key, actual) = curve_matches_edge(spline, &geometry, tolerance_mm)?;
+        let (key, actual, endpoint_fit) = curve_matches_edge(spline, &geometry, tolerance_mm)?;
         let matches = profiles
             .iter()
             .enumerate()
@@ -762,7 +785,7 @@ fn full_trim(
         let [(i, piece)] = matches.as_slice() else {
             return None;
         };
-        fit_mm = fit_mm.max(piece.fit_mm);
+        fit_mm = fit_mm.max(piece.fit_mm).max(endpoint_fit);
         covers[*i].push(piece.interval);
     }
     for (generator, cover) in registered_generators.into_iter().zip(&generator_covers) {
@@ -1081,7 +1104,7 @@ pub(super) fn certified_edge(
     {
         return None;
     }
-    let (key, actual) = curve_matches_edge(spline, edge, tolerance_mm)?;
+    let (key, actual, endpoint_fit) = curve_matches_edge(spline, edge, tolerance_mm)?;
     // The source edge must lie on both incident carriers. Reserve the
     // measured analytic incidence error before associating a strip cap:
     // the canonical cap's displacement and the source curve's analytic
@@ -1139,7 +1162,7 @@ pub(super) fn certified_edge(
         }
     }
     let mut piece = selected?;
-    piece.fit_mm += analytic_fit;
+    piece.fit_mm = piece.fit_mm.max(endpoint_fit) + analytic_fit;
     (piece.fit_mm <= tolerance_mm).then_some(piece)
 }
 
@@ -1171,6 +1194,10 @@ mod tests {
         };
         let edge_on = |spline: &BSplineSupport| -> Option<EdgeGeometry> {
             Some(EdgeGeometry {
+                points_mm: [
+                    *spline.control_points_mm.first()?,
+                    *spline.control_points_mm.last()?,
+                ],
                 start: point_key(*spline.control_points_mm.first()?)?,
                 end: point_key(*spline.control_points_mm.last()?)?,
                 start_vertex: 1,
