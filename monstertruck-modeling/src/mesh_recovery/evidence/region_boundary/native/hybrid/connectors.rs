@@ -225,7 +225,7 @@ mod tests {
     use super::super::super::super::patch_lift::tests::spherical_fixture;
     use super::*;
     use crate::mesh_recovery::{
-        AnalyticRecoveryOptions, ReconciledPartition, SharedTrimOptions, SurfaceRegionBudget,
+        AnalyticRecoveryOptions, ReconciledPartition, SurfaceRegionBudget,
         recover_analytic_evidence,
     };
 
@@ -233,24 +233,8 @@ mod tests {
     fn connector_search_respects_permission_and_polygon_budget()
     -> Result<(), Box<dyn std::error::Error>> {
         let (evidence, partition, fallback, sphere) = spherical_fixture()?;
-        let index = RegionBoundaryIndex::new(&evidence)?;
-        let trims = index.assemble_shared_trims(
-            &partition,
-            &evidence.source.positions,
-            SharedTrimOptions {
-                absolute_tolerance: 1.0e-7,
-                relative_tolerance: 1.0e-5,
-                max_interval_edges: 100,
-                source_chord_budget: None,
-            },
-        )?;
-        let strict = NativeTrimOptions {
-            max_vertex_displacement: 1.0e-7,
-            intersection_tolerance: 1.0e-10,
-            angular_resolution: 1.0e-8,
-        };
-        let native =
-            index.construct_native_trims(&partition, &trims, &evidence.source.positions, strict)?;
+        let (trims, native, strict) =
+            super::super::tests::spherical_fixture_native(&evidence, &partition)?;
         let discovery =
             recover_analytic_evidence(&evidence, &AnalyticRecoveryOptions::default())?.discovery;
         let reconciled = ReconciledPartition {

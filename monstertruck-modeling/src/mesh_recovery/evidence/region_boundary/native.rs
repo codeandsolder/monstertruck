@@ -1788,35 +1788,11 @@ mod tests {
             [1.1, 1.5],
             [1.0, 1.6],
         ];
-        let mesh = PolygonMesh::new(
-            StandardAttributes {
-                positions: uv.map(point).to_vec(),
-                ..Default::default()
-            },
-            Faces::from_iter([vec![0, 1, 2], vec![3, 4, 5]]),
-        )?;
-        let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
-        let supports = evidence.source_planar_support.clone();
         let carrier = SurfaceCarrier::LinearRevolution {
             origin,
             axis,
             radius_at_origin: 1.0,
             slope: 0.0,
-        };
-        let (surface, outward) = native_surface(
-            carrier,
-            &evidence,
-            &supports,
-            &evidence.source.positions,
-            native_options(),
-        )?;
-        assert!(outward);
-        let graph = SharedTrimGraph {
-            source_chord_budget: Some(0.05),
-            trims: Vec::new(),
-            regions: Vec::new(),
-            ambiguous_edges: Vec::new(),
-            limited_paths: 0,
         };
         // This is a genuine curved wire on the native cylinder, not a
         // polygonal substitute for its UV domain. Its upper notch omits
@@ -1832,39 +1808,7 @@ mod tests {
             [0., 2.],
         ];
         let wire = cylindrical_fixture_wire(&domain, origin, axis, 1.0)?;
-        let face = Face::new(vec![wire], surface.clone())?;
-        assert!(face.is_geometric_consistent());
-        let context = band::BandContext {
-            carrier,
-            surface: &surface,
-            outward,
-            evidence: &evidence,
-            supports: &supports,
-            positions: &evidence.source.positions,
-            graph: &graph,
-            lifted_deviations: &[],
-            options: native_options(),
-        };
-        let faces = [face];
-        let witness = band::missing_source_vertex(&context, &faces, 0.05)
-            .ok_or("missing source vertex in notch")?;
-        assert!(
-            uv[3..]
-                .iter()
-                .any(|&p| (evidence.source.positions[witness] - point(p)).magnitude() < 1e-8)
-        );
-        assert!(
-            band::missing_source_vertex(
-                &band::BandContext {
-                    supports: &supports[..1],
-                    ..context
-                },
-                &faces,
-                0.05
-            )
-            .is_none()
-        );
-        Ok(())
+        assert_missing_projected_sector_with_orientation(uv.map(point), carrier, wire, true)
     }
 
     #[test]
@@ -1990,6 +1934,15 @@ mod tests {
         carrier: SurfaceCarrier,
         wire: Wire,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        assert_missing_projected_sector_with_orientation(points, carrier, wire, false)
+    }
+
+    fn assert_missing_projected_sector_with_orientation(
+        points: [Point3; 6],
+        carrier: SurfaceCarrier,
+        wire: Wire,
+        require_outward: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let mesh = PolygonMesh::new(
             StandardAttributes {
                 positions: points.to_vec(),
@@ -2006,6 +1959,7 @@ mod tests {
             &evidence.source.positions,
             native_options(),
         )?;
+        assert!(!require_outward || outward);
         let graph = SharedTrimGraph {
             source_chord_budget: Some(0.05),
             trims: Vec::new(),
@@ -2725,16 +2679,7 @@ mod tests {
                 .iter()
                 .cloned()
                 .collect::<crate::Shell>();
-            assert_eq!(shell.len(), 4);
-            assert_eq!(
-                shell.shell_condition(),
-                monstertruck_topology::shell::ShellCondition::Closed
-            );
-            assert_eq!(
-                shell.singular_vertices(),
-                [] as [monstertruck_topology::Vertex<monstertruck_core::cgmath::Point3<f64>>; 0]
-            );
-            assert!(shell.is_geometric_consistent());
+            assert_complete_torus_shell(&shell);
             let (surface, outward) = native_surface(
                 carrier,
                 &evidence,
@@ -2770,6 +2715,19 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    fn assert_complete_torus_shell(shell: &crate::Shell) {
+        assert_eq!(shell.len(), 4);
+        assert_eq!(
+            shell.shell_condition(),
+            monstertruck_topology::shell::ShellCondition::Closed
+        );
+        assert_eq!(
+            shell.singular_vertices(),
+            [] as [monstertruck_topology::Vertex<monstertruck_core::cgmath::Point3<f64>>; 0]
+        );
+        assert!(shell.is_geometric_consistent());
     }
 
     #[test]

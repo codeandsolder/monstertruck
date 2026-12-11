@@ -1442,13 +1442,14 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn hybrid_graph_shares_all_native_trims_and_preserves_retained_faces()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (evidence, partition, fallback, sphere) = spherical_fixture()?;
-        let index = RegionBoundaryIndex::new(&evidence)?;
+    pub(super) fn spherical_fixture_native(
+        evidence: &MeshEvidence,
+        partition: &SurfaceRegionPartition,
+    ) -> Result<(SharedTrimGraph, NativeTrimGraph, NativeTrimOptions), Box<dyn std::error::Error>>
+    {
+        let index = RegionBoundaryIndex::new(evidence)?;
         let graph = index.assemble_shared_trims(
-            &partition,
+            partition,
             &evidence.source.positions,
             SharedTrimOptions {
                 absolute_tolerance: 1.0e-7,
@@ -1462,8 +1463,16 @@ mod tests {
             intersection_tolerance: 1.0e-10,
             angular_resolution: 1.0e-8,
         };
-        let baseline =
-            index.construct_native_trims(&partition, &graph, &evidence.source.positions, strict)?;
+        let native =
+            index.construct_native_trims(partition, &graph, &evidence.source.positions, strict)?;
+        Ok((graph, native, strict))
+    }
+
+    #[test]
+    fn hybrid_graph_shares_all_native_trims_and_preserves_retained_faces()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (evidence, partition, fallback, sphere) = spherical_fixture()?;
+        let (graph, baseline, strict) = spherical_fixture_native(&evidence, &partition)?;
         let patch = RegionPatchOptions {
             budget: SurfaceRegionBudget {
                 vertex: 1.0e-9,
