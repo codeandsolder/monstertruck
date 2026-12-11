@@ -148,6 +148,8 @@ pub mod analytic_carrier;
 pub mod analytic_cone_hyperbola_uv;
 /// Non-sampling, polynomial-bounded curve incidence on analytic carriers.
 pub mod analytic_curve_incidence;
+/// Regular separated sections of a ring torus by a plane.
+pub mod analytic_torus_plane_section;
 /// Explicit regular branches of nonparallel cylindrical surface intersections.
 pub mod analytic_cylinder_intersection;
 /// Non-sampling complete-curve locus bounds against finite line segments.

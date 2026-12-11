@@ -392,6 +392,9 @@ impl Metric<'_> {
             BoundaryChainKey::CylinderIntersection { .. } => {
                 crate::boundary_proof::bounded::intersection_correspondence(a, b, remaining)
             }
+            BoundaryChainKey::TorusSection { .. } => {
+                crate::boundary_proof::bounded::torus_section_correspondence(a, b)
+            }
             _ => None,
         };
         distance.is_some_and(|error| error <= remaining)
@@ -472,7 +475,10 @@ impl Metric<'_> {
             | (
                 BoundaryChainKey::CylinderIntersection { .. },
                 BoundaryChainKey::CylinderIntersection { .. },
-            ) => self.intersection_matches(a, b),
+            )
+            | (BoundaryChainKey::TorusSection { .. }, BoundaryChainKey::TorusSection { .. }) => {
+                self.intersection_matches(a, b)
+            }
             (BoundaryChainKey::Spline { .. }, BoundaryChainKey::Spline { .. }) => {
                 self.spline_matches(a, b)
             }

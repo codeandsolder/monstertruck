@@ -22,10 +22,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
 mod crossing_cylinders;
+mod torus_sections;
 use crossing_cylinders::certify_crossing_cylinders;
 pub(super) use crossing_cylinders::{
     CylinderIntersectionKey, intersection_correspondence, normalize_intersections,
 };
+use torus_sections::certify_torus_section;
+pub(super) use torus_sections::{normalize_torus_sections, torus_section_correspondence};
 
 #[cfg(test)]
 const TOL: f64 = super::TEST_BOUNDARY_TOL_MM;
@@ -368,6 +371,7 @@ pub(super) enum BoundedEdge {
     Circle(CircleLocusKey, Arc),
     CylinderSection(Arc),
     CylinderIntersection(CylinderIntersectionKey, Arc),
+    TorusSection(bool, Arc),
     Spline(super::spline_strip::ProfilePiece),
 }
 
@@ -775,6 +779,7 @@ pub(super) fn certify_flagged_angular_section(
         .and_then(|chart| chart.certify(edge, &rational, tolerance_mm))
         .map(BoundedEdge::CylinderSection)
         .or_else(|| certify_crossing_cylinders(edge, &rational, loci, tolerance_mm))
+        .or_else(|| certify_torus_section(edge, &rational, loci, tolerance_mm))
 }
 
 pub(super) fn classify(
@@ -822,6 +827,9 @@ pub(super) fn classify(
                 certify_crossing_cylinders(edge, &rational, loci, tolerance_mm)
             {
                 return Some(intersection);
+            }
+            if let Some(section) = certify_torus_section(edge, &rational, loci, tolerance_mm) {
+                return Some(section);
             }
             let proposed = circle_section_of_plane_and_support(&loci[0], &loci[1])
                 .or_else(|| circle_section_of_plane_and_support(&loci[1], &loci[0]))

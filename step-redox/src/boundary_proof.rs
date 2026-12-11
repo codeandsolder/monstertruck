@@ -30,8 +30,8 @@ pub use spline_strip::coincidence::{
     SplineCapPrecisionWitness, audit_source_spline_cap_precision,
 };
 mod strip_sense;
-pub(crate) use spline_strip::{certified_native_sweep_face, certified_rational_curve_restriction};
 pub use spline_strip::{SplineCurveKey, SplineStripKey};
+pub(crate) use spline_strip::{certified_native_sweep_face, certified_rational_curve_restriction};
 pub use strip_sense::StripFaceSenseRepair;
 pub(crate) use strip_sense::{ReconciledStripBoundary, reconcile_strip_face_senses};
 
@@ -54,6 +54,7 @@ struct PhysicalBoundaryGroups {
     circular: GroupedCircularSegments,
     cylinder_sections: BTreeMap<[OrientedSupportKey; 2], Vec<bounded::Arc>>,
     cylinder_intersections: GroupedCylinderIntersections,
+    torus_sections: BTreeMap<([OrientedSupportKey; 2], bool), Vec<bounded::Arc>>,
     splines: GroupedSplineSegments,
 }
 
@@ -167,6 +168,12 @@ pub enum BoundaryChainKey {
         positive_branch: bool,
         endpoints_mm: Option<[PointKey; 2]>,
     },
+    /// One separated regular plane/ring-torus intersection branch.
+    TorusSection {
+        supports: [OrientedSupportKey; 2],
+        positive_branch: bool,
+        endpoints_mm: Option<[PointKey; 2]>,
+    },
     /// Complete bounded rational spline, certified on both incident carriers.
     Spline {
         supports: [OrientedSupportKey; 2],
@@ -191,7 +198,8 @@ impl AnalyticBoundarySignature {
                 BoundaryChainKey::Open { endpoints_mm, .. } => Some(*endpoints_mm),
                 BoundaryChainKey::Circular { endpoints_mm, .. }
                 | BoundaryChainKey::CylinderSection { endpoints_mm, .. }
-                | BoundaryChainKey::CylinderIntersection { endpoints_mm, .. } => *endpoints_mm,
+                | BoundaryChainKey::CylinderIntersection { endpoints_mm, .. }
+                | BoundaryChainKey::TorusSection { endpoints_mm, .. } => *endpoints_mm,
                 BoundaryChainKey::Spline { curve, .. } => Some(curve.ends()),
             })
             .flatten()
@@ -559,6 +567,11 @@ fn analytic_boundary_signature(
             &supports, key, &arcs, cells,
         )?);
     }
+    for ((supports, branch), arcs) in groups.torus_sections {
+        chains.extend(bounded::normalize_torus_sections(
+            &supports, branch, &arcs, cells,
+        )?);
+    }
     chains.sort();
 
     let mut supports = component_support.into_values().collect::<Vec<_>>();
@@ -833,6 +846,11 @@ fn group_physical_boundaries(
                 .entry((supports, key))
                 .or_default()
                 .push(arc),
+            Some(bounded::BoundedEdge::TorusSection(branch, arc)) => groups
+                .torus_sections
+                .entry((supports, branch))
+                .or_default()
+                .push(arc),
             Some(bounded::BoundedEdge::Spline(piece)) => groups
                 .splines
                 .entry((supports, piece.profile))
@@ -899,6 +917,7 @@ fn prove_all_supports_are_bounded(
             | BoundaryChainKey::Circular { supports, .. }
             | BoundaryChainKey::CylinderSection { supports, .. }
             | BoundaryChainKey::CylinderIntersection { supports, .. }
+            | BoundaryChainKey::TorusSection { supports, .. }
             | BoundaryChainKey::Spline { supports, .. } => supports.iter(),
         })
         .cloned()
