@@ -17,7 +17,6 @@ use monstertruck_geometry::{
     proof_bezier_spans,
 };
 use monstertruck_io::step::load::StepModelSpace;
-use num_traits::ToPrimitive;
 use serde::Serialize;
 use std::collections::HashMap;
 use step_p21::ast::EntityInstance;
@@ -203,26 +202,77 @@ fn certified_bspline_extraction_error_mm(spline: &BSplineSupport) -> Option<f64>
     {
         return None;
     }
-    let min_span = spline
-        .knots
-        .windows(2)
-        .filter_map(|w| (w[1] > w[0]).then_some((w[1] - w[0]) / (hi - lo)))
-        .reduce(f64::min)?;
-    let coordinate_scale = spline
+    // Compare the extracted floating Bernstein coefficients with outward
+    // enclosures of the original Cartesian poles and weights. Knot widths
+    // are not themselves an error estimate: a clamped, arbitrarily short
+    // Bezier span requires no extraction blends at all.
+    use monstertruck_core::interval::Interval;
+    let weights = spline.weights.clone().unwrap_or_else(|| vec![1.0; n]);
+    if weights.len() != n || weights.iter().any(|w| !w.is_finite() || *w <= 0.0) {
+        return None;
+    }
+    let scale = Interval::point(weights.iter().copied().reduce(f64::max)?);
+    let controls = spline
         .control_points_mm
         .iter()
-        .flatten()
-        .map(|x| x.abs())
-        .reduce(f64::max)?
-        .max(1.);
-    let weight_ratio = if let Some(weights) = &spline.weights {
-        weights.iter().copied().reduce(f64::min)? / weights.iter().copied().reduce(f64::max)?
-    } else {
-        1.
-    };
-    let operation_error = 16. * order.to_f64()? * f64::EPSILON / min_span;
-    let error_mm = 2. * coordinate_scale * operation_error / weight_ratio.powi(2);
-    (error_mm.is_finite() && error_mm <= POINT_Q_MM / 4.).then_some(error_mm)
+        .zip(weights)
+        .map(|(p, w)| {
+            let w = Interval::point(w).checked_div(scale)?;
+            Some([
+                Interval::point(p[0]).mul_outward(w),
+                Interval::point(p[1]).mul_outward(w),
+                Interval::point(p[2]).mul_outward(w),
+                w,
+            ])
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let exact = monstertruck_geometry::interval_bezier_spans(&controls, &spline.knots)?;
+    let numeric = spline.rational_curve()?;
+    let approx = proof_bezier_spans(numeric.non_rationalized())?;
+    if exact.len() != approx.len() {
+        return None;
+    }
+    let mut error = 0.0_f64;
+    for (a, b) in exact.iter().zip(approx) {
+        if a.parameter != [b.start, b.end] || a.values.len() != b.controls.len() {
+            return None;
+        }
+        let mut min_w = f64::INFINITY;
+        let mut max_xyz_error = 0.0_f64;
+        let mut max_w_error = 0.0_f64;
+        let mut position_bound = 0.0_f64;
+        for (enclosure, pole) in a.values.iter().zip(b.controls) {
+            min_w = min_w.min(enclosure[3].lo);
+            if pole[3] <= 0.0 || min_w <= 0.0 {
+                return None;
+            }
+            let delta = std::array::from_fn::<_, 4, _>(|i| {
+                enclosure[i].sub_outward(Interval::point(pole[i]))
+            });
+            let norm = |v: &[Interval]| {
+                v.iter()
+                    .fold(Interval::point(0.0), |s, x| s.add_outward(x.square()))
+                    .sqrt()
+            };
+            max_xyz_error = max_xyz_error.max(norm(&delta[..3])?.hi);
+            max_w_error = max_w_error.max(delta[3].magnitude());
+            let position = [
+                Interval::point(pole[0]).checked_div(Interval::point(pole[3]))?,
+                Interval::point(pole[1]).checked_div(Interval::point(pole[3]))?,
+                Interval::point(pole[2]).checked_div(Interval::point(pole[3]))?,
+            ];
+            position_bound = position_bound.max(norm(&position)?.hi);
+        }
+        // Positive Bernstein weights bound each homogeneous error by
+        // its largest coefficient; the approximate rational position
+        // lies in its projected control hull.
+        let span_error = Interval::point(max_xyz_error)
+            .add_outward(Interval::point(position_bound).scale(max_w_error))
+            .checked_div(Interval::point(min_w))?
+            .hi;
+        error = error.max(span_error);
+    }
+    (error.is_finite() && error <= POINT_Q_MM / 4.0).then_some(error)
 }
 
 /// Prove an authored curve against a finite restriction of an independently
