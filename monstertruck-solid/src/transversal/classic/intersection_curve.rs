@@ -1354,6 +1354,88 @@ mod tests {
     }
 
     #[test]
+    fn intersection_leader_keeps_multi_turn_screw_branch_through_cylinder_seams()
+    -> anyhow::Result<()> {
+        use monstertruck_geometry::rational_screw::RationalScrewMotion;
+
+        let origin = Point3::origin();
+        let axis = Vector3::unit_z();
+        let profile = BsplineCurve::new(
+            KnotVector::bezier_knot(1),
+            vec![
+                Point3::new(0.9, 0.0, 0.0).to_homogeneous(),
+                Point3::new(1.1, 0.0, 0.2).to_homogeneous() * 0.7,
+            ],
+        )?;
+        let cylinder = RevolutionSurface::by_revolution(
+            Line(Point3::new(1.0, 0.0, -0.5), Point3::new(1.0, 0.0, 5.5)),
+            origin,
+            axis,
+        );
+        let cylinder = NurbsSurface::new(
+            cylinder
+                .try_into_homogeneous_bspline_surface()
+                .ok_or_else(|| anyhow::anyhow!("exact cylindrical chart"))?,
+        );
+        let tolerance = BooleanTolerance::new(1.0e-6);
+        for sign in [-1.0, 1.0] {
+            let motion = RationalScrewMotion::new(
+                origin,
+                axis,
+                sign * 6.25 * std::f64::consts::TAU,
+                5.0,
+                50,
+            )
+            .ok_or_else(|| anyhow::anyhow!("regular multi-turn motion"))?;
+            let strip = motion
+                .surface(&profile)
+                .ok_or_else(|| anyhow::anyhow!("authored screw surface"))?;
+            // Radius 1 cuts the straight section at its physical midpoint,
+            // regardless of the unequal section weights. Its path is the
+            // independently constructed exact rational intersection curve.
+            let expected = motion
+                .curve(Point3::new(1.0, 0.0, 0.1))
+                .ok_or_else(|| anyhow::anyhow!("exact intersection"))?;
+            let parameters = (0..=200)
+                .map(|i| 0.98f64.mul_add(f64::from(i) / 200.0, 0.01))
+                .collect::<Vec<_>>();
+            let raw = PolylineCurve(
+                parameters
+                    .iter()
+                    .map(|&t| {
+                        let p = expected.evaluate(t);
+                        p + Vector3::new(p.x, p.y, 0.0) * 2.0e-5 + axis * 1.0e-5
+                    })
+                    .collect(),
+            );
+            let recovered =
+                build_intersection_curve(strip, cylinder.clone(), raw.clone(), tolerance)?;
+            assert_eq!(recovered.leader().len(), raw.len());
+            let mut previous = 0.0;
+            for ((&t, &seed), &point) in parameters
+                .iter()
+                .zip(raw.iter())
+                .zip(recovered.leader().iter())
+            {
+                let parameter = expected
+                    .search_nearest_parameter(point, Some(t), 100)
+                    .ok_or_else(|| anyhow::anyhow!("intersection branch projection"))?;
+                assert!(
+                    parameter > previous,
+                    "intersection must advance through all turns"
+                );
+                assert!(
+                    expected.evaluate(parameter).distance(point)
+                        <= tolerance.surface_support_residual()
+                );
+                assert!(point.distance(seed) <= tolerance.mesh_seed);
+                previous = parameter;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn intersection_leader_continuation_certifies_dense_transverse_planes() {
         let leader = PolylineCurve(
             (0..=100)
