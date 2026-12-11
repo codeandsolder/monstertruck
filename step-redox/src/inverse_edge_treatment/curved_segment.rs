@@ -11,8 +11,8 @@ use super::{
     KernelNewEdge, KernelPatchCurve, KernelPatchEdgeRef, KernelPatchEdgeUse, KernelPatchVertexRef,
     KernelTopologyPatch, OrientedEdgeUse, ReducedFace, ReducedSolid, SurfaceSupport,
     TreatmentTopology, add, carrier_run_neighbors, cross, distance, dot, edge_face_users, face,
-    global_edge_endpoints, mul, norm, normalize, normalize_retained_edge_rewrites,
-    plan_terminal_splices, sub, topology_edges, topology_face, unique_face_edges,
+    global_edge_endpoints, mul, norm, normalize, plan_terminal_splices,
+    segment_contraction::finish, sub, topology_edges, topology_face, unique_face_edges,
 };
 use crate::brep::{BSplineSupport, CylinderSupport, PlaneSupport};
 use anyhow::{Context, Result, bail, ensure};
@@ -549,26 +549,32 @@ pub(super) fn plan_curved_segment_patch(
         provenance,
         &terminal_edges,
     )?);
-    let rewrites = normalize_retained_edge_rewrites(&edits, data_section, provenance)?;
-    Ok(Some(KernelTopologyPatch {
-        remove_faces: vec![topology_face(
-            provenance,
-            data_section,
-            evidence.treatment_face_id,
-        )?],
-        new_vertices: snapped.to_vec(),
-        new_edges: vec![KernelNewEdge {
-            vertices: (KernelPatchVertexRef::New(0), KernelPatchVertexRef::New(1)),
-            curve: KernelPatchCurve::Line {
-                start_mm: snapped[0],
-                end_mm: snapped[1],
-            },
-        }],
-        rewrite_edges: rewrites,
-        face_splices,
-        face_boundary_replacements: Vec::new(),
-        require_unused_edges: topology_edges(provenance, data_section, treatment_edges)?,
-    }))
+    let patch = finish(
+        solid,
+        &edits,
+        data_section,
+        provenance,
+        KernelTopologyPatch {
+            remove_faces: vec![topology_face(
+                provenance,
+                data_section,
+                evidence.treatment_face_id,
+            )?],
+            new_vertices: snapped.to_vec(),
+            new_edges: vec![KernelNewEdge {
+                vertices: (KernelPatchVertexRef::New(0), KernelPatchVertexRef::New(1)),
+                curve: KernelPatchCurve::Line {
+                    start_mm: snapped[0],
+                    end_mm: snapped[1],
+                },
+            }],
+            rewrite_edges: Vec::new(),
+            face_splices,
+            face_boundary_replacements: Vec::new(),
+            require_unused_edges: topology_edges(provenance, data_section, treatment_edges)?,
+        },
+    )?;
+    Ok(Some(patch))
 }
 
 #[cfg(test)]
