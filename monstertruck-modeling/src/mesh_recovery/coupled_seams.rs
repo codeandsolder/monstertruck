@@ -1,7 +1,7 @@
 //! Atomic smoothing of rectangular ruled strips and their adjacent planar trims.
 use crate::{
-    BsplineCurve, BsplineSurface, Curve, InnerSpace, KERNEL_EPSILON, KnotVector, NurbsSurface,
-    Point3, Shell, Surface, Vector3, Vector4,
+    BsplineCurve, BsplineSurface, Curve, KERNEL_EPSILON, KnotVector, NurbsSurface, Point3, Shell,
+    Surface, Vector3, Vector4,
 };
 use monstertruck_geometry::{
     analytic_tensor_chart::{
@@ -244,17 +244,17 @@ fn normal(shell: &NativeShell, face: usize) -> Option<Vector3> {
 
 // Intersection of the two tangent-error disks in a common plane.
 fn planar_tangent(a: Vector3, b: Vector3, n: Vector3, radii: [f64; 2]) -> Option<Vector3> {
-    let pa = a - n * a.dot(n);
-    let pb = b - n * b.dot(n);
+    let pa = a - n * a.dot(&n);
+    let pb = b - n * b.dot(&n);
     let effective = |r: f64, v: Vector3| {
-        let residual = v.dot(n).abs();
+        let residual = v.dot(&n).abs();
         (residual <= r).then(|| ((r - residual) * (r + residual)).sqrt())
     };
     let ra = effective(radii[0], a)?;
     let rb = effective(radii[1], b)?;
     let desired = (pa + pb) * 0.5;
     let delta = pb - pa;
-    let length = delta.magnitude();
+    let length = delta.norm();
     let candidate = if length == 0.0 {
         desired
     } else {
@@ -266,7 +266,7 @@ fn planar_tangent(a: Vector3, b: Vector3, n: Vector3, radii: [f64; 2]) -> Option
         }
         pa + direction * (length * 0.5).clamp(lo, hi)
     };
-    (candidate.dot(a) > 0.0 && candidate.dot(b) > 0.0).then_some(candidate)
+    (candidate.dot(&a) > 0.0 && candidate.dot(&b) > 0.0).then_some(candidate)
 }
 
 fn common_tangent(
@@ -278,22 +278,22 @@ fn common_tangent(
     same_plane: bool,
 ) -> Option<Vector3> {
     let average = (a + b) * 0.5;
-    let intersection = n.cross(m);
-    let tangent = if same_plane || intersection.magnitude() < 1e-14 {
+    let intersection = n.cross(&m);
+    let tangent = if same_plane || intersection.norm() < 1e-14 {
         planar_tangent(a, b, n, radii)?
     } else {
         let mut direction = intersection.normalize();
-        if direction.dot(average) < 0.0 {
+        if direction.dot(&average) < 0.0 {
             direction = -direction;
         }
         let mut lo = 0.0_f64;
         let mut hi = f64::INFINITY;
         for (secant, radius) in [a, b].into_iter().zip(radii) {
-            let along = secant.dot(direction);
+            let along = secant.dot(&direction);
             if along <= 0.0 {
                 return None;
             }
-            let transverse = (secant - direction * along).magnitude();
+            let transverse = (secant - direction * along).norm();
             if transverse > radius {
                 return None;
             }
@@ -304,13 +304,13 @@ fn common_tangent(
         if hi < lo || hi <= 0.0 {
             return None;
         }
-        direction * average.dot(direction).clamp(lo, hi)
+        direction * average.dot(&direction).clamp(lo, hi)
     };
     ([tangent.x, tangent.y, tangent.z]
         .iter()
         .all(|x| x.is_finite())
-        && tangent.dot(a) > 0.0
-        && tangent.dot(b) > 0.0)
+        && tangent.dot(&a) > 0.0
+        && tangent.dot(&b) > 0.0)
         .then_some(tangent)
 }
 
@@ -441,7 +441,7 @@ pub(super) fn common_chart(
     let second = net.first()?.get(1)?;
     // Source is the polynomial lift (all weights one).
     let xyz = |v: &Vector4| Vector3::new(v.x, v.y, v.z);
-    let normal = (xyz(first) - xyz(origin)).cross(xyz(second) - xyz(origin));
+    let normal = (xyz(first) - xyz(origin)).cross(&(xyz(second) - xyz(origin)));
     let mut axes = [0, 1, 2];
     axes.sort_unstable_by(|&left, &right| normal[right].abs().total_cmp(&normal[left].abs()));
     for axis in axes {

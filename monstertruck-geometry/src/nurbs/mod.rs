@@ -15,7 +15,7 @@ use crate::{
     Bound, Bounded, Debug, Deserialize, INCLUDE_CURVE_TRIALS, PRESEARCH_DIVISION, Serialize,
     errors, prelude::*,
 };
-use monstertruck_core::cgmath64::control_point::ControlPoint;
+use monstertruck_core::math::control_point::ControlPoint;
 use smallvec::SmallVec;
 
 /// A non-decreasing sequence of parameter values defining the piecewise structure of a B-spline.
@@ -314,14 +314,14 @@ pub const fn inv_or_zero(delta: f64) -> f64 { if delta == 0.0 { 0.0 } else { 1.0
 
 mod gaussian_elimination {
     use super::ControlPoint;
-    use monstertruck_core::cgmath64::cgmath::BaseFloat;
+    use monstertruck_core::math::KernelScalar;
 
     /// Solve a square augmented system using Gaussian elimination with partial
     /// pivoting, overwriting the appended right-hand sides with the solutions.
     /// Singular systems and malformed/nonfinite input return None.
     /// No absolute pivot cutoff is imposed: a small but nonzero pivot can be
     /// valid for a well-scaled equation with small coefficients.
-    fn solve_augmented<S: BaseFloat>(matrix: &mut [Vec<S>]) -> Option<()> {
+    fn solve_augmented<S: KernelScalar>(matrix: &mut [Vec<S>]) -> Option<()> {
         let size = matrix.len();
         let width = matrix.first()?.len();
         if width <= size
@@ -357,7 +357,7 @@ mod gaussian_elimination {
         back_substitute(matrix)
     }
 
-    fn select_pivot<S: BaseFloat>(matrix: &[Vec<S>], column: usize) -> Option<usize> {
+    fn select_pivot<S: KernelScalar>(matrix: &[Vec<S>], column: usize) -> Option<usize> {
         let mut pivot = column;
         let mut magnitude = matrix[column][column].abs();
         for (index, row) in matrix.iter().enumerate().skip(column + 1) {
@@ -391,7 +391,7 @@ mod gaussian_elimination {
         )
     }
 
-    fn back_substitute<S: BaseFloat>(matrix: &mut [Vec<S>]) -> Option<()> {
+    fn back_substitute<S: KernelScalar>(matrix: &mut [Vec<S>]) -> Option<()> {
         let size = matrix.len();
         for index in (0..size).rev() {
             let (remaining, solved) = matrix.split_at_mut(index + 1);

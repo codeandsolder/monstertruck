@@ -34,7 +34,7 @@ fn incidence<S>(faces: &[CompressedFace<S>], edge_count: usize) -> Option<Vec<Ve
 }
 
 fn unit_vector(value: Vector3) -> Option<Vector3> {
-    let norm = value.magnitude();
+    let norm = value.norm();
     (norm.is_finite() && norm > 0.0).then(|| value / norm)
 }
 
@@ -60,8 +60,8 @@ fn radial_pairs<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
             return None;
         }
         let normal = unit_vector(surface.normal(u, v))? * if face.orientation { 1.0 } else { -1.0 };
-        let inward = unit_vector(normal.cross(tangent))? * if use_.forward { 1.0 } else { -1.0 };
-        let angle = inward.dot(transverse).atan2(inward.dot(radial));
+        let inward = unit_vector(normal.cross(&tangent))? * if use_.forward { 1.0 } else { -1.0 };
+        let angle = inward.dot(&transverse).atan2(inward.dot(&radial));
         if !angle.is_finite() {
             return None;
         }

@@ -12,7 +12,7 @@ use super::{
     trim_locus::NativeSourceLocus,
 };
 use crate::{
-    Curve, Edge, Face, IncludeCurve, InnerSpace, Invertible, Line, Matrix4, ParametricSurface,
+    Curve, Edge, Face, IncludeCurve, Invertible, Line, Matrix4, ParametricSurface,
     ParametricSurface3D, Plane, Point3, Processor, RevolutionSurface, Sphere, Surface,
     ToSameGeometry, Torus, TrimmedCurve, UnitCircle, Vector3, Vertex, Wire, builder,
 };
@@ -310,9 +310,7 @@ impl RegionBoundaryIndex<'_> {
         let max_vertex_displacement = vertices
             .iter()
             .zip(positions)
-            .filter_map(|(vertex, &source)| {
-                vertex.as_ref().map(|v| (v.point() - source).magnitude())
-            })
+            .filter_map(|(vertex, &source)| vertex.as_ref().map(|v| (v.point() - source).norm()))
             .fold(0.0_f64, f64::max);
         let RegionAssembly { regions, .. } = RegionAssemblyInput {
             evidence: self.evidence,
@@ -513,7 +511,7 @@ impl RegionAssemblyInput<'_> {
         }
         let alternate =
             sphere_chart::rim_axis(axial_center, boundary, self.graph, &self.evidence.positions)?;
-        if axis.cross(alternate).magnitude() <= self.options.angular_resolution {
+        if axis.cross(&alternate).norm() <= self.options.angular_resolution {
             return None;
         }
         let candidate = SurfaceCarrier::CircularRevolution {
@@ -896,9 +894,9 @@ fn trim_intervals(
                 }
                 let left = *points.get(a).ok_or(NativeTrimError::InvalidSource)? - circle.center;
                 let right = *points.get(b).ok_or(NativeTrimError::InvalidSource)? - circle.center;
-                let u = left - circle.normal * left.dot(circle.normal);
-                let v = right - circle.normal * right.dot(circle.normal);
-                let step = circle.normal.dot(u.cross(v)).atan2(u.dot(v));
+                let u = left - circle.normal * left.dot(&circle.normal);
+                let v = right - circle.normal * right.dot(&circle.normal);
+                let step = circle.normal.dot(&u.cross(&v)).atan2(u.dot(&v));
                 if step * circle.signed_sweep_radians <= 0.0 {
                     return Err(NativeTrimError::EdgeGeometry);
                 }
@@ -1207,7 +1205,7 @@ fn junction_candidates(
             .map(|section| {
                 section
                     .projected(point)
-                    .map_or(f64::INFINITY, |p| (p - point).magnitude())
+                    .map_or(f64::INFINITY, |p| (p - point).norm())
             })
             .fold(0.0_f64, f64::max)
     };
@@ -1219,7 +1217,7 @@ fn junction_candidates(
     }
     let mut candidates = candidates
         .filter(|&point| {
-            (point - source).magnitude() <= options.max_vertex_displacement
+            (point - source).norm() <= options.max_vertex_displacement
                 && carriers.iter().all(|carrier| {
                     carrier
                         .signed_constraint(point)
@@ -1231,8 +1229,8 @@ fn junction_candidates(
     candidates.sort_by(|&a, &b| {
         branch_error(a).total_cmp(&branch_error(b)).then(
             (a - source)
-                .magnitude2()
-                .total_cmp(&(b - source).magnitude2()),
+                .norm_squared()
+                .total_cmp(&(b - source).norm_squared()),
         )
     });
     (initial, candidates)
@@ -1257,7 +1255,7 @@ fn native_edge(
         SharedTrimGeometry::Line(_) => {
             // Topological identity is not a geometric length proof. A
             // collapsed line has no STEP direction and is not a valid trim.
-            let length = (back.point() - front.point()).magnitude();
+            let length = (back.point() - front.point()).norm();
             if !length.is_finite() || length <= 0.0 {
                 return Err(NativeTrimError::EdgeGeometry);
             }
@@ -1323,24 +1321,24 @@ fn native_circle_edge(
     tolerance: f64,
 ) -> Result<Edge, NativeTrimError> {
     let delta = front.point() - center;
-    let radial = delta - normal * delta.dot(normal);
-    if radial.magnitude() <= 0.0 {
+    let radial = delta - normal * delta.dot(&normal);
+    if radial.norm() <= 0.0 {
         return Err(NativeTrimError::EdgeGeometry);
     }
     let x = radial.normalize() * radius;
     let axis = normal * sweep.signum();
-    let y = axis.cross(x);
+    let y = axis.cross(&x);
     let delta = back.point() - center;
-    let angle = delta.dot(y).atan2(delta.dot(x)).rem_euclid(TAU);
+    let angle = delta.dot(&y).atan2(delta.dot(&x)).rem_euclid(TAU);
     if (angle - sweep.abs()).abs() * radius > tolerance * 4.0 {
         return Err(NativeTrimError::EdgeGeometry);
     }
-    let transform = Matrix4::from_cols(
-        x.extend(0.0),
-        y.extend(0.0),
-        axis.extend(0.0),
+    let transform = Matrix4::from_columns(&[
+        x.push(0.0),
+        y.push(0.0),
+        axis.push(0.0),
         center.to_homogeneous(),
-    );
+    ]);
     let curve = Processor::with_transform(
         TrimmedCurve::new(UnitCircle::<Point3>::new(), (0.0, angle)),
         transform,
@@ -1423,7 +1421,7 @@ fn circular_rim_axis(
         return None;
     };
     let tolerance = options.intersection_tolerance;
-    if (first.center - center).cross(first.normal).magnitude() > tolerance {
+    if (first.center - center).cross(&first.normal).norm() > tolerance {
         return None;
     }
     let mut sweep = 0.0;
@@ -1436,7 +1434,7 @@ fn circular_rim_axis(
         }
         let orientation = if reference.reversed { -1.0 } else { 1.0 };
         sweep = (circle.signed_sweep_radians * orientation)
-            .mul_add(first.normal.dot(circle.normal).signum(), sweep);
+            .mul_add(first.normal.dot(&circle.normal).signum(), sweep);
     }
     ((sweep.abs() - TAU).abs() <= options.angular_resolution).then_some(first.normal)
 }
@@ -1502,12 +1500,12 @@ fn native_surface(
             profile_radius,
         } => {
             let (u, v) = normal_basis(axis);
-            let transform = Matrix4::from_cols(
-                u.extend(0.0),
-                v.extend(0.0),
-                axis.extend(0.0),
+            let transform = Matrix4::from_columns(&[
+                u.push(0.0),
+                v.push(0.0),
+                axis.push(0.0),
                 axial_center.to_homogeneous(),
-            );
+            ]);
             if radial_center.abs() <= crate::KERNEL_EPSILON {
                 (
                     Surface::Sphere(Processor::with_transform(
@@ -1531,7 +1529,7 @@ fn native_surface(
         .signed_constraint(point)
         .ok_or(NativeTrimError::UnsupportedCarrier)?
         .0;
-    if (surface.normal(probe[0], probe[1]).dot(target) > 0.0) != outward {
+    if (surface.normal(probe[0], probe[1]).dot(&target) > 0.0) != outward {
         surface.invert();
     }
     Ok((surface, outward))
@@ -1565,7 +1563,7 @@ fn region_outward(
         .signed_constraint(centroid)
         .ok_or(NativeTrimError::UnsupportedCarrier)?
         .0;
-    Ok(normal.dot(support.normal) > 0.0)
+    Ok(normal.dot(&support.normal) > 0.0)
 }
 
 // Near a cone tip, roundoff can make the fitted radius slightly
@@ -1604,7 +1602,7 @@ fn axial_span(
                 .source_polygon_vertices(polygon)
                 .ok_or(NativeTrimError::InvalidSource)?
             {
-                let z = (points[v] - origin).dot(axis);
+                let z = (points[v] - origin).dot(&axis);
                 min = min.min(z);
                 max = max.max(z);
             }
@@ -1658,13 +1656,13 @@ fn chart_point(carrier: SurfaceCarrier, point: Point3, resolution: f64) -> Optio
         SurfaceCarrier::Plane { origin, normal } => {
             let (u, v) = normal_basis(normal);
             let delta = point - origin;
-            Some([delta.dot(u), delta.dot(v)])
+            Some([delta.dot(&u), delta.dot(&v)])
         }
         SurfaceCarrier::LinearRevolution { origin, axis, .. } => {
             let (u, v) = normal_basis(axis);
             let delta = point - origin;
-            let (x, y) = (delta.dot(u), delta.dot(v));
-            (x.hypot(y) > resolution).then(|| [y.atan2(x), delta.dot(axis)])
+            let (x, y) = (delta.dot(&u), delta.dot(&v));
+            (x.hypot(y) > resolution).then(|| [y.atan2(x), delta.dot(&axis)])
         }
         SurfaceCarrier::CircularRevolution {
             axial_center,
@@ -1674,9 +1672,9 @@ fn chart_point(carrier: SurfaceCarrier, point: Point3, resolution: f64) -> Optio
         } => {
             let (u, v) = normal_basis(axis);
             let delta = point - axial_center;
-            let (x, y) = (delta.dot(u), delta.dot(v));
+            let (x, y) = (delta.dot(&u), delta.dot(&v));
             let rho = x.hypot(y);
-            (rho > resolution).then(|| [y.atan2(x), delta.dot(axis).atan2(rho - radial_center)])
+            (rho > resolution).then(|| [y.atan2(x), delta.dot(&axis).atan2(rho - radial_center)])
         }
     }
 }
@@ -1771,7 +1769,7 @@ mod tests {
     #[test]
     fn finite_cylinder_domain_witness_distinguishes_notch_from_carrier()
     -> Result<(), Box<dyn std::error::Error>> {
-        let axis = Vector3::unit_z();
+        let axis = Vector3::z();
         let origin = Point3::new(0.0, 0.0, 0.0);
         let (u, v) = normal_basis(axis);
         let point = |[theta, z]: [f64; 2]| origin + u * theta.cos() + v * theta.sin() + axis * z;
@@ -1846,7 +1844,7 @@ mod tests {
         assert!(
             uv[3..]
                 .iter()
-                .any(|&p| (evidence.positions[witness] - point(p)).magnitude() < 1e-8)
+                .any(|&p| (evidence.positions[witness] - point(p)).norm() < 1e-8)
         );
         assert!(
             band::missing_source_vertex(
@@ -1867,7 +1865,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let point = |x, y| Point3::new(x, y, 0.0);
         let origin = point(0.0, 0.0);
-        let normal = Vector3::unit_z();
+        let normal = Vector3::z();
         let carrier = SurfaceCarrier::Plane { origin, normal };
         let mesh = PolygonMesh::new(
             StandardAttributes {
@@ -1946,7 +1944,7 @@ mod tests {
     #[test]
     fn finite_cone_apex_domain_excludes_omitted_sector() -> Result<(), Box<dyn std::error::Error>> {
         let origin = Point3::new(0.0, 0.0, 0.0);
-        let axis = Vector3::unit_z();
+        let axis = Vector3::z();
         let (u, v) = normal_basis(axis);
         let point = |angle: f64, z: f64| origin + (u * angle.cos() + v * angle.sin() + axis) * z;
         let points = [
@@ -2027,7 +2025,7 @@ mod tests {
         assert!(
             points[3..]
                 .iter()
-                .any(|&p| (evidence.positions[witness] - p).magnitude() < 1e-8)
+                .any(|&p| (evidence.positions[witness] - p).norm() < 1e-8)
         );
         assert!(
             band::missing_source_vertex(
@@ -2047,7 +2045,7 @@ mod tests {
     fn finite_sphere_pole_domain_excludes_omitted_sector() -> Result<(), Box<dyn std::error::Error>>
     {
         let origin = Point3::new(0.0, 0.0, 0.0);
-        let axis = Vector3::unit_z();
+        let axis = Vector3::z();
         let (u, v) = normal_basis(axis);
         let point = |angle: f64, latitude: f64| {
             origin + (u * angle.cos() + v * angle.sin()) * latitude.cos() + axis * latitude.sin()
@@ -2195,7 +2193,7 @@ mod tests {
         supports.dedup();
         let carrier = SurfaceCarrier::LinearRevolution {
             origin: Point3::new(0.0, 0.0, 0.0),
-            axis: Vector3::unit_z(),
+            axis: Vector3::z(),
             radius_at_origin: 1.0,
             slope: 0.0,
         };
@@ -2277,7 +2275,7 @@ mod tests {
                 &supports,
                 SurfaceCarrier::LinearRevolution {
                     origin: Point3::new(0.0, 0.0, 0.0),
-                    axis: Vector3::unit_z(),
+                    axis: Vector3::z(),
                     radius_at_origin: 2.0,
                     slope,
                 },
@@ -2349,7 +2347,7 @@ mod tests {
         let supports = (0..evidence.planar_supports.len()).collect::<Vec<_>>();
         let carrier = SurfaceCarrier::CircularRevolution {
             axial_center: Point3::new(0.0, 0.0, 0.0),
-            axis: Vector3::unit_z(),
+            axis: Vector3::z(),
             radial_center: 3.0,
             profile_radius: 1.0,
         };
@@ -2417,8 +2415,8 @@ mod tests {
         // A fitted carrier may differ at roundoff scale from a source
         // extremum. The existing native intersection tolerance covers it.
         let carrier = SurfaceCarrier::CircularRevolution {
-            axial_center: origin + Vector3::unit_z() * 1.0e-12,
-            axis: Vector3::unit_z(),
+            axial_center: origin + Vector3::z() * 1.0e-12,
+            axis: Vector3::z(),
             radial_center: major,
             profile_radius: minor,
         };
@@ -2480,7 +2478,7 @@ mod tests {
         for slope in [0.0_f64, 0.1, -0.1] {
             let carrier = SurfaceCarrier::LinearRevolution {
                 origin,
-                axis: Vector3::unit_z(),
+                axis: Vector3::z(),
                 radius_at_origin: 4.0,
                 slope,
             };
@@ -2503,7 +2501,7 @@ mod tests {
         let origin = Point3::new(14.0, -3.0, 27.0);
         let carrier = SurfaceCarrier::CircularRevolution {
             axial_center: origin,
-            axis: Vector3::unit_z(),
+            axis: Vector3::z(),
             radial_center: 0.0,
             profile_radius: 3.0,
         };
@@ -2564,7 +2562,7 @@ mod tests {
         let ring = 16_usize;
         let carrier = SurfaceCarrier::LinearRevolution {
             origin: Point3::new(0.0, 0.0, 0.0),
-            axis: Vector3::unit_z(),
+            axis: Vector3::z(),
             radius_at_origin: 1.0,
             slope: 0.0,
         };
@@ -2663,7 +2661,7 @@ mod tests {
         let (positions, polygons) = complete_torus_fixture();
         let carrier = SurfaceCarrier::CircularRevolution {
             axial_center: Point3::new(0.0, 0.0, 0.0),
-            axis: Vector3::unit_z(),
+            axis: Vector3::z(),
             radial_center: 3.0,
             profile_radius: 1.0,
         };
@@ -2722,7 +2720,7 @@ mod tests {
             );
             assert_eq!(
                 shell.singular_vertices(),
-                [] as [monstertruck_topology::Vertex<monstertruck_core::cgmath::Point3<f64>>; 0]
+                [] as [monstertruck_topology::Vertex<monstertruck_core::Point3>; 0]
             );
             assert!(shell.is_geometric_consistent());
             let (surface, outward) = native_surface(
@@ -2772,7 +2770,7 @@ mod tests {
             source_edges: Vec::new(),
             geometry: SharedTrimGeometry::Line(super::super::ContactLineEvidence {
                 endpoints: [a, b],
-                direction: Vector3::unit_x(),
+                direction: Vector3::x(),
                 chord_length: 1.0,
                 max_vertex_offset: 0.0,
                 max_reverse_step: 0.0,
@@ -2842,7 +2840,7 @@ mod tests {
             &points,
             &[0, 1, 2],
             Point3::new(0.0, 0.0, 0.0),
-            Vector3::unit_z(),
+            Vector3::z(),
             1.0,
             1.0,
         )
@@ -2900,7 +2898,7 @@ mod tests {
             &points,
             &[0, 1],
             Point3::new(0.0, 0.0, 0.0),
-            Vector3::unit_z(),
+            Vector3::z(),
             1.0,
             1.0,
         )
@@ -2932,9 +2930,7 @@ mod tests {
         let original = vertices[0].clone().ok_or("vertex")?;
         let (sin, cos) = 1.0e-9_f64.sin_cos();
         let candidate = Point3::new(cos, sin, 0.0);
-        assert!(
-            (candidate - points[0]).magnitude() > native_options().intersection_tolerance * 4.0
-        );
+        assert!((candidate - points[0]).norm() > native_options().intersection_tolerance * 4.0);
         refine_native_junctions(
             &graph,
             &intervals,
@@ -2983,7 +2979,7 @@ mod tests {
             .collect::<Vec<_>>();
         let carrier = SurfaceCarrier::CircularRevolution {
             axial_center: Point3::new(0.0, 0.0, 0.0),
-            axis: Vector3::unit_z(),
+            axis: Vector3::z(),
             radial_center: radii[0],
             profile_radius: radii[1],
         };
@@ -3214,7 +3210,7 @@ mod tests {
         supports.dedup();
         let carrier = SurfaceCarrier::CircularRevolution {
             axial_center: Point3::new(0.0, 0.0, 0.0),
-            axis: Vector3::unit_z(),
+            axis: Vector3::z(),
             radial_center: 0.0,
             profile_radius: 1.0,
         };
@@ -3300,7 +3296,7 @@ mod tests {
         supports.dedup();
         let carrier = SurfaceCarrier::CircularRevolution {
             axial_center: Point3::new(0.0, 0.0, 0.0),
-            axis: Vector3::unit_y(),
+            axis: Vector3::y(),
             radial_center: 0.0,
             profile_radius: 1.0,
         };
@@ -3383,7 +3379,7 @@ mod tests {
                 // A spherical carrier has no intrinsic axis. The fitted
                 // axis may intersect this variable rim; the cap planner
                 // must find its own continuously certified chart.
-                axis: Vector3::unit_x(),
+                axis: Vector3::x(),
                 radial_center: 0.0,
                 profile_radius: 1.0,
             };
@@ -3412,7 +3408,7 @@ mod tests {
             );
             assert_eq!(
                 shell.singular_vertices(),
-                [] as [monstertruck_topology::Vertex<monstertruck_core::cgmath::Point3<f64>>; 0]
+                [] as [monstertruck_topology::Vertex<monstertruck_core::Point3>; 0]
             );
             assert!(shell.is_geometric_consistent());
         }

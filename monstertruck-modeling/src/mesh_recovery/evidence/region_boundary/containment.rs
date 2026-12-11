@@ -175,14 +175,14 @@ mod tests {
     use super::super::super::super::sample_fit::normal_basis;
     use super::super::{ContactCircleEvidence, ContactLineEvidence};
     use super::*;
-    use crate::{InnerSpace, Point3, Vector3};
+    use crate::{Point3, Vector3};
     use std::f64::consts::TAU;
 
     fn line(start: Point3, end: Point3) -> ContactLineEvidence {
         ContactLineEvidence {
             endpoints: [start, end],
             direction: (end - start).normalize(),
-            chord_length: (end - start).magnitude(),
+            chord_length: (end - start).norm(),
             max_vertex_offset: 0.0,
             max_reverse_step: 0.0,
             exactly_collinear: true,
@@ -208,7 +208,7 @@ mod tests {
     #[test]
     fn independent_plane_and_cone_contain_same_circle() -> Result<(), Box<dyn std::error::Error>> {
         let origin = Point3::new(1.0e6, -2.0e6, 3.0);
-        let axis = Vector3::unit_z();
+        let axis = Vector3::z();
         let center = origin + axis * 4.0;
         let profile = SurfaceCarrier::LinearRevolution {
             origin,
@@ -234,7 +234,7 @@ mod tests {
                 .ok_or("missing circle constraint")?;
             assert!(measured.upper_bound < 1.0e-12);
         }
-        let shifted = circle(center + Vector3::unit_x() * 0.125, axis, 4.0);
+        let shifted = circle(center + Vector3::x() * 0.125, axis, 4.0);
         let residual = profile
             .measure_circle(shifted.center, shifted.normal, shifted.radius)
             .ok_or("missing circle residual")?;
@@ -249,7 +249,7 @@ mod tests {
         let origin = Point3::new(0.0, 0.0, 0.0);
         let carrier = SurfaceCarrier::LinearRevolution {
             origin,
-            axis: Vector3::unit_z(),
+            axis: Vector3::z(),
             radius_at_origin: 1.0,
             slope: 0.0,
         };
@@ -291,7 +291,7 @@ mod tests {
         let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
         let carrier = SurfaceCarrier::CircularRevolution {
             axial_center: Point3::new(0.0, 0.0, 0.0),
-            axis: Vector3::unit_z(),
+            axis: Vector3::z(),
             radial_center: 20.0,
             profile_radius: 1.0,
         };
@@ -326,11 +326,11 @@ mod tests {
         let origin = Point3::new(0.0, 0.0, 0.0);
         let cone = SurfaceCarrier::LinearRevolution {
             origin,
-            axis: Vector3::unit_z(),
+            axis: Vector3::z(),
             radius_at_origin: 0.0,
             slope: 1.0,
         };
-        let wrong_sheet = circle(Point3::new(0.0, 0.0, -2.0), Vector3::unit_z(), 2.0);
+        let wrong_sheet = circle(Point3::new(0.0, 0.0, -2.0), Vector3::z(), 2.0);
         let residual = cone
             .measure_circle(wrong_sheet.center, wrong_sheet.normal, wrong_sheet.radius)
             .ok_or("missing sheet evidence")?;
@@ -366,9 +366,9 @@ mod tests {
         for i in 0..4096 {
             let (sin, cos) = (TAU * f64::from(i) / 4096.0).sin_cos();
             let delta = candidate.center - origin + (u * cos + v * sin) * candidate.radius;
-            let z = delta.dot(axis);
+            let z = delta.dot(&axis);
             let expected = 0.25_f64.mul_add(z, 1.0);
-            let radial = (delta - axis * z).magnitude();
+            let radial = (delta - axis * z).norm();
             assert!((radial - expected).abs() <= measured.upper_bound + 1.0e-12);
             assert!(
                 measured

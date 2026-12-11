@@ -203,7 +203,7 @@ fn source_projection(
     let a = *net.first()?.first()?;
     let b = *net.get(1)?.first()?;
     let d = *net.first()?.get(1)?;
-    let normal = (b - a).cross(d - a);
+    let normal = (b - a).cross(&(d - a));
     let mut axes = [0, 1, 2];
     axes.sort_unstable_by(|&a, &b| normal[b].abs().total_cmp(&normal[a].abs()));
     for axis in axes {

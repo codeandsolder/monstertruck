@@ -6,8 +6,8 @@
 //! samples, never to merge unrelated source identities.
 
 use super::{
-    CompressedEdge, CompressedFace, CompressedShell, Faces, InnerSpace, Point3, PolygonMesh,
-    PolylineCurve, StandardAttributes, StandardVertex,
+    CompressedEdge, CompressedFace, CompressedShell, Faces, Point3, PolygonMesh, PolylineCurve,
+    StandardAttributes, StandardVertex,
 };
 use monstertruck_mesh::MetricSpace;
 use std::collections::{BTreeMap, BTreeSet};
@@ -382,7 +382,7 @@ impl Assembly {
                 has_area = converted[1..].windows(2).any(|pair| {
                     let a = self.attributes.positions[pair[0].pos] - origin;
                     let b = self.attributes.positions[pair[1].pos] - origin;
-                    let area2 = a.cross(b).magnitude2();
+                    let area2 = a.cross(&b).norm_squared();
                     area2.is_finite() && area2 > 0.0
                 });
             }

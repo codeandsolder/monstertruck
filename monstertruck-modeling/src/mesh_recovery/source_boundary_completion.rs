@@ -12,7 +12,7 @@ use super::{
     edge_key, input_polygon_from_ids, recover_native_mesh, sample_fit::normal_basis,
     source_edge_incidence,
 };
-use crate::{InnerSpace, KERNEL_EPSILON, Point3, Vector3};
+use crate::{KERNEL_EPSILON, Point3, Vector3};
 use monstertruck_mesh::PolygonMesh;
 use monstertruck_planar::{domain as planar, predicates as planar_predicates};
 use robust::Coord;
@@ -236,7 +236,7 @@ fn project(points: &[Point3], origin: Point3, normal: Vector3) -> Vec<[f64; 2]> 
         .iter()
         .map(|&p| {
             let d = p - origin;
-            [d.dot(u), d.dot(v)]
+            [d.dot(&u), d.dot(&v)]
         })
         .collect()
 }
@@ -329,7 +329,7 @@ pub(super) fn subdivide_observed_facet(
     }
     let [pa, pb, pv] = [start, end, vertex].map(|id| positions[id]);
     let ab = pb - pa;
-    let parameter = (pv - pa).dot(ab) / ab.magnitude2();
+    let parameter = (pv - pa).dot(&ab) / ab.norm_squared();
     if !parameter.is_finite() || parameter <= 0.0 || parameter >= 1.0 {
         return None;
     }
@@ -356,8 +356,8 @@ pub(super) fn subdivide_observed_facet(
     for child in [[start, vertex, opposite], [vertex, end, opposite]] {
         let [first, second, third] = child.map(|id| positions[id]);
         if (second - first)
-            .cross(third - first)
-            .dot(original.normal)
+            .cross(&(third - first))
+            .dot(&original.normal)
             .partial_cmp(&0.0)
             != Some(std::cmp::Ordering::Greater)
         {
@@ -367,7 +367,7 @@ pub(super) fn subdivide_observed_facet(
     }
     let (lo, hi) = points
         .iter()
-        .map(|&first| (first - original.origin).dot(original.normal))
+        .map(|&first| (first - original.origin).dot(&original.normal))
         .fold((0.0_f64, 0.0_f64), |(lo, hi), h| (lo.min(h), hi.max(h)));
     let scale = points
         .iter()
@@ -411,7 +411,7 @@ fn chart_normals(
         .iter()
         .map(|&id| {
             let (normal, residual) = carrier.signed_constraint(source.point(id))?;
-            let length = normal.magnitude();
+            let length = normal.norm();
             (residual.is_finite()
                 && residual.abs() <= tolerance
                 && length.is_finite()
@@ -423,7 +423,7 @@ fn chart_normals(
         .iter()
         .copied()
         .fold(Vector3::new(0.0, 0.0, 0.0), |sum, n| sum + n);
-    let length = average.magnitude();
+    let length = average.norm();
     let mut candidates = Vec::new();
     if length.is_finite() && length > 0.0 {
         candidates.push(average / length);
@@ -431,7 +431,7 @@ fn chart_normals(
     // A wide curved boundary need not have an average normal which is
     // suitable for its projected domain. Try actual observed normals too.
     candidates.extend(normals.iter().copied());
-    candidates.retain(|&normal| normals.iter().all(|n| n.dot(normal) > 0.0));
+    candidates.retain(|&normal| normals.iter().all(|n| n.dot(&normal) > 0.0));
     Some(candidates)
 }
 
@@ -455,7 +455,7 @@ fn overlaps_observed(
         .map(|&p| {
             carrier
                 .signed_constraint(p)
-                .is_some_and(|(n, r)| r.abs() <= tolerance && n.dot(normal) > 0.0)
+                .is_some_and(|(n, r)| r.abs() <= tolerance && n.dot(&normal) > 0.0)
         })
         .collect::<Vec<_>>();
     let coord = |id: usize| {
@@ -992,11 +992,11 @@ mod tests {
             .ok_or("edge")?;
         let carrier = SurfaceCarrier::LinearRevolution {
             origin: Point3::new(0., 0., 0.),
-            axis: Vector3::unit_z(),
+            axis: Vector3::z(),
             radius_at_origin: 1.0,
             slope: 0.0,
         };
-        let direction = Vector3::unit_x();
+        let direction = Vector3::x();
         assert!(
             fill_cycles(
                 &source,

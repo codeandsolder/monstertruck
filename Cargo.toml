@@ -45,7 +45,7 @@ ahash = "0.8"
 anyhow = "1"
 array-macro = "2"
 bytemuck = { version = "1", features = ["derive"] }
-cgmath = { version = "0.18", features = ["serde"] }
+approx = "0.5"
 jiff = { version = "1.0.0", default-features = false, features = ["std", "js"] }
 clap = { version = "4", features = ["derive"] }
 criterion = { version = "0.8", features = ["html_reports"] }
@@ -60,7 +60,7 @@ image = { version = "0.25", default-features = false }
 itertools = "0.15"
 js-sys = "0.3"
 log = "0.4"
-matext4cgmath = "0.1"
+nalgebra = { version = "0.35", default-features = false, features = ["std", "serde-serialize"] }
 meshoptimizer-rs = { version = "=0.2.20", features = ["clusterlod"] }
 num-traits = "0.2"
 naga = { version = "30", features = ["wgsl-in"] }

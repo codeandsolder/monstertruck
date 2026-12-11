@@ -5,7 +5,7 @@
 //! An inconclusive chart never constitutes a missing-coverage witness.
 
 use super::{BandContext, Chart, Frame, Interval, Piece, Ring, angle, lift_cycle, simplicity};
-use crate::{Face, InnerSpace, Point3, Vector3, Wire, mesh_recovery::SurfaceCarrier};
+use crate::{Face, Point3, Vector3, Wire, mesh_recovery::SurfaceCarrier};
 use monstertruck_planar::spatial::{Bounds, Entry, Tree};
 use std::collections::BTreeSet;
 use std::f64::consts::{PI, TAU};
@@ -453,7 +453,7 @@ impl FaceDomain {
                 let sum = wire.iter().fold(Vector3::new(0.0, 0.0, 0.0), |sum, edge| {
                     sum + (edge.front().point() - axial_center)
                 });
-                let direction = (sum.magnitude2() > 0.0 && sum.magnitude2().is_finite())
+                let direction = (sum.norm_squared() > 0.0 && sum.norm_squared().is_finite())
                     .then(|| sum.normalize());
                 direction
                     .into_iter()
@@ -553,9 +553,9 @@ mod tests {
             chart: Chart::Revolution,
             center: Point3::new(0.0, 0.0, 0.0),
             basis: [
-                crate::Vector3::unit_x(),
-                crate::Vector3::unit_y(),
-                crate::Vector3::unit_z(),
+                crate::Vector3::x(),
+                crate::Vector3::y(),
+                crate::Vector3::z(),
             ],
             major: None,
             varying: 0,

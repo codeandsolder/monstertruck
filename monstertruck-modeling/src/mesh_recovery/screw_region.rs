@@ -7,7 +7,7 @@
 //! reject chart holonomy, and independently bound every filled source facet.
 
 use super::{MeshEvidence, RegionBoundaryIndex, sample_fit::normal_basis};
-use crate::{InnerSpace, Point3, Vector3, usize_to_f64};
+use crate::{Point3, Vector3, usize_to_f64};
 use std::collections::{BTreeSet, VecDeque};
 use std::f64::consts::{PI, TAU};
 mod strip;
@@ -48,7 +48,7 @@ impl ScrewCarrier {
     #[must_use = "the chart evaluates the fitted carrier, not a trimmed native face"]
     pub fn point(self, theta: f64, radius: f64) -> Point3 {
         let (sin, cos) = theta.sin_cos();
-        let radial = self.reference * cos + self.axis.cross(self.reference) * sin;
+        let radial = self.reference * cos + self.axis.cross(&self.reference) * sin;
         self.origin
             + self.axis
                 * self
@@ -599,8 +599,8 @@ pub fn discover_screw_regions(
         || !options.chord_budget.is_finite()
         || options.chord_budget < options.vertex_tolerance
         || eligible.len() != evidence.planar_supports.len()
-        || !axis.magnitude2().is_finite()
-        || (axis.magnitude2() - 1.0).abs() > crate::KERNEL_EPSILON
+        || !axis.norm_squared().is_finite()
+        || (axis.norm_squared() - 1.0).abs() > crate::KERNEL_EPSILON
     {
         return None;
     }
@@ -610,12 +610,12 @@ pub fn discover_screw_regions(
         .iter()
         .map(|&point| {
             let offset = point - origin;
-            let x = offset.dot(reference);
-            let y = offset.dot(transverse);
+            let x = offset.dot(&reference);
+            let y = offset.dot(&transverse);
             Sample {
                 theta: y.atan2(x),
                 radius: x.hypot(y),
-                z: offset.dot(axis),
+                z: offset.dot(&axis),
             }
         })
         .collect::<Vec<_>>();
@@ -774,7 +774,7 @@ pub fn discover_contact_screw_regions(
     let extent = evidence
         .positions
         .iter()
-        .map(|&point| (point - reference).magnitude())
+        .map(|&point| (point - reference).norm())
         .fold(0.0_f64, f64::max);
     let mut anchors = Vec::<(Point3, Vector3, BTreeSet<usize>)>::new();
     for (region, seeds) in ranked {
@@ -788,12 +788,10 @@ pub fn discover_contact_screw_regions(
             }) if radial_center > crate::KERNEL_EPSILON => (axial_center, axis),
             _ => continue,
         };
-        let center = origin + axis * (reference - origin).dot(axis);
+        let center = origin + axis * (reference - origin).dot(&axis);
         if let Some((_, _, existing)) = anchors.iter_mut().find(|(other, direction, _)| {
-            extent.mul_add(
-                axis.cross(*direction).magnitude(),
-                (center - *other).magnitude(),
-            ) <= options.vertex_tolerance * 0.1
+            extent.mul_add(axis.cross(direction).norm(), (center - *other).norm())
+                <= options.vertex_tolerance * 0.1
         }) {
             existing.extend(seeds);
         } else {
@@ -917,8 +915,7 @@ mod tests {
             assert_eq!(region.pinched_vertices, Vec::<usize>::new());
             for &(id, [theta, radius]) in &region.vertex_chart {
                 assert!(
-                    (region.carrier.point(theta, radius) - evidence.positions[id]).magnitude()
-                        < 1.0e-10
+                    (region.carrier.point(theta, radius) - evidence.positions[id]).norm() < 1.0e-10
                 );
             }
             for &support in &region.supports {

@@ -4,8 +4,7 @@
 
 use super::ScrewCarrier;
 use crate::{
-    BsplineCurve, BsplineSurface, InnerSpace, KnotVector, NurbsCurve, NurbsSurface, Vector4,
-    usize_to_f64,
+    BsplineCurve, BsplineSurface, KnotVector, NurbsCurve, NurbsSurface, Vector4, usize_to_f64,
 };
 use std::f64::consts::FRAC_PI_2;
 
@@ -81,7 +80,7 @@ fn angular_net(
     let mut controls = Vec::new();
     let control = |theta: f64, weight: f64| {
         let (sin, cos) = theta.sin_cos();
-        let radial = carrier.reference * cos + carrier.axis.cross(carrier.reference) * sin;
+        let radial = carrier.reference * cos + carrier.axis.cross(&carrier.reference) * sin;
         let axial = carrier.advance.mul_add(
             theta,
             carrier.radial_slope.mul_add(radius, carrier.intercept),
@@ -142,9 +141,9 @@ impl ScrewCarrier {
             || !self.advance.is_finite()
             || !self.radial_slope.is_finite()
             || !self.intercept.is_finite()
-            || (self.axis.magnitude2() - 1.0).abs() > crate::KERNEL_EPSILON
-            || (self.reference.magnitude2() - 1.0).abs() > crate::KERNEL_EPSILON
-            || self.axis.dot(self.reference).abs() > crate::KERNEL_EPSILON
+            || (self.axis.norm_squared() - 1.0).abs() > crate::KERNEL_EPSILON
+            || (self.reference.norm_squared() - 1.0).abs() > crate::KERNEL_EPSILON
+            || self.axis.dot(&self.reference).abs() > crate::KERNEL_EPSILON
         {
             return None;
         }
@@ -238,12 +237,12 @@ mod tests {
                 let expected = carrier.point(theta, radius);
                 let actual = strip.surface.evaluate(u, radius);
                 let from_curve = curve.evaluate(u);
-                assert!((actual - from_curve).magnitude() < 1.0e-10);
+                assert!((actual - from_curve).norm() < 1.0e-10);
                 let offset = actual - carrier.origin;
-                let axial = offset.dot(axis);
+                let axial = offset.dot(&axis);
                 let transverse = offset - axis * axial;
-                assert!((transverse.magnitude() - radius).abs() < 1.0e-10);
-                assert!((actual - expected).magnitude() <= strip.max_axial_error + 1.0e-10);
+                assert!((transverse.norm() - radius).abs() < 1.0e-10);
+                assert!((actual - expected).norm() <= strip.max_axial_error + 1.0e-10);
             }
         }
         Ok(())

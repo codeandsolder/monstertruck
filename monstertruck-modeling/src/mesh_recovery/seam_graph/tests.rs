@@ -308,7 +308,7 @@ fn cubic_line_motion_is_bounded_over_the_actual_curve_not_its_control_hull() -> 
 #[test]
 fn joint_motion_recovers_opposing_control_offsets_within_continuous_budget() -> anyhow::Result<()> {
     use super::handles::{Link, solve};
-    use crate::{InnerSpace, Line, Vector3};
+    use crate::{Line, Vector3};
     use monstertruck_topology::compress::CompressedEdge;
     // The central edge is constrained at both ends by immovable tangent
     // extensions. Each required handle offset is 0.3, exceeding the
@@ -376,8 +376,8 @@ fn joint_motion_recovers_opposing_control_offsets_within_continuous_budget() -> 
         ends[1] + result[&h(0, 1)],
         ends[1],
     ];
-    assert!((result[&h(0, 0)] - Vector3::new(1., 0.3, 0.)).magnitude() < 1e-12);
-    assert!((result[&h(0, 1)] - Vector3::new(-1., -0.3, 0.)).magnitude() < 1e-12);
+    assert!((result[&h(0, 0)] - Vector3::new(1., 0.3, 0.)).norm() < 1e-12);
+    assert!((result[&h(0, 1)] - Vector3::new(-1., -0.3, 0.)).norm() < 1e-12);
     let bound = line_motion_bound(ends, controls, 0.1)
         .ok_or_else(|| anyhow::anyhow!("actual cubic departure"))?;
     assert!((0.086_602_540_378_443_86..=0.1).contains(&bound));

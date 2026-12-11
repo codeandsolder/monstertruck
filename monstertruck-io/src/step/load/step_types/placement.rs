@@ -6,8 +6,8 @@
 //! transformations are expressed in.
 
 use super::{
-    Deserialize, EuclideanSpace, Holder, InnerSpace, Matrix3, Matrix4, Origin, Point2, Point3,
-    Result, Serialize, StepConvertingError, Table, Vector2, Vector3, Zero,
+    AffinePoint, Deserialize, Holder, Matrix3, Matrix4, Origin, Point2, Point3, Result, Serialize,
+    StepConvertingError, Table, Vector2, Vector3, Zero,
 };
 
 /// `cartesian_point`
@@ -124,7 +124,7 @@ impl Axis1Placement {
     pub fn direction(&self) -> Vector3 {
         self.direction
             .as_ref()
-            .map_or_else(Vector3::unit_z, Vector3::from)
+            .map_or_else(Vector3::z, Vector3::from)
     }
 }
 
@@ -179,9 +179,9 @@ impl From<&Axis2Placement2d> for Matrix3 {
         let x = axis
             .ref_direction
             .as_ref()
-            .map_or_else(Vector2::unit_x, Vector2::from);
+            .map_or_else(Vector2::x, Vector2::from);
         let y = Vector2::new(-x.y, x.x);
-        Self::from_cols(x.extend(0.0), y.extend(0.0), z.to_vec().extend(1.0))
+        Self::from_columns(&[x.push(0.0), y.push(0.0), z.position_vector().push(1.0)])
     }
 }
 
@@ -206,14 +206,12 @@ impl From<&Axis2Placement3d> for Matrix4 {
         let z = axis
             .axis
             .as_ref()
-            .map_or_else(Vector3::unit_z, |direction| {
-                Vector3::from(direction).normalize()
-            });
+            .map_or_else(Vector3::z, |direction| Vector3::from(direction).normalize());
         // Pick a fallback reference direction that is not parallel to `z`.
         let fallback = if z.x.abs() > z.y.abs() {
-            Vector3::unit_y()
+            Vector3::y()
         } else {
-            Vector3::unit_x()
+            Vector3::x()
         };
         let x = axis.ref_direction.as_ref().map_or(fallback, Vector3::from);
         // Gram-Schmidt: remove the `z` component of `x`. ISO 10303 permits
@@ -221,18 +219,18 @@ impl From<&Axis2Placement3d> for Matrix4 {
         // vector is zero and `normalize()` would produce `NaN`, which later
         // panics in `nonpositive_tolerance!` during meshing. Fall back to an
         // arbitrary direction orthogonal to `z` when the projection degenerates.
-        let projected = x - x.dot(z) * z;
-        let x = if projected.magnitude2().so_small() {
-            (fallback - fallback.dot(z) * z).normalize()
+        let projected = x - x.dot(&z) * z;
+        let x = if projected.norm_squared().so_small() {
+            (fallback - fallback.dot(&z) * z).normalize()
         } else {
             projected.normalize()
         };
-        let y = z.cross(x);
-        Self::from_cols(
-            x.extend(0.0),
-            y.extend(0.0),
-            z.extend(0.0),
-            w.to_vec().extend(1.0),
-        )
+        let y = z.cross(&x);
+        Self::from_columns(&[
+            x.push(0.0),
+            y.push(0.0),
+            z.push(0.0),
+            w.position_vector().push(1.0),
+        ])
     }
 }

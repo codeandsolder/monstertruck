@@ -247,7 +247,7 @@ impl CylinderIntersectionArc {
             let mut witness = 0.0_f64;
             let mut scale = 0.0_f64;
             for (index, (&p, &q)) in points.enumerate() {
-                let distance = (p - q).magnitude();
+                let distance = (p - q).norm();
                 if !distance.is_finite() {
                     return None;
                 }
@@ -255,9 +255,7 @@ impl CylinderIntersectionArc {
                 if index.is_multiple_of(pair.0.order.degree()) {
                     witness = witness.max(distance);
                 }
-                scale = scale
-                    .max(p.to_vec().magnitude())
-                    .max(q.to_vec().magnitude());
+                scale = scale.max(p.coords.norm()).max(q.coords.norm());
             }
             let error = 64.0_f64.mul_add(f64::EPSILON * scale, a.maximum_error + b.maximum_error);
             let bound = hull + error;
@@ -307,12 +305,12 @@ mod tests {
     fn correspondence_includes_root_conditioning() {
         let cylinder =
             |center, axis, radius| CylinderCarrier::new(center, axis, radius).expect("carrier");
-        let primary = cylinder(Point3::origin(), Vector3::unit_z(), 1.0);
+        let primary = cylinder(Point3::origin(), Vector3::z(), 1.0);
         let reference = Point3::new(0.0, 1.0, 0.0);
         let arc = |radius| {
             CylinderIntersectionArc::from_angular_origin(
                 primary,
-                cylinder(Point3::origin(), Vector3::unit_x(), radius),
+                cylinder(Point3::origin(), Vector3::x(), radius),
                 reference,
                 0.1,
                 IntersectionBranch::Positive,
@@ -324,12 +322,12 @@ mod tests {
         let changed = arc(1.005);
         // Only 4 µm change to a carrier, but over 50 µm motion near
         // the almost-tangent root. Carrier-only matching is insufficient.
-        assert!((first.evaluate(0.0).unwrap() - changed.evaluate(0.0).unwrap()).magnitude() > 0.05);
+        assert!((first.evaluate(0.0).unwrap() - changed.evaluate(0.0).unwrap()).norm() > 0.05);
         assert!(first.bound_correspondence(changed, 0.01).is_none());
         let delta = Vector3::new(0.0, 0.0, 0.004);
         let translated = CylinderIntersectionArc::from_angular_origin(
-            cylinder(Point3::origin() + delta, Vector3::unit_z(), 1.0),
-            cylinder(Point3::origin() + delta, Vector3::unit_x(), 1.001),
+            cylinder(Point3::origin() + delta, Vector3::z(), 1.0),
+            cylinder(Point3::origin() + delta, Vector3::x(), 1.001),
             reference + delta,
             0.1,
             IntersectionBranch::Positive,
@@ -344,10 +342,9 @@ mod tests {
 
     #[test]
     fn compact_plan_uses_the_smallest_feasible_integral_segment_count() {
-        let primary =
-            CylinderCarrier::new(Point3::origin(), Vector3::unit_z(), 0.4).expect("primary");
+        let primary = CylinderCarrier::new(Point3::origin(), Vector3::z(), 0.4).expect("primary");
         let secondary =
-            CylinderCarrier::new(Point3::origin(), Vector3::unit_x(), 1.2).expect("secondary");
+            CylinderCarrier::new(Point3::origin(), Vector3::x(), 1.2).expect("secondary");
         let arc = CylinderIntersectionArc::new(
             primary,
             secondary,
@@ -389,7 +386,7 @@ mod tests {
     #[test]
     fn compact_leaders_preserve_skew_separated_branches_near_tangency() {
         let origin = Point3::new(2., -1., 3.);
-        let primary = CylinderCarrier::new(origin, Vector3::unit_z(), 0.4).expect("primary");
+        let primary = CylinderCarrier::new(origin, Vector3::z(), 0.4).expect("primary");
         let secondary = CylinderCarrier::new(origin, Vector3::new(1., 0., 1.).normalize(), 0.41)
             .expect("secondary");
         for (branch, sign) in [
@@ -414,10 +411,9 @@ mod tests {
 
     #[test]
     fn bounded_leader_matches_directed_analytical_arc() {
-        let primary =
-            CylinderCarrier::new(Point3::origin(), Vector3::unit_z(), 0.4).expect("primary");
+        let primary = CylinderCarrier::new(Point3::origin(), Vector3::z(), 0.4).expect("primary");
         let secondary =
-            CylinderCarrier::new(Point3::origin(), Vector3::unit_x(), 1.2).expect("secondary");
+            CylinderCarrier::new(Point3::origin(), Vector3::x(), 1.2).expect("secondary");
         for sweep in [-3.0, 3.0] {
             let arc = CylinderIntersectionArc::new(
                 primary,
@@ -434,7 +430,7 @@ mod tests {
             for i in 0..=4096 {
                 let t = f64::from(i) / 4096.0;
                 let expected = arc.evaluate(t * sweep).expect("point");
-                assert!((leader.curve.evaluate(t) - expected).magnitude() <= leader.maximum_error);
+                assert!((leader.curve.evaluate(t) - expected).norm() <= leader.maximum_error);
             }
             assert!(arc.bounded_leader(1e-20, 8192).is_none());
             assert!(arc.bounded_leader(1e-9, 1).is_none());

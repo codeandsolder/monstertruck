@@ -27,7 +27,7 @@ fn degree_elevated_rational_circle_is_certified_on_the_entire_domain() {
         let curve = spline.rational_curve()?;
         let frame = CircularArcFrame::new(
             Point3::new(0.0, 0.0, 0.0),
-            Vector3::unit_z(),
+            Vector3::z(),
             1.0,
             curve.front(),
             TEST_BOUNDARY_TOL_MM,

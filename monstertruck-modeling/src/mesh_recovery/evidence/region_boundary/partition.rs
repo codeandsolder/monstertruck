@@ -3,7 +3,6 @@
 
 use super::super::{MeshEvidence, meridian::cluster_meridian, spatial::source_meridian_samples};
 use super::{RegionBoundaryError, RegionBoundaryIndex, RegionContactGraph, SurfaceCarrier};
-use crate::InnerSpace;
 use crate::mesh_recovery::MeshCarrierEvidence;
 use std::collections::{BTreeMap, VecDeque};
 
@@ -163,7 +162,7 @@ impl<'a> RegionBoundaryIndex<'a> {
         if matches!(carrier, SurfaceCarrier::Plane { .. }) {
             return true;
         }
-        let mut normals = Vec::new();
+        let mut normals = Vec::<crate::Vector3>::new();
         self.evidence.planar_supports[support]
             .source_face_indices
             .iter()
@@ -176,10 +175,9 @@ impl<'a> RegionBoundaryIndex<'a> {
                     if let Some((normal, _)) =
                         carrier.signed_constraint(self.evidence.positions[id])
                     {
-                        if !normal.magnitude2().is_finite()
+                        if !normal.norm_squared().is_finite()
                             || normals.iter().any(|&other| {
-                                let angle =
-                                    normal.cross(other).magnitude().atan2(normal.dot(other));
+                                let angle = normal.cross(&other).norm().atan2(normal.dot(&other));
                                 !angle.is_finite() || angle > limit.next_up()
                             })
                         {
@@ -939,13 +937,13 @@ mod tests {
         };
         let cone = SurfaceCarrier::LinearRevolution {
             origin,
-            axis: Vector3::unit_z(),
+            axis: Vector3::z(),
             radius_at_origin: 0.0,
             slope: 1.0,
         };
         let torus = SurfaceCarrier::CircularRevolution {
             axial_center: origin,
-            axis: Vector3::unit_z(),
+            axis: Vector3::z(),
             radial_center: 2.0,
             profile_radius: 1.0,
         };
@@ -955,12 +953,12 @@ mod tests {
         for (positions, carrier, expected) in [
             (
                 vec![x, y, z],
-                sphere(Vector3::unit_x()),
+                sphere(Vector3::x()),
                 std::f64::consts::FRAC_PI_2,
             ),
             (
                 vec![x, y, z],
-                sphere(Vector3::unit_z()),
+                sphere(Vector3::z()),
                 std::f64::consts::FRAC_PI_2,
             ),
             (

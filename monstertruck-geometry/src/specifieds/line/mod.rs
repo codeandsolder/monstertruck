@@ -1,10 +1,10 @@
 use super::{
-    Bound, BoundedCurve, BsplineCurve, CurveParameter, Cut, EuclideanSpace, InnerSpace, Invertible,
-    KnotVector, Line, Matrix2, One, ParameterDivision1D, ParameterRange, ParametricCurve, Point2,
-    SearchNearestParameter, SearchParameter, SearchParameterHint1D, SquareMatrix, ToSameGeometry,
-    Transform, Transformed, Zero,
+    AffinePoint, Bound, BoundedCurve, BsplineCurve, CurveParameter, Cut, GeometryTransform,
+    InnerProduct, Invertible, KnotVector, Line, Matrix2, One, ParameterDivision1D, ParameterRange,
+    ParametricCurve, Point2, SearchNearestParameter, SearchParameter, SearchParameterHint1D,
+    ToSameGeometry, Transformed, Zero,
 };
-use monstertruck_core::cgmath64::control_point::ControlPoint;
+use monstertruck_core::math::control_point::ControlPoint;
 
 impl<P: Copy> Line<P> {
     /// initialize line from vector
@@ -17,8 +17,8 @@ impl<P: Copy> Line<P> {
 
 impl<P> Line<P>
 where
-    P: EuclideanSpace<Scalar = f64>,
-    P::Diff: InnerSpace<Scalar = f64>,
+    P: AffinePoint<Scalar = f64>,
+    P::Diff: InnerProduct<Scalar = f64>,
 {
     /// Returns the projected point to the line.
     /// # Examples
@@ -30,7 +30,7 @@ where
     /// ```
     pub fn projection(self, point: P) -> P {
         let (u, v) = (point - self.0, self.1 - self.0);
-        self.0 + v * u.dot(v) / v.dot(v)
+        self.0 + v * u.dot(&v) / v.dot(&v)
     }
     /// Returns the distance between the line and the point `point`.
     /// # Examples
@@ -48,7 +48,7 @@ where
     /// ```
     pub fn distance_to_point(self, point: P) -> f64 {
         let (u, v) = (point - self.0, self.1 - self.0);
-        (u - v * u.dot(v) / v.dot(v)).magnitude()
+        (u - v * u.dot(&v) / v.dot(&v)).norm()
     }
     /// Returns the distance between the sengment and the point `point`.
     /// # Examples
@@ -66,8 +66,8 @@ where
     /// ```
     pub fn distance_to_point_as_segment(self, point: P) -> f64 {
         let (u, v) = (point - self.0, self.1 - self.0);
-        let t = f64::clamp(u.dot(v) / v.dot(v), 0.0, 1.0);
-        (u - v * t).magnitude()
+        let t = f64::clamp(u.dot(&v) / v.dot(&v), 0.0, 1.0);
+        (u - v * t).norm()
     }
 }
 
@@ -93,9 +93,9 @@ impl Line<Point2> {
     /// ```
     #[must_use = "Ignoring this result discards the intersection of two lines and its parameters."]
     pub fn intersection(self, other: Self) -> Option<(f64, f64, Point2)> {
-        let mat = Matrix2::from_cols(self.1 - self.0, other.0 - other.1);
+        let mat = Matrix2::from_columns(&[self.1 - self.0, other.0 - other.1]);
         let v = other.0 - self.0;
-        let params = mat.invert().map(|inv| inv * v)?;
+        let params = mat.try_inverse().map(|inv| inv * v)?;
         Some((params.x, params.y, self.evaluate(params.x)))
     }
 }
@@ -158,24 +158,24 @@ impl<P> Line<P> {
     /// Project onto the infinite line, rejecting degenerate or nonfinite data.
     fn projected_parameter<S>(&self, point: P) -> Option<S>
     where
-        S: num_traits::Float,
+        S: monstertruck_core::math::KernelScalar,
         P: ControlPoint<S>,
-        P::Diff: InnerSpace<Scalar = S>, {
+        P::Diff: InnerProduct<Scalar = S>, {
         let direction = self.1 - self.0;
-        let length_squared = direction.dot(direction);
+        let length_squared = direction.dot(&direction);
         if !length_squared.is_finite() || length_squared <= S::zero() {
             return None;
         }
-        let parameter = (point - self.0).dot(direction) / length_squared;
+        let parameter = (point - self.0).dot(&direction) / length_squared;
         parameter.is_finite().then_some(parameter)
     }
 }
 
 impl<P, S> SearchNearestParameter<CurveParameter<S>> for Line<P>
 where
-    S: NumericScalar + num_traits::Float,
+    S: NumericScalar + monstertruck_core::math::KernelScalar,
     P: ControlPoint<S>,
-    P::Diff: InnerSpace<Scalar = S>,
+    P::Diff: InnerProduct<Scalar = S>,
 {
     type Point = P;
     #[inline]
@@ -191,9 +191,9 @@ where
 
 impl<P, S> SearchParameter<CurveParameter<S>> for Line<P>
 where
-    S: ToleranceScalar + num_traits::Float,
+    S: ToleranceScalar + monstertruck_core::math::KernelScalar,
     P: ControlPoint<S> + ToleranceV2<Epsilon = S>,
-    P::Diff: InnerSpace<Scalar = S>,
+    P::Diff: InnerProduct<Scalar = S>,
 {
     type Point = P;
     #[inline]
@@ -210,15 +210,15 @@ where
     }
 }
 
-impl<P: EuclideanSpace, M: Transform<P>> Transformed<M> for Line<P> {
+impl<P: AffinePoint, M: GeometryTransform<P>> Transformed<M> for Line<P> {
     #[inline]
     fn transform_by(&mut self, trans: M) {
-        self.0 = trans.transform_point(self.0);
-        self.1 = trans.transform_point(self.1);
+        self.0 = trans.apply_point(self.0);
+        self.1 = trans.apply_point(self.1);
     }
     #[inline]
     fn transformed(&self, trans: M) -> Self {
-        Self(trans.transform_point(self.0), trans.transform_point(self.1))
+        Self(trans.apply_point(self.0), trans.apply_point(self.1))
     }
 }
 

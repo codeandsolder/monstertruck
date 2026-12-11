@@ -5,7 +5,7 @@
 
 use super::{project, triangulate_oriented};
 use crate::{
-    InnerSpace, KERNEL_EPSILON, Point3,
+    KERNEL_EPSILON, Point3,
     mesh_recovery::{edge_key, input_polygon_from_ids, interval::affine_segment_distance},
 };
 use monstertruck_core::interval::Interval;
@@ -72,7 +72,7 @@ pub(super) fn remesh_polygon(
         // affine correspondence is shared even by opposite edge uses.
         for &v in inserted {
             changed = true;
-            let t = (candidate[v] - original[a]).dot(ab) / ab.magnitude2();
+            let t = (candidate[v] - original[a]).dot(&ab) / ab.norm_squared();
             if !(previous < t && t < 1.0) {
                 return None;
             }
@@ -126,7 +126,7 @@ pub(super) fn remesh_polygon(
         .into_iter()
         .map(|tri| {
             let child = input_polygon_from_ids(candidate, tri.to_vec(), id, KERNEL_EPSILON).ok()?;
-            (child.normal.dot(source.normal) > 0.0).then_some(child.vertices)
+            (child.normal.dot(&source.normal) > 0.0).then_some(child.vertices)
         })
         .collect::<Option<Vec<_>>>()?;
     // The projected original n-gon defines a simple domain. Charge the

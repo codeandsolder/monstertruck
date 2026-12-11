@@ -55,9 +55,9 @@ impl TensorProfiles {
         let minor = propose_circle(&self.minor, tolerance)?;
         let axis = major.normal;
         let offset = minor.center - major.center;
-        let center = major.center + axis * axis.dot(offset);
+        let center = major.center + axis * axis.dot(&offset);
         let radial_vector = minor.center - center;
-        let major_radius = radial_vector.magnitude();
+        let major_radius = radial_vector.norm();
         let minor_radius = minor.radius;
         if !major_radius.is_finite() || major_radius <= minor_radius {
             return None;
@@ -67,7 +67,7 @@ impl TensorProfiles {
         // meet the meridian at its positive radial ray, not on the opposite
         // side of the torus. All remaining constraints are full-net proofs.
         let first = project_positive_homogeneous_point(self.minor.control_points()[0])?;
-        let rho = (first - center).dot(radial);
+        let rho = (first - center).dot(&radial);
         if rho <= 0.0 || (rho - major.radius).abs() > tolerance {
             return None;
         }
@@ -75,7 +75,7 @@ impl TensorProfiles {
             CircularArcFrame::new(major.center, axis, major.radius, first, tolerance)?;
         let minor_frame = CircularArcFrame::new(
             minor.center,
-            radial.cross(axis),
+            radial.cross(&axis),
             minor_radius,
             first,
             tolerance,
@@ -122,18 +122,19 @@ fn prove_tensor(
     let reference_weight = major.first()?.w;
     let major_center = chart.center
         + chart.axis
-            * (project_positive_homogeneous_point(*major.first()?)? - chart.center).dot(chart.axis);
+            * (project_positive_homogeneous_point(*major.first()?)? - chart.center)
+                .dot(&chart.axis);
     let mut weight_error = 0.0_f64;
     let mut pole_error = 0.0_f64;
     let mut hull_radius = 0.0_f64;
     for (row, &major_control) in net.control_points().iter().zip(major) {
         let projected = project_positive_homogeneous_point(major_control)? - major_center;
-        let direction = (projected - chart.axis * projected.dot(chart.axis)) / boundary_radius;
+        let direction = (projected - chart.axis * projected.dot(&chart.axis)) / boundary_radius;
         for (&control, &minor_control) in row.iter().zip(minor) {
             let actual = project_positive_homogeneous_point(control)?;
             let meridian = project_positive_homogeneous_point(minor_control)? - chart.center;
-            let rho = meridian.dot(chart.radial);
-            let z = meridian.dot(chart.axis);
+            let rho = meridian.dot(&chart.radial);
+            let z = meridian.dot(&chart.axis);
             let ideal_offset = direction * rho + chart.axis * z;
             let ratio = (control.w / major_control.w) / (minor_control.w / reference_weight);
             let delta = (ratio - 1.0).abs();
@@ -141,8 +142,8 @@ fn prove_tensor(
                 return None;
             }
             weight_error = weight_error.max(delta);
-            pole_error = pole_error.max((actual - chart.center - ideal_offset).magnitude());
-            hull_radius = hull_radius.max(ideal_offset.magnitude());
+            pole_error = pole_error.max((actual - chart.center - ideal_offset).norm());
+            hull_radius = hull_radius.max(ideal_offset.norm());
         }
     }
     let bound = (weight_error / (1.0 - weight_error)).mul_add(2.0 * hull_radius, pole_error);
@@ -204,7 +205,7 @@ mod tests {
 
     fn assert_identity(chart: ToroidalTensorChart) {
         assert!(chart.center.distance(Point3::new(12.0, -7.0, 3.0)) < TOL);
-        assert!((chart.axis.dot(Vector3::unit_z()).abs() - 1.0).abs() < TOL);
+        assert!((chart.axis.dot(&Vector3::z()).abs() - 1.0).abs() < TOL);
         assert!((chart.major_radius - 2.3).abs() < TOL);
         assert!((chart.minor_radius - 0.4).abs() < TOL);
     }

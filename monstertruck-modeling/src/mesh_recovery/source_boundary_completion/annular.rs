@@ -7,7 +7,7 @@ use super::{
     triangulate_oriented,
 };
 use crate::{
-    InnerSpace, KERNEL_EPSILON, Point3, Vector3,
+    KERNEL_EPSILON, Point3, Vector3,
     mesh_recovery::{
         AnalyticRecoveryError, ContactCircleEvidence, MeshCarrierEvidence, NativeRecoveryOptions,
         RecoveredAnalyticMesh, SurfaceCarrier, candidate_mesh::assemble, edge_key,
@@ -111,9 +111,9 @@ impl Frame {
     }
     fn uv(&self, p: Point3) -> [f64; 2] {
         let d = p - self.origin;
-        [d.dot(self.u), d.dot(self.v)]
+        [d.dot(&self.u), d.dot(&self.v)]
     }
-    fn height(&self, p: Point3) -> f64 { (p - self.origin).dot(self.normal).abs() }
+    fn height(&self, p: Point3) -> f64 { (p - self.origin).dot(&self.normal).abs() }
 }
 
 fn radius([x, y]: [f64; 2]) -> f64 { x.hypot(y) }
@@ -186,7 +186,7 @@ impl<'a> Domain<'a> {
             KERNEL_EPSILON,
         )
         .ok()?;
-        let normal = if oriented.normal.dot(normal) > 0.0 {
+        let normal = if oriented.normal.dot(&normal) > 0.0 {
             normal
         } else {
             -normal
@@ -232,12 +232,12 @@ impl<'a> Domain<'a> {
         }
         let circles = measured;
         let center = circles[0].center;
-        if (center - circles[1].center).magnitude() > options.fit_tolerance
+        if (center - circles[1].center).norm() > options.fit_tolerance
             || circles[1].radius - circles[0].radius <= 2.0 * options.fit_tolerance
         {
             return None;
         }
-        let frame = Frame::new(center - normal * (center - origin).dot(normal), normal);
+        let frame = Frame::new(center - normal * (center - origin).dot(&normal), normal);
         Some(Self {
             source,
             removed,
@@ -313,7 +313,7 @@ fn refine_outer(
         ring.push(a);
         let angle = |p: Point3| {
             let d = p - circle.center;
-            d.dot(v).atan2(d.dot(u))
+            d.dot(&v).atan2(d.dot(&u))
         };
         let start = angle(positions[a]);
         let finish = angle(positions[b]);

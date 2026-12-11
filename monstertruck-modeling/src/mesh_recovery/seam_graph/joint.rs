@@ -13,7 +13,7 @@ use super::{
     EdgePolicy, GraphOptions,
     handles::{Component, Constraints, Handle, Handles, baseline, components, project},
 };
-use crate::{InnerSpace, Vector3};
+use crate::Vector3;
 use std::collections::{BTreeMap, BTreeSet};
 
 struct Root {
@@ -136,7 +136,7 @@ impl Sample {
     }
     fn constrain(self, roots: &mut [Root], radius: f64) -> Option<()> {
         let delta = self.departure(roots);
-        let norm = delta.magnitude();
+        let norm = delta.norm();
         if !norm.is_finite() {
             return None;
         }
@@ -222,7 +222,7 @@ pub(super) fn solve(
     for _ in 0..options.solver_iterations {
         if constraints
             .iter()
-            .all(|c| c.departure(&roots).magnitude() <= c.radius * 0.999)
+            .all(|c| c.departure(&roots).norm() <= c.radius * 0.999)
         {
             break;
         }
@@ -232,7 +232,7 @@ pub(super) fn solve(
     }
     if !constraints
         .iter()
-        .all(|c| c.departure(&roots).magnitude() <= c.radius)
+        .all(|c| c.departure(&roots).norm() <= c.radius)
     {
         return None;
     }
@@ -240,7 +240,7 @@ pub(super) fn solve(
         .into_iter()
         .map(|(h, e)| {
             let value = e.value(&roots);
-            (finite(value) && value.magnitude2() > 0.0).then_some((h, value))
+            (finite(value) && value.norm_squared() > 0.0).then_some((h, value))
         })
         .collect()
 }

@@ -1,6 +1,6 @@
 //! Shared LOD inspection inputs and immutable tier comparison.
 use anyhow::{Context, Result, ensure};
-use monstertruck_core::cgmath64::{InnerSpace, Matrix, Matrix3, Point3, SquareMatrix, Vector3};
+use monstertruck_core::{Matrix3, Point3, Vector3};
 use monstertruck_mesh_lod::{CompactMesh, IndexLod, backend::Workspace};
 use monstertruck_meshing::analyzers::TriangleSurfaceIndex;
 use serde::{Deserialize, Serialize};
@@ -167,19 +167,19 @@ impl Placement {
             "invalid affine instance matrix"
         );
         let vector = |column: [f64; 4]| Vector3::new(column[0], column[1], column[2]);
-        let linear = Matrix3::from_cols(vector(a), vector(b), vector(c));
+        let linear = Matrix3::from_columns(&[vector(a), vector(b), vector(c)]);
         ensure!(
             linear.determinant() > 0.0,
             "instance must retain positive winding parity"
         );
         let normal = linear
-            .invert()
+            .try_inverse()
             .context("singular instance transform")?
             .transpose();
         // Gershgorin bound on A^T A: exact for orthogonal columns, safe for shear.
         let gram = linear.transpose() * linear;
         let scale = (0..3)
-            .map(|i| (0..3).map(|j| gram[i][j].abs()).sum::<f64>())
+            .map(|i| (0..3).map(|j| gram[(i, j)].abs()).sum::<f64>())
             .fold(0.0, f64::max)
             .sqrt();
         ensure!(scale.is_finite() && scale > 0.0, "invalid instance scale");
@@ -868,8 +868,8 @@ impl LodStage {
         } = *draw;
         let points =
             indices.map(|i| placement.point(&position(&vertices[i as usize]), frame.origin));
-        let cross = (points[1] - points[0]).cross(points[2] - points[0]);
-        let length = cross.magnitude();
+        let cross = (points[1] - points[0]).cross(&(points[2] - points[0]));
+        let length = cross.norm();
         if length == 0.0 || !length.is_finite() {
             self.info.degenerate_triangles += 1;
             return;
@@ -882,7 +882,7 @@ impl LodStage {
             let v = &vertices[index as usize];
             let normal =
                 placement.normal * Vector3::new(f64::from(v[3]), f64::from(v[4]), f64::from(v[5]));
-            let norm = normal.magnitude();
+            let norm = normal.norm();
             let normal = if norm > 0.0 && norm.is_finite() {
                 normal / norm
             } else {

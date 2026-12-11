@@ -3,7 +3,7 @@
 //! excursion along an oblique intersection. Test each original chord.
 
 use super::{ContactCircleEvidence, RegionBoundaryEdge, SharedTrimGeometry};
-use crate::{Curve, Edge, InnerSpace, NurbsCurve, Point3};
+use crate::{Curve, Edge, NurbsCurve, Point3};
 use monstertruck_geometry::{
     analytic_line_segment::bound_nurbs_segment_locus, prelude::TryIntoHomogeneousBsplineCurve,
 };
@@ -13,7 +13,7 @@ fn line_bound(
     source: impl IntoIterator<Item = Point3>,
     endpoints: [Point3; 2],
 ) -> f64 {
-    let length = (end - start).magnitude();
+    let length = (end - start).norm();
     if !length.is_finite() || length <= 0.0 {
         return f64::INFINITY;
     }
@@ -22,12 +22,12 @@ fn line_bound(
     // target line except for endpoint displacement; the convex distance
     // to the finite segment attains its maximum at source vertices.
     let endpoints = (endpoints[0] - start)
-        .magnitude()
-        .max((endpoints[1] - end).magnitude());
+        .norm()
+        .max((endpoints[1] - end).norm());
     source.into_iter().fold(endpoints, |bound, point| {
         let p = point - start;
-        let along = p.dot(direction).clamp(0.0, length);
-        bound.max((p - direction * along).magnitude())
+        let along = p.dot(&direction).clamp(0.0, length);
+        bound.max((p - direction * along).norm())
     })
 }
 
@@ -38,16 +38,16 @@ fn circle_bound(
 ) -> Option<(f64, f64)> {
     let project = |p: Point3| {
         let delta = p - circle.center;
-        let radial = delta - circle.normal * delta.dot(circle.normal);
-        let norm = radial.magnitude();
+        let radial = delta - circle.normal * delta.dot(&circle.normal);
+        let norm = radial.norm();
         (norm > 0.0 && norm.is_finite()).then(|| radial / norm)
     };
     let a = project(fitted[0])?;
     let b = project(fitted[1])?;
-    let step = circle.normal.dot(a.cross(b)).atan2(a.dot(b));
+    let step = circle.normal.dot(&a.cross(&b)).atan2(a.dot(&b));
     let endpoint_displacement = (circle.center + a * circle.radius - source[0])
-        .magnitude()
-        .max((circle.center + b * circle.radius - source[1]).magnitude());
+        .norm()
+        .max((circle.center + b * circle.radius - source[1]).norm());
     // Sagitta of the minor circular arc, plus the Hausdorff displacement
     // of the endpoint-aligned chord. Stable for small angles.
     Some((

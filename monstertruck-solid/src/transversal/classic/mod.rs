@@ -264,7 +264,7 @@ where
             .search_parameter(point, None, 100)
             .or_else(|| surface.search_nearest_parameter(point, None, 100))?;
         let normal = surface.normal(u, v);
-        let length = normal.magnitude();
+        let length = normal.norm();
         if !length.is_finite() || length <= f64::EPSILON {
             return None;
         }
@@ -591,12 +591,12 @@ fn positive_region_components<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
 /// the two input bounds; otherwise the full coplanar partition must run.
 fn classify_complete_label_shells<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     analysis: &PairAnalysis<C, S>,
-) -> ClassicResult<Option<[Shell<Point3, C, S>; 2]>> {
+) -> Option<[Shell<Point3, C, S>; 2]> {
     let tol = analysis.tolerance;
     let [mut and0, mut or0, unknown0] = analysis.cls0.and_or_unknown();
     for region in unknown0 {
         for region in positive_region_components(&region, tol) {
-            match classify_relation(&analysis.winding1, &region, tol, 0)? {
+            match classify_relation(&analysis.winding1, &region, tol, 0).ok()? {
                 FaceRelation::Inside => and0.push(region),
                 FaceRelation::Outside | FaceRelation::CoincidentSameFacing => or0.push(region),
             }
@@ -605,7 +605,7 @@ fn classify_complete_label_shells<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     let [mut and1, mut or1, unknown1] = analysis.cls1.and_or_unknown();
     for region in unknown1 {
         for region in positive_region_components(&region, tol) {
-            match classify_relation(&analysis.winding0, &region, tol, 1)? {
+            match classify_relation(&analysis.winding0, &region, tol, 1).ok()? {
                 FaceRelation::Inside | FaceRelation::CoincidentSameFacing => and1.push(region),
                 FaceRelation::Outside => or1.push(region),
             }
@@ -613,8 +613,8 @@ fn classify_complete_label_shells<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     }
     and0.append(&mut and1);
     or0.append(&mut or1);
-    let label_and_shell = weld_and_convert(&and0, "and", BooleanTolerance::new(tol))?;
-    let label_or_shell = weld_and_convert(&or0, "or", BooleanTolerance::new(tol))?;
+    let label_and_shell = weld_and_convert(&and0, "and", BooleanTolerance::new(tol)).ok()?;
+    let label_or_shell = weld_and_convert(&or0, "or", BooleanTolerance::new(tol)).ok()?;
     if !label_or_shell.is_empty()
         && shell_is_valid(&label_and_shell)
         && shell_is_valid(&label_or_shell)
@@ -625,9 +625,9 @@ fn classify_complete_label_shells<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
             BooleanTolerance::new(tol).mesh_seed,
         )
     {
-        return Ok(Some([label_and_shell, label_or_shell]));
+        return Some([label_and_shell, label_or_shell]);
     }
-    Ok(None)
+    None
 }
 
 fn process_coplanar_analysis<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
@@ -638,12 +638,14 @@ fn process_coplanar_analysis<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     analysis.cls0.integrate_by_component();
     analysis.cls1.integrate_by_component();
 
-    if let Some(shells) = classify_complete_label_shells(&analysis)? {
+    if let Some(shells) = classify_complete_label_shells(&analysis) {
         // The complete-label shortcut requires both complementary shells as
         // evidence that no input material was lost. Retain that proof.
         return Ok(output.select(shells));
     }
 
+    // Refusal to prove either complementary label-only shell is not a
+    // failure of the complete planar arrangement.
     // A topologically valid set of classified faces need not cover the input
     // solids. With partially contacting coplanar faces, the label-only path
     // may form a valid closed subset (e.g. the attached hook but not the
@@ -970,7 +972,7 @@ fn independent_exterior_shell<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
         return false;
     };
     for point in polygon.positions_mut() {
-        *point -= origin.to_vec();
+        *point -= origin.coords;
     }
     let volume = polygon.volume();
     volume.is_finite() && volume > 0.0
@@ -1091,9 +1093,9 @@ mod structural_classification_tests {
 
     fn unit_cube() -> Solid<Point3, Curve, Surface> {
         let vertex = builder::vertex(Point3::origin());
-        let edge = builder::extrude(&vertex, Vector3::unit_x());
-        let face = builder::extrude(&edge, Vector3::unit_y());
-        builder::extrude(&face, Vector3::unit_z())
+        let edge = builder::extrude(&vertex, Vector3::x());
+        let face = builder::extrude(&edge, Vector3::y());
+        builder::extrude(&face, Vector3::z())
     }
 
     fn flat_region(xlo: f64, xhi: f64, z: f64, key: usize) -> AltRegion<Curve, Surface> {
@@ -1392,7 +1394,7 @@ mod structural_classification_tests {
                 .collect(),
         );
         let samples = sample_points_on_face(&face, 1.0e-6).unwrap_or_default();
-        assert_ne!(samples, [] as [monstertruck_core::cgmath::Point3<f64>; 0]);
+        assert_ne!(samples, [] as [monstertruck_core::Point3; 0]);
         assert!(samples.len() <= 9);
         assert!(
             samples
@@ -1421,7 +1423,7 @@ mod structural_classification_tests {
         let face = Face::new_unchecked(vec![Wire::from(edges)], Surface::Plane(Plane::xy()));
 
         let samples = sample_points_on_face(&face, 1.0e-6).unwrap_or_default();
-        assert_ne!(samples, [] as [monstertruck_core::cgmath::Point3<f64>; 0]);
+        assert_ne!(samples, [] as [monstertruck_core::Point3; 0]);
         assert!(
             samples
                 .iter()
@@ -1497,7 +1499,7 @@ mod structural_classification_tests {
             Face::new_unchecked(vec![wire(&outer), wire(&hole)], Surface::Plane(Plane::xy()));
 
         let samples = sample_points_on_face(&face, 1.0e-6).unwrap_or_default();
-        assert_ne!(samples, [] as [monstertruck_core::cgmath::Point3<f64>; 0]);
+        assert_ne!(samples, [] as [monstertruck_core::Point3; 0]);
         assert!(samples.iter().all(|point| {
             let x = point.x;
             let y = point.y;

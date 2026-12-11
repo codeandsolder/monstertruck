@@ -8,8 +8,7 @@
 
 use super::edge_key;
 use crate::{
-    Curve, Edge, EdgeId, Face, InnerSpace, Plane, Point3, Shell, Surface, Vertex, VertexId, Wire,
-    builder,
+    Curve, Edge, EdgeId, Face, Plane, Point3, Shell, Surface, Vertex, VertexId, Wire, builder,
 };
 use monstertruck_core::interval::Interval;
 use monstertruck_planar::domain as planar;
@@ -76,7 +75,7 @@ pub struct FacetedCompression {
     pub face_deviation_upper_bounds: Vec<f64>,
 }
 
-const fn coordinates(p: Point3) -> [f64; 3] { [p.x, p.y, p.z] }
+fn coordinates(p: Point3) -> [f64; 3] { [p.x, p.y, p.z] }
 
 // Evaluate a plane as a graph over the two retained coordinates.
 // All arithmetic is outward-rounded; the axis component must be
@@ -149,12 +148,12 @@ impl Star {
                 .map(f64::abs)
                 .fold(1.0_f64, f64::max);
             let normal = plane.normal();
-            let triangle = (b - a).cross(c - a);
+            let triangle = (b - a).cross(&(c - a));
             // Admit actual planar triangular domains only, not a nearly
             // planar trim whose carrier is independently displaced.
-            if normal.dot(triangle).partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
+            if normal.dot(&triangle).partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
                 || [a, b, c].into_iter().any(|p| {
-                    let residual = (p - plane.origin()).dot(normal).abs();
+                    let residual = (p - plane.origin()).dot(&normal).abs();
                     !residual.is_finite() || residual > 64.0 * f64::EPSILON * scale
                 })
             {
@@ -297,10 +296,10 @@ impl Star {
             .boundary
             .iter()
             .map(|edge| {
-                (edge.front().point() - self.center).cross(edge.back().point() - self.center)
+                (edge.front().point() - self.center).cross(&(edge.back().point() - self.center))
             })
             .fold(crate::Vector3::new(0.0, 0.0, 0.0), |a, b| a + b);
-        let length = normal.magnitude();
+        let length = normal.norm();
         if !(length.is_finite() && length > 0.0) {
             return None;
         }

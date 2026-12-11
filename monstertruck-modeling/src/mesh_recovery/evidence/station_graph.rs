@@ -12,7 +12,7 @@ use super::{
     measure_circular_meridian,
 };
 use crate::mesh_recovery::MeshCarrierEvidence;
-use crate::{InnerSpace, Point3, Vector3};
+use crate::{Point3, Vector3};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Projected sample and fitting budgets, in original mesh units.
@@ -217,7 +217,7 @@ impl<'a> MeridianStationGraph<'a> {
     ) -> Option<(usize, Option<Self>)> {
         let skip_unsampled = source_index.is_some();
         if !options.valid()
-            || !(0.0..=64.0 * f64::EPSILON).contains(&(axis.magnitude2() - 1.0).abs())
+            || !(0.0..=64.0 * f64::EPSILON).contains(&(axis.norm_squared() - 1.0).abs())
         {
             return None;
         }
@@ -803,7 +803,7 @@ impl<'a> MeridianStationGraph<'a> {
             return None;
         }
         let profile = Profile::Circular {
-            z: (fit.axial_center - self.origin).dot(self.axis),
+            z: (fit.axial_center - self.origin).dot(&self.axis),
             r: fit.radial_center,
             radius: fit.profile_radius,
         };
@@ -1024,8 +1024,9 @@ impl Profile {
         match self {
             Self::Circular { z, r, .. } => circular_profile_normal(delta - axis * z, axis, r),
             Self::Linear { slope, .. } => {
-                let radial = delta - axis * delta.dot(axis);
-                (radial.magnitude2() > 0.0).then(|| (radial.normalize() - axis * slope).normalize())
+                let radial = delta - axis * delta.dot(&axis);
+                (radial.norm_squared() > 0.0)
+                    .then(|| (radial.normalize() - axis * slope).normalize())
             }
         }
     }
@@ -1061,19 +1062,15 @@ fn transverse_span(
         return 0.0;
     }
     let first = evidence.positions[members[0]] - origin;
-    let transverse = first - axis * first.dot(axis);
-    let length = transverse.magnitude();
+    let transverse = first - axis * first.dot(&axis);
+    let length = transverse.norm();
     if !length.is_finite() || length <= 0.0 {
         return 0.0;
     }
     let direction = transverse / length;
     members.iter().fold(0.0_f64, |span, &vertex| {
         let delta = evidence.positions[vertex] - origin;
-        span.max(
-            (delta - axis * delta.dot(axis))
-                .cross(direction)
-                .magnitude(),
-        )
+        span.max((delta - axis * delta.dot(&axis)).cross(&direction).norm())
     })
 }
 
@@ -1095,7 +1092,7 @@ fn project_samples(
         .iter()
         .map(|&point| {
             let delta = point - origin;
-            (delta.dot(axis), delta.cross(axis).magnitude())
+            (delta.dot(&axis), delta.cross(&axis).norm())
         })
         .collect::<Vec<_>>();
     samples
@@ -1265,9 +1262,9 @@ fn distinct_normals(evidence: &MeshEvidence, supports: &[usize], angle_tolerance
         return false;
     };
     let first = evidence.planar_supports[first].normal;
-    supports.iter().any(|&id| {
-        first.cross(evidence.planar_supports[id].normal).magnitude() > angle_tolerance.sin()
-    })
+    supports
+        .iter()
+        .any(|&id| first.cross(&evidence.planar_supports[id].normal).norm() > angle_tolerance.sin())
 }
 
 #[derive(Clone, Copy)]
@@ -1291,19 +1288,19 @@ fn polygon_orientation(
     }
     centroid /= crate::usize_to_f64(vertices.len());
     let expected = profile.normal(centroid, axis)?;
-    let dot = expected.dot(normal);
+    let dot = expected.dot(&normal);
     if dot.abs() <= angle_tolerance.sin() {
         return None;
     }
-    let deviation = expected.cross(normal).magnitude().atan2(dot.abs());
+    let deviation = expected.cross(&normal).norm().atan2(dot.abs());
     let mut span = 0.0_f64;
     for &id in vertices {
         if let Some(vertex_normal) = profile.normal(evidence.positions[id] - center, axis) {
             span = span.max(
                 expected
-                    .cross(vertex_normal)
-                    .magnitude()
-                    .atan2(expected.dot(vertex_normal)),
+                    .cross(&vertex_normal)
+                    .norm()
+                    .atan2(expected.dot(&vertex_normal)),
             );
         }
     }

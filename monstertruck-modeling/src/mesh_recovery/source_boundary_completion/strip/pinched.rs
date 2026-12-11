@@ -13,7 +13,7 @@ use super::{
     unique_used_positions,
 };
 use crate::{
-    InnerSpace, KERNEL_EPSILON, Point3, Vector3,
+    KERNEL_EPSILON, Point3, Vector3,
     mesh_recovery::{
         AnalyticRecoveryError, RecoveredAnalyticMesh, SurfaceCarrier, candidate_mesh::assemble,
         edge_key, input_polygon_from_ids,
@@ -101,7 +101,7 @@ fn on_plane(source: &Source<'_>, polygon: usize, plane: PlaneFrame, tolerance: f
     source.polygons[polygon]
         .iter()
         .all(|&v| plane.height(source.point(v)) <= tolerance)
-        && oriented_plane(source, polygon).is_some_and(|p| p.normal.dot(plane.normal) > 0.0)
+        && oriented_plane(source, polygon).is_some_and(|p| p.normal.dot(&plane.normal) > 0.0)
 }
 
 fn plane_hypotheses(source: &Source<'_>, tolerance: f64) -> Vec<PlaneFrame> {
@@ -125,7 +125,7 @@ fn plane_hypotheses(source: &Source<'_>, tolerance: f64) -> Vec<PlaneFrame> {
                 continue;
             }
             if planes.iter().any(|p| {
-                p.normal.dot(plane.normal) > 1.0 - 1e-10
+                p.normal.dot(&plane.normal) > 1.0 - 1e-10
                     && plane.height(p.origin) <= tolerance
                     && p.height(plane.origin) <= tolerance
             }) {
@@ -256,7 +256,7 @@ fn reference_chart(
             continue;
         }
         if other.iter().all(|&v| {
-            let radius = chart.radial(points[v]).magnitude();
+            let radius = chart.radial(points[v]).norm();
             radius <= chart.radius + tolerance
                 && radius >= chart.radius - options.max_strip_width - tolerance
         }) {
@@ -277,8 +277,8 @@ fn chord_station(
     let b = points[*path.get(next)?];
     let start = chart.radial(a);
     let delta = chart.radial(b) - start;
-    let denominator = chart.axis.dot(delta.cross(ray));
-    let t = -chart.axis.dot(start.cross(ray)) / denominator;
+    let denominator = chart.axis.dot(&delta.cross(&ray));
+    let t = -chart.axis.dot(&start.cross(&ray)) / denominator;
     (t.is_finite() && t > 0.0 && t < 1.0).then(|| a + (b - a) * t)
 }
 
@@ -374,7 +374,7 @@ impl RimEdits {
         }
         let width = stations
             .iter()
-            .map(|s| (chart.radial(s.points[0]) - chart.radial(s.points[1])).magnitude())
+            .map(|s| (chart.radial(s.points[0]) - chart.radial(s.points[1])).norm())
             .fold(0.0_f64, f64::max);
         if width <= tolerance || width > options.max_strip_width {
             return None;

@@ -11,13 +11,13 @@ use super::super::{
     EdgePolicy, GraphOptions,
     handles::{Link, add_normal, baseline, project},
 };
-use crate::{InnerSpace, Surface, Vector3};
+use crate::{Surface, Vector3};
 
 pub(super) type LogInterval = [f64; 2];
 
 fn bounded_ball(center: Vector3, radius: f64, normals: &[Vector3]) -> Option<(Vector3, f64)> {
     let projected = project(center, normals);
-    let residual = (center - projected).magnitude();
+    let residual = (center - projected).norm();
     if residual > radius {
         return None;
     }
@@ -51,22 +51,22 @@ fn roots_on_unit(a: f64, b: f64, c: f64) -> Vec<f64> {
 }
 
 pub(super) fn ratio_interval(a: Vector3, b: Vector3, ra: f64, rb: f64) -> Option<LogInterval> {
-    let scale = a.magnitude().max(b.magnitude()).max(ra).max(rb);
+    let scale = a.norm().max(b.norm()).max(ra).max(rb);
     if !scale.is_finite() || scale <= 0.0 {
         return None;
     }
     let (a, b, ra, rb) = (a / scale, b / scale, ra / scale, rb / scale);
     let direction = a - b;
     let dr = ra - rb;
-    let quadratic = dr.mul_add(-dr, direction.magnitude2());
-    let linear = 2.0 * rb.mul_add(-dr, b.dot(direction));
-    let constant = rb.mul_add(-rb, b.magnitude2());
+    let quadratic = dr.mul_add(-dr, direction.norm_squared());
+    let linear = 2.0 * rb.mul_add(-dr, b.dot(&direction));
+    let constant = rb.mul_add(-rb, b.norm_squared());
     let mut cuts = vec![0.0];
     cuts.extend(roots_on_unit(quadratic, linear, constant));
     cuts.push(1.0);
     let feasible = |w: f64| {
         let center = b + direction * w;
-        center.magnitude() <= 64.0_f64.mul_add(f64::EPSILON, dr.mul_add(w, rb))
+        center.norm() <= 64.0_f64.mul_add(f64::EPSILON, dr.mul_add(w, rb))
     };
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;

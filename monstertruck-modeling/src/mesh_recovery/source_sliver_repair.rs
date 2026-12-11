@@ -13,7 +13,7 @@ use super::{
     source_boundary_completion::{manifold_links, subdivide_observed_facet},
     source_edge_incidence, welded_source_polygons,
 };
-use crate::{InnerSpace, Point3};
+use crate::Point3;
 use monstertruck_mesh::PolygonMesh;
 use monstertruck_planar::domain as planar;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -91,13 +91,13 @@ fn thin_triangle(positions: &[Point3], ring: &[usize]) -> Option<([usize; 3], f6
     }
     let (start, end) = planar::edges(ring).max_by(|&(a, b), &(c, d)| {
         (positions[b] - positions[a])
-            .magnitude2()
-            .total_cmp(&(positions[d] - positions[c]).magnitude2())
+            .norm_squared()
+            .total_cmp(&(positions[d] - positions[c]).norm_squared())
     })?;
     let vertex = *ring.iter().find(|&&id| id != start && id != end)?;
     let [a, b, c] = [start, end, vertex].map(|id| positions[id]);
     let delta = b - a;
-    let parameter = (c - a).dot(delta) / delta.magnitude2();
+    let parameter = (c - a).dot(&delta) / delta.norm_squared();
     let height = affine_segment_distance(a, b, c, parameter)?;
     Some(([start, end, vertex], height))
 }

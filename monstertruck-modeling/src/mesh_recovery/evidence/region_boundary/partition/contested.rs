@@ -220,10 +220,10 @@ mod tests {
         };
         let mut proposals = vec![
             boundary
-                .measure_surface_region(&left, carrier(Vector3::unit_z()), budget)
+                .measure_surface_region(&left, carrier(Vector3::z()), budget)
                 .ok_or("left")?,
             boundary
-                .measure_surface_region(&right, carrier(Vector3::unit_x()), budget)
+                .measure_surface_region(&right, carrier(Vector3::x()), budget)
                 .ok_or("right")?,
         ];
         assert!(
