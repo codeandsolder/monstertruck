@@ -12,6 +12,8 @@ use monstertruck_geometry::{
 };
 use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
 
+mod open_rim;
+
 #[derive(Clone, Copy)]
 enum Side {
     Planar {
@@ -320,38 +322,110 @@ struct Junction {
     meridian: Edge,
 }
 
+fn tangent_junction(
+    previous: &RimEdge,
+    next: &RimEdge,
+    normal: Vector3,
+    offsets: RimOffsets,
+) -> Option<Junction> {
+    let vertex = next.edge.front();
+    if previous.edge.back() != vertex {
+        return None;
+    }
+    let point = vertex.point();
+    let outward = next.side.outward(point);
+    if (previous.side.outward(point) - outward).magnitude() > ANGULAR {
+        return None;
+    }
+    let cap = Vertex::new(point - outward * offsets.cap);
+    let side = Vertex::new(point - normal * offsets.side);
+    let meridian = if offsets.round {
+        let center = point - (outward + normal) * offsets.cap;
+        let middle = center + (outward + normal) * (offsets.cap * std::f64::consts::FRAC_1_SQRT_2);
+        builder::try_circle_arc(&cap, &side, middle).ok()?
+    } else {
+        builder::line(&cap, &side)
+    };
+    Some(Junction {
+        cap,
+        side,
+        meridian,
+    })
+}
+
 fn junctions(rim: &[RimEdge], normal: Vector3, offsets: RimOffsets) -> Option<Vec<Junction>> {
     let mut seen = Set::default();
     rim.iter()
         .enumerate()
         .map(|(i, edge)| {
-            let previous = &rim[(i + rim.len() - 1) % rim.len()];
-            let vertex = edge.edge.front();
-            if !seen.insert(vertex.id()) || previous.edge.back() != vertex {
+            if !seen.insert(edge.edge.front().id()) {
                 return None;
             }
-            let point = vertex.point();
-            let outward = edge.side.outward(point);
-            if (previous.side.outward(point) - outward).magnitude() > ANGULAR {
-                return None;
-            }
-            let cap = Vertex::new(point - outward * offsets.cap);
-            let side = Vertex::new(point - normal * offsets.side);
-            let meridian = if offsets.round {
-                let center = point - (outward + normal) * offsets.cap;
-                let middle =
-                    center + (outward + normal) * (offsets.cap * std::f64::consts::FRAC_1_SQRT_2);
-                builder::try_circle_arc(&cap, &side, middle).ok()?
-            } else {
-                builder::line(&cap, &side)
-            };
-            Some(Junction {
-                cap,
-                side,
-                meridian,
-            })
+            tangent_junction(&rim[(i + rim.len() - 1) % rim.len()], edge, normal, offsets)
         })
         .collect()
+}
+
+// A terminal plane that is not radial changes the azimuth of the offset
+// rail's endpoint. Preserve the directed source arc, including major arcs,
+// while constructing its exact new circle between the terminal junctions.
+fn circular_rail(
+    rim: &RimEdge,
+    center: Point3,
+    radius: f64,
+    normal: Vector3,
+    start: &Vertex,
+    end: &Vertex,
+    original_center: Point3,
+    original_radius: f64,
+) -> Option<Curve> {
+    let source_start = rim.edge.front().point();
+    let source_end = rim.edge.back().point();
+    let frame = CircularArcFrame::new(
+        original_center,
+        normal,
+        original_radius,
+        source_start,
+        KERNEL_EPSILON,
+    )?;
+    let source = NurbsCurve::new(
+        rim.edge
+            .oriented_curve()
+            .try_into_homogeneous_bspline_curve()?,
+    );
+    let coverage = certify_circular_arc_coverage(&source, frame)?;
+    let signed = if coverage.forward {
+        coverage.sweep_rad
+    } else {
+        -coverage.sweep_rad
+    };
+    let ray = |p: Point3, c: Point3| {
+        let d = p - c;
+        let radial = d - normal * d.dot(normal);
+        radial.normalize()
+    };
+    let a = ray(start.point(), center);
+    let b = ray(end.point(), center);
+    let angle = |x: Vector3, y: Vector3| normal.dot(x.cross(y)).atan2(x.dot(y));
+    let sweep = signed + angle(ray(source_end, original_center), b)
+        - angle(ray(source_start, original_center), a);
+    if !sweep.is_finite() || sweep * signed <= 0. || sweep.abs() > std::f64::consts::TAU + ANGULAR {
+        return None;
+    }
+    let rational = monstertruck_geometry::analytic_conic::affine_arc(
+        center,
+        a * radius,
+        normal.cross(a) * radius,
+        sweep.clamp(-std::f64::consts::TAU, std::f64::consts::TAU),
+    )?;
+    if (rational.front() - start.point()).magnitude() > KERNEL_EPSILON
+        || (rational.back() - end.point()).magnitude() > KERNEL_EPSILON
+    {
+        return None;
+    }
+    let frame = CircularArcFrame::new(center, normal, radius, start.point(), KERNEL_EPSILON)?;
+    certify_circular_arc_coverage(&rational, frame)?;
+    Some(Curve::NurbsCurve(rational))
 }
 
 struct Patch {
@@ -385,20 +459,48 @@ impl Patch {
                 return None;
             }
         }
-        let cap = Edge::new(
-            &start.cap,
-            &end.cap,
-            rim.side.cap_curve(&rim.edge, offsets.cap),
-        )
-        .ok()?;
-        let side = Edge::new(
-            &start.side,
-            &end.side,
-            rim.edge
-                .oriented_curve()
-                .transformed(Matrix4::from_translation(-normal * offsets.side)),
-        )
-        .ok()?;
+        let mut cap_curve = rim.side.cap_curve(&rim.edge, offsets.cap);
+        let mut side_curve = rim
+            .edge
+            .oriented_curve()
+            .transformed(Matrix4::from_translation(-normal * offsets.side));
+        let matches = |curve: &Curve, a: &Vertex, b: &Vertex| {
+            (curve.front() - a.point()).magnitude() <= KERNEL_EPSILON
+                && (curve.back() - b.point()).magnitude() <= KERNEL_EPSILON
+        };
+        if let Side::Circular {
+            center,
+            radius,
+            sense,
+        } = rim.side
+        {
+            if !matches(&cap_curve, &start.cap, &end.cap) {
+                cap_curve = circular_rail(
+                    rim,
+                    center,
+                    sense.mul_add(-offsets.cap, radius),
+                    normal,
+                    &start.cap,
+                    &end.cap,
+                    center,
+                    radius,
+                )?;
+            }
+            if !matches(&side_curve, &start.side, &end.side) {
+                side_curve = circular_rail(
+                    rim,
+                    center - normal * offsets.side,
+                    radius,
+                    normal,
+                    &start.side,
+                    &end.side,
+                    center,
+                    radius,
+                )?;
+            }
+        }
+        let cap = Edge::new(&start.cap, &end.cap, cap_curve).ok()?;
+        let side = Edge::new(&start.side, &end.side, side_curve).ok()?;
         let surface = if offsets.round {
             rim.side.round_surface(&cap, normal, offsets.cap)?
         } else {
@@ -424,14 +526,18 @@ fn trim_generators(
     selected: &Set<EdgeId>,
     normal: Vector3,
     offset: f64,
+    closed: bool,
 ) -> Option<Map<EdgeId, Edge>> {
     let mut replacements = Map::default();
-    let vertices = rim
+    let mut vertices = rim
         .iter()
         .zip(junctions)
         .map(|(edge, junction)| (edge.edge.front().id(), &junction.side))
         .collect::<Map<VertexId, _>>();
-    for (i, edge) in rim.iter().enumerate() {
+    if !closed {
+        vertices.insert(rim.last()?.edge.back().id(), &junctions.last()?.side);
+    }
+    for (i, edge) in rim.iter().enumerate().skip(usize::from(!closed)) {
         let vertex = edge.edge.front();
         let prev = &rim[(i + rim.len() - 1) % rim.len()];
         for id in &incidence.at_vertex[&vertex.id()] {
@@ -481,6 +587,7 @@ fn replace_faces(
     rim: &[RimEdge],
     patches: &[Patch],
     retained: &Map<EdgeId, Edge>,
+    terminals: &Map<usize, Vec<Edge>>,
 ) -> Option<Shell> {
     let by_id = rim
         .iter()
@@ -491,6 +598,7 @@ fn replace_faces(
     for (index, face) in shell.iter().enumerate() {
         let mut changed = false;
         let mut boundaries = Vec::new();
+        let mut inserted = Set::default();
         for wire in face.boundaries() {
             let edges = wire
                 .iter()
@@ -513,7 +621,39 @@ fn replace_faces(
                     Some(replacement)
                 })
                 .collect::<Option<Vec<_>>>()?;
-            boundaries.push(Wire::from(edges));
+            let mut closed_wire = Vec::new();
+            for (i, edge) in edges.iter().enumerate() {
+                closed_wire.push(edge.clone());
+                let next = &edges[(i + 1) % edges.len()];
+                if edge.back() == next.front() {
+                    continue;
+                }
+                // Every newly opened gap belongs to one actual terminal
+                // face. Close it with the same section edge used by the
+                // treatment patch, never by endpoint proximity.
+                let mut matching = terminals.get(&index)?.iter().filter_map(|section| {
+                    if section.front() == edge.back() && section.back() == next.front() {
+                        Some(section.clone())
+                    } else if section.back() == edge.back() && section.front() == next.front() {
+                        Some(section.inverse())
+                    } else {
+                        None
+                    }
+                });
+                let section = matching.next()?;
+                if matching.next().is_some() || !inserted.insert(section.id()) {
+                    return None;
+                }
+                closed_wire.push(section);
+                changed = true;
+            }
+            boundaries.push(Wire::from(closed_wire));
+        }
+        if terminals
+            .get(&index)
+            .is_some_and(|sections| inserted.len() != sections.len())
+        {
+            return None;
         }
         if changed {
             let mut updated = Face::new(boundaries, face.oriented_surface()).ok()?;
@@ -670,11 +810,31 @@ fn cap_rim(
     } else {
         cap_boundary(shell, incidence, &component, &reference)?
     };
-    let mut wires = boundaries.iter().filter(|wire| {
-        wire.len() == selected.len() && wire.iter().all(|edge| selected.contains(&edge.id()))
+    let mut candidates = boundaries.iter().filter_map(|wire| {
+        let edges = wire.iter().collect::<Vec<_>>();
+        let count = edges
+            .iter()
+            .filter(|edge| selected.contains(&edge.id()))
+            .count();
+        if count != selected.len() || !wire.is_closed() {
+            return None;
+        }
+        if count == edges.len() {
+            return Some(wire.clone());
+        }
+        let start = (0..edges.len()).find(|&i| {
+            selected.contains(&edges[i].id())
+                && !selected.contains(&edges[(i + edges.len() - 1) % edges.len()].id())
+        })?;
+        let path = (0..count)
+            .map(|i| edges[(start + i) % edges.len()].clone())
+            .collect::<Vec<_>>();
+        path.iter()
+            .all(|edge| selected.contains(&edge.id()))
+            .then(|| Wire::from(path))
     });
-    let wire = wires.next()?.clone();
-    if wires.next().is_some() || !wire.is_closed() {
+    let wire = candidates.next()?;
+    if candidates.next().is_some() {
         return None;
     }
     if component.len() == 1 {
@@ -762,7 +922,7 @@ pub(super) fn construct_tangent_rim(
         wire,
     } = candidates
         .next()
-        .ok_or("selection is not a complete connected planar cap rim")?;
+        .ok_or("selection is not a connected planar cap rim")?;
     if candidates.next().is_some() {
         return Err("ambiguous planar cap rim");
     }
@@ -778,6 +938,9 @@ pub(super) fn construct_tangent_rim(
     let offsets = profile
         .offsets(size, normal, convex)
         .ok_or("invalid physical rim setbacks")?;
+    if !wire.is_closed() {
+        return open_rim::construct(&shell, &incidence, cap, &rim, &selected, normal, offsets);
+    }
     let junctions = junctions(&rim, normal, offsets).ok_or("incompatible rim junctions")?;
     let retained = trim_generators(
         &incidence,
@@ -786,6 +949,7 @@ pub(super) fn construct_tangent_rim(
         &selected,
         normal,
         offsets.side,
+        true,
     )
     .ok_or("side generators do not span the requested rim offset")?;
     let patches = rim
@@ -802,6 +966,6 @@ pub(super) fn construct_tangent_rim(
         })
         .collect::<Option<Vec<_>>>()
         .ok_or("generated rim patch failed analytic incidence")?;
-    replace_faces(&shell, cap, &rim, &patches, &retained)
+    replace_faces(&shell, cap, &rim, &patches, &retained, &Map::default())
         .ok_or("replacement rim boundary is not a consistent closed shell")
 }
