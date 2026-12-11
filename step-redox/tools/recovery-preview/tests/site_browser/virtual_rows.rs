@@ -8,10 +8,14 @@ extern "C" {
     type VirtualRows;
 
     #[wasm_bindgen(constructor, catch)]
-    fn new(root: &Element, render: &Function) -> Result<VirtualRows>;
+    fn new(root: &Element, render: &Function) -> std::result::Result<VirtualRows, JsValue>;
 
     #[wasm_bindgen(method, js_name = setRows, catch)]
-    fn set_rows(this: &VirtualRows, rows: &Array, reset_scroll: bool) -> Result<()>;
+    fn set_rows(
+        this: &VirtualRows,
+        rows: &Array,
+        reset_scroll: bool,
+    ) -> std::result::Result<(), JsValue>;
 }
 
 #[wasm_bindgen_test]
