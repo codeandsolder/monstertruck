@@ -1254,7 +1254,7 @@ fn report_screw_candidates(
                 "chord_budget_mm": chord_budget,
                 "enclosing_angle_range_rad": region.domain.angle_range,
                 "enclosing_radius_range_mm": region.domain.radius_range,
-                "rational_segments": strip.as_ref().map(|strip| strip.segment_count()),
+                "rational_segments": strip.as_ref().map(monstertruck_modeling::mesh_recovery::ScrewStripApproximation::segment_count),
                 "rational_axial_bound_mm": strip.as_ref().map(|strip| strip.max_axial_error),
                 "combined_filled_facet_bound_mm": strip.as_ref().map(|strip| region.max_facet_bound + strip.max_axial_error),
                 "pinched_boundary_vertices": region.pinched_vertices,
