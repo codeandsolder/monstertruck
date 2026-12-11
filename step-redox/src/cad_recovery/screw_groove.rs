@@ -400,7 +400,7 @@ fn connected_profile(
     })
 }
 
-fn detect_in_solid(
+pub(super) fn detect_in_solid(
     solid: &ReducedSolid,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,

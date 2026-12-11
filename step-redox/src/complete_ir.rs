@@ -38,7 +38,7 @@ mod native_peels;
 mod treatment_layers;
 
 pub const COMPLETE_IR_SCHEMA: &str = "step-redox-complete-ir-v13";
-pub const KERNEL_COMPLETE_IR_SCHEMA: &str = "step-redox-complete-ir-v21";
+pub const KERNEL_COMPLETE_IR_SCHEMA: &str = "step-redox-complete-ir-v22";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReducedBrepMutationMode {
@@ -130,6 +130,8 @@ pub struct CompleteIr {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub edge_treatment_composites: Vec<SourceCadFragment>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub screw_groove_composites: Vec<SourceCadFragment>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub same_domain_normalized_solids: Vec<SourceCadFragment>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub extrusion_core_unions: Vec<SourceCadFragment>,
@@ -164,6 +166,7 @@ impl CompleteIr {
             self.periodic_chains.as_slice(),
             self.boundary_feature_composites.as_slice(),
             self.edge_treatment_composites.as_slice(),
+            self.screw_groove_composites.as_slice(),
             self.same_domain_normalized_solids.as_slice(),
             self.extrusion_core_unions.as_slice(),
         ]
@@ -599,6 +602,9 @@ impl CompleteIrBuildState {
             edge_treatment_composites: selected_category(&selected, |source| {
                 matches!(source, CadFragmentSource::EdgeTreatmentComposite { .. })
             }),
+            screw_groove_composites: selected_category(&selected, |source| {
+                matches!(source, CadFragmentSource::ScrewGrooveComposite { .. })
+            }),
             same_domain_normalized_solids: selected_category(&selected, |source| {
                 matches!(source, CadFragmentSource::SameDomainNormalized { .. })
             }),
@@ -884,6 +890,11 @@ fn recover_native_histories<K: CadKernel + SourceStepLoadInspector + SourceTopol
             proof: initial.proof,
             mode,
         };
+        let candidate = recover_kernel_screw_fragment(&target, source_load, document, kernel);
+        failures.extend(recovery.admit_replay_candidate(source, candidate, mode));
+        if recovery.selected.contains_key(&source) {
+            break;
+        }
         let candidate =
             recover_kernel_boundary_feature_fragment(&target, source_load, document, kernel, index);
         failures.extend(recovery.admit_replay_candidate(source, candidate, mode));
@@ -894,6 +905,61 @@ fn recover_native_histories<K: CadKernel + SourceStepLoadInspector + SourceTopol
         }
     }
     failures
+}
+
+/// Restore independently certified screw stock on the authoritative native
+/// solid. A screw composite can only enter the report after replay matches
+/// the complete original boundary, not just its groove or healed host.
+fn recover_kernel_screw_fragment<K: CadKernel + SourceStepLoadInspector + SourceTopologyEditor>(
+    target: &native_peels::ReplayTarget<'_, '_, K>,
+    source_load: &KernelSourceLoadEvidence,
+    document: &K::Document,
+    kernel: &K,
+) -> Result<Option<KernelRecoveryCandidate>> {
+    let Some(proof) = target.proof else {
+        return Ok(None);
+    };
+    let source = target.source;
+    let Some(load) = source_load.solids.iter().find(|item| item.source == source) else {
+        return Ok(None);
+    };
+    if load.failure.is_some() {
+        return Ok(None);
+    }
+    let Some(provenance) = load.topology_provenance.as_ref() else {
+        return Ok(None);
+    };
+    let mut grooves = Vec::new();
+    let mut patches = Vec::new();
+    for groove in proof.screw_grooves() {
+        if groove
+            .certify_local_trim(document.as_ref(), source)
+            .is_err()
+        {
+            continue;
+        }
+        patches.push(groove.restoration_patch(document.as_ref(), source, provenance)?);
+        grooves.push(groove);
+    }
+    if grooves.is_empty() {
+        return Ok(None);
+    }
+    let mut edited = kernel.edit_source_topology(document, source, &patches)?;
+    kernel.normalize_edited_source(&mut edited)?;
+    let mut journal = native_peels::Journal::default();
+    journal.screw(grooves);
+    let Some(fragment) = journal.finish(
+        kernel,
+        &mut edited,
+        target,
+        provenance,
+        native_peels::NextPeel::Treatment,
+        None,
+    )?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(KernelRecoveryCandidate::certified(fragment, proof)))
 }
 
 /// Peel fully proven boundary-feature leaves on kernel-owned topology. The parser
@@ -2900,6 +2966,7 @@ const fn source_solid_id(source: &CadFragmentSource) -> u64 {
         | CadFragmentSource::RuledEndExtension { solid_id, .. }
         | CadFragmentSource::BoundaryFeatureComposite { solid_id, .. }
         | CadFragmentSource::EdgeTreatmentComposite { solid_id, .. }
+        | CadFragmentSource::ScrewGrooveComposite { solid_id, .. }
         | CadFragmentSource::SameDomainNormalized { solid_id } => *solid_id,
     }
 }
@@ -3424,6 +3491,7 @@ mod tests {
             periodic_chains: Vec::new(),
             boundary_feature_composites: Vec::new(),
             edge_treatment_composites: Vec::new(),
+            screw_groove_composites: Vec::new(),
             same_domain_normalized_solids: Vec::new(),
             extrusion_core_unions: Vec::new(),
             kernel_recovery_failures: Vec::new(),

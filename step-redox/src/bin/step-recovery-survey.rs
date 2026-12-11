@@ -125,6 +125,10 @@ mod survey {
                 report.edge_treatment_composites.len(),
             ),
             (
+                "screw_groove_composite",
+                report.screw_groove_composites.len(),
+            ),
+            (
                 "same_domain_normalized",
                 report.same_domain_normalized_solids.len(),
             ),

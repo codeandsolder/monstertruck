@@ -157,6 +157,11 @@ pub enum CadFragmentSource {
         solid_id: u64,
         treatment_face_ids: Vec<u64>,
     },
+    /// A recovered host with independently certified finite screw cuts.
+    ScrewGrooveComposite {
+        solid_id: u64,
+        screw_face_ids: Vec<u64>,
+    },
     SameDomainNormalized {
         solid_id: u64,
     },
@@ -595,6 +600,25 @@ impl<'a, K: CadKernel> SourceRecovery<'a, K> {
                 )
             })
             .as_ref()
+    }
+
+    pub(crate) fn screw_grooves(&self) -> Vec<RationalScrewGroove> {
+        use crate::boundary_proof::OrientedSupportKey;
+        if !self.boundary.signature.as_ref().is_some_and(|signature| {
+            signature
+                .supports
+                .iter()
+                .any(|key| matches!(key, OrientedSupportKey::ScrewStrip { .. }))
+        }) {
+            return Vec::new();
+        }
+        let Some(solid) = self.reduced_solid() else {
+            return Vec::new();
+        };
+        let Some(space) = self.boundary.model_space() else {
+            return Vec::new();
+        };
+        screw_groove::detect_in_solid(solid, self.entities, self.index, space)
     }
 
     /// A peeled host must also support the remaining forward operations.
