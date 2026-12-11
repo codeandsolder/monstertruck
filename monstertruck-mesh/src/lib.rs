@@ -187,6 +187,8 @@ mod expand;
 /// Defines triangle
 pub mod faces;
 mod meshing_shape;
+mod normal_update;
+pub use normal_update::NormalUpdate;
 /// wavefront obj I/O
 pub mod obj;
 /// Defines [`PolygonMeshEditor`](./polygon_mesh/struct.PolygonMeshEditor.html).

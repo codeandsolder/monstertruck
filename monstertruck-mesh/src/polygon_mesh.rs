@@ -71,6 +71,23 @@ impl<V: Copy + Debug, A: Attributes<V>> PolygonMesh<V, A> {
         Ok(())
     }
 
+    /// Reverses selected faces after validating all existing attribute references.
+    ///
+    /// # Errors
+    /// Returns an out-of-range error without changing the mesh if a reference is invalid.
+    pub fn reverse_faces_where(
+        &mut self,
+        mut reverse: impl FnMut(&A, &[V]) -> bool,
+    ) -> Result<(), Error<V>> {
+        self.faces.is_compatible(&self.attributes)?;
+        for face in self.faces.face_iter_mut() {
+            if reverse(&self.attributes, face) {
+                face.reverse();
+            }
+        }
+        Ok(())
+    }
+
     /// Creates an editor that performs boundary checking on dropped.
     #[inline]
     pub fn editor(&mut self) -> PolygonMeshEditor<'_, V, A>
