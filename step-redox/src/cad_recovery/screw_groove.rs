@@ -753,10 +753,29 @@ mod tests {
         assert!(cut.is_geometric_consistent());
         // Require actual untouched bore identities, not merely a count
         // of regenerated faces or a volume near the expected result.
-        let bore_faces=solid.face_iter().filter(|face| {
-            let Some(carrier)=monstertruck_modeling::geometry::analytic_carrier(&face.surface()) else{return false;};
-            matches!(carrier.support(),monstertruck_geometry::analytic_carrier::AnalyticSupport::Cylinder{radius,..} if (radius-2.0).abs()<KERNEL_EPSILON)
-        }).map(|face|face.id()).collect::<Vec<_>>();
+        let origin = groove.motion.origin();
+        let axis = groove.motion.axis();
+        let p = origin + groove.radial_direction * 2.0;
+        let bore_surface = monstertruck_modeling::Surface::Revolution(Processor::new(
+            RevolutionSurface::by_revolution(
+                monstertruck_modeling::Curve::Line(Line(p, p + axis)),
+                origin,
+                axis,
+            ),
+        ));
+        let bore_faces = solid
+            .face_iter()
+            .filter(|face| {
+                monstertruck_modeling::same_analytic_surface_domain(
+                    &face.surface(),
+                    &bore_surface,
+                    KERNEL_EPSILON,
+                    1e-8,
+                )
+                .is_some()
+            })
+            .map(|face| face.id())
+            .collect::<Vec<_>>();
         assert!(!bore_faces.is_empty());
         assert!(
             bore_faces
