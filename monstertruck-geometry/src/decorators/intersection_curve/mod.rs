@@ -10,12 +10,12 @@
 use super::intersection_trace;
 use super::{
     BoundedCurve, BsplineCurve, CurveDerivatives, CurveParameter, Cut, Debug, EuclideanSpace,
-    InnerSpace, IntersectionCurve, Invertible, KERNEL_EPSILON, Line, Matrix, Matrix3, Matrix4,
-    NurbsCurve, ParameterCurve, ParameterDivision1D, ParameterRange, ParametricCurve,
-    ParametricCurve3D, ParametricSurface3D, Plane, Point2, Point3, Processor,
-    SearchNearestParameter, SearchParameter, SearchParameterHint1D, SquareMatrix, SurfaceCurve,
-    SurfaceDerivatives, SurfaceParameter, Tolerance, Transformed, TrimmedCurve, Vector2, Vector3,
-    Vector4, algo,
+    InnerSpace, IntersectionCurve, IntersectionSeedGuide, IntersectionSeedWitness, Invertible,
+    KERNEL_EPSILON, Line, Matrix, Matrix3, Matrix4, MetricSpace, NurbsCurve, ParameterCurve,
+    ParameterDivision1D, ParameterRange, ParametricCurve, ParametricCurve3D, ParametricSurface3D,
+    Plane, Point2, Point3, Processor, SearchNearestParameter, SearchParameter,
+    SearchParameterHint1D, SquareMatrix, SurfaceCurve, SurfaceDerivatives, SurfaceParameter,
+    Tolerance, Transformed, TrimmedCurve, Vector2, Vector3, Vector4, algo,
 };
 use monstertruck_core::Transform;
 use monstertruck_core::newton::{self, CalcOutput};
@@ -107,6 +107,74 @@ where
     Some((point, Point2::new(x, y), Point2::new(z, w)))
 }
 
+impl IntersectionSeedGuide {
+    /// Build a local hint guide from the actual corrected intersection samples.
+    /// The two radii are the caller's independent mesh-discovery and exact
+    /// carrier-incidence tolerances, in model-space length units.
+    #[must_use]
+    pub fn new(
+        witnesses: Vec<IntersectionSeedWitness>,
+        mesh_radius: f64,
+        support_residual: f64,
+    ) -> Option<Self> {
+        if witnesses.len() < 2
+            || !mesh_radius.is_finite()
+            || mesh_radius <= 0.0
+            || !support_residual.is_finite()
+            || support_residual <= 0.0
+            || witnesses.iter().any(|w| {
+                [
+                    w.point.x, w.point.y, w.point.z, w.uv[0].x, w.uv[0].y, w.uv[1].x, w.uv[1].y,
+                ]
+                .iter()
+                .any(|value| !value.is_finite())
+            })
+        {
+            return None;
+        }
+        Some(Self {
+            witnesses: witnesses.into(),
+            mesh_radius,
+            support_residual,
+        })
+    }
+
+    fn local_hint(&self, point: Point3) -> Option<(&IntersectionSeedWitness, f64)> {
+        let (index, witness) = self.witnesses.iter().enumerate().min_by(|(_, a), (_, b)| {
+            a.point
+                .distance2(point)
+                .total_cmp(&b.point.distance2(point))
+        })?;
+        let span = [
+            index.checked_sub(1).and_then(|i| self.witnesses.get(i)),
+            self.witnesses.get(index + 1),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|other| witness.point.distance(other.point))
+        .fold(0.0_f64, f64::max);
+        let radius = span + self.mesh_radius;
+        (radius.is_finite() && witness.point.distance(point) <= radius).then_some((witness, radius))
+    }
+
+    fn certifies<S0: ParametricSurface3D, S1: ParametricSurface3D>(
+        &self,
+        surfaces: (&S0, &S1),
+        query: Point3,
+        radius: f64,
+        candidate: (Point3, Point2, Point2),
+    ) -> bool {
+        let (point, uv0, uv1) = candidate;
+        let a = surfaces.0.evaluate(uv0.x, uv0.y);
+        let b = surfaces.1.evaluate(uv1.x, uv1.y);
+        let tolerance = self.support_residual.min(KERNEL_EPSILON);
+        a.distance(b) <= tolerance
+            && a.distance(point) <= tolerance
+            && b.distance(point) <= tolerance
+            && point.distance(query) <= radius
+    }
+}
+
 impl<C, S0, S1> IntersectionCurve<C, S0, S1> {
     /// Constructor
     #[inline]
@@ -115,8 +183,20 @@ impl<C, S0, S1> IntersectionCurve<C, S0, S1> {
             surface0,
             surface1,
             leader,
+            seed_guide: None,
         }
     }
+
+    /// Retain the certified chart seeds as advisory evaluation hints.
+    #[must_use]
+    pub fn with_seed_guide(mut self, guide: Option<IntersectionSeedGuide>) -> Self {
+        self.seed_guide = guide;
+        self
+    }
+
+    /// Previously corrected local chart seeds, if available.
+    pub const fn seed_guide(&self) -> Option<&IntersectionSeedGuide> { self.seed_guide.as_ref() }
+
     /// This curve is a part of intersection of `self.surface0()` and `self.surface1()`.
     #[inline]
     pub const fn surface0(&self) -> &S0 { &self.surface0 }
@@ -128,13 +208,22 @@ impl<C, S0, S1> IntersectionCurve<C, S0, S1> {
     pub const fn leader(&self) -> &C { &self.leader }
     /// This curve is a part of intersection of `self.surface0()` and `self.surface1()`.
     #[inline]
-    pub const fn surface0_mut(&mut self) -> &mut S0 { &mut self.surface0 }
+    pub fn surface0_mut(&mut self) -> &mut S0 {
+        self.seed_guide = None;
+        &mut self.surface0
+    }
     /// This curve is a part of intersection of `self.surface0()` and `self.surface1()`.
     #[inline]
-    pub const fn surface1_mut(&mut self) -> &mut S1 { &mut self.surface1 }
+    pub fn surface1_mut(&mut self) -> &mut S1 {
+        self.seed_guide = None;
+        &mut self.surface1
+    }
     /// Returns the curve leading this curve.
     #[inline]
-    pub const fn leader_mut(&mut self) -> &mut C { &mut self.leader }
+    pub fn leader_mut(&mut self) -> &mut C {
+        self.seed_guide = None;
+        &mut self.leader
+    }
     /// destruct `self`.
     #[inline]
     pub fn destruct(self) -> (S0, S1, C) { (self.surface0, self.surface1, self.leader) }
@@ -170,8 +259,32 @@ impl<C, S0, S1, T0, T1> SurfaceCurve<C, S0, S1, T0, T1> {
             boundary1,
             front_anchor: None,
             back_anchor: None,
+            seed_guide: None,
         }
     }
+
+    /// Retain the local chart seeds through native leader conversion.
+    #[must_use]
+    pub fn with_seed_guide(mut self, guide: Option<IntersectionSeedGuide>) -> Self {
+        self.seed_guide = guide;
+        self
+    }
+
+    /// Previously corrected local chart seeds, if available.
+    pub const fn seed_guide(&self) -> Option<&IntersectionSeedGuide> { self.seed_guide.as_ref() }
+
+    /// Snap the existing leader endpoints without discarding the nearby
+    /// advisory chart seeds. Arbitrary leader edits instead invalidate them.
+    pub fn snap_leader_endpoints(&mut self, front: Point3, back: Point3)
+    where C: SnapCurveEndpoints {
+        self.leader.snap_endpoints(front, back);
+    }
+
+    fn as_intersection(&self) -> IntersectionCurve<&C, &S0, &S1> {
+        IntersectionCurve::new(&self.surface0, &self.surface1, &self.leader)
+            .with_seed_guide(self.seed_guide.clone())
+    }
+
     /// This curve is carried by `self.surface0()` and `self.surface1()`.
     #[inline]
     pub const fn surface0(&self) -> &S0 { &self.surface0 }
@@ -183,13 +296,22 @@ impl<C, S0, S1, T0, T1> SurfaceCurve<C, S0, S1, T0, T1> {
     pub const fn leader(&self) -> &C { &self.leader }
     /// This curve is carried by `self.surface0()` and `self.surface1()`.
     #[inline]
-    pub const fn surface0_mut(&mut self) -> &mut S0 { &mut self.surface0 }
+    pub fn surface0_mut(&mut self) -> &mut S0 {
+        self.seed_guide = None;
+        &mut self.surface0
+    }
     /// This curve is carried by `self.surface0()` and `self.surface1()`.
     #[inline]
-    pub const fn surface1_mut(&mut self) -> &mut S1 { &mut self.surface1 }
+    pub fn surface1_mut(&mut self) -> &mut S1 {
+        self.seed_guide = None;
+        &mut self.surface1
+    }
     /// Returns the 3D leader curve.
     #[inline]
-    pub const fn leader_mut(&mut self) -> &mut C { &mut self.leader }
+    pub fn leader_mut(&mut self) -> &mut C {
+        self.seed_guide = None;
+        &mut self.leader
+    }
     /// Returns the exact face-local boundary on `surface0`, if available.
     #[inline]
     pub const fn boundary0(&self) -> Option<&T0> { self.boundary0.as_ref() }
@@ -240,16 +362,47 @@ where
     pub fn search_triple(&self, t: f64, trials: usize) -> Option<(Point3, Point2, Point2)> {
         intersection_trace::mark(1);
         let point = self.leader.evaluate(t);
-        double_projection(
-            self.surface0(),
-            None,
-            self.surface1(),
-            None,
-            point,
-            self.leader.derivative(t),
-            trials,
-        )
-        .or_else(|| self.search_nearest_point(point, None, None, trials))
+        let normal = self.leader.derivative(t);
+        let guided = self.seed_guide.as_ref().and_then(|guide| {
+            let (witness, radius) = guide.local_hint(point)?;
+            let length = normal.magnitude();
+            if !length.is_finite() || length <= 0.0 {
+                return None;
+            }
+            let normal = normal / length;
+            let certifies = |candidate: (Point3, Point2, Point2)| {
+                guide.certifies((&self.surface0, &self.surface1), point, radius, candidate)
+                    && normal.dot(candidate.0 - point).abs()
+                        <= guide.support_residual.min(KERNEL_EPSILON)
+            };
+            let existing = (witness.point, witness.uv[0], witness.uv[1]);
+            if witness.point == point && certifies(existing) {
+                return Some(existing);
+            }
+            double_projection(
+                self.surface0(),
+                Some(witness.uv[0].into()),
+                self.surface1(),
+                Some(witness.uv[1].into()),
+                point,
+                normal,
+                trials,
+            )
+            .filter(|&candidate| certifies(candidate))
+        });
+        guided
+            .or_else(|| {
+                double_projection(
+                    self.surface0(),
+                    None,
+                    self.surface1(),
+                    None,
+                    point,
+                    normal,
+                    trials,
+                )
+            })
+            .or_else(|| self.search_nearest_point(point, None, None, trials))
     }
     /// Searches this surface/surface intersection in a slicing plane.
     ///
@@ -287,6 +440,41 @@ where
     /// - the uv coordinate on `self.surface0()`
     /// - the uv coordinate on `self.surface1()`
     pub fn search_nearest_point(
+        &self,
+        point: Point3,
+        hint0: Option<(f64, f64)>,
+        hint1: Option<(f64, f64)>,
+        trials: usize,
+    ) -> Option<(Point3, Point2, Point2)> {
+        if hint0.is_none()
+            && hint1.is_none()
+            && let Some(guide) = &self.seed_guide
+            && let Some((witness, radius)) = guide.local_hint(point)
+        {
+            let existing = (witness.point, witness.uv[0], witness.uv[1]);
+            if witness.point == point
+                && guide.certifies((&self.surface0, &self.surface1), point, radius, existing)
+            {
+                return Some(existing);
+            }
+            if let Some(candidate) = self
+                .nearest_projection(
+                    point,
+                    Some(witness.uv[0].into()),
+                    Some(witness.uv[1].into()),
+                    trials,
+                )
+                .filter(|&candidate| {
+                    guide.certifies((&self.surface0, &self.surface1), point, radius, candidate)
+                })
+            {
+                return Some(candidate);
+            }
+        }
+        self.nearest_projection(point, hint0, hint1, trials)
+    }
+
+    fn nearest_projection(
         &self,
         point: Point3,
         hint0: Option<(f64, f64)>,
@@ -344,18 +532,7 @@ where
     /// - the uv coordinate on `self.surface1()`
     #[inline]
     pub fn search_triple(&self, t: f64, trials: usize) -> Option<(Point3, Point2, Point2)> {
-        intersection_trace::mark(1);
-        let point = self.leader.evaluate(t);
-        double_projection(
-            self.surface0(),
-            None,
-            self.surface1(),
-            None,
-            point,
-            self.leader.derivative(t),
-            trials,
-        )
-        .or_else(|| self.search_nearest_point(point, None, None, trials))
+        self.as_intersection().search_triple(t, trials)
     }
     /// Search triple value of the point nearest to `point`.
     /// - the coordinate on 3D space
@@ -368,7 +545,7 @@ where
         hint1: Option<(f64, f64)>,
         trials: usize,
     ) -> Option<(Point3, Point2, Point2)> {
-        let intersection = IntersectionCurve::new(&self.surface0, &self.surface1, &self.leader);
+        let intersection = self.as_intersection();
         intersection.search_nearest_point(point, hint0, hint1, trials)
     }
 }
@@ -469,6 +646,7 @@ where
             surface0,
             surface1,
             leader,
+            ..
         } = self;
         let Some([l, l_der, l_der2]) = leader.derivatives(2, t).to_array::<3>() else {
             return leader.derivative(t);
@@ -510,6 +688,7 @@ where
             surface0,
             surface1,
             leader,
+            ..
         } = self;
         let info = DerRoutineImmutableArgs {
             s0ders: surface0.derivatives(n, uv0.x, uv0.y),
@@ -575,6 +754,7 @@ where
             surface0: self.surface0.clone(),
             surface1: self.surface1.clone(),
             leader,
+            seed_guide: self.seed_guide.clone(),
         }
     }
 }
@@ -630,6 +810,7 @@ where
     S1: Transformed<Matrix4>,
 {
     fn transform_by(&mut self, trans: Matrix4) {
+        self.seed_guide = None;
         self.surface0.transform_by(trans);
         self.surface1.transform_by(trans);
         self.leader.transform_by(trans);
@@ -671,19 +852,15 @@ where
         {
             return point;
         }
-        IntersectionCurve::new(&self.surface0, &self.surface1, &self.leader).evaluate(t)
+        self.as_intersection().evaluate(t)
     }
-    fn derivative(&self, t: f64) -> Vector3 {
-        IntersectionCurve::new(&self.surface0, &self.surface1, &self.leader).derivative(t)
-    }
-    fn derivative_2(&self, t: f64) -> Vector3 {
-        IntersectionCurve::new(&self.surface0, &self.surface1, &self.leader).derivative_2(t)
-    }
+    fn derivative(&self, t: f64) -> Vector3 { self.as_intersection().derivative(t) }
+    fn derivative_2(&self, t: f64) -> Vector3 { self.as_intersection().derivative_2(t) }
     fn derivative_n(&self, n: usize, t: f64) -> Vector3 {
-        IntersectionCurve::new(&self.surface0, &self.surface1, &self.leader).derivative_n(n, t)
+        self.as_intersection().derivative_n(n, t)
     }
     fn derivatives(&self, n: usize, t: f64) -> CurveDerivatives<Vector3> {
-        IntersectionCurve::new(&self.surface0, &self.surface1, &self.leader).derivatives(n, t)
+        self.as_intersection().derivatives(n, t)
     }
     #[inline]
     fn parameter_range(&self) -> ParameterRange { self.leader.parameter_range() }
@@ -742,6 +919,7 @@ where
             boundary1: self.boundary1.as_mut().map(|boundary| boundary.cut(t)),
             front_anchor: None,
             back_anchor: old_back,
+            seed_guide: self.seed_guide.clone(),
         };
         if let Some(point) = split {
             self.back_anchor = Some(point);
@@ -792,7 +970,7 @@ where
         hint: H,
         trials: usize,
     ) -> Option<f64> {
-        let intersection = IntersectionCurve::new(&self.surface0, &self.surface1, &self.leader);
+        let intersection = self.as_intersection();
         intersection.search_parameter(point, hint, trials)
     }
 }
@@ -812,7 +990,7 @@ where
         hint: H,
         trials: usize,
     ) -> Option<f64> {
-        let intersection = IntersectionCurve::new(&self.surface0, &self.surface1, &self.leader);
+        let intersection = self.as_intersection();
         intersection.search_nearest_parameter(point, hint, trials)
     }
 }
@@ -826,6 +1004,7 @@ where
     T1: Transformed<Matrix4>,
 {
     fn transform_by(&mut self, trans: Matrix4) {
+        self.seed_guide = None;
         self.surface0.transform_by(trans);
         self.surface1.transform_by(trans);
         self.leader.transform_by(trans);

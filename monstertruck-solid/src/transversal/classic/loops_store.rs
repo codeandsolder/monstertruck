@@ -34,6 +34,7 @@ use monstertruck_core::{
 use monstertruck_geometry::prelude::*;
 use monstertruck_meshing::prelude::*;
 use monstertruck_topology::{Edge, EdgeId, Face, Shell, Vertex, VertexId, Wire, wire};
+use monstertruck_traits::SnapCurveEndpoints;
 use planar::{
     FullPlanarInterfaceMatch, imprint_edges_on_faces, planar_polygons_same_trimmed_face,
     shells_full_planar_interface_pair, shells_have_partial_planar_overlap,
@@ -1864,14 +1865,12 @@ where
     }
     *polyline.first_mut()? = front;
     *polyline.last_mut()? = back;
-    *intersection_curve.leader_mut().first_mut()? = front;
-    *intersection_curve.leader_mut().last_mut()? = back;
+    intersection_curve.snap_endpoints(front, back);
 
     let (mut pv0, mut pv1, mut gv0, mut gv1) = add_branch_boundary_vertices(context, front, back)?;
     share_intersection_endpoint(context, &mut pv0, &mut gv0)?;
     share_intersection_endpoint(context, &mut pv1, &mut gv1)?;
-    *intersection_curve.leader_mut().first_mut()? = gv0.point();
-    *intersection_curve.leader_mut().last_mut()? = gv1.point();
+    intersection_curve.snap_endpoints(gv0.point(), gv1.point());
 
     let pedge = Edge::new_unchecked(&pv0, &pv1, polyline);
     let gedge = Edge::new_unchecked(&gv0, &gv1, intersection_curve.into());

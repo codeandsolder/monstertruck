@@ -243,6 +243,26 @@ pub struct EdgeBlendSurface<C0, S0, F0, C1, S1, F1> {
     magnitude1: F1,
 }
 
+/// A previously corrected point and its two carrier-chart coordinates.
+#[derive(Clone, Copy, Debug)]
+pub struct IntersectionSeedWitness {
+    /// Point on the intersection in world coordinates.
+    pub point: Point3,
+    /// Corresponding UV seeds on the first and second carrier.
+    pub uv: [Point2; 2],
+}
+
+/// Immutable advisory witnesses along an intersection leader.
+///
+/// They are not geometric identity or serialized boundary evidence. Each
+/// guided solve must still verify the actual carrier evaluations.
+#[derive(Clone, Debug)]
+pub struct IntersectionSeedGuide {
+    witnesses: std::sync::Arc<[IntersectionSeedWitness]>,
+    mesh_radius: f64,
+    support_residual: f64,
+}
+
 /// Intersection curve between two surfaces.
 ///
 /// # Examples
@@ -283,15 +303,17 @@ pub struct EdgeBlendSurface<C0, S0, F0, C1, S1, F1> {
 /// let length = sum / 100.0 / 2.0;
 /// assert!(f64::abs(length - PI) < 1.0e-4 * PI);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SelfSameGeometry)]
+#[derive(Debug, Clone, Serialize, Deserialize, SelfSameGeometry)]
 pub struct IntersectionCurve<C, S0, S1> {
     surface0: S0,
     surface1: S1,
     leader: C,
+    #[serde(skip)]
+    seed_guide: Option<IntersectionSeedGuide>,
 }
 
 /// Surface curve with exact face-local boundaries on both supporting surfaces.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, SelfSameGeometry)]
+#[derive(Debug, Clone, Serialize, Deserialize, SelfSameGeometry)]
 pub struct SurfaceCurve<C, S0, S1, T0, T1> {
     surface0: S0,
     surface1: S1,
@@ -302,6 +324,32 @@ pub struct SurfaceCurve<C, S0, S1, T0, T1> {
     // Retain the exact corrected 3D point without changing analytic controls.
     front_anchor: Option<Point3>,
     back_anchor: Option<Point3>,
+    #[serde(skip)]
+    seed_guide: Option<IntersectionSeedGuide>,
+}
+
+impl<C: PartialEq, S0: PartialEq, S1: PartialEq> PartialEq for IntersectionCurve<C, S0, S1> {
+    fn eq(&self, other: &Self) -> bool {
+        self.surface0 == other.surface0
+            && self.surface1 == other.surface1
+            && self.leader == other.leader
+    }
+}
+
+impl<C: Eq, S0: Eq, S1: Eq> Eq for IntersectionCurve<C, S0, S1> {}
+
+impl<C: PartialEq, S0: PartialEq, S1: PartialEq, T0: PartialEq, T1: PartialEq> PartialEq
+    for SurfaceCurve<C, S0, S1, T0, T1>
+{
+    fn eq(&self, other: &Self) -> bool {
+        self.surface0 == other.surface0
+            && self.surface1 == other.surface1
+            && self.leader == other.leader
+            && self.boundary0 == other.boundary0
+            && self.boundary1 == other.boundary1
+            && self.front_anchor == other.front_anchor
+            && self.back_anchor == other.back_anchor
+    }
 }
 
 /// trimmed curve for parametric curve

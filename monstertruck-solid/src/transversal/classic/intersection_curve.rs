@@ -836,10 +836,13 @@ impl<S> ProjectedIntersection<S> {
     pub(super) fn oriented(
         mut self,
         mut raw: Polyline,
-    ) -> Result<(Polyline, IntersectionCurve<Polyline, S, S>), IntersectionOrientationFailure> {
+    ) -> Result<(Polyline, IntersectionCurve<Polyline, S, S>), IntersectionOrientationFailure>
+    where
+        S: Clone,
+    {
         if self.direction? == BranchDirection::Reverse {
             raw.invert();
-            self.curve.leader_mut().invert();
+            self.curve.invert();
         }
         Ok((raw, self.curve))
     }
@@ -1011,6 +1014,7 @@ where
     let mut prior = None::<((f64, f64), (f64, f64))>;
     let mut polyline = PolylineCurve(Vec::with_capacity(len));
     let mut tangents = Vec::with_capacity(len);
+    let mut witnesses = Vec::with_capacity(len);
     let support_tol = tolerances.surface_support_residual();
     let mut first_witness = None::<(Point3, Point2, Point2)>;
     for index in 0..len {
@@ -1043,6 +1047,10 @@ where
             }
             polyline.push(first);
             tangents.push(tangents[0]);
+            witnesses.push(IntersectionSeedWitness {
+                point: first,
+                uv: [uv0, uv1],
+            });
             break;
         }
         let tangent = ic.leader().derivative(parameter);
@@ -1114,11 +1122,17 @@ where
         let normal0 = ic.surface0().normal(uv0.x, uv0.y);
         let normal1 = ic.surface1().normal(uv1.x, uv1.y);
         tangents.push(normal1.cross(normal0));
+        witnesses.push(IntersectionSeedWitness {
+            point: q,
+            uv: [uv0, uv1],
+        });
         polyline.push(q);
     }
     let direction = branch_direction(&polyline, &tangents, tolerances);
     Ok(ProjectedIntersection {
-        curve: IntersectionCurve::new(surface0, surface1, polyline),
+        curve: IntersectionCurve::new(surface0, surface1, polyline).with_seed_guide(
+            IntersectionSeedGuide::new(witnesses, tolerances.mesh_seed, support_tol),
+        ),
         direction,
     })
 }
@@ -1813,6 +1827,22 @@ mod tests {
                 );
                 assert!(point.distance(seed) <= tolerance.mesh_seed);
                 previous = parameter;
+            }
+            for (i, ts) in parameters.windows(2).enumerate() {
+                let t = f64::midpoint(ts[0], ts[1]);
+                let leader_t = i.to_f64().expect("test index") + 0.5;
+                let point = recovered.curve.evaluate(leader_t);
+                let exact_t = expected
+                    .search_nearest_parameter(point, Some(t), 100)
+                    .ok_or_else(|| anyhow::anyhow!("continued exact branch"))?;
+                assert!(
+                    expected.evaluate(exact_t).distance(point)
+                        <= tolerance.surface_support_residual()
+                );
+                assert!(
+                    exact_t >= ts[0] && exact_t <= ts[1],
+                    "the evaluated point stays on the local turn"
+                );
             }
         }
         Ok(())

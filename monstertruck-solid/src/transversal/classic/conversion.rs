@@ -424,6 +424,7 @@ pub(super) fn altshell_to_shell<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
                         SurfaceCurve::with_boundaries(
                             surface0, surface1, nurbs, boundary0, boundary1,
                         )
+                        .with_seed_guide(ic.seed_guide().cloned())
                         .into(),
                     )
                 } else {
@@ -432,6 +433,7 @@ pub(super) fn altshell_to_shell<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
                         SurfaceCurve::with_boundaries(
                             surface0, surface1, bspline, boundary0, boundary1,
                         )
+                        .with_seed_guide(ic.seed_guide().cloned())
                         .into(),
                     )
                 }

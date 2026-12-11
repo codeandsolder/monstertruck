@@ -74,6 +74,121 @@ fn surface_curve_multiple_cuts_keep_both_analytic_nodes() {
     assert!(tail.back().distance(Point3::new(3.0, 0.001, 0.002)) < 1e-10);
 }
 
+// A chart supporting local inverses but with no global inverse oracle.
+// Explicit local UVs are enough to solve the exact transverse intersection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LocalPlane(Plane);
+
+impl ParametricSurface for LocalPlane {
+    type Point = Point3;
+    type Vector = Vector3;
+
+    fn evaluate(&self, u: f64, v: f64) -> Point3 { self.0.evaluate(u, v) }
+    fn derivative_u(&self, u: f64, v: f64) -> Vector3 { self.0.derivative_u(u, v) }
+    fn derivative_v(&self, u: f64, v: f64) -> Vector3 { self.0.derivative_v(u, v) }
+    fn derivative_uu(&self, u: f64, v: f64) -> Vector3 { self.0.derivative_uu(u, v) }
+    fn derivative_uv(&self, u: f64, v: f64) -> Vector3 { self.0.derivative_uv(u, v) }
+    fn derivative_vv(&self, u: f64, v: f64) -> Vector3 { self.0.derivative_vv(u, v) }
+    fn derivative_mn(&self, m: usize, n: usize, u: f64, v: f64) -> Vector3 {
+        self.0.derivative_mn(m, n, u, v)
+    }
+}
+
+impl ParametricSurface3D for LocalPlane {}
+
+impl SearchNearestParameter<SurfaceParameter> for LocalPlane {
+    type Point = Point3;
+
+    fn search_nearest_parameter<H: Into<crate::prelude::SearchParameterHint2D>>(
+        &self,
+        point: Point3,
+        hint: H,
+        trials: usize,
+    ) -> Option<(f64, f64)> {
+        let hint = hint.into();
+        if matches!(hint, crate::prelude::SearchParameterHint2D::Parameter(..)) {
+            self.0.search_nearest_parameter(point, hint, trials)
+        } else {
+            None
+        }
+    }
+}
+
+#[test]
+fn local_chart_witnesses_survive_surface_curve_split_and_reversal() -> anyhow::Result<()> {
+    let a = LocalPlane(Plane::xy());
+    let b = LocalPlane(Plane::zx());
+    let witnesses = [0.0, 0.5, 1.0, 1.5, 2.0]
+        .into_iter()
+        .map(|x| {
+            let point = Point3::new(x, 0.0, 0.0);
+            let uv0 = a.0.search_nearest_parameter(point, None, 100).unwrap();
+            let uv1 = b.0.search_nearest_parameter(point, None, 100).unwrap();
+            IntersectionSeedWitness {
+                point,
+                uv: [uv0.into(), uv1.into()],
+            }
+        })
+        .collect();
+    let guide = IntersectionSeedGuide::new(witnesses, 0.01, 1e-8)
+        .ok_or_else(|| anyhow::anyhow!("valid local witnesses"))?;
+    let leader = Line(
+        Point3::new(0.0, 0.002, 0.002),
+        Point3::new(2.0, 0.002, 0.002),
+    );
+    let unguided = IntersectionCurve::new(a, b, leader);
+    let guided = unguided.clone().with_seed_guide(Some(guide.clone()));
+    assert_eq!(
+        guided, unguided,
+        "solver hints do not change geometric identity"
+    );
+    for i in 1..40 {
+        let t = f64::from(i) / 40.0;
+        let (p, uv0, uv1) = guided
+            .search_triple(t, 100)
+            .ok_or_else(|| anyhow::anyhow!("local chart intersection"))?;
+        assert!(p.distance(Point3::new(2.0 * t, 0.0, 0.0)) < 1e-10);
+        assert!(p.distance(a.evaluate(uv0.x, uv0.y)) < 1e-10);
+        assert!(p.distance(b.evaluate(uv1.x, uv1.y)) < 1e-10);
+    }
+
+    let mut surface_curve =
+        SurfaceCurve::with_boundaries(a, b, leader, None::<Line<Point3>>, None::<Line<Point3>>)
+            .with_seed_guide(Some(guide));
+    let split = surface_curve.evaluate(0.4);
+    let mut later = surface_curve.cut(0.4);
+    assert!(surface_curve.back().distance(split) < 1e-10);
+    assert!(later.front().distance(split) < 1e-10);
+    assert!(later.evaluate(0.5).distance(Point3::new(1.4, 0.0, 0.0)) < 1e-10);
+    later.invert();
+    assert!(later.evaluate(0.5).distance(Point3::new(1.4, 0.0, 0.0)) < 1e-10);
+    assert!(later.back().distance(split) < 1e-10);
+    Ok(())
+}
+
+#[test]
+fn advisory_witnesses_cannot_certify_disjoint_carriers() -> anyhow::Result<()> {
+    let a = Plane::xy();
+    let b = Plane::new(
+        Point3::new(0.0, 0.0, 0.1),
+        Point3::new(1.0, 0.0, 0.1),
+        Point3::new(0.0, 1.0, 0.1),
+    );
+    let witnesses = [0.0, 1.0]
+        .into_iter()
+        .map(|x| IntersectionSeedWitness {
+            point: Point3::new(x, 0.0, 0.0),
+            uv: [Point2::new(x, 0.0); 2],
+        })
+        .collect();
+    let guide = IntersectionSeedGuide::new(witnesses, 0.01, 1e-8)
+        .ok_or_else(|| anyhow::anyhow!("finite advisory samples"))?;
+    let curve = IntersectionCurve::new(a, b, Line(Point3::origin(), Point3::new(1.0, 0.0, 0.0)))
+        .with_seed_guide(Some(guide));
+    assert!(curve.search_triple(0.5, 100).is_none());
+    Ok(())
+}
+
 fn unit_normal_candidate(u: [f64; 2]) -> Vector3 {
     let angle = 2.0 * PI * u[0];
     let w = f64::sqrt(u[1].mul_add(-u[1], 1.0));

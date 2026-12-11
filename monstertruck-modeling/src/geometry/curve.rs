@@ -317,6 +317,7 @@ impl
             ParameterCurve<BoundaryCurve2D, Surface>,
         >,
     ) -> Self {
+        let guide = c.seed_guide().cloned();
         let (surface0, surface1, leader, boundary0, boundary1, front, back) =
             c.destruct_with_boundaries();
         let mut result = SurfaceCurve::with_boundaries(
@@ -325,7 +326,8 @@ impl
             Box::new(leader.into()),
             boundary0.as_ref().map(boundary_curve_2d_to_model_curve),
             boundary1.as_ref().map(boundary_curve_2d_to_model_curve),
-        );
+        )
+        .with_seed_guide(guide);
         result.set_endpoint_anchors(front, back);
         Self::Intersection(result)
     }
@@ -351,6 +353,7 @@ impl
             ParameterCurve<BoundaryCurve2D, Surface>,
         >,
     ) -> Self {
+        let guide = c.seed_guide().cloned();
         let (surface0, surface1, leader, boundary0, boundary1, front, back) =
             c.destruct_with_boundaries();
         let mut result = SurfaceCurve::with_boundaries(
@@ -359,7 +362,8 @@ impl
             Box::new(leader.into()),
             boundary0.as_ref().map(boundary_curve_2d_to_model_curve),
             boundary1.as_ref().map(boundary_curve_2d_to_model_curve),
-        );
+        )
+        .with_seed_guide(guide);
         result.set_endpoint_anchors(front, back);
         Self::Intersection(result)
     }
@@ -491,7 +495,7 @@ impl SnapCurveEndpoints for Curve {
         match self {
             Self::Intersection(curve) => {
                 curve.set_endpoint_anchors(Some(front), Some(back));
-                curve.leader_mut().snap_endpoints(front, back);
+                curve.snap_leader_endpoints(front, back);
                 if let Some(boundary) = curve.boundary0_mut() {
                     snap_parameter_curve_endpoints(boundary, front, back);
                 }
