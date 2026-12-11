@@ -36,7 +36,7 @@ self.onmessage = async ({data}) => {
       }
     } else if (type === "preview") {
       if (!doc) throw Error("No document");
-      stage(request, 1, () => data.node == null ? doc.recover_native() : doc.preview_native_node(data.node), "feature");
+      stage(request, 1, () => data.path == null ? doc.recover_native() : doc.preview_native_node(new Uint32Array(data.path)), "feature");
       post("feature-done", request);
     } else if (type === "run") {
       if (!doc) throw Error("No document");

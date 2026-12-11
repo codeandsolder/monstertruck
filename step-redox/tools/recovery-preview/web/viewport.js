@@ -117,12 +117,18 @@ export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOv
     }
     if(e.button!==0&&e.button!==2)return;
     canvas.focus({preventScroll:true});
-    drag={id:e.pointerId,x:e.clientX,y:e.clientY,startX:e.clientX,startY:e.clientY,pan:e.shiftKey||e.button===2};
+    drag={id:e.pointerId,x:e.clientX,y:e.clientY,startX:e.clientX,startY:e.clientY,pan:e.shiftKey||e.button===2,moved:false};
     canvas.setPointerCapture(e.pointerId);canvas.classList.add("dragging");
   });
   canvas.addEventListener("pointermove",e=>{
     if(modalCursor(e))return;
     if(!drag||drag.id!==e.pointerId)return;
+    // A pick and an orbit are mutually exclusive. Do not accumulate pointer
+    // jitter into the camera while the gesture is still a possible click.
+    if(!drag.moved){
+      if(Math.hypot(e.clientX-drag.startX,e.clientY-drag.startY)<4)return;
+      drag.moved=true;
+    }
     const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.x=e.clientX;drag.y=e.clientY;
     if(drag.pan){const p=panelDimensions(e);if(!p)return;camera.x+=2*dx/p.width;camera.y-=2*dy/p.height;}
     else{camera.yaw+=dx*.008;camera.pitch=Math.max(-1.55,Math.min(1.55,camera.pitch+dy*.008));}
@@ -131,7 +137,7 @@ export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOv
   canvas.addEventListener("pointerup",async e=>{
     if(modalCursor(e)){if(e.button===0)renderer.settings_click(false);invalidate();return;}
     if(!drag||drag.id!==e.pointerId)return;
-    const click=!drag.pan&&Math.hypot(e.clientX-drag.startX,e.clientY-drag.startY)<4;
+    const click=!drag.pan&&!drag.moved&&Math.hypot(e.clientX-drag.startX,e.clientY-drag.startY)<4;
     drag=null;canvas.classList.remove("dragging");
     if(click&&renderer){
       try{
