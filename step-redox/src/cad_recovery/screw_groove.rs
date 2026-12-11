@@ -816,7 +816,7 @@ mod tests {
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
     fn native_screw_cut_retains_hollow_host_and_unaffected_edges() -> Result<()> {
-        use crate::cad_ir::BooleanOp;
+        use crate::cad_ir::{BooleanOp, EdgeSelector, EdgeTreatmentEdge, EdgeTreatmentProfile};
         use crate::cad_kernel::{CadKernel, ReplayMode, monstertruck::MonstertruckKernel};
         use crate::cad_recovery::{ConstructiveStep, compose_constructive_sequence_model};
         use anyhow::Context;
@@ -837,10 +837,19 @@ mod tests {
         // A hollow turned host with shoulders extending beyond both stock
         // ends. Neither the bore nor these additional shoulders belongs
         // to the local screw tool's synthetic envelope.
-        let make_host = |bore: f64| -> Result<(CadModel, NodeId)> {
+        let middle = (first[1] + last[1]) * 0.5;
+        let make_host = |bore: f64, pocket: Option<f64>| -> Result<(CadModel, NodeId)> {
             let mut profile = vec![[bore, first[1] - 1.0], [first[0], first[1] - 1.0]];
             profile.extend_from_slice(&envelope);
             profile.extend([[last[0], last[1] + 1.0], [bore, last[1] + 1.0]]);
+            if let Some(radius) = pocket {
+                profile.extend([
+                    [bore, middle + 0.4],
+                    [radius, middle + 0.4],
+                    [radius, middle - 0.4],
+                    [bore, middle - 0.4],
+                ]);
+            }
             let mut model = CadModel::new();
             let revolve = model.add_node(CadNode::Revolve {
                 profile: Profile2d::polygon(profile)?,
@@ -865,7 +874,7 @@ mod tests {
             model.validate()?;
             Ok((model, root))
         };
-        let (host, root) = make_host(2.0)?;
+        let (host, root) = make_host(2.0, None)?;
         let kernel = MonstertruckKernel::project_standard();
         let original = kernel.evaluate(&host, root)?;
         let solid = original.solid();
@@ -930,7 +939,7 @@ mod tests {
         let replay = kernel.evaluate_replay(&model, result, None, ReplayMode::AnalyticOnly)?;
         assert!(kernel.summarize(&replay).is_single_solid());
         // A near-root bore remains disjoint and must also survive.
-        let (bad, bad_root) = make_host(2.64)?;
+        let (bad, bad_root) = make_host(2.64, None)?;
         let bad = kernel.evaluate(&bad, bad_root)?;
         assert!(
             rational_screw_stock_cut_host(
@@ -942,6 +951,60 @@ mod tests {
             )
             .is_ok()
         );
+        // A turned internal pocket with a rounded shoulder lies entirely
+        // inside the groove root. Its toroidal face and circular annular
+        // cap can have Cartesian boxes (and rational control polygons)
+        // that extend well past the root, despite disjoint actual material.
+        let (mut rounded, child) = make_host(2.0, Some(2.35))?;
+        rounded.roots.clear();
+        let rounded_root = rounded.add_node(CadNode::EdgeTreatment {
+            child,
+            profile: EdgeTreatmentProfile::Round,
+            edges: vec![EdgeTreatmentEdge {
+                selector: EdgeSelector::Circle {
+                    center_mm: (origin + axis * (middle - 0.4)).into(),
+                    normal: axis.into(),
+                    radius_mm: 2.0,
+                },
+                radius_mm: 0.1,
+            }],
+        });
+        rounded.add_root(rounded_root)?;
+        let rounded =
+            kernel.evaluate_replay(&rounded, rounded_root, None, ReplayMode::AnalyticOnly)?;
+        let tori = rounded
+            .solid()
+            .face_iter()
+            .filter(|f| matches!(f.surface(), monstertruck_modeling::Surface::Torus(_)))
+            .map(|f| f.id())
+            .collect::<Vec<_>>();
+        assert!(!tori.is_empty());
+        let cut = rational_screw_stock_cut_host(
+            rounded.solid(),
+            groove.motion,
+            groove.radial_direction,
+            &cutter,
+            &envelope,
+        )?;
+        assert!(cut.is_geometric_consistent());
+        assert!(
+            tori.iter().all(|id| cut.face_iter().any(|f| f.id() == *id)),
+            "disjoint internal rounded shoulder must retain original face identity"
+        );
+        // Conversely a pocket genuinely extending past the groove root
+        // cannot be accepted by the disjoint-outer-band transaction.
+        let (interfering, interfering_root) = make_host(2.0, Some(2.8))?;
+        let interfering = kernel.evaluate(&interfering, interfering_root)?;
+        assert!(matches!(
+            rational_screw_stock_cut_host(
+                interfering.solid(),
+                groove.motion,
+                groove.radial_direction,
+                &cutter,
+                &envelope
+            ),
+            Err(ScrewStockError::HostMismatch(_))
+        ));
         // An explicit altered stock cannot be silently matched by the
         // original host's different carrier.
         let mut incorrect = envelope.clone();
