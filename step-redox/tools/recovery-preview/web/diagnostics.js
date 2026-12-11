@@ -7,7 +7,7 @@ export function stageOutcome(stage, phase, activePanel, panel) {
   return "idle";
 }
 
-export function collectDiagnostics(stages, renderErrors, replay, replayIssue, runError) {
+export function collectDiagnostics(stages, renderErrors, replay, replayIssue, runError, viewportFailure) {
   const rows = [];
   for (const [panel, stage] of stages.entries()) {
     for (const message of stage?.notes ?? []) rows.push({panel, kind:"Stage note", message});
@@ -24,6 +24,7 @@ export function collectDiagnostics(stages, renderErrors, replay, replayIssue, ru
   }
   if (replayIssue) rows.push({panel:3, kind:"Replay", message:replayIssue});
   if (runError) rows.push({panel:4, kind:"Worker", message:runError});
+  if (viewportFailure) rows.push({panel:5, kind:"GPU device", message:viewportFailure});
   return rows;
 }
 
