@@ -2,7 +2,7 @@
 //! A circle's authored center and basis determine the carrier; nearby
 //! topological endpoints must never trigger a new three-point circle fit.
 
-use monstertruck_modeling::{
+use crate::prelude::{
     BsplineCurve, EuclideanSpace, InnerSpace, KnotVector, NurbsCurve, Point3, Vector3, Vector4,
 };
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -12,7 +12,8 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 /// The supplied radial basis vectors already include scale. Minor arcs use
 /// a smooth quadratic parameterization with interior knots; major arcs
 /// split at quarter turns to keep all rational weights strictly positive.
-pub(super) fn affine_arc(
+#[must_use]
+pub fn affine_arc(
     origin: Point3,
     x: Vector3,
     y: Vector3,

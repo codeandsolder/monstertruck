@@ -111,7 +111,9 @@ fn fillet_refuses_non_exact_curve_typed() {
     };
     let result = fillet_edges(&mut shell, &edge[..1], Some(&params));
     assert!(
-        matches!(result, Err(FilletError::UnsupportedGeometry { .. })),
-        "expected typed refusal, got {result:?}"
+        matches!(&result,
+            Err(FilletError::RoundConstruction { general, .. })
+                if matches!(general.as_ref(), FilletError::UnsupportedGeometry { .. })),
+        "expected typed unsupported-geometry cause, got {result:?}"
     );
 }

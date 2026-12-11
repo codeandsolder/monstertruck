@@ -19,7 +19,9 @@ const TEST_BOUNDARY_TOL_MM: f64 = 4.0 * SCALAR_Q_MM;
 mod bounded;
 mod cell_correspondence;
 use cell_correspondence::{BoundaryProofContext, CellKind};
+mod screw;
 mod sphere_chart;
+pub use screw::{ScrewStripKey, ScrewTrimKey};
 mod spline_strip;
 pub use sphere_chart::{
     SphereChartAudit, SphereChartChange, SphereChartManifest, audit_sphere_charts,
@@ -30,8 +32,8 @@ pub use spline_strip::coincidence::{
     SplineCapPrecisionWitness, audit_source_spline_cap_precision,
 };
 mod strip_sense;
-pub(crate) use spline_strip::certified_native_sweep_face;
 pub use spline_strip::{SplineCurveKey, SplineStripKey};
+pub(crate) use spline_strip::{certified_native_sweep_face, certified_rational_curve_restriction};
 pub use strip_sense::StripFaceSenseRepair;
 pub(crate) use strip_sense::{ReconciledStripBoundary, reconcile_strip_face_senses};
 
@@ -54,7 +56,9 @@ struct PhysicalBoundaryGroups {
     circular: GroupedCircularSegments,
     cylinder_sections: BTreeMap<[OrientedSupportKey; 2], Vec<bounded::Arc>>,
     cylinder_intersections: GroupedCylinderIntersections,
+    torus_sections: BTreeMap<([OrientedSupportKey; 2], bool), Vec<bounded::Arc>>,
     splines: GroupedSplineSegments,
+    screw: Vec<BoundaryChainKey>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -97,6 +101,11 @@ pub enum OrientedSupportKey {
         strip: Box<SplineStripKey>,
         outward_positive: bool,
     },
+    /// A finite, independently certified clipped rational screw wall.
+    ScrewStrip {
+        strip: Box<ScrewStripKey>,
+        outward_positive: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -129,6 +138,9 @@ enum SupportLocusKey {
     SplineStrip {
         strip: Box<SplineStripKey>,
     },
+    // Screw boundaries are handled only by their complete independent
+    // trim witnesses, never by a generic curve-on-carrier shortcut.
+    ScrewStrip,
 }
 
 /// Parameterization-independent circle carrier for a bounded physical chain.
@@ -167,10 +179,22 @@ pub enum BoundaryChainKey {
         positive_branch: bool,
         endpoints_mm: Option<[PointKey; 2]>,
     },
+    /// One separated regular plane/ring-torus intersection branch.
+    TorusSection {
+        supports: [OrientedSupportKey; 2],
+        positive_branch: bool,
+        endpoints_mm: Option<[PointKey; 2]>,
+    },
     /// Complete bounded rational spline, certified on both incident carriers.
     Spline {
         supports: [OrientedSupportKey; 2],
         curve: Box<SplineCurveKey>,
+    },
+    /// Complete bounded screw rail or screw/stock intersection.
+    ScrewTrim {
+        supports: [OrientedSupportKey; 2],
+        endpoints_mm: [PointKey; 2],
+        curve: Box<ScrewTrimKey>,
     },
 }
 
@@ -188,10 +212,12 @@ impl AnalyticBoundarySignature {
         self.chains
             .iter()
             .filter_map(|chain| match chain {
-                BoundaryChainKey::Open { endpoints_mm, .. } => Some(*endpoints_mm),
+                BoundaryChainKey::Open { endpoints_mm, .. }
+                | BoundaryChainKey::ScrewTrim { endpoints_mm, .. } => Some(*endpoints_mm),
                 BoundaryChainKey::Circular { endpoints_mm, .. }
                 | BoundaryChainKey::CylinderSection { endpoints_mm, .. }
-                | BoundaryChainKey::CylinderIntersection { endpoints_mm, .. } => *endpoints_mm,
+                | BoundaryChainKey::CylinderIntersection { endpoints_mm, .. }
+                | BoundaryChainKey::TorusSection { endpoints_mm, .. } => *endpoints_mm,
                 BoundaryChainKey::Spline { curve, .. } => Some(curve.ends()),
             })
             .flatten()
@@ -516,7 +542,7 @@ fn analytic_boundary_signature(
     let tolerance_mm = cells.tolerance_mm();
     let face_ids = strict_closed_shell_faces(solid_id, entities, index)?;
 
-    let graph = collect_boundary_graph(&face_ids, entities, index, cells)?;
+    let (graph, screw) = collect_boundary_graph(solid_id, &face_ids, entities, index, cells)?;
     let (mut union_find, component_support) = merge_support_components(&graph)?;
     let groups = group_physical_boundaries(
         &graph,
@@ -525,9 +551,10 @@ fn analytic_boundary_signature(
         entities,
         index,
         cells,
+        &screw,
     )?;
 
-    let mut chains = Vec::new();
+    let mut chains = groups.screw;
     for ((supports, curve), pieces) in groups.splines {
         let intervals = pieces
             .iter()
@@ -559,6 +586,11 @@ fn analytic_boundary_signature(
     for ((supports, key), arcs) in groups.cylinder_intersections {
         chains.extend(bounded::normalize_intersections(
             &supports, key, &arcs, cells,
+        )?);
+    }
+    for ((supports, branch), arcs) in groups.torus_sections {
+        chains.extend(bounded::normalize_torus_sections(
+            &supports, branch, &arcs, cells,
         )?);
     }
     chains.sort();
@@ -608,11 +640,12 @@ const fn effective_coedge_forward(edge: &brep::OrientedEdgeUse, bound_orientatio
 }
 
 fn collect_boundary_graph(
+    solid_id: u64,
     face_ids: &[u64],
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
     cells: &mut BoundaryProofContext,
-) -> Result<BoundaryGraph, String> {
+) -> Result<(BoundaryGraph, screw::Boundary), String> {
     let mut faces = Vec::with_capacity(face_ids.len());
     let mut edge_uses = HashMap::<u64, Vec<CoedgeUse>>::new();
     // An ORIENTED_EDGE instance is a use, and may occur only once in an
@@ -620,8 +653,24 @@ fn collect_boundary_graph(
     let mut seen_oriented_edges = BTreeSet::<u64>::new();
     let mut edge_geometry = HashMap::<u64, EdgeGeometry>::new();
 
-    for (face_index, face_id) in face_ids.iter().copied().enumerate() {
-        let support = oriented_support_key(face_id, entities, index, cells)
+    // Only invoke the specialized screw recognizer if the ordinary
+    // complete carrier proof encounters an unsupported face.
+    let supports = face_ids
+        .iter()
+        .map(|&face_id| oriented_support_key(face_id, entities, index, cells))
+        .collect::<Vec<_>>();
+    let screw = if supports.iter().any(Option::is_none) {
+        screw::Boundary::collect(solid_id, entities, index, cells)
+            .ok_or("ambiguous certified screw boundary")?
+    } else {
+        screw::Boundary::default()
+    };
+    for ((face_index, face_id), support) in face_ids.iter().copied().enumerate().zip(supports) {
+        let support = screw
+            .faces
+            .get(&face_id)
+            .cloned()
+            .or(support)
             .ok_or_else(|| format!("face #{face_id} has no supported oriented analytic carrier"))?;
         let loops = brep::face_loops(face_id, entities, index, cells.space())
             .ok_or_else(|| format!("face #{face_id} has unsupported boundary topology"))?;
@@ -666,11 +715,14 @@ fn collect_boundary_graph(
         faces.push(FaceInfo { support });
     }
 
-    Ok(BoundaryGraph {
-        faces,
-        edge_uses,
-        edge_geometry,
-    })
+    Ok((
+        BoundaryGraph {
+            faces,
+            edge_uses,
+            edge_geometry,
+        },
+        screw,
+    ))
 }
 
 fn validate_or_insert_edge_geometry(
@@ -769,6 +821,10 @@ const fn curve_description(curve: Option<&CurveSupport>) -> &'static str {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "One boundary transaction assembles the support and trim incidence graph before admitting it."
+)]
 fn group_physical_boundaries(
     graph: &BoundaryGraph,
     union_find: &mut UnionFind,
@@ -776,7 +832,9 @@ fn group_physical_boundaries(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
     cells: &mut BoundaryProofContext,
+    screw: &screw::Boundary,
 ) -> Result<PhysicalBoundaryGroups, String> {
+    let mut screw_uses = vec![Vec::<[OrientedSupportKey; 2]>::new(); screw.chains.len()];
     let mut rejected = Vec::new();
     let mut groups = PhysicalBoundaryGroups::default();
     let mut edge_uses = graph.edge_uses.iter().collect::<Vec<_>>();
@@ -811,6 +869,18 @@ fn group_physical_boundaries(
             .ok_or_else(|| "missing second component support".to_owned())?
             .clone();
         let supports = sorted_pair(first, second);
+        if let Some(&chain) = screw.edge_chains.get(edge_id) {
+            screw_uses[chain].push(supports);
+            continue;
+        }
+        if supports
+            .iter()
+            .any(|key| matches!(key, OrientedSupportKey::ScrewStrip { .. }))
+        {
+            return Err(format!(
+                "edge #{edge_id} lacks a complete screw trim witness"
+            ));
+        }
         let geometry = graph
             .edge_geometry
             .get(edge_id)
@@ -836,6 +906,11 @@ fn group_physical_boundaries(
             Some(bounded::BoundedEdge::CylinderIntersection(key, arc)) => groups
                 .cylinder_intersections
                 .entry((supports, key))
+                .or_default()
+                .push(arc),
+            Some(bounded::BoundedEdge::TorusSection(branch, arc)) => groups
+                .torus_sections
+                .entry((supports, branch))
                 .or_default()
                 .push(arc),
             Some(bounded::BoundedEdge::Spline(piece)) => groups
@@ -864,6 +939,9 @@ fn group_physical_boundaries(
                 .join("; ")
         ));
     }
+    groups.screw = screw
+        .emit(&screw_uses, cells)
+        .ok_or("incomplete or inconsistent screw trim graph")?;
     Ok(groups)
 }
 
@@ -904,7 +982,9 @@ fn prove_all_supports_are_bounded(
             | BoundaryChainKey::Circular { supports, .. }
             | BoundaryChainKey::CylinderSection { supports, .. }
             | BoundaryChainKey::CylinderIntersection { supports, .. }
-            | BoundaryChainKey::Spline { supports, .. } => supports.iter(),
+            | BoundaryChainKey::TorusSection { supports, .. }
+            | BoundaryChainKey::Spline { supports, .. }
+            | BoundaryChainKey::ScrewTrim { supports, .. } => supports.iter(),
         })
         .cloned()
         .collect::<BTreeSet<_>>();
@@ -1070,6 +1150,7 @@ fn support_locus_key(support: &OrientedSupportKey) -> SupportLocusKey {
         OrientedSupportKey::SplineStrip { strip, .. } => SupportLocusKey::SplineStrip {
             strip: strip.clone(),
         },
+        OrientedSupportKey::ScrewStrip { .. } => SupportLocusKey::ScrewStrip,
     }
 }
 
@@ -1258,7 +1339,8 @@ fn circle_section_of_plane_and_support(
         SupportLocusKey::Plane { .. }
         | SupportLocusKey::Sphere { .. }
         | SupportLocusKey::Torus { .. }
-        | SupportLocusKey::SplineStrip { .. } => None,
+        | SupportLocusKey::SplineStrip { .. }
+        | SupportLocusKey::ScrewStrip => None,
     }
 }
 
@@ -1354,14 +1436,16 @@ fn support_pair_can_intersect(loci: &[SupportLocusKey; 2], tolerance_mm: f64) ->
         | (
             SupportLocusKey::Sphere { .. }
             | SupportLocusKey::Torus { .. }
-            | SupportLocusKey::SplineStrip { .. },
+            | SupportLocusKey::SplineStrip { .. }
+            | SupportLocusKey::ScrewStrip,
             _,
         )
         | (
             _,
             SupportLocusKey::Sphere { .. }
             | SupportLocusKey::Torus { .. }
-            | SupportLocusKey::SplineStrip { .. },
+            | SupportLocusKey::SplineStrip { .. }
+            | SupportLocusKey::ScrewStrip,
         ) => loci[0] != loci[1],
     }
 }
@@ -1430,7 +1514,7 @@ fn circle_lies_on_support(
         SupportLocusKey::Sphere { .. } | SupportLocusKey::Torus { .. } => {
             bounded::circle_on_curved_support(circle, support, tolerance_mm)
         }
-        SupportLocusKey::SplineStrip { .. } => false,
+        SupportLocusKey::SplineStrip { .. } | SupportLocusKey::ScrewStrip => false,
     }
 }
 

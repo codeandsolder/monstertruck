@@ -981,21 +981,28 @@ fn planar_network(
 /// Construct an exact simultaneous convex planar three-way rolling-ball
 /// network, including oblique planar terminal caps. The input is never
 /// mutated and unsupported corner incidence is routed to the other solver.
-pub(super) fn try_round_planar_network(
+pub(super) fn round_planar_network(
     shell: &Shell,
     edges: &[Edge],
     radii: &[f64],
-) -> Option<Shell> {
-    planar_network(shell, edges, radii, PlanarTreatment::Round)
-        .or_else(|| tangent_rim::try_round_tangent_rim(shell, edges, radii))
+) -> std::result::Result<Shell, &'static str> {
+    if let Some(rebuilt) = planar_network(shell, edges, radii, PlanarTreatment::Round) {
+        Ok(rebuilt)
+    } else {
+        tangent_rim::construct_tangent_rim(shell, edges, radii, tangent_rim::RimProfile::Round)
+    }
 }
 
-pub(super) fn try_chamfer_planar_network(
+pub(super) fn chamfer_planar_network(
     shell: &Shell,
     edges: &[Edge],
     setbacks: &[f64],
-) -> Option<Shell> {
-    planar_network(shell, edges, setbacks, PlanarTreatment::Chamfer)
+) -> std::result::Result<Shell, &'static str> {
+    if let Some(rebuilt) = planar_network(shell, edges, setbacks, PlanarTreatment::Chamfer) {
+        Ok(rebuilt)
+    } else {
+        tangent_rim::construct_tangent_rim(shell, edges, setbacks, tangent_rim::RimProfile::Chamfer)
+    }
 }
 
 pub(super) fn try_carrier_chamfer(
@@ -1014,6 +1021,17 @@ pub(super) fn try_carrier_chamfer(
             second_setback,
         },
     )
+    .or_else(|| {
+        tangent_rim::try_tangent_rim(
+            shell,
+            edges,
+            setbacks,
+            tangent_rim::RimProfile::CarrierChamfer {
+                cap_normal: first_normal,
+                side_setback: second_setback,
+            },
+        )
+    })
 }
 
 pub(super) fn planar_chamfer_radii(
@@ -1127,7 +1145,7 @@ mod tests {
             .find(|e| vertical_at(e, 5.0, 4.0))
             .expect("first corner");
         let setback = 0.25;
-        let first = try_chamfer_planar_network(shell, std::slice::from_ref(edge), &[setback])
+        let first = chamfer_planar_network(shell, std::slice::from_ref(edge), &[setback])
             .expect("native oblique chamfer");
         assert_eq!(first.len(), 7);
         first.check_solid_boundary()?;
@@ -1142,7 +1160,7 @@ mod tests {
             .edge_iter()
             .find(|e| vertical_at(e, 0.0, 0.0))
             .expect("second corner");
-        let second = try_chamfer_planar_network(&first, &[second_edge], &[setback])
+        let second = chamfer_planar_network(&first, &[second_edge], &[setback])
             .expect("second native chamfer");
         assert_eq!(second.len(), 8);
         second.check_solid_boundary()?;
@@ -1161,14 +1179,12 @@ mod tests {
         let shell = &solid.boundaries()[0];
         assert_eq!(edges.len(), 8);
         let radii = [0.25; 8];
-        let first =
-            try_round_planar_network(shell, &edges, &radii).expect("analytic oblique network");
+        let first = round_planar_network(shell, &edges, &radii).expect("analytic oblique network");
         assert_eq!(first.len(), 18);
         assert!(first.is_geometric_consistent());
         first.check_solid_boundary()?;
         edges.reverse();
-        let second =
-            try_round_planar_network(shell, &edges, &radii).expect("reverse selected order");
+        let second = round_planar_network(shell, &edges, &radii).expect("reverse selected order");
         second.check_solid_boundary()?;
         assert_eq!(second.len(), 18);
         let vertices = |shell: &Shell| {
@@ -1187,10 +1203,10 @@ mod tests {
                 .iter()
                 .all(|point| second_points.iter().any(|other| point.near(other)))
         );
-        assert!(try_round_planar_network(shell, &edges, &[4.0; 8]).is_none());
+        assert!(round_planar_network(shell, &edges, &[4.0; 8]).is_err());
         let mut incompatible = radii;
         incompatible[0] = 0.4;
-        assert!(try_round_planar_network(shell, &edges, &incompatible).is_none());
+        assert!(round_planar_network(shell, &edges, &incompatible).is_err());
         assert_eq!(shell.len(), 6);
         assert!(shell.is_geometric_consistent());
         Ok(())

@@ -544,18 +544,14 @@ pub fn analyze_planar_surface(
 }
 
 /// Extract the authored rational tensor, without changing its surface chart.
-pub fn analyze_toroidal_surface(
-    surface_id: u64,
+fn rational_surface_net(
+    parsed: ParsedSurface,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
-    tolerance: f64,
     space: StepModelSpace,
-) -> Option<crate::brep::TorusSupport> {
-    use monstertruck_geometry::{analytic_torus_tensor::certified_toroidal_tensor, prelude::*};
-    let parsed = parse_surface(surface_id, entities, index)?;
-    if parsed.u_degree < 2 || parsed.v_degree < 2 {
-        return None;
-    }
+) -> Option<monstertruck_geometry::prelude::BsplineSurface<monstertruck_geometry::prelude::Vector4>>
+{
+    use monstertruck_geometry::prelude::*;
     let weights = parsed.weights?;
     let u_knots = normalized_expanded_knots(
         parsed.u_degree,
@@ -593,14 +589,29 @@ pub fn analyze_toroidal_surface(
                 .collect::<Option<Vec<_>>>()
         })
         .collect::<Option<Vec<_>>>()?;
-    let net = BsplineSurface::new(
+    BsplineSurface::new(
         (
             KnotVector::try_from(u_knots).ok()?,
             KnotVector::try_from(v_knots).ok()?,
         ),
         controls,
     )
-    .ok()?;
+    .ok()
+}
+
+pub fn analyze_toroidal_surface(
+    surface_id: u64,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+    tolerance: f64,
+    space: StepModelSpace,
+) -> Option<crate::brep::TorusSupport> {
+    use monstertruck_geometry::analytic_torus_tensor::certified_toroidal_tensor;
+    let parsed = parse_surface(surface_id, entities, index)?;
+    if parsed.u_degree < 2 || parsed.v_degree < 2 {
+        return None;
+    }
+    let net = rational_surface_net(parsed, entities, index, space)?;
     let chart = certified_toroidal_tensor(&net, tolerance)?;
     Some(crate::brep::TorusSupport {
         center_mm: [chart.center.x, chart.center.y, chart.center.z],
@@ -611,6 +622,26 @@ pub fn analyze_toroidal_surface(
         chart_outward: chart.outward,
         max_residual_mm: chart.max_deviation_mm,
     })
+}
+
+/// Identify a reconstructible screw-swept ruled surface, preserving the
+/// exporter's actual rational path rather than approximating it by an ideal
+/// mathematical helix. The continuous chart certificate is not a trim or
+/// occupied-solid certificate.
+pub fn analyze_rational_screw_strip(
+    surface_id: u64,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+    tolerance_mm: f64,
+    space: StepModelSpace,
+) -> Option<monstertruck_geometry::rational_screw::RationalScrewStrip> {
+    use monstertruck_geometry::rational_screw::certify_rational_screw_strip;
+    let parsed = parse_surface(surface_id, entities, index)?;
+    if !matches!((parsed.u_degree, parsed.v_degree), (1, 2) | (2, 1)) {
+        return None;
+    }
+    let net = rational_surface_net(parsed, entities, index, space)?;
+    certify_rational_screw_strip(&net, tolerance_mm)
 }
 
 /// Recognize the affine carrier without rewriting its authored UV chart.
@@ -1290,6 +1321,46 @@ mod tests {
             recover_v_extrusion_surfaces(&mut entities).surfaces_recovered,
             0
         );
+    }
+
+    #[test]
+    fn real_antenna_screw_strips_share_pitch_and_authored_rational_motion() -> anyhow::Result<()> {
+        use monstertruck_geometry::prelude::*;
+        let bytes = include_bytes!("../validation/fixtures/native_split_ring_antenna.step");
+        let exchange = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
+        let entities = &exchange.data[0].entities;
+        let index = build_index(entities);
+        let mut charts = Vec::new();
+        for surface_id in [2749, 2960, 4526] {
+            let chart = analyze_rational_screw_strip(
+                surface_id,
+                entities,
+                &index,
+                1.0e-8,
+                StepModelSpace::AUTHORED,
+            )
+            .ok_or_else(|| anyhow::anyhow!("source screw strip #{surface_id} is not certified"))?;
+            assert_eq!(chart.motion.spans(), 50);
+            assert!(
+                (chart.motion.angle_rad().abs() / std::f64::consts::TAU - 6.25).abs() < 1.0e-10
+            );
+            assert!((chart.motion.pitch_mm() - 0.8).abs() < 1.0e-10);
+            assert!(chart.max_deviation_mm <= 1.0e-8);
+            charts.push(chart);
+        }
+        // The entire three-strip groove shares one axial motion; the
+        // origin may differ along that axis for different meridian stations.
+        let reference = charts[0].motion;
+        for chart in &charts[1..] {
+            assert!(chart.motion.axis().dot(reference.axis()) > 1.0 - 1.0e-12);
+            assert!(
+                (chart.motion.origin() - reference.origin())
+                    .cross(reference.axis())
+                    .magnitude()
+                    < 1.0e-8
+            );
+        }
+        Ok(())
     }
 
     #[test]

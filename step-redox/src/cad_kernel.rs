@@ -234,13 +234,14 @@ pub mod monstertruck {
     use std::collections::HashMap;
 
     mod circular_selection;
-    mod conic;
+    use monstertruck_geometry::analytic_conic as conic;
     mod cylinder_boundary_export;
     mod cylinder_surface_export;
     mod parallel_prisms;
     mod planar_boundary_export;
     mod planar_loft;
     mod plane_cylinder_export;
+    mod screw_stock;
 
     #[derive(Debug, Clone, Copy)]
     pub struct MonstertruckKernel {
@@ -810,23 +811,42 @@ pub mod monstertruck {
         }
         let face = profile::attach_plane_normalized(profile_wires(profile)?)?;
         let face = builder::transformed(&face, rigid_matrix(&path.initial_transform));
-        let segments = path.segments.iter().map(|segment| match segment {
-            SweepSegment3d::Translation { vector_mm } => {
-                builder::CompositeSweepSegment::Translation(Vector3::new(
-                    vector_mm[0],
-                    vector_mm[1],
-                    vector_mm[2],
-                ))
-            }
-            SweepSegment3d::Rotation { axis, angle_rad } => {
-                builder::CompositeSweepSegment::Rotation {
-                    origin: Point3::new(axis.origin_mm[0], axis.origin_mm[1], axis.origin_mm[2]),
-                    axis: Vector3::new(axis.direction[0], axis.direction[1], axis.direction[2]),
-                    angle: Rad(*angle_rad),
-                    division: 1,
-                }
-            }
-        });
+        let segments = path
+            .segments
+            .iter()
+            .map(|segment| {
+                Ok(match segment {
+                    SweepSegment3d::Translation { vector_mm } => {
+                        builder::CompositeSweepSegment::Translation(Vector3::new(
+                            vector_mm[0],
+                            vector_mm[1],
+                            vector_mm[2],
+                        ))
+                    }
+                    SweepSegment3d::Screw { .. } => builder::CompositeSweepSegment::Screw(
+                        segment
+                            .screw_motion()
+                            .context("invalid rational screw motion")?,
+                    ),
+                    SweepSegment3d::Rotation { axis, angle_rad } => {
+                        builder::CompositeSweepSegment::Rotation {
+                            origin: Point3::new(
+                                axis.origin_mm[0],
+                                axis.origin_mm[1],
+                                axis.origin_mm[2],
+                            ),
+                            axis: Vector3::new(
+                                axis.direction[0],
+                                axis.direction[1],
+                                axis.direction[2],
+                            ),
+                            angle: Rad(*angle_rad),
+                            division: 1,
+                        }
+                    }
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
         if path.closed {
             Ok(builder::composite_closed_sweep(&face, segments)?)
         } else {
@@ -1042,6 +1062,10 @@ pub mod monstertruck {
         Ok(Solid::new(shells)?)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "All revolution construction branches share the same validated profile and placement."
+    )]
     fn revolve_wires(mut wires: Vec<Wire>, axis: Axis3, angle_rad: f64) -> Result<Solid> {
         if !angle_rad.is_finite() || angle_rad == 0.0 {
             bail!("revolution angle must be finite and nonzero");
@@ -1141,7 +1165,27 @@ pub mod monstertruck {
             return regularize_generated_revolution_caps(Solid::new(vec![shell])?);
         }
 
-        let face = profile::attach_plane_normalized(wires)?;
+        let mut face = profile::attach_plane_normalized(wires)?;
+        // A sweep must start with its generating face oriented along the
+        // motion. In a meridian half-plane, the tangent has the same normal
+        // sign at every non-axis point. Normalizing the profile's own loops
+        // alone does not establish that sign: inverting it swaps exterior
+        // and bore material in a full revolution.
+        let Surface::Plane(plane) = face.oriented_surface() else {
+            bail!("revolution requires a planar profile");
+        };
+        let vertex =
+            face.vertex_iter()
+                .max_by(|a, b| {
+                    point_axis_distance(a.point(), origin, direction)
+                        .total_cmp(&point_axis_distance(b.point(), origin, direction))
+                })
+                .context("empty revolution face")?;
+        let tangent = direction.cross(vertex.point() - origin)
+            * if closed { 1.0 } else { angle_rad.signum() };
+        if plane.normal().dot(tangent) < 0.0 {
+            face.invert();
+        }
         regularize_generated_revolution_caps(builder::revolve(
             &face,
             origin,
@@ -1445,6 +1489,25 @@ pub mod monstertruck {
         policy: GeometryPolicy,
         cache: &mut EvaluationCache,
     ) -> Result<Solid> {
+        if let Some(result) = screw_stock::evaluate(model, op, children)? {
+            return Ok(result);
+        }
+        match screw_stock::evaluate_clipped_host(model, op, children, |id| {
+            evaluate_node(model, id, policy, cache)
+        })? {
+            screw_stock::ClippedHost::Applied(solid) => return Ok(solid),
+            screw_stock::ClippedHost::Unmatched(host, reason) => {
+                let tool = evaluate_node(model, children[1], policy, cache)?;
+                return fold_boolean(
+                    op,
+                    [Ok(host), Ok(tool)].into_iter(),
+                    policy,
+                    cache.replay_mode,
+                )
+                .with_context(|| format!("analytic clipped screw host refused: {reason}"));
+            }
+            screw_stock::ClippedHost::NotApplicable => {}
+        }
         if let Some(result) = parallel_prisms::evaluate(model, op, children, policy)? {
             return Ok(result);
         }
@@ -1887,7 +1950,10 @@ pub mod monstertruck {
                 child,
                 profile,
                 edges,
-            } => evaluate_edge_treatment(model, *child, *profile, edges, policy, cache),
+            } => evaluate_edge_treatment(model, *child, *profile, edges, policy, cache)
+                .with_context(|| {
+                    format!("evaluate {profile:?} treatment {root:?}, selectors {edges:?}")
+                }),
             CadNode::SolverTolerance {
                 child,
                 tolerance_mm,
@@ -2592,6 +2658,66 @@ pub mod monstertruck {
             Ok(())
         }
 
+        #[test]
+        fn native_screw_sweep_exports_reconstructible_rational_strips() -> Result<()> {
+            let mut model = CadModel::new();
+            let root = model.add_node(CadNode::Sweep {
+                profile: Profile2d::polygon(vec![[2.0, 0.0], [3.0, 0.0], [3.0, 0.4], [2.0, 0.4]])?,
+                path: SweepPath3d {
+                    initial_transform: RigidTransform::identity(),
+                    segments: vec![SweepSegment3d::Screw {
+                        axis: Axis3 {
+                            origin_mm: [0.0; 3],
+                            direction: [0.0, 1.0, 0.0],
+                        },
+                        angle_rad: -2.5 * std::f64::consts::TAU,
+                        axial_travel_mm: 2.0,
+                        spans: 20,
+                    }],
+                    closed: false,
+                },
+            });
+            model.add_root(root)?;
+            let kernel = MonstertruckKernel::project_standard();
+            let evaluated = kernel.evaluate(&model, root)?;
+            let summary = kernel.summarize(&evaluated);
+            assert!(summary.is_single_solid(), "{summary:?}");
+            assert_eq!(summary.faces, 6);
+            let exported = kernel.to_step(&evaluated)?;
+            let exchange =
+                monstertruck_io::step::load::ParsedStepSource::parse(exported.as_bytes())?.exchange;
+            let entities = &exchange.data[0].entities;
+            let index = crate::step_graph::build_index(entities);
+            let solids = crate::brep::manifold_solid_ids(entities);
+            let [solid] = solids.as_slice() else {
+                bail!("screw sweep must export one solid");
+            };
+            let faces = crate::brep::solid_face_ids(*solid, entities, &index)
+                .context("missing screw boundary")?;
+            let charts = faces
+                .iter()
+                .filter_map(|&face| {
+                    crate::surface_recovery::analyze_rational_screw_strip(
+                        crate::brep::face_surface(face, entities, &index)?,
+                        entities,
+                        &index,
+                        1.0e-8,
+                        StepModelSpace::AUTHORED,
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                charts.len(),
+                4,
+                "every swept profile edge must retain its rational motion"
+            );
+            for chart in charts {
+                assert_eq!(chart.motion.spans(), 20);
+                assert!((chart.motion.pitch_mm() + 0.8).abs() < 1.0e-9);
+            }
+            Ok(())
+        }
+
         fn box_edge_treatment(profile: EdgeTreatmentProfile) -> Result<()> {
             let mut model = CadModel::new();
             let box_node = model.add_node(CadNode::Primitive(Primitive::Box {
@@ -2616,7 +2742,12 @@ pub mod monstertruck {
                 let Err(error) = analytic else {
                     bail!("expected general asymmetric chamfer");
                 };
-                assert!(error.to_string().contains("general fillet deferred"));
+                assert!(
+                    error
+                        .chain()
+                        .any(|cause| cause.to_string() == "general fillet deferred"),
+                    "unexpected analytic replay refusal: {error:#}"
+                );
             } else {
                 assert_same_analytic_boundary(&kernel, &evaluated, &analytic?)?;
             }
@@ -3241,6 +3372,388 @@ pub mod monstertruck {
                 8
             );
             assert!(solid.validate_closed_topology().is_some());
+            Ok(())
+        }
+
+        #[test]
+        #[expect(
+            clippy::too_many_lines,
+            reason = "Compare both interrupted rim cases to independent geometric terminal conditions."
+        )]
+        fn native_interrupted_circular_rounds_follow_planar_terminals() -> Result<()> {
+            use monstertruck_geometry::{
+                analytic_torus_plane_section::TorusPlaneSection,
+                prelude::{NurbsCurve, TryIntoHomogeneousBsplineCurve},
+            };
+            let kernel = MonstertruckKernel::project_standard();
+            let fillet = 0.2;
+            let tolerance = 1.0e-6;
+            for (radius, offset, bore) in [(1.0_f64, 0.2_f64, false), (0.35, 0.075, true)] {
+                let angle = (offset / radius).acos();
+                let y = radius.mul_add(radius, -offset.powi(2)).sqrt();
+                let arc = |radius_mm, start_angle_rad, end_angle_rad| Curve2d::CircleArc {
+                    center_mm: [0.0; 2],
+                    radius_mm,
+                    start_angle_rad,
+                    end_angle_rad,
+                };
+                let line = |start_mm, end_mm| Curve2d::Line { start_mm, end_mm };
+                let curves = if bore {
+                    let outer = 2.0_f64;
+                    let a = (offset / outer).acos();
+                    let b = outer.mul_add(outer, -offset.powi(2)).sqrt();
+                    vec![
+                        arc(outer, -a, a),
+                        line([offset, b], [offset, y]),
+                        arc(radius, angle, -angle),
+                        line([offset, -y], [offset, -b]),
+                    ]
+                } else {
+                    vec![arc(radius, -angle, angle), line([offset, y], [offset, -y])]
+                };
+                let mut model = CadModel::new();
+                let child = model.add_node(CadNode::Extrude {
+                    profile: Profile2d {
+                        loops: vec![ProfileLoop { curves }],
+                    },
+                    vector_mm: [0.0, 0.0, 2.0],
+                });
+                let root = model.add_node(CadNode::EdgeTreatment {
+                    child,
+                    profile: EdgeTreatmentProfile::Round,
+                    edges: vec![EdgeTreatmentEdge {
+                        selector: EdgeSelector::CircleArc {
+                            center_mm: [0.0, 0.0, 2.0],
+                            normal: [0.0, 0.0, 1.0],
+                            radius_mm: radius,
+                            start_mm: [offset, -y, 2.0],
+                            sweep_rad: 2.0 * angle,
+                        },
+                        radius_mm: fillet,
+                    }],
+                });
+                model.add_root(root)?;
+                let seed = kernel.evaluate_seed(&model, child, ReplayMode::AnalyticOnly)?;
+                let untouched = seed
+                    .evaluated()
+                    .solid()
+                    .boundaries()
+                    .iter()
+                    .flat_map(monstertruck_topology::Shell::edge_iter)
+                    .filter(|edge| {
+                        edge.front().point().z.abs() < tolerance
+                            && edge.back().point().z.abs() < tolerance
+                    })
+                    .map(|edge| edge.id())
+                    .collect::<std::collections::HashSet<_>>();
+                assert!(!untouched.is_empty());
+                let actual = kernel
+                    .evaluate_replay(&model, root, Some(seed), ReplayMode::AnalyticOnly)
+                    .with_context(|| format!("interrupted round: bore={bore}, offset={offset}"))?;
+                assert!(kernel.summarize(&actual).is_single_solid());
+                let retained = actual
+                    .solid()
+                    .boundaries()
+                    .iter()
+                    .flat_map(monstertruck_topology::Shell::edge_iter)
+                    .map(|edge| edge.id())
+                    .collect::<std::collections::HashSet<_>>();
+                assert!(untouched.is_subset(&retained));
+                let major = if bore {
+                    radius + fillet
+                } else {
+                    radius - fillet
+                };
+                let chart = TorusPlaneSection::new(
+                    Point3::new(0.0, 0.0, 2.0 - fillet),
+                    Vector3::unit_z(),
+                    Point3::new(offset, 0.0, 0.0),
+                    Vector3::unit_x(),
+                    major,
+                    fillet,
+                )
+                .context("independent terminal section")?;
+                let mut branches = std::collections::HashSet::new();
+                let mut torus_faces = 0;
+                for face in actual.solid().face_iter() {
+                    let Surface::Torus(torus) = face.surface() else {
+                        continue;
+                    };
+                    torus_faces += 1;
+                    assert!((torus.entity().large_radius() - major).abs() < tolerance);
+                    assert!((torus.entity().small_radius() - fillet).abs() < tolerance);
+                    for edge in face.edge_iter() {
+                        let a = edge.front().point();
+                        let b = edge.back().point();
+                        if (a.x - offset).abs() > tolerance
+                            || (b.x - offset).abs() > tolerance
+                            || (a.z - b.z).abs() < tolerance
+                        {
+                            continue;
+                        }
+                        let (cap, side) = if a.z > b.z { (a, b) } else { (b, a) };
+                        let sign = cap.y.signum();
+                        let expected_cap = Point3::new(
+                            offset,
+                            sign * major.mul_add(major, -offset.powi(2)).sqrt(),
+                            2.0,
+                        );
+                        let expected_side = Point3::new(offset, sign * y, 2.0 - fillet);
+                        assert!((cap - expected_cap).magnitude() < tolerance);
+                        assert!((side - expected_side).magnitude() < tolerance);
+                        let curve = NurbsCurve::new(
+                            edge.curve()
+                                .try_into_homogeneous_bspline_curve()
+                                .context("native terminal spline")?,
+                        );
+                        let proof = chart
+                            .certify(&curve, tolerance)
+                            .context("whole terminal locus")?;
+                        assert!(
+                            (proof.sweep_rad.abs() - std::f64::consts::FRAC_PI_2).abs() < tolerance
+                        );
+                        assert!(branches.insert(proof.positive_branch));
+                    }
+                }
+                assert!(torus_faces > 0);
+                assert_eq!(branches.len(), 2);
+                monstertruck_modeling::certify_native_analytic_boundary_incidence(
+                    actual.solid(),
+                    tolerance,
+                    DEFAULT_STEP_RECOVERY_TOLERANCES.edge_treatment_direction,
+                )
+                .map_err(|error| anyhow::anyhow!("interrupted rim incidence: {error:?}"))?;
+                step_p21::parser::parse(&kernel.to_step(&actual)?)?;
+            }
+            Ok(())
+        }
+
+        #[test]
+        #[expect(
+            clippy::too_many_lines,
+            reason = "Compare several distinct chamfer carriers with independently authored meridian solids."
+        )]
+        #[expect(
+            clippy::float_cmp,
+            reason = "The table deliberately uses equal or unequal authored setbacks, not measured floating-point geometry."
+        )]
+        fn native_circular_rim_chamfers_match_explicit_meridian_solids() -> Result<()> {
+            let kernel = MonstertruckKernel::project_standard();
+            let axis = Axis3 {
+                origin_mm: [0.0; 3],
+                direction: [0.0, 1.0, 0.0],
+            };
+            let revolved = |model: &mut CadModel, points: &[[f64; 2]]| {
+                model.add_node(CadNode::Revolve {
+                    profile: Profile2d {
+                        loops: vec![ProfileLoop {
+                            curves: points
+                                .iter()
+                                .zip(points.iter().cycle().skip(1))
+                                .map(|(&start_mm, &end_mm)| Curve2d::Line { start_mm, end_mm })
+                                .collect(),
+                        }],
+                    },
+                    axis,
+                    angle_rad: std::f64::consts::TAU,
+                })
+            };
+            for (cap, side) in [(0.2, 0.2), (0.25, 0.4)] {
+                let profile = if cap == side {
+                    EdgeTreatmentProfile::Chamfer
+                } else {
+                    EdgeTreatmentProfile::CarrierChamfer {
+                        first_carrier_normal: axis.direction,
+                        second_setback_mm: side,
+                    }
+                };
+                // External convex rim, internal bore rim, and reentrant
+                // shoulder. Reference geometry is authored independently as
+                // the final meridian profile, with no treatment operation.
+                for (host, expected, radius, height) in [
+                    (
+                        vec![[0.0, 0.0], [3.0, 0.0], [3.0, 2.0], [0.0, 2.0]],
+                        vec![
+                            [0.0, 0.0],
+                            [3.0, 0.0],
+                            [3.0, 2.0 - side],
+                            [3.0 - cap, 2.0],
+                            [0.0, 2.0],
+                        ],
+                        3.0,
+                        2.0,
+                    ),
+                    (
+                        vec![[1.0, 0.0], [3.0, 0.0], [3.0, 2.0], [1.0, 2.0]],
+                        vec![
+                            [1.0, 0.0],
+                            [3.0, 0.0],
+                            [3.0, 2.0],
+                            [1.0 + cap, 2.0],
+                            [1.0, 2.0 - side],
+                        ],
+                        1.0,
+                        2.0,
+                    ),
+                    (
+                        vec![
+                            [0.0, 0.0],
+                            [4.0, 0.0],
+                            [4.0, 1.0],
+                            [2.0, 1.0],
+                            [2.0, 3.0],
+                            [0.0, 3.0],
+                        ],
+                        vec![
+                            [0.0, 0.0],
+                            [4.0, 0.0],
+                            [4.0, 1.0],
+                            [2.0 + cap, 1.0],
+                            [2.0, 1.0 + side],
+                            [2.0, 3.0],
+                            [0.0, 3.0],
+                        ],
+                        2.0,
+                        1.0,
+                    ),
+                ] {
+                    let mut model = CadModel::new();
+                    let child = revolved(&mut model, &host);
+                    let root = model.add_node(CadNode::EdgeTreatment {
+                        child,
+                        profile,
+                        edges: vec![EdgeTreatmentEdge {
+                            selector: EdgeSelector::Circle {
+                                center_mm: [0.0, height, 0.0],
+                                normal: axis.direction,
+                                radius_mm: radius,
+                            },
+                            radius_mm: cap,
+                        }],
+                    });
+                    model.add_root(root)?;
+                    let seed = kernel.evaluate_seed(&model, child, ReplayMode::AnalyticOnly)?;
+                    // The unrelated bottom cap and its edges must retain
+                    // native identities across a local rim transaction.
+                    let untouched = seed
+                        .evaluated()
+                        .solid()
+                        .boundaries()
+                        .iter()
+                        .flat_map(monstertruck_topology::Shell::edge_iter)
+                        .filter(|edge| {
+                            edge.front().point().y.abs() <= 1.0e-9
+                                && edge.back().point().y.abs() <= 1.0e-9
+                        })
+                        .map(|edge| edge.id())
+                        .collect::<std::collections::HashSet<_>>();
+                    assert!(!untouched.is_empty());
+                    let actual = kernel
+                        .evaluate_replay(&model, root, Some(seed), ReplayMode::AnalyticOnly)
+                        .with_context(|| format!("evaluate chamfer cap {cap}, side {side}, radius {radius}, height {height}"))?;
+                    assert!(kernel.summarize(&actual).is_single_solid());
+                    let retained = actual
+                        .solid()
+                        .boundaries()
+                        .iter()
+                        .flat_map(monstertruck_topology::Shell::edge_iter)
+                        .map(|edge| edge.id())
+                        .collect::<std::collections::HashSet<_>>();
+                    assert!(
+                        untouched.is_subset(&retained),
+                        "unrelated bottom topology changed"
+                    );
+                    let mut reference = CadModel::new();
+                    let reference_root = revolved(&mut reference, &expected);
+                    reference.add_root(reference_root)?;
+                    let expected = kernel.evaluate(&reference, reference_root)?;
+                    assert_same_analytic_boundary(&kernel, &actual, &expected).with_context(
+                        || format!("cap {cap}, side {side}, radius {radius}, height {height}"),
+                    )?;
+                }
+            }
+            Ok(())
+        }
+
+        #[test]
+        fn native_extruded_bore_chamfer_matches_revolved_meridian() -> Result<()> {
+            let kernel = MonstertruckKernel::project_standard();
+            let circle = |radius, sweep| ProfileLoop {
+                curves: vec![Curve2d::CircleArc {
+                    center_mm: [0., 0.],
+                    radius_mm: radius,
+                    start_angle_rad: 0.,
+                    end_angle_rad: sweep,
+                }],
+            };
+            let annulus = |inner| Profile2d {
+                loops: vec![
+                    circle(3., std::f64::consts::TAU),
+                    circle(inner, -std::f64::consts::TAU),
+                ],
+            };
+            let mut model = CadModel::new();
+            let lower = model.add_node(CadNode::Extrude {
+                profile: annulus(0.44),
+                vector_mm: [0., 0., 1.],
+            });
+            let upper = model.add_node(CadNode::Extrude {
+                profile: annulus(0.8),
+                vector_mm: [0., 0., 1.],
+            });
+            let upper = model.add_node(CadNode::Transform {
+                child: upper,
+                transform: RigidTransform::translation_mm([0., 0., 1.]),
+            });
+            let host = model.add_node(CadNode::Boolean {
+                op: BooleanOp::Union,
+                children: vec![lower, upper],
+            });
+            let root = model.add_node(CadNode::EdgeTreatment {
+                child: host,
+                profile: EdgeTreatmentProfile::Chamfer,
+                edges: vec![EdgeTreatmentEdge {
+                    selector: EdgeSelector::Circle {
+                        center_mm: [0., 0., 1.],
+                        normal: [0., 0., 1.],
+                        radius_mm: 0.44,
+                    },
+                    radius_mm: 0.21,
+                }],
+            });
+            model.add_root(root)?;
+            let actual = kernel.evaluate_replay(&model, root, None, ReplayMode::AnalyticOnly)?;
+            let mut reference = CadModel::new();
+            let revolved = reference.add_node(CadNode::Revolve {
+                profile: Profile2d::polygon(vec![
+                    [0.44, 0.],
+                    [3., 0.],
+                    [3., 2.],
+                    [0.8, 2.],
+                    [0.8, 1.],
+                    [0.65, 1.],
+                    [0.44, 0.79],
+                ])?,
+                axis: Axis3 {
+                    origin_mm: [0.; 3],
+                    direction: [0., 1., 0.],
+                },
+                angle_rad: std::f64::consts::TAU,
+            });
+            let expected = reference.add_node(CadNode::Transform {
+                child: revolved,
+                transform: RigidTransform {
+                    matrix: [
+                        [1., 0., 0., 0.],
+                        [0., 0., -1., 0.],
+                        [0., 1., 0., 0.],
+                        [0., 0., 0., 1.],
+                    ],
+                },
+            });
+            reference.add_root(expected)?;
+            let expected = kernel.evaluate(&reference, expected)?;
+            assert_same_analytic_boundary(&kernel, &actual, &expected)?;
             Ok(())
         }
 

@@ -38,7 +38,7 @@ mod native_peels;
 mod treatment_layers;
 
 pub const COMPLETE_IR_SCHEMA: &str = "step-redox-complete-ir-v13";
-pub const KERNEL_COMPLETE_IR_SCHEMA: &str = "step-redox-complete-ir-v21";
+pub const KERNEL_COMPLETE_IR_SCHEMA: &str = "step-redox-complete-ir-v22";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReducedBrepMutationMode {
@@ -130,6 +130,8 @@ pub struct CompleteIr {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub edge_treatment_composites: Vec<SourceCadFragment>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub screw_groove_composites: Vec<SourceCadFragment>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub same_domain_normalized_solids: Vec<SourceCadFragment>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub extrusion_core_unions: Vec<SourceCadFragment>,
@@ -164,6 +166,7 @@ impl CompleteIr {
             self.periodic_chains.as_slice(),
             self.boundary_feature_composites.as_slice(),
             self.edge_treatment_composites.as_slice(),
+            self.screw_groove_composites.as_slice(),
             self.same_domain_normalized_solids.as_slice(),
             self.extrusion_core_unions.as_slice(),
         ]
@@ -550,6 +553,10 @@ struct CompleteIrBuildState {
 }
 
 impl CompleteIrBuildState {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Assemble the versioned report from the same authoritative selected-fragment map."
+    )]
     fn finish(
         self,
         schema: &'static str,
@@ -600,6 +607,9 @@ impl CompleteIrBuildState {
             }),
             edge_treatment_composites: selected_category(&selected, |source| {
                 matches!(source, CadFragmentSource::EdgeTreatmentComposite { .. })
+            }),
+            screw_groove_composites: selected_category(&selected, |source| {
+                matches!(source, CadFragmentSource::ScrewGrooveComposite { .. })
             }),
             same_domain_normalized_solids: selected_category(&selected, |source| {
                 matches!(source, CadFragmentSource::SameDomainNormalized { .. })
@@ -886,6 +896,11 @@ fn recover_native_histories<K: CadKernel + SourceStepLoadInspector + SourceTopol
             proof: initial.proof,
             mode,
         };
+        let candidate = recover_kernel_screw_fragment(&target, source_load, document, kernel);
+        failures.extend(recovery.admit_replay_candidate(source, candidate, mode));
+        if recovery.has_constructive_fragment(source) {
+            break;
+        }
         let candidate =
             recover_kernel_boundary_feature_fragment(&target, source_load, document, kernel, index);
         failures.extend(recovery.admit_replay_candidate(source, candidate, mode));
@@ -896,6 +911,61 @@ fn recover_native_histories<K: CadKernel + SourceStepLoadInspector + SourceTopol
         }
     }
     failures
+}
+
+/// Restore independently certified screw stock on the authoritative native
+/// solid. A screw composite can only enter the report after replay matches
+/// the complete original boundary, not just its groove or healed host.
+fn recover_kernel_screw_fragment<K: CadKernel + SourceStepLoadInspector + SourceTopologyEditor>(
+    target: &native_peels::ReplayTarget<'_, '_, K>,
+    source_load: &KernelSourceLoadEvidence,
+    document: &K::Document,
+    kernel: &K,
+) -> Result<Option<KernelRecoveryCandidate>> {
+    let Some(proof) = target.proof else {
+        return Ok(None);
+    };
+    let source = target.source;
+    let Some(load) = source_load.solids.iter().find(|item| item.source == source) else {
+        return Ok(None);
+    };
+    if load.failure.is_some() {
+        return Ok(None);
+    }
+    let Some(provenance) = load.topology_provenance.as_ref() else {
+        return Ok(None);
+    };
+    let mut grooves = Vec::new();
+    let mut patches = Vec::new();
+    for groove in proof.screw_grooves() {
+        if groove
+            .certify_local_trim(document.as_ref(), source)
+            .is_err()
+        {
+            continue;
+        }
+        patches.push(groove.restoration_patch(document.as_ref(), source, provenance)?);
+        grooves.push(groove);
+    }
+    if grooves.is_empty() {
+        return Ok(None);
+    }
+    let mut edited = kernel.edit_source_topology(document, source, &patches)?;
+    kernel.normalize_edited_source(&mut edited)?;
+    let mut journal = native_peels::Journal::default();
+    journal.screw(grooves);
+    let Some(fragment) = journal.finish(
+        kernel,
+        &mut edited,
+        target,
+        provenance,
+        native_peels::NextPeel::Treatment,
+        None,
+    )?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(KernelRecoveryCandidate::certified(fragment, proof)))
 }
 
 /// Peel fully proven boundary-feature leaves on kernel-owned topology. The parser
@@ -2580,7 +2650,45 @@ fn replayable_edge_treatment(
             }
             (EdgeTreatmentProfile::Round, radius)
         }
-        crate::edge_treatments::EdgeTreatmentKind::ConicalChamfer => return None,
+        crate::edge_treatments::EdgeTreatmentKind::ConicalChamfer => {
+            // A cap/cylinder rim has orthogonal carriers. Bind the first
+            // physical setback to the cap, not to the STEP face ordering.
+            // Other cone carrier combinations still need a native operator.
+            let [first, second] = item.inferred_setbacks_mm?;
+            let [cap, side] = match item
+                .carriers
+                .each_ref()
+                .map(|carrier| carrier.support.as_str())
+            {
+                ["plane", "cylinder"] => [first, second],
+                ["cylinder", "plane"] => [second, first],
+                _ => return None,
+            };
+            let crate::edge_treatments::EdgeTreatmentVirtualEdge::Circle {
+                normal, radius_mm, ..
+            } = item.virtual_edge
+            else {
+                return None;
+            };
+            if !cap.is_finite() || !side.is_finite() || cap <= 0.0 || side <= 0.0 {
+                return None;
+            }
+            // Equal meridian setbacks computed from opposite parameterized
+            // half-cones can differ by arithmetic roundoff. Do not collapse
+            // actual asymmetric authored dimensions to the imported tolerance.
+            let roundoff = 128.0 * f64::EPSILON * cap.max(side).max(radius_mm);
+            if (cap - side).abs() <= roundoff {
+                (EdgeTreatmentProfile::Chamfer, cap.midpoint(side))
+            } else {
+                (
+                    EdgeTreatmentProfile::CarrierChamfer {
+                        first_carrier_normal: normal,
+                        second_setback_mm: side,
+                    },
+                    cap,
+                )
+            }
+        }
     };
     Some((
         profile,
@@ -2864,6 +2972,7 @@ const fn source_solid_id(source: &CadFragmentSource) -> u64 {
         | CadFragmentSource::RuledEndExtension { solid_id, .. }
         | CadFragmentSource::BoundaryFeatureComposite { solid_id, .. }
         | CadFragmentSource::EdgeTreatmentComposite { solid_id, .. }
+        | CadFragmentSource::ScrewGrooveComposite { solid_id, .. }
         | CadFragmentSource::SameDomainNormalized { solid_id } => *solid_id,
     }
 }
@@ -3388,6 +3497,7 @@ mod tests {
             periodic_chains: Vec::new(),
             boundary_feature_composites: Vec::new(),
             edge_treatment_composites: Vec::new(),
+            screw_groove_composites: Vec::new(),
             same_domain_normalized_solids: Vec::new(),
             extrusion_core_unions: Vec::new(),
             kernel_recovery_failures: Vec::new(),
@@ -3670,6 +3780,25 @@ mod tests {
         assert!(replayable_edge_treatment(&evidence).is_none());
         evidence.inferred_setbacks_mm = Some([0.5, f64::NAN]);
         assert!(replayable_edge_treatment(&evidence).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn authored_conical_chamfers_are_forward_replayable() -> Result<()> {
+        let input = include_bytes!("../validation/fixtures/native_split_ring_antenna.step");
+        let evidence = crate::detect_edge_treatment_evidence_bytes(input)?;
+        let selected = select_replayable_treatments(evidence);
+        for (face, setback) in [(131, 0.21), (1542, 0.21), (4057, 0.25), (4159, 0.25)] {
+            let item = selected
+                .iter()
+                .find(|item| item.treatment_face_id == face)
+                .with_context(|| format!("authored chamfer #{face} was not selected"))?;
+            let (profile, edge) = replayable_edge_treatment(item)
+                .with_context(|| format!("no replay profile for #{face}"))?;
+            assert_eq!(profile, EdgeTreatmentProfile::Chamfer);
+            assert!((edge.radius_mm - setback).abs() <= 1.0e-9);
+            assert!(matches!(edge.selector, EdgeSelector::Circle { .. }));
+        }
         Ok(())
     }
 
@@ -5626,6 +5755,53 @@ END-ISO-10303-21;
             let rebuilt = kernel.evaluate(&fragment.model, fragment.root)?;
             assert!(kernel.summarize(&rebuilt).is_single_solid(), "{name}");
         }
+        Ok(())
+    }
+
+    /// The real split-ring antenna must enter the public Complete IR report
+    /// as one independently certified editable body, not merely a recognized
+    /// helix, a local stock reconstruction or a diagnostic replay.
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn real_split_ring_antenna_is_automatically_complete_ir() -> Result<()> {
+        use crate::cad_ir::SweepSegment3d;
+        let input = include_bytes!("../validation/fixtures/native_split_ring_antenna.step");
+        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
+        assert_eq!(report.body_count, 1);
+        assert_eq!(
+            report.constructively_recovered_solid_count, 1,
+            "{:?}",
+            report.kernel_recovery_failures
+        );
+        assert_eq!(report.unrecovered_solid_count, 0);
+        let source = report.body_scan.solids[0].source;
+        assert_eq!(source.id, 4570);
+        assert_eq!(report.source_boundary_verified_solids, vec![source]);
+        let chosen = selected_unique_source_fragment(&report)?;
+        assert!(matches!(&chosen.source,
+            CadFragmentSource::ScrewGrooveComposite {solid_id:4570, screw_face_ids}
+                if screw_face_ids == &[467,1504,2174]));
+        assert!(chosen.model.nodes.iter().any(|node| matches!(node,
+            CadNode::Sweep{path,..}
+                if path.segments.iter().any(|segment| matches!(segment,SweepSegment3d::Screw{..})))));
+        assert!(
+            chosen
+                .model
+                .nodes
+                .iter()
+                .any(|node| matches!(node, CadNode::EdgeTreatment { .. }))
+        );
+        chosen.model.validate()?;
+        let parsed = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
+        let rebuilt = kernel.evaluate(&chosen.model, chosen.root)?;
+        assert!(kernel.summarize(&rebuilt).is_single_solid());
+        assert!(rebuilt_kernel_boundary_matches_source(
+            &kernel,
+            &rebuilt,
+            source.id,
+            &parsed.data[source.data_section].entities
+        )?);
         Ok(())
     }
 

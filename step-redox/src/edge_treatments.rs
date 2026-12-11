@@ -805,14 +805,30 @@ fn prove_conical_chamfer(
         radius_mm: virtual_radius,
     };
 
-    Some(proof.evidence(
+    // Measure physical setbacks along the two meridian carriers, not
+    // the cone's reference radius or its semi-angle. A reference station
+    // can lie anywhere on the same cone. Keep the dimensions associated
+    // with their sorted carrier identities, as for planar chamfers.
+    let contact_setback = |carrier| {
+        let (t, radius) = meridian_line_intersection(carrier, treatment_line)?;
+        let setback = (t - virtual_t).hypot(radius - virtual_radius);
+        (radius >= 0.0 && setback.is_finite() && setback > GEOM_TOL_MM).then_some(setback)
+    };
+    let setbacks = [contact_setback(first_line)?, contact_setback(second_line)?];
+    let mut result = proof.evidence(
         EdgeTreatmentKind::ConicalChamfer,
         None,
         Some(cone.semi_angle_rad),
         meridian_line_angle(first_line, second_line),
         virtual_edge,
         max_boundary_residual_mm,
-    ))
+    );
+    result.inferred_setbacks_mm = Some(if result.carriers[0].face_id == first.face_id {
+        setbacks
+    } else {
+        [setbacks[1], setbacks[0]]
+    });
+    Some(result)
 }
 
 impl TreatmentProof<'_> {
@@ -1349,6 +1365,31 @@ mod tests {
         };
         assert!(norm(sub(start_mm, start)) <= GEOM_TOL_MM);
         assert!(norm(sub(end_mm, end)) <= GEOM_TOL_MM);
+        Ok(())
+    }
+
+    #[test]
+    fn real_split_ring_conical_chamfers_preserve_physical_setbacks() -> anyhow::Result<()> {
+        let input = include_bytes!("../validation/fixtures/native_split_ring_antenna.step");
+        let evidence = crate::detect_edge_treatment_evidence_bytes(input)?;
+        for (face, expected) in [(131, 0.21), (1542, 0.21), (4057, 0.25), (4159, 0.25)] {
+            let item = evidence
+                .iter()
+                .find(|item| {
+                    item.treatment_face_id == face && item.kind == EdgeTreatmentKind::ConicalChamfer
+                })
+                .ok_or_else(|| anyhow::anyhow!("missing authored conical chamfer #{face}"))?;
+            assert!(item.carrier_pair_unique);
+            let setbacks = item
+                .inferred_setbacks_mm
+                .ok_or_else(|| anyhow::anyhow!("missing physical setbacks for #{face}"))?;
+            for setback in setbacks {
+                assert!(
+                    (setback - expected).abs() <= 1.0e-9,
+                    "face #{face}: {setbacks:?}"
+                );
+            }
+        }
         Ok(())
     }
 

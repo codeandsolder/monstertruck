@@ -1097,6 +1097,7 @@ const fn support_kind(support: &OrientedSupportKey) -> &'static str {
         OrientedSupportKey::Sphere { .. } => "Sphere",
         OrientedSupportKey::Torus { .. } => "Torus",
         OrientedSupportKey::SplineStrip { .. } => "Spline strip",
+        OrientedSupportKey::ScrewStrip { .. } => "Screw strip",
     }
 }
 

@@ -72,6 +72,7 @@ fn source_axes(solid: &ReducedSolid) -> Option<Vec<[f64; 3]>> {
         let direction = match face.surface {
             SurfaceSupport::Plane(plane) => plane.normal,
             SurfaceSupport::Cylinder(cylinder) => cylinder.axis,
+            SurfaceSupport::Cone(cone) => cone.axis,
             _ => return None,
         };
         let axis = canonical_unit_direction(direction, DIRECTION)?;
@@ -133,7 +134,9 @@ fn stations(solid: &ReducedSolid, frame: Frame) -> Option<Vec<f64>> {
     for face in solid.faces() {
         match face.surface {
             SurfaceSupport::Plane(_) => valid_planar_face(face, frame, false)?,
-            SurfaceSupport::Cylinder(_) => circular::CylinderTrim::new(face, frame).map(|_| ())?,
+            SurfaceSupport::Cylinder(_) => {
+                circular::RotationalTrim::new(face, frame).map(|_| ())?;
+            }
             _ => return None,
         }
     }
@@ -329,8 +332,8 @@ fn slice_rings(
     for face in solid.faces() {
         match face.surface {
             SurfaceSupport::Plane(_) => graph.add_plane(face, frame, level)?,
-            SurfaceSupport::Cylinder(_) => {
-                circular::CylinderTrim::new(face, frame)?.add_slice(&mut graph, level)?;
+            SurfaceSupport::Cylinder(_) | SurfaceSupport::Cone(_) => {
+                circular::RotationalTrim::new(face, frame)?.add_slice(&mut graph, level)?;
             }
             _ => return None,
         }

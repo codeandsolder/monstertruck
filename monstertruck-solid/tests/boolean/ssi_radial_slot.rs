@@ -100,15 +100,35 @@ fn assert_exact_root_arcs(result: &Solid) -> Result<()> {
             continue;
         }
         let curve = edge.curve();
-        let monstertruck_modeling::Curve::Intersection(intersection) = &curve else {
-            anyhow::bail!("slot-root SSI arc lost its native two-carrier intersection identity");
+        // A certified seam must expose its exact finite curve directly to
+        // native consumers (including edge treatments), not only as the
+        // leader of a numerically projected intersection wrapper.
+        use monstertruck_geometry::{
+            analytic_carrier::AnalyticSupport,
+            analytic_curve_incidence::{
+                CircularArcFrame, certify_circular_arc_coverage, certify_nurbs_curve_on_support,
+            },
+            prelude::{NurbsCurve, TryIntoHomogeneousBsplineCurve},
         };
-        let monstertruck_modeling::Curve::NurbsCurve(guide) = intersection.leader().as_ref() else {
-            anyhow::bail!("slot-root SSI leader degraded to a piecewise-linear guide");
+        let rational =
+            NurbsCurve::new(curve.try_into_homogeneous_bspline_curve().ok_or_else(|| {
+                anyhow::anyhow!("slot-root seam lacks a complete rational representation")
+            })?);
+        let center = Point3::new(source_axis_xy.0, source_axis_xy.1, source_root_z);
+        let axis = Vector3::unit_z();
+        let plane = AnalyticSupport::Plane {
+            origin: center,
+            normal: axis,
         };
         anyhow::ensure!(
-            guide.degree() == 2,
-            "slot-root SSI must retain its quadratic rational circle"
+            certify_nurbs_curve_on_support(&rational, plane, 1e-6).is_proven(),
+            "slot-root seam is not wholly on the authored cap"
+        );
+        let frame = CircularArcFrame::new(center, axis, source_radius, front, 1e-6)
+            .ok_or_else(|| anyhow::anyhow!("slot-root endpoint outside authored circle"))?;
+        anyhow::ensure!(
+            certify_circular_arc_coverage(&rational, frame).is_some(),
+            "slot-root seam does not cover one continuous directed circular arc"
         );
         let (lo, hi) = curve.range_tuple();
         for sample in 0..=64 {

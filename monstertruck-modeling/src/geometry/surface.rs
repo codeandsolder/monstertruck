@@ -68,9 +68,9 @@ pub enum Surface {
 /// contract come from `monstertruck_geometry::analytic_carrier` in both cases.
 ///
 /// A globally oriented analytic carrier is not a boundary or volume proof.
-/// Spline, T-spline and non-linear revolution carriers are not promoted by
-/// numerical sampling. A spline may be provably coplanar yet lack a proven
-/// globally consistent chart Jacobian, so it is likewise refused here.
+/// Circular rational extrusion nets qualify only with a complete directed
+/// cylinder chart certificate. Other spline, T-spline and nonlinear revolution
+/// carriers are not promoted by numerical sampling.
 #[must_use = "check whether an exact analytic carrier was certified before using it"]
 pub fn analytic_carrier(surface: &Surface) -> Option<AnalyticCarrier> {
     match surface {
@@ -90,7 +90,10 @@ pub fn analytic_carrier(surface: &Surface) -> Option<AnalyticCarrier> {
             | Curve::ParameterCurve(_)
             | Curve::Intersection(_) => None,
         },
-        Surface::BsplineSurface(_) | Surface::NurbsSurface(_) | Surface::Tspline(_) => None,
+        Surface::NurbsSurface(surface) => {
+            AnalyticCarrier::circular_tensor(surface.non_rationalized())
+        }
+        Surface::BsplineSurface(_) | Surface::Tspline(_) => None,
     }
 }
 

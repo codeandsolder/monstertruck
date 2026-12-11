@@ -4,7 +4,7 @@
 //! original crossing edges supply both end profiles, including collapsed
 //! corner transitions. Axis-parallel cylinders have invariant section arcs. Independent full-source proof remains mandatory.
 use super::{
-    DIRECTION, Frame, IDENTITY_MM, circular::CylinderTrim, section_groups, slice_rings,
+    DIRECTION, Frame, IDENTITY_MM, circular::RotationalTrim, section_groups, slice_rings,
     station_levels, valid_planar_face,
 };
 use crate::{
@@ -24,11 +24,13 @@ mod chains;
 struct RuledSweep<'a> {
     edges: BTreeMap<u64, &'a OrientedEdgeUse>,
     levels: Vec<f64>,
+    rotational: Vec<RotationalTrim>,
 }
 
 impl<'a> RuledSweep<'a> {
     fn new(solid: &'a ReducedSolid, frame: Frame) -> Option<Self> {
         let mut inclined = false;
+        let mut rotational = Vec::new();
         for face in solid.faces() {
             match face.surface {
                 SurfaceSupport::Plane(plane) => {
@@ -37,8 +39,9 @@ impl<'a> RuledSweep<'a> {
                         && dot(normal, frame.axis).abs() > DIRECTION;
                     valid_planar_face(face, frame, true)?;
                 }
-                SurfaceSupport::Cylinder(_) => {
-                    CylinderTrim::new(face, frame)?;
+                SurfaceSupport::Cylinder(_) | SurfaceSupport::Cone(_) => {
+                    inclined |= matches!(face.surface, SurfaceSupport::Cone(_));
+                    rotational.push(RotationalTrim::new(face, frame)?);
                 }
                 _ => return None,
             }
@@ -52,7 +55,11 @@ impl<'a> RuledSweep<'a> {
             .flat_map(ReducedFace::loop_edges)
             .map(|edge| (edge.edge_id, edge))
             .collect();
-        Some(Self { edges, levels })
+        Some(Self {
+            edges,
+            levels,
+            rotational,
+        })
     }
 
     fn point(&self, id: u64, frame: Frame, level: f64) -> Option<[f64; 2]> {
@@ -77,10 +84,39 @@ impl<'a> RuledSweep<'a> {
         Some(frame.project(point))
     }
 
-    fn profile(&self, rings: &Section, frame: Frame, level: f64) -> Option<Profile2d> {
+    fn profile(&self, rings: &Section, frame: Frame, middle: f64, level: f64) -> Option<Profile2d> {
         let loops = rings
             .iter()
             .map(|ring| {
+                let ring = ring
+                    .iter()
+                    .map(|curve| {
+                        let mut curve = curve.clone();
+                        if let RecoveredProfileCurve::CircleArc {
+                            source_edge_ids,
+                            center_mm,
+                            radius_mm,
+                            ..
+                        } = &mut curve
+                        {
+                            let mut radii = self.rotational.iter().filter_map(|trim| {
+                                trim.limiting_radius(
+                                    source_edge_ids,
+                                    *center_mm,
+                                    *radius_mm,
+                                    middle,
+                                    level,
+                                )
+                            });
+                            let radius = radii.next()?;
+                            if radii.any(|other| (other - radius).abs() > IDENTITY_MM) {
+                                return None;
+                            }
+                            *radius_mm = radius;
+                        }
+                        Some(curve)
+                    })
+                    .collect::<Option<Vec<_>>>()?;
                 let mut points = ring
                     .iter()
                     .map(|curve| match curve {
@@ -273,15 +309,16 @@ fn section_spans(
     sweep: &RuledSweep<'_>,
     frame: Frame,
     intervals: Vec<(usize, usize, SectionKey)>,
-    sections: &BTreeMap<SectionKey, Section>,
+    sections: &BTreeMap<SectionKey, (f64, Section)>,
 ) -> Option<Vec<chains::Span>> {
     intervals
         .into_iter()
         .map(|(lo, hi, section)| {
+            let (middle, rings) = sections.get(&section)?;
             Some(chains::Span {
                 limits: [lo, hi],
-                start: sweep.profile(sections.get(&section)?, frame, sweep.levels[lo])?,
-                end: sweep.profile(sections.get(&section)?, frame, sweep.levels[hi])?,
+                start: sweep.profile(rings, frame, *middle, sweep.levels[lo])?,
+                end: sweep.profile(rings, frame, *middle, sweep.levels[hi])?,
             })
         })
         .collect()
@@ -329,7 +366,9 @@ pub(super) fn models(solid: &ReducedSolid, frame: Frame) -> Result<Vec<(CadModel
         let sections = regions
             .into_iter()
             .map(|(key, section)| {
-                section_table.entry(key.clone()).or_insert(section);
+                section_table
+                    .entry(key.clone())
+                    .or_insert_with(|| (ab[0].midpoint(ab[1]), section));
                 key
             })
             .collect::<Vec<_>>();

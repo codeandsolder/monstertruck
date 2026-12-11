@@ -319,6 +319,8 @@ fn map_support(key: &mut OrientedSupportKey, map: &mut dyn FnMut(CellKey) -> Cel
         OrientedSupportKey::SplineStrip { strip, .. } => {
             strip.map_points(|key| map_vector(key, Point, map));
         }
+        // Exact pole bits are compared by a full rational metric, not cell remapping.
+        OrientedSupportKey::ScrewStrip { .. } => {}
     }
 }
 
@@ -328,7 +330,9 @@ const fn chain_support_keys(chain: &BoundaryChainKey) -> &[OrientedSupportKey; 2
         | BoundaryChainKey::Circular { supports, .. }
         | BoundaryChainKey::CylinderSection { supports, .. }
         | BoundaryChainKey::CylinderIntersection { supports, .. }
-        | BoundaryChainKey::Spline { supports, .. } => supports,
+        | BoundaryChainKey::TorusSection { supports, .. }
+        | BoundaryChainKey::Spline { supports, .. }
+        | BoundaryChainKey::ScrewTrim { supports, .. } => supports,
     }
 }
 
@@ -338,13 +342,16 @@ const fn chain_supports(chain: &mut BoundaryChainKey) -> &mut [OrientedSupportKe
         | BoundaryChainKey::Circular { supports, .. }
         | BoundaryChainKey::CylinderSection { supports, .. }
         | BoundaryChainKey::CylinderIntersection { supports, .. }
-        | BoundaryChainKey::Spline { supports, .. } => supports,
+        | BoundaryChainKey::TorusSection { supports, .. }
+        | BoundaryChainKey::Spline { supports, .. }
+        | BoundaryChainKey::ScrewTrim { supports, .. } => supports,
     }
 }
 
 fn map_chain_geometry(chain: &mut BoundaryChainKey, map: &mut dyn FnMut(CellKey) -> CellKey) {
     match chain {
-        BoundaryChainKey::Open { endpoints_mm, .. } => {
+        BoundaryChainKey::Open { endpoints_mm, .. }
+        | BoundaryChainKey::ScrewTrim { endpoints_mm, .. } => {
             for key in endpoints_mm {
                 map_vector(key, CellKind::Point, map);
             }
@@ -362,7 +369,8 @@ fn map_chain_geometry(chain: &mut BoundaryChainKey, map: &mut dyn FnMut(CellKey)
             }
         }
         BoundaryChainKey::CylinderSection { endpoints_mm, .. }
-        | BoundaryChainKey::CylinderIntersection { endpoints_mm, .. } => {
+        | BoundaryChainKey::CylinderIntersection { endpoints_mm, .. }
+        | BoundaryChainKey::TorusSection { endpoints_mm, .. } => {
             for key in endpoints_mm.iter_mut().flatten() {
                 map_vector(key, CellKind::Point, map);
             }
@@ -375,10 +383,12 @@ fn map_chain_geometry(chain: &mut BoundaryChainKey, map: &mut dyn FnMut(CellKey)
 
 fn chain_endpoints(chain: &BoundaryChainKey) -> Option<[PointKey; 2]> {
     match chain {
-        BoundaryChainKey::Open { endpoints_mm, .. } => Some(*endpoints_mm),
+        BoundaryChainKey::Open { endpoints_mm, .. }
+        | BoundaryChainKey::ScrewTrim { endpoints_mm, .. } => Some(*endpoints_mm),
         BoundaryChainKey::Circular { endpoints_mm, .. }
         | BoundaryChainKey::CylinderSection { endpoints_mm, .. }
-        | BoundaryChainKey::CylinderIntersection { endpoints_mm, .. } => *endpoints_mm,
+        | BoundaryChainKey::CylinderIntersection { endpoints_mm, .. }
+        | BoundaryChainKey::TorusSection { endpoints_mm, .. } => *endpoints_mm,
         BoundaryChainKey::Spline { curve, .. } => Some(curve.ends()),
     }
 }
