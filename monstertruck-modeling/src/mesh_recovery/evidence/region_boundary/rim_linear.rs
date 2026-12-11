@@ -1189,6 +1189,27 @@ mod tests {
         Ok(())
     }
 
+    fn equatorial_circle(
+        evidence: &MeshEvidence,
+        resolved_curvature_span: f64,
+    ) -> SourceCircleObservation {
+        SourceCircleObservation {
+            vertices: evidence
+                .source
+                .positions
+                .iter()
+                .enumerate()
+                .filter_map(|(id, p)| (p.z == 0.0).then_some(id))
+                .collect(),
+            center: Point3::new(0.0, 0.0, 0.0),
+            normal: Vector3::unit_z(),
+            radius: 1.0,
+            max_plane_residual: 0.0,
+            max_radial_residual: 0.0,
+            resolved_curvature_span,
+        }
+    }
+
     #[test]
     fn interior_circle_can_seed_both_sides_of_a_cone() -> Result<(), Box<dyn std::error::Error>> {
         let n = 16;
@@ -1222,21 +1243,7 @@ mod tests {
         )?;
         let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
         let index = RegionBoundaryIndex::new(&evidence)?;
-        let circle = SourceCircleObservation {
-            vertices: evidence
-                .source
-                .positions
-                .iter()
-                .enumerate()
-                .filter_map(|(id, p)| (p.z == 0.0).then_some(id))
-                .collect(),
-            center: Point3::new(0.0, 0.0, 0.0),
-            normal: Vector3::unit_z(),
-            radius: 1.0,
-            max_plane_residual: 0.0,
-            max_radial_residual: 0.0,
-            resolved_curvature_span: 1.0,
-        };
+        let circle = equatorial_circle(&evidence, 1.0);
         let candidates = index.discover_rim_linear_regions(&[circle], options());
         assert!(
             candidates
@@ -1334,21 +1341,7 @@ mod tests {
         )?;
         let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
         let index = RegionBoundaryIndex::new(&evidence)?;
-        let circle = SourceCircleObservation {
-            vertices: evidence
-                .source
-                .positions
-                .iter()
-                .enumerate()
-                .filter_map(|(id, p)| (p.z == 0.0).then_some(id))
-                .collect(),
-            center: Point3::new(0.0, 0.0, 0.0),
-            normal: Vector3::unit_z(),
-            radius: 1.0,
-            max_plane_residual: 0.0,
-            max_radial_residual: 0.0,
-            resolved_curvature_span: 0.1,
-        };
+        let circle = equatorial_circle(&evidence, 0.1);
         assert!(
             index
                 .discover_rim_linear_regions(&[circle], options())

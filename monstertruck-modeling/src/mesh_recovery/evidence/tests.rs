@@ -460,20 +460,29 @@ fn distant_world_offset_preserves_pairwise_line_relationships() {
     assert_chain_cover_is_exact(&evidence);
 }
 
-#[test]
-fn ambiguous_multiple_body_incidence_is_preserved_without_brep_certification() {
-    let source = make_mesh(
+fn ambiguous_junction_mesh(x: f64) -> PolygonMesh {
+    make_mesh(
         &[
             [0.0, 0.0, 0.0],
             [2.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, -1.0, 0.0],
-            [0.0, 0.0, 1.0],
+            [x, 1.0, 0.0],
+            [x, -1.0, 0.0],
+            [x, 0.0, 1.0],
         ],
         &[[0, 1, 2], [1, 0, 3], [0, 1, 4]],
-    );
-    let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default()).unwrap();
+    )
+}
+
+fn ambiguous_junction_evidence(source: &PolygonMesh) -> MeshEvidence {
+    let evidence = analyze_mesh_evidence(source, EvidenceOptions::default()).unwrap();
     assert_eq!(evidence.source.non_manifold_edge_count, 1);
+    evidence
+}
+
+#[test]
+fn ambiguous_multiple_body_incidence_is_preserved_without_brep_certification() {
+    let source = ambiguous_junction_mesh(0.0);
+    let evidence = ambiguous_junction_evidence(&source);
     assert_eq!(evidence.source.inconsistent_winding_edge_count, 0);
     let junction = evidence
         .source
@@ -691,18 +700,7 @@ fn planar_supports_do_not_depend_on_dihedral_feature_selection() {
 
 #[test]
 fn partial_or_ambiguous_incidence_does_not_fuse_planar_supports() {
-    let source = make_mesh(
-        &[
-            [0.0, 0.0, 0.0],
-            [2.0, 0.0, 0.0],
-            [1.0, 1.0, 0.0],
-            [1.0, -1.0, 0.0],
-            [1.0, 0.0, 1.0],
-        ],
-        &[[0, 1, 2], [1, 0, 3], [0, 1, 4]],
-    );
-    let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default()).unwrap();
-    assert_eq!(evidence.source.non_manifold_edge_count, 1);
+    let evidence = ambiguous_junction_evidence(&ambiguous_junction_mesh(1.0));
     assert_eq!(evidence.planar_supports.len(), 3);
     assert_eq!(evidence.source_planar_support.len(), 3);
     assert!(evidence.source.edges.iter().enumerate().any(|(id, edge)| {
@@ -803,18 +801,7 @@ fn cube_support_interfaces_form_exact_original_shared_edges() {
 
 #[test]
 fn ambiguous_source_edge_incidence_does_not_produce_fake_interfaces() {
-    let source = make_mesh(
-        &[
-            [0.0, 0.0, 0.0],
-            [2.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, -1.0, 0.0],
-            [0.0, 0.0, 1.0],
-        ],
-        &[[0, 1, 2], [1, 0, 3], [0, 1, 4]],
-    );
-    let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default()).unwrap();
-    assert_eq!(evidence.source.non_manifold_edge_count, 1);
+    let evidence = ambiguous_junction_evidence(&ambiguous_junction_mesh(0.0));
     assert!(evidence.support_interfaces.is_empty());
     assert!(evidence.support_interface_indices.iter().all(Vec::is_empty));
 }
@@ -957,18 +944,7 @@ fn normal_space_axis_tracks_conical_surfaces_without_cylinder_assumption() {
 
 #[test]
 fn normal_space_tracks_validate_options_and_do_not_fuse_ambiguous_source_contacts() {
-    let source = make_mesh(
-        &[
-            [0.0, 0.0, 0.0],
-            [2.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, -1.0, 0.0],
-            [0.0, 0.0, 1.0],
-        ],
-        &[[0, 1, 2], [1, 0, 3], [0, 1, 4]],
-    );
-    let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default()).unwrap();
-    assert_eq!(evidence.source.non_manifold_edge_count, 1);
+    let evidence = ambiguous_junction_evidence(&ambiguous_junction_mesh(0.0));
     assert!(
         trace_curvature_tracks(&evidence, CurvatureTrackOptions::default())
             .unwrap()
