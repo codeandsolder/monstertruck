@@ -351,6 +351,12 @@ struct RegionAssembly {
     revolution_crossings: Vec<RevolutionCrossing>,
 }
 
+#[derive(Clone, Copy)]
+struct ChartSelection {
+    carrier: SurfaceCarrier,
+    compact_sphere: bool,
+}
+
 impl RegionAssemblyInput<'_> {
     fn reject_revolution_crossings(
         &self,
@@ -415,7 +421,7 @@ impl RegionAssemblyInput<'_> {
         &self,
         trims: &[Result<Vec<Edge>, NativeTrimError>],
         groups: &[Vec<usize>],
-    ) -> Vec<Option<SurfaceCarrier>> {
+    ) -> Vec<Option<ChartSelection>> {
         // Select chart axes before modifying any shared trim. Face assembly
         // must use exactly the chart that planned the native seam cuts.
         self.graph
@@ -449,6 +455,86 @@ impl RegionAssemblyInput<'_> {
             .collect()
     }
 
+    fn plan_region(
+        &self,
+        region: &super::RegionTrimBoundary,
+        selection: ChartSelection,
+        supports: &[usize],
+        trims: &mut [Result<Vec<Edge>, NativeTrimError>],
+        obstacles: &mut Vec<NativeChartObstacle>,
+    ) -> Option<(ChartSelection, band::BandPlan)> {
+        let carrier = selection.carrier;
+        let boundary = region.boundary.as_ref().ok()?;
+        if !boundary.pinched_vertices.is_empty() {
+            return None;
+        }
+        let mut plan = |carrier, obstacles: &mut Vec<NativeChartObstacle>| {
+            let (surface, outward) = native_surface(
+                carrier,
+                self.evidence,
+                supports,
+                self.positions,
+                self.options,
+            )
+            .ok()?;
+            band::BandContext {
+                carrier,
+                surface: &surface,
+                outward,
+                evidence: self.evidence,
+                supports,
+                positions: self.positions,
+                graph: self.graph,
+                lifted_deviations: self.lifted_deviations,
+                options: self.options,
+            }
+            .plan(boundary, trims, obstacles)
+        };
+        if let Some(result) = plan(carrier, obstacles) {
+            return Some((selection, result));
+        }
+        // A certified compact spherical chart needs no artificial pole or
+        // seam. Retrying it as a cap can subdivide otherwise valid shared
+        // native edges and replace a single regular face by two chart faces.
+        if selection.compact_sphere {
+            return None;
+        }
+        let SurfaceCarrier::CircularRevolution {
+            axial_center,
+            axis,
+            radial_center,
+            profile_radius,
+        } = carrier
+        else {
+            return None;
+        };
+        if radial_center.abs() > crate::KERNEL_EPSILON {
+            return None;
+        }
+        let alternate =
+            sphere_chart::rim_axis(axial_center, boundary, self.graph, &self.evidence.positions)?;
+        if axis.cross(alternate).magnitude() <= self.options.angular_resolution {
+            return None;
+        }
+        let candidate = SurfaceCarrier::CircularRevolution {
+            axial_center,
+            axis: alternate,
+            radial_center: 0.0,
+            profile_radius,
+        };
+        // Failure must not install a different chart for provisional face
+        // assembly. Only a completed cap plan can replace the original axis.
+        plan(candidate, obstacles).map(|result| {
+            (
+                ChartSelection {
+                    carrier: candidate,
+                    ..selection
+                },
+                result,
+            )
+        })
+    }
+
     fn assemble(
         &self,
         trims: &mut [Result<Vec<Edge>, NativeTrimError>],
@@ -461,44 +547,27 @@ impl RegionAssemblyInput<'_> {
                 .push(id);
         }
         let revolution_crossings = self.reject_revolution_crossings(trims);
-        let carriers = self.chart_carriers(trims, &groups);
+        let mut carriers = self.chart_carriers(trims, &groups);
         let plans = self
             .graph
             .regions
             .iter()
-            .zip(&carriers)
+            .zip(&mut carriers)
             .map(|(region, carrier)| {
                 let mut obstacles = Vec::new();
                 let plan = (|| {
                     if self.approximated.contains(&region.region) {
                         return None;
                     }
-                    let carrier = (*carrier)?;
-                    let supports = groups.get(region.region)?;
-                    let boundary = region.boundary.as_ref().ok()?;
-                    let (surface, outward) = native_surface(
-                        carrier,
-                        self.evidence,
-                        supports,
-                        self.positions,
-                        self.options,
-                    )
-                    .ok()?;
-                    if !boundary.pinched_vertices.is_empty() {
-                        return None;
-                    }
-                    band::BandContext {
-                        carrier,
-                        surface: &surface,
-                        outward,
-                        evidence: self.evidence,
-                        supports,
-                        positions: self.positions,
-                        graph: self.graph,
-                        lifted_deviations: self.lifted_deviations,
-                        options: self.options,
-                    }
-                    .plan(boundary, trims, &mut obstacles)
+                    let (selected_chart, plan) = self.plan_region(
+                        region,
+                        (*carrier)?,
+                        groups.get(region.region)?,
+                        trims,
+                        &mut obstacles,
+                    )?;
+                    *carrier = Some(selected_chart);
+                    Some(plan)
                 })();
                 (plan, obstacles)
             })
@@ -520,7 +589,12 @@ impl RegionAssemblyInput<'_> {
             .zip(carriers)
             .filter(|((region, _), _)| !self.approximated.contains(&region.region))
             .map(|((region, (plan, obstacles)), carrier)| {
-                assembly.region(region, carrier, plan.as_ref(), obstacles)
+                assembly.region(
+                    region,
+                    carrier.map(|selection| selection.carrier),
+                    plan.as_ref(),
+                    obstacles,
+                )
             })
             .collect();
         Ok(RegionAssembly {
@@ -1292,7 +1366,11 @@ fn chart_carrier(
     supports: &[usize],
     points: &[Point3],
     options: NativeTrimOptions,
-) -> SurfaceCarrier {
+) -> ChartSelection {
+    let original = ChartSelection {
+        carrier,
+        compact_sphere: false,
+    };
     let SurfaceCarrier::CircularRevolution {
         axial_center,
         radial_center,
@@ -1300,31 +1378,35 @@ fn chart_carrier(
         ..
     } = carrier
     else {
-        return carrier;
+        return original;
     };
     if radial_center.abs() > crate::KERNEL_EPSILON {
-        return carrier;
+        return original;
     }
-    let Some(axis) =
-        circular_rim_axis(axial_center, boundary, chart.graph, options).or_else(|| {
-            sphere_chart::compact_axis(
-                axial_center,
-                boundary,
-                chart.native,
-                evidence,
-                supports,
-                points,
-                options.intersection_tolerance,
-            )
-        })
-    else {
-        return carrier;
-    };
-    SurfaceCarrier::CircularRevolution {
-        axial_center,
-        axis,
-        radial_center: 0.0,
-        profile_radius,
+    let (axis, compact_sphere) =
+        if let Some(axis) = circular_rim_axis(axial_center, boundary, chart.graph, options) {
+            (axis, false)
+        } else if let Some(axis) = sphere_chart::compact_axis(
+            axial_center,
+            boundary,
+            chart.native,
+            evidence,
+            supports,
+            points,
+            options.intersection_tolerance,
+        ) {
+            (axis, true)
+        } else {
+            return original;
+        };
+    ChartSelection {
+        carrier: SurfaceCarrier::CircularRevolution {
+            axial_center,
+            axis,
+            radial_center: 0.0,
+            profile_radius,
+        },
+        compact_sphere,
     }
 }
 
@@ -3298,7 +3380,10 @@ mod tests {
             supports.dedup();
             let carrier = SurfaceCarrier::CircularRevolution {
                 axial_center: Point3::new(0.0, 0.0, 0.0),
-                axis: Vector3::unit_z(),
+                // A spherical carrier has no intrinsic axis. The fitted
+                // axis may intersect this variable rim; the cap planner
+                // must find its own continuously certified chart.
+                axis: Vector3::unit_x(),
                 radial_center: 0.0,
                 profile_radius: 1.0,
             };

@@ -136,7 +136,7 @@ pub mod t_spline;
 mod analytic_bezier_partition;
 pub use analytic_bezier_partition::{
     IntervalBezierSpan, IntervalControl, ProofBezierSpan, RationalControlBounds,
-    proof_bezier_spans, proof_interval_bezier_spans,
+    certify_rational_curve_subdivision, proof_bezier_spans, proof_interval_bezier_spans,
 };
 mod analytic_bezier_refinement;
 pub use analytic_bezier_refinement::{
@@ -160,11 +160,18 @@ pub mod analytic_plane_cone_hyperbola;
 pub mod analytic_plane_deviation;
 pub mod analytic_radial_deviation;
 mod analytic_surface;
+/// Complete regular Cartesian graph certificates for rational tensor splines.
+pub mod analytic_tensor_chart;
+/// Continuous same-parameter bounds for positive rational tensor surfaces.
+pub mod analytic_tensor_deviation;
+mod analytic_tensor_partition;
 /// Whole-domain rational tensor certificates for toroidal carriers.
 pub mod analytic_torus_tensor;
 /// [`DeterministicContentHash`](monstertruck_core::DeterministicContentHash) impls for geometry types.
 mod content_hash_impls;
 pub mod meridian_carrier;
+/// Endpoint-constrained polynomial tensor-spline approximation.
+pub mod tensor_fit;
 
 /// Trait for extracting an exact polynomial B-spline surface representation.
 mod bspline_conversion;

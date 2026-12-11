@@ -18,18 +18,18 @@ use std::collections::BTreeSet;
 #[derive(Clone, Copy, Debug)]
 pub struct QuadrilateralPatchOptions {
     /// Maximum additional bidirectional geometric deviation, in model units.
-    pub deviation_budget: f64,
+    pub max_additional_deviation: f64,
     /// Maximum subdivision depth of the bilinear interval proof.
     pub max_subdivision_depth: usize,
     /// Maximum proof cells examined per input triangle and projection.
-    pub max_cells_per_triangle: usize,
+    pub cell_budget_per_triangle: usize,
 }
 
 impl QuadrilateralPatchOptions {
     fn valid(self) -> bool {
-        self.deviation_budget.is_finite()
-            && self.deviation_budget >= 0.0
-            && self.max_cells_per_triangle > 0
+        self.max_additional_deviation.is_finite()
+            && self.max_additional_deviation >= 0.0
+            && self.cell_budget_per_triangle > 0
             && self.max_subdivision_depth <= 32
     }
 }
@@ -50,7 +50,7 @@ pub struct QuadrilateralPatch {
 }
 
 /// Provenance of one accepted replacement in a bulk reconstruction.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct QuadrilateralPatchTransaction {
     /// Original face indices, sorted in source order.
     pub input_faces: Vec<usize>,
@@ -220,7 +220,7 @@ impl GraphTriangle {
         let mut bound = 0.0_f64;
         while let Some((cell, depth)) = stack.pop() {
             visited += 1;
-            if visited > options.max_cells_per_triangle {
+            if visited > options.cell_budget_per_triangle {
                 return None;
             }
             // Strictly outside one triangle half-plane proves that this
@@ -333,14 +333,14 @@ impl Region {
             // The common simple, oriented perimeter and strictly positive
             // triangles establish winding one in the same projected disk.
             let carrier = carrier_height_error(tri.plane, tri.points, axis)?;
-            let remaining = (options.deviation_budget - carrier).next_down();
+            let remaining = (options.max_additional_deviation - carrier).next_down();
             if remaining < 0.0 {
                 return None;
             }
             let graph = GraphTriangle::new(tri.points, axis, orientation)?
                 .certify(root, remaining, options)?;
             let bound = I::point(carrier).add_outward(I::point(graph)).hi;
-            (bound <= options.deviation_budget).then_some(peak.max(bound))
+            (bound <= options.max_additional_deviation).then_some(peak.max(bound))
         })
     }
 
@@ -428,8 +428,18 @@ pub fn recover_quadrilateral_patches(
     shell: &Shell,
     options: QuadrilateralPatchOptions,
 ) -> Option<QuadrilateralPatchRecovery> {
+    recover_quadrilateral_patches_with_budgets(shell, options, None)
+}
+
+pub(super) fn recover_quadrilateral_patches_with_budgets(
+    shell: &Shell,
+    options: QuadrilateralPatchOptions,
+    budgets: Option<&[f64]>,
+) -> Option<QuadrilateralPatchRecovery> {
     let condition = shell.shell_condition();
-    if !options.valid()
+    if budgets
+        .is_some_and(|b| b.len() != shell.len() || b.iter().any(|x| !x.is_finite() || *x < 0.0))
+        || !options.valid()
         || !matches!(condition, ShellCondition::Closed | ShellCondition::Oriented)
         || !shell.singular_vertices().is_empty()
         || !shell.is_geometric_consistent()
@@ -438,7 +448,21 @@ pub fn recover_quadrilateral_patches(
     }
     let mut proposals = candidates(shell)
         .into_iter()
-        .filter_map(|ids| reconstruct_quadrilateral_patch(shell, &ids, options))
+        .filter_map(|ids| {
+            let max_additional_deviation = budgets.map_or(options.max_additional_deviation, |b| {
+                ids.iter()
+                    .map(|&i| b[i])
+                    .fold(options.max_additional_deviation, f64::min)
+            });
+            reconstruct_quadrilateral_patch(
+                shell,
+                &ids,
+                QuadrilateralPatchOptions {
+                    max_additional_deviation,
+                    ..options
+                },
+            )
+        })
         .collect::<Vec<_>>();
     proposals.sort_unstable_by(|a, b| {
         b.input_faces
@@ -527,9 +551,9 @@ mod tests {
     }
     fn options(limit: f64) -> QuadrilateralPatchOptions {
         QuadrilateralPatchOptions {
-            deviation_budget: limit,
+            max_additional_deviation: limit,
             max_subdivision_depth: 8,
-            max_cells_per_triangle: 4096,
+            cell_budget_per_triangle: 4096,
         }
     }
     fn rim(shell: &Shell) -> rustc_hash::FxHashSet<(EdgeId, bool)> {

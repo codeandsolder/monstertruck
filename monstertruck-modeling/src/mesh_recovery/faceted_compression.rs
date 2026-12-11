@@ -30,7 +30,7 @@ pub struct FacetedCompressionOptions {
 }
 
 /// One local, bidirectionally bounded replacement transaction.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct FacetedCompressionTransaction {
     /// Original face indices in the immediately preceding shell.
     pub input_faces: Vec<usize>,
@@ -47,7 +47,7 @@ pub struct FacetedCompressionTransaction {
 }
 
 /// Face-level provenance and bounds for a single disjoint pass.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct FacetedCompressionPass {
     /// Replacement face range for each input face, in input order.
     pub original_to_compressed: Vec<Range<usize>>,
@@ -72,6 +72,8 @@ pub struct FacetedCompression {
     pub removed_vertices: usize,
     /// Certified two-sided deviation from the original input shell.
     pub deviation_upper_bound: f64,
+    /// Per-output-face cumulative bound through its original region correspondence.
+    pub face_deviation_upper_bounds: Vec<f64>,
 }
 
 const fn coordinates(p: Point3) -> [f64; 3] { [p.x, p.y, p.z] }
@@ -577,7 +579,8 @@ pub fn compress_faceted_shell(
         shell,
         passes,
         removed_vertices,
-        deviation_upper_bound: face_bounds.into_iter().fold(0.0_f64, f64::max),
+        deviation_upper_bound: face_bounds.iter().copied().fold(0.0_f64, f64::max),
+        face_deviation_upper_bounds: face_bounds,
     })
 }
 

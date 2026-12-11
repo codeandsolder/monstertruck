@@ -22,9 +22,9 @@ fn main() -> Result<()> {
     let input = PathBuf::from(&args[0]);
     let output = PathBuf::from(&args[1]);
     let options = QuadrilateralPatchOptions {
-        deviation_budget: args[2].to_str().context("numeric deviation")?.parse()?,
+        max_additional_deviation: args[2].to_str().context("numeric deviation")?.parse()?,
         max_subdivision_depth: args[3].to_str().context("numeric depth")?.parse()?,
-        max_cells_per_triangle: args[4].to_str().context("numeric work limit")?.parse()?,
+        cell_budget_per_triangle: args[4].to_str().context("numeric work limit")?.parse()?,
     };
     ensure!(
         input != output && !output.exists(),
@@ -42,9 +42,9 @@ fn main() -> Result<()> {
         "{}",
         json!({
             "original_faces":shell.len(),"recovered_faces":result.shell.len(),
-            "max_additional_deviation":options.deviation_budget,
+            "max_additional_deviation":options.max_additional_deviation,
             "max_subdivision_depth":options.max_subdivision_depth,
-            "max_cells_per_triangle":options.max_cells_per_triangle,
+            "max_cells_per_triangle":options.cell_budget_per_triangle,
             "deviation_upper_bound":result.deviation_upper_bound,
             "transactions":result.transactions.iter().map(|t|json!({
                 "input_faces":t.input_faces,"output_face":t.output_face,

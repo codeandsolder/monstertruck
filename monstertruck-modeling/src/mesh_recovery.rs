@@ -48,6 +48,7 @@ pub use coincident_sheet::{
     CoincidentSheetCandidate, CoincidentSheetOptions, SheetPolygonOrigin, SheetSeparation,
     separate_coincident_source_sheets,
 };
+mod strip_trims;
 pub use source_boundary_completion::{
     AnnularCompletionCandidate, AnnularCompletionReport, BoundaryCompletionCandidate,
     BoundaryCompletionEvidence, BoundaryCompletionOptions, BoundaryCompletionReport,
@@ -64,6 +65,7 @@ pub use source_sliver_repair::{
     SourceSliverCandidate, SourceSliverRepair, source_sliver_candidate,
 };
 pub use source_winding::{SourceWindingRepair, repair_source_winding};
+pub use strip_trims::{StripTrimOptions, SynchronizedStripTrims, synchronize_planar_strip_trims};
 mod collapsed_aperture;
 pub use collapsed_aperture::{
     AperturePolygonOrigin, CollapsedApertureCandidate, CollapsedApertureEvidence,
@@ -99,8 +101,28 @@ mod cylinder;
 mod through_hole;
 pub use cylinder::{CylinderRecoveryOptions, RecoveredCylinder, recover_cylindrical_solid};
 pub use through_hole::{RecoveredCylindricalThroughHole, recover_cylindrical_through_hole};
-mod bilinear_grid;
+mod coupled_seams;
 mod evidence;
+pub use coupled_seams::{
+    CoupledSeamOptions, CoupledSeamRecovery, CoupledSeamTransaction, recover_coupled_planar_seams,
+};
+mod seam_graph;
+pub use seam_graph::{
+    FaceCertificate, GraphOptions, GraphParameterization, PlaneCertificate, SeamGraphRecovery,
+    Station, recover_seam_graph, recover_seam_graph_stations,
+};
+mod shell_detail;
+pub use shell_detail::{
+    RegionDetail, SeamDetail, ShellDetailError, ShellDetailOptions, ShellDetailRecovery,
+    ShellDetailStage, recover_shell_detail,
+};
+mod smooth_tensor;
+pub use smooth_tensor::{
+    SmoothTensorCandidate, SmoothTensorFaceReport, SmoothTensorOptions, SmoothTensorRecovery,
+    SmoothTensorSearch, SmoothTensorTransaction, propose_smooth_tensor,
+    recover_smooth_tensor_patches,
+};
+mod bilinear_grid;
 pub use bilinear_grid::{
     BilinearGridOptions, BilinearGridRecovery, BilinearGridTransaction,
     stitch_bilinear_grid_patches,

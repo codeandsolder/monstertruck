@@ -20,7 +20,7 @@ pub struct BilinearGridOptions {
 }
 
 /// Provenance of one exact rectangular lattice replacement.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct BilinearGridTransaction {
     /// Original face indices in rows of increasing v, each of increasing u.
     pub cell_faces: Vec<Vec<usize>>,
