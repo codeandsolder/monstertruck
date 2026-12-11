@@ -1064,3 +1064,68 @@ fn oblique_periodic_band_preserves_both_native_sample_chains() {
         assert_native_boundary_chains(&mesh, &pieces);
     }
 }
+
+#[test]
+fn torus_winding_bands_select_the_oriented_material_and_preserve_chains() {
+    use monstertruck_geometry::prelude::Torus;
+
+    let surface = Torus::new_unchecked(Point3::origin(), 3.0, 1.0);
+    // Stagger the seam samples so a common longitude cannot be assumed.
+    let ring = |axis: usize, transverse: f64, phase: f64, reverse: bool| {
+        let mut points = (0..128)
+            .map(|index| {
+                let angle = (phase + TAU * f64::from(index) / 128.0).rem_euclid(TAU);
+                let mut uv = Point2::new(transverse, transverse);
+                uv[axis] = angle;
+                SurfacePoint::from((uv, surface.evaluate(uv.x, uv.y)))
+            })
+            .collect::<Vec<_>>();
+        if reverse {
+            points.reverse();
+        }
+        points.push(points[0]);
+        PolyBoundaryPiece(points)
+    };
+    let lo = -0.5_f64;
+    let hi = 0.6_f64;
+    for axis in 0..2 {
+        let short_area = if axis == 0 {
+            TAU * 3.0_f64.mul_add(hi - lo, hi.sin() - lo.sin())
+        } else {
+            TAU * 3.0 * (hi - lo)
+        };
+        for complementary in [false, true] {
+            let reverse_first = (axis == 1) != complementary;
+            let pieces = vec![
+                ring(axis, lo, 0.0, reverse_first),
+                ring(axis, hi, 0.23, !reverse_first),
+            ];
+            let boundary = PolyBoundary::new(pieces.clone(), &surface, 0.005);
+            let mesh = trimming_tessellation(
+                &surface,
+                &boundary,
+                0.005,
+                TessellationPrimitiveOptions::default(),
+                usize::MAX,
+            );
+            assert_native_boundary_chains(&mesh, &pieces);
+            let actual: f64 = mesh
+                .faces()
+                .triangle_iter()
+                .map(|tri| {
+                    let [a, b, c] = tri.map(|v| mesh.positions()[v.pos]);
+                    0.5 * (b - a).cross(c - a).magnitude()
+                })
+                .sum();
+            let expected = if complementary {
+                3.0 * TAU * TAU - short_area
+            } else {
+                short_area
+            };
+            assert!(
+                (actual / expected - 1.0).abs() <= 0.02,
+                "axis {axis}, complementary {complementary}: area {actual}, expected {expected}"
+            );
+        }
+    }
+}

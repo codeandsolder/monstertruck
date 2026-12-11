@@ -254,7 +254,7 @@ impl PolyBoundaryPiece {
         mut points: Vec<SurfacePoint>,
         tolerance: f64,
     ) -> Option<Self> {
-        if surface.period_u().is_some() != surface.period_v().is_some()
+        if (surface.period_u().is_some() || surface.period_v().is_some())
             && let Some(first) = points.first().copied()
             && let Some(last) = points.last_mut()
             && first.point.distance(last.point)
