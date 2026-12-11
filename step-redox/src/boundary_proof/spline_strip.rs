@@ -22,6 +22,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use step_p21::ast::EntityInstance;
 
+mod affine_correspondence;
 #[cfg(feature = "cad-kernel-monstertruck")]
 mod cap_trim;
 pub(super) mod coincidence;
@@ -271,6 +272,20 @@ pub(crate) fn certified_rational_curve_restriction(
         * f64::EPSILON;
     let child_error = certified_bspline_extraction_error_mm(child)?;
     let child = child.rational_curve()?;
+    // Authored screw rails frequently use the original motion knot chart,
+    // while reconstructed cone/cylinder intersections have a different
+    // rational degree. First attempt a complete common-chart certificate
+    // before more expensive geometry-derived parameter correspondence.
+    if let Some(fit) = affine_correspondence::certify(
+        proof_bezier_spans(parent.non_rationalized())?,
+        range,
+        proof_bezier_spans(child.non_rationalized())?,
+        child_forward,
+        parent_error + child_error,
+        tolerance_mm,
+    ) {
+        return Some(fit);
+    }
     let mut pieces = proof_bezier_spans(child.non_rationalized())?
         .into_iter()
         .map(|span| {

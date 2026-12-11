@@ -3,8 +3,8 @@
 
 use super::{
     Arc, BoundaryChainKey, BoundaryProofContext, BoundedEdge, EdgeGeometry, OrientedSupportKey,
-    PointKey, SupportLocusKey, analytic_support, decode, directed_curve_endpoints,
-    normalize_angular_chains, point, support_locus_key,
+    SupportLocusKey, analytic_support, decode, directed_curve_endpoints, normalize_angular_chains,
+    point, support_locus_key,
 };
 use monstertruck_geometry::{
     analytic_carrier::AnalyticSupport,
