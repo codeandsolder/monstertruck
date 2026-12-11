@@ -106,14 +106,11 @@ fn on_plane(source: &Source<'_>, polygon: usize, plane: PlaneFrame, tolerance: f
 
 fn plane_hypotheses(source: &Source<'_>, tolerance: f64) -> Vec<PlaneFrame> {
     let mut planes: Vec<PlaneFrame> = Vec::new();
-    let mut uses = std::collections::BTreeMap::<usize, usize>::new();
-    for &v in source.loops.iter().flatten() {
-        *uses.entry(v).or_default() += 1;
-    }
+    // A surviving bridge can connect the two source fans and hide
+    // the pinch in an otherwise simple open boundary walk. Propose
+    // planes from observed boundary facets regardless of initial fan
+    // multiplicity; require shared vertices only after planar exposure.
     for ring in &source.loops {
-        if ring.iter().all(|v| uses[v] == 1) {
-            continue;
-        }
         for (a, b) in planar::edges(ring) {
             let Some(plane) = source
                 .edge_polygon(a, b)
