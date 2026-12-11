@@ -47,7 +47,7 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     async function checkViewportSettings(doc, win, get) {
       const button=get("graphicsSettings"), canvas=get("canvas"), wire=get("wire");
       check(!button.disabled,"Settings unavailable after GPU initialization");
-      const send=(code,repeat=false)=>canvas.dispatchEvent(new win.KeyboardEvent("keydown",{code,key:code==="Escape"?"Escape":"w",repeat,bubbles:true,cancelable:true}));
+      const send=(code,options={})=>canvas.dispatchEvent(new win.KeyboardEvent("keydown",{code,key:code==="Escape"?"Escape":"w",bubbles:true,cancelable:true,...options}));
       const before=wire.getAttribute("aria-pressed");
       button.click();
       check(button.getAttribute("aria-pressed")==="true","Native settings did not open");
@@ -55,8 +55,23 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
       check(get("viewportError").hidden,"Settings overlay render failed: "+get("viewportError").textContent);
       send("KeyW");
       check(wire.getAttribute("aria-pressed")===before,"Modal leaked gameplay shortcut");
-      send("Escape",true);
-      check(button.getAttribute("aria-pressed")==="true","Repeating Escape closed the settings modal");
+      send("Escape",{repeat:true});
+      send("Escape",{isComposing:true});
+      check(button.getAttribute("aria-pressed")==="true","Repeating or composing Escape closed the settings modal");
+      const rect=canvas.getBoundingClientRect();
+      const capture=canvas.setPointerCapture;
+      canvas.setPointerCapture=()=>{};
+      try{
+        const at={clientX:rect.left+2,clientY:rect.top+2,bubbles:true,button:0,buttons:1};
+        const sendPointer=(type,pointerId,pointerType,options={})=>
+          canvas.dispatchEvent(new win.PointerEvent(type,{...at,pointerId,pointerType,...options}));
+        sendPointer("pointerdown",12,"touch");
+        sendPointer("pointerdown",13,"pen");
+        sendPointer("pointercancel",13,"pen",{buttons:0});
+        sendPointer("pointerup",12,"touch",{buttons:0});
+        canvas.dispatchEvent(new win.WheelEvent("wheel",{...at,deltaY:1,deltaMode:1,cancelable:true}));
+      }finally{canvas.setPointerCapture=capture;}
+      check(button.getAttribute("aria-pressed")==="true","Pointer cancellation dismissed the modal");
       win.dispatchEvent(new win.Event("blur"));
       win.dispatchEvent(new win.Event("focus"));
       send("Escape");
@@ -119,8 +134,9 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
       pickCanvas.setPointerCapture=()=>{};
       try{
         const rect=pickCanvas.getBoundingClientRect();
-        const options={pointerId:1,button:0,clientX:rect.left+x*rect.width,clientY:rect.top+y*rect.height,bubbles:true};
-        for(const type of ["pointerdown","pointerup"])pickCanvas.dispatchEvent(new w.PointerEvent(type,options));
+        const options={pointerId:1,pointerType:"mouse",isPrimary:true,button:0,clientX:rect.left+x*rect.width,clientY:rect.top+y*rect.height,bubbles:true};
+        pickCanvas.dispatchEvent(new w.PointerEvent("pointerdown",{...options,buttons:1}));
+        pickCanvas.dispatchEvent(new w.PointerEvent("pointerup",{...options,buttons:0}));
       }finally{pickCanvas.setPointerCapture=capture;}
     }
     clickViewport(.5,.5);
@@ -339,7 +355,10 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     // Actual camera projection drives both current and historical cuts.
     const liveCount=panel=>Number(L("stats").children[panel].querySelector(".metric strong").textContent.replaceAll(",",""));
     const liveExtent=()=>Number(L("extentLabel").textContent.replaceAll(",","").replace(" px",""));
-    const wheel=delta=>L("canvas").dispatchEvent(new lw.WheelEvent("wheel",{bubbles:true,cancelable:true,deltaY:delta}));
+    const wheel=delta=>{
+      const canvas=L("canvas"),rect=canvas.getBoundingClientRect();
+      canvas.dispatchEvent(new lw.WheelEvent("wheel",{bubbles:true,cancelable:true,clientX:rect.left+rect.width*.5,clientY:rect.top+rect.height*.5,deltaY:delta}));
+    };
     const readyLive=()=>!L("run").disabled&&!L("budgetSlider").disabled;
     check(L("mode").value==="live"&&L("extent").hidden,"Live camera must be the default");
     const fittedExtent=liveExtent(),bakeIdentity=L("filemeta").textContent,originalSource=liveCount(0);
@@ -559,6 +578,14 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
       check(!get("viewportError").hidden&&get("viewportError").textContent.includes("WebGPU device lost"),mode+" lost persistent device error");
       check(Number(get("stats").children[0].querySelector(".metric strong")?.textContent.replaceAll(",",""))>0,mode+" lost CPU geometry statistics");
       check(!get("exportReport").disabled,mode+" lost CPU report");
+      if(mode==="lod"){
+        check(get("mode").value==="live","device loss disabled CPU live projection");
+        const extent=()=>Number(get("extentLabel").textContent.replaceAll(",","").replace(" px",""));
+        const before=extent();
+        get("zoomIn").click();
+        await until(()=>!get("run").disabled&&extent()>before*1.4,"CPU projection after GPU loss");
+        check(!get("exportReport").disabled,"CPU live projection disabled report after GPU loss");
+      }
       let failureReport;
       const fw=faultFrame.contentWindow;
       fw.URL.createObjectURL=blob=>{failureReport=blob;return "blob:failure-report";};
