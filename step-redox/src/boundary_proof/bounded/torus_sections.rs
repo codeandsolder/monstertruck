@@ -188,70 +188,22 @@ pub(in crate::boundary_proof) fn torus_section_correspondence(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boundary_proof::point_key;
-    use crate::brep::CurveSupport;
-    use anyhow::{Context, Result, bail};
+    use anyhow::{Result, bail};
+
     #[test]
     fn antenna_plane_torus_slot_curves() -> Result<()> {
-        use crate::boundary_proof::oriented_support_key;
-        use crate::brep;
-        use monstertruck_io::step::load::{ParsedStepSource, units::SourceLengthUnits};
-
-        let input = include_bytes!("../../../validation/fixtures/native_split_ring_antenna.step");
-        let exchange = ParsedStepSource::parse(input)?.exchange;
-        let entities = &exchange.data.first().context("DATA section")?.entities;
-        let index = crate::step_graph::build_index(entities);
-        let units = SourceLengthUnits::new(entities, &index);
-        let space = units.model_space(4570)?;
-        let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, 4570);
-        let faces =
-            brep::strict_closed_shell_faces(4570, entities, &index).map_err(anyhow::Error::msg)?;
-        let mut cells = BoundaryProofContext::new(tolerance, space);
-        let mut shared = std::collections::BTreeMap::new();
-        for face_id in faces {
-            let loops = brep::face_loops(face_id, entities, &index, space).context("face trim")?;
-            for edge in loops.into_iter().flat_map(|boundary| boundary.edges) {
-                if ![3365, 4275, 2875, 2341].contains(&edge.edge_id) {
-                    continue;
-                }
-                let support = oriented_support_key(face_id, entities, &index, &mut cells)
-                    .context("incident carrier")?;
-                let entries: &mut Vec<_> = shared.entry(edge.edge_id).or_default();
-                entries.push((edge, support_locus_key(&support)));
-            }
-        }
-        assert_eq!(shared.len(), 4);
-        for (id, uses) in shared {
-            let [(source, a), (_, b)] = uses.as_slice() else {
-                bail!("edge #{id} needs two incident carriers");
-            };
-            let edge = EdgeGeometry {
-                points_mm: [source.start_mm, source.end_mm],
-                start: point_key(source.start_mm).context("start key")?,
-                end: point_key(source.end_mm).context("end key")?,
-                start_vertex: source.start_vertex,
-                end_vertex: source.end_vertex,
-                parameter_forward: source.parameter_forward,
-                curve_id: source.curve_id,
-                support: source.support.clone(),
-            };
-            let CurveSupport::BSpline(spline) = &source.support else {
-                bail!("edge #{id} source spline");
-            };
-            let curve = spline.rational_curve().context("positive rational curve")?;
-            let mut loci = [a.clone(), b.clone()];
-            loci.sort_unstable();
-            let Some(BoundedEdge::TorusSection(_, arc)) =
-                certify_torus_section(&edge, &curve, &loci, tolerance)
-            else {
-                bail!("manufacturer edge #{id} lacks whole-locus intersection proof");
-            };
-            assert!(arc.fit_mm <= tolerance);
-            eprintln!(
-                "manufacturer torus section #{id}: certified fit {:.9} mm",
-                arc.fit_mm
-            );
-        }
-        Ok(())
+        super::super::certify_manufacturer_intersection_edges(
+            include_bytes!("../../../validation/fixtures/native_split_ring_antenna.step"),
+            4570,
+            &[3365, 4275, 2875, 2341],
+            |edge, curve, loci, tolerance| {
+                let Some(BoundedEdge::TorusSection(_, arc)) =
+                    certify_torus_section(edge, curve, loci, tolerance)
+                else {
+                    bail!("missing whole-locus torus section proof");
+                };
+                Ok(arc)
+            },
+        )
     }
 }
