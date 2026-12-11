@@ -64,6 +64,8 @@ pub fn recover_candidate(
     report["native_seconds"] = json!(start.elapsed().as_secs_f64());
     report["native_faces"] = json!(native.shell.as_ref().map(|s| s.len()));
     report["native_components"] = json!(native.component_count);
+    report["reversed_source_polygons"] = json!(native.reversed_source_polygons);
+    report["unresolved_source_winding"] = json!(native.unresolved_source_winding);
     let condition = native
         .shell
         .as_ref()

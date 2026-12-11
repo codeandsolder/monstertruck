@@ -12,6 +12,20 @@ the two do not line up -- upstream `truck v0.4` has nothing to do with
 monstertruck 0.4.0.
 
 
+## Unreleased
+
+### Breaking
+
+- **`monstertruck-io`: remove `cadmpeg::to_solids`.** Use `to_bodies` for
+  strict conversion, or `import` for explicitly reported partial conversion.
+  The former solids-only API could silently discard sheet bodies.
+
+### Changed
+
+- Consolidate the general-purpose CAD and PNG DEFLATE backend on zlib-rs;
+  retain PNG-specific fdeflate paths. The STEP header uses Jiff;
+  its serialization fixture uses a fixed timestamp and no longer needs Chrono.
+
 ## 0.4.1 -- 2026-09-19
 
 ### Added

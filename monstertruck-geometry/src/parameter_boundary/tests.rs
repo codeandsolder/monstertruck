@@ -162,3 +162,41 @@ fn nurbs_extrusion_exact_boundary_recovers_generator_line() {
     assert!(line.0.near(&Point2::new(u, v0)));
     assert!(line.1.near(&Point2::new(u, v1)));
 }
+
+#[test]
+fn certified_knot_span_preserves_nonuniform_parameter_stations_and_reversal() {
+    // Two cubic spans, the first is a degree-elevated line, the second
+    // curves away. The exact station must survive extraction in either sense.
+    let station = 0.173_428_812_321_f64;
+    let u = KnotVector::from(vec![
+        0.0, 0.0, 0.0, 0.0, station, station, station, 1.0, 1.0, 1.0, 1.0,
+    ]);
+    let row = [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(1.0, 0.0, 0.0),
+        Point3::new(2.0, 0.0, 0.0),
+        Point3::new(3.0, 0.0, 0.0),
+        Point3::new(4.0, 0.0, 1.0),
+        Point3::new(5.0, 0.0, -0.5),
+        Point3::new(6.0, 0.0, 0.0),
+    ];
+    let surface = BsplineSurface::new(
+        (u, KnotVector::bezier_knot(1)),
+        row.iter().map(|p| vec![*p, *p + Vector3::y()]).collect(),
+    )
+    .unwrap();
+    let straight = Line(row[0], row[3]);
+    let uv = straight.exact_parameter_boundary_2d(&surface).unwrap();
+    assert_eq!(uv.curve().0.x.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(uv.curve().1.x.to_bits(), station.to_bits());
+    let reversed = BsplineCurve::new(
+        KnotVector::bezier_knot(3),
+        row[3..].iter().rev().copied().collect(),
+    )
+    .unwrap();
+    let uv = reversed.exact_parameter_boundary_2d(&surface).unwrap();
+    assert_eq!(uv.curve().0.x.to_bits(), 1.0_f64.to_bits());
+    assert_eq!(uv.curve().1.x.to_bits(), station.to_bits());
+    assert_eq!(uv.curve().0.y.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(uv.curve().1.y.to_bits(), 0.0_f64.to_bits());
+}

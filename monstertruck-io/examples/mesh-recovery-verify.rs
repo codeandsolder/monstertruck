@@ -342,7 +342,9 @@ fn verify(path: &Path, args: &Args) -> Result<Value> {
         "source_signed_volume":stats.source_volume,"regions":stats.regions,
         "failed_regions":stats.failed_regions,"pending_chart_cuts":stats.pending_chart_cuts,
         "ambiguous_source_edges":stats.ambiguous_source_edges,"component_count":result.component_count,
-        "released_polygons":result.released_polygons,"component_reports":stats.components});
+        "released_polygons":result.released_polygons,"component_reports":stats.components,
+        "reversed_source_polygons":result.reversed_source_polygons,
+        "unresolved_source_winding":result.unresolved_source_winding});
     if let Some(shell) = result.shell {
         let condition = shell.shell_condition();
         summary["native_faces"] = json!(shell.len());

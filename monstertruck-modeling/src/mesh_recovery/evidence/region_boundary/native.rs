@@ -62,6 +62,9 @@ pub enum NativeTrimError {
     /// An actual native edge exceeds or cannot prove the declared finite source-locus allowance.
     #[error("native edge exceeds finite source-locus allowance")]
     SourceLocus,
+    /// An original source vertex is provably outside all finite faces by the declared allowance.
+    #[error("source vertex {0} outside finite native face domain")]
+    SourceDomainCoverage(usize),
     /// The region has ambiguous or invalid source boundary sectors.
     #[error("invalid region boundary")]
     InvalidBoundary,
@@ -123,6 +126,8 @@ impl NativeChartObstacle {
 pub enum NativeFaceObstacle {
     /// Multiple selected source sectors meet at this original vertex.
     PinchedVertex(usize),
+    /// Original source vertex excluded from every finite native face.
+    MissingSourceVertex(usize),
     /// A shared native interval fails endpoint or carrier consistency.
     SharedEdge {
         /// Shared trim identifier in this native graph.
@@ -344,6 +349,12 @@ struct RegionAssembly {
     revolution_crossings: Vec<RevolutionCrossing>,
 }
 
+#[derive(Clone, Copy)]
+struct ChartSelection {
+    carrier: SurfaceCarrier,
+    compact_sphere: bool,
+}
+
 impl RegionAssemblyInput<'_> {
     fn reject_revolution_crossings(
         &self,
@@ -408,7 +419,7 @@ impl RegionAssemblyInput<'_> {
         &self,
         trims: &[Result<Vec<Edge>, NativeTrimError>],
         groups: &[Vec<usize>],
-    ) -> Vec<Option<SurfaceCarrier>> {
+    ) -> Vec<Option<ChartSelection>> {
         // Select chart axes before modifying any shared trim. Face assembly
         // must use exactly the chart that planned the native seam cuts.
         self.graph
@@ -442,6 +453,86 @@ impl RegionAssemblyInput<'_> {
             .collect()
     }
 
+    fn plan_region(
+        &self,
+        region: &super::RegionTrimBoundary,
+        selection: ChartSelection,
+        supports: &[usize],
+        trims: &mut [Result<Vec<Edge>, NativeTrimError>],
+        obstacles: &mut Vec<NativeChartObstacle>,
+    ) -> Option<(ChartSelection, band::BandPlan)> {
+        let carrier = selection.carrier;
+        let boundary = region.boundary.as_ref().ok()?;
+        if !boundary.pinched_vertices.is_empty() {
+            return None;
+        }
+        let mut plan = |carrier, obstacles: &mut Vec<NativeChartObstacle>| {
+            let (surface, outward) = native_surface(
+                carrier,
+                self.evidence,
+                supports,
+                self.positions,
+                self.options,
+            )
+            .ok()?;
+            band::BandContext {
+                carrier,
+                surface: &surface,
+                outward,
+                evidence: self.evidence,
+                supports,
+                positions: self.positions,
+                graph: self.graph,
+                lifted_deviations: self.lifted_deviations,
+                options: self.options,
+            }
+            .plan(boundary, trims, obstacles)
+        };
+        if let Some(result) = plan(carrier, obstacles) {
+            return Some((selection, result));
+        }
+        // A certified compact spherical chart needs no artificial pole or
+        // seam. Retrying it as a cap can subdivide otherwise valid shared
+        // native edges and replace a single regular face by two chart faces.
+        if selection.compact_sphere {
+            return None;
+        }
+        let SurfaceCarrier::CircularRevolution {
+            axial_center,
+            axis,
+            radial_center,
+            profile_radius,
+        } = carrier
+        else {
+            return None;
+        };
+        if radial_center.abs() > crate::KERNEL_EPSILON {
+            return None;
+        }
+        let alternate =
+            sphere_chart::rim_axis(axial_center, boundary, self.graph, &self.evidence.positions)?;
+        if axis.cross(alternate).norm() <= self.options.angular_resolution {
+            return None;
+        }
+        let candidate = SurfaceCarrier::CircularRevolution {
+            axial_center,
+            axis: alternate,
+            radial_center: 0.0,
+            profile_radius,
+        };
+        // Failure must not install a different chart for provisional face
+        // assembly. Only a completed cap plan can replace the original axis.
+        plan(candidate, obstacles).map(|result| {
+            (
+                ChartSelection {
+                    carrier: candidate,
+                    ..selection
+                },
+                result,
+            )
+        })
+    }
+
     fn assemble(
         &self,
         trims: &mut [Result<Vec<Edge>, NativeTrimError>],
@@ -454,44 +545,27 @@ impl RegionAssemblyInput<'_> {
                 .push(id);
         }
         let revolution_crossings = self.reject_revolution_crossings(trims);
-        let carriers = self.chart_carriers(trims, &groups);
+        let mut carriers = self.chart_carriers(trims, &groups);
         let plans = self
             .graph
             .regions
             .iter()
-            .zip(&carriers)
+            .zip(&mut carriers)
             .map(|(region, carrier)| {
                 let mut obstacles = Vec::new();
                 let plan = (|| {
                     if self.approximated.contains(&region.region) {
                         return None;
                     }
-                    let carrier = (*carrier)?;
-                    let supports = groups.get(region.region)?;
-                    let boundary = region.boundary.as_ref().ok()?;
-                    let (surface, outward) = native_surface(
-                        carrier,
-                        self.evidence,
-                        supports,
-                        self.positions,
-                        self.options,
-                    )
-                    .ok()?;
-                    if !boundary.pinched_vertices.is_empty() {
-                        return None;
-                    }
-                    band::BandContext {
-                        carrier,
-                        surface: &surface,
-                        outward,
-                        evidence: self.evidence,
-                        supports,
-                        positions: self.positions,
-                        graph: self.graph,
-                        lifted_deviations: self.lifted_deviations,
-                        options: self.options,
-                    }
-                    .plan(boundary, trims, &mut obstacles)
+                    let (selected_chart, plan) = self.plan_region(
+                        region,
+                        (*carrier)?,
+                        groups.get(region.region)?,
+                        trims,
+                        &mut obstacles,
+                    )?;
+                    *carrier = Some(selected_chart);
+                    Some(plan)
                 })();
                 (plan, obstacles)
             })
@@ -513,7 +587,12 @@ impl RegionAssemblyInput<'_> {
             .zip(carriers)
             .filter(|((region, _), _)| !self.approximated.contains(&region.region))
             .map(|((region, (plan, obstacles)), carrier)| {
-                assembly.region(region, carrier, plan.as_ref(), obstacles)
+                assembly.region(
+                    region,
+                    carrier.map(|selection| selection.carrier),
+                    plan.as_ref(),
+                    obstacles,
+                )
             })
             .collect();
         Ok(RegionAssembly {
@@ -677,19 +756,19 @@ impl FaceAssembly<'_> {
                 self.positions,
                 self.options,
             )?;
+            let context = band::BandContext {
+                carrier,
+                surface: &surface,
+                outward,
+                evidence: self.evidence,
+                supports,
+                positions: self.positions,
+                graph: self.graph,
+                lifted_deviations: self.lifted_deviations,
+                options: self.options,
+            };
             if boundary.loops.is_empty()
-                && let Some(faces) = (band::BandContext {
-                    carrier,
-                    surface: &surface,
-                    outward,
-                    evidence: self.evidence,
-                    supports,
-                    positions: self.positions,
-                    graph: self.graph,
-                    lifted_deviations: self.lifted_deviations,
-                    options: self.options,
-                })
-                .closed_torus()
+                && let Some(faces) = context.closed_torus()
             {
                 chart_seams = 8;
                 return Ok(faces);
@@ -708,7 +787,7 @@ impl FaceAssembly<'_> {
                 })?;
                 requires_chart_cut = false;
                 chart_seams = 2;
-                return Ok(faces);
+                return validate_source_domain(&context, faces, &mut face_obstacles);
             }
             let outer = areas
                 .iter()
@@ -720,12 +799,17 @@ impl FaceAssembly<'_> {
             if let [id] = outer.as_slice() {
                 wires.swap(0, *id);
             }
-            let face = Face::new(wires, surface).map_err(|_| NativeTrimError::FaceTopology)?;
+            let face =
+                Face::new(wires, surface.clone()).map_err(|_| NativeTrimError::FaceTopology)?;
             if !face.is_geometric_consistent() {
                 face_obstacles = self.inconsistent_shared_edges(boundary, &face.surface());
                 return Err(NativeTrimError::FaceGeometry);
             }
-            Ok(vec![face])
+            if requires_chart_cut {
+                Ok(vec![face])
+            } else {
+                validate_source_domain(&context, vec![face], &mut face_obstacles)
+            }
         })();
         NativeRegionFace {
             region: region.region,
@@ -740,6 +824,22 @@ impl FaceAssembly<'_> {
             chart_seams,
         }
     }
+}
+
+fn validate_source_domain(
+    context: &band::BandContext<'_>,
+    faces: Vec<Face>,
+    obstacles: &mut Vec<NativeFaceObstacle>,
+) -> Result<Vec<Face>, NativeTrimError> {
+    if let Some(vertex) = context
+        .graph
+        .source_chord_budget
+        .and_then(|budget| band::missing_source_vertex(context, &faces, budget))
+    {
+        obstacles.push(NativeFaceObstacle::MissingSourceVertex(vertex));
+        return Err(NativeTrimError::SourceDomainCoverage(vertex));
+    }
+    Ok(faces)
 }
 
 fn trim_intervals(
@@ -1264,7 +1364,11 @@ fn chart_carrier(
     supports: &[usize],
     points: &[Point3],
     options: NativeTrimOptions,
-) -> SurfaceCarrier {
+) -> ChartSelection {
+    let original = ChartSelection {
+        carrier,
+        compact_sphere: false,
+    };
     let SurfaceCarrier::CircularRevolution {
         axial_center,
         radial_center,
@@ -1272,31 +1376,35 @@ fn chart_carrier(
         ..
     } = carrier
     else {
-        return carrier;
+        return original;
     };
     if radial_center.abs() > crate::KERNEL_EPSILON {
-        return carrier;
+        return original;
     }
-    let Some(axis) =
-        circular_rim_axis(axial_center, boundary, chart.graph, options).or_else(|| {
-            sphere_chart::compact_axis(
-                axial_center,
-                boundary,
-                chart.native,
-                evidence,
-                supports,
-                points,
-                options.intersection_tolerance,
-            )
-        })
-    else {
-        return carrier;
-    };
-    SurfaceCarrier::CircularRevolution {
-        axial_center,
-        axis,
-        radial_center: 0.0,
-        profile_radius,
+    let (axis, compact_sphere) =
+        if let Some(axis) = circular_rim_axis(axial_center, boundary, chart.graph, options) {
+            (axis, false)
+        } else if let Some(axis) = sphere_chart::compact_axis(
+            axial_center,
+            boundary,
+            chart.native,
+            evidence,
+            supports,
+            points,
+            options.intersection_tolerance,
+        ) {
+            (axis, true)
+        } else {
+            return original;
+        };
+    ChartSelection {
+        carrier: SurfaceCarrier::CircularRevolution {
+            axial_center,
+            axis,
+            radial_center: 0.0,
+            profile_radius,
+        },
+        compact_sphere,
     }
 }
 
@@ -1620,6 +1728,377 @@ mod tests {
             native_options(),
         )?)
     }
+    fn cylindrical_fixture_wire(
+        domain: &[[f64; 2]],
+        origin: Point3,
+        axis: Vector3,
+        radius: f64,
+    ) -> Result<Wire, Box<dyn std::error::Error>> {
+        let (u, v) = normal_basis(axis);
+        let vertices: Vec<_> = domain
+            .iter()
+            .map(|&[theta, z]| {
+                builder::vertex(origin + (u * theta.cos() + v * theta.sin()) * radius + axis * z)
+            })
+            .collect();
+        let mut edges = Vec::with_capacity(domain.len());
+        for (i, &[theta, z]) in domain.iter().enumerate() {
+            let j = (i + 1) % domain.len();
+            let [next, height] = domain[j];
+            let edge = if (theta - next).abs() < 1e-12 {
+                builder::line(&vertices[i], &vertices[j])
+            } else {
+                if (z - height).abs() >= 1e-12 {
+                    return Err("cylinder fixture edge must be axial or circular".into());
+                }
+                native_circle_edge(
+                    &vertices[i],
+                    &vertices[j],
+                    origin + axis * z,
+                    axis,
+                    radius,
+                    next - theta,
+                    native_options().intersection_tolerance,
+                )?
+            };
+            edges.push(edge);
+        }
+        Ok(edges.into_iter().collect())
+    }
+
+    #[test]
+    fn finite_cylinder_domain_witness_distinguishes_notch_from_carrier()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let axis = Vector3::z();
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        let (u, v) = normal_basis(axis);
+        let point = |[theta, z]: [f64; 2]| origin + u * theta.cos() + v * theta.sin() + axis * z;
+        let uv = [
+            [0.2, 0.0],
+            [0.3, 1.0],
+            [0.2, 2.0],
+            [1.0, 1.5],
+            [1.1, 1.5],
+            [1.0, 1.6],
+        ];
+        let mesh = PolygonMesh::new(
+            StandardAttributes {
+                positions: uv.map(point).to_vec(),
+                ..Default::default()
+            },
+            Faces::from_iter([vec![0, 1, 2], vec![3, 4, 5]]),
+        )?;
+        let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
+        let supports = evidence.source_planar_support.clone();
+        let carrier = SurfaceCarrier::LinearRevolution {
+            origin,
+            axis,
+            radius_at_origin: 1.0,
+            slope: 0.0,
+        };
+        let (surface, outward) = native_surface(
+            carrier,
+            &evidence,
+            &supports,
+            &evidence.positions,
+            native_options(),
+        )?;
+        assert!(outward);
+        let graph = SharedTrimGraph {
+            source_chord_budget: Some(0.05),
+            trims: Vec::new(),
+            regions: Vec::new(),
+            ambiguous_edges: Vec::new(),
+            limited_paths: 0,
+        };
+        // This is a genuine curved wire on the native cylinder, not a
+        // polygonal substitute for its UV domain. Its upper notch omits
+        // the second source triangle despite an exact carrier fit.
+        let domain = [
+            [0., 0.],
+            [2., 0.],
+            [2., 2.],
+            [1.2, 2.],
+            [1.2, 0.8],
+            [0.8, 0.8],
+            [0.8, 2.],
+            [0., 2.],
+        ];
+        let wire = cylindrical_fixture_wire(&domain, origin, axis, 1.0)?;
+        let face = Face::new(vec![wire], surface.clone())?;
+        assert!(face.is_geometric_consistent());
+        let context = band::BandContext {
+            carrier,
+            surface: &surface,
+            outward,
+            evidence: &evidence,
+            supports: &supports,
+            positions: &evidence.positions,
+            graph: &graph,
+            lifted_deviations: &[],
+            options: native_options(),
+        };
+        let faces = [face];
+        let witness = band::missing_source_vertex(&context, &faces, 0.05)
+            .ok_or("missing source vertex in notch")?;
+        assert!(
+            uv[3..]
+                .iter()
+                .any(|&p| (evidence.positions[witness] - point(p)).norm() < 1e-8)
+        );
+        assert!(
+            band::missing_source_vertex(
+                &band::BandContext {
+                    supports: &supports[..1],
+                    ..context
+                },
+                &faces,
+                0.05
+            )
+            .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn finite_planar_hole_and_union_respect_source_allowance()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let point = |x, y| Point3::new(x, y, 0.0);
+        let origin = point(0.0, 0.0);
+        let normal = Vector3::z();
+        let carrier = SurfaceCarrier::Plane { origin, normal };
+        let mesh = PolygonMesh::new(
+            StandardAttributes {
+                positions: vec![point(1.7, 1.7), point(2.1, 1.7), point(1.7, 2.1)],
+                ..Default::default()
+            },
+            Faces::from_iter([[0, 1, 2]]),
+        )?;
+        let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
+        let supports = evidence.source_planar_support.clone();
+        let (surface, outward) = native_surface(
+            carrier,
+            &evidence,
+            &supports,
+            &evidence.positions,
+            native_options(),
+        )?;
+        let wire = |coords: [[f64; 2]; 4]| {
+            let vertices = coords.map(|[x, y]| builder::vertex(point(x, y)));
+            (0..4)
+                .map(|id| builder::line(&vertices[id], &vertices[(id + 1) % 4]))
+                .collect::<Wire>()
+        };
+        let outer = wire([[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]]);
+        let hole = wire([[1.0, 1.0], [1.0, 3.0], [3.0, 3.0], [3.0, 1.0]]);
+        let face = Face::new(vec![outer, hole], surface.clone())?;
+        let fill = Face::new(
+            vec![wire([[1.0, 1.0], [3.0, 1.0], [3.0, 3.0], [1.0, 3.0]])],
+            surface.clone(),
+        )?;
+        assert!(face.is_geometric_consistent() && fill.is_geometric_consistent());
+        let graph = SharedTrimGraph {
+            source_chord_budget: Some(0.1),
+            trims: Vec::new(),
+            regions: Vec::new(),
+            ambiguous_edges: Vec::new(),
+            limited_paths: 0,
+        };
+        let context = band::BandContext {
+            carrier,
+            surface: &surface,
+            outward,
+            evidence: &evidence,
+            supports: &supports,
+            positions: &evidence.positions,
+            graph: &graph,
+            lifted_deviations: &[],
+            options: native_options(),
+        };
+        let witness = band::missing_source_vertex(&context, std::slice::from_ref(&face), 0.1)
+            .ok_or("source inside omitted hole")?;
+        let mut obstacles = Vec::new();
+        assert!(
+            matches!(validate_source_domain(&context, vec![face.clone()], &mut obstacles), Err(NativeTrimError::SourceDomainCoverage(id)) if id == witness)
+        );
+        assert_eq!(
+            obstacles,
+            vec![NativeFaceObstacle::MissingSourceVertex(witness)]
+        );
+        assert!(band::missing_source_vertex(&context, std::slice::from_ref(&face), 2.0).is_none());
+        assert!(
+            validate_source_domain(&context, vec![face.clone(), fill], &mut Vec::new()).is_ok()
+        );
+        let unbounded_graph = SharedTrimGraph {
+            source_chord_budget: None,
+            ..graph.clone()
+        };
+        let unbounded = band::BandContext {
+            graph: &unbounded_graph,
+            ..context
+        };
+        assert!(validate_source_domain(&unbounded, vec![face], &mut Vec::new()).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn finite_cone_apex_domain_excludes_omitted_sector() -> Result<(), Box<dyn std::error::Error>> {
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        let axis = Vector3::z();
+        let (u, v) = normal_basis(axis);
+        let point = |angle: f64, z: f64| origin + (u * angle.cos() + v * angle.sin() + axis) * z;
+        let points = [
+            origin,
+            point(PI * 0.5, 1.0),
+            point(0.0, 1.0),
+            point(PI, 0.8),
+            point(PI + 0.2, 0.7),
+            point(PI + 0.1, 0.5),
+        ];
+        let carrier = SurfaceCarrier::LinearRevolution {
+            origin,
+            axis,
+            radius_at_origin: 0.0,
+            slope: 1.0,
+        };
+        let verts = points.map(builder::vertex);
+        let wire = Wire::from(vec![
+            builder::line(&verts[0], &verts[1]),
+            native_circle_edge(
+                &verts[1],
+                &verts[2],
+                origin + axis,
+                axis,
+                1.0,
+                -PI * 0.5,
+                native_options().intersection_tolerance,
+            )?,
+            builder::line(&verts[2], &verts[0]),
+        ]);
+        assert_missing_projected_sector(points, carrier, wire)
+    }
+
+    fn assert_missing_projected_sector(
+        points: [Point3; 6],
+        carrier: SurfaceCarrier,
+        wire: Wire,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mesh = PolygonMesh::new(
+            StandardAttributes {
+                positions: points.to_vec(),
+                ..Default::default()
+            },
+            Faces::from_iter([vec![0, 1, 2], vec![3, 4, 5]]),
+        )?;
+        let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
+        let supports = evidence.source_planar_support.clone();
+        let (surface, outward) = native_surface(
+            carrier,
+            &evidence,
+            &supports,
+            &evidence.positions,
+            native_options(),
+        )?;
+        let graph = SharedTrimGraph {
+            source_chord_budget: Some(0.05),
+            trims: Vec::new(),
+            regions: Vec::new(),
+            ambiguous_edges: Vec::new(),
+            limited_paths: 0,
+        };
+        let face = Face::new(vec![wire], surface.clone())?;
+        assert!(face.is_geometric_consistent());
+        let context = band::BandContext {
+            carrier,
+            surface: &surface,
+            outward,
+            evidence: &evidence,
+            supports: &supports,
+            positions: &evidence.positions,
+            graph: &graph,
+            lifted_deviations: &[],
+            options: native_options(),
+        };
+        let faces = [face];
+        let witness =
+            band::missing_source_vertex(&context, &faces, 0.05).ok_or("missing source sector")?;
+        assert!(
+            points[3..]
+                .iter()
+                .any(|&p| (evidence.positions[witness] - p).norm() < 1e-8)
+        );
+        assert!(
+            band::missing_source_vertex(
+                &band::BandContext {
+                    supports: &supports[..1],
+                    ..context
+                },
+                &faces,
+                0.05
+            )
+            .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn finite_sphere_pole_domain_excludes_omitted_sector() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let origin = Point3::new(0.0, 0.0, 0.0);
+        let axis = Vector3::z();
+        let (u, v) = normal_basis(axis);
+        let point = |angle: f64, latitude: f64| {
+            origin + (u * angle.cos() + v * angle.sin()) * latitude.cos() + axis * latitude.sin()
+        };
+        let latitude = PI / 3.0;
+        let points = [
+            origin + axis,
+            point(0.0, latitude),
+            point(PI * 0.5, latitude),
+            point(PI, latitude),
+            point(PI + 0.2, latitude),
+            point(PI + 0.1, latitude + 0.1),
+        ];
+        let carrier = SurfaceCarrier::CircularRevolution {
+            axial_center: origin,
+            axis,
+            radial_center: 0.0,
+            profile_radius: 1.0,
+        };
+        let verts = points.map(builder::vertex);
+        let tol = native_options().intersection_tolerance;
+        let wire = Wire::from(vec![
+            native_circle_edge(
+                &verts[0],
+                &verts[1],
+                origin,
+                v,
+                1.0,
+                PI.mul_add(0.5, -latitude),
+                tol,
+            )?,
+            native_circle_edge(
+                &verts[1],
+                &verts[2],
+                origin + axis * latitude.sin(),
+                axis,
+                latitude.cos(),
+                PI * 0.5,
+                tol,
+            )?,
+            native_circle_edge(
+                &verts[2],
+                &verts[0],
+                origin,
+                u,
+                1.0,
+                PI.mul_add(0.5, -latitude),
+                tol,
+            )?,
+        ]);
+        assert_missing_projected_sector(points, carrier, wire)
+    }
+
     #[test]
     fn native_cube_owns_each_shared_edge_once() -> Result<(), Box<dyn std::error::Error>> {
         let positions = vec![
@@ -2897,7 +3376,10 @@ mod tests {
             supports.dedup();
             let carrier = SurfaceCarrier::CircularRevolution {
                 axial_center: Point3::new(0.0, 0.0, 0.0),
-                axis: Vector3::z(),
+                // A spherical carrier has no intrinsic axis. The fitted
+                // axis may intersect this variable rim; the cap planner
+                // must find its own continuously certified chart.
+                axis: Vector3::x(),
                 radial_center: 0.0,
                 profile_radius: 1.0,
             };

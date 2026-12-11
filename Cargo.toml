@@ -135,6 +135,11 @@ opt-level = "z"
 
 [patch.crates-io]
 quick-xml = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "vtkio-xml-security-v0.0.1" }
+# Cadmpeg core and container must share one Git family identity with the codecs.
+cadmpeg-core = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/cadmpeg-compression" }
+cadmpeg-container = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/cadmpeg-compression" }
+png = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/ksp-image-codecs" }
+zlib-rs = { git = "https://github.com/codeandsolder/zlib-rs-fast.git", rev = "1ec3a5612ee28803a7756fa52bd013389507a2db" }
 # Published family: spade and gpu-allocator use the same Hashbrown as wgpu.
 spade = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "hashbrown-017-v0.0.1" }
 gpu-allocator = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "hashbrown-017-v0.0.1" }

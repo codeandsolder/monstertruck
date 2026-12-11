@@ -1,6 +1,6 @@
 //! Continuous proposal geometry. These groups are discovery hypotheses;
 //! only the bounded source-surface and topology proof authorizes a repeat.
-use super::{FaceGeom, MIN_FAMILY_INSTANCES, MIN_LATTICE_FAMILY_VOTES, Row, noncartesian_frame};
+use super::{EvidenceFloor, FaceGeom, Row, noncartesian_frame};
 use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
 use crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES as TOL;
@@ -64,6 +64,7 @@ fn bounded_groups<T>(
 pub(super) fn intrinsic_groups<'a>(
     faces: impl Iterator<Item = &'a FaceGeom>,
     tolerance: f64,
+    min_instances: usize,
 ) -> Vec<Vec<u64>> {
     let mut classes = BTreeMap::<FaceClass, Vec<&FaceGeom>>::new();
     for face in faces {
@@ -75,7 +76,7 @@ pub(super) fn intrinsic_groups<'a>(
         groups.extend(
             bounded_groups(faces, |a, b| local_shape_agrees(a, b, tolerance))
                 .into_iter()
-                .filter(|group| group.len() >= MIN_FAMILY_INSTANCES)
+                .filter(|group| group.len() >= min_instances)
                 .map(|group| group.into_iter().map(|face| face.id).collect::<Vec<_>>()),
         );
     }
@@ -91,6 +92,7 @@ pub(super) fn translation_rows(
     groups: &[Vec<u64>],
     frame: [[f64; 3]; 3],
     tolerance: f64,
+    min_instances: usize,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     for group in groups {
@@ -113,7 +115,7 @@ pub(super) fn translation_rows(
         for family in bounded_groups(points, |a, b| {
             (a.1[1] - b.1[1]).hypot(a.1[2] - b.1[2]) <= tolerance
         }) {
-            if family.len() < MIN_FAMILY_INSTANCES {
+            if family.len() < min_instances {
                 continue;
             }
             let mut row = family
@@ -200,6 +202,7 @@ pub(super) fn proposed_axes(
     geoms: &HashMap<u64, FaceGeom>,
     groups: &[Vec<u64>],
     tolerance: f64,
+    floor: EvidenceFloor,
 ) -> Vec<[f64; 3]> {
     let mut votes = Vec::<AxisVotes>::new();
     let mut index = BTreeMap::<u64, Vec<usize>>::new();
@@ -240,7 +243,7 @@ pub(super) fn proposed_axes(
     }
     let mut axes = Vec::new();
     for vote in votes {
-        if vote.count < MIN_LATTICE_FAMILY_VOTES * (MIN_FAMILY_INSTANCES - 1) {
+        if vote.count < floor.families * (floor.instances - 1) {
             continue;
         }
         let fitted = normalize(vote.sum, 0.).map(canonical_axis);

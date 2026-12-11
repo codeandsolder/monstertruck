@@ -101,11 +101,85 @@ pub(in crate::mesh_recovery) struct RimLinearOptions {
     pub chord_fraction: f64,
 }
 
+// Smooth normals bound well-shaped chord facets, but not the normal of a
+// skewed triangle whose vertices happen to lie on that same carrier. For an
+// independently placed profile and a declared filled-facet chord allowance,
+// compare the observed normal with the chord through its projected samples.
+// The cross-product perturbation bound certifies that the projection cannot
+// reverse the observed outward/inward orientation.
+fn projected_chord_normal_agrees(
+    profile: LinearMeridian,
+    points: &[crate::Point3],
+    expected: Vector3,
+    observed: Vector3,
+    angular_allowance: f64,
+    chord_budget: f64,
+) -> bool {
+    if !profile
+        .absolute_polygon_bound(points)
+        .is_some_and(|bound| bound <= chord_budget)
+    {
+        return false;
+    }
+    let projected = points
+        .iter()
+        .map(|&point| {
+            let (z, radial) = profile.sample(point);
+            let radius = profile.expected(z);
+            let length = radial.norm();
+            if !radius.is_finite() || radius < 0.0 {
+                return None;
+            }
+            let transverse = if radius == 0.0 {
+                Vector3::new(0.0, 0.0, 0.0)
+            } else {
+                if length <= 0.0 || !length.is_finite() {
+                    return None;
+                }
+                radial * (radius / length)
+            };
+            Some(profile.origin + profile.axis * z + transverse)
+        })
+        .collect::<Option<Vec<_>>>();
+    let Some(projected) = projected else {
+        return false;
+    };
+    let Some((&p0, &q0)) = points.first().zip(projected.first()) else {
+        return false;
+    };
+    let mut area = Vector3::new(0.0, 0.0, 0.0);
+    let mut perturbation = 0.0_f64;
+    for (p, q) in points[1..].windows(2).zip(projected[1..].windows(2)) {
+        let u = q[0] - q0;
+        let v = q[1] - q0;
+        let du = (p[0] - p0) - u;
+        let dv = (p[1] - p0) - v;
+        area += u.cross(v);
+        perturbation += du
+            .norm()
+            .mul_add(dv.norm(), v.norm().mul_add(du.norm(), u.norm() * dv.norm()));
+    }
+    let length = area.norm();
+    let signed = area.dot(expected);
+    if !length.is_finite()
+        || !perturbation.is_finite()
+        || length <= 0.0
+        || signed.abs() <= perturbation
+        || (signed > 0.0) != (observed.dot(expected) > 0.0)
+    {
+        return false;
+    }
+    let normal = area / length;
+    let angle = normal.cross(observed).norm().atan2(normal.dot(observed));
+    angle <= (perturbation / length).min(1.0).asin() + angular_allowance
+}
+
 struct LocalGrowth<'a> {
     evidence: &'a MeshEvidence,
     // Source edges incident to a vertex, with their original support uses.
     ring_edges: Vec<Vec<(usize, usize)>>,
     options: RimLinearOptions,
+    source_chord_budget: Option<f64>,
 }
 
 impl<'a> LocalGrowth<'a> {
@@ -126,6 +200,7 @@ impl<'a> LocalGrowth<'a> {
             evidence,
             ring_edges,
             options,
+            source_chord_budget: index.source_chord_budget,
         }
     }
 
@@ -181,11 +256,28 @@ impl<'a> LocalGrowth<'a> {
                 })
                 .fold(0.0_f64, f64::max);
             if dot.abs() <= self.options.angular_tolerance.sin()
-                || deviation
-                    > span + self.options.angular_tolerance + support.max_normal_angle_radians
                 || orientation.is_some_and(|sign| sign != (dot > 0.0))
             {
                 return None;
+            }
+            let angular_allowance =
+                self.options.angular_tolerance + support.max_normal_angle_radians;
+            if deviation > span + angular_allowance {
+                let budget = self.source_chord_budget?;
+                let points = vertices
+                    .iter()
+                    .map(|&id| self.evidence.positions[id])
+                    .collect::<Vec<_>>();
+                if !projected_chord_normal_agrees(
+                    profile,
+                    &points,
+                    expected,
+                    support.normal,
+                    angular_allowance,
+                    budget,
+                ) {
+                    return None;
+                }
             }
             orientation = Some(dot > 0.0);
         }
@@ -759,6 +851,54 @@ mod tests {
         ])?;
         // Radial residual ≈0.04, orthogonal meridian distance <0.01.
         assert!(absolute_facet_admissible(&steep, 0, carrier(4.0), 0.011).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn skewed_cylindrical_chord_uses_certified_projected_normal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let profile = LinearMeridian {
+            origin: Point3::new(0.0, 0.0, 0.0),
+            axis: Vector3::z(),
+            radius: 1.0,
+            slope: 0.0,
+        };
+        let sample = |angle: f64, z| Point3::new(angle.cos(), angle.sin(), z);
+        let points = [sample(-0.1, 0.0), sample(0.0, 0.001), sample(0.1, 0.0)];
+        for (height, perturbation, budget, accepted) in [
+            (0.001, 0.0, Some(0.01), true),
+            (0.001, 0.0, Some(0.001), false),
+            (0.001, 0.0, None, false),
+            (0.0, 0.0, Some(0.01), false),
+            (0.001, 0.0002, Some(0.01), false),
+        ] {
+            let mut positions = points.to_vec();
+            positions[1].z = height;
+            positions[1].x += perturbation;
+            for reversed in [false, true] {
+                let face = if reversed { [2, 1, 0] } else { [0, 1, 2] };
+                let mesh = PolygonMesh::new(
+                    StandardAttributes {
+                        positions: positions.clone(),
+                        ..Default::default()
+                    },
+                    Faces::from_iter([face]),
+                )?;
+                let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
+                let index =
+                    RegionBoundaryIndex::new(&evidence)?.with_source_sampling_budgets(budget, None);
+                let growth = LocalGrowth::new(&index, options());
+                let result = growth.orientation(profile, evidence.source_planar_support[0], 1e-4);
+                assert_eq!(
+                    result.is_some(),
+                    accepted,
+                    "height={height} perturbation={perturbation} budget={budget:?}"
+                );
+                if accepted {
+                    assert_eq!(result, Some(reversed));
+                }
+            }
+        }
         Ok(())
     }
 

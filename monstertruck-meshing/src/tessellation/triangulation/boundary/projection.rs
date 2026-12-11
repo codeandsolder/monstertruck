@@ -383,6 +383,40 @@ impl PolyBoundaryPiece {
         Self::normalize_uv(chart, native, previous)
     }
 
+    // A native edge can lie just outside a finite carrier, even when its
+    // unconstrained inverse has a tiny residual. Project onto the represented
+    // parameter rectangle and let the spatial chord check decide acceptance.
+    // Periodic chart axes and unbounded placeholder axes are never clipped.
+    fn clamp_open_trim_uv<S: PreMeshableSurface>(
+        chart: &TrimChart<'_, S>,
+        uv: (f64, f64),
+    ) -> Option<(f64, f64)> {
+        let mut coordinates: [f64; 2] = uv.into();
+        for (coordinate, range) in coordinates
+            .iter_mut()
+            .zip(Self::intrinsic_nonperiodic_ranges(chart))
+        {
+            if !coordinate.is_finite() {
+                return None;
+            }
+            if let Some((min, max)) = range {
+                if !min.is_finite() || !max.is_finite() || min > max {
+                    return None;
+                }
+                *coordinate = coordinate.clamp(min, max);
+            }
+        }
+        Some(coordinates.into())
+    }
+
+    fn bounded_native_trim_uv<S: PreMeshableSurface>(
+        chart: &TrimChart<'_, S>,
+        uv: (f64, f64),
+        previous: Option<(f64, f64)>,
+    ) -> Option<(f64, f64)> {
+        Self::native_trim_uv(chart, Self::clamp_open_trim_uv(chart, uv)?, previous)
+    }
+
     pub(super) fn search_trim_sample<S: PreMeshableSurface>(
         chart: &TrimChart<'_, S>,
         sp: &impl SP<S>,
@@ -392,11 +426,12 @@ impl PolyBoundaryPiece {
     ) -> Option<(f64, f64)> {
         let surface = chart.original();
         let verify_native = |uv| {
-            let (u, v) = Self::native_trim_uv(chart, uv, previous)?;
+            let (u, v) = Self::bounded_native_trim_uv(chart, uv, previous)?;
             (chart.evaluate(u, v).distance(point) <= tolerance).then_some((u, v))
         };
         let verify_wrapped = |uv| {
-            let (u, v) = Self::normalize_trim_uv(chart, uv, previous)?;
+            let (u, v) =
+                Self::normalize_trim_uv(chart, Self::clamp_open_trim_uv(chart, uv)?, previous)?;
             (chart.evaluate(u, v).distance(point) <= tolerance).then_some((u, v))
         };
         sp(surface, point, previous.map(|uv| chart.canonical_uv(uv)))
@@ -413,6 +448,13 @@ impl PolyBoundaryPiece {
                     .or_else(|| {
                         verified_footpoint(chart, point, seed, tolerance).and_then(verify_wrapped)
                     })
+            })
+            .or_else(|| {
+                // On an open spline chart the checked inverse can reject
+                // a small authored edge/carrier residual. Continue from
+                // the preceding sample before trying unrelated seeds.
+                let seed = chart.canonical_uv(previous?);
+                verified_footpoint(surface, point, seed, tolerance).and_then(verify_native)
             })
             .or_else(|| sp(surface, point, None).and_then(verify_native))
             .or_else(|| {
@@ -439,7 +481,7 @@ impl PolyBoundaryPiece {
         previous: Option<(f64, f64)>,
         tolerance: f64,
     ) -> Option<(f64, f64)> {
-        let Some(seed) = Self::native_trim_uv(chart, (uv.x, uv.y), previous) else {
+        let Some(seed) = Self::bounded_native_trim_uv(chart, (uv.x, uv.y), previous) else {
             return Self::search_trim_sample(chart, sp, point, previous, tolerance);
         };
         let residual = |(u, v)| chart.evaluate(u, v).distance(point);
@@ -449,12 +491,16 @@ impl PolyBoundaryPiece {
             return Some(seed);
         }
         let refine = |candidate| {
-            let normalized = Self::normalize_trim_uv(chart, candidate, Some(seed))?;
+            let normalized = Self::normalize_trim_uv(
+                chart,
+                Self::clamp_open_trim_uv(chart, candidate)?,
+                Some(seed),
+            )?;
             let deviation = residual(normalized);
             deviation.is_finite().then_some((normalized, deviation))
         };
         let direct = sp(chart.original(), point, Some(chart.canonical_uv(seed)))
-            .and_then(|uv| Self::native_trim_uv(chart, uv, Some(seed)))
+            .and_then(|uv| Self::bounded_native_trim_uv(chart, uv, Some(seed)))
             .and_then(refine);
         if let Some((candidate, deviation)) = direct
             && deviation <= exact
@@ -472,9 +518,35 @@ impl PolyBoundaryPiece {
             .or_else(|| Self::search_trim_sample(chart, sp, point, previous, tolerance))
     }
 
+    // When the carrier-specific edge inverse samples the same chain, its
+    // UVs are useful seeds for every shared 3D sample. Never interpolate an
+    // unrelated sample count or replace the source positions with S(u,v).
+    fn align_sampled_trim<S: PreMeshableSurface>(
+        chart: &TrimChart<'_, S>,
+        sp: &impl SP<S>,
+        polyline: &PolylineCurve,
+        boundary: Vec<Point2>,
+        mut previous: Option<(f64, f64)>,
+        tolerance: f64,
+    ) -> Option<Vec<SurfacePoint>> {
+        if boundary.len() != polyline.len() {
+            return None;
+        }
+        polyline
+            .iter()
+            .copied()
+            .zip(boundary)
+            .map(|(point, uv)| {
+                let (u, v) = Self::refine_trim_sample(chart, sp, point, uv, previous, tolerance)?;
+                previous = Some((u, v));
+                Some(SurfacePoint::from((Point2::new(u, v), point)))
+            })
+            .collect()
+    }
+
     pub(in crate::tessellation::triangulation) fn try_new_from_aligned_trimmed<'a, S, T, C>(
         surface: &S,
-        wire: impl Iterator<Item = (Option<&'a T>, &'a C, PolylineCurve)>,
+        wire: impl Iterator<Item = (bool, Option<&'a T>, &'a C, PolylineCurve)>,
         sp: &impl SP<S>,
         tolerance: f64,
     ) -> Option<Self>
@@ -486,7 +558,7 @@ impl PolyBoundaryPiece {
     {
         let chart = TrimChart::new(surface);
         let mut edges = wire.collect::<Vec<_>>();
-        if let Some(start) = edges.iter().position(|(_, _, polyline)| {
+        if let Some(start) = edges.iter().position(|(_, _, _, polyline)| {
             polyline
                 .first()
                 .is_some_and(|point| Self::periodic_pole_at(&chart, *point, tolerance))
@@ -496,7 +568,7 @@ impl PolyBoundaryPiece {
         let mut previous = None::<SurfacePoint>;
         edges
             .into_iter()
-            .map(|(trim_curve, _edge_curve, polyline)| {
+            .map(|(orientation, trim_curve, edge_curve, polyline)| {
                 let seed_uv = previous.map(|p| (p.x, p.y));
                 let projected = trim_curve
                     .and_then(|trim_curve| {
@@ -521,6 +593,15 @@ impl PolyBoundaryPiece {
                                 Some(SurfacePoint::from((Point2::new(u, v), point)))
                             })
                             .collect::<Option<Vec<_>>>()
+                    })
+                    .or_else(|| {
+                        let mut boundary = edge_curve.parameter_boundary_2d(surface, tolerance)?;
+                        if !orientation {
+                            boundary.reverse();
+                        }
+                        Self::align_sampled_trim(
+                            &chart, sp, &polyline, boundary, seed_uv, tolerance,
+                        )
                     })
                     .or_else(|| {
                         let mut previous_uv = seed_uv;

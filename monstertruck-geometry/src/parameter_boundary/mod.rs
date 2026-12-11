@@ -357,10 +357,59 @@ fn compatible_homogeneous_control_nets(
         })
 }
 
+// A recovered coedge is frequently one complete positive knot span of a
+// larger rectangular face, with independent normalized edge parameters.
+// Match the actual stored knot endpoints before numerical parameter search.
+// Acceptance uses outward-rounded Bernstein products (including degree
+// elevation and rational weights), never a finite set of curve samples.
+fn certified_boundary_knot_span(
+    curve: &BsplineCurve<Vector4>,
+    boundary: &BsplineCurve<Vector4>,
+) -> Option<(f64, f64)> {
+    use crate::analytic_tensor_deviation::{
+        TensorDeviationOptions, certify_bernstein_curve_deviation,
+    };
+    let edge_spans = crate::proof_interval_bezier_spans(curve)?;
+    let [edge] = edge_spans.as_slice() else {
+        return None;
+    };
+    let options = TensorDeviationOptions {
+        max_deviation: KERNEL_EPSILON,
+        max_depth: 12,
+        cell_budget: 4096,
+    };
+    let mut matched = None;
+    for span in crate::proof_interval_bezier_spans(boundary)? {
+        for reversed in [false, true] {
+            let mut values = span.values.clone();
+            let [start, end] = span.parameter;
+            let endpoints = if reversed {
+                values.reverse();
+                (end, start)
+            } else {
+                (start, end)
+            };
+            if certify_bernstein_curve_deviation(&edge.values, &values, options).is_some() {
+                if matched.is_some() {
+                    return None;
+                }
+                matched = Some(endpoints);
+            }
+        }
+    }
+    matched
+}
+
 fn exact_bspline_boundary_segment(
     curve: &BsplineCurve<Point3>,
     boundary: &BsplineCurve<Point3>,
 ) -> Option<(f64, f64)> {
+    if let Some(span) = certified_boundary_knot_span(
+        &BsplineCurve::<Vector4>::lift_up(curve.clone()),
+        &BsplineCurve::<Vector4>::lift_up(boundary.clone()),
+    ) {
+        return Some(span);
+    }
     let start = boundary.search_parameter(curve.front(), None, 100)?;
     let end = boundary
         .search_parameter(curve.back(), Some(start), 100)
@@ -373,6 +422,9 @@ fn exact_homogeneous_boundary_segment(
     curve: &BsplineCurve<Vector4>,
     boundary: &BsplineCurve<Vector4>,
 ) -> Option<(f64, f64)> {
+    if let Some(span) = certified_boundary_knot_span(curve, boundary) {
+        return Some(span);
+    }
     let curve_nurbs = NurbsCurve::new(curve.clone());
     let boundary_nurbs = NurbsCurve::new(boundary.clone());
     let start = boundary_nurbs.search_parameter(curve_nurbs.front(), None, 100)?;
@@ -381,13 +433,6 @@ fn exact_homogeneous_boundary_segment(
         .or_else(|| boundary_nurbs.search_parameter(curve_nurbs.back(), None, 100))?;
     let segment = restricted_bspline_segment(boundary, start, end)?;
     compatible_homogeneous_control_nets(curve, &segment).then_some((start, end))
-}
-
-fn exact_nurbs_boundary_segment(
-    curve: &NurbsCurve<Vector4>,
-    boundary: &NurbsCurve<Vector4>,
-) -> Option<(f64, f64)> {
-    exact_homogeneous_boundary_segment(curve.non_rationalized(), boundary.non_rationalized())
 }
 
 fn exact_boundary_line_on_surface<B>(
@@ -414,42 +459,73 @@ fn exact_boundary_line_on_surface<B>(
         })
 }
 
+fn algebraically_clamped(knots: &KnotVector, degree: usize) -> bool {
+    let knots = knots.as_ref();
+    let Some(first) = knots.first() else {
+        return false;
+    };
+    let Some(last) = knots.last() else {
+        return false;
+    };
+    knots.len() > degree.saturating_mul(2).saturating_add(1)
+        && knots[..=degree]
+            .iter()
+            .all(|k| crate::analytic_bezier_partition::same_algebraic_knot(*k, *first))
+        && knots[knots.len() - degree - 1..]
+            .iter()
+            .all(|k| crate::analytic_bezier_partition::same_algebraic_knot(*k, *last))
+}
+
+fn clamped_boundary_line<P: Clone>(
+    surface: &BsplineSurface<P>,
+    match_segment: impl Fn(&BsplineCurve<P>) -> Option<(f64, f64)>,
+) -> Option<Line<Point2>> {
+    let controls = surface.control_points();
+    let nu = controls.len();
+    let nv = controls.first()?.len();
+    if nv == 0 || controls.iter().any(|row| row.len() != nv) {
+        return None;
+    }
+    let u = surface.knot_vector_u();
+    let v = surface.knot_vector_v();
+    let du = u.len().checked_sub(nu.checked_add(1)?)?;
+    let dv = v.len().checked_sub(nv.checked_add(1)?)?;
+    if !algebraically_clamped(u, du) || !algebraically_clamped(v, dv) {
+        return None;
+    }
+    let (u0, u1) = (*u.first()?, *u.last()?);
+    let (v0, v1) = (*v.first()?, *v.last()?);
+    if ![u0, u1, v0, v1].iter().all(|x| x.is_finite()) || u0 >= u1 || v0 >= v1 {
+        return None;
+    }
+    exact_boundary_line_on_surface(
+        nu.checked_sub(1)?,
+        nv.checked_sub(1)?,
+        |index| surface.curve_v(index),
+        |index| surface.curve_u(index),
+        ((u0, u1), (v0, v1)),
+        match_segment,
+    )
+}
+
 fn exact_bspline_boundary_on_surface(
     curve: &BsplineCurve<Point3>,
     surface: &BsplineSurface<Point3>,
 ) -> Option<ParameterCurve<Line<Point2>, BsplineSurface<Point3>>> {
-    let (u_range, v_range) = surface.try_range_tuple();
-    let ((u0, u1), (v0, v1)) = (u_range?, v_range?);
-    let last_u = surface.control_points().len().checked_sub(1)?;
-    let last_v = surface.control_points().first()?.len().checked_sub(1)?;
-    let boundary = exact_boundary_line_on_surface(
-        last_u,
-        last_v,
-        |index| surface.curve_v(index),
-        |index| surface.curve_u(index),
-        ((u0, u1), (v0, v1)),
-        |boundary| exact_bspline_boundary_segment(curve, boundary),
-    )?;
-    Some(ParameterCurve::new(boundary, surface.clone()))
+    let line = clamped_boundary_line(surface, |boundary| {
+        exact_bspline_boundary_segment(curve, boundary)
+    })?;
+    Some(ParameterCurve::new(line, surface.clone()))
 }
 
 fn exact_nurbs_boundary_on_surface(
     curve: &NurbsCurve<Vector4>,
     surface: &NurbsSurface<Vector4>,
 ) -> Option<ParameterCurve<Line<Point2>, NurbsSurface<Vector4>>> {
-    let (u_range, v_range) = surface.try_range_tuple();
-    let ((u0, u1), (v0, v1)) = (u_range?, v_range?);
-    let last_u = surface.control_points().len().checked_sub(1)?;
-    let last_v = surface.control_points().first()?.len().checked_sub(1)?;
-    let boundary = exact_boundary_line_on_surface(
-        last_u,
-        last_v,
-        |index| surface.curve_v(index),
-        |index| surface.curve_u(index),
-        ((u0, u1), (v0, v1)),
-        |boundary| exact_nurbs_boundary_segment(curve, boundary),
-    )?;
-    Some(ParameterCurve::new(boundary, surface.clone()))
+    let line = clamped_boundary_line(surface.non_rationalized(), |boundary| {
+        exact_homogeneous_boundary_segment(curve.non_rationalized(), boundary)
+    })?;
+    Some(ParameterCurve::new(line, surface.clone()))
 }
 
 fn exact_revolution_isoparametric_boundary_from_homogeneous<C>(
@@ -592,9 +668,17 @@ impl ExactParameterBoundary2D<BsplineSurface<Point3>> for Line<Point3> {
         &self,
         surface: &BsplineSurface<Point3>,
     ) -> Option<Self::BoundaryCurve> {
-        (surface.degrees() == (1, 1))
+        let edge = BsplineCurve::new_unchecked(KnotVector::bezier_knot(1), vec![self.0, self.1]);
+        exact_bspline_boundary_on_surface(&edge, surface).or_else(|| {
+            (surface.degrees() == (1, 1)
+                && surface.control_points().len() == 2
+                && surface
+                    .control_points()
+                    .first()
+                    .is_some_and(|row| row.len() == 2))
             .then(|| exact_line_boundary_on_affine_surface(self, surface))
             .flatten()
+        })
     }
 }
 

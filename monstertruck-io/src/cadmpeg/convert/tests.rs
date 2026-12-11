@@ -283,8 +283,7 @@ fn xy_plane() -> SurfaceGeometry {
 /// edge on it spans `[0, |to - from|]`.
 fn line_through(from: (f64, f64, f64), to: (f64, f64, f64)) -> (CurveGeometry, f64) {
     let direction = IrVector3::new(to.0 - from.0, to.1 - from.1, to.2 - from.2);
-    let length =
-        (direction.x * direction.x + direction.y * direction.y + direction.z * direction.z).sqrt();
+    let length = direction.x.hypot(direction.y).hypot(direction.z);
     (
         solved_curve(SolvedCurveGeometry::Line(
             LineCurve::try_new(
@@ -515,9 +514,9 @@ fn a_reversed_face_sense_reverses_the_stored_boundary_with_it() {
         .map(|edge_use| (edge_use.index, edge_use.orientation))
         .collect();
     effective.reverse();
-    effective
-        .iter_mut()
-        .for_each(|(_, orientation)| *orientation = !*orientation);
+    for (_, orientation) in &mut effective {
+        *orientation = !*orientation;
+    }
     assert_eq!(
         effective,
         vec![(0, true), (1, true), (2, true)],
@@ -551,7 +550,9 @@ fn a_mirrored_body_keeps_every_face_outward() {
             .fold(Vector3::new(0.0, 0.0, 0.0), |sum, point| {
                 sum + point.position_vector()
             })
-            / shell.vertices.len() as f64,
+            / f64::from(
+                u32::try_from(shell.vertices.len()).expect("fixture vertex count fits u32"),
+            ),
     );
     for (index, face) in shell.faces.iter().enumerate() {
         let (mut sum, mut count) = (Vector3::new(0.0, 0.0, 0.0), 0.0);
@@ -681,7 +682,7 @@ fn a_cylinder_stays_a_surface_of_revolution() {
     };
     for (u, v) in [(0.0, 0.0), (1.0, 0.5), (2.5, 1.0)] {
         let point = revolution.evaluate(u, v);
-        let radial = (point.x * point.x + point.y * point.y).sqrt();
+        let radial = point.x.hypot(point.y);
         assert!(
             (radial - 5.0).abs() < 1.0e-9,
             "{radial} from the axis, not 5"
@@ -722,8 +723,8 @@ fn a_torus_keeps_the_axis_it_was_given() {
     };
     for (u, v) in [(0.0, 0.0), (1.0, 2.0), (3.0, 4.5)] {
         let point = torus.evaluate(u, v);
-        let ring_distance = (point.y * point.y + point.z * point.z).sqrt();
-        let to_tube_centre = ((ring_distance - 10.0).powi(2) + point.x * point.x).sqrt();
+        let ring_distance = point.y.hypot(point.z);
+        let to_tube_centre = (ring_distance - 10.0).hypot(point.x);
         assert!(
             (to_tube_centre - 2.0).abs() < 1.0e-9,
             "{to_tube_centre} from the tube centre, not 2"
@@ -796,13 +797,16 @@ fn assert_face_faces_like_the_source(
     sense: Sense,
     samples: &[(f64, f64)],
 ) {
+    let expected_samples: Vec<_> = samples
+        .iter()
+        .map(|&(u, v)| ir_oriented_normal(&geometry, sense, u, v))
+        .collect();
     let mut builder = triangle_sheet();
-    builder.ir.model.surfaces[0].geometry = geometry.clone();
+    builder.ir.model.surfaces[0].geometry = geometry;
     builder.ir.model.faces[0].sense = sense;
     let bodies = builder.convert().expect("the face converts");
     let face = &sheet_of(&bodies).faces[0];
-    for &(u, v) in samples {
-        let (point, expected) = ir_oriented_normal(&geometry, sense, u, v);
+    for (&(u, v), (point, expected)) in samples.iter().zip(expected_samples) {
         let got = converted_oriented_normal(face, point);
         assert!(
             got.dot(&expected) > 0.999,
@@ -1000,7 +1004,7 @@ fn a_circular_edge_becomes_an_exact_arc_between_its_vertices() {
     for step in 1..8 {
         let t = start + (end - start) * f64::from(step) / 8.0;
         let point = converted.evaluate(t);
-        let radial = (point.x * point.x + point.y * point.y).sqrt();
+        let radial = point.x.hypot(point.y);
         assert!((radial - 3.0).abs() < 1.0e-12, "off the circle at t = {t}");
         assert!(point.z.abs() < 1.0e-12);
     }
@@ -1077,7 +1081,7 @@ fn a_rational_nurbs_edge_keeps_its_weights() {
     ));
     let converted = convert_curve(&geometry, None).expect("the rational quarter circle");
     let point = converted.evaluate(0.5);
-    let radial = (point.x * point.x + point.y * point.y).sqrt();
+    let radial = point.x.hypot(point.y);
     assert!(
         (radial - 1.0).abs() < 1.0e-12,
         "the midpoint sits at radius {radial}, so the weights were lost"
@@ -1107,8 +1111,8 @@ fn assert_traces(converted: &Curve, geometry: &CurveGeometry, (from, to): (f64, 
     );
     for step in 0..=16 {
         let fraction = f64::from(step) / 16.0;
-        let source = ir_curve_point(geometry, from + (to - from) * fraction);
-        let got = converted.evaluate(start + (end - start) * fraction);
+        let source = ir_curve_point(geometry, (to - from).mul_add(fraction, from));
+        let got = converted.evaluate((end - start).mul_add(fraction, start));
         assert!(
             got.distance(source) < 1.0e-9,
             "at fraction {fraction} the source is at {source:?}, the conversion at {got:?}"
@@ -1195,7 +1199,7 @@ fn a_periodic_nurbs_curve_maps_exactly_over_every_interval() {
             (1.0, 2.5),  // straddling the seam from below
             (2.0, 6.0),  // exactly one turn
         ] {
-            let converted = convert_curve(&geometry, Some([interval.0, interval.1]))
+            let converted = convert_curve(&geometry, Some(interval.into()))
                 .unwrap_or_else(|error| panic!("{interval:?} converts: {error}"));
             assert!(is_clamped(&converted));
             assert_traces(&converted, &geometry, interval);
@@ -1731,7 +1735,7 @@ fn a_closed_circular_edge_without_a_parameter_range_converts() {
     // closed at the seam.
     assert!(curve.evaluate(start).distance(seam) < 1.0e-9);
     assert!(curve.evaluate(end).distance(seam) < 1.0e-9);
-    let opposite = curve.evaluate(0.5 * (start + end));
+    let opposite = curve.evaluate(start.midpoint(end));
     assert!(
         opposite.distance(Point3::new(-1.0, 0.0, 0.0)) < 1.0e-9,
         "the closed edge must traverse the whole circle, midpoint at {opposite:?}"
@@ -1896,7 +1900,7 @@ fn definition(builder: &mut Builder, bodies: &[&str]) -> String {
             label: None,
             description: None,
             part_number: None,
-            bom_properties: Default::default(),
+            bom_properties: std::collections::BTreeMap::new(),
             bodies: bodies.iter().map(|body| ident(body)).collect(),
             sketches: Vec::new(),
             native_ref: None,
@@ -1918,12 +1922,11 @@ fn occurrence(
         prototype: PrototypeReference::Local {
             definition: ident(definition),
         },
-        parent: match parent {
-            None => OccurrenceParent::Root {},
-            Some(parent) => OccurrenceParent::Occurrence {
+        parent: parent.map_or(OccurrenceParent::Root {}, |parent| {
+            OccurrenceParent::Occurrence {
                 occurrence: ident(parent),
-            },
-        },
+            }
+        }),
         ordinal: 0,
         transform,
         linked_prototype: None,
@@ -2184,7 +2187,10 @@ fn decoder_losses_ride_on_the_import_and_reach_the_summary() {
     );
     // And a document handed in without a decode claims no losses rather than
     // inventing an empty report's worth of confidence: the field is empty.
-    assert!(builder.import().unwrap().losses.is_empty());
+    assert_eq!(
+        builder.import().unwrap().losses,
+        Vec::<crate::cadmpeg::DecoderLoss>::new()
+    );
 }
 
 // ---------------------------------------------------------------------------

@@ -117,9 +117,12 @@ doc:
 
 # cargo-rdme's output is NOT stable across major versions: v1.5 left stripped
 # intralinks as broken markdown (`` `Shell`(monstertruck_topology::Shell) ``)
-# where v2 removes them properly. CI pins the exact version below, so pin the
-# same one locally or `readme-check` will disagree with CI.
-rdme_version := "2.1.0"
+# where v2 removes them properly. Both the CI installer and local checks use
+# this single version pin, maintained by Renovate.
+rdme_version := "2.2.3"
+
+rdme-version:
+    @printf '%s\n' "{{ rdme_version }}"
 
 # Crates whose README is generated from their crate-level docs by `cargo rdme`.
 rdme_crates := "monstertruck monstertruck-assembly monstertruck-core monstertruck-derive monstertruck-fillet monstertruck-geometry monstertruck-gpu monstertruck-healing monstertruck-io monstertruck-mesh monstertruck-meshing monstertruck-modeling monstertruck-render monstertruck-solid monstertruck-topology monstertruck-traits monstertruck-wasm"

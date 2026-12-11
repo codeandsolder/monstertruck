@@ -3,6 +3,7 @@ use crate::{BsplineCurve, KnotVector, Vector4};
 
 fn frame() -> Frame {
     Frame {
+        chart: Chart::Revolution,
         center: Point3::new(0.0, 0.0, 0.0),
         basis: [Vector3::x(), Vector3::y(), Vector3::z()],
         major: Some(3.0),
