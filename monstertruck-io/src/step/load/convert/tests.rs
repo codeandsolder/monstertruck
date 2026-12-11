@@ -383,9 +383,10 @@ fn cylinder_surface() -> Surface {
     let center = Point3::origin();
     let point = Point3::new(1.0, 0.0, 0.0);
     let line = Line(point, point + axis);
-    Surface::Elementary(ElementarySurface::CylindricalSurface(Processor::new(
-        RevolutionSurface::by_revolution(line, center, axis),
-    )))
+    let mut surface = Processor::new(RevolutionSurface::by_revolution(line, center, axis));
+    // STEP cylinder convention: longitude U, axial coordinate V.
+    surface.invert();
+    Surface::Elementary(ElementarySurface::CylindricalSurface(surface))
 }
 
 fn line_pcurve(surface: &Surface, u: f64) -> step_geometry::StepParameterCurve {
@@ -426,4 +427,39 @@ fn seam_curve_opposite_orientations_use_opposite_parameter_curves() {
 
     assert!(forward_start.x.near(&0.0));
     assert!(backward_start.x.near(&TAU));
+}
+
+#[test]
+fn unbounded_line_seam_is_restricted_to_the_spatial_edge_and_preserves_both_branches() {
+    let surface = cylinder_surface();
+    let leader = Curve3D::Line(Line(surface.evaluate(0.0, 0.2), surface.evaluate(0.0, 0.8)));
+    let unbounded = |longitude| {
+        step_geometry::StepParameterCurve::new(
+            Box::new(Curve2D::Line(Line(
+                Point2::new(longitude, -30.0),
+                Point2::new(longitude, -28.0),
+            ))),
+            Box::new(surface.clone()),
+        )
+    };
+    let curve = Curve3D::SurfaceCurve(SurfaceCurve3D::new(
+        StepSurfaceCurveKind::Seam,
+        Box::new(leader),
+        vec![
+            SurfaceCurveAssociatedGeometry::ParameterCurve(unbounded(0.0)),
+            SurfaceCurveAssociatedGeometry::ParameterCurve(unbounded(TAU)),
+        ],
+        StepSurfaceCurveRepresentation::ParameterCurve0,
+    ));
+    for (forward, longitude, start, end) in [(true, 0.0, 0.2_f64, 0.8), (false, TAU, 0.8, 0.2)] {
+        let trim =
+            Table::exact_trim_curve_on(&curve, &surface, forward).expect("bounded seam trim");
+        let (t0, t1) = trim.curve().range_tuple();
+        for index in 0..=8 {
+            let fraction = f64::from(index) / 8.0;
+            let uv = trim.curve().evaluate((t1 - t0).mul_add(fraction, t0));
+            assert!(uv.x.near(&longitude));
+            assert!(uv.y.near(&(end - start).mul_add(fraction, start)));
+        }
+    }
 }

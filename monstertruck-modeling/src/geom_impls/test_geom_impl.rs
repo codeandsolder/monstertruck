@@ -207,7 +207,7 @@ proptest! {
         // Any point on the curve lies in the circle arc from `p0` to `p1`.
         // Check by the circular angle theorem.
         let angle0 = monstertruck_core::angle_between(pt2 - pt1, pt2 - pt0);
-        prop_assert_near!(angle0 * 2.0, (2.0 * PI) - angle);
+        prop_assert_near!(angle0 * 2.0, std::f64::consts::TAU - angle);
     }
 
     #[test]

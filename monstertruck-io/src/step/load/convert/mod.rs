@@ -698,7 +698,10 @@ impl Table {
                     .cloned()
                     .collect::<Vec<_>>();
                 let index = usize::from(!orientation);
-                curves.get(index).or_else(|| curves.first()).cloned()
+                curves
+                    .get(index)
+                    .or_else(|| curves.first())
+                    .and_then(|trim| curve.bounded_parameter_curve_on(trim, surface))
             })
             .flatten()
     }

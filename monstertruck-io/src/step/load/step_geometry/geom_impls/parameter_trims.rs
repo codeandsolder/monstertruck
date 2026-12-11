@@ -782,7 +782,27 @@ fn exact_ellipse_parameter_curve_on_sphere(
 ) -> Option<StepParameterCurve> {
     let frame = ellipse_circle_frame_in_processor(curve, processor)?;
     let sphere = &processor.entity().0;
-    let (u, v) = sphere.search_parameter(frame.front, SearchParameterHint2D::None, 30)?;
+    let (u, mut v) = sphere.search_parameter(frame.front, SearchParameterHint2D::None, 30)?;
+    // The azimuth of a pole is arbitrary. Use the meridian's interior to
+    // determine the branch before evaluating its tangent at the endpoint.
+    if u.sin().abs() <= KERNEL_EPSILON {
+        let middle = processor
+            .transform()
+            .try_inverse()?
+            .apply_point(curve.evaluate(f64::midpoint(frame.range.0, frame.range.1)));
+        let (_, longitude) = sphere.search_parameter(middle, SearchParameterHint2D::None, 30)?;
+        v = longitude;
+    }
+    // STEP uses longitude and latitude, not the underlying geometry
+    // sphere's colatitude and azimuth. Apply the processor's orientation
+    // only after converting between these conventions.
+    let parameter = |polar, azimuth| {
+        processor_parameter(
+            processor.orientation(),
+            azimuth,
+            std::f64::consts::FRAC_PI_2 - polar,
+        )
+    };
     let z = Vector3::z();
     let parallel_center = sphere.center() + z * (sphere.radius() * u.cos());
     let parallel_radius = (sphere.radius() * u.sin()).abs();
@@ -791,8 +811,8 @@ fn exact_ellipse_parameter_curve_on_sphere(
     {
         let rate = unit_angular_rate(frame.tangent, sphere.derivative_v(u, v))?;
         let v1 = f64::mul_add(rate, frame.range.1 - frame.range.0, v);
-        let front = processor_parameter(processor.orientation(), u, v);
-        let back = processor_parameter(processor.orientation(), u, v1);
+        let front = parameter(u, v);
+        let back = parameter(u, v1);
         let parameter_curve = affine_uv_parameter_curve(frame.range, front, back, surface)?;
         return pcurve_sanity_matches_surface_curve(
             curve,
@@ -813,8 +833,8 @@ fn exact_ellipse_parameter_curve_on_sphere(
         return None;
     }
     let u1 = u1.clamp(0.0, std::f64::consts::PI);
-    let front = processor_parameter(processor.orientation(), u, v);
-    let back = processor_parameter(processor.orientation(), u1, v);
+    let front = parameter(u, v);
+    let back = parameter(u1, v);
     let parameter_curve = affine_uv_parameter_curve(frame.range, front, back, surface)?;
     pcurve_sanity_matches_surface_curve(curve, parameter_curve.curve().as_ref(), surface)
         .then_some(parameter_curve)
@@ -1306,6 +1326,66 @@ fn isoparametric_circle_on_cylinder_has_analytic_exact_trim() {
     assert!(line.front().x.near(&line.back().x));
     assert!(line.range_tuple().0.near(&0.0));
     assert!(line.range_tuple().1.near(&TAU));
+}
+
+#[test]
+fn spherical_latitudes_and_polar_meridians_have_exact_step_chart_trims() {
+    use std::f64::consts::FRAC_PI_2;
+
+    let radius = 3.0;
+    let latitude: f64 = 0.6;
+    let longitude: f64 = 1.2;
+    let latitude_transform =
+        Matrix4::from_translation(Vector3::unit_z() * (radius * latitude.sin()))
+            * Matrix4::from_scale(radius * latitude.cos());
+    let meridian_transform = Matrix4::from_angle_z(Rad(longitude))
+        * Matrix4::from_angle_x(Rad(FRAC_PI_2))
+        * Matrix4::from_scale(radius);
+    let latitude_curve = Curve3D::Conic(Conic3D::Ellipse(Processor::with_transform(
+        TrimmedCurve::new(UnitCircle::<Point3>::new(), (0.0, TAU)),
+        latitude_transform,
+    )));
+    let meridian_curve = Curve3D::Conic(Conic3D::Ellipse(Processor::with_transform(
+        TrimmedCurve::new(UnitCircle::<Point3>::new(), (-FRAC_PI_2, FRAC_PI_2)),
+        meridian_transform,
+    )));
+    let mut reversed_meridian = meridian_curve.clone();
+    reversed_meridian.invert();
+
+    for inverted in [false, true] {
+        let mut sphere = SphericalSurface::new(Sphere(
+            monstertruck_geometry::prelude::Sphere::new(Point3::origin(), radius),
+        ));
+        if inverted {
+            sphere.invert();
+        }
+        let surface = Surface::Elementary(ElementarySurface::Sphere(sphere));
+        for (curve, is_latitude) in [
+            (&latitude_curve, true),
+            (&meridian_curve, false),
+            (&reversed_meridian, false),
+        ] {
+            let trim = curve
+                .exact_parameter_boundary_2d(&surface)
+                .expect("exact latitude or meridian on the STEP sphere");
+            let (start, end) = curve.range_tuple();
+            let (trim_start, trim_end) = trim.curve().range_tuple();
+            for index in 0..=32 {
+                let fraction = f64::from(index) / 32.0;
+                let t = (end - start).mul_add(fraction, start);
+                let uv = trim
+                    .curve()
+                    .evaluate((trim_end - trim_start).mul_add(fraction, trim_start));
+                assert!(surface.evaluate(uv.x, uv.y).distance(curve.evaluate(t)) < 1e-8);
+            }
+            if is_latitude {
+                let front = trim.curve().evaluate(trim_start);
+                let back = trim.curve().evaluate(trim_end);
+                let periodic_axis = usize::from(inverted);
+                assert!(((back[periodic_axis] - front[periodic_axis]).abs() - TAU).abs() < 1e-10);
+            }
+        }
+    }
 }
 
 #[test]

@@ -202,9 +202,16 @@ pub(super) fn compact_periodic_closed_loop(
         let Some((min, max)) = curve_axis_span(curve, axis) else {
             continue;
         };
-        let has_periodic_jump = curve
-            .windows(2)
-            .any(|points| (points[1][axis] - points[0][axis]).abs() > period * 0.5);
+        let has_periodic_jump = curve.windows(2).any(|points| {
+            let [front, back] = [points[0], points[1]];
+            (back[axis] - front[axis]).abs() > period * 0.5
+                // Distinct UV endpoints at a pole are intentional chart
+                // boundaries, not an accidental jump across a periodic seam.
+                && !(front[1 - axis].near(&back[1 - axis])
+                    && front.point.near(&back.point)
+                    && sampled_periodic_collapse(surface, axis, front.uv, period)
+                    && sampled_periodic_collapse(surface, axis, back.uv, period))
+        });
         let Some(slack) = periodic_parameter_slack(
             period,
             &[min, max],

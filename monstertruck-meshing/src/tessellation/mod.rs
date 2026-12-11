@@ -172,7 +172,9 @@ pub trait MeshedShape {
 }
 
 pub use triangulation::ExactTrimBoundary2D;
-pub use triangulation::{FaceDropReason, face_drop_count, reset_face_drop_count};
+pub use triangulation::{
+    FaceDropReason, classify_face_drop, face_drop_count, reset_face_drop_count,
+};
 
 /// A typed tessellation refusal, produced ONLY by the opt-in strict meshing path
 /// ([`shell_to_polygon_strict`]).

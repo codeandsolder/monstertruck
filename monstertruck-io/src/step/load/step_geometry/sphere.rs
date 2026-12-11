@@ -95,7 +95,11 @@ impl ParameterDivision2D for Sphere {
     ) -> (Vec<f64>, Vec<f64>) {
         let range = ((PI / 2.0 - v1, PI / 2.0 - v0), (u0, u1));
         let (polar_division, azimuth_division) = self.0.parameter_division(range, tol);
-        let reflected_polar_division = polar_division.into_iter().map(|u| PI / 2.0 - u).collect();
+        let reflected_polar_division = polar_division
+            .into_iter()
+            .rev()
+            .map(|u| PI / 2.0 - u)
+            .collect();
         (azimuth_division, reflected_polar_division)
     }
 }
@@ -152,5 +156,20 @@ proptest::proptest! {
             (n0 - n1).norm_squared() < EPS,
             "normal failed: {n0:?}, {n1:?}"
         );
+    }
+}
+
+#[test]
+fn spherical_parameter_divisions_follow_increasing_step_latitude() {
+    let sphere = Sphere(monstertruck_geometry::prelude::Sphere::new(
+        Point3::new(0.0, 0.0, 0.0),
+        2.0,
+    ));
+    let range = ((0.25, 4.5), (-0.3, 1.2));
+    let (longitude, latitude) = sphere.parameter_division(range, 0.01);
+    for (division, (lo, hi)) in [(&longitude, range.0), (&latitude, range.1)] {
+        assert!(division.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!((division[0] - lo).abs() < 1e-14);
+        assert!((division[division.len() - 1] - hi).abs() < 1e-14);
     }
 }

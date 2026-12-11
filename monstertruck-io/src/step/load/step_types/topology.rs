@@ -265,12 +265,12 @@ impl EdgeCurve {
         c: &SurfaceCurve,
         p: Point3,
         q: Point3,
-        same_sense: bool,
         space: StepModelSpace,
     ) -> Result<Curve3D, StepConvertingError> {
         let curve = {
             if p.near(&q) {
-                return Self::sub_parse_curve3d(&c.curve_3d, p, q, same_sense, space);
+                // The caller applies EDGE_CURVE.same_sense exactly once.
+                return Self::sub_parse_curve3d(&c.curve_3d, p, q, true, space);
             }
             let associated_surface =
                 |entry: &PcurveOrSurface| -> Result<step_geometry::Surface, StepConvertingError> {
@@ -382,7 +382,7 @@ impl EdgeCurve {
                 ))
             }
             CurveAny::SurfaceCurve(c) => {
-                Self::parse_surface_curve3d(c, start_point, end_point, same_sense, space)?
+                Self::parse_surface_curve3d(c, start_point, end_point, space)?
             }
         };
         if !same_sense {
