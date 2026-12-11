@@ -2,7 +2,7 @@ import {installFileDrop} from "./file-drop.js";
 import {assemblyRows,indexAssembly,occurrenceInfo} from "./assembly.js";
 import {VirtualRows} from "./virtual-list.js";
 import {inspectionView} from "./viewport.js";
-import {collectDiagnostics,executionSummary,filterDiagnostics} from "./diagnostics.js";
+import {collectDiagnostics,emptyPanelNotice,executionSummary,filterDiagnostics} from "./diagnostics.js";
 const $ = id => document.getElementById(id);
 const fmt = new Intl.NumberFormat(undefined, {maximumFractionDigits:2});
 const n = value => value == null ? "—" : fmt.format(value);
@@ -16,7 +16,7 @@ let stages = [null,null,null], busy = false, pendingBody = null, reopening = fal
 let selected = new Set(), selectedWhole = false, detail = null, entitySelection = 0;
 let expanded = new Set(), showAll = false, treeLimit = 800;
 let documentIntent = 0, comparisonOptions = null, comparisonBody = null, sourceRoots = [];
-let renderErrors = [null,null,null];
+let renderErrors = [null,null,null], viewportFailure=null;
 let runPhase="idle",activePanel=null,runError=null,replayIssue=null,replayPending=false;
 let assembly=indexAssembly([]),assemblyExpanded=new Set(),sourceMode="step",currentOccurrence=null,assemblyAxes=true;
 
@@ -42,8 +42,12 @@ const view=inspectionView({
   ],
   paneOverlay:$("paneOverlay"),stats:$("stats"),wire:$("wire"),fit:$("fit"),settingsButton:$("graphicsSettings"),clear:$("clear"),
   onPick:(panel,group)=>group?pickGroup(panel,group):clearSelection(),
-  onError:gpuError,onRestored:()=>{$("viewportError").hidden=true;},
-  onReady:value=>{renderer=value;updateOrientation();activity(value?"WebGPU ready · Open a STEP document":"Geometry inspection available; WebGPU initialization failed");}
+  onError:gpuError,onRestored:()=>{if(!viewportFailure)$("viewportError").hidden=true;},
+  onReady:value=>{renderer=value;updateOrientation();activity("WebGPU ready · Open a STEP document");},
+  onUnavailable:message=>{
+    renderer=null;viewportFailure=message;gpuError(message+" · Reopen the app to restore rendering.");
+    updateOrientation();renderDiagnostics();
+  }
 });
 const gpuReady=view.ready,invalidate=view.invalidate;
 const identityOrientation=[1,0,0,0,1,0,0,0,1];
@@ -272,7 +276,8 @@ $("run").onclick=runComparison;$("cancel").onclick=cancel;
 $("exportReport").onclick=()=>{
   if(busy||!comparisonBody||!comparisonOptions)return;
   const report={
-    schema:"monstertruck-recovery-comparison-v2",
+    schema:"monstertruck-recovery-comparison-v3",
+    viewport_failure:viewportFailure,
     execution:executionSummary(stages,runPhase,activePanel,runError,replayIssue),
     source:{name:file?.name??null,bytes:doc?.bytes??null,encoding:doc?.encoding??null,body:comparisonBody},
     settings:{tessellation_mm:comparisonOptions.tolerance,mesh_chord_budget_mm:comparisonOptions.chord,deviation_samples_per_direction:comparisonOptions.deviationSamples},
@@ -655,7 +660,7 @@ function renderRecoveryLists(){
 }
 renderRecoveryLists();
 
-const diagnosticTitles=[...titles,"Intermediate replay","Worker"];
+const diagnosticTitles=[...titles,"Intermediate replay","Worker","Viewport"];
 let diagnosticRows=[],visibleDiagnostics=[],selectedDiagnostic=null;
 const diagnosticView=new VirtualRows($("diagnosticList"),row=>{
   if(row.empty)return el("div","virtual-empty",row.message);
@@ -711,6 +716,13 @@ function renderDiagnostics(reset=false){
     $("diagnosticSearch").value="";$("diagnosticStage").value="all";clearDiagnosticSelection();
   }
   const execution=executionSummary(stages,runPhase,activePanel,runError,replayIssue);
+  for(const [panel,outcome] of execution.stages.entries()){
+    const root=$("paneOverlay").children[panel].querySelector(".pane-notice");
+    const notice=emptyPanelNotice(visibleStage(panel),outcome,panel===1&&!!featureStage,renderErrors[panel]);
+    root.hidden=!notice;
+    root.replaceChildren();
+    if(notice)root.append(el("strong",null,notice.title),el("span",null,notice.message));
+  }
   const summary=$("runSummary");summary.replaceChildren();
   const outcome=el("strong",null,({idle:"No comparison",running:"Comparison running",finished:"Comparison finished",cancelled:"Comparison cancelled",failed:"Comparison failed"})[runPhase]);
   outcome.dataset.phase=runPhase;summary.append(outcome);
@@ -723,7 +735,7 @@ function renderDiagnostics(reset=false){
     const settings=comparisonOptions;
     summary.append(el("span","run-settings","Executed: "+mm(settings.tolerance)+" tessellation · "+mm(settings.chord)+" chord · "+n(settings.deviationSamples)+" samples/direction"));
   }
-  diagnosticRows=collectDiagnostics(stages,renderErrors,featureStage,replayIssue,runError);
+  diagnosticRows=collectDiagnostics(stages,renderErrors,featureStage,replayIssue,runError,viewportFailure);
   if(selectedDiagnostic){
     const previous=selectedDiagnostic;
     const current=diagnosticRows.find(row=>row.panel===previous.panel&&row.kind===previous.kind&&row.group===previous.group&&row.message===previous.message&&row.label===previous.label&&row.sources===previous.sources);

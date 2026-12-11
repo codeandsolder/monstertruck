@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {collectDiagnostics, executionSummary, filterDiagnostics} from "./web/diagnostics.js";
+import {collectDiagnostics, emptyPanelNotice, executionSummary, filterDiagnostics} from "./web/diagnostics.js";
 
 const source={status:"complete",notes:["Skipped invalid trim"],groups:[]};
 const native={status:"partial",notes:["Unresolved union"],groups:[
@@ -21,3 +21,14 @@ assert.deepEqual(filterDiagnostics(rows,"1","cap"),[]);
 assert.equal(filterDiagnostics(rows,"all","").length,8);
 assert.equal(collectDiagnostics([null,null,null],[null,null,null],null,null,null).length,0);
 console.log("Recovery diagnostics: outcome, cancellation, failure, provenance and filter checks passed");
+
+assert.equal(emptyPanelNotice({status:"complete",triangles:63446},"complete",false,null),null);
+assert.deepEqual(emptyPanelNotice({status:"unrecovered",triangles:0,notes:["No admitted constructive recovery"]},"unrecovered",false,null),{title:"No admitted recovery",message:"No admitted constructive recovery"});
+assert.deepEqual(emptyPanelNotice({status:"partial",triangles:0,notes:["Shell 0: unmatched sample"]},"partial",false,null),{title:"No recovered geometry",message:"Shell 0: unmatched sample"});
+assert.deepEqual(emptyPanelNotice({status:"complete",triangles:63446},"complete",false,"Buffer allocation failed"),{title:"GPU upload failed",message:"Buffer allocation failed"});
+assert.equal(emptyPanelNotice(null,"cancelled",false,null).title,"Cancelled");
+assert.equal(emptyPanelNotice(null,"idle",false,null),null);
+
+const lost=collectDiagnostics([null,null,null],[null,null,null],null,null,null,"Device destroyed");
+assert.deepEqual(lost,[{panel:5,kind:"GPU device",message:"Device destroyed"}]);
+assert.deepEqual(filterDiagnostics(lost,"5","destroyed"),lost);

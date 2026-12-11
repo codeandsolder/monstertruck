@@ -56,3 +56,10 @@
 #diagnosticDetail{border-left:1px solid var(--edge);padding-left:10px}
 .diagnostic-message{white-space:pre-wrap}
 @media(max-width:720px){.diagnostics-view{min-height:260px}.diagnostic-content{grid-template-columns:minmax(0,1fr);grid-template-rows:150px minmax(70px,auto)}#diagnosticDetail{border-left:0;border-top:1px solid var(--edge);padding:8px 0;max-height:160px}}
+
+/* Empty stages are explicit outcomes, not unexplained black panes. */
+.pane-overlay>div{position:relative}
+.pane-notice{position:absolute;inset:50% 12px auto;transform:translateY(-50%);display:flex;flex-direction:column;align-items:center;text-align:center;gap:7px;max-height:85%;overflow:hidden;color:var(--muted)}
+.pane-notice[hidden],.graphics-settings-open .pane-notice{display:none}
+.pane-notice strong{color:var(--ink);font-size:clamp(12px,1.2vw,16px)}
+.pane-notice span{font-size:11px;line-height:1.4;overflow-wrap:anywhere;max-width:42ch}

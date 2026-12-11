@@ -99,9 +99,11 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     check($("runSummary").querySelector('[data-phase="cancelled"]'),"Cancellation not retained");
     check($("runSummary").querySelectorAll('[data-outcome="cancelled"]').length===3,"Uncomputed stages not marked cancelled");
     check($("exportReport").disabled,"Cancelled run exported stale stages");
+    check([...$("paneOverlay").querySelectorAll(".pane-notice")].every(node=>!node.hidden&&node.textContent.includes("Cancelled")),"Cancelled panels were left unexplained");
     $("run").click();
     await until(()=>$("activity").textContent.startsWith("Comparison finished"),"Rerun after cancellation");
     check($("runSummary").querySelectorAll('[data-outcome="complete"]').length===3,"Rerun did not replace cancelled outcomes");
+    check([...$("paneOverlay").querySelectorAll(".pane-notice")].every(node=>node.hidden),"Successful geometry still covered by empty-panel notice");
     $("evidenceTab").click();
     for (const panel of [1,2]) {
         const metric = $("stats").children[panel].querySelector('[data-metric="Sampled max"] strong');
@@ -210,7 +212,7 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     check(report.settings.tessellation_mm===0.01,"Report used edited rather than executed settings");
     check(report.settings.deviation_samples_per_direction===2048,"Report lost measurement settings");
     check(report.stages.every(stage=>stage.info.status==="complete"),"Report lost recovery stages");
-    check(report.schema==="monstertruck-recovery-comparison-v2"&&report.execution.phase==="finished"&&
+    check(report.schema==="monstertruck-recovery-comparison-v3"&&report.viewport_failure===null&&report.execution.phase==="finished"&&
       report.execution.stages.every(status=>status==="complete"),"Report lost execution state");
     check(report.stages[1].info.nodes.length>0&&report.stages[2].info.surface_deviation,"Report lost recovery evidence");
     $("tol").value="0.01";
@@ -525,6 +527,38 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     });
     check(empty,"Consumed handoff retained local file data");
     lodFrame.remove();
+    // Lose the actual GPU device while settings is open. Install the hook
+    // before page scripts load, using a fresh iframe document with the app
+    // modules loaded in its own realm.
+    for(const mode of ["index","lod"]){
+      const faultFrame=document.createElement("iframe");
+      faultFrame.style.cssText="width:1440px;height:950px;border:0";
+      const html=await (await fetch("/"+mode+".html")).text();
+      const bootstrap='<script>const request=GPUAdapter.prototype.requestDevice;GPUAdapter.prototype.requestDevice=async function(...args){const device=await request.apply(this,args);window.testDevice=device;return device;};</'+'script>';
+      faultFrame.srcdoc=html.replace("<head>","<head>"+bootstrap);
+      document.body.append(faultFrame);
+      const get=id=>faultFrame.contentDocument.getElementById(id);
+      await until(()=>get("graphicsSettings")&&!get("graphicsSettings").disabled,mode+" fault fixture initialization");
+      get("graphicsSettings").click();
+      check(get("graphicsSettings").getAttribute("aria-pressed")==="true",mode+" settings did not open");
+      faultFrame.contentWindow.testDevice.destroy();
+      await until(()=>!get("viewportError").hidden&&get("viewportError").textContent.includes("WebGPU device lost"),mode+" device failure reporting");
+      check(get("graphicsSettings").disabled&&get("graphicsSettings").getAttribute("aria-pressed")==="false",mode+" dead GPU left a modal open");
+      // A subsequent file still yields CPU statistics and cannot erase the
+      // viewport failure or submit geometry to the destroyed GPU.
+      get("welcomeSample").click();
+      await until(()=>get("activity").textContent.startsWith("Comparison finished"),mode+" CPU recovery after device loss");
+      check(!get("viewportError").hidden&&get("viewportError").textContent.includes("WebGPU device lost"),mode+" lost persistent device error");
+      check(Number(get("stats").children[0].querySelector(".metric strong")?.textContent.replaceAll(",",""))>0,mode+" lost CPU geometry statistics");
+      check(!get("exportReport").disabled,mode+" lost CPU report");
+      let failureReport;
+      const fw=faultFrame.contentWindow;
+      fw.URL.createObjectURL=blob=>{failureReport=blob;return "blob:failure-report";};
+      fw.HTMLAnchorElement.prototype.click=()=>{};
+      get("exportReport").click();
+      check(failureReport&&JSON.parse(await failureReport.text()).viewport_failure.includes("WebGPU device lost"),mode+" report omitted device loss");
+      faultFrame.remove();
+    }
     // A large metadata list must not allocate a DOM node for every row.
     const {VirtualRows}=await import("/virtual-list.js");
     const css=document.createElement("link");css.rel="stylesheet";css.href="/style.css";

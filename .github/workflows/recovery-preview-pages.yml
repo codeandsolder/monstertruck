@@ -2,44 +2,20 @@ name: Recovery Lab website
 
 on:
   push:
-    branches: [master]
-    paths:
-      - 'step-redox/tools/recovery-preview/**'
-      - 'monstertruck-mesh-lod/**'
-      - 'monstertruck-planar/**'
-      - '.github/workflows/recovery-preview-pages.yml'
-  pull_request:
-    branches: [master]
-    paths:
-      - 'step-redox/tools/recovery-preview/**'
-      - 'monstertruck-mesh-lod/**'
-      - 'monstertruck-planar/**'
-      - '.github/workflows/recovery-preview-pages.yml'
-  workflow_dispatch:
-    inputs:
-      yarugc_revision:
-        description: Full commit SHA of Yarugc main containing the inspection renderer
-        required: true
-        type: string
-        default: 40844070324911ac4d4e329f8b4195c379a9e6cf
-      publish:
-        description: Publish to GitHub Pages (otherwise upload a static-site artifact)
-        default: false
-        type: boolean
+    tags: ["v*"]
 
 env:
-  RECOVERY_RENDERER_REVISION: ${{ inputs.yarugc_revision || '40844070324911ac4d4e329f8b4195c379a9e6cf' }}
+  RECOVERY_RENDERER_REVISION: b807277ec01247647564617111feb3bc9529829e
 
 permissions:
   contents: read
 
 concurrency:
-  group: recovery-preview-website-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: recovery-preview-website
+  cancel-in-progress: false
 
 jobs:
   build:
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
@@ -69,24 +45,24 @@ jobs:
           git merge-base --is-ancestor HEAD origin/main
       - name: Resolve Monstertruck compiler
         id: monstertruck-compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@59e778c301c5cabb7fe1e4b41abaf72cf7495900 # main
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
       - name: Resolve Yarugc compiler
         id: yarugc-compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@59e778c301c5cabb7fe1e4b41abaf72cf7495900 # main
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
         with:
           repository-path: target/recovery-preview-deps/yarugc
       - name: Install Monstertruck compiler
-        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@59e778c301c5cabb7fe1e4b41abaf72cf7495900 # main
+        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
         with:
           toolchain: ${{ steps.monstertruck-compiler.outputs.channel }}
           targets: wasm32-unknown-unknown
       - name: Install Yarugc compiler
-        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@59e778c301c5cabb7fe1e4b41abaf72cf7495900 # main
+        uses: codeandsolder/ci-workflows/.github/actions/install-rust-toolchain@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
         with:
           toolchain: ${{ steps.yarugc-compiler.outputs.channel }}
           targets: wasm32-unknown-unknown
       - name: Setup mandatory sccache
-        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@59e778c301c5cabb7fe1e4b41abaf72cf7495900 # main
+        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
         with:
           rust-toolchain: ${{ steps.monstertruck-compiler.outputs.channel }}
           cache-scope: recovery-preview-website
@@ -120,7 +96,7 @@ jobs:
           node step-redox/tools/recovery-preview/test-browser.mjs target/recovery-preview-deps/yarugc target/recovery-preview-site "$(command -v google-chrome)"
       - name: Finalize mandatory sccache
         if: always()
-        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@59e778c301c5cabb7fe1e4b41abaf72cf7495900 # main
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
       - name: Upload static site
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -128,13 +104,11 @@ jobs:
           path: target/recovery-preview-site
           if-no-files-found: error
       - name: Upload Pages artifact
-        if: github.event_name == 'push' || inputs.publish
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: target/recovery-preview-site
 
   deploy:
-    if: (github.event_name == 'push' || inputs.publish) && github.ref == 'refs/heads/master'
     needs: build
     runs-on: ubuntu-26.04
     timeout-minutes: 10

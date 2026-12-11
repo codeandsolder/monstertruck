@@ -1,0 +1,19 @@
+name: KCL conformance
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kcl-conformance:
+    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
+    with:
+      checkout-submodules: "true"
+      rustflags: "-D warnings"
+      timeout-minutes: 90
+      command: |
+        mkdir -p target/kcl-conformance
+        cd target/kcl-conformance
+        cargo run --locked --manifest-path ../../step-redox/experiments/kcl-monstertruck-spike/Cargo.toml --features kcl-conformance
