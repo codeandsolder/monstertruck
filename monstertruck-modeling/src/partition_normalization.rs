@@ -13,6 +13,72 @@ use monstertruck_topology::{
 };
 use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
 
+/// Connected, consistently oriented native analytic patches in shell face order.
+///
+/// Chart cuts (including the two halves of a periodic revolution) are not
+/// distinct geometric selection targets. Only shared topological edges can
+/// join patches; disconnected or merely coaxial but different supports remain
+/// distinct. Unsupported carriers remain individual faces. This is a read-only
+/// partition, not a trim rewrite or a source-boundary equivalence proof.
+#[must_use]
+pub fn analytic_face_components(shell: &Shell) -> Vec<Vec<usize>> {
+    let carriers = shell
+        .iter()
+        .map(|face| crate::geometry::analytic_carrier(&face.oriented_surface()))
+        .collect::<Vec<_>>();
+    let mut edge_faces = Map::<EdgeId, Vec<usize>>::default();
+    for (index, face) in shell.iter().enumerate() {
+        for edge in face.edge_iter() {
+            edge_faces.entry(edge.id()).or_default().push(index);
+        }
+    }
+    let mut neighbors = vec![Vec::new(); shell.len()];
+    for faces in edge_faces.values() {
+        if let &[a, b] = faces.as_slice()
+            && a != b
+        {
+            neighbors[a].push(b);
+            neighbors[b].push(a);
+        }
+    }
+    for adjacent in &mut neighbors {
+        adjacent.sort_unstable();
+        adjacent.dedup();
+    }
+    let mut seen = vec![false; shell.len()];
+    let mut components = Vec::new();
+    for seed in 0..shell.len() {
+        if seen[seed] {
+            continue;
+        }
+        seen[seed] = true;
+        let mut component = vec![seed];
+        if let Some(anchor) = carriers[seed] {
+            let mut cursor = 0;
+            while let Some(&face) = component.get(cursor) {
+                for &neighbor in &neighbors[face] {
+                    if !seen[neighbor]
+                        && carriers[neighbor].is_some_and(|candidate| {
+                            anchor.same_domain(
+                                candidate,
+                                KERNEL_EPSILON,
+                                DEFAULT_NUMERICAL_TOLERANCES.same_domain_similarity,
+                            ) == Some(CarrierDomainRelation::SameOrientation)
+                        })
+                    {
+                        seen[neighbor] = true;
+                        component.push(neighbor);
+                    }
+                }
+                cursor += 1;
+            }
+        }
+        component.sort_unstable();
+        components.push(component);
+    }
+    components
+}
+
 fn same_plane(a: &Surface, b: &Surface) -> Option<SurfaceDomainRelation> {
     if !matches!((a, b), (Surface::Plane(_), Surface::Plane(_))) {
         return None;
@@ -102,5 +168,44 @@ pub fn normalize_planar_partitions(shell: &Shell) -> crate::Result<Shell> {
         Ok(normalized)
     } else {
         Ok(shell.clone())
+    }
+}
+
+#[cfg(test)]
+mod analytic_face_component_tests {
+    use super::*;
+    use crate::Wire;
+
+    fn revolved_band(y: f64) -> crate::Result<Shell> {
+        let start = builder::vertex(Point3::new(2.0, y, 0.0));
+        let shoulder = builder::vertex(Point3::new(2.0, y + 1.0, 0.0));
+        let end = builder::vertex(Point3::new(3.0, y + 2.0, 0.0));
+        let wire: Wire = vec![
+            builder::line(&start, &shoulder),
+            builder::line(&shoulder, &end),
+        ]
+        .into();
+        builder::revolve(
+            &wire,
+            Point3::origin(),
+            Vector3::unit_y(),
+            builder::SweepAngle::Closed,
+            2,
+        )
+    }
+
+    #[test]
+    fn periodic_chart_halves_share_selection_but_distinct_carriers_do_not() -> crate::Result<()> {
+        let first = revolved_band(0.0)?;
+        assert_eq!(first.len(), 4);
+        let groups = analytic_face_components(&first);
+        assert_eq!(groups, vec![vec![0, 2], vec![1, 3]]);
+        let second = revolved_band(4.0)?;
+        let combined: Shell = first.into_iter().chain(second).collect();
+        assert_eq!(
+            analytic_face_components(&combined),
+            vec![vec![0, 2], vec![1, 3], vec![4, 6], vec![5, 7]]
+        );
+        Ok(())
     }
 }

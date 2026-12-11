@@ -853,9 +853,8 @@ impl PreviewSession {
         Ok(())
     }
 
-    /// Build a complete selection journal before emitting geometry. If the
-    /// proof is unavailable, individual native faces remain locally selectable
-    /// without attaching invented source identities.
+    /// Native selection identity follows the evaluated geometry, independent
+    /// of whether authored boundary correspondence can be certified.
     fn native_face_groups(
         &self,
         source: &SourceTessellation,
@@ -874,49 +873,67 @@ impl PreviewSession {
         } else {
             Err(anyhow::anyhow!("No verified final-body boundary"))
         };
-        match correspondence {
+        let correspondence = match correspondence {
             Ok(plan) => {
-                let mut ids = Vec::with_capacity(plan.groups.len());
-                for group in plan.groups {
-                    let kind = support_kind(&group.support);
-                    let label = format!(
-                        "{kind} · {} source / {} native faces",
-                        group.sources.len(),
-                        group.faces
-                    );
-                    ids.push(stage.add_group(
-                        label,
-                        "Certified native carrier group".into(),
-                        group.sources,
-                        group.faces,
-                        None,
-                    )?);
-                }
                 stage.info.native_correspondence_faces = Some(faces);
-                Ok(plan
-                    .occurrences
-                    .into_iter()
-                    .map(|index| ids[index])
-                    .collect())
+                Some(plan)
             }
             Err(error) => {
                 stage.info.native_correspondence_faces = Some(0);
                 stage.info.notes.push(format!(
                     "Native face cross-selection unavailable: {error:#}"
                 ));
-                (0..faces)
-                    .map(|face| {
-                        stage.add_group(
-                            format!("Native face {}", face + 1),
-                            "Native face · local only".into(),
-                            Vec::new(),
-                            1,
-                            None,
-                        )
-                    })
-                    .collect()
+                None
             }
+        };
+        let mut ids = vec![0; faces];
+        let mut offset = 0;
+        for shell in shape.solid().boundaries() {
+            for component in monstertruck_modeling::analytic_face_components(shell) {
+                let mut sources = BTreeSet::new();
+                let mut kinds = BTreeSet::new();
+                if let Some(plan) = &correspondence {
+                    for &face in &component {
+                        let group = &plan.groups[plan.occurrences[offset + face]];
+                        sources.extend(group.sources.iter().cloned());
+                        kinds.insert(support_kind(&group.support));
+                    }
+                }
+                let count = component.len();
+                let kind = kinds
+                    .first()
+                    .copied()
+                    .filter(|_| kinds.len() == 1)
+                    .unwrap_or("Native carrier");
+                let (label, category) = if correspondence.is_some() {
+                    (
+                        format!("{kind} · {} source / {count} native faces", sources.len()),
+                        "Certified native carrier group",
+                    )
+                } else {
+                    (
+                        format!("Native carrier · {count} faces"),
+                        "Native carrier · local only",
+                    )
+                };
+                let group = stage.add_group(
+                    label,
+                    category.into(),
+                    sources.into_iter().collect(),
+                    count,
+                    None,
+                )?;
+                for face in component {
+                    ids[offset + face] = group;
+                }
+            }
+            offset += shell.len();
         }
+        ensure!(
+            ids.iter().all(|&id| id != 0),
+            "native face omitted from selection partition"
+        );
+        Ok(ids)
     }
 
     fn certified_face_groups(
@@ -953,7 +970,6 @@ impl PreviewSession {
 struct NativeSelectionGroup {
     support: OrientedSupportKey,
     sources: Vec<String>,
-    faces: usize,
 }
 
 struct NativeSelectionPlan {
@@ -984,7 +1000,6 @@ impl NativeSelectionPlan {
                     .into_iter()
                     .map(|id| key(section, id))
                     .collect(),
-                faces: group.second_faces.len(),
             });
         }
         let occurrences = layout
@@ -1189,6 +1204,44 @@ const fn node_label(node: &CadNode) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn production_radial_slot_selects_native_carriers_without_source_proof() -> Result<()> {
+        let bytes = include_bytes!("../../../validation/fixtures/production_radial_slot.step");
+        let mut session = PreviewSession::open(bytes)?;
+        let body = session.summary().bodies.first().context("fixture body")?;
+        session.tessellate(body.section, body.id.parse()?, 0.01, None)?;
+        let native = session.recover_native()?;
+        assert!(native.info.triangles > 0);
+        assert!(native.info.groups.len() < native.info.topology_faces);
+        assert_eq!(
+            native
+                .info
+                .groups
+                .iter()
+                .map(|group| group.faces)
+                .sum::<usize>(),
+            native.info.topology_faces
+        );
+        assert!(
+            native
+                .info
+                .groups
+                .iter()
+                .any(|group| group.faces > 1 && group.polygons > 0)
+        );
+        if native.info.native_boundary_verified != Some(true) {
+            assert_eq!(native.info.native_correspondence_faces, Some(0));
+            assert!(
+                native
+                    .info
+                    .groups
+                    .iter()
+                    .all(|group| group.sources.is_empty())
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn nested_constructive_graph_replays_intermediate_solid() -> Result<()> {
         let bytes = include_bytes!("../../../validation/fixtures/boundary_boss_nested.step");
