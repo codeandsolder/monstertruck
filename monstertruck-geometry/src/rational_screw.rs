@@ -8,6 +8,7 @@
 use crate::{prelude::*, usize_to_f64};
 
 mod meridian_intersection;
+mod parameterization;
 pub use meridian_intersection::{
     ScrewMeridianCarrier, ScrewMeridianIntersection, intersect_screw_meridian_carrier,
 };

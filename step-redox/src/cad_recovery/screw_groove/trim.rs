@@ -278,25 +278,13 @@ impl<'a> Chart<'a> {
             if angle < -angle_margin || angle > step + angle_margin {
                 continue;
             }
-            let target = angle.clamp(0.0, step);
-            let (mut lo, mut hi) = (0.0, 1.0);
-            let (half_sin, half_cos) = (step * 0.5).sin_cos();
-            let (end_sin, end_cos) = step.sin_cos();
-            // The common rational denominator cancels in atan2.
-            for _ in 0..53 {
-                let t = f64::midpoint(lo, hi);
-                let a = 1.0 - t;
-                let mixed = 2.0 * a * t;
-                let xx = a * a + mixed * half_cos + t * t * end_cos;
-                let yy = mixed * half_sin + t * t * end_sin;
-                if yy.atan2(xx) < target {
-                    lo = t;
-                } else {
-                    hi = t;
-                }
-            }
-            let t =
-                ((i + f64::midpoint(lo, hi)) / count).clamp(expected.range[0], expected.range[1]);
+            let progress = step
+                .mul_add(i, angle.clamp(0.0, step))
+                .min(motion.angle_rad().abs());
+            let t = motion
+                .parameter_at_azimuth(progress)
+                .context("cannot register trim azimuth")?
+                .clamp(expected.range[0], expected.range[1]);
             let fit = expected.curve.evaluate(t).distance(point);
             if fit <= self.tolerance {
                 candidates.push((t, fit));
