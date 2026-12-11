@@ -233,40 +233,76 @@ fn bezier_partition(knots: &KnotVector, spans: usize) -> bool {
     last > previous
 }
 
-fn propose_motion(row: &[Vector4], spans: usize) -> Option<RationalScrewMotion> {
-    let endpoints = row
+fn axis_from_cross(cross: Vector3) -> Option<Vector3> {
+    let magnitude = cross.magnitude();
+    (magnitude.is_finite() && magnitude > 0.0).then(|| cross / magnitude)
+}
+
+fn row_axis_candidates(points: &[Point3]) -> impl Iterator<Item = Vector3> {
+    // Translation cancels in consecutive endpoint second differences.
+    // Midpoint sag also cancels translation, providing a second independent
+    // radial direction even for a strip containing only two angular spans.
+    let differences = points
         .iter()
         .step_by(2)
-        .map(|&pole| project(pole))
-        .collect::<Option<Vec<_>>>()?;
-    let differences = endpoints
+        .collect::<Vec<_>>()
         .windows(3)
-        .map(|p| (p[2] - p[1]) - (p[1] - p[0]))
+        .map(|p| (*p[2] - *p[1]) - (*p[1] - *p[0]))
         .collect::<Vec<_>>();
-    // Axial translation cancels under second differencing. Consecutive
-    // second differences rotate in the transverse plane. Use the best
-    // conditioned pair, then certify against every pole below.
-    let cross = differences
-        .windows(2)
-        .map(|d| d[0].cross(d[1]))
-        .max_by(|a, b| a.magnitude2().total_cmp(&b.magnitude2()))?;
-    let magnitude = cross.magnitude();
-    if !magnitude.is_finite() || magnitude <= 0.0 {
-        return None;
-    }
-    let axis = cross / magnitude;
+    let sags = (0..points.len() - 2)
+        .step_by(2)
+        .map(|i| (points[i + 1] - points[i]) - (points[i + 2] - points[i]) * 0.5)
+        .collect::<Vec<_>>();
+    [differences, sags].into_iter().filter_map(|vectors| {
+        let cross = vectors
+            .windows(2)
+            .map(|d| d[0].cross(d[1]))
+            .max_by(|a, b| a.magnitude2().total_cmp(&b.magnitude2()))?;
+        axis_from_cross(cross)
+    })
+}
+
+fn shared_axis_candidates(rows: &[Vec<Point3>; 2]) -> impl Iterator<Item = Vector3> {
+    let chord = |row: &[Point3]| row[2] - row[0];
+    let sag = |row: &[Point3]| (row[1] - row[0]) - chord(row) * 0.5;
+    let [a, b] = rows;
+    let rail_chord = chord(b) - chord(a);
+    let rail_sag = sag(b) - sag(a);
+    // For non-axial section directions, differences between rails cancel
+    // the common screw advance. The sag is radial and the chord tangential.
+    // For axial sections the section itself supplies the axis; orient it
+    // using the rotation of the nondegenerate rail.
+    let section = b[0] - a[0];
+    let rotation = [sag(a).cross(chord(a)), sag(b).cross(chord(b))]
+        .into_iter()
+        .max_by(|a, b| a.magnitude2().total_cmp(&b.magnitude2()))
+        .unwrap_or_else(Vector3::zero);
+    [
+        axis_from_cross(rail_sag.cross(rail_chord)),
+        axis_from_cross(section * section.dot(rotation).signum()),
+    ]
+    .into_iter()
+    .flatten()
+}
+
+fn propose_motion(
+    row: &[Vector4],
+    points: &[Point3],
+    axis: Vector3,
+    spans: usize,
+) -> Option<RationalScrewMotion> {
     let midpoint_weight = row[1].w / row[0].w;
     if !(0.0..1.0).contains(&midpoint_weight) {
         return None;
     }
     let step = 2.0 * midpoint_weight.acos();
-    let chord = endpoints[1] - endpoints[0];
+    let chord = points[2] - points[0];
     let transverse = chord - axis * axis.dot(chord);
     // Invert the circular chord relation in the axis plane. The half-angle
     // form avoids cancellation of cos(step)-1 for short angular increments.
     let radial = (transverse + axis.cross(transverse) / (step * 0.5).tan()) * -0.5;
-    let origin = endpoints[0] - radial;
-    let travel = axis.dot(*endpoints.last()? - endpoints[0]);
+    let origin = points[0] - radial;
+    let travel = axis.dot(*points.last()? - points[0]);
     RationalScrewMotion::new(origin, axis, step * usize_to_f64(spans), travel, spans)
 }
 
@@ -318,7 +354,8 @@ fn certify_motion(
 /// Certify a degree-one by piecewise quadratic rational ruled strip in
 /// either parameter direction. The angular step, pitch, and shared axis
 /// are inferred from the authored poles, never from a tessellation.
-/// A minimum of three angular spans is needed for independent axis recovery.
+/// Short strips can use the relationship between their two section rails to
+/// recover the axis even when only one angular span is present.
 /// Returns no evidence if the complete net exceeds the supplied allowance.
 #[must_use]
 pub fn certify_rational_screw_strip(
@@ -348,7 +385,7 @@ pub fn certify_rational_screw_strip(
         _ => return None,
     };
     let count = rows[0].len();
-    if count < 7
+    if count < 3
         || count % 2 == 0
         || rows[1].len() != count
         || section_knots.len() != 4
@@ -362,21 +399,93 @@ pub fn certify_rational_screw_strip(
     if !bezier_partition(sweep_knots, spans) {
         return None;
     }
-    rows.iter()
-        .filter_map(|row| {
-            certify_motion(
-                &rows,
-                propose_motion(row, spans)?,
-                tolerance_mm,
-                sweep_along_u,
-            )
-        })
-        .min_by(|a, b| a.max_deviation_mm.total_cmp(&b.max_deviation_mm))
+    let points = [
+        rows[0]
+            .iter()
+            .copied()
+            .map(project)
+            .collect::<Option<Vec<_>>>()?,
+        rows[1]
+            .iter()
+            .copied()
+            .map(project)
+            .collect::<Option<Vec<_>>>()?,
+    ];
+    let axes = points
+        .iter()
+        .flat_map(|row| row_axis_candidates(row))
+        .chain(shared_axis_candidates(&points));
+    axes.flat_map(|axis| {
+        rows.iter()
+            .zip(&points)
+            .filter_map(move |(row, points)| propose_motion(row, points, axis, spans))
+    })
+    .filter_map(|motion| certify_motion(&rows, motion, tolerance_mm, sweep_along_u))
+    .min_by(|a, b| a.max_deviation_mm.total_cmp(&b.max_deviation_mm))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_screw_strips_recover_from_shared_rail_evidence() -> anyhow::Result<()> {
+        let origin = Point3::new(4.0, -2.0, 7.0);
+        let axis = Vector3::new(1.0, -2.0, 3.0).normalize();
+        let radial = axis.cross(Vector3::unit_x()).normalize();
+        for spans in [1, 2] {
+            for angle in [-0.8, 0.8] {
+                let motion = RationalScrewMotion::new(origin, axis, angle, -0.5, spans)
+                    .expect("valid screw");
+                // Radial, axial, and skew section directions, including one
+                // rail on the axis. Recognition must recover the same motion,
+                // not merely fit the sampled end positions.
+                for (first, second) in [
+                    (origin + radial * 2.0, origin + radial * 3.0),
+                    (origin + radial * 2.0, origin + radial * 2.0 + axis * 0.4),
+                    (origin + radial * 2.0, origin + radial * 3.0 + axis * 0.4),
+                    (origin, origin + radial * 3.0 + axis * 0.4),
+                ] {
+                    let profile = BsplineCurve::new(
+                        KnotVector::bezier_knot(1),
+                        vec![first.to_homogeneous(), second.to_homogeneous() * 0.7],
+                    )?;
+                    let source = motion.surface(&profile).expect("screw chart");
+                    let mut net: BsplineSurface<Vector4> = source.clone().into();
+                    for sweep_along_u in [false, true] {
+                        let recovered = certify_rational_screw_strip(&net, 1.0e-9)
+                            .expect("short complete chart proof");
+                        assert_eq!(recovered.sweep_along_u, sweep_along_u);
+                        assert_eq!(recovered.motion.spans(), spans);
+                        assert!((recovered.motion.pitch_mm() - motion.pitch_mm()).abs() < 1.0e-9);
+                        assert!(recovered.motion.axis().dot(axis).abs() > 1.0 - 1.0e-12);
+                        let recovered_profile = BsplineCurve::new(
+                            KnotVector::bezier_knot(1),
+                            recovered
+                                .section
+                                .into_iter()
+                                .zip(recovered.section_weights)
+                                .map(|(p, w)| p.to_homogeneous() * w)
+                                .collect(),
+                        )?;
+                        let replay = recovered
+                            .motion
+                            .surface(&recovered_profile)
+                            .expect("replay");
+                        for u in [0.0, 0.37, 1.0] {
+                            for v in [0.0, 0.19, 0.57, 1.0] {
+                                assert!(source.subs(u, v).distance(replay.subs(u, v)) < 1.0e-9);
+                            }
+                        }
+                        net.swap_axes();
+                    }
+                    net.control_points_mut().nth(1).expect("interior pole").x += 0.02;
+                    assert!(certify_rational_screw_strip(&net, 1.0e-6).is_none());
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn rational_screw_strip_recovers_rotated_axis_and_rejects_local_distortion()
