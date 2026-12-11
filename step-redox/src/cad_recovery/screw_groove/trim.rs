@@ -431,10 +431,11 @@ fn face_groups<'a>(
     let [wire] = face.loops.as_slice() else {
         anyhow::bail!("screw strip has multiple trim loops");
     };
-    ensure!(
-        wire.outer && !wire.edges.is_empty(),
-        "screw strip lacks outer trim"
-    );
+    // A lone FACE_BOUND is also valid STEP: FACE_OUTER_BOUND is an
+    // optional explicit designation. The convex predicted chart, complete
+    // ordered boundary coverage and material orientation below determine
+    // the outer loop independently of that designation.
+    ensure!(!wire.edges.is_empty(), "screw strip lacks a finite trim");
     let mut groups = BTreeMap::<Owner, Vec<_>>::new();
     for (edge, next) in wire.edges.iter().zip(wire.edges.iter().cycle().skip(1)) {
         ensure!(
