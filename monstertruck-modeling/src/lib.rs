@@ -122,7 +122,7 @@ mod mapped;
 pub mod mesh_recovery;
 mod multi_sweep;
 mod partition_normalization;
-pub use partition_normalization::normalize_planar_partitions;
+pub use partition_normalization::{analytic_face_components, normalize_planar_partitions};
 /// primitive shapes
 pub mod primitive;
 /// Planar profile normalization and solid construction from profiles.
