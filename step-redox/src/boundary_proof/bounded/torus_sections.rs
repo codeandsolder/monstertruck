@@ -222,6 +222,7 @@ mod tests {
                 bail!("edge #{id} needs two incident carriers");
             };
             let edge = EdgeGeometry {
+                points_mm: [source.start_mm, source.end_mm],
                 start: point_key(source.start_mm).context("start key")?,
                 end: point_key(source.end_mm).context("end key")?,
                 start_vertex: source.start_vertex,

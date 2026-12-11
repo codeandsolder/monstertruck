@@ -894,7 +894,7 @@ fn recover_native_histories<K: CadKernel + SourceStepLoadInspector + SourceTopol
         };
         let candidate = recover_kernel_screw_fragment(&target, source_load, document, kernel);
         failures.extend(recovery.admit_replay_candidate(source, candidate, mode));
-        if recovery.selected.contains_key(&source) {
+        if recovery.has_constructive_fragment(source) {
             break;
         }
         let candidate =
