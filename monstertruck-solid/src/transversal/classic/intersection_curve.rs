@@ -1066,12 +1066,26 @@ where
                     tolerances,
                 )
         };
-        let continuation = prior
-            .filter(|_| tangent.magnitude2() > tolerances.length * tolerances.length)
-            .and_then(|(uv0, uv1)| {
-                ic.search_intersection_in_plane(point, tangent, Some(uv0), Some(uv1), 100)
-            })
-            .filter(valid);
+        // A mesh chord can be nearly normal to the true intersection,
+        // especially between adjacent triangle intersections separated
+        // by less than the tessellation error. Prefer the already
+        // witnessed exact tangent for the local slicing-plane corrector.
+        // Normalize the plane normal so the Newton system does not become
+        // artificially ill-conditioned as the mesh chord gets shorter.
+        let correct_in_plane = |normal: Vector3, minimum: f64| {
+            let length = normal.magnitude();
+            if !length.is_finite() || length <= minimum {
+                return None;
+            }
+            let (uv0, uv1) = prior?;
+            ic.search_intersection_in_plane(point, normal / length, Some(uv0), Some(uv1), 100)
+                .filter(valid)
+        };
+        let continuation = tangents
+            .last()
+            .copied()
+            .and_then(|normal| correct_in_plane(normal, tolerances.angular))
+            .or_else(|| correct_in_plane(tangent, tolerances.length));
         let (q, uv0, uv1) = continuation
             .or_else(|| {
                 prior
@@ -1081,6 +1095,10 @@ where
             .or_else(|| {
                 prior
                     .and_then(|hints| independent_projection(point, Some(hints)))
+                    .filter(valid)
+            })
+            .or_else(|| {
+                ic.search_nearest_point(point, None, None, 100)
                     .filter(valid)
             })
             .or_else(|| ic.search_triple(parameter, 100).filter(valid))
@@ -1515,6 +1533,36 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn exact_tangent_continuation_preserves_progress_under_dense_normal_mesh_noise()
+    -> anyhow::Result<()> {
+        let tolerance = BooleanTolerance::new(1.0e-6);
+        // The chord directions are almost perpendicular to the actual
+        // intersection because tessellation noise exceeds point spacing.
+        // The true intersection is the X axis and its station is known.
+        let raw = PolylineCurve(
+            (0..=50)
+                .map(|i| {
+                    let x = f64::from(i) * 2.0e-5;
+                    let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+                    Point3::new(x, sign * 2.0e-4, sign * 3.0e-4)
+                })
+                .collect(),
+        );
+        let recovered = build_intersection_curve(Plane::xy(), Plane::zx(), raw, tolerance)?;
+        assert!(recovered.direction.is_ok());
+        let mut last = -1.0;
+        for (i, &point) in recovered.leader().iter().enumerate() {
+            let station = i.to_f64().expect("test index") * 2.0e-5;
+            assert!(point.x > last);
+            assert!((point.x - station).abs() <= tolerance.surface_support_residual());
+            assert!(point.y.abs() <= tolerance.surface_support_residual());
+            assert!(point.z.abs() <= tolerance.surface_support_residual());
+            last = point.x;
+        }
+        Ok(())
     }
 
     #[test]
