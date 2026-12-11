@@ -517,8 +517,9 @@ mod tests {
         // Circle through (-1,0) and (1,0), centered at (0,height).
         let radius = 1.0_f64.hypot(height);
         let alpha = (-height).atan2(1.0);
-        let t = alpha + theta * (std::f64::consts::PI - 2.0 * alpha);
-        Point3::new(radius * t.cos(), height + radius * t.sin(), 0.0)
+        let span = 2.0_f64.mul_add(-alpha, std::f64::consts::PI);
+        let t = theta.mul_add(span, alpha);
+        Point3::new(radius * t.cos(), radius.mul_add(t.sin(), height), 0.0)
     }
 
     fn strip_face() -> Result<(Face, [crate::Vertex; 4]), Box<dyn std::error::Error>> {
@@ -603,8 +604,7 @@ mod tests {
         assert_eq!(result.shell.shell_condition(), ShellCondition::Closed);
         assert!(result.deviation_upper_bound < 1.0e-9);
         let wire = result.shell[0].boundaries().remove(0);
-        let vertices = wire.vertex_iter().map(|v| v.point()).collect::<Vec<_>>();
-        assert_eq!(vertices.len(), 6);
+        assert_eq!(wire.vertex_iter().count(), 6);
         for original in [a, c, b, d] {
             assert!(wire.vertex_iter().any(|v| v == original));
         }
