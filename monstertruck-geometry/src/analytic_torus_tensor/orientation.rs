@@ -4,7 +4,9 @@
 use super::ToroidalTensorChart;
 use crate::{
     IntervalBezierSpan, IntervalControl, RationalControlBounds,
-    analytic_bezier_partition::{interval_bezier_spans, same_algebraic_knot},
+    analytic_bezier_partition::{
+        interval_bezier_spans, same_algebraic_knot, same_rational_boundary,
+    },
     prelude::*,
 };
 use monstertruck_core::interval::Interval;
@@ -57,50 +59,6 @@ fn clamped_continuous(
         start = end;
     }
     true
-}
-
-// Finite binary64 products have at most 106 significand bits. Compare
-// their exact dyadic values without rounding, overflow or underflow.
-// A single common weight ratio is sufficient for equality of rational
-// boundary curves in the same knot basis, including independently scaled
-// Bézier patches at a fully repeated knot.
-fn dyadic_product(a: f64, b: f64) -> Option<(u128, i32, i16)> {
-    if !a.is_finite() || !b.is_finite() {
-        return None;
-    }
-    let (a_mantissa, a_exp, a_sign) = num_traits::Float::integer_decode(a);
-    let (b_mantissa, b_exp, b_sign) = num_traits::Float::integer_decode(b);
-    let product = u128::from(a_mantissa) * u128::from(b_mantissa);
-    if product == 0 {
-        return Some((0, 0, 0));
-    }
-    let zeros = product.trailing_zeros();
-    let exponent = i32::from(a_exp) + i32::from(b_exp) + i32::try_from(zeros).ok()?;
-    Some((
-        product >> zeros,
-        exponent,
-        i16::from(a_sign) * i16::from(b_sign),
-    ))
-}
-
-fn same_boundary<'a>(mut pairs: impl Iterator<Item = (&'a Vector4, &'a Vector4)>) -> bool {
-    let Some((first, second)) = pairs.next() else {
-        return false;
-    };
-    let weights = (first.w, second.w);
-    if weights.0 <= 0.0 || weights.1 <= 0.0 || !weights.0.is_finite() || !weights.1.is_finite() {
-        return false;
-    }
-    std::iter::once((first, second))
-        .chain(pairs)
-        .all(|(left, right)| {
-            left.w > 0.0
-                && right.w > 0.0
-                && (0..4).all(|i| {
-                    let product = dyadic_product(left[i], weights.1);
-                    product.is_some() && product == dyadic_product(right[i], weights.0)
-                })
-        })
 }
 
 fn local_controls(net: &BsplineSurface<Vector4>, chart: ToroidalTensorChart) -> Option<Net> {
@@ -262,12 +220,12 @@ pub(super) fn certify_orientation(
         controls
             .get(left)
             .zip(controls.get(right))
-            .is_some_and(|(a, b)| a.len() == b.len() && same_boundary(a.iter().zip(b)))
+            .is_some_and(|(a, b)| a.len() == b.len() && same_rational_boundary(a.iter().zip(b)))
     }) || !clamped_continuous(v, net.vdegree(), |left, right| {
         controls
             .iter()
             .all(|row| row.get(left).zip(row.get(right)).is_some())
-            && same_boundary(
+            && same_rational_boundary(
                 controls
                     .iter()
                     .filter_map(|row| row.get(left).zip(row.get(right))),

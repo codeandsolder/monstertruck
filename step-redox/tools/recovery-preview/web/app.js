@@ -454,7 +454,7 @@ function renderSelection(){
   if(detail.inputPolygons!=null)root.append(el("p",null,n(detail.inputPolygons)+" contributing input polygons"));
   if(detail.parameters){
     const disclosure=el("details","parameters");disclosure.open=true;
-    disclosure.append(el("summary",null,"Physical parameters"),el("pre",null,JSON.stringify(detail.parameters,null,2)));
+    disclosure.append(el("summary",null,detail.parameters.failed_contacts?"Carrier and failure evidence":"Physical parameters"),el("pre",null,JSON.stringify(detail.parameters,null,2)));
     root.append(disclosure);
   }
   if(detail.sources.length){root.append(el("p",null,"Authored source references"));for(const key of detail.sources)root.append(entityRef(key));}
@@ -675,8 +675,10 @@ function buildRecoveryRows(panel){
     if(!featureStage&&stage.groups.length)rows.push({heading:true,label:"Native boundary groups ("+n(stage.groups.length)+")"});
   }
   if(panel!==1||!featureStage){
-    for(const group of stage.groups){
-      rows.push({group,label:group.label,secondary:panel===1?(group.sources.length?"Certified":"Local"):(group.diagnostic?"Unresolved":n(group.faces)+" faces"),
+    const groups=panel===2?[...stage.groups].sort((a,b)=>
+      Number(!!b.diagnostic)-Number(!!a.diagnostic)||(b.input_polygons??0)-(a.input_polygons??0)):stage.groups;
+    for(const group of groups){
+      rows.push({group,label:group.label,secondary:panel===1?(group.sources.length?"Certified":"Local"):(group.diagnostic?"Unresolved · "+n(group.input_polygons??0):n(group.faces)+" faces"),
         sources:group.sources,description:group.diagnostic??group.kind,warning:!!group.diagnostic});
     }
   }
@@ -728,7 +730,7 @@ const diagnosticView=new VirtualRows($("diagnosticList"),row=>{
   const button=el("button","list-row virtual-row");
   button.title=row.message;
   button.append(el("span","virtual-label",row.label?row.label+": "+row.message:row.message),
-    el("span","secondary",diagnosticTitles[row.panel]));
+    el("span","secondary",row.inputPolygons!=null?n(row.inputPolygons)+" polygons":diagnosticTitles[row.panel]));
   button.onclick=()=>showDiagnostic(row);
   return button;
 });
@@ -738,6 +740,12 @@ function showDiagnostic(row){
   root.append(el("strong",null,diagnosticTitles[row.panel]+" · "+row.kind));
   if(row.label)root.append(el("p",null,row.label));
   root.append(el("p","diagnostic-message",row.message));
+  if(row.inputPolygons!=null)root.append(el("p",null,n(row.inputPolygons)+" affected input polygons"));
+  if(row.parameters){
+    const disclosure=el("details","parameters");disclosure.open=true;
+    disclosure.append(el("summary",null,"Measured carrier evidence"),el("pre",null,JSON.stringify(row.parameters,null,2)));
+    root.append(disclosure);
+  }
   for(const key of row.sources??[]){
     const button=entityRef(key),navigate=button.onclick;
     button.onclick=()=>{showInspector(false);navigate();};root.append(button);

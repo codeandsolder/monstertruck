@@ -32,3 +32,20 @@ assert.equal(emptyPanelNotice(null,"idle",false,null),null);
 const lost=collectDiagnostics([null,null,null],[null,null,null],null,null,null,"Device destroyed");
 assert.deepEqual(lost,[{panel:5,kind:"GPU device",message:"Device destroyed"}]);
 assert.deepEqual(filterDiagnostics(lost,"5","destroyed"),lost);
+const mesh = {groups:[
+  {id:1,label:"Tiny",diagnostic:"Unresolved trim",input_polygons:1},
+  {id:2,label:"Largest",diagnostic:"Unresolved trim",input_polygons:1000},
+  {id:3,label:"Covered",input_polygons:2000},
+  {id:4,label:"Medium",diagnostic:"Invalid vertex",input_polygons:20},
+]};
+assert.deepEqual(collectDiagnostics([null,null,mesh],[null,null,null],null,null,null)
+  .map(row=>[row.label,row.inputPolygons]),[["Largest",1000],["Medium",20],["Tiny",1]]);
+assert.equal(mesh.groups[0].id,1,"Diagnostic ranking must not change GPU group identity");
+
+const screw={sources:["0:#123"],input_polygons:1500,parameters:{pitch_per_turn_mm:.8,filled_facet_bound_mm:.009}};
+const hypotheses=collectDiagnostics([null,null,{screw_candidates:[screw]}],[null,null,null],null,null,null);
+assert.equal(hypotheses.length,1);
+assert.equal(hypotheses[0].kind,"Screw hypothesis");
+assert.equal(hypotheses[0].inputPolygons,1500);
+assert.deepEqual(hypotheses[0].parameters,screw.parameters);
+assert.deepEqual(filterDiagnostics(hypotheses,"2","#123"),hypotheses);
