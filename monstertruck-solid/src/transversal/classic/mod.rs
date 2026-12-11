@@ -129,8 +129,7 @@ fn analyze_pair<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
         &poly_shell1,
         tol,
         matches!(mode, PairMode::AndOr(_)),
-    )
-    .ok_or(ShapeOpsError::InterfaceAnalysisFailed)?;
+    )?;
     let cls0 = divide_face::divide_faces(&altshell0, &loops_store0, sampled_store0.as_ref(), tol)
         .ok_or(ShapeOpsError::DivideFacesFailed { shell_index: 0 })?;
     let cls1 = divide_face::divide_faces(&altshell1, &loops_store1, sampled_store1.as_ref(), tol)

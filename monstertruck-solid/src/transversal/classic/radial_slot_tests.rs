@@ -46,7 +46,9 @@ fn split_original_faces(
     );
     let loops =
         loops_store::create_loops_stores(&geom0, &polygon0, &geom1, &polygon1, numeric, true)
-            .unwrap_or_else(|| panic!("source-derived radial slot face {source_face} SSI lost"));
+            .unwrap_or_else(|error| {
+                panic!("source-derived radial slot face {source_face} SSI lost: {error:#}")
+            });
     (loops, geom0, geom1)
 }
 

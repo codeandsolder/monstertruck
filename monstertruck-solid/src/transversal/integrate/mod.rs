@@ -137,6 +137,54 @@ where
 {
 }
 
+/// Failure to correct one sampled intersection leader to its exact carriers.
+#[derive(Debug, Error)]
+pub enum IntersectionProjectionFailure {
+    /// A one-dimensional leader needs at least two points.
+    #[error("intersection leader contains fewer than two samples")]
+    InsufficientSamples,
+    /// Sample index cannot be represented in the polyline parameter domain.
+    #[error("intersection sample index {sample} is not representable")]
+    InvalidParameter {
+        /// Index in the sampled leader.
+        sample: usize,
+    },
+    /// No solver supplied a sufficiently close common point on both carriers.
+    #[error("cannot certify intersection sample {sample} near {seed:?}")]
+    UnresolvedSample {
+        /// Index in the sampled leader.
+        sample: usize,
+        /// Original mesh seed (not a certified intersection point).
+        seed: Point3,
+    },
+}
+
+/// Failure during immutable surface-pair intersection discovery.
+#[derive(Debug, Error)]
+pub enum SurfaceIntersectionFailure {
+    /// The mesh interference chains have ambiguous endpoint connectivity.
+    #[error("ambiguous mesh interference chain stitching")]
+    MeshChainStitching,
+    /// A raw mesh fragment could not be projected to both exact carriers.
+    #[error("projection of interference fragment {fragment} failed: {source}")]
+    FragmentProjection {
+        /// Fragment index after mesh-chain stitching.
+        fragment: usize,
+        /// Exact projection failure.
+        #[source]
+        source: IntersectionProjectionFailure,
+    },
+    /// A joined branch could not be projected to both exact carriers.
+    #[error("projection of joined intersection branch {branch} failed: {source}")]
+    BranchProjection {
+        /// Branch index after geometric joining.
+        branch: usize,
+        /// Exact projection failure.
+        #[source]
+        source: IntersectionProjectionFailure,
+    },
+}
+
 /// Errors for boolean shape operations.
 #[derive(Debug, Error)]
 pub enum ShapeOpsError {
@@ -165,9 +213,61 @@ pub enum ShapeOpsError {
         "no boolean backend available: enable `marching-ssi` (default) or link an external SSI backend."
     )]
     NoBackend,
-    /// Surface/surface interface discovery or loop construction failed.
-    #[error("failed to construct the boolean interface between the input shells.")]
-    InterfaceAnalysisFailed,
+    /// One original operand face did not triangulate.
+    #[error("cannot triangulate input shell {shell_index} face {face_index} for Boolean interface")]
+    InterfaceTriangulationFailed {
+        /// Operand shell index (0 or 1).
+        shell_index: usize,
+        /// Original face index in that shell.
+        face_index: usize,
+    },
+    /// Coplanar interface analysis failed before transverse intersections.
+    #[error("cannot analyze coplanar Boolean interfaces")]
+    InterfaceCoplanarAnalysisFailed,
+    /// The Cartesian face-pair count cannot be represented.
+    #[error("Boolean interface face-pair count overflow")]
+    InterfacePairCountOverflow,
+    /// Discovery of intersections failed for this exact input face pair.
+    #[error("cannot intersect input faces ({first_face}, {second_face}): {source}")]
+    SurfaceIntersectionFailed {
+        /// Face index in the first shell.
+        first_face: usize,
+        /// Face index in the second shell.
+        second_face: usize,
+        /// Intersection discovery or projection failure.
+        #[source]
+        source: SurfaceIntersectionFailure,
+    },
+    /// A regular SSI branch has no established carrier-normal orientation.
+    #[error(
+        "cannot orient Boolean intersection branch {branch} for input faces ({first_face}, {second_face})"
+    )]
+    InterfaceBranchOrientationFailed {
+        /// Face index in the first shell.
+        first_face: usize,
+        /// Face index in the second shell.
+        second_face: usize,
+        /// Branch index in this face pair.
+        branch: usize,
+    },
+    /// An SSI branch could not be attached to the exact operand arrangements.
+    #[error(
+        "cannot attach Boolean intersection branch {branch} for input faces ({first_face}, {second_face})"
+    )]
+    InterfaceBranchAttachmentFailed {
+        /// Face index in the first shell.
+        first_face: usize,
+        /// Face index in the second shell.
+        second_face: usize,
+        /// Branch index in this face pair.
+        branch: usize,
+    },
+    /// Coplanar or shared-carrier boundary imprinting failed.
+    #[error("cannot imprint Boolean interface edges onto input shell {shell_index}")]
+    InterfaceImprintFailed {
+        /// Target operand shell index (0 or 1).
+        shell_index: usize,
+    },
     /// A required divided-face triangulation did not produce one polygon per face.
     #[error("failed to triangulate every divided face for coplanar classification.")]
     IncompletePartitionTriangulation,

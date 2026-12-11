@@ -19,6 +19,8 @@ use super::{
     intersection_curve,
     tolerance::BooleanTolerance,
 };
+use crate::ShapeOpsError;
+use std::result::Result;
 mod planar;
 mod ruled;
 pub(super) use ruled::{
@@ -2137,7 +2139,7 @@ fn materialize_interface_loops<C>(
     tolerances: BooleanTolerance,
     coplanar: &CoplanarInterfaceAnalysis,
     has_shared_ruled: bool,
-) -> Option<InterfaceLoops<C>>
+) -> Result<InterfaceLoops<C>, ShapeOpsError>
 where
     C: ParametricCurve3D
         + BoundedCurve<Point = Point3>
@@ -2158,8 +2160,10 @@ where
     if coplanar.partial_overlap || has_shared_ruled {
         let source0 = operand0.geom.clone();
         let source1 = operand1.geom.clone();
-        imprint_edges_on_faces(&source1, polygons0, &mut operand0.geom, tol)?;
-        imprint_edges_on_faces(&source0, polygons1, &mut operand1.geom, tol)?;
+        imprint_edges_on_faces(&source1, polygons0, &mut operand0.geom, tol)
+            .ok_or(ShapeOpsError::InterfaceImprintFailed { shell_index: 0 })?;
+        imprint_edges_on_faces(&source0, polygons1, &mut operand1.geom, tol)
+            .ok_or(ShapeOpsError::InterfaceImprintFailed { shell_index: 1 })?;
     }
 
     let sampled0 = (!(coplanar.partial_overlap || has_shared_ruled)
@@ -2168,7 +2172,7 @@ where
     let sampled1 = (!(coplanar.partial_overlap || has_shared_ruled)
         && loop_stores_are_synchronized(&operand1.geom, &operand1.poly, tolerances))
     .then_some(operand1.poly);
-    Some(InterfaceLoops {
+    Ok(InterfaceLoops {
         geom: [operand0.geom, operand1.geom],
         sampled: [sampled0, sampled1],
         coplanar_overlap: coplanar.any_overlap,
@@ -2193,7 +2197,7 @@ fn add_face_pair_branches<C, S>(
     context: &mut BranchContext<'_, C, S>,
     curves: Vec<(PolylineCurve, IntersectionCurve<PolylineCurve, S, S>)>,
     orientations: [bool; 2],
-) -> Option<()>
+) -> Result<(), ShapeOpsError>
 where
     C: SearchNearestParameter<CurveParameter, Point = Point3>
         + SearchParameter<CurveParameter, Point = Point3>
@@ -2210,10 +2214,16 @@ where
         + Send
         + Sync,
 {
-    curves
-        .into_iter()
-        .try_for_each(|(mut polyline, mut intersection_curve)| {
-            let status = orient_intersection_branch(&mut polyline, &mut intersection_curve)?;
+    curves.into_iter().enumerate().try_for_each(
+        |(branch, (mut polyline, mut intersection_curve))| {
+            let [first_face, second_face] = context.face_indices;
+            let status = orient_intersection_branch(&mut polyline, &mut intersection_curve).ok_or(
+                ShapeOpsError::InterfaceBranchOrientationFailed {
+                    first_face,
+                    second_face,
+                    branch,
+                },
+            )?;
             let [status0, status1] = match orientations {
                 [true, true] => [status, status.not()],
                 [true, false] => [status.not(), status.not()],
@@ -2237,10 +2247,16 @@ where
                     polyline,
                     intersection_curve,
                     [status0, status1],
-                )?;
+                )
+                .ok_or(ShapeOpsError::InterfaceBranchAttachmentFailed {
+                    first_face,
+                    second_face,
+                    branch,
+                })?;
             }
-            Some(())
-        })
+            Ok(())
+        },
+    )
 }
 
 pub(super) fn create_loops_stores<C, S>(
@@ -2250,7 +2266,7 @@ pub(super) fn create_loops_stores<C, S>(
     poly_shell1: &Shell<Point3, PolylineCurve, Option<PolygonMesh>>,
     tol: f64,
     imprint_coplanar: bool,
-) -> Option<InterfaceLoops<C>>
+) -> Result<InterfaceLoops<C>, ShapeOpsError>
 where
     C: BoundedCurve<Point = Point3>
         + SearchNearestParameter<CurveParameter, Point = Point3>
@@ -2286,11 +2302,22 @@ where
         [geom_shell0, geom_shell1].map(|shell| shell.iter().map(Face::surface).collect::<Vec<_>>());
     let sampled_meshes =
         [poly_shell0, poly_shell1].map(|shell| shell.iter().map(Face::surface).collect::<Vec<_>>());
+    for (shell_index, meshes) in sampled_meshes.iter().enumerate() {
+        for (face_index, mesh) in meshes.iter().enumerate() {
+            if mesh.is_none() {
+                return Err(ShapeOpsError::InterfaceTriangulationFailed {
+                    shell_index,
+                    face_index,
+                });
+            }
+        }
+    }
     let planar = sampled_meshes
         .each_ref()
         .map(|meshes| PlanarMesh::from_polygons(meshes, coplanar_tol));
     let coplanar =
-        analyze_coplanar_interfaces(&planar[0], &planar[1], coplanar_tol, imprint_coplanar)?;
+        analyze_coplanar_interfaces(&planar[0], &planar[1], coplanar_tol, imprint_coplanar)
+            .ok_or(ShapeOpsError::InterfaceCoplanarAnalysisFailed)?;
     let supports = certify_face_pair_supports([geom_shell0, geom_shell1], &surfaces);
     let mut endpoint_registry = Vec::<(Vertex<Point3>, Vertex<Point3>)>::new();
     let has_shared_ruled = !supports.shared_ruled_pairs.is_empty();
@@ -2298,21 +2325,33 @@ where
     // Evaluate bounded batches in parallel, then attach branches to the live
     // topology in the original face-pair order. Bounding the batch prevents
     // O(face_count^2) intermediate intersection curves from accumulating.
-    let total_pairs = store0_len.checked_mul(store1_len)?;
+    let total_pairs = store0_len
+        .checked_mul(store1_len)
+        .ok_or(ShapeOpsError::InterfacePairCountOverflow)?;
     let batch_size = rayon::current_num_threads().saturating_mul(2).max(1);
     for batch_start in (0..total_pairs).step_by(batch_size) {
         let batch_end = batch_start.saturating_add(batch_size).min(total_pairs);
-        let batch: Option<Vec<_>> = (batch_start..batch_end)
+        let batch: Vec<Result<_, ShapeOpsError>> = (batch_start..batch_end)
             .into_par_iter()
             .map(|index| {
                 let face_index0 = index / store1_len;
                 let face_index1 = index % store1_len;
                 // A complete planar contact needs no transverse SSI curves.
                 if coplanar.full_interface_adjacency.is_some() {
-                    return Some((face_index0, face_index1, Vec::new()));
+                    return Ok((face_index0, face_index1, Vec::new()));
                 }
-                let polygon0 = sampled_meshes[0][face_index0].as_ref()?;
-                let polygon1 = sampled_meshes[1][face_index1].as_ref()?;
+                let polygon0 = sampled_meshes[0][face_index0].as_ref().ok_or(
+                    ShapeOpsError::InterfaceTriangulationFailed {
+                        shell_index: 0,
+                        face_index: face_index0,
+                    },
+                )?;
+                let polygon1 = sampled_meshes[1][face_index1].as_ref().ok_or(
+                    ShapeOpsError::InterfaceTriangulationFailed {
+                        shell_index: 1,
+                        face_index: face_index1,
+                    },
+                )?;
                 // A certified common ruled carrier also has no transverse SSI.
                 if supports
                     .shared_ruled_pairs
@@ -2324,12 +2363,22 @@ where
                         polygon1,
                     )
                     || planar_polygons_same_trimmed_face(
-                        planar[0][face_index0].as_ref()?,
-                        planar[1][face_index1].as_ref()?,
+                        planar[0][face_index0].as_ref().ok_or(
+                            ShapeOpsError::InterfaceTriangulationFailed {
+                                shell_index: 0,
+                                face_index: face_index0,
+                            },
+                        )?,
+                        planar[1][face_index1].as_ref().ok_or(
+                            ShapeOpsError::InterfaceTriangulationFailed {
+                                shell_index: 1,
+                                face_index: face_index1,
+                            },
+                        )?,
                         coplanar_tol,
                     )
                 {
-                    return Some((face_index0, face_index1, Vec::new()));
+                    return Ok((face_index0, face_index1, Vec::new()));
                 }
                 let curves = intersection_curve::intersection_curves(
                     &surfaces[0][face_index0],
@@ -2341,14 +2390,22 @@ where
                         supports.planes[0][face_index0],
                         supports.planes[1][face_index1],
                     ),
-                )?;
-                Some((face_index0, face_index1, curves))
+                )
+                .map_err(|source| ShapeOpsError::SurfaceIntersectionFailed {
+                    first_face: face_index0,
+                    second_face: face_index1,
+                    source,
+                })?;
+                Ok((face_index0, face_index1, curves))
             })
             .collect();
         // Rayon indexed collection keeps the source pair order deterministic.
         // Mutating an operand while another pair is evaluated would be wrong;
         // no mutation is performed until the entire batch has finished.
-        for (face_index0, face_index1, curves) in batch? {
+        // Preserve the deterministic first failing face pair rather than
+        // returning whichever worker happens to fail first.
+        for pair in batch {
+            let (face_index0, face_index1, curves) = pair?;
             if curves.is_empty() {
                 continue;
             }

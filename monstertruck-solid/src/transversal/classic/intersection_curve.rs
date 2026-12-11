@@ -12,6 +12,8 @@ pub(in crate::transversal::classic) use analytic::{
 };
 
 use super::tolerance::BooleanTolerance;
+use crate::{IntersectionProjectionFailure, SurfaceIntersectionFailure};
+use std::result::Result;
 
 use monstertruck_core::{
     cgmath64::{EuclideanSpace, InnerSpace, MetricSpace, Point3},
@@ -818,7 +820,7 @@ fn build_intersection_curve<S>(
     surface1: S,
     poly: Polyline,
     tolerances: BooleanTolerance,
-) -> Option<IntersectionCurve<Polyline, S, S>>
+) -> Result<IntersectionCurve<Polyline, S, S>, IntersectionProjectionFailure>
 where
     S: ParametricSurface3D
         + Clone
@@ -829,7 +831,7 @@ where
     let raw = ic.leader().clone();
     let len = raw.len();
     if len < 2 {
-        return None;
+        return Err(IntersectionProjectionFailure::InsufficientSamples);
     }
     let independent_projection = |point: Point3, hints: Option<((f64, f64), (f64, f64))>| {
         let (hint0, hint1) = hints.map_or((None, None), |(a, b)| (Some(a), Some(b)));
@@ -859,12 +861,17 @@ where
         if index == len - 1 && raw[0].distance(raw[index]) <= tolerances.length {
             let first: Point3 = polyline[0];
             if first.distance(raw[index]) > leader_tol {
-                return None;
+                return Err(IntersectionProjectionFailure::UnresolvedSample {
+                    sample: index,
+                    seed: raw[index],
+                });
             }
             polyline.push(first);
             break;
         }
-        let parameter = index.to_f64()?;
+        let parameter = index
+            .to_f64()
+            .ok_or(IntersectionProjectionFailure::InvalidParameter { sample: index })?;
         let point = raw[index];
         let tangent = ic.leader().derivative(parameter);
         // A solver may converge to a different turn of a periodic carrier,
@@ -898,11 +905,15 @@ where
                     .filter(valid)
             })
             .or_else(|| ic.search_triple(parameter, 100).filter(valid))
-            .or_else(|| independent_projection(point, None).filter(valid))?;
+            .or_else(|| independent_projection(point, None).filter(valid))
+            .ok_or(IntersectionProjectionFailure::UnresolvedSample {
+                sample: index,
+                seed: point,
+            })?;
         prior = Some(((uv0.x, uv0.y), (uv1.x, uv1.y)));
         polyline.push(q);
     }
-    Some(IntersectionCurve::new(surface0, surface1, polyline))
+    Ok(IntersectionCurve::new(surface0, surface1, polyline))
 }
 
 type IntersectionTuple<S> = (Polyline, IntersectionCurve<Polyline, S, S>);
@@ -917,7 +928,7 @@ pub(super) fn intersection_curves<S>(
     polygon1: &PolygonMesh,
     tolerances: BooleanTolerance,
     certified_planes: (Option<Plane>, Option<Plane>),
-) -> Option<Vec<IntersectionTuple<S>>>
+) -> Result<Vec<IntersectionTuple<S>>, SurfaceIntersectionFailure>
 where
     S: ParametricSurface3D
         + Clone
@@ -940,12 +951,13 @@ where
                     surface1.clone(),
                     polyline.clone(),
                     tolerances,
-                )?;
+                )
+                .ok()?;
                 (curve.leader().len() == polyline.len()).then_some((polyline, curve))
             })
             .collect::<Option<Vec<_>>>();
         if let Some(exact_curves) = exact_curves {
-            return Some(exact_curves);
+            return Ok(exact_curves);
         }
     }
     let interferences = polygon0.extract_interference(polygon1);
@@ -955,7 +967,8 @@ where
         construct_polylines(&interferences),
         tolerances.length,
     );
-    let polylines = stitch_nearby_polylines(polylines, stitch_tolerance)?;
+    let polylines = stitch_nearby_polylines(polylines, stitch_tolerance)
+        .ok_or(SurfaceIntersectionFailure::MeshChainStitching)?;
     // Mesh intersections are seeds, not certified incidences. Project all
     // fragments onto both exact surfaces before attempting cross-gap joins.
     // Keep kernel-precision verification strict; only the mesh seed may move
@@ -964,12 +977,17 @@ where
     let exact_fragments = polylines
         .into_iter()
         .filter(|raw| raw.len() >= 2)
-        .map(|raw| {
+        .enumerate()
+        .map(|(fragment, raw)| {
             let recovered =
-                build_intersection_curve(surface0.clone(), surface1.clone(), raw, tolerances)?;
-            Some(recovered.leader().clone())
+                build_intersection_curve(surface0.clone(), surface1.clone(), raw, tolerances)
+                    .map_err(|source| SurfaceIntersectionFailure::FragmentProjection {
+                        fragment,
+                        source,
+                    })?;
+            Ok(recovered.leader().clone())
         })
-        .collect::<Option<Vec<_>>>()?;
+        .collect::<Result<Vec<_>, SurfaceIntersectionFailure>>()?;
     // This pass repairs numerical fragmentation introduced by tessellation.
     // Its admission envelope is an explicit kernel-precision bound rather than
     // a threshold derived from the user-facing modeling-error budget.
@@ -995,14 +1013,16 @@ where
         // zero-dimensional artifacts instead of letting one make the whole
         // Boolean look like an SSI failure.
         .filter(|polyline| polyline.len() >= 2)
-        .map(|polyline| {
+        .enumerate()
+        .map(|(branch, polyline)| {
             let curve = build_intersection_curve(
                 surface0.clone(),
                 surface1.clone(),
                 polyline.clone(),
                 tolerances,
-            )?;
-            Some((polyline, curve))
+            )
+            .map_err(|source| SurfaceIntersectionFailure::BranchProjection { branch, source })?;
+            Ok((polyline, curve))
         })
         .collect()
 }
@@ -1318,13 +1338,19 @@ mod tests {
         );
         let raw = PolylineCurve(vec![Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)]);
         let tol = BooleanTolerance::new(1.0e-6);
-        assert!(build_intersection_curve(base, disjoint, raw.clone(), tol).is_none());
+        assert!(matches!(
+            build_intersection_curve(base, disjoint, raw.clone(), tol),
+            Err(IntersectionProjectionFailure::UnresolvedSample { sample: 0, .. })
+        ));
         let remote = Plane::new(
             Point3::new(0.0, 0.1, 0.0),
             Point3::new(1.0, 0.1, 0.0),
             Point3::new(0.0, 0.1, 1.0),
         );
-        assert!(build_intersection_curve(base, remote, raw, tol).is_none());
+        assert!(matches!(
+            build_intersection_curve(base, remote, raw, tol),
+            Err(IntersectionProjectionFailure::UnresolvedSample { sample: 0, .. })
+        ));
     }
 
     #[test]
