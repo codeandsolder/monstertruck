@@ -18,7 +18,8 @@ use monstertruck_modeling::{
     Shell,
     mesh_recovery::{
         AnalyticRecoveryOptions, EvidenceOptions, NativeComponentReport, NativeRecoveryOptions,
-        SurfaceCarrier, recover_native_mesh,
+        RecoveredAnalyticMesh, ScrewRegionOptions, SharedTrimGeometry, SurfaceCarrier,
+        discover_contact_screw_regions, recover_native_mesh,
     },
 };
 use serde::Serialize;
@@ -178,6 +179,15 @@ struct DistanceReference {
     samples: NonZeroU32,
 }
 
+/// A measured non-native carrier candidate. Never included in recovered
+/// face or polygon coverage until a shared native trim proof exists.
+#[derive(Debug, Serialize)]
+pub struct ScrewCandidateReport {
+    pub sources: Vec<String>,
+    pub input_polygons: usize,
+    pub parameters: serde_json::Value,
+}
+
 #[derive(Debug, Serialize)]
 pub struct StageInfo {
     pub status: &'static str,
@@ -191,6 +201,7 @@ pub struct StageInfo {
     pub topology_faces: usize,
     pub groups: Vec<SelectionGroup>,
     pub notes: Vec<String>,
+    pub screw_candidates: Vec<ScrewCandidateReport>,
     pub nodes: Vec<ConstructiveNode>,
     pub root: Option<usize>,
     /// Intermediate replay node; absent for a full-body comparison.
@@ -229,6 +240,7 @@ impl Stage {
                 topology_faces: 0,
                 groups: Vec::new(),
                 notes: Vec::new(),
+                screw_candidates: Vec::new(),
                 nodes: Vec::new(),
                 root: None,
                 preview_node: None,
@@ -1116,6 +1128,169 @@ fn region_evidence(
     Ok(regions)
 }
 
+/// Keep local failure evidence proportional to the failed contact graph,
+/// not the Cartesian product of regions and shared trims. Region IDs and
+/// original vertex IDs are component-local.
+fn failed_contact_evidence(
+    recovery: &RecoveredAnalyticMesh,
+) -> HashMap<usize, Vec<serde_json::Value>> {
+    use serde_json::json;
+    let partition = &recovery.reconciled.partition;
+    let mut by_region = HashMap::<usize, Vec<serde_json::Value>>::new();
+    for (trim_id, (trim, native)) in recovery
+        .trims
+        .trims
+        .iter()
+        .zip(&recovery.native.trims)
+        .enumerate()
+    {
+        let Err(error) = native else { continue };
+        let incident = std::iter::once(trim.regions.0).chain(trim.regions.1);
+        let geometry = match trim.geometry {
+            SharedTrimGeometry::Line(_) => "line",
+            SharedTrimGeometry::Circle(_) => "circle",
+            SharedTrimGeometry::Conic(_) => "conic",
+            SharedTrimGeometry::ToroidalSection(_) => "toroidal section",
+            SharedTrimGeometry::LinearSection(_) => "linear section",
+            SharedTrimGeometry::Unresolved => "unresolved",
+        };
+        let ids = trim
+            .source_edges
+            .iter()
+            .flat_map(|edge| edge.vertices)
+            .collect::<BTreeSet<_>>();
+        let mut sides = Vec::new();
+        for region in incident.clone() {
+            let carrier = partition.carriers.get(region).copied().flatten();
+            let (kind, parameters) = carrier_description(carrier);
+            let residual = |positions: &[Point3]| -> Option<f64> {
+                let carrier = carrier?;
+                ids.iter().try_fold(0.0_f64, |maximum, &id| {
+                    let point = *positions.get(id)?;
+                    Some(maximum.max(carrier.measure_segment(point, point)?.witnessed_max))
+                })
+            };
+            sides.push(json!({
+                "region": region,
+                "kind": kind,
+                "carrier": parameters,
+                "source_vertex_residual_mm": residual(&recovery.evidence.positions),
+                "reconciled_vertex_residual_mm": residual(&recovery.reconciled.positions)
+            }));
+        }
+        let endpoints = trim
+            .source_edges
+            .first()
+            .zip(trim.source_edges.last())
+            .map(|(first, last)| [first.vertices[0], last.vertices[1]]);
+        let points = endpoints.and_then(|ids| {
+            let a = recovery.evidence.positions.get(ids[0])?;
+            let b = recovery.evidence.positions.get(ids[1])?;
+            Some([[a.x, a.y, a.z], [b.x, b.y, b.z]])
+        });
+        let record = json!({
+            "trim": trim_id,
+            "contact_path": trim.contact_path,
+            "geometry": geometry,
+            "error": error.to_string(),
+            "source_edges": trim.source_edges.len(),
+            "endpoint_vertices": endpoints,
+            "source_endpoints_mm": points,
+            "incident_carriers": sides
+        });
+        for region in incident {
+            by_region.entry(region).or_default().push(record.clone());
+        }
+    }
+    by_region
+}
+
+fn report_screw_candidates(
+    stage: &mut Stage,
+    source: &SourceTessellation,
+    stitched: &StitchedShell,
+    offset: usize,
+    component: &NativeComponentReport<'_>,
+    recovery: &RecoveredAnalyticMesh,
+) -> Result<()> {
+    let Some(chord_budget) = recovery.trims.source_chord_budget else {
+        return Ok(());
+    };
+    // Separate fit from discretization: reserve most of the known filled
+    // facet allowance for chord curvature, not displacement of vertices.
+    let options = ScrewRegionOptions {
+        vertex_tolerance: 0.1 * chord_budget,
+        chord_budget: 0.99 * chord_budget,
+        max_seed_trials: 32,
+        max_subdivision_depth: 6,
+    };
+    let found = discover_contact_screw_regions(recovery, options);
+    if found.limited {
+        stage.info.notes.push(format!(
+            "Screw carrier discovery reached its seed budget after {} trials (largest probe: {} supports; largest growth: {} supports)",
+            found.seed_trials, found.largest_probe_supports, found.largest_trial_supports
+        ));
+    }
+    for region in found.regions {
+        let strip = region.bounded_strip(chord_budget, 4096);
+        let mut sources = BTreeSet::new();
+        let mut polygons = BTreeSet::new();
+        for support in region.supports {
+            for &local in &recovery.evidence.planar_supports[support].source_face_indices {
+                let original = recovery.evidence.provenance.original_polygon_ids[local];
+                let polygon = *component
+                    .original_polygons
+                    .get(original)
+                    .context("missing screw component provenance")?;
+                let face = *stitched
+                    .polygon_sources
+                    .get(polygon)
+                    .context("missing screw stitched provenance")?;
+                polygons.insert(polygon);
+                sources.extend(source.group_sources(offset + face));
+            }
+        }
+        let carrier = region.carrier;
+        let (lo_theta, hi_theta, lo_r, hi_r) = region.vertex_chart.iter().fold(
+            (
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ),
+            |(lo, hi, rmin, rmax), &(_, [theta, r])| {
+                (lo.min(theta), hi.max(theta), rmin.min(r), rmax.max(r))
+            },
+        );
+        stage.info.screw_candidates.push(ScrewCandidateReport {
+            sources: sources.into_iter().collect(),
+            input_polygons: polygons.len(),
+            parameters: serde_json::json!({
+                "axis_origin_mm": [carrier.origin.x, carrier.origin.y, carrier.origin.z],
+                "axis": [carrier.axis.x, carrier.axis.y, carrier.axis.z],
+                "reference_direction": [carrier.reference.x, carrier.reference.y, carrier.reference.z],
+                "advance_per_radian_mm": carrier.advance,
+                "pitch_per_turn_mm": carrier.advance * std::f64::consts::TAU,
+                "radial_slope": carrier.radial_slope,
+                "axial_intercept_mm": carrier.intercept,
+                "unwrapped_angle_range_rad": [lo_theta, hi_theta],
+                "radius_range_mm": [lo_r, hi_r],
+                "vertex_residual_mm": region.max_vertex_residual,
+                "vertex_budget_mm": options.vertex_tolerance,
+                "filled_facet_bound_mm": region.max_facet_bound,
+                "chord_budget_mm": chord_budget,
+                "enclosing_angle_range_rad": region.domain.angle_range,
+                "enclosing_radius_range_mm": region.domain.radius_range,
+                "rational_segments": strip.as_ref().map(monstertruck_modeling::mesh_recovery::ScrewStripApproximation::segment_count),
+                "rational_axial_bound_mm": strip.as_ref().map(|strip| strip.max_axial_error),
+                "combined_filled_facet_bound_mm": strip.as_ref().map(|strip| region.max_facet_bound + strip.max_axial_error),
+                "pinched_boundary_vertices": region.pinched_vertices,
+            }),
+        });
+    }
+    Ok(())
+}
+
 fn add_mesh_component(
     stage: &mut Stage,
     source: &SourceTessellation,
@@ -1130,6 +1305,7 @@ fn add_mesh_component(
             return Ok(());
         }
     };
+    report_screw_candidates(stage, source, stitched, offset, component, recovery)?;
     let partition = &recovery.reconciled.partition;
     let mut regions = region_evidence(
         source,
@@ -1139,9 +1315,10 @@ fn add_mesh_component(
         &partition.region_by_polygon,
         &recovery.evidence.provenance.original_polygon_ids,
     )?;
+    let mut failed_contacts = failed_contact_evidence(recovery);
     for region in &recovery.native.regions {
         let carrier = partition.carriers.get(region.region).copied().flatten();
-        let (kind, parameters) = carrier_description(carrier);
+        let (kind, mut parameters) = carrier_description(carrier);
         let evidence = regions.remove(&region.region).unwrap_or_default();
         let input_polygons = evidence.polygons.len();
         let sources = evidence.sources.into_iter().collect();
@@ -1149,6 +1326,33 @@ fn add_mesh_component(
         let diagnostic = region.faces.as_ref().err().map(ToString::to_string);
         if diagnostic.is_some() {
             stage.info.status = "partial";
+            let contacts = failed_contacts.remove(&region.region).unwrap_or_default();
+            if let Some(object) = parameters
+                .as_mut()
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                object.insert("failed_contacts".into(), serde_json::Value::Array(contacts));
+                object.insert(
+                    "chart_obstacles".into(),
+                    serde_json::json!(
+                        region
+                            .chart_obstacles
+                            .iter()
+                            .map(|obstacle| format!("{obstacle:?}"))
+                            .collect::<Vec<_>>()
+                    ),
+                );
+                object.insert(
+                    "face_obstacles".into(),
+                    serde_json::json!(
+                        region
+                            .face_obstacles
+                            .iter()
+                            .map(|obstacle| format!("{obstacle:?}"))
+                            .collect::<Vec<_>>()
+                    ),
+                );
+            }
         }
         let group = stage.add_group(
             format!("{kind} · region {}", region.region),
@@ -1276,7 +1480,10 @@ mod tests {
             .context("source face")?
             .sources
             .clone();
-        assert_ne!(expected, [] as [String; 0]);
+        ensure!(
+            !expected.is_empty(),
+            "source face must have an authored identity"
+        );
         // Fault injection: a shell missing an emitted face is not admitted
         // into mesh recognition, but that authored face is inspectable.
         session

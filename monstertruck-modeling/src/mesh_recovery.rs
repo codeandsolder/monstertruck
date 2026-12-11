@@ -126,6 +126,11 @@ pub use microscopic_edges::{
 mod planar_fans;
 pub use planar_fans::{PlanarFanOptions, PlanarFanSimplification, simplify_planar_fan_shell};
 mod sample_fit;
+mod screw_region;
+pub use screw_region::{
+    ScrewCarrier, ScrewChartDomain, ScrewRegionDiscovery, ScrewRegionEvidence, ScrewRegionOptions,
+    ScrewStripApproximation, discover_contact_screw_regions, discover_screw_regions,
+};
 mod seams;
 pub use evidence::{
     AxialRadialStation, CanceledSourceSheet, CarrierCoincidenceEvidence, CarrierResidual,
