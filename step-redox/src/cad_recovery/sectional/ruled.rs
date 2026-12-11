@@ -260,7 +260,7 @@ impl SectionRuns {
     }
 }
 
-fn same_profiles(a: &Profile2d, b: &Profile2d) -> bool {
+pub(super) fn same_profiles(a: &Profile2d, b: &Profile2d) -> bool {
     a.loops.len() == b.loops.len() && a.loops.iter().zip(&b.loops).all(|(a, b)| {
         a.curves.len() == b.curves.len() && a.curves.iter().zip(&b.curves).all(|(a,b)| {
             !matches!(a, Curve2d::Line { start_mm, end_mm } if distance2(*start_mm,*end_mm) <= IDENTITY_MM)

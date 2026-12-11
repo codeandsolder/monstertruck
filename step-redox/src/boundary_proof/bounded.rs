@@ -1438,6 +1438,52 @@ mod tests {
     }
 
     #[test]
+    fn supplier_semicircle_trims_certify_in_both_edge_directions() -> anyhow::Result<()> {
+        // The supplier uses a positive-weight degree-elevated semicircle
+        // on each end of an oblique cylindrical notch. Both are explicitly
+        // flagged nonsimple, despite their exact single-turn locus.
+        let bytes =
+            include_bytes!("../../validation/fixtures/native_terminal_sector_cada3171.step");
+        let exchange = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
+        let entities = &exchange.data[0].entities;
+        let index = crate::step_graph::build_index(entities);
+        let units = monstertruck_io::step::load::units::SourceLengthUnits::new(entities, &index);
+        let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, 1295);
+        let space = units.model_space(1295)?;
+        let mut cells = BoundaryProofContext::tracked(tolerance, space);
+        let graph =
+            super::super::collect_boundary_graph(&[814, 1008, 824], entities, &index, &mut cells)
+                .map_err(anyhow::Error::msg)?;
+        for (edge_id, plane) in [(836, 0), (1004, 2)] {
+            let loci = [
+                support_locus_key(&graph.faces[plane].support),
+                support_locus_key(&graph.faces[1].support),
+            ];
+            let mut geometry = graph.edge_geometry[&edge_id].clone();
+            for _ in 0..2 {
+                let (ordinary, certified) = super::super::classify_physical_edge(
+                    &geometry, &loci, entities, &index, &mut cells,
+                );
+                assert!(
+                    ordinary.is_none(),
+                    "ordinary recognition must respect the authored simplicity flag"
+                );
+                let Some(BoundedEdge::CylinderSection(arc)) = certified else {
+                    anyhow::bail!(
+                        "supplier semicircle #{edge_id} did not prove its bounded ellipse"
+                    );
+                };
+                assert!((arc.sweep - PI).abs() <= tolerance / 0.25);
+                assert!(arc.fit_mm <= tolerance);
+                std::mem::swap(&mut geometry.start, &mut geometry.end);
+                std::mem::swap(&mut geometry.start_vertex, &mut geometry.end_vertex);
+                geometry.parameter_forward = !geometry.parameter_forward;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn declared_self_intersection_does_not_override_complete_ellipse_proof() -> anyhow::Result<()> {
         let input = "ISO-10303-21;HEADER;FILE_DESCRIPTION(('x'),'1');FILE_NAME('a','b',(''),(''),'x','y','');FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;DATA;
         #1=CARTESIAN_POINT('',(1.,0.,1.));

@@ -364,6 +364,7 @@ mod monstertruck_adapter {
         NewCompressedEdge, PatchEdgeRef, PatchEdgeUse, PatchVertexRef, RetainedCompressedEdge,
     };
     use monstertruck_topology::repair::unify_same_domain_compressed_trimmed_faces;
+    use std::collections::{BTreeMap, BTreeSet};
 
     impl SourceStepLoadInspector for MonstertruckKernel {
         type Document = ResolvedStepDocument;
@@ -756,10 +757,50 @@ mod monstertruck_adapter {
                     axis: [axis.x, axis.y, axis.z],
                     x_direction: circle.x_direction,
                     radius_mm: circle.radius_mm,
+                    chart_outward: normal.dot(axis) > 0.,
                 }));
             }
         }
         None
+    }
+
+    fn native_spline_surface_support(
+        surface: &Surface,
+        id: u64,
+        tolerance_mm: f64,
+    ) -> SurfaceSupport {
+        let Some(net) = surface.try_into_homogeneous_bspline_surface() else {
+            return SurfaceSupport::Other { entity_id: id };
+        };
+        let extrusion = SplineExtrusionSupport::from_affine_net(&net, tolerance_mm);
+        if let Some(plane) = native_planar_net(&net, tolerance_mm)
+            && extrusion
+                .as_ref()
+                .is_none_or(|strip| plane.max_residual_mm <= strip.max_residual_mm + KERNEL_EPSILON)
+        {
+            return SurfaceSupport::Plane(plane);
+        }
+        if surface.homogeneous_net_covers_domain()
+            && let Some(chart) =
+                monstertruck_geometry::analytic_torus_tensor::certified_toroidal_tensor(
+                    &net,
+                    tolerance_mm,
+                )
+        {
+            return SurfaceSupport::Torus(TorusSupport {
+                center_mm: [chart.center.x, chart.center.y, chart.center.z],
+                axis: [chart.axis.x, chart.axis.y, chart.axis.z],
+                x_direction: [chart.radial.x, chart.radial.y, chart.radial.z],
+                major_radius_mm: chart.major_radius,
+                minor_radius_mm: chart.minor_radius,
+                chart_outward: chart.outward,
+                max_residual_mm: chart.max_deviation_mm,
+            });
+        }
+        extrusion.map_or(
+            SurfaceSupport::Other { entity_id: id },
+            SurfaceSupport::SplineExtrusion,
+        )
     }
 
     /// Convert full checked analytic carriers from the edited native B-rep.
@@ -792,6 +833,7 @@ mod monstertruck_adapter {
                 axis: [axis.x, axis.y, axis.z],
                 x_direction: native_radial_direction(axis),
                 radius_mm: radius,
+                chart_outward: certificate.is_some_and(AnalyticCarrier::positive_orientation),
             }),
             Some(AnalyticSupport::Cone {
                 apex,
@@ -832,40 +874,7 @@ mod monstertruck_adapter {
                 chart_outward: certificate.is_some_and(AnalyticCarrier::positive_orientation),
                 max_residual_mm: 0.0,
             }),
-            None => {
-                let Some(net) = surface.try_into_homogeneous_bspline_surface() else {
-                    return SurfaceSupport::Other { entity_id: id };
-                };
-                let extrusion = SplineExtrusionSupport::from_affine_net(&net, tolerance_mm);
-                if let Some(plane) = native_planar_net(&net, tolerance_mm)
-                    && extrusion.as_ref().is_none_or(|strip| {
-                        plane.max_residual_mm <= strip.max_residual_mm + KERNEL_EPSILON
-                    })
-                {
-                    return SurfaceSupport::Plane(plane);
-                }
-                if surface.homogeneous_net_covers_domain()
-                    && let Some(chart) =
-                        monstertruck_geometry::analytic_torus_tensor::certified_toroidal_tensor(
-                            &net,
-                            tolerance_mm,
-                        )
-                {
-                    return SurfaceSupport::Torus(TorusSupport {
-                        center_mm: [chart.center.x, chart.center.y, chart.center.z],
-                        axis: [chart.axis.x, chart.axis.y, chart.axis.z],
-                        x_direction: [chart.radial.x, chart.radial.y, chart.radial.z],
-                        major_radius_mm: chart.major_radius,
-                        minor_radius_mm: chart.minor_radius,
-                        chart_outward: chart.outward,
-                        max_residual_mm: chart.max_deviation_mm,
-                    });
-                }
-                extrusion.map_or(
-                    SurfaceSupport::Other { entity_id: id },
-                    SurfaceSupport::SplineExtrusion,
-                )
-            }
+            None => native_spline_surface_support(surface, id, tolerance_mm),
         }
     }
 
@@ -952,6 +961,7 @@ mod monstertruck_adapter {
         recovery_tolerance_mm: f64,
         imported: StepSolidImport<StepCompressedTrimmedSolid>,
         source_topology: KernelTopologyProvenance,
+        source_face_lineage: BTreeMap<KernelTopologyId, BTreeSet<SourceEntity>>,
     }
 
     fn validate_native_semantic_ids(solid: &StepCompressedTrimmedSolid) -> Result<u64> {
@@ -1032,6 +1042,15 @@ mod monstertruck_adapter {
                 .import_solid(source.data_section, source.id)?
                 .clone();
             let source_topology = map_topology_provenance(&imported.provenance, section_source)?;
+            let mut source_face_lineage = BTreeMap::<_, BTreeSet<_>>::new();
+            for entry in &source_topology.faces {
+                if let Some(member) = entry.shell_member.or(entry.source) {
+                    source_face_lineage
+                        .entry(entry.topology_id)
+                        .or_default()
+                        .insert(member);
+                }
+            }
             let mut edited = MonstertruckEditedSource {
                 source,
                 recovery_tolerance_mm: crate::source_accuracy::source_recovery_tolerance_mm(
@@ -1041,6 +1060,7 @@ mod monstertruck_adapter {
                 ),
                 imported,
                 source_topology,
+                source_face_lineage,
             };
             self.apply_edited_source_patches(&mut edited, patches)?;
             Ok(edited)
@@ -1062,7 +1082,12 @@ mod monstertruck_adapter {
         fn normalize_edited_source(&self, edited: &mut Self::EditedSource) -> Result<usize> {
             let mut candidate = edited.imported.solid.clone();
             let mut accepted = 0;
+            let mut lineage = edited.source_face_lineage.clone();
             for shell in &mut candidate.boundaries {
+                let input_ids = shell
+                    .face_stable_ids
+                    .clone()
+                    .context("same-domain normalization requires native face identities")?;
                 let result = unify_same_domain_compressed_trimmed_faces(
                     shell,
                     |left, right| {
@@ -1076,9 +1101,17 @@ mod monstertruck_adapter {
                     ExactParameterBoundary2D::exact_parameter_boundary_2d,
                 )?;
                 accepted += result.accepted;
+                for (survivor, removed) in result.face_merges {
+                    let survivor = KernelTopologyId::from_raw(input_ids[survivor].raw());
+                    let removed = KernelTopologyId::from_raw(input_ids[removed].raw());
+                    if let Some(members) = lineage.remove(&removed) {
+                        lineage.entry(survivor).or_default().extend(members);
+                    }
+                }
             }
             // All shells must have succeeded before modifying the native shape.
             edited.imported.solid = candidate;
+            edited.source_face_lineage = lineage;
             Ok(accepted)
         }
 
@@ -1212,6 +1245,12 @@ mod monstertruck_adapter {
                 source: edited.source,
                 boundary_shells: solid.boundaries.len(),
                 faces: solid.boundaries.iter().map(|shell| shell.faces.len()).sum(),
+                source_face_lineage: edited
+                    .source_face_lineage
+                    .iter()
+                    .filter(|(id, _)| retained(**id, StableIdEntity::Face))
+                    .map(|(id, members)| (*id, members.clone()))
+                    .collect(),
                 retained_source_topology: KernelTopologyProvenance {
                     vertices: source_topology
                         .vertices

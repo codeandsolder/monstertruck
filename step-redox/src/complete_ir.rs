@@ -37,8 +37,8 @@ mod loft_reuse;
 mod native_peels;
 mod treatment_layers;
 
-pub const COMPLETE_IR_SCHEMA: &str = "step-redox-complete-ir-v13";
-pub const KERNEL_COMPLETE_IR_SCHEMA: &str = "step-redox-complete-ir-v21";
+pub const COMPLETE_IR_SCHEMA: &str = "step-redox-complete-ir-v14";
+pub const KERNEL_COMPLETE_IR_SCHEMA: &str = "step-redox-complete-ir-v24";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReducedBrepMutationMode {
@@ -84,8 +84,9 @@ pub struct BodyScanSummary {
 
 /// One recovered CAD fragment qualified by its document-global source solid.
 ///
-/// Raw STEP entity IDs inside `fragment.source` and node provenance are local to
-/// `source_solid.data_section`.
+/// Authored STEP entity IDs inside `fragment.source` and node provenance are
+/// local to `source_solid.data_section`. `NativeConstructive` explicitly scopes
+/// its nested primitive face IDs to the kernel topology instead.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SourceCadFragment {
     pub source_solid: SourceEntity,
@@ -132,6 +133,12 @@ pub struct CompleteIr {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub same_domain_normalized_solids: Vec<SourceCadFragment>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub native_constructive_solids: Vec<SourceCadFragment>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub clipped_coaxial_solids: Vec<SourceCadFragment>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub formed_sheet_patch_solids: Vec<SourceCadFragment>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub extrusion_core_unions: Vec<SourceCadFragment>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub kernel_recovery_failures: Vec<KernelRecoveryFailure>,
@@ -165,6 +172,9 @@ impl CompleteIr {
             self.boundary_feature_composites.as_slice(),
             self.edge_treatment_composites.as_slice(),
             self.same_domain_normalized_solids.as_slice(),
+            self.native_constructive_solids.as_slice(),
+            self.clipped_coaxial_solids.as_slice(),
+            self.formed_sheet_patch_solids.as_slice(),
             self.extrusion_core_unions.as_slice(),
         ]
         .into_iter()
@@ -438,6 +448,35 @@ struct WholeSolidRecoveryState {
 }
 
 impl WholeSolidRecoveryState {
+    fn source_boundary_verified_solids(&self) -> Vec<SourceEntity> {
+        self.selected
+            .iter()
+            .filter_map(|(&source, selected)| {
+                matches!(
+                    selected.boundary_verification,
+                    BoundaryVerification::Original
+                )
+                .then_some(source)
+            })
+            .collect()
+    }
+
+    fn source_orientation_reconciled_solids(&self) -> Vec<SourceOrientationReconciliation> {
+        self.selected
+            .iter()
+            .filter_map(|(&source, selected)| {
+                let BoundaryVerification::Reconciled(repairs) = &selected.boundary_verification
+                else {
+                    return None;
+                };
+                Some(SourceOrientationReconciliation {
+                    source,
+                    repairs: repairs.clone(),
+                })
+            })
+            .collect()
+    }
+
     fn new(body_scan: &[SourceSolidSummary]) -> Self {
         Self {
             source_solids: body_scan.iter().map(|solid| solid.source).collect(),
@@ -510,9 +549,7 @@ impl WholeSolidRecoveryState {
     }
 
     fn has_constructive_fragment(&self, source: SourceEntity) -> bool {
-        self.selected
-            .get(&source)
-            .is_some_and(|selected| is_constructive_source(&selected.fragment.source))
+        self.has_constructive_recovery(source, false)
     }
 
     fn constructively_unresolved_sources(&self) -> BTreeSet<SourceEntity> {
@@ -604,6 +641,15 @@ impl CompleteIrBuildState {
             same_domain_normalized_solids: selected_category(&selected, |source| {
                 matches!(source, CadFragmentSource::SameDomainNormalized { .. })
             }),
+            native_constructive_solids: selected_category(&selected, |source| {
+                matches!(source, CadFragmentSource::NativeConstructive { .. })
+            }),
+            clipped_coaxial_solids: selected_category(&selected, |source| {
+                matches!(source, CadFragmentSource::ClippedCoaxialExtrusion { .. })
+            }),
+            formed_sheet_patch_solids: selected_category(&selected, |source| {
+                matches!(source, CadFragmentSource::FormedSheetPatchUnion { .. })
+            }),
             extrusion_core_unions: selected_category(&selected, |source| {
                 matches!(
                     source,
@@ -622,33 +668,10 @@ impl CompleteIrBuildState {
             kernel_source_load,
             unrecovered_solid_count: unrecovered_solids.len(),
             body_count: self.body_scan.len(),
-            source_boundary_verified_solids: self
-                .recovery
-                .selected
-                .iter()
-                .filter_map(|(&source, selected)| {
-                    matches!(
-                        selected.boundary_verification,
-                        BoundaryVerification::Original
-                    )
-                    .then_some(source)
-                })
-                .collect(),
+            source_boundary_verified_solids: self.recovery.source_boundary_verified_solids(),
             source_orientation_reconciled_solids: self
                 .recovery
-                .selected
-                .iter()
-                .filter_map(|(&source, selected)| {
-                    let BoundaryVerification::Reconciled(repairs) = &selected.boundary_verification
-                    else {
-                        return None;
-                    };
-                    Some(SourceOrientationReconciliation {
-                        source,
-                        repairs: repairs.clone(),
-                    })
-                })
-                .collect(),
+                .source_orientation_reconciled_solids(),
             constructively_recovered_solid_count,
             semantically_recovered_solid_count: selected.len(),
             body_scan: BodyScanSummary {
@@ -819,6 +842,21 @@ pub fn recover_complete_ir_with_kernel_document<
         } else {
             None
         };
+        let candidates = build.direct_candidates.remove(&source).unwrap_or_default();
+        // Direct authored features have canonical priority on an equal score.
+        // Certify them before deciding whether native inverse recovery is
+        // necessary; a parser proposal alone is not a successful recovery.
+        if let Some(proof) = &proof {
+            let candidate = recover_verified_direct_constructive_fragment(
+                proof,
+                candidates,
+                build.recovery.certified_ceiling(source),
+            )
+            .map(|candidate| {
+                candidate.map(|fragment| KernelRecoveryCandidate::certified(fragment, proof))
+            });
+            failures.extend(build.recovery.admit_kernel_candidate(source, candidate));
+        }
         failures.extend(recover_native_histories(
             &mut build.recovery,
             &native_peels::ReplayTarget {
@@ -831,22 +869,9 @@ pub fn recover_complete_ir_with_kernel_document<
             kernel,
             index,
         ));
-        let candidates = build.direct_candidates.remove(&source).unwrap_or_default();
         let Some(proof) = proof else {
             continue;
         };
-        // A direct source feature is the canonical representation on an
-        // equal score. Prove it before searching alternative decompositions;
-        // strictly cheaper certified material candidates can still replace it.
-        let candidate = recover_verified_direct_constructive_fragment(
-            &proof,
-            candidates,
-            build.recovery.certified_ceiling(source),
-        )
-        .map(|candidate| {
-            candidate.map(|fragment| KernelRecoveryCandidate::certified(fragment, &proof))
-        });
-        failures.extend(build.recovery.admit_kernel_candidate(source, candidate));
         let candidate =
             recover_proven_material_fragment(&proof, build.recovery.certified_ceiling(source)).map(
                 |candidate| {
@@ -878,7 +903,7 @@ fn recover_native_histories<K: CadKernel + SourceStepLoadInspector + SourceTopol
         &[ReplayMode::General][..]
     };
     for &mode in modes {
-        if recovery.has_constructive_fragment(source) {
+        if recovery.has_constructive_recovery(source, initial.proof.is_some()) {
             break;
         }
         let target = native_peels::ReplayTarget {
@@ -889,7 +914,7 @@ fn recover_native_histories<K: CadKernel + SourceStepLoadInspector + SourceTopol
         let candidate =
             recover_kernel_boundary_feature_fragment(&target, source_load, document, kernel, index);
         failures.extend(recovery.admit_replay_candidate(source, candidate, mode));
-        if !recovery.has_constructive_fragment(source) {
+        if !recovery.has_constructive_recovery(source, initial.proof.is_some()) {
             let candidate =
                 recover_kernel_topology_normalized_fragment(document, &target, source_load, kernel);
             failures.extend(recovery.admit_replay_candidate(source, candidate, mode));
@@ -982,7 +1007,7 @@ fn recover_kernel_boundary_feature_fragment<
     let Some(edited) = edited else {
         return Ok(None);
     };
-    finish_native_boundary_feature_replay(kernel, target, edited, provenance, replay)
+    finish_native_boundary_feature_replay(kernel, target, edited, replay)
 }
 
 struct NativeBoundaryPass {
@@ -1114,7 +1139,6 @@ fn finish_native_boundary_feature_replay<
     kernel: &K,
     target: &native_peels::ReplayTarget<'_, '_, K>,
     mut edited: K::EditedSource,
-    provenance: &KernelTopologyProvenance,
     replay: Vec<RecoveredBoundaryFeatureFamily>,
 ) -> Result<Option<KernelRecoveryCandidate>> {
     let mut journal = native_peels::Journal::default();
@@ -1123,7 +1147,6 @@ fn finish_native_boundary_feature_replay<
         kernel,
         &mut edited,
         target,
-        provenance,
         native_peels::NextPeel::Treatment,
         None,
     )?
@@ -1146,6 +1169,59 @@ fn recover_kernel_topology_normalized_fragment<
     source_load: &KernelSourceLoadEvidence,
     kernel: &K,
 ) -> Result<Option<KernelRecoveryCandidate>> {
+    use treatment_layers::TreatmentPolicy::{All, PreserveSheetBends};
+    let ordinary = recover_kernel_topology_normalized_fragment_with_policy(
+        document,
+        target,
+        source_load,
+        kernel,
+        All,
+    );
+    // A bend and a fillet can share the same local surface geometry. Do not
+    // remove the ordinary treatment history from the search: a formed-sheet
+    // history is a distinct, proof-qualified alternative.
+    if target.proof.is_none() || matches!(&ordinary, Ok(Some(_))) {
+        return ordinary;
+    }
+    let has_bends = crate::kernel_topology::source_reduced_solid(document.as_ref(), target.source)
+        .map(|solid| !crate::formed_sheet::retained_bend_faces(&solid).is_empty())
+        .or_else(|_| {
+            let edited = kernel.edit_source_topology(document, target.source, &[])?;
+            let solid = kernel.edited_source_reduced_brep(&edited)?;
+            Ok::<_, anyhow::Error>(!crate::formed_sheet::retained_bend_faces(&solid).is_empty())
+        })
+        .unwrap_or(false);
+    if !has_bends {
+        return ordinary;
+    }
+    match recover_kernel_topology_normalized_fragment_with_policy(
+        document,
+        target,
+        source_load,
+        kernel,
+        PreserveSheetBends,
+    ) {
+        Ok(Some(candidate)) => Ok(Some(candidate)),
+        Ok(None) => ordinary,
+        Err(sheet_error) => match ordinary {
+            Err(ordinary_error) => Err(sheet_error.context(format!(
+                "ordinary treatment history also failed: {ordinary_error:#}"
+            ))),
+            Ok(None) => Err(sheet_error),
+            Ok(Some(candidate)) => Ok(Some(candidate)),
+        },
+    }
+}
+
+fn recover_kernel_topology_normalized_fragment_with_policy<
+    K: CadKernel + SourceStepLoadInspector + SourceTopologyEditor,
+>(
+    document: &K::Document,
+    target: &native_peels::ReplayTarget<'_, '_, K>,
+    source_load: &KernelSourceLoadEvidence,
+    kernel: &K,
+    policy: treatment_layers::TreatmentPolicy,
+) -> Result<Option<KernelRecoveryCandidate>> {
     let source = target.source;
     let proof = target.proof;
     let Some(load) = source_load
@@ -1166,7 +1242,7 @@ fn recover_kernel_topology_normalized_fragment<
         mut edited,
         layers,
         stop,
-    } = treatment_layers::peel(kernel, document, source, &provenance)
+    } = treatment_layers::peel(kernel, document, source, &provenance, policy)
         .context("peel dependency-ordered native edge treatments")?;
     if kernel.inspect_edited_source(&edited)?.faces == 0 {
         return Ok(None);
@@ -1180,89 +1256,303 @@ fn recover_kernel_topology_normalized_fragment<
     // rational spline extrusion). Do not needlessly serialize that source or
     // mislabel direct recovery as a topology-normalization operation.
     if unchanged {
-        // An unchanged structural host cannot be admitted by the restricted
-        // pass. Avoid evaluating it twice before the general pass.
-        if target.mode == ReplayMode::AnalyticOnly {
-            return Ok(None);
-        }
-        let Some(mut host) = recognize_native_edited_host(kernel, &edited)? else {
-            if let Some(reason) = stop {
-                bail!("inverse treatment fixed point: {reason}");
-            }
-            return Ok(None);
-        };
-        host.model.provenance.clear();
-        // Reuse the evaluated native proposal for its source-boundary
-        // certificate. Otherwise a more expensive certified representation
-        // could outrank the same independently provable native construction
-        // simply because its provider supplied only structural evidence.
-        let evaluated = kernel.evaluate(&host.model, host.root)?;
-        if !kernel.summarize(&evaluated).is_single_solid() {
-            return Ok(None);
-        }
-        if let Some(proof) = proof
-            && proof
-                .matches_evaluated_boundary(&evaluated)
-                .unwrap_or(false)
+        let candidate = recover_unchanged_native_host(kernel, &edited, target)?;
+        if candidate.is_none()
+            && let Some(reason) = stop
         {
-            return Ok(Some(KernelRecoveryCandidate::certified(host, proof)));
+            bail!("inverse treatment fixed point: {reason}");
         }
-        return Ok(Some(KernelRecoveryCandidate::structural(host)));
+        return Ok(candidate);
     }
-    let mut journal = native_peels::Journal::default();
+    let mut journal = native_peels::Journal::with_treatment_policy(policy);
     journal.treatment(layers);
     let Some(mut fragment) = journal.finish(
         kernel,
         &mut edited,
         target,
-        &provenance,
-        native_peels::NextPeel::Boundary,
+        if same_domain_merges > 0 {
+            native_peels::NextPeel::TreatmentThenBoundary
+        } else {
+            native_peels::NextPeel::Boundary
+        },
         stop,
     )?
     else {
         return Ok(None);
     };
-    if !matches!(
+    let replayed_features = matches!(
         fragment.source,
         CadFragmentSource::EdgeTreatmentComposite { .. }
             | CadFragmentSource::BoundaryFeatureComposite { .. }
-    ) {
+    );
+    if !replayed_features {
+        // The native host's face identities may be newly allocated by the
+        // normalization. Keep the original solid identity, not its edited
+        // face IDs. This changes provenance, not boundary qualification.
         fragment.source = CadFragmentSource::SameDomainNormalized {
             solid_id: source.id,
         };
-        return Ok(Some(KernelRecoveryCandidate::structural(fragment)));
     }
-    if !kernel.supports_step_export() {
-        return Ok(Some(KernelRecoveryCandidate::structural(fragment)));
+    // Journal::finish has qualified the complete replay against the original
+    // boundary whenever that proof is available, even for an empty journal
+    // following representation-only same-domain normalization.
+    if let Some(proof) = proof {
+        return Ok(Some(KernelRecoveryCandidate::certified(fragment, proof)));
     }
-    // A closed replay is only a candidate. Export-capable kernels must
-    // certify the reconstructed occupied boundary against the original,
-    // not merely the intermediate peeled host.
-    let Some(proof) = proof else {
+    if replayed_features && kernel.supports_step_export() {
         bail!("native edge-treatment replay lacks a supported source boundary proof");
-    };
-    Ok(Some(KernelRecoveryCandidate::certified(fragment, proof)))
+    }
+    Ok(Some(KernelRecoveryCandidate::structural(fragment)))
 }
 
-/// Recognize exact analytic hosts from the edited native B-rep, with no STEP
-/// serialization. Unknown surface/curve classes remain unclassified in the
-/// native view; the existing general STEP recognizer handles those separately.
-fn recognize_native_edited_host<K: SourceTopologyEditor>(
+/// Recognize constructive hosts from the edited native B-rep, with no STEP
+/// serialization. The same typed primitive collection serves direct STEP
+/// recovery and native edits; a candidate is not an admission certificate.
+#[cfg(test)]
+pub(crate) fn recognize_native_edited_hosts<K: SourceTopologyEditor>(
     kernel: &K,
     edited: &K::EditedSource,
-) -> Result<Option<CadFragment>> {
+) -> Result<Vec<CadFragment>> {
     let reduced = kernel.edited_source_reduced_brep(edited)?;
-    if let Some(extrusion) = crate::solid_extrusions::detect_solid_extrusion_from_reduced(&reduced)
+    rank_constructive_candidates(recover_typed_solid_fragments(&reduced)?)
+}
+
+/// Try native primitive and material proposal families lazily, sharing one
+/// immutable reduced B-rep per recognition pass. Boolean material proposals
+/// require independent original-boundary evidence, never structural admission.
+fn native_host_tiers<'a, K: SourceTopologyEditor>(
+    kernel: &'a K,
+    edited: &'a K::EditedSource,
+    has_proof: bool,
+) -> impl Iterator<Item = (bool, Result<Vec<CadFragment>>)> + 'a {
+    type Proposer = fn(&crate::reduced_brep::ReducedSolid) -> Result<Vec<CadFragment>>;
+    let tiers: [(bool, Proposer); 6] = [
+        (true, |solid| {
+            rank_constructive_candidates(recover_typed_solid_fragments(solid)?)
+        }),
+        (false, |solid| {
+            Ok(crate::cad_recovery::sectional::propose(solid)?
+                .into_iter()
+                .map(|(_, fragment)| fragment)
+                .collect())
+        }),
+        (false, crate::cad_recovery::clipped_coaxial::propose),
+        (false, |solid| {
+            crate::cad_recovery::multi_axis_sheet::proposals(solid).collect()
+        }),
+        (false, crate::cad_recovery::sheet_patch_assembly::propose),
+        (false, |solid| {
+            crate::cad_recovery::cap_cover::proposals(solid).collect()
+        }),
+    ];
+    let mut reduced = None;
+    tiers
+        .into_iter()
+        .take(if has_proof { tiers.len() } else { 1 })
+        .map(move |(structural, propose)| {
+            let result = (|| {
+                let solid = match reduced {
+                    Some(ref solid) => solid,
+                    None => reduced.insert(kernel.edited_source_reduced_brep(edited)?),
+                };
+                propose(solid)
+            })();
+            (structural, result)
+        })
+}
+
+/// Recover a native body even if no inverse edit was needed. Use the same
+/// proposal tiers as feature replay and preserve authored face roles when
+/// correspondence is unique.
+fn recover_unchanged_native_host<K: CadKernel + SourceTopologyEditor>(
+    kernel: &K,
+    edited: &K::EditedSource,
+    target: &native_peels::ReplayTarget<'_, '_, K>,
+) -> Result<Option<KernelRecoveryCandidate>> {
+    let retained = kernel
+        .inspect_edited_source(edited)?
+        .retained_source_topology;
+    let authored = authored_native_face_ids(&retained, target.source.data_section);
+    let mut structural = None;
+    let mut evaluation_error = None;
+    for (allow_structural, candidates) in native_host_tiers(kernel, edited, target.proof.is_some())
     {
-        return recover_solid_extrusion_fragment(&extrusion).map(Some);
+        let hosts = match candidates {
+            Ok(hosts) => hosts,
+            Err(error) => {
+                evaluation_error.get_or_insert(error);
+                continue;
+            }
+        };
+        for mut host in hosts {
+            qualify_native_host_source(&mut host, &authored);
+            let evaluated = match kernel.evaluate_replay(&host.model, host.root, None, target.mode)
+            {
+                Ok(evaluated) => evaluated,
+                Err(error) => {
+                    evaluation_error.get_or_insert(error);
+                    continue;
+                }
+            };
+            if !kernel.summarize(&evaluated).is_single_solid() {
+                continue;
+            }
+            if let Some(proof) = target.proof {
+                match proof.matches_evaluated_boundary(&evaluated) {
+                    Ok(true) => return Ok(Some(KernelRecoveryCandidate::certified(host, proof))),
+                    Ok(false) => {}
+                    Err(error) => {
+                        evaluation_error.get_or_insert(error);
+                    }
+                }
+            }
+            if allow_structural && target.mode == ReplayMode::General {
+                structural.get_or_insert_with(|| KernelRecoveryCandidate::structural(host));
+                if target.proof.is_none() {
+                    return Ok(structural);
+                }
+            }
+        }
     }
-    if let Some(loft) = crate::solid_lofts::detect_sectioned_planar_loft(&reduced) {
-        return Ok(Some(loft));
+    if structural.is_none()
+        && let Some(error) = evaluation_error
+    {
+        return Err(error);
     }
-    crate::solid_revolutions::detect_solid_revolution_from_reduced(&reduced)
-        .as_ref()
-        .map(crate::cad_recovery::recover_solid_revolution_fragment)
-        .transpose()
+    Ok(structural)
+}
+
+/// Construct the bijective part of the retained source-face correspondence.
+/// A split source face or merged native face has no unique inverse.
+fn authored_native_face_ids(
+    provenance: &KernelTopologyProvenance,
+    data_section: usize,
+) -> BTreeMap<u64, u64> {
+    let mut by_native = BTreeMap::<u64, BTreeSet<u64>>::new();
+    let mut by_authored = BTreeMap::<u64, BTreeSet<u64>>::new();
+    for entry in &provenance.faces {
+        let Some(source) = entry.shell_member.or(entry.source) else {
+            continue;
+        };
+        if source.data_section != data_section {
+            continue;
+        }
+        let native_id = entry.topology_id.raw();
+        by_native.entry(native_id).or_default().insert(source.id);
+        by_authored.entry(source.id).or_default().insert(native_id);
+    }
+    by_native
+        .into_iter()
+        .filter_map(|(native, sources)| {
+            let &source = sources.first()?;
+            (sources.len() == 1 && by_authored.get(&source)?.len() == 1).then_some((native, source))
+        })
+        .collect()
+}
+
+fn qualify_native_host_source(host: &mut CadFragment, authored_faces: &BTreeMap<u64, u64>) {
+    // Primitive builders use their input topology IDs for node provenance as
+    // well as face roles. Clear the mixed native entity provenance; only face
+    // roles can currently be translated without losing identity information.
+    host.model.provenance.clear();
+    let mut translated = host.source.clone();
+    if translate_native_face_roles(&mut translated, authored_faces).is_some() {
+        host.source = translated;
+    } else {
+        let solid_id = source_solid_id(&host.source);
+        host.source = CadFragmentSource::NativeConstructive {
+            solid_id,
+            native_source: Box::new(host.source.clone()),
+        };
+    }
+}
+
+fn translate_native_face_roles(
+    source: &mut CadFragmentSource,
+    authored: &BTreeMap<u64, u64>,
+) -> Option<()> {
+    let map = |ids: &mut [u64]| -> Option<()> {
+        for id in ids {
+            *id = *authored.get(id)?;
+        }
+        Some(())
+    };
+    match source {
+        CadFragmentSource::SolidExtrusion {
+            cap_face_ids,
+            side_face_ids,
+            ..
+        } => {
+            map(cap_face_ids)?;
+            map(side_face_ids)?;
+        }
+        CadFragmentSource::SolidLoft {
+            cap_face_groups,
+            side_face_ids,
+            ..
+        } => {
+            for group in cap_face_groups {
+                map(group)?;
+            }
+            map(side_face_ids)?;
+        }
+        CadFragmentSource::SolidRevolution { face_ids, .. }
+        | CadFragmentSource::SolidSweep { face_ids, .. }
+        | CadFragmentSource::ClippedCoaxialExtrusion { face_ids, .. }
+        | CadFragmentSource::SectionalLoftUnion { face_ids, .. }
+        | CadFragmentSource::SectionalExtrusionUnion { face_ids, .. }
+        | CadFragmentSource::SectionalExtrusionTransitions { face_ids, .. } => map(face_ids)?,
+        CadFragmentSource::FormedSheetPatchUnion {
+            face_ids,
+            skin_face_pairs,
+            ..
+        } => {
+            map(face_ids)?;
+            for pair in skin_face_pairs {
+                map(pair)?;
+            }
+        }
+        CadFragmentSource::FormedSheetExtrusionUnion {
+            face_ids,
+            cap_face_ids,
+            ..
+        }
+        | CadFragmentSource::SourceCapExtrusionUnion {
+            face_ids,
+            cap_face_ids,
+            ..
+        } => {
+            map(face_ids)?;
+            map(cap_face_ids)?;
+        }
+        CadFragmentSource::RadialSlotRevolution {
+            base_face_ids,
+            slot_face_ids,
+            ..
+        } => {
+            map(base_face_ids)?;
+            map(slot_face_ids)?;
+        }
+        CadFragmentSource::RevolvedRoundTail {
+            head_face_ids,
+            tail_face_ids,
+            ..
+        } => {
+            map(head_face_ids)?;
+            map(tail_face_ids)?;
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+fn rank_constructive_candidates(candidates: Vec<CadFragment>) -> Result<Vec<CadFragment>> {
+    let mut ranked = candidates
+        .into_iter()
+        .map(|fragment| Ok((fragment.model.complexity_score(fragment.root)?, fragment)))
+        .collect::<Result<Vec<_>>>()?;
+    ranked.sort_by_key(|(cost, _)| *cost);
+    Ok(ranked.into_iter().map(|(_, fragment)| fragment).collect())
 }
 
 fn recognize_single_healed_host<K: CadKernel>(
@@ -1291,16 +1581,14 @@ fn recognize_single_healed_host<K: CadKernel>(
     // Direct constructive candidates are tried in canonical complexity order,
     // not evaluated eagerly. A rejected candidate cannot suppress another
     // executable representation of the same host.
-    let mut candidates = candidates
+    let candidates = candidates
         .into_iter()
         .filter(|fragment| {
             source_solid_id(&fragment.source) == *solid_id
                 && is_constructive_source(&fragment.source)
         })
-        .map(|fragment| Ok((fragment.model.complexity_score(fragment.root)?, fragment)))
-        .collect::<Result<Vec<_>>>()?;
-    candidates.sort_by_key(|(cost, _)| *cost);
-    for (_, fragment) in candidates {
+        .collect();
+    for fragment in rank_constructive_candidates(candidates)? {
         if acceptance.is_none_or(|accept| accept(&fragment.model, fragment.root, None)) {
             return Ok(Some(fragment));
         }
@@ -1356,6 +1644,16 @@ impl KernelRecoveryCandidate {
 }
 
 impl WholeSolidRecoveryState {
+    /// Structural proposals may suppress further work only when independent
+    /// source evidence is unavailable. Descriptive candidates never satisfy
+    /// a constructive recovery search.
+    fn has_constructive_recovery(&self, source: SourceEntity, require_certificate: bool) -> bool {
+        self.selected.get(&source).is_some_and(|selected| {
+            is_constructive_source(&selected.fragment.source)
+                && (!require_certificate || selected.boundary_verification.is_certified())
+        })
+    }
+
     fn certified_ceiling(&self, source: SourceEntity) -> Option<u64> {
         self.selected
             .get(&source)
@@ -2855,7 +3153,9 @@ const fn source_solid_id(source: &CadFragmentSource) -> u64 {
         | CadFragmentSource::ExtrusionCoreUnion { solid_id, .. }
         | CadFragmentSource::SectionalExtrusionUnion { solid_id, .. }
         | CadFragmentSource::SectionalExtrusionTransitions { solid_id, .. }
+        | CadFragmentSource::ClippedCoaxialExtrusion { solid_id, .. }
         | CadFragmentSource::SectionalLoftUnion { solid_id, .. }
+        | CadFragmentSource::FormedSheetPatchUnion { solid_id, .. }
         | CadFragmentSource::FormedSheetExtrusionUnion { solid_id, .. }
         | CadFragmentSource::SourceCapExtrusionUnion { solid_id, .. }
         | CadFragmentSource::SignedCapAssembly { solid_id, .. }
@@ -2864,7 +3164,8 @@ const fn source_solid_id(source: &CadFragmentSource) -> u64 {
         | CadFragmentSource::RuledEndExtension { solid_id, .. }
         | CadFragmentSource::BoundaryFeatureComposite { solid_id, .. }
         | CadFragmentSource::EdgeTreatmentComposite { solid_id, .. }
-        | CadFragmentSource::SameDomainNormalized { solid_id } => *solid_id,
+        | CadFragmentSource::SameDomainNormalized { solid_id }
+        | CadFragmentSource::NativeConstructive { solid_id, .. } => *solid_id,
     }
 }
 
@@ -3389,6 +3690,9 @@ mod tests {
             boundary_feature_composites: Vec::new(),
             edge_treatment_composites: Vec::new(),
             same_domain_normalized_solids: Vec::new(),
+            native_constructive_solids: Vec::new(),
+            clipped_coaxial_solids: Vec::new(),
+            formed_sheet_patch_solids: Vec::new(),
             extrusion_core_unions: Vec::new(),
             kernel_recovery_failures: Vec::new(),
             kernel_source_load: None,
@@ -4474,7 +4778,7 @@ END-ISO-10303-21;
             let reduced = kernel.edited_source_reduced_brep(&edited)?;
             assert!(reduced.validate_closed_topology().is_some());
             if healed_faces == 6 {
-                assert!(recognize_native_edited_host(&kernel, &edited)?.is_some());
+                assert_ne!(recognize_native_edited_hosts(&kernel, &edited)?.len(), 0);
             }
         }
         Ok(())
@@ -4982,6 +5286,219 @@ END-ISO-10303-21;
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
+    fn verify_native_cap_assembly(
+        kernel: &NoSourceSnapshotKernel,
+        name: &str,
+        bytes: &[u8],
+        formed: bool,
+        cap_count: usize,
+    ) -> Result<()> {
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
+        )?;
+        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+        let [solid] = load.solids.as_slice() else {
+            bail!("{name}: expected one imported solid");
+        };
+        let entities = &document.as_ref().data[solid.source.data_section].entities;
+        let index = crate::step_graph::build_index(entities);
+        let proof = SourceRecovery::from_physical(solid.source.id, entities, &index, kernel)
+            .context("missing original cap-assembly boundary proof")?;
+        let mut edited = kernel.edit_source_topology(&document, solid.source, &[])?;
+        let mut certified = false;
+        for (structural, candidates) in native_host_tiers(kernel, &edited, true) {
+            for candidate in candidates? {
+                let ids = match &candidate.source {
+                    CadFragmentSource::FormedSheetExtrusionUnion { cap_face_ids, .. } if formed => {
+                        cap_face_ids
+                    }
+                    CadFragmentSource::SourceCapExtrusionUnion { cap_face_ids, .. } if !formed => {
+                        cap_face_ids
+                    }
+                    _ => continue,
+                };
+                assert!(!structural, "material proposals require original proof");
+                if ids.len() != cap_count {
+                    continue;
+                }
+                if proof
+                    .proves(&candidate.model, candidate.root, None)
+                    .unwrap_or(false)
+                {
+                    certified = true;
+                    break;
+                }
+            }
+            if certified {
+                break;
+            }
+        }
+        anyhow::ensure!(
+            certified,
+            "{name}: no native cap assembly reproduced the original boundary"
+        );
+        let target = native_peels::ReplayTarget {
+            source: solid.source,
+            proof: Some(&proof),
+            mode: ReplayMode::General,
+        };
+        let direct = recover_unchanged_native_host(kernel, &edited, &target)?
+            .with_context(|| format!("{name}: native-only direct recovery failed"))?;
+        assert!(matches!(
+            direct.boundary_verification,
+            BoundaryVerification::Original
+        ));
+        let recovered = native_peels::Journal::default()
+            .finish(
+                kernel,
+                &mut edited,
+                &target,
+                native_peels::NextPeel::Boundary,
+                None,
+            )?
+            .with_context(|| format!("{name}: native-only journal recovery failed"))?;
+        let evaluated = kernel.evaluate(&recovered.model, recovered.root)?;
+        assert!(proof.matches_evaluated_boundary(&evaluated)?);
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn native_journal_certifies_cap_assemblies_without_intermediate_step() -> Result<()> {
+        let kernel = NoSourceSnapshotKernel(
+            crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard(),
+            true,
+        );
+        let cases: &[(&str, &[u8], bool, usize)] = &[
+            (
+                "two-cap sheet",
+                include_bytes!("../validation/fixtures/native_cap_cover_0712fbbd.step"),
+                false,
+                2,
+            ),
+            (
+                "centered three-cap sheet",
+                include_bytes!("../validation/fixtures/native_centered_cap_1968bb53.step"),
+                false,
+                3,
+            ),
+            (
+                "multi-axis sheet A",
+                include_bytes!("../validation/fixtures/native_multiaxis_sheet_67a9092b.step"),
+                true,
+                3,
+            ),
+            (
+                "multi-axis sheet B",
+                include_bytes!("../validation/fixtures/native_multiaxis_sheet_844ae71b.step"),
+                true,
+                3,
+            ),
+        ];
+        for &(name, bytes, formed, cap_count) in cases {
+            verify_native_cap_assembly(&kernel, name, bytes, formed, cap_count)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn native_journal_certifies_sectional_hosts_without_intermediate_step() -> Result<()> {
+        let kernel = NoSourceSnapshotKernel(
+            crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard(),
+            true,
+        );
+        for (name, bytes) in [
+            (
+                "stepped",
+                include_bytes!("../validation/fixtures/native_sectional_stepped_655821f7.step")
+                    .as_slice(),
+            ),
+            (
+                "tapered",
+                include_bytes!("../validation/fixtures/native_peeled_tapered_host_6629a4db.step")
+                    .as_slice(),
+            ),
+        ] {
+            let document = kernel.resolve_source_exchange(
+                monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
+            )?;
+            let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+            let [solid] = load.solids.as_slice() else {
+                bail!("{name}: expected one imported host");
+            };
+            solid
+                .topology_provenance
+                .as_ref()
+                .context("missing native topology")?;
+            let entities = &document.as_ref().data[solid.source.data_section].entities;
+            let index = crate::step_graph::build_index(entities);
+            let proof = SourceRecovery::from_physical(solid.source.id, entities, &index, &kernel)
+                .context("missing independent source boundary proof")?;
+            let mut edited = kernel.edit_source_topology(&document, solid.source, &[])?;
+            let target = native_peels::ReplayTarget {
+                source: solid.source,
+                proof: Some(&proof),
+                mode: ReplayMode::General,
+            };
+            let direct = recover_unchanged_native_host(&kernel, &edited, &target)?
+                .with_context(|| format!("{name}: unmodified native sectional recovery failed"))?;
+            assert!(matches!(
+                direct.boundary_verification,
+                BoundaryVerification::Original
+            ));
+            let original_faces = crate::brep::solid_face_ids(solid.source.id, entities, &index)
+                .context("missing authored solid faces")?;
+            match &direct.fragment.source {
+                CadFragmentSource::SectionalExtrusionUnion { face_ids, .. }
+                | CadFragmentSource::SectionalExtrusionTransitions { face_ids, .. }
+                | CadFragmentSource::SectionalLoftUnion { face_ids, .. } => {
+                    assert_eq!(
+                        face_ids.iter().copied().collect::<BTreeSet<_>>(),
+                        original_faces.into_iter().collect::<BTreeSet<_>>()
+                    );
+                }
+                CadFragmentSource::NativeConstructive { native_source, .. } => {
+                    assert!(matches!(
+                        native_source.as_ref(),
+                        CadFragmentSource::SectionalExtrusionUnion { .. }
+                            | CadFragmentSource::SectionalExtrusionTransitions { .. }
+                            | CadFragmentSource::SectionalLoftUnion { .. }
+                    ));
+                }
+                other => bail!("{name}: unexpected native sectional source {other:?}"),
+            }
+            let recovered = native_peels::Journal::default()
+                .finish(
+                    &kernel,
+                    &mut edited,
+                    &native_peels::ReplayTarget {
+                        source: solid.source,
+                        proof: Some(&proof),
+                        mode: ReplayMode::General,
+                    },
+                    native_peels::NextPeel::Boundary,
+                    None,
+                )?
+                .with_context(|| format!("{name}: native sectional replay failed"))?;
+            assert!(
+                matches!(
+                    recovered.source,
+                    CadFragmentSource::SectionalExtrusionUnion { .. }
+                        | CadFragmentSource::SectionalExtrusionTransitions { .. }
+                        | CadFragmentSource::SectionalLoftUnion { .. }
+                ),
+                "{name}: {:?}",
+                recovered.source
+            );
+            let evaluated = kernel.evaluate(&recovered.model, recovered.root)?;
+            assert!(kernel.summarize(&evaluated).is_single_solid());
+            assert!(proof.matches_evaluated_boundary(&evaluated)?);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
     fn healed_host_can_use_proven_material_core_union() -> Result<()> {
         let bytes =
@@ -5202,10 +5719,10 @@ END-ISO-10303-21;
         Ok(recovered)
     }
 
-    /// Exact kernel adapter for native-peeling tests: any intermediate or final
-    /// STEP serialization makes the test fail instead of silently falling back.
+    /// Exact kernel adapter for native-peeling tests: intermediate STEP
+    /// serialization is always forbidden; final evaluation export is optional.
     #[cfg(feature = "cad-kernel-monstertruck")]
-    struct NoSourceSnapshotKernel(crate::cad_kernel::monstertruck::MonstertruckKernel);
+    struct NoSourceSnapshotKernel(crate::cad_kernel::monstertruck::MonstertruckKernel, bool);
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     impl CadKernel for NoSourceSnapshotKernel {
@@ -5213,7 +5730,7 @@ END-ISO-10303-21;
             <crate::cad_kernel::monstertruck::MonstertruckKernel as CadKernel>::Evaluated;
 
         fn for_source_recovery(&self, minimum_mm: f64) -> Self {
-            Self(self.0.for_source_recovery(minimum_mm))
+            Self(self.0.for_source_recovery(minimum_mm), self.1)
         }
 
         fn evaluate(&self, model: &CadModel, root: NodeId) -> Result<Self::Evaluated> {
@@ -5224,10 +5741,14 @@ END-ISO-10303-21;
             self.0.summarize(evaluated)
         }
 
-        fn supports_step_export(&self) -> bool { false }
+        fn supports_step_export(&self) -> bool { self.1 }
 
-        fn to_step(&self, _: &Self::Evaluated) -> Result<String> {
-            bail!("native feature peeling must not require CAD STEP serialization")
+        fn to_step(&self, evaluated: &Self::Evaluated) -> Result<String> {
+            anyhow::ensure!(
+                self.1,
+                "native feature peeling must not require CAD STEP serialization"
+            );
+            self.0.to_step(evaluated)
         }
     }
 
@@ -5305,6 +5826,7 @@ END-ISO-10303-21;
         let input = include_bytes!("../validation/fixtures/boundary_boss_nested.step");
         let kernel = NoSourceSnapshotKernel(
             crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard(),
+            false,
         );
         let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
         assert!(
@@ -5446,7 +5968,9 @@ END-ISO-10303-21;
                     .map(|face| &face.surface)
                     .collect::<Vec<_>>()
             );
-            let host = recognize_native_edited_host(&kernel, &native)?
+            let host = recognize_native_edited_hosts(&kernel, &native)?
+                .into_iter()
+                .next()
                 .ok_or_else(|| anyhow::anyhow!("{label}: native CAD reconstruction failed"))?;
             host.model.validate()?;
             let rebuilt = kernel.evaluate(&host.model, host.root)?;
@@ -5469,6 +5993,7 @@ END-ISO-10303-21;
         let input = include_bytes!("../validation/fixtures/native_rational_u_sweep.step");
         let kernel = NoSourceSnapshotKernel(
             crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard(),
+            false,
         );
         let result = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
         assert_eq!(result.body_count, 1);
@@ -5510,6 +6035,7 @@ END-ISO-10303-21;
         assert_eq!(parser.constructively_recovered_solid_count, 1);
         let kernel = NoSourceSnapshotKernel(
             crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard(),
+            false,
         );
         let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
         assert_eq!(report.body_count, 1);
@@ -5578,6 +6104,7 @@ END-ISO-10303-21;
     fn real_open_round_bend_paths_recover_as_executable_cad_sweeps() -> Result<()> {
         let kernel = NoSourceSnapshotKernel(
             crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard(),
+            false,
         );
         for (name, input) in [
             (
@@ -5597,6 +6124,39 @@ END-ISO-10303-21;
                 include_bytes!("../validation/fixtures/open_round_two_bend_d.step").as_slice(),
             ),
         ] {
+            // The edited-native replay must reconstruct the same complete
+            // swept host without going through a serialized STEP snapshot.
+            let document = kernel.resolve_source_exchange(
+                monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange,
+            )?;
+            let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+            let [loaded] = load.solids.as_slice() else {
+                bail!("{name}: expected one imported solid");
+            };
+            loaded
+                .topology_provenance
+                .as_ref()
+                .context("round sweep source topology unavailable")?;
+            let mut edited = kernel.edit_source_topology(&document, loaded.source, &[])?;
+            let native = native_peels::Journal::default()
+                .finish(
+                    &kernel,
+                    &mut edited,
+                    &native_peels::ReplayTarget {
+                        source: loaded.source,
+                        proof: None,
+                        mode: ReplayMode::General,
+                    },
+                    native_peels::NextPeel::Boundary,
+                    None,
+                )?
+                .with_context(|| format!("{name}: no native swept host"))?;
+            assert!(matches!(
+                native.source,
+                CadFragmentSource::SolidSweep { closed: false, .. }
+            ));
+            let rebuilt = kernel.evaluate(&native.model, native.root)?;
+            assert!(kernel.summarize(&rebuilt).is_single_solid(), "{name}");
             let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
             assert_eq!(report.body_count, 1, "{name}");
             assert_eq!(
@@ -6141,28 +6701,11 @@ END-ISO-10303-21;
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn kernel_v14_owns_coplanar_normalization_without_parser_topology_mutation() -> Result<()> {
-        let input = include_bytes!("../validation/fixtures/coplanar_partitioned_extrusion.step");
-        let parser = recover_complete_ir_bytes(input)?;
-        assert_eq!(parser.schema, COMPLETE_IR_SCHEMA);
-        assert_eq!(parser.semantically_recovered_solid_count, 1);
-        assert_eq!(parser.unrecovered_solid_count, 0);
-        assert_eq!(parser.solid_extrusions.len(), 1);
-        assert_eq!(
-            parser.same_domain_normalized_solids,
-            Vec::<SourceCadFragment>::new()
-        );
-
-        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let document = kernel.resolve_source_exchange(
-            monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange,
-        )?;
-        let source_load = kernel.inspect_source_document(&document, SourceScope::Document)?;
-        let [solid] = source_load.solids.as_slice() else {
-            bail!("coplanar fixture should load as exactly one source solid");
-        };
-        assert!(solid.failure.is_none());
+    fn verify_native_coplanar_edit(
+        kernel: &crate::cad_kernel::monstertruck::MonstertruckKernel,
+        document: &<crate::cad_kernel::monstertruck::MonstertruckKernel as SourceStepLoadInspector>::Document,
+        solid: &crate::kernel_source_load::KernelSourceSolidLoadEvidence,
+    ) -> Result<()> {
         let provenance = solid
             .topology_provenance
             .as_ref()
@@ -6189,7 +6732,7 @@ END-ISO-10303-21;
             Vec::<crate::kernel_topology::KernelFaceSplice>::new()
         );
 
-        let mut native = kernel.edit_source_topology(&document, solid.source, &[])?;
+        let mut native = kernel.edit_source_topology(document, solid.source, &[])?;
         let before = kernel.inspect_edited_source(&native)?;
         assert_eq!(kernel.normalize_edited_source(&mut native)?, 1);
         let after = kernel.inspect_edited_source(&native)?;
@@ -6199,14 +6742,38 @@ END-ISO-10303-21;
             after.retained_source_topology.faces.len() + 1,
             provenance.faces.len()
         );
+        let merged_lineage = after
+            .source_face_lineage
+            .values()
+            .find(|members| members.len() == 2)
+            .context("missing two-member normalized face lineage")?;
+        assert_eq!(
+            merged_lineage
+                .iter()
+                .map(|member| member.id)
+                .collect::<BTreeSet<_>>(),
+            provenance
+                .faces
+                .iter()
+                .filter(|entry| {
+                    entry.topology_id == patch.remove_faces[0]
+                        || entry.topology_id == patch.face_boundary_replacements[0].face
+                })
+                .filter_map(|entry| entry.shell_member.or(entry.source))
+                .map(|member| member.id)
+                .collect::<BTreeSet<_>>()
+        );
         assert_eq!(kernel.normalize_edited_source(&mut native)?, 0);
         let direct = kernel.edited_source_reduced_brep(&native)?;
         let exact_host = crate::solid_extrusions::detect_solid_extrusion_from_reduced(&direct)
             .ok_or_else(|| anyhow::anyhow!("native planar extrusion recognition failed"))?;
         assert_eq!(exact_host.height_mm, 1.0);
-        let native_fragment = recognize_native_edited_host(&kernel, &native)?.ok_or_else(|| {
-            anyhow::anyhow!("native edited host was not constructively recovered")
-        })?;
+        let native_fragment = recognize_native_edited_hosts(kernel, &native)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                anyhow::anyhow!("native edited host was not constructively recovered")
+            })?;
         native_fragment.model.validate()?;
         let legacy_snapshot = kernel.edited_source_to_step(&native)?;
         let legacy_document = kernel.resolve_source_exchange(
@@ -6215,37 +6782,145 @@ END-ISO-10303-21;
         )?;
         let legacy = recognize_single_healed_host(
             legacy_document.as_ref(),
-            &kernel,
+            kernel,
             None,
             ReplayMode::General,
         )?
         .ok_or_else(|| anyhow::anyhow!("legacy STEP host was not constructively recovered"))?;
-        assert!(kernel_replay_is_single_solid(&kernel, &native_fragment)?);
+        assert!(kernel_replay_is_single_solid(kernel, &native_fragment)?);
         assert_eq!(
             kernel.summarize(&kernel.evaluate(&native_fragment.model, native_fragment.root)?),
             kernel.summarize(&kernel.evaluate(&legacy.model, legacy.root)?),
             "native and previously exported host must have equal evaluated topology"
         );
 
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn kernel_v14_owns_coplanar_normalization_without_parser_topology_mutation() -> Result<()> {
+        let input = include_bytes!("../validation/fixtures/coplanar_partitioned_extrusion.step");
+        let parser = recover_complete_ir_bytes(input)?;
+        assert_eq!(parser.schema, COMPLETE_IR_SCHEMA);
+        assert_eq!(parser.semantically_recovered_solid_count, 1);
+        assert_eq!(parser.unrecovered_solid_count, 0);
+        assert_eq!(parser.solid_extrusions.len(), 1);
+        assert_eq!(
+            parser.same_domain_normalized_solids,
+            Vec::<SourceCadFragment>::new()
+        );
+
+        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange,
+        )?;
+        let source_load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+        let [solid] = source_load.solids.as_slice() else {
+            bail!("coplanar fixture should load as exactly one source solid");
+        };
+        assert!(solid.failure.is_none());
+        verify_native_coplanar_edit(&kernel, &document, solid)?;
+
+        let entities = &document.as_ref().data[solid.source.data_section].entities;
+        let index = crate::step_graph::build_index(entities);
+        let proof = SourceRecovery::from_physical(solid.source.id, entities, &index, &kernel)
+            .context("partitioned solid has no original boundary proof")?;
+        let normalized = recover_kernel_topology_normalized_fragment(
+            &document,
+            &native_peels::ReplayTarget {
+                source: solid.source,
+                proof: Some(&proof),
+                mode: ReplayMode::General,
+            },
+            &source_load,
+            &kernel,
+        )?
+        .context("native normalization did not recover the partitioned solid")?;
+        assert!(matches!(
+            normalized.fragment.source,
+            CadFragmentSource::SameDomainNormalized { solid_id } if solid_id == solid.source.id
+        ));
+        assert_eq!(
+            normalized.boundary_verification,
+            BoundaryVerification::Original
+        );
+        let rebuilt = kernel.evaluate(&normalized.fragment.model, normalized.fragment.root)?;
+        assert!(proof.matches_evaluated_boundary(&rebuilt)?);
+
         let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
         assert_eq!(report.schema, KERNEL_COMPLETE_IR_SCHEMA);
         assert_eq!(report.semantically_recovered_solid_count, 1);
         assert_eq!(report.unrecovered_solid_count, 0);
-        // The native normalization is proven independently above. Complete
-        // IR may prefer a simpler body if the *original source* independently
-        // admits that entire constructive boundary.
-        let exact =
+        assert_eq!(report.source_boundary_verified_solids, [solid.source]);
+        let material =
             recover_auto_proven_extrusion_core_union_fragment(input, 0, solid.source.id, &kernel)?
-                .ok_or_else(|| anyhow::anyhow!("normalized source has no exact simple CAD"))?;
+                .context("partitioned solid has no independently proven material alternative")?;
         let chosen = selected_unique_source_fragment(&report)?;
-        assert_eq!(
-            *chosen, exact,
-            "source-proof selection changed the admitted CAD"
+        assert!(
+            chosen.model.complexity_score(chosen.root)?
+                < material.model.complexity_score(material.root)?,
+            "certified seam removal must enable a simpler constructive representation"
         );
+        let rebuilt = kernel.evaluate(&chosen.model, chosen.root)?;
+        assert!(proof.matches_evaluated_boundary(&rebuilt)?);
         assert_eq!(
             report.kernel_recovery_failures,
             Vec::<KernelRecoveryFailure>::new()
         );
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn native_coplanar_normalization_replaces_uncertified_constructive_guess() -> Result<()> {
+        let input = include_bytes!("../validation/fixtures/coplanar_partitioned_extrusion.step");
+        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange,
+        )?;
+        let source_load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+        let [solid] = source_load.solids.as_slice() else {
+            bail!("expected a single source solid");
+        };
+        let source = solid.source;
+        let entities = &document.as_ref().data[source.data_section].entities;
+        let index = crate::step_graph::build_index(entities);
+        let proof = SourceRecovery::from_physical(source.id, entities, &index, &kernel)
+            .context("partitioned solid has no original boundary proof")?;
+        let guess = constructive_fragment(source.id, 1)?;
+        let evaluated = kernel.evaluate(&guess.model, guess.root)?;
+        assert!(!proof.matches_evaluated_boundary(&evaluated)?);
+        let mut recovery = WholeSolidRecoveryState::new(&[SourceSolidSummary {
+            source,
+            faces: 0,
+            edges: 0,
+            closure_entities: 0,
+        }]);
+        recovery.add_candidates([SourceCadFragment {
+            source_solid: source,
+            fragment: guess,
+        }])?;
+        let failures = recover_native_histories(
+            &mut recovery,
+            &native_peels::ReplayTarget {
+                source,
+                proof: Some(&proof),
+                mode: ReplayMode::General,
+            },
+            &source_load,
+            &document,
+            &kernel,
+            &index,
+        );
+        assert!(failures.is_empty(), "{failures:?}");
+        let selected = &recovery.selected[&source];
+        assert_eq!(
+            selected.boundary_verification,
+            BoundaryVerification::Original
+        );
+        let evaluated = kernel.evaluate(&selected.fragment.model, selected.fragment.root)?;
+        assert!(proof.matches_evaluated_boundary(&evaluated)?);
         Ok(())
     }
 
@@ -6305,8 +6980,45 @@ END-ISO-10303-21;
                 })
                 .count();
             assert!(analytic > 0, "{name} lost native analytic surfaces");
-            let host = recognize_native_edited_host(&kernel, &edited)?
+            let host = recognize_native_edited_hosts(&kernel, &edited)?
+                .into_iter()
+                .next()
                 .ok_or_else(|| anyhow::anyhow!("{name} was not reconstructed from native B-rep"))?;
+            let retained = kernel
+                .inspect_edited_source(&edited)?
+                .retained_source_topology;
+            let authored_faces = authored_native_face_ids(&retained, loaded.source.data_section);
+            let mut qualified = host.clone();
+            qualify_native_host_source(&mut qualified, &authored_faces);
+            let section = &document.as_ref().data[loaded.source.data_section];
+            let index = crate::step_graph::build_index(&section.entities);
+            let authored = crate::brep::solid_face_ids(loaded.source.id, &section.entities, &index)
+                .context("turning fixture has no authored faces")?
+                .into_iter()
+                .collect::<BTreeSet<_>>();
+            let CadFragmentSource::SolidRevolution { face_ids, .. } = &qualified.source else {
+                bail!(
+                    "{name}: expected uniquely qualified authored revolution faces, got {:?}",
+                    qualified.source
+                );
+            };
+            assert_eq!(
+                face_ids.iter().copied().collect::<BTreeSet<_>>(),
+                authored,
+                "{name}"
+            );
+            assert!(qualified.model.provenance.is_empty());
+
+            // A missing retained correspondence cannot leak native IDs into
+            // the authored identity namespace, even if numeric IDs coincide.
+            let mut unmapped = host.clone();
+            qualify_native_host_source(&mut unmapped, &BTreeMap::new());
+            assert!(matches!(
+                unmapped.source,
+                CadFragmentSource::NativeConstructive { solid_id, native_source }
+                    if solid_id == loaded.source.id && *native_source == host.source
+            ));
+            assert!(unmapped.model.provenance.is_empty());
             host.model.validate()?;
             let evaluated = kernel.evaluate(&host.model, host.root)?;
             let summary = kernel.summarize(&evaluated);

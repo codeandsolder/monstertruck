@@ -4,7 +4,7 @@
 
 use super::{
     CadFragment, CadFragmentSource, CadKernel, RecoveredBoundaryFeatureFamily,
-    compose_boundary_feature_fragment, prepare_native_boundary_pass, recognize_native_edited_host,
+    compose_boundary_feature_fragment, native_host_tiers, prepare_native_boundary_pass,
     recognize_single_healed_host, treatment_layers,
 };
 use crate::{
@@ -30,12 +30,17 @@ enum ReplayStep {
 #[derive(Default)]
 pub(super) struct Journal {
     steps: Vec<ReplayStep>,
+    treatment_policy: treatment_layers::TreatmentPolicy,
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum NextPeel {
     Boundary,
     Treatment,
+    /// Normalization changed the geometry since both discovery passes.
+    /// Retry treatments first, but still inspect boundary features if
+    /// treatment inversion reaches a fixed point without progress.
+    TreatmentThenBoundary,
 }
 
 /// The original unpeeled source, not the intermediate host, is the
@@ -47,6 +52,13 @@ pub(super) struct ReplayTarget<'a, 's, K: CadKernel> {
 }
 
 impl Journal {
+    pub(super) const fn with_treatment_policy(policy: treatment_layers::TreatmentPolicy) -> Self {
+        Self {
+            steps: Vec::new(),
+            treatment_policy: policy,
+        }
+    }
+
     pub(super) fn boundary(&mut self, families: Vec<RecoveredBoundaryFeatureFamily>) {
         if !families.is_empty() {
             self.steps.push(ReplayStep::Boundary(families));
@@ -135,10 +147,21 @@ impl Journal {
         target: &ReplayTarget<'_, '_, K>,
     ) -> Result<Option<CadFragment>> {
         let mut native_error = None;
-        if let Some(host) = recognize_native_edited_host(kernel, edited)? {
-            match self.evaluate_replay(kernel, host, target, None) {
-                Ok(fragment) => return Ok(Some(fragment)),
-                Err(error) => native_error = Some(error),
+        for (_, candidates) in native_host_tiers(kernel, edited, target.proof.is_some()) {
+            match candidates {
+                Ok(hosts) => {
+                    for host in hosts {
+                        match self.evaluate_replay(kernel, host, target, None) {
+                            Ok(fragment) => return Ok(Some(fragment)),
+                            Err(error) => {
+                                native_error.get_or_insert(error);
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    native_error.get_or_insert(error);
+                }
             }
         }
         // Serialize the edited host once, only when native recognition is
@@ -190,20 +213,14 @@ impl Journal {
         &mut self,
         kernel: &K,
         edited: &mut K::EditedSource,
-        section: usize,
-        provenance: &KernelTopologyProvenance,
         next: &mut NextPeel,
         stop: &mut Option<String>,
     ) -> Result<bool> {
         for _ in 0..2 {
             match *next {
                 NextPeel::Boundary => {
-                    let families = peel_projected_features(
-                        kernel,
-                        edited,
-                        provenance,
-                        self.next_boundary_pass(),
-                    )?;
+                    let families =
+                        peel_projected_features(kernel, edited, self.next_boundary_pass())?;
                     *next = NextPeel::Treatment;
                     if !families.is_empty() {
                         self.boundary(families);
@@ -211,13 +228,15 @@ impl Journal {
                         return Ok(true);
                     }
                 }
-                NextPeel::Treatment => {
+                NextPeel::Treatment | NextPeel::TreatmentThenBoundary => {
                     let (layers, reason) =
-                        treatment_layers::peel_native(kernel, edited, section, provenance)?;
+                        treatment_layers::peel_native(kernel, edited, self.treatment_policy)?;
                     *next = NextPeel::Boundary;
                     if !layers.is_empty() {
                         self.treatment(layers);
-                        kernel.normalize_edited_source(edited)?;
+                        if kernel.normalize_edited_source(edited)? > 0 {
+                            *next = NextPeel::TreatmentThenBoundary;
+                        }
                         *stop = reason;
                         return Ok(true);
                     }
@@ -233,7 +252,6 @@ impl Journal {
         kernel: &K,
         edited: &mut K::EditedSource,
         target: &ReplayTarget<'_, '_, K>,
-        provenance: &KernelTopologyProvenance,
         mut next: NextPeel,
         mut stop: Option<String>,
     ) -> Result<Option<CadFragment>> {
@@ -246,14 +264,7 @@ impl Journal {
                 Ok(None) => (),
                 Err(error) => replay_error = Some(error),
             }
-            if !self.advance(
-                kernel,
-                edited,
-                target.source.data_section,
-                provenance,
-                &mut next,
-                &mut stop,
-            )? {
+            if !self.advance(kernel, edited, &mut next, &mut stop)? {
                 break;
             }
         }
@@ -274,7 +285,6 @@ impl Journal {
 fn peel_projected_features<K: CadKernel + SourceTopologyEditor>(
     kernel: &K,
     edited: &mut K::EditedSource,
-    original: &KernelTopologyProvenance,
     first_pass: usize,
 ) -> Result<Vec<RecoveredBoundaryFeatureFamily>> {
     let projection = kernel.edited_source_step_projection(edited)?;
@@ -289,7 +299,7 @@ fn peel_projected_features<K: CadKernel + SourceTopologyEditor>(
     let index = crate::step_graph::build_index(&entities);
     let units = monstertruck_io::step::load::units::SourceLengthUnits::new(&entities, &index);
     let space = units.model_space(source.id)?;
-    let old_ids = treatment_layers::original_face_ids(original)?;
+    let original = kernel.inspect_edited_source(edited)?;
     let mut families = Vec::new();
     let mut native = kernel.edited_source_reduced_brep(edited)?;
     let mut pass = first_pass;
@@ -321,6 +331,29 @@ fn peel_projected_features<K: CadKernel + SourceTopologyEditor>(
             expected.len() < native.faces().count(),
             "projected feature does not decrease face count"
         );
+        for family in &mut prepared.families {
+            for member in std::iter::once(&mut family.source_member).chain(&mut family.members) {
+                member.face_ids = member
+                    .face_ids
+                    .iter()
+                    .map(|id| {
+                        let native = projection
+                            .topology
+                            .face_for_source_id(0, *id)
+                            .context("projected feature member has no native identity")?;
+                        original.authored_face_ids(native)
+                    })
+                    .collect::<Result<Vec<_>>>()?
+                    .into_iter()
+                    .flatten()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                // Snapshot bound IDs are private to its exchange.
+                member.interface_bound_ids.clear();
+            }
+            family.original_source_ids = true;
+        }
         kernel.apply_edited_source_patches(edited, &[prepared.patch])?;
         apply_boundary_feature_peel_plan(&mut entities, &index, &prepared.plan)?;
         native = kernel.edited_source_reduced_brep(edited)?;
@@ -328,23 +361,7 @@ fn peel_projected_features<K: CadKernel + SourceTopologyEditor>(
             native.faces().map(|face| face.id).collect::<BTreeSet<_>>() == expected,
             "projected feature transaction changed unexpected native face identities"
         );
-        for mut family in prepared.families {
-            for member in std::iter::once(&mut family.source_member).chain(&mut family.members) {
-                member.face_ids = member
-                    .face_ids
-                    .iter()
-                    .filter_map(|id| {
-                        let native = projection.topology.face_for_source_id(0, *id)?;
-                        old_ids.get(&native.raw()).copied()
-                    })
-                    .collect();
-                // Snapshot bound IDs are private to its exchange. They must
-                // never leak into original document provenance.
-                member.interface_bound_ids.clear();
-            }
-            family.original_source_ids = true;
-            families.push(family);
-        }
+        families.extend(prepared.families);
         pass += 1;
     }
 }
@@ -446,7 +463,13 @@ mod tests {
             .topology_provenance
             .clone()
             .context("missing original identity journal")?;
-        let outcome = treatment_layers::peel(kernel, document, source, &provenance)?;
+        let outcome = treatment_layers::peel(
+            kernel,
+            document,
+            source,
+            &provenance,
+            treatment_layers::TreatmentPolicy::All,
+        )?;
         Ok((source, provenance, outcome))
     }
 
@@ -460,7 +483,7 @@ mod tests {
         )?;
         let (
             _,
-            provenance,
+            _provenance,
             treatment_layers::PeelOutcome {
                 mut edited,
                 layers,
@@ -496,7 +519,7 @@ mod tests {
                 proven.insert(id);
             }
         }
-        let families = peel_projected_features(&kernel, &mut edited, &provenance, 0)?;
+        let families = peel_projected_features(&kernel, &mut edited, 0)?;
         let faces = kernel.inspect_edited_source(&edited)?.faces;
         eprintln!(
             "strict tool proofs={}, peeled families={}, remaining faces={faces}",
@@ -553,24 +576,13 @@ mod tests {
             anyhow::bail!("expected a single rounded box");
         };
         let source = solid.source;
-        let provenance = solid
-            .topology_provenance
-            .as_ref()
-            .context("missing native provenance")?;
         let mut edited = kernel.edit_source_topology(&document, source, &[])?;
         assert!(kernel.inspect_edited_source(&edited)?.faces > 6);
         let mut journal = Journal::default();
         let mut next = NextPeel::Boundary;
         let mut stop = None;
         assert!(
-            journal.advance(
-                &kernel,
-                &mut edited,
-                source.data_section,
-                provenance,
-                &mut next,
-                &mut stop,
-            )?,
+            journal.advance(&kernel, &mut edited, &mut next, &mut stop,)?,
             "an exhausted boundary family must not suppress a round reduction: {stop:?}"
         );
         assert!(matches!(
@@ -578,7 +590,9 @@ mod tests {
             [ReplayStep::Treatment(_)]
         ));
         assert_eq!(kernel.inspect_edited_source(&edited)?.faces, 6);
-        let host = super::super::recognize_native_edited_host(&kernel, &edited)?
+        let host = super::super::recognize_native_edited_hosts(&kernel, &edited)?
+            .into_iter()
+            .next()
             .context("peeled rounded box was not recognized")?;
         let replayed = journal.replay(host, source.id)?;
         let section = &document.as_ref().data[source.data_section];
@@ -652,7 +666,11 @@ mod tests {
             }),
             "inverse-created edges must receive their current native identities in the projection"
         );
-        let expected_original = treatment_layers::original_face_ids(&provenance)?;
+        let expected_original = provenance
+            .faces
+            .iter()
+            .filter_map(|entry| entry.shell_member.or(entry.source).map(|source| source.id))
+            .collect::<BTreeSet<_>>();
         let mut journal = Journal::default();
         journal.treatment(layers);
         // Treatment peeling already reached its own fixed point. Starting
@@ -660,14 +678,7 @@ mod tests {
         let mut next = NextPeel::Treatment;
         let mut stop = stop;
         assert!(
-            journal.advance(
-                &kernel,
-                &mut edited,
-                source.data_section,
-                &provenance,
-                &mut next,
-                &mut stop,
-            )?,
+            journal.advance(&kernel, &mut edited, &mut next, &mut stop,)?,
             "an exhausted treatment family must not suppress a boundary reduction"
         );
         let Some(ReplayStep::Boundary(families)) = journal.steps.last() else {
@@ -680,20 +691,15 @@ mod tests {
                 && member
                     .face_ids
                     .iter()
-                    .all(|id| expected_original.values().any(|original| original == id))
+                    .all(|id| expected_original.contains(id))
         }));
         assert_eq!(kernel.inspect_edited_source(&edited)?.faces, 6);
-        let host = super::super::recognize_native_edited_host(&kernel, &edited)?
+        let host = super::super::recognize_native_edited_hosts(&kernel, &edited)?
+            .into_iter()
+            .next()
             .context("peeled box was not recognized")?;
         assert!(
-            !journal.advance(
-                &kernel,
-                &mut edited,
-                source.data_section,
-                &provenance,
-                &mut next,
-                &mut stop,
-            )?,
+            !journal.advance(&kernel, &mut edited, &mut next, &mut stop,)?,
             "both families are exhausted on the restored box"
         );
         assert_eq!(kernel.inspect_edited_source(&edited)?.faces, 6);

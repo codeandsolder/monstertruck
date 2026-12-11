@@ -745,10 +745,7 @@ fn normalize_composite_segments(
 }
 
 fn composite_edges_near(first: &crate::Edge, second: &crate::Edge, tolerance: f64) -> bool {
-    let same_direction = first.front().point().distance(second.front().point()) <= tolerance
-        && first.back().point().distance(second.back().point()) <= tolerance;
-    let opposite_direction = first.front().point().distance(second.back().point()) <= tolerance
-        && first.back().point().distance(second.front().point()) <= tolerance;
+    let (same_direction, opposite_direction) = first.endpoint_matches(second, tolerance);
     if !(same_direction || opposite_direction) {
         return false;
     }

@@ -838,7 +838,7 @@ pub mod monstertruck {
     /// A reversed sketch produces inward walls even when the start/end caps
     /// are normalized separately. Orient the *wires themselves* along the
     /// actual section progression before building any common coedges.
-    fn orient_loft_section_wires(wires: &mut [Wire]) -> Result<()> {
+    fn orient_loft_section_wires(wires: &mut [Wire], outer: bool) -> Result<()> {
         let centroids = wires
             .iter()
             .map(|wire| {
@@ -874,7 +874,7 @@ pub mod monstertruck {
             let threshold = DEFAULT_STEP_RECOVERY_TOLERANCES.source_cad_frame_orthogonality
                 * normal.magnitude()
                 * progression.magnitude();
-            if projected < -threshold {
+            if (outer && projected < -threshold) || (!outer && projected > threshold) {
                 wires[index].invert();
             }
         }
@@ -888,49 +888,55 @@ pub mod monstertruck {
         if let Some(solid) = planar_loft::build_if_needed(sections)? {
             return Ok(solid);
         }
-        let mut wires = sections
+        let section_wires = sections
             .iter()
             .map(|section| {
-                let mut wires = profile_wires(&section.profile)?;
-                if wires.len() != 1 {
-                    bail!("Monstertruck loft currently supports one loop per section");
-                }
-                let wire = wires
-                    .pop()
-                    .ok_or_else(|| anyhow::anyhow!("missing loft section wire"))?;
-                Ok(builder::transformed(
-                    &wire,
-                    rigid_matrix(&section.transform),
-                ))
+                profile_wires(&section.profile).map(|wires| {
+                    wires
+                        .into_iter()
+                        .map(|wire| builder::transformed(&wire, rigid_matrix(&section.transform)))
+                        .collect::<Vec<_>>()
+                })
             })
             .collect::<Result<Vec<_>>>()?;
-        orient_loft_section_wires(&mut wires)?;
-        let first = wires
-            .first()
-            .ok_or_else(|| anyhow::anyhow!("missing first loft wire"))?
-            .clone();
-        let last = wires
-            .last()
-            .ok_or_else(|| anyhow::anyhow!("missing last loft wire"))?
-            .clone();
-        let start_cap = profile::attach_plane_normalized(vec![first])?;
-        let end_cap = profile::attach_plane_normalized(vec![last])?;
-        // A ruled wall between straight source edges may be an exact plane.
-        // Retain its analytic carrier and coedges when provably coplanar;
-        // twisted and curved walls keep the original homotopy surface.
+        let ring_count = section_wires.first().map_or(0, Vec::len);
+        if ring_count == 0 || section_wires.iter().any(|wires| wires.len() != ring_count) {
+            bail!("loft sections lack corresponding boundary loops");
+        }
+        let mut rings = vec![Vec::with_capacity(sections.len()); ring_count];
+        for wires in section_wires {
+            for (ring, wire) in rings.iter_mut().zip(wires) {
+                ring.push(wire);
+            }
+        }
+        for (index, wires) in rings.iter_mut().enumerate() {
+            orient_loft_section_wires(wires, index == 0)?;
+        }
+        let start_wires = rings.iter().map(|wires| wires[0].clone()).collect();
+        let end_wires = rings
+            .iter()
+            .map(|wires| wires[sections.len() - 1].clone())
+            .collect();
+        let start_cap = profile::attach_plane_normalized(start_wires)?;
+        let end_cap = profile::attach_plane_normalized(end_wires)?;
+        // Each corresponding ring skins independently, with opposite
+        // material orientation on inner loops. The caps share the original
+        // end wires with every wall, including the hole walls.
         let mut shell = Shell::new();
-        for face in builder::try_skin_wires(&wires)? {
-            let boundaries = face.boundaries();
-            if let [wire] = boundaries.as_slice()
-                && wire.len() == 4
-                && wire
-                    .edge_iter()
-                    .all(|edge| matches!(edge.curve(), Curve::Line(_)))
-                && let Ok(plane) = builder::try_attach_plane(boundaries)
-            {
-                shell.push(plane);
-            } else {
-                shell.push(face);
+        for wires in &rings {
+            for face in builder::try_skin_wires(wires)? {
+                let boundaries = face.boundaries();
+                if let [wire] = boundaries.as_slice()
+                    && wire.len() == 4
+                    && wire
+                        .edge_iter()
+                        .all(|edge| matches!(edge.curve(), Curve::Line(_)))
+                    && let Ok(plane) = builder::try_attach_plane(boundaries)
+                {
+                    shell.push(plane);
+                } else {
+                    shell.push(face);
+                }
             }
         }
         shell.push(start_cap.inverse());
@@ -2504,6 +2510,107 @@ pub mod monstertruck {
             assert!(
                 !step.contains("B_SPLINE_SURFACE"),
                 "coplanar straight-edge loft walls should remain analytic planes"
+            );
+            Ok(())
+        }
+
+        #[test]
+        fn general_loft_with_rational_holes_preserves_material_boundary() -> Result<()> {
+            use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, TAU};
+
+            // Independent analytic reference: one straight extrusion of a
+            // panel with two exact circular through-holes.
+            let outer = Profile2d::polygon(vec![[0., 0.], [6., 0.], [6., 5.], [0., 5.]])?;
+            let holes = [([2., 2.5], 0.6), ([4., 2.5], 0.8)];
+            let mut reference_profile = outer.clone();
+            for (center_mm, radius_mm) in holes {
+                reference_profile.loops.push(ProfileLoop {
+                    curves: vec![Curve2d::CircleArc {
+                        center_mm,
+                        radius_mm,
+                        start_angle_rad: 0.,
+                        end_angle_rad: -TAU,
+                    }],
+                });
+            }
+            let mut reference = CadModel::new();
+            let root = reference.add_node(CadNode::Extrude {
+                profile: reference_profile,
+                vector_mm: [0., 0., 1.5],
+            });
+            reference.add_root(root)?;
+            let kernel = MonstertruckKernel::project_standard();
+            let original = kernel.evaluate(&reference, root)?;
+            assert!(kernel.summarize(&original).is_single_solid());
+            let bytes = kernel.to_step(&original)?;
+            let exchange =
+                monstertruck_io::step::load::ParsedStepSource::parse(bytes.as_bytes())?.exchange;
+            let entities = &exchange.data[0].entities;
+            let ids = entities
+                .iter()
+                .filter_map(|entity| {
+                    let record = crate::step_graph::simple_record(entity)?;
+                    (record.name == "MANIFOLD_SOLID_BREP")
+                        .then(|| crate::step_graph::entity_id(entity))
+                })
+                .collect::<Vec<_>>();
+            let [id] = ids.as_slice() else {
+                bail!("expected a single source solid");
+            };
+            let index = crate::step_graph::build_index(entities);
+            let proof =
+                crate::cad_recovery::SourceRecovery::from_physical(*id, entities, &index, &kernel)
+                    .context("missing analytic reference proof")?;
+
+            // Reconstruct via the general curved loft, not the analytic
+            // polygon/circle fast path. One hole deliberately has reversed
+            // input winding; the material boundary must still be inward.
+            let mut rational = outer;
+            for (i, (center, radius)) in holes.into_iter().enumerate() {
+                let sign = if i == 0 { -1. } else { 1. };
+                let point = |angle: f64, scale: f64| {
+                    [
+                        (radius * scale).mul_add(angle.cos(), center[0]),
+                        (radius * scale).mul_add(angle.sin(), center[1]),
+                    ]
+                };
+                let curves = (0..4)
+                    .map(|j| {
+                        let a = f64::from(j) * FRAC_PI_2 * sign;
+                        let b = f64::from(j + 1) * FRAC_PI_2 * sign;
+                        Curve2d::BSpline {
+                            degree: 2,
+                            control_points_mm: vec![
+                                point(a, 1.),
+                                point(a.midpoint(b), FRAC_1_SQRT_2.recip()),
+                                point(b, 1.),
+                            ],
+                            knots: vec![0., 0., 0., 1., 1., 1.],
+                            weights: Some(vec![1., FRAC_1_SQRT_2, 1.]),
+                        }
+                    })
+                    .collect();
+                rational.loops.push(ProfileLoop { curves });
+            }
+            let mut model = CadModel::new();
+            let root = model.add_node(CadNode::Loft {
+                sections: vec![
+                    LoftSection {
+                        profile: rational.clone(),
+                        transform: RigidTransform::identity(),
+                    },
+                    LoftSection {
+                        profile: rational,
+                        transform: RigidTransform::translation_mm([0., 0., 1.5]),
+                    },
+                ],
+            });
+            model.add_root(root)?;
+            let result = kernel.evaluate(&model, root)?;
+            assert!(kernel.summarize(&result).is_single_solid());
+            ensure!(
+                proof.matches_evaluated_boundary(&result)?,
+                "general curved loft changed the complete oriented boundary"
             );
             Ok(())
         }

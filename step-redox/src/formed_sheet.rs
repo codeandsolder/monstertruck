@@ -15,6 +15,8 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 use step_p21::ast::EntityInstance;
 
+mod bend_ownership;
+pub(crate) use bend_ownership::retained_bend_faces;
 mod reference_skin;
 #[cfg(test)]
 use reference_skin::closest_axis_intersection;
@@ -271,18 +273,20 @@ fn collect_skin_supports(solid: &ReducedSolid) -> (Vec<PlaneFace>, Vec<CylinderF
                     });
                 }
             }
-            SurfaceSupport::Cylinder(cylinder)
-                if cylinder.radius_mm.is_finite()
-                    && cylinder.radius_mm > NUMERICAL_GEOMETRY_TOL_MM =>
-            {
-                cylinders.push(CylinderFace {
-                    face_id: face.id,
-                    origin: cylinder.axis_origin_mm,
-                    axis: cylinder.axis,
-                    radius_mm: cylinder.radius_mm,
-                });
+            _ => {
+                if let Some((cylinder, _)) = face
+                    .oriented_cylinder(solid.recovery_tolerance_mm().min(NUMERICAL_GEOMETRY_TOL_MM))
+                    && cylinder.radius_mm.is_finite()
+                    && cylinder.radius_mm > NUMERICAL_GEOMETRY_TOL_MM
+                {
+                    cylinders.push(CylinderFace {
+                        face_id: face.id,
+                        origin: cylinder.axis_origin_mm,
+                        axis: cylinder.axis,
+                        radius_mm: cylinder.radius_mm,
+                    });
+                }
             }
-            _ => {}
         }
     }
 

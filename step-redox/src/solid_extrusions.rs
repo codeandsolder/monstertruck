@@ -265,6 +265,25 @@ pub(crate) fn source_cap_extrusion_proposal_at_station(
     source_cap_proposal_from_face(solid.solid_id(), &cap, axis, height_mm)
 }
 
+/// A local sheet component may be closed at its adjoining bend rather
+/// than at a physical source wall. Reuse the exact translated-cap proof
+/// without requiring the surrounding source solid to be a single prism.
+pub(crate) fn translated_source_cap_proposal(
+    solid: &ReducedSolid,
+    ids: [u64; 2],
+) -> Option<RecoveredSourceCapExtrusion> {
+    let faces = ids
+        .into_iter()
+        .map(|id| face_info_from_reduced(solid.face(id)?, solid.recovery_tolerance_mm()))
+        .collect::<Option<Vec<_>>>()?;
+    let pair = ordered_cap_pair(0, 1, &faces)?;
+    let residual = prove_translated_caps(&pair)?;
+    let mut proposal =
+        source_cap_proposal_from_face(solid.solid_id(), pair.bottom, pair.z_axis, pair.height_mm)?;
+    proposal.max_residual_mm = proposal.max_residual_mm.max(residual);
+    Some(proposal)
+}
+
 fn source_cap_proposal_from_face(
     solid_id: u64,
     cap: &FaceInfo,

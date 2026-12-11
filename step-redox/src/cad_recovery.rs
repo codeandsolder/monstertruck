@@ -16,13 +16,18 @@ use serde::Serialize;
 use std::collections::HashMap;
 use step_p21::ast::EntityInstance;
 
+mod axial_envelope;
+mod bounded_clips;
 mod cap_assembly;
-mod cap_cover;
+pub(crate) mod cap_cover;
 mod cap_separation;
 mod channel_round_ends;
-mod multi_axis_sheet;
+pub(crate) mod clipped_coaxial;
+pub(crate) mod multi_axis_sheet;
 mod proposal_extent;
 pub(crate) mod sectional;
+pub(crate) mod sheet_patch_assembly;
+mod sheet_planar_loft;
 mod signed_caps;
 mod solid;
 mod source_incidence;
@@ -53,7 +58,7 @@ pub enum CadFragmentSource {
     },
     SolidLoft {
         solid_id: u64,
-        cap_face_ids: [u64; 2],
+        cap_face_groups: [Vec<u64>; 2],
         side_face_ids: Vec<u64>,
     },
     SolidRevolution {
@@ -101,6 +106,17 @@ pub enum CadFragmentSource {
         face_ids: Vec<u64>,
         slabs: usize,
     },
+    /// Coaxial cylindrical material bounded by exact oriented planar clips.
+    ClippedCoaxialExtrusion {
+        solid_id: u64,
+        face_ids: Vec<u64>,
+    },
+    /// Editable local paired-skin patches with actual oblique side clips.
+    FormedSheetPatchUnion {
+        solid_id: u64,
+        face_ids: Vec<u64>,
+        skin_face_pairs: Vec<[u64; 2]>,
+    },
     /// Source-derived extrusion groups of a folded sheet with nonparallel bends.
     FormedSheetExtrusionUnion {
         solid_id: u64,
@@ -136,7 +152,7 @@ pub enum CadFragmentSource {
     /// witnessed planar wall rings; never a recovered complete source body.
     RuledEndExtension {
         solid_id: u64,
-        tip_face_id: u64,
+        tip_face_ids: Vec<u64>,
         wall_face_ids: Vec<u64>,
     },
     BoundaryFeatureComposite {
@@ -151,6 +167,13 @@ pub enum CadFragmentSource {
     },
     SameDomainNormalized {
         solid_id: u64,
+    },
+    /// A constructive native host whose face roles cannot all be translated
+    /// bijectively to authored STEP faces. The nested primitive's face IDs
+    /// are kernel topology identities, not STEP entity numbers.
+    NativeConstructive {
+        solid_id: u64,
+        native_source: Box<Self>,
     },
 }
 
@@ -589,6 +612,26 @@ impl<'a, K: CadKernel> SourceRecovery<'a, K> {
             .as_ref()
     }
 
+    /// Admit the first independently proven proposal in the caller's ranked order.
+    fn first_proven_fragment(
+        &self,
+        solid: &crate::reduced_brep::ReducedSolid,
+        proposals: impl IntoIterator<Item = Result<CadFragment>>,
+        ceiling: Option<u64>,
+    ) -> Result<Option<CadFragment>> {
+        for proposal in proposals {
+            let mut fragment = proposal?;
+            if self
+                .proves(&fragment.model, fragment.root, ceiling)
+                .unwrap_or(false)
+            {
+                set_proven_source_boundary(&mut fragment.model, fragment.root, solid)?;
+                return Ok(Some(fragment));
+            }
+        }
+        Ok(None)
+    }
+
     /// A peeled host must also support the remaining forward operations.
     /// Apply the caller's acceptance only after independent host proof.
     pub(crate) fn requiring(
@@ -787,7 +830,7 @@ impl<'a, 's, K: CadKernel> CoreUnionEvidence<'a, 's, K> {
         }
         let mut tips = Vec::with_capacity(self.extensions.len());
         for extension in &self.extensions {
-            tips.push(extension.tip_face_id);
+            tips.extend(&extension.tip_face_ids);
             axes.push(extension.axis);
             fragments.push(extension.fragment.clone());
         }
@@ -891,7 +934,7 @@ fn recover_auto_proven_partial_cap_ruled_ends_fragment<K: CadKernel>(
         }
         let tip_face_ids = aligned
             .iter()
-            .map(|ext| ext.tip_face_id)
+            .flat_map(|ext| ext.tip_face_ids.iter().copied())
             .collect::<Vec<_>>();
         let cap_face_id = cap.cap_face_id;
         let (cap_model, cap_root) = solid::recover_source_cap_extrusion_model(&cap)?;
@@ -976,7 +1019,9 @@ enum MaterialFamily {
     JoinedCores,
     CapRuledEnds,
     Sectional,
+    ClippedCoaxial,
     FormedSheet,
+    FormedSheetPatch,
     CapCover,
     SignedCaps,
 }
@@ -1133,10 +1178,20 @@ pub(crate) fn recover_proven_material_fragment<K: CadKernel>(
         family,
         sectional::recover(source, best.ceiling(ceiling, family)),
     )?;
+    let family = MaterialFamily::ClippedCoaxial;
+    best.consider(
+        family,
+        clipped_coaxial::recover(source, best.ceiling(ceiling, family)),
+    )?;
     let family = MaterialFamily::FormedSheet;
     best.consider(
         family,
         multi_axis_sheet::recover(source, best.ceiling(ceiling, family)),
+    )?;
+    let family = MaterialFamily::FormedSheetPatch;
+    best.consider(
+        family,
+        sheet_patch_assembly::recover(source, best.ceiling(ceiling, family)),
     )?;
     let family = MaterialFamily::CapCover;
     best.consider(
@@ -1354,6 +1409,10 @@ fn validate_periodic_chain(chain: &PeriodicChainPattern) -> Result<()> {
 #[cfg(all(test, feature = "cad-kernel-monstertruck"))]
 #[path = "cad_recovery/mixed_fixture_models.rs"]
 pub(crate) mod mixed_fixture_models;
+
+#[cfg(all(test, feature = "cad-kernel-monstertruck"))]
+#[path = "cad_recovery/test_source.rs"]
+pub(crate) mod test_source;
 
 #[cfg(test)]
 mod tests {
