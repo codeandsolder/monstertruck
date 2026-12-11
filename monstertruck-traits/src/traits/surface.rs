@@ -225,6 +225,14 @@ impl<S: ParametricSurface<Point = Point2, Vector = Vector2>> ParametricSurface2D
 
 /// 3D parametric surface
 pub trait ParametricSurface3D: ParametricSurface<Point = Point3, Vector = Vector3> {
+    /// Certify that evaluation is affine in the two chart coordinates.
+    ///
+    /// An affine chart maps straight parameter-space chords to straight
+    /// spatial chords, so boundary-only triangulation requires no interior
+    /// curvature samples. Unknown or nonlinear charts return false; agreement
+    /// of finitely many normals is not an affine certificate.
+    fn has_affine_parameterization(&self) -> bool { false }
+
     /// Exact closed parameter-chart spans, when opposite intrinsic boundary
     /// curves agree pointwise at the same transverse parameter.
     ///
@@ -284,6 +292,8 @@ pub trait ParametricSurface3D: ParametricSurface<Point = Point3, Vector = Vector
 }
 
 impl<S: ParametricSurface3D> ParametricSurface3D for &S {
+    fn has_affine_parameterization(&self) -> bool { (*self).has_affine_parameterization() }
+
     fn closed_chart_periods(&self) -> (Option<f64>, Option<f64>) { (*self).closed_chart_periods() }
 
     fn collapsed_boundary_parameter(
@@ -300,6 +310,8 @@ impl<S: ParametricSurface3D> ParametricSurface3D for &S {
 }
 
 impl<S: ParametricSurface3D> ParametricSurface3D for Box<S> {
+    fn has_affine_parameterization(&self) -> bool { (**self).has_affine_parameterization() }
+
     fn closed_chart_periods(&self) -> (Option<f64>, Option<f64>) { (**self).closed_chart_periods() }
 
     fn collapsed_boundary_parameter(

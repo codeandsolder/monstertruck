@@ -155,6 +155,10 @@ impl<S: PreMeshableSurface> ParametricSurface for TrimChart<'_, S> {
 }
 
 impl<S: PreMeshableSurface> ParametricSurface3D for TrimChart<'_, S> {
+    fn has_affine_parameterization(&self) -> bool {
+        !self.is_wrapped() && self.original.has_affine_parameterization()
+    }
+
     fn normal(&self, u: f64, v: f64) -> Vector3 {
         let (u, v) = self.canonical_uv((u, v));
         self.original.normal(u, v)

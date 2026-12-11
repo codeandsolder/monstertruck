@@ -43,24 +43,6 @@ fn add_constraint_through_existing_vertices(
     });
 }
 
-fn surface_is_nearly_planar(surface: &impl PreMeshableSurface, boundary: &PolyBoundary) -> bool {
-    let u0 = boundary.uv_min().x;
-    let u1 = boundary.uv_max().x;
-    let v0 = boundary.uv_min().y;
-    let v1 = boundary.uv_max().y;
-    if [u0, u1, v0, v1].into_iter().all(f64::is_finite) {
-        let center = (f64::midpoint(u0, u1), f64::midpoint(v0, v1));
-        let normal = surface.normal(center.0, center.1);
-        [(u0, v0), (u1, v0), (u0, v1), (u1, v1), center]
-            .into_iter()
-            .all(|(u, v)| {
-                normal.dot(surface.normal(u, v)) > 1.0 - DEFAULT_NUMERICAL_TOLERANCES.angular
-            })
-    } else {
-        false
-    }
-}
-
 /// Tessellates a bounded surface without any trimming.
 ///
 /// Generates a structured grid from parameter division, then triangulates
@@ -804,12 +786,12 @@ fn insert_surface(
         (polyline.uv_min().x, polyline.uv_max().x),
         (polyline.uv_min().y, polyline.uv_max().y),
     );
-    if surface_is_nearly_planar(&surface, polyline) {
+    if surface.has_affine_parameterization() {
         log_mesh_trace(
             face_idx,
             "parameter_division",
             format!(
-                "range=({:.6},{:.6})x({:.6},{:.6}) planar_skip=true",
+                "range=({:.6},{:.6})x({:.6},{:.6}) affine_skip=true",
                 range.0.0, range.0.1, range.1.0, range.1.1,
             ),
             Instant::now(),
