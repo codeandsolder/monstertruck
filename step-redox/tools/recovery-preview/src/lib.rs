@@ -1200,8 +1200,8 @@ fn report_screw_candidates(
     let found = discover_contact_screw_regions(recovery, options);
     if found.limited {
         stage.info.notes.push(format!(
-            "Screw carrier discovery reached its seed budget after {} trials",
-            found.seed_trials
+            "Screw carrier discovery reached its seed budget after {} trials (largest probe: {} supports; largest growth: {} supports)",
+            found.seed_trials, found.largest_probe_supports, found.largest_trial_supports
         ));
     }
     for region in found.regions {

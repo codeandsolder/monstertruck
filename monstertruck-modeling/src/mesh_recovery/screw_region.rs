@@ -117,6 +117,10 @@ pub struct ScrewRegionDiscovery {
     pub regions: Vec<ScrewRegionEvidence>,
     /// Number of independently seeded growth attempts.
     pub seed_trials: usize,
+    /// Number of supports in the largest bounded seed probe.
+    pub largest_probe_supports: usize,
+    /// Number of supports in the largest complete differential growth trial.
+    pub largest_trial_supports: usize,
     /// More seeds remained than the configured search budget permitted.
     pub limited: bool,
 }
@@ -594,11 +598,15 @@ pub fn discover_screw_regions(
     // evidence of a screw surface. Rank seeds by how far the *same* local
     // differential predicts independently adjacent supports. The cap only
     // bounds cheap ranking work; it does not limit full region growth.
-    const PROBE_SUPPORTS: usize = 64;
+    let probe_limit = evidence
+        .planar_supports
+        .len()
+        .div_ceil(options.max_seed_trials.max(1))
+        .max(64);
     let mut ranked = seeds
         .drain(..)
         .filter_map(|(seed, fit)| {
-            let probe = connected_growth(evidence, seed, PROBE_SUPPORTS, |id| {
+            let probe = connected_growth(evidence, seed, probe_limit, |id| {
                 local[id].as_ref().is_some_and(|points| {
                     differential_agrees(points, fit, options.vertex_tolerance)
                 })
@@ -612,7 +620,10 @@ pub fn discover_screw_regions(
             .then(a.0.cmp(&b.0))
     });
     let index = RegionBoundaryIndex::new(evidence).ok()?;
-    let mut result = ScrewRegionDiscovery::default();
+    let mut result = ScrewRegionDiscovery {
+        largest_probe_supports: ranked.first().map_or(0, |entry| entry.2),
+        ..ScrewRegionDiscovery::default()
+    };
     let mut covered = BTreeSet::new();
     for (seed, fit, _) in ranked {
         if covered.contains(&seed) {
@@ -628,6 +639,7 @@ pub fn discover_screw_regions(
                 .as_ref()
                 .is_some_and(|points| differential_agrees(points, fit, options.vertex_tolerance))
         });
+        result.largest_trial_supports = result.largest_trial_supports.max(supports.len());
         if let Some(region) = refine(
             evidence,
             &index,
@@ -767,6 +779,12 @@ pub fn discover_contact_screw_regions(
             continue;
         };
         result.seed_trials += found.seed_trials;
+        result.largest_probe_supports = result
+            .largest_probe_supports
+            .max(found.largest_probe_supports);
+        result.largest_trial_supports = result
+            .largest_trial_supports
+            .max(found.largest_trial_supports);
         result.limited |= found.limited;
         for region in found.regions {
             if !result
