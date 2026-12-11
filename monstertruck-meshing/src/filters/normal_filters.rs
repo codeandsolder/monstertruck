@@ -1,7 +1,9 @@
 use super::{
-    Faces, InnerSpace, Point3, PolygonMesh, PolygonMeshEditor, StandardAttributes, Tolerance,
-    Vector3, Vertex, Zero, face_normal,
+    Faces, InnerSpace, Point3, PolygonMesh, Tolerance, Vector3, Vertex, Zero, face_normal,
 };
+use monstertruck_mesh::NormalUpdate;
+#[cfg(test)]
+use monstertruck_mesh::StandardAttributes;
 use rustc_hash::FxHashMap as HashMap;
 
 /// Filters for adding normals
@@ -189,108 +191,60 @@ pub trait NormalFilters {
 
 impl NormalFilters for PolygonMesh {
     fn normalize_normals(&mut self) -> &mut Self {
-        let mut mesh = self.editor();
-        let PolygonMeshEditor {
-            attributes: StandardAttributes { normals, .. },
-            faces,
-            ..
-        } = &mut mesh;
-        for normal in normals.iter_mut() {
-            *normal = normal.normalize();
-        }
-        faces.face_iter_mut().flatten().for_each(|vertex| {
-            vertex.nor = vertex.nor.filter(|&idx| {
-                normals
-                    .get(idx)
-                    .is_some_and(|normal| normal.magnitude2().near(&1.0))
-            });
-        });
-        drop(mesh);
+        let _ = self.transform_normals(Vector3::normalize, |normal| normal.magnitude2().near(&1.0));
         self
     }
     fn make_face_compatible_to_normal(&mut self) -> &mut Self {
-        let mut mesh = self.editor();
-        let PolygonMeshEditor {
-            attributes: StandardAttributes {
-                positions, normals, ..
-            },
-            faces,
-            ..
-        } = &mut mesh;
-        for face in faces.face_iter_mut() {
+        let _ = self.reverse_faces_where(|attributes, face| {
             let normal = face.iter().fold(Vector3::zero(), |normal, vertex| {
                 normal
                     + vertex
                         .nor
-                        .and_then(|idx| normals.get(idx).copied())
+                        .and_then(|idx| attributes.normals.get(idx).copied())
                         .unwrap_or_else(Vector3::zero)
             });
-            let Some(face_normal) = face_normal(positions, face) else {
-                continue;
-            };
-            if normal.dot(face_normal) < 0.0 {
-                face.reverse();
-            }
-        }
-        drop(mesh);
+            face_normal(&attributes.positions, face)
+                .is_some_and(|face_normal| normal.dot(face_normal) < 0.0)
+        });
         self
     }
     fn make_normal_compatible_to_face(&mut self) -> &mut Self {
-        let mut mesh = self.editor();
-        let PolygonMeshEditor {
-            attributes: StandardAttributes {
-                positions, normals, ..
-            },
-            faces,
-            ..
-        } = &mut mesh;
-        for face in faces.face_iter_mut() {
-            let Some(face_normal) = face_normal(positions, face) else {
-                continue;
-            };
-            for vertex in face.iter_mut() {
-                vertex.nor = vertex.nor.and_then(|idx| {
-                    let normal = normals.get(idx).copied()?;
-                    if normal.dot(face_normal) < 0.0 {
-                        normals.push(-normal);
-                        Some(normals.len() - 1)
-                    } else {
-                        Some(idx)
-                    }
-                });
+        let _ = self.update_normals(false, |positions, faces, edit| {
+            for (face_id, face) in faces.face_iter().enumerate() {
+                let Some(face_normal) = face_normal(positions, face) else {
+                    continue;
+                };
+                for corner in 0..face.len() {
+                    let index = edit.face_indices(face_id)[corner];
+                    let index = index.and_then(|idx| {
+                        let normal = edit.normal(idx)?;
+                        if normal.dot(face_normal) < 0.0 {
+                            Some(edit.push(-normal))
+                        } else {
+                            Some(idx)
+                        }
+                    });
+                    edit.face_indices_mut(face_id)[corner] = index;
+                }
             }
-        }
-        drop(mesh);
+        });
         self
     }
     fn add_naive_normals(&mut self, overwrite: bool) -> &mut Self {
-        let mut mesh = self.editor();
-        let PolygonMeshEditor {
-            attributes: StandardAttributes {
-                positions, normals, ..
-            },
-            faces,
-            ..
-        } = &mut mesh;
-        if overwrite {
-            normals.clear();
-        }
-        for face in faces.face_iter_mut() {
-            let Some(normal) = face_normal(positions, face) else {
-                continue;
-            };
-            let mut added = false;
-            for v in face.iter_mut() {
-                if v.nor.is_none() || overwrite {
-                    if !added {
-                        normals.push(normal);
-                        added = true;
+        let _ = self.update_normals(overwrite, |positions, faces, edit| {
+            for (face_id, face) in faces.face_iter().enumerate() {
+                let Some(normal) = face_normal(positions, face) else {
+                    continue;
+                };
+                let mut added = None;
+                for corner in 0..face.len() {
+                    if edit.face_indices(face_id)[corner].is_none() || overwrite {
+                        let index = *added.get_or_insert_with(|| edit.push(normal));
+                        edit.face_indices_mut(face_id)[corner] = Some(index);
                     }
-                    v.nor = Some(normals.len() - 1);
                 }
             }
-        }
-        drop(mesh);
+        });
         self
     }
     fn add_smooth_normals(&mut self, tol_ang: f64, overwrite: bool) -> &mut Self {
@@ -324,26 +278,19 @@ impl SubNormalFilter for PolygonMesh {
         vnmap: HashMap<usize, Vec<Vec<FaceNormal>>>,
         overwrite: bool,
     ) {
-        let mut mesh = self.editor();
-        let PolygonMeshEditor {
-            attributes: StandardAttributes { normals, .. },
-            faces,
-            ..
-        } = &mut mesh;
-        if overwrite {
-            normals.clear();
-        }
-        for (pos_id, vecs) in vnmap {
-            for vec in vecs {
-                let normal = vec
-                    .iter()
-                    .fold(Vector3::zero(), |sum, x| sum + x.normal)
-                    .normalize();
-                for FaceNormal { face_id, .. } in vec {
-                    signup_vertex_normal(pos_id, face_id, normals, normal, faces, overwrite);
+        let _ = self.update_normals(overwrite, |_, faces, edit| {
+            for (pos_id, vecs) in vnmap {
+                for vec in vecs {
+                    let normal = vec
+                        .iter()
+                        .fold(Vector3::zero(), |sum, x| sum + x.normal)
+                        .normalize();
+                    for FaceNormal { face_id, .. } in vec {
+                        signup_vertex_normal(pos_id, face_id, normal, faces, edit, overwrite);
+                    }
                 }
             }
-        }
+        });
     }
 }
 
@@ -396,24 +343,23 @@ fn add_to_vnmap(
 fn signup_vertex_normal(
     pos_id: usize,
     face_id: usize,
-    normals: &mut Vec<Vector3>,
     normal: Vector3,
-    faces: &mut Faces,
+    faces: &Faces,
+    edit: &mut NormalUpdate<'_>,
     overwrite: bool,
 ) {
-    let face = faces[face_id].as_mut();
-    let Some(j) = (0..face.len()).find(|j| face[*j].pos == pos_id) else {
+    let Some(corner) = faces[face_id]
+        .iter()
+        .position(|vertex| vertex.pos == pos_id)
+    else {
         return;
     };
-    if face[j].nor.is_none() || overwrite {
-        if let Some(n) = normals.last() {
-            if n != &normal {
-                normals.push(normal);
-            }
-        } else {
-            normals.push(normal);
-        }
-        face[j].nor = Some(normals.len() - 1);
+    if edit.face_indices(face_id)[corner].is_none() || overwrite {
+        let index = match edit.last_normal() {
+            Some((index, previous)) if previous == normal => index,
+            _ => edit.push(normal),
+        };
+        edit.face_indices_mut(face_id)[corner] = Some(index);
     }
 }
 

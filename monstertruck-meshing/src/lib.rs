@@ -37,16 +37,18 @@ use monstertruck_mesh::KERNEL_EPSILON;
 use monstertruck_mesh::Origin;
 #[cfg(feature = "analyzers")]
 use monstertruck_mesh::PolylineCurve;
+#[cfg(any(feature = "analyzers", feature = "tessellation"))]
+use monstertruck_mesh::StandardAttributes;
 #[cfg(feature = "tessellation")]
 use monstertruck_mesh::{
-    BoundedCurve, CurveParameter, ExactParameterBoundary2D, Invertible, ParameterBoundary2D,
+    BoundedCurve, CurveParameter, ExactParameterBoundary2D, ParameterBoundary2D,
     ParameterDivision1D, ParameterDivision2D, ParametricCurve2D, ParametricCurve3D,
     ParametricSurface3D, Point2, SearchNearestParameter, SearchParameter, SurfaceParameter, algo,
 };
 #[cfg(any(feature = "analyzers", feature = "filters"))]
 use monstertruck_mesh::{BoundingBox, MetricSpace};
 #[cfg(feature = "filters")]
-use monstertruck_mesh::{ElementWise, Tolerance, Vector2, polygon_mesh};
+use monstertruck_mesh::{ElementWise, Tolerance, Vector2};
 use monstertruck_mesh::{
     EuclideanSpace, Faces, InnerSpace, Point3, PolygonMesh, StandardVertex as Vertex, Vector3, Zero,
 };
@@ -55,7 +57,7 @@ use monstertruck_mesh::{KERNEL_EPSILON, KERNEL_EPSILON_SQUARED, Vector4, hash};
 #[cfg(feature = "filters")]
 use monstertruck_mesh::{Matrix3, SquareMatrix};
 #[cfg(any(feature = "analyzers", feature = "filters", feature = "tessellation"))]
-use monstertruck_mesh::{StandardAttributes, StandardVertex, nonpositive_tolerance};
+use monstertruck_mesh::{StandardVertex, nonpositive_tolerance};
 
 /// polygon mesh analyzers, including
 ///

@@ -180,6 +180,7 @@ impl<P: monstertruck_core::DeterministicContentHash> monstertruck_core::Determin
     fn content_hash<H: std::hash::Hasher>(&self, state: &mut H) { self.0.content_hash(state); }
 }
 
+mod attribute_update;
 mod attributes;
 /// Defines errors
 pub mod errors;
@@ -187,6 +188,8 @@ mod expand;
 /// Defines triangle
 pub mod faces;
 mod meshing_shape;
+mod normal_update;
+pub use normal_update::NormalUpdate;
 /// wavefront obj I/O
 pub mod obj;
 /// Defines [`PolygonMeshEditor`](./polygon_mesh/struct.PolygonMeshEditor.html).

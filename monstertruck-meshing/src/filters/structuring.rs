@@ -92,7 +92,7 @@ pub trait StructuringFilter {
 impl StructuringFilter for PolygonMesh {
     fn triangulate(&mut self) -> &mut Self {
         let tri_faces = self.faces().triangle_iter().collect::<Vec<_>>();
-        *self.editor().faces = Faces::from_tri_and_quad_faces(tri_faces, Vec::new());
+        let _ = self.replace_faces(Faces::from_tri_and_quad_faces(tri_faces, Vec::new()));
         self
     }
     fn quadrangulate(&mut self, plane_tol: f64, score_tol: f64) -> &mut Self {
@@ -158,7 +158,7 @@ impl SubStructureFilter for PolygonMesh {
             .enumerate()
             .filter_map(move |(i, flag)| if flag { None } else { Some(tri_faces[i]) })
             .collect::<Vec<_>>();
-        *self.editor().faces = Faces::from_tri_and_quad_faces(tri_faces, quad_faces);
+        let _ = self.replace_faces(Faces::from_tri_and_quad_faces(tri_faces, quad_faces));
     }
     fn get_face_edge(
         &self,

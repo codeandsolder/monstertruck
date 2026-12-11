@@ -254,10 +254,6 @@ impl<P, C> Edge<P, C> {
         self.curve.lock().clone()
     }
 
-    /// Calls `f` with a borrowed reference to the edge curve.
-    #[inline]
-    pub fn with_curve<R>(&self, f: impl FnOnce(&C) -> R) -> R { f(&self.curve.lock()) }
-
     /// Set the curve.
     /// # Examples
     /// ```

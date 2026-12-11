@@ -1,12 +1,12 @@
 use crate::{
     BoundedCurve, CurveParameter, EuclideanSpace, ExactParameterBoundary2D, Faces, InnerSpace,
-    Invertible, KERNEL_EPSILON, MetricSpace, Origin, ParameterBoundary2D, ParameterDivision1D,
+    KERNEL_EPSILON, MetricSpace, Origin, ParameterBoundary2D, ParameterDivision1D,
     ParameterDivision2D, ParametricCurve2D, ParametricCurve3D, ParametricSurface3D, Point3,
     PolygonMesh, SearchNearestParameter, SearchParameter, StandardAttributes, StandardVertex,
     SurfaceParameter, Tolerance, Vector2, Vector3, algo, nonpositive_tolerance,
 };
 use monstertruck_topology::{
-    Edge, Face, Shell, Solid, Wire,
+    Edge, Face, GeometryAccess, Shell, Solid, Wire,
     compress::{
         CompressedEdge, CompressedEdgeIndex, CompressedEdgeUse, CompressedFace, CompressedShell,
         CompressedSolid, CompressedTrimmedFace, CompressedTrimmedShell, CompressedTrimmedSolid,
@@ -168,7 +168,14 @@ pub struct CompressedShellTessellation {
 /// Trait for converting tessellated shape into polygon.
 pub trait MeshedShape {
     /// Converts tessellated shape into polygon.
-    fn to_polygon(&self) -> PolygonMesh;
+    fn to_polygon(&self) -> PolygonMesh {
+        let mut polygon = PolygonMesh::default();
+        self.append_polygon(&mut polygon);
+        polygon
+    }
+
+    /// Appends the oriented faces directly to the destination polygon.
+    fn append_polygon(&self, polygon: &mut PolygonMesh);
 }
 
 pub use triangulation::ExactTrimBoundary2D;
@@ -261,116 +268,88 @@ pub fn shell_to_polygon_strict<C: PolylineableCurve, S: MeshableSurface>(
     let meshed = shell.triangulation(tolerance);
     let mut polygon = PolygonMesh::default();
     for (index, face) in meshed.face_iter().enumerate() {
-        match face.surface() {
-            // `None` == a real face was lost. Reclassify with the shared
-            // source-of-truth (untrimmed => unbounded domain, trimmed =>
-            // boundary-projection failure) and refuse typed rather than trust a
-            // volume mesh with a hole in it.
-            None => {
-                let is_untrimmed = face
-                    .absolute_boundaries()
-                    .iter()
-                    .all(|wire| wire.is_empty());
-                let reason = if is_untrimmed {
-                    FaceDropReason::UnboundedDomain
-                } else {
-                    FaceDropReason::BoundaryProjectionFailed
-                };
-                return Err(TessellationError::FaceDropped {
-                    face: index,
-                    surface,
-                    reason,
-                });
-            }
-            // A produced mesh (possibly empty). Merge exactly as `to_polygon`
-            // does -- an empty mesh merges as a no-op, contributing no volume.
-            Some(mut poly) => {
-                if !face.orientation() {
-                    poly.invert();
-                }
-                polygon.merge(poly);
-            }
+        let appended = face.with_geometry(|surface| {
+            surface
+                .as_ref()
+                .map(|mesh| polygon.append_oriented(mesh, face.orientation()))
+        });
+        // A produced mesh (including an empty mesh) is merged as usual.
+        // `None` is a real dropped face; retain the strict typed refusal.
+        if appended.is_none() {
+            let is_untrimmed = face
+                .absolute_boundaries()
+                .iter()
+                .all(|wire| wire.is_empty());
+            let reason = if is_untrimmed {
+                FaceDropReason::UnboundedDomain
+            } else {
+                FaceDropReason::BoundaryProjectionFailed
+            };
+            return Err(TessellationError::FaceDropped {
+                face: index,
+                surface,
+                reason,
+            });
         }
     }
     Ok(polygon)
 }
 
 impl MeshedShape for Shell<Point3, PolylineCurve, PolygonMesh> {
-    fn to_polygon(&self) -> PolygonMesh {
-        let mut polygon = PolygonMesh::default();
+    fn append_polygon(&self, polygon: &mut PolygonMesh) {
         self.face_iter().for_each(|face| {
-            polygon.merge(face.oriented_surface());
+            face.with_geometry(|mesh| polygon.append_oriented(mesh, face.orientation()));
         });
-        polygon
     }
 }
 
 impl MeshedShape for Shell<Point3, PolylineCurve, Option<PolygonMesh>> {
-    fn to_polygon(&self) -> PolygonMesh {
-        let mut polygon = PolygonMesh::default();
+    fn append_polygon(&self, polygon: &mut PolygonMesh) {
         self.face_iter().for_each(|face| {
-            if let Some(mut poly) = face.surface() {
-                if !face.orientation() {
-                    poly.invert();
+            face.with_geometry(|surface| {
+                if let Some(mesh) = surface {
+                    polygon.append_oriented(mesh, face.orientation());
                 }
-                polygon.merge(poly);
-            }
+            });
         });
-        polygon
     }
 }
 
 impl<P, C, S> MeshedShape for Solid<P, C, S>
 where Shell<P, C, S>: MeshedShape
 {
-    fn to_polygon(&self) -> PolygonMesh {
-        let mut polygon = PolygonMesh::default();
+    fn append_polygon(&self, polygon: &mut PolygonMesh) {
         for shell in self.boundaries() {
-            polygon.merge(shell.to_polygon());
+            shell.append_polygon(polygon);
         }
-        polygon
     }
 }
 
 impl MeshedShape for CompressedShell<Point3, PolylineCurve, PolygonMesh> {
-    fn to_polygon(&self) -> PolygonMesh {
-        let mut polygon = PolygonMesh::default();
+    fn append_polygon(&self, polygon: &mut PolygonMesh) {
         for face in &self.faces {
-            if face.orientation {
-                polygon.merge(face.surface.clone());
-            } else {
-                polygon.merge(face.surface.inverse());
-            }
+            polygon.append_oriented(&face.surface, face.orientation);
         }
-        polygon
     }
 }
 
 impl MeshedShape for TriangulatedCompressedShell {
-    fn to_polygon(&self) -> PolygonMesh {
-        let mut polygon = PolygonMesh::default();
+    fn append_polygon(&self, polygon: &mut PolygonMesh) {
         for face in &self.faces {
             if let Some(surface) = &face.surface {
-                if face.orientation {
-                    polygon.merge(surface.clone());
-                } else {
-                    polygon.merge(surface.inverse());
-                }
+                polygon.append_oriented(surface, face.orientation);
             }
         }
-        polygon
     }
 }
 
 impl<P, C, S> MeshedShape for CompressedSolid<P, C, S>
 where CompressedShell<P, C, S>: MeshedShape
 {
-    fn to_polygon(&self) -> PolygonMesh {
-        let mut polygon = PolygonMesh::default();
-        self.boundaries.iter().for_each(|shell| {
-            polygon.merge(shell.to_polygon());
-        });
-        polygon
+    fn append_polygon(&self, polygon: &mut PolygonMesh) {
+        self.boundaries
+            .iter()
+            .for_each(|shell| shell.append_polygon(polygon));
     }
 }
 

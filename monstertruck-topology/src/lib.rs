@@ -177,6 +177,39 @@ pub struct Solid<P, C, S> {
     attributes: SolidAttributes,
 }
 
+/// Borrowed access to the absolute geometry of a topological element.
+///
+/// The geometry lock is held for the duration of the callback. Do not
+/// recursively access the same element's geometry within the callback.
+pub trait GeometryAccess {
+    /// Geometry carried by this element.
+    type Geometry;
+
+    /// Evaluates a callback without copying the underlying geometry.
+    fn with_geometry<R>(&self, f: impl FnOnce(&Self::Geometry) -> R) -> R;
+}
+
+impl<P> GeometryAccess for Vertex<P> {
+    type Geometry = P;
+
+    #[inline]
+    fn with_geometry<R>(&self, f: impl FnOnce(&P) -> R) -> R { f(&self.point.lock()) }
+}
+
+impl<P, C> GeometryAccess for Edge<P, C> {
+    type Geometry = C;
+
+    #[inline]
+    fn with_geometry<R>(&self, f: impl FnOnce(&C) -> R) -> R { f(&self.curve.lock()) }
+}
+
+impl<P, C, S> GeometryAccess for Face<P, C, S> {
+    type Geometry = S;
+
+    #[inline]
+    fn with_geometry<R>(&self, f: impl FnOnce(&S) -> R) -> R { f(&self.surface.lock()) }
+}
+
 /// `Result` with crate's errors.
 pub type Result<T> = std::result::Result<T, errors::Error>;
 
