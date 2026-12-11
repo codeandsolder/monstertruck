@@ -420,33 +420,75 @@ fn sample_parameters_in_region(parameter_loops: &[PolylineCurve<Point2>]) -> Vec
             })
             .fold(f64::INFINITY, f64::min)
     };
-    let mut candidates = Vec::new();
-    for &(a, b) in &segments {
-        let edge = b - a;
-        let length = edge.magnitude();
-        if !length.is_finite() || length <= 0.0 {
-            continue;
-        }
-        let left = Vector2::new(-edge.y, edge.x) / length;
-        let midpoint = a.midpoint(b);
-        // All oriented boundary uses have material on their left, even a
-        // hole. Test the complete domain at each inset, not just the ring.
-        // Halve down to the representable coordinate rather than imposing
-        // an absolute UV threshold on arbitrarily scaled native charts.
-        let mut distance = (scale * 0.1).min(length * 0.125);
-        loop {
-            let candidate = midpoint + left * distance;
-            if candidate == midpoint || distance <= 0.0 {
-                break;
+    // Prefer a certified triangulation of the entire chart cell. Its triangle
+    // incenters have a known positive clearance from every trim (the triangle
+    // is contained in the material). In contrast, edge insets alone get
+    // arbitrarily close to the boundary when the same curve is sampled more
+    // densely. Triangulation does not evaluate or remesh the carrier surface.
+    let mut candidates = monstertruck_planar::domain::triangulate(&points, &rings)
+        .into_iter()
+        .flatten()
+        .filter_map(|triangle| {
+            let [a, b, c] = triangle.map(|index| Point2::from(points[index]));
+            let norm = |delta: Vector2| delta.x.hypot(delta.y);
+            let weights = [norm(c - b), norm(a - c), norm(b - a)];
+            let longest = weights.into_iter().fold(0.0, f64::max);
+            if !longest.is_finite() || longest <= 0.0 {
+                return None;
             }
-            if inside(candidate) {
-                let clearance = clearance2(candidate);
-                if clearance.is_finite() && clearance > 0.0 {
-                    candidates.push((clearance, candidate));
+            let weights = weights.map(|weight| weight / longest);
+            let sum = weights.iter().sum::<f64>();
+            let uv = a + (b - a) * (weights[1] / sum) + (c - a) * (weights[2] / sum);
+            let ccw = |from: Point2, to: Point2| {
+                monstertruck_planar::domain::turn(from.into(), to.into(), uv.into())
+            };
+            // Certify the actual rounded witness, rather than assuming
+            // floating-point barycentric arithmetic remains strictly inside.
+            let distances =
+                [(a, b), (b, c), (c, a)].map(|(from, to)| ccw(from, to) / norm(to - from));
+            if !distances
+                .iter()
+                .all(|distance| distance.is_finite() && *distance > 0.0)
+            {
+                return None;
+            }
+            let clearance = distances.into_iter().fold(f64::INFINITY, f64::min);
+            let squared = clearance * clearance;
+            (squared.is_finite() && squared > 0.0).then_some((squared, uv))
+        })
+        .collect::<Vec<_>>();
+
+    // Some divided arrangement cells have touching or repeated contour uses
+    // and cannot be passed to the simple-domain CDT. The oriented-winding
+    // witness search still works in those charts without inventing a repair.
+    if candidates.is_empty() {
+        for &(a, b) in &segments {
+            let edge = b - a;
+            let length = edge.magnitude();
+            if !length.is_finite() || length <= 0.0 {
+                continue;
+            }
+            let left = Vector2::new(-edge.y, edge.x) / length;
+            let midpoint = a.midpoint(b);
+            // All oriented boundary uses have material on their left, even a
+            // hole. Test the complete domain at each inset, not just the ring.
+            // Halve down to the representable coordinate rather than imposing
+            // an absolute UV threshold on arbitrarily scaled native charts.
+            let mut distance = (scale * 0.1).min(length * 0.125);
+            loop {
+                let candidate = midpoint + left * distance;
+                if candidate == midpoint || distance <= 0.0 {
                     break;
                 }
+                if inside(candidate) {
+                    let clearance = clearance2(candidate);
+                    if clearance.is_finite() && clearance > 0.0 {
+                        candidates.push((clearance, candidate));
+                        break;
+                    }
+                }
+                distance *= 0.5;
             }
-            distance *= 0.5;
         }
     }
     candidates.sort_by(|lhs, rhs| rhs.0.total_cmp(&lhs.0));
@@ -828,6 +870,40 @@ mod uv_area_tests {
                 .any(|p| { p.x > 0.1 && p.x < 9.9 && p.y > 0.1 && p.y < 1.9 }),
             "at least one witness must have macroscopic clearance, not just epsilon inset"
         );
+    }
+
+    #[test]
+    fn dense_trim_discretization_does_not_force_witnesses_near_boundary() {
+        let corners = [
+            Point2::new(0.0, 0.0),
+            Point2::new(1.0, 0.0),
+            Point2::new(1.0, 1.0),
+            Point2::new(0.0, 1.0),
+        ];
+        for subdivisions in [1, 16, 128] {
+            let mut contour = Vec::new();
+            for index in 0..4 {
+                let a = corners[index];
+                let b = corners[(index + 1) % 4];
+                for step in 0..subdivisions {
+                    contour.push(a + (b - a) * (f64::from(step) / f64::from(subdivisions)));
+                }
+            }
+            contour.push(corners[0]);
+            let witnesses = sample_parameters_in_region(&[PolylineCurve(contour)]);
+            assert!(!witnesses.is_empty());
+            assert!(
+                witnesses
+                    .iter()
+                    .all(|p| p.x > 0.0 && p.x < 1.0 && p.y > 0.0 && p.y < 1.0)
+            );
+            assert!(
+                witnesses
+                    .iter()
+                    .any(|p| p.x > 0.2 && p.x < 0.8 && p.y > 0.2 && p.y < 0.8),
+                "a dense trim still has a macroscopic interior"
+            );
+        }
     }
 
     #[test]
