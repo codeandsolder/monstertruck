@@ -173,7 +173,7 @@ impl<P, C> Edge<P, C> {
     /// assert_eq!(first.endpoint_matches(&second.inverse(), 0.01), (false, true));
     /// assert_eq!(first.endpoint_matches(&second, 2.0), (true, true));
     /// ```
-    #[must_use]
+    #[must_use = "Retain both oriented endpoint matches before deciding curve correspondence."]
     pub fn endpoint_matches<D>(&self, other: &Edge<P, D>, tolerance: f64) -> (bool, bool)
     where P: Copy + monstertruck_core::MetricSpace<Metric = f64> {
         let (front, back) = (self.front().point(), self.back().point());
