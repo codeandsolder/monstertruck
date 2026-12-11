@@ -11,7 +11,7 @@ use monstertruck_topology::compress::{
 
 const TOLERANCE: f64 = 1.0e-3;
 
-fn point(normal_axis: usize, u: f64, v: f64) -> Point3 {
+const fn point(normal_axis: usize, u: f64, v: f64) -> Point3 {
     let mut coordinates = [0.0; 3];
     coordinates[(normal_axis + 1) % 3] = u;
     coordinates[(normal_axis + 2) % 3] = v;
@@ -82,7 +82,7 @@ fn exact_identity_wins_over_nearby_distinct_source_identity() -> anyhow::Result<
         // The first two vertices are closer than the matching tolerance.
         // Exact identities must win; the third has a unique in-budget
         // residual and must snap to its original source position.
-        let shell = triangle(normal_axis, 0.0, 1.0 + TOLERANCE * 0.25)?;
+        let shell = triangle(normal_axis, 0.0, TOLERANCE.mul_add(0.25, 1.0))?;
         let mesh = stitch_compressed_shell(&shell, TOLERANCE)?;
         assert_eq!(mesh.positions(), shell.vertices);
         assert_eq!(mesh.faces().len(), 1);
@@ -108,7 +108,7 @@ fn ambiguous_near_identity_refuses_instead_of_welding() -> anyhow::Result<()> {
 #[test]
 fn unique_but_out_of_budget_boundary_refuses() -> anyhow::Result<()> {
     for normal_axis in 0..3 {
-        let shell = triangle(normal_axis, 0.0, 1.0 + TOLERANCE * 1.5)?;
+        let shell = triangle(normal_axis, 0.0, TOLERANCE.mul_add(1.5, 1.0))?;
         assert_eq!(
             stitch_compressed_shell(&shell, TOLERANCE),
             Err(MeshStitchError::UnmatchedBoundary {
