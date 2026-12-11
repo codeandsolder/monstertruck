@@ -251,6 +251,24 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     $("constructive").querySelector('[data-node-id="'+rootId+'"]').click();
     await until(()=>$("nativeReset").hidden&&$("run").disabled===false,"Latest graph selection wins");
     check($("constructive").querySelector('[data-node-id="'+rootId+'"]').getAttribute("aria-pressed")==="true","Root selection lost during replay");
+    // A real recovered revolution exposes its local generating profile
+    // without replacing the placed 3D result with sketch-local geometry.
+    $("sample").value="native_conical_frustum.step";
+    $("sample").dispatchEvent(new w.Event("change"));
+    await until(()=>$("filename").textContent.includes("Conical frustum"),"Frustum example open");
+    await until(()=>$("activity").textContent.startsWith("Comparison finished"),"Frustum recovery");
+    const revolution=[...$("constructive").querySelectorAll("button[data-node-path]")].find(row=>row.textContent.includes("Revolution"));
+    check(revolution,"Missing recovered revolution occurrence");
+    const revolutionPath=revolution.dataset.nodePath;
+    revolution.click();
+    check($("selection").querySelector(".profile-sketch svg"),"Recovered base sketch is not visible");
+    check($("selection").querySelectorAll(".profile-sketch .profile-curve").length>=4,"Frustum sketch lost its profile boundary");
+    check($("selection").querySelector(".profile-sketch .profile-axis"),"Revolution sketch lost its axis");
+    await until(()=>$("activity").textContent.startsWith("Intermediate replay")&&!$("nativeReset").disabled,"Placed revolution replay");
+    check([...$("constructive").querySelectorAll("button[data-node-path].selected")].every(row=>row.dataset.nodePath===revolutionPath),"Selection leaked between occurrence paths");
+    check($("selection").querySelector(".profile-sketch svg"),"Replay removed the selected sketch");
+    $("nativeReset").click();
+    await until(()=>$("activity").textContent.startsWith("Full recovered solid restored"),"Restore frustum");
     // Distinct repeated occurrences retain the same recovered definition and
     // have independent root-space positions and orientations.
     $("sample").value="native_repeated_box_assembly.step";

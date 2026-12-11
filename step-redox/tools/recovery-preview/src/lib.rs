@@ -29,19 +29,21 @@ use std::{
 use step_redox::{
     SourceEntity,
     boundary_proof::{OrientedSupportKey, compare_analytic_boundaries},
-    cad_ir::{CadNode, NodeId, Primitive},
+    cad_ir::{CadModel, CadNode, NodeId, Primitive},
     cad_kernel::{
         CadKernel,
         monstertruck::{EvaluatedShape, MonstertruckKernel},
     },
-    cad_recovery::CadFragment,
     complete_ir::{CompleteIr, recover_complete_ir_with_kernel_document},
     kernel_source_load::SourceScope,
 };
 use web_time::Instant;
 
 mod assembly;
+mod occurrence;
+mod sketch;
 pub use assembly::{AssemblySection, Product, Usage};
+pub use sketch::ProfileSketch;
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;
@@ -145,6 +147,7 @@ pub struct ConstructiveNode {
     pub proof: Option<String>,
     pub residual_mm: Option<f64>,
     pub parameters: CadNode,
+    pub sketches: Vec<ProfileSketch>,
 }
 
 /// Directed area-stratified distances between displayed triangle surfaces.
@@ -195,6 +198,8 @@ pub struct StageInfo {
     pub root: Option<usize>,
     /// Intermediate replay node; absent for a full-body comparison.
     pub preview_node: Option<usize>,
+    /// Root-to-node occurrence path, distinguishing shared definitions.
+    pub preview_path: Option<Vec<usize>>,
     pub frame: Frame,
     pub input_polygons: Option<usize>,
     pub covered_polygons: Option<usize>,
@@ -232,6 +237,7 @@ impl Stage {
                 nodes: Vec::new(),
                 root: None,
                 preview_node: None,
+                preview_path: None,
                 frame,
                 input_polygons: None,
                 covered_polygons: None,
@@ -741,6 +747,7 @@ impl PreviewSession {
                     proof: provenance.map(|p| format!("{:?}", p.proof)),
                     residual_mm: provenance.and_then(|p| p.max_residual_mm),
                     parameters: node.clone(),
+                    sketches: sketch::sketches(node),
                 }
             })
             .collect();
@@ -754,20 +761,20 @@ impl PreviewSession {
             );
         }
         stage.enable_measurement(source.distance_reference.is_some());
-        self.replay_native_shape(source, fragment, fragment.root, &mut stage)?;
+        self.replay_native_shape(source, &fragment.model, fragment.root, &mut stage)?;
         let mut stage = stage.finish(start);
         stage.measure_against(source.distance_reference.as_ref());
         Ok(stage)
     }
 
-    /// Replay one node of the already recovered constructive graph, in the
+    /// Replay one root-to-node occurrence of the recovered constructive graph, in the
     /// same body-local physical frame. Intermediate operations are not claimed
     /// to be independently equivalent to the finished source boundary.
     ///
     /// # Errors
     /// Returns an error when recovery is unavailable, belongs to another body,
-    /// or the requested node does not exist.
-    pub fn preview_native_node(&self, node: usize) -> Result<Stage> {
+    /// or the requested occurrence path is invalid.
+    pub fn preview_native_node(&self, path: &[usize]) -> Result<Stage> {
         let start = Instant::now();
         let source = self.source.as_ref().context("select a body first")?;
         let (identity, report) = self.native.as_ref().context("recover this body first")?;
@@ -780,37 +787,36 @@ impl PreviewSession {
             .find(|f| f.source_solid == *identity)
             .context("no admitted constructive fragment")?;
         let fragment = &selected.fragment;
-        ensure!(
-            fragment.model.nodes.get(node).is_some(),
-            "invalid constructive node"
-        );
+        let (model, evaluation_root) =
+            occurrence::replay_occurrence(&fragment.model, fragment.root, path)?;
         let mut stage = Stage::new(key(source.section, source.id), source.frame);
-        stage.info.preview_node = Some(node);
+        stage.info.preview_node = path.last().copied();
+        stage.info.preview_path = Some(path.to_vec());
         stage.info.notes.push(
             "Intermediate constructive replay; final-body boundary proof does not apply".into(),
         );
-        self.replay_native_shape(source, fragment, NodeId(node), &mut stage)?;
+        self.replay_native_shape(source, &model, evaluation_root, &mut stage)?;
         Ok(stage.finish(start))
     }
 
     fn replay_native_shape(
         &self,
         source: &SourceTessellation,
-        fragment: &CadFragment,
-        node: NodeId,
+        model: &CadModel,
+        evaluation_root: NodeId,
         stage: &mut Stage,
     ) -> Result<()> {
         let policy = MonstertruckKernel::standard_mm(native_step_recovery_mm(
             self.document
                 .source_uncertainty_mm(source.section, source.id),
         ));
-        match policy.evaluate(&fragment.model, node) {
+        match policy.evaluate(model, evaluation_root) {
             Ok(shape) => {
                 let tessellated = shape.solid().compress().triangulation(source.tolerance_mm);
-                let mut groups = if stage.info.preview_node.is_some() {
-                    let cad_node = &fragment.model.nodes[node.0];
-                    let sources = fragment
-                        .model
+                let mut groups = if let Some(node) = stage.info.preview_node {
+                    let node = NodeId(node);
+                    let cad_node = model.node(node)?;
+                    let sources = model
                         .provenance
                         .get(&node)
                         .into_iter()
@@ -1206,7 +1212,7 @@ mod tests {
             "expected a multi-node constructive fixture"
         );
         let child = children[0];
-        let replay = session.preview_native_node(child)?;
+        let replay = session.preview_native_node(&[root, child])?;
         assert_eq!(replay.info.preview_node, Some(child));
         assert!(replay.info.triangles > 0);
         assert!(replay.info.native_boundary_verified.is_none());
@@ -1215,6 +1221,42 @@ mod tests {
             replay.vertices, native.vertices,
             "intermediate must not substitute final solid"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn recovered_frustum_sketch_and_placed_revolution_match_full_body() -> Result<()> {
+        let bytes = include_bytes!("../../../validation/fixtures/native_conical_frustum.step");
+        let mut session = PreviewSession::open(bytes)?;
+        let body = session.summary().bodies.first().context("fixture body")?;
+        let section = body.section;
+        let id = body.id.parse()?;
+        session.tessellate(section, id, 0.01, None)?;
+        let native = session.recover_native()?;
+        let root = native.info.root.context("missing recovered root")?;
+        let mut path = vec![root];
+        loop {
+            let node = &native.info.nodes[*path.last().context("empty occurrence")?];
+            if matches!(&node.parameters, CadNode::Revolve { .. }) {
+                let sketch = node.sketches.first().context("missing base sketch")?;
+                assert!(sketch.error.is_none());
+                assert!(sketch.axis.is_some());
+                assert_eq!(sketch.loops.len(), 1);
+                assert!(sketch.loops[0].len() >= 4);
+                break;
+            }
+            ensure!(
+                node.children.len() == 1,
+                "expected placed frustum revolution"
+            );
+            path.push(node.children[0]);
+        }
+        let replay = session.preview_native_node(&path)?;
+        assert_eq!(replay.info.preview_path.as_deref(), Some(path.as_slice()));
+        assert!(replay.info.triangles > 0);
+        // Selecting an underlying revolution removes no geometric operation
+        // from this fixture; therefore its vertex stream is unchanged.
+        assert_eq!(replay.vertices, native.vertices);
         Ok(())
     }
 
@@ -1297,11 +1339,11 @@ mod tests {
         assert!(native_distance.result_to_source.sampled_max_mm < 1e-8);
         assert!((native.info.surface_area_mm2 - source.info.surface_area_mm2).abs() < 1e-8);
         let root = native.info.root.context("missing root")?;
-        let preview = session.preview_native_node(root)?;
+        let preview = session.preview_native_node(&[root])?;
         assert_eq!(preview.info.preview_node, Some(root));
         assert!(preview.info.native_boundary_verified.is_none());
         assert_eq!(preview.vertices, native.vertices);
-        assert!(session.preview_native_node(usize::MAX).is_err());
+        assert!(session.preview_native_node(&[usize::MAX]).is_err());
         let mesh = session.recover_mesh(0.01)?;
         assert!(mesh.info.triangles > 0);
         let mesh_distance = mesh
