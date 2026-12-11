@@ -239,7 +239,7 @@ mod tests {
                 let from_curve = curve.evaluate(u);
                 assert!((actual - from_curve).norm() < 1.0e-10);
                 let offset = actual - carrier.origin;
-                let axial = offset.dot(axis);
+                let axial = offset.dot(&axis);
                 let transverse = offset - axis * axial;
                 assert!((transverse.norm() - radius).abs() < 1.0e-10);
                 assert!((actual - expected).norm() <= strip.max_axial_error + 1.0e-10);

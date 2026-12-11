@@ -283,13 +283,13 @@ fn common_tangent(
         planar_tangent(a, b, n, radii)?
     } else {
         let mut direction = intersection.normalize();
-        if direction.dot(average) < 0.0 {
+        if direction.dot(&average) < 0.0 {
             direction = -direction;
         }
         let mut lo = 0.0_f64;
         let mut hi = f64::INFINITY;
         for (secant, radius) in [a, b].into_iter().zip(radii) {
-            let along = secant.dot(direction);
+            let along = secant.dot(&direction);
             if along <= 0.0 {
                 return None;
             }
@@ -304,13 +304,13 @@ fn common_tangent(
         if hi < lo || hi <= 0.0 {
             return None;
         }
-        direction * average.dot(direction).clamp(lo, hi)
+        direction * average.dot(&direction).clamp(lo, hi)
     };
     ([tangent.x, tangent.y, tangent.z]
         .iter()
         .all(|x| x.is_finite())
-        && tangent.dot(a) > 0.0
-        && tangent.dot(b) > 0.0)
+        && tangent.dot(&a) > 0.0
+        && tangent.dot(&b) > 0.0)
         .then_some(tangent)
 }
 
