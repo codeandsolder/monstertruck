@@ -286,3 +286,25 @@ fn aliases_cannot_create_duplicate_edges_to_a_private_vertex() -> anyhow::Result
     );
     Ok(())
 }
+
+#[test]
+fn a_closed_link_and_open_path_cannot_share_one_native_vertex() -> anyhow::Result<()> {
+    let vertices = vec![point(2, 0.0, 0.0), point(2, 1.0, 0.0), point(2, 0.0, 1.0)];
+    let chains = std::array::from_fn::<_, 3, _>(|a| vec![vertices[a], vertices[(a + 1) % 3]]);
+    let mut positions = vertices.clone();
+    positions.extend([
+        Point3::new(-1.0, 0.0, 0.0),
+        Point3::new(0.0, -1.0, 0.0),
+        Point3::new(0.0, 0.0, -1.0),
+    ]);
+    // One authored open triangle and a closed tetrahedron share only the
+    // native origin. Every oriented edge is regular, but the origin has
+    // two link components (one path, one cycle).
+    let faces = Faces::from_iter([[0, 1, 2], [0, 4, 3], [0, 3, 5], [0, 5, 4], [3, 4, 5]]);
+    let shell = sampled_face(vertices, chains, positions, faces)?;
+    assert_eq!(
+        stitch_compressed_shell(&shell, TOLERANCE),
+        Err(MeshStitchError::InvalidShell)
+    );
+    Ok(())
+}

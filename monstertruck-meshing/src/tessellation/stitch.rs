@@ -211,84 +211,85 @@ fn face_position_map(
     Ok(result)
 }
 
-// The link of a manifold mesh vertex must be one connected cycle or
-// path. Edge incidence alone accepts bow-tie vertices.
+// A consistently oriented manifold vertex link is one directed cycle
+// (interior) or directed path (boundary). Edge incidence alone accepts
+// disconnected links. Each polygon contributes predecessor -> successor.
 fn manifold_links(faces: &Faces) -> bool {
     const NONE: usize = usize::MAX;
-    // Group vertex links in contiguous storage indexed by the already dense
-    // assembled position IDs. No per-vertex allocation or global tree lookup
-    // is required to gather the incident wedges.
     let Some(maximum) = faces.face_iter().flatten().map(|v| v.pos).max() else {
         return true;
     };
-    let mut offsets = vec![0; maximum + 2];
+    // Use the same dense offset array first for exclusive row starts,
+    // then as the insertion cursors, and finally as inclusive row ends.
+    let mut ends = vec![0; maximum + 1];
     for vertex in faces.face_iter().flatten() {
-        offsets[vertex.pos + 1] += 1;
+        ends[vertex.pos] += 1;
     }
-    for i in 1..offsets.len() {
-        offsets[i] += offsets[i - 1];
+    let mut total = 0;
+    for end in &mut ends {
+        let count = *end;
+        *end = total;
+        total += count;
     }
-    let mut wedges = vec![[0; 2]; offsets[maximum + 1]];
-    let mut cursor = offsets[..=maximum].to_vec();
+    let mut wedges = vec![[0; 2]; total];
     for polygon in faces.face_iter() {
         for (i, v) in polygon.iter().enumerate() {
             let before = polygon[(i + polygon.len() - 1) % polygon.len()].pos;
             let after = polygon[(i + 1) % polygon.len()].pos;
-            wedges[cursor[v.pos]] = [before, after];
-            cursor[v.pos] += 1;
+            let cursor = &mut ends[v.pos];
+            wedges[*cursor] = [before, after];
+            *cursor += 1;
         }
     }
-    // A degree-two link is a path or cycle. Reuse dense adjacency rows,
-    // clearing only the vertices touched by this link. This also keeps
-    // subsequent small links cheap after a very high-valence pole.
-    let mut neighbors = vec![[NONE; 2]; maximum + 1];
-    let mut touched = Vec::new();
-    offsets.windows(2).all(|range| {
-        let pairs = &wedges[range[0]..range[1]];
+    // Regular oriented edge incidence bounds both indegree and outdegree
+    // by one. Check these directly; a single successor and an incoming
+    // flag suffice, with no undirected two-neighbor rows or touched list.
+    let mut successors = vec![NONE; maximum + 1];
+    let mut incoming = vec![false; maximum + 1];
+    let mut start = 0;
+    for end in ends {
+        let pairs = &wedges[start..end];
+        start = end;
         if pairs.is_empty() {
-            return true;
+            continue;
         }
-        for &id in &touched {
-            neighbors[id] = [NONE; 2];
-        }
-        touched.clear();
         for &[a, b] in pairs {
-            for (from, to) in [(a, b), (b, a)] {
-                let row = &mut neighbors[from];
-                if row[0] == NONE {
-                    touched.push(from);
-                    row[0] = to;
-                } else if row[1] == NONE {
-                    row[1] = to;
-                } else {
-                    return false;
-                }
-            }
-        }
-        let first = touched
-            .iter()
-            .copied()
-            .find(|&id| neighbors[id][1] == NONE)
-            .unwrap_or(touched[0]);
-        let mut current = first;
-        let mut previous = NONE;
-        let mut visited = 0;
-        loop {
-            visited += 1;
-            let next = neighbors[current]
-                .into_iter()
-                .find(|&id| id != NONE && id != previous);
-            let Some(next) = next.filter(|&id| id != first) else {
-                break;
-            };
-            if visited == touched.len() {
+            if successors[a] != NONE || incoming[b] {
                 return false;
             }
-            previous = current;
+            successors[a] = b;
+            incoming[b] = true;
+        }
+        let first = pairs
+            .iter()
+            .map(|pair| pair[0])
+            .find(|&id| !incoming[id])
+            .unwrap_or(pairs[0][0]);
+        let mut current = first;
+        let mut remaining = pairs.len();
+        loop {
+            let next = successors[current];
+            if next == NONE {
+                break;
+            }
+            if remaining == 0 {
+                return false;
+            }
+            remaining -= 1;
+            if next == first {
+                break;
+            }
             current = next;
         }
-        visited == touched.len()
-    })
+        if remaining != 0 {
+            return false;
+        }
+        for &[a, b] in pairs {
+            successors[a] = NONE;
+            incoming[b] = false;
+        }
+    }
+    true
 }
 
 fn regular(uses: &Incidence) -> bool { uses.values().all(|count| count[0] <= 1 && count[1] <= 1) }
