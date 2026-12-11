@@ -47,9 +47,9 @@ impl RecoveryDocument {
         self.0.recover_native().map(RecoveryStage).map_err(error)
     }
 
-    pub fn preview_native_node(&self, node: usize) -> Result<RecoveryStage, JsValue> {
+    pub fn preview_native_node(&self, path: &[u32]) -> Result<RecoveryStage, JsValue> {
         self.0
-            .preview_native_node(node)
+            .preview_native_node(&path.iter().map(|&id| id as usize).collect::<Vec<_>>())
             .map(RecoveryStage)
             .map_err(error)
     }
