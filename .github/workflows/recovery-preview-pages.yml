@@ -2,44 +2,20 @@ name: Recovery Lab website
 
 on:
   push:
-    branches: [master]
-    paths:
-      - 'step-redox/tools/recovery-preview/**'
-      - 'monstertruck-mesh-lod/**'
-      - 'monstertruck-planar/**'
-      - '.github/workflows/recovery-preview-pages.yml'
-  pull_request:
-    branches: [master]
-    paths:
-      - 'step-redox/tools/recovery-preview/**'
-      - 'monstertruck-mesh-lod/**'
-      - 'monstertruck-planar/**'
-      - '.github/workflows/recovery-preview-pages.yml'
-  workflow_dispatch:
-    inputs:
-      yarugc_revision:
-        description: Full commit SHA of Yarugc main containing the inspection renderer
-        required: true
-        type: string
-        default: b807277ec01247647564617111feb3bc9529829e
-      publish:
-        description: Publish to GitHub Pages (otherwise upload a static-site artifact)
-        default: false
-        type: boolean
+    tags: ["v*"]
 
 env:
-  RECOVERY_RENDERER_REVISION: ${{ inputs.yarugc_revision || 'b807277ec01247647564617111feb3bc9529829e' }}
+  RECOVERY_RENDERER_REVISION: b807277ec01247647564617111feb3bc9529829e
 
 permissions:
   contents: read
 
 concurrency:
-  group: recovery-preview-website-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: recovery-preview-website
+  cancel-in-progress: false
 
 jobs:
   build:
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
@@ -128,13 +104,11 @@ jobs:
           path: target/recovery-preview-site
           if-no-files-found: error
       - name: Upload Pages artifact
-        if: github.event_name == 'push' || inputs.publish
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: target/recovery-preview-site
 
   deploy:
-    if: (github.event_name == 'push' || inputs.publish) && github.ref == 'refs/heads/master'
     needs: build
     runs-on: ubuntu-26.04
     timeout-minutes: 10
