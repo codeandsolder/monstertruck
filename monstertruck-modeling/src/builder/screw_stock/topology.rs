@@ -233,7 +233,7 @@ fn walls(domain: &Domain, mut edges: Vec<Vec<Edge>>, removed_material: bool) -> 
     Some(result)
 }
 
-pub(super) fn construct(domain: &Domain, removed_material: bool) -> Result<Solid, ScrewStockError> {
+pub(super) fn construct(domain: &Domain, removed_material: bool) -> std::result::Result<Solid, ScrewStockError> {
     let fail = ScrewStockError::Arrangement;
     let mut vertices = Vertices::new(domain).ok_or(fail("event vertex scale"))?;
     let mut wall_edges = vec![Vec::<Edge>::new(); domain.section.len() - 1];
