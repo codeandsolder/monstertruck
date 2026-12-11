@@ -1,5 +1,7 @@
 use super::tolerance::BooleanTolerance;
-use monstertruck_core::{cgmath64::MetricSpace, tolerance::DEFAULT_NUMERICAL_TOLERANCES};
+use monstertruck_core::{
+    cgmath64::MetricSpace, scalar::lift_periodic_parameter, tolerance::DEFAULT_NUMERICAL_TOLERANCES,
+};
 use monstertruck_traits::{BoundedCurve, CurveParameter, ParametricCurve, SearchNearestParameter};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -9,6 +11,46 @@ pub(super) enum CurveCoincidence {
     ///
     /// This is validation evidence, not analytic curve equality.
     SampledValidation,
+}
+
+/// Validate a nearest-parameter proposal against the finite target trim.
+/// Several curve inverses search their unbounded carrier, so a small world
+/// residual at the returned parameter alone does not establish containment.
+pub(super) fn trimmed_nearest_parameter<P, C>(
+    curve: &C,
+    point: P,
+    hint: Option<f64>,
+    tolerances: BooleanTolerance,
+) -> Option<f64>
+where
+    P: MetricSpace<Metric = f64> + Clone,
+    C: BoundedCurve<Point = P> + SearchNearestParameter<CurveParameter, Point = P>,
+{
+    let (lo, hi) = curve.range_tuple();
+    if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+        return None;
+    }
+    let agrees = |t| curve.evaluate(t).distance(point.clone()) <= tolerances.length;
+    if let Some(mut t) = curve.search_nearest_parameter(point.clone(), hint, 100)
+        && t.is_finite()
+    {
+        if (t < lo || t > hi)
+            && let Some(period) = curve.period()
+            && period.is_finite()
+            && period > 0.0
+        {
+            t = lift_periodic_parameter(t, lo.midpoint(hi), period);
+        }
+        if t.is_finite() {
+            t = t.clamp(lo, hi);
+            if agrees(t) {
+                return Some(t);
+            }
+        }
+    }
+    // A hard endpoint is already an exact finite-curve witness, even if
+    // the interior nearest-point solver did not converge.
+    [lo, hi].into_iter().find(|&t| agrees(t))
 }
 
 pub(super) fn validate_sampled_coincidence<P, C>(
@@ -29,11 +71,7 @@ where
             .into_iter()
             .all(|fraction| {
                 let point = curve.evaluate(f64::mul_add(t1 - t0, fraction, t0));
-                other
-                    .search_nearest_parameter(point.clone(), None, 100)
-                    .is_some_and(|parameter| {
-                        other.evaluate(parameter).distance(point.clone()) <= tolerances.length
-                    })
+                trimmed_nearest_parameter(other, point, None, tolerances).is_some()
             })
     };
     if samples_on(lhs, rhs) && samples_on(rhs, lhs) {
@@ -66,11 +104,7 @@ where
         .into_iter()
         .all(|fraction| {
             let point = candidate.evaluate(f64::mul_add(t1 - t0, fraction, t0));
-            container
-                .search_nearest_parameter(point.clone(), None, 100)
-                .is_some_and(|parameter| {
-                    container.evaluate(parameter).distance(point.clone()) <= tolerances.length
-                })
+            trimmed_nearest_parameter(container, point, None, tolerances).is_some()
         });
     if all_samples_contained {
         CurveCoincidence::SampledValidation
@@ -121,11 +155,7 @@ where
             .filter(|&fraction| fraction > 0.0 && fraction < 1.0)
             .all(|fraction| {
                 let point = source.evaluate((end - start).mul_add(fraction, start));
-                target
-                    .search_nearest_parameter(point.clone(), None, 100)
-                    .is_some_and(|parameter| {
-                        target.evaluate(parameter).distance(point.clone()) <= tolerances.length
-                    })
+                trimmed_nearest_parameter(target, point, None, tolerances).is_some()
             })
     };
     if check_interior(lhs, rhs) && check_interior(rhs, lhs) {
@@ -211,6 +241,34 @@ mod tests {
             CurveCoincidence::Distinct
         );
     }
+    #[test]
+    fn containment_distinguishes_finite_collinear_trims() {
+        use monstertruck_geometry::prelude::Line;
+        let line = |a, b| Line(Point3::new(a, 0.0, 0.0), Point3::new(b, 0.0, 0.0));
+        let target = line(0.0, 1.0);
+        let tol = BooleanTolerance::new(1.0e-6);
+        for candidate in [line(1.0, 2.0), line(-1.0, 0.0), line(-1.0, 2.0)] {
+            assert_eq!(
+                validate_sampled_containment(&target, &candidate, tol),
+                CurveCoincidence::Distinct
+            );
+            assert_eq!(
+                validate_sampled_coincidence(&target, &candidate, tol),
+                CurveCoincidence::Distinct
+            );
+        }
+        for candidate in [
+            line(0.25, 0.75),
+            line(0.75, 0.25),
+            line(-0.5e-6, 1.0 + 0.5e-6),
+        ] {
+            assert_eq!(
+                validate_sampled_containment(&target, &candidate, tol),
+                CurveCoincidence::SampledValidation
+            );
+        }
+    }
+
     #[test]
     fn sampled_containment_accepts_subcurve_but_rejects_crossing_curve() {
         let full = PolylineCurve(vec![

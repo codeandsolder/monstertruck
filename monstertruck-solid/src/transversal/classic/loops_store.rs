@@ -13,8 +13,8 @@
 
 use super::{
     curve_equivalence::{
-        CurveCoincidence, validate_endpoint_aligned_coincidence, validate_sampled_coincidence,
-        validate_sampled_containment,
+        CurveCoincidence, trimmed_nearest_parameter, validate_endpoint_aligned_coincidence,
+        validate_sampled_coincidence, validate_sampled_containment,
     },
     intersection_curve,
     tolerance::BooleanTolerance,
@@ -345,6 +345,10 @@ impl<P: Copy, C: Clone> Loops<P, C> {
         if old_back.id() != new_back.id() {
             self.change_vertex(&old_back, &new_back, &mut emap);
         }
+        // Matching endpoints identify candidates, not an entire curve.
+        // Another real divider can share those vertices (a lens). Only
+        // replace each individually validated path, including inverse uses.
+        let mut matched = HashMap::default();
         self.iter_mut().for_each(|wire| {
             wire.iter_mut().for_each(|edge| {
                 let same_direction = edge.front().point().distance(edge0.front().point())
@@ -353,11 +357,18 @@ impl<P: Copy, C: Clone> Loops<P, C> {
                 let opposite_direction = edge.front().point().distance(edge0.back().point())
                     <= tolerances.length
                     && edge.back().point().distance(edge0.front().point()) <= tolerances.length;
-                if same_direction {
-                    *edge = edge0.clone();
-                } else if opposite_direction {
-                    *edge = edge0.inverse();
+                if !(same_direction || opposite_direction)
+                    || !*matched
+                        .entry(edge.id())
+                        .or_insert_with(|| curves_sampled_match(edge))
+                {
+                    return;
                 }
+                *edge = if same_direction {
+                    edge0.clone()
+                } else {
+                    edge0.inverse()
+                };
             });
         });
         true
@@ -581,9 +592,12 @@ impl<C> Loops<Point3, C> {
                 let mut previous = None;
                 let mut verify = |point: Point3| {
                     let nearest = |hint| {
-                        let parameter = other.search_nearest_parameter(point, hint, 100)?;
-                        (other.evaluate(parameter).distance(point) <= length_tol)
-                            .then_some(parameter)
+                        trimmed_nearest_parameter(
+                            other,
+                            point,
+                            hint,
+                            BooleanTolerance::new(length_tol),
+                        )
                     };
                     let parameter = nearest(previous).or_else(|| nearest(None));
                     parameter.inspect(|&found| previous = Some(found)).is_some()
@@ -3643,6 +3657,35 @@ mod projection_tests {
         assert_eq!(lower_pieces.len(), 2);
         assert!(lower_pieces.iter().any(|wire| has(wire, &a)));
         assert!(lower_pieces.iter().any(|wire| has(wire, &f)));
+    }
+
+    #[test]
+    fn shared_endpoint_reuse_preserves_distinct_lens_boundary() {
+        let a = Vertex::new(Point3::new(0.0, 0.0, 0.0));
+        let b = Vertex::new(Point3::new(1.0, 0.0, 0.0));
+        let straight = Edge::new_unchecked(&a, &b, PolylineCurve(vec![a.point(), b.point()]));
+        let bowed = Edge::new_unchecked(
+            &b,
+            &a,
+            PolylineCurve(vec![b.point(), Point3::new(0.5, 0.01, 0.0), a.point()]),
+        );
+        let incoming = Edge::new_unchecked(
+            &a,
+            &b,
+            PolylineCurve(vec![a.point(), Point3::new(0.2, 0.0, 0.0), b.point()]),
+        );
+        let mut loops = Loops(vec![BoundaryWire::new(
+            vec![straight, bowed.clone()].into(),
+            ShapesOpStatus::Or,
+        )]);
+        assert!(loops.reuse_coincident_edge(&incoming, BooleanTolerance::new(1.0e-6)));
+        assert_eq!(loops[0][0].id(), incoming.id());
+        assert_eq!(
+            loops[0][1].id(),
+            bowed.id(),
+            "a distinct lens must survive reuse of its other boundary"
+        );
+        assert!(loops[0].is_closed());
     }
 
     #[test]
