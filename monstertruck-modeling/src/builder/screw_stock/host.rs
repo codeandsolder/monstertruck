@@ -71,6 +71,13 @@ fn curve_inside_radius(edge: &Edge, domain: &Domain, limit: f64) -> Option<bool>
     use monstertruck_geometry::proof_interval_bezier_spans;
     let inverse = local_frame(domain).invert()?;
     let curve = edge.curve().transformed(inverse);
+    let mut hull = Vec::new();
+    if crate::bounding::push_curve_hull(&curve, &mut hull).is_some()
+        && !hull.is_empty()
+        && hull.iter().all(|p| p.x.hypot(p.y) < limit)
+    {
+        return Some(true);
+    }
     let net = curve.try_into_homogeneous_bspline_curve()?;
     // The local frame is a rigid similarity; its floating point error is
     // covered by the caller's separate kernel-length clearance.
@@ -79,6 +86,7 @@ fn curve_inside_radius(edge: &Edge, domain: &Domain, limit: f64) -> Option<bool>
         .map(|span| (span, 0usize))
         .collect::<Vec<_>>();
     let limit2 = Interval::point(limit).square().lo;
+    let mut splits = 0usize;
     while let Some((span, depth)) = pending.pop() {
         let radius2 = |p: &monstertruck_geometry::IntervalControl| {
             let x = p[0].checked_div(p[3])?;
@@ -99,9 +107,10 @@ fn curve_inside_radius(edge: &Edge, domain: &Domain, limit: f64) -> Option<bool>
         {
             return Some(false);
         }
-        if depth >= 24 {
+        if depth >= 24 || splits >= 32768 {
             return None;
         }
+        splits += 1;
         pending.extend(span.split()?.into_iter().map(|child| (child, depth + 1)));
     }
     Some(true)
@@ -232,7 +241,7 @@ struct Selection {
     external: Map<EdgeId, RimUse>,
 }
 
-fn select(shell: &Shell, domain: &Domain) -> std::result::Result<Selection, &'static str> {
+fn select(shell: &Shell, domain: &Domain) -> std::result::Result<Selection, String> {
     let surfaces = (0..domain.bands.len())
         .map(|i| topology::stock_surface(domain, i))
         .collect::<Vec<_>>();
@@ -267,11 +276,11 @@ fn select(shell: &Shell, domain: &Domain) -> std::result::Result<Selection, &'st
                 lo = lo.min(z);
                 hi = hi.max(z);
             }
-            for band in candidates {
+            for &band in &candidates {
                 let [a, b] = domain.bands[band].ends.map(|p| p[1]);
                 if lo >= a - TOL && hi <= b + TOL && hi > lo {
                     if matched.replace(band).is_some() {
-                        return Err("ambiguous stock band");
+                        return Err("ambiguous stock band".into());
                     }
                 }
             }
@@ -280,14 +289,18 @@ fn select(shell: &Shell, domain: &Domain) -> std::result::Result<Selection, &'st
             groups[band].push(i);
             selected.insert(i);
         } else if separated(face, domain) != Some(true) {
-            return Err("nonselected host face overlaps cut envelope or lacks enclosure");
+            let support = crate::geometry::analytic_carrier(&surface).map(|c| c.support());
+            let bounds = local_bounds(face, domain).map(|b| (b.min(), b.max()));
+            return Err(format!(
+                "nonselected face {i} overlaps cut envelope or lacks enclosure; carrier={support:?}, local bounds={bounds:?}, matching bands={candidates:?}"
+            ));
         }
     }
     let mut ring_uses = vec![Vec::<RimUse>::new(); domain.stock.len()];
     for (band, group) in groups.iter().enumerate() {
         let group: Set<_> = group.iter().copied().collect();
         if group.is_empty() {
-            return Err("missing stock band");
+            return Err("missing stock band".into());
         }
         let mut connected = Set::default();
         let mut queue = vec![*group.iter().next().ok_or("empty stock band")?];
@@ -298,10 +311,10 @@ fn select(shell: &Shell, domain: &Domain) -> std::result::Result<Selection, &'st
             for edge in shell[i].edge_iter() {
                 let pair = uses.get(&edge.id()).ok_or("missing stock edge incidence")?;
                 let [a, b] = pair.as_slice() else {
-                    return Err("nonmanifold stock edge");
+                    return Err("nonmanifold stock edge".into());
                 };
                 if a.edge.orientation() == b.edge.orientation() {
-                    return Err("inconsistent stock coedge orientations");
+                    return Err("inconsistent stock coedge orientations".into());
                 }
                 let other = if a.face == i { b.face } else { a.face };
                 if group.contains(&other) {
@@ -319,14 +332,14 @@ fn select(shell: &Shell, domain: &Domain) -> std::result::Result<Selection, &'st
                     }
                     _ => {
                         return Err(
-                            "stock boundary is not a correctly oriented circular interface",
+                            "stock boundary is not a correctly oriented circular interface".into(),
                         );
                     }
                 }
             }
         }
         if connected != group {
-            return Err("disconnected stock band");
+            return Err("disconnected stock band".into());
         }
     }
     let mut external = Map::default();
@@ -371,12 +384,12 @@ fn select(shell: &Shell, domain: &Domain) -> std::result::Result<Selection, &'st
             } else if negative.is_empty() {
                 &positive
             } else {
-                return Err("mixed external rim orientations");
+                return Err("mixed external rim orientations".into());
             };
             cycle(group).ok_or("incomplete external rim cycle")?;
             for r in group {
                 if external.insert(r.edge.id(), (*r).clone()).is_some() {
-                    return Err("duplicate external rim edge");
+                    return Err("duplicate external rim edge".into());
                 }
             }
         } else {
@@ -385,7 +398,7 @@ fn select(shell: &Shell, domain: &Domain) -> std::result::Result<Selection, &'st
             if positive.iter().map(|r| r.edge.id()).collect::<Set<_>>()
                 != negative.iter().map(|r| r.edge.id()).collect::<Set<_>>()
             {
-                return Err("inconsistent internal rim ownership");
+                return Err("inconsistent internal rim ownership".into());
             }
         }
     }
@@ -443,7 +456,9 @@ pub(super) fn apply(
         match select(shell, domain) {
             Ok(selection) => {
                 if found.replace((index, selection)).is_some() {
-                    return Err(ScrewStockError::HostMismatch("multiple matching shells"));
+                    return Err(ScrewStockError::HostMismatch(
+                        "multiple matching shells".into(),
+                    ));
                 }
             }
             Err(reason) => {
@@ -456,7 +471,8 @@ pub(super) fn apply(
             }
         }
     }
-    let (index, selection) = found.ok_or(ScrewStockError::HostMismatch("no matching shell"))?;
+    let (index, selection) =
+        found.ok_or(ScrewStockError::HostMismatch("no matching shell".into()))?;
     domain
         .add_phases(
             selection

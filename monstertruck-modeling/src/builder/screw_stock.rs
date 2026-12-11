@@ -21,7 +21,7 @@ pub enum ScrewStockPartition {
 
 /// A regular analytic partition was either outside the supported
 /// arrangement family, or failed one of its native construction checks.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum ScrewStockError {
     /// The finite profiles, motion, or their intersection are not regular
     /// members of the supported external screw/rotational stock family.
@@ -29,7 +29,7 @@ pub enum ScrewStockError {
     UnsupportedDomain,
     /// A valid local screw arrangement did not match the host's finite boundary.
     #[error("screw stock host mismatch: {0}")]
-    HostMismatch(&'static str),
+    HostMismatch(String),
     /// Exact geometry or shared topology could not be constructed.
     #[error("screw stock arrangement failed at {0}")]
     Arrangement(&'static str),
