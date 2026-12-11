@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Unscrew your STEP</title>
-  <link rel="stylesheet" href="./styles.css">
+  <link data-trunk rel="css" href="./styles.css">
+  <link data-trunk rel="rust" href="../step-redox-wasm/Cargo.toml" data-wasm-opt="0">
 </head>
 <body>
   <main class="shell">
@@ -90,6 +91,5 @@
     </section>
   </main>
 
-  <script type="module" src="./app.js"></script>
 </body>
 </html>
