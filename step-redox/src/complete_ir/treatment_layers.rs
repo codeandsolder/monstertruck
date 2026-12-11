@@ -520,6 +520,20 @@ mod tests {
             "local trim certificate: {:?}",
             groove.certify_local_trim(exchange, source)
         );
+        let original_index = crate::step_graph::build_index(entities);
+        let original_units = SourceLengthUnits::new(entities, &original_index);
+        let original_boundary = crate::boundary_proof::physical_boundary_diagnostic(
+            source.id,
+            entities,
+            &original_index,
+            &original_units,
+            crate::source_accuracy::recovery_tolerance_for_units(&original_units, source.id),
+            false,
+        );
+        eprintln!(
+            "original boundary supported={}, reason={:?}",
+            original_boundary.supported, original_boundary.reason
+        );
         let patch = groove.restoration_patch(exchange, source, provenance)?;
         let mut edited = kernel.edit_source_topology(&document, source, &[patch])?;
         eprintln!(
@@ -587,7 +601,11 @@ mod tests {
         let (host_model, host_root) = host
             .as_ref()
             .map_or((&stock_model, stock_root), |host| (&host.model, host.root));
-        let (tool, tool_root) = groove.tool_model(0.1)?;
+        let (tool, tool_root) = if host.is_some() {
+            groove.clipped_tool_model(0.1)?
+        } else {
+            groove.tool_model(0.1)?
+        };
         let (model, root) = compose_constructive_sequence_model(&[
             ConstructiveStep {
                 model: host_model,

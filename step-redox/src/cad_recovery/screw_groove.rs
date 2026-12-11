@@ -708,6 +708,112 @@ mod tests {
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
+    fn native_antenna_screw_groove_whole_boundary_comparison() -> Result<()> {
+        use crate::boundary_proof::{
+            OrientedSupportKey, compare_diagnostics, physical_boundary_diagnostic,
+        };
+        use crate::cad_ir::BooleanOp;
+        use crate::cad_kernel::{CadKernel, ReplayMode, monstertruck::MonstertruckKernel};
+        use crate::cad_recovery::{ConstructiveStep, compose_constructive_sequence_model};
+
+        let parsed = ParsedStepSource::parse(include_bytes!(
+            "../../validation/fixtures/native_split_ring_antenna.step"
+        ))?;
+        let entities = &parsed.exchange.data[0].entities;
+        let candidates = detect_rational_screw_grooves(entities);
+        let [groove] = candidates.as_slice() else {
+            anyhow::bail!("expected one groove");
+        };
+        let diagnostic = |id, entities: &[EntityInstance]| {
+            let index = crate::step_graph::build_index(entities);
+            let units = SourceLengthUnits::new(entities, &index);
+            physical_boundary_diagnostic(id, entities, &index, &units, 0.01, false)
+        };
+        let authored = diagnostic(groove.solid_id, entities);
+        assert!(
+            authored.supported,
+            "original antenna: {:?}",
+            authored.reason
+        );
+        assert_eq!(
+            authored
+                .signature
+                .as_ref()
+                .unwrap()
+                .supports
+                .iter()
+                .filter(|key| matches!(key, OrientedSupportKey::ScrewStrip { .. }))
+                .count(),
+            3
+        );
+        let kernel = MonstertruckKernel::project_standard();
+        let generate = |groove: &RationalScrewGroove| -> Result<_> {
+            let (stock, stock_root) = groove.stock_model()?;
+            let (tool, tool_root) = groove.tool_model(0.1)?;
+            let (model, root) = compose_constructive_sequence_model(&[
+                ConstructiveStep {
+                    model: &stock,
+                    root: stock_root,
+                    operation: None,
+                },
+                ConstructiveStep {
+                    model: &tool,
+                    root: tool_root,
+                    operation: Some(BooleanOp::Difference),
+                },
+            ])?;
+            let evaluated = kernel.evaluate_replay(&model, root, None, ReplayMode::AnalyticOnly)?;
+            let parsed = ParsedStepSource::parse(kernel.to_step(&evaluated)?.as_bytes())?;
+            let entities = &parsed.exchange.data[0].entities;
+            let ids = brep::manifold_solid_ids(entities);
+            let [id] = ids.as_slice() else {
+                anyhow::bail!("expected one solid");
+            };
+            let boundary = diagnostic(*id, entities);
+            ensure!(
+                boundary.supported,
+                "generated screw boundary: {:?}",
+                boundary.reason
+            );
+            Ok(boundary)
+        };
+        let forward = generate(groove)?;
+        let mut reversed = groove.clone();
+        let motion = groove.motion;
+        reversed.motion = RationalScrewMotion::new(
+            motion.origin(),
+            motion.axis(),
+            -motion.angle_rad(),
+            -motion.axial_travel_mm(),
+            motion.spans(),
+        )?;
+        reversed.radial_direction = motion
+            .end_transform()
+            .transform_vector(groove.radial_direction);
+        for point in &mut reversed.meridian_mm {
+            point[1] += motion.axial_travel_mm();
+        }
+        let reverse = generate(&reversed)?;
+        assert!(
+            compare_diagnostics(&forward, &reverse),
+            "reversed screw chart must retain its physical boundary"
+        );
+        let mut changed = groove.clone();
+        for point in &mut changed.meridian_mm {
+            if point[0] < changed.mouth_radius_mm - 0.1 {
+                point[0] += 0.02;
+            }
+        }
+        let changed = generate(&changed)?;
+        assert!(
+            !compare_diagnostics(&forward, &changed),
+            "a different groove depth must change the boundary"
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
     fn native_screw_cut_retains_hollow_host_and_unaffected_edges() -> Result<()> {
         use crate::cad_ir::BooleanOp;
         use crate::cad_kernel::{CadKernel, ReplayMode, monstertruck::MonstertruckKernel};

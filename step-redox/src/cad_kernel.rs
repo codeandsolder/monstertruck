@@ -1945,7 +1945,10 @@ pub mod monstertruck {
                 child,
                 profile,
                 edges,
-            } => evaluate_edge_treatment(model, *child, *profile, edges, policy, cache),
+            } => evaluate_edge_treatment(model, *child, *profile, edges, policy, cache)
+                .with_context(|| {
+                    format!("evaluate {profile:?} treatment {root:?}, selectors {edges:?}")
+                }),
             CadNode::SolverTolerance {
                 child,
                 tolerance_mm,
