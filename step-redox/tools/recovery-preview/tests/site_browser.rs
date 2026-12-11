@@ -545,3 +545,6 @@ mod handoff;
 
 #[path = "site_browser/device_loss.rs"]
 mod device_loss;
+
+#[path = "site_browser/virtual_rows.rs"]
+mod virtual_rows;

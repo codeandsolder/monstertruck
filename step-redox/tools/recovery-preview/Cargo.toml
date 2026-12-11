@@ -34,7 +34,7 @@ web-sys = { workspace = true, features = [
     "Document", "DomRect", "HtmlAnchorElement", "Response", "HtmlDetailsElement", "PointerEvent", "PointerEventInit", "Element", "Event", "EventInit", "EventTarget",
     "HtmlElement", "HtmlScriptElement", "HtmlIFrameElement", "HtmlInputElement", "HtmlSelectElement",
     "KeyboardEvent", "KeyboardEventInit", "Node", "NodeList", "Storage",
-    "WheelEvent", "WheelEventInit", "Window", "Blob", "File", "DataTransfer", "DataTransferItemList", "DataTransferItem", "DragEvent", "DragEventInit", "Location", "IdbFactory", "IdbOpenDbRequest", "IdbRequest", "IdbRequestReadyState", "IdbDatabase", "IdbTransaction", "IdbObjectStore", "ScrollIntoViewOptions", "ScrollLogicalPosition", "Navigator", "Clipboard",
+    "WheelEvent", "WheelEventInit", "Window", "Blob", "File", "DataTransfer", "DataTransferItemList", "DataTransferItem", "DragEvent", "DragEventInit", "Location", "IdbFactory", "IdbOpenDbRequest", "IdbRequest", "IdbRequestReadyState", "IdbDatabase", "IdbTransaction", "IdbObjectStore", "ScrollIntoViewOptions", "ScrollLogicalPosition", "Navigator", "Clipboard", "FocusOptions", "HtmlLinkElement", "HtmlHeadElement",
 ] }
 
 [lints.rust]

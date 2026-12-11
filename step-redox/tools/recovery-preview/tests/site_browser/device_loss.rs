@@ -4,7 +4,11 @@ use wasm_bindgen_futures::future_to_promise;
 use web_sys::HtmlScriptElement;
 
 fn method(object: &JsValue, name: &str) -> Result<Function> {
-    Reflect::get(object, &JsValue::from_str(name))?.dyn_into()
+    let value = Reflect::get(object, &JsValue::from_str(name))?;
+    if !value.is_function() {
+        return Err(error(format!("missing method {name}")));
+    }
+    Ok(value.unchecked_into())
 }
 
 /// Record the actual GPUDevice allocated by the application, using a hook on
