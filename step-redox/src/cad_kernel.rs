@@ -1804,6 +1804,20 @@ pub mod monstertruck {
         let [shell] = boundaries.as_mut_slice() else {
             bail!("edge treatment currently requires exactly one boundary shell");
         };
+        // A complete circular selector denotes a physical rim, not the
+        // artificial radial sectors used to build a revolution. Unify the
+        // coplanar cap before resolving any selectors so the native tangent
+        // rim constructor sees one complete closed cap wire.
+        if edges
+            .iter()
+            .any(|edge| matches!(edge.selector, EdgeSelector::Circle { .. }))
+        {
+            let normalized = monstertruck_modeling::normalize_planar_partitions(shell)
+                .context("normalize planar cap partitions before complete rim treatment")?;
+            if resolve_treatment_edges(&normalized, edges).is_ok() {
+                *shell = normalized;
+            }
+        }
         let (selected, radii) = match resolve_treatment_edges(shell, edges) {
             Ok(resolved) => resolved,
             Err(original) => {
@@ -3420,7 +3434,8 @@ pub mod monstertruck {
                     });
                     model.add_root(root)?;
                     let actual =
-                        kernel.evaluate_replay(&model, root, None, ReplayMode::AnalyticOnly)?;
+                        kernel.evaluate_replay(&model, root, None, ReplayMode::AnalyticOnly)
+                            .with_context(|| format!("evaluate chamfer cap {cap}, side {side}, radius {radius}, height {height}"))?;
                     assert!(kernel.summarize(&actual).is_single_solid());
                     let mut reference = CadModel::new();
                     let reference_root = revolved(&mut reference, &expected);
