@@ -382,6 +382,11 @@ impl Frame {
             "focus restored to settings button"
         );
         self.html("canvas")?.focus()?;
+        assert_eq!(
+            self.doc()?.active_element(),
+            Some(self.element("canvas")?),
+            "viewport keyboard focus"
+        );
         self.press_key("KeyW", false, false)?;
         assert_ne!(
             wire.get_attribute("aria-pressed"),
@@ -403,13 +408,7 @@ impl Frame {
     )]
     fn modal_pointer_cancellation(&self) -> Result<()> {
         let canvas = self.element("canvas")?;
-        // Synthetic contacts cannot be captured by the browser's hardware
-        // pointer manager. Stub only that platform operation.
-        let key = JsValue::from_str("setPointerCapture");
-        let original = js_sys::Reflect::get(&canvas, &key)?;
-        let capture = Closure::<dyn FnMut(i32)>::new(|_| {});
-        js_sys::Reflect::set(&canvas, &key, capture.as_ref())?;
-        let result = (|| {
+        Self::with_synthetic_capture(&canvas, || {
             let rect = canvas.get_bounding_client_rect();
             let x = (rect.left() + 2.) as i32;
             let y = (rect.top() + 2.) as i32;
@@ -440,9 +439,51 @@ impl Frame {
             canvas
                 .dispatch_event(&WheelEvent::new_with_event_init_dict("wheel", &wheel)?.into())?;
             Ok(())
-        })();
-        js_sys::Reflect::set(&canvas, &key, &original)?;
+        })
+    }
+
+    fn with_synthetic_capture(canvas: &Element, action: impl FnOnce() -> Result<()>) -> Result<()> {
+        // Synthetic contacts have no hardware pointer to capture. All
+        // application pointer events and actual GPU selection still execute.
+        let key = JsValue::from_str("setPointerCapture");
+        let original = js_sys::Reflect::get(canvas, &key)?;
+        let capture = Closure::<dyn FnMut(i32)>::new(|_| {});
+        js_sys::Reflect::set(canvas, &key, capture.as_ref())?;
+        let result = action();
+        js_sys::Reflect::set(canvas, &key, &original)?;
         result
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "DOM pointer events use integral CSS coordinates"
+    )]
+    fn click_viewport(&self, x: f64, y: f64, jitter: i32) -> Result<()> {
+        let canvas = self.element("canvas")?;
+        Self::with_synthetic_capture(&canvas, || {
+            let rect = canvas.get_bounding_client_rect();
+            let x = (rect.left() + x * rect.width()).round() as i32;
+            let y = (rect.top() + y * rect.height()).round() as i32;
+            let dispatch = |kind, x, button, buttons| -> Result<()> {
+                let init = PointerEventInit::new();
+                init.set_client_x(x);
+                init.set_client_y(y);
+                init.set_pointer_id(1);
+                init.set_pointer_type("mouse");
+                init.set_is_primary(true);
+                init.set_bubbles(true);
+                init.set_button(button);
+                init.set_buttons(buttons);
+                canvas
+                    .dispatch_event(&PointerEvent::new_with_event_init_dict(kind, &init)?.into())?;
+                Ok(())
+            };
+            dispatch("pointerdown", x, 0, 1)?;
+            if jitter != 0 {
+                dispatch("pointermove", x + jitter, -1, 1)?;
+            }
+            dispatch("pointerup", x + jitter, 0, 0)
+        })
     }
 
     #[expect(
@@ -473,12 +514,26 @@ impl Frame {
             let root = doc
                 .document_element()
                 .ok_or_else(|| error("missing document root"))?;
-            assert!(
-                root.scroll_width() <= root.client_width() + 1,
-                "horizontal overflow at {width}x{height}: {} > {}",
-                root.scroll_width(),
-                root.client_width()
-            );
+            if root.scroll_width() > root.client_width() + 1 {
+                let nodes = doc.query_selector_all("body *")?;
+                let right = f64::from(root.client_width()) + 1.;
+                let overflowing = (0..nodes.length())
+                    .filter_map(|index| nodes.item(index))
+                    .map(|node| node.unchecked_into::<Element>())
+                    .filter_map(|element| {
+                        let edge = element.get_bounding_client_rect().right();
+                        (edge > right)
+                            .then(|| format!("{}#{} {:.1}", element.tag_name(), element.id(), edge))
+                    })
+                    .take(12)
+                    .collect::<Vec<_>>();
+                return Err(error(format!(
+                    "horizontal overflow at {width}x{height}: {} > {}; {}",
+                    root.scroll_width(),
+                    root.client_width(),
+                    overflowing.join(", ")
+                )));
+            }
             for id in controls {
                 let control = self.element(id)?;
                 let options = web_sys::ScrollIntoViewOptions::new();

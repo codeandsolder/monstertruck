@@ -74,3 +74,16 @@
 .profile-axis-point{fill:none;stroke:#89a7cb;stroke-width:1.25}
 .profile-caption{font-size:10px;color:var(--muted);font-variant-numeric:tabular-nums}
 .graph-disclosure{font-size:10px;color:var(--muted)}
+
+/* Narrow documents scroll vertically. Constrain flex/grid intrinsic minima to
+   the actual scrollport, including when a classic scrollbar occupies space. */
+@media(max-width:720px){
+  .top,.workspace,main,.sidebar,.inspector,.inspect-grid,.inspect-grid>section{min-width:0;max-width:100%}
+  .top-actions,.lab-tabs{min-width:0;max-width:100%;flex-wrap:wrap}
+  .settings{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .settings label,.section-title>*{min-width:0;overflow-wrap:anywhere}
+  .tree,.body-picker,.search-wrap,.source-tabs,.diagnostics-view,.diagnostic-content{min-width:0;max-width:100%}
+  .source-tabs{flex-wrap:wrap}
+  .viewport.graphics-settings-open #canvas{width:100%}
+}
+@media(max-width:480px){.settings{grid-template-columns:minmax(0,1fr)}}

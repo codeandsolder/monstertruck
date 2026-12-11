@@ -73,6 +73,7 @@ pub struct OccurrenceInfo<'a> {
 
 impl OccurrenceInfo<'_> {
     /// Transform a definition-space point to assembly-root millimetres.
+    #[must_use = "Use the computed model result"]
     pub fn center_in_root_mm(&self, center: [f64; 3]) -> Option<[f64; 3]> {
         let matrix = self.transform_mm?;
         let point = [center[0], center[1], center[2], 1.];
@@ -189,6 +190,7 @@ impl AssemblyIndex {
         Ok(index)
     }
 
+    #[must_use = "Use the computed model result"]
     pub fn metadata(&self) -> AssemblyMetadata<'_> {
         AssemblyMetadata {
             roots: &self.roots,
@@ -201,6 +203,7 @@ impl AssemblyIndex {
     }
 
     /// Compose only the selected occurrence's child-to-root placement.
+    #[must_use = "Use the computed model result"]
     pub fn occurrence(&self, path: &[String], body: Option<&str>) -> Option<OccurrenceInfo<'_>> {
         let (root, usages) = path.split_first()?;
         let mut product = self.products.get(root)?;
@@ -252,6 +255,7 @@ impl AssemblyIndex {
     /// Traversal cursors retain only the current path and its iterator stack,
     /// not a pending list of every sibling. Cyclic edges are displayed as
     /// leaves, preventing invalid authored cycles from expanding forever.
+    #[must_use = "Use the computed model result"]
     pub fn rows(&self, expanded: &HashSet<String>, query: &str, limit: usize) -> AssemblyRows<'_> {
         let query = query.trim().to_lowercase();
         let filter = (!query.is_empty()).then(|| Filter::new(self, &query));

@@ -215,6 +215,7 @@ pub struct StageInfo {
 
 impl StageInfo {
     /// Diagnostic-only projection shared with native and browser inspectors.
+    #[must_use = "Use the projected diagnostic evidence"]
     pub fn diagnostics(&self) -> StageDiagnostics {
         StageDiagnostics {
             status: self.status,

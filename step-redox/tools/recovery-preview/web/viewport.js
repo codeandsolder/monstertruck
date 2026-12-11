@@ -229,5 +229,5 @@ export function inspectionView({canvas,viewport,viewTabs,paneHeads,panels,paneOv
     }
     catch(error){unavailable(error);}
   })();
-  return {ready,invalidate,setView,setOrientation,get controlsReady(){return controls!==null;},get projectedExtent(){return extent();},get renderer(){return renderer;},get failure(){return failure;}};
+  return {ready,invalidate,setView,setOrientation,get controlsReady(){return controls!==null;},get projectedExtent(){return extent();},get camera(){if(!controls)return null;const [yaw,pitch,zoom,pan_x,pan_y]=controls.camera_state();return {yaw,pitch,zoom,pan:[pan_x,pan_y],view:active,wireframe:controls.wireframe()};},get renderer(){return renderer;},get failure(){return failure;}};
 }

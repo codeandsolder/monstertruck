@@ -84,6 +84,7 @@ async fn recovery_cancellation_and_rerun() -> Result<()> {
         "no obsolete empty-panel notice"
     );
     app.click("evidenceTab")?;
+    verify_pixel_selection(&app).await?;
     verify_box_evidence(&app)?;
     verify_replay_diagnostics(&app).await?;
     verify_box_report(&app).await?;
@@ -95,6 +96,38 @@ async fn recovery_cancellation_and_rerun() -> Result<()> {
     )
     .await?;
     app.assert_gpu()
+}
+
+async fn verify_pixel_selection(app: &Frame) -> Result<()> {
+    app.click_query("#viewTabs [data-view='0']")?;
+    app.click("fit")?;
+    app.click("clear")?;
+    sleep(120).await?;
+    let before = app.report().await?["viewport_camera"].clone();
+    assert!(
+        before["zoom"].as_f64().is_some_and(|zoom| zoom > 0.),
+        "report retains the actual navigation camera"
+    );
+    app.click_viewport(0.5, 0.5, 2)?;
+    app.wait("real GPU selection with two-pixel jitter", || {
+        Ok(app.text("selectionCount")?.starts_with("3 "))
+    })
+    .await?;
+    let picked = app.text("selectionCount")?;
+    let after = app.report().await?["viewport_camera"].clone();
+    assert_eq!(
+        before, after,
+        "click jitter must not rotate, pan or zoom the camera"
+    );
+    app.click_viewport(-0.01, 0.5, 0)?;
+    sleep(100).await?;
+    assert_eq!(
+        app.text("selectionCount")?,
+        picked,
+        "outside-frame query cannot clear a valid selection"
+    );
+    app.click_query("#viewTabs [data-view='-1']")?;
+    app.click("clear")
 }
 
 fn verify_box_evidence(app: &Frame) -> Result<()> {
@@ -214,14 +247,25 @@ async fn verify_replay_diagnostics(app: &Frame) -> Result<()> {
     app.click("evidenceTab")
 }
 
+fn selected_faces(app: &Frame) -> Result<u32> {
+    app.text("selectionCount")?
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .parse()
+        .map_err(|cause: std::num::ParseIntError| error(cause.to_string()))
+}
+
 async fn verify_box_report(app: &Frame) -> Result<()> {
     app.click_query("#regions button")?;
+    assert!(selected_faces(app)? >= 2, "mesh-to-source correspondence");
     assert!(
         app.count("#selection .ref")? > 0 && app.count("#selection .parameters")? > 0,
         "mesh region has authored evidence and primitive parameters"
     );
     app.set_value("search", "ADVANCED_FACE", &["input"])?;
     app.click_query("#tree .tree-row")?;
+    assert!(selected_faces(app)? >= 2, "source-to-mesh correspondence");
     app.wait("canonical authored record", || {
         Ok(app.count("#selection .source-record")? > 0)
     })
@@ -265,7 +309,23 @@ async fn verify_box_report(app: &Frame) -> Result<()> {
             && !report["stages"][2]["info"]["surface_deviation"].is_null(),
         "constructive and sampled evidence exported"
     );
+    assert!(
+        report["stages"]
+            .as_array()
+            .is_some_and(|stages| stages.len() == 3
+                && stages
+                    .iter()
+                    .all(|stage| stage["info"]["status"] == "complete")),
+        "all report stages completed"
+    );
     app.set_value("tol", "0.01", &[])?;
+    app.click("wire")?;
+    assert_eq!(
+        app.attribute("#wire", "aria-pressed")?,
+        "true",
+        "wireframe control"
+    );
+    app.click("wire")?;
     app.click_query("#viewTabs [data-view='1']")?;
     assert_eq!(
         app.count("#paneHeads > :not([hidden])")?,
@@ -292,6 +352,13 @@ async fn open_example(app: &Frame, file: &str, label: &str) -> Result<()> {
 async fn verify_constructive_examples(app: &Frame) -> Result<()> {
     app.click("deviation")?;
     open_example(app, "boundary_boss_nested.step", "Nested boss").await?;
+    for panel in [0, 1] {
+        assert_eq!(
+            app.attribute(&format!("#status{panel}"), "data-state")?,
+            "complete",
+            "nested recovery panel {panel}"
+        );
+    }
     assert!(
         app.count("#constructive button[data-node-id]")? > 1,
         "nested graph has multiple operations"
@@ -317,6 +384,24 @@ async fn verify_constructive_examples(app: &Frame) -> Result<()> {
         app.text("nativeMode")?
             .contains(&format!("Isolated node {child_id} ·")),
         "correct child replayed"
+    );
+    let selected = format!("#constructive [data-node-id='{child_id}'].selected");
+    assert!(
+        app.count(&selected)? > 0
+            && app.count(&selected)? == app.count("#constructive [data-node-id].selected")?,
+        "selection must stay on the selected child"
+    );
+    assert_eq!(
+        app.attribute(
+            &format!("#constructive [data-node-id='{child_id}']"),
+            "aria-pressed"
+        )?,
+        "true"
+    );
+    assert!(
+        app.query_text("#stats > :nth-child(2)")?
+            .contains("Not applicable"),
+        "intermediate must not claim final proof"
     );
     let root_selector = format!("#constructive [data-node-id='{root}']");
     app.click_query(&root_selector)?;
@@ -373,7 +458,11 @@ async fn verify_profile(
                 .is_some_and(|text| text.contains(operation))
         })
         .ok_or_else(|| error(format!("missing {operation} occurrence")))?;
-    row.unchecked_into::<HtmlElement>().click();
+    let row: HtmlElement = row.unchecked_into();
+    let path = row
+        .get_attribute("data-node-path")
+        .ok_or_else(|| error("missing profile occurrence path"))?;
+    row.click();
     assert!(
         app.count("#selection .profile-sketch svg")? > 0,
         "actual generating profile shown"
@@ -404,6 +493,13 @@ async fn verify_profile(
     assert!(
         app.count("#selection .profile-sketch svg")? > 0,
         "replay retains selected profile"
+    );
+    let selected = format!("#constructive button[data-node-path='{path}'].selected");
+    assert!(
+        app.count(&selected)? > 0
+            && app.count(&selected)?
+                == app.count("#constructive button[data-node-path].selected")?,
+        "selected sketch must not leak between occurrence paths"
     );
     app.click("nativeReset")?;
     app.wait("restore full profile solid", || {

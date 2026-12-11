@@ -9,6 +9,13 @@ async fn lod_live_projection_coalesces_without_rebaking() -> Result<()> {
     app.comparison_finished("LOD demo").await?;
     app.assert_gpu()?;
     app.settings("Supersample", 125).await?;
+    for panel in 0..3 {
+        assert_eq!(
+            app.attribute(&format!("#status{panel}"), "data-state")?,
+            "complete",
+            "LOD panel {panel}"
+        );
+    }
     assert_eq!(app.text("meshCount")?, "2", "unique mesh count");
     assert_eq!(app.text("instanceCount")?, "3", "shared instance count");
     assert_eq!(app.value("mode")?, "live", "live camera is the default");

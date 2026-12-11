@@ -313,7 +313,7 @@ $("exportReport").onclick=()=>{
   if(busy||!comparisonBody||!comparisonOptions)return;
   const report={
     schema:"monstertruck-recovery-comparison-v3",
-    viewport_failure:viewportFailure,
+    viewport_failure:viewportFailure,viewport_camera:view.camera,
     execution:JSON.parse(diagnostics.execution(diagnosticContext())),
     source:{name:file?.name??null,bytes:doc?.bytes??null,encoding:doc?.encoding??null,body:comparisonBody},
     settings:{tessellation_mm:comparisonOptions.tolerance,mesh_chord_budget_mm:comparisonOptions.chord,deviation_samples_per_direction:comparisonOptions.deviationSamples},

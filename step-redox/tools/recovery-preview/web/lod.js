@@ -320,7 +320,7 @@ for(const id of ["sample","welcomeSample"]){$(id).disabled=false;$(id).onclick=s
 installFileDrop({mode:"lod",input:$("file"),open:input=>openFile(input),onError:activity});
 $("exportReport").onclick=()=>{
   if(busy||!completed||!summary||!stages.every(Boolean))return;
-  const report={schema:"monstertruck-lod-report-v3",viewport_failure:viewportFailure,summary,settings,stages:stages.map((info,panel)=>({info,render_error:renderErrors[panel]}))};
+  const report={schema:"monstertruck-lod-report-v3",viewport_failure:viewportFailure,viewport_camera:view.camera,summary,settings,stages:stages.map((info,panel)=>({info,render_error:renderErrors[panel]}))};
   const link=el("a");const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)+"\n"],{type:"application/json"}));
   link.href=url;link.download="lod-comparison.json";document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 };

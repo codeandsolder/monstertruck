@@ -80,6 +80,7 @@ pub struct StageDiagnostics {
 }
 
 impl StageDiagnostics {
+    #[must_use = "Use the computed model result"]
     pub fn failed(message: String) -> Self {
         Self {
             status: StageStatus::Error,
@@ -127,6 +128,7 @@ pub enum Kind {
 }
 
 impl Kind {
+    #[must_use = "Use the computed model result"]
     pub const fn label(self) -> &'static str {
         match self {
             Self::StageNote => "Stage note",
@@ -150,7 +152,7 @@ pub const PANEL_TITLES: [&str; 6] = [
     "Viewport",
 ];
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiagnosticRow {
     pub panel: usize,
     pub kind: Kind,
@@ -308,6 +310,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    #[must_use = "Use the computed model result"]
     pub fn filtered_indices(&self, panel: Option<usize>, query: &str) -> Vec<usize> {
         let needle = query.trim().to_lowercase();
         self.rows
@@ -317,10 +320,12 @@ impl Snapshot {
             .collect()
     }
 
+    #[must_use = "Use the computed model result"]
     pub fn find_row(&self, row: &DiagnosticRow) -> Option<usize> {
         self.rows.iter().position(|candidate| candidate == row)
     }
 
+    #[must_use = "Use the computed model result"]
     pub fn copy_filtered(&self, panel: Option<usize>, query: &str) -> String {
         let needle = query.trim().to_lowercase();
         self.rows
@@ -362,6 +367,7 @@ impl Diagnostics {
 
     pub fn set_replay(&mut self, replay: StageDiagnostics) { self.replay = Some(replay); }
 
+    #[must_use = "Use the computed model result"]
     pub fn execution(&self, context: &RunContext) -> ExecutionSummary {
         let stages = std::array::from_fn(|panel| {
             self.stages[panel].as_ref().map_or_else(
@@ -383,6 +389,7 @@ impl Diagnostics {
         }
     }
 
+    #[must_use = "Use the computed model result"]
     pub fn snapshot(&self, context: &RunContext) -> Snapshot {
         let execution = self.execution(context);
         let notices = std::array::from_fn(|panel| {
