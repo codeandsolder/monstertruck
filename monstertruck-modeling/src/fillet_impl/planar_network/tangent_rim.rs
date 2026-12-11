@@ -706,7 +706,16 @@ pub(super) fn try_tangent_rim(
     sizes: &[f64],
     profile: RimProfile,
 ) -> Option<Shell> {
-    let size = *sizes.first()?;
+    construct_tangent_rim(shell, edges, sizes, profile).ok()
+}
+
+pub(super) fn construct_tangent_rim(
+    shell: &Shell,
+    edges: &[Edge],
+    sizes: &[f64],
+    profile: RimProfile,
+) -> std::result::Result<Shell, &'static str> {
+    let size = *sizes.first().ok_or("empty rim setback list")?;
     if !size.is_finite()
         || size <= KERNEL_EPSILON
         || edges.len() != sizes.len()
@@ -714,11 +723,11 @@ pub(super) fn try_tangent_rim(
             .iter()
             .any(|r| !r.is_finite() || (r - size).abs() > KERNEL_EPSILON)
     {
-        return None;
+        return Err("invalid or inconsistent tangent rim setbacks");
     }
     let selected = edges.iter().map(Edge::id).collect::<Set<_>>();
     if selected.len() != edges.len() {
-        return None;
+        return Err("duplicate tangent rim edge");
     }
     let incidence = Incidence::new(shell);
     // Any complete cap rim is incident to the first selected edge.
@@ -726,7 +735,8 @@ pub(super) fn try_tangent_rim(
     // scanning or normalizing unrelated faces.
     let mut candidates = incidence
         .edges
-        .get(&edges.first()?.id())?
+        .get(&edges.first().ok_or("empty rim selection")?.id())
+        .ok_or("selected rim edge absent from shell")?
         .uses
         .iter()
         .filter_map(|use_| cap_rim(shell, &incidence, use_.face, &selected));
@@ -735,21 +745,26 @@ pub(super) fn try_tangent_rim(
         cap,
         normal,
         wire,
-    } = candidates.next()?;
+    } = candidates
+        .next()
+        .ok_or("selection is not a complete connected planar cap rim")?;
     if candidates.next().is_some() {
-        return None;
+        return Err("ambiguous planar cap rim");
     }
     let incidence = Incidence::new(&shell);
     let rim = wire
         .iter()
         .map(|edge| RimEdge::new(&shell, &incidence, edge.clone(), cap, normal))
-        .collect::<Option<Vec<_>>>()?;
-    let convex = rim.first()?.convex;
+        .collect::<Option<Vec<_>>>()
+        .ok_or("rim edge lacks a certified orthogonal tangent side carrier")?;
+    let convex = rim.first().ok_or("empty cap wire")?.convex;
     if rim.iter().any(|edge| edge.convex != convex) {
-        return None;
+        return Err("mixed rim convexity");
     }
-    let offsets = profile.offsets(size, normal, convex)?;
-    let junctions = junctions(&rim, normal, offsets)?;
+    let offsets = profile
+        .offsets(size, normal, convex)
+        .ok_or("invalid physical rim setbacks")?;
+    let junctions = junctions(&rim, normal, offsets).ok_or("incompatible rim junctions")?;
     let retained = trim_generators(
         &incidence,
         &rim,
@@ -757,7 +772,8 @@ pub(super) fn try_tangent_rim(
         &selected,
         normal,
         offsets.side,
-    )?;
+    )
+    .ok_or("side generators do not span the requested rim offset")?;
     let patches = rim
         .iter()
         .enumerate()
@@ -770,6 +786,8 @@ pub(super) fn try_tangent_rim(
                 offsets,
             )
         })
-        .collect::<Option<Vec<_>>>()?;
+        .collect::<Option<Vec<_>>>()
+        .ok_or("generated rim patch failed analytic incidence")?;
     replace_faces(&shell, cap, &rim, &patches, &retained)
+        .ok_or("replacement rim boundary is not a consistent closed shell")
 }

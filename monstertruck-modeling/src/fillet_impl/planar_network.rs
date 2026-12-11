@@ -1001,6 +1001,22 @@ pub(super) fn try_chamfer_planar_network(
     })
 }
 
+pub(super) fn diagnose_chamfer_rim(
+    shell: &Shell,
+    edges: &[Edge],
+    setbacks: &[f64],
+) -> &'static str {
+    match tangent_rim::construct_tangent_rim(
+        shell,
+        edges,
+        setbacks,
+        tangent_rim::RimProfile::Chamfer,
+    ) {
+        Ok(_) => "inconsistent chamfer construction result",
+        Err(reason) => reason,
+    }
+}
+
 pub(super) fn try_carrier_chamfer(
     shell: &Shell,
     edges: &[Edge],

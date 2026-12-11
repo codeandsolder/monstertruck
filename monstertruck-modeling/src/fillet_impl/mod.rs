@@ -86,7 +86,7 @@ pub fn chamfer_planar_edges(
     }
     let radii = planar_network::planar_chamfer_radii(shell, edges, setbacks).ok_or(
         FilletError::UnsupportedGeometry {
-            context: "chamfer requires certified planar seams or a compatible tangent cap rim",
+            context: planar_network::diagnose_chamfer_rim(shell, edges, setbacks),
         },
     )?;
     fillet_edges(
