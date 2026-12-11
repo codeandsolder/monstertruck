@@ -251,3 +251,36 @@ fn reversed_toroidal_faces_select_the_native_material_band() -> anyhow::Result<(
     }
     Ok(())
 }
+
+#[test]
+fn stepped_cylinder_winding_cut_preserves_axial_native_edge() -> anyhow::Result<()> {
+    let source = include_bytes!("../../resources/step/abc-0035.step");
+    let document = ParsedStepSource::parse(source)?.resolve(StepCoordinateSpace::Millimetres);
+    let imported = document.import_solid(0, 271)?;
+    let shell = imported
+        .solid
+        .boundaries
+        .first()
+        .context("missing stepped cylinder shell")?;
+    let face_index = imported
+        .provenance
+        .faces
+        .iter()
+        .position(|face| face.source.face_surface_id == Some(268))
+        .context("missing stepped cylindrical band")?;
+    let options = TessellationOptions {
+        tolerance: 0.1,
+        ..Default::default()
+    };
+    let mut mesh = trimmed_cshell_triangulation_with(shell, options, |surface, point, hint| {
+        surface
+            .search_parameter(point, hint, options.search_trials)
+            .or_else(|| surface.search_parameter(point, None, options.search_trials))
+    });
+    mesh.faces = vec![mesh.faces.remove(face_index)];
+    let stitched = stitch_compressed_shell(&mesh, KERNEL_EPSILON)
+        .context("stepped winding band must preserve both authored chains")?;
+    assert_eq!(stitched.shell_condition(), ShellCondition::Oriented);
+    assert_eq!(stitched.extract_boundaries().len(), 2);
+    Ok(())
+}

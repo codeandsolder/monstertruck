@@ -130,7 +130,7 @@ fn single_cut(
         suffix[index] = (lo.min(coordinate), hi.max(coordinate));
     }
     let mut prefix = (f64::INFINITY, f64::NEG_INFINITY);
-    let mut best: Option<(f64, usize)> = None;
+    let mut best: Option<(bool, f64, usize)> = None;
     for (index, point) in curve[..count].iter().enumerate() {
         let start = value(point);
         let end = start + axes.period;
@@ -138,18 +138,31 @@ fn single_cut(
         let lo = suffix[index].0.min(prefix.0 + axes.period);
         let hi = suffix[index].1.max(prefix.1 + axes.period);
         if lo >= start - slack && hi <= end + slack {
-            let Some(target) = preferred else {
-                return Some(index);
+            // A cut coincident with an axial native run may overlap a
+            // source edge. Prefer a sample with both incident segments
+            // strictly inside the lifted period.
+            let previous = if index == 0 {
+                value(&curve[count - 1]) - axes.period
+            } else {
+                value(&curve[index - 1])
             };
-            let distance =
-                (periodic_min_difference(point[axes.periodic], target, axes.period) - target).abs();
-            if best.is_none_or(|(score, _)| distance < score) {
-                best = Some((distance, index));
+            let next = value(&curve[index + 1]);
+            let axial_run = start - previous <= slack || next - start <= slack;
+            let distance = preferred.map_or(0.0, |target| {
+                (periodic_min_difference(point[axes.periodic], target, axes.period) - target).abs()
+            });
+            if best.is_none_or(|(axial, score, _)| {
+                (axial && !axial_run) || (axial == axial_run && distance < score)
+            }) {
+                best = Some((axial_run, distance, index));
+            }
+            if preferred.is_none() && !axial_run {
+                return Some(index);
             }
         }
         prefix = (prefix.0.min(start), prefix.1.max(start));
     }
-    best.map(|(_, index)| index)
+    best.map(|(_, _, index)| index)
 }
 
 fn rotate_winding(
