@@ -62,22 +62,106 @@ fn local_bounds(face: &Face, domain: &Domain) -> Option<crate::BoundingBox<Point
     crate::bounding::certified_surface_bounding_box(&surface, hull.as_deref())
 }
 
-// A linear revolution on the screw axis has radius affine in its axial
-// station (constant for a cylinder); its maximum on a finite face is
-// bounded by the maximum over its axial interval. A coaxial cone's apex
-// may lie outside the finite band, but the absolute-value bound is valid.
+// A plane's trimmed region is enclosed by its boundary hull, and the
+// distance to a fixed axis is convex. Refine positive rational control
+// polygons when the initial hull crosses the requested radial limit.
+// Unlike a Cartesian box, this does not combine unrelated extrema of x/y.
+fn curve_inside_radius(edge: &Edge, domain: &Domain, limit: f64) -> Option<bool> {
+    use monstertruck_core::interval::Interval;
+    use monstertruck_geometry::proof_interval_bezier_spans;
+    let inverse = local_frame(domain).invert()?;
+    let curve = edge.curve().transformed(inverse);
+    let net = curve.try_into_homogeneous_bspline_curve()?;
+    // The local frame is a rigid similarity; its floating point error is
+    // covered by the caller's separate kernel-length clearance.
+    let mut pending = proof_interval_bezier_spans(&net)?
+        .into_iter()
+        .map(|span| (span, 0usize))
+        .collect::<Vec<_>>();
+    let limit2 = Interval::point(limit).square().lo;
+    while let Some((span, depth)) = pending.pop() {
+        let radius2 = |p: &monstertruck_geometry::IntervalControl| {
+            let x = p[0].checked_div(p[3])?;
+            let y = p[1].checked_div(p[3])?;
+            Some(x.square().add_outward(y.square()))
+        };
+        let mut upper = 0.0_f64;
+        for control in &span.values {
+            if control[3].lo <= 0.0 {
+                return None;
+            }
+            upper = upper.max(radius2(control)?.hi);
+        }
+        if upper < limit2 {
+            continue;
+        }
+        if radius2(span.values.first()?)?.lo >= limit2 || radius2(span.values.last()?)?.lo >= limit2
+        {
+            return Some(false);
+        }
+        if depth >= 24 {
+            return None;
+        }
+        pending.extend(span.split()?.into_iter().map(|child| (child, depth + 1)));
+    }
+    Some(true)
+}
+
+fn planar_inside_radius(face: &Face, domain: &Domain, limit: f64) -> Option<bool> {
+    for edge in face.edge_iter() {
+        if curve_inside_radius(&edge, domain, limit) != Some(true) {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+// For a finite cylinder or cone, use its own axis and its finite axial
+// extent. Allow nonzero axis misalignment by accounting for the lateral
+// displacement of its center line, rather than snapping it coaxial.
+fn linear_revolution_radius(
+    axis_origin: Point3,
+    direction: Vector3,
+    radius: impl Fn(f64) -> f64,
+    domain: &Domain,
+    bounds: &crate::BoundingBox<Point3>,
+) -> Option<f64> {
+    let a = domain.motion.axis();
+    let o = domain.motion.origin();
+    let [lo, hi] = [bounds.min(), bounds.max()];
+    let center = (lo.to_vec() + hi.to_vec()) * 0.5;
+    let half = (hi - lo) * 0.5;
+    let d = Vector3::new(
+        direction.dot(domain.radial),
+        direction.dot(a.cross(domain.radial)),
+        direction.dot(a),
+    );
+    let offset = axis_origin - o;
+    let origin = Vector3::new(
+        offset.dot(domain.radial),
+        offset.dot(a.cross(domain.radial)),
+        offset.dot(a),
+    );
+    // Dot product extrema over the complete certified local AABB.
+    let middle = (center - origin).dot(d);
+    let spread = half.x * d.x.abs() + half.y * d.y.abs() + half.z * d.z.abs();
+    let t0 = middle - spread;
+    let t1 = middle + spread;
+    let center_radius = |t: f64| (origin.x + d.x * t).hypot(origin.y + d.y * t);
+    let bound = center_radius(t0).max(center_radius(t1)) + radius(t0).max(radius(t1));
+    bound.is_finite().then_some(bound)
+}
+
 fn separated(face: &Face, domain: &Domain) -> Option<bool> {
-    let bbox = local_bounds(face, domain)?;
-    let (a, b) = (bbox.min(), bbox.max());
     let minimum = domain
         .section
         .iter()
         .map(|p| p[0])
         .fold(f64::INFINITY, f64::min);
+    let threshold = minimum - TOL;
     let mut axial = [f64::INFINITY, f64::NEG_INFINITY];
     for band in &domain.bands {
         let [[r0, z0], [r1, z1]] = band.ends;
-        let threshold = minimum - TOL;
         if r0.max(r1) < threshold {
             continue;
         }
@@ -94,37 +178,49 @@ fn separated(face: &Face, domain: &Domain) -> Option<bool> {
         axial[0] = axial[0].min(lo);
         axial[1] = axial[1].max(hi);
     }
-    if b.z < axial[0] - TOL || a.z > axial[1] + TOL {
-        return Some(true);
-    }
-    let radius = a.x.abs().max(b.x.abs()).hypot(a.y.abs().max(b.y.abs()));
-    if radius < minimum - TOL {
-        return Some(true);
-    }
-    let support = crate::geometry::analytic_carrier(&face.surface())?.support();
-    let axis = domain.motion.axis();
+    let surface = face.surface();
+    let support = crate::geometry::analytic_carrier(&surface).map(|c| c.support());
+    let a = domain.motion.axis();
     let origin = domain.motion.origin();
-    let radial_bound = match support {
-        AnalyticSupport::Cylinder {
-            origin: o,
-            axis: d,
-            radius,
-        } if d.cross(axis).magnitude() <= 64.0 * f64::EPSILON => {
-            radius + (o - origin).cross(axis).magnitude()
-        }
-        AnalyticSupport::Cone {
-            apex,
-            axis: d,
-            slope,
+    let offset = |p: Point3| (p - origin).cross(a).magnitude();
+    // Complete analytic surfaces already supply a radial enclosure even
+    // if their trims carry intersection wrappers without a finite hull.
+    let global = match support {
+        Some(AnalyticSupport::Torus {
+            center,
+            major_radius,
+            minor_radius,
             ..
-        } if d.cross(axis).magnitude() <= 64.0 * f64::EPSILON => {
-            let z = (apex - origin).dot(axis);
-            slope.abs() * (a.z - z).abs().max((b.z - z).abs())
-                + (apex - origin).cross(axis).magnitude()
-        }
-        _ => return Some(false),
+        }) => Some(offset(center) + major_radius + minor_radius),
+        Some(AnalyticSupport::Sphere { center, radius }) => Some(offset(center) + radius),
+        _ => None,
     };
-    Some(radial_bound < minimum - TOL)
+    if global.is_some_and(|r| r < threshold) {
+        return Some(true);
+    }
+    let bbox = local_bounds(face, domain)?;
+    let (lo, hi) = (bbox.min(), bbox.max());
+    if hi.z < axial[0] - TOL || lo.z > axial[1] + TOL {
+        return Some(true);
+    }
+    if lo.x.abs().max(hi.x.abs()).hypot(lo.y.abs().max(hi.y.abs())) < threshold {
+        return Some(true);
+    }
+    match support {
+        Some(AnalyticSupport::Cylinder {
+            origin,
+            axis,
+            radius,
+        }) => {
+            linear_revolution_radius(origin, axis, |_| radius, domain, &bbox).map(|r| r < threshold)
+        }
+        Some(AnalyticSupport::Cone {
+            apex, axis, slope, ..
+        }) => linear_revolution_radius(apex, axis, |t| t.abs() * slope.abs(), domain, &bbox)
+            .map(|r| r < threshold),
+        Some(AnalyticSupport::Plane { .. }) => planar_inside_radius(face, domain, threshold),
+        _ => Some(false),
+    }
 }
 
 struct Use {
