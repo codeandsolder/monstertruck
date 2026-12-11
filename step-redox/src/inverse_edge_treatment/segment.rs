@@ -136,11 +136,6 @@ impl SharpSegment<'_> {
         let length = distance(old_point, other_point);
         let inward = normalize(old_to_other, DIR_TOL)?;
         let projected = dot(sub(new_point, old_point), inward);
-        // Do not collapse or invert a bounded retained edge.
-        if on_line && projected >= length - GEOM_TOL_MM {
-            return None;
-        }
-
         // If the retained edge is also on the terminal boundary run, its
         // rewrite closes both incident faces directly.
         let directly_shared = self.terminals.get(&other_id).is_some_and(|run| {
@@ -160,6 +155,15 @@ impl SharpSegment<'_> {
             self.shoulder_terminal(carrier, edge, old_vertex, old_point, new_point)
         };
         let action = if let Some(terminal_face) = shoulder {
+            // A bridge which preserves another face must partition the
+            // original bounded edge, not consume or reverse its interval.
+            // Direct shared terminal rewrites are different: the retained
+            // line belongs to two edited faces and its new endpoints may
+            // cross the old interval. The complete transaction checks the
+            // resulting edge length, closed wires and source replay.
+            if on_line && projected >= length - GEOM_TOL_MM {
+                return None;
+            }
             // The new endpoint lies in the existing retained line, not in
             // an extension. Preserve its other incident face by splitting
             // that line into a carrier interval and a terminal interval.
