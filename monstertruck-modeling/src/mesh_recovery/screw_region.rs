@@ -252,6 +252,7 @@ fn neighbors(evidence: &MeshEvidence, support: usize) -> impl Iterator<Item = us
 fn connected_growth(
     evidence: &MeshEvidence,
     seed: usize,
+    limit: usize,
     mut admits: impl FnMut(usize) -> bool,
 ) -> Vec<usize> {
     let mut seen = BTreeSet::from([seed]);
@@ -265,6 +266,10 @@ fn connected_growth(
         for other in neighbors(evidence, id) {
             if seen.insert(other) && admits(other) {
                 result.push(other);
+                if result.len() >= limit {
+                    result.sort_unstable();
+                    return result;
+                }
                 queue.push_back(other);
             }
         }
@@ -519,7 +524,7 @@ fn refine(
         }
         // A rejected support cannot re-enter this trial. Refit the remaining
         // connected seed component, so termination is monotone and finite.
-        supports = connected_growth(evidence, seed, |id| keep.contains(&id));
+        supports = connected_growth(evidence, seed, usize::MAX, |id| keep.contains(&id));
     }
 }
 
@@ -585,11 +590,31 @@ pub fn discover_screw_regions(
         .filter_map(|id| Some((id, fit(local.get(id)?.as_ref()?)?)))
         .filter(|(_, fit)| fit.advance != 0.0)
         .collect::<Vec<_>>();
-    seeds.sort_unstable_by(|a, b| b.1.rank.total_cmp(&a.1.rank).then(a.0.cmp(&b.0)));
+    // A precise differential fit on one large planar facet is not strong
+    // evidence of a screw surface. Rank seeds by how far the *same* local
+    // differential predicts independently adjacent supports. The cap only
+    // bounds cheap ranking work; it does not limit full region growth.
+    const PROBE_SUPPORTS: usize = 64;
+    let mut ranked = seeds
+        .drain(..)
+        .filter_map(|(seed, fit)| {
+            let probe = connected_growth(evidence, seed, PROBE_SUPPORTS, |id| {
+                local[id].as_ref().is_some_and(|points| {
+                    differential_agrees(points, fit, options.vertex_tolerance)
+                })
+            });
+            (probe.len() >= 2).then_some((seed, fit, probe.len()))
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_unstable_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then(b.1.rank.total_cmp(&a.1.rank))
+            .then(a.0.cmp(&b.0))
+    });
     let index = RegionBoundaryIndex::new(evidence).ok()?;
     let mut result = ScrewRegionDiscovery::default();
     let mut covered = BTreeSet::new();
-    for (seed, fit) in seeds {
+    for (seed, fit, _) in ranked {
         if covered.contains(&seed) {
             continue;
         }
@@ -598,7 +623,7 @@ pub fn discover_screw_regions(
             break;
         }
         result.seed_trials += 1;
-        let supports = connected_growth(evidence, seed, |id| {
+        let supports = connected_growth(evidence, seed, usize::MAX, |id| {
             local[id]
                 .as_ref()
                 .is_some_and(|points| differential_agrees(points, fit, options.vertex_tolerance))
@@ -640,11 +665,12 @@ pub fn discover_contact_screw_regions(
     use super::SurfaceCarrier;
     let partition = &recovery.reconciled.partition;
     let evidence = &recovery.evidence;
-    let eligible = partition
+    let planar = partition
         .region_by_support
         .iter()
         .map(|&id| matches!(partition.carriers[id], Some(SurfaceCarrier::Plane { .. })))
         .collect::<Vec<_>>();
+    let eligible = vec![true; planar.len()];
     let mut weights = vec![0_usize; partition.carriers.len()];
     for (support, &region) in evidence
         .planar_supports
@@ -654,23 +680,31 @@ pub fn discover_contact_screw_regions(
         weights[region] += support.source_face_indices.len();
     }
     let mut by_region = std::collections::BTreeMap::<usize, BTreeSet<usize>>::new();
-    for (trim, native) in recovery.trims.trims.iter().zip(&recovery.native.trims) {
-        if native.is_ok() {
-            continue;
-        }
+    let failed = recovery
+        .trims
+        .trims
+        .iter()
+        .zip(&recovery.native.trims)
+        .filter(|(_, native)| native.is_err())
+        .flat_map(|(trim, _)| std::iter::once(trim.regions.0).chain(trim.regions.1))
+        .collect::<BTreeSet<_>>();
+    for trim in &recovery.trims.trims {
         let Some(right) = trim.regions.1 else {
             continue;
         };
         let left = trim.regions.0;
         for (rotation, plane, reverse) in [(left, right, false), (right, left, true)] {
-            if !matches!(
-                partition.carriers[plane],
-                Some(SurfaceCarrier::Plane { .. })
-            ) || !matches!(
-                partition.carriers[rotation],
-                Some(SurfaceCarrier::LinearRevolution { .. })
-                    | Some(SurfaceCarrier::CircularRevolution { .. })
-            ) {
+            if !failed.contains(&rotation)
+                || !matches!(
+                    partition.carriers[plane],
+                    Some(SurfaceCarrier::Plane { .. })
+                )
+                || !matches!(
+                    partition.carriers[rotation],
+                    Some(SurfaceCarrier::LinearRevolution { .. })
+                        | Some(SurfaceCarrier::CircularRevolution { .. })
+                )
+            {
                 continue;
             }
             for edge in &trim.source_edges {
@@ -682,7 +716,7 @@ pub fn discover_contact_screw_regions(
                 if let Some(support) = polygon
                     .and_then(|id| evidence.source_planar_support.get(id))
                     .copied()
-                    && eligible[support]
+                    && planar[support]
                 {
                     by_region.entry(rotation).or_default().insert(support);
                 }
