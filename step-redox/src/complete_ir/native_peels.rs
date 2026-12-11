@@ -221,7 +221,7 @@ impl Journal {
                         *stop = reason;
                         return Ok(true);
                     }
-                    *stop = reason.or(stop.take());
+                    *stop = reason.or_else(|| stop.take());
                 }
             }
         }
