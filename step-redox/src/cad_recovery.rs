@@ -23,6 +23,8 @@ mod channel_round_ends;
 mod multi_axis_sheet;
 mod proposal_extent;
 pub(crate) mod sectional;
+mod screw_groove;
+pub use screw_groove::{RationalScrewGroove, detect_rational_screw_grooves};
 mod signed_caps;
 mod solid;
 mod source_incidence;

@@ -1,0 +1,459 @@
+//! Reconstruct source-connected screw strip families as editable cutting tools.
+//! These are material hypotheses: carrier identity and a common meridian do
+//! not establish the trimmed occupied boundary of the original solid.
+
+use super::solid::local_frame_transform;
+use crate::{
+    brep::{self, SurfaceSupport},
+    cad_ir::{
+        Axis3, CadModel, CadNode, NodeId, Profile2d, ProofStatus, Provenance, SweepPath3d,
+        SweepSegment3d,
+    },
+    reduced_brep::{ReducedFace, ReducedSolid},
+};
+use anyhow::{Result, ensure};
+use monstertruck_geometry::{
+    prelude::*,
+    rational_screw::{RationalScrewMotion, RationalScrewStrip},
+};
+use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
+use std::collections::{BTreeSet, HashMap};
+use step_p21::ast::EntityInstance;
+
+/// A connected external screw groove, with the original authored sweep
+/// domain (which can extend beyond the actual trimmed groove at both ends).
+#[derive(Debug, Clone)]
+pub struct RationalScrewGroove {
+    pub solid_id: u64,
+    pub strip_face_ids: Vec<u64>,
+    pub mouth_cylinder_face_ids: Vec<u64>,
+    pub motion: RationalScrewMotion,
+    /// Ordered open meridian profile, from one mouth edge to the other.
+    /// Coordinates are radial distance and axial station relative to the motion origin.
+    pub meridian_mm: Vec<[f64; 2]>,
+    pub radial_direction: Vector3,
+    pub mouth_radius_mm: f64,
+    pub max_chart_residual_mm: f64,
+}
+
+impl RationalScrewGroove {
+    /// Build an independently editable candidate cutting tool. The
+    /// clearance extends only the unobserved closure, not the authored
+    /// flank segments. The caller must independently verify a difference
+    /// operation against the original bounded solid before accepting it.
+    ///
+    /// # Errors
+    /// Invalid profiles or clearance cannot be lowered to a sweep.
+    pub fn tool_model(&self, radial_clearance_mm: f64) -> Result<(CadModel, NodeId)> {
+        ensure!(
+            radial_clearance_mm.is_finite() && radial_clearance_mm >= 0.0,
+            "invalid screw tool clearance"
+        );
+        ensure!(self.meridian_mm.len() >= 3, "missing screw groove profile");
+        let mut points = self.meridian_mm.clone();
+        if radial_clearance_mm > 0.0 {
+            let outer = self.mouth_radius_mm + radial_clearance_mm;
+            points.push([outer, points.last().expect("nonempty profile")[1]]);
+            points.push([outer, points[0][1]]);
+        }
+        // Choose a right-handed profile frame facing the sweep motion.
+        let axis = self.motion.axis();
+        let radial = self.radial_direction;
+        let y_axis = -axis * self.motion.angle_rad().signum();
+        let z_axis = radial.cross(y_axis);
+        for point in &mut points {
+            point[1] *= -self.motion.angle_rad().signum();
+        }
+        let area = points
+            .iter()
+            .zip(points.iter().cycle().skip(1))
+            .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+            .sum::<f64>();
+        ensure!(
+            area.is_finite() && area.abs() > 0.0,
+            "degenerate screw groove profile"
+        );
+        if area < 0.0 {
+            points.reverse();
+        }
+        let origin = self.motion.origin();
+        let mut model = CadModel::new();
+        let root = model.add_node(CadNode::Sweep {
+            profile: Profile2d::polygon(points)?,
+            path: SweepPath3d {
+                initial_transform: local_frame_transform(
+                    origin.into(),
+                    radial.into(),
+                    y_axis.into(),
+                    z_axis.into(),
+                ),
+                segments: vec![SweepSegment3d::Screw {
+                    axis: Axis3 {
+                        origin_mm: origin.into(),
+                        direction: axis.into(),
+                    },
+                    angle_rad: self.motion.angle_rad(),
+                    axial_travel_mm: self.motion.axial_travel_mm(),
+                    spans: self.motion.spans(),
+                }],
+                closed: false,
+            },
+        });
+        let mut source_entity_ids = vec![self.solid_id];
+        source_entity_ids.extend(&self.strip_face_ids);
+        source_entity_ids.extend(&self.mouth_cylinder_face_ids);
+        source_entity_ids.sort_unstable();
+        source_entity_ids.dedup();
+        model.set_provenance(
+            root,
+            Provenance {
+                source_entity_ids,
+                proof: ProofStatus::HeuristicCandidate,
+                max_residual_mm: None,
+            },
+        )?;
+        model.add_root(root)?;
+        model.validate()?;
+        Ok((model, root))
+    }
+}
+
+struct Strip<'a> {
+    face: &'a ReducedFace,
+    chart: RationalScrewStrip,
+    edges: BTreeSet<u64>,
+}
+
+#[derive(Clone, Copy)]
+struct AlignedStrip {
+    section: [Point3; 2],
+    residual: f64,
+}
+
+fn aligned_strip(
+    reference: RationalScrewMotion,
+    chart: RationalScrewStrip,
+    tolerance: f64,
+) -> Option<AlignedStrip> {
+    let motion = chart.motion;
+    if motion.spans() != reference.spans() {
+        return None;
+    }
+    let count = motion.spans().checked_mul(2)?.checked_add(1)?;
+    [false, true]
+        .into_iter()
+        .filter_map(|reverse| {
+            let section = if reverse {
+                chart
+                    .section
+                    .map(|p| motion.end_transform().transform_point(p))
+            } else {
+                chart.section
+            };
+            let mut error = 0.0_f64;
+            let mut weight_error = 0.0_f64;
+            let mut extent = 0.0_f64;
+            for (start, authored_start) in section.into_iter().zip(chart.section) {
+                for i in 0..count {
+                    let (p, w) = reference.control(start, i)?;
+                    let (q, v) =
+                        motion.control(authored_start, if reverse { count - 1 - i } else { i })?;
+                    error = error.max(p.distance(q));
+                    weight_error = weight_error.max((v / w - 1.0).abs());
+                    extent = extent.max(p.distance(section[0]));
+                }
+            }
+            if weight_error >= 1.0 {
+                return None;
+            }
+            let residual =
+                chart.max_deviation_mm + error + 4.0 * extent * weight_error / (1.0 - weight_error);
+            (residual <= tolerance).then_some(AlignedStrip { section, residual })
+        })
+        .min_by(|a, b| a.residual.total_cmp(&b.residual))
+}
+
+fn common_rail(
+    first: &Strip<'_>,
+    second: &Strip<'_>,
+    a: AlignedStrip,
+    b: AlignedStrip,
+    tolerance: f64,
+) -> bool {
+    if first.edges.is_disjoint(&second.edges) {
+        return false;
+    }
+    // A shared authored edge and a unique matching full-motion rail are
+    // both necessary. Merely having coincident carrier axes is not enough.
+    a.section
+        .iter()
+        .flat_map(|p| b.section.iter().map(move |q| p.distance(*q)))
+        .filter(|&distance| distance <= tolerance)
+        .count()
+        == 1
+}
+
+fn coaxial_mouth(
+    face: &ReducedFace,
+    motion: RationalScrewMotion,
+    radius: f64,
+    tolerance: f64,
+) -> bool {
+    let SurfaceSupport::Cylinder(cylinder) = face.surface else {
+        return false;
+    };
+    let axis = Vector3::from(cylinder.axis);
+    let origin = Point3::from(cylinder.axis_origin_mm);
+    face.surface_forward
+        && axis.cross(motion.axis()).magnitude()
+            <= monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES.angular
+        && (origin - motion.origin()).cross(motion.axis()).magnitude() <= tolerance
+        && (cylinder.radius_mm - radius).abs() <= tolerance
+}
+
+fn connected_profile(
+    solid: &ReducedSolid,
+    strips: &[Strip<'_>],
+    family: &[(usize, AlignedStrip)],
+    motion: RationalScrewMotion,
+) -> Option<RationalScrewGroove> {
+    let tolerance = solid.recovery_tolerance_mm();
+    // Build the open cross-section graph from actual incident strip faces.
+    // Unrelated coincident vertices are not silently welded.
+    let mut links = vec![[None; 2]; family.len()];
+    for (i, &(a, x)) in family.iter().enumerate() {
+        for (j, &(b, y)) in family.iter().enumerate().skip(i + 1) {
+            if !common_rail(&strips[a], &strips[b], x, y, tolerance) {
+                continue;
+            }
+            for (p, point) in x.section.iter().enumerate() {
+                for (q, other) in y.section.iter().enumerate() {
+                    if point.distance(*other) <= tolerance {
+                        if links[i][p].replace((j, q)).is_some()
+                            || links[j][q].replace((i, p)).is_some()
+                        {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let ends = links
+        .iter()
+        .enumerate()
+        .flat_map(|(i, sides)| {
+            sides
+                .iter()
+                .enumerate()
+                .filter_map(move |(j, side)| side.is_none().then_some((i, j)))
+        })
+        .collect::<Vec<_>>();
+    let [start, end] = ends.as_slice() else {
+        return None;
+    };
+    let mut cursor = *start;
+    let mut visited = BTreeSet::new();
+    let mut points = vec![family[cursor.0].1.section[cursor.1]];
+    let mut residual = 0.0_f64;
+    loop {
+        if !visited.insert(cursor.0) {
+            return None;
+        }
+        let strip = family[cursor.0].1;
+        residual = residual
+            .max(strip.residual)
+            .max(points.last()?.distance(strip.section[cursor.1]));
+        let exit = 1 - cursor.1;
+        points.push(strip.section[exit]);
+        if let Some(next) = links[cursor.0][exit] {
+            cursor = next;
+        } else {
+            if (cursor.0, exit) != *end {
+                return None;
+            }
+            break;
+        }
+    }
+    if visited.len() != family.len() || family.len() < 2 {
+        return None;
+    }
+
+    let origin = motion.origin();
+    let axis = motion.axis();
+    let first = points[0] - origin;
+    let radial = first - axis * axis.dot(first);
+    let radius = radial.magnitude();
+    if radius <= tolerance {
+        return None;
+    }
+    let radial_direction = radial / radius;
+    let normal = axis.cross(radial_direction);
+    let meridian_mm = points
+        .iter()
+        .map(|point| {
+            let local = *point - origin;
+            let r = radial_direction.dot(local);
+            (r > tolerance && normal.dot(local).abs() <= tolerance).then_some([r, axis.dot(local)])
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let last = *meridian_mm.last()?;
+    if (last[0] - radius).abs() > tolerance
+        || meridian_mm[1..meridian_mm.len() - 1]
+            .iter()
+            .any(|p| p[0] >= radius - tolerance)
+        || (last[1] - meridian_mm[0][1]).abs() <= tolerance
+        || residual > tolerance
+    {
+        return None;
+    }
+    // Both open sides must be actually incident to outward cylindrical
+    // material at the recovered mouth radius. This distinguishes a groove
+    // from a free screw-swept rib or an unrelated connected ruled strip.
+    let mut mouth_faces = BTreeSet::new();
+    for &(i, _) in ends {
+        let strip = &strips[family[i].0];
+        let incident = solid
+            .faces()
+            .filter(|face| {
+                coaxial_mouth(face, motion, radius, tolerance)
+                    && face
+                        .loop_edges()
+                        .any(|edge| strip.edges.contains(&edge.edge_id))
+            })
+            .map(|face| face.id)
+            .collect::<Vec<_>>();
+        if incident.is_empty() {
+            return None;
+        }
+        mouth_faces.extend(incident);
+    }
+    let mut strip_face_ids = family
+        .iter()
+        .map(|(i, _)| strips[*i].face.id)
+        .collect::<Vec<_>>();
+    strip_face_ids.sort_unstable();
+    Some(RationalScrewGroove {
+        solid_id: solid.solid_id(),
+        strip_face_ids,
+        mouth_cylinder_face_ids: mouth_faces.into_iter().collect(),
+        motion,
+        meridian_mm,
+        radial_direction,
+        mouth_radius_mm: radius,
+        max_chart_residual_mm: residual,
+    })
+}
+
+fn detect_in_solid(
+    solid: &ReducedSolid,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+    space: StepModelSpace,
+) -> Vec<RationalScrewGroove> {
+    let tolerance = solid.recovery_tolerance_mm();
+    let strips = solid
+        .faces()
+        .filter_map(|face| {
+            let surface_id = brep::face_surface(face.id, entities, index)?;
+            let chart = crate::surface_recovery::analyze_rational_screw_strip(
+                surface_id, entities, index, tolerance, space,
+            )?;
+            Some(Strip {
+                face,
+                chart,
+                edges: face.loop_edges().map(|edge| edge.edge_id).collect(),
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut used = BTreeSet::new();
+    let mut result = Vec::new();
+    for (seed, strip) in strips.iter().enumerate() {
+        if used.contains(&seed) {
+            continue;
+        }
+        let motion = strip.chart.motion;
+        let aligned = strips
+            .iter()
+            .map(|strip| aligned_strip(motion, strip.chart, tolerance))
+            .collect::<Vec<_>>();
+        let Some(first) = aligned[seed] else {
+            continue;
+        };
+        let mut family = vec![(seed, first)];
+        used.insert(seed);
+        let mut cursor = 0;
+        while cursor < family.len() {
+            let (i, a) = family[cursor];
+            cursor += 1;
+            for (j, b) in aligned.iter().enumerate() {
+                if used.contains(&j) {
+                    continue;
+                }
+                if let Some(b) = *b
+                    && common_rail(&strips[i], &strips[j], a, b, tolerance)
+                {
+                    used.insert(j);
+                    family.push((j, b));
+                }
+            }
+        }
+        if let Some(candidate) = connected_profile(solid, &strips, &family, motion) {
+            result.push(candidate);
+        }
+    }
+    result
+}
+
+/// Discover connected screw groove tool candidates in physical millimetres.
+/// The authored rational sweep and the mouth support are retained separately
+/// from the trim: no source solid is admitted by this detector alone.
+#[must_use]
+pub fn detect_rational_screw_grooves(entities: &[EntityInstance]) -> Vec<RationalScrewGroove> {
+    let index = crate::step_graph::build_index(entities);
+    let units = SourceLengthUnits::new(entities, &index);
+    let ids = brep::manifold_solid_ids(entities);
+    crate::reduced_brep::physical_step_solids(entities, &index, &units, &ids)
+        .filter_map(|solid| {
+            let space = units.model_space(solid.solid_id()).ok()?;
+            Some(detect_in_solid(&solid, entities, &index, space))
+        })
+        .flatten()
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use monstertruck_io::step::load::ParsedStepSource;
+
+    #[test]
+    fn native_antenna_screw_groove_has_authored_meridian_and_editable_tool() -> Result<()> {
+        let document = ParsedStepSource::parse(include_bytes!(
+            "../../validation/fixtures/native_split_ring_antenna.step"
+        ))?;
+        let candidates = detect_rational_screw_grooves(&document.exchange.data[0].entities);
+        let [groove] = candidates.as_slice() else {
+            anyhow::bail!("expected one screw groove, got {}", candidates.len());
+        };
+        assert_eq!(groove.strip_face_ids, [467, 1504, 2174]);
+        assert!((groove.mouth_radius_mm - 3.1).abs() < 1e-8);
+        assert!((groove.motion.pitch_mm() - 0.8).abs() < 1e-8);
+        let points = &groove.meridian_mm;
+        assert_eq!(points.len(), 4);
+        assert!((points[1][0] - 2.6669873).abs() < 1e-8);
+        assert!((points[2][0] - 2.6669873).abs() < 1e-8);
+        assert!(((points[1][1] - points[2][1]).abs() - 0.2).abs() < 1e-8);
+        assert!(((points[0][1] - points[3][1]).abs() - 0.7).abs() < 1e-8);
+        let (model, root) = groove.tool_model(0.01)?;
+        assert!(matches!(model.node(root)?, CadNode::Sweep { .. }));
+        #[cfg(feature = "cad-kernel-monstertruck")]
+        {
+            use crate::cad_kernel::{CadKernel, monstertruck::MonstertruckKernel};
+            let kernel = MonstertruckKernel::project_standard();
+            let evaluated = kernel.evaluate(&model, root)?;
+            assert!(kernel.summarize(&evaluated).is_single_solid());
+        }
+        Ok(())
+    }
+}
