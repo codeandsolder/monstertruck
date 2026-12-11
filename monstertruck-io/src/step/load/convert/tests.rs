@@ -451,7 +451,7 @@ fn unbounded_line_seam_is_restricted_to_the_spatial_edge_and_preserves_both_bran
         ],
         StepSurfaceCurveRepresentation::ParameterCurve0,
     ));
-    for (forward, longitude, start, end) in [(true, 0.0, 0.2, 0.8), (false, TAU, 0.8, 0.2)] {
+    for (forward, longitude, start, end) in [(true, 0.0, 0.2_f64, 0.8), (false, TAU, 0.8, 0.2)] {
         let trim =
             Table::exact_trim_curve_on(&curve, &surface, forward).expect("bounded seam trim");
         let (t0, t1) = trim.curve().range_tuple();
