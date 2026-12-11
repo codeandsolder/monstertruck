@@ -9,6 +9,7 @@ use super::{
     CompressedEdge, CompressedFace, CompressedShell, Faces, InnerSpace, Point3, PolygonMesh,
     PolylineCurve, StandardAttributes, StandardVertex,
 };
+use crate::spatial_hierarchy::{Bounds, SpatialHierarchy};
 use monstertruck_mesh::MetricSpace;
 use rustc_hash::FxHashMap;
 use std::collections::BTreeSet;
@@ -100,28 +101,36 @@ fn face_position_map(
         }
         return Ok(result);
     }
-    let mut candidates = vec![None; mesh.positions().len()];
+    let candidates: Vec<_> = mesh
+        .positions()
+        .iter()
+        .map(|&point| {
+            if finite(point) {
+                Ok(samples.resolve(point, positions, tolerance))
+            } else {
+                Err(MeshStitchError::InvalidSource)
+            }
+        })
+        .collect();
     let mut unmatched: Option<([usize; 2], usize)> = None;
     for (&[a, b], counts) in &incidence {
-        let mut resolved = [None; 2];
-        for (i, id) in [a, b].into_iter().enumerate() {
-            let point = *mesh
-                .positions()
+        let [x, y] = [a, b].map(|id| {
+            candidates
                 .get(id)
-                .filter(|&&p| finite(p))
-                .ok_or(MeshStitchError::InvalidSource)?;
-            let candidate =
-                *candidates[id].get_or_insert_with(|| samples.resolve(point, positions, tolerance));
-            if counts[0] != counts[1] {
+                .copied()
+                .ok_or(MeshStitchError::InvalidSource)
+                .and_then(|value| value)
+        });
+        let resolved = [x?, y?];
+        if counts[0] != counts[1] {
+            for (id, candidate) in [a, b].into_iter().zip(resolved) {
                 if let Some(candidate) = candidate {
                     result[id] = Some(candidate);
                 } else {
-                    // Hash iteration must not change the first diagnostic.
                     let failure = ([a, b], id);
                     unmatched = Some(unmatched.map_or(failure, |old| old.min(failure)));
                 }
             }
-            resolved[i] = candidate;
         }
         if let [Some(x), Some(y)] = resolved
             && samples.expected.contains_key(&[x.min(y), x.max(y)])
@@ -313,6 +322,8 @@ impl IdentityMatch {
 
 struct FaceSamples {
     candidates: Vec<Candidate>,
+    hierarchy: SpatialHierarchy<3>,
+    spatial_order: Vec<usize>,
     expected: Incidence,
 }
 
@@ -342,39 +353,79 @@ impl FaceSamples {
                     candidates.push(Candidate { id, point });
                     // Include the original vertex coordinate as well as
                     // the small fitted curve endpoint residual.
-                    candidates.push(Candidate {
-                        id,
-                        point: positions[id],
-                    });
+                    if point != positions[id] {
+                        candidates.push(Candidate {
+                            id,
+                            point: positions[id],
+                        });
+                    }
                 }
             }
         }
         candidates.sort_unstable_by(|a, b| a.point.x.total_cmp(&b.point.x));
+        let mut spatial_order: Vec<_> = (0..candidates.len()).collect();
+        let hierarchy = SpatialHierarchy::new(&mut spatial_order, |index| {
+            let p = candidates[index].point;
+            Bounds::from_points([[p.x, p.y, p.z]])
+        });
         Some(Self {
             candidates,
+            hierarchy,
+            spatial_order,
             expected,
         })
     }
 
     fn resolve(&self, p: Point3, positions: &[Point3], tolerance: f64) -> Option<usize> {
-        let start = self
-            .candidates
-            .partition_point(|c| c.point.x < p.x - tolerance);
-        let end = self
-            .candidates
-            .partition_point(|c| c.point.x <= p.x + tolerance);
+        const DIRECT_CANDIDATES: usize = 16;
+        let low_x = p.x - tolerance;
+        let high_x = p.x + tolerance;
+        let start = self.candidates.partition_point(|c| c.point.x < low_x);
+        let end = self.candidates.partition_point(|c| c.point.x <= high_x);
         let mut exact = IdentityMatch::Absent;
         let mut near = IdentityMatch::Absent;
-        for candidate in &self.candidates[start..end] {
-            if p.distance(candidate.point) > tolerance
+        let mut consider = |candidate: &Candidate| {
+            if candidate.point.x < low_x
+                || candidate.point.x > high_x
+                || p.distance(candidate.point) > tolerance
                 || p.distance(positions[candidate.id]) > tolerance
             {
-                continue;
+                return true;
             }
             if p == candidate.point {
                 exact.observe(candidate.id);
             }
             near.observe(candidate.id);
+            // Near ambiguity cannot stop the search for an exact match;
+            // two exact identities can never be disambiguated.
+            !matches!(exact, IdentityMatch::Ambiguous)
+        };
+        // The sorted interval is cheaper for sparse projections. Dense
+        // intervals (e.g. a plane perpendicular to X) use the 3-D index
+        // instead of scanning every candidate in the projection.
+        if end - start <= DIRECT_CANDIDATES {
+            self.candidates[start..end].iter().all(&mut consider);
+        } else {
+            self.hierarchy.all_matching(
+                |bounds| {
+                    if bounds.high[0] < low_x || bounds.low[0] > high_x {
+                        return false;
+                    }
+                    // Nearest box point bounds the same metric used by the
+                    // narrow phase, including very small finite tolerances.
+                    let nearest = Point3::new(
+                        p.x.clamp(bounds.low[0], bounds.high[0]),
+                        p.y.clamp(bounds.low[1], bounds.high[1]),
+                        p.z.clamp(bounds.low[2], bounds.high[2]),
+                    );
+                    p.distance(nearest) <= tolerance
+                },
+                |range| {
+                    self.spatial_order[range]
+                        .iter()
+                        .all(|&id| consider(&self.candidates[id]))
+                },
+            );
         }
         match exact {
             IdentityMatch::Absent => near.unique(),
