@@ -1860,6 +1860,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
+ "js-sys",
  "monstertruck-core",
  "monstertruck-io",
  "monstertruck-mesh",
@@ -1869,7 +1870,9 @@ dependencies = [
  "serde_json",
  "step-redox",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wasm-bindgen-test",
+ "web-sys",
  "web-time",
 ]
 

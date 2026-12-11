@@ -97,7 +97,7 @@ fixtures: box, conical and hollow frusta, nested boss, U-shaped sweep, and a nes
 Browser smoke test (requires Chromium and the Yarugc shared browser runner):
 
 ```sh
-node test-browser.mjs /path/to/yarugc ../../../../target/recovery-preview-site
+bash test-site.sh ../../../../target/recovery-preview-site
 ```
 
 ## Publication
@@ -288,3 +288,5 @@ sample is generated from Rust's asset schema, rather than a separate browser
 geometry implementation. Native tests compare every transition against actual
 numeric and cluster cuts. Chromium tests qualify the Rust recovery and LOD
 bindings with the version-matched wasm-bindgen runner before website publication.
+
+The full-site test uses the generated wasm-bindgen browser runner with explicit Chromium/Vulkan, not Yarugc's removed handwritten browser-test runner. Remaining legacy application assertions are staged temporarily in the built test site and removed after execution. They are being migrated to Rust without discarding the application-level checks.
