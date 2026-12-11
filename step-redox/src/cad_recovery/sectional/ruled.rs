@@ -93,13 +93,20 @@ impl<'a> RuledSweep<'a> {
                     .map(|curve| {
                         let mut curve = curve.clone();
                         if let RecoveredProfileCurve::CircleArc {
+                            source_edge_ids,
                             center_mm,
                             radius_mm,
                             ..
                         } = &mut curve
                         {
                             let mut radii = self.rotational.iter().filter_map(|trim| {
-                                trim.limiting_radius(*center_mm, *radius_mm, middle, level)
+                                trim.limiting_radius(
+                                    source_edge_ids,
+                                    *center_mm,
+                                    *radius_mm,
+                                    middle,
+                                    level,
+                                )
                             });
                             let radius = radii.next()?;
                             if radii.any(|other| (other - radius).abs() > IDENTITY_MM) {

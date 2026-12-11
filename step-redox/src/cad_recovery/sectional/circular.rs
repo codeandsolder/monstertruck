@@ -97,6 +97,7 @@ pub(super) struct RotationalTrim {
     outward: bool,
     generators: Vec<Generator>,
     arcs: Vec<TransverseArc>,
+    source_edges: Vec<u64>,
 }
 
 impl RotationalTrim {
@@ -201,7 +202,14 @@ impl RotationalTrim {
         if arcs.is_empty() {
             return None;
         }
+        let mut source_edges = face
+            .loop_edges()
+            .map(|edge| edge.edge_id)
+            .collect::<Vec<_>>();
+        source_edges.sort_unstable();
+        source_edges.dedup();
         Some(Self {
+            source_edges,
             center,
             radius,
             reference_station,
@@ -221,12 +229,14 @@ impl RotationalTrim {
     /// already associated with this trim by its interior slice.
     pub(super) fn limiting_radius(
         &self,
+        source_edges: &[u64],
         center: [f64; 2],
         radius: f64,
         middle: f64,
         level: f64,
     ) -> Option<f64> {
-        if distance2(center, self.center) > IDENTITY_MM
+        if source_edges != self.source_edges
+            || distance2(center, self.center) > IDENTITY_MM
             || (self.radius_at(middle) - radius).abs() > IDENTITY_MM
             || !self.arcs.iter().any(|arc| arc.station < middle)
             || !self.arcs.iter().any(|arc| arc.station > middle)
@@ -294,7 +304,7 @@ impl RotationalTrim {
             (end, start)
         };
         RecoveredProfileCurve::CircleArc {
-            source_edge_ids: vec![],
+            source_edge_ids: self.source_edges.clone(),
             center_mm: self.center,
             radius_mm: self.radius_at(level),
             start_angle_rad: start,
@@ -350,15 +360,7 @@ impl RotationalTrim {
                 continue;
             }
             let next = hits[(i + 1) % hits.len()];
-            let mut curve = self.curve(hit.angle, end, level);
-            if let RecoveredProfileCurve::CircleArc {
-                source_edge_ids, ..
-            } = &mut curve
-            {
-                source_edge_ids.extend([hit.id, next.id]);
-                source_edge_ids.sort_unstable();
-                source_edge_ids.dedup();
-            }
+            let curve = self.curve(hit.angle, end, level);
             let (start_id, end_id) = if self.outward {
                 (hit.id, next.id)
             } else {
@@ -392,6 +394,7 @@ mod tests {
             radius: 1.0,
             reference_station: 0.,
             slope: 0.,
+            source_edges: vec![],
             outward,
             arcs: arcs
                 .iter()
@@ -480,7 +483,7 @@ mod tests {
             assert!((end_angle_rad - start_angle_rad - (TAU - FRAC_PI_2)).abs() < DIRECTION);
             assert!(
                 (trim
-                    .limiting_radius([0., 0.], *radius_mm, level, 2.)
+                    .limiting_radius(&[], [0., 0.], *radius_mm, level, 2.)
                     .unwrap()
                     - 2.)
                     .abs()
