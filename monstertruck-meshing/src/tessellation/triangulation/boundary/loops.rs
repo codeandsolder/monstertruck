@@ -449,7 +449,10 @@ fn singular_segment_aliases(
         let (Some(period), Some(range)) = (period, transverse_range) else {
             continue;
         };
-        let Some(slack) = native_boundary_slack(range, 0.0) else {
+        let Some(slack) = native_boundary_slack(
+            range,
+            DEFAULT_NUMERICAL_TOLERANCES.mesh_projection_parameter_relative,
+        ) else {
             continue;
         };
         for wire in loops {
@@ -460,7 +463,16 @@ fn singular_segment_aliases(
                     && sampled_periodic_collapse(surface, axis, a.uv, period)
                     && sampled_periodic_collapse(surface, axis, b.uv, period)
                 {
-                    aliases.push((a.uv, b.uv));
+                    // Projection can leave more than a handful of ULPs
+                    // of transverse drift at an exact pole. Confirm the
+                    // intervening chart segment also collapses spatially.
+                    let middle = Point2::new(f64::midpoint(a.x, b.x), f64::midpoint(a.y, b.y));
+                    if surface.evaluate(middle.x, middle.y).distance(a.point)
+                        <= super::super::KERNEL_EPSILON
+                        && sampled_periodic_collapse(surface, axis, middle, period)
+                    {
+                        aliases.push((a.uv, b.uv));
+                    }
                 }
             }
         }
