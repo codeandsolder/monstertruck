@@ -36,15 +36,15 @@ mod tolerance;
 mod weld;
 
 use super::integrate::{
-    InvalidOutputShellConditionData, ShapeOpsCurve, ShapeOpsError, ShapeOpsSurface,
-    validate_tolerance,
+    InvalidOutputShellConditionData, RegionClassificationFailure, ShapeOpsCurve, ShapeOpsError,
+    ShapeOpsSurface, validate_tolerance,
 };
 use crate::alternative::Alternative;
 #[cfg(test)]
 use classification::sample_points_on_face;
 use classification::{
-    FaceRelation, WindingClassifier, classify_face_relation, classify_points_inside,
-    classify_points_relation, classify_unknown_face, planar_partition_same_facing,
+    FaceRelation, WindingClassifier, classify_points_inside, classify_samples_relation,
+    planar_partition_same_facing, sample_region,
 };
 use conversion::altshell_to_shell;
 use monstertruck_geometry::prelude::*;
@@ -130,10 +130,22 @@ fn analyze_pair<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
         tol,
         matches!(mode, PairMode::AndOr(_)),
     )?;
-    let cls0 = divide_face::divide_faces(&altshell0, &loops_store0, sampled_store0.as_ref(), tol)
-        .ok_or(ShapeOpsError::DivideFacesFailed { shell_index: 0 })?;
-    let cls1 = divide_face::divide_faces(&altshell1, &loops_store1, sampled_store1.as_ref(), tol)
-        .ok_or(ShapeOpsError::DivideFacesFailed { shell_index: 1 })?;
+    let cls0 = divide_face::divide_faces(
+        &altshell0,
+        &loops_store0,
+        sampled_store0.as_ref(),
+        Some(&poly_shell0),
+        tol,
+    )
+    .ok_or(ShapeOpsError::DivideFacesFailed { shell_index: 0 })?;
+    let cls1 = divide_face::divide_faces(
+        &altshell1,
+        &loops_store1,
+        sampled_store1.as_ref(),
+        Some(&poly_shell1),
+        tol,
+    )
+    .ok_or(ShapeOpsError::DivideFacesFailed { shell_index: 1 })?;
     Ok(PairAnalysis {
         tolerance: tol,
         winding0: WindingClassifier::new(&poly_shell0),
@@ -144,6 +156,19 @@ fn analyze_pair<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
         cls1,
         coplanar_overlap,
     })
+}
+
+fn classification_failure<C, S>(
+    region: &faces_classification::BooleanRegion<Point3, C, S>,
+    shell_index: usize,
+    source: RegionClassificationFailure,
+) -> ShapeOpsError {
+    ShapeOpsError::UnknownClassificationFailed {
+        shell_index,
+        face_index: region.source_face(),
+        region_key: region.key(),
+        source,
+    }
 }
 
 fn classify_unknown<C, S>(
@@ -160,15 +185,18 @@ where
         + SearchParameter<SurfaceParameter, Point = Point3>
         + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
-    if let Some(face) = region.try_face() {
-        return classify_unknown_face(winding, &face, tol)
-            .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index });
-    }
-    let points =
-        divide_face::sample_points_on_region(region.absolute_boundaries(), &region.surface(), tol)
-            .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index })?;
-    classify_points_inside(winding, points)
-        .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index })
+    let samples = sample_region(region, tol).ok_or(classification_failure(
+        region,
+        shell_index,
+        RegionClassificationFailure::MissingInteriorWitnesses,
+    ))?;
+    classify_points_inside(winding, samples.iter().map(|sample| sample.point)).ok_or(
+        classification_failure(
+            region,
+            shell_index,
+            RegionClassificationFailure::AmbiguousWinding,
+        ),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -196,30 +224,23 @@ where
         + SearchParameter<SurfaceParameter, Point = Point3>
         + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
-    if let Ok(label) = classify_unknown(winding, region, tol, shell_index) {
+    let samples = sample_region(region, tol).ok_or(classification_failure(
+        region,
+        shell_index,
+        RegionClassificationFailure::MissingInteriorWitnesses,
+    ))?;
+    if let Some(label) = classify_points_inside(winding, samples.iter().map(|sample| sample.point))
+    {
         return Ok(label);
     }
-    let points = region
-        .try_face()
-        .map_or_else(
-            || {
-                divide_face::sample_points_on_region(
-                    region.absolute_boundaries(),
-                    &region.surface(),
-                    tol,
-                )
-            },
-            |face| classification::sample_points_on_face(&face, tol),
-        )
-        .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index })?;
     let [exterior, interior] = classification::unanimous_boundary_contact_sides(
-        winding,
-        &points,
-        &region.surface(),
-        region.orientation(),
-        tol,
+        winding, &samples, tol,
     )
-    .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index })?;
+    .ok_or(classification_failure(
+        region,
+        shell_index,
+        RegionClassificationFailure::AmbiguousContact,
+    ))?;
     Ok(match side {
         DifferenceContactSide::SourceInterior => interior,
         DifferenceContactSide::CutterExterior => exterior,
@@ -247,27 +268,14 @@ where
         + SearchParameter<SurfaceParameter, Point = Point3>
         + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
-    let samples = if let Some(face) = region.try_face() {
-        classification::sample_points_on_face(&face, tol)?
-    } else {
-        divide_face::sample_points_on_region(region.absolute_boundaries(), &region.surface(), tol)?
-    };
-    let surface = region.surface();
-    let classify = |point: Point3| -> Option<bool> {
+    let samples = sample_region(region, tol)?;
+    let classify = |sample: classification::ClassificationWitness| -> Option<bool> {
+        let point = sample.point;
         let verdict = winding.inside(point)?;
         // A point on the other solid's boundary can receive a misleading
-        // signed-winding verdict. Both small physical displacements normal to
-        // this face must agree with the point's label; a coincident/tangent
-        // contact therefore cannot override a topological boundary label.
-        let (u, v) = surface
-            .search_parameter(point, None, 100)
-            .or_else(|| surface.search_nearest_parameter(point, None, 100))?;
-        let normal = surface.normal(u, v);
-        let length = normal.magnitude();
-        if !length.is_finite() || length <= f64::EPSILON {
-            return None;
-        }
-        let offset = normal / length * BooleanTolerance::new(tol).classifier_offset;
+        // signed-winding verdict. Both small physical displacements normal
+        // to this face must agree before overriding topological labels.
+        let offset = sample.outward? * BooleanTolerance::new(tol).classifier_offset;
         (winding.inside(point + offset)? == verdict && winding.inside(point - offset)? == verdict)
             .then_some(verdict)
     };
@@ -293,19 +301,16 @@ where
         + SearchParameter<SurfaceParameter, Point = Point3>
         + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
-    if let Some(face) = region.try_face() {
-        return classify_face_relation(winding, &face, tol)
-            .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index });
-    }
-    let points =
-        divide_face::sample_points_on_region(region.absolute_boundaries(), &region.surface(), tol)
-            .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index })?;
-    let mut surface = region.surface();
-    if !region.orientation() {
-        surface.invert();
-    }
-    classify_points_relation(winding, points, &surface, tol)
-        .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index })
+    let samples = sample_region(region, tol).ok_or(classification_failure(
+        region,
+        shell_index,
+        RegionClassificationFailure::MissingInteriorWitnesses,
+    ))?;
+    classify_samples_relation(winding, &samples, tol).ok_or(classification_failure(
+        region,
+        shell_index,
+        RegionClassificationFailure::AmbiguousRelation,
+    ))
 }
 
 fn convert_alt_shell<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(

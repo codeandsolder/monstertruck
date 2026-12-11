@@ -80,13 +80,21 @@ fn winding(points: &[[f64; 2]], ring: &[usize], p: [f64; 2]) -> Option<i32> {
     Some(count)
 }
 
-/// Test strict membership in the oriented outer-minus-holes domain.
+/// Signed winding of oriented polygonal boundary walks.
+/// Returns no value for a point on any boundary or invalid coordinates.
+/// Unlike a simple positive-ring inclusion test, clockwise walks subtract
+/// material and retraced edges contribute opposite, cancelling crossings.
 #[must_use = "Use the planar geometry result"]
-pub fn inside_domain(points: &[[f64; 2]], loops: &[Vec<usize>], p: [f64; 2]) -> bool {
+pub fn oriented_winding(points: &[[f64; 2]], loops: &[Vec<usize>], p: [f64; 2]) -> Option<i32> {
     loops
         .iter()
         .try_fold(0_i32, |n, ring| n.checked_add(winding(points, ring, p)?))
-        == Some(1)
+}
+
+/// Test strict membership in the oriented outer-minus-holes domain.
+#[must_use = "Use the planar geometry result"]
+pub fn inside_domain(points: &[[f64; 2]], loops: &[Vec<usize>], p: [f64; 2]) -> bool {
+    oriented_winding(points, loops, p) == Some(1)
 }
 
 /// Test whether two rings have no shared or intersecting boundary.

@@ -27,15 +27,17 @@ where
         + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
     let hint = hint.map(|uv| (uv.x, uv.y));
-    if let Some(parameter) = surface.search_parameter(point, hint, 100) {
-        return Some(parameter.into());
-    }
-
     let accept_nearest = |parameter: (f64, f64)| {
         let projected = surface.evaluate(parameter.0, parameter.1);
         (projected.distance2(point).sqrt() <= tol).then(|| parameter.into())
     };
 
+    if let Some(parameter) = surface
+        .search_parameter(point, hint, 100)
+        .and_then(accept_nearest)
+    {
+        return Some(parameter);
+    }
     if let Some(parameter) = surface.search_nearest_parameter(point, hint, 100)
         && let Some(parameter) = accept_nearest(parameter)
     {
@@ -43,8 +45,11 @@ where
     }
 
     if hint.is_some() {
-        if let Some(parameter) = surface.search_parameter(point, None, 100) {
-            return Some(parameter.into());
+        if let Some(parameter) = surface
+            .search_parameter(point, None, 100)
+            .and_then(accept_nearest)
+        {
+            return Some(parameter);
         }
         if let Some(parameter) = surface.search_nearest_parameter(point, None, 100)
             && let Some(parameter) = accept_nearest(parameter)
@@ -191,6 +196,7 @@ struct FaceFragment<C, S> {
     wires: Vec<Wire<Point3, C>>,
     surface: S,
     orientation: bool,
+    witness_parameters: Vec<Point2>,
 }
 
 #[cfg(test)]
@@ -315,60 +321,134 @@ where
         + SearchParameter<SurfaceParameter, Point = Point3>
         + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
+    let points = sample_parameters_on_region(boundaries, surface, tol)?
+        .into_iter()
+        .map(|uv| surface.evaluate(uv.x, uv.y))
+        .collect();
+    Some(points)
+}
+
+pub(super) fn sample_parameters_on_region<C, S>(
+    boundaries: &[Wire<Point3, C>],
+    surface: &S,
+    tol: f64,
+) -> Option<Vec<Point2>>
+where
+    C: BoundedCurve<Point = Point3> + ParameterDivision1D<Point = Point3> + Clone,
+    S: ParametricSurface3D
+        + SearchParameter<SurfaceParameter, Point = Point3>
+        + SearchNearestParameter<SurfaceParameter, Point = Point3>,
+{
     let mut polys = HashMap::default();
     let parameter_loops = boundaries
         .iter()
         .flat_map(split_non_simple_wire)
-        .filter_map(|wire| {
-            create_parameter_boundary_on_surface(surface, &wire, None, &mut polys, tol)
-        })
-        .filter(|poly| polyline_signed_area(poly).abs() > polyline_area_epsilon(poly))
-        .collect::<Vec<_>>();
-    if parameter_loops.is_empty() {
-        return None;
-    }
-    let winding_at = |point: Point2| {
-        parameter_loops.iter().fold(0isize, |winding, poly| {
-            if poly.include(point) {
-                winding
-                    + if polyline_signed_area(poly) > 0.0 {
-                        1
-                    } else {
-                        -1
-                    }
-            } else {
-                winding
+        .map(|wire| create_parameter_boundary_on_surface(surface, &wire, None, &mut polys, tol))
+        .collect::<Option<Vec<_>>>()?;
+    let parameters = sample_parameters_in_region(&parameter_loops);
+    (!parameters.is_empty()).then_some(parameters)
+}
+
+/// Sample the actual oriented arrangement cell in its already established
+/// chart. A clockwise hole is not a positive polygon: its boundary must
+/// subtract winding, and candidates on its material side point outward.
+/// This also handles thin regions between nearly coincident contours.
+fn sample_parameters_in_region(parameter_loops: &[PolylineCurve<Point2>]) -> Vec<Point2> {
+    let mut points = Vec::<[f64; 2]>::new();
+    let mut rings = Vec::new();
+    for poly in parameter_loops {
+        if polyline_signed_area(poly).abs() <= polyline_area_epsilon(poly) {
+            continue;
+        }
+        let start = points.len();
+        let mut previous = None;
+        for &point in poly.iter() {
+            if previous == Some(point) {
+                continue;
             }
-        })
+            previous = Some(point);
+            points.push([point.x, point.y]);
+        }
+        if points.len() > start + 1 && points[start] == points[points.len() - 1] {
+            points.pop();
+        }
+        if points.len() < start + 3 {
+            points.truncate(start);
+            continue;
+        }
+        rings.push((start..points.len()).collect::<Vec<_>>());
+    }
+    if rings.is_empty() || points.iter().flatten().any(|value| !value.is_finite()) {
+        return Vec::new();
+    }
+    let inside = |point: Point2| {
+        monstertruck_planar::domain::oriented_winding(&points, &rings, [point.x, point.y])
+            .is_some_and(|winding| winding > 0)
     };
-    // The first topological edge may lie right on another solid's skin.
-    // Picking its first epsilon-inset witness is not a geometric interior
-    // classification. Rank witnesses by actual clearance to ALL projected
-    // trim segments (including holes), and distribute the strongest samples.
+    let extent = points.iter().fold(
+        ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
+        |(lo, hi), point| {
+            (
+                std::array::from_fn(|i| lo[i].min(point[i])),
+                std::array::from_fn(|i| hi[i].max(point[i])),
+            )
+        },
+    );
+    let scale = (extent.1[0] - extent.0[0]).max(extent.1[1] - extent.0[1]);
+    if !scale.is_finite() || scale <= 0.0 {
+        return Vec::new();
+    }
+    let segments = rings
+        .iter()
+        .flat_map(|ring| {
+            monstertruck_planar::domain::edges(ring)
+                .map(|(a, b)| (Point2::from(points[a]), Point2::from(points[b])))
+        })
+        .collect::<Vec<_>>();
     let clearance2 = |candidate: Point2| {
-        parameter_loops
+        segments
             .iter()
-            .flat_map(|poly| poly.0.windows(2))
-            .map(|segment| {
-                let delta = segment[1] - segment[0];
+            .map(|&(a, b)| {
+                let delta = b - a;
                 let denom = delta.magnitude2();
                 let t = if denom > 0.0 {
-                    ((candidate - segment[0]).dot(delta) / denom).clamp(0.0, 1.0)
+                    ((candidate - a).dot(delta) / denom).clamp(0.0, 1.0)
                 } else {
                     0.0
                 };
-                (candidate - (segment[0] + delta * t)).magnitude2()
+                (candidate - (a + delta * t)).magnitude2()
             })
             .fold(f64::INFINITY, f64::min)
     };
-    let mut candidates = parameter_loops
-        .iter()
-        .filter(|poly| polyline_signed_area(poly) > 0.0)
-        .flat_map(polyline_interior_candidates)
-        .filter(|&uv| winding_at(uv) > 0)
-        .map(|uv| (clearance2(uv), uv))
-        .filter(|(distance, _)| distance.is_finite() && *distance > 0.0)
-        .collect::<Vec<_>>();
+    let mut candidates = Vec::new();
+    for &(a, b) in &segments {
+        let edge = b - a;
+        let length = edge.magnitude();
+        if !length.is_finite() || length <= 0.0 {
+            continue;
+        }
+        let left = Vector2::new(-edge.y, edge.x) / length;
+        let midpoint = a.midpoint(b);
+        // All oriented boundary uses have material on their left, even a
+        // hole. Test the complete domain at each inset, not just the ring.
+        // Halve down to the representable coordinate rather than imposing
+        // an absolute UV threshold on arbitrarily scaled native charts.
+        let mut distance = (scale * 0.1).min(length * 0.125);
+        loop {
+            let candidate = midpoint + left * distance;
+            if candidate == midpoint || distance <= 0.0 {
+                break;
+            }
+            if inside(candidate) {
+                let clearance = clearance2(candidate);
+                if clearance.is_finite() && clearance > 0.0 {
+                    candidates.push((clearance, candidate));
+                    break;
+                }
+            }
+            distance *= 0.5;
+        }
+    }
     candidates.sort_by(|lhs, rhs| rhs.0.total_cmp(&lhs.0));
     let mut chosen = Vec::<Point2>::new();
     if let Some((_, uv)) = candidates.first() {
@@ -377,11 +457,7 @@ where
     while chosen.len() < MAX_REGION_WITNESSES {
         let next = candidates
             .iter()
-            .filter(|(_, uv)| {
-                chosen
-                    .iter()
-                    .all(|p| (*p - *uv).magnitude2() > f64::EPSILON)
-            })
+            .filter(|(_, uv)| !chosen.contains(uv))
             .max_by(|(clear0, p0), (clear1, p1)| {
                 let score = |clearance: &f64, point: &Point2| {
                     let distance = chosen
@@ -396,11 +472,7 @@ where
         let Some(next) = next else { break };
         chosen.push(next);
     }
-    let points = chosen
-        .into_iter()
-        .map(|uv| surface.evaluate(uv.x, uv.y))
-        .collect::<Vec<_>>();
-    (!points.is_empty()).then_some(points)
+    chosen
 }
 
 fn same_edge_set<C>(lhs: &BoundaryWire<Point3, C>, rhs: &BoundaryWire<Point3, C>) -> bool {
@@ -468,6 +540,12 @@ where
         .iter()
         .find(|chunk| chunk.wire.status() != ShapesOpStatus::Unknown)
         .map_or(ShapesOpStatus::Unknown, |chunk| chunk.wire.status());
+    let witness_parameters = sample_parameters_in_region(
+        &pre_face
+            .iter()
+            .map(|chunk| chunk.poly.clone())
+            .collect::<Vec<_>>(),
+    );
     let wires = pre_face
         .into_iter()
         .map(|chunk| {
@@ -491,6 +569,7 @@ where
             wires,
             surface,
             orientation: face.orientation(),
+            witness_parameters,
         },
         status,
     )
@@ -752,6 +831,46 @@ mod uv_area_tests {
     }
 
     #[test]
+    fn oriented_region_witnesses_avoid_clockwise_holes_even_in_thin_cells() {
+        for scale in [1.0e-9, 1.0, 1.0e9] {
+            for gap in [0.2, 1.0e-6, 1.0e-12] {
+                let rectangle = |lo: f64, hi: f64| {
+                    PolylineCurve(vec![
+                        Point2::new(lo * scale, lo * scale),
+                        Point2::new(hi * scale, lo * scale),
+                        Point2::new(hi * scale, hi * scale),
+                        Point2::new(lo * scale, hi * scale),
+                        Point2::new(lo * scale, lo * scale),
+                    ])
+                };
+                let outer = rectangle(0.0, 1.0);
+                let mut hole = rectangle(gap, 1.0 - gap);
+                hole.invert();
+                let samples = sample_parameters_in_region(&[outer, hole.clone()]);
+                assert!(
+                    !samples.is_empty(),
+                    "nonzero annulus scale={scale} gap={gap}"
+                );
+                assert!(
+                    samples.iter().all(|p| {
+                        let p = Point2::new(p.x / scale, p.y / scale);
+                        p.x > 0.0
+                            && p.x < 1.0
+                            && p.y > 0.0
+                            && p.y < 1.0
+                            && (p.x < gap || p.x > 1.0 - gap || p.y < gap || p.y > 1.0 - gap)
+                    }),
+                    "sample in hole at scale={scale} gap={gap}: {samples:?}"
+                );
+                assert!(
+                    sample_parameters_in_region(&[hole]).is_empty(),
+                    "a hole alone does not enclose material"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn real_thin_uv_region_is_not_degenerate() {
         let poly = PolylineCurve(vec![
             Point2::new(0.0, 0.0),
@@ -796,6 +915,7 @@ pub(super) fn divide_faces<C, S>(
     shell: &Shell<Point3, C, S>,
     loops_store: &LoopsStore<Point3, C>,
     sampled_store: Option<&LoopsStore<Point3, PolylineCurve<Point3>>>,
+    original_meshes: Option<&super::PolyShell>,
     tol: f64,
 ) -> Option<FacesClassification<Point3, C, S>>
 where
@@ -829,7 +949,20 @@ where
                     .iter()
                     .all(|wire| wire.status() == ShapesOpStatus::Unknown)
             {
-                res.push(face, ShapesOpStatus::Unknown, source_face);
+                let parameters = original_meshes
+                    .and_then(|shell| shell.get(source_face))
+                    .and_then(Face::surface)
+                    .map_or_else(Vec::new, |polygon| {
+                        super::classification::sample_parameters_on_polygon(&polygon, tol)
+                    });
+                res.push_region(
+                    face.absolute_boundaries().clone(),
+                    face.surface(),
+                    face.orientation(),
+                    ShapesOpStatus::Unknown,
+                    source_face,
+                    parameters,
+                );
             } else {
                 divide_one_face(face, loops, sampled_loops, tol)?
                     .into_iter()
@@ -840,6 +973,7 @@ where
                             fragment.orientation,
                             status,
                             source_face,
+                            fragment.witness_parameters,
                         );
                     });
             }
@@ -955,7 +1089,7 @@ mod tests {
         .collect();
         let mut store: LoopsStore<_, _> = std::iter::once(&source).collect();
         store[0] = loops;
-        let divided = divide_faces(&Shell::from(vec![source]), &store, None, 1.0e-6)
+        let divided = divide_faces(&Shell::from(vec![source]), &store, None, None, 1.0e-6)
             .expect("valid new Unknown contours must not be discarded");
         let [and, or, unknown] = divided.and_or_unknown();
         assert!(and.is_empty() && or.is_empty());
@@ -964,6 +1098,19 @@ mod tests {
             2,
             "unknown classification still requires separate inner and outer geometric regions"
         );
+        let mut inner_regions = 0;
+        for region in &unknown {
+            let parameters = region.witness_parameters();
+            assert!(!parameters.is_empty());
+            let inside_hole = |p: &Point2| p.x > 1.0 && p.x < 3.0 && p.y > 1.0 && p.y < 3.0;
+            if region.absolute_boundaries().len() == 1 {
+                inner_regions += 1;
+                assert!(parameters.iter().all(inside_hole));
+            } else {
+                assert!(parameters.iter().all(|p| !inside_hole(p)));
+            }
+        }
+        assert_eq!(inner_regions, 1);
     }
 
     #[test]

@@ -25,6 +25,7 @@ monstertruck-core = { workspace = true }
 monstertruck-geometry = { workspace = true }
 monstertruck-traits = { workspace = true }
 monstertruck-meshing = { workspace = true }
+monstertruck-planar = { workspace = true }
 monstertruck-topology = { workspace = true }
 
 [dev-dependencies]

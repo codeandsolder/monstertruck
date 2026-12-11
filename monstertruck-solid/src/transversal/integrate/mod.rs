@@ -137,6 +137,23 @@ where
 {
 }
 
+/// Reason a divided Boolean region could not be classified.
+#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
+pub enum RegionClassificationFailure {
+    /// Neither the arrangement chart nor the source trim supplies an interior witness.
+    #[error("no interior surface witnesses")]
+    MissingInteriorWitnesses,
+    /// The signed volume votes do not determine an inside/outside majority.
+    #[error("inconclusive inside/outside winding")]
+    AmbiguousWinding,
+    /// The normal-side probes did not establish a stable boundary contact.
+    #[error("inconclusive material-side contact")]
+    AmbiguousContact,
+    /// The volume and oriented-normal votes do not determine a unique relation.
+    #[error("inconclusive inside/outside/coincident relation")]
+    AmbiguousRelation,
+}
+
 /// Failure to correct one sampled intersection leader to its exact carriers.
 #[derive(Debug, Error)]
 pub enum IntersectionProjectionFailure {
@@ -311,11 +328,20 @@ pub enum ShapeOpsError {
         /// 0 for the first shell, 1 for the second shell.
         shell_index: usize,
     },
-    /// Unknown face classification failed for one shell.
-    #[error("failed to classify unknown faces for shell {shell_index}.")]
+    /// A specific divided arrangement region could not be classified.
+    #[error(
+        "cannot classify input shell {shell_index} face {face_index}, region {region_key}: {source}"
+    )]
     UnknownClassificationFailed {
         /// 0 for the first shell, 1 for the second shell.
         shell_index: usize,
+        /// Original face in the operand before SSI subdivision.
+        face_index: usize,
+        /// Divided region key within that operand.
+        region_key: usize,
+        /// Classification failure stage.
+        #[source]
+        source: RegionClassificationFailure,
     },
     /// Selected Boolean arrangement regions could not be repaired into valid B-rep faces.
     #[error("failed to materialize selected Boolean regions for `{operation}`.")]

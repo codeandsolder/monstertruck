@@ -2,9 +2,9 @@
 
 use super::{
     AltRegion, BooleanTolerance, EuclideanSpace, Face, InnerSpace, Invertible, MeshableShape,
-    MeshableSurface, MetricSpace, ParametricSurface3D, Point3, PolyShell, PolylineableCurve,
-    SearchNearestParameter, SearchParameter, ShapeOpsCurve, ShapeOpsSurface, Shell, SignedRayIndex,
-    SurfaceParameter, Vector3, divide_face, hash, loops_store,
+    MeshableSurface, MetricSpace, ParametricSurface3D, Point2, Point3, PolyShell, PolygonMesh,
+    PolylineableCurve, SearchNearestParameter, ShapeOpsCurve, ShapeOpsSurface, Shell,
+    SignedRayIndex, SurfaceParameter, Vector3, divide_face, hash, loops_store,
 };
 
 /// Snapshot the tessellated operand once for every repeated ray query.
@@ -43,6 +43,112 @@ impl WindingClassifier {
     }
 }
 
+/// Select the UV centroids of existing tessellation triangles. These
+/// coordinates belong to the original absolute surface, even on an inverted
+/// face; a 3D chord centroid need not lie on a curved carrier.
+pub(super) fn sample_parameters_on_polygon(polygon: &PolygonMesh, tol: f64) -> Vec<Point2> {
+    const MAX_CLASSIFICATION_SAMPLES: usize = 9;
+    let positions = polygon.positions();
+    let coordinates = polygon.uv_coords();
+    let minimum_triangle_area = BooleanTolerance::new(tol).area_floor;
+    let mut candidates = polygon
+        .faces()
+        .triangle_iter()
+        .filter_map(|triangle| {
+            let [a, b, c] = triangle.map(|vertex| positions[vertex.pos]);
+            let area2 = (b - a).cross(c - a).magnitude();
+            if !area2.is_finite() || area2 <= minimum_triangle_area {
+                return None;
+            }
+            let uv = |vertex: super::StandardVertex| coordinates.get(vertex.uv?).copied();
+            let uv = (uv(triangle[0])? + uv(triangle[1])? + uv(triangle[2])?) / 3.0;
+            if !uv.x.is_finite() || !uv.y.is_finite() {
+                return None;
+            }
+            let chord_centroid = Point3::from_vec((a.to_vec() + b.to_vec() + c.to_vec()) / 3.0);
+            Some((area2, chord_centroid, Point2::new(uv.x, uv.y)))
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_by(|lhs, rhs| rhs.0.total_cmp(&lhs.0));
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let mut selected = vec![candidates.swap_remove(0)];
+    while selected.len() < MAX_CLASSIFICATION_SAMPLES && !candidates.is_empty() {
+        let Some(next) = candidates
+            .iter()
+            .enumerate()
+            .map(|(index, (_, point, _))| {
+                let distance2 = selected
+                    .iter()
+                    .map(|(_, sample, _)| sample.distance2(*point))
+                    .fold(f64::INFINITY, f64::min);
+                (index, distance2)
+            })
+            .max_by(|lhs, rhs| lhs.1.total_cmp(&rhs.1))
+            .map(|(index, _)| index)
+        else {
+            break;
+        };
+        selected.push(candidates.swap_remove(next));
+    }
+    selected.into_iter().map(|(_, _, uv)| uv).collect()
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ClassificationWitness {
+    pub(super) point: Point3,
+    /// Unit normal toward the original face's exterior, if regular.
+    pub(super) outward: Option<Vector3>,
+}
+
+fn evaluate_witnesses<S: ParametricSurface3D>(
+    surface: &S,
+    orientation: bool,
+    parameters: &[Point2],
+) -> Vec<ClassificationWitness> {
+    parameters
+        .iter()
+        .filter_map(|uv| {
+            let point = surface.evaluate(uv.x, uv.y);
+            if !point.x.is_finite() || !point.y.is_finite() || !point.z.is_finite() {
+                return None;
+            }
+            let normal = surface.normal(uv.x, uv.y);
+            let length = normal.magnitude();
+            let outward = (length.is_finite() && length > f64::EPSILON)
+                .then(|| normal / length * if orientation { 1.0 } else { -1.0 });
+            Some(ClassificationWitness { point, outward })
+        })
+        .collect()
+}
+
+fn sample_face_parameters<C, S>(face: &Face<Point3, C, S>, tol: f64) -> Option<Vec<Point2>>
+where
+    C: PolylineableCurve + Clone,
+    S: MeshableSurface + Clone + SearchNearestParameter<SurfaceParameter, Point = Point3>, {
+    let shell = Shell::from(vec![face.clone()]);
+    let triangulated = shell.triangulation(BooleanTolerance::new(tol).mesh_seed);
+    let parameters = triangulated
+        .first()
+        .and_then(Face::surface)
+        .map_or_else(Vec::new, |polygon| {
+            sample_parameters_on_polygon(&polygon, tol)
+        });
+    if parameters.is_empty() {
+        // Missing polygons and zero-triangle meshes have the same meaning:
+        // neither supplies an interior witness. The exact trim chart can
+        // still describe a valid thin or two-edge region.
+        return divide_face::sample_parameters_on_region(
+            face.absolute_boundaries(),
+            &face.surface(),
+            tol,
+        );
+    }
+    Some(parameters)
+}
+
+#[cfg(test)]
 pub(super) fn sample_points_on_face<C, S>(
     face: &Face<Point3, C, S>,
     tol: f64,
@@ -51,57 +157,41 @@ where
     C: PolylineableCurve + Clone,
     S: MeshableSurface + Clone + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
-    const MAX_CLASSIFICATION_SAMPLES: usize = 9;
-
-    let shell = Shell::from(vec![face.clone()]);
-    let triangulated = shell.triangulation(BooleanTolerance::new(tol).mesh_seed);
-    let polygon = triangulated.first()?.surface()?;
-    let positions = polygon.positions();
-    let minimum_triangle_area = BooleanTolerance::new(tol).area_floor;
-    let mut candidates = polygon
-        .faces()
-        .triangle_iter()
-        .filter_map(|triangle| {
-            let a = positions[triangle[0].pos];
-            let b = positions[triangle[1].pos];
-            let c = positions[triangle[2].pos];
-            let area2 = (b - a).cross(c - a).magnitude();
-            (area2.is_finite() && area2 > minimum_triangle_area).then_some((
-                area2,
-                Point3::from_vec((a.to_vec() + b.to_vec() + c.to_vec()) / 3.0),
-            ))
-        })
-        .collect::<Vec<_>>();
-    if candidates.is_empty() {
-        // A perfectly valid face may have just two curved edges and two
-        // topological vertices. When its tessellator emits no triangles, use
-        // the already-shared trimmed-UV region sampling rather than letting
-        // the absence of a mesh decide the Boolean operation.
-        return divide_face::sample_points_on_region(
-            face.absolute_boundaries(),
+    Some(
+        evaluate_witnesses(
             &face.surface(),
-            tol,
-        );
-    }
+            face.orientation(),
+            &sample_face_parameters(face, tol)?,
+        )
+        .into_iter()
+        .map(|witness| witness.point)
+        .collect(),
+    )
+}
 
-    candidates.sort_by(|lhs, rhs| rhs.0.total_cmp(&lhs.0));
-    let mut samples = vec![candidates.swap_remove(0).1];
-    while samples.len() < MAX_CLASSIFICATION_SAMPLES && !candidates.is_empty() {
-        let next = candidates
-            .iter()
-            .enumerate()
-            .map(|(index, (_, point))| {
-                let distance2 = samples
-                    .iter()
-                    .map(|sample| sample.distance2(*point))
-                    .fold(f64::INFINITY, f64::min);
-                (index, distance2)
-            })
-            .max_by(|lhs, rhs| lhs.1.total_cmp(&rhs.1))
-            .map(|(index, _)| index)?;
-        samples.push(candidates.swap_remove(next).1);
-    }
-    Some(samples)
+/// Classify a divided cell in its original chart without re-tessellating
+/// its intersection curves or re-inverting already known surface points.
+pub(super) fn sample_region<C, S>(
+    region: &super::faces_classification::BooleanRegion<Point3, C, S>,
+    tol: f64,
+) -> Option<Vec<ClassificationWitness>>
+where
+    C: PolylineableCurve + Clone,
+    S: MeshableSurface + Clone + SearchNearestParameter<SurfaceParameter, Point = Point3>,
+{
+    let surface = region.surface();
+    let existing = region.witness_parameters();
+    let samples = if !existing.is_empty() {
+        evaluate_witnesses(&surface, region.orientation(), existing)
+    } else {
+        let parameters = if let Some(face) = region.try_face() {
+            sample_face_parameters(&face, tol)?
+        } else {
+            divide_face::sample_parameters_on_region(region.absolute_boundaries(), &surface, tol)?
+        };
+        evaluate_witnesses(&surface, region.orientation(), &parameters)
+    };
+    (!samples.is_empty()).then_some(samples)
 }
 
 fn strict_majority(inside: usize, outside: usize) -> Option<bool> {
@@ -135,36 +225,18 @@ pub(super) fn classify_points_inside(
 /// Independently require stability at two offsets; a missed SSI partition
 /// remains inconclusive when its witnesses have different side relations.
 /// The returned pair is (source exterior, source interior).
-pub(super) fn unanimous_boundary_contact_sides<S>(
+pub(super) fn unanimous_boundary_contact_sides(
     winding: &WindingClassifier,
-    points: &[Point3],
-    surface: &S,
-    orientation: bool,
+    samples: &[ClassificationWitness],
     tol: f64,
-) -> Option<[bool; 2]>
-where
-    S: ParametricSurface3D
-        + SearchParameter<SurfaceParameter, Point = Point3>
-        + SearchNearestParameter<SurfaceParameter, Point = Point3>,
-{
-    let tolerance = BooleanTolerance::new(tol);
-    let shift = tolerance.classifier_offset;
-    if !shift.is_finite() || shift <= 0.0 || points.is_empty() {
+) -> Option<[bool; 2]> {
+    let shift = BooleanTolerance::new(tol).classifier_offset;
+    if !shift.is_finite() || shift <= 0.0 || samples.is_empty() {
         return None;
     }
-    let sides = points.iter().map(|&point| {
-        let (u, v) = surface
-            .search_parameter(point, None, 100)
-            .or_else(|| surface.search_nearest_parameter(point, None, 100))?;
-        if surface.evaluate(u, v).distance(point) > tolerance.surface_support_residual() {
-            return None;
-        }
-        let normal = surface.normal(u, v);
-        let magnitude = normal.magnitude();
-        if !magnitude.is_finite() || magnitude <= f64::EPSILON {
-            return None;
-        }
-        let outward = normal / magnitude * if orientation { 1.0 } else { -1.0 };
+    let sides = samples.iter().map(|sample| {
+        let outward = sample.outward?;
+        let point = sample.point;
         let classify_pair = |scale| {
             let delta = outward * (shift * scale);
             Some([
@@ -193,18 +265,6 @@ fn unanimous_opposing_sides(
     })
 }
 
-pub(super) fn classify_unknown_face<C, S>(
-    winding: &WindingClassifier,
-    face: &Face<Point3, C, S>,
-    tol: f64,
-) -> Option<bool>
-where
-    C: PolylineableCurve + Clone,
-    S: MeshableSurface + Clone + SearchNearestParameter<SurfaceParameter, Point = Point3>,
-{
-    classify_points_inside(winding, sample_points_on_face(face, tol)?)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FaceRelation {
     Inside,
@@ -228,25 +288,17 @@ fn unique_relation(inside: usize, outside: usize, coincident: usize) -> Option<F
     })
 }
 
-pub(super) fn classify_points_relation<S>(
+pub(super) fn classify_samples_relation(
     winding: &WindingClassifier,
-    points: impl IntoIterator<Item = Point3>,
-    surface: &S,
+    samples: &[ClassificationWitness],
     tol: f64,
-) -> Option<FaceRelation>
-where
-    S: ParametricSurface3D
-        + SearchParameter<SurfaceParameter, Point = Point3>
-        + SearchNearestParameter<SurfaceParameter, Point = Point3>,
-{
+) -> Option<FaceRelation> {
     let offset = BooleanTolerance::new(tol).classifier_offset;
-    let (inside, outside, coincident) = points.into_iter().try_fold(
+    let (inside, outside, coincident) = samples.iter().try_fold(
         (0usize, 0usize, 0usize),
-        |(inside, outside, coincident), point| {
-            let parameter = surface
-                .search_parameter(point, None, 100)
-                .or_else(|| surface.search_nearest_parameter(point, None, 100));
-            let Some((u, v)) = parameter else {
+        |(inside, outside, coincident), sample| {
+            let point = sample.point;
+            let Some(normal) = sample.outward else {
                 let is_inside = winding.inside(point)?;
                 return Some((
                     inside + usize::from(is_inside),
@@ -254,7 +306,6 @@ where
                     coincident,
                 ));
             };
-            let normal = surface.normal(u, v);
             let outward_inside = winding.inside(point + normal * offset)?;
             let inward_inside = winding.inside(point - normal * offset)?;
             if outward_inside {
@@ -267,25 +318,6 @@ where
         },
     )?;
     unique_relation(inside, outside, coincident)
-}
-
-pub(super) fn classify_face_relation<C, S>(
-    winding: &WindingClassifier,
-    face: &Face<Point3, C, S>,
-    tol: f64,
-) -> Option<FaceRelation>
-where
-    C: PolylineableCurve + Clone,
-    S: MeshableSurface
-        + Clone
-        + Invertible
-        + ParametricSurface3D
-        + SearchParameter<SurfaceParameter, Point = Point3>
-        + SearchNearestParameter<SurfaceParameter, Point = Point3>,
-{
-    let points = sample_points_on_face(face, tol)?;
-    let surface = face.oriented_surface();
-    classify_points_relation(winding, points, &surface, tol)
 }
 
 pub(super) fn planar_partition_same_facing<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(

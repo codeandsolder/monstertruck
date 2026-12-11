@@ -80,9 +80,14 @@ fn radial_slot_bore_ssi_endpoints_remain_on_original_exact_trims() {
     }
     let numeric =
         monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES.boolean_default_numeric_length;
-    let regions =
-        divide_face::divide_faces(&geom, &loops.geom[0], loops.sampled[0].as_ref(), numeric)
-            .expect("original bore remains divisible after exact SSI attachment");
+    let regions = divide_face::divide_faces(
+        &geom,
+        &loops.geom[0],
+        loops.sampled[0].as_ref(),
+        None,
+        numeric,
+    )
+    .expect("original bore remains divisible after exact SSI attachment");
     assert_eq!(regions.all_regions().len(), 2);
 }
 
@@ -106,8 +111,13 @@ fn radial_slot_curved_ssi_arcs_partition_the_flat_cutter_cap() {
     );
     let numeric =
         monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES.boolean_default_numeric_length;
-    let regions =
-        divide_face::divide_faces(&geom, &loops.geom[1], loops.sampled[1].as_ref(), numeric)
-            .expect("curved intersection arcs must separate cap material regions");
+    let regions = divide_face::divide_faces(
+        &geom,
+        &loops.geom[1],
+        loops.sampled[1].as_ref(),
+        None,
+        numeric,
+    )
+    .expect("curved intersection arcs must separate cap material regions");
     assert_eq!(regions.all_regions().len(), 2);
 }

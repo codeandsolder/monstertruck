@@ -1962,6 +1962,7 @@ dependencies = [
  "monstertruck-geometry",
  "monstertruck-meshing",
  "monstertruck-modeling",
+ "monstertruck-planar",
  "monstertruck-topology",
  "monstertruck-traits",
  "num-traits",

@@ -6,6 +6,7 @@
 //! regions are welded/repaired into valid topology.
 
 use super::{PartitionOutput, loops_store::ShapesOpStatus};
+use monstertruck_core::cgmath64::Point2;
 use monstertruck_topology::{
     Edge, EdgeId, Face, Shell, Vertex, VertexId, Wire,
     compress::{CompressedEdge, CompressedEdgeIndex, CompressedFace, CompressedShell},
@@ -20,6 +21,7 @@ pub(super) struct BooleanRegion<P, C, S> {
     orientation: bool,
     key: usize,
     source_face: usize,
+    witness_parameters: Vec<Point2>,
 }
 
 impl<P, C, S> BooleanRegion<P, C, S> {
@@ -36,8 +38,16 @@ impl<P, C, S> BooleanRegion<P, C, S> {
             orientation,
             key,
             source_face,
+            witness_parameters: Vec::new(),
         }
     }
+
+    pub(super) fn with_witness_parameters(mut self, parameters: Vec<Point2>) -> Self {
+        self.witness_parameters = parameters;
+        self
+    }
+
+    pub(super) fn witness_parameters(&self) -> &[Point2] { &self.witness_parameters }
 
     pub(super) const fn key(&self) -> usize { self.key }
     pub(super) const fn source_face(&self) -> usize { self.source_face }
@@ -283,35 +293,14 @@ impl<P, C, S> FacesClassification<P, C, S> {
         orientation: bool,
         status: ShapesOpStatus,
         source_face: usize,
+        witness_parameters: Vec<Point2>,
     ) {
         let key = self.regions.len();
-        self.regions.push(BooleanRegion::new(
-            boundaries,
-            surface,
-            orientation,
-            key,
-            source_face,
-        ));
-        self.status.push(status);
-    }
-
-    pub(super) fn push(
-        &mut self,
-        face: &Face<P, C, S>,
-        status: ShapesOpStatus,
-        source_face: usize,
-    ) where
-        P: Clone,
-        C: Clone,
-        S: Clone,
-    {
-        self.push_region(
-            face.absolute_boundaries().clone(),
-            face.surface(),
-            face.orientation(),
-            status,
-            source_face,
+        self.regions.push(
+            BooleanRegion::new(boundaries, surface, orientation, key, source_face)
+                .with_witness_parameters(witness_parameters),
         );
+        self.status.push(status);
     }
 
     pub(super) fn and_or_unknown(&self) -> [Vec<BooleanRegion<P, C, S>>; 3]
