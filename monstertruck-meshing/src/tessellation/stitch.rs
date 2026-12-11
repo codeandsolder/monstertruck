@@ -10,7 +10,8 @@ use super::{
     PolylineCurve, StandardAttributes, StandardVertex,
 };
 use monstertruck_mesh::MetricSpace;
-use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::FxHashMap;
+use std::collections::BTreeSet;
 
 /// Failure to match the emitted face mesh to its native source boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,7 +55,7 @@ impl std::fmt::Display for MeshStitchError {
 }
 impl std::error::Error for MeshStitchError {}
 
-type Incidence = BTreeMap<[usize; 2], [usize; 2]>;
+type Incidence = FxHashMap<[usize; 2], [usize; 2]>;
 
 fn add_use(uses: &mut Incidence, a: usize, b: usize) {
     if a == b {
@@ -79,13 +80,28 @@ fn face_position_map(
     samples: &FaceSamples,
     positions: &[Point3],
     tolerance: f64,
-) -> Result<BTreeMap<usize, usize>, MeshStitchError> {
-    let mut incidence = Incidence::new();
+) -> Result<Vec<Option<usize>>, MeshStitchError> {
+    let mut incidence = Incidence::default();
     for polygon in mesh.face_iter() {
         add_polygon(&mut incidence, polygon);
     }
-    let mut result = BTreeMap::new();
-    let mut candidates = BTreeMap::new();
+    let mut result = vec![None; mesh.positions().len()];
+    // Closed whole-surface charts have no authored edge samples. There is
+    // nothing to resolve in their interior, but exposed mesh edges still
+    // constitute a source-chain violation.
+    if samples.candidates.is_empty() {
+        if let Some(position) = incidence
+            .iter()
+            .filter(|(_, count)| count[0] != count[1])
+            .map(|(edge, _)| edge[0])
+            .min()
+        {
+            return Err(MeshStitchError::UnmatchedBoundary { face, position });
+        }
+        return Ok(result);
+    }
+    let mut candidates = vec![None; mesh.positions().len()];
+    let mut unmatched: Option<([usize; 2], usize)> = None;
     for (&[a, b], counts) in &incidence {
         let mut resolved = [None; 2];
         for (i, id) in [a, b].into_iter().enumerate() {
@@ -94,23 +110,28 @@ fn face_position_map(
                 .get(id)
                 .filter(|&&p| finite(p))
                 .ok_or(MeshStitchError::InvalidSource)?;
-            let candidate = *candidates
-                .entry(id)
-                .or_insert_with(|| samples.resolve(point, positions, tolerance));
+            let candidate =
+                *candidates[id].get_or_insert_with(|| samples.resolve(point, positions, tolerance));
             if counts[0] != counts[1] {
-                result.insert(
-                    id,
-                    candidate.ok_or(MeshStitchError::UnmatchedBoundary { face, position: id })?,
-                );
+                if let Some(candidate) = candidate {
+                    result[id] = Some(candidate);
+                } else {
+                    // Hash iteration must not change the first diagnostic.
+                    let failure = ([a, b], id);
+                    unmatched = Some(unmatched.map_or(failure, |old| old.min(failure)));
+                }
             }
             resolved[i] = candidate;
         }
         if let [Some(x), Some(y)] = resolved
             && samples.expected.contains_key(&[x.min(y), x.max(y)])
         {
-            result.insert(a, x);
-            result.insert(b, y);
+            result[a] = Some(x);
+            result[b] = Some(y);
         }
+    }
+    if let Some((_, position)) = unmatched {
+        return Err(MeshStitchError::UnmatchedBoundary { face, position });
     }
     Ok(result)
 }
@@ -118,37 +139,79 @@ fn face_position_map(
 // The link of a manifold mesh vertex must be one connected cycle or
 // path. Edge incidence alone accepts bow-tie vertices.
 fn manifold_links(faces: &Faces) -> bool {
-    let mut links = BTreeMap::<usize, Vec<[usize; 2]>>::new();
+    // Group vertex links in contiguous storage indexed by the already dense
+    // assembled position IDs. No per-vertex allocation or global tree lookup
+    // is required to gather the incident wedges.
+    let Some(maximum) = faces.face_iter().flatten().map(|v| v.pos).max() else {
+        return true;
+    };
+    let mut offsets = vec![0; maximum + 2];
+    for vertex in faces.face_iter().flatten() {
+        offsets[vertex.pos + 1] += 1;
+    }
+    for i in 1..offsets.len() {
+        offsets[i] += offsets[i - 1];
+    }
+    let mut wedges = vec![[0; 2]; offsets[maximum + 1]];
+    let mut cursor = offsets[..=maximum].to_vec();
     for polygon in faces.face_iter() {
         for (i, v) in polygon.iter().enumerate() {
             let before = polygon[(i + polygon.len() - 1) % polygon.len()].pos;
             let after = polygon[(i + 1) % polygon.len()].pos;
-            links.entry(v.pos).or_default().push([before, after]);
+            wedges[cursor[v.pos]] = [before, after];
+            cursor[v.pos] += 1;
         }
     }
-    links.values().all(|pairs| {
-        let mut neighbors = BTreeMap::<usize, Vec<usize>>::new();
+    // A degree-two link is a path or cycle. Reuse dense adjacency rows,
+    // clearing only the vertices touched by this link. This also keeps
+    // subsequent small links cheap after a very high-valence pole.
+    const NONE: usize = usize::MAX;
+    let mut neighbors = vec![[NONE; 2]; maximum + 1];
+    let mut touched = Vec::new();
+    offsets.windows(2).all(|range| {
+        let pairs = &wedges[range[0]..range[1]];
+        if pairs.is_empty() {
+            return true;
+        }
+        for id in touched.drain(..) {
+            neighbors[id] = [NONE; 2];
+        }
         for &[a, b] in pairs {
-            neighbors.entry(a).or_default().push(b);
-            neighbors.entry(b).or_default().push(a);
+            for (from, to) in [(a, b), (b, a)] {
+                let row = &mut neighbors[from];
+                if row[0] == NONE {
+                    touched.push(from);
+                    row[0] = to;
+                } else if row[1] == NONE {
+                    row[1] = to;
+                } else {
+                    return false;
+                }
+            }
         }
-        if neighbors.values().any(|row| row.len() > 2) {
-            return false;
+        let first = touched
+            .iter()
+            .copied()
+            .find(|&id| neighbors[id][1] == NONE)
+            .unwrap_or(touched[0]);
+        let mut current = first;
+        let mut previous = NONE;
+        let mut visited = 0;
+        loop {
+            visited += 1;
+            let next = neighbors[current]
+                .into_iter()
+                .find(|&id| id != NONE && id != previous);
+            let Some(next) = next.filter(|&id| id != first) else {
+                break;
+            };
+            if visited == touched.len() {
+                return false;
+            }
+            previous = current;
+            current = next;
         }
-        let Some((&first, _)) = neighbors.first_key_value() else {
-            return false;
-        };
-        let mut visited = BTreeSet::from([first]);
-        let mut pending = vec![first];
-        while let Some(id) = pending.pop() {
-            pending.extend(
-                neighbors[&id]
-                    .iter()
-                    .copied()
-                    .filter(|&neighbor| visited.insert(neighbor)),
-            );
-        }
-        visited.len() == neighbors.len()
+        visited == touched.len()
     })
 }
 
@@ -233,7 +296,7 @@ impl FaceSamples {
         table: &[Vec<usize>],
         positions: &[Point3],
     ) -> Option<Self> {
-        let mut expected = Incidence::new();
+        let mut expected = Incidence::default();
         let mut candidates = Vec::new();
         let mut seen = BTreeSet::new();
         for edge_use in face.boundaries.iter().flatten() {
@@ -273,8 +336,18 @@ impl FaceSamples {
         let end = self
             .candidates
             .partition_point(|c| c.point.x <= p.x + tolerance);
-        let mut exact = BTreeSet::new();
-        let mut near = BTreeSet::new();
+        // None = no evidence, Some(Some(id)) = unique identity,
+        // Some(None) = ambiguous. Repeated observations of one ID are not
+        // ambiguity, and exact matches take precedence over near matches.
+        fn observe(slot: &mut Option<Option<usize>>, id: usize) {
+            match *slot {
+                None => *slot = Some(Some(id)),
+                Some(Some(previous)) if previous != id => *slot = Some(None),
+                _ => {}
+            }
+        }
+        let mut exact = None;
+        let mut near = None;
         for candidate in &self.candidates[start..end] {
             if p.distance(candidate.point) > tolerance
                 || p.distance(positions[candidate.id]) > tolerance
@@ -282,19 +355,17 @@ impl FaceSamples {
                 continue;
             }
             if p == candidate.point {
-                exact.insert(candidate.id);
+                observe(&mut exact, candidate.id);
             }
-            near.insert(candidate.id);
+            observe(&mut near, candidate.id);
         }
-        let candidates = if exact.is_empty() { near } else { exact };
-        (candidates.len() == 1)
-            .then(|| candidates.first().copied())
-            .flatten()
+        exact.or(near).flatten()
     }
 }
 
 struct Assembly {
     attributes: StandardAttributes,
+    shared_position_count: usize,
     faces: Faces,
     incidence: Incidence,
     face_sources: Option<[Vec<usize>; 3]>,
@@ -325,12 +396,14 @@ impl Assembly {
                 .iter()
                 .map(|&n| if face.orientation { n } else { -n }),
         );
-        let mut actual = Incidence::new();
+        let mut actual = Incidence::default();
         let mut has_area = false;
+        let mut converted = Vec::new();
         for polygon in mesh.face_iter() {
-            let mut converted = Vec::with_capacity(polygon.len());
+            converted.clear();
+            converted.reserve(polygon.len());
             for &vertex in polygon {
-                let id = if let Some(&id) = mapped.get(&vertex.pos) {
+                let id = if let Some(id) = mapped.get(vertex.pos).copied().flatten() {
                     id
                 } else {
                     let point = *mesh
@@ -340,7 +413,7 @@ impl Assembly {
                         .ok_or(MeshStitchError::InvalidSource)?;
                     let id = self.attributes.positions.len();
                     self.attributes.positions.push(point);
-                    mapped.insert(vertex.pos, id);
+                    mapped[vertex.pos] = Some(id);
                     id
                 };
                 converted.push(StandardVertex {
@@ -365,13 +438,22 @@ impl Assembly {
             if converted.len() < 3 {
                 continue;
             }
-            if converted
-                .iter()
-                .map(|v| v.pos)
-                .collect::<BTreeSet<_>>()
-                .len()
-                != converted.len()
-            {
+            // Small polygons dominate tessellation; avoid allocating a set
+            // to check each triangle or quad. Preserve the general n-gon path.
+            let repeated = if converted.len() <= 4 {
+                converted
+                    .iter()
+                    .enumerate()
+                    .any(|(i, v)| converted[..i].iter().any(|other| other.pos == v.pos))
+            } else {
+                converted
+                    .iter()
+                    .map(|v| v.pos)
+                    .collect::<BTreeSet<_>>()
+                    .len()
+                    != converted.len()
+            };
+            if repeated {
                 return Err(MeshStitchError::BoundaryMismatch(index));
             }
             // The combinatorial chain alone cannot certify a usable face.
@@ -396,7 +478,7 @@ impl Assembly {
                 }]
                 .push(index);
             }
-            self.faces.push(converted);
+            self.faces.push(converted.as_slice());
         }
         if !has_area {
             return Err(MeshStitchError::MissingFace(index));
@@ -404,10 +486,19 @@ impl Assembly {
         if !matches_chain(&samples.expected, &actual) {
             return Err(MeshStitchError::BoundaryMismatch(index));
         }
-        for (edge, counts) in actual {
-            let target = self.incidence.entry(edge).or_default();
-            target[0] += counts[0];
-            target[1] += counts[1];
+        // Local incidence has already been checked. Only an edge whose
+        // *both* endpoints are source identities can occur in another face.
+        // Interior positions are appended privately for each face. Retain
+        // every source-to-source edge, not just authored boundary chains:
+        // two faces can otherwise accidentally share an interior diagonal.
+        if self.shared_position_count != 0 {
+            for (edge, counts) in actual {
+                if edge[1] < self.shared_position_count {
+                    let target = self.incidence.entry(edge).or_default();
+                    target[0] += counts[0];
+                    target[1] += counts[1];
+                }
+            }
         }
         Ok(())
     }
@@ -466,12 +557,13 @@ fn stitch(
 ) -> Result<(PolygonMesh, Vec<usize>), MeshStitchError> {
     let SampleTable { positions, edges } = SampleTable::new(shell, tolerance)?;
     let mut assembly = Assembly {
+        shared_position_count: positions.len(),
         attributes: StandardAttributes {
             positions,
             ..Default::default()
         },
         faces: Faces::default(),
-        incidence: Incidence::new(),
+        incidence: Incidence::default(),
         face_sources: provenance.then(Default::default),
     };
     for (index, face) in shell.faces.iter().enumerate() {
@@ -593,7 +685,7 @@ mod tests {
         let mesh = stitch_compressed_shell(&shell, 1.0e-9)?;
         assert_eq!(mesh.positions().len(), 5);
         assert_eq!(mesh.faces().len(), 4);
-        let mut uses = Incidence::new();
+        let mut uses = Incidence::default();
         for polygon in mesh.face_iter() {
             add_polygon(&mut uses, polygon);
         }
