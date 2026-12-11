@@ -163,6 +163,85 @@ impl ProjectedBoundary {
             needs_refinement,
         }
     }
+
+    const fn usable(&self) -> bool { self.pieces.is_some() && !self.needs_refinement }
+}
+
+struct ProjectedFaces<'a, F, K> {
+    faces: &'a [F],
+    projected: Vec<ProjectedBoundary>,
+    incidence: Vec<Vec<K>>,
+    initial_usable: Vec<bool>,
+}
+
+impl<F: Parallelizable, K: Clone + Eq + Hash> ProjectedFaces<'_, F, K> {
+    fn reproject_changed<State: Parallelizable>(
+        &mut self,
+        state: &State,
+        changed: &HashSet<K>,
+        project: &(impl Fn(&State, usize, &F) -> ProjectedBoundary + Parallelizable),
+    ) {
+        let affected = self
+            .incidence
+            .iter()
+            .enumerate()
+            .filter(|(_, edges)| edges.iter().any(|edge| changed.contains(edge)))
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        let faces = self.faces;
+        let reproject = |&index: &usize| (index, project(state, index, &faces[index]));
+        #[cfg(not(target_arch = "wasm32"))]
+        let replacements: Vec<_> = affected.par_iter().map(reproject).collect();
+        #[cfg(target_arch = "wasm32")]
+        let replacements: Vec<_> = affected.iter().map(reproject).collect();
+        for (index, replacement) in replacements {
+            self.projected[index] = replacement;
+        }
+    }
+
+    /// Keep only shared-chain refinements that repair a projection. If a
+    /// refinement invalidates a previously usable incident face, restore its
+    /// touched edges too. Each iteration removes at least one tentative
+    /// replacement; a repaired face whose supporting samples are restored is
+    /// reconsidered on the next iteration.
+    fn reconcile<State: Parallelizable>(
+        &mut self,
+        state: &mut State,
+        mut original: HashMap<K, PolylineCurve>,
+        project: &(impl Fn(&State, usize, &F) -> ProjectedBoundary + Parallelizable),
+        mut restore: impl FnMut(&mut State, &K, PolylineCurve),
+    ) {
+        while !original.is_empty() {
+            let transitions = self
+                .projected
+                .iter()
+                .zip(&self.initial_usable)
+                .zip(&self.incidence);
+            let repaired: HashSet<_> = transitions
+                .clone()
+                .filter(|((face, initial), _)| !**initial && face.usable())
+                .flat_map(|(_, edges)| edges.iter().cloned())
+                .collect();
+            let regressed: HashSet<_> = transitions
+                .filter(|((face, initial), _)| **initial && !face.usable())
+                .flat_map(|(_, edges)| edges.iter().cloned())
+                .collect();
+            let restore_keys: HashSet<_> = original
+                .keys()
+                .filter(|edge| !repaired.contains(edge) || regressed.contains(edge))
+                .cloned()
+                .collect();
+            if restore_keys.is_empty() {
+                break;
+            }
+            for edge in &restore_keys {
+                if let Some(samples) = original.remove(edge) {
+                    restore(state, edge, samples);
+                }
+            }
+            self.reproject_changed(state, &restore_keys, project);
+        }
+    }
 }
 
 /// Project faces once, then invalidate only the incident faces of a changed
@@ -174,29 +253,42 @@ fn refine_projected_boundaries<State: Parallelizable, F: Parallelizable, K: Clon
     tolerance: f64,
     project: impl Fn(&State, usize, &F) -> ProjectedBoundary + Parallelizable,
     face_edges: impl Fn(&F) -> Vec<K>,
-    mut refine: impl FnMut(&mut State, &K, f64) -> bool,
+    mut refine: impl FnMut(&mut State, &K, f64) -> Option<PolylineCurve>,
+    restore: impl FnMut(&mut State, &K, PolylineCurve),
 ) -> Vec<Option<Vec<PolyBoundaryPiece>>> {
     #[cfg(not(target_arch = "wasm32"))]
-    let mut projected: Vec<_> = faces
+    let projected: Vec<_> = faces
         .par_iter()
         .enumerate()
         .map(|(index, face)| project(state, index, face))
         .collect();
     #[cfg(target_arch = "wasm32")]
-    let mut projected: Vec<_> = faces
+    let projected: Vec<_> = faces
         .iter()
         .enumerate()
         .map(|(index, face)| project(state, index, face))
         .collect();
     let incidence = faces.iter().map(face_edges).collect::<Vec<_>>();
+    let initial_usable = projected
+        .iter()
+        .map(ProjectedBoundary::usable)
+        .collect::<Vec<_>>();
+    let mut plan = ProjectedFaces {
+        faces,
+        projected,
+        incidence,
+        initial_usable,
+    };
+    let mut original = HashMap::default();
     let mut chord = tolerance;
     loop {
         if !chord.is_finite() || chord <= KERNEL_EPSILON {
             break;
         }
-        let pending: HashSet<_> = projected
+        let pending: HashSet<_> = plan
+            .projected
             .iter()
-            .zip(&incidence)
+            .zip(&plan.incidence)
             .filter(|(face, _)| face.needs_refinement)
             .flat_map(|(_, edges)| edges.iter().cloned())
             .collect();
@@ -206,27 +298,19 @@ fn refine_projected_boundaries<State: Parallelizable, F: Parallelizable, K: Clon
         chord = (chord * 0.5).max(KERNEL_EPSILON);
         let changed: HashSet<_> = pending
             .into_iter()
-            .filter(|edge| refine(state, edge, chord))
+            .filter_map(|edge| {
+                let previous = refine(state, &edge, chord)?;
+                original.entry(edge.clone()).or_insert(previous);
+                Some(edge)
+            })
             .collect();
         if changed.is_empty() {
             continue;
         }
-        let affected = incidence
-            .iter()
-            .enumerate()
-            .filter(|(_, edges)| edges.iter().any(|edge| changed.contains(edge)))
-            .map(|(index, _)| index)
-            .collect::<Vec<_>>();
-        let reproject = |&index: &usize| (index, project(state, index, &faces[index]));
-        #[cfg(not(target_arch = "wasm32"))]
-        let replacements: Vec<_> = affected.par_iter().map(reproject).collect();
-        #[cfg(target_arch = "wasm32")]
-        let replacements: Vec<_> = affected.iter().map(reproject).collect();
-        for (index, replacement) in replacements {
-            projected[index] = replacement;
-        }
+        plan.reproject_changed(state, &changed, &project);
     }
-    projected.into_iter().map(|face| face.pieces).collect()
+    plan.reconcile(state, original, &project, restore);
+    plan.projected.into_iter().map(|face| face.pieces).collect()
 }
 
 fn refined_polyline(
@@ -314,13 +398,12 @@ where
         },
         |face| face.wires().iter().flatten().map(F::edge_index).collect(),
         |edges, &index, chord| {
-            let Some((sample, original)) = edges.get_mut(index).zip(original.get(index)) else {
-                return false;
-            };
-            refined_polyline(&original.curve, &sample.curve, chord).is_some_and(|candidate| {
-                sample.curve = candidate;
-                true
-            })
+            let (sample, original) = edges.get_mut(index).zip(original.get(index))?;
+            let candidate = refined_polyline(&original.curve, &sample.curve, chord)?;
+            Some(std::mem::replace(&mut sample.curve, candidate))
+        },
+        |edges, &index, previous| {
+            edges[index].curve = previous;
         },
     )
 }
@@ -361,16 +444,16 @@ pub(super) fn project_live_boundaries<C: PolylineableCurve, S: PreMeshableSurfac
         },
         |face| face.edge_iter().map(|edge| edge.id()).collect(),
         |sampled, id, chord| {
-            let Some((original, sample)) = originals.get(id).zip(sampled.get(id)) else {
-                return false;
-            };
+            let (original, sample) = originals.get(id).zip(sampled.get(id))?;
             let candidate = original.with_curve(|curve| {
                 sample.with_curve(|polyline| refined_polyline(curve, polyline, chord))
-            });
-            candidate.is_some_and(|curve| {
-                sample.set_curve(curve);
-                true
-            })
+            })?;
+            let previous = sample.curve();
+            sample.set_curve(candidate);
+            Some(previous)
+        },
+        |sampled, id, previous| {
+            sampled[id].set_curve(previous);
         },
     )
 }

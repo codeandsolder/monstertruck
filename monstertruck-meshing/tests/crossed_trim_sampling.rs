@@ -93,3 +93,50 @@ fn coarse_chords_preserve_the_hole_and_shared_edge_chains() -> anyhow::Result<()
     }
     Ok(())
 }
+
+#[test]
+fn irreconcilable_trim_does_not_replace_shared_samples_with_failed_refinement() {
+    // The entire hole is outside the actual curved exterior, even at
+    // infinite sampling resolution. More samples cannot make it a hole.
+    let outer = boundary(
+        &[
+            Point3::origin(),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+        ],
+        Some(Point3::new(1.16, 0.5, 0.0)),
+    );
+    let hole = boundary(
+        &[
+            Point3::new(1.12, 0.4, 0.0),
+            Point3::new(1.12, 0.6, 0.0),
+            Point3::new(1.14, 0.6, 0.0),
+            Point3::new(1.14, 0.4, 0.0),
+        ],
+        None,
+    );
+    let shell: monstertruck_topology::Shell<_, _, _> = vec![Face::new_unchecked(
+        vec![outer, hole],
+        Surface::Plane(Plane::xy()),
+    )]
+    .into_iter()
+    .collect();
+    let options = TessellationOptions {
+        tolerance: 0.1,
+        ..Default::default()
+    };
+    let source = shell.compress();
+    let meshed = cshell_triangulation_with(&source, options);
+    for (original, sampled) in source.edges.iter().zip(&meshed.edges) {
+        let expected = PolylineCurve::from_curve(
+            &original.curve,
+            original.curve.range_tuple(),
+            options.tolerance,
+        );
+        assert_eq!(
+            sampled.curve, expected,
+            "unsuccessful refinement changed the shared edge"
+        );
+    }
+}
