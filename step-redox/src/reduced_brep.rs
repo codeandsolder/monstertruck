@@ -1099,9 +1099,9 @@ mod tests {
             next_virtual_id: 1000,
         };
 
-        let merges = solid.plan_coplanar_face_merges();
+        let seam_removals = solid.plan_coplanar_face_merges();
         assert_eq!(
-            solid.apply_coplanar_merge_plans(merges),
+            solid.apply_coplanar_merge_plans(seam_removals),
             BTreeMap::from([(1, vec![1, 2])])
         );
         assert_eq!(solid.faces.len(), 1);
