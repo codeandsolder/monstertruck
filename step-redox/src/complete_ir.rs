@@ -6780,8 +6780,8 @@ END-ISO-10303-21;
         .ok_or_else(|| anyhow::anyhow!("legacy STEP host was not constructively recovered"))?;
         assert!(kernel_replay_is_single_solid(kernel, &native_fragment)?);
         assert_eq!(
-            kernel.summarize(kernel.evaluate(&native_fragment.model, native_fragment.root)?),
-            kernel.summarize(kernel.evaluate(&legacy.model, legacy.root)?),
+            kernel.summarize(&kernel.evaluate(&native_fragment.model, native_fragment.root)?),
+            kernel.summarize(&kernel.evaluate(&legacy.model, legacy.root)?),
             "native and previously exported host must have equal evaluated topology"
         );
 
