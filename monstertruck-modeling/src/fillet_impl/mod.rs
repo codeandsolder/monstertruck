@@ -38,12 +38,20 @@ pub fn fillet_edges(
                 }
                 Err(native) => {
                     return monstertruck_fillet::fillet_edges_generic(shell, edges, Some(options))
-                        .map_err(
-                            |general| monstertruck_fillet::FilletError::RoundConstruction {
-                                native,
-                                general: Box::new(general),
-                            },
-                        );
+                        .map_err(|general| {
+                            use monstertruck_fillet::FilletError;
+                            match general {
+                                FilletError::UnsupportedGeometry { .. }
+                                | FilletError::GeometryFailed { .. }
+                                | FilletError::FilletSurfaceComputationFailed => {
+                                    FilletError::RoundConstruction {
+                                        native,
+                                        general: Box::new(general),
+                                    }
+                                }
+                                other => other,
+                            }
+                        });
                 }
             }
         }
