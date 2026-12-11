@@ -347,6 +347,34 @@ impl AnalyticCarrier {
         })
     }
 
+    /// Certify the oriented carrier of a circular rational extrusion without
+    /// altering its authored parameterization. The complete directed circular
+    /// profile and the proportional axial control columns must qualify; an
+    /// arbitrary point-set fit or sampled normal is insufficient.
+    #[must_use = "the complete cylinder chart must qualify before using its carrier"]
+    pub fn circular_tensor(net: &BsplineSurface<Vector4>) -> Option<Self> {
+        let chart =
+            crate::analytic_cylinder_intersection::certified_circular_cylinder_chart(net.clone())?;
+        let axis = canonical_direction(chart.axis)?;
+        if !finite_point(chart.origin)
+            || !chart.radius.is_finite()
+            || chart.radius <= KERNEL_EPSILON
+        {
+            return None;
+        }
+        // In an angular-first chart, (axis × radial) × axis is outward.
+        // Axis reversal is already accounted for by the directed sweep
+        // measured about the actual axial column, not its canonical sign.
+        Some(Self {
+            support: AnalyticSupport::Cylinder {
+                origin: chart.origin,
+                axis,
+                radius: chart.radius,
+            },
+            orientation: chart.angular_first == (chart.sweep > 0.0),
+        })
+    }
+
     /// Compare two certified analytic supports and their *global* orientation.
     ///
     /// This is not a claim that trimmed boundaries or solids are equal.
