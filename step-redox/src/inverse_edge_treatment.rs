@@ -90,7 +90,9 @@ impl TreatmentTopology for NativeTreatmentTopology {
 
 mod coupled;
 mod curved_segment;
+mod miter_junction;
 mod segment;
+mod segment_contraction;
 pub mod spherical_junction;
 
 #[cfg(all(test, feature = "cad-kernel-monstertruck"))]
@@ -984,16 +986,43 @@ fn carrier_run_neighbors(
     ))
 }
 
+struct CollapsedLine {
+    source_edge_id: u64,
+    vertices: (KernelPatchVertexRef, KernelPatchVertexRef),
+    points: [[f64; 3]; 2],
+}
+
+struct RetainedEdits {
+    rewrites: Vec<KernelRetainedEdge>,
+    collapsed: Vec<CollapsedLine>,
+}
+
 fn normalize_retained_edge_rewrites(
     edits: &[EndpointEdit],
     data_section: usize,
     provenance: &impl TreatmentTopology,
 ) -> Result<Vec<KernelRetainedEdge>> {
+    let normalized = retained_edge_edits(edits, data_section, provenance)?;
+    if let Some(edge) = normalized.collapsed.first() {
+        bail!(
+            "retained edge #{} collapses after inverse treatment",
+            edge.source_edge_id
+        );
+    }
+    Ok(normalized.rewrites)
+}
+
+fn retained_edge_edits(
+    edits: &[EndpointEdit],
+    data_section: usize,
+    provenance: &impl TreatmentTopology,
+) -> Result<RetainedEdits> {
     let mut by_edge = BTreeMap::<u64, Vec<&EndpointEdit>>::new();
     for edit in edits {
         by_edge.entry(edit.edge.edge_id).or_default().push(edit);
     }
     let mut out = Vec::with_capacity(by_edge.len());
+    let mut collapsed = Vec::new();
     for (edge_id, edits) in by_edge {
         let representative = edits
             .first()
@@ -1052,13 +1081,22 @@ fn normalize_retained_edge_rewrites(
             )
         });
         let [front, back] = refs;
-        ensure!(
-            distance(points[0], points[1]) > GEOM_TOL_MM,
-            "retained edge #{edge_id} collapses after inverse treatment"
-        );
+        let vertices = (front?, back?);
+        if distance(points[0], points[1]) <= GEOM_TOL_MM {
+            ensure!(
+                curve_replacement.is_none(),
+                "retained curved edge #{edge_id} collapses after inverse treatment"
+            );
+            collapsed.push(CollapsedLine {
+                source_edge_id: edge_id,
+                vertices,
+                points,
+            });
+            continue;
+        }
         out.push(KernelRetainedEdge {
             edge: topology_edge(provenance, data_section, edge_id)?,
-            vertices: (front?, back?),
+            vertices,
             curve: curve_replacement
                 .cloned()
                 .unwrap_or(KernelPatchCurve::Line {
@@ -1067,7 +1105,10 @@ fn normalize_retained_edge_rewrites(
                 }),
         });
     }
-    Ok(out)
+    Ok(RetainedEdits {
+        rewrites: out,
+        collapsed,
+    })
 }
 
 const fn global_edge_endpoints(edge: &OrientedEdgeUse) -> ([u64; 2], [[f64; 3]; 2]) {
