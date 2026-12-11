@@ -60,7 +60,7 @@ pub fn try_chamfer_planar_edges(
     edges: &[crate::Edge],
     setbacks: &[f64],
 ) -> bool {
-    let Some(rebuilt) = planar_network::try_chamfer_planar_network(shell, edges, setbacks) else {
+    let Ok(rebuilt) = planar_network::chamfer_planar_network(shell, edges, setbacks) else {
         return false;
     };
     *shell = rebuilt;
@@ -81,14 +81,15 @@ pub fn chamfer_planar_edges(
     setbacks: &[f64],
 ) -> std::result::Result<(), monstertruck_fillet::FilletError> {
     use monstertruck_fillet::{FilletError, FilletOptions, FilletProfile, RadiusSpec};
-    if try_chamfer_planar_edges(shell, edges, setbacks) {
-        return Ok(());
-    }
-    let radii = planar_network::planar_chamfer_radii(shell, edges, setbacks).ok_or(
-        FilletError::UnsupportedGeometry {
-            context: planar_network::diagnose_chamfer_rim(shell, edges, setbacks),
-        },
-    )?;
+    let context = match planar_network::chamfer_planar_network(shell, edges, setbacks) {
+        Ok(rebuilt) => {
+            *shell = rebuilt;
+            return Ok(());
+        }
+        Err(reason) => reason,
+    };
+    let radii = planar_network::planar_chamfer_radii(shell, edges, setbacks)
+        .ok_or(FilletError::UnsupportedGeometry { context })?;
     fillet_edges(
         shell,
         edges,

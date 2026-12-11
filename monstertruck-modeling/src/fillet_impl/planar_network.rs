@@ -991,29 +991,15 @@ pub(super) fn try_round_planar_network(
     })
 }
 
-pub(super) fn try_chamfer_planar_network(
+pub(super) fn chamfer_planar_network(
     shell: &Shell,
     edges: &[Edge],
     setbacks: &[f64],
-) -> Option<Shell> {
-    planar_network(shell, edges, setbacks, PlanarTreatment::Chamfer).or_else(|| {
-        tangent_rim::try_tangent_rim(shell, edges, setbacks, tangent_rim::RimProfile::Chamfer)
-    })
-}
-
-pub(super) fn diagnose_chamfer_rim(
-    shell: &Shell,
-    edges: &[Edge],
-    setbacks: &[f64],
-) -> &'static str {
-    match tangent_rim::construct_tangent_rim(
-        shell,
-        edges,
-        setbacks,
-        tangent_rim::RimProfile::Chamfer,
-    ) {
-        Ok(_) => "inconsistent chamfer construction result",
-        Err(reason) => reason,
+) -> std::result::Result<Shell, &'static str> {
+    if let Some(rebuilt) = planar_network(shell, edges, setbacks, PlanarTreatment::Chamfer) {
+        Ok(rebuilt)
+    } else {
+        tangent_rim::construct_tangent_rim(shell, edges, setbacks, tangent_rim::RimProfile::Chamfer)
     }
 }
 
