@@ -506,7 +506,7 @@ fn spline_step_output_preserves_close_distinct_knots() {
         .collect::<Vec<_>>();
     let curve = BsplineCurve::new(knots.clone(), points.clone()).unwrap();
     let rational: NurbsCurve<Vector4> = NurbsCurve::new(
-        BsplineCurve::new(knots, points.iter().map(|p| p.to_homogeneous()).collect()).unwrap(),
+        BsplineCurve::new(knots, points.iter().map(Point3::to_homogeneous).collect()).unwrap(),
     );
     let expected = format!(
         "(3, 1, 1, 1, 3), ({}, {}, 0.5, 0.75, 1.0)",
