@@ -11,7 +11,11 @@
 //! branch interval, not just a set of sampled points on the two supports.
 
 use crate::{
-    IntervalBezierSpan, IntervalControl, RationalControlBounds, prelude::*,
+    IntervalBezierSpan, IntervalControl, RationalControlBounds,
+    analytic_carrier::AnalyticSupport,
+    analytic_curve_incidence::certify_nurbs_curve_on_support,
+    analytic_section_spline::{anchored_hermite, section_curve},
+    prelude::*,
     proof_interval_bezier_spans,
 };
 use monstertruck_core::interval::Interval;
@@ -183,6 +187,129 @@ impl TorusPlaneSection {
         self.center + self.normal * x + self.transverse * y + self.axis * z
     }
 
+    /// Exact point and meridian-angle derivative on one separated branch.
+    #[must_use]
+    pub fn evaluate_with_tangent(self, angle: f64, positive_branch: bool) -> (Point3, Vector3) {
+        let (s, c) = angle.sin_cos();
+        let rho = self.minor.mul_add(c, self.major);
+        let drho = -self.minor * s;
+        let z = self.minor * s;
+        let dz = self.minor * c;
+        let x = self.slope.mul_add(z, self.offset);
+        let dx = self.slope * dz;
+        let y =
+            ((rho - x.abs()) * (rho + x.abs())).sqrt() * if positive_branch { 1.0 } else { -1.0 };
+        let dy = rho.mul_add(drho, -x * dx) / y;
+        (
+            self.center + self.normal * x + self.transverse * y + self.axis * z,
+            self.normal * dx + self.transverse * dy + self.axis * dz,
+        )
+    }
+
+    /// Construct a finite directed section spline with a complete physical
+    /// error bound and actual topology endpoints. A regular noncircular
+    /// torus-plane section is not itself a rational conic.
+    #[must_use]
+    pub fn spline_between(
+        self,
+        start: f64,
+        sweep: f64,
+        positive_branch: bool,
+        endpoints: [Point3; 2],
+        tolerance: f64,
+    ) -> Option<BsplineCurve<Point3>> {
+        if !start.is_finite()
+            || !sweep.is_finite()
+            || sweep == 0.
+            || sweep.abs() > TAU
+            || !tolerance.is_finite()
+            || tolerance <= 0.
+        {
+            return None;
+        }
+        let end = start + sweep;
+        if (self.evaluate(start, positive_branch) - endpoints[0]).magnitude() > tolerance * 0.25
+            || (self.evaluate(end, positive_branch) - endpoints[1]).magnitude() > tolerance * 0.25
+        {
+            return None;
+        }
+        let curve = section_curve(start, end, endpoints, |a, b, anchors| {
+            let controls = anchored_hermite(
+                self.evaluate_with_tangent(a, positive_branch),
+                self.evaluate_with_tangent(b, positive_branch),
+                b - a,
+                anchors,
+            );
+            let span = BsplineCurve::new(KnotVector::bezier_knot(3), controls.to_vec()).ok()?;
+            // Prove the whole cubic's carrier residual and correct directed
+            // branch, not merely its analytic endpoint interpolation.
+            let proof = self.certify(&NurbsCurve::from(span), tolerance * 0.5)?;
+            (proof.positive_branch == positive_branch && proof.sweep_rad * sweep > 0.)
+                .then_some(controls)
+        })?;
+        let proof = self.certify(&NurbsCurve::from(curve.clone()), tolerance)?;
+        let angular = proof.angular_error_rad + tolerance / self.minor;
+        let start_delta = (proof.start_rad - start + PI).rem_euclid(TAU) - PI;
+        (proof.positive_branch == positive_branch
+            && start_delta.abs() <= angular
+            && (proof.sweep_rad - sweep).abs() <= 2. * angular)
+            .then_some(curve)
+    }
+
+    // A whole-spline polynomial incidence bound avoids subdividing every
+    // span down to the requested length tolerance merely to bound the
+    // variation of its enclosing coordinate box. Projection onto the plane
+    // changes x alone; the torus distance is exactly the radial error of
+    // its meridian circle. Lift that meridian displacement through the
+    // separated branch's uniformly bounded Jacobian.
+    fn global_section_fit(self, curve: &NurbsCurve<Vector4>, tolerance: f64) -> Option<f64> {
+        let normal = (self.normal - self.axis * self.slope).normalize();
+        let plane = AnalyticSupport::Plane {
+            origin: self.center + self.normal * self.offset,
+            normal,
+        };
+        let torus = AnalyticSupport::Torus {
+            center: self.center,
+            axis: self.axis,
+            major_radius: self.major,
+            minor_radius: self.minor,
+        };
+        let dp = certify_nurbs_curve_on_support(curve, plane, tolerance).deviation_mm()?;
+        let dt = certify_nurbs_curve_on_support(curve, torus, tolerance).deviation_mm()?;
+        let slope = Interval::point(self.slope.abs());
+        let x_error = Interval::point(dp)
+            .mul_outward(Interval::point(1.).add_outward(slope.square()).sqrt()?);
+        let meridian_error = Interval::point(dt).add_outward(x_error);
+        if meridian_error.hi >= self.minor {
+            return None;
+        }
+        let band = Interval::point(self.minor).add_outward(meridian_error);
+        let rho_min = Interval::point(self.major).sub_outward(band).lo;
+        let rho_max = Interval::point(self.major).add_outward(band).hi;
+        let x_max = Interval::point(self.offset.abs())
+            .add_outward(slope.mul_outward(band))
+            .hi;
+        if rho_min <= x_max {
+            return None;
+        }
+        let root = Interval::point(rho_min)
+            .square()
+            .sub_outward(Interval::point(x_max).square())
+            .sqrt()?;
+        let d_rho = Interval::point(rho_max).checked_div(root)?;
+        let d_z = Interval::point(x_max)
+            .mul_outward(slope)
+            .checked_div(root)?;
+        let lift = d_rho
+            .square()
+            .add_outward(d_z.square())
+            .add_outward(slope.square())
+            .add_outward(Interval::point(1.))
+            .sqrt()?;
+        let fit = x_error.add_outward(meridian_error.mul_outward(lift)).hi;
+        (fit.is_finite() && fit < tolerance).then_some(fit)
+    }
+
     /// Read the meridian chart of a plane-projected physical point. This is
     /// a proposal only; use the complete-curve certificate for admission.
     #[must_use]
@@ -240,7 +367,12 @@ impl TorusPlaneSection {
     // One finite interval of the original rational curve. All expressions
     // are enclosed by outward-rounded arithmetic and positive rational
     // Bernstein hulls, including its angular derivative.
-    fn piece(self, span: &IntervalBezierSpan, tolerance: f64) -> Option<Piece> {
+    fn piece(
+        self,
+        span: &IntervalBezierSpan,
+        tolerance: f64,
+        global_fit: Option<f64>,
+    ) -> Option<Piece> {
         let bounds = RationalControlBounds::from_controls(span.values.iter())?;
         let [x, y, z] = bounds.position;
         if !y.directed() {
@@ -264,47 +396,51 @@ impl TorusPlaneSection {
         if !numerator.directed() {
             return None;
         }
-        let meridian_length = u.square().add_outward(v.square()).sqrt()?;
-        let meridian_error = meridian_length
-            .sub_outward(Interval::point(self.minor))
-            .magnitude();
-        // Compare the projected source (rho,z) with its radial image on
-        // the meridian circle. Both endpoints and the intervening segment
-        // lie in this bounded box. Bound the exact lift Jacobian there.
-        let scale = Interval::point(self.minor).checked_div(meridian_length)?;
-        let radial_box = rho.union(
-            u.mul_outward(scale)
-                .add_outward(Interval::point(self.major)),
-        );
-        let height_box = z.union(v.mul_outward(scale));
-        let x_box = self.plane_x(height_box);
-        let min_rho = radial_box.lo;
-        let max_x = x_box.magnitude();
-        if min_rho <= max_x {
-            return None;
-        }
-        let root = Interval::point(min_rho)
-            .square()
-            .sub_outward(Interval::point(max_x).square())
-            .sqrt()?;
-        let d_rho = Interval::point(radial_box.hi).checked_div(root)?;
-        let d_z = Interval::point(max_x)
-            .scale(self.slope.abs())
-            .checked_div(root)?;
-        // Frobenius norm is a conservative upper bound on the 3x2 lift
-        // Jacobian. Both parameter directions are included.
-        let lift = d_rho
-            .square()
-            .add_outward(d_z.square())
-            .add_outward(Interval::point(self.slope).square())
-            .add_outward(Interval::point(1.0))
-            .sqrt()?
-            .hi;
-        let plane_error = x.sub_outward(projected_x).magnitude();
-        let fit = Interval::point(meridian_error)
-            .scale(lift)
-            .add_outward(Interval::point(plane_error))
-            .hi;
+        let fit = if let Some(fit) = global_fit {
+            fit
+        } else {
+            let meridian_length = u.square().add_outward(v.square()).sqrt()?;
+            let meridian_error = meridian_length
+                .sub_outward(Interval::point(self.minor))
+                .magnitude();
+            // Compare the projected source (rho,z) with its radial image on
+            // the meridian circle. Both endpoints and the intervening segment
+            // lie in this bounded box. Bound the exact lift Jacobian there.
+            let scale = Interval::point(self.minor).checked_div(meridian_length)?;
+            let radial_box = rho.union(
+                u.mul_outward(scale)
+                    .add_outward(Interval::point(self.major)),
+            );
+            let height_box = z.union(v.mul_outward(scale));
+            let x_box = self.plane_x(height_box);
+            let min_rho = radial_box.lo;
+            let max_x = x_box.magnitude();
+            if min_rho <= max_x {
+                return None;
+            }
+            let root = Interval::point(min_rho)
+                .square()
+                .sub_outward(Interval::point(max_x).square())
+                .sqrt()?;
+            let d_rho = Interval::point(radial_box.hi).checked_div(root)?;
+            let d_z = Interval::point(max_x)
+                .scale(self.slope.abs())
+                .checked_div(root)?;
+            // Frobenius norm is a conservative upper bound on the 3x2 lift
+            // Jacobian. Both parameter directions are included.
+            let lift = d_rho
+                .square()
+                .add_outward(d_z.square())
+                .add_outward(Interval::point(self.slope).square())
+                .add_outward(Interval::point(1.0))
+                .sqrt()?
+                .hi;
+            let plane_error = x.sub_outward(projected_x).magnitude();
+            Interval::point(meridian_error)
+                .scale(lift)
+                .add_outward(Interval::point(plane_error))
+                .hi
+        };
         if !fit.is_finite() || fit > tolerance {
             return None;
         }
@@ -355,6 +491,7 @@ impl TorusPlaneSection {
         {
             return None;
         }
+        let global_fit = self.global_section_fit(curve, tolerance);
         let mut spans = proof_interval_bezier_spans(spline)?;
         for span in &mut spans {
             for p in &mut span.values {
@@ -377,7 +514,7 @@ impl TorusPlaneSection {
             if visits > 65_536 || depth > 32 {
                 return None;
             }
-            let Some(piece) = self.piece(&span, tolerance) else {
+            let Some(piece) = self.piece(&span, tolerance, global_fit) else {
                 let [left, right] = span.split()?;
                 stack.push((right, depth + 1));
                 stack.push((left, depth + 1));
@@ -484,6 +621,52 @@ mod tests {
             )
             .is_none()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn constructs_nonradial_quarter_round_at_native_precision() -> anyhow::Result<()> {
+        for normal in [Vector3::unit_x(), Vector3::new(1., 0., 0.4)] {
+            let chart = TorusPlaneSection::new(
+                Point3::origin(),
+                Vector3::unit_z(),
+                Point3::new(0.075, 0., 0.),
+                normal,
+                0.55,
+                0.2,
+            )
+            .ok_or_else(|| anyhow::anyhow!("valid regular chart"))?;
+            for branch in [false, true] {
+                for (start, sweep) in [(PI / 2., PI / 2.), (PI, -PI / 2.)] {
+                    let ends = [
+                        chart.evaluate(start, branch),
+                        chart.evaluate(start + sweep, branch),
+                    ];
+                    let spline = chart
+                        .spline_between(start, sweep, branch, ends, 1e-6)
+                        .ok_or_else(|| anyhow::anyhow!("native precision finite section"))?;
+                    let rational = NurbsCurve::from(spline);
+                    let proof = chart
+                        .certify(&rational, 1e-6)
+                        .ok_or_else(|| anyhow::anyhow!("complete section proof"))?;
+                    assert!(proof.max_deviation_mm <= 1e-6);
+                    assert_eq!(proof.positive_branch, branch);
+                    assert!((proof.sweep_rad - sweep).abs() < 1e-8);
+                    assert!((rational.front() - ends[0]).magnitude() < 1e-12);
+                    assert!((rational.back() - ends[1]).magnitude() < 1e-12);
+                    for i in 0..=32 {
+                        let p = rational.evaluate(f64::from(i) / 32.);
+                        assert!(((p.x.hypot(p.y) - 0.55).hypot(p.z) - 0.2).abs() < 1e-6);
+                        assert!(
+                            (p - Point3::new(0.075, 0., 0.))
+                                .dot(normal.normalize())
+                                .abs()
+                                < 1e-6
+                        );
+                    }
+                }
+            }
+        }
         Ok(())
     }
 

@@ -154,6 +154,8 @@ pub mod analytic_conic;
 pub mod analytic_curve_incidence;
 /// Regular separated sections of a ring torus by a plane.
 pub mod analytic_torus_plane_section;
+/// Certified adaptive cubic construction for regular analytic section branches.
+pub mod analytic_section_spline;
 /// Explicit regular branches of nonparallel cylindrical surface intersections.
 pub mod analytic_cylinder_intersection;
 /// Non-sampling complete-curve locus bounds against finite line segments.
