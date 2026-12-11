@@ -132,3 +132,49 @@ fn spherical_relief_patches_preserve_native_chains_and_curved_area() -> anyhow::
     }
     Ok(())
 }
+
+#[test]
+fn round_treatment_preserves_closed_shell_through_quad_conversion() -> anyhow::Result<()> {
+    let source =
+        include_bytes!("../../step-redox/validation/fixtures/native_round_treatment_abda7f6d.step");
+    let document = ParsedStepSource::parse(source)?.resolve(StepCoordinateSpace::Millimetres);
+    let imported = document.import_solid(0, 181)?;
+    let shell = imported
+        .solid
+        .boundaries
+        .first()
+        .context("missing round-treatment shell")?;
+    for tolerance in [0.1, 0.001, 0.0001] {
+        let mut volume = None;
+        for mode in [
+            TessellationPrimitiveMode::Triangles,
+            TessellationPrimitiveMode::PreferQuads,
+            TessellationPrimitiveMode::AllQuads,
+        ] {
+            let options = TessellationOptions {
+                tolerance,
+                primitive: TessellationPrimitiveOptions {
+                    mode,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mesh = trimmed_cshell_triangulation_with(shell, options, |surface, point, hint| {
+                surface
+                    .search_parameter(point, hint, options.search_trials)
+                    .or_else(|| surface.search_parameter(point, None, options.search_trials))
+            });
+            let stitched = stitch_compressed_shell(&mesh, KERNEL_EPSILON)
+                .with_context(|| format!("{mode:?}, tolerance={tolerance}"))?;
+            assert_eq!(stitched.shell_condition(), ShellCondition::Closed);
+            let actual = stitched.volume().abs();
+            assert!(actual.is_finite() && actual > 0.0);
+            let expected = *volume.get_or_insert(actual);
+            assert!(
+                (actual - expected).abs() <= 1.0e-9,
+                "{mode:?} at {tolerance}: changed triangle approximation volume from {expected} to {actual}"
+            );
+        }
+    }
+    Ok(())
+}

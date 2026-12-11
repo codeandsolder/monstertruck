@@ -11,7 +11,8 @@ use super::{
     UvKey, align_full_period_open_pair, align_periodic_open_pair,
     close_open_periodic_curve_to_singular, compact_periodic_closed_loop, connect_edges, mesh,
     native_boundary_slack, normalize_range, open_periodic_closed_loop, periodic_axis_full_span,
-    periodic_open_axis_full_span, polyline_on_surface, surface_point_with_cache,
+    periodic_open_axis_full_span, polyline_on_surface, sampled_periodic_collapse,
+    surface_point_with_cache,
 };
 use super::{
     ConstraintVertices,
@@ -432,6 +433,80 @@ fn boundary_uv_bounds(closed: &[Vec<SurfacePoint>]) -> (Point2, Point2) {
     (uv_min, uv_max)
 }
 
+// Consecutive representatives of a certified singular orbit describe
+// one physical vertex. This is a chart identity, not proximity welding:
+// distinct samples on an ordinary small curved edge remain distinct.
+fn singular_segment_aliases(
+    loops: &[Vec<SurfacePoint>],
+    surface: &impl PreMeshableSurface,
+) -> Vec<(Point2, Point2)> {
+    let (u_range, v_range) = surface.try_range_tuple();
+    let mut aliases = Vec::new();
+    for (axis, period, transverse_range) in [
+        (0, surface.period_u(), v_range),
+        (1, surface.period_v(), u_range),
+    ] {
+        let (Some(period), Some(range)) = (period, transverse_range) else {
+            continue;
+        };
+        let Some(slack) = native_boundary_slack(range, 0.0) else {
+            continue;
+        };
+        for wire in loops {
+            for (a, b) in wire.iter().circular_tuple_windows() {
+                if a.point.distance(b.point) <= super::super::KERNEL_EPSILON
+                    && (a[1 - axis] - b[1 - axis]).abs() <= slack
+                    && (a[axis] - b[axis]).abs() > 0.0
+                    && sampled_periodic_collapse(surface, axis, a.uv, period)
+                    && sampled_periodic_collapse(surface, axis, b.uv, period)
+                {
+                    aliases.push((a.uv, b.uv));
+                }
+            }
+        }
+    }
+    aliases
+}
+
+fn chart_alias_root(aliases: &mut HashMap<UvKey, UvKey>, key: UvKey) -> UvKey {
+    let mut root = key;
+    while let Some(&next) = aliases.get(&root) {
+        if next == root {
+            break;
+        }
+        root = next;
+    }
+    let mut current = key;
+    while let Some(&next) = aliases.get(&current) {
+        if next == root {
+            break;
+        }
+        aliases.insert(current, root);
+        current = next;
+    }
+    root
+}
+
+fn chart_alias_map(identifications: Vec<(Point2, Point2)>) -> HashMap<UvKey, UvKey> {
+    let key = |p: Point2| super::uv_key(Point2::new(spade_round(p.x), spade_round(p.y)));
+    let mut aliases = HashMap::default();
+    for &(a, b) in &identifications {
+        let (first, second) = (key(a), key(b));
+        let root_a = chart_alias_root(&mut aliases, first);
+        let root_b = chart_alias_root(&mut aliases, second);
+        let root = root_a.min(root_b);
+        aliases.insert(root_a, root);
+        aliases.insert(root_b, root);
+        aliases.entry(first).or_insert(root);
+        aliases.entry(second).or_insert(root);
+    }
+    for (a, b) in identifications {
+        chart_alias_root(&mut aliases, key(a));
+        chart_alias_root(&mut aliases, key(b));
+    }
+    aliases
+}
+
 impl PolyBoundary {
     pub(in crate::tessellation::triangulation) fn new(
         pieces: Vec<PolyBoundaryPiece>,
@@ -470,14 +545,9 @@ impl PolyBoundary {
         add_surface_domain_boundary_if_needed(&mut closed, surface, tolerance, &mut point_cache);
         normalize_closed_loop_winding(&mut closed);
         align_periodic_inner_loops(&mut closed, surface);
+        identifications.extend(singular_segment_aliases(&closed, surface));
         let mut boundary = Self::from_closed_loops(closed);
-        for (a, b) in identifications {
-            let key = |p: Point2| super::uv_key(Point2::new(spade_round(p.x), spade_round(p.y)));
-            let first = key(a);
-            let second = key(b);
-            boundary.chart_aliases.insert(first, first);
-            boundary.chart_aliases.insert(second, first);
-        }
+        boundary.chart_aliases = chart_alias_map(identifications);
         boundary
     }
 
