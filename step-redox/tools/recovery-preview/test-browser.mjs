@@ -1,6 +1,5 @@
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
-import "./test-live-cut.mjs";
 import "./test-catalogue.mjs";
 import "./test-diagnostics.mjs";
 

@@ -11,7 +11,7 @@ use web_time::Instant;
 mod wasm;
 
 mod budget;
-pub use budget::{BudgetCatalogue, BudgetCurve, BudgetPoint, CataloguePanel};
+pub use budget::{BudgetCatalogue, BudgetCurve, BudgetPoint, CataloguePanel, ReprojectedCut};
 mod demo;
 pub use demo::demo_asset;
 
@@ -369,7 +369,7 @@ struct Summary<'a> {
     instances: Vec<InstanceInfo<'a>>,
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 pub struct SelectedTier {
     pub id: u32,
     pub tier: usize,
@@ -768,7 +768,7 @@ fn select<'a>(
     cut: Cut,
 ) -> (usize, &'a [u32], f64) {
     let tier = cut.ordinal.map_or_else(
-        || levels.partition_point(|level| f64::from(level.error) * scale <= cut.budget_px),
+        || budget::tier_for(levels, scale, cut.budget_px, |level| level.error),
         |ordinal| ordinal.min(levels.len()),
     );
     tier.checked_sub(1)
@@ -777,7 +777,7 @@ fn select<'a>(
             (
                 tier,
                 level.indices.as_slice(),
-                f64::from(level.error) * scale,
+                budget::projected_error(level.error, scale),
             )
         })
 }
@@ -801,11 +801,7 @@ impl LodStage {
         cache: &mut BTreeMap<(usize, usize), Vec<u32>>,
     ) -> Result<bool> {
         let tier = cut.ordinal.map_or_else(
-            || {
-                cluster
-                    .tiers
-                    .partition_point(|level| f64::from(level.error_m) * scale <= cut.budget_px)
-            },
+            || budget::tier_for(&cluster.tiers, scale, cut.budget_px, |level| level.error_m),
             |ordinal| ordinal.min(cluster.tiers.len()),
         );
         let Some(level) = tier
@@ -814,7 +810,7 @@ impl LodStage {
         else {
             return Ok(false);
         };
-        let error = f64::from(level.error_m) * scale;
+        let error = budget::projected_error(level.error_m, scale);
         ensure!(error.is_finite(), "projected cluster error overflow");
         let selected = match cache.entry((draw.mesh_id, tier)) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),

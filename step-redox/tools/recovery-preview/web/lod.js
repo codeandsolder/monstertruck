@@ -1,5 +1,4 @@
 import {resolveCatalogue} from "./lod-catalogue.js";
-import {reprojectUnchanged} from "./live-cut.js";
 import {BudgetPlot} from "./lod-budget.js";
 import {PolicyEditor} from "./lod-policy.js";
 import {installFileDrop} from "./file-drop.js";
@@ -208,10 +207,13 @@ function update({applyPolicy=false,liveOnly=false}={}){
       return;
     }
     const scale=next.extent/summary.frame.span_m,changed=[];
-    for(const [panel,key] of [[1,"current"],[2,"external"]]){
-      const retained=reprojectUnchanged(stages[panel],summary.instances,key,scale,next.budget);
-      if(retained){stages[panel]=retained;}
-      else changed.push(panel);
+    for(const panel of [1,2]){
+      const stage=stages[panel];
+      const retained=stage&&JSON.parse(budgetCatalogue.reproject(panel,scale,next.budget,JSON.stringify(stage.selected)));
+      if(retained){
+        for(const [i,error] of retained.errors.entries())stage.selected[i].error_px=error;
+        stage.max_error_px=retained.max_error_px;
+      }else changed.push(panel);
     }
     settings=next;
     for(const panel of panels)if(!changed.includes(panel))renderStats(panel);

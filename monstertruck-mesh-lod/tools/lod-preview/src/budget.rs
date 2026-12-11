@@ -1,9 +1,9 @@
 //! Exact projected-error sweep of the normalized, baked tier catalogue.
 
-use super::Tier;
+use super::{SelectedTier, Tier};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::num::NonZeroU32;
+use std::{collections::BTreeSet, num::NonZeroU32};
 
 /// Tier family represented by one comparison panel.
 #[derive(Clone, Copy, Debug)]
@@ -29,12 +29,63 @@ struct Instance {
     scale: f64,
 }
 
+#[derive(Deserialize)]
+struct WireCatalogue {
+    mesh_catalogue: Vec<Definition>,
+    instances: Vec<Instance>,
+}
+
 /// Read-only normalized catalogue shared by the native and browser viewers.
 /// Instances reference definitions rather than duplicating their tier arrays.
-#[derive(Deserialize)]
 pub struct BudgetCatalogue {
     mesh_catalogue: Vec<Definition>,
     instances: Vec<Instance>,
+}
+
+/// New projected errors for an unchanged retained geometry cut.
+/// The caller keeps all geometry, identity and measurement ownership.
+#[derive(Debug, Serialize)]
+pub struct ReprojectedCut {
+    pub errors: Vec<f64>,
+    pub max_error_px: f64,
+}
+
+impl Definition {
+    fn levels(&self, panel: CataloguePanel) -> &[Tier] {
+        match panel {
+            CataloguePanel::Current => &self.current,
+            CataloguePanel::External => &self.external,
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        for levels in [&self.current, &self.external] {
+            let mut previous = self.triangles;
+            let mut previous_error = 0.0;
+            for level in levels {
+                ensure!(
+                    level.error_m.is_finite()
+                        && level.error_m >= previous_error
+                        && level.triangles <= previous,
+                    "nonmonotone baked LOD tiers"
+                );
+                previous = level.triangles;
+                previous_error = level.error_m;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn projected_error(error: f32, scale: f64) -> f64 { f64::from(error) * scale }
+
+pub(super) fn tier_for<T>(
+    levels: &[T],
+    scale: f64,
+    budget: f64,
+    error: impl Fn(&T) -> f32,
+) -> usize {
+    levels.partition_point(|level| projected_error(error(level), scale) <= budget)
 }
 
 /// A transition in the exact projected-error cut.
@@ -73,17 +124,10 @@ fn transitions(
     source: usize,
     scale: f64,
     panel: CataloguePanel,
-) -> Result<()> {
+) {
     let mut previous = source;
-    let mut previous_error = 0.0;
     for level in levels {
-        ensure!(
-            level.error_m.is_finite()
-                && level.error_m >= previous_error
-                && level.triangles <= previous,
-            "nonmonotone baked LOD tiers"
-        );
-        let error = f64::from(level.error_m) * scale;
+        let error = projected_error(level.error_m, scale);
         if !error.is_finite() {
             break;
         }
@@ -93,9 +137,7 @@ fn transitions(
             panel,
         });
         previous = level.triangles;
-        previous_error = level.error_m;
     }
-    Ok(())
 }
 
 impl BudgetCatalogue {
@@ -103,21 +145,77 @@ impl BudgetCatalogue {
     /// # Errors
     /// Malformed JSON or invalid definition reference.
     pub fn from_summary(summary: &str) -> Result<Self> {
-        let catalogue: Self = serde_json::from_str(summary)?;
-        for instance in &catalogue.instances {
+        let WireCatalogue {
+            mesh_catalogue,
+            instances,
+        } = serde_json::from_str(summary)?;
+        for (index, mesh) in mesh_catalogue.iter().enumerate() {
+            ensure!(mesh.id == index, "invalid mesh definition identity");
+            mesh.validate()?;
+        }
+        let mut ids = BTreeSet::new();
+        for instance in &instances {
             ensure!(
-                catalogue
-                    .mesh_catalogue
-                    .get(instance.mesh)
-                    .is_some_and(|mesh| mesh.id == instance.mesh),
+                instance.mesh < mesh_catalogue.len(),
                 "invalid mesh catalogue reference"
+            );
+            ensure!(
+                instance.id != 0 && ids.insert(instance.id),
+                "invalid or duplicate instance identity"
             );
             ensure!(
                 instance.scale.is_finite() && instance.scale > 0.0,
                 "invalid instance scale"
             );
         }
-        Ok(catalogue)
+        Ok(Self {
+            mesh_catalogue,
+            instances,
+        })
+    }
+
+    /// Reproject a retained geometry cut without changing its tier identities.
+    /// Returns None whenever any instance or tier changes, even when aggregate
+    /// triangle counts happen to match. No caller-owned state is mutated.
+    /// # Errors
+    /// Invalid projected scale or budget.
+    pub fn reproject(
+        &self,
+        panel: CataloguePanel,
+        scale: f64,
+        budget: f64,
+        selected: &[SelectedTier],
+    ) -> Result<Option<ReprojectedCut>> {
+        ensure!(
+            scale.is_finite() && scale > 0.0 && budget.is_finite() && budget >= 0.0,
+            "invalid projected cut"
+        );
+        if selected.len() != self.instances.len() {
+            return Ok(None);
+        }
+        let mut errors = Vec::with_capacity(selected.len());
+        let mut max_error_px = 0.0_f64;
+        for (instance, previous) in self.instances.iter().zip(selected) {
+            let levels = self.mesh_catalogue[instance.mesh].levels(panel);
+            let projected_scale = instance.scale * scale;
+            ensure!(
+                projected_scale.is_finite(),
+                "projected instance scale overflow"
+            );
+            let tier = tier_for(levels, projected_scale, budget, |level| level.error_m);
+            if previous.id != instance.id || previous.tier != tier {
+                return Ok(None);
+            }
+            let error = tier.checked_sub(1).map_or(0.0, |index| {
+                projected_error(levels[index].error_m, projected_scale)
+            });
+            max_error_px = max_error_px.max(error);
+            errors.push(error);
+        }
+        Ok(Some(ReprojectedCut {
+            errors,
+            max_error_px,
+        }))
     }
 
     /// Sweep either all instances or one selected instance at pixels/metre.
@@ -148,14 +246,14 @@ impl BudgetCatalogue {
                 mesh.triangles,
                 projected_scale,
                 CataloguePanel::Current,
-            )?;
+            );
             transitions(
                 &mut events,
                 &mesh.external,
                 mesh.triangles,
                 projected_scale,
                 CataloguePanel::External,
-            )?;
+            );
         }
         ensure!(selected.is_none() || matched, "unknown selected instance");
         events.sort_unstable_by(|a, b| a.error.total_cmp(&b.error));
@@ -278,6 +376,83 @@ mod tests {
                             .find(|p| p.count(panel) <= count)
                     );
                 }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reprojected_errors_match_actual_cuts_without_rebuilding_unchanged_geometry() -> Result<()> {
+        let mut session = LodSession::open(demo_asset()?.as_bytes())?;
+        let config = session.default_config();
+        session.bake(config)?;
+        let catalogue = BudgetCatalogue::from_summary(&session.summary()?)?;
+        let extent_px = 512.0;
+        let base_scale = extent_px / session.frame.span_m;
+        let curve = catalogue.curve(base_scale, None)?;
+        for (panel, family) in [(1, CataloguePanel::Current), (2, CataloguePanel::External)] {
+            for point in &curve.points {
+                let initial = session.stage(
+                    panel,
+                    Cut {
+                        extent_px,
+                        budget_px: point.error,
+                        ordinal: None,
+                    },
+                    None,
+                )?;
+                for ratio in [0.5, 1.0, 2.0] {
+                    let extent_px = extent_px * ratio;
+                    let actual = session.stage(
+                        panel,
+                        Cut {
+                            extent_px,
+                            budget_px: point.error,
+                            ordinal: None,
+                        },
+                        None,
+                    )?;
+                    let retained = catalogue.reproject(
+                        family,
+                        extent_px / session.frame.span_m,
+                        point.error,
+                        &initial.info.selected,
+                    )?;
+                    let same = initial
+                        .info
+                        .selected
+                        .iter()
+                        .zip(&actual.info.selected)
+                        .all(|(a, b)| a.id == b.id && a.tier == b.tier);
+                    assert_eq!(retained.is_some(), same);
+                    if let Some(retained) = retained {
+                        assert_eq!(
+                            retained
+                                .errors
+                                .iter()
+                                .map(|error| error.to_bits())
+                                .collect::<Vec<_>>(),
+                            actual
+                                .info
+                                .selected
+                                .iter()
+                                .map(|tier| tier.error_px.to_bits())
+                                .collect::<Vec<_>>()
+                        );
+                        assert_eq!(
+                            retained.max_error_px.to_bits(),
+                            actual.info.max_error_px.to_bits()
+                        );
+                        assert_eq!(initial.groups, actual.groups);
+                    }
+                }
+                let mut reordered = initial.info.selected.clone();
+                reordered.swap(0, 1);
+                assert!(
+                    catalogue
+                        .reproject(family, base_scale, point.error, &reordered)?
+                        .is_none()
+                );
             }
         }
         Ok(())

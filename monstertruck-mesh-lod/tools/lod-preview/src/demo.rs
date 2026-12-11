@@ -3,12 +3,24 @@
 use super::{Asset, AssetPolicy, Instance, Mesh, SCHEMA};
 use anyhow::Result;
 
-fn vertex(position: [f32; 3], normal: [f32; 3], uv: [f32; 2]) -> [f32; 16] {
-    let [x, y, z] = position;
-    let [nx, ny, nz] = normal;
-    let [u, v] = uv;
+const fn vertex(position: [f32; 3], normal: [f32; 3], uv: [f32; 2]) -> [f32; 16] {
     [
-        x, y, z, nx, ny, nz, u, v, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        position[0],
+        position[1],
+        position[2],
+        normal[0],
+        normal[1],
+        normal[2],
+        uv[0],
+        uv[1],
+        1.0,
+        1.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
     ]
 }
 

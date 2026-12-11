@@ -61,6 +61,14 @@ impl LodPreviewStage {
     pub fn take_triangle_groups(&mut self) -> Vec<u32> { std::mem::take(&mut self.0.groups) }
 }
 
+fn catalogue_panel(panel: u32) -> Result<super::CataloguePanel, JsValue> {
+    match panel {
+        1 => Ok(super::CataloguePanel::Current),
+        2 => Ok(super::CataloguePanel::External),
+        _ => Err(error("unknown LOD catalogue")),
+    }
+}
+
 /// Retain the normalized catalogue on the UI thread across scale changes.
 #[wasm_bindgen]
 pub struct LodBudgetCatalogue(super::BudgetCatalogue);
@@ -79,6 +87,22 @@ impl LodBudgetCatalogue {
             .curve(scale, std::num::NonZeroU32::new(scope))
             .map(LodBudgetCurve)
             .map_err(error)
+    }
+    /// Return only the new errors if the selected instance/tier identities
+    /// remain unchanged. The UI retains the original buffers and measurements.
+    pub fn reproject(
+        &self,
+        panel: u32,
+        scale: f64,
+        budget: f64,
+        selected: &str,
+    ) -> Result<String, JsValue> {
+        let selected: Vec<super::SelectedTier> = serde_json::from_str(selected).map_err(error)?;
+        let result = self
+            .0
+            .reproject(catalogue_panel(panel)?, scale, budget, &selected)
+            .map_err(error)?;
+        serde_json::to_string(&result).map_err(error)
     }
 }
 
@@ -99,11 +123,7 @@ impl LodBudgetCurve {
     }
 
     pub fn budget_for(&self, panel: u32, triangles: usize) -> Result<String, JsValue> {
-        let panel = match panel {
-            1 => super::CataloguePanel::Current,
-            2 => super::CataloguePanel::External,
-            _ => return Err(error("unknown LOD catalogue")),
-        };
+        let panel = catalogue_panel(panel)?;
         serde_json::to_string(&self.0.budget_for(panel, triangles)).map_err(error)
     }
 }
@@ -153,6 +173,18 @@ mod tests {
                     })
                     .sum::<Result<u64, JsValue>>()?;
                 assert_eq!(point[key], count);
+                let retained: Value = serde_json::from_str(&catalogue.reproject(
+                    panel,
+                    extent / span,
+                    budget,
+                    &info["selected"].to_string(),
+                )?)
+                .map_err(error)?;
+                assert_eq!(retained["max_error_px"], info["max_error_px"]);
+                assert_eq!(
+                    retained["errors"],
+                    Value::Array(counts.iter().map(|tier| tier["error_px"].clone()).collect())
+                );
             }
             assert_eq!(
                 serde_json::from_str::<Value>(&curve.cut_at(budget)?).map_err(error)?,
