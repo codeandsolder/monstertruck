@@ -180,6 +180,7 @@ impl<P: monstertruck_core::DeterministicContentHash> monstertruck_core::Determin
     fn content_hash<H: std::hash::Hasher>(&self, state: &mut H) { self.0.content_hash(state); }
 }
 
+mod attribute_update;
 mod attributes;
 /// Defines errors
 pub mod errors;

@@ -1,6 +1,5 @@
 use super::{
-    BoundingBox, ElementWise, Faces, MetricSpace, Point3, PolygonMesh, PolygonMeshEditor,
-    StandardAttributes, Vector2, Vector3, Vertex,
+    BoundingBox, ElementWise, Faces, MetricSpace, Point3, PolygonMesh, Vector2, Vector3, Vertex,
 };
 use rustc_hash::FxHashMap as HashMap;
 use std::iter::Iterator;
@@ -99,47 +98,9 @@ pub trait OptimizingFilter {
     fn put_together_same_attrs(&mut self, tol: f64) -> &mut Self;
 }
 
-fn all_pos_mut(faces: &mut Faces) -> impl Iterator<Item = &mut usize> {
-    faces.face_iter_mut().flatten().map(move |v| &mut v.pos)
-}
-
-fn all_uv_mut(faces: &mut Faces) -> impl Iterator<Item = &mut usize> {
-    faces
-        .face_iter_mut()
-        .flatten()
-        .filter_map(move |v| v.uv.as_mut())
-}
-
-fn all_nor_mut(faces: &mut Faces) -> impl Iterator<Item = &mut usize> {
-    faces
-        .face_iter_mut()
-        .flatten()
-        .filter_map(move |v| v.nor.as_mut())
-}
-
 impl OptimizingFilter for PolygonMesh {
     fn remove_unused_attrs(&mut self) -> &mut Self {
-        let mut mesh = self.editor();
-        let PolygonMeshEditor {
-            attributes:
-                StandardAttributes {
-                    positions,
-                    uv_coords,
-                    normals,
-                },
-            faces,
-            ..
-        } = &mut mesh;
-        let pos_iter = all_pos_mut(faces);
-        let idcs = sub_remove_unused_attrs(pos_iter, positions.len());
-        *positions = idcs.iter().map(|i| positions[*i]).collect();
-        let uv_iter = all_uv_mut(faces);
-        let idcs = sub_remove_unused_attrs(uv_iter, uv_coords.len());
-        *uv_coords = idcs.iter().map(|i| uv_coords[*i]).collect();
-        let nor_iter = all_nor_mut(faces);
-        let idcs = sub_remove_unused_attrs(nor_iter, normals.len());
-        *normals = idcs.iter().map(|i| normals[*i]).collect();
-        drop(mesh);
+        let _ = self.compact_attributes();
         self
     }
 
@@ -165,51 +126,20 @@ impl OptimizingFilter for PolygonMesh {
     }
 
     fn put_together_same_attrs(&mut self, tol: f64) -> &mut Self {
-        let mut mesh = self.editor();
-        let PolygonMeshEditor {
-            attributes:
-                StandardAttributes {
-                    positions,
-                    uv_coords,
-                    normals,
-                },
-            faces,
-            ..
-        } = &mut mesh;
-        let bnd_box: BoundingBox<_> = positions.iter().collect();
+        let bnd_box: BoundingBox<_> = self.positions().iter().collect();
         let center = bnd_box.center();
         let diag = bnd_box.diagonal().map(|a| f64::max(a.abs(), 1.0));
-        let normalized_positions = positions
+        let normalized_positions = self
+            .positions()
             .iter()
             .map(move |position| 2.0 * (position - center).zip(diag, |a, b| a / b))
             .collect::<Vec<_>>();
         let pos_map = sub_put_together_same_attrs(&normalized_positions, tol);
-        all_pos_mut(faces).for_each(|idx| *idx = pos_map[*idx]);
-        let uv_map = sub_put_together_same_attrs(uv_coords, tol);
-        all_uv_mut(faces).for_each(|idx| *idx = uv_map[*idx]);
-        let nor_map = sub_put_together_same_attrs(normals, tol);
-        all_nor_mut(faces).for_each(|idx| *idx = nor_map[*idx]);
-        drop(mesh);
+        let uv_map = sub_put_together_same_attrs(self.uv_coords(), tol);
+        let nor_map = sub_put_together_same_attrs(self.normals(), tol);
+        let _ = self.remap_attribute_indices([&pos_map, &uv_map, &nor_map]);
         self
     }
-}
-
-fn sub_remove_unused_attrs<'a, I: Iterator<Item = &'a mut usize>>(
-    iter: I,
-    old_len: usize,
-) -> Vec<usize> {
-    let mut new2old = Vec::new();
-    let mut old2new = vec![None; old_len];
-    for idx in iter {
-        let old_idx = *idx;
-        *idx = old2new[old_idx].unwrap_or_else(|| {
-            let new_idx = new2old.len();
-            new2old.push(old_idx);
-            old2new[old_idx] = Some(new_idx);
-            new_idx
-        });
-    }
-    new2old
 }
 
 trait SameAttr: Copy + CastIntVector + MetricSpace<Metric = f64> {}
