@@ -235,14 +235,22 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     check($("status1").dataset.state==="complete","Nested native recovery failed: "+$("constructive").textContent);
     const nestedNodes=$("constructive").querySelectorAll("button[data-node-id]");
     check(nestedNodes.length>1,"Nested fixture did not expose a constructive graph");
+    const rootId=nestedNodes[0].dataset.nodeId, childId=nestedNodes[1].dataset.nodeId;
     nestedNodes[1].click();
-    const nestedIsolate=[...$("selection").querySelectorAll("button")].find(b=>b.textContent==="Isolate this node");
-    check(nestedIsolate&&!nestedIsolate.disabled,"No nested intermediate replay");
-    nestedIsolate.click();
-    await until(()=>$("activity").textContent.startsWith("Intermediate replay")&&!$("nativeReset").disabled,"Nested intermediate replay");
+    await until(()=>$("activity").textContent.startsWith("Intermediate replay")&&!$("nativeReset").disabled,"Single-click nested intermediate replay");
+    check($("nativeMode").textContent.includes("Isolated node "+childId+" ·"),"Wrong graph operation replayed");
+    check([...$("constructive").querySelectorAll("button[data-node-id].selected")].every(row=>row.dataset.nodeId===childId),"Graph selection leaked to other nodes");
+    check($("constructive").querySelector('[data-node-id="'+childId+'"]').getAttribute("aria-pressed")==="true","Selected graph operation missing");
     check($("stats").children[1].textContent.includes("Not applicable"),"Nested intermediate claimed final proof");
-    $("nativeReset").click();
-    await until(()=>$("activity").textContent.startsWith("Full recovered solid restored"),"Nested restore");
+    $("constructive").querySelector('[data-node-id="'+rootId+'"]').click();
+    await until(()=>$("activity").textContent.startsWith("Full recovered solid restored"),"Graph root restores final solid");
+    check($("nativeReset").hidden,"Root selection left the intermediate visible");
+    // Selecting a node and immediately selecting the root must not leave the
+    // earlier replay visible after the worker finishes.
+    $("constructive").querySelector('[data-node-id="'+childId+'"]').click();
+    $("constructive").querySelector('[data-node-id="'+rootId+'"]').click();
+    await until(()=>$("nativeReset").hidden&&$("run").disabled===false,"Latest graph selection wins");
+    check($("constructive").querySelector('[data-node-id="'+rootId+'"]').getAttribute("aria-pressed")==="true","Root selection lost during replay");
     // Distinct repeated occurrences retain the same recovered definition and
     // have independent root-space positions and orientations.
     $("sample").value="native_repeated_box_assembly.step";
