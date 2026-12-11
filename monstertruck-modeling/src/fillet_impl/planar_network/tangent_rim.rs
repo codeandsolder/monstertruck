@@ -376,9 +376,15 @@ fn circular_rail(
     normal: Vector3,
     start: &Vertex,
     end: &Vertex,
-    original_center: Point3,
-    original_radius: f64,
 ) -> Option<Curve> {
+    let Side::Circular {
+        center: original_center,
+        radius: original_radius,
+        ..
+    } = rim.side
+    else {
+        return None;
+    };
     let source_start = rim.edge.front().point();
     let source_end = rim.edge.back().point();
     let frame = CircularArcFrame::new(
@@ -482,8 +488,6 @@ impl Patch {
                     normal,
                     &start.cap,
                     &end.cap,
-                    center,
-                    radius,
                 )?;
             }
             if !matches(&side_curve, &start.side, &end.side) {
@@ -494,8 +498,6 @@ impl Patch {
                     normal,
                     &start.side,
                     &end.side,
-                    center,
-                    radius,
                 )?;
             }
         }
@@ -745,12 +747,8 @@ fn cap_boundary(
             if component.contains(&a.face) && component.contains(&b.face) {
                 continue;
             }
-            if crate::certify_analytic_curve_on_surface(&edge.curve(), reference, KERNEL_EPSILON)
-                .deviation_mm()
-                .is_none()
-            {
-                return None;
-            }
+            crate::certify_analytic_curve_on_surface(&edge.curve(), reference, KERNEL_EPSILON)
+                .deviation_mm()?;
             let start = edge.front().id();
             let end = edge.back().id();
             if !incoming.insert(end) || outgoing.insert(start, edge).is_some() {

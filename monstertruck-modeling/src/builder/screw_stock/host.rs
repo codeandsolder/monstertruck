@@ -278,10 +278,8 @@ fn select(shell: &Shell, domain: &Domain) -> std::result::Result<Selection, Stri
             }
             for &band in &candidates {
                 let [a, b] = domain.bands[band].ends.map(|p| p[1]);
-                if lo >= a - TOL && hi <= b + TOL && hi > lo {
-                    if matched.replace(band).is_some() {
-                        return Err("ambiguous stock band".into());
-                    }
+                if lo >= a - TOL && hi <= b + TOL && hi > lo && matched.replace(band).is_some() {
+                    return Err("ambiguous stock band".into());
                 }
             }
         }

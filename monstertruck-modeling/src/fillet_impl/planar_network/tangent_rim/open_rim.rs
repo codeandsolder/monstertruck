@@ -106,7 +106,6 @@ fn terminal(
     cap: usize,
     rim: &RimEdge,
     vertex: &Vertex,
-    selected: &Set<EdgeId>,
     normal: Vector3,
     offsets: RimOffsets,
 ) -> Option<Terminal> {
@@ -147,7 +146,7 @@ fn terminal(
         Some(())
     };
     for id in incidence.at_vertex.get(&vertex.id())? {
-        if selected.contains(id) {
+        if *id == rim.edge.id() {
             continue;
         }
         let source = incidence.edges.get(id)?;
@@ -261,7 +260,6 @@ pub(super) fn construct(
         cap,
         first,
         first.edge.front(),
-        selected,
         normal,
         offsets,
     )
@@ -272,7 +270,6 @@ pub(super) fn construct(
         cap,
         last,
         last.edge.back(),
-        selected,
         normal,
         offsets,
     )
