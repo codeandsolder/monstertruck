@@ -862,6 +862,36 @@ where
             ) == CurveCoincidence::SampledValidation)
 }
 
+/// Conservative broad-phase rejection of a boundary inverse candidate.
+/// An accepted inverse can extrapolate slightly beyond its bounded parameter
+/// domain only when the extrapolated point is within the numerical length of
+/// an actual endpoint. Include that allowance as well as the query radius.
+fn boundary_bounds_may_hit(
+    bounds: Option<BoundingBox<Point3>>,
+    point: Point3,
+    radius: f64,
+    tolerances: BooleanTolerance,
+) -> bool {
+    let Some(bounds) = bounds else { return true };
+    if bounds.is_empty() || !radius.is_finite() || radius < 0.0 {
+        return true;
+    }
+    let pad = radius + tolerances.length;
+    let (lo, hi) = (bounds.min(), bounds.max());
+    (0..3).all(|axis| {
+        // The hull is an exclusion certificate, not an equality test.
+        // Leave arithmetic roundoff in the candidate set, even for caller
+        // tolerances below the resolution of these world coordinates.
+        let roundoff = 64.0 * f64::EPSILON * lo[axis].abs().max(hi[axis].abs());
+        let pad = pad + roundoff;
+        !lo[axis].is_finite()
+            || !hi[axis].is_finite()
+            || !point[axis].is_finite()
+            || (point[axis] >= (lo[axis] - pad).next_down()
+                && point[axis] <= (hi[axis] + pad).next_up())
+    })
+}
+
 impl<C> LoopsStore<Point3, C> {
     fn search_boundary_parameter(
         &self,
@@ -937,14 +967,23 @@ impl<C> LoopsStore<Point3, C> {
             })
             .filter(|(_, _, edge)| seen_edges.insert(edge.id()))
             .collect();
+        let bounds: Vec<_> = edges
+            .par_iter()
+            .map(|(_, _, edge)| edge.with_curve(BoundedCurve::certified_spatial_bounds))
+            .collect();
         let exact: Vec<_> = edges
             .par_iter()
-            .map(|(_, _, edge)| {
-                let curve = edge.curve();
-                let parameter = curve.search_parameter(point, None, 1)?;
-                (curve.evaluate(parameter).distance(point) <= tolerances.length)
-                    .then(|| ParameterKind::try_new(parameter, &curve, tolerances))
-                    .flatten()
+            .zip(&bounds)
+            .map(|((_, _, edge), &bounds)| {
+                if !boundary_bounds_may_hit(bounds, point, tolerances.length, tolerances) {
+                    return None;
+                }
+                edge.with_curve(|curve| {
+                    let parameter = curve.search_parameter(point, None, 1)?;
+                    (curve.evaluate(parameter).distance(point) <= tolerances.length)
+                        .then(|| ParameterKind::try_new(parameter, curve, tolerances))
+                        .flatten()
+                })
             })
             .collect();
         let mut found_exact = false;
@@ -968,20 +1007,25 @@ impl<C> LoopsStore<Point3, C> {
         // copies of the same complete edge are deduplicated.
         let nearest: Vec<_> = edges
             .par_iter()
-            .map(|(_, _, edge)| {
-                let curve = edge.curve();
-                let parameter = curve.search_nearest_parameter(point, None, 10)?;
-                let projected = curve.evaluate(parameter);
-                if projected.distance(point) > nearest_tolerance {
+            .zip(&bounds)
+            .map(|((_, _, edge), &bounds)| {
+                if !boundary_bounds_may_hit(bounds, point, nearest_tolerance, tolerances) {
                     return None;
                 }
-                let kind = ParameterKind::try_new(parameter, &curve, tolerances)?;
-                let canonical_point = match kind {
-                    ParameterKind::Front => edge.absolute_front().point(),
-                    ParameterKind::Back => edge.absolute_back().point(),
-                    ParameterKind::Inner(_) => projected,
-                };
-                Some((kind, canonical_point))
+                edge.with_curve(|curve| {
+                    let parameter = curve.search_nearest_parameter(point, None, 10)?;
+                    let projected = curve.evaluate(parameter);
+                    if projected.distance(point) > nearest_tolerance {
+                        return None;
+                    }
+                    let kind = ParameterKind::try_new(parameter, curve, tolerances)?;
+                    let canonical_point = match kind {
+                        ParameterKind::Front => edge.absolute_front().point(),
+                        ParameterKind::Back => edge.absolute_back().point(),
+                        ParameterKind::Inner(_) => projected,
+                    };
+                    Some((kind, canonical_point))
+                })
             })
             .collect();
         for ((wi, ei, edge), result) in edges.iter().zip(nearest) {
@@ -1015,20 +1059,23 @@ impl<C> LoopsStore<Point3, C> {
 
         for wire in self[loops_index].iter() {
             for edge in wire.iter() {
-                let curve = edge.curve();
-                let Some(parameter) = curve.search_parameter(point, None, 1) else {
-                    continue;
-                };
-                // As with exact boundary inverse search, the curve's own
-                // SearchParameter tolerance is not authoritative. Two trims
-                // separated by less than the global epsilon must not be
-                // imprinted onto each other at a tighter operation tolerance.
-                if curve.evaluate(parameter).distance(point) > tolerances.length {
-                    continue;
-                }
-                let Some(kind) = ParameterKind::try_new(parameter, &curve, tolerances) else {
-                    continue;
-                };
+                let kind = edge.with_curve(|curve| {
+                    if !boundary_bounds_may_hit(
+                        curve.certified_spatial_bounds(),
+                        point,
+                        tolerances.length,
+                        tolerances,
+                    ) {
+                        return None;
+                    }
+                    let parameter = curve.search_parameter(point, None, 1)?;
+                    // The inverse's kernel epsilon is not the operation's
+                    // authoritative spatial tolerance.
+                    (curve.evaluate(parameter).distance(point) <= tolerances.length)
+                        .then(|| ParameterKind::try_new(parameter, curve, tolerances))
+                        .flatten()
+                });
+                let Some(kind) = kind else { continue };
                 match kind {
                     ParameterKind::Front => {
                         let endpoint = edge.absolute_front().clone();
@@ -1161,29 +1208,38 @@ impl<C> LoopsStore<Point3, C> {
             + SearchNearestParameter<CurveParameter, Point = Point3>,
     {
         let edge = self.get(loops_index)?.get(wire_index)?.get(edge_index)?;
-        let curve = edge.curve();
-        let classify = |parameter: f64, residual_limit: f64| {
-            let projected = curve.evaluate(parameter);
-            if projected.distance(point) > residual_limit {
+        edge.with_curve(|curve| {
+            if !boundary_bounds_may_hit(
+                curve.certified_spatial_bounds(),
+                point,
+                nearest_tolerance.max(tolerances.length),
+                tolerances,
+            ) {
                 return None;
             }
-            let kind = ParameterKind::try_new(parameter, &curve, tolerances)?;
-            let canonical_point = match kind {
-                ParameterKind::Front => edge.absolute_front().point(),
-                ParameterKind::Back => edge.absolute_back().point(),
-                ParameterKind::Inner(_) => projected,
+            let classify = |parameter: f64, residual_limit: f64| {
+                let projected = curve.evaluate(parameter);
+                if projected.distance(point) > residual_limit {
+                    return None;
+                }
+                let kind = ParameterKind::try_new(parameter, curve, tolerances)?;
+                let canonical_point = match kind {
+                    ParameterKind::Front => edge.absolute_front().point(),
+                    ParameterKind::Back => edge.absolute_back().point(),
+                    ParameterKind::Inner(_) => projected,
+                };
+                Some((wire_index, edge_index, kind, Some(canonical_point)))
             };
-            Some((wire_index, edge_index, kind, Some(canonical_point)))
-        };
 
-        curve
-            .search_parameter(point, None, 1)
-            .and_then(|t| classify(t, tolerances.length))
-            .or_else(|| {
-                curve
-                    .search_nearest_parameter(point, None, 10)
-                    .and_then(|t| classify(t, nearest_tolerance))
-            })
+            curve
+                .search_parameter(point, None, 1)
+                .and_then(|t| classify(t, tolerances.length))
+                .or_else(|| {
+                    curve
+                        .search_nearest_parameter(point, None, 10)
+                        .and_then(|t| classify(t, nearest_tolerance))
+                })
+        })
     }
 
     /// Resolve a sampled SSI endpoint to an *existing* exact face vertex.
@@ -2551,6 +2607,35 @@ mod projection_tests {
             .expect("internal SSI edge must remain a nearest candidate");
         assert_eq!((wire, edge), (0, 1));
         assert!(matches!(kind, ParameterKind::Inner(_)));
+    }
+
+    #[test]
+    fn bounded_boundary_lookup_keeps_endpoint_extrapolation_and_nearest_hits() {
+        let start = Vertex::new(Point3::origin());
+        let end = Vertex::new(Point3::new(1.0, 0.0, 0.0));
+        let distant_start = Vertex::new(Point3::new(0.0, 10.0, 0.0));
+        let distant_end = Vertex::new(Point3::new(1.0, 10.0, 0.0));
+        let near = Edge::new_unchecked(&start, &end, Line(start.point(), end.point()));
+        let far = Edge::new_unchecked(
+            &distant_start,
+            &distant_end,
+            Line(distant_start.point(), distant_end.point()),
+        );
+        let store = LoopsStore(vec![Loops(vec![BoundaryWire::new(
+            vec![far, near].into(),
+            ShapesOpStatus::Unknown,
+        )])]);
+        let tolerance = BooleanTolerance::new(1.0e-8);
+        let hit = store
+            .search_boundary_parameter(0, Point3::new(-0.5e-8, 0.9e-5, 0.0), 1.0e-5, tolerance)
+            .expect("an admissible extrapolated endpoint remains searchable");
+        assert_eq!((hit.0, hit.1, hit.2), (0, 1, ParameterKind::Front));
+        assert_eq!(hit.3, Some(start.point()));
+        assert!(
+            store
+                .search_boundary_parameter(0, Point3::new(0.5, 5.0, 0.0), 1.0e-5, tolerance)
+                .is_none()
+        );
     }
 
     #[test]

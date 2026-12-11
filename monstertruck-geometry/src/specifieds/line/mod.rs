@@ -4,7 +4,7 @@ use super::{
     SearchNearestParameter, SearchParameter, SearchParameterHint1D, SquareMatrix, ToSameGeometry,
     Transform, Transformed, Zero,
 };
-use monstertruck_core::cgmath64::control_point::ControlPoint;
+use monstertruck_core::{bounding_box::BoundingBox, cgmath64::control_point::ControlPoint};
 
 impl<P: Copy> Line<P> {
     /// initialize line from vector
@@ -124,6 +124,10 @@ impl<P: ControlPoint<f64>> ParametricCurve for Line<P> {
 
 impl<P: ControlPoint<f64>> BoundedCurve for Line<P> {
     fn range_tuple(&self) -> (f64, f64) { (0.0, 1.0) }
+
+    fn certified_spatial_bounds(&self) -> Option<BoundingBox<P>> {
+        BoundingBox::from_finite_points([self.0, self.1])
+    }
 }
 
 impl<P: ControlPoint<f64>> Cut for Line<P> {

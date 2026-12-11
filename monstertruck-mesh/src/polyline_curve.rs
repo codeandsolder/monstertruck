@@ -5,7 +5,7 @@ use crate::{
     Transform, Transformed, Vector2, Zero,
 };
 use itertools::Itertools;
-use monstertruck_core::cgmath64::control_point::ControlPoint;
+use monstertruck_core::{bounding_box::BoundingBox, cgmath64::control_point::ControlPoint};
 use num_traits::ToPrimitive;
 use std::ops::{Bound, Deref, DerefMut};
 
@@ -302,6 +302,10 @@ impl<P: ControlPoint<f64>> ParametricCurve for PolylineCurve<P> {
 
 impl<P: ControlPoint<f64>> BoundedCurve for PolylineCurve<P> {
     fn range_tuple(&self) -> (f64, f64) { (0.0, usize_to_f64(self.len()) - 1.0) }
+
+    fn certified_spatial_bounds(&self) -> Option<BoundingBox<P>> {
+        BoundingBox::from_finite_points(self.iter().copied())
+    }
 }
 
 impl<P: Clone> Invertible for PolylineCurve<P> {

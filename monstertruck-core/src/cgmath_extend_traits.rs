@@ -79,7 +79,8 @@ pub mod control_point {
     };
     /// trait for abstract control points of polylines and B-splines
     pub trait ControlPoint<S>:
-        Add<Self::Diff, Output = Self>
+        cgmath::Array<Element = S>
+        + Add<Self::Diff, Output = Self>
         + Sub<Self::Diff, Output = Self>
         + Sub<Self, Output = Self::Diff>
         + Mul<S, Output = Self>

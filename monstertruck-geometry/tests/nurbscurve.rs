@@ -141,3 +141,36 @@ fn test_parameter_division() {
         assert!(dist < tol, "large distance: {dist}");
     }
 }
+
+#[test]
+fn certified_rational_bounds_respect_weight_sign_and_projective_scale() {
+    let controls = [
+        Vector4::new(0.0, 0.0, 0.0, 1.0),
+        Vector4::new(2.0, 4.0, 0.0, 2.0),
+        Vector4::new(4.0, 0.0, 0.0, 1.0),
+    ];
+    let make = |control_points| {
+        NurbsCurve::new(BsplineCurve::new_unchecked(
+            KnotVector::from(vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+            control_points,
+        ))
+    };
+    for scale in [1.0, -1.0] {
+        let curve = make(controls.map(|p| p * scale).to_vec());
+        let bounds = curve
+            .certified_spatial_bounds()
+            .expect("same-sign rational weights");
+        assert_eq!(bounds.min(), Point3::new(0.0, 0.0, 0.0));
+        assert_eq!(bounds.max(), Point3::new(4.0, 2.0, 0.0));
+        for n in 0..=100 {
+            let p = curve.evaluate(f64::from(n) / 100.0);
+            assert!(p.x >= bounds.min().x && p.x <= bounds.max().x);
+            assert!(p.y >= bounds.min().y && p.y <= bounds.max().y);
+        }
+    }
+    let mut invalid = controls;
+    invalid[1] = -invalid[1];
+    assert!(make(invalid.to_vec()).certified_spatial_bounds().is_none());
+    invalid[1].w = 0.0;
+    assert!(make(invalid.to_vec()).certified_spatial_bounds().is_none());
+}

@@ -98,6 +98,35 @@ impl_bounded!(Vector3, Vector3, 0, 1, 2);
 impl_bounded!(Point3, Vector3, 0, 1, 2);
 impl_bounded!(Vector4, Vector4, 0, 1, 2, 3);
 
+impl<V: cgmath::Array + Copy> BoundingBox<V>
+where V::Element: BaseFloat
+{
+    /// Enclose a nonempty stream of finite coordinate arrays.
+    ///
+    /// Unlike collecting into a box, this refuses invalid coordinates
+    /// instead of allowing NaNs to be silently omitted. All coordinates
+    /// participate in the enclosure, including homogeneous coordinates.
+    #[must_use = "An invalid or empty point stream has no finite enclosure"]
+    pub fn from_finite_points(points: impl IntoIterator<Item = V>) -> Option<Self> {
+        let mut points = points.into_iter();
+        let first = points.next()?;
+        if !first.is_finite() {
+            return None;
+        }
+        let mut result = Self(first, first);
+        for point in points {
+            if !point.is_finite() {
+                return None;
+            }
+            for axis in 0..V::len() {
+                result.0[axis] = num_traits::Float::min(result.0[axis], point[axis]);
+                result.1[axis] = num_traits::Float::max(result.1[axis], point[axis]);
+            }
+        }
+        Some(result)
+    }
+}
+
 impl<V: Bounded> Default for BoundingBox<V> {
     #[inline]
     fn default() -> Self { Self(V::infinity(), V::neg_infinity()) }
@@ -654,4 +683,17 @@ fn test_bbox_touch_corner() {
     assert!(!intersection.is_empty());
     assert_eq!(intersection.min(), Point2::new(3.0, 4.0));
     assert_eq!(intersection.max(), Point2::new(3.0, 4.0));
+}
+
+#[test]
+fn finite_point_enclosure_does_not_discard_invalid_coordinates() {
+    let a = Point3::new(-3.0, 1.0, 4.0);
+    let b = Point3::new(2.0, -7.0, 0.0);
+    let bounds = BoundingBox::from_finite_points([a, b]).expect("finite point set");
+    assert_eq!(bounds.min(), Point3::new(-3.0, -7.0, 0.0));
+    assert_eq!(bounds.max(), Point3::new(2.0, 1.0, 4.0));
+    assert!(BoundingBox::<Point3<f64>>::from_finite_points([]).is_none());
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(BoundingBox::from_finite_points([a, Point3::new(invalid, 0.0, 0.0)]).is_none());
+    }
 }

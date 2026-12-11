@@ -485,6 +485,20 @@ impl<P: ControlPoint<f64>> BoundedCurve for BsplineCurve<P> {
             self.knot_vec[self.control_points.len()],
         )
     }
+
+    /// B-spline basis functions are nonnegative and sum to one throughout
+    /// the intrinsic knot domain.
+    fn certified_spatial_bounds(&self) -> Option<BoundingBox<P>> {
+        let count = self.control_points.len();
+        let degree = self.knot_vec.len().checked_sub(count)?.checked_sub(1)?;
+        if degree >= count
+            || self.knot_vec.validate_domain().is_err()
+            || self.knot_vec[degree] >= self.knot_vec[count]
+        {
+            return None;
+        }
+        BoundingBox::from_finite_points(self.control_points.iter().copied())
+    }
 }
 
 // -- v2 scalar-generic impls ------------------------------------------------

@@ -578,6 +578,41 @@ impl<V: Homogeneous<Scalar = f64> + ControlPoint<f64, Diff = V>> ParametricCurve
 
 impl<V: Homogeneous<Scalar = f64> + ControlPoint<f64, Diff = V>> BoundedCurve for NurbsCurve<V> {
     fn range_tuple(&self) -> (f64, f64) { self.0.range_tuple() }
+
+    /// Rational basis functions have the same convex-hull property whenever
+    /// every finite weight is nonzero and shares the same sign. Mixed-sign
+    /// weights can place the curve outside the projected control hull.
+    fn certified_spatial_bounds(&self) -> Option<BoundingBox<V::Point>> {
+        let count = self.control_points().len();
+        let degree = self
+            .knot_vector()
+            .len()
+            .checked_sub(count)?
+            .checked_sub(1)?;
+        if degree >= count
+            || self.knot_vector().validate_domain().is_err()
+            || self.knot(degree) >= self.knot(count)
+        {
+            return None;
+        }
+        let first = self.control_points().first()?.weight();
+        if first == 0.0
+            || !first.is_finite()
+            || self.control_points().iter().any(|control| {
+                let weight = control.weight();
+                weight == 0.0
+                    || !weight.is_finite()
+                    || weight.is_sign_positive() != first.is_sign_positive()
+            })
+        {
+            return None;
+        }
+        BoundingBox::from_finite_points(
+            self.control_points()
+                .iter()
+                .map(|control| control.to_point()),
+        )
+    }
 }
 
 // -- v2 scalar-generic impls ------------------------------------------------

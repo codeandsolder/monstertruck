@@ -488,11 +488,28 @@ mod bounds_tests {
         assert_eq!(bounds.min(), a);
         assert_eq!(bounds.max(), b);
 
-        let approximate =
+        let polyline =
             Alternative::<Curve, PolylineCurve<Point3>>::SecondType(PolylineCurve(vec![a, b]));
-        assert!(
-            approximate.certified_spatial_bounds().is_none(),
-            "sampled leader is not an exact enclosure certificate"
+        let bounds = polyline
+            .certified_spatial_bounds()
+            .expect("piecewise linear curve");
+        assert_eq!(bounds.min(), a);
+        assert_eq!(bounds.max(), b);
+
+        // A piecewise linear curve is bounded by its own vertices. But the
+        // same points used merely as an SSI leader do not bound its exact
+        // carrier-corrected curve.
+        use monstertruck_geometry::prelude::{IntersectionCurve, Plane};
+        let intersection = IntersectionCurve::new(
+            Plane::xy(),
+            Plane::new(
+                Point3::origin(),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(0.0, 0.0, 1.0),
+            ),
+            PolylineCurve(vec![a, b]),
         );
+        let unknown = Alternative::<Curve, _>::SecondType(intersection);
+        assert!(unknown.certified_spatial_bounds().is_none());
     }
 }

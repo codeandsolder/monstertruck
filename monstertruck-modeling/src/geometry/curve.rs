@@ -183,7 +183,12 @@ impl BoundedCurve for Curve {
     }
 
     fn certified_spatial_bounds(&self) -> Option<BoundingBox<Point3>> {
-        bounding::certified_curve_bounding_box(self)
+        match self {
+            Self::Line(curve) => curve.certified_spatial_bounds(),
+            Self::BsplineCurve(curve) => curve.certified_spatial_bounds(),
+            Self::NurbsCurve(curve) => curve.certified_spatial_bounds(),
+            _ => bounding::certified_curve_bounding_box(self),
+        }
     }
 }
 
