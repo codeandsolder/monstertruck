@@ -243,7 +243,12 @@ impl TorusPlaneSection {
             let span = BsplineCurve::new(KnotVector::bezier_knot(3), controls.to_vec()).ok()?;
             // Prove the whole cubic's carrier residual and correct directed
             // branch, not merely its analytic endpoint interpolation.
-            let proof = self.certify(&NurbsCurve::from(span), tolerance * 0.5)?;
+            let rational = NurbsCurve::from(span);
+            // Reject coarse Hermite candidates algebraically before the
+            // interval traversal. Refining a poor candidate's enclosure
+            // cannot improve the actual curve.
+            self.global_section_fit(&rational, tolerance * 0.4)?;
+            let proof = self.certify(&rational, tolerance * 0.5)?;
             (proof.positive_branch == positive_branch && proof.sweep_rad * sweep > 0.)
                 .then_some(controls)
         })?;
