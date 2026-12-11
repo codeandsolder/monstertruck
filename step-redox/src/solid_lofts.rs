@@ -660,6 +660,12 @@ pub fn detect_sectioned_planar_loft(solid: &ReducedSolid) -> Option<CadFragment>
     // the proven coplanar semantic view while retaining all original
     // cap and side member identities in the constructive fragment.
     let (view, members) = solid.coalesced_planar_view()?;
+    // A partitioned prism is still an extrusion. Do not let a generic
+    // loft proposal suppress the canonical extrusion recovery path,
+    // which owns normalization and preserves the original boundary proof.
+    if crate::solid_extrusions::detect_solid_extrusion_from_reduced(&view).is_some() {
+        return None;
+    }
     recognize_planar_loft(&view, &members)
 }
 
