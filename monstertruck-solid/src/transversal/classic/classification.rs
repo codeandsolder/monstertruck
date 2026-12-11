@@ -1,10 +1,10 @@
 //! Geometric inside/outside and coincident-face classification.
 
 use super::{
-    AltRegion, BooleanTolerance, EuclideanSpace, Face, InnerSpace, Invertible, MeshableShape,
-    MeshableSurface, MetricSpace, ParametricSurface3D, Point2, Point3, PolyShell, PolygonMesh,
-    PolylineableCurve, SearchNearestParameter, ShapeOpsCurve, ShapeOpsSurface, Shell,
-    SignedRayIndex, SurfaceParameter, Vector3, divide_face, hash, loops_store,
+    AltRegion, BooleanTolerance, EuclideanSpace, Face, InnerSpace, MeshableShape, MeshableSurface,
+    MetricSpace, ParametricSurface3D, Point2, Point3, PolyShell, PolygonMesh, PolylineableCurve,
+    SearchNearestParameter, ShapeOpsCurve, ShapeOpsSurface, Shell, SignedRayIndex,
+    SurfaceParameter, Vector3, divide_face, hash, loops_store,
 };
 
 /// Snapshot the tessellated operand once for every repeated ray query.
