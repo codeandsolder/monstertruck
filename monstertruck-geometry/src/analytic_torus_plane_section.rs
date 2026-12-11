@@ -126,13 +126,6 @@ impl TorusPlaneSection {
                 .hypot((rho + x * self.slope.abs()) / root)
     }
 
-    /// The centered axial case consists of two ordinary meridian circles.
-    #[must_use]
-    pub fn is_meridian_circle(self) -> bool {
-        self.offset.abs() <= 64.0 * f64::EPSILON * self.major
-            && self.slope.abs() <= 64.0 * f64::EPSILON
-    }
-
     fn root_lower(self) -> f64 {
         ((self.major - self.minor)
             * (self.major - self.offset.abs() - self.minor * self.slope.hypot(1.0)))

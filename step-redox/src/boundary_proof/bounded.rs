@@ -135,6 +135,63 @@ fn full_circle(circle: brep::CircleSupport) -> Option<NurbsCurve<Vector4>> {
     .rational_curve()
 }
 
+/// Rationalize the actual oriented finite circular edge, rather than its
+/// entire support. Literal and spline spellings then use the same section
+/// certificate, including a centered axial meridian circle.
+fn bounded_literal_circle(
+    edge: &EdgeGeometry,
+    circle: brep::CircleSupport,
+    tolerance_mm: f64,
+) -> Option<NurbsCurve<Vector4>> {
+    let normal = normalize(circle.normal, 0.)?;
+    let circle = brep::CircleSupport { normal, ..circle };
+    let mut ends = [decode(edge.start)?, decode(edge.end)?];
+    if !edge.parameter_forward {
+        ends.reverse();
+    }
+    if !ends.iter().all(|p| on_circle(*p, circle, tolerance_mm)) {
+        return None;
+    }
+    let ray = |p| {
+        let v = sub(p, circle.center_mm);
+        normalize(sub(v, mul(normal, dot(v, normal))), 0.)
+    };
+    let x = ray(ends[0])?;
+    let y = cross(normal, x);
+    let sweep = if edge.start_vertex == edge.end_vertex {
+        TAU
+    } else {
+        positive_angle(x, ray(ends[1])?, normal)
+    };
+    if !sweep.is_finite() || sweep <= 0. || sweep > TAU {
+        return None;
+    }
+    let at = |angle: f64| add(mul(x, angle.cos()), mul(y, angle.sin()));
+    let step = sweep / 4.;
+    let weight = (step / 2.).cos();
+    let mut controls = Vec::with_capacity(9);
+    for i in 0..4 {
+        let angle = f64::from(i) * step;
+        controls.push(add(circle.center_mm, mul(at(angle), circle.radius_mm)));
+        controls.push(add(
+            circle.center_mm,
+            mul(at(angle + step / 2.), circle.radius_mm / weight),
+        ));
+    }
+    controls.push(add(circle.center_mm, mul(at(sweep), circle.radius_mm)));
+    BSplineSupport {
+        degree: 2,
+        control_points_mm: controls,
+        knots: vec![0., 0., 0., 1., 1., 2., 2., 3., 3., 4., 4., 4.],
+        weights: Some(
+            (0..9)
+                .map(|i| if i % 2 == 0 { 1. } else { weight })
+                .collect(),
+        ),
+    }
+    .rational_curve()
+}
+
 /// Exact range of distance from every point of a circle to a sphere center.
 /// A nonconcentric circular section is allowed; endpoint samples alone
 /// cannot determine the radial extremum.
@@ -808,7 +865,13 @@ pub(super) fn classify(
             cells.record_line_fit([edge.start, edge.end], fit)?;
             Some(BoundedEdge::Line)
         }
-        CurveSupport::Circle(circle) => circle_arc(edge, *circle, None, loci, cells),
+        CurveSupport::Circle(circle) => {
+            if torus_sections::chart(loci).is_some() {
+                let rational = bounded_literal_circle(edge, *circle, tolerance_mm)?;
+                return certify_torus_section(edge, &rational, loci, tolerance_mm);
+            }
+            circle_arc(edge, *circle, None, loci, cells)
+        }
         CurveSupport::BSpline(spline) => {
             let rational = spline.rational_curve()?;
             // The authored strip provides a bounded curve association. Do
@@ -828,8 +891,8 @@ pub(super) fn classify(
             {
                 return Some(intersection);
             }
-            if let Some(section) = certify_torus_section(edge, &rational, loci, tolerance_mm) {
-                return Some(section);
+            if torus_sections::chart(loci).is_some() {
+                return certify_torus_section(edge, &rational, loci, tolerance_mm);
             }
             let proposed = circle_section_of_plane_and_support(&loci[0], &loci[1])
                 .or_else(|| circle_section_of_plane_and_support(&loci[1], &loci[0]))

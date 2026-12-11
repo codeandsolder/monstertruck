@@ -13,7 +13,7 @@ use monstertruck_geometry::{
 };
 use std::f64::consts::{PI, TAU};
 
-fn chart(loci: &[SupportLocusKey; 2]) -> Option<TorusPlaneSection> {
+pub(super) fn chart(loci: &[SupportLocusKey; 2]) -> Option<TorusPlaneSection> {
     let (a, b) = (analytic_support(&loci[0])?, analytic_support(&loci[1])?);
     let (
         AnalyticSupport::Torus {
@@ -31,9 +31,7 @@ fn chart(loci: &[SupportLocusKey; 2]) -> Option<TorusPlaneSection> {
     else {
         return None;
     };
-    let section = TorusPlaneSection::new(center, axis, origin, normal, major_radius, minor_radius)?;
-    // True meridian circles retain the ordinary circular signature.
-    (!section.is_meridian_circle()).then_some(section)
+    TorusPlaneSection::new(center, axis, origin, normal, major_radius, minor_radius)
 }
 
 pub(super) fn certify_torus_section(
