@@ -24,7 +24,7 @@ fn main() -> Result<()> {
     let input = PathBuf::from(&args[0]);
     let output = PathBuf::from(&args[1]);
     let budget: f64 = args[2].to_str().context("numeric budget")?.parse()?;
-    let passes: u32 = args[3].to_str().context("numeric passes")?.parse()?;
+    let passes: usize = args[3].to_str().context("numeric passes")?.parse()?;
     ensure!(
         budget.is_finite() && budget > 0.0 && passes > 0,
         "positive finite budget and pass count required"
@@ -35,44 +35,47 @@ fn main() -> Result<()> {
     );
     let compressed: CompressedShell<Point3, Curve, Surface> =
         serde_json::from_reader(BufReader::new(File::open(&input)?))?;
-    let mut shell = Shell::extract(compressed)?;
-    let original = shell.len();
+    let shell = Shell::extract(compressed)?;
     let start = Instant::now();
-    let mut bound = 0.0_f64;
-    let mut reports = Vec::new();
-    for pass in 0..passes {
-        let remaining = (budget - bound).next_down();
-        if remaining <= 0.0 {
-            break;
-        }
-        let result = compress_faceted_shell(
-            &shell,
-            FacetedCompressionOptions {
-                max_additional_deviation: remaining / f64::from(passes - pass),
-            },
-        )
-        .context("compression transaction rejected")?;
-        if result.removed_vertices == 0 {
-            break;
-        }
-        bound = (bound + result.deviation_upper_bound).next_up();
-        ensure!(bound <= budget, "composed error exceeds total allowance");
-        reports.push(json!({
-            "before": shell.len(), "after": result.shell.len(),
-            "removed_vertices": result.removed_vertices,
-            "additional_deviation_upper_bound": result.deviation_upper_bound,
-        }));
-        shell = result.shell;
-    }
+    let result = compress_faceted_shell(
+        &shell,
+        FacetedCompressionOptions {
+            max_additional_deviation: budget,
+            max_passes: passes,
+        },
+    )
+    .context("compression transaction rejected")?;
+    let reports = result
+        .passes
+        .iter()
+        .map(|pass| {
+            json!({
+                "before":pass.original_to_compressed.len(),
+                "after":pass.original_to_compressed.iter().map(|r|r.end).max().unwrap_or(0),
+                "removed_vertices":pass.removed_vertices,
+                "local_deviation_upper_bound":pass.local_deviation_upper_bound,
+                "accumulated_deviation_upper_bound":pass.accumulated_deviation_upper_bound,
+                "transactions":pass.transactions.iter().map(|t|json!({
+                    "input_faces":t.input_faces,
+                    "output_faces":[t.output_faces.start,t.output_faces.end],
+                    "projection_axis":t.projection_axis,
+                    "triangles":t.triangles,
+                    "local_deviation_upper_bound":t.local_deviation_upper_bound,
+                    "accumulated_deviation_upper_bound":t.accumulated_deviation_upper_bound,
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect::<Vec<_>>();
     let out = File::options().write(true).create_new(true).open(&output)?;
-    serde_json::to_writer(BufWriter::new(out), &shell.compress())?;
+    serde_json::to_writer(BufWriter::new(out), &result.shell.compress())?;
     println!(
         "{}",
         json!({
-            "original_faces": original, "compressed_faces": shell.len(),
-            "passes": reports, "additional_deviation_upper_bound": bound,
+            "original_faces": shell.len(), "compressed_faces": result.shell.len(),
+            "passes": reports,
+            "additional_deviation_upper_bound": result.deviation_upper_bound,
             "additional_deviation_budget": budget, "seconds": start.elapsed().as_secs_f64(),
-            "shell_condition": format!("{:?}", shell.shell_condition()),
+            "shell_condition": format!("{:?}", result.shell.shell_condition()),
         })
     );
     Ok(())

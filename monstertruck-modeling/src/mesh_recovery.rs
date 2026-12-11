@@ -88,12 +88,43 @@ mod cylinder;
 mod through_hole;
 pub use cylinder::{CylinderRecoveryOptions, RecoveredCylinder, recover_cylindrical_solid};
 pub use through_hole::{RecoveredCylindricalThroughHole, recover_cylindrical_through_hole};
+mod coupled_seams;
 mod evidence;
+pub use coupled_seams::{
+    CoupledSeamOptions, CoupledSeamRecovery, CoupledSeamTransaction, recover_coupled_planar_seams,
+};
+mod seam_graph;
+pub use seam_graph::{
+    FaceCertificate, GraphOptions, GraphParameterization, PlaneCertificate, SeamGraphRecovery,
+    Station, recover_seam_graph, recover_seam_graph_stations,
+};
+mod shell_detail;
+pub use shell_detail::{
+    RegionDetail, SeamDetail, ShellDetailError, ShellDetailOptions, ShellDetailRecovery,
+    ShellDetailStage, recover_shell_detail,
+};
+mod smooth_tensor;
+pub use smooth_tensor::{
+    SmoothTensorCandidate, SmoothTensorFaceReport, SmoothTensorOptions, SmoothTensorRecovery,
+    SmoothTensorSearch, SmoothTensorTransaction, propose_smooth_tensor,
+    recover_smooth_tensor_patches,
+};
+mod bilinear_grid;
+pub use bilinear_grid::{
+    BilinearGridOptions, BilinearGridRecovery, BilinearGridTransaction,
+    stitch_bilinear_grid_patches,
+};
 mod faceted_compression;
+mod quadrilateral_patch;
+pub use quadrilateral_patch::{
+    QuadrilateralPatch, QuadrilateralPatchOptions, QuadrilateralPatchRecovery,
+    QuadrilateralPatchTransaction, reconstruct_quadrilateral_patch, recover_quadrilateral_patches,
+};
 mod interval;
 mod planar_domain;
 pub use faceted_compression::{
-    FacetedCompression, FacetedCompressionOptions, compress_faceted_shell,
+    FacetedCompression, FacetedCompressionOptions, FacetedCompressionPass,
+    FacetedCompressionTransaction, compress_faceted_shell,
 };
 use monstertruck_planar::{edge_key, trace_oriented_boundary_cycles};
 pub use planar_domain::{PlanarDomainCertificate, certify_projected_planar_domain};

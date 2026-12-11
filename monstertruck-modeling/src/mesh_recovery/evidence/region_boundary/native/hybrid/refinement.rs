@@ -216,19 +216,32 @@ impl<'a> ReleaseContext<'a> {
     // parent carrier, and a local all-carrier fallback. Releasing just one
     // of several supports of the same parent does not remove its constraint.
     pub(super) fn junction_choices(&self, vertex: usize, selected: &[usize]) -> Vec<Vec<usize>> {
-        let Some(incident) = self.vertex_supports.get(vertex) else {
-            return Vec::new();
-        };
-        let mut by_parent = BTreeMap::<usize, Vec<usize>>::new();
-        for &support in incident {
-            if selected.binary_search(&support).is_err() {
-                by_parent
-                    .entry(self.partition.region_by_support[support])
-                    .or_default()
-                    .push(support);
+        self.incident_release_choices(std::iter::once(vertex), selected)
+    }
+
+    fn incident_release_choices(
+        &self,
+        vertices: impl IntoIterator<Item = usize>,
+        selected: &[usize],
+    ) -> Vec<Vec<usize>> {
+        let mut by_parent = BTreeMap::<usize, BTreeSet<usize>>::new();
+        for vertex in vertices {
+            let Some(incident) = self.vertex_supports.get(vertex) else {
+                return Vec::new();
+            };
+            for &support in incident {
+                if selected.binary_search(&support).is_err() {
+                    by_parent
+                        .entry(self.partition.region_by_support[support])
+                        .or_default()
+                        .insert(support);
+                }
             }
         }
-        let mut choices = by_parent.into_values().collect::<Vec<_>>();
+        let mut choices = by_parent
+            .into_values()
+            .map(|supports| supports.into_iter().collect::<Vec<_>>())
+            .collect::<Vec<_>>();
         if choices.len() > 1 {
             let mut all = choices.iter().flatten().copied().collect::<Vec<_>>();
             all.sort_unstable();
@@ -280,9 +293,14 @@ impl<'a> ReleaseContext<'a> {
             .collect::<BTreeSet<_>>();
         alternatives.extend(
             vertices
-                .into_iter()
-                .flat_map(|vertex| self.junction_choices(vertex, selected)),
+                .iter()
+                .flat_map(|&vertex| self.junction_choices(vertex, selected)),
         );
+        // A shared curve is constrained along its entire source path.
+        // Remove a parent constraint jointly at all its path vertices,
+        // including supports incident only at a vertex. Single-vertex
+        // changes remain alternatives, not prerequisites for this proposal.
+        alternatives.extend(self.incident_release_choices(vertices, selected));
         alternatives
     }
 
@@ -1281,6 +1299,69 @@ mod tests {
             context.repair_choices(&error, &[])[0]
                 .iter()
                 .all(|choice| !choice.iter().any(|id| incident.contains(id)))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn failed_path_can_release_a_carrier_at_both_ends_without_unrelated_faces()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::mesh_recovery::NativeTrimError;
+        let (evidence, partition, _, sphere) = spherical_fixture()?;
+        let permitted = (0..evidence.planar_supports.len()).collect::<Vec<_>>();
+        let context = ReleaseContext::new(&evidence, &partition, &permitted, options(0.25, 100))?;
+        let (edge, joint) = evidence
+            .support_interfaces
+            .iter()
+            .find_map(|interface| {
+                for (&vertices, &[a, b]) in interface
+                    .source_edges
+                    .iter()
+                    .zip(&interface.source_polygon_pairs)
+                {
+                    let incident = vertices.map(|v| {
+                        context.vertex_supports[v]
+                            .iter()
+                            .copied()
+                            .filter(|&support| partition.region_by_support[support] == sphere)
+                            .collect::<BTreeSet<_>>()
+                    });
+                    if !incident[0].is_subset(&incident[1]) && !incident[1].is_subset(&incident[0])
+                    {
+                        let joint = incident[0].union(&incident[1]).copied().collect::<Vec<_>>();
+                        return Some((
+                            RegionBoundaryEdge {
+                                vertices,
+                                interior_polygon: a,
+                                exterior_polygon: Some(b),
+                            },
+                            joint,
+                        ));
+                    }
+                }
+                None
+            })
+            .ok_or("source edge with independently constrained endpoints")?;
+        let error = HybridRecoveryError::RetainedTrim {
+            trim: usize::MAX,
+            source_edges: Box::new([edge]),
+            error: NativeTrimError::EdgeGeometry,
+        };
+        let choices = context.repair_choices(&error, &[]);
+        assert!(
+            choices[0].contains(&joint),
+            "whole path must be releasable in one transaction"
+        );
+        // Partial authorization must never silently omit one endpoint.
+        let restricted = permitted
+            .into_iter()
+            .filter(|id| *id != joint[0])
+            .collect::<Vec<_>>();
+        let context = ReleaseContext::new(&evidence, &partition, &restricted, options(0.25, 100))?;
+        assert!(
+            context.repair_choices(&error, &[])[0]
+                .iter()
+                .all(|choice| !choice.contains(&joint[0]))
         );
         Ok(())
     }
