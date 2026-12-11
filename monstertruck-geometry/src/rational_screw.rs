@@ -474,7 +474,9 @@ mod tests {
                             .expect("replay");
                         for u in [0.0, 0.37, 1.0] {
                             for v in [0.0, 0.19, 0.57, 1.0] {
-                                assert!(source.subs(u, v).distance(replay.subs(u, v)) < 1.0e-9);
+                                assert!(
+                                    source.evaluate(u, v).distance(replay.evaluate(u, v)) < 1.0e-9
+                                );
                             }
                         }
                         net.swap_axes();
