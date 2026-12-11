@@ -863,7 +863,7 @@ mod tests {
         for i in 0..=angular_steps {
             let theta = 2.0 * TAU * usize_to_f64(i) / usize_to_f64(angular_steps) - 0.7;
             for j in 0..=2 * radial_steps {
-                let radius = 1.0 + 0.1 * usize_to_f64(j.abs_diff(radial_steps));
+                let radius = 0.1_f64.mul_add(usize_to_f64(j.abs_diff(radial_steps)), 1.0);
                 let side = if j <= radial_steps {
                     carrier
                 } else {
@@ -914,7 +914,7 @@ mod tests {
             assert!((region.carrier.radial_slope.abs() - carrier.radial_slope).abs() < 1.0e-10);
             assert!(region.max_vertex_residual < 1.0e-10);
             assert!(region.max_facet_bound <= options.chord_budget);
-            assert!(region.pinched_vertices.is_empty());
+            assert_eq!(region.pinched_vertices, Vec::<usize>::new());
             for &(id, [theta, radius]) in &region.vertex_chart {
                 assert!(
                     (region.carrier.point(theta, radius) - evidence.positions[id]).magnitude()

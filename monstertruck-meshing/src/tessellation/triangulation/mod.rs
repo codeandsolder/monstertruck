@@ -36,7 +36,7 @@ mod mesh;
 use boundary::{PolyBoundary, PolyBoundaryPiece};
 use charted::TrimChart;
 use diagnostics::observe_face_drop;
-pub use diagnostics::{FaceDropReason, face_drop_count, reset_face_drop_count};
+pub use diagnostics::{FaceDropReason, classify_face_drop, face_drop_count, reset_face_drop_count};
 use mesh::{trimming_tessellation, untrimmed_tessellation};
 
 type SPoint2 = spade::Point2<f64>;
