@@ -1974,32 +1974,39 @@ where
 {
     let raw_front = polyline.front();
     let raw_back = polyline.back();
-    let resolve = |seed| {
+    let existing = |seed| {
+        unique_nearby_loop_point(
+            &context.operand0.geom[context.face_indices[0]],
+            &context.operand1.geom[context.face_indices[1]],
+            seed,
+            context.tolerances,
+        )
+    };
+    let original = |seed| {
         original_trim_contact(
             context.original_trims,
             context.surfaces,
             seed,
             context.tolerances,
         )
-        .or_else(|| {
-            unique_nearby_loop_point(
-                &context.operand0.geom[context.face_indices[0]],
-                &context.operand1.geom[context.face_indices[1]],
-                seed,
-                context.tolerances,
-            )
-        })
-        .unwrap_or(seed)
     };
-    let mut front = resolve(raw_front);
-    let mut back = resolve(raw_back);
-    // A nonzero branch near a common trim must not be collapsed merely
-    // because both seeds discovered the same source contact.
+    let existing_front = existing(raw_front);
+    let existing_back = existing(raw_back);
+    let mut front = existing_front
+        .or_else(|| original(raw_front))
+        .unwrap_or(raw_front);
+    let mut back = existing_back
+        .or_else(|| original(raw_back))
+        .unwrap_or(raw_back);
+    // Preserve a previously established common vertex. Only undo a collapse
+    // when it was introduced by resolving against the original trims.
     if front.distance(back) <= context.tolerances.length
-        && raw_front.distance(raw_back) > context.tolerances.length
+        && existing_front
+            .zip(existing_back)
+            .is_none_or(|(a, b)| a.distance(b) > context.tolerances.length)
     {
-        front = raw_front;
-        back = raw_back;
+        front = existing_front.unwrap_or(raw_front);
+        back = existing_back.unwrap_or(raw_back);
     }
     // Canonicalization can collapse a numerically tiny SSI fragment to a point.
     if front.distance(back) <= context.tolerances.length {
