@@ -346,8 +346,7 @@ mod tests {
     use crate::{
         cad_ir::{BooleanOp, Primitive},
         cad_kernel::{CadKernel, monstertruck::MonstertruckKernel},
-        cad_recovery::SourceRecovery,
-        kernel_source_load::{SourceScope, SourceStepLoadInspector},
+        cad_recovery::test_source::SourceFixture,
         kernel_topology::SourceTopologyEditor,
     };
 
@@ -381,19 +380,9 @@ mod tests {
         let kernel = MonstertruckKernel::project_standard();
         let evaluated = kernel.evaluate(&original, root)?;
         assert!(kernel.summarize(&evaluated).is_single_solid());
-        let bytes = kernel.to_step(&evaluated)?;
-        let document = kernel.resolve_source_exchange(
-            monstertruck_io::step::load::ParsedStepSource::parse(bytes.as_bytes())?.exchange,
-        )?;
-        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
-        let [loaded] = load.solids.as_slice() else {
-            anyhow::bail!("expected one panel");
-        };
-        let entities = &document.as_ref().data[loaded.source.data_section].entities;
-        let index = crate::step_graph::build_index(entities);
-        let source = SourceRecovery::from_physical(loaded.source.id, entities, &index, &kernel)
-            .ok_or_else(|| anyhow::anyhow!("source panel lacks original proof"))?;
-        let edited = kernel.edit_source_topology(&document, loaded.source, &[])?;
+        let fixture = SourceFixture::from_evaluated(&kernel, &evaluated)?;
+        let source = fixture.proof(&kernel)?;
+        let edited = fixture.edited(&kernel)?;
         let native = kernel.edited_source_reduced_brep(&edited)?;
         for solid in [
             source

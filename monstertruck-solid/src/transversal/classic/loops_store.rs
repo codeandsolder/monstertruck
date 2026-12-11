@@ -2326,6 +2326,72 @@ where
         })
 }
 
+/// Snapshot the original trim carriers before any SSI attachment can edit topology.
+fn original_face_trims<C: Clone, S>(shells: [&Shell<Point3, C, S>; 2]) -> [Vec<Vec<C>>; 2] {
+    shells.map(|shell| {
+        shell
+            .iter()
+            .map(|face| face.edge_iter().map(|edge| edge.curve()).collect())
+            .collect()
+    })
+}
+
+type FacePairBranches<S> = (
+    usize,
+    usize,
+    Vec<(PolylineCurve, IntersectionCurve<PolylineCurve, S, S>)>,
+);
+
+/// Immutable source geometry and support evidence shared across SSI batches.
+struct FacePairSweep<'a, S> {
+    surfaces: &'a [Vec<S>; 2],
+    meshes: &'a [Vec<Option<PolygonMesh>>; 2],
+    planar: &'a [Vec<Option<PlanarMesh<'a>>>; 2],
+    supports: &'a FacePairSupports,
+    coplanar: &'a CoplanarInterfaceAnalysis,
+    tolerances: BooleanTolerance,
+    coplanar_tol: f64,
+}
+
+impl<S> FacePairSweep<'_, S>
+where S: ParametricSurface3D
+        + Clone
+        + SearchParameter<SurfaceParameter, Point = Point3>
+        + SearchNearestParameter<SurfaceParameter, Point = Point3>
+{
+    fn intersect(&self, face0: usize, face1: usize) -> Option<FacePairBranches<S>> {
+        if self.coplanar.full_interface_adjacency.is_some() {
+            return Some((face0, face1, Vec::new()));
+        }
+        let polygon0 = self.meshes[0][face0].as_ref()?;
+        let polygon1 = self.meshes[1][face1].as_ref()?;
+        if self.supports.shared_ruled_pairs.contains(&(face0, face1))
+            || self
+                .supports
+                .has_common_planar_support(face0, face1, polygon0, polygon1)
+            || planar_polygons_same_trimmed_face(
+                self.planar[0][face0].as_ref()?,
+                self.planar[1][face1].as_ref()?,
+                self.coplanar_tol,
+            )
+        {
+            return Some((face0, face1, Vec::new()));
+        }
+        let curves = intersection_curve::intersection_curves(
+            &self.surfaces[0][face0],
+            polygon0,
+            &self.surfaces[1][face1],
+            polygon1,
+            self.tolerances,
+            (
+                self.supports.planes[0][face0],
+                self.supports.planes[1][face1],
+            ),
+        )?;
+        Some((face0, face1, curves))
+    }
+}
+
 pub(super) fn create_loops_stores<C, S>(
     geom_shell0: &Shell<Point3, C, S>,
     poly_shell0: &Shell<Point3, PolylineCurve, Option<PolygonMesh>>,
@@ -2367,18 +2433,7 @@ where
     // every Cartesian pair (including pairs with no intersection).
     let surfaces =
         [geom_shell0, geom_shell1].map(|shell| shell.iter().map(Face::surface).collect::<Vec<_>>());
-    // Curves, not mutable Vertex handles: previous face-pair attachments
-    // must not change the original contact discovery domain.
-    let original_trims = [geom_shell0, geom_shell1].map(|shell| {
-        shell
-            .iter()
-            .map(|face| {
-                face.edge_iter()
-                    .map(|edge| edge.curve())
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>()
-    });
+    let original_trims = original_face_trims([geom_shell0, geom_shell1]);
     let sampled_meshes =
         [poly_shell0, poly_shell1].map(|shell| shell.iter().map(Face::surface).collect::<Vec<_>>());
     let planar = sampled_meshes
@@ -2387,6 +2442,15 @@ where
     let coplanar =
         analyze_coplanar_interfaces(&planar[0], &planar[1], coplanar_tol, imprint_coplanar)?;
     let supports = certify_face_pair_supports([geom_shell0, geom_shell1], &surfaces);
+    let sweep = FacePairSweep {
+        surfaces: &surfaces,
+        meshes: &sampled_meshes,
+        planar: &planar,
+        supports: &supports,
+        coplanar: &coplanar,
+        tolerances: boolean_tolerance,
+        coplanar_tol,
+    };
     let mut endpoint_registry = Vec::<(Vertex<Point3>, Vertex<Point3>)>::new();
     let has_shared_ruled = !supports.shared_ruled_pairs.is_empty();
     // Surface/surface intersections read only the immutable input shells.
@@ -2399,46 +2463,7 @@ where
         let batch_end = batch_start.saturating_add(batch_size).min(total_pairs);
         let batch: Option<Vec<_>> = (batch_start..batch_end)
             .into_par_iter()
-            .map(|index| {
-                let face_index0 = index / store1_len;
-                let face_index1 = index % store1_len;
-                // A complete planar contact needs no transverse SSI curves.
-                if coplanar.full_interface_adjacency.is_some() {
-                    return Some((face_index0, face_index1, Vec::new()));
-                }
-                let polygon0 = sampled_meshes[0][face_index0].as_ref()?;
-                let polygon1 = sampled_meshes[1][face_index1].as_ref()?;
-                // A certified common ruled carrier also has no transverse SSI.
-                if supports
-                    .shared_ruled_pairs
-                    .contains(&(face_index0, face_index1))
-                    || supports.has_common_planar_support(
-                        face_index0,
-                        face_index1,
-                        polygon0,
-                        polygon1,
-                    )
-                    || planar_polygons_same_trimmed_face(
-                        planar[0][face_index0].as_ref()?,
-                        planar[1][face_index1].as_ref()?,
-                        coplanar_tol,
-                    )
-                {
-                    return Some((face_index0, face_index1, Vec::new()));
-                }
-                let curves = intersection_curve::intersection_curves(
-                    &surfaces[0][face_index0],
-                    polygon0,
-                    &surfaces[1][face_index1],
-                    polygon1,
-                    boolean_tolerance,
-                    (
-                        supports.planes[0][face_index0],
-                        supports.planes[1][face_index1],
-                    ),
-                )?;
-                Some((face_index0, face_index1, curves))
-            })
+            .map(|index| sweep.intersect(index / store1_len, index % store1_len))
             .collect();
         // Rayon indexed collection keeps the source pair order deterministic.
         // Mutating an operand while another pair is evaluated would be wrong;

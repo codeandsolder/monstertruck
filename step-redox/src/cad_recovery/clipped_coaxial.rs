@@ -488,28 +488,18 @@ pub(super) fn recover<K: CadKernel>(
     let Some(solid) = source.reduced_solid() else {
         return Ok(None);
     };
-    for mut proposal in propose(solid)? {
-        if source
-            .proves(&proposal.model, proposal.root, ceiling)
-            .unwrap_or(false)
-        {
-            super::set_proven_source_boundary(&mut proposal.model, proposal.root, solid)?;
-            return Ok(Some(proposal));
-        }
-    }
-    Ok(None)
+    source.first_proven_fragment(solid, propose(solid)?.into_iter().map(Ok), ceiling)
 }
 
 #[cfg(all(test, feature = "cad-kernel-monstertruck"))]
 mod tests {
     use super::*;
-    use crate::{cad_ir::BooleanOp, cad_kernel::monstertruck::MonstertruckKernel};
+    use crate::{
+        cad_ir::BooleanOp, cad_kernel::monstertruck::MonstertruckKernel,
+        cad_recovery::test_source::SourceFixture, kernel_topology::SourceTopologyEditor,
+    };
 
-    #[test]
-    fn boolean_tangent_transition_closes_annular_sector() -> Result<()> {
-        // Independent source: intersect a quarter-annular solid with one
-        // rounded profile extruded sideways. Its top remains planar on
-        // one side of the tangent generator and cylindrical on the other.
+    fn reference_sector(clip_profile: Profile2d) -> Result<(CadModel, NodeId)> {
         let mut original = CadModel::new();
         let arc = |radius_mm, start_angle_rad, end_angle_rad| Curve2d::CircleArc {
             center_mm: [0., 0.],
@@ -517,37 +507,27 @@ mod tests {
             start_angle_rad,
             end_angle_rad,
         };
-        let line = |start_mm, end_mm| Curve2d::Line { start_mm, end_mm };
         let sector = original.add_node(CadNode::Extrude {
             profile: Profile2d {
                 loops: vec![ProfileLoop {
                     curves: vec![
                         arc(2., 0., PI * 0.5),
-                        line([0., 2.], [0., 1.5]),
+                        Curve2d::Line {
+                            start_mm: [0., 2.],
+                            end_mm: [0., 1.5],
+                        },
                         arc(1.5, PI * 0.5, 0.),
-                        line([1.5, 0.], [2., 0.]),
+                        Curve2d::Line {
+                            start_mm: [1.5, 0.],
+                            end_mm: [2., 0.],
+                        },
                     ],
                 }],
             },
             vector_mm: [0., 0., 5.],
         });
         let clip = original.add_node(CadNode::Extrude {
-            profile: Profile2d {
-                loops: vec![ProfileLoop {
-                    curves: vec![
-                        line([-1., -1.], [2.4, -1.]),
-                        line([2.4, -1.], [2.4, 1.8]),
-                        Curve2d::CircleArc {
-                            center_mm: [1.2, 1.8],
-                            radius_mm: 1.2,
-                            start_angle_rad: 0.,
-                            end_angle_rad: PI * 0.5,
-                        },
-                        line([1.2, 3.], [-1., 3.]),
-                        line([-1., 3.], [-1., -1.]),
-                    ],
-                }],
-            },
+            profile: clip_profile,
             vector_mm: [0., 0., 4.],
         });
         let clip = original.add_node(CadNode::Transform {
@@ -564,6 +544,31 @@ mod tests {
             children: vec![sector, clip],
         });
         original.add_root(root)?;
+        Ok((original, root))
+    }
+
+    #[test]
+    fn boolean_tangent_transition_closes_annular_sector() -> Result<()> {
+        // Independent source: intersect a quarter-annular solid with one
+        // rounded profile extruded sideways. Its top remains planar on
+        // one side of the tangent generator and cylindrical on the other.
+        let line = |start_mm, end_mm| Curve2d::Line { start_mm, end_mm };
+        let (original, root) = reference_sector(Profile2d {
+            loops: vec![ProfileLoop {
+                curves: vec![
+                    line([-1., -1.], [2.4, -1.]),
+                    line([2.4, -1.], [2.4, 1.8]),
+                    Curve2d::CircleArc {
+                        center_mm: [1.2, 1.8],
+                        radius_mm: 1.2,
+                        start_angle_rad: 0.,
+                        end_angle_rad: PI * 0.5,
+                    },
+                    line([1.2, 3.], [-1., 3.]),
+                    line([-1., 3.], [-1., -1.]),
+                ],
+            }],
+        })?;
         let kernel = MonstertruckKernel::project_standard();
         let evaluated = kernel.evaluate(&original, root).map_err(|error| {
             anyhow::anyhow!("independent rounded-sector reference Boolean failed: {error:#}")
@@ -571,17 +576,8 @@ mod tests {
         assert!(kernel.summarize(&evaluated).is_single_solid());
         // A closed shell alone is insufficient: the planar cap must meet
         // both annular skins at the exact tangent generator x=1.2, z=3.
-        let bytes = kernel.to_step(&evaluated)?;
-        use crate::kernel_source_load::{SourceScope, SourceStepLoadInspector};
-        use crate::kernel_topology::SourceTopologyEditor;
-        let document = kernel.resolve_source_exchange(
-            monstertruck_io::step::load::ParsedStepSource::parse(bytes.as_bytes())?.exchange,
-        )?;
-        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
-        let [loaded] = load.solids.as_slice() else {
-            anyhow::bail!("expected one rounded sector");
-        };
-        let edited = kernel.edit_source_topology(&document, loaded.source, &[])?;
+        let fixture = SourceFixture::from_evaluated(&kernel, &evaluated)?;
+        let edited = fixture.edited(&kernel)?;
         let native = kernel.edited_source_reduced_brep(&edited)?;
         let tolerance = native.recovery_tolerance_mm();
         let top = native
@@ -615,77 +611,22 @@ mod tests {
         // Independent source: intersect a single swept quarter-annulus
         // with a prism whose axial height has two flat stations joined
         // by an oblique transition. Neither flat cap is a global constraint.
-        let mut original = CadModel::new();
-        let arc = |radius_mm, start_angle_rad, end_angle_rad| Curve2d::CircleArc {
-            center_mm: [0., 0.],
-            radius_mm,
-            start_angle_rad,
-            end_angle_rad,
-        };
-        let sector = original.add_node(CadNode::Extrude {
-            profile: Profile2d {
-                loops: vec![ProfileLoop {
-                    curves: vec![
-                        arc(2., 0., PI * 0.5),
-                        Curve2d::Line {
-                            start_mm: [0., 2.],
-                            end_mm: [0., 1.5],
-                        },
-                        arc(1.5, PI * 0.5, 0.),
-                        Curve2d::Line {
-                            start_mm: [1.5, 0.],
-                            end_mm: [2., 0.],
-                        },
-                    ],
-                }],
-            },
-            vector_mm: [0., 0., 5.],
-        });
-        let clip = original.add_node(CadNode::Extrude {
-            profile: Profile2d::polygon(vec![
-                [-1., -1.],
-                [3., -1.],
-                [3., 3.],
-                [1.3, 3.],
-                [0.7, 2.],
-                [-1., 2.],
-            ])?,
-            vector_mm: [0., 0., 4.],
-        });
-        let clip = original.add_node(CadNode::Transform {
-            child: clip,
-            transform: local_frame_transform(
-                [0., 3., 0.],
-                [1., 0., 0.],
-                [0., 0., 1.],
-                [0., -1., 0.],
-            ),
-        });
-        let root = original.add_node(CadNode::Boolean {
-            op: BooleanOp::Intersection,
-            children: vec![sector, clip],
-        });
-        original.add_root(root)?;
+        let (original, root) = reference_sector(Profile2d::polygon(vec![
+            [-1., -1.],
+            [3., -1.],
+            [3., 3.],
+            [1.3, 3.],
+            [0.7, 2.],
+            [-1., 2.],
+        ])?)?;
         let kernel = MonstertruckKernel::project_standard();
         let evaluated = kernel.evaluate(&original, root).map_err(|error| {
             anyhow::anyhow!("independent stepped sector evaluation failed: {error:#}")
         })?;
         assert!(kernel.summarize(&evaluated).is_single_solid());
-        let bytes = kernel.to_step(&evaluated)?;
-        use crate::kernel_source_load::{SourceScope, SourceStepLoadInspector};
-        use crate::kernel_topology::SourceTopologyEditor;
-        let document = kernel.resolve_source_exchange(
-            monstertruck_io::step::load::ParsedStepSource::parse(bytes.as_bytes())?.exchange,
-        )?;
-        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
-        let [loaded] = load.solids.as_slice() else {
-            anyhow::bail!("expected one stepped sector");
-        };
-        let entities = &document.as_ref().data[loaded.source.data_section].entities;
-        let index = crate::step_graph::build_index(entities);
-        let source = SourceRecovery::from_physical(loaded.source.id, entities, &index, &kernel)
-            .ok_or_else(|| anyhow::anyhow!("missing original stepped-sector proof"))?;
-        let edited = kernel.edit_source_topology(&document, loaded.source, &[])?;
+        let fixture = SourceFixture::from_evaluated(&kernel, &evaluated)?;
+        let source = fixture.proof(&kernel)?;
+        let edited = fixture.edited(&kernel)?;
         let native = kernel.edited_source_reduced_brep(&edited)?;
         for solid in [
             source
@@ -715,50 +656,12 @@ mod tests {
         // Independent source construction: a quarter annular extrusion
         // intersected with a trapezoidal prism. The oblique upper cap has
         // elliptical trim arcs; the original transverse lower cap remains.
-        let mut original = CadModel::new();
-        let arc = |radius_mm, start_angle_rad, end_angle_rad| Curve2d::CircleArc {
-            center_mm: [0., 0.],
-            radius_mm,
-            start_angle_rad,
-            end_angle_rad,
-        };
-        let sector = original.add_node(CadNode::Extrude {
-            profile: Profile2d {
-                loops: vec![ProfileLoop {
-                    curves: vec![
-                        arc(2., 0., PI * 0.5),
-                        Curve2d::Line {
-                            start_mm: [0., 2.],
-                            end_mm: [0., 1.5],
-                        },
-                        arc(1.5, PI * 0.5, 0.),
-                        Curve2d::Line {
-                            start_mm: [1.5, 0.],
-                            end_mm: [2., 0.],
-                        },
-                    ],
-                }],
-            },
-            vector_mm: [0., 0., 5.],
-        });
-        let trapezoid = original.add_node(CadNode::Extrude {
-            profile: Profile2d::polygon(vec![[-1., -1.], [3., -1.], [3., 2.], [-1., 4.]])?,
-            vector_mm: [0., 0., 4.],
-        });
-        let trapezoid = original.add_node(CadNode::Transform {
-            child: trapezoid,
-            transform: local_frame_transform(
-                [0., 3., 0.],
-                [1., 0., 0.],
-                [0., 0., 1.],
-                [0., -1., 0.],
-            ),
-        });
-        let root = original.add_node(CadNode::Boolean {
-            op: BooleanOp::Intersection,
-            children: vec![sector, trapezoid],
-        });
-        original.add_root(root)?;
+        let (original, root) = reference_sector(Profile2d::polygon(vec![
+            [-1., -1.],
+            [3., -1.],
+            [3., 2.],
+            [-1., 4.],
+        ])?)?;
         let kernel = MonstertruckKernel::project_standard();
         let evaluated = kernel.evaluate(&original, root)?;
         anyhow::ensure!(
@@ -811,17 +714,8 @@ mod tests {
             CadFragmentSource::ClippedCoaxialExtrusion { .. }
         ));
         assert!(source.proves(&fragment.model, fragment.root, None)?);
-        use crate::kernel_source_load::{SourceScope, SourceStepLoadInspector};
-        use crate::kernel_topology::SourceTopologyEditor;
-        let bytes = kernel.to_step(&evaluated)?;
-        let document = kernel.resolve_source_exchange(
-            monstertruck_io::step::load::ParsedStepSource::parse(bytes.as_bytes())?.exchange,
-        )?;
-        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
-        let [loaded] = load.solids.as_slice() else {
-            anyhow::bail!("expected one native sector");
-        };
-        let edited = kernel.edit_source_topology(&document, loaded.source, &[])?;
+        let fixture = SourceFixture::from_evaluated(&kernel, &evaluated)?;
+        let edited = fixture.edited(&kernel)?;
         let native = kernel.edited_source_reduced_brep(&edited)?;
         let mut sides = native
             .faces()

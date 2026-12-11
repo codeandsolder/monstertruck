@@ -269,17 +269,7 @@ pub(super) fn recover<K: CadKernel>(
     let Some(solid) = source.reduced_solid() else {
         return Ok(None);
     };
-    for proposal in proposals(solid) {
-        let mut fragment = proposal?;
-        if source
-            .proves(&fragment.model, fragment.root, ceiling)
-            .unwrap_or(false)
-        {
-            super::set_proven_source_boundary(&mut fragment.model, fragment.root, solid)?;
-            return Ok(Some(fragment));
-        }
-    }
-    Ok(None)
+    source.first_proven_fragment(solid, proposals(solid), ceiling)
 }
 #[cfg(all(test, feature = "cad-kernel-monstertruck"))]
 mod tests {

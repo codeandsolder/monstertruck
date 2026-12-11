@@ -612,6 +612,26 @@ impl<'a, K: CadKernel> SourceRecovery<'a, K> {
             .as_ref()
     }
 
+    /// Admit the first independently proven proposal in the caller's ranked order.
+    fn first_proven_fragment(
+        &self,
+        solid: &crate::reduced_brep::ReducedSolid,
+        proposals: impl IntoIterator<Item = Result<CadFragment>>,
+        ceiling: Option<u64>,
+    ) -> Result<Option<CadFragment>> {
+        for proposal in proposals {
+            let mut fragment = proposal?;
+            if self
+                .proves(&fragment.model, fragment.root, ceiling)
+                .unwrap_or(false)
+            {
+                set_proven_source_boundary(&mut fragment.model, fragment.root, solid)?;
+                return Ok(Some(fragment));
+            }
+        }
+        Ok(None)
+    }
+
     /// A peeled host must also support the remaining forward operations.
     /// Apply the caller's acceptance only after independent host proof.
     pub(crate) fn requiring(
@@ -1389,6 +1409,10 @@ fn validate_periodic_chain(chain: &PeriodicChainPattern) -> Result<()> {
 #[cfg(all(test, feature = "cad-kernel-monstertruck"))]
 #[path = "cad_recovery/mixed_fixture_models.rs"]
 pub(crate) mod mixed_fixture_models;
+
+#[cfg(all(test, feature = "cad-kernel-monstertruck"))]
+#[path = "cad_recovery/test_source.rs"]
+pub(crate) mod test_source;
 
 #[cfg(test)]
 mod tests {

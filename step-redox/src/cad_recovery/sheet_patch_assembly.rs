@@ -637,16 +637,7 @@ pub(super) fn recover<K: CadKernel>(
     let Some(solid) = source.reduced_solid() else {
         return Ok(None);
     };
-    for mut proposal in propose(solid)? {
-        if source
-            .proves(&proposal.model, proposal.root, ceiling)
-            .unwrap_or(false)
-        {
-            super::set_proven_source_boundary(&mut proposal.model, proposal.root, solid)?;
-            return Ok(Some(proposal));
-        }
-    }
-    Ok(None)
+    source.first_proven_fragment(solid, propose(solid)?.into_iter().map(Ok), ceiling)
 }
 
 #[cfg(all(test, feature = "cad-kernel-monstertruck"))]
@@ -655,7 +646,7 @@ mod tests {
     use crate::{
         cad_ir::{BooleanOp, Curve2d, Profile2d, ProfileLoop},
         cad_kernel::monstertruck::MonstertruckKernel,
-        kernel_source_load::{SourceScope, SourceStepLoadInspector},
+        cad_recovery::test_source::SourceFixture,
         kernel_topology::SourceTopologyEditor,
     };
     use std::f64::consts::FRAC_PI_2;
@@ -753,14 +744,11 @@ mod tests {
         let bytes =
             include_bytes!("../../validation/fixtures/native_terminal_sector_cada3171.step");
         let kernel = MonstertruckKernel::project_standard();
-        let document = kernel.resolve_source_exchange(
-            monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
+        let fixture = SourceFixture::from_bytes(&kernel, bytes)?;
+        let solid = crate::kernel_topology::source_reduced_solid(
+            fixture.document.as_ref(),
+            fixture.loaded.source,
         )?;
-        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
-        let [loaded] = load.solids.as_slice() else {
-            anyhow::bail!("expected one real formed sheet");
-        };
-        let solid = crate::kernel_topology::source_reduced_solid(document.as_ref(), loaded.source)?;
         let outer = solid
             .face(519)
             .ok_or_else(|| anyhow::anyhow!("missing outer bend"))?;
@@ -814,19 +802,9 @@ mod tests {
         let kernel = MonstertruckKernel::project_standard();
         let evaluated = kernel.evaluate(&original, root)?;
         assert!(kernel.summarize(&evaluated).is_single_solid());
-        let bytes = kernel.to_step(&evaluated)?;
-        let document = kernel.resolve_source_exchange(
-            monstertruck_io::step::load::ParsedStepSource::parse(bytes.as_bytes())?.exchange,
-        )?;
-        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
-        let [loaded] = load.solids.as_slice() else {
-            anyhow::bail!("expected one thin sheet");
-        };
-        let entities = &document.as_ref().data[loaded.source.data_section].entities;
-        let index = crate::step_graph::build_index(entities);
-        let source = SourceRecovery::from_physical(loaded.source.id, entities, &index, &kernel)
-            .ok_or_else(|| anyhow::anyhow!("source rounded terminal lacks original proof"))?;
-        let edited = kernel.edit_source_topology(&document, loaded.source, &[])?;
+        let fixture = SourceFixture::from_evaluated(&kernel, &evaluated)?;
+        let source = fixture.proof(&kernel)?;
+        let edited = fixture.edited(&kernel)?;
         let native = kernel.edited_source_reduced_brep(&edited)?;
         for solid in [
             source
@@ -875,18 +853,8 @@ mod tests {
         let (model, root) = reference_sheet()?;
         let evaluated = kernel.evaluate(&model, root)?;
         assert!(kernel.summarize(&evaluated).is_single_solid());
-        let bytes = kernel.to_step(&evaluated)?;
-        let document = kernel.resolve_source_exchange(
-            monstertruck_io::step::load::ParsedStepSource::parse(bytes.as_bytes())?.exchange,
-        )?;
-        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
-        let [solid] = load.solids.as_slice() else {
-            anyhow::bail!("expected one authored sheet");
-        };
-        let entities = &document.as_ref().data[solid.source.data_section].entities;
-        let index = crate::step_graph::build_index(entities);
-        let source = SourceRecovery::from_physical(solid.source.id, entities, &index, &kernel)
-            .ok_or_else(|| anyhow::anyhow!("source boundary unsupported"))?;
+        let fixture = SourceFixture::from_evaluated(&kernel, &evaluated)?;
+        let source = fixture.proof(&kernel)?;
         let reduced = source
             .reduced_solid()
             .ok_or_else(|| anyhow::anyhow!("source reduced B-rep unsupported"))?;
@@ -895,7 +863,7 @@ mod tests {
 
         // The native proposal consumes the kernel's own edited-B-rep view,
         // never a temporary STEP snapshot of that view.
-        let edited = kernel.edit_source_topology(&document, solid.source, &[])?;
+        let edited = fixture.edited(&kernel)?;
         let reduced = kernel.edited_source_reduced_brep(&edited)?;
         assert_reconstructed(&source, &reduced, &kernel)?;
         Ok(())

@@ -253,6 +253,7 @@ mod tests {
     use super::*;
     use crate::{
         cad_kernel::{CadKernel, monstertruck::MonstertruckKernel},
+        cad_recovery::test_source::SourceFixture,
         kernel_source_load::SourceStepLoadInspector,
     };
 
@@ -563,6 +564,21 @@ mod tests {
         Ok(())
     }
 
+    fn native_replay_matches_fixture(
+        kernel: &MonstertruckKernel,
+        fixture: &SourceFixture<MonstertruckKernel>,
+        result: &PeelOutcome<<MonstertruckKernel as SourceTopologyEditor>::EditedSource>,
+    ) -> Result<bool> {
+        let proof = fixture.proof(kernel)?;
+        for host in super::super::recognize_native_edited_hosts(kernel, &result.edited)? {
+            let recovered = replay(host, fixture.loaded.source.id, result.layers.clone())?;
+            if proof.proves(&recovered.model, recovered.root, None)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     #[test]
     fn native_treatment_discovery_without_authored_reduced_brep() -> Result<()> {
         use crate::cad_ir::{
@@ -583,20 +599,13 @@ mod tests {
             }],
         });
         model.add_root(root)?;
-        let bytes = kernel.to_step(&kernel.evaluate(&model, root)?)?;
-        let document = kernel.resolve_source_exchange(
-            monstertruck_io::step::load::ParsedStepSource::parse(bytes.as_bytes())?.exchange,
-        )?;
-        let load = kernel
-            .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
-        let [solid] = load.solids.as_slice() else {
-            anyhow::bail!("expected one authored rounded body");
-        };
+        let fixture = SourceFixture::from_evaluated(&kernel, &kernel.evaluate(&model, root)?)?;
+        let solid = &fixture.loaded;
         let provenance = solid
             .topology_provenance
             .as_ref()
             .context("missing authored topology identities")?;
-        let edited = kernel.edit_source_topology(&document, solid.source, &[])?;
+        let edited = fixture.edited(&kernel)?;
         let original_faces = kernel.inspect_edited_source(&edited)?.faces;
         let result = peel_loaded(
             &kernel,
@@ -613,43 +622,26 @@ mod tests {
         );
         assert!(kernel.inspect_edited_source(&result.edited)?.faces < original_faces);
 
-        let entities = &document.as_ref().data[solid.source.data_section].entities;
-        let index = crate::step_graph::build_index(entities);
-        let proof = crate::cad_recovery::SourceRecovery::from_physical(
-            solid.source.id,
-            entities,
-            &index,
-            &kernel,
-        )
-        .context("missing original boundary proof")?;
-        for host in super::super::recognize_native_edited_hosts(&kernel, &result.edited)? {
-            let recovered = replay(host, solid.source.id, result.layers.clone())?;
-            if proof.proves(&recovered.model, recovered.root, None)? {
-                return Ok(());
-            }
-        }
-        anyhow::bail!("native-only inverse treatment did not certify the full authored boundary")
+        anyhow::ensure!(
+            native_replay_matches_fixture(&kernel, &fixture, &result)?,
+            "native-only inverse treatment did not certify the full authored boundary"
+        );
+        Ok(())
     }
 
     #[test]
     fn coplanar_terminal_normalization_exposes_native_round_inverse() -> Result<()> {
         let bytes = include_bytes!("../../validation/fixtures/partitioned_round_terminal.step");
         let kernel = MonstertruckKernel::project_standard();
-        let document = kernel.resolve_source_exchange(
-            monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
-        )?;
-        let load = kernel
-            .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
-        let [solid] = load.solids.as_slice() else {
-            anyhow::bail!("expected one partitioned rounded body");
-        };
+        let fixture = SourceFixture::from_bytes(&kernel, bytes)?;
+        let solid = &fixture.loaded;
         let provenance = solid
             .topology_provenance
             .as_ref()
             .context("missing original identities")?;
         let mut result = peel(
             &kernel,
-            &document,
+            &fixture.document,
             solid.source,
             provenance,
             TreatmentPolicy::All,
@@ -670,22 +662,11 @@ mod tests {
                 .validate_closed_topology()
                 .is_some()
         );
-        let entities = &document.as_ref().data[solid.source.data_section].entities;
-        let index = crate::step_graph::build_index(entities);
-        let proof = crate::cad_recovery::SourceRecovery::from_physical(
-            solid.source.id,
-            entities,
-            &index,
-            &kernel,
-        )
-        .context("missing partitioned source boundary proof")?;
-        for host in super::super::recognize_native_edited_hosts(&kernel, &result.edited)? {
-            let recovered = replay(host, solid.source.id, result.layers.clone())?;
-            if proof.proves(&recovered.model, recovered.root, None)? {
-                return Ok(());
-            }
-        }
-        anyhow::bail!("replayed round did not certify the partitioned original")
+        anyhow::ensure!(
+            native_replay_matches_fixture(&kernel, &fixture, &result)?,
+            "replayed round did not certify the partitioned original"
+        );
+        Ok(())
     }
 
     #[test]
