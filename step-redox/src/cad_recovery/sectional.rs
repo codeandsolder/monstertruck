@@ -440,41 +440,31 @@ pub fn recover<K: CadKernel>(
         // Try the simpler editable construction first, including continuous
         // host extrusions with source-witnessed recesses.
         let slabs = levels.len() - 1;
-        if let Some((model, root)) = transitions::model(solid, frame, &levels, &sections[0])? {
-            candidates.push((
-                model.complexity_score(root)?,
-                model,
-                root,
+        for (candidate, transitions) in [
+            (
+                transitions::model(solid, frame, &levels, &sections[0])?,
+                true,
+            ),
+            (continuity::model(frame, &levels, &rings)?, false),
+            (sectional_model(frame, &levels, &sections)?, false),
+        ] {
+            let Some((model, root)) = candidate else {
+                continue;
+            };
+            let candidate_source = if transitions {
                 CadFragmentSource::SectionalExtrusionTransitions {
                     solid_id,
                     face_ids: face_ids(),
                     slabs,
-                },
-            ));
-        }
-        if let Some((model, root)) = continuity::model(frame, &levels, &rings)? {
-            candidates.push((
-                model.complexity_score(root)?,
-                model,
-                root,
+                }
+            } else {
                 CadFragmentSource::SectionalExtrusionUnion {
                     solid_id,
                     face_ids: face_ids(),
                     slabs,
-                },
-            ));
-        }
-        if let Some((model, root)) = sectional_model(frame, &levels, &sections)? {
-            candidates.push((
-                model.complexity_score(root)?,
-                model,
-                root,
-                CadFragmentSource::SectionalExtrusionUnion {
-                    solid_id,
-                    face_ids: face_ids(),
-                    slabs,
-                },
-            ));
+                }
+            };
+            candidates.push((model.complexity_score(root)?, model, root, candidate_source));
         }
     }
     candidates.sort_by_key(|c| c.0);
