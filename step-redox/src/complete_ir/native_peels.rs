@@ -203,6 +203,50 @@ impl Journal {
         Ok(None)
     }
 
+    /// Advance the inverse journal to the next changed native solid.
+    ///
+    /// Exhaustion belongs to a feature family at the current topology,
+    /// not to the whole inverse process. Try both families before declaring
+    /// a fixed point. Any committed reduction invalidates previous
+    /// exhaustion evidence and makes the other family eligible again.
+    fn advance<K: CadKernel + SourceTopologyEditor>(
+        &mut self,
+        kernel: &K,
+        edited: &mut K::EditedSource,
+        next: &mut NextPeel,
+        stop: &mut Option<String>,
+    ) -> Result<bool> {
+        for _ in 0..2 {
+            match *next {
+                NextPeel::Boundary => {
+                    let families =
+                        peel_projected_features(kernel, edited, self.next_boundary_pass())?;
+                    *next = NextPeel::Treatment;
+                    if !families.is_empty() {
+                        self.boundary(families);
+                        *stop = None;
+                        return Ok(true);
+                    }
+                }
+                NextPeel::Treatment | NextPeel::TreatmentThenBoundary => {
+                    let (layers, reason) =
+                        treatment_layers::peel_native(kernel, edited, self.treatment_policy)?;
+                    *next = NextPeel::Boundary;
+                    if !layers.is_empty() {
+                        self.treatment(layers);
+                        if kernel.normalize_edited_source(edited)? > 0 {
+                            *next = NextPeel::TreatmentThenBoundary;
+                        }
+                        *stop = reason;
+                        return Ok(true);
+                    }
+                    *stop = reason.or_else(|| stop.take());
+                }
+            }
+        }
+        Ok(false)
+    }
+
     pub(super) fn finish<K: CadKernel + SourceTopologyEditor>(
         mut self,
         kernel: &K,
@@ -220,36 +264,8 @@ impl Journal {
                 Ok(None) => (),
                 Err(error) => replay_error = Some(error),
             }
-            match next {
-                NextPeel::Boundary => {
-                    let families =
-                        peel_projected_features(kernel, edited, self.next_boundary_pass())?;
-                    if families.is_empty() {
-                        break;
-                    }
-                    self.boundary(families);
-                    next = NextPeel::Treatment;
-                    stop = None;
-                }
-                NextPeel::Treatment | NextPeel::TreatmentThenBoundary => {
-                    let (layers, reason) =
-                        treatment_layers::peel_native(kernel, edited, self.treatment_policy)?;
-                    if layers.is_empty() {
-                        stop = reason.or(stop);
-                        if matches!(next, NextPeel::TreatmentThenBoundary) {
-                            next = NextPeel::Boundary;
-                            continue;
-                        }
-                        break;
-                    }
-                    self.treatment(layers);
-                    next = if kernel.normalize_edited_source(edited)? > 0 {
-                        NextPeel::TreatmentThenBoundary
-                    } else {
-                        NextPeel::Boundary
-                    };
-                    stop = reason;
-                }
+            if !self.advance(kernel, edited, &mut next, &mut stop)? {
+                break;
             }
         }
         if let Some(reason) = stop {
@@ -530,6 +546,65 @@ mod tests {
     }
 
     #[test]
+    fn native_treatment_inversion_continues_after_empty_boundary_scan() -> Result<()> {
+        use crate::cad_ir::Primitive;
+        let kernel = MonstertruckKernel::project_standard();
+        let mut model = CadModel::new();
+        let base = model.add_node(CadNode::Primitive(Primitive::Box { size_mm: [5.0; 3] }));
+        let root = model.add_node(CadNode::EdgeTreatment {
+            child: base,
+            profile: EdgeTreatmentProfile::Round,
+            edges: vec![EdgeTreatmentEdge {
+                selector: EdgeSelector::Segment {
+                    start_mm: [0.0, 0.0, 0.0],
+                    end_mm: [0.0, 0.0, 5.0],
+                },
+                radius_mm: 0.25,
+            }],
+        });
+        model.add_root(root)?;
+        let evaluated = kernel.evaluate(&model, root)?;
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(
+                kernel.to_step(&evaluated)?.as_bytes(),
+            )?
+            .exchange,
+        )?;
+        let load = kernel
+            .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
+        let [solid] = load.solids.as_slice() else {
+            anyhow::bail!("expected a single rounded box");
+        };
+        let source = solid.source;
+        let mut edited = kernel.edit_source_topology(&document, source, &[])?;
+        assert!(kernel.inspect_edited_source(&edited)?.faces > 6);
+        let mut journal = Journal::default();
+        let mut next = NextPeel::Boundary;
+        let mut stop = None;
+        assert!(
+            journal.advance(&kernel, &mut edited, &mut next, &mut stop,)?,
+            "an exhausted boundary family must not suppress a round reduction: {stop:?}"
+        );
+        assert!(matches!(
+            journal.steps.as_slice(),
+            [ReplayStep::Treatment(_)]
+        ));
+        assert_eq!(kernel.inspect_edited_source(&edited)?.faces, 6);
+        let host = super::super::recognize_native_edited_hosts(&kernel, &edited)?
+            .into_iter()
+            .next()
+            .context("peeled rounded box was not recognized")?;
+        let replayed = journal.replay(host, source.id)?;
+        let section = &document.as_ref().data[source.data_section];
+        let index = crate::step_graph::build_index(&section.entities);
+        let proof = SourceRecovery::from_physical(source.id, &section.entities, &index, &kernel)
+            .context("rounded box has no source proof")?;
+        let rebuilt = kernel.evaluate(&replayed.model, replayed.root)?;
+        assert!(proof.matches_evaluated_boundary(&rebuilt)?);
+        Ok(())
+    }
+
+    #[test]
     fn native_treatment_inversion_exposes_mapped_boundary_feature() -> Result<()> {
         let kernel = MonstertruckKernel::project_standard();
         let mut model = CadModel::new();
@@ -591,7 +666,19 @@ mod tests {
             .iter()
             .filter_map(|entry| entry.shell_member.or(entry.source).map(|source| source.id))
             .collect::<BTreeSet<_>>();
-        let families = peel_projected_features(&kernel, &mut edited, 0)?;
+        let mut journal = Journal::default();
+        journal.treatment(layers);
+        // Treatment peeling already reached its own fixed point. Starting
+        // there again must still remove the boss exposed by that peeling.
+        let mut next = NextPeel::Treatment;
+        let mut stop = stop;
+        assert!(
+            journal.advance(&kernel, &mut edited, &mut next, &mut stop,)?,
+            "an exhausted treatment family must not suppress a boundary reduction"
+        );
+        let Some(ReplayStep::Boundary(families)) = journal.steps.last() else {
+            anyhow::bail!("the exposed boss was not recorded as a boundary operation");
+        };
         assert_eq!(families.len(), 1, "expected a single restored boss family");
         assert!(families[0].members.iter().all(|member| {
             member.interface_bound_ids.is_empty()
@@ -606,9 +693,11 @@ mod tests {
             .into_iter()
             .next()
             .context("peeled box was not recognized")?;
-        let mut journal = Journal::default();
-        journal.treatment(layers);
-        journal.boundary(families);
+        assert!(
+            !journal.advance(&kernel, &mut edited, &mut next, &mut stop,)?,
+            "both families are exhausted on the restored box"
+        );
+        assert_eq!(kernel.inspect_edited_source(&edited)?.faces, 6);
         let candidate = journal.replay(host, source.id)?;
         assert!(matches!(
             candidate.model.node(candidate.root)?,
