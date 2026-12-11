@@ -1118,7 +1118,7 @@ fn torus_winding_bands_select_the_oriented_material_and_preserve_chains() {
                 })
                 .sum();
             let expected = if complementary {
-                3.0 * TAU * TAU - short_area
+                (3.0 * TAU).mul_add(TAU, -short_area)
             } else {
                 short_area
             };
