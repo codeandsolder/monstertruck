@@ -63,7 +63,7 @@ fn control_points(points: &[[f64; 2]]) -> Vec<Point3> {
         .collect()
 }
 
-fn spline_points(curve: &Curve, controls: &[[f64; 2]]) -> Vec<[f64; 2]> {
+fn spline_points(curve: &Curve, controls: &[[f64; 2]], knots: Option<&[f64]>) -> Vec<[f64; 2]> {
     let (min, max) = controls.iter().fold(
         ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
         |(min, max), p| {
@@ -76,8 +76,32 @@ fn spline_points(curve: &Curve, controls: &[[f64; 2]]) -> Vec<[f64; 2]> {
     let span = (max[0] - min[0]).max(max[1] - min[1]);
     // The local sketch, not the finished solid, determines display detail.
     let chord = (span * 0.0001).max(KERNEL_EPSILON);
-    let (_, points) = algo::curve::parameter_division(curve, curve.range_tuple(), chord);
-    points.into_iter().map(|p| [p.x, p.y]).collect()
+    let (start, end) = curve.range_tuple();
+    // Never approximate across an internal knot without sampling it. A very
+    // short spline span can contain a feature missed by a whole-range chord
+    // test, including a piecewise-linear corner.
+    let mut points = Vec::new();
+    let mut first = start;
+    for last in knots
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|&knot| knot > start && knot < end)
+        .chain(std::iter::once(end))
+    {
+        if last <= first {
+            continue;
+        }
+        let (_, span_points) = algo::curve::parameter_division(curve, (first, last), chord);
+        points.extend(
+            span_points
+                .into_iter()
+                .skip(usize::from(!points.is_empty()))
+                .map(|p| [p.x, p.y]),
+        );
+        first = last;
+    }
+    points
 }
 
 fn curve_points(curve: &Curve2d) -> Result<Vec<[f64; 2]>> {
@@ -119,7 +143,7 @@ fn curve_points(curve: &Curve2d) -> Result<Vec<[f64; 2]>> {
                 KnotVector::bezier_knot(control_points_mm.len() - 1),
                 control_points(control_points_mm),
             )?;
-            spline_points(&Curve::BsplineCurve(curve), control_points_mm)
+            spline_points(&Curve::BsplineCurve(curve), control_points_mm, None)
         }
         Curve2d::BSpline {
             degree,
@@ -147,7 +171,7 @@ fn curve_points(curve: &Curve2d) -> Result<Vec<[f64; 2]>> {
             } else {
                 Curve::BsplineCurve(curve)
             };
-            spline_points(&curve, control_points_mm)
+            spline_points(&curve, control_points_mm, Some(knots))
         }
     };
     ensure!(
@@ -211,6 +235,25 @@ mod tests {
         assert!(points.len() > 3);
         assert!(points.iter().all(|p| (p[0].hypot(p[1]) - 1.0).abs() < 1e-8));
         assert!(points.iter().any(|p| (p[0] - p[1]).abs() < 1e-8));
+        Ok(())
+    }
+
+    #[test]
+    fn short_internal_spline_span_is_visible() -> Result<()> {
+        // The large, narrow peak disappears when a single chord test is
+        // performed over the complete domain.
+        let points = curve_points(&Curve2d::BSpline {
+            degree: 1,
+            control_points_mm: vec![[0.0, 0.0], [0.01, 10.0], [0.02, 0.0], [1.0, 0.0]],
+            knots: vec![0.0, 0.0, 0.01, 0.02, 1.0, 1.0],
+            weights: None,
+        })?;
+        assert!(points.iter().any(|p| p[1] > 9.99));
+        assert!(
+            points
+                .iter()
+                .any(|p| (p[0] - 0.02).abs() < 1e-8 && p[1].abs() < 1e-8)
+        );
         Ok(())
     }
 
