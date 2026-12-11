@@ -32,34 +32,38 @@ impl Ray {
     /// shared trim without dropping both triangles or counting both. The
     /// cyclic projection basis is oriented toward the positive ray.
     fn includes_edge(self, start: Point3, end: Point3, sign: isize) -> bool {
-        let d = [self.direction.x, self.direction.y, self.direction.z];
-        let k = (0..3)
-            .max_by(|&a, &b| d[a].abs().total_cmp(&d[b].abs()))
-            .expect("three ray components");
-        let (mut i, mut j) = ((k + 1) % 3, (k + 2) % 3);
-        if d[k] < 0.0 {
-            std::mem::swap(&mut i, &mut j);
+        let direction = [self.direction.x, self.direction.y, self.direction.z];
+        let major = [1, 2].into_iter().fold(0, |best, axis| {
+            if direction[axis].abs() >= direction[best].abs() {
+                axis
+            } else {
+                best
+            }
+        });
+        let (mut horizontal, mut vertical) = ((major + 1) % 3, (major + 2) % 3);
+        if direction[major] < 0.0 {
+            std::mem::swap(&mut horizontal, &mut vertical);
         }
         let (start, end) = if sign > 0 { (start, end) } else { (end, start) };
         let Some(edge) = relative(end, start) else {
             return false;
         };
-        let e = [edge.x, edge.y, edge.z];
+        let edge = [edge.x, edge.y, edge.z];
         let projected_sign = |axis| {
             orient2d(
                 Coord { x: 0.0, y: 0.0 },
                 Coord {
-                    x: d[k],
-                    y: d[axis],
+                    x: direction[major],
+                    y: direction[axis],
                 },
                 Coord {
-                    x: e[k],
-                    y: e[axis],
+                    x: edge[major],
+                    y: edge[axis],
                 },
-            ) * d[k].signum()
+            ) * direction[major].signum()
         };
-        let dy = projected_sign(j);
-        dy > 0.0 || (dy == 0.0 && projected_sign(i) < 0.0)
+        let height = projected_sign(vertical);
+        height > 0.0 || (height == 0.0 && projected_sign(horizontal) < 0.0)
     }
 }
 
@@ -70,6 +74,7 @@ struct Triangle([Point3; 3]);
 /// introducing a modeling length scale. Normalize each vector independently:
 /// the signs of its homogeneous triple products do not depend on its length.
 fn normalized(v: Vector3) -> Option<Coord3D<f64>> {
+    const EXPONENT_MASK: u64 = 0x7ff0_0000_0000_0000;
     let magnitude = [v.x, v.y, v.z]
         .into_iter()
         .map(f64::abs)
@@ -79,7 +84,6 @@ fn normalized(v: Vector3) -> Option<Coord3D<f64>> {
     if magnitude == 0.0 {
         return None;
     }
-    const EXPONENT_MASK: u64 = 0x7ff0_0000_0000_0000;
     let scale = f64::from_bits(magnitude.to_bits() & EXPONENT_MASK).max(f64::MIN_POSITIVE);
     Some(Coord3D {
         x: v.x / scale,
