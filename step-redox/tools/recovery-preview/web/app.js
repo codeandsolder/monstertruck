@@ -1,9 +1,10 @@
 import {installFileDrop} from "./file-drop.js";
-import {assemblyRows,indexAssembly,occurrenceInfo} from "./assembly.js";
+import initInspectionModel, {AssemblyModel} from "./pkg/model/monstertruck_inspection_model.js";
 import {VirtualRows} from "./virtual-list.js";
 import {inspectionView} from "./viewport.js";
 import {profileSketchesForNode,renderProfileSketches} from "./sketch.js";
 import {collectDiagnostics,emptyPanelNotice,executionSummary,filterDiagnostics} from "./diagnostics.js";
+await initInspectionModel();
 const $ = id => document.getElementById(id);
 const fmt = new Intl.NumberFormat(undefined, {maximumFractionDigits:2});
 const n = value => value == null ? "—" : fmt.format(value);
@@ -20,7 +21,12 @@ let expanded = new Set(), showAll = false, treeLimit = 800;
 let documentIntent = 0, comparisonOptions = null, comparisonBody = null, sourceRoots = [];
 let renderErrors = [null,null,null], viewportFailure=null;
 let runPhase="idle",activePanel=null,runError=null,replayIssue=null,replayPending=false;
-let assembly=indexAssembly([]),assemblyExpanded=new Set(),sourceMode="step",currentOccurrence=null,assemblyAxes=true;
+let assembly=new AssemblyModel("[]"),assemblyMeta=JSON.parse(assembly.metadata()),assemblyExpanded=new Set(),sourceMode="step",currentOccurrence=null,assemblyAxes=true;
+function replaceAssembly(sections){
+  const next=new AssemblyModel(JSON.stringify(sections));
+  const metadata=JSON.parse(next.metadata());
+  assembly.free();assembly=next;assemblyMeta=metadata;
+}
 
 function el(tag, cls, value) {
   const node = document.createElement(tag);
@@ -99,7 +105,7 @@ function resetStages() {
 }
 function resetDocument() {
   doc=null;entities=new Map();incoming=new Map();sourceRoots=[];currentBody=null;expanded=new Set();treeLimit=800;
-  assembly=indexAssembly([]);assemblyExpanded=new Set();currentOccurrence=null;assemblyAxes=true;setSourceMode("step",false);$("search").value="";$("sourceTabs").hidden=true;updateOrientation();
+  replaceAssembly([]);assemblyExpanded=new Set();currentOccurrence=null;assemblyAxes=true;setSourceMode("step",false);$("search").value="";$("sourceTabs").hidden=true;updateOrientation();
   $("entityCount").textContent="—";$("body").replaceChildren(el("option",null,"Reading document…"));
   $("bodymeta").textContent="";$("tree").replaceChildren(el("div","empty-note","Parsing original STEP structure…"));
   resetStages();
@@ -206,11 +212,11 @@ function onWorker(data) {
   switch(data.type) {
     case "document": {
       doc=data.summary;entities=new Map(doc.entities.map(e=>[e.key,e]));
-      assembly=indexAssembly(doc.assemblies??[]);
-      $("sourceTabs").hidden=!assembly.roots.length&&!assembly.notes.length;
-      const hasUsages=[...assembly.products.values()].some(product=>product.usages.length);
+      replaceAssembly(doc.assemblies??[]);
+      $("sourceTabs").hidden=!assemblyMeta.roots.length&&!assemblyMeta.notes.length;
+      const hasUsages=assemblyMeta.has_usages;
       if(!reopening){
-        assemblyExpanded=new Set(assembly.roots);
+        assemblyExpanded=new Set(assemblyMeta.roots);
         setSourceMode(hasUsages?"assembly":"step",false);
       }
       incoming=new Map();
@@ -485,8 +491,7 @@ $("stepMode").onclick=()=>setSourceMode("step");
 $("assemblyMode").onclick=()=>setSourceMode("assembly");
 function occurrenceCenter(info,frame){
   if(!info.transform_mm||!frame)return null;
-  const point=[...frame.center_mm,1];
-  return info.transform_mm.slice(0,3).map(row=>row.reduce((sum,value,i)=>sum+value*point[i],0));
+  return JSON.parse(assembly.center_in_root(JSON.stringify(info.path),info.body??undefined,Float64Array.from(frame.center_mm)));
 }
 function inspectOccurrence(info){
   pendingGraphReplay=undefined;
@@ -499,8 +504,8 @@ function inspectOccurrence(info){
   applySelection();updateAssemblySelection();
 }
 function selectOccurrence(row){
-  const body=row.body??(row.product.bodies.length===1?row.product.bodies[0]:null);
-  const info=occurrenceInfo(assembly,row.path,body);
+  const body=row.select_body;
+  const info=JSON.parse(assembly.occurrence(JSON.stringify(row.path),body??undefined));
   if(!info)return;
   if(body){
     if(busy)return;
@@ -512,8 +517,8 @@ function selectOccurrence(row){
     if(changed||!comparisonBody||comparisonBody.key!==body){
       if(!runComparison())resetStages();
     }
-  }else if(!assemblyExpanded.has(row.pathKey)){
-    assemblyExpanded.add(row.pathKey);renderTree();
+  }else if(!assemblyExpanded.has(row.path_key)){
+    assemblyExpanded.add(row.path_key);renderTree();
   }
   inspectOccurrence(info);
 }
@@ -526,29 +531,27 @@ function updateAssemblySelection(){
 }
 function renderAssemblyTree(){
   const root=$("tree"),scroll=root.scrollTop,query=$("search").value.trim().toLowerCase();
-  const result=assemblyRows(assembly,assemblyExpanded,query,treeLimit),fragment=document.createDocumentFragment();
+  const result=JSON.parse(assembly.rows(JSON.stringify([...assemblyExpanded]),query,treeLimit)),fragment=document.createDocumentFragment();
   for(const item of result.rows){
-    const product=item.product;
     const r=el("div","tree-row assembly-row");
-    r.dataset.occurrencePath=item.pathKey;
+    r.dataset.occurrencePath=item.path_key;
     if(item.body)r.dataset.bodyKey=item.body;
     r.style.paddingLeft=(4+Math.min(item.depth,18)*12)+"px";
-    const expandable=!item.body&&(product.bodies.length>0||product.usages.length>0);
-    const open=assemblyExpanded.has(item.pathKey);
+    const expandable=item.expandable;
+    const open=assemblyExpanded.has(item.path_key);
     const arrow=el("button","arrow",expandable?(open||query?"▾":"▸"):"·");
     arrow.disabled=!expandable;arrow.tabIndex=expandable?0:-1;
     arrow.setAttribute("aria-label",open?"Collapse assembly":"Expand assembly");
-    arrow.onclick=e=>{e.stopPropagation();if(open)assemblyExpanded.delete(item.pathKey);else assemblyExpanded.add(item.pathKey);renderTree();};
-    const label=item.body?"Solid "+item.body:(item.usage?.name||product.name||product.identifier||product.key);
-    r.append(arrow,el("span","id",item.body??item.usage?.key??product.key),el("span","entity-type",label));
-    r.title=item.body?product.name+" · "+item.body:product.name+" · "+product.key;
+    arrow.onclick=e=>{e.stopPropagation();if(open)assemblyExpanded.delete(item.path_key);else assemblyExpanded.add(item.path_key);renderTree();};
+    r.append(arrow,el("span","id",item.id),el("span","entity-type",item.label));
+    r.title=item.title;
     r.tabIndex=0;r.onclick=()=>selectOccurrence(item);
     r.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();selectOccurrence(item);}};
     fragment.append(r);
   }
   if(result.more){const more=el("button","tree-more","Show more occurrences");more.onclick=()=>{treeLimit+=800;renderTree();};fragment.append(more);}
-  for(const note of assembly.notes)fragment.append(el("div","note",note));
-  if(!result.rows.length&&!assembly.notes.length)fragment.append(el("div","empty-note","No matching assembly products"));
+  for(const note of assemblyMeta.notes)fragment.append(el("div","note",note));
+  if(!result.rows.length&&!assemblyMeta.notes.length)fragment.append(el("div","empty-note","No matching assembly products"));
   root.replaceChildren(fragment);root.scrollTop=scroll;updateAssemblySelection();
 }
 function renderTree(){

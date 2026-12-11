@@ -1717,6 +1717,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "monstertruck-inspection-model"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-test",
+]
+
+[[package]]
 name = "monstertruck-io"
 version = "0.4.1"
 dependencies = [
@@ -1862,6 +1873,7 @@ dependencies = [
  "console_error_panic_hook",
  "js-sys",
  "monstertruck-core",
+ "monstertruck-inspection-model",
  "monstertruck-io",
  "monstertruck-mesh",
  "monstertruck-meshing",

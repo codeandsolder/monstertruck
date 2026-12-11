@@ -25,6 +25,7 @@ members = [
     "step-redox",
     "step-redox/tools/step-viewer",
     "step-redox/tools/recovery-preview",
+    "step-redox/tools/recovery-preview/model",
 ]
 # Experimental and verification workspaces are independently resolved.
 # They share this Git repository but are not production Cargo packages.

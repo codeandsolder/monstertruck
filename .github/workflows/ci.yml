@@ -24,6 +24,7 @@ jobs:
       command: |
         cargo check --locked --manifest-path step-redox/fuzz/Cargo.toml --bins
         cargo test --locked -p step-redox --lib --bin step-validate-semantics --features cad-kernel-monstertruck
+        cargo test --locked -p monstertruck-inspection-model --lib
         cargo test --locked -p monstertruck-recovery-preview --lib
         cargo test --locked -p monstertruck-lod-preview --lib
         cargo check --locked -p monstertruck-meshing --no-default-features --features analyzers
