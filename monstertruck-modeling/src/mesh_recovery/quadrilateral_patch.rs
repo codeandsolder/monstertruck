@@ -80,7 +80,7 @@ pub struct QuadrilateralPatchRecovery {
 type Box3 = [I; 3];
 type Cell = [Box3; 4];
 
-const fn xyz(p: Point3) -> [f64; 3] { [p.x, p.y, p.z] }
+fn xyz(p: Point3) -> [f64; 3] { [p.x, p.y, p.z] }
 fn point(p: Point3) -> Box3 { xyz(p).map(I::point) }
 
 fn projection(p: Point3, axis: usize) -> [f64; 2] { [p[(axis + 1) % 3], p[(axis + 2) % 3]] }

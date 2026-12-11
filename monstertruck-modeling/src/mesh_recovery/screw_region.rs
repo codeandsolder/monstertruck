@@ -48,7 +48,7 @@ impl ScrewCarrier {
     #[must_use = "the chart evaluates the fitted carrier, not a trimmed native face"]
     pub fn point(self, theta: f64, radius: f64) -> Point3 {
         let (sin, cos) = theta.sin_cos();
-        let radial = self.reference * cos + self.axis.cross(self.reference) * sin;
+        let radial = self.reference * cos + self.axis.cross(&self.reference) * sin;
         self.origin
             + self.axis
                 * self
@@ -610,12 +610,12 @@ pub fn discover_screw_regions(
         .iter()
         .map(|&point| {
             let offset = point - origin;
-            let x = offset.dot(reference);
-            let y = offset.dot(transverse);
+            let x = offset.dot(&reference);
+            let y = offset.dot(&transverse);
             Sample {
                 theta: y.atan2(x),
                 radius: x.hypot(y),
-                z: offset.dot(axis),
+                z: offset.dot(&axis),
             }
         })
         .collect::<Vec<_>>();
@@ -788,9 +788,9 @@ pub fn discover_contact_screw_regions(
             }) if radial_center > crate::KERNEL_EPSILON => (axial_center, axis),
             _ => continue,
         };
-        let center = origin + axis * (reference - origin).dot(axis);
+        let center = origin + axis * (reference - origin).dot(&axis);
         if let Some((_, _, existing)) = anchors.iter_mut().find(|(other, direction, _)| {
-            extent.mul_add(axis.cross(*direction).norm(), (center - *other).norm())
+            extent.mul_add(axis.cross(direction).norm(), (center - *other).norm())
                 <= options.vertex_tolerance * 0.1
         }) {
             existing.extend(seeds);

@@ -66,7 +66,7 @@ pub(super) fn rim_axis(
         let trim = graph.trims.get(reference.trim)?;
         for edge in &trim.source_edges {
             let [a, b] = edge.vertices;
-            let cross = (*points.get(a)? - center).cross(*points.get(b)? - center);
+            let cross = (*points.get(a)? - center).cross(&(*points.get(b)? - center));
             area += if reference.reversed { -cross } else { cross };
         }
     }

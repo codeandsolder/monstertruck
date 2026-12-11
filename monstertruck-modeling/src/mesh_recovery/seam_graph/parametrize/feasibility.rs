@@ -59,7 +59,7 @@ pub(super) fn ratio_interval(a: Vector3, b: Vector3, ra: f64, rb: f64) -> Option
     let direction = a - b;
     let dr = ra - rb;
     let quadratic = dr.mul_add(-dr, direction.norm_squared());
-    let linear = 2.0 * rb.mul_add(-dr, b.dot(direction));
+    let linear = 2.0 * rb.mul_add(-dr, b.dot(&direction));
     let constant = rb.mul_add(-rb, b.norm_squared());
     let mut cuts = vec![0.0];
     cuts.extend(roots_on_unit(quadratic, linear, constant));

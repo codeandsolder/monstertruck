@@ -80,7 +80,7 @@ fn angular_net(
     let mut controls = Vec::new();
     let control = |theta: f64, weight: f64| {
         let (sin, cos) = theta.sin_cos();
-        let radial = carrier.reference * cos + carrier.axis.cross(carrier.reference) * sin;
+        let radial = carrier.reference * cos + carrier.axis.cross(&carrier.reference) * sin;
         let axial = carrier.advance.mul_add(
             theta,
             carrier.radial_slope.mul_add(radius, carrier.intercept),
@@ -143,7 +143,7 @@ impl ScrewCarrier {
             || !self.intercept.is_finite()
             || (self.axis.norm_squared() - 1.0).abs() > crate::KERNEL_EPSILON
             || (self.reference.norm_squared() - 1.0).abs() > crate::KERNEL_EPSILON
-            || self.axis.dot(self.reference).abs() > crate::KERNEL_EPSILON
+            || self.axis.dot(&self.reference).abs() > crate::KERNEL_EPSILON
         {
             return None;
         }

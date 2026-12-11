@@ -55,12 +55,12 @@ struct Chart {
 impl Chart {
     fn radial(self, p: Point3) -> Vector3 {
         let d = p - self.center;
-        d - self.axis * d.dot(self.axis)
+        d - self.axis * d.dot(&self.axis)
     }
 
     fn step(self, a: Point3, b: Point3) -> f64 {
         let (a, b) = (self.radial(a), self.radial(b));
-        self.axis.dot(a.cross(b)).atan2(a.dot(b))
+        self.axis.dot(&a.cross(&b)).atan2(a.dot(&b))
     }
 
     const fn support(self) -> AnalyticSupport {
@@ -141,7 +141,7 @@ fn certify_edge(edge: &Edge, chart: Chart, width: f64) -> Option<f64> {
         return None;
     }
     let bisector = (chart.radial(a).normalize() + chart.radial(b).normalize()).normalize();
-    let axes = [bisector, chart.axis.cross(bisector)];
+    let axes = [bisector, chart.axis.cross(&bisector)];
     let net = edge.oriented_curve().try_into_homogeneous_bspline_curve()?;
     if !certify_nurbs_curve_on_support(&NurbsCurve::new(net.clone()), chart.support(), width)
         .is_proven()
@@ -233,7 +233,7 @@ fn two_chains(face: &Face) -> Option<[Vec<Edge>; 2]> {
         .filter(|&i| {
             let incoming = tangents[(i + edges.len() - 1) % edges.len()][1];
             let outgoing = tangents[i][0];
-            incoming.dot(outgoing) < 0.0
+            incoming.dot(&outgoing) < 0.0
         })
         .collect::<Vec<_>>();
     let [a, b] = cusps.as_slice() else {
@@ -268,7 +268,7 @@ fn adjacent_cylinder_axes(shell: &Shell) -> CylinderAxes {
         };
         for edge in face.edge_iter() {
             let axes = result.entry(edge.id()).or_default();
-            if !axes.iter().any(|a| a.dot(axis).abs() >= PARALLEL_DOT_MIN) {
+            if !axes.iter().any(|a| a.dot(&axis).abs() >= PARALLEL_DOT_MIN) {
                 axes.push(axis);
             }
         }
@@ -285,7 +285,7 @@ fn plan_face(face: &Face, width: f64, adjacent: &CylinderAxes) -> Option<EdgeCut
         let mut axes = Vec::<Vector3>::new();
         for edge in &chains[master] {
             for &axis in adjacent.get(&edge.id()).into_iter().flatten() {
-                if !axes.iter().any(|a| a.dot(axis).abs() >= PARALLEL_DOT_MIN) {
+                if !axes.iter().any(|a| a.dot(&axis).abs() >= PARALLEL_DOT_MIN) {
                     axes.push(axis);
                 }
             }
@@ -294,7 +294,7 @@ fn plan_face(face: &Face, width: f64, adjacent: &CylinderAxes) -> Option<EdgeCut
         // Every proposed chart is checked against the entire master curve.
         if !axes
             .iter()
-            .any(|a| a.dot(plane.normal()).abs() >= PARALLEL_DOT_MIN)
+            .any(|a| a.dot(&plane.normal()).abs() >= PARALLEL_DOT_MIN)
         {
             axes.push(plane.normal());
         }
@@ -547,15 +547,15 @@ mod tests {
     #[test]
     fn subdivision_matches_oblique_sections_using_incident_cylinder_axis()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::{Matrix4, Transform, Transformed};
+        use crate::{Matrix4, Transformed};
         let (face, _) = strip_face()?;
         // Shear the circular sections onto an oblique plane while
         // preserving their original transverse cylindrical coordinates.
         let shear = Matrix4::new(
-            1.0, 0.0, 0.1, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.1, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
         );
         let oblique = face.mapped(
-            |p| shear.transform_point(*p),
+            |p| shear.transform_point(p),
             |c| {
                 let mut c = c.clone();
                 c.transform_by(shear);

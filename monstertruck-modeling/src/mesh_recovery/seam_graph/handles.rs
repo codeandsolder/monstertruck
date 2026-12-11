@@ -80,7 +80,7 @@ pub(super) fn add_normal(normals: &mut Vec<Vector3>, n: Vector3) -> Option<()> {
     // Reorthogonalize to reduce numerical loss near dependent planes.
     for _ in 0..2 {
         for &axis in normals.iter() {
-            residual -= axis * residual.dot(axis);
+            residual -= axis * residual.dot(&axis);
         }
     }
     let size = residual.norm();
@@ -92,7 +92,7 @@ pub(super) fn add_normal(normals: &mut Vec<Vector3>, n: Vector3) -> Option<()> {
 
 pub(super) fn project(mut x: Vector3, normals: &[Vector3]) -> Vector3 {
     for &n in normals {
-        x -= n * x.dot(n);
+        x -= n * x.dot(&n);
     }
     x
 }

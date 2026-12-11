@@ -511,7 +511,7 @@ impl RegionAssemblyInput<'_> {
         }
         let alternate =
             sphere_chart::rim_axis(axial_center, boundary, self.graph, &self.evidence.positions)?;
-        if axis.cross(alternate).norm() <= self.options.angular_resolution {
+        if axis.cross(&alternate).norm() <= self.options.angular_resolution {
             return None;
         }
         let candidate = SurfaceCarrier::CircularRevolution {

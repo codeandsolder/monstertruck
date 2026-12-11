@@ -171,7 +171,7 @@ impl PlaneFrame {
             .max_by(|a, b| a.norm_squared().total_cmp(&b.norm_squared()))?;
         let n = ring
             .iter()
-            .map(|&v| axis.cross(points[v] - origin))
+            .map(|&v| axis.cross(&(points[v] - origin)))
             .max_by(|a, b| a.norm_squared().total_cmp(&b.norm_squared()))?;
         let magnitude = n.norm();
         if !magnitude.is_finite() || magnitude <= 0.0 {
@@ -186,7 +186,7 @@ impl PlaneFrame {
             .then_some(result)
     }
 
-    fn height(self, p: Point3) -> f64 { (p - self.origin).dot(self.normal).abs() }
+    fn height(self, p: Point3) -> f64 { (p - self.origin).dot(&self.normal).abs() }
 }
 
 // Remove only the connected observed coplanar patch touching this open
@@ -262,7 +262,7 @@ fn opposed_paths(points: &[Point3], ring: &[usize]) -> Option<[Vec<usize>; 2]> {
         .filter(|&i| {
             let p = points[ring[i]];
             (points[ring[(i + ring.len() - 1) % ring.len()]] - p)
-                .dot(points[ring[(i + 1) % ring.len()]] - p)
+                .dot(&(points[ring[(i + 1) % ring.len()]] - p))
                 > 0.0
         })
         .collect::<Vec<_>>();
@@ -295,12 +295,12 @@ impl Chart {
         axis: Vector3,
         limit: f64,
     ) -> Option<Self> {
-        if plane.normal.dot(axis).abs() <= 0.01 {
+        if plane.normal.dot(&axis).abs() <= 0.01 {
             return None;
         }
         let (center, radius) = fit_circle(points, ids, axis)?;
         let center =
-            center + axis * ((plane.origin - center).dot(plane.normal) / axis.dot(plane.normal));
+            center + axis * ((plane.origin - center).dot(&plane.normal) / axis.dot(&plane.normal));
         let result = Self {
             center,
             axis,
@@ -317,17 +317,17 @@ impl Chart {
 
     fn radial(self, p: Point3) -> Vector3 {
         let d = p - self.center;
-        d - self.axis * d.dot(self.axis)
+        d - self.axis * d.dot(&self.axis)
     }
 
     fn ray(self, radial: Vector3) -> Vector3 {
         let unit = radial.normalize();
-        unit - self.axis * (unit.dot(self.plane.normal) / self.axis.dot(self.plane.normal))
+        unit - self.axis * (unit.dot(&self.plane.normal) / self.axis.dot(&self.plane.normal))
     }
 
     fn step(self, a: Point3, b: Point3) -> f64 {
         let (a, b) = (self.radial(a), self.radial(b));
-        self.axis.dot(a.cross(b)).atan2(a.dot(b))
+        self.axis.dot(&a.cross(&b)).atan2(a.dot(&b))
     }
 
     fn stations(self, points: &[Point3], path: &[usize], sign: f64) -> Option<Vec<f64>> {

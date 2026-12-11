@@ -154,23 +154,23 @@ fn projected_chord_normal_agrees(
         let v = q[1] - q0;
         let du = (p[0] - p0) - u;
         let dv = (p[1] - p0) - v;
-        area += u.cross(v);
+        area += u.cross(&v);
         perturbation += du
             .norm()
             .mul_add(dv.norm(), v.norm().mul_add(du.norm(), u.norm() * dv.norm()));
     }
     let length = area.norm();
-    let signed = area.dot(expected);
+    let signed = area.dot(&expected);
     if !length.is_finite()
         || !perturbation.is_finite()
         || length <= 0.0
         || signed.abs() <= perturbation
-        || (signed > 0.0) != (observed.dot(expected) > 0.0)
+        || (signed > 0.0) != (observed.dot(&expected) > 0.0)
     {
         return false;
     }
     let normal = area / length;
-    let angle = normal.cross(observed).norm().atan2(normal.dot(observed));
+    let angle = normal.cross(&observed).norm().atan2(normal.dot(&observed));
     angle <= (perturbation / length).min(1.0).asin() + angular_allowance
 }
 

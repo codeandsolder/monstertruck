@@ -169,12 +169,20 @@ fn toroidal_bound(spans: &[IntervalBezierSpan], surface: &Surface, limit: f64) -
     };
     let t = torus.transform();
     // Require the exact affine homogeneous row; signed zero is valid.
-    if [t.x.w, t.y.w, t.z.w].into_iter().any(|w| w != 0.0) || (t.w.w - 1.0) != 0.0 {
+    if [t[(3, 0)], t[(3, 1)], t[(3, 2)]]
+        .into_iter()
+        .any(|w| w != 0.0)
+        || (t[(3, 3)] - 1.0) != 0.0
+    {
         return None;
     }
     let frame = Frame::new(
-        Point3::new(t.w.x, t.w.y, t.w.z),
-        [t.x.truncate(), t.y.truncate(), t.z.truncate()],
+        Point3::new(t[(0, 3)], t[(1, 3)], t[(2, 3)]),
+        [
+            t.fixed_view::<3, 1>(0, 0).into_owned(),
+            t.fixed_view::<3, 1>(0, 1).into_owned(),
+            t.fixed_view::<3, 1>(0, 2).into_owned(),
+        ],
     )?;
     let center = point(torus.entity().center());
     let major = I::point(torus.entity().large_radius());

@@ -101,7 +101,7 @@ fn on_plane(source: &Source<'_>, polygon: usize, plane: PlaneFrame, tolerance: f
     source.polygons[polygon]
         .iter()
         .all(|&v| plane.height(source.point(v)) <= tolerance)
-        && oriented_plane(source, polygon).is_some_and(|p| p.normal.dot(plane.normal) > 0.0)
+        && oriented_plane(source, polygon).is_some_and(|p| p.normal.dot(&plane.normal) > 0.0)
 }
 
 fn plane_hypotheses(source: &Source<'_>, tolerance: f64) -> Vec<PlaneFrame> {
@@ -125,7 +125,7 @@ fn plane_hypotheses(source: &Source<'_>, tolerance: f64) -> Vec<PlaneFrame> {
                 continue;
             }
             if planes.iter().any(|p| {
-                p.normal.dot(plane.normal) > 1.0 - 1e-10
+                p.normal.dot(&plane.normal) > 1.0 - 1e-10
                     && plane.height(p.origin) <= tolerance
                     && p.height(plane.origin) <= tolerance
             }) {
@@ -277,8 +277,8 @@ fn chord_station(
     let b = points[*path.get(next)?];
     let start = chart.radial(a);
     let delta = chart.radial(b) - start;
-    let denominator = chart.axis.dot(delta.cross(ray));
-    let t = -chart.axis.dot(start.cross(ray)) / denominator;
+    let denominator = chart.axis.dot(&delta.cross(&ray));
+    let t = -chart.axis.dot(&start.cross(&ray)) / denominator;
     (t.is_finite() && t > 0.0 && t < 1.0).then(|| a + (b - a) * t)
 }
 
