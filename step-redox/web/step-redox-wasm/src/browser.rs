@@ -372,3 +372,97 @@ impl Host {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
+    use web_sys::DataTransfer;
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    fn select_file(host: &Host, name: &str, bytes: &[u8]) -> Result<()> {
+        let data = DataTransfer::new()?;
+        let file = File::new_with_u8_array_sequence(&Array::of1(&Uint8Array::from(bytes)), name)?;
+        data.items().add_with_file(&file)?;
+        let files = data.files();
+        host.input.set_files(files.as_ref());
+        host.input.dispatch_event(&Event::new("change")?)?;
+        Ok(())
+    }
+
+    async fn wait_until(mut condition: impl FnMut() -> bool) -> Result<()> {
+        for _ in 0..250 {
+            if condition() {
+                return Ok(());
+            }
+            let delay = js_sys::Promise::new(&mut |resolve, reject| {
+                if let Err(failure) = window().and_then(|window| {
+                    window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, 20)
+                }) {
+                    let _ = reject.call1(&JsValue::UNDEFINED, &failure);
+                }
+            });
+            JsFuture::from(delay).await?;
+        }
+        Err(error("Timed out waiting for browser state"))
+    }
+
+    #[wasm_bindgen_test]
+    async fn selected_file_recovers_and_reselection_invalidates_pending_reads() -> Result<()> {
+        let document = window()?
+            .document()
+            .ok_or_else(|| error("Document unavailable"))?;
+        let root = document.create_element("div")?;
+        let html = include_str!("../../unscrew-step/index.html");
+        let body = html
+            .split_once("<body>")
+            .and_then(|(_, tail)| tail.split_once("</body>"))
+            .map(|(body, _)| body)
+            .ok_or_else(|| error("Missing application body"))?;
+        root.set_inner_html(body);
+        document
+            .body()
+            .ok_or_else(|| error("Document body unavailable"))?
+            .append_child(&root)?;
+        // Mount the actual page markup. All interaction below goes through its
+        // controls and event listeners rather than calling optimizer internals.
+        let host = Host::mount(document.clone())?;
+        let source = include_bytes!("../../../validation/fixtures/native_body_corpus_box.step");
+        assert!(host.run.disabled());
+        select_file(&host, "first.stp", source)?;
+        assert!(!host.run.disabled());
+        host.run.click();
+        assert!(host.run.disabled());
+        select_file(&host, "second.STEP", source)?;
+        assert!(host.result.hidden());
+        assert!(!host.run.disabled());
+        host.run.click();
+        wait_until(|| !host.run.disabled()).await?;
+        assert!(
+            !host.result.hidden(),
+            "{}",
+            host.status.text_content().unwrap_or_default()
+        );
+        let state = host.state.borrow();
+        let output = state
+            .output
+            .as_ref()
+            .ok_or_else(|| error("Missing output"))?;
+        assert_eq!(output.name, "second.compat.step");
+        assert!(output.bytes.starts_with(b"ISO-10303-21;"));
+        let displayed = get::<Element>(&document, "report")?
+            .text_content()
+            .unwrap_or_default();
+        let report: serde_json::Value = serde_json::from_str(&displayed).map_err(error)?;
+        assert_eq!(report["stats"]["output_bytes"], output.bytes.len());
+        drop(state);
+        select_file(&host, "invalid.step", b"not STEP")?;
+        host.run.click();
+        wait_until(|| !host.run.disabled()).await?;
+        assert!(host.result.hidden());
+        assert!(host.status.class_list().contains("error"));
+        root.remove();
+        Ok(())
+    }
+}
