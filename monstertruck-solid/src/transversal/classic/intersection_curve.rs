@@ -812,6 +812,78 @@ where
     }
 }
 
+/// Traversal direction relative to the ordered carrier normals.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BranchDirection {
+    Forward,
+    Reverse,
+}
+
+/// A corrected leader and its orientation evidence. The direction is
+/// determined from the same UV witnesses that certified the intersection,
+/// rather than solving a new, unhinted inverse at the leader midpoint.
+pub(super) struct ProjectedIntersection<S> {
+    curve: IntersectionCurve<Polyline, S, S>,
+    direction: Option<BranchDirection>,
+}
+
+impl<S> ProjectedIntersection<S> {
+    pub(super) const fn leader(&self) -> &Polyline { self.curve.leader() }
+
+    pub(super) fn oriented(
+        mut self,
+        mut raw: Polyline,
+    ) -> Option<(Polyline, IntersectionCurve<Polyline, S, S>)> {
+        if self.direction? == BranchDirection::Reverse {
+            raw.invert();
+            self.curve.leader_mut().invert();
+        }
+        Some((raw, self.curve))
+    }
+}
+
+/// A regular transverse intersection has an oriented tangent n1 × n0.
+/// Compare the witnessed tangent to each nonzero incident chord. Ignore
+/// numerically unresolved samples (e.g. at a singular endpoint), but never
+/// label a branch whose reliable signs disagree or which has no regular
+/// orientation evidence.
+fn branch_direction(
+    polyline: &Polyline,
+    tangents: &[Vector3],
+    tolerances: BooleanTolerance,
+) -> Option<BranchDirection> {
+    if polyline.len() != tangents.len() {
+        return None;
+    }
+    let mut direction = None;
+    for (points, directions) in polyline.windows(2).zip(tangents.windows(2)) {
+        let chord = points[1] - points[0];
+        let length = chord.magnitude();
+        if !length.is_finite() {
+            return None;
+        }
+        if length <= tolerances.length {
+            continue;
+        }
+        for &tangent in directions {
+            let alignment = (chord / length).dot(tangent);
+            if !alignment.is_finite() || alignment.abs() <= tolerances.angular {
+                continue;
+            }
+            let candidate = if alignment > 0.0 {
+                BranchDirection::Forward
+            } else {
+                BranchDirection::Reverse
+            };
+            if direction.is_some_and(|known| known != candidate) {
+                return None;
+            }
+            direction = Some(candidate);
+        }
+    }
+    direction
+}
+
 /// Re-sample a raw interference polyline onto both surfaces, returning a
 /// cleaned polyline intersection curve. Mirrors 0.3.2
 /// `IntersectionCurveWithParameters::try_new`, keeping only the 3D leader.
@@ -820,7 +892,7 @@ fn build_intersection_curve<S>(
     surface1: S,
     poly: Polyline,
     tolerances: BooleanTolerance,
-) -> Result<IntersectionCurve<Polyline, S, S>, IntersectionProjectionFailure>
+) -> Result<ProjectedIntersection<S>, IntersectionProjectionFailure>
 where
     S: ParametricSurface3D
         + Clone
@@ -855,6 +927,7 @@ where
     // continuation cannot prove exact incidence near the sampled leader.
     let mut prior = None::<((f64, f64), (f64, f64))>;
     let mut polyline = PolylineCurve(Vec::with_capacity(len));
+    let mut tangents = Vec::with_capacity(len);
     let support_tol = tolerances.surface_support_residual();
     let leader_tol = tolerances.mesh_seed;
     for index in 0..len {
@@ -867,6 +940,7 @@ where
                 });
             }
             polyline.push(first);
+            tangents.push(tangents[0]);
             break;
         }
         let parameter = index
@@ -911,16 +985,23 @@ where
                 seed: point,
             })?;
         prior = Some(((uv0.x, uv0.y), (uv1.x, uv1.y)));
+        let normal0 = ic.surface0().normal(uv0.x, uv0.y);
+        let normal1 = ic.surface1().normal(uv1.x, uv1.y);
+        tangents.push(normal1.cross(normal0));
         polyline.push(q);
     }
-    Ok(IntersectionCurve::new(surface0, surface1, polyline))
+    let direction = branch_direction(&polyline, &tangents, tolerances);
+    Ok(ProjectedIntersection {
+        curve: IntersectionCurve::new(surface0, surface1, polyline),
+        direction,
+    })
 }
 
-type IntersectionTuple<S> = (Polyline, IntersectionCurve<Polyline, S, S>);
+pub(super) type IntersectionTuple<S> = (Polyline, ProjectedIntersection<S>);
 
 /// Marching intersection curves between two trimmed surfaces, keyed by their
 /// tessellated polygon meshes. Returns, per intersection branch, the raw
-/// interference polyline and the cleaned polyline intersection curve.
+/// interference polyline and the corrected intersection with local orientation evidence.
 pub(super) fn intersection_curves<S>(
     surface0: &S,
     polygon0: &PolygonMesh,
@@ -1329,6 +1410,32 @@ mod tests {
     }
 
     #[test]
+    fn intersection_orientation_uses_projected_carrier_witnesses() -> anyhow::Result<()> {
+        let start = Point3::new(0.0, -1.0, 0.0);
+        let end = Point3::new(0.0, 1.0, 0.0);
+        let tolerance = BooleanTolerance::new(1.0e-6);
+        let mut normalized = Vec::new();
+        for points in [vec![start, end], vec![end, start]] {
+            let raw = PolylineCurve(points);
+            let projected =
+                build_intersection_curve(Plane::xy(), Plane::yz(), raw.clone(), tolerance)?;
+            let (raw, oriented) = projected
+                .oriented(raw)
+                .ok_or_else(|| anyhow::anyhow!("regular transverse intersection"))?;
+            assert_eq!(oriented.leader().0, raw.0);
+            normalized.push(raw.0);
+        }
+        assert_eq!(normalized[0], normalized[1]);
+
+        // Coincident planes may have common points but cannot supply an
+        // oriented transverse interface.
+        let raw = PolylineCurve(vec![start, end]);
+        let projected = build_intersection_curve(Plane::xy(), Plane::xy(), raw.clone(), tolerance)?;
+        assert!(projected.oriented(raw).is_none());
+        Ok(())
+    }
+
+    #[test]
     fn intersection_projection_rejects_disjoint_carriers_and_remote_branches() {
         let base = Plane::xy();
         let disjoint = Plane::new(
@@ -1411,6 +1518,10 @@ mod tests {
             let recovered =
                 build_intersection_curve(strip, cylinder.clone(), raw.clone(), tolerance)?;
             assert_eq!(recovered.leader().len(), raw.len());
+            assert!(
+                recovered.direction.is_some(),
+                "regular screw/cylinder crossing"
+            );
             let mut previous = 0.0;
             for ((&t, &seed), &point) in parameters
                 .iter()

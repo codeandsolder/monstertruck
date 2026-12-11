@@ -90,50 +90,6 @@ impl<P, C> BoundaryWire<P, C> {
     }
 }
 
-impl ShapesOpStatus {
-    fn from_is_curve<C, S0, S1>(curve: &IntersectionCurve<C, S0, S1>) -> Option<Self>
-    where
-        C: ParametricCurve3D + BoundedCurve,
-        S0: ParametricSurface3D + SearchNearestParameter<SurfaceParameter, Point = Point3>,
-        S1: ParametricSurface3D + SearchNearestParameter<SurfaceParameter, Point = Point3>, {
-        let (t0, t1) = curve.range_tuple();
-        let t = f64::midpoint(t0, t1);
-        let (_, pt0, pt1) = curve.search_triple(t, 100)?;
-        let der = curve.leader().derivative(t);
-        let normal0 = curve.surface0().normal(pt0[0], pt0[1]);
-        let normal1 = curve.surface1().normal(pt1[0], pt1[1]);
-        if normal0.cross(der).dot(normal1) > 0.0 {
-            Some(Self::Or)
-        } else {
-            Some(Self::And)
-        }
-    }
-}
-
-/// Give each regular SSI branch one geometrically defined tangent orientation.
-///
-/// Marching mesh segments are undirected. Region labels derived from the
-/// ordered carrier-surface normals must not depend on the edge order of a
-/// tessellation adjacency graph. Normalize the *same* raw and exact projected
-/// curves together, and reject degenerate intersections with no consistent
-/// oriented tangent rather than inventing a face-region label.
-fn orient_intersection_branch<S>(
-    polyline: &mut PolylineCurve,
-    intersection_curve: &mut IntersectionCurve<PolylineCurve, S, S>,
-) -> Option<ShapesOpStatus>
-where
-    S: ParametricSurface3D + SearchNearestParameter<SurfaceParameter, Point = Point3> + Clone,
-{
-    // Read the side once: reversing the leader flips its oriented sign.
-    // Re-solving the nonlinear carrier intersection after inversion can fail
-    // even when the original curve was valid (e.g. a nearly axial edge).
-    if ShapesOpStatus::from_is_curve(intersection_curve)? == ShapesOpStatus::And {
-        polyline.invert();
-        intersection_curve.invert();
-    }
-    Some(ShapesOpStatus::Or)
-}
-
 impl<P, C> std::ops::Deref for BoundaryWire<P, C> {
     type Target = Wire<P, C>;
     fn deref(&self) -> &Self::Target { &self.wire }
@@ -2195,7 +2151,7 @@ fn operand_loops_from_shells<C, S>(
 /// order. Only this stage mutates the live exact and sampled arrangements.
 fn add_face_pair_branches<C, S>(
     context: &mut BranchContext<'_, C, S>,
-    curves: Vec<(PolylineCurve, IntersectionCurve<PolylineCurve, S, S>)>,
+    curves: Vec<intersection_curve::IntersectionTuple<S>>,
     orientations: [bool; 2],
 ) -> Result<(), ShapeOpsError>
 where
@@ -2214,16 +2170,19 @@ where
         + Send
         + Sync,
 {
-    curves.into_iter().enumerate().try_for_each(
-        |(branch, (mut polyline, mut intersection_curve))| {
+    curves
+        .into_iter()
+        .enumerate()
+        .try_for_each(|(branch, (polyline, projected))| {
             let [first_face, second_face] = context.face_indices;
-            let status = orient_intersection_branch(&mut polyline, &mut intersection_curve).ok_or(
+            let (polyline, intersection_curve) = projected.oriented(polyline).ok_or(
                 ShapeOpsError::InterfaceBranchOrientationFailed {
                     first_face,
                     second_face,
                     branch,
                 },
             )?;
+            let status = ShapesOpStatus::Or;
             let [status0, status1] = match orientations {
                 [true, true] => [status, status.not()],
                 [true, false] => [status.not(), status.not()],
@@ -2255,8 +2214,7 @@ where
                 })?;
             }
             Ok(())
-        },
-    )
+        })
 }
 
 pub(super) fn create_loops_stores<C, S>(
@@ -2443,24 +2401,6 @@ where
 mod projection_tests {
     use super::*;
     use monstertruck_core::tolerance::KERNEL_EPSILON;
-
-    #[test]
-    fn ssi_carrier_normal_orientation_is_independent_of_polyline_direction() {
-        let start = Point3::new(0.0, -1.0, 0.0);
-        let end = Point3::new(0.0, 1.0, 0.0);
-        let mut normalized = Vec::new();
-        for points in [vec![start, end], vec![end, start]] {
-            let mut polyline = PolylineCurve(points);
-            let mut curve = IntersectionCurve::new(Plane::xy(), Plane::yz(), polyline.clone());
-            assert_eq!(
-                orient_intersection_branch(&mut polyline, &mut curve),
-                Some(ShapesOpStatus::Or)
-            );
-            assert_eq!(curve.leader().0, polyline.0);
-            normalized.push(polyline.0);
-        }
-        assert_eq!(normalized[0], normalized[1]);
-    }
 
     #[test]
     fn exact_endpoint_lookup_keeps_internal_edges_not_on_original_trim() {
