@@ -359,16 +359,10 @@ impl<P: Copy, C: Clone> Loops<P, C> {
     where
         P: MetricSpace<Metric = f64>,
     {
-        let direction = |edge: &Edge<P, C>| {
-            let forward = edge.front().point().distance(incoming.front().point()) <= length_tol
-                && edge.back().point().distance(incoming.back().point()) <= length_tol;
-            let reverse = edge.front().point().distance(incoming.back().point()) <= length_tol
-                && edge.back().point().distance(incoming.front().point()) <= length_tol;
-            match (forward, reverse) {
-                (true, false) => Some(true),
-                (false, true) => Some(false),
-                _ => None,
-            }
+        let direction = |edge: &Edge<P, C>| match edge.endpoint_matches(incoming, length_tol) {
+            (true, false) => Some(true),
+            (false, true) => Some(false),
+            _ => None,
         };
         let mut vertices = HashMap::<VertexId<P>, Vertex<P>>::default();
         let mut edges = HashMap::<EdgeId<C>, Edge<P, C>>::default();
