@@ -229,22 +229,13 @@ where
         shell_index,
         RegionClassificationFailure::MissingInteriorWitnesses,
     ))?;
-    if let Some(label) = classify_points_inside(winding, samples.iter().map(|sample| sample.point))
-    {
-        return Ok(label);
-    }
-    let [exterior, interior] = classification::unanimous_boundary_contact_sides(
-        winding, &samples, tol,
+    classification::classify_material_side(
+        winding,
+        &samples,
+        tol,
+        matches!(side, DifferenceContactSide::CutterExterior),
     )
-    .ok_or(classification_failure(
-        region,
-        shell_index,
-        RegionClassificationFailure::AmbiguousContact,
-    ))?;
-    Ok(match side {
-        DifferenceContactSide::SourceInterior => interior,
-        DifferenceContactSide::CutterExterior => exterior,
-    })
+    .map_err(|source| classification_failure(region, shell_index, source))
 }
 
 /// Corroborate a preclassified region against actual opposing-solid volume.
@@ -1129,6 +1120,42 @@ mod structural_classification_tests {
             key,
             key,
         )
+    }
+
+    #[test]
+    fn difference_requires_only_the_selected_stable_material_side() {
+        let solid = unit_cube();
+        let poly_shell = solid.boundaries()[0].triangulation(0.01);
+        let winding = WindingClassifier::new(&poly_shell);
+        let samples = [
+            classification::ClassificationWitness {
+                point: Point3::new(0.25, 0.25, 1.0),
+                outward: Some(Vector3::unit_z()),
+            },
+            classification::ClassificationWitness {
+                point: Point3::new(0.75, 0.75, 0.5),
+                outward: Some(Vector3::unit_z()),
+            },
+        ];
+        // Both inward probes lie in the cube. One outward probe leaves
+        // the cube and the other does not. Only the inward occupancy is
+        // relevant to the surviving original face of a subtraction.
+        assert!(classification::classify_material_side(&winding, &samples, 1.0e-5, false).unwrap());
+        let error = classification::classify_material_side(&winding, &samples, 1.0e-5, true)
+            .expect_err("mixed relevant material occupancy requires another partition");
+        let RegionClassificationFailure::AmbiguousContact { exterior, probes } = error else {
+            panic!("expected material-side evidence");
+        };
+        assert!(exterior);
+        assert_eq!(probes.len(), 2);
+        assert_eq!(
+            (probes[0].near_inside, probes[0].far_inside),
+            (Some(false), Some(false))
+        );
+        assert_eq!(
+            (probes[1].near_inside, probes[1].far_inside),
+            (Some(true), Some(true))
+        );
     }
 
     #[test]

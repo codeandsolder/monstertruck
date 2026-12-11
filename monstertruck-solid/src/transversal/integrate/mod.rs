@@ -137,8 +137,21 @@ where
 {
 }
 
+/// Evidence used to decide whether an original face survives a subtraction.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaterialSideProbe {
+    /// Point on the exact source face.
+    pub point: Point3,
+    /// Unit outward normal when regular.
+    pub outward: Option<Vector3>,
+    /// Occupancy of the chosen material side at the first numerical offset.
+    pub near_inside: Option<bool>,
+    /// Occupancy at twice the numerical offset.
+    pub far_inside: Option<bool>,
+}
+
 /// Reason a divided Boolean region could not be classified.
-#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
+#[derive(Clone, Debug, Error, PartialEq)]
 pub enum RegionClassificationFailure {
     /// Neither the arrangement chart nor the source trim supplies an interior witness.
     #[error("no interior surface witnesses")]
@@ -147,8 +160,13 @@ pub enum RegionClassificationFailure {
     #[error("inconclusive inside/outside winding")]
     AmbiguousWinding,
     /// The normal-side probes did not establish a stable boundary contact.
-    #[error("inconclusive material-side contact")]
-    AmbiguousContact,
+    #[error("inconclusive material-side contact (exterior={exterior}, probes={probes:?})")]
+    AmbiguousContact {
+        /// True when selecting the exterior of an inverted cutter face.
+        exterior: bool,
+        /// Actual independently evaluated surface witnesses and offset votes.
+        probes: Box<[MaterialSideProbe]>,
+    },
     /// The volume and oriented-normal votes do not determine a unique relation.
     #[error("inconclusive inside/outside/coincident relation")]
     AmbiguousRelation,

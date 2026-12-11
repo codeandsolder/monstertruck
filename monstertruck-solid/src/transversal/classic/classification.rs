@@ -219,49 +219,56 @@ pub(super) fn classify_points_inside(
     strict_majority(inside, outside)
 }
 
-/// For a face coincident with the other solid's boundary, unshifted ray
-/// winding is undefined. Accept only witnesses that all prove the *same*
-/// opposing inside/outside states on the two material sides of this face.
-/// Independently require stability at two offsets; a missed SSI partition
-/// remains inconclusive when its witnesses have different side relations.
-/// The returned pair is (source exterior, source interior).
-pub(super) fn unanimous_boundary_contact_sides(
+/// Classify only the side of a source face relevant to a difference.
+/// For A minus B, A survives where its interior is outside B; inverted
+/// B survives where its exterior is inside A. The other side may be
+/// coincident with an opposing boundary or have a different relation,
+/// without changing this face selection. A center-point majority cannot
+/// establish the selected material side at a coincident boundary.
+pub(super) fn classify_material_side(
     winding: &WindingClassifier,
     samples: &[ClassificationWitness],
     tol: f64,
-) -> Option<[bool; 2]> {
+    exterior: bool,
+) -> Result<bool, super::RegionClassificationFailure> {
+    use crate::{MaterialSideProbe, RegionClassificationFailure};
     let shift = BooleanTolerance::new(tol).classifier_offset;
-    if !shift.is_finite() || shift <= 0.0 || samples.is_empty() {
-        return None;
-    }
-    let sides = samples.iter().map(|sample| {
-        let outward = sample.outward?;
-        let point = sample.point;
-        let classify_pair = |scale| {
-            let delta = outward * (shift * scale);
-            Some([
-                winding.inside(point + delta)?,
-                winding.inside(point - delta)?,
-            ])
-        };
-        let first = classify_pair(1.0)?;
-        (classify_pair(2.0)? == first).then_some(first)
-    });
-    unanimous_opposing_sides(sides)
-}
-
-/// Reject mixed witnesses, missing ray votes, and points that do not straddle
-/// the target boundary. A contact is not certified by a majority.
-fn unanimous_opposing_sides(
-    votes: impl IntoIterator<Item = Option<[bool; 2]>>,
-) -> Option<[bool; 2]> {
-    let mut votes = votes.into_iter();
-    let first = votes.next()??;
-    if first[0] == first[1] {
-        return None;
-    }
-    votes.try_fold(first, |expected, current| {
-        (current? == expected).then_some(expected)
+    let probes = samples
+        .iter()
+        .map(|sample| {
+            let occupancy = |scale| {
+                let normal = sample.outward?;
+                let direction = if exterior { normal } else { -normal };
+                let probe = sample.point + direction * (shift * scale);
+                (shift.is_finite()
+                    && shift > 0.0
+                    && probe.x.is_finite()
+                    && probe.y.is_finite()
+                    && probe.z.is_finite())
+                .then(|| winding.inside(probe))
+                .flatten()
+            };
+            MaterialSideProbe {
+                point: sample.point,
+                outward: sample.outward,
+                near_inside: occupancy(1.0),
+                far_inside: occupancy(2.0),
+            }
+        })
+        .collect::<Vec<_>>();
+    // Require every witness to agree at both offsets. Never resolve a
+    // missing partition or mixed material occupancy by majority voting.
+    let consistent = probes
+        .first()
+        .and_then(|first| first.near_inside)
+        .filter(|&inside| {
+            probes
+                .iter()
+                .all(|probe| probe.near_inside == Some(inside) && probe.far_inside == Some(inside))
+        });
+    consistent.ok_or_else(|| RegionClassificationFailure::AmbiguousContact {
+        exterior,
+        probes: probes.into_boxed_slice(),
     })
 }
 
@@ -391,27 +398,6 @@ mod vote_tests {
         // The no-mesh direct-UV path is exercised by the nine-core
         // STEP regression; it is not universally necessary when the
         // tessellator already provides valid samples for a curved face.
-    }
-
-    #[test]
-    fn boundary_contact_requires_two_stable_unanimous_sides() {
-        assert_eq!(
-            unanimous_opposing_sides([Some([false, true]), Some([false, true])]),
-            Some([false, true])
-        );
-        assert_eq!(
-            unanimous_opposing_sides([Some([true, false]), Some([true, false])]),
-            Some([true, false])
-        );
-        for votes in [
-            vec![],
-            vec![Some([true, true])],
-            vec![Some([false, false])],
-            vec![Some([true, false]), Some([false, true])],
-            vec![Some([true, false]), None],
-        ] {
-            assert_eq!(unanimous_opposing_sides(votes), None);
-        }
     }
 
     #[test]

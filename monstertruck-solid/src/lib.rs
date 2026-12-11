@@ -42,9 +42,10 @@ pub use monstertruck_core::geometry_policy::{GeometryPolicy, GeometryPolicyError
 mod transversal;
 pub use transversal::{
     IntersectionOrientationFailure, IntersectionOrientationWitness, IntersectionProjectionFailure,
-    PlanarContactOp, PlaneCut, RegionClassificationFailure, ShapeOpsCurve, ShapeOpsError,
-    ShapeOpsSurface, ShellOrientationHints, SnapCurveEndpoints, SurfaceIntersectionFailure, and,
-    and_with_orientation_hints, clip_half_space_z, difference, or, plane_cut, symmetric_difference,
-    try_planar_contact_many, try_planar_contact_union, try_planar_profile_boolean,
+    MaterialSideProbe, PlanarContactOp, PlaneCut, RegionClassificationFailure, ShapeOpsCurve,
+    ShapeOpsError, ShapeOpsSurface, ShellOrientationHints, SnapCurveEndpoints,
+    SurfaceIntersectionFailure, and, and_with_orientation_hints, clip_half_space_z, difference, or,
+    plane_cut, symmetric_difference, try_planar_contact_many, try_planar_contact_union,
+    try_planar_profile_boolean,
 };
 mod alternative;
