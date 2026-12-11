@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 #[derive(Clone, Copy, Debug)]
 pub struct QuadrilateralPatchOptions {
     /// Maximum additional bidirectional geometric deviation, in model units.
-    pub max_additional_deviation: f64,
+    pub deviation_budget: f64,
     /// Maximum subdivision depth of the bilinear interval proof.
     pub max_subdivision_depth: usize,
     /// Maximum proof cells examined per input triangle and projection.
@@ -27,8 +27,8 @@ pub struct QuadrilateralPatchOptions {
 
 impl QuadrilateralPatchOptions {
     fn valid(self) -> bool {
-        self.max_additional_deviation.is_finite()
-            && self.max_additional_deviation >= 0.0
+        self.deviation_budget.is_finite()
+            && self.deviation_budget >= 0.0
             && self.max_cells_per_triangle > 0
             && self.max_subdivision_depth <= 32
     }
@@ -333,14 +333,14 @@ impl Region {
             // The common simple, oriented perimeter and strictly positive
             // triangles establish winding one in the same projected disk.
             let carrier = carrier_height_error(tri.plane, tri.points, axis)?;
-            let remaining = (options.max_additional_deviation - carrier).next_down();
+            let remaining = (options.deviation_budget - carrier).next_down();
             if remaining < 0.0 {
                 return None;
             }
             let graph = GraphTriangle::new(tri.points, axis, orientation)?
                 .certify(root, remaining, options)?;
             let bound = I::point(carrier).add_outward(I::point(graph)).hi;
-            (bound <= options.max_additional_deviation).then_some(peak.max(bound))
+            (bound <= options.deviation_budget).then_some(peak.max(bound))
         })
     }
 
@@ -527,7 +527,7 @@ mod tests {
     }
     fn options(limit: f64) -> QuadrilateralPatchOptions {
         QuadrilateralPatchOptions {
-            max_additional_deviation: limit,
+            deviation_budget: limit,
             max_subdivision_depth: 8,
             max_cells_per_triangle: 4096,
         }
