@@ -810,23 +810,42 @@ pub mod monstertruck {
         }
         let face = profile::attach_plane_normalized(profile_wires(profile)?)?;
         let face = builder::transformed(&face, rigid_matrix(&path.initial_transform));
-        let segments = path.segments.iter().map(|segment| match segment {
-            SweepSegment3d::Translation { vector_mm } => {
-                builder::CompositeSweepSegment::Translation(Vector3::new(
-                    vector_mm[0],
-                    vector_mm[1],
-                    vector_mm[2],
-                ))
-            }
-            SweepSegment3d::Rotation { axis, angle_rad } => {
-                builder::CompositeSweepSegment::Rotation {
-                    origin: Point3::new(axis.origin_mm[0], axis.origin_mm[1], axis.origin_mm[2]),
-                    axis: Vector3::new(axis.direction[0], axis.direction[1], axis.direction[2]),
-                    angle: Rad(*angle_rad),
-                    division: 1,
-                }
-            }
-        });
+        let segments = path
+            .segments
+            .iter()
+            .map(|segment| {
+                Ok(match segment {
+                    SweepSegment3d::Translation { vector_mm } => {
+                        builder::CompositeSweepSegment::Translation(Vector3::new(
+                            vector_mm[0],
+                            vector_mm[1],
+                            vector_mm[2],
+                        ))
+                    }
+                    SweepSegment3d::Screw { .. } => builder::CompositeSweepSegment::Screw(
+                        segment
+                            .screw_motion()
+                            .context("invalid rational screw motion")?,
+                    ),
+                    SweepSegment3d::Rotation { axis, angle_rad } => {
+                        builder::CompositeSweepSegment::Rotation {
+                            origin: Point3::new(
+                                axis.origin_mm[0],
+                                axis.origin_mm[1],
+                                axis.origin_mm[2],
+                            ),
+                            axis: Vector3::new(
+                                axis.direction[0],
+                                axis.direction[1],
+                                axis.direction[2],
+                            ),
+                            angle: Rad(*angle_rad),
+                            division: 1,
+                        }
+                    }
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
         if path.closed {
             Ok(builder::composite_closed_sweep(&face, segments)?)
         } else {
@@ -2589,6 +2608,66 @@ pub mod monstertruck {
 
             let step = kernel.to_step(&evaluated)?;
             step_p21::parser::parse(&step)?;
+            Ok(())
+        }
+
+        #[test]
+        fn native_screw_sweep_exports_reconstructible_rational_strips() -> Result<()> {
+            let mut model = CadModel::new();
+            let root = model.add_node(CadNode::Sweep {
+                profile: Profile2d::polygon(vec![[2.0, 0.0], [3.0, 0.0], [3.0, 0.4], [2.0, 0.4]])?,
+                path: SweepPath3d {
+                    initial_transform: RigidTransform::identity(),
+                    segments: vec![SweepSegment3d::Screw {
+                        axis: Axis3 {
+                            origin_mm: [0.0; 3],
+                            direction: [0.0, 1.0, 0.0],
+                        },
+                        angle_rad: -2.5 * std::f64::consts::TAU,
+                        axial_travel_mm: 2.0,
+                        spans: 20,
+                    }],
+                    closed: false,
+                },
+            });
+            model.add_root(root)?;
+            let kernel = MonstertruckKernel::project_standard();
+            let evaluated = kernel.evaluate(&model, root)?;
+            let summary = kernel.summarize(&evaluated);
+            assert!(summary.is_single_solid(), "{summary:?}");
+            assert_eq!(summary.faces, 6);
+            let exported = kernel.to_step(&evaluated)?;
+            let exchange =
+                monstertruck_io::step::load::ParsedStepSource::parse(exported.as_bytes())?.exchange;
+            let entities = &exchange.data[0].entities;
+            let index = crate::step_graph::build_index(entities);
+            let solids = crate::brep::manifold_solid_ids(entities);
+            let [solid] = solids.as_slice() else {
+                bail!("screw sweep must export one solid");
+            };
+            let faces = crate::brep::solid_face_ids(*solid, entities, &index)
+                .context("missing screw boundary")?;
+            let charts = faces
+                .iter()
+                .filter_map(|&face| {
+                    crate::surface_recovery::analyze_rational_screw_strip(
+                        crate::brep::face_surface(face, entities, &index)?,
+                        entities,
+                        &index,
+                        1.0e-8,
+                        StepModelSpace::AUTHORED,
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                charts.len(),
+                4,
+                "every swept profile edge must retain its rational motion"
+            );
+            for chart in charts {
+                assert_eq!(chart.motion.spans(), 20);
+                assert!((chart.motion.pitch_mm() + 0.8).abs() < 1.0e-9);
+            }
             Ok(())
         }
 

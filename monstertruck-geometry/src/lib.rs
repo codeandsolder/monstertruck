@@ -160,6 +160,8 @@ pub mod analytic_radial_deviation;
 mod analytic_surface;
 /// Whole-domain rational tensor certificates for toroidal carriers.
 pub mod analytic_torus_tensor;
+/// Reconstructible piecewise rational-quadratic screw charts.
+pub mod rational_screw;
 /// [`DeterministicContentHash`](monstertruck_core::DeterministicContentHash) impls for geometry types.
 mod content_hash_impls;
 pub mod meridian_carrier;

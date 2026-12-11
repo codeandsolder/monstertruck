@@ -527,7 +527,7 @@ pub struct LoftSection {
 pub struct SweepPath3d {
     /// Places the profile in world space before the first path segment.
     pub initial_transform: RigidTransform,
-    /// Exact rigid motions applied in order. Straight runs are translations; bends are rotations.
+    /// Rigid motions applied in order, preserving the authored rational chart for screw sweeps.
     pub segments: Vec<SweepSegment3d>,
     /// The final segment returns to the initial section and the sweep has no end caps.
     pub closed: bool,
@@ -558,6 +558,11 @@ impl SweepPath3d {
                         bail!("sweep translation must be finite and nonzero");
                     }
                 }
+                SweepSegment3d::Screw { .. } => {
+                    if segment.screw_motion().is_none() {
+                        bail!("invalid rational screw sweep segment");
+                    }
+                }
                 SweepSegment3d::Rotation { axis, angle_rad } => {
                     if axis.origin_mm.iter().any(|value| !value.is_finite())
                         || axis.direction.iter().any(|value| !value.is_finite())
@@ -577,8 +582,47 @@ impl SweepPath3d {
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub enum SweepSegment3d {
-    Translation { vector_mm: [f64; 3] },
-    Rotation { axis: Axis3, angle_rad: f64 },
+    Translation {
+        vector_mm: [f64; 3],
+    },
+    Rotation {
+        axis: Axis3,
+        angle_rad: f64,
+    },
+    /// Finite screw with a reproducible piecewise rational-quadratic path.
+    /// The span count is part of the authored geometry, not a mesh setting.
+    Screw {
+        axis: Axis3,
+        angle_rad: f64,
+        axial_travel_mm: f64,
+        spans: usize,
+    },
+}
+
+impl SweepSegment3d {
+    pub(crate) fn screw_motion(
+        self,
+    ) -> Option<monstertruck_geometry::rational_screw::RationalScrewMotion> {
+        use monstertruck_geometry::{prelude::*, rational_screw::RationalScrewMotion};
+        let Self::Screw {
+            axis,
+            angle_rad,
+            axial_travel_mm,
+            spans,
+        } = self
+        else {
+            return None;
+        };
+        let [x, y, z] = axis.origin_mm;
+        let [a, b, c] = axis.direction;
+        RationalScrewMotion::new(
+            Point3::new(x, y, z),
+            Vector3::new(a, b, c),
+            angle_rad,
+            axial_travel_mm,
+            spans,
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
