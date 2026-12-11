@@ -1250,6 +1250,7 @@ mod tests {
             };
             let (mesh, torus_faces) = variable_torus_fixture(varying, major)?;
             let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
+            let source_positions = &evidence.source.positions;
             let index = RegionBoundaryIndex::new(&evidence)?;
             let mut supports = evidence.source_planar_support[..torus_faces].to_vec();
             supports.sort_unstable();
@@ -1279,7 +1280,7 @@ mod tests {
             assert!(!selected.contains(&torus));
             let graph = index.assemble_shared_trims(
                 &partition,
-                &evidence.source.positions,
+                source_positions,
                 SharedTrimOptions {
                     absolute_tolerance: 1.0e-8,
                     relative_tolerance: 1.0e-4,
@@ -1287,18 +1288,14 @@ mod tests {
                     source_chord_budget: None,
                 },
             )?;
-            let baseline = index.construct_native_trims(
-                &partition,
-                &graph,
-                &evidence.source.positions,
-                strict,
-            )?;
+            let baseline =
+                index.construct_native_trims(&partition, &graph, source_positions, strict)?;
             let input = HybridInput {
                 evidence: &evidence,
                 partition: &partition,
                 graph: &graph,
                 baseline: &baseline,
-                positions: &evidence.source.positions,
+                positions: source_positions,
                 selected,
                 patch,
                 strict,

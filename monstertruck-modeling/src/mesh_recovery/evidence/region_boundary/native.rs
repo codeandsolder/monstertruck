@@ -2691,6 +2691,7 @@ mod tests {
                 Faces::from_iter(faces),
             )?;
             let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
+            let source_positions = &evidence.source.positions;
             let index = RegionBoundaryIndex::new(&evidence)?;
             let supports = (0..evidence.planar_supports.len()).collect::<Vec<_>>();
             let proposal = index
@@ -2704,15 +2705,12 @@ mod tests {
                 )
                 .ok_or("torus")?;
             let partition = index.select_surface_partition(&[proposal], &evidence, 100)?;
-            let trims = index.assemble_shared_trims(
-                &partition,
-                &evidence.source.positions,
-                trim_options(),
-            )?;
+            let trims =
+                index.assemble_shared_trims(&partition, source_positions, trim_options())?;
             let native = index.construct_native_trims(
                 &partition,
                 &trims,
-                &evidence.source.positions,
+                source_positions,
                 native_options(),
             )?;
             assert_eq!(native.regions.len(), 1);
@@ -2741,7 +2739,7 @@ mod tests {
                 carrier,
                 &evidence,
                 &supports,
-                &evidence.source.positions,
+                source_positions,
                 native_options(),
             )?;
             assert_eq!(outward, !inward);
@@ -2751,7 +2749,7 @@ mod tests {
                 outward,
                 evidence: &evidence,
                 supports: &supports[1..],
-                positions: &evidence.source.positions,
+                positions: source_positions,
                 graph: &trims,
                 lifted_deviations: &[],
                 options: native_options(),
@@ -3168,9 +3166,7 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn spherical_patch_with_multiple_distinct_rims_avoids_chart_poles()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn spherical_octant_fixture() -> Result<(PolygonMesh, usize), Box<dyn std::error::Error>> {
         // Three circular boundaries meeting at the original chart's poles:
         // the source patch is an octant, not an annulus or a complete cap.
         let steps = 6_usize;
@@ -3221,7 +3217,15 @@ mod tests {
             },
             Faces::from_iter(faces),
         )?;
+        Ok((mesh, sphere_polygons))
+    }
+
+    #[test]
+    fn spherical_patch_with_multiple_distinct_rims_avoids_chart_poles()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (mesh, sphere_polygons) = spherical_octant_fixture()?;
         let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
+        let source_positions = &evidence.source.positions;
         let mut supports = evidence.source_planar_support[..sphere_polygons].to_vec();
         supports.sort_unstable();
         supports.dedup();
@@ -3243,8 +3247,7 @@ mod tests {
             )
             .ok_or("carrier proposal")?;
         let partition = index.select_surface_partition(&[proposal], &evidence, 100)?;
-        let trims =
-            index.assemble_shared_trims(&partition, &evidence.source.positions, trim_options())?;
+        let trims = index.assemble_shared_trims(&partition, source_positions, trim_options())?;
         // The larger allowance exceeds the radius of the largest common
         // open-hemisphere certificate of these octant vertices. It is an
         // authorization, not evidence that the actual trims have moved.
@@ -3252,7 +3255,7 @@ mod tests {
             let native = index.construct_native_trims(
                 &partition,
                 &trims,
-                &evidence.source.positions,
+                source_positions,
                 NativeTrimOptions {
                     max_vertex_displacement: displacement,
                     ..native_options()
