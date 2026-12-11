@@ -1,7 +1,7 @@
 use super::{Point3, PolygonMesh, Vector3, hash};
 use crate::spatial_hierarchy::{Bounds, SpatialHierarchy};
 use derive_more::{Deref, DerefMut};
-use monstertruck_topology::Shell;
+use monstertruck_topology::{GeometryAccess, Shell};
 use robust::{Coord, Coord3D, orient2d, orient3d};
 use std::borrow::Borrow;
 
@@ -247,8 +247,8 @@ impl SignedRayIndex {
     pub fn from_shell<C>(shell: &Shell<Point3, C, Option<PolygonMesh>>) -> Option<Self> {
         let mut entries = Vec::new();
         let mut finite = true;
-        for face in shell.iter() {
-            face.with_surface(|surface| {
+        for face in shell {
+            face.with_geometry(|surface| {
                 let mesh = surface.as_ref()?;
                 Self::append_mesh(&mut entries, &mut finite, mesh, face.orientation());
                 Some(())

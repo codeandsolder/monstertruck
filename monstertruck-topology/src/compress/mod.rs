@@ -19,9 +19,9 @@ use rustc_hash::FxHashMap as HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Debug, Edge, EdgeId, ExactParameterBoundary2D, Face, Hash, Hasher, KERNEL_EPSILON,
-    ParametricCurve, ParametricSurface, Result, Shell, Solid, SolidAttributes, StableId,
-    StableIdAllocator, Vertex, VertexId, Wire, errors::Error,
+    Debug, Edge, EdgeId, ExactParameterBoundary2D, Face, GeometryAccess, Hash, Hasher,
+    KERNEL_EPSILON, ParametricCurve, ParametricSurface, Result, Shell, Solid, SolidAttributes,
+    StableId, StableIdAllocator, Vertex, VertexId, Wire, errors::Error,
 };
 
 /// Serialized compressed edge
@@ -713,7 +713,7 @@ impl<P: Clone, C: Clone, S: Clone> Shell<P, C, S> {
     ) -> CompressedTrimmedShell<P, C, S, <C as ExactParameterBoundary2D<S>>::BoundaryCurve>
     where C: ExactParameterBoundary2D<S> {
         self.compress_with_face_trims(|edge, surface| {
-            edge.with_curve(|curve| curve.exact_parameter_boundary_2d(surface))
+            edge.with_geometry(|curve| curve.exact_parameter_boundary_2d(surface))
         })
     }
 }

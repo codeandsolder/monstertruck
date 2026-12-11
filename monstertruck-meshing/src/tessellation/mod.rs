@@ -6,7 +6,7 @@ use crate::{
     SurfaceParameter, Tolerance, Vector2, Vector3, algo, nonpositive_tolerance,
 };
 use monstertruck_topology::{
-    Edge, Face, Shell, Solid, Wire,
+    Edge, Face, GeometryAccess, Shell, Solid, Wire,
     compress::{
         CompressedEdge, CompressedEdgeIndex, CompressedEdgeUse, CompressedFace, CompressedShell,
         CompressedSolid, CompressedTrimmedFace, CompressedTrimmedShell, CompressedTrimmedSolid,
@@ -268,7 +268,7 @@ pub fn shell_to_polygon_strict<C: PolylineableCurve, S: MeshableSurface>(
     let meshed = shell.triangulation(tolerance);
     let mut polygon = PolygonMesh::default();
     for (index, face) in meshed.face_iter().enumerate() {
-        let appended = face.with_surface(|surface| {
+        let appended = face.with_geometry(|surface| {
             surface
                 .as_ref()
                 .map(|mesh| polygon.append_oriented(mesh, face.orientation()))
@@ -298,7 +298,7 @@ pub fn shell_to_polygon_strict<C: PolylineableCurve, S: MeshableSurface>(
 impl MeshedShape for Shell<Point3, PolylineCurve, PolygonMesh> {
     fn append_polygon(&self, polygon: &mut PolygonMesh) {
         self.face_iter().for_each(|face| {
-            face.with_surface(|mesh| polygon.append_oriented(mesh, face.orientation()));
+            face.with_geometry(|mesh| polygon.append_oriented(mesh, face.orientation()));
         });
     }
 }
@@ -306,7 +306,7 @@ impl MeshedShape for Shell<Point3, PolylineCurve, PolygonMesh> {
 impl MeshedShape for Shell<Point3, PolylineCurve, Option<PolygonMesh>> {
     fn append_polygon(&self, polygon: &mut PolygonMesh) {
         self.face_iter().for_each(|face| {
-            face.with_surface(|surface| {
+            face.with_geometry(|surface| {
                 if let Some(mesh) = surface {
                     polygon.append_oriented(mesh, face.orientation());
                 }

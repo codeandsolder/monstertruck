@@ -21,6 +21,7 @@ use array_macro::array;
 use handles::FixedVertexHandle;
 use itertools::{Either, Itertools};
 use monstertruck_geometry::prelude::{ParameterCurve, ParametricSurface};
+use monstertruck_topology::GeometryAccess;
 use rustc_hash::FxHashMap as HashMap;
 use std::{collections::hash_map::Entry, env, iter};
 // `std::time::Instant::now()` panics on `wasm32-unknown-unknown`.
@@ -562,7 +563,7 @@ where
         .map(|(id, edge)| {
             let v0 = vmap.get(&edge.absolute_front().id())?;
             let v1 = vmap.get(&edge.absolute_back().id())?;
-            let poly = edge.with_curve(|curve| {
+            let poly = edge.with_geometry(|curve| {
                 PolylineCurve::from_curve(curve, curve.range_tuple(), tolerance)
             });
             Some((id, Edge::new_unchecked(v0, v1, poly)))
@@ -592,7 +593,7 @@ where
             .iter()
             .map(create_boundary)
             .collect::<Option<Vec<_>>>()?;
-        Some(face.with_surface(|surface| {
+        Some(face.with_geometry(|surface| {
             shell_create_polygon(
                 surface,
                 wires,
@@ -635,7 +636,7 @@ where
             let v0 = vmap.entry_or_insert(vf).clone();
             let vb = edge.absolute_back();
             let v1 = vmap.entry_or_insert(vb).clone();
-            let poly = edge.with_curve(|curve| {
+            let poly = edge.with_geometry(|curve| {
                 PolylineCurve::from_curve(curve, curve.range_tuple(), tolerance)
             });
             // Spec 012 U4, as the parallel sibling above.
@@ -659,7 +660,7 @@ where
             .iter()
             .map(&mut create_boundary)
             .collect();
-        face.with_surface(|surface| {
+        face.with_geometry(|surface| {
             shell_create_polygon(
                 surface,
                 wires,

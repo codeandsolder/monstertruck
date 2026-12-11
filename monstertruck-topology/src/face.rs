@@ -512,12 +512,6 @@ impl<P, C, S> Face<P, C, S> {
         self.surface.lock().clone()
     }
 
-    /// Calls `f` with a borrowed reference to the absolute surface.
-    ///
-    /// The surface lock remains held during the callback.
-    #[inline]
-    pub fn with_surface<R>(&self, f: impl FnOnce(&S) -> R) -> R { f(&self.surface.lock()) }
-
     /// Sets the surface of face.
     /// # Examples
     /// ```
