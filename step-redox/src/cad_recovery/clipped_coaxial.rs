@@ -133,26 +133,22 @@ impl Band {
                     continue; // authored periodic seam, not a physical wall
                 }
                 let neighbor = graph.neighbor(skin.id, edge.edge_id)?;
-                match neighbor.surface {
-                    SurfaceSupport::Plane(plane) => {
-                        band.clips
-                            .add_source_plane(plane, neighbor.surface_forward)?;
-                        planar_sidewalls.insert(neighbor.id, neighbor);
+                if let SurfaceSupport::Plane(plane) = neighbor.surface {
+                    band.clips
+                        .add_source_plane(plane, neighbor.surface_forward)?;
+                    planar_sidewalls.insert(neighbor.id, neighbor);
+                } else {
+                    let (mut clip, outward) = neighbor.oriented_cylinder(tolerance.min(LENGTH))?;
+                    clip.axis = normalize(clip.axis, DIRECTION)?;
+                    // Same-axis partitions belong to the skin, not the
+                    // sidewall. Require their normalization first.
+                    if norm(cross(clip.axis, band.axis)) <= DIRECTION
+                        && norm(cross(sub(clip.axis_origin_mm, band.origin), band.axis))
+                            <= tolerance
+                    {
+                        return None;
                     }
-                    _ => {
-                        let (mut clip, outward) =
-                            neighbor.oriented_cylinder(tolerance.min(LENGTH))?;
-                        clip.axis = normalize(clip.axis, DIRECTION)?;
-                        // Same-axis partitions belong to the skin, not the
-                        // sidewall. Require their normalization first.
-                        if norm(cross(clip.axis, band.axis)) <= DIRECTION
-                            && norm(cross(sub(clip.axis_origin_mm, band.origin), band.axis))
-                                <= tolerance
-                        {
-                            return None;
-                        }
-                        cylindrical_sidewalls.insert(neighbor.id, (neighbor, clip, outward));
-                    }
+                    cylindrical_sidewalls.insert(neighbor.id, (neighbor, clip, outward));
                 }
             }
         }
@@ -303,7 +299,7 @@ impl Band {
         let mut cuts = normals
             .iter()
             .flat_map(|[x, y]| {
-                let a = y.atan2(*x) + PI * 0.5;
+                let a = y.atan2(*x) + std::f64::consts::FRAC_PI_2;
                 [a.rem_euclid(TAU), (a + PI).rem_euclid(TAU)]
             })
             .collect::<Vec<_>>();
@@ -453,7 +449,7 @@ pub(super) fn propose_bend(
     band.model()
 }
 
-pub(crate) fn propose(solid: &ReducedSolid) -> Result<Vec<CadFragment>> {
+pub fn propose(solid: &ReducedSolid) -> Result<Vec<CadFragment>> {
     let Some(band) = Band::from_solid(solid) else {
         return Ok(Vec::new());
     };

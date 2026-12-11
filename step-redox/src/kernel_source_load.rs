@@ -861,6 +861,45 @@ mod monstertruck_adapter {
         None
     }
 
+    fn native_spline_surface_support(
+        surface: &Surface,
+        id: u64,
+        tolerance_mm: f64,
+    ) -> SurfaceSupport {
+        let Some(net) = surface.try_into_homogeneous_bspline_surface() else {
+            return SurfaceSupport::Other { entity_id: id };
+        };
+        let extrusion = native_spline_extrusion(&net, tolerance_mm);
+        if let Some(plane) = native_planar_net(&net, tolerance_mm)
+            && extrusion
+                .as_ref()
+                .is_none_or(|strip| plane.max_residual_mm <= strip.max_residual_mm + KERNEL_EPSILON)
+        {
+            return SurfaceSupport::Plane(plane);
+        }
+        if surface.homogeneous_net_covers_domain()
+            && let Some(chart) =
+                monstertruck_geometry::analytic_torus_tensor::certified_toroidal_tensor(
+                    &net,
+                    tolerance_mm,
+                )
+        {
+            return SurfaceSupport::Torus(TorusSupport {
+                center_mm: [chart.center.x, chart.center.y, chart.center.z],
+                axis: [chart.axis.x, chart.axis.y, chart.axis.z],
+                x_direction: [chart.radial.x, chart.radial.y, chart.radial.z],
+                major_radius_mm: chart.major_radius,
+                minor_radius_mm: chart.minor_radius,
+                chart_outward: chart.outward,
+                max_residual_mm: chart.max_deviation_mm,
+            });
+        }
+        extrusion.map_or(
+            SurfaceSupport::Other { entity_id: id },
+            SurfaceSupport::SplineExtrusion,
+        )
+    }
+
     /// Convert full checked analytic carriers from the edited native B-rep.
     /// Unknown geometry stays unknown, with no fitted or sampled replacement.
     fn native_surface_support(surface: &Surface, id: u64, tolerance_mm: f64) -> SurfaceSupport {
@@ -932,40 +971,7 @@ mod monstertruck_adapter {
                 chart_outward: certificate.is_some_and(AnalyticCarrier::positive_orientation),
                 max_residual_mm: 0.0,
             }),
-            None => {
-                let Some(net) = surface.try_into_homogeneous_bspline_surface() else {
-                    return SurfaceSupport::Other { entity_id: id };
-                };
-                let extrusion = native_spline_extrusion(&net, tolerance_mm);
-                if let Some(plane) = native_planar_net(&net, tolerance_mm)
-                    && extrusion.as_ref().is_none_or(|strip| {
-                        plane.max_residual_mm <= strip.max_residual_mm + KERNEL_EPSILON
-                    })
-                {
-                    return SurfaceSupport::Plane(plane);
-                }
-                if surface.homogeneous_net_covers_domain()
-                    && let Some(chart) =
-                        monstertruck_geometry::analytic_torus_tensor::certified_toroidal_tensor(
-                            &net,
-                            tolerance_mm,
-                        )
-                {
-                    return SurfaceSupport::Torus(TorusSupport {
-                        center_mm: [chart.center.x, chart.center.y, chart.center.z],
-                        axis: [chart.axis.x, chart.axis.y, chart.axis.z],
-                        x_direction: [chart.radial.x, chart.radial.y, chart.radial.z],
-                        major_radius_mm: chart.major_radius,
-                        minor_radius_mm: chart.minor_radius,
-                        chart_outward: chart.outward,
-                        max_residual_mm: chart.max_deviation_mm,
-                    });
-                }
-                extrusion.map_or(
-                    SurfaceSupport::Other { entity_id: id },
-                    SurfaceSupport::SplineExtrusion,
-                )
-            }
+            None => native_spline_surface_support(surface, id, tolerance_mm),
         }
     }
 

@@ -44,8 +44,59 @@ pub(super) struct CylinderClip {
     inactive: Vec<TangentGate>,
 }
 
+fn gated_cylinder_profile(gate: TangentGate, positive: bool, radius: f64, size: f64) -> Profile2d {
+    let arc = |start_angle_rad, end_angle_rad| Curve2d::CircleArc {
+        center_mm: [0., 0.],
+        radius_mm: radius,
+        start_angle_rad,
+        end_angle_rad,
+    };
+    let line = |start_mm, end_mm| Curve2d::Line { start_mm, end_mm };
+    let curves = if gate.quadrant_only {
+        // Inactive negative x and negative outward radial halfspaces
+        // meet the actual quarter circle. The remote edges lie outside
+        // the entire base's enclosing sphere, not just its vertices.
+        if positive {
+            vec![
+                line([-size, -size], [size, -size]),
+                line([size, -size], [size, 0.]),
+                line([size, 0.], [radius, 0.]),
+                arc(0., FRAC_PI_2),
+                line([0., radius], [-size, radius]),
+                line([-size, radius], [-size, -size]),
+            ]
+        } else {
+            vec![
+                line([-size, -radius], [0., -radius]),
+                arc(-FRAC_PI_2, 0.),
+                line([radius, 0.], [size, 0.]),
+                line([size, 0.], [size, size]),
+                line([size, size], [-size, size]),
+                line([-size, size], [-size, -radius]),
+            ]
+        }
+    } else {
+        let low = if positive { -size } else { -radius };
+        let high = if positive { radius } else { size };
+        let mut curves = vec![line([-size, low], [0., low])];
+        if positive {
+            curves.push(line([0., low], [0., -radius]));
+        }
+        curves.push(arc(-FRAC_PI_2, FRAC_PI_2));
+        if !positive {
+            curves.push(line([0., radius], [0., high]));
+        }
+        curves.push(line([0., high], [-size, high]));
+        curves.push(line([-size, high], [-size, low]));
+        curves
+    };
+    Profile2d {
+        loops: vec![ProfileLoop { curves }],
+    }
+}
+
 impl CylinderClip {
-    pub(super) fn is_global(&self) -> bool { self.inactive.is_empty() }
+    pub(super) const fn is_global(&self) -> bool { self.inactive.is_empty() }
 
     fn single_gate(&self) -> Option<(TangentGate, [f64; 3], [f64; 3], bool)> {
         let [gate] = self.inactive.as_slice() else {
@@ -288,7 +339,7 @@ impl ClipSet {
 
     fn plane_tool(&self, model: &mut CadModel, plane: HalfSpace, span: f64) -> Option<NodeId> {
         let (x, y) = basis(plane.normal)?;
-        let size = span + plane.offset.abs() + 0.1 * span.max(LENGTH);
+        let size = 0.1_f64.mul_add(span.max(LENGTH), span + plane.offset.abs());
         if !size.is_finite() || size <= LENGTH {
             return None;
         }
@@ -328,7 +379,7 @@ impl ClipSet {
         clip: &CylinderClip,
         span: f64,
     ) -> Option<NodeId> {
-        let extent = span + 0.1 * span.max(LENGTH);
+        let extent = 0.1_f64.mul_add(span.max(LENGTH), span);
         if !extent.is_finite() || extent <= LENGTH {
             return None;
         }
@@ -344,54 +395,16 @@ impl ClipSet {
             start_angle_rad,
             end_angle_rad,
         };
-        let line = |start_mm, end_mm| Curve2d::Line { start_mm, end_mm };
         let (x, y, profile, direct_gate) = if let Some((gate, x, y, positive)) = clip.single_gate()
         {
-            let size = span + norm(sub(origin, self.origin)) + radius + 0.1 * span.max(LENGTH);
-            let curves = if gate.quadrant_only {
-                // Inactive negative x and negative outward radial halfspaces
-                // meet the actual quarter circle. The remote edges lie outside
-                // the entire base's enclosing sphere, not just its vertices.
-                if positive {
-                    vec![
-                        line([-size, -size], [size, -size]),
-                        line([size, -size], [size, 0.]),
-                        line([size, 0.], [radius, 0.]),
-                        arc(0., FRAC_PI_2),
-                        line([0., radius], [-size, radius]),
-                        line([-size, radius], [-size, -size]),
-                    ]
-                } else {
-                    vec![
-                        line([-size, -radius], [0., -radius]),
-                        arc(-FRAC_PI_2, 0.),
-                        line([radius, 0.], [size, 0.]),
-                        line([size, 0.], [size, size]),
-                        line([size, size], [-size, size]),
-                        line([-size, size], [-size, -radius]),
-                    ]
-                }
-            } else {
-                let low = if positive { -size } else { -radius };
-                let high = if positive { radius } else { size };
-                let mut curves = vec![line([-size, low], [0., low])];
-                if positive {
-                    curves.push(line([0., low], [0., -radius]));
-                }
-                curves.push(arc(-FRAC_PI_2, FRAC_PI_2));
-                if !positive {
-                    curves.push(line([0., radius], [0., high]));
-                }
-                curves.push(line([0., high], [-size, high]));
-                curves.push(line([-size, high], [-size, low]));
-                curves
-            };
+            let size = 0.1_f64.mul_add(
+                span.max(LENGTH),
+                span + norm(sub(origin, self.origin)) + radius,
+            );
             (
                 x,
                 y,
-                Profile2d {
-                    loops: vec![ProfileLoop { curves }],
-                },
+                gated_cylinder_profile(gate, positive, radius, size),
                 true,
             )
         } else {

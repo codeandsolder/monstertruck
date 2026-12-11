@@ -52,7 +52,7 @@ pub(super) struct ReplayTarget<'a, 's, K: CadKernel> {
 }
 
 impl Journal {
-    pub(super) fn with_treatment_policy(policy: treatment_layers::TreatmentPolicy) -> Self {
+    pub(super) const fn with_treatment_policy(policy: treatment_layers::TreatmentPolicy) -> Self {
         Self {
             steps: Vec::new(),
             treatment_policy: policy,

@@ -173,7 +173,7 @@ pub enum CadFragmentSource {
     /// are kernel topology identities, not STEP entity numbers.
     NativeConstructive {
         solid_id: u64,
-        native_source: Box<CadFragmentSource>,
+        native_source: Box<Self>,
     },
 }
 

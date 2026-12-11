@@ -94,31 +94,34 @@ fn merge_line_slots(first: &mut Slot, second: &Slot, tolerance: f64) -> bool {
     let (
         RecoveredProfileCurve::Line {
             source_edge_ids,
-            start_mm: a,
-            end_mm: b,
+            start_mm: from,
+            end_mm: join,
         },
         RecoveredProfileCurve::Line {
             source_edge_ids: other_ids,
-            start_mm: c,
-            end_mm: d,
+            start_mm: next_start,
+            end_mm: to,
         },
     ) = (&mut first.curve, &second.curve)
     else {
         return false;
     };
-    if distance(*b, *c) > tolerance {
+    if distance(*join, *next_start) > tolerance {
         return false;
     }
-    let u = [b[0] - a[0], b[1] - a[1]];
-    let v = [d[0] - c[0], d[1] - c[1]];
-    let product = u[0].hypot(u[1]) * v[0].hypot(v[1]);
+    let incoming = [join[0] - from[0], join[1] - from[1]];
+    let outgoing = [to[0] - next_start[0], to[1] - next_start[1]];
+    let product = incoming[0].hypot(incoming[1]) * outgoing[0].hypot(outgoing[1]);
     if product <= LENGTH * LENGTH
-        || u[0].mul_add(v[1], -u[1] * v[0]).abs() > DIRECTION * product
-        || u[0].mul_add(v[0], u[1] * v[1]) <= 0.
+        || incoming[0]
+            .mul_add(outgoing[1], -incoming[1] * outgoing[0])
+            .abs()
+            > DIRECTION * product
+        || incoming[0].mul_add(outgoing[0], incoming[1] * outgoing[1]) <= 0.
     {
         return false;
     }
-    *b = *d;
+    *join = *to;
     source_edge_ids.extend(other_ids);
     true
 }
@@ -293,10 +296,11 @@ pub(super) fn propose(
     let Some((x, y)) = basis(z) else {
         return Ok(None);
     };
-    let (Some(a), Some(b)) = (physical_normal(low), physical_normal(high)) else {
+    let (Some(low_normal), Some(high_normal)) = (physical_normal(low), physical_normal(high))
+    else {
         return Ok(None);
     };
-    if dot(a, z) > -1. + DIRECTION || dot(b, z) < 1. - DIRECTION {
+    if dot(low_normal, z) > -1. + DIRECTION || dot(high_normal, z) < 1. - DIRECTION {
         return Ok(None);
     }
     let Some(origin) = low.loop_edges().next().map(|edge| edge.start_mm) else {

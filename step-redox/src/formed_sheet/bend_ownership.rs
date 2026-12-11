@@ -148,7 +148,7 @@ fn is_material_bend(
 /// pairing is involved; both actual skins independently qualify the
 /// same finite tangent transitions. The complete recovered material is
 /// still subject to the original-boundary replay oracle.
-pub(crate) fn retained_bend_faces(solid: &ReducedSolid) -> BTreeSet<u64> {
+pub fn retained_bend_faces(solid: &ReducedSolid) -> BTreeSet<u64> {
     let (_, cylinders) = collect_skin_supports(solid);
     let mut owners = BTreeMap::<u64, Vec<&ReducedFace>>::new();
     for face in solid.faces() {

@@ -89,6 +89,49 @@ fn shared_generator(
     })
 }
 
+fn axial_segments<'a>(
+    origin: [f64; 3],
+    axis: [f64; 3],
+    upper: bool,
+    faces: &[&'a ReducedFace],
+) -> Option<(Vec<Segment<'a>>, [f64; 3])> {
+    let mut segments: Vec<Segment<'_>> = Vec::new();
+    let mut radial = None;
+    for &face in faces {
+        let plane = face_plane(face, origin)?;
+        let axial = dot(plane.normal, axis);
+        if axial.abs() <= DIRECTION || (axial > 0.) != upper {
+            continue;
+        }
+        let transverse = sub(plane.normal, mul(axis, axial));
+        if norm(transverse) > DIRECTION {
+            let direction = normalize(transverse, DIRECTION)?;
+            if radial.is_some_and(|known| norm(cross(direction, known)) > DIRECTION) {
+                return None;
+            }
+            radial.get_or_insert(direction);
+        }
+        if let Some(segment) = segments
+            .iter_mut()
+            .find(|segment| same_plane(segment.plane, plane))
+        {
+            segment.faces.push(face);
+        } else {
+            segments.push(Segment {
+                plane,
+                faces: vec![face],
+                slope: 0.,
+                intercept: plane.offset / axial,
+            });
+        }
+    }
+    let radial = radial?;
+    if segments.len() < 2 {
+        return None;
+    }
+    Some((segments, radial))
+}
+
 impl AxialEnvelope {
     /// All participating plane normals lie in one axial/radial plane.
     /// Their finite trimmed domains order the segments; exact adjacent
@@ -101,40 +144,7 @@ impl AxialEnvelope {
         faces: &[&ReducedFace],
         tolerance: f64,
     ) -> Option<(Self, Vec<HalfSpace>)> {
-        let mut segments: Vec<Segment<'_>> = Vec::new();
-        let mut radial = None;
-        for &face in faces {
-            let plane = face_plane(face, origin)?;
-            let axial = dot(plane.normal, axis);
-            if axial.abs() <= DIRECTION || (axial > 0.) != upper {
-                continue;
-            }
-            let transverse = sub(plane.normal, mul(axis, axial));
-            if norm(transverse) > DIRECTION {
-                let direction = normalize(transverse, DIRECTION)?;
-                if radial.is_some_and(|known| norm(cross(direction, known)) > DIRECTION) {
-                    return None;
-                }
-                radial.get_or_insert(direction);
-            }
-            if let Some(segment) = segments
-                .iter_mut()
-                .find(|segment| same_plane(segment.plane, plane))
-            {
-                segment.faces.push(face);
-            } else {
-                segments.push(Segment {
-                    plane,
-                    faces: vec![face],
-                    slope: 0.,
-                    intercept: plane.offset / axial,
-                });
-            }
-        }
-        let radial = radial?;
-        if segments.len() < 2 {
-            return None;
-        }
+        let (mut segments, radial) = axial_segments(origin, axis, upper, faces)?;
         let range = |segment: &Segment<'_>| {
             segment
                 .faces
@@ -208,22 +218,22 @@ impl AxialEnvelope {
 
     pub(super) fn contains(&self, point: [f64; 3], tolerance: f64) -> bool {
         let delta = sub(point, self.origin);
-        let u = dot(delta, self.radial);
-        let t = dot(delta, self.axis);
+        let station = dot(delta, self.radial);
+        let height = dot(delta, self.axis);
         let Some(pair) = self
             .stations
             .windows(2)
-            .find(|pair| u >= pair[0][0] - tolerance && u <= pair[1][0] + tolerance)
+            .find(|pair| station >= pair[0][0] - tolerance && station <= pair[1][0] + tolerance)
         else {
             return false;
         };
-        let [a, b] = [pair[0], pair[1]];
-        let v = (u - a[0]) / (b[0] - a[0]);
-        let boundary = (b[1] - a[1]).mul_add(v, a[1]);
+        let [start, end] = [pair[0], pair[1]];
+        let fraction = (station - start[0]) / (end[0] - start[0]);
+        let boundary = (end[1] - start[1]).mul_add(fraction, start[1]);
         if self.upper {
-            t <= boundary + tolerance
+            height <= boundary + tolerance
         } else {
-            t >= boundary - tolerance
+            height >= boundary - tolerance
         }
     }
 

@@ -43,7 +43,7 @@ fn skin_ids(evidence: &FormedSheetEvidence, patch: SheetPatchId) -> [u64; 2] {
     }
 }
 
-fn patch_index(evidence: &FormedSheetEvidence, patch: SheetPatchId) -> usize {
+const fn patch_index(evidence: &FormedSheetEvidence, patch: SheetPatchId) -> usize {
     match patch {
         SheetPatchId::Plane(index) => index,
         SheetPatchId::Cylinder(index) => evidence.plane_pairs.len() + index,
@@ -366,6 +366,96 @@ fn face_extent(
     Some([center + a.min(b) - radial, center + a.max(b) + radial])
 }
 
+struct PatchClips {
+    clips: ClipSet,
+    neighbors: BTreeSet<u64>,
+    axial_sides: bool,
+}
+
+fn incident_patch_clips(
+    solid: &ReducedSolid,
+    faces: [&ReducedFace; 2],
+    interfaces: &Interfaces,
+    origin: [f64; 3],
+    normal: [f64; 3],
+    skin_planes: [HalfSpace; 2],
+) -> Option<PatchClips> {
+    let graph = FaceIncidence::new(solid);
+    let tolerance = solid.recovery_tolerance_mm();
+    let mut neighbors = BTreeSet::new();
+    let mut axial_sides = true;
+    let mut cylindrical_sidewalls = BTreeMap::new();
+    let mut clips = ClipSet::new(origin, tolerance);
+    for plane in skin_planes {
+        clips.add_plane(plane)?;
+    }
+
+    for face in faces {
+        for edge in face.loop_edges() {
+            if let Some(plane) = interfaces.get(&edge.edge_id) {
+                clips.add_source_plane(*plane, true)?;
+                axial_sides &= dot(plane.normal, normal).abs() <= DIRECTION;
+                continue;
+            }
+            let neighbor = graph.neighbor(face.id, edge.edge_id)?;
+            neighbors.insert(neighbor.id);
+            if let SurfaceSupport::Plane(plane) = neighbor.surface {
+                clips.add_source_plane(plane, neighbor.surface_forward)?;
+                axial_sides &= dot(plane.normal, normal).abs() <= DIRECTION;
+            } else {
+                let (cylinder, outward) = neighbor.oriented_cylinder(tolerance.min(LENGTH))?;
+                axial_sides &= norm(cross(cylinder.axis, normal)) <= DIRECTION;
+                cylindrical_sidewalls.insert(neighbor.id, (neighbor, cylinder, outward));
+            }
+        }
+    }
+    for (_, (face, cylinder, outward)) in cylindrical_sidewalls {
+        clips.add_incident_cylinder(face, &graph, cylinder, outward)?;
+    }
+    Some(PatchClips {
+        clips,
+        neighbors,
+        axial_sides,
+    })
+}
+
+fn clipped_patch_bounds(
+    solid: &ReducedSolid,
+    faces: [&ReducedFace; 2],
+    neighbors: &BTreeSet<u64>,
+    origin: [f64; 3],
+    axes: [[f64; 3]; 2],
+    thickness: f64,
+) -> Option<([f64; 4], f64)> {
+    let [x, y] = axes;
+    let tolerance = solid.recovery_tolerance_mm();
+    let extent = |axis| {
+        faces
+            .into_iter()
+            .chain(neighbors.iter().filter_map(|&id| solid.face(id)))
+            .try_fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], face| {
+                let [minimum, maximum] = face_extent(face, origin, axis, tolerance)?;
+                Some([lo.min(minimum), hi.max(maximum)])
+            })
+    };
+    let [xmin, xmax] = extent(x)?;
+    let [ymin, ymax] = extent(y)?;
+    let clearance = 0.1 * (xmax - xmin).max(ymax - ymin).max(thickness);
+    let [xmin, xmax, ymin, ymax] = [
+        xmin - clearance,
+        xmax + clearance,
+        ymin - clearance,
+        ymax + clearance,
+    ];
+    if ![xmin, xmax, ymin, ymax].into_iter().all(f64::is_finite)
+        || xmax - xmin <= LENGTH
+        || ymax - ymin <= LENGTH
+    {
+        return None;
+    }
+    Some(([xmin, xmax, ymin, ymax], clearance))
+}
+
 /// A planar paired patch may itself have oblique side walls. Bound a
 /// finite source-thickness slab and clip by the actual incident supports.
 /// A translated nonconvex or holed patch uses its exact cap sketch instead.
@@ -386,13 +476,13 @@ fn clipped_flat_patch(
     let Some(z) = normalize(pair.normal, DIRECTION) else {
         return Ok(None);
     };
-    let Some(a) = outward(faces[0], low) else {
+    let Some(lower_normal) = outward(faces[0], low) else {
         return Ok(None);
     };
-    let Some(b) = outward(faces[1], high) else {
+    let Some(upper_normal) = outward(faces[1], high) else {
         return Ok(None);
     };
-    if dot(a, z) > -1. + DIRECTION || dot(b, z) < 1. - DIRECTION {
+    if dot(lower_normal, z) > -1. + DIRECTION || dot(upper_normal, z) < 1. - DIRECTION {
         return Ok(None);
     }
     let thickness = dot(sub(high.origin_mm, low.origin_mm), z);
@@ -402,74 +492,31 @@ fn clipped_flat_patch(
     // A translated cap pair gives the full exact planar sketch, including
     // nonconvex loops and holes. Require axial side carriers; otherwise a
     // sidewall can cut into the apparent prism between the matching caps.
-    let graph = FaceIncidence::new(solid);
-    let tolerance = solid.recovery_tolerance_mm();
-    let mut neighbors = BTreeSet::new();
-    let mut axial_sides = true;
-    let mut cylindrical_sidewalls = BTreeMap::new();
     let Some(point) = faces[0].loop_edges().next().map(|edge| edge.start_mm) else {
         return Ok(None);
     };
     let origin = sub(point, mul(z, dot(sub(point, low.origin_mm), z)));
-    let mut clips = ClipSet::new(origin, tolerance);
     // Skin planes are already intrinsic slab boundaries, but they are
     // also actual tangent continuations of a rounded terminal wall.
     // Include them in finite-domain discovery and witness qualification.
     let skin_planes = [
         HalfSpace {
-            normal: a,
-            offset: dot(sub(low.origin_mm, origin), a),
+            normal: lower_normal,
+            offset: dot(sub(low.origin_mm, origin), lower_normal),
         },
         HalfSpace {
-            normal: b,
-            offset: dot(sub(high.origin_mm, origin), b),
+            normal: upper_normal,
+            offset: dot(sub(high.origin_mm, origin), upper_normal),
         },
     ];
-    for plane in skin_planes {
-        if clips.add_plane(plane).is_none() {
-            return Ok(None);
-        }
-    }
-
-    for face in faces {
-        for edge in face.loop_edges() {
-            if let Some(plane) = interfaces.get(&edge.edge_id) {
-                if clips.add_source_plane(*plane, true).is_none() {
-                    return Ok(None);
-                }
-                axial_sides &= dot(plane.normal, z).abs() <= DIRECTION;
-                continue;
-            }
-            let Some(neighbor) = graph.neighbor(face.id, edge.edge_id) else {
-                return Ok(None);
-            };
-            neighbors.insert(neighbor.id);
-            if let SurfaceSupport::Plane(plane) = neighbor.surface {
-                if clips
-                    .add_source_plane(plane, neighbor.surface_forward)
-                    .is_none()
-                {
-                    return Ok(None);
-                }
-                axial_sides &= dot(plane.normal, z).abs() <= DIRECTION;
-            } else {
-                let Some((cylinder, outward)) = neighbor.oriented_cylinder(tolerance.min(LENGTH))
-                else {
-                    return Ok(None);
-                };
-                axial_sides &= norm(cross(cylinder.axis, z)) <= DIRECTION;
-                cylindrical_sidewalls.insert(neighbor.id, (neighbor, cylinder, outward));
-            }
-        }
-    }
-    for (_, (face, cylinder, outward)) in cylindrical_sidewalls {
-        if clips
-            .add_incident_cylinder(face, &graph, cylinder, outward)
-            .is_none()
-        {
-            return Ok(None);
-        }
-    }
+    let Some(PatchClips {
+        clips,
+        neighbors,
+        axial_sides,
+    }) = incident_patch_clips(solid, faces, interfaces, origin, z, skin_planes)
+    else {
+        return Ok(None);
+    };
     if axial_sides && let Some(cap) = translated_source_cap_proposal(solid, ids) {
         return recover_source_cap_extrusion_model(&cap).map(Some);
     }
@@ -479,34 +526,11 @@ fn clipped_flat_patch(
     let Some((x, y)) = basis(z) else {
         return Ok(None);
     };
-    let extent = |axis| {
-        faces
-            .into_iter()
-            .chain(neighbors.iter().filter_map(|&id| solid.face(id)))
-            .try_fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], face| {
-                let [a, b] = face_extent(face, origin, axis, tolerance)?;
-                Some([lo.min(a), hi.max(b)])
-            })
-    };
-    let Some([xmin, xmax]) = extent(x) else {
+    let Some(([xmin, xmax, ymin, ymax], clearance)) =
+        clipped_patch_bounds(solid, faces, &neighbors, origin, [x, y], thickness)
+    else {
         return Ok(None);
     };
-    let Some([ymin, ymax]) = extent(y) else {
-        return Ok(None);
-    };
-    let clearance = 0.1 * (xmax - xmin).max(ymax - ymin).max(thickness);
-    let [xmin, xmax, ymin, ymax] = [
-        xmin - clearance,
-        xmax + clearance,
-        ymin - clearance,
-        ymax + clearance,
-    ];
-    if ![xmin, xmax, ymin, ymax].into_iter().all(f64::is_finite)
-        || xmax - xmin <= LENGTH
-        || ymax - ymin <= LENGTH
-    {
-        return Ok(None);
-    }
     // When a single tangent tool owns a skin plane, let that tool
     // create the entire finite planar/curved boundary. Otherwise the
     // slab's coincident cap would introduce an extra Boolean seam.
@@ -614,7 +638,7 @@ fn component_proposal(
     }))
 }
 
-pub(crate) fn propose(solid: &ReducedSolid) -> Result<Vec<CadFragment>> {
+pub fn propose(solid: &ReducedSolid) -> Result<Vec<CadFragment>> {
     if solid.validate_closed_topology().is_none() {
         return Ok(Vec::new());
     }

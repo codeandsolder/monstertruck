@@ -164,13 +164,13 @@ impl SharpSegment<'_> {
             // that line into a carrier interval and a terminal interval.
             let split_neighbor = if on_line && projected > GEOM_TOL_MM {
                 let other = face(self.solid, other_id).ok()?;
-                let mut uses = other
+                let mut coedges = other
                     .loops
                     .iter()
                     .flat_map(|wire| native_oriented_face_edges(other, wire))
                     .filter(|coedge| coedge.edge_id == edge.edge_id);
-                let coedge = uses.next()?;
-                if uses.next().is_some()
+                let coedge = coedges.next()?;
+                if coedges.next().is_some()
                     || ![coedge.start_vertex, coedge.end_vertex].contains(&old_vertex)
                     || distance(
                         old_point,

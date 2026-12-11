@@ -164,7 +164,7 @@ fn plans(solid: &crate::reduced_brep::ReducedSolid) -> Vec<CapPlan> {
             parts,
             frame,
             replacement: None,
-        })
+        });
     };
     if caps.len() > 2
         && let Some(frame) = centered
@@ -191,7 +191,7 @@ fn plans(solid: &crate::reduced_brep::ReducedSolid) -> Vec<CapPlan> {
 /// Source-cap coverage and separation propose editable material unions
 /// directly from a closed reduced B-rep. Each alternative still requires
 /// independent complete boundary qualification.
-pub(crate) fn proposals(
+pub fn proposals(
     solid: &crate::reduced_brep::ReducedSolid,
 ) -> impl Iterator<Item = Result<CadFragment>> + '_ {
     plans(solid).into_iter().map(move |plan| {

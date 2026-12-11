@@ -390,7 +390,7 @@ fn sectional_model(
 /// Generate sectional candidates from an oriented analytic B-rep, independent
 /// of its source format and admission policy. The caller must qualify every
 /// returned candidate against the actual source boundary.
-pub(crate) fn propose(solid: &ReducedSolid) -> Result<Vec<(u64, CadFragment)>> {
+pub fn propose(solid: &ReducedSolid) -> Result<Vec<(u64, CadFragment)>> {
     let solid_id = solid.solid_id();
     let Some(axes) = source_axes(solid) else {
         return Ok(Vec::new());

@@ -448,6 +448,35 @@ struct WholeSolidRecoveryState {
 }
 
 impl WholeSolidRecoveryState {
+    fn source_boundary_verified_solids(&self) -> Vec<SourceEntity> {
+        self.selected
+            .iter()
+            .filter_map(|(&source, selected)| {
+                matches!(
+                    selected.boundary_verification,
+                    BoundaryVerification::Original
+                )
+                .then_some(source)
+            })
+            .collect()
+    }
+
+    fn source_orientation_reconciled_solids(&self) -> Vec<SourceOrientationReconciliation> {
+        self.selected
+            .iter()
+            .filter_map(|(&source, selected)| {
+                let BoundaryVerification::Reconciled(repairs) = &selected.boundary_verification
+                else {
+                    return None;
+                };
+                Some(SourceOrientationReconciliation {
+                    source,
+                    repairs: repairs.clone(),
+                })
+            })
+            .collect()
+    }
+
     fn new(body_scan: &[SourceSolidSummary]) -> Self {
         Self {
             source_solids: body_scan.iter().map(|solid| solid.source).collect(),
@@ -639,33 +668,10 @@ impl CompleteIrBuildState {
             kernel_source_load,
             unrecovered_solid_count: unrecovered_solids.len(),
             body_count: self.body_scan.len(),
-            source_boundary_verified_solids: self
-                .recovery
-                .selected
-                .iter()
-                .filter_map(|(&source, selected)| {
-                    matches!(
-                        selected.boundary_verification,
-                        BoundaryVerification::Original
-                    )
-                    .then_some(source)
-                })
-                .collect(),
+            source_boundary_verified_solids: self.recovery.source_boundary_verified_solids(),
             source_orientation_reconciled_solids: self
                 .recovery
-                .selected
-                .iter()
-                .filter_map(|(&source, selected)| {
-                    let BoundaryVerification::Reconciled(repairs) = &selected.boundary_verification
-                    else {
-                        return None;
-                    };
-                    Some(SourceOrientationReconciliation {
-                        source,
-                        repairs: repairs.clone(),
-                    })
-                })
-                .collect(),
+                .source_orientation_reconciled_solids(),
             constructively_recovered_solid_count,
             semantically_recovered_solid_count: selected.len(),
             body_scan: BodyScanSummary {

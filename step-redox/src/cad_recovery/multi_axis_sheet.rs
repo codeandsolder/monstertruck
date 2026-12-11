@@ -239,7 +239,7 @@ fn assembly_frame(
 /// Generate editable bend-group assemblies on either authored or native
 /// topology. No material claim is made until the caller proves the whole
 /// boundary (including any pending forward journal).
-pub(crate) fn proposals(solid: &ReducedSolid) -> impl Iterator<Item = Result<CadFragment>> + '_ {
+pub fn proposals(solid: &ReducedSolid) -> impl Iterator<Item = Result<CadFragment>> + '_ {
     let caps = formed_sheet::detect_from_reduced(solid, 2, 1)
         .filter(|_| solid.validate_closed_topology().is_some())
         .and_then(|evidence| recover_caps(&evidence, solid));
