@@ -2100,6 +2100,7 @@ pub(super) struct InterfaceLoops<C> {
 }
 
 struct CoplanarInterfaceAnalysis {
+    positive_aabb_overlap: bool,
     partial_overlap: bool,
     any_overlap: bool,
     full_interface_adjacency: Option<FullPlanarInterfaceMatch>,
@@ -2132,6 +2133,7 @@ fn analyze_coplanar_interfaces(
         && full_interface_adjacency.is_none()
         && shells_have_partial_planar_overlap(poly_shell0, poly_shell1, tolerance)?;
     Some(CoplanarInterfaceAnalysis {
+        positive_aabb_overlap,
         partial_overlap,
         any_overlap: full_interface.is_some() || partial_overlap,
         full_interface_adjacency,
@@ -2505,8 +2507,12 @@ where
                 ],
                 nearest_tolerance: boundary_search_tolerance,
                 tolerances: boolean_tolerance,
+                // Planar crossings inside overlapping volumes can reuse an
+                // already established divider. Pure boundary contact still
+                // needs its oriented SSI labels for difference classification.
                 reuse_coincident: coplanar.partial_overlap
-                    || (supports.planes[0][face_index0].is_some()
+                    || (coplanar.positive_aabb_overlap
+                        && supports.planes[0][face_index0].is_some()
                         && supports.planes[1][face_index1].is_some()),
                 endpoint_registry: &mut endpoint_registry,
             };
