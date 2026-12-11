@@ -552,8 +552,7 @@ fn ranked_screw_seeds(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .filter_map(|id| Some((id, fit(local.get(id)?.as_ref()?)?)))
-        .filter(|(_, fit)| fit.advance != 0.0)
-        .collect::<Vec<_>>();
+        .filter(|(_, fit)| fit.advance != 0.0);
     // A precise differential fit on one large planar facet is not strong
     // evidence of a screw surface. Rank seeds by how far the *same* local
     // differential predicts independently adjacent supports. The cap only
@@ -564,7 +563,6 @@ fn ranked_screw_seeds(
         .div_ceil(options.max_seed_trials.max(1))
         .max(64);
     let mut ranked = seeds
-        .into_iter()
         .filter_map(|(seed, fit)| {
             let probe = connected_growth(evidence, seed, probe_limit, |id| {
                 local[id].as_ref().is_some_and(|points| {
