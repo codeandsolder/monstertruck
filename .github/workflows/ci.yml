@@ -130,7 +130,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - name: Finalize mandatory sccache
-        if: always() && steps.scope.outputs.required == 'true'
+        if: always()
         uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
   merge-gate:
     name: CI merge gate
