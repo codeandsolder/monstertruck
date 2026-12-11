@@ -26,6 +26,14 @@ console_error_panic_hook.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test.workspace = true
+wasm-bindgen-futures.workspace = true
+js-sys.workspace = true
+web-sys = { workspace = true, features = [
+    "Document", "DomRect", "Element", "Event", "EventInit", "EventTarget",
+    "HtmlElement", "HtmlIFrameElement", "HtmlInputElement", "HtmlSelectElement",
+    "KeyboardEvent", "KeyboardEventInit", "Node", "NodeList", "Storage",
+    "WheelEvent", "WheelEventInit", "Window",
+] }
 
 [lints.rust]
 unsafe_code = "forbid"
