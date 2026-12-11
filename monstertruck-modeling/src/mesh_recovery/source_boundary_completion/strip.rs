@@ -21,6 +21,11 @@ use monstertruck_planar::{domain as planar, predicates as planar_predicates};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod pinched;
+pub use pinched::{
+    PinchedRimCompletion, PinchedRimOptions, PinchedRimPath, source_pinched_rim_completion,
+};
+
 /// Physical and work limits for partial planar strip completion.
 #[derive(Clone, Copy, Debug)]
 pub struct StripCompletionOptions {
@@ -95,18 +100,24 @@ struct Index<'a> {
 
 impl<'a> Index<'a> {
     fn new(recovery: &'a RecoveredAnalyticMesh) -> Option<Self> {
-        let source = Source::new(&recovery.evidence)?;
+        Some(Self::with_source(
+            recovery,
+            Source::new(&recovery.evidence)?,
+        ))
+    }
+
+    fn with_source(recovery: &'a RecoveredAnalyticMesh, source: Source<'a>) -> Self {
         let mut vertex_uses = vec![Vec::new(); source.evidence.positions.len()];
         for (i, polygon) in source.polygons.iter().enumerate() {
             for &v in *polygon {
                 vertex_uses[v].push(i);
             }
         }
-        Some(Self {
+        Self {
             source,
             recovery,
             vertex_uses,
-        })
+        }
     }
 
     fn carrier(&self, region: usize) -> Option<SurfaceCarrier> {
@@ -446,12 +457,12 @@ struct Proposal {
     width: f64,
 }
 
-fn sample_stations(
+fn sample_stations_with(
     points: &[Point3],
     paths: &[Vec<usize>; 2],
     chart: Chart,
-    other: SurfaceCarrier,
     options: StripCompletionOptions,
+    mut opposing: impl FnMut(Option<usize>, usize, Vector3) -> Option<Point3>,
 ) -> Option<Vec<Station>> {
     let sign = chart
         .step(points[paths[0][0]], points[paths[0][1]])
@@ -501,32 +512,7 @@ fn sample_stations(
         let opposing = if endpoint {
             reference
         } else {
-            let root = section_at(
-                chart,
-                other,
-                ray,
-                options.max_strip_width,
-                options.boundary.fit_tolerance,
-            )?;
-            if let Some(id) = ids[1] {
-                let delta = point_distance(root, points[id])?;
-                if delta > options.boundary.fit_tolerance {
-                    return None;
-                }
-                // Root evaluation need not rewrite an original sample
-                // already at the same station within arithmetic error.
-                let scale = [root.x, root.y, root.z, chart.radius]
-                    .into_iter()
-                    .map(f64::abs)
-                    .fold(1.0_f64, f64::max);
-                if delta <= 128.0 * f64::EPSILON * scale {
-                    points[id]
-                } else {
-                    root
-                }
-            } else {
-                root
-            }
+            opposing(ids[1], opposing_index, ray)?
         };
         output.push(Station {
             ids,
@@ -539,6 +525,39 @@ fn sample_stations(
         }
     }
     Some(output)
+}
+
+fn sample_stations(
+    points: &[Point3],
+    paths: &[Vec<usize>; 2],
+    chart: Chart,
+    other: SurfaceCarrier,
+    options: StripCompletionOptions,
+) -> Option<Vec<Station>> {
+    sample_stations_with(points, paths, chart, options, |id, _, ray| {
+        let root = section_at(
+            chart,
+            other,
+            ray,
+            options.max_strip_width,
+            options.boundary.fit_tolerance,
+        )?;
+        if let Some(id) = id {
+            let delta = point_distance(root, points[id])?;
+            if delta > options.boundary.fit_tolerance {
+                return None;
+            }
+            // Keep an existing station when its fitted root agrees to arithmetic precision.
+            let scale = [root.x, root.y, root.z, chart.radius]
+                .into_iter()
+                .map(f64::abs)
+                .fold(1.0_f64, f64::max);
+            if delta <= 128.0 * f64::EPSILON * scale {
+                return Some(points[id]);
+            }
+        }
+        Some(root)
+    })
 }
 
 fn fits(points: &[Point3], ids: &[usize], carrier: SurfaceCarrier, tolerance: f64) -> bool {
@@ -671,12 +690,13 @@ struct Edits {
 }
 
 fn candidate_chains(
-    proposal: &Proposal,
+    paths: &[Vec<usize>; 2],
+    stations: &[Station],
     positions: &mut Vec<Point3>,
 ) -> Option<([Vec<usize>; 2], BTreeSet<usize>, EdgeCuts)> {
     let mut chains = [Vec::new(), Vec::new()];
     let mut moved = BTreeSet::new();
-    for station in &proposal.stations {
+    for station in stations {
         for side in 0..2 {
             let p = station.points[side];
             let id = if let Some(id) = station.ids[side] {
@@ -698,7 +718,7 @@ fn candidate_chains(
         let mut start = None;
         let mut inserted = Vec::new();
         let mut witnessed = Vec::new();
-        for (station, &id) in proposal.stations.iter().zip(&chains[side]) {
+        for (station, &id) in stations.iter().zip(&chains[side]) {
             if let Some(original) = station.ids[side] {
                 witnessed.push(original);
                 if let Some(a) = start
@@ -718,7 +738,7 @@ fn candidate_chains(
                 inserted.push(id);
             }
         }
-        if !inserted.is_empty() || witnessed != proposal.paths[side] {
+        if !inserted.is_empty() || witnessed != paths[side] {
             return None;
         }
     }
@@ -731,10 +751,6 @@ fn strip_triangles(
     positions: &[Point3],
     chains: &[Vec<usize>; 2],
 ) -> Option<Vec<[usize; 3]>> {
-    let [a, b] = chains;
-    if a.len() != b.len() || a.len() < 3 || a.first() != b.first() || a.last() != b.last() {
-        return None;
-    }
     let (key, direction) = edge_key(proposal.paths[0][0], proposal.paths[0][1]);
     let forward = index
         .source
@@ -744,6 +760,19 @@ fn strip_triangles(
         .find(|(id, _)| !proposal.removed.contains(id))?
         .1
         == direction;
+    ribbon_triangles(positions, chains, proposal.plane, forward)
+}
+
+fn ribbon_triangles(
+    positions: &[Point3],
+    chains: &[Vec<usize>; 2],
+    plane: PlaneFrame,
+    forward: bool,
+) -> Option<Vec<[usize; 3]>> {
+    let [a, b] = chains;
+    if a.len() != b.len() || a.len() < 3 || a.first() != b.first() || a.last() != b.last() {
+        return None;
+    }
     let (a, b) = if forward { (a, b) } else { (b, a) };
     let ring = a
         .iter()
@@ -751,7 +780,7 @@ fn strip_triangles(
         .chain(&b[1..b.len() - 1])
         .copied()
         .collect::<Vec<_>>();
-    let projected = project(positions, proposal.plane.origin, proposal.plane.normal);
+    let projected = project(positions, plane.origin, plane.normal);
     let positive = planar::orientation(&projected, &ring)?;
     let mut triangles = Vec::new();
     for i in 0..a.len() - 1 {
@@ -854,7 +883,7 @@ fn apply_proposal(
     // A temporary position table is a local transaction. Work on one
     // global candidate at a time; no complete source remesh per proposal.
     let mut trial = positions.clone();
-    let (chains, moved, cuts) = candidate_chains(proposal, &mut trial)?;
+    let (chains, moved, cuts) = candidate_chains(&proposal.paths, &proposal.stations, &mut trial)?;
     if moved.iter().any(|id| edits.strip_vertices.contains(id)) {
         return None;
     }

@@ -20,13 +20,16 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeSet;
 
 mod annular;
+mod coverage;
 mod remesh;
+mod sector;
 mod strip;
 pub use annular::{
     AnnularCompletionCandidate, AnnularCompletionReport, source_annular_completion_candidates,
 };
 pub use strip::{
-    CompletedStrip, StripCompletionCandidate, StripCompletionOptions,
+    CompletedStrip, PinchedRimCompletion, PinchedRimOptions, PinchedRimPath,
+    StripCompletionCandidate, StripCompletionOptions, source_pinched_rim_completion,
     source_strip_completion_candidate,
 };
 
@@ -153,6 +156,15 @@ struct Source<'a> {
 
 impl<'a> Source<'a> {
     fn new(evidence: &'a MeshEvidence) -> Option<Self> {
+        Self::with_boundary(evidence, |polygons| {
+            planar::boundary(polygons.iter().copied())
+        })
+    }
+
+    fn with_boundary(
+        evidence: &'a MeshEvidence,
+        boundary: impl FnOnce(&[&[usize]]) -> Option<Vec<Vec<usize>>>,
+    ) -> Option<Self> {
         let provenance = &evidence.provenance;
         // A geometry-only candidate must not silently collapse an earlier
         // source multiplicity or separated closed-component certificate.
@@ -167,7 +179,7 @@ impl<'a> Source<'a> {
             .map(|id| evidence.source_polygon_vertices(id))
             .collect::<Option<Vec<_>>>()?;
         let incidence = source_edge_incidence(polygons.iter().copied());
-        let loops = planar::boundary(polygons.iter().copied())?;
+        let loops = boundary(&polygons)?;
         Some(Self {
             evidence,
             polygons,
