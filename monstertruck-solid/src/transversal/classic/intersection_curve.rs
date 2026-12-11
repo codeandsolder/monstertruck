@@ -884,6 +884,65 @@ fn branch_direction(
     direction
 }
 
+/// A surface tessellation error is not an intersection displacement error.
+/// The intersection of two shallowly crossing approximations can move by
+/// considerably more than either surface's mesh tolerance. Permit that
+/// amplified correction only within a local guide neighborhood and the
+/// two witnessed carrier-normal error slabs (plus the tangent slab).
+///
+/// This is a branch-discovery test, not the exact incidence certificate:
+/// callers must independently verify that both carrier evaluations agree.
+fn mesh_seed_correction<S>(
+    surfaces: [&S; 2],
+    seed: Point3,
+    candidate: Point3,
+    uv: [Point2; 2],
+    local_span: f64,
+    tolerances: BooleanTolerance,
+) -> bool
+where
+    S: ParametricSurface3D + SearchNearestParameter<SurfaceParameter, Point = Point3>,
+{
+    let displacement = candidate - seed;
+    let distance = displacement.magnitude();
+    let mesh_error = tolerances.mesh_seed;
+    if distance <= mesh_error {
+        return true;
+    }
+    // A very ill-conditioned near-tangent pair can have a remote
+    // intersection despite overlapping surface error tubes. A correction
+    // outside the guide's adjacent segment scale cannot be assigned to
+    // this local branch just from the two carrier residuals.
+    if !distance.is_finite() || !local_span.is_finite() || distance > mesh_error + local_span {
+        return false;
+    }
+    let normals = [0, 1].map(|i| surfaces[i].normal(uv[i].x, uv[i].y));
+    let cross = normals[0].cross(normals[1]);
+    let transverse = cross.magnitude();
+    if !transverse.is_finite() || transverse <= tolerances.angular {
+        return false;
+    }
+    let tangent = cross / transverse;
+    if displacement.dot(tangent).abs() > mesh_error
+        || normals.iter().any(|&normal| {
+            let residual = displacement.dot(normal).abs();
+            !residual.is_finite() || residual > mesh_error
+        })
+    {
+        return false;
+    }
+    // The local normal slabs provide the condition-aware spatial
+    // envelope, but actual curved surfaces need not follow their tangent
+    // planes. Independently confirm the seed was within the original
+    // surface tessellation allowance on BOTH carriers, using the local
+    // witnessed chart as the inverse-search hint.
+    surfaces.iter().zip(uv).all(|(surface, parameter)| {
+        surface
+            .search_nearest_parameter(seed, Some((parameter.x, parameter.y)), 100)
+            .is_some_and(|(u, v)| surface.evaluate(u, v).distance(seed) <= mesh_error)
+    })
+}
+
 /// Re-sample a raw interference polyline onto both surfaces, returning a
 /// cleaned polyline intersection curve. Mirrors 0.3.2
 /// `IntersectionCurveWithParameters::try_new`, keeping only the 3D leader.
@@ -931,22 +990,26 @@ where
     let support_tol = tolerances.surface_support_residual();
     let leader_tol = tolerances.mesh_seed;
     for index in 0..len {
-        if index == len - 1 && raw[0].distance(raw[index]) <= tolerances.length {
+        let closing = index == len - 1 && raw[0].distance(raw[index]) <= tolerances.length;
+        if closing {
             let first: Point3 = polyline[0];
-            if first.distance(raw[index]) > leader_tol {
-                return Err(IntersectionProjectionFailure::UnresolvedSample {
-                    sample: index,
-                    seed: raw[index],
-                });
+            if first.distance(raw[index]) <= leader_tol {
+                polyline.push(first);
+                tangents.push(tangents[0]);
+                break;
             }
-            polyline.push(first);
-            tangents.push(tangents[0]);
-            break;
         }
         let parameter = index
             .to_f64()
             .ok_or(IntersectionProjectionFailure::InvalidParameter { sample: index })?;
         let point = raw[index];
+        let local_span = [
+            index.checked_sub(1).map(|i| point.distance(raw[i])),
+            raw.get(index + 1).map(|&next| point.distance(next)),
+        ]
+        .into_iter()
+        .flatten()
+        .fold(0.0_f64, f64::max);
         let tangent = ic.leader().derivative(parameter);
         // A solver may converge to a different turn of a periodic carrier,
         // or return a stationary point where two disjoint surfaces have
@@ -959,7 +1022,14 @@ where
             a.distance(b) <= support_tol
                 && a.distance(candidate) <= support_tol
                 && b.distance(candidate) <= support_tol
-                && candidate.distance(point) <= leader_tol
+                && mesh_seed_correction(
+                    [ic.surface0(), ic.surface1()],
+                    point,
+                    candidate,
+                    [uv0, uv1],
+                    local_span,
+                    tolerances,
+                )
         };
         let continuation = prior
             .filter(|_| tangent.magnitude2() > tolerances.length * tolerances.length)
@@ -984,6 +1054,21 @@ where
                 sample: index,
                 seed: point,
             })?;
+        if closing {
+            // The final seed may also require the condition-aware envelope.
+            // Reuse the initial certified vertex only after the independently
+            // corrected final seed confirms the same geometric endpoint.
+            let first: Point3 = polyline[0];
+            if first.distance(q) > support_tol {
+                return Err(IntersectionProjectionFailure::UnresolvedSample {
+                    sample: index,
+                    seed: point,
+                });
+            }
+            polyline.push(first);
+            tangents.push(tangents[0]);
+            break;
+        }
         prior = Some(((uv0.x, uv0.y), (uv1.x, uv1.y)));
         let normal0 = ic.surface0().normal(uv0.x, uv0.y);
         let normal1 = ic.surface1().normal(uv1.x, uv1.y);
@@ -1407,6 +1492,121 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn shallow_crossing_amplifies_surface_mesh_error_without_losing_local_branch()
+    -> anyhow::Result<()> {
+        let base = Plane::xy();
+        let tilted = Plane::new(
+            Point3::origin(),
+            Point3::new(1.0, 0.0, 0.1),
+            Point3::new(0.0, 1.0, 0.0),
+        );
+        let tolerance = BooleanTolerance::new(1.0e-6);
+        // Both approximate carriers are within the mesh budget, but
+        // their exact intersection is five mesh tolerances from the seed.
+        // The raw trace still locates the local intersection unambiguously.
+        let raw = PolylineCurve(vec![
+            Point3::new(0.005, -0.02, 0.0),
+            Point3::new(0.005, 0.0, 0.0),
+            Point3::new(0.005, 0.02, 0.0),
+        ]);
+        let recovered = build_intersection_curve(base, tilted, raw, tolerance)?;
+        for point in recovered.leader() {
+            assert!(point.x.abs() <= tolerance.surface_support_residual());
+            assert!(point.z.abs() <= tolerance.surface_support_residual());
+        }
+        assert!(recovered.direction.is_some());
+
+        // Two error tubes can overlap far from a nearly tangent actual
+        // intersection. A tiny local guide segment is not evidence for
+        // jumping half a millimeter (or more) to a remote branch.
+        let shallow = Plane::new(
+            Point3::origin(),
+            Point3::new(1.0, 0.0, 0.001),
+            Point3::new(0.0, 1.0, 0.0),
+        );
+        let remote = PolylineCurve(vec![
+            Point3::new(0.5, -0.005, 0.0),
+            Point3::new(0.5, 0.005, 0.0),
+        ]);
+        assert!(matches!(
+            build_intersection_curve(base, shallow, remote, tolerance),
+            Err(IntersectionProjectionFailure::UnresolvedSample { .. })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn screw_cone_interference_seed_can_require_amplified_correction() -> anyhow::Result<()> {
+        use monstertruck_geometry::rational_screw::{
+            RationalScrewMotion, ScrewMeridianCarrier, intersect_screw_meridian_carrier,
+        };
+
+        // This is the concrete seed and carrier geometry from the generic
+        // Boolean of the authored split-ring antenna's isolated stock.
+        let seed = Point3::new(2.4698213952661727, 1.8197770729137819, 4.8178341414779355);
+        let origin = Point3::origin();
+        let axis = Vector3::unit_z();
+        let radial = -Vector3::unit_x();
+        let motion =
+            RationalScrewMotion::new(origin, axis, -6.25 * std::f64::consts::TAU, -5.0, 50)
+                .ok_or_else(|| anyhow::anyhow!("valid screw"))?;
+        let section = [[2.6669873, 8.904748580499398], [3.1, 9.154748579406922]];
+        let carrier = ScrewMeridianCarrier {
+            start: [2.65, 4.4],
+            end: [3.1, 4.85],
+        };
+        let profile = BsplineCurve::new(
+            KnotVector::bezier_knot(1),
+            section
+                .iter()
+                .map(|&[r, z]| (origin + radial * r + axis * z).to_homogeneous())
+                .collect(),
+        )?;
+        let screw = motion
+            .surface(&profile)
+            .ok_or_else(|| anyhow::anyhow!("screw chart"))?;
+        let cone = RevolutionSurface::by_revolution(
+            Line(
+                Point3::new(carrier.start[0], 0.0, carrier.start[1]),
+                Point3::new(carrier.end[0], 0.0, carrier.end[1]),
+            ),
+            origin,
+            axis,
+        );
+        let cone = NurbsSurface::new(
+            cone.try_into_homogeneous_bspline_surface()
+                .ok_or_else(|| anyhow::anyhow!("cone chart"))?,
+        );
+        let exact = intersect_screw_meridian_carrier(motion, radial, section, carrier)
+            .ok_or_else(|| anyhow::anyhow!("exact finite intersection"))?;
+        let progress = std::f64::consts::PI - seed.y.atan2(seed.x) + 5.0 * std::f64::consts::TAU;
+        let t = motion
+            .parameter_at_azimuth(progress)
+            .ok_or_else(|| anyhow::anyhow!("witnessed azimuth"))?;
+        let exact_seed = exact.curve.evaluate(t);
+        let tolerance = BooleanTolerance::new(1.0e-6);
+        assert!(seed.distance(exact_seed) > tolerance.mesh_seed);
+        let raw = PolylineCurve(vec![
+            exact.curve.evaluate(t - 0.0002),
+            seed,
+            exact.curve.evaluate(t + 0.0002),
+        ]);
+        let recovered = build_intersection_curve(cone, screw, raw, tolerance)?;
+        for (&point, hint) in recovered.leader().iter().zip([t - 0.0002, t, t + 0.0002]) {
+            let parameter = exact
+                .curve
+                .search_nearest_parameter(point, Some(hint), 100)
+                .ok_or_else(|| anyhow::anyhow!("exact branch witness"))?;
+            assert!(
+                exact.curve.evaluate(parameter).distance(point)
+                    <= tolerance.surface_support_residual()
+            );
+        }
+        assert!(recovered.direction.is_some());
+        Ok(())
     }
 
     #[test]
