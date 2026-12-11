@@ -58,17 +58,86 @@ impl std::error::Error for MeshStitchError {}
 
 type Incidence = FxHashMap<[usize; 2], [usize; 2]>;
 
-fn add_use(uses: &mut Incidence, a: usize, b: usize) {
-    if a == b {
-        return;
+fn directed_key(a: usize, b: usize) -> Option<([usize; 2], usize)> {
+    match a.cmp(&b) {
+        std::cmp::Ordering::Less => Some(([a, b], 0)),
+        std::cmp::Ordering::Greater => Some(([b, a], 1)),
+        std::cmp::Ordering::Equal => None,
     }
-    let (key, dir) = if a < b { ([a, b], 0) } else { ([b, a], 1) };
-    uses.entry(key).or_default()[dir] += 1;
+}
+
+fn add_use(uses: &mut Incidence, a: usize, b: usize) {
+    if let Some((key, dir)) = directed_key(a, b) {
+        uses.entry(key).or_default()[dir] += 1;
+    }
 }
 
 fn add_polygon(uses: &mut Incidence, polygon: &[StandardVertex]) {
     for (a, b) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
         add_use(uses, a.pos, b.pos);
+    }
+}
+
+// A face's original directed edge multiset also describes the remapped
+// polygons: map its endpoints, remove self-edges, and subtract the raw
+// incidences of polygons discarded by simplification. No second full
+// polygon-edge hash table is required, even for many-to-one source aliases.
+fn remove_polygon(uses: &mut Incidence, polygon: &[StandardVertex]) -> Result<(), MeshStitchError> {
+    for (a, b) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
+        if let Some((key, dir)) = directed_key(a.pos, b.pos) {
+            let count = &mut uses.get_mut(&key).ok_or(MeshStitchError::InvalidSource)?[dir];
+            *count = count.checked_sub(1).ok_or(MeshStitchError::InvalidSource)?;
+        }
+    }
+    Ok(())
+}
+
+fn remap_incidence(
+    face: usize,
+    orientation: bool,
+    mapped: &[Option<usize>],
+    incidence: Incidence,
+    shared_position_count: usize,
+    expected: &Incidence,
+) -> Result<Incidence, MeshStitchError> {
+    let mut actual = Incidence::default();
+    for ([a, b], mut counts) in incidence {
+        if counts == [0, 0] {
+            continue;
+        }
+        let x = mapped
+            .get(a)
+            .copied()
+            .flatten()
+            .ok_or(MeshStitchError::InvalidSource)?;
+        let y = mapped
+            .get(b)
+            .copied()
+            .flatten()
+            .ok_or(MeshStitchError::InvalidSource)?;
+        if x == y {
+            continue;
+        }
+        // Distinct private positions are injectively mapped and cannot be
+        // merged by another raw edge. Only edges incident to a source ID
+        // need to be accumulated under their remapped key.
+        if x.min(y) >= shared_position_count {
+            if counts != [1, 1] {
+                return Err(MeshStitchError::BoundaryMismatch(face));
+            }
+        } else {
+            if (x < y) != orientation {
+                counts.swap(0, 1);
+            }
+            let target = actual.entry([x.min(y), x.max(y)]).or_default();
+            target[0] += counts[0];
+            target[1] += counts[1];
+        }
+    }
+    if matches_chain(expected, &actual) {
+        Ok(actual)
+    } else {
+        Err(MeshStitchError::BoundaryMismatch(face))
     }
 }
 
@@ -81,11 +150,8 @@ fn face_position_map(
     samples: &FaceSamples,
     positions: &[Point3],
     tolerance: f64,
+    incidence: &Incidence,
 ) -> Result<Vec<Option<usize>>, MeshStitchError> {
-    let mut incidence = Incidence::default();
-    for polygon in mesh.face_iter() {
-        add_polygon(&mut incidence, polygon);
-    }
     let mut result = vec![None; mesh.positions().len()];
     // Closed whole-surface charts have no authored edge samples. There is
     // nothing to resolve in their interior, but exposed mesh edges still
@@ -113,7 +179,7 @@ fn face_position_map(
         })
         .collect();
     let mut unmatched: Option<([usize; 2], usize)> = None;
-    for (&[a, b], counts) in &incidence {
+    for (&[a, b], counts) in incidence {
         let [x, y] = [a, b].map(|id| {
             candidates
                 .get(id)
@@ -145,84 +211,85 @@ fn face_position_map(
     Ok(result)
 }
 
-// The link of a manifold mesh vertex must be one connected cycle or
-// path. Edge incidence alone accepts bow-tie vertices.
+// A consistently oriented manifold vertex link is one directed cycle
+// (interior) or directed path (boundary). Edge incidence alone accepts
+// disconnected links. Each polygon contributes predecessor -> successor.
 fn manifold_links(faces: &Faces) -> bool {
     const NONE: usize = usize::MAX;
-    // Group vertex links in contiguous storage indexed by the already dense
-    // assembled position IDs. No per-vertex allocation or global tree lookup
-    // is required to gather the incident wedges.
     let Some(maximum) = faces.face_iter().flatten().map(|v| v.pos).max() else {
         return true;
     };
-    let mut offsets = vec![0; maximum + 2];
+    // Use the same dense offset array first for exclusive row starts,
+    // then as the insertion cursors, and finally as inclusive row ends.
+    let mut ends = vec![0; maximum + 1];
     for vertex in faces.face_iter().flatten() {
-        offsets[vertex.pos + 1] += 1;
+        ends[vertex.pos] += 1;
     }
-    for i in 1..offsets.len() {
-        offsets[i] += offsets[i - 1];
+    let mut total = 0;
+    for end in &mut ends {
+        let count = *end;
+        *end = total;
+        total += count;
     }
-    let mut wedges = vec![[0; 2]; offsets[maximum + 1]];
-    let mut cursor = offsets[..=maximum].to_vec();
+    let mut wedges = vec![[0; 2]; total];
     for polygon in faces.face_iter() {
         for (i, v) in polygon.iter().enumerate() {
             let before = polygon[(i + polygon.len() - 1) % polygon.len()].pos;
             let after = polygon[(i + 1) % polygon.len()].pos;
-            wedges[cursor[v.pos]] = [before, after];
-            cursor[v.pos] += 1;
+            let cursor = &mut ends[v.pos];
+            wedges[*cursor] = [before, after];
+            *cursor += 1;
         }
     }
-    // A degree-two link is a path or cycle. Reuse dense adjacency rows,
-    // clearing only the vertices touched by this link. This also keeps
-    // subsequent small links cheap after a very high-valence pole.
-    let mut neighbors = vec![[NONE; 2]; maximum + 1];
-    let mut touched = Vec::new();
-    offsets.windows(2).all(|range| {
-        let pairs = &wedges[range[0]..range[1]];
+    // Regular oriented edge incidence bounds both indegree and outdegree
+    // by one. Check these directly; a single successor and an incoming
+    // flag suffice, with no undirected two-neighbor rows or touched list.
+    let mut successors = vec![NONE; maximum + 1];
+    let mut incoming = vec![false; maximum + 1];
+    let mut start = 0;
+    for end in ends {
+        let pairs = &wedges[start..end];
+        start = end;
         if pairs.is_empty() {
-            return true;
+            continue;
         }
-        for &id in &touched {
-            neighbors[id] = [NONE; 2];
-        }
-        touched.clear();
         for &[a, b] in pairs {
-            for (from, to) in [(a, b), (b, a)] {
-                let row = &mut neighbors[from];
-                if row[0] == NONE {
-                    touched.push(from);
-                    row[0] = to;
-                } else if row[1] == NONE {
-                    row[1] = to;
-                } else {
-                    return false;
-                }
-            }
-        }
-        let first = touched
-            .iter()
-            .copied()
-            .find(|&id| neighbors[id][1] == NONE)
-            .unwrap_or(touched[0]);
-        let mut current = first;
-        let mut previous = NONE;
-        let mut visited = 0;
-        loop {
-            visited += 1;
-            let next = neighbors[current]
-                .into_iter()
-                .find(|&id| id != NONE && id != previous);
-            let Some(next) = next.filter(|&id| id != first) else {
-                break;
-            };
-            if visited == touched.len() {
+            if successors[a] != NONE || incoming[b] {
                 return false;
             }
-            previous = current;
+            successors[a] = b;
+            incoming[b] = true;
+        }
+        let first = pairs
+            .iter()
+            .map(|pair| pair[0])
+            .find(|&id| !incoming[id])
+            .unwrap_or(pairs[0][0]);
+        let mut current = first;
+        let mut remaining = pairs.len();
+        loop {
+            let next = successors[current];
+            if next == NONE {
+                break;
+            }
+            if remaining == 0 {
+                return false;
+            }
+            remaining -= 1;
+            if next == first {
+                break;
+            }
             current = next;
         }
-        visited == touched.len()
-    })
+        if remaining != 0 {
+            return false;
+        }
+        for &[a, b] in pairs {
+            successors[a] = NONE;
+            incoming[b] = false;
+        }
+    }
+    true
 }
 
 fn regular(uses: &Incidence) -> bool { uses.values().all(|count| count[0] <= 1 && count[1] <= 1) }
@@ -447,6 +514,19 @@ fn has_repeated_positions(polygon: &[StandardVertex]) -> bool {
     }
 }
 
+/// Remove consecutive aliases of the same assembled position, including
+/// the closing edge. Preserve the attributes of the retained corners.
+fn collapse_polygon(polygon: &mut Vec<StandardVertex>) {
+    polygon.dedup_by_key(|v| v.pos);
+    if polygon
+        .first()
+        .zip(polygon.last())
+        .is_some_and(|(a, b)| a.pos == b.pos)
+    {
+        polygon.pop();
+    }
+}
+
 struct Assembly {
     attributes: StandardAttributes,
     shared_position_count: usize,
@@ -468,8 +548,18 @@ impl Assembly {
             .as_ref()
             .filter(|mesh| !mesh.faces().is_empty())
             .ok_or(MeshStitchError::MissingFace(index))?;
-        let mut mapped =
-            face_position_map(index, mesh, samples, &self.attributes.positions, tolerance)?;
+        let mut raw_incidence = Incidence::default();
+        for polygon in mesh.face_iter() {
+            add_polygon(&mut raw_incidence, polygon);
+        }
+        let mut mapped = face_position_map(
+            index,
+            mesh,
+            samples,
+            &self.attributes.positions,
+            tolerance,
+            &raw_incidence,
+        )?;
         let uv_offset = self.attributes.uv_coords.len();
         let normal_offset = self.attributes.normals.len();
         self.attributes
@@ -480,7 +570,6 @@ impl Assembly {
                 .iter()
                 .map(|&n| if face.orientation { n } else { -n }),
         );
-        let mut actual = Incidence::default();
         let mut has_area = false;
         let mut converted = Vec::new();
         for polygon in mesh.face_iter() {
@@ -511,15 +600,9 @@ impl Assembly {
             }
             // Certified shared identities can collapse parameter-domain
             // pole edges. Their zero-area polygon chain cancels exactly.
-            converted.dedup_by_key(|v| v.pos);
-            if converted
-                .first()
-                .zip(converted.last())
-                .is_some_and(|(a, b)| a.pos == b.pos)
-            {
-                converted.pop();
-            }
+            collapse_polygon(&mut converted);
             if converted.len() < 3 {
+                remove_polygon(&mut raw_incidence, polygon)?;
                 continue;
             }
             if has_repeated_positions(&converted) {
@@ -537,7 +620,6 @@ impl Assembly {
                     area2.is_finite() && area2 > 0.0
                 });
             }
-            add_polygon(&mut actual, &converted);
             if let Some(sources) = &mut self.face_sources {
                 // Faces stores triangles, quads and other polygons separately.
                 sources[match converted.len() {
@@ -552,9 +634,14 @@ impl Assembly {
         if !has_area {
             return Err(MeshStitchError::MissingFace(index));
         }
-        if !matches_chain(&samples.expected, &actual) {
-            return Err(MeshStitchError::BoundaryMismatch(index));
-        }
+        let actual = remap_incidence(
+            index,
+            face.orientation,
+            &mapped,
+            raw_incidence,
+            self.shared_position_count,
+            &samples.expected,
+        )?;
         self.merge_shared_incidence(actual);
         Ok(())
     }

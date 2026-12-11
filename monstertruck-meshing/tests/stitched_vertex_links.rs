@@ -142,3 +142,19 @@ fn shared_source_vertices_cannot_create_a_duplicate_interior_diagonal() -> anyho
     );
     Ok(())
 }
+
+#[test]
+fn balanced_duplicate_private_edges_are_not_manifold() -> anyhow::Result<()> {
+    let positions = vec![
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(1.0, 0.0, 0.0),
+        Point3::new(0.0, 1.0, 0.0),
+    ];
+    let faces = Faces::from_iter([[0, 1, 2], [0, 2, 1], [0, 1, 2], [0, 2, 1]]);
+    let shell = closed_chart(positions, faces)?;
+    assert_eq!(
+        stitch_compressed_shell(&shell, 1e-9),
+        Err(MeshStitchError::BoundaryMismatch(0))
+    );
+    Ok(())
+}
