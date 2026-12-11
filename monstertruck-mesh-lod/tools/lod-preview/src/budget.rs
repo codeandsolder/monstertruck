@@ -77,14 +77,9 @@ impl Definition {
     }
 }
 
-pub(super) fn projected_error(error: f32, scale: f64) -> f64 { f64::from(error) * scale }
+pub fn projected_error(error: f32, scale: f64) -> f64 { f64::from(error) * scale }
 
-pub(super) fn tier_for<T>(
-    levels: &[T],
-    scale: f64,
-    budget: f64,
-    error: impl Fn(&T) -> f32,
-) -> usize {
+pub fn tier_for<T>(levels: &[T], scale: f64, budget: f64, error: impl Fn(&T) -> f32) -> usize {
     levels.partition_point(|level| projected_error(error(level), scale) <= budget)
 }
 
@@ -446,7 +441,7 @@ mod tests {
                         assert_eq!(initial.groups, actual.groups);
                     }
                 }
-                let mut reordered = initial.info.selected.clone();
+                let mut reordered = initial.info.selected;
                 reordered.swap(0, 1);
                 assert!(
                     catalogue
