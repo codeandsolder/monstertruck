@@ -1,7 +1,7 @@
 use crate::errors::Error;
 use crate::{
     Attributes, BoundingBox, Deserialize, Faces, Invertible, Matrix4, Point3, PolygonMesh,
-    StandardAttributes, Transformed, TransformedAttributes, Vector2, Vector3,
+    StandardAttributes, StandardVertex, Transformed, TransformedAttributes, Vector2, Vector3,
 };
 use std::fmt::Debug;
 
@@ -61,6 +61,16 @@ impl<V: Copy + Debug, A: Attributes<V>> PolygonMesh<V, A> {
     /// cf: [`Faces::face_iter`](./struct.Faces.html#method.face_iter)
     #[inline]
     pub fn face_iter_mut(&mut self) -> impl Iterator<Item = &mut [V]> { self.faces.face_iter_mut() }
+    /// Replaces the face collection after validating it against the current attributes.
+    ///
+    /// # Errors
+    /// Returns an out-of-range error without changing the mesh if a face is invalid.
+    pub fn replace_faces(&mut self, faces: Faces<V>) -> Result<(), Error<V>> {
+        faces.is_compatible(&self.attributes)?;
+        self.faces = faces;
+        Ok(())
+    }
+
     /// Creates an editor that performs boundary checking on dropped.
     #[inline]
     pub fn editor(&mut self) -> PolygonMeshEditor<'_, V, A>
@@ -88,6 +98,14 @@ impl<V: Copy + Debug, A: Attributes<V>> PolygonMesh<V, A> {
 impl PolygonMesh {
     /// Returns a polygon mesh merged `self` and `mesh`.
     pub fn merge(&mut self, mut mesh: Self) {
+        if self.attributes.positions.is_empty()
+            && self.attributes.uv_coords.is_empty()
+            && self.attributes.normals.is_empty()
+            && self.faces.is_empty()
+        {
+            *self = mesh;
+            return;
+        }
         let n_pos = self.positions().len();
         let n_uv = self.uv_coords().len();
         let n_nor = self.normals().len();
@@ -103,6 +121,60 @@ impl PolygonMesh {
         self.attributes.normals.extend(mesh.attributes.normals);
         self.faces.naive_concat(mesh.faces);
     }
+    /// Appends a borrowed mesh, applying its topological orientation.
+    ///
+    /// A reversed orientation reverses each face and negates its normals.
+    /// Attribute indices are offset directly into the destination.
+    pub fn append_oriented(&mut self, mesh: &Self, forward: bool) {
+        let n_pos = self.positions().len();
+        let n_uv = self.uv_coords().len();
+        let n_nor = self.normals().len();
+        let offset = |mut vertex: StandardVertex| {
+            vertex.pos += n_pos;
+            vertex.uv = vertex.uv.map(|uv| uv + n_uv);
+            vertex.nor = vertex.nor.map(|nor| nor + n_nor);
+            vertex
+        };
+        self.attributes
+            .positions
+            .extend_from_slice(mesh.positions());
+        self.attributes
+            .uv_coords
+            .extend_from_slice(mesh.uv_coords());
+        self.attributes.normals.extend(
+            mesh.normals()
+                .iter()
+                .map(|&normal| if forward { normal } else { -normal }),
+        );
+        self.faces
+            .tri_faces
+            .extend(mesh.tri_faces().iter().map(|face| {
+                let mut face = face.map(offset);
+                if !forward {
+                    face.reverse();
+                }
+                face
+            }));
+        self.faces
+            .quad_faces
+            .extend(mesh.quad_faces().iter().map(|face| {
+                let mut face = face.map(offset);
+                if !forward {
+                    face.reverse();
+                }
+                face
+            }));
+        self.faces
+            .other_faces
+            .extend(mesh.other_faces().iter().map(|face| {
+                let mut face = face.iter().copied().map(offset).collect::<Vec<_>>();
+                if !forward {
+                    face.reverse();
+                }
+                face
+            }));
+    }
+
     /// Creates the bounding box of the polygon mesh.
     #[inline]
     #[must_use = "The constructed bounding box of the polygon mesh is returned rather than stored."]
@@ -382,6 +454,85 @@ mod totality_tests {
             Faces::from_iter([[0usize, 1, 2]]),
         )
         .expect("fixture mesh is valid")
+    }
+
+    #[test]
+    fn oriented_append_preserves_source_and_offsets_every_attribute() {
+        let mut destination = triangle();
+        let source = PolygonMesh::new(
+            StandardAttributes {
+                positions: vec![Point3::new(0.0, 0.0, 1.0); 5],
+                uv_coords: vec![Vector2::new(0.25, 0.75)],
+                normals: vec![Vector3::new(0.0, 0.0, 1.0)],
+            },
+            Faces::from_iter([
+                vec![
+                    (0, Some(0), Some(0)),
+                    (1, None, Some(0)),
+                    (2, Some(0), None),
+                ],
+                vec![
+                    (0, None, None),
+                    (1, None, None),
+                    (2, None, None),
+                    (3, None, None),
+                ],
+                vec![
+                    (0, None, None),
+                    (1, None, None),
+                    (2, None, None),
+                    (3, None, None),
+                    (4, None, None),
+                ],
+            ]),
+        )
+        .expect("fixture mesh is valid");
+        destination.append_oriented(&source, true);
+        destination.append_oriented(&source, false);
+        assert_eq!(destination.positions().len(), 13);
+        assert_eq!(
+            destination.normals(),
+            &[Vector3::new(0.0, 0.0, 1.0), Vector3::new(0.0, 0.0, -1.0)]
+        );
+        assert_eq!(destination.uv_coords(), &[Vector2::new(0.25, 0.75); 2]);
+        assert_eq!(
+            destination.tri_faces()[1],
+            [
+                (3, Some(0), Some(0)).into(),
+                (4, None, Some(0)).into(),
+                (5, Some(0), None).into()
+            ]
+        );
+        assert_eq!(
+            destination.tri_faces()[2],
+            [
+                (10, Some(1), None).into(),
+                (9, None, Some(1)).into(),
+                (8, Some(1), Some(1)).into()
+            ]
+        );
+        assert_eq!(destination.quad_faces()[1].map(|v| v.pos), [11, 10, 9, 8]);
+        assert_eq!(
+            destination.other_faces()[1]
+                .iter()
+                .map(|v| v.pos)
+                .collect::<Vec<_>>(),
+            [12, 11, 10, 9, 8]
+        );
+        assert_eq!(source.tri_faces()[0][0].pos, 0);
+        assert_eq!(source.normals(), &[Vector3::new(0.0, 0.0, 1.0)]);
+    }
+
+    #[test]
+    fn face_replacement_rejects_invalid_indices_without_mutating_mesh() {
+        let mut mesh = triangle();
+        let result = mesh.replace_faces(Faces::from_iter([[0usize, 1, 3]]));
+        assert!(matches!(result, Err(Error::OutOfRange(vertex)) if vertex.pos == 3));
+        assert_eq!(mesh, triangle());
+        mesh.replace_faces(Faces::from_iter([[2usize, 1, 0]]))
+            .expect("valid face");
+        assert_eq!(mesh.tri_faces()[0].map(|v| v.pos), [2, 1, 0]);
+        assert_eq!(mesh.positions(), triangle().positions());
     }
 
     #[test]

@@ -2,7 +2,7 @@ use super::{
     BoundedCurve, CdtEdge, CompressedEdge, CompressedEdgeIndex, CompressedEdgeUse, CompressedFace,
     CompressedShell, CompressedShellTessellation, CompressedTrimmedFace, CompressedTrimmedShell,
     ConstrainedDelaunayTriangulation, CurveParameter, Edge, EuclideanSpace,
-    ExactParameterBoundary2D, Face, Faces, InnerFaceIterator, InnerSpace, Invertible,
+    ExactParameterBoundary2D, Face, Faces, InnerFaceIterator, InnerSpace,
     IsoparametricCurveOptions, KERNEL_EPSILON, MIN_ALLOWED_VALUE, MeshableSurface, MetricSpace,
     Origin, Parallelizable, ParameterBoundary2D, ParameterDivision1D, ParametricCurve2D,
     ParametricCurve3D, ParametricSurface3D, Point3, PolygonMesh, PolylineCurve, PolylineableCurve,
@@ -14,9 +14,9 @@ use super::{
 use super::{
     IndexedParallelIterator, IntoParallelIterator, IntoParallelRefIterator, ParallelIterator,
 };
-use crate::Point2;
 use crate::common::point_segment_distance2;
 use crate::filters::StructuringFilter;
+use crate::{Invertible, Point2};
 use array_macro::array;
 use handles::FixedVertexHandle;
 use itertools::{Either, Itertools};
@@ -562,8 +562,9 @@ where
         .map(|(id, edge)| {
             let v0 = vmap.get(&edge.absolute_front().id())?;
             let v1 = vmap.get(&edge.absolute_back().id())?;
-            let curve = edge.curve();
-            let poly = PolylineCurve::from_curve(&curve, curve.range_tuple(), tolerance);
+            let poly = edge.with_curve(|curve| {
+                PolylineCurve::from_curve(curve, curve.range_tuple(), tolerance)
+            });
             Some((id, Edge::new_unchecked(v0, v1, poly)))
         })
         .collect();
@@ -591,15 +592,17 @@ where
             .iter()
             .map(create_boundary)
             .collect::<Option<Vec<_>>>()?;
-        Some(shell_create_polygon(
-            &face.surface(),
-            wires,
-            face.orientation(),
-            tolerance,
-            &sp,
-            primitive_config,
-            Some(face_idx),
-        ))
+        Some(face.with_surface(|surface| {
+            shell_create_polygon(
+                surface,
+                wires,
+                face.orientation(),
+                tolerance,
+                &sp,
+                primitive_config,
+                Some(face_idx),
+            )
+        }))
     };
     let faces: Vec<_> = shell.face_par_iter().enumerate().map(create_face).collect();
     faces.into_iter().collect::<Option<Vec<_>>>().map_or_else(
@@ -632,8 +635,9 @@ where
             let v0 = vmap.entry_or_insert(vf).clone();
             let vb = edge.absolute_back();
             let v1 = vmap.entry_or_insert(vb).clone();
-            let curve = edge.curve();
-            let poly = PolylineCurve::from_curve(&curve, curve.range_tuple(), tolerance);
+            let poly = edge.with_curve(|curve| {
+                PolylineCurve::from_curve(curve, curve.range_tuple(), tolerance)
+            });
             // Spec 012 U4, as the parallel sibling above.
             Edge::new_unchecked(&v0, &v1, poly)
         },
@@ -655,15 +659,17 @@ where
             .iter()
             .map(&mut create_boundary)
             .collect();
-        shell_create_polygon(
-            &face.surface(),
-            wires,
-            face.orientation(),
-            tolerance,
-            &sp,
-            primitive_config,
-            Some(face_idx),
-        )
+        face.with_surface(|surface| {
+            shell_create_polygon(
+                surface,
+                wires,
+                face.orientation(),
+                tolerance,
+                &sp,
+                primitive_config,
+                Some(face_idx),
+            )
+        })
     };
     shell.face_iter().enumerate().map(create_face).collect()
 }

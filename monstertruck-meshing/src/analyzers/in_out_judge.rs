@@ -1,6 +1,7 @@
 use super::{Point3, PolygonMesh, Vector3, hash};
 use crate::spatial_hierarchy::{Bounds, SpatialHierarchy};
 use derive_more::{Deref, DerefMut};
+use monstertruck_topology::Shell;
 use robust::{Coord, Coord3D, orient2d, orient3d};
 use std::borrow::Borrow;
 
@@ -234,18 +235,48 @@ impl SignedRayIndex {
         let mut entries = Vec::new();
         let mut finite = true;
         for (mesh, forward) in meshes {
-            let sign = if forward { 1 } else { -1 };
-            for triangle in triangles(mesh.borrow()) {
-                finite &= triangle
-                    .iter()
-                    .all(|p| (0..3).all(|axis| p[axis].is_finite()));
-                entries.push(OrientedTriangle {
-                    triangle,
-                    sign,
-                    bounds: RayBounds::from_points(triangle.0.map(|p| [p.x, p.y, p.z])),
-                });
-            }
+            Self::append_mesh(&mut entries, &mut finite, mesh.borrow(), forward);
         }
+        Self::from_entries(entries, finite)
+    }
+
+    /// Builds the index directly from a tessellated shell without cloning its meshes.
+    ///
+    /// Returns `None` if any face lacks a tessellation.
+    #[must_use = "retain the spatial ray index before querying signed mesh crossings"]
+    pub fn from_shell<C>(shell: &Shell<Point3, C, Option<PolygonMesh>>) -> Option<Self> {
+        let mut entries = Vec::new();
+        let mut finite = true;
+        for face in shell.iter() {
+            face.with_surface(|surface| {
+                let mesh = surface.as_ref()?;
+                Self::append_mesh(&mut entries, &mut finite, mesh, face.orientation());
+                Some(())
+            })?;
+        }
+        Some(Self::from_entries(entries, finite))
+    }
+
+    fn append_mesh(
+        entries: &mut Vec<OrientedTriangle>,
+        finite: &mut bool,
+        mesh: &PolygonMesh,
+        forward: bool,
+    ) {
+        let sign = if forward { 1 } else { -1 };
+        for triangle in triangles(mesh) {
+            *finite &= triangle
+                .iter()
+                .all(|p| (0..3).all(|axis| p[axis].is_finite()));
+            entries.push(OrientedTriangle {
+                triangle,
+                sign,
+                bounds: RayBounds::from_points(triangle.0.map(|p| [p.x, p.y, p.z])),
+            });
+        }
+    }
+
+    fn from_entries(mut entries: Vec<OrientedTriangle>, finite: bool) -> Self {
         let hierarchy = finite.then(|| SpatialHierarchy::new(&mut entries, |entry| entry.bounds));
         Self {
             triangles: entries,

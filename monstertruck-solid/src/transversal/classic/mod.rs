@@ -962,7 +962,7 @@ fn independent_exterior_shell<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     tol: f64,
 ) -> bool {
     let meshed = shell.triangulation(BooleanTolerance::new(tol).mesh_seed);
-    if meshed.iter().any(|face| face.surface().is_none()) {
+    if meshed.iter().any(|face| face.with_surface(Option::is_none)) {
         return false;
     }
     let mut polygon = meshed.to_polygon();

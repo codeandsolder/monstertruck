@@ -144,25 +144,23 @@ impl OptimizingFilter for PolygonMesh {
     }
 
     fn remove_degenerate_faces(&mut self) -> &mut Self {
-        let mesh = self.editor();
         let mut faces = Faces::default();
-        for tri in mesh.faces.tri_faces() {
+        for tri in self.faces().tri_faces() {
             if !degenerate_triangle(*tri) {
                 faces.push(tri);
             }
         }
-        for quad in mesh.faces.quad_faces() {
+        for quad in self.faces().quad_faces() {
             match degenerate_quadrangle(*quad) {
                 QuadrangleType::TotallyDegenerate => {}
                 QuadrangleType::Triangle(tri) => faces.push(tri),
                 QuadrangleType::NonDegenerate => faces.push(quad),
             }
         }
-        for face in mesh.faces.other_faces() {
+        for face in self.faces().other_faces() {
             faces.extend(split_into_nondegenerate(face.clone()));
         }
-        *mesh.faces = faces;
-        drop(mesh);
+        let _ = self.replace_faces(faces);
         self
     }
 
