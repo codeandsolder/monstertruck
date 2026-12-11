@@ -233,6 +233,7 @@ pub(crate) fn certified_rational_curve_restriction(
     child: &BSplineSupport,
     child_forward: bool,
     tolerance_mm: f64,
+    preferred_direction: Option<[f64; 3]>,
 ) -> Option<f64> {
     let [lo, hi] = range;
     if !lo.is_finite() || !hi.is_finite() || lo >= hi {
@@ -285,14 +286,76 @@ pub(crate) fn certified_rational_curve_restriction(
             piece.reverse();
         }
     }
-    coincidence::certified_ordered_span_loci(
-        &parent_pieces,
-        &pieces,
-        parent_error,
-        child_error,
-        tolerance_mm,
-        None,
-    )
+    // A computed trim parameter may lie a few ulps on the far side of
+    // an exact parent knot. The resulting tiny endpoint span is below the
+    // resolvable progress of an ordered chart. Bound its entire rational
+    // convex hull against the retained endpoint, and charge that extension
+    // explicitly to the final correspondence. Never drop an internal span.
+    let mut endpoint_extension = 0.0_f64;
+    let endpoint_bound = |span: &[Vector4], first: bool| -> Option<f64> {
+        let endpoint = restriction::projected(if first { *span.last()? } else { *span.first()? });
+        let mut bound = 0.0_f64;
+        for &p in span {
+            if !p.w.is_finite() || p.w <= 0.0 {
+                return None;
+            }
+            let point = restriction::projected(p);
+            let d = crate::math3::distance(point, endpoint);
+            if !d.is_finite() {
+                return None;
+            }
+            bound = bound.max(d);
+        }
+        Some(bound + 2. * parent_error)
+    };
+    // These are numerical slivers only; the physical tolerance is not
+    // used to erase ordinary finite features at the edge ends.
+    let sliver_limit = (128. * parent_error).min(tolerance_mm / 64.);
+    for first in [true, false] {
+        while parent_pieces.len() > 1 {
+            let span = if first {
+                parent_pieces.first()?
+            } else {
+                parent_pieces.last()?
+            };
+            let extension = endpoint_bound(span, first)?;
+            if extension > sliver_limit {
+                break;
+            }
+            endpoint_extension += extension;
+            if first {
+                parent_pieces.remove(0);
+            } else {
+                parent_pieces.pop();
+            }
+        }
+    }
+    let limit = tolerance_mm - endpoint_extension;
+    if limit <= 0. {
+        return None;
+    }
+    let fit = preferred_direction
+        .and_then(|direction| {
+            coincidence::certified_directed_span_loci(
+                &parent_pieces,
+                &pieces,
+                parent_error,
+                child_error,
+                limit,
+                direction,
+            )
+        })
+        .or_else(|| {
+            coincidence::certified_ordered_span_loci(
+                &parent_pieces,
+                &pieces,
+                parent_error,
+                child_error,
+                limit,
+                None,
+            )
+        })?;
+    Some(fit + endpoint_extension)
 }
 
 /// A finite union of planes and elliptic cylinders cannot contain an

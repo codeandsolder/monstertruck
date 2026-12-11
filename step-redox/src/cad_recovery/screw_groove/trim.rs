@@ -421,10 +421,11 @@ fn prove_chain(
             spline,
             child_forward,
             budget,
+            Some(chart.motion().axis().into()),
         )
         .with_context(|| {
             format!(
-                "source trim edge #{} has no full-domain rational correspondence",
+                "source trim edge #{} has no full-domain rational correspondence on motion [{current:.17}, {next:.17}], budget {budget:.9} mm",
                 edge.edge_id
             )
         })?;
