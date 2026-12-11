@@ -916,7 +916,14 @@ where
     if !distance.is_finite() || !local_span.is_finite() || distance > mesh_error + local_span {
         return false;
     }
-    let normals = [0, 1].map(|i| surfaces[i].normal(uv[i].x, uv[i].y));
+    let mut normals = [0, 1].map(|i| surfaces[i].normal(uv[i].x, uv[i].y));
+    for normal in &mut normals {
+        let magnitude = normal.magnitude();
+        if !magnitude.is_finite() || magnitude <= 0.0 {
+            return false;
+        }
+        *normal /= magnitude;
+    }
     let cross = normals[0].cross(normals[1]);
     let transverse = cross.magnitude();
     if !transverse.is_finite() || transverse <= tolerances.angular {
@@ -988,28 +995,39 @@ where
     let mut polyline = PolylineCurve(Vec::with_capacity(len));
     let mut tangents = Vec::with_capacity(len);
     let support_tol = tolerances.surface_support_residual();
-    let leader_tol = tolerances.mesh_seed;
+    let mut first_witness = None::<(Point3, Point2, Point2)>;
     for index in 0..len {
-        let closing = index == len - 1 && raw[0].distance(raw[index]) <= tolerances.length;
-        if closing {
-            let first: Point3 = polyline[0];
-            if first.distance(raw[index]) <= leader_tol {
-                polyline.push(first);
-                tangents.push(tangents[0]);
-                break;
-            }
-        }
         let parameter = index
             .to_f64()
             .ok_or(IntersectionProjectionFailure::InvalidParameter { sample: index })?;
         let point = raw[index];
         let local_span = [
             index.checked_sub(1).map(|i| point.distance(raw[i])),
-            raw.get(index + 1).map(|&next| point.distance(next)),
+            raw.get(index + 1).map(|next| point.distance(next)),
         ]
         .into_iter()
         .flatten()
         .fold(0.0_f64, f64::max);
+        if index == len - 1 && raw[0].distance(point) <= tolerances.length {
+            let (first, uv0, uv1) =
+                first_witness.ok_or(IntersectionProjectionFailure::InsufficientSamples)?;
+            if !mesh_seed_correction(
+                [ic.surface0(), ic.surface1()],
+                point,
+                first,
+                [uv0, uv1],
+                local_span,
+                tolerances,
+            ) {
+                return Err(IntersectionProjectionFailure::UnresolvedSample {
+                    sample: index,
+                    seed: point,
+                });
+            }
+            polyline.push(first);
+            tangents.push(tangents[0]);
+            break;
+        }
         let tangent = ic.leader().derivative(parameter);
         // A solver may converge to a different turn of a periodic carrier,
         // or return a stationary point where two disjoint surfaces have
@@ -1054,20 +1072,8 @@ where
                 sample: index,
                 seed: point,
             })?;
-        if closing {
-            // The final seed may also require the condition-aware envelope.
-            // Reuse the initial certified vertex only after the independently
-            // corrected final seed confirms the same geometric endpoint.
-            let first: Point3 = polyline[0];
-            if first.distance(q) > support_tol {
-                return Err(IntersectionProjectionFailure::UnresolvedSample {
-                    sample: index,
-                    seed: point,
-                });
-            }
-            polyline.push(first);
-            tangents.push(tangents[0]);
-            break;
+        if index == 0 {
+            first_witness = Some((q, uv0, uv1));
         }
         prior = Some(((uv0.x, uv0.y), (uv1.x, uv1.y)));
         let normal0 = ic.surface0().normal(uv0.x, uv0.y);
