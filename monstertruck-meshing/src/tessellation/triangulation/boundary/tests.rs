@@ -401,3 +401,31 @@ fn closed_rational_chart_wraps_evaluation_instead_of_extrapolating() {
     let (_, vs) = chart.parameter_division(((0.0, 1.0), (0.9, 1.1)), 0.001);
     assert!(vs.contains(&1.0));
 }
+
+#[test]
+fn full_period_pole_bridge_keeps_its_chart_area() {
+    let surface = monstertruck_geometry::prelude::Sphere::new(Point3::origin(), 1.0);
+    // Geometry sphere coordinates are colatitude U and azimuth V.
+    // Two distinct chart vertices at the north pole share one world point.
+    let points = [
+        (0.0, 0.0),
+        (0.5, 0.0),
+        (0.5, TAU / 4.0),
+        (0.5, TAU / 2.0),
+        (0.5, TAU * 0.75),
+        (0.5, TAU),
+        (0.0, TAU),
+        (0.0, 0.0),
+    ];
+    let piece = PolyBoundaryPiece(
+        points
+            .into_iter()
+            .map(|(u, v)| SurfacePoint::from((Point2::new(u, v), surface.evaluate(u, v))))
+            .collect(),
+    );
+    let boundary = PolyBoundary::new(vec![piece], &surface, 0.01);
+    for angle in [0.1, 1.0, 3.0, 5.0, 6.1] {
+        assert!(boundary.include(Point2::new(0.25, angle)));
+    }
+    assert!(!boundary.include(Point2::new(0.75, 3.0)));
+}
