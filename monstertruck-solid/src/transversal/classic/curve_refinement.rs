@@ -41,6 +41,7 @@ fn improve<const N: usize>(
     residual: impl Fn([f64; N]) -> Vector3,
     direction: impl Fn([f64; N], Vector3) -> Option<[f64; N]>,
     mut admits: impl FnMut([f64; N], f64) -> bool,
+    refinements: usize,
 ) -> Option<[f64; N]> {
     if parameters.iter().any(|value| !value.is_finite())
         || ranges
@@ -57,7 +58,7 @@ fn improve<const N: usize>(
     if !error.is_finite() || !admits(parameters, error) {
         return None;
     }
-    for _ in 0..MAX_REFINEMENTS {
+    for _ in 0..refinements {
         if error == 0. {
             break;
         }
@@ -121,6 +122,7 @@ pub(super) fn point_parameter<C: BoundedCurve<Point = Point3, Vector = Vector3>>
             (norm > 0.).then(|| [-tangent.dot(residual) / norm])
         },
         |[t], error| branch.accepts(curve.evaluate(t), error),
+        MAX_REFINEMENTS,
     )?;
     Some(parameter)
 }
@@ -157,16 +159,22 @@ pub(super) fn crossing_parameters<C: BoundedCurve<Point = Point3, Vector = Vecto
             ])
         },
         |[u, v], error| branch.accepts(lhs.evaluate(u).midpoint(rhs.evaluate(v)), error),
+        MAX_REFINEMENTS,
     )
 }
 
-/// Refine an already accepted curve/surface intersection in its original
-/// charts. The Newton step solves C(t) = S(u,v); a singular tangent or an
-/// exhausted line search leaves the best finite residual unchanged.
+/// Refine a local curve/surface candidate in its original charts. The
+/// Newton step solves C(t) = S(u,v) without repeating independent inverses;
+/// both evaluated points must remain in the original discovery neighborhood.
+/// A singular tangent or exhausted line search leaves the best finite
+/// residual unchanged for the caller to validate.
 pub(super) fn curve_surface_parameters<C: ParametricCurve3D, S: ParametricSurface3D>(
     curve: &C,
     surface: &S,
     seeds: [f64; 3],
+    anchor: Point3,
+    radius: f64,
+    trials: usize,
 ) -> Option<[f64; 3]> {
     let unbounded = (-f64::MAX, f64::MAX);
     let (u, v) = surface.try_range_tuple();
@@ -197,7 +205,11 @@ pub(super) fn curve_surface_parameters<C: ParametricCurve3D, S: ParametricSurfac
             let update = matrix.invert()? * -gap;
             Some([update.x, update.y, update.z])
         },
-        |_, _| true,
+        |[t, u, v], _| {
+            curve.evaluate(t).distance(anchor) <= radius
+                && surface.evaluate(u, v).distance(anchor) <= radius
+        },
+        trials,
     )
 }
 
@@ -240,6 +252,7 @@ mod tests {
             |[t]| Vector3::new(0.9 * (1.0 - t / 3.0), 0.0, 0.0),
             |_, _| Some([3.0]),
             |[t], error| branch.accepts(Point3::new(t, 0.0, 0.0), error),
+            MAX_REFINEMENTS,
         )
         .unwrap();
         assert!(parameter > 0.0 && parameter <= 1.0);

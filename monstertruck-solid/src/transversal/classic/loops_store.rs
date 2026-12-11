@@ -907,6 +907,12 @@ impl<C> LoopsStore<Point3, C> {
 
         // Inverse search is pure per edge. Calculate it in parallel, but consume
         // results in original wire/edge order to preserve ambiguity resolution.
+        // An edge can occur several times in divided wires. Its absolute
+        // curve and endpoint identities are shared, so the first occurrence
+        // has exactly the same inverse-search evidence as subsequent uses.
+        // Keep distinct EdgeIds (including coincident-looking geometry) in
+        // the ambiguity check.
+        let mut seen_edges = HashSet::default();
         let edges: Vec<_> = loops
             .iter()
             .enumerate()
@@ -915,6 +921,7 @@ impl<C> LoopsStore<Point3, C> {
                     .enumerate()
                     .map(move |(ei, edge)| (wi, ei, edge))
             })
+            .filter(|(_, _, edge)| seen_edges.insert(edge.id()))
             .collect();
         let exact: Vec<_> = edges
             .par_iter()
@@ -1304,13 +1311,13 @@ impl<C> LoopsStore<Point3, C> {
         if let Some(projected) = projected {
             vertex.set_point(projected);
         }
-        let final_kind = if matches!(kind, ParameterKind::Inner(_)) {
+        let final_kind = if let ParameterKind::Inner(seed_parameter) = kind {
             let curve = self[loops_index][wire_index][edge_index].curve();
             // Polyline and exact curve endpoint labels may disagree: the exact
             // carrier projection resolves classification before topology edits.
             let (exact_point, parameter, _) = curve_surface_projection(
                 &curve,
-                None,
+                Some(seed_parameter),
                 another_surface,
                 None,
                 vertex.point(),
@@ -1366,64 +1373,39 @@ where
     if trials == 0 {
         return None;
     }
-    let t = curve
-        .search_parameter(point, curve_hint, 10)
+    // A selected boundary parameter is a local branch witness, not a
+    // request to run the same global inverse again. Use it directly when
+    // the forward evaluation is still within the mesh discovery radius.
+    let radius = tolerances.mesh_seed;
+    let t = curve_hint
+        .filter(|&parameter| {
+            parameter.is_finite() && curve.evaluate(parameter).distance(point) <= radius
+        })
+        .or_else(|| curve.search_parameter(point, curve_hint, 10))
         .or_else(|| curve.search_nearest_parameter(point, curve_hint, 10))?;
-    let pt0 = curve.evaluate(t);
     let (u, v) = surface
         .search_parameter(point, surface_hint, 10)
         .or_else(|| surface.search_nearest_parameter(point, surface_hint, 10))?;
-    let pt1 = surface.evaluate(u, v);
 
-    // SSI seeds originate from tessellated carriers. The *seed* must lie
-    // within the operation's boundary residual of both projections, while the
-    // independently projected curve/surface points must themselves agree
-    // within the operation's numerical length (rather than the independently
-    // coarser SSI support-projection envelope). Near tangencies can
-    // make a Newton update singular even when the two exact projections
-    // already agree; accept that verified case before attempting a step.
-    // The Standard modeling-error budget never widens these thresholds.
-    let seed_tolerance = tolerances.boundary_residual();
-    if pt0.distance(pt1) <= tolerances.length
-        && point.distance(pt0) <= seed_tolerance
-        && point.distance(pt1) <= seed_tolerance
-    {
-        // The acceptance budget is not a stopping criterion. Refine a
-        // transverse crossing in the original charts before pinning the
-        // shared topological vertex. Do not move it to another branch or
-        // change the existing tangency acceptance semantics.
-        if let Some([refined_t, refined_u, refined_v]) =
-            super::curve_refinement::curve_surface_parameters(curve, surface, [t, u, v])
-        {
-            let refined_curve = curve.evaluate(refined_t);
-            let refined_surface = surface.evaluate(refined_u, refined_v);
-            if refined_curve.distance(refined_surface) < pt0.distance(pt1)
-                && refined_curve.distance(point) <= seed_tolerance
-                && refined_surface.distance(point) <= seed_tolerance
-                && refined_curve.distance(pt0) <= tolerances.boundary_residual()
-            {
-                return Some((refined_curve, refined_t, Point2::new(refined_u, refined_v)));
-            }
-        }
-        return Some((pt0, t, Point2::new(u, v)));
-    }
-
-    let l = curve.derivative(t);
-    let n = surface.normal(u, v);
-    let denominator = l.dot(n);
-    if !denominator.is_finite() || denominator == 0.0 {
-        return None;
-    }
-    let t0 = (pt1 - pt0).dot(n) / denominator;
-    curve_surface_projection(
+    // Solve the original three chart coordinates directly. The old
+    // recursive tangent/plane approximation re-inverted both geometries
+    // at every step and compared the final intersection against the
+    // *last* predictor instead of the original boundary seed. That could
+    // walk arbitrarily far along a nearly tangent carrier.
+    let [t, u, v] = super::curve_refinement::curve_surface_parameters(
         curve,
-        Some(t),
         surface,
-        Some((u, v)),
-        pt0 + t0 * l,
-        tolerances,
-        trials - 1,
-    )
+        [t, u, v],
+        point,
+        radius,
+        trials,
+    )?;
+    let curve_point = curve.evaluate(t);
+    let surface_point = surface.evaluate(u, v);
+    (curve_point.distance(surface_point) <= tolerances.length
+        && curve_point.distance(point) <= radius
+        && surface_point.distance(point) <= radius)
+        .then_some((curve_point, t, Point2::new(u, v)))
 }
 
 fn unique_nearby_loop_point<C>(
@@ -3688,6 +3670,42 @@ mod projection_tests {
         .expect("transverse intersection");
         assert!(point.z.abs() < 1e-14);
         assert!((parameter - 0.5).abs() < 1e-14);
+    }
+
+    #[test]
+    fn curve_surface_projection_does_not_follow_a_remote_shallow_crossing() {
+        let line = Line(Point3::origin(), Point3::new(1.0, 0.0, 0.001));
+        let plane = Plane::xy();
+        let tolerances = BooleanTolerance::new(1.0e-6);
+        // Both nearest carrier points lie in the mesh error tube, but the
+        // actual intersection is far outside the local discovery radius.
+        assert!(
+            curve_surface_projection(
+                &line,
+                Some(0.5),
+                &plane,
+                None,
+                line.evaluate(0.5),
+                tolerances,
+                100,
+            )
+            .is_none()
+        );
+
+        // The same shallow intersection must remain recoverable when the
+        // original boundary seed actually locates it.
+        let (point, parameter, _) = curve_surface_projection(
+            &line,
+            Some(0.0005),
+            &plane,
+            None,
+            line.evaluate(0.0005),
+            tolerances,
+            100,
+        )
+        .expect("local transverse crossing");
+        assert!(point.distance(Point3::origin()) < 1.0e-12);
+        assert!(parameter.abs() < 1.0e-12);
     }
 
     #[test]
