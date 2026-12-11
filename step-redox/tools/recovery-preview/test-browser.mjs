@@ -109,22 +109,41 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
         const metric = $("stats").children[panel].querySelector('[data-metric="Sampled max"] strong');
         check(metric.textContent.includes("mm") && parseFloat(metric.textContent) < 1e-8, "Unexpected box deviation: "+metric.textContent);
     }
+    // Observe the actual shared camera supplied to the renderer rather than
+    // inferring camera movement from a selection highlight.
+    const {InspectionViewport}=await w.Function("return import('/pkg/viewport/yarugc_inspection_web.js')")();
+    const renderFrame=InspectionViewport.prototype.render;
+    let presentedCameras=[];
+    InspectionViewport.prototype.render=function(width,height,camera,...rest){
+      presentedCameras.push(Array.from(camera));
+      return renderFrame.call(this,width,height,camera,...rest);
+    };
     // Exercise the real GPU readback through the pointer event handler.
     $("viewTabs").querySelector('[data-view="0"]').click();
     $("fit").click();
     $("clear").click();
     await new Promise(resolve=>w.requestAnimationFrame(()=>w.requestAnimationFrame(resolve)));
     const pickCanvas=$("canvas"),capture=pickCanvas.setPointerCapture;
-    function clickViewport(x,y){
+    function clickViewport(x,y,jitter=0){
       pickCanvas.setPointerCapture=()=>{};
       try{
         const rect=pickCanvas.getBoundingClientRect();
         const options={pointerId:1,button:0,clientX:rect.left+x*rect.width,clientY:rect.top+y*rect.height,bubbles:true};
-        for(const type of ["pointerdown","pointerup"])pickCanvas.dispatchEvent(new w.PointerEvent(type,options));
+        pickCanvas.dispatchEvent(new w.PointerEvent("pointerdown",options));
+        const end={...options,clientX:options.clientX+jitter};
+        if(jitter)pickCanvas.dispatchEvent(new w.PointerEvent("pointermove",end));
+        pickCanvas.dispatchEvent(new w.PointerEvent("pointerup",end));
       }finally{pickCanvas.setPointerCapture=capture;}
     }
-    clickViewport(.5,.5);
-    await until(()=>$("selectionCount").textContent!=="No selection","GPU pixel selection");
+    const beforePick=presentedCameras.at(-1);
+    check(beforePick,"No presented camera before pixel selection");
+    presentedCameras=[];
+    clickViewport(.5,.5,2);
+    await until(()=>$("selectionCount").textContent!=="No selection","GPU pixel selection with pointer jitter");
+    await new Promise(resolve=>w.requestAnimationFrame(()=>w.requestAnimationFrame(resolve)));
+    check(presentedCameras.length>0&&presentedCameras.every(camera=>camera.every((value,i)=>value===beforePick[i])),
+      "A click with pointer jitter rotated or panned the comparison");
+    InspectionViewport.prototype.render=renderFrame;
     check(parseInt($("selectionCount").textContent,10)===3,"Pixel selection did not cross-select all three panels");
     const picked=$("selectionCount").textContent;
     clickViewport(-.01,.5);
