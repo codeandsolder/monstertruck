@@ -823,7 +823,7 @@ mod tests {
                 &cutter,
                 &incorrect
             ),
-            Err(ScrewStockError::UnsupportedDomain)
+            Err(ScrewStockError::UnsupportedDomain | ScrewStockError::HostMismatch(_))
         ));
         Ok(())
     }

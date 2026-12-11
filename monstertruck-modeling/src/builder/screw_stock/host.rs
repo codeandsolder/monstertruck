@@ -136,7 +136,7 @@ struct Selection {
     external: Map<EdgeId, RimUse>,
 }
 
-fn select(shell: &Shell, domain: &Domain) -> Option<Selection> {
+fn select(shell: &Shell, domain: &Domain) -> Result<Selection, &'static str> {
     let surfaces = (0..domain.bands.len())
         .map(|i| topology::stock_surface(domain, i))
         .collect::<Vec<_>>();
@@ -163,7 +163,8 @@ fn select(shell: &Shell, domain: &Domain) -> Option<Selection> {
         if !candidates.is_empty() {
             // Axial extrema of these straight coaxial carriers occur on
             // their trim boundary. Positive rational hulls enclose it.
-            let hull = crate::bounding::face_boundary_hull(face)?;
+            let hull = crate::bounding::face_boundary_hull(face)
+                .ok_or("stock carrier boundary enclosure")?;
             let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
             for p in hull {
                 let z = domain.station(p);
@@ -174,7 +175,7 @@ fn select(shell: &Shell, domain: &Domain) -> Option<Selection> {
                 let [a, b] = domain.bands[band].ends.map(|p| p[1]);
                 if lo >= a - TOL && hi <= b + TOL && hi > lo {
                     if matched.replace(band).is_some() {
-                        return None;
+                        return Err("ambiguous stock band");
                     }
                 }
             }
@@ -182,29 +183,29 @@ fn select(shell: &Shell, domain: &Domain) -> Option<Selection> {
         if let Some(band) = matched {
             groups[band].push(i);
             selected.insert(i);
-        } else if !separated(face, domain)? {
-            return None;
+        } else if separated(face, domain) != Some(true) {
+            return Err("nonselected host face overlaps cut envelope or lacks enclosure");
         }
     }
     let mut ring_uses = vec![Vec::<RimUse>::new(); domain.stock.len()];
     for (band, group) in groups.iter().enumerate() {
         let group: Set<_> = group.iter().copied().collect();
         if group.is_empty() {
-            return None;
+            return Err("missing stock band");
         }
         let mut connected = Set::default();
-        let mut queue = vec![*group.iter().next()?];
+        let mut queue = vec![*group.iter().next().ok_or("empty stock band")?];
         while let Some(i) = queue.pop() {
             if !connected.insert(i) {
                 continue;
             }
             for edge in shell[i].edge_iter() {
-                let pair = uses.get(&edge.id())?;
+                let pair = uses.get(&edge.id()).ok_or("missing stock edge incidence")?;
                 let [a, b] = pair.as_slice() else {
-                    return None;
+                    return Err("nonmanifold stock edge");
                 };
                 if a.edge.orientation() == b.edge.orientation() {
-                    return None;
+                    return Err("inconsistent stock coedge orientations");
                 }
                 let other = if a.face == i { b.face } else { a.face };
                 if group.contains(&other) {
@@ -220,12 +221,14 @@ fn select(shell: &Shell, domain: &Domain) -> Option<Selection> {
                     (None, Some(r)) if (r.sweep > 0.0) != (domain.motion.angle_rad() > 0.0) => {
                         ring_uses[band + 1].push(r)
                     }
-                    _ => return None,
+                    _ => {
+                        return Err("stock boundary is not a correctly oriented circular interface");
+                    }
                 }
             }
         }
         if connected != group {
-            return None;
+            return Err("disconnected stock band");
         }
     }
     let mut external = Map::default();
@@ -270,25 +273,25 @@ fn select(shell: &Shell, domain: &Domain) -> Option<Selection> {
             } else if negative.is_empty() {
                 &positive
             } else {
-                return None;
+                return Err("mixed external rim orientations");
             };
-            cycle(group)?;
+            cycle(group).ok_or("incomplete external rim cycle")?;
             for r in group {
                 if external.insert(r.edge.id(), (*r).clone()).is_some() {
-                    return None;
+                    return Err("duplicate external rim edge");
                 }
             }
         } else {
-            cycle(&positive)?;
-            cycle(&negative)?;
+            cycle(&positive).ok_or("incomplete positive internal rim cycle")?;
+            cycle(&negative).ok_or("incomplete negative internal rim cycle")?;
             if positive.iter().map(|r| r.edge.id()).collect::<Set<_>>()
                 != negative.iter().map(|r| r.edge.id()).collect::<Set<_>>()
             {
-                return None;
+                return Err("inconsistent internal rim ownership");
             }
         }
     }
-    Some(Selection {
+    Ok(Selection {
         faces: selected,
         external,
     })
@@ -339,18 +342,23 @@ pub(super) fn apply(
     let fail = ScrewStockError::Arrangement;
     let mut found = None;
     for (index, shell) in solid.boundaries().iter().enumerate() {
-        if let Some(selection) = select(shell, domain) {
-            if found.replace((index, selection)).is_some() {
-                return Err(ScrewStockError::UnsupportedDomain);
+        match select(shell, domain) {
+            Ok(selection) => {
+                if found.replace((index, selection)).is_some() {
+                    return Err(ScrewStockError::HostMismatch("multiple matching shells"));
+                }
             }
-        } else if !shell
-            .iter()
-            .all(|face| separated(face, domain) == Some(true))
-        {
-            return Err(ScrewStockError::UnsupportedDomain);
+            Err(reason) => {
+                if !shell
+                    .iter()
+                    .all(|face| separated(face, domain) == Some(true))
+                {
+                    return Err(ScrewStockError::HostMismatch(reason));
+                }
+            }
         }
     }
-    let (index, selection) = found.ok_or(ScrewStockError::UnsupportedDomain)?;
+    let (index, selection) = found.ok_or(ScrewStockError::HostMismatch("no matching shell"))?;
     domain
         .add_phases(
             selection

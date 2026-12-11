@@ -27,6 +27,9 @@ pub enum ScrewStockError {
     /// members of the supported external screw/rotational stock family.
     #[error("unsupported or nonregular screw/stock meridian domain")]
     UnsupportedDomain,
+    /// A valid local screw arrangement did not match the host's finite boundary.
+    #[error("screw stock host mismatch: {0}")]
+    HostMismatch(&'static str),
     /// Exact geometry or shared topology could not be constructed.
     #[error("screw stock arrangement failed at {0}")]
     Arrangement(&'static str),
