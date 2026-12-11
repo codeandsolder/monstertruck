@@ -221,23 +221,30 @@ impl RimEdge {
         edge: Edge,
         cap: usize,
         normal: Vector3,
-    ) -> Option<Self> {
-        let source = incidence.edges.get(&edge.id())?;
+    ) -> std::result::Result<Self, &'static str> {
+        let source = incidence
+            .edges
+            .get(&edge.id())
+            .ok_or("rim edge absent from incidence")?;
         let [first, second] = source.uses.as_slice() else {
-            return None;
+            return Err("rim edge is not two-manifold");
         };
         if first.forward == second.forward || first.face == second.face {
-            return None;
+            return Err("inconsistent rim coedge orientation");
         }
         let side_face = if first.face == cap {
             second.face
         } else if second.face == cap {
             first.face
         } else {
-            return None;
+            return Err("rim edge not incident to the planar cap");
         };
-        let surface = shell.get(side_face)?.oriented_surface();
-        let carrier = crate::geometry::analytic_carrier(&surface)?;
+        let surface = shell
+            .get(side_face)
+            .ok_or("missing rim side face")?
+            .oriented_surface();
+        let carrier = crate::geometry::analytic_carrier(&surface)
+            .ok_or("rim side surface has no typed analytic carrier")?;
         if crate::certify_analytic_curve_on_surface(&edge.curve(), &surface, KERNEL_EPSILON)
             .deviation_mm()
             .is_none()
@@ -249,7 +256,7 @@ impl RimEdge {
             .deviation_mm()
             .is_none()
         {
-            return None;
+            return Err("rim edge lacks certified incidence on both carriers");
         }
         let sign = if carrier.positive_orientation() {
             1.0
@@ -261,10 +268,10 @@ impl RimEdge {
             AnalyticSupport::Plane {
                 normal: outward, ..
             } => {
-                line_axis(&edge)?;
+                line_axis(&edge).ok_or("planar rim edge is not straight")?;
                 let outward = outward * sign;
                 if normal.dot(outward).abs() > ANGULAR {
-                    return None;
+                    return Err("planar rim carriers are not orthogonal");
                 }
                 Side::Planar { outward }
             }
@@ -274,23 +281,29 @@ impl RimEdge {
                 radius: original,
             } => {
                 if normal.cross(axis).magnitude() > ANGULAR {
-                    return None;
+                    return Err("rim cap is not perpendicular to cylinder axis");
                 }
                 let center = origin + axis * (point - origin).dot(axis);
-                let frame = CircularArcFrame::new(center, normal, original, point, KERNEL_EPSILON)?;
-                let rational =
-                    NurbsCurve::new(edge.oriented_curve().try_into_homogeneous_bspline_curve()?);
-                certify_circular_arc_coverage(&rational, frame)?;
+                let frame = CircularArcFrame::new(center, normal, original, point, KERNEL_EPSILON)
+                    .ok_or("invalid circular rim frame")?;
+                let rational = NurbsCurve::new(
+                    edge.oriented_curve()
+                        .try_into_homogeneous_bspline_curve()
+                        .ok_or("rim arc has no exact rational representation")?,
+                );
+                certify_circular_arc_coverage(&rational, frame)
+                    .ok_or("rim arc lacks complete circular coverage certificate")?;
                 Side::Circular {
                     center,
                     radius: original,
                     sense: sign,
                 }
             }
-            _ => return None,
+            _ => return Err("unsupported curved rim side carrier"),
         };
-        let convex = rim_convexity(&edge, side, normal)?;
-        Some(Self {
+        let convex = rim_convexity(&edge, side, normal)
+            .ok_or("rim tangent does not determine consistent convexity")?;
+        Ok(Self {
             edge,
             side_face,
             side,
@@ -755,8 +768,7 @@ pub(super) fn construct_tangent_rim(
     let rim = wire
         .iter()
         .map(|edge| RimEdge::new(&shell, &incidence, edge.clone(), cap, normal))
-        .collect::<Option<Vec<_>>>()
-        .ok_or("rim edge lacks a certified orthogonal tangent side carrier")?;
+        .collect::<std::result::Result<Vec<_>, _>>()?;
     let convex = rim.first().ok_or("empty cap wire")?.convex;
     if rim.iter().any(|edge| edge.convex != convex) {
         return Err("mixed rim convexity");
