@@ -5,10 +5,10 @@
 
 use super::{
     AffinePoint, Bound, BoundedCurve, BoundedSurface, BsplineCurve, ComponentWise, IncludeCurve,
-    KERNEL_EPSILON, MetricSpace, NurbsCurve, Origin, ParameterDivision2D, ParameterRange,
-    ParametricCurve, ParametricSurface, ParametricSurface3D, Point3, SearchNearestParameter,
-    SearchParameter, SearchParameterHint2D, Sphere, SurfaceParameter, SurfaceParameterRange,
-    Tolerance, Vector3, Vector4, Zero, nonpositive_tolerance,
+    KERNEL_EPSILON, MetricSpace, NurbsCurve, ParameterDivision2D, ParameterRange, ParametricCurve,
+    ParametricSurface, ParametricSurface3D, Point3, SearchNearestParameter, SearchParameter,
+    SearchParameterHint2D, Sphere, SurfaceParameter, SurfaceParameterRange, Tolerance, Vector3,
+    Vector4, Zero, nonpositive_tolerance,
 };
 use crate::{nearest_periodic_angle, parameter_hint_point};
 use std::f64::consts::PI;
