@@ -22,6 +22,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod pinched;
+mod terminal;
 pub use pinched::{
     PinchedRimCompletion, PinchedRimOptions, PinchedRimPath, source_pinched_rim_completion,
 };
@@ -453,8 +454,13 @@ struct Proposal {
     paths: [Vec<usize>; 2],
     removed: BTreeSet<usize>,
     regions: [usize; 2],
-    stations: Vec<Station>,
+    geometry: StripGeometry,
     width: f64,
+}
+
+enum StripGeometry {
+    Paired(Vec<Station>),
+    Terminated(terminal::Plan),
 }
 
 fn sample_stations_with(
@@ -578,10 +584,31 @@ fn find_proposals(
     let tolerance = options.boundary.fit_tolerance;
     let plane = PlaneFrame::from_ring(points, ring, tolerance)?;
     let (exposed, removed) = expose_paths(index, ring, plane, options.boundary)?;
-    let paths = opposed_paths(points, &exposed)?;
+    let mut candidates = cusped_proposals(index, &exposed, &removed, plane, options, trials);
+    if candidates.is_empty() && *trials < options.boundary.max_trials {
+        candidates.extend(terminal::proposals(
+            index, &exposed, &removed, plane, options, trials,
+        ));
+    }
+    Some(candidates)
+}
+
+fn cusped_proposals(
+    index: &Index<'_>,
+    exposed: &[usize],
+    removed: &BTreeSet<usize>,
+    plane: PlaneFrame,
+    options: StripCompletionOptions,
+    trials: &mut usize,
+) -> Vec<Proposal> {
+    let points = &index.source.evidence.positions;
+    let tolerance = options.boundary.fit_tolerance;
+    let Some(paths) = opposed_paths(points, exposed) else {
+        return Vec::new();
+    };
     let regions = paths
         .each_ref()
-        .map(|p| index.supported_regions(p, &removed));
+        .map(|p| index.supported_regions(p, removed));
     let mut candidates = Vec::<(f64, Proposal)>::new();
     'enumerate: for master in 0..2 {
         let ordered = [paths[master].clone(), paths[1 - master].clone()];
@@ -652,7 +679,7 @@ fn find_proposals(
                         paths: ordered.clone(),
                         removed: removed.clone(),
                         regions: [r, s],
-                        stations,
+                        geometry: StripGeometry::Paired(stations),
                         width,
                     },
                 ));
@@ -663,12 +690,10 @@ fn find_proposals(
         a.0.total_cmp(&b.0)
             .then_with(|| a.1.regions.cmp(&b.1.regions))
     });
-    Some(
-        candidates
-            .into_iter()
-            .map(|(_, proposal)| proposal)
-            .collect(),
-    )
+    candidates
+        .into_iter()
+        .map(|(_, proposal)| proposal)
+        .collect()
 }
 
 struct Applied {
@@ -689,60 +714,74 @@ struct Edits {
     affected: FxHashSet<usize>,
 }
 
+type RefinedPath = (Vec<usize>, BTreeSet<usize>, EdgeCuts);
+
+fn candidate_path(
+    path: &[usize],
+    samples: impl IntoIterator<Item = (Option<usize>, Point3)>,
+    positions: &mut Vec<Point3>,
+) -> Option<RefinedPath> {
+    let mut chain = Vec::new();
+    let mut moved = BTreeSet::new();
+    let mut cuts = EdgeCuts::new();
+    let mut start = None;
+    let mut inserted = Vec::new();
+    let mut witnessed = Vec::new();
+    for (original, p) in samples {
+        let id = if let Some(id) = original {
+            if positions[id] != p {
+                positions[id] = p;
+                moved.insert(id);
+            }
+            witnessed.push(id);
+            if let Some(a) = start
+                && !inserted.is_empty()
+            {
+                let (key, forward) = edge_key(a, id);
+                if !forward {
+                    inserted.reverse();
+                }
+                if cuts.insert(key, std::mem::take(&mut inserted)).is_some() {
+                    return None;
+                }
+            }
+            start = Some(id);
+            id
+        } else {
+            start?;
+            let id = positions.len();
+            positions.push(p);
+            inserted.push(id);
+            id
+        };
+        chain.push(id);
+    }
+    if !inserted.is_empty() || witnessed != path {
+        return None;
+    }
+    Some((chain, moved, cuts))
+}
+
 fn candidate_chains(
     paths: &[Vec<usize>; 2],
     stations: &[Station],
     positions: &mut Vec<Point3>,
 ) -> Option<([Vec<usize>; 2], BTreeSet<usize>, EdgeCuts)> {
-    let mut chains = [Vec::new(), Vec::new()];
-    let mut moved = BTreeSet::new();
-    for station in stations {
-        for side in 0..2 {
-            let p = station.points[side];
-            let id = if let Some(id) = station.ids[side] {
-                if positions[id] != p {
-                    positions[id] = p;
-                    moved.insert(id);
-                }
-                id
-            } else {
-                let id = positions.len();
-                positions.push(p);
-                id
-            };
-            chains[side].push(id);
-        }
+    let [a, b] = [0, 1].map(|side| {
+        candidate_path(
+            &paths[side],
+            stations.iter().map(|s| (s.ids[side], s.points[side])),
+            positions,
+        )
+    });
+    let (a, mut moved, mut cuts) = a?;
+    let (b, other_moved, other_cuts) = b?;
+    if other_cuts.keys().any(|key| cuts.contains_key(key)) {
+        return None;
     }
-    let mut cuts = EdgeCuts::new();
-    for side in 0..2 {
-        let mut start = None;
-        let mut inserted = Vec::new();
-        let mut witnessed = Vec::new();
-        for (station, &id) in stations.iter().zip(&chains[side]) {
-            if let Some(original) = station.ids[side] {
-                witnessed.push(original);
-                if let Some(a) = start
-                    && !inserted.is_empty()
-                {
-                    let (key, forward) = edge_key(a, original);
-                    if !forward {
-                        inserted.reverse();
-                    }
-                    if cuts.insert(key, std::mem::take(&mut inserted)).is_some() {
-                        return None;
-                    }
-                }
-                start = Some(original);
-            } else {
-                start?;
-                inserted.push(id);
-            }
-        }
-        if !inserted.is_empty() || witnessed != paths[side] {
-            return None;
-        }
-    }
-    Some((chains, moved, cuts))
+    moved.extend(other_moved);
+    cuts.extend(other_cuts);
+    Some(([a, b], moved, cuts))
 }
 
 fn strip_triangles(
@@ -860,6 +899,14 @@ fn affected_retained_polygons(
     Some(affected_polygons)
 }
 
+struct PreparedStrip {
+    chains: [Vec<usize>; 2],
+    moved: BTreeSet<usize>,
+    cuts: EdgeCuts,
+    fills: Vec<[usize; 3]>,
+    stations: usize,
+}
+
 fn apply_proposal(
     index: &Index<'_>,
     proposal: &Proposal,
@@ -883,14 +930,33 @@ fn apply_proposal(
     // A temporary position table is a local transaction. Work on one
     // global candidate at a time; no complete source remesh per proposal.
     let mut trial = positions.clone();
-    let (chains, moved, cuts) = candidate_chains(&proposal.paths, &proposal.stations, &mut trial)?;
+    let prepared = match &proposal.geometry {
+        StripGeometry::Paired(stations) => {
+            let (chains, moved, cuts) = candidate_chains(&proposal.paths, stations, &mut trial)?;
+            let fills = strip_triangles(index, proposal, &trial, &chains)?;
+            PreparedStrip {
+                chains,
+                moved,
+                cuts,
+                fills,
+                stations: stations.len(),
+            }
+        }
+        StripGeometry::Terminated(plan) => terminal::prepare(proposal, plan, &mut trial)?,
+    };
+    let PreparedStrip {
+        chains,
+        moved,
+        cuts,
+        fills,
+        stations,
+    } = prepared;
     if moved.iter().any(|id| edits.strip_vertices.contains(id)) {
         return None;
     }
     if cuts.keys().any(|key| edits.cuts.contains_key(key)) {
         return None;
     }
-    let fills = strip_triangles(index, proposal, &trial, &chains)?;
     let affected_polygons = affected_retained_polygons(index, &moved, &cuts, edits)?;
     let mut combined = edits.cuts.clone();
     combined.extend(cuts);
@@ -898,7 +964,12 @@ fn apply_proposal(
         .boundary
         .max_facet_displacement
         .min(options.boundary.chord_budget);
-    let observed = observed_bound(index, proposal, &trial, &chains)?;
+    let observed = match &proposal.geometry {
+        StripGeometry::Paired(_) => observed_bound(index, proposal, &trial, &chains)?,
+        StripGeometry::Terminated(_) => {
+            terminal::observed_bound(index, proposal, &trial, &fills, options)?
+        }
+    };
     if observed > limit || observed >= options.boundary.chord_budget {
         return None;
     }
@@ -949,7 +1020,7 @@ fn apply_proposal(
             .map(|&id| index.source.evidence.provenance.original_polygon_ids[id])
             .collect(),
         carrier_regions: proposal.regions,
-        stations: proposal.stations.len(),
+        stations,
         max_width: proposal.width,
         observed_planar_deviation: observed,
         subdivision_deviation: subdivision,

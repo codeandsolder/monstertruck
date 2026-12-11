@@ -21,7 +21,8 @@ struct Args {
     output: PathBuf,
     budget: f64,
     width: f64,
-    pinched_budget: Option<f64>,
+    repair_budget: Option<f64>,
+    pinched: bool,
     recover: bool,
 }
 
@@ -30,7 +31,7 @@ impl Args {
         let args = std::env::args_os().skip(1).collect::<Vec<_>>();
         ensure!(
             args.len() >= 4,
-            "usage: mesh_recovery_strip_completion INPUT.obj SOURCE_CHORD_BUDGET MAX_STRIP_WIDTH OUTPUT_DIR [--pinched REPAIR_BUDGET] [--recover]"
+            "usage: mesh_recovery_strip_completion INPUT.obj SOURCE_CHORD_BUDGET MAX_STRIP_WIDTH OUTPUT_DIR [--pinched REPAIR_BUDGET | --repair-budget REPAIR_BUDGET] [--recover]"
         );
         let budget: f64 = args[1].to_str().context("numeric chord budget")?.parse()?;
         let width: f64 = args[2].to_str().context("numeric strip width")?.parse()?;
@@ -39,22 +40,25 @@ impl Args {
             "positive finite physical limits required"
         );
         let mut flags = args[4..].iter();
-        let mut pinched_budget = None;
+        let mut repair_budget = None;
+        let mut pinched = false;
         let mut recover = false;
         while let Some(flag) = flags.next() {
             if flag == "--recover" && !recover {
                 recover = true;
-            } else if flag == "--pinched" && pinched_budget.is_none() {
+            } else if (flag == "--pinched" || flag == "--repair-budget") && repair_budget.is_none()
+            {
                 let cap: f64 = flags
                     .next()
                     .and_then(|x| x.to_str())
-                    .context("numeric pinched repair budget")?
+                    .context("numeric repair budget")?
                     .parse()?;
                 ensure!(
                     cap.is_finite() && cap > 0.0 && cap < budget,
                     "repair budget must be positive and smaller than source allowance"
                 );
-                pinched_budget = Some(cap);
+                repair_budget = Some(cap);
+                pinched = flag == "--pinched";
             } else {
                 anyhow::bail!("unknown or duplicate completion option: {flag:?}");
             }
@@ -64,7 +68,8 @@ impl Args {
             output: PathBuf::from(&args[3]),
             budget,
             width,
-            pinched_budget,
+            repair_budget,
+            pinched,
             recover,
         })
     }
@@ -155,7 +160,7 @@ fn main() -> Result<()> {
     let policy = StripCompletionOptions {
         boundary: BoundaryCompletionOptions {
             fit_tolerance: trim.absolute_tolerance,
-            max_facet_displacement: args.pinched_budget.unwrap_or(args.budget),
+            max_facet_displacement: args.repair_budget.unwrap_or(args.budget),
             chord_budget: args.budget,
             max_boundary_vertices: 512,
             max_trials: 8192,
@@ -176,7 +181,7 @@ fn main() -> Result<()> {
             simplify_planar_fans: true,
         }),
     };
-    let result = if args.pinched_budget.is_some() {
+    let result = if args.pinched {
         pinched(&recovery, policy, &options)?
     } else {
         ordinary(&recovery, policy, &options)?
