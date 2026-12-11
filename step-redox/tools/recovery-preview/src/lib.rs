@@ -1193,7 +1193,7 @@ fn report_screw_candidates(
     // facet allowance for chord curvature, not displacement of vertices.
     let options = ScrewRegionOptions {
         vertex_tolerance: 0.1 * chord_budget,
-        chord_budget,
+        chord_budget: 0.99 * chord_budget,
         max_seed_trials: 32,
         max_subdivision_depth: 6,
     };
@@ -1205,6 +1205,7 @@ fn report_screw_candidates(
         ));
     }
     for region in found.regions {
+        let strip = region.bounded_strip(chord_budget, 4096);
         let mut sources = BTreeSet::new();
         let mut polygons = BTreeSet::new();
         for support in region.supports {
@@ -1251,6 +1252,11 @@ fn report_screw_candidates(
                 "vertex_budget_mm": options.vertex_tolerance,
                 "filled_facet_bound_mm": region.max_facet_bound,
                 "chord_budget_mm": chord_budget,
+                "enclosing_angle_range_rad": region.domain.angle_range,
+                "enclosing_radius_range_mm": region.domain.radius_range,
+                "rational_segments": strip.as_ref().map(|strip| strip.segment_count()),
+                "rational_axial_bound_mm": strip.as_ref().map(|strip| strip.max_axial_error),
+                "combined_filled_facet_bound_mm": strip.as_ref().map(|strip| region.max_facet_bound + strip.max_axial_error),
                 "pinched_boundary_vertices": region.pinched_vertices,
             }),
         });

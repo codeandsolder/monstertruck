@@ -10,6 +10,8 @@ use super::{MeshEvidence, RegionBoundaryIndex, sample_fit::normal_basis};
 use crate::{InnerSpace, Point3, Vector3, usize_to_f64};
 use std::collections::{BTreeSet, VecDeque};
 use std::f64::consts::{PI, TAU};
+mod strip;
+pub use strip::ScrewStripApproximation;
 
 /// Explicit allowances for screw-carrier recognition (not native trim tolerance).
 #[derive(Clone, Copy, Debug)]
@@ -56,6 +58,16 @@ impl ScrewCarrier {
     }
 }
 
+/// Rectangular unwrapped carrier domain containing the projection of
+/// every point of the original filled source facets, not only vertices.
+#[derive(Clone, Copy, Debug)]
+pub struct ScrewChartDomain {
+    /// Minimum and maximum unwrapped azimuth.
+    pub angle_range: [f64; 2],
+    /// Conservative minimum and maximum radial coordinate.
+    pub radius_range: [f64; 2],
+}
+
 /// Connected, independently measured screw-carrier hypothesis.
 #[derive(Debug)]
 pub struct ScrewRegionEvidence {
@@ -65,6 +77,8 @@ pub struct ScrewRegionEvidence {
     pub source_polygons: usize,
     /// Fitted carrier with the same chart as the original vertex witnesses.
     pub carrier: ScrewCarrier,
+    /// Finite domain enclosing all projected source facets.
+    pub domain: ScrewChartDomain,
     /// Original source vertex ID and unwrapped (theta, radius) coordinates.
     pub vertex_chart: Vec<(usize, [f64; 2])>,
     /// Maximum observed source vertex projection distance.
@@ -73,6 +87,27 @@ pub struct ScrewRegionEvidence {
     pub max_facet_bound: f64,
     /// Original source boundary sectors that meet at a pinched vertex.
     pub pinched_vertices: Vec<usize>,
+}
+
+impl ScrewRegionEvidence {
+    /// Construct a rational carrier with the remaining source-facet budget.
+    /// The sum of both bounds applies to the enclosing finite strip, but
+    /// does not establish a trimmed face or a reverse-domain certificate.
+    #[must_use = "the strip must be retained for shared trim construction"]
+    pub fn bounded_strip(
+        &self,
+        total_chord_budget: f64,
+        max_segments: usize,
+    ) -> Option<ScrewStripApproximation> {
+        let remaining = (total_chord_budget - self.max_facet_bound).next_down();
+        let strip = self.carrier.approximate_strip(
+            self.domain.angle_range,
+            self.domain.radius_range,
+            remaining,
+            max_segments,
+        )?;
+        (self.max_facet_bound + strip.max_axial_error <= total_chord_budget).then_some(strip)
+    }
 }
 
 /// Axis-local discovery result. Hypotheses do not replace native ownership.
@@ -374,6 +409,41 @@ fn support_bound(
     Some((vertex, facet))
 }
 
+fn chart_domain(
+    evidence: &MeshEvidence,
+    supports: &[usize],
+    chart: &[Option<Sample>],
+    observations: &[Sample],
+) -> Option<ScrewChartDomain> {
+    let (lo, hi) = angular_range(observations)?;
+    let mut rmin = f64::INFINITY;
+    let rmax = observations
+        .iter()
+        .map(|p| p.radius)
+        .fold(0.0_f64, f64::max);
+    for &support in supports {
+        for &polygon in &evidence.planar_supports[support].source_face_indices {
+            let ids = evidence.source_polygon_vertices(polygon)?;
+            let points = ids
+                .iter()
+                .map(|&id| chart[id])
+                .collect::<Option<Vec<_>>>()?;
+            let (a, b) = angular_range(&points)?;
+            if b - a >= PI {
+                return None;
+            }
+            let mid = 0.5 * (a + b);
+            for p in points {
+                rmin = rmin.min(p.radius * (p.theta - mid).cos());
+            }
+        }
+    }
+    (rmin > 0.0 && rmax > rmin).then_some(ScrewChartDomain {
+        angle_range: [lo, hi],
+        radius_range: [rmin, rmax],
+    })
+}
+
 #[derive(Clone, Copy)]
 struct AxisFrame {
     origin: Point3,
@@ -424,6 +494,7 @@ fn refine(
         }
         if keep.len() == supports.len() {
             let boundary = index.boundary(&supports).ok()?;
+            let domain = chart_domain(evidence, &supports, &chart, &observations)?;
             return Some(ScrewRegionEvidence {
                 supports,
                 source_polygons: boundary.source_polygon_count,
@@ -435,6 +506,7 @@ fn refine(
                     radial_slope: fit.slope,
                     intercept: fit.intercept,
                 },
+                domain,
                 vertex_chart: chart
                     .into_iter()
                     .enumerate()

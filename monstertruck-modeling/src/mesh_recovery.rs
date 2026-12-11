@@ -102,8 +102,8 @@ pub use planar_fans::{PlanarFanOptions, PlanarFanSimplification, simplify_planar
 mod sample_fit;
 mod screw_region;
 pub use screw_region::{
-    ScrewCarrier, ScrewRegionDiscovery, ScrewRegionEvidence, ScrewRegionOptions,
-    discover_contact_screw_regions, discover_screw_regions,
+    ScrewCarrier, ScrewChartDomain, ScrewRegionDiscovery, ScrewRegionEvidence, ScrewRegionOptions,
+    ScrewStripApproximation, discover_contact_screw_regions, discover_screw_regions,
 };
 mod seams;
 pub use evidence::{
