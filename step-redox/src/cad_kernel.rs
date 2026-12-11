@@ -1161,7 +1161,27 @@ pub mod monstertruck {
             return regularize_generated_revolution_caps(Solid::new(vec![shell])?);
         }
 
-        let face = profile::attach_plane_normalized(wires)?;
+        let mut face = profile::attach_plane_normalized(wires)?;
+        // A sweep must start with its generating face oriented along the
+        // motion. In a meridian half-plane, the tangent has the same normal
+        // sign at every non-axis point. Normalizing the profile's own loops
+        // alone does not establish that sign: inverting it swaps exterior
+        // and bore material in a full revolution.
+        let Surface::Plane(plane) = face.oriented_surface() else {
+            bail!("revolution requires a planar profile");
+        };
+        let vertex =
+            face.vertex_iter()
+                .max_by(|a, b| {
+                    point_axis_distance(a.point(), origin, direction)
+                        .total_cmp(&point_axis_distance(b.point(), origin, direction))
+                })
+                .context("empty revolution face")?;
+        let tangent = direction.cross(vertex.point() - origin)
+            * if closed { 1.0 } else { angle_rad.signum() };
+        if plane.normal().dot(tangent) < 0.0 {
+            face.invert();
+        }
         regularize_generated_revolution_caps(builder::revolve(
             &face,
             origin,

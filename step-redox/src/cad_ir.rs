@@ -122,7 +122,30 @@ impl CadModel {
                     .iter()
                     .map(|loop_| loop_.curves.len())
                     .collect::<Vec<_>>();
-                if loop_curve_counts.is_empty() || loop_curve_counts.iter().any(|count| *count < 3)
+                // A circle is a complete loop in one analytic curve;
+                // a circular segment can use only two. The polygon-only
+                // minimum of three must not reject curved sections.
+                let valid_loop =
+                    |loop_: &ProfileLoop| match loop_.curves.as_slice() {
+                        [] => false,
+                        [
+                            Curve2d::CircleArc {
+                                radius_mm,
+                                start_angle_rad,
+                                end_angle_rad,
+                                ..
+                            },
+                        ] => radius_mm.is_finite()
+                            && *radius_mm > 0.0
+                            && ((end_angle_rad - start_angle_rad).abs() - std::f64::consts::TAU)
+                                .abs()
+                                <= monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES
+                                    .cad_axis_locus_mm,
+                        [_] => false,
+                        [a, b] => !matches!((a, b), (Curve2d::Line { .. }, Curve2d::Line { .. })),
+                        _ => true,
+                    };
+                if loop_curve_counts.is_empty() || !sections[0].profile.loops.iter().all(valid_loop)
                 {
                     bail!("loft node {} has an invalid first section", id.0);
                 }
@@ -133,6 +156,7 @@ impl CadModel {
                         .iter()
                         .flatten()
                         .any(|value| !value.is_finite())
+                        || !section.profile.loops.iter().all(valid_loop)
                         || section.profile.loops.len() != loop_curve_counts.len()
                         || section
                             .profile
@@ -1419,6 +1443,51 @@ mod tests {
                 provenance: BTreeMap::new(),
             };
             assert!(model.validate().is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn loft_validation_accepts_single_closed_circle_and_two_arc_rings() -> Result<()> {
+        let arc = |radius, a, b| Curve2d::CircleArc {
+            center_mm: [0., 0.],
+            radius_mm: radius,
+            start_angle_rad: a,
+            end_angle_rad: b,
+        };
+        let tau = std::f64::consts::TAU;
+        for split in [false, true] {
+            let profile = |r| Profile2d {
+                loops: vec![ProfileLoop {
+                    curves: if split {
+                        vec![arc(r, 0., tau / 2.), arc(r, tau / 2., tau)]
+                    } else {
+                        vec![arc(r, 0., tau)]
+                    },
+                }],
+            };
+            let mut model = CadModel::new();
+            let root = model.add_node(CadNode::Loft {
+                sections: vec![
+                    LoftSection {
+                        profile: profile(2.),
+                        transform: RigidTransform::identity(),
+                    },
+                    LoftSection {
+                        profile: profile(3.),
+                        transform: RigidTransform::translation_mm([0., 0., 1.]),
+                    },
+                ],
+            });
+            model.add_root(root)?;
+            model.validate()?;
+            if !split {
+                let CadNode::Loft { sections } = &mut model.nodes[root.0] else {
+                    unreachable!()
+                };
+                sections[1].profile.loops[0].curves[0] = arc(3., 0., tau / 2.);
+                assert!(model.validate().is_err());
+            }
         }
         Ok(())
     }
