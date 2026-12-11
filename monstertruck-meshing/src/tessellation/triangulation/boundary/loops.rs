@@ -13,7 +13,11 @@ use super::{
     native_boundary_slack, normalize_range, open_periodic_closed_loop, periodic_axis_full_span,
     periodic_open_axis_full_span, polyline_on_surface, surface_point_with_cache,
 };
-use super::{ConstraintVertices, index::BoundaryIndex};
+use super::{
+    ConstraintVertices,
+    index::BoundaryIndex,
+    winding::{close_singular_winding, lift_singular_winding},
+};
 use mesh::spade_round;
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
 use std::mem;
@@ -30,6 +34,7 @@ pub(in crate::tessellation::triangulation) struct PolyBoundary {
     uv_max: Point2,
     index: Option<BoundaryIndex>,
     grid_slack: Option<Point2>,
+    chart_aliases: HashMap<UvKey, UvKey>,
 }
 
 impl Default for PolyBoundary {
@@ -159,12 +164,44 @@ fn add_direct_cdt_constraint(
     }
 }
 
+// A cyclic rotation and period lift can produce two roundoff-distinct
+// UVs for the same authored corner. Such a chart sliver is not a native
+// edge, and its omission would expose an interior vertex as a boundary.
+// Compare in native coordinate units and require world-space coincidence;
+// never use a global UV epsilon to erase a genuinely short edge.
+fn remove_chart_corner_duplicates(curve: &mut Vec<SurfacePoint>) {
+    let (min, max) = boundary_uv_bounds(std::slice::from_ref(curve));
+    let slack = Point2::new(
+        native_boundary_slack((min.x, max.x), 0.0).unwrap_or(0.0),
+        native_boundary_slack((min.y, max.y), 0.0).unwrap_or(0.0),
+    );
+    let same_corner = |a: &SurfacePoint, b: &SurfacePoint| {
+        (a.x - b.x).abs() <= slack.x
+            && (a.y - b.y).abs() <= slack.y
+            && a.point.distance(b.point) <= monstertruck_geometry::prelude::KERNEL_EPSILON
+    };
+    curve.dedup_by(|a, b| same_corner(a, b));
+    if curve.len() > 1
+        && curve
+            .first()
+            .zip(curve.last())
+            .is_some_and(|(a, b)| same_corner(a, b))
+    {
+        curve.pop();
+    }
+}
+
 fn classify_boundary_pieces(
     pieces: Vec<PolyBoundaryPiece>,
     surface: &impl PreMeshableSurface,
 ) -> (Vec<Vec<SurfacePoint>>, Vec<Vec<SurfacePoint>>) {
     let (mut closed, mut open) = (Vec::new(), Vec::new());
     for PolyBoundaryPiece(mut curve) in pieces {
+        if let Some(mut lifted) = lift_singular_winding(&curve, surface) {
+            remove_chart_corner_duplicates(&mut lifted);
+            open.push(lifted);
+            continue;
+        }
         compact_periodic_closed_loop(&mut curve, surface);
         if let Some((axis, period)) = periodic_axis_full_span(&curve, surface) {
             open.push(open_periodic_closed_loop(curve, surface, axis, period));
@@ -172,6 +209,7 @@ fn classify_boundary_pieces(
             < DEFAULT_NUMERICAL_TOLERANCES.mesh_uv_closure
         {
             curve.pop();
+            remove_chart_corner_duplicates(&mut curve);
             closed.push(curve);
         } else {
             open.push(curve);
@@ -402,10 +440,17 @@ impl PolyBoundary {
     ) -> Self {
         let (mut closed, mut open) = classify_boundary_pieces(pieces, surface);
         let mut point_cache = HashMap::<UvKey, Point3>::default();
+        let mut identifications = Vec::new();
         match open.len() {
             1 => {
-                if let Some(curve) =
-                    close_single_open_boundary(open.remove(0), surface, tolerance, &mut point_cache)
+                let wire = open.remove(0);
+                if let Some(winding) =
+                    close_singular_winding(&wire, surface, tolerance, &mut point_cache)
+                {
+                    identifications = winding.identifications;
+                    closed.push(winding.wire);
+                } else if let Some(curve) =
+                    close_single_open_boundary(wire, surface, tolerance, &mut point_cache)
                 {
                     closed.push(curve);
                 }
@@ -425,7 +470,15 @@ impl PolyBoundary {
         add_surface_domain_boundary_if_needed(&mut closed, surface, tolerance, &mut point_cache);
         normalize_closed_loop_winding(&mut closed);
         align_periodic_inner_loops(&mut closed, surface);
-        Self::from_closed_loops(closed)
+        let mut boundary = Self::from_closed_loops(closed);
+        for (a, b) in identifications {
+            let key = |p: Point2| super::uv_key(Point2::new(spade_round(p.x), spade_round(p.y)));
+            let first = key(a);
+            let second = key(b);
+            boundary.chart_aliases.insert(first, first);
+            boundary.chart_aliases.insert(second, first);
+        }
+        boundary
     }
 
     pub(in crate::tessellation::triangulation) fn from_closed_loops(
@@ -444,11 +497,19 @@ impl PolyBoundary {
             uv_max,
             index,
             grid_slack,
+            chart_aliases: HashMap::default(),
         }
     }
 
     pub(in crate::tessellation::triangulation) fn loops(&self) -> &[Vec<SurfacePoint>] {
         &self.loops
+    }
+
+    pub(in crate::tessellation::triangulation) fn chart_identity(
+        &self,
+        uv: Point2,
+    ) -> Option<UvKey> {
+        self.chart_aliases.get(&super::uv_key(uv)).copied()
     }
 
     pub(in crate::tessellation::triangulation) const fn uv_min(&self) -> Point2 { self.uv_min }

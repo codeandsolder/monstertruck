@@ -1,0 +1,207 @@
+//! Noncontractible wires on a singly periodic chart with a singular side.
+//! Cut the chart at an existing native sample and identify only the two
+//! generated representatives of the cut. Native edge samples stay intact.
+
+use super::{
+    HashMap, MetricSpace, Point2, Point3, PreMeshableSurface, SurfacePoint, UvKey,
+    index::BoundaryIndex,
+    periodic::{native_boundary_slack, periodic_min_difference, sampled_periodic_collapse},
+    polyline_on_surface,
+};
+use monstertruck_geometry::prelude::KERNEL_EPSILON;
+
+#[derive(Clone, Copy)]
+struct WindingAxes {
+    periodic: usize,
+    period: f64,
+    transverse: (f64, f64),
+}
+
+impl WindingAxes {
+    fn new(surface: &impl PreMeshableSurface) -> Option<Self> {
+        let (u, v) = surface.try_range_tuple();
+        let (periodic, period, transverse) = match (surface.period_u(), surface.period_v()) {
+            (Some(period), None) => (0, period, v?),
+            (None, Some(period)) => (1, period, u?),
+            _ => return None,
+        };
+        (period.is_finite() && period > 0.0 && transverse.0 < transverse.1).then_some(Self {
+            periodic,
+            period,
+            transverse,
+        })
+    }
+
+    fn direction(self, curve: &[SurfacePoint]) -> Option<f64> {
+        let (first, last) = (curve.first()?, curve.last()?);
+        let delta = last[self.periodic] - first[self.periodic];
+        let slack = native_boundary_slack(
+            (
+                first[self.periodic].min(last[self.periodic]),
+                first[self.periodic].max(last[self.periodic]),
+            ),
+            0.0,
+        )?;
+        let transverse_slack = native_boundary_slack(self.transverse, 0.0)?;
+        ((delta.abs() - self.period).abs() <= slack
+            && (first[1 - self.periodic] - last[1 - self.periodic]).abs() <= transverse_slack
+            && first.point.distance(last.point) <= KERNEL_EPSILON)
+            .then_some(delta.signum())
+    }
+
+    fn singular_side(
+        self,
+        surface: &impl PreMeshableSurface,
+        curve: &[SurfacePoint],
+        direction: f64,
+    ) -> Option<f64> {
+        let first = *curve.first()?;
+        // The material lies to the left of the oriented native boundary.
+        // For U increasing that is +V; for V increasing it is -U.
+        let upper = (self.periodic == 0) == (direction > 0.0);
+        let singular = if upper {
+            self.transverse.1
+        } else {
+            self.transverse.0
+        };
+        let mut pole = first.uv;
+        pole[1 - self.periodic] = singular;
+        if !sampled_periodic_collapse(surface, self.periodic, pole, self.period) {
+            return None;
+        }
+        let slack = native_boundary_slack(self.transverse, 0.0)?;
+        // An authored pole on the boundary already has a chart cut. Do
+        // not reinterpret its deliberately distinct UV representatives.
+        for bound in <[f64; 2]>::from(self.transverse) {
+            let mut probe = first.uv;
+            probe[1 - self.periodic] = bound;
+            if curve
+                .iter()
+                .any(|point| (point[1 - self.periodic] - bound).abs() <= slack)
+                && sampled_periodic_collapse(surface, self.periodic, probe, self.period)
+            {
+                return None;
+            }
+        }
+        Some(singular)
+    }
+}
+
+/// Pick an existing sample at which the whole lifted boundary fits one
+/// period. Prefix and suffix extrema avoid an O(n²) cyclic search.
+fn single_cut(curve: &[SurfacePoint], axes: WindingAxes, direction: f64) -> Option<usize> {
+    let count = curve.len().checked_sub(1)?;
+    let value = |point: &SurfacePoint| direction * point[axes.periodic];
+    let mut suffix = vec![(f64::INFINITY, f64::NEG_INFINITY); count + 1];
+    for index in (0..count).rev() {
+        let coordinate = value(&curve[index]);
+        let (lo, hi) = suffix[index + 1];
+        suffix[index] = (lo.min(coordinate), hi.max(coordinate));
+    }
+    let mut prefix = (f64::INFINITY, f64::NEG_INFINITY);
+    for (index, point) in curve[..count].iter().enumerate() {
+        let start = value(point);
+        let end = start + axes.period;
+        let slack = native_boundary_slack((start, end), 0.0)?;
+        let lo = suffix[index].0.min(prefix.0 + axes.period);
+        let hi = suffix[index].1.max(prefix.1 + axes.period);
+        if lo >= start - slack && hi <= end + slack {
+            return Some(index);
+        }
+        prefix = (prefix.0.min(start), prefix.1.max(start));
+    }
+    None
+}
+
+/// Lift one full turn without replacing any authored 3-D boundary sample.
+/// Contractible loops and wires with an authored pole remain on the usual
+/// path. A single cut must fit the lifted wire without crossing it.
+pub(super) fn lift_singular_winding(
+    curve: &[SurfacePoint],
+    surface: &impl PreMeshableSurface,
+) -> Option<Vec<SurfacePoint>> {
+    let axes = WindingAxes::new(surface)?;
+    let first = *curve.first()?;
+    if curve.len() < 4 || first.point.distance(curve.last()?.point) > KERNEL_EPSILON {
+        return None;
+    }
+    let mut lifted = vec![first];
+    for &source in &curve[1..] {
+        let previous = lifted.last()?;
+        let mut point = source;
+        point[axes.periodic] =
+            periodic_min_difference(point[axes.periodic], previous[axes.periodic], axes.period);
+        lifted.push(point);
+    }
+    let direction = axes.direction(&lifted)?;
+    axes.singular_side(surface, &lifted, direction)?;
+    let start = single_cut(&lifted, axes, direction)?;
+    lifted.pop();
+    let shift = direction * axes.period;
+    let mut result = lifted[start..].to_vec();
+    result.extend(lifted[..start].iter().map(|&point| {
+        let mut translated = point;
+        translated[axes.periodic] += shift;
+        translated
+    }));
+    let mut last = *result.first()?;
+    last[axes.periodic] += shift;
+    result.push(last);
+    Some(result)
+}
+
+pub(super) struct WindingClosure {
+    pub(super) wire: Vec<SurfacePoint>,
+    pub(super) identifications: Vec<(Point2, Point2)>,
+}
+
+/// Close a winding wire through its oriented singular side. Both sides
+/// of the artificial meridian use the very same sampled curve, not two
+/// independent parameter divisions. Their position equivalence is explicit.
+pub(super) fn close_singular_winding(
+    curve: &[SurfacePoint],
+    surface: &impl PreMeshableSurface,
+    tolerance: f64,
+    point_cache: &mut HashMap<UvKey, Point3>,
+) -> Option<WindingClosure> {
+    let axes = WindingAxes::new(surface)?;
+    let direction = axes.direction(curve)?;
+    let singular = axes.singular_side(surface, curve, direction)?;
+    let (front, back) = (*curve.first()?, *curve.last()?);
+    let mut pole = back.uv;
+    pole[1 - axes.periodic] = singular;
+    let pole = SurfacePoint::from((pole, surface.evaluate(pole.x, pole.y)));
+    let mut seam = polyline_on_surface(surface, back, pole, tolerance, point_cache);
+    if seam.len() < 2 {
+        return None;
+    }
+    seam[0] = back;
+    *seam.last_mut()? = pole;
+    let shift = direction * axes.period;
+    let mut opposite = seam
+        .iter()
+        .map(|&point| {
+            let mut translated = point;
+            translated[axes.periodic] -= shift;
+            translated
+        })
+        .collect::<Vec<_>>();
+    opposite[0] = front;
+    let identifications = seam
+        .iter()
+        .zip(&opposite)
+        .map(|(a, b)| (a.uv, b.uv))
+        .collect();
+    let mut wire = curve.to_vec();
+    wire.extend(seam.into_iter().skip(1));
+    let count = opposite.len() - 1;
+    wire.extend(opposite.into_iter().rev().take(count));
+    let index = BoundaryIndex::new(std::slice::from_ref(&wire))?;
+    if index.crosses(&wire) {
+        return None;
+    }
+    Some(WindingClosure {
+        wire,
+        identifications,
+    })
+}

@@ -20,6 +20,7 @@ mod loops;
 mod periodic;
 mod projection;
 mod projection_debug;
+mod winding;
 
 // `periodic` is used only within `boundary`, so its glob stays module-private.
 use periodic::{

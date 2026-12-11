@@ -86,7 +86,7 @@ fn coarse_chords_preserve_the_hole_and_shared_edge_chains() -> anyhow::Result<()
             ] {
                 let stitched = stitch_compressed_shell(&mesh, KERNEL_EPSILON)?;
                 assert_eq!(stitched.shell_condition(), ShellCondition::Closed);
-                let expected = 1.0 + 0.16 / 3.0 - (1.04 - hole_min) * 0.2;
+                let expected = f64::mul_add(1.04 - hole_min, -0.2, 1.0 + 0.16 / 3.0);
                 assert!((stitched.volume().abs() - expected).abs() <= 0.02);
             }
         }

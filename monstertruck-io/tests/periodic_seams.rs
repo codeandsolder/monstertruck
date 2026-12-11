@@ -64,3 +64,71 @@ fn explicit_torus_seams_preserve_a_closed_nonplanar_mesh() -> anyhow::Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn spherical_relief_patches_preserve_native_chains_and_curved_area() -> anyhow::Result<()> {
+    let source =
+        include_bytes!("../../step-redox/validation/fixtures/native_relief_blind_636f2bd5.step");
+    let document = ParsedStepSource::parse(source)?.resolve(StepCoordinateSpace::Millimetres);
+    let imported = document.import_solid(0, 1673)?;
+    let shell = imported
+        .solid
+        .boundaries
+        .first()
+        .context("missing relief shell")?;
+    for (source_face, tolerances) in [(709, &[0.1, 0.01, 0.001][..]), (1584, &[0.001, 0.0001][..])]
+    {
+        let face_index = imported
+            .provenance
+            .faces
+            .iter()
+            .position(|face| face.source.face_surface_id == Some(source_face))
+            .context("missing spherical patch")?;
+        for &tolerance in tolerances {
+            let options = TessellationOptions {
+                tolerance,
+                ..Default::default()
+            };
+            let mut mesh =
+                trimmed_cshell_triangulation_with(shell, options, |surface, point, hint| {
+                    surface
+                        .search_parameter(point, hint, options.search_trials)
+                        .or_else(|| surface.search_parameter(point, None, options.search_trials))
+                });
+            // Keep the original shared edge table; only select the patch.
+            mesh.faces = vec![mesh.faces.remove(face_index)];
+            let stitched = stitch_compressed_shell(&mesh, KERNEL_EPSILON).with_context(|| {
+                format!("spherical patch #{source_face} at tolerance {tolerance}")
+            })?;
+            assert_eq!(stitched.shell_condition(), ShellCondition::Oriented);
+            let area: f64 = stitched
+                .faces()
+                .triangle_iter()
+                .map(|tri| {
+                    let [a, b, c] = tri.map(|v| stitched.positions()[v.pos]);
+                    0.5 * (b - a).cross(c - a).magnitude()
+                })
+                .sum();
+            assert!(area.is_finite() && area > 0.0);
+            if source_face == 709 {
+                // A half spherical cap, radius 0.125 and height 0.2.
+                // Its native wire encloses the parameter pole. A seam
+                // chord that replaces the material patch misses this area.
+                let expected = std::f64::consts::PI * 0.125 * 0.2;
+                let relative_error = (area / expected - 1.0).abs();
+                let bound = if tolerance >= 0.1 {
+                    0.65
+                } else if tolerance >= 0.01 {
+                    0.25
+                } else {
+                    0.05
+                };
+                assert!(
+                    relative_error <= bound,
+                    "patch #{source_face} at {tolerance}: area={area}, expected={expected}"
+                );
+            }
+        }
+    }
+    Ok(())
+}

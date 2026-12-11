@@ -202,8 +202,12 @@ fn qualify(
     let mut other_faces = 0;
     let mut degenerate = 0;
     let mut area = 0.0;
+    let mut tessellation_time = Duration::ZERO;
+    let mut stitch_time = Duration::ZERO;
     for (shell_index, shell) in import.solid.boundaries.iter().enumerate() {
+        let phase_start = Instant::now();
         let meshed = trimmed_cshell_triangulation_with(shell, options, search);
+        tessellation_time += phase_start.elapsed();
         let face_start = faces;
         for (face_index, face) in meshed.faces.iter().enumerate() {
             let provenance = import
@@ -231,7 +235,10 @@ fn qualify(
                 area += metrics.area;
             }
         }
-        let topology = match stitch_compressed_shell(&meshed, KERNEL_EPSILON) {
+        let phase_start = Instant::now();
+        let stitched = stitch_compressed_shell(&meshed, KERNEL_EPSILON);
+        stitch_time += phase_start.elapsed();
+        let topology = match stitched {
             Ok(mesh) => {
                 let condition = mesh.shell_condition();
                 let closed = condition == ShellCondition::Closed;
@@ -262,6 +269,7 @@ fn qualify(
         "faces":faces,"triangles":triangles,"triangle_faces":triangle_faces,"quad_faces":quad_faces,
         "other_faces":other_faces,"degenerate":degenerate,"area":area,
         "missing":missing,"import_lost":import_lost,"import_losses":losses,"shells":shells,
+        "tessellation_ms":tessellation_time.as_secs_f64()*1000.0,"stitch_ms":stitch_time.as_secs_f64()*1000.0,
         "elapsed_ms":start.elapsed().as_secs_f64()*1000.0
     }))
 }

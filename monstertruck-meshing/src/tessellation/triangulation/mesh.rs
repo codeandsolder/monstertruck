@@ -848,6 +848,7 @@ fn triangulation_into_polymesh<'a>(
     let mut normals = Vec::<Vector3>::new();
     let mut surface_point_cache = HashMap::<UvKey, Point3>::default();
     let mut normal_cache = HashMap::<UvKey, Vector3>::default();
+    let mut identified_positions = HashMap::<UvKey, usize>::default();
     let vmap: HashMap<_, _> = vertices
         .enumerate()
         .map(|(i, v)| {
@@ -863,10 +864,28 @@ fn triangulation_into_polymesh<'a>(
             let normal = *normal_cache
                 .entry(key)
                 .or_insert_with(|| surface.normal(p.x, p.y));
-            positions.push(point);
+            let mut allocate_position = || {
+                let index = positions.len();
+                positions.push(point);
+                index
+            };
+            let pos = if let Some(identity) = polyline.chart_identity(uv) {
+                *identified_positions
+                    .entry(identity)
+                    .or_insert_with(allocate_position)
+            } else {
+                allocate_position()
+            };
             uv_coords.push(Vector2::new(p.x, p.y));
             normals.push(normal);
-            (idx, i)
+            (
+                idx,
+                StandardVertex {
+                    pos,
+                    uv: Some(i),
+                    nor: Some(i),
+                },
+            )
         })
         .collect();
     let tri_faces: Vec<[StandardVertex; 3]> = triangles
@@ -879,9 +898,10 @@ fn triangulation_into_polymesh<'a>(
             let area = f64::mul_add(a.y, -b.x, a.x * b.y);
             polyline.include(c) && !area.so_small2()
         })
-        .map(|tri| {
-            let idcs = array![i => vmap[&tri[i].fix()]; 3];
-            array![i => [idcs[i], idcs[i], idcs[i]].into(); 3]
+        .filter_map(|tri| {
+            let vertices = array![i => vmap[&tri[i].fix()]; 3];
+            let [a, b, c] = vertices;
+            (a.pos != b.pos && b.pos != c.pos && a.pos != c.pos).then_some(vertices)
         })
         .collect();
     PolygonMesh::new_unchecked(
