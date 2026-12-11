@@ -39,7 +39,7 @@ use monstertruck_mesh::Origin;
 use monstertruck_mesh::PolylineCurve;
 #[cfg(feature = "tessellation")]
 use monstertruck_mesh::{
-    BoundedCurve, CurveParameter, ExactParameterBoundary2D, Invertible, ParameterBoundary2D,
+    BoundedCurve, CurveParameter, ExactParameterBoundary2D, ParameterBoundary2D,
     ParameterDivision1D, ParameterDivision2D, ParametricCurve2D, ParametricCurve3D,
     ParametricSurface3D, Point2, SearchNearestParameter, SearchParameter, SurfaceParameter, algo,
 };
