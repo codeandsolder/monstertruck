@@ -5,15 +5,20 @@
 
 use super::RationalScrewGroove;
 use crate::{
-    brep::{CurveSupport, SurfaceSupport},
+    brep::{CircleSupport, CurveSupport, OrientedEdgeUse, SurfaceSupport},
     cad_ir::{Axis3, BooleanOp, CadModel, CadNode, NodeId, Profile2d, ProofStatus, Provenance},
     cad_recovery::{
         ConstructiveStep, compose_constructive_sequence_model, solid::local_frame_transform,
     },
+    circular_edges::{circle_edge_sweep, normalize_circular_edge},
     reduced_brep::{ReducedFace, ReducedSolid},
 };
 use anyhow::{Context, Result, ensure};
-use monstertruck_geometry::{prelude::*, rational_screw::RationalScrewMotion};
+use monstertruck_geometry::{
+    analytic_curve_incidence::{CircularArcFrame, certify_circular_arc_coverage},
+    prelude::*,
+    rational_screw::RationalScrewMotion,
+};
 use std::collections::{BTreeSet, HashMap};
 
 /// A witnessed, outward-facing cylindrical or conical stock band.
@@ -145,18 +150,93 @@ impl<'a> FaceExtent<'a> {
                 residual = residual.max((r - carrier.radius(z)).abs());
             }
         }
-        (high - low > tolerance && residual <= tolerance).then_some(Self {
-            face,
-            carrier,
-            interval: [low, high],
-            residual,
-        })
+        // Fine angular partitions can have arbitrarily small axial extent. The
+        // complete band is delimited below by its witnessed rim curves, not
+        // by a minimum size imposed on each of its individual cells.
+        (low.is_finite() && high.is_finite() && high >= low && residual <= tolerance).then_some(
+            Self {
+                face,
+                carrier,
+                interval: [low, high],
+                residual,
+            },
+        )
     }
 
     fn overlaps(self, other: Self, tolerance: f64) -> bool {
         self.interval[0] <= other.interval[1] + tolerance
             && other.interval[0] <= self.interval[1] + tolerance
     }
+}
+
+/// Recover the actual bounded circle regardless of its STEP curve spelling.
+/// The independently known coaxial carrier fixes the candidate station and
+/// radius of a spline rim; a complete rational incidence and traversal proof
+/// is required before accepting that representation.
+fn rim_geometry(
+    edge: &OrientedEdgeUse,
+    carrier: Carrier,
+    motion: RationalScrewMotion,
+    tolerance: f64,
+) -> Option<([f64; 2], f64)> {
+    let (circle, curve_fit) = match &edge.support {
+        CurveSupport::Circle(circle) => (*circle, 0.0),
+        CurveSupport::BSpline(spline) => {
+            let z = f64::midpoint(
+                meridian(edge.start_mm, motion)[1],
+                meridian(edge.end_mm, motion)[1],
+            );
+            let radius = carrier.radius(z);
+            let center = motion.origin() + motion.axis() * z;
+            let start = Point3::from(edge.start_mm);
+            let radial = start - center;
+            let radial = radial - motion.axis() * radial.dot(motion.axis());
+            let frame = CircularArcFrame::new(center, motion.axis(), radius, start, tolerance)?;
+            let curve = spline.rational_curve()?;
+            let coverage = certify_circular_arc_coverage(&curve, frame)?;
+            let circle = CircleSupport {
+                center_mm: center.into(),
+                normal: motion.axis().into(),
+                x_direction: radial.normalize().into(),
+                radius_mm: radius,
+            };
+            let normalized = normalize_circular_edge(edge, Some(circle), tolerance)?;
+            let CurveSupport::Circle(circle) = normalized.support else {
+                return None;
+            };
+            circle_edge_sweep(&normalized, circle, tolerance)?;
+            (circle, coverage.max_deviation_mm)
+        }
+        _ => return None,
+    };
+    let normal = Vector3::from(circle.normal);
+    let center = Point3::from(circle.center_mm) - motion.origin();
+    let z = center.dot(motion.axis());
+    let point = [circle.radius_mm, z];
+    let fit = center.cross(motion.axis()).magnitude()
+        + (circle.radius_mm - carrier.radius(z)).abs()
+        + circle.radius_mm * normal.cross(motion.axis()).magnitude() * std::f64::consts::SQRT_2
+        + curve_fit;
+    if !z.is_finite()
+        || !circle.radius_mm.is_finite()
+        || circle.radius_mm <= tolerance
+        || normal.cross(motion.axis()).magnitude()
+            > monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES.angular
+        || !fit.is_finite()
+        || fit > tolerance
+    {
+        return None;
+    }
+    let mut residual = fit;
+    for endpoint in [edge.start_mm, edge.end_mm] {
+        let p = meridian(endpoint, motion);
+        let error = (p[0] - point[0]).hypot(p[1] - point[1]);
+        if !error.is_finite() || error > tolerance {
+            return None;
+        }
+        residual = residual.max(error);
+    }
+    Some((point, residual))
 }
 
 #[derive(Clone)]
@@ -204,35 +284,8 @@ fn recover_band(
             {
                 continue;
             }
-            let CurveSupport::Circle(circle) = edge.support else {
-                return None;
-            };
-            let normal = Vector3::from(circle.normal);
-            let center = Point3::from(circle.center_mm) - motion.origin();
-            let z = center.dot(motion.axis());
-            let point = [circle.radius_mm, z];
-            let fit = center
-                .cross(motion.axis())
-                .magnitude()
-                .max((circle.radius_mm - carrier.radius(z)).abs());
-            if !z.is_finite()
-                || !circle.radius_mm.is_finite()
-                || circle.radius_mm <= tolerance
-                || normal.cross(motion.axis()).magnitude()
-                    > monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES.angular
-                || fit > tolerance
-            {
-                return None;
-            }
+            let (point, fit) = rim_geometry(edge, carrier, motion, tolerance)?;
             residual = residual.max(fit);
-            for endpoint in [edge.start_mm, edge.end_mm] {
-                let p = meridian(endpoint, motion);
-                let error = (p[0] - point[0]).hypot(p[1] - point[1]);
-                if error > tolerance {
-                    return None;
-                }
-                residual = residual.max(error);
-            }
             if let Some(rim) = rims
                 .iter_mut()
                 .find(|rim| (rim.point[0] - point[0]).hypot(rim.point[1] - point[1]) <= tolerance)

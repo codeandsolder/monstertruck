@@ -661,6 +661,23 @@ mod tests {
                 kernel.summarize(&evaluated).is_single_solid(),
                 "native {operation:?} must have geometrically consistent bounded faces"
             );
+            if operation == BooleanOp::Difference {
+                let export = kernel.to_step(&evaluated)?;
+                let parsed = ParsedStepSource::parse(export.as_bytes())?;
+                let entities = &parsed.exchange.data[0].entities;
+                let recovered = detect_rational_screw_grooves(entities);
+                let [recovered] = recovered.as_slice() else {
+                    anyhow::bail!("native Boolean export lost its screw family");
+                };
+                let index = crate::step_graph::build_index(entities);
+                let source =
+                    monstertruck_io::step::load::source::StepSection::new(0, entities, &index)
+                        .entity(recovered.solid_id)
+                        .ok_or_else(|| anyhow::anyhow!("replayed source missing"))?
+                        .source();
+                let certificate = recovered.certify_local_trim(&parsed.exchange, source)?;
+                assert_eq!(certificate.face_ids.len(), 3);
+            }
         }
         Ok(())
     }
