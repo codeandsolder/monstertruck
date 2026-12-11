@@ -20,7 +20,7 @@ use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
 /// join patches; disconnected or merely coaxial but different supports remain
 /// distinct. Unsupported carriers remain individual faces. This is a read-only
 /// partition, not a trim rewrite or a source-boundary equivalence proof.
-#[must_use]
+#[must_use = "selection must retain the complete native face partition"]
 pub fn analytic_face_components(shell: &Shell) -> Vec<Vec<usize>> {
     let carriers = shell
         .iter()
@@ -45,19 +45,19 @@ pub fn analytic_face_components(shell: &Shell) -> Vec<Vec<usize>> {
         adjacent.sort_unstable();
         adjacent.dedup();
     }
-    let mut seen = vec![false; shell.len()];
+    let mut visited = vec![false; shell.len()];
     let mut components = Vec::new();
     for seed in 0..shell.len() {
-        if seen[seed] {
+        if visited[seed] {
             continue;
         }
-        seen[seed] = true;
+        visited[seed] = true;
         let mut component = vec![seed];
         if let Some(anchor) = carriers[seed] {
             let mut cursor = 0;
             while let Some(&face) = component.get(cursor) {
                 for &neighbor in &neighbors[face] {
-                    if !seen[neighbor]
+                    if !visited[neighbor]
                         && carriers[neighbor].is_some_and(|candidate| {
                             anchor.same_domain(
                                 candidate,
@@ -66,7 +66,7 @@ pub fn analytic_face_components(shell: &Shell) -> Vec<Vec<usize>> {
                             ) == Some(CarrierDomainRelation::SameOrientation)
                         })
                     {
-                        seen[neighbor] = true;
+                        visited[neighbor] = true;
                         component.push(neighbor);
                     }
                 }

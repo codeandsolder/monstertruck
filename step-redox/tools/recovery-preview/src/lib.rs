@@ -853,8 +853,10 @@ impl PreviewSession {
         Ok(())
     }
 
-    /// Native selection identity follows the evaluated geometry, independent
-    /// of whether authored boundary correspondence can be certified.
+    /// Preserve complete certified carrier correspondence when available.
+    ///
+    /// Without proof, select connected, same-oriented analytic patches
+    /// without inventing authored face identities.
     fn native_face_groups(
         &self,
         source: &SourceTessellation,
@@ -873,67 +875,39 @@ impl PreviewSession {
         } else {
             Err(anyhow::anyhow!("No verified final-body boundary"))
         };
-        let correspondence = match correspondence {
+        match correspondence {
             Ok(plan) => {
+                let mut ids = Vec::with_capacity(plan.groups.len());
+                for group in plan.groups {
+                    let kind = support_kind(&group.support);
+                    let label = format!(
+                        "{kind} · {} source / {} native faces",
+                        group.sources.len(),
+                        group.faces
+                    );
+                    ids.push(stage.add_group(
+                        label,
+                        "Certified native carrier group".into(),
+                        group.sources,
+                        group.faces,
+                        None,
+                    )?);
+                }
                 stage.info.native_correspondence_faces = Some(faces);
-                Some(plan)
+                Ok(plan
+                    .occurrences
+                    .into_iter()
+                    .map(|index| ids[index])
+                    .collect())
             }
             Err(error) => {
                 stage.info.native_correspondence_faces = Some(0);
                 stage.info.notes.push(format!(
                     "Native face cross-selection unavailable: {error:#}"
                 ));
-                None
+                local_native_face_groups(shape.solid().boundaries(), stage)
             }
-        };
-        let mut ids = vec![0; faces];
-        let mut offset = 0;
-        for shell in shape.solid().boundaries() {
-            for component in monstertruck_modeling::analytic_face_components(shell) {
-                let mut sources = BTreeSet::new();
-                let mut kinds = BTreeSet::new();
-                if let Some(plan) = &correspondence {
-                    for &face in &component {
-                        let group = &plan.groups[plan.occurrences[offset + face]];
-                        sources.extend(group.sources.iter().cloned());
-                        kinds.insert(support_kind(&group.support));
-                    }
-                }
-                let count = component.len();
-                let kind = kinds
-                    .first()
-                    .copied()
-                    .filter(|_| kinds.len() == 1)
-                    .unwrap_or("Native carrier");
-                let (label, category) = if correspondence.is_some() {
-                    (
-                        format!("{kind} · {} source / {count} native faces", sources.len()),
-                        "Certified native carrier group",
-                    )
-                } else {
-                    (
-                        format!("Native carrier · {count} faces"),
-                        "Native carrier · local only",
-                    )
-                };
-                let group = stage.add_group(
-                    label,
-                    category.into(),
-                    sources.into_iter().collect(),
-                    count,
-                    None,
-                )?;
-                for face in component {
-                    ids[offset + face] = group;
-                }
-            }
-            offset += shell.len();
         }
-        ensure!(
-            ids.iter().all(|&id| id != 0),
-            "native face omitted from selection partition"
-        );
-        Ok(ids)
     }
 
     fn certified_face_groups(
@@ -967,9 +941,39 @@ impl PreviewSession {
     }
 }
 
+// Local topology grouping is intentionally independent of the authored
+// carrier bijection. A proof may cover several disconnected components;
+// its source IDs must never be copied onto each component individually.
+fn local_native_face_groups(shells: &[Shell], stage: &mut Stage) -> Result<Vec<u32>> {
+    let mut ids = Vec::new();
+    for shell in shells {
+        let offset = ids.len();
+        ids.resize(offset + shell.len(), 0);
+        for component in monstertruck_modeling::analytic_face_components(shell) {
+            let count = component.len();
+            let group = stage.add_group(
+                format!("Native carrier · {count} faces"),
+                "Native carrier · local only".into(),
+                Vec::new(),
+                count,
+                None,
+            )?;
+            for face in component {
+                ids[offset + face] = group;
+            }
+        }
+    }
+    ensure!(
+        ids.iter().all(|&id| id != 0),
+        "native face omitted from selection partition"
+    );
+    Ok(ids)
+}
+
 struct NativeSelectionGroup {
     support: OrientedSupportKey,
     sources: Vec<String>,
+    faces: usize,
 }
 
 struct NativeSelectionPlan {
@@ -1000,6 +1004,7 @@ impl NativeSelectionPlan {
                     .into_iter()
                     .map(|id| key(section, id))
                     .collect(),
+                faces: group.second_faces.len(),
             });
         }
         let occurrences = layout
@@ -1204,6 +1209,45 @@ const fn node_label(node: &CadNode) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_native_selection_joins_chart_halves_without_claiming_source_ids() -> Result<()> {
+        use monstertruck_modeling::{Vector3, Wire, builder};
+
+        // Same cylinder carrier in two disconnected patches. Each half-turn
+        // is a topology face, but the paired chart halves are one selection.
+        let make_band = |y: f64| -> Result<Shell> {
+            let first = builder::vertex(Point3::new(2.0, y, 0.0));
+            let last = builder::vertex(Point3::new(2.0, y + 1.0, 0.0));
+            let wire: Wire = vec![builder::line(&first, &last)].into();
+            Ok(builder::revolve(
+                &wire,
+                Point3::origin(),
+                Vector3::unit_y(),
+                builder::SweepAngle::Closed,
+                2,
+            )?)
+        };
+        let shell: Shell = make_band(0.0)?.into_iter().chain(make_band(3.0)?).collect();
+        let mut stage = Stage::new(
+            "local-replay".into(),
+            Frame {
+                center_mm: [0.0; 3],
+                span_mm: 4.0,
+            },
+        );
+        let ids = local_native_face_groups(&[shell], &mut stage)?;
+        assert_eq!(ids.len(), 4);
+        assert_eq!(ids[0], ids[1]);
+        assert_eq!(ids[2], ids[3]);
+        assert_ne!(ids[0], ids[2]);
+        assert_eq!(stage.info.groups.len(), 2);
+        for group in &stage.info.groups {
+            assert_eq!(group.faces, 2);
+            assert!(group.sources.is_empty());
+        }
+        Ok(())
+    }
+
     #[test]
     fn production_radial_slot_selects_native_carriers_without_source_proof() -> Result<()> {
         let bytes = include_bytes!("../../../validation/fixtures/production_radial_slot.step");
