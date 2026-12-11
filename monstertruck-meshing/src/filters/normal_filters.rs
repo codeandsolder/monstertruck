@@ -1,9 +1,9 @@
-#[cfg(test)]
-use super::StandardAttributes;
 use super::{
     Faces, InnerSpace, Point3, PolygonMesh, Tolerance, Vector3, Vertex, Zero, face_normal,
 };
 use monstertruck_mesh::NormalUpdate;
+#[cfg(test)]
+use monstertruck_mesh::StandardAttributes;
 use rustc_hash::FxHashMap as HashMap;
 
 /// Filters for adding normals
