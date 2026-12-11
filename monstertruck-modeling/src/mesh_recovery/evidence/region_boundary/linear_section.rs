@@ -360,7 +360,7 @@ impl Frame {
             r.dot(&middle) > tolerance && {
                 derivatives
                     .iter()
-                    .all(|d| sign * self.first.axis.dot(&r.cross(&d)) > margin)
+                    .all(|d| sign * self.first.axis.dot(&r.cross(d)) > margin)
             }
         })
     }
