@@ -3505,6 +3505,88 @@ pub mod monstertruck {
         }
 
         #[test]
+        fn native_extruded_bore_chamfer_matches_revolved_meridian() -> Result<()> {
+            let kernel = MonstertruckKernel::project_standard();
+            let circle = |radius, sweep| ProfileLoop {
+                curves: vec![Curve2d::CircleArc {
+                    center_mm: [0., 0.],
+                    radius_mm: radius,
+                    start_angle_rad: 0.,
+                    end_angle_rad: sweep,
+                }],
+            };
+            let annulus = |inner| Profile2d {
+                loops: vec![
+                    circle(3., std::f64::consts::TAU),
+                    circle(inner, -std::f64::consts::TAU),
+                ],
+            };
+            let mut model = CadModel::new();
+            let lower = model.add_node(CadNode::Extrude {
+                profile: annulus(0.44),
+                vector_mm: [0., 0., 1.],
+            });
+            let upper = model.add_node(CadNode::Extrude {
+                profile: annulus(0.8),
+                vector_mm: [0., 0., 1.],
+            });
+            let upper = model.add_node(CadNode::Transform {
+                child: upper,
+                transform: RigidTransform::translation_mm([0., 0., 1.]),
+            });
+            let host = model.add_node(CadNode::Boolean {
+                op: BooleanOp::Union,
+                children: vec![lower, upper],
+            });
+            let root = model.add_node(CadNode::EdgeTreatment {
+                child: host,
+                profile: EdgeTreatmentProfile::Chamfer,
+                edges: vec![EdgeTreatmentEdge {
+                    selector: EdgeSelector::Circle {
+                        center_mm: [0., 0., 1.],
+                        normal: [0., 0., 1.],
+                        radius_mm: 0.44,
+                    },
+                    radius_mm: 0.21,
+                }],
+            });
+            model.add_root(root)?;
+            let actual = kernel.evaluate_replay(&model, root, None, ReplayMode::AnalyticOnly)?;
+            let mut reference = CadModel::new();
+            let revolved = reference.add_node(CadNode::Revolve {
+                profile: Profile2d::polygon(vec![
+                    [0.44, 0.],
+                    [3., 0.],
+                    [3., 2.],
+                    [0.8, 2.],
+                    [0.8, 1.],
+                    [0.65, 1.],
+                    [0.44, 0.79],
+                ])?,
+                axis: Axis3 {
+                    origin_mm: [0.; 3],
+                    direction: [0., 1., 0.],
+                },
+                angle_rad: std::f64::consts::TAU,
+            });
+            let expected = reference.add_node(CadNode::Transform {
+                child: revolved,
+                transform: RigidTransform {
+                    matrix: [
+                        [1., 0., 0., 0.],
+                        [0., 0., -1., 0.],
+                        [0., 1., 0., 0.],
+                        [0., 0., 0., 1.],
+                    ],
+                },
+            });
+            reference.add_root(expected)?;
+            let expected = kernel.evaluate(&reference, expected)?;
+            assert_same_analytic_boundary(&kernel, &actual, &expected)?;
+            Ok(())
+        }
+
+        #[test]
         fn evaluates_round_circle_edge_treatment() -> Result<()> {
             let mut model = CadModel::new();
             let cylinder = model.add_node(CadNode::Primitive(Primitive::Cylinder {

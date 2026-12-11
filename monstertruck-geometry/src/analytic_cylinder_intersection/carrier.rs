@@ -407,8 +407,15 @@ mod tests {
             reference.same_domain(other, 1e-9, 1e-9),
             Some(CarrierDomainRelation::ReversedOrientation)
         );
-        let reversed = original.inverse();
-        let other = AnalyticCarrier::circular_tensor(&reversed).expect("reversed cylinder");
+        let reversed = BsplineSurface::new_unchecked(
+            original.knot_vectors().clone(),
+            original
+                .control_points()
+                .iter()
+                .map(|row| row.iter().rev().copied().collect())
+                .collect(),
+        );
+        let other = AnalyticCarrier::circular_tensor(&reversed).expect("reversed cylinder axis");
         assert_eq!(
             reference.same_domain(other, 1e-9, 1e-9),
             Some(CarrierDomainRelation::ReversedOrientation)
