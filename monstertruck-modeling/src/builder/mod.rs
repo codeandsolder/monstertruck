@@ -15,7 +15,7 @@ use monstertruck_topology::wire;
 pub use rational_screw::rational_screw_sweep;
 pub use screw_stock::{
     ScrewStockError, ScrewStockPartition, rational_screw_stock_boolean,
-    rational_screw_stock_partition,
+    rational_screw_stock_cut_host, rational_screw_stock_partition,
 };
 const PI: Rad<f64> = Rad(std::f64::consts::PI);
 

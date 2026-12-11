@@ -1468,6 +1468,21 @@ pub mod monstertruck {
         if let Some(result) = screw_stock::evaluate(model, op, children)? {
             return Ok(result);
         }
+        match screw_stock::evaluate_clipped_host(model, op, children, |id| {
+            evaluate_node(model, id, policy, cache)
+        })? {
+            screw_stock::ClippedHost::Applied(solid) => return Ok(solid),
+            screw_stock::ClippedHost::Unmatched(host) => {
+                let tool = evaluate_node(model, children[1], policy, cache)?;
+                return fold_boolean(
+                    op,
+                    [Ok(host), Ok(tool)].into_iter(),
+                    policy,
+                    cache.replay_mode,
+                );
+            }
+            screw_stock::ClippedHost::NotApplicable => {}
+        }
         if let Some(result) = parallel_prisms::evaluate(model, op, children, policy)? {
             return Ok(result);
         }

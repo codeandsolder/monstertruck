@@ -174,6 +174,34 @@ impl<P, C, S> Solid<P, C, S> {
     #[must_use = "The boolean result of `is_empty` must be observed to use the predicate."]
     pub const fn is_empty(&self) -> bool { self.boundaries.is_empty() }
 
+    /// Transfer the attribute store of a previous topology snapshot, pruning
+    /// IDs and references of all removed topology elements. Existing stable
+    /// IDs must already have been preserved on surviving elements.
+    pub fn retain_topology_attributes_from(&mut self, previous: &Self) {
+        use std::collections::BTreeSet;
+        let removed = |old: BTreeSet<StableId>, new: BTreeSet<StableId>| {
+            old.difference(&new)
+                .copied()
+                .filter(|id| id.is_assigned())
+                .collect::<BTreeSet<_>>()
+        };
+        let vertices = removed(
+            previous.vertex_iter().map(|v| v.stable_id()).collect(),
+            self.vertex_iter().map(|v| v.stable_id()).collect(),
+        );
+        let edges = removed(
+            previous.edge_iter().map(|e| e.stable_id()).collect(),
+            self.edge_iter().map(|e| e.stable_id()).collect(),
+        );
+        let faces = removed(
+            previous.face_iter().map(|f| f.stable_id()).collect(),
+            self.face_iter().map(|f| f.stable_id()).collect(),
+        );
+        self.attributes = previous.attributes.clone();
+        self.attributes
+            .remove_topology_ids(&vertices, &edges, &faces);
+    }
+
     /// Returns an iterator over the faces.
     #[inline]
     pub fn face_iter(&self) -> impl Iterator<Item = &Face<P, C, S>> {

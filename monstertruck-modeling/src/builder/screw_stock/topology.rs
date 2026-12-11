@@ -108,7 +108,7 @@ fn directed_wire(edges: Vec<Edge>) -> Option<Wire> {
     (cursor == first && wire.len() == count && wire.is_simple()).then_some(wire)
 }
 
-fn stock_surface(domain: &Domain, band: usize) -> Surface {
+pub(super) fn stock_surface(domain: &Domain, band: usize) -> Surface {
     let [a, b] = domain.bands[band].ends.map(|p| domain.point(p, 0.0));
     let mut surface = Surface::Revolution(Processor::new(RevolutionSurface::by_revolution(
         Curve::Line(Line(a, b)),
@@ -233,9 +233,29 @@ fn walls(domain: &Domain, mut edges: Vec<Vec<Edge>>, removed_material: bool) -> 
     Some(result)
 }
 
-pub(super) fn construct(domain: &Domain, removed_material: bool) -> std::result::Result<Solid, ScrewStockError> {
+pub(super) fn construct(
+    domain: &Domain,
+    removed_material: bool,
+) -> std::result::Result<Solid, ScrewStockError> {
     let fail = ScrewStockError::Arrangement;
-    let mut vertices = Vertices::new(domain).ok_or(fail("event vertex scale"))?;
+    let vertices = Vertices::new(domain).ok_or(fail("event vertex scale"))?;
+    let (mut faces, rims) = construct_boundary(domain, removed_material, vertices)?;
+    if !removed_material {
+        faces.extend(caps(domain, &rims).ok_or(fail("stock end caps"))?);
+    }
+    let shell = Shell::from(faces);
+    shell
+        .check_solid_boundary()
+        .map_err(|_| fail("closed oriented manifold shell"))?;
+    Solid::new(vec![shell]).map_err(|_| fail("native solid"))
+}
+
+pub(super) fn construct_boundary(
+    domain: &Domain,
+    removed_material: bool,
+    mut vertices: Vertices,
+) -> std::result::Result<(Vec<Face>, Vec<Vec<Edge>>), ScrewStockError> {
+    let fail = ScrewStockError::Arrangement;
     let mut wall_edges = vec![Vec::<Edge>::new(); domain.section.len() - 1];
     let mut pieces = Vec::new();
     for cut in &domain.cuts {
@@ -334,12 +354,5 @@ pub(super) fn construct(domain: &Domain, removed_material: bool) -> std::result:
     faces.extend(
         walls(domain, wall_edges, removed_material).ok_or(fail("directed screw wall trims"))?,
     );
-    if !removed_material {
-        faces.extend(caps(domain, &rims).ok_or(fail("stock end caps"))?);
-    }
-    let shell = Shell::from(faces);
-    shell
-        .check_solid_boundary()
-        .map_err(|_| fail("closed oriented manifold shell"))?;
-    Solid::new(vec![shell]).map_err(|_| fail("native solid"))
+    Ok((faces, rims))
 }

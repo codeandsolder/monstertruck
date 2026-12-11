@@ -682,6 +682,132 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn native_screw_cut_retains_hollow_host_and_unaffected_edges() -> Result<()> {
+        use crate::cad_ir::BooleanOp;
+        use crate::cad_kernel::{CadKernel, ReplayMode, monstertruck::MonstertruckKernel};
+        use crate::cad_recovery::{ConstructiveStep, compose_constructive_sequence_model};
+        use monstertruck_modeling::builder::{ScrewStockError, rational_screw_stock_cut_host};
+
+        let parsed = ParsedStepSource::parse(include_bytes!(
+            "../../validation/fixtures/native_split_ring_antenna.step"
+        ))?;
+        let candidates = detect_rational_screw_grooves(&parsed.exchange.data[0].entities);
+        let [groove] = candidates.as_slice() else {
+            anyhow::bail!("expected one screw groove");
+        };
+        let bands = &groove.stock.as_ref().context("missing local stock")?.bands;
+        let mut envelope = vec![bands[0].endpoints_mm[0]];
+        envelope.extend(bands.iter().map(|b| b.endpoints_mm[1]));
+        let first = envelope[0];
+        let last = *envelope.last().context("empty envelope")?;
+        // A hollow turned host with shoulders extending beyond both stock
+        // ends. Neither the bore nor these additional shoulders belongs
+        // to the local screw tool's synthetic envelope.
+        let make_host = |bore: f64| -> Result<(CadModel, NodeId)> {
+            let mut profile = vec![[bore, first[1] - 1.0], [first[0], first[1] - 1.0]];
+            profile.extend_from_slice(&envelope);
+            profile.extend([[last[0], last[1] + 1.0], [bore, last[1] + 1.0]]);
+            let mut model = CadModel::new();
+            let revolve = model.add_node(CadNode::Revolve {
+                profile: Profile2d::polygon(profile)?,
+                axis: Axis3 {
+                    origin_mm: [0.0; 3],
+                    direction: [0.0, 1.0, 0.0],
+                },
+                angle_rad: std::f64::consts::TAU,
+            });
+            let radial = groove.radial_direction;
+            let axis = groove.motion.axis();
+            let root = model.add_node(CadNode::Transform {
+                transform: local_frame_transform(
+                    groove.motion.origin().into(),
+                    radial.into(),
+                    axis.into(),
+                    radial.cross(axis).into(),
+                ),
+                child: revolve,
+            });
+            model.add_root(root)?;
+            model.validate()?;
+            Ok((model, root))
+        };
+        let (host, root) = make_host(2.0)?;
+        let kernel = MonstertruckKernel::project_standard();
+        let original = kernel.evaluate(&host, root)?;
+        let solid = original.solid();
+        let mut cutter = groove.meridian_mm.clone();
+        cutter.push([
+            groove.mouth_radius_mm + 0.1,
+            cutter.last().context("empty cutter")?[1],
+        ]);
+        cutter.push([groove.mouth_radius_mm + 0.1, cutter[0][1]]);
+        let cut = rational_screw_stock_cut_host(
+            solid,
+            groove.motion,
+            groove.radial_direction,
+            &cutter,
+            &envelope,
+        )?;
+        assert!(cut.is_geometric_consistent());
+        // Require actual untouched bore identities, not merely a count
+        // of regenerated faces or a volume near the expected result.
+        let bore_faces=solid.face_iter().filter(|face| {
+            let Some(carrier)=monstertruck_modeling::geometry::analytic_carrier(&face.surface()) else{return false;};
+            matches!(carrier.support(),monstertruck_geometry::analytic_carrier::AnalyticSupport::Cylinder{radius,..} if (radius-2.0).abs()<KERNEL_EPSILON)
+        }).map(|face|face.id()).collect::<Vec<_>>();
+        assert!(!bore_faces.is_empty());
+        assert!(
+            bore_faces
+                .iter()
+                .all(|id| cut.face_iter().any(|f| f.id() == *id))
+        );
+        let (clipped, clipped_root) = groove.clipped_tool_model(0.1)?;
+        let (model, result) = compose_constructive_sequence_model(&[
+            ConstructiveStep {
+                model: &host,
+                root,
+                operation: None,
+            },
+            ConstructiveStep {
+                model: &clipped,
+                root: clipped_root,
+                operation: Some(BooleanOp::Difference),
+            },
+        ])?;
+        let replay = kernel.evaluate_replay(&model, result, None, ReplayMode::AnalyticOnly)?;
+        assert!(kernel.summarize(&replay).is_single_solid());
+        // A near-root bore remains disjoint and must also survive.
+        let (bad, bad_root) = make_host(2.64)?;
+        let bad = kernel.evaluate(&bad, bad_root)?;
+        assert!(
+            rational_screw_stock_cut_host(
+                bad.solid(),
+                groove.motion,
+                groove.radial_direction,
+                &cutter,
+                &envelope
+            )
+            .is_ok()
+        );
+        // An explicit altered stock cannot be silently matched by the
+        // original host's different carrier.
+        let mut incorrect = envelope.clone();
+        incorrect[1][0] += 0.01;
+        assert!(matches!(
+            rational_screw_stock_cut_host(
+                solid,
+                groove.motion,
+                groove.radial_direction,
+                &cutter,
+                &incorrect
+            ),
+            Err(ScrewStockError::UnsupportedDomain)
+        ));
+        Ok(())
+    }
+
     #[test]
     fn native_antenna_screw_groove_has_authored_meridian_and_editable_tool() -> Result<()> {
         let document = ParsedStepSource::parse(include_bytes!(

@@ -9,6 +9,7 @@ use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use monstertruck_geometry::{prelude::*, rational_screw::RationalScrewMotion};
 use monstertruck_modeling::builder::{
     ScrewStockError, ScrewStockPartition, rational_screw_stock_boolean,
+    rational_screw_stock_cut_host,
 };
 
 const ANGULAR: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.source_cad_frame_orthogonality;
@@ -221,6 +222,46 @@ pub(super) fn evaluate(
     match rational_screw_stock_boolean(motion, radial, &profile, &envelope, partition) {
         Ok(solid) => Ok(Some(solid)),
         Err(ScrewStockError::UnsupportedDomain) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(super) enum ClippedHost {
+    NotApplicable,
+    Applied(Solid),
+    Unmatched(Solid),
+}
+
+/// Subtract the explicitly clipped editable cutter from an arbitrary
+/// certified host. Return the evaluated host on a refused topology so
+/// the caller can consume the one-shot evaluation cache exactly once.
+pub(super) fn evaluate_clipped_host(
+    model: &CadModel,
+    op: BooleanOp,
+    children: &[NodeId],
+    mut evaluate_host: impl FnMut(NodeId) -> anyhow::Result<Solid>,
+) -> anyhow::Result<ClippedHost> {
+    let [host, tool] = children else {
+        return Ok(ClippedHost::NotApplicable);
+    };
+    if op != BooleanOp::Difference {
+        return Ok(ClippedHost::NotApplicable);
+    }
+    let CadNode::Boolean {
+        op: BooleanOp::Intersection,
+        children: clip,
+    } = model.node(*tool)?
+    else {
+        return Ok(ClippedHost::NotApplicable);
+    };
+    let Some((_, motion, radial, cutter, stock)) = operands(model, BooleanOp::Intersection, clip)
+    else {
+        return Ok(ClippedHost::NotApplicable);
+    };
+    let solid = evaluate_host(*host)?;
+    match rational_screw_stock_cut_host(&solid, motion, radial, &cutter, &stock) {
+        Ok(result) => Ok(ClippedHost::Applied(result)),
+        Err(ScrewStockError::UnsupportedDomain) => Ok(ClippedHost::Unmatched(solid)),
         Err(error) => Err(error.into()),
     }
 }

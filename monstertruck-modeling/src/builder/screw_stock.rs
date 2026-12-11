@@ -7,6 +7,7 @@ use monstertruck_geometry::{prelude::Vector3, rational_screw::RationalScrewMotio
 
 mod curves;
 mod domain;
+mod host;
 mod topology;
 
 /// Select one of the two regularized material partitions of the stock.
@@ -73,6 +74,34 @@ pub fn rational_screw_stock_boolean(
     stock_meridian: &[[f64; 2]],
     partition: ScrewStockPartition,
 ) -> Result<Solid, ScrewStockError> {
+    let domain = clipped_domain(motion, radial_direction, cutter_meridian, stock_meridian)?;
+    topology::construct(&domain, partition == ScrewStockPartition::RemovedMaterial)
+}
+
+/// Apply a clipped screw cutter to an existing native body, replacing only
+/// its complete matching outer rotational bands. The remainder of the
+/// boundary is retained, including any bore, end features, or other material
+/// proved disjoint from the cutter. No source-specific topology is required.
+/// # Errors
+/// Refuses a nonregular arrangement, incomplete stock coverage, or another
+/// host boundary that cannot be separated from the cut volume.
+pub fn rational_screw_stock_cut_host(
+    solid: &Solid,
+    motion: RationalScrewMotion,
+    radial_direction: Vector3,
+    cutter_meridian: &[[f64; 2]],
+    stock_meridian: &[[f64; 2]],
+) -> Result<Solid, ScrewStockError> {
+    let mut domain = clipped_domain(motion, radial_direction, cutter_meridian, stock_meridian)?;
+    host::apply(solid, &mut domain)
+}
+
+fn clipped_domain(
+    motion: RationalScrewMotion,
+    radial_direction: Vector3,
+    cutter_meridian: &[[f64; 2]],
+    stock_meridian: &[[f64; 2]],
+) -> Result<domain::Domain, ScrewStockError> {
     use monstertruck_geometry::prelude::KERNEL_EPSILON;
     use monstertruck_planar::predicates::polygon_sign;
     use robust::Coord;
@@ -130,13 +159,8 @@ pub fn rational_screw_stock_boolean(
         cutter_meridian[i],
         cutter_meridian[(i + n - 1) % n],
     ));
-    rational_screw_stock_partition(
-        motion,
-        radial_direction,
-        &section,
-        stock_meridian,
-        partition,
-    )
+    domain::Domain::new(motion, radial_direction, &section, stock_meridian)
+        .ok_or(ScrewStockError::UnsupportedDomain)
 }
 
 #[cfg(test)]

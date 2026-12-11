@@ -107,6 +107,19 @@ impl Vertices {
 
     pub fn tolerance(&self) -> f64 { self.tolerance }
 
+    /// Reuse an existing native rim vertex, not merely its coordinates.
+    pub fn register(&mut self, phase: usize, vertex: &Vertex) -> Option<()> {
+        let vertices = self.phases.get_mut(phase)?;
+        let mut matches = vertices
+            .iter()
+            .filter(|v| v.point().distance(vertex.point()) <= self.tolerance);
+        if let Some(existing) = matches.next() {
+            return (existing == vertex && matches.next().is_none()).then_some(());
+        }
+        vertices.push(vertex.clone());
+        Some(())
+    }
+
     pub fn vertex(&mut self, phase: usize, point: Point3) -> Option<Vertex> {
         let vertices = self.phases.get_mut(phase)?;
         let mut matches = vertices

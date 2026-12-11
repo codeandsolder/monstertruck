@@ -363,13 +363,47 @@ impl Domain {
     }
 
     pub fn phase_index(&self, parameter: f64) -> Option<usize> {
-        let phi = self.motion.azimuth_at_parameter(parameter)?.rem_euclid(TAU);
+        self.phase_index_for_angle(self.motion.azimuth_at_parameter(parameter)?)
+    }
+
+    pub fn phase_index_for_angle(&self, angle: f64) -> Option<usize> {
+        let phi = angle.rem_euclid(TAU);
         if phi <= self.angular_roundoff || TAU - phi <= self.angular_roundoff {
             return Some(0);
         }
         self.phases
             .iter()
             .position(|&p| (p - phi).abs() <= self.angular_roundoff)
+    }
+
+    /// Insert native interface chart cuts before constructing either side of
+    /// a shared rim. Keep every genuine angular event.
+    pub fn add_phases(&mut self, phases: impl IntoIterator<Item = f64>) -> Option<()> {
+        for phase in phases {
+            let phase = phase.rem_euclid(TAU);
+            if !phase.is_finite() {
+                return None;
+            }
+            if phase > self.angular_roundoff && TAU - phase > self.angular_roundoff {
+                self.phases.push(phase);
+            }
+        }
+        self.phases.sort_by(f64::total_cmp);
+        self.phases
+            .dedup_by(|a, b| (*a - *b).abs() <= self.angular_roundoff);
+        (self.phases.len() <= 16384
+            && self
+                .turns
+                .checked_mul(self.sectors())?
+                .checked_mul(self.cuts.len().max(self.bands.len()))?
+                <= 2_000_000)
+            .then_some(())
+    }
+
+    pub fn phase_of(&self, point: Point3) -> f64 {
+        let delta = point - self.motion.origin();
+        let y = self.motion.axis().cross(self.radial) * self.motion.angle_rad().signum();
+        delta.dot(y).atan2(delta.dot(self.radial)).rem_euclid(TAU)
     }
 
     pub fn sectors(&self) -> usize { self.phases.len() - 1 }
