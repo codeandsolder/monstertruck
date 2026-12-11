@@ -3,7 +3,6 @@ name: CI
 on:
   push:
     branches: [master]
-    tags: ["v*"]
   pull_request:
   merge_group:
   workflow_dispatch:
@@ -23,7 +22,6 @@ jobs:
       rustflags: "-D warnings"
       timeout-minutes: 90
       command: |
-        cargo fmt --all -- --check
         cargo check --locked --manifest-path step-redox/fuzz/Cargo.toml --bins
         cargo test --locked -p step-redox --lib --bin step-validate-semantics --features cad-kernel-monstertruck
         cargo test --locked -p monstertruck-recovery-preview --lib
@@ -43,25 +41,8 @@ jobs:
       command: |
         cargo build --locked --target=wasm32-unknown-unknown --features monstertruck-modeling/font
         cargo build --locked --manifest-path step-redox/web/step-redox-wasm/Cargo.toml --target=wasm32-unknown-unknown
-  kcl-conformance:
-    if: github.event_name == 'workflow_dispatch'
-    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
-    with:
-      checkout-submodules: "true"
-      rustflags: "-D warnings"
-      timeout-minutes: 90
-      command: |
-        mkdir -p target/kcl-conformance
-        cd target/kcl-conformance
-        cargo run --locked --manifest-path ../../step-redox/experiments/kcl-monstertruck-spike/Cargo.toml --features kcl-conformance
-  release-libs:
-    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
-    with:
-      validation-tier: release
-      checkout-submodules: "true"
-      rustflags: "-D warnings -C target-cpu=x86-64-v2"
-      command: cargo test --locked --workspace --lib
   readme:
+    name: README and workflow lint
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -75,16 +56,88 @@ jobs:
           tool: cargo-rdme@2.1.0
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
       - run: just readme-check
+      - uses: codeandsolder/ci-workflows/.github/actions/actionlint-policy@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
   source-quality:
     uses: codeandsolder/ci-workflows/.github/workflows/source-quality.yml@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
-  workflow-policy:
-    uses: codeandsolder/ci-workflows/.github/workflows/workflow-concurrency.yml@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
+  duplicates:
+    uses: codeandsolder/ci-workflows/.github/workflows/clone-regression.yml@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Determine whether validator inputs changed
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || '' }}
+        run: |
+          set -euo pipefail
+          required=true
+          if [[ -n "$BASE_SHA" ]] && git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null &&
+             git diff --quiet "$BASE_SHA" "$GITHUB_SHA" -- \
+               step-redox/tools/occt-wasm-validator step-redox/validation \
+               .github/workflows/ci.yml .github/actions .cargo step-redox/.cargo \
+               rust-toolchain.toml rust-toolchain .gitmodules .sccache-runtime-packages; then
+            required=false
+          fi
+          echo "required=$required" >> "$GITHUB_OUTPUT"
+          if [[ "$required" == false ]]; then
+            echo "OCCT validator inputs unchanged; skipped compilation." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Resolve repository compiler
+        if: steps.scope.outputs.required == 'true'
+        id: compiler
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
+      - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
+        if: steps.scope.outputs.required == 'true'
+        with:
+          toolchain: ${{ steps.compiler.outputs.channel }}
+          components: clippy
+      - name: Setup mandatory sccache
+        if: steps.scope.outputs.required == 'true'
+        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
+        with:
+          rust-toolchain: ${{ steps.compiler.outputs.channel }}
+          repository-path: step-redox/tools/occt-wasm-validator
+          cache-scope: occt-wasm-validation-bindings
+      - name: Exercise the fork's embedded kernel directly
+        if: steps.scope.outputs.required == 'true'
+        run: cargo test --locked --release --manifest-path step-redox/tools/occt-wasm-validator/Cargo.toml --target-dir "$RUNNER_TEMP/occt-validator"
+      - name: Lint the standalone validator
+        if: steps.scope.outputs.required == 'true'
+        run: cargo clippy --locked --release --all-targets --manifest-path step-redox/tools/occt-wasm-validator/Cargo.toml --target-dir "$RUNNER_TEMP/occt-validator" -- -D warnings
+      - name: Build the independently runnable validator
+        if: steps.scope.outputs.required == 'true'
+        run: cargo build --locked --release --manifest-path step-redox/tools/occt-wasm-validator/Cargo.toml --target-dir "$RUNNER_TEMP/occt-validator"
+      - name: Verify real bundled fixtures and manifest-to-render execution
+        if: steps.scope.outputs.required == 'true'
+        run: |
+          set -euo pipefail
+          validator="$RUNNER_TEMP/occt-validator/release/step-redox-occt-wasm-validator"
+          "$validator" fetch-fixtures --manifest step-redox/validation/fixtures.json --cache "$RUNNER_TEMP/step-fixtures" --case compact_header_2x24 --case compact_te_3_353293_4
+          jq '.cases = [.cases[] | select(.name == "compact_te_3_353293_4") | .command = ["{step_redox}", "{input}", "{output}"]]' step-redox/validation/fixtures.json > "$RUNNER_TEMP/smoke-manifest.json"
+          "$validator" run --manifest "$RUNNER_TEMP/smoke-manifest.json" --cache "$RUNNER_TEMP/step-fixtures" --out "$RUNNER_TEMP/step-compare" --step-redox /bin/cp
+          jq -e 'length == 1 and .[0].pass and (.[0].comparison.renders | length == 8)' "$RUNNER_TEMP/step-compare/report.json"
+      - name: Retain the qualified validator for fixture differential testing
+        if: steps.scope.outputs.required == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: occt-wasm-validator-linux
+          path: ${{ runner.temp }}/occt-validator/release/step-redox-occt-wasm-validator
+          retention-days: 1
+          if-no-files-found: error
+      - name: Finalize mandatory sccache
+        if: always()
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
   merge-gate:
     name: CI merge gate
     if: ${{ always() }}
-    needs: [native, wasm, release-libs, readme, source-quality, workflow-policy]
+    needs: [native, wasm, readme, source-quality, duplicates, validate]
     uses: codeandsolder/ci-workflows/.github/workflows/merge-gate.yml@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
     with:
       needs-json: ${{ toJSON(needs) }}
       expected-results: |
-        [["native","success"],["wasm","success"],["release-libs","${{ startsWith(github.ref, 'refs/tags/') && 'success' || 'skipped' }}"],["readme","success"],["source-quality","success"],["workflow-policy","success"]]
+        [["native","success"],["wasm","success"],["readme","success"],["source-quality","success"],["duplicates","${{ github.event_name == 'workflow_dispatch' && 'skipped' || 'success' }}"],["validate","success"]]

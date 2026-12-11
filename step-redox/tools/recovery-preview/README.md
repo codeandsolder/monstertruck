@@ -94,16 +94,17 @@ node test-browser.mjs /path/to/yarugc ../../../../target/recovery-preview-site
 
 ## Publication
 
-The `Recovery Lab website` workflow is manually dispatched on `master`. Supply
-a full commit SHA from Yarugc main containing the inspection renderer and its orientation ABI. The
-workflow verifies its ancestry, installs both pinned compilers, uses mandatory
-shared sccache, verifies the locked wasm-bindgen archive against its GitHub
-release digest, validates the built site in Chromium, and records the two source
+The `Recovery Lab website` workflow builds and publishes only on release tags
+matching `v*`. The renderer is pinned to a full commit SHA from Yarugc main
+containing the inspection renderer and its orientation ABI. The workflow
+verifies its ancestry, installs both pinned compilers, uses mandatory shared
+sccache, verifies the locked wasm-bindgen archive against its GitHub release
+digest, validates the built site in Chromium, and records the two source
 revisions in `build.json`.
 
-The default invocation uploads a static site artifact. To publish, enable
-GitHub Actions as the repository Pages source, then dispatch with `publish`
-selected. The workflow deploys exactly the generated artifact.
+GitHub Actions is the repository Pages source. The workflow uploads the static
+site and deploys exactly the generated Pages artifact. PR and ordinary master
+pushes do not build or deploy the website.
 
 ## Boundaries
 
