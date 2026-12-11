@@ -13,7 +13,7 @@ use std::collections::HashMap;
 /// Own the authored exchange and its index independently of the edited B-rep.
 /// Constructive tests can compare either native or STEP-derived proposals
 /// against exactly the same original proof.
-pub(crate) struct SourceFixture<K: SourceTopologyEditor> {
+pub struct SourceFixture<K: SourceTopologyEditor> {
     pub(crate) document: K::Document,
     pub(crate) loaded: KernelSourceSolidLoadEvidence,
     index: HashMap<u64, usize>,

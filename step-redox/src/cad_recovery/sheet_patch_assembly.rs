@@ -830,7 +830,7 @@ mod tests {
         let radius: f64 = 0.5;
         let thickness = 0.3;
         let angle = (0.2 / radius).asin();
-        let lower_tip = [center[0] + radius * angle.cos(), 0.];
+        let lower_tip = [radius.mul_add(angle.cos(), center[0]), 0.];
         let upper_tip = [center[0], thickness];
         let mut original = CadModel::new();
         let root = original.add_node(CadNode::Extrude {

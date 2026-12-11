@@ -4778,7 +4778,7 @@ END-ISO-10303-21;
             let reduced = kernel.edited_source_reduced_brep(&edited)?;
             assert!(reduced.validate_closed_topology().is_some());
             if healed_faces == 6 {
-                assert!(!recognize_native_edited_hosts(&kernel, &edited)?.is_empty());
+                assert_ne!(recognize_native_edited_hosts(&kernel, &edited)?.len(), 0);
             }
         }
         Ok(())
@@ -5277,6 +5277,83 @@ END-ISO-10303-21;
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
+    fn verify_native_cap_assembly(
+        kernel: &NoSourceSnapshotKernel,
+        name: &str,
+        bytes: &[u8],
+        formed: bool,
+        cap_count: usize,
+    ) -> Result<()> {
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
+        )?;
+        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+        let [solid] = load.solids.as_slice() else {
+            bail!("{name}: expected one imported solid");
+        };
+        let entities = &document.as_ref().data[solid.source.data_section].entities;
+        let index = crate::step_graph::build_index(entities);
+        let proof = SourceRecovery::from_physical(solid.source.id, entities, &index, kernel)
+            .context("missing original cap-assembly boundary proof")?;
+        let mut edited = kernel.edit_source_topology(&document, solid.source, &[])?;
+        let mut certified = false;
+        for (structural, candidates) in native_host_tiers(kernel, &edited, true) {
+            for candidate in candidates? {
+                let ids = match &candidate.source {
+                    CadFragmentSource::FormedSheetExtrusionUnion { cap_face_ids, .. } if formed => {
+                        cap_face_ids
+                    }
+                    CadFragmentSource::SourceCapExtrusionUnion { cap_face_ids, .. } if !formed => {
+                        cap_face_ids
+                    }
+                    _ => continue,
+                };
+                assert!(!structural, "material proposals require original proof");
+                if ids.len() != cap_count {
+                    continue;
+                }
+                if proof
+                    .proves(&candidate.model, candidate.root, None)
+                    .unwrap_or(false)
+                {
+                    certified = true;
+                    break;
+                }
+            }
+            if certified {
+                break;
+            }
+        }
+        anyhow::ensure!(
+            certified,
+            "{name}: no native cap assembly reproduced the original boundary"
+        );
+        let target = native_peels::ReplayTarget {
+            source: solid.source,
+            proof: Some(&proof),
+            mode: ReplayMode::General,
+        };
+        let direct = recover_unchanged_native_host(kernel, &edited, &target)?
+            .with_context(|| format!("{name}: native-only direct recovery failed"))?;
+        assert!(matches!(
+            direct.boundary_verification,
+            BoundaryVerification::Original
+        ));
+        let recovered = native_peels::Journal::default()
+            .finish(
+                kernel,
+                &mut edited,
+                &target,
+                native_peels::NextPeel::Boundary,
+                None,
+            )?
+            .with_context(|| format!("{name}: native-only journal recovery failed"))?;
+        let evaluated = kernel.evaluate(&recovered.model, recovered.root)?;
+        assert!(proof.matches_evaluated_boundary(&evaluated)?);
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
     fn native_journal_certifies_cap_assemblies_without_intermediate_step() -> Result<()> {
         let kernel = NoSourceSnapshotKernel(
@@ -5310,75 +5387,7 @@ END-ISO-10303-21;
             ),
         ];
         for &(name, bytes, formed, cap_count) in cases {
-            let document = kernel.resolve_source_exchange(
-                monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
-            )?;
-            let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
-            let [solid] = load.solids.as_slice() else {
-                bail!("{name}: expected one imported solid");
-            };
-            let entities = &document.as_ref().data[solid.source.data_section].entities;
-            let index = crate::step_graph::build_index(entities);
-            let proof = SourceRecovery::from_physical(solid.source.id, entities, &index, &kernel)
-                .context("missing original cap-assembly boundary proof")?;
-            let mut edited = kernel.edit_source_topology(&document, solid.source, &[])?;
-            let mut certified = false;
-            for (structural, candidates) in native_host_tiers(&kernel, &edited, true) {
-                for candidate in candidates? {
-                    let ids =
-                        match &candidate.source {
-                            CadFragmentSource::FormedSheetExtrusionUnion {
-                                cap_face_ids, ..
-                            } if formed => cap_face_ids,
-                            CadFragmentSource::SourceCapExtrusionUnion { cap_face_ids, .. }
-                                if !formed =>
-                            {
-                                cap_face_ids
-                            }
-                            _ => continue,
-                        };
-                    assert!(!structural, "material proposals require original proof");
-                    if ids.len() != cap_count {
-                        continue;
-                    }
-                    if proof
-                        .proves(&candidate.model, candidate.root, None)
-                        .unwrap_or(false)
-                    {
-                        certified = true;
-                        break;
-                    }
-                }
-                if certified {
-                    break;
-                }
-            }
-            anyhow::ensure!(
-                certified,
-                "{name}: no native cap assembly reproduced the original boundary"
-            );
-            let target = native_peels::ReplayTarget {
-                source: solid.source,
-                proof: Some(&proof),
-                mode: ReplayMode::General,
-            };
-            let direct = recover_unchanged_native_host(&kernel, &edited, &target)?
-                .with_context(|| format!("{name}: native-only direct recovery failed"))?;
-            assert!(matches!(
-                direct.boundary_verification,
-                BoundaryVerification::Original
-            ));
-            let recovered = native_peels::Journal::default()
-                .finish(
-                    &kernel,
-                    &mut edited,
-                    &target,
-                    native_peels::NextPeel::Boundary,
-                    None,
-                )?
-                .with_context(|| format!("{name}: native-only journal recovery failed"))?;
-            let evaluated = kernel.evaluate(&recovered.model, recovered.root)?;
-            assert!(proof.matches_evaluated_boundary(&evaluated)?);
+            verify_native_cap_assembly(&kernel, name, bytes, formed, cap_count)?;
         }
         Ok(())
     }
@@ -6683,28 +6692,11 @@ END-ISO-10303-21;
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn kernel_v14_owns_coplanar_normalization_without_parser_topology_mutation() -> Result<()> {
-        let input = include_bytes!("../validation/fixtures/coplanar_partitioned_extrusion.step");
-        let parser = recover_complete_ir_bytes(input)?;
-        assert_eq!(parser.schema, COMPLETE_IR_SCHEMA);
-        assert_eq!(parser.semantically_recovered_solid_count, 1);
-        assert_eq!(parser.unrecovered_solid_count, 0);
-        assert_eq!(parser.solid_extrusions.len(), 1);
-        assert_eq!(
-            parser.same_domain_normalized_solids,
-            Vec::<SourceCadFragment>::new()
-        );
-
-        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let document = kernel.resolve_source_exchange(
-            monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange,
-        )?;
-        let source_load = kernel.inspect_source_document(&document, SourceScope::Document)?;
-        let [solid] = source_load.solids.as_slice() else {
-            bail!("coplanar fixture should load as exactly one source solid");
-        };
-        assert!(solid.failure.is_none());
+    fn verify_native_coplanar_edit(
+        kernel: &crate::cad_kernel::monstertruck::MonstertruckKernel,
+        document: &<crate::cad_kernel::monstertruck::MonstertruckKernel as SourceStepLoadInspector>::Document,
+        solid: &crate::kernel_source_load::KernelSourceSolidLoadEvidence,
+    ) -> Result<()> {
         let provenance = solid
             .topology_provenance
             .as_ref()
@@ -6731,7 +6723,7 @@ END-ISO-10303-21;
             Vec::<crate::kernel_topology::KernelFaceSplice>::new()
         );
 
-        let mut native = kernel.edit_source_topology(&document, solid.source, &[])?;
+        let mut native = kernel.edit_source_topology(document, solid.source, &[])?;
         let before = kernel.inspect_edited_source(&native)?;
         assert_eq!(kernel.normalize_edited_source(&mut native)?, 1);
         let after = kernel.inspect_edited_source(&native)?;
@@ -6767,7 +6759,7 @@ END-ISO-10303-21;
         let exact_host = crate::solid_extrusions::detect_solid_extrusion_from_reduced(&direct)
             .ok_or_else(|| anyhow::anyhow!("native planar extrusion recognition failed"))?;
         assert_eq!(exact_host.height_mm, 1.0);
-        let native_fragment = recognize_native_edited_hosts(&kernel, &native)?
+        let native_fragment = recognize_native_edited_hosts(kernel, &native)?
             .into_iter()
             .next()
             .ok_or_else(|| {
@@ -6781,17 +6773,45 @@ END-ISO-10303-21;
         )?;
         let legacy = recognize_single_healed_host(
             legacy_document.as_ref(),
-            &kernel,
+            kernel,
             None,
             ReplayMode::General,
         )?
         .ok_or_else(|| anyhow::anyhow!("legacy STEP host was not constructively recovered"))?;
-        assert!(kernel_replay_is_single_solid(&kernel, &native_fragment)?);
+        assert!(kernel_replay_is_single_solid(kernel, &native_fragment)?);
         assert_eq!(
-            kernel.summarize(&kernel.evaluate(&native_fragment.model, native_fragment.root)?),
-            kernel.summarize(&kernel.evaluate(&legacy.model, legacy.root)?),
+            kernel.summarize(kernel.evaluate(&native_fragment.model, native_fragment.root)?),
+            kernel.summarize(kernel.evaluate(&legacy.model, legacy.root)?),
             "native and previously exported host must have equal evaluated topology"
         );
+
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn kernel_v14_owns_coplanar_normalization_without_parser_topology_mutation() -> Result<()> {
+        let input = include_bytes!("../validation/fixtures/coplanar_partitioned_extrusion.step");
+        let parser = recover_complete_ir_bytes(input)?;
+        assert_eq!(parser.schema, COMPLETE_IR_SCHEMA);
+        assert_eq!(parser.semantically_recovered_solid_count, 1);
+        assert_eq!(parser.unrecovered_solid_count, 0);
+        assert_eq!(parser.solid_extrusions.len(), 1);
+        assert_eq!(
+            parser.same_domain_normalized_solids,
+            Vec::<SourceCadFragment>::new()
+        );
+
+        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange,
+        )?;
+        let source_load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+        let [solid] = source_load.solids.as_slice() else {
+            bail!("coplanar fixture should load as exactly one source solid");
+        };
+        assert!(solid.failure.is_none());
+        verify_native_coplanar_edit(&kernel, &document, solid)?;
 
         let entities = &document.as_ref().data[solid.source.data_section].entities;
         let index = crate::step_graph::build_index(entities);

@@ -2570,8 +2570,8 @@ pub mod monstertruck {
                 let sign = if i == 0 { -1. } else { 1. };
                 let point = |angle: f64, scale: f64| {
                     [
-                        center[0] + radius * scale * angle.cos(),
-                        center[1] + radius * scale * angle.sin(),
+                        (radius * scale).mul_add(angle.cos(), center[0]),
+                        (radius * scale).mul_add(angle.sin(), center[1]),
                     ]
                 };
                 let curves = (0..4)
