@@ -1,6 +1,6 @@
 //! Exact correspondence-preserving lofts of planar sections. Repeated
 //! polygon points are collapsed slots, not zero-length edges. Constant
-//! aligned circular arcs use cylindrical walls; every wall and cap shares
+//! aligned circular arcs use cylindrical or conical walls; every wall and cap shares
 //! the same constructed topology, including triangular limiting walls.
 use super::{
     Edge, LoftSection, Point3, Shell, Solid, Wire, builder, curve_end_point, curve_start_point,
@@ -241,7 +241,8 @@ impl Skin {
                         } => {
                             let low = self.vertices[a.vertices[i]].point();
                             let high = self.vertices[b.vertices[i]].point();
-                            let axis = (high - low).normalize();
+                            let section_axis = normal(section);
+                            let axis = section_axis * (high - low).dot(section_axis).signum();
                             let center = rigid_matrix(&section.transform)
                                 .transform_point(Point3::new(center_mm[0], center_mm[1], 0.));
                             let radial = low - center;
@@ -406,9 +407,9 @@ fn aligned_circular_sections(sections: &[LoftSection], profiles: &[Vec<ProfileLo
     sections.windows(2).zip(profiles.windows(2)).all(|(s, p)| {
         let axis = normal(&s[0]);
         let delta = origin(&s[1]) - origin(&s[0]);
-        // Only unchanged local arcs with a pure axial translation define
-        // an exact cylinder. A twisted or varying-radius loft belongs to
-        // the general homotopy skin instead.
+        // A shared center and angular interval with affine radius under
+        // axial translation defines a cylinder or cone. Twisted and
+        // laterally displaced circles need the general homotopy skin.
         (0..3).all(|i| {
             (0..3).all(|j| {
                 s[0].transform.matrix[i][j].to_bits() == s[1].transform.matrix[i][j].to_bits()
@@ -419,7 +420,20 @@ fn aligned_circular_sections(sections: &[LoftSection], profiles: &[Vec<ProfileLo
                 a.curves.len() == b.curves.len()
                     && a.curves.iter().zip(&b.curves).all(|(a, b)| match (a, b) {
                         (Curve2d::Line { .. }, Curve2d::Line { .. }) => true,
-                        (Curve2d::CircleArc { .. }, Curve2d::CircleArc { .. }) => a == b,
+                        (
+                            Curve2d::CircleArc {
+                                center_mm: ac,
+                                radius_mm: ar,
+                                start_angle_rad: aa,
+                                end_angle_rad: ab,
+                            },
+                            Curve2d::CircleArc {
+                                center_mm: bc,
+                                radius_mm: br,
+                                start_angle_rad: ba,
+                                end_angle_rad: bb,
+                            },
+                        ) => ac == bc && aa == ba && ab == bb && *ar > 0. && *br > 0.,
                         _ => false,
                     })
             })
@@ -450,7 +464,7 @@ pub(super) fn build_if_needed(sections: &[LoftSection]) -> Result<Option<Solid>>
                     _ => false,
                 })
     });
-    if !needed {
+    if !needed && all_lines {
         return Ok(None);
     }
     let mut profiles = profiles
@@ -574,6 +588,49 @@ mod tests {
                 .distance(edge.back().point())
                 > 0.)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn varying_radius_loft_retains_exact_cones_and_non_circular_bore() -> Result<()> {
+        let profile = |radius| -> Result<Profile2d> {
+            let mut profile = Profile2d {
+                loops: vec![ProfileLoop {
+                    curves: vec![Curve2d::CircleArc {
+                        center_mm: [0., 0.],
+                        radius_mm: radius,
+                        start_angle_rad: 0.,
+                        end_angle_rad: TAU,
+                    }],
+                }],
+            };
+            profile.loops.extend(
+                Profile2d::polygon(vec![[-0.5, -0.5], [-0.5, 0.5], [0.5, 0.5], [0.5, -0.5]])?.loops,
+            );
+            Ok(profile)
+        };
+        let solid = build_if_needed(&[section(profile(2.)?, 0.), section(profile(3.)?, 4.)])?
+            .context("coaxial conical loft expected")?;
+        assert!(solid.is_geometric_consistent());
+        let [shell] = solid.boundaries().as_slice() else {
+            anyhow::bail!("expected a connected shell");
+        };
+        assert_eq!(shell.len(), 8);
+        let mut cones = 0;
+        for face in shell {
+            if let Surface::Revolution(revolution) = face.surface() {
+                cones += 1;
+                // The generatrix expands by one millimeter over four axial
+                // millimeters; the actual carrier axis stays axial.
+                let axis = revolution.entity().axis();
+                assert!(axis.cross(Vector3::unit_z()).magnitude() < 1e-8);
+                for edge in face.edge_iter() {
+                    let p = edge.front().point();
+                    assert!((p.x.hypot(p.y) - (2. + p.z / 4.)).abs() < 1e-8);
+                }
+            }
+        }
+        assert_eq!(cones, 2);
         Ok(())
     }
 

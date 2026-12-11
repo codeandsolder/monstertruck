@@ -1,14 +1,14 @@
-//! Exact interior sections of a cylinder with rectilinear axial/angular trims.
+//! Exact interior sections of cylinders and cones with rectilinear axial/angular trims.
 //!
 //! On the periodic (angle, axial station) chart, generator edges are vertical
 //! and circular edges horizontal. Occupancy at an interior angle is the odd
 //! parity of transverse arc crossings below the slice. This distinguishes
 //! major/minor sectors, holes, disconnected sectors, and full periodic faces
-//! without assuming that every cylinder has a four-edge rectangular trim.
+//! without assuming that every rotational face has a four-edge rectangular trim.
 use super::{DIRECTION, Frame, IDENTITY_MM, SliceGraph, valid_line};
 use crate::brep::{CurveSupport, OrientedEdgeUse, SurfaceSupport};
 use crate::math2::{distance as distance2, sub as sub2};
-use crate::math3::{cross, norm, normalize, point_to_unit_line_distance};
+use crate::math3::{cross, dot, norm, normalize, point_to_unit_line_distance};
 use crate::profile_curves::RecoveredProfileCurve;
 use crate::reduced_brep::ReducedFace;
 use crate::solid_extrusions::{angle_on_arc, recovered_profile_curve};
@@ -89,29 +89,41 @@ struct Generator {
     multiplicity: usize,
 }
 
-pub(super) struct CylinderTrim {
+pub(super) struct RotationalTrim {
     center: [f64; 2],
     radius: f64,
+    reference_station: f64,
+    slope: f64,
     outward: bool,
     generators: Vec<Generator>,
     arcs: Vec<TransverseArc>,
 }
 
-impl CylinderTrim {
+impl RotationalTrim {
     pub(super) fn new(face: &ReducedFace, frame: Frame) -> Option<Self> {
-        let SurfaceSupport::Cylinder(cylinder) = face.surface else {
-            return None;
+        let (origin, axis, radius, slope) = match face.surface {
+            SurfaceSupport::Cylinder(c) => (c.axis_origin_mm, c.axis, c.radius_mm, 0.),
+            SurfaceSupport::Cone(c) => (
+                c.reference_origin_mm,
+                c.axis,
+                c.reference_radius_mm,
+                c.semi_angle_rad.tan(),
+            ),
+            _ => return None,
         };
-        let axis = normalize(cylinder.axis, DIRECTION)?;
+        let axis = normalize(axis, DIRECTION)?;
         if norm(cross(axis, frame.axis)) > DIRECTION
-            || !cylinder.radius_mm.is_finite()
-            || cylinder.radius_mm <= IDENTITY_MM
-            || !cylinder.axis_origin_mm.iter().all(|v| v.is_finite())
+            || !radius.is_finite()
+            || radius < 0.
+            || !slope.is_finite()
+            || !origin.iter().all(|v| v.is_finite())
         {
             return None;
         }
-        let center = frame.project(cylinder.axis_origin_mm);
-        let radius = cylinder.radius_mm;
+        let center = frame.project(origin);
+        let reference_station = frame.axial(origin);
+        let slope = slope * dot(axis, frame.axis).signum();
+        let radius_at = |station: f64| slope.mul_add(station - reference_station, radius);
         let mut generators = BTreeMap::<u64, Generator>::new();
         let mut arcs = Vec::new();
         for edge in face.loop_edges() {
@@ -119,34 +131,38 @@ impl CylinderTrim {
                 CurveSupport::Circle(circle) => {
                     let arc = transverse_arc(edge, frame)?;
                     if distance2(arc.center, center) > frame.tolerance_mm
-                        || (arc.radius - radius).abs() > frame.tolerance_mm
-                        || point_to_unit_line_distance(
-                            circle.center_mm,
-                            cylinder.axis_origin_mm,
-                            axis,
-                        ) > frame.tolerance_mm
+                        || (arc.radius - radius_at(arc.station)).abs() > frame.tolerance_mm
+                        || point_to_unit_line_distance(circle.center_mm, origin, axis)
+                            > frame.tolerance_mm
                     {
                         return None;
                     }
                     arcs.push(arc);
                 }
-                CurveSupport::Line(line) => {
-                    if !valid_line(edge, frame.tolerance_mm)
-                        || norm(cross(normalize(line.direction, DIRECTION)?, frame.axis))
-                            > DIRECTION
-                    {
+                CurveSupport::Line(_) => {
+                    if !valid_line(edge, frame.tolerance_mm) {
                         return None;
                     }
                     let a = frame.project(edge.start_mm);
                     let b = frame.project(edge.end_mm);
-                    if distance2(a, b) > frame.tolerance_mm
-                        || (distance2(a, center) - radius).abs() > frame.tolerance_mm
-                        || (distance2(b, center) - radius).abs() > frame.tolerance_mm
+                    let start = frame.axial(edge.start_mm);
+                    let end = frame.axial(edge.end_mm);
+                    let ra = radius_at(start);
+                    let rb = radius_at(end);
+                    if ra <= IDENTITY_MM
+                        || rb <= IDENTITY_MM
+                        || (distance2(a, center) - ra).abs() > frame.tolerance_mm
+                        || (distance2(b, center) - rb).abs() > frame.tolerance_mm
                     {
                         return None;
                     }
-                    let start = frame.axial(edge.start_mm);
-                    let end = frame.axial(edge.end_mm);
+                    // Both endpoints must lie on the same radial generator.
+                    // This excludes arbitrary oblique chords of a cone.
+                    let d = sub2(a, center);
+                    let angle = d[1].atan2(d[0]);
+                    if distance2(b, point(center, rb, angle)) > frame.tolerance_mm {
+                        return None;
+                    }
                     let low = start.min(end);
                     let high = start.max(end);
                     if high - low <= IDENTITY_MM {
@@ -159,8 +175,8 @@ impl CylinderTrim {
                             || (previous.low - low).abs() > IDENTITY_MM
                             || (previous.high - high).abs() > IDENTITY_MM
                             || distance2(
-                                point(center, radius, previous.angle),
-                                point(center, radius, angle),
+                                point(center, ra, previous.angle),
+                                point(center, ra, angle),
                             ) > IDENTITY_MM
                         {
                             return None;
@@ -188,10 +204,52 @@ impl CylinderTrim {
         Some(Self {
             center,
             radius,
+            reference_station,
+            slope,
             outward: face.surface_forward,
             generators: generators.into_values().collect(),
             arcs,
         })
+    }
+
+    pub(super) fn radius_at(&self, level: f64) -> f64 {
+        self.slope
+            .mul_add(level - self.reference_station, self.radius)
+    }
+
+    /// The full source carrier supplies the limiting radius for an arc
+    /// already associated with this trim by its interior slice.
+    pub(super) fn limiting_radius(
+        &self,
+        center: [f64; 2],
+        radius: f64,
+        middle: f64,
+        level: f64,
+    ) -> Option<f64> {
+        if distance2(center, self.center) > IDENTITY_MM
+            || (self.radius_at(middle) - radius).abs() > IDENTITY_MM
+            || !self.arcs.iter().any(|arc| arc.station < middle)
+            || !self.arcs.iter().any(|arc| arc.station > middle)
+        {
+            return None;
+        }
+        let low = self
+            .arcs
+            .iter()
+            .map(|arc| arc.station)
+            .fold(f64::INFINITY, f64::min);
+        let high = self
+            .arcs
+            .iter()
+            .map(|arc| arc.station)
+            .fold(f64::NEG_INFINITY, f64::max);
+        // A nonconstant radius law must cover the entire proposed slab.
+        // Constant laws may continue across identical adjacent cells.
+        if self.slope != 0. && (level < low - IDENTITY_MM || level > high + IDENTITY_MM) {
+            return None;
+        }
+        let r = self.radius_at(level);
+        (r.is_finite() && r > IDENTITY_MM).then_some(r)
     }
 
     /// Check each angular cell, including source endpoints at stations other
@@ -210,7 +268,7 @@ impl CylinderTrim {
         cuts.sort_by(f64::total_cmp);
         let mut occupied = None;
         for pair in cuts.windows(2) {
-            if (pair[1] - pair[0]) * self.radius <= IDENTITY_MM {
+            if (pair[1] - pair[0]) * self.radius_at(level) <= IDENTITY_MM {
                 continue;
             }
             let sample = pair[0].midpoint(pair[1]);
@@ -229,7 +287,7 @@ impl CylinderTrim {
         occupied
     }
 
-    const fn curve(&self, start: f64, end: f64) -> RecoveredProfileCurve {
+    fn curve(&self, start: f64, end: f64, level: f64) -> RecoveredProfileCurve {
         let (start, end) = if self.outward {
             (start, end)
         } else {
@@ -238,13 +296,21 @@ impl CylinderTrim {
         RecoveredProfileCurve::CircleArc {
             source_edge_ids: vec![],
             center_mm: self.center,
-            radius_mm: self.radius,
+            radius_mm: self.radius_at(level),
             start_angle_rad: start,
             end_angle_rad: end,
         }
     }
 
     pub(super) fn add_slice(&self, graph: &mut SliceGraph, level: f64) -> Option<()> {
+        if !self.arcs.iter().any(|arc| arc.station < level)
+            || !self.arcs.iter().any(|arc| arc.station > level)
+        {
+            return Some(());
+        }
+        if self.radius_at(level) <= IDENTITY_MM {
+            return None;
+        }
         let mut hits = self
             .generators
             .iter()
@@ -253,7 +319,7 @@ impl CylinderTrim {
         hits.sort_by(|a, b| a.angle.total_cmp(&b.angle));
         if hits.is_empty() {
             if self.occupied(0.0, TAU, level)? {
-                graph.closed.push(vec![self.curve(0.0, TAU)]);
+                graph.closed.push(vec![self.curve(0.0, TAU, level)]);
             }
             return Some(());
         }
@@ -265,7 +331,7 @@ impl CylinderTrim {
             } else {
                 next.angle
             };
-            if (end - hit.angle) * self.radius <= IDENTITY_MM {
+            if (end - hit.angle) * self.radius_at(level) <= IDENTITY_MM {
                 return None;
             }
             intervals.push((end, self.occupied(hit.angle, end, level)?));
@@ -276,7 +342,7 @@ impl CylinderTrim {
             if usize::from(before) + usize::from(after) != hit.multiplicity {
                 return None;
             }
-            graph.insert(hit.id, point(self.center, self.radius, hit.angle))?;
+            graph.insert(hit.id, point(self.center, self.radius_at(level), hit.angle))?;
         }
         for (i, hit) in hits.iter().enumerate() {
             let (end, occupied) = intervals[i];
@@ -284,7 +350,7 @@ impl CylinderTrim {
                 continue;
             }
             let next = hits[(i + 1) % hits.len()];
-            let mut curve = self.curve(hit.angle, end);
+            let mut curve = self.curve(hit.angle, end, level);
             if let RecoveredProfileCurve::CircleArc {
                 source_edge_ids, ..
             } = &mut curve
@@ -320,10 +386,12 @@ mod tests {
         arcs: &[(f64, f64, f64)],
         generators: &[(u64, f64, usize)],
         outward: bool,
-    ) -> CylinderTrim {
-        CylinderTrim {
+    ) -> RotationalTrim {
+        RotationalTrim {
             center: [0.0; 2],
             radius: 1.0,
+            reference_station: 0.,
+            slope: 0.,
             outward,
             arcs: arcs
                 .iter()
@@ -383,6 +451,41 @@ mod tests {
             assert_eq!(rings.len(), 1);
             assert_eq!(rings[0].len(), 1);
             assert!(crate::solid_extrusions::signed_area_curves(&rings[0]) < 0.0);
+        }
+    }
+
+    #[test]
+    fn sectional_cone_keeps_directed_angular_trim_and_affine_radius() {
+        let mut trim = trim(
+            &[(FRAC_PI_2, TAU, 0.), (TAU, FRAC_PI_2, 2.)],
+            &[(1, 0., 1), (2, FRAC_PI_2, 1)],
+            true,
+        );
+        trim.slope = 0.5;
+        trim.arcs[1].radius = 2.;
+        for level in [0.25, 1., 1.75] {
+            let mut graph = SliceGraph::default();
+            trim.add_slice(&mut graph, level).unwrap();
+            let (_, arc) = &graph.next[&2];
+            let RecoveredProfileCurve::CircleArc {
+                radius_mm,
+                start_angle_rad,
+                end_angle_rad,
+                ..
+            } = arc
+            else {
+                panic!("expected circle");
+            };
+            assert!((*radius_mm - (1. + 0.5 * level)).abs() < IDENTITY_MM);
+            assert!((end_angle_rad - start_angle_rad - (TAU - FRAC_PI_2)).abs() < DIRECTION);
+            assert!(
+                (trim
+                    .limiting_radius([0., 0.], *radius_mm, level, 2.)
+                    .unwrap()
+                    - 2.)
+                    .abs()
+                    < IDENTITY_MM
+            );
         }
     }
 
