@@ -558,6 +558,7 @@ fn failed_face_diagnostics(
     refined.recovery.native.regions.iter().filter(|r|r.faces.is_err()).map(|r| {
         let obstacles=r.face_obstacles.iter().map(|o|match *o {
             NativeFaceObstacle::PinchedVertex(vertex)=>json!({"pinched_vertex":vertex}),
+            NativeFaceObstacle::MissingSourceVertex(vertex)=>json!({"missing_source_vertex":vertex}),
             NativeFaceObstacle::SharedEdge{trim,ordinal,endpoints_consistent,on_carrier}=>{
                 let contact=&refined.trims.trims[trim];
                 let edge=refined.recovery.native.trims[trim].as_ref().ok().and_then(|edges|edges.get(ordinal));
@@ -858,6 +859,8 @@ fn component_unresolved_trial(
             }
         }
         report["component_count"] = json!(count);
+        report["reversed_source_polygons"] = json!(result.reversed_source_polygons);
+        report["unresolved_source_winding"] = json!(result.unresolved_source_winding);
         return Ok((report, totals));
     }
     let report = json!({
@@ -867,6 +870,8 @@ fn component_unresolved_trial(
         "shell_condition": result.shell.as_ref().map(|_|"Closed"),
         "shell_exported": exported,
         "component_count": count,
+        "reversed_source_polygons": result.reversed_source_polygons,
+        "unresolved_source_winding": result.unresolved_source_winding,
         "component_reports": reports,
         "released_polygons": result.released_polygons,
         "max_native_vertex_displacement": totals.max_displacement,

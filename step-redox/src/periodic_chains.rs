@@ -45,8 +45,27 @@ pub(crate) fn translated_patch_residual(
 
 #[cfg(test)]
 const GEOM_TOL_MM: f64 = NATIVE_STEP_RECOVERY_MM;
-const MIN_FAMILY_INSTANCES: usize = 4;
-const MIN_LATTICE_FAMILY_VOTES: usize = 4;
+// The old four-by-four evidence floor is only a search priority. A
+// single family with two distinct stations already determines a translation.
+const PREFERRED_FAMILY_INSTANCES: usize = 4;
+const PREFERRED_FAMILY_VOTES: usize = 4;
+
+#[derive(Clone, Copy)]
+struct EvidenceFloor {
+    instances: usize,
+    families: usize,
+}
+
+impl EvidenceFloor {
+    const PREFERRED: Self = Self {
+        instances: PREFERRED_FAMILY_INSTANCES,
+        families: PREFERRED_FAMILY_VOTES,
+    };
+    const MINIMAL: Self = Self {
+        instances: 2,
+        families: 1,
+    };
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct PeriodicChainPattern {
@@ -164,32 +183,59 @@ pub(crate) fn detect_from_reduced(solid: &ReducedSolid) -> Option<PeriodicChainP
         .collect::<HashMap<_, _>>();
     let missing = face_ids.len().saturating_sub(geoms.len());
     let mut diagnostic = None;
-    for candidate in infer_lattices(&geoms, solid.recovery_tolerance_mm()) {
-        let projected =
-            noncartesian_frame(candidate.axis).map(|frame| project_geometries(&geoms, frame));
-        let geometry = projected.as_ref().unwrap_or(&geoms);
-        let Some(partition) = choose_partition(geometry, &candidate) else {
-            continue;
+    let closed = solid.validate_closed_topology().is_some();
+    // Try the most strongly supported proposals before enumerating weaker
+    // alternatives. The second tier is not a weaker geometric proof.
+    let preferred = infer_lattices(
+        &geoms,
+        solid.recovery_tolerance_mm(),
+        EvidenceFloor::PREFERRED,
+    );
+    for floor in [EvidenceFloor::PREFERRED, EvidenceFloor::MINIMAL] {
+        let alternatives;
+        let candidates = if floor.instances == EvidenceFloor::PREFERRED.instances {
+            &preferred
+        } else {
+            alternatives = infer_lattices(&geoms, solid.recovery_tolerance_mm(), floor);
+            &alternatives
         };
-        let Some(mut pattern) = build_pattern(
-            solid.solid_id(),
-            &face_ids,
-            geometry,
-            &candidate,
-            partition,
-            missing,
-        ) else {
-            continue;
-        };
-        pattern.read_only_proven &= solid.validate_closed_topology().is_some();
-        if pattern.read_only_proven {
-            pattern.repeat_boundary_proof = translation::prove_repeat(solid, &pattern);
-            if pattern.repeat_boundary_proof.is_some() {
-                return Some(pattern);
+        for candidate in candidates {
+            if floor.instances == EvidenceFloor::MINIMAL.instances
+                && preferred
+                    .iter()
+                    .any(|previous| same_lattice(previous, candidate))
+            {
+                continue;
             }
-        }
-        if diagnostic.is_none() {
-            diagnostic = Some(pattern);
+            let projected =
+                noncartesian_frame(candidate.axis).map(|frame| project_geometries(&geoms, frame));
+            let geometry = projected.as_ref().unwrap_or(&geoms);
+            let Some(partition) = choose_partition(geometry, candidate) else {
+                continue;
+            };
+            let Some(mut pattern) = build_pattern(
+                solid.solid_id(),
+                &face_ids,
+                geometry,
+                candidate,
+                partition,
+                missing,
+            ) else {
+                continue;
+            };
+            pattern.read_only_proven &= closed;
+            if pattern.read_only_proven {
+                pattern.repeat_boundary_proof = translation::prove_repeat(solid, &pattern);
+                if pattern.repeat_boundary_proof.is_some() {
+                    return Some(pattern);
+                }
+                // A plausible partition without bounded translated patch
+                // correspondence is diagnostic evidence, not a proven chain.
+                pattern.read_only_proven = false;
+            }
+            if diagnostic.is_none() {
+                diagnostic = Some(pattern);
+            }
         }
     }
     diagnostic
@@ -306,7 +352,11 @@ fn fit_dense_row(row: &[(f64, u64)], tolerance_mm: f64) -> Option<(f64, f64)> {
 /// The maximum-support common pitch lies in the overlap of closed row
 /// intervals. Each maximal overlap starts at a lower endpoint; evaluate
 /// those instead of testing only the individual least-squares estimates.
-fn common_pitches(rows: &[(Row, DenseRowFit)], tolerance_mm: f64) -> Vec<(Vec<Row>, f64, f64)> {
+fn common_pitches(
+    rows: &[(Row, DenseRowFit)],
+    tolerance_mm: f64,
+    min_families: usize,
+) -> Vec<(Vec<Row>, f64, f64)> {
     let mut starts = rows.iter().map(|(_, fit)| fit.lower).collect::<Vec<_>>();
     starts.sort_unstable_by(f64::total_cmp);
     starts.dedup_by(|a, b| a.total_cmp(b).is_eq());
@@ -316,7 +366,7 @@ fn common_pitches(rows: &[(Row, DenseRowFit)], tolerance_mm: f64) -> Vec<(Vec<Ro
             .iter()
             .filter(|(_, fit)| fit.lower <= start && start <= fit.upper)
             .collect::<Vec<_>>();
-        if matched.len() < MIN_LATTICE_FAMILY_VOTES {
+        if matched.len() < min_families {
             continue;
         }
         let Some(count) = crate::numeric::exact_usize_to_f64(matched.len()) else {
@@ -377,78 +427,121 @@ fn row_residual(row: &[(f64, u64)], pitch: f64) -> Option<f64> {
 
 #[cfg(test)]
 fn infer_lattice(geoms: &HashMap<u64, FaceGeom>, tolerance_mm: f64) -> Option<LatticeCandidate> {
-    infer_lattices(geoms, tolerance_mm).into_iter().next()
+    infer_lattices(geoms, tolerance_mm, EvidenceFloor::PREFERRED)
+        .into_iter()
+        .next()
+        .or_else(|| {
+            infer_lattices(geoms, tolerance_mm, EvidenceFloor::MINIMAL)
+                .into_iter()
+                .next()
+        })
 }
 
 /// Try the precise and source-accuracy proposal scales independently. A
 /// nearby distinct face must not suppress a valid exact repeat family, and
 /// a noisy repeat family must not require exact numerical coincidence.
-fn infer_lattices(geoms: &HashMap<u64, FaceGeom>, tolerance_mm: f64) -> Vec<LatticeCandidate> {
+fn infer_lattices(
+    geoms: &HashMap<u64, FaceGeom>,
+    tolerance_mm: f64,
+    floor: EvidenceFloor,
+) -> Vec<LatticeCandidate> {
     let mut candidates = Vec::new();
     for grouping_tolerance in [NUMERICAL_GEOMETRY_TOL_MM.min(tolerance_mm), tolerance_mm] {
-        let groups = intrinsic_groups(geoms.values(), grouping_tolerance);
-        let mut best = None;
+        let groups = intrinsic_groups(geoms.values(), grouping_tolerance, floor.instances);
+        let mut scale_candidates = Vec::new();
         for (axis_index, axis) in CARTESIAN_AXES.into_iter().enumerate() {
             infer_axis_lattice(
                 geoms,
                 &groups,
-                axis_index,
-                axis,
+                (axis_index, axis),
                 grouping_tolerance,
                 tolerance_mm,
-                &mut best,
+                floor,
+                &mut scale_candidates,
             );
         }
-        for axis in proposed_axes(geoms, &groups, grouping_tolerance) {
+        for axis in proposed_axes(geoms, &groups, grouping_tolerance, floor) {
             infer_axis_lattice(
                 geoms,
                 &groups,
-                0,
-                axis,
+                (0, axis),
                 grouping_tolerance,
                 tolerance_mm,
-                &mut best,
+                floor,
+                &mut scale_candidates,
             );
         }
-        if let Some(candidate) = best
-            && candidate.votes >= MIN_LATTICE_FAMILY_VOTES
+        // Select the strongest candidate using the existing numerical tie
+        // policy. Keep every other candidate for later proof rather than
+        // silently dropping alternate axes, counts and pitch intervals.
+        if let Some(best) = scale_candidates
+            .iter()
+            .enumerate()
+            .fold(
+                None::<(usize, &LatticeCandidate)>,
+                |best, (index, candidate)| {
+                    if best.is_none_or(|(_, current)| better_lattice(candidate, current)) {
+                        Some((index, candidate))
+                    } else {
+                        best
+                    }
+                },
+            )
+            .map(|(index, _)| index)
         {
-            candidates.push(candidate);
+            candidates.push(scale_candidates.swap_remove(best));
+        }
+        if floor.instances == EvidenceFloor::MINIMAL.instances {
+            candidates.extend(scale_candidates);
         }
     }
-    if candidates.len() == 2 && better_lattice(&candidates[1], &candidates[0]) {
-        candidates.swap(0, 1);
+    // A total order (unlike a tolerance comparator) is necessary for sorting
+    // the exhaustive tier. Preserve the existing preferred-tier tie policy.
+    if floor.instances == EvidenceFloor::PREFERRED.instances {
+        if candidates.len() == 2 && better_lattice(&candidates[1], &candidates[0]) {
+            candidates.swap(0, 1);
+        }
+    } else {
+        candidates.sort_by(|a, b| {
+            b.votes
+                .cmp(&a.votes)
+                .then_with(|| b.sites.cmp(&a.sites))
+                .then_with(|| a.residual_mm.total_cmp(&b.residual_mm))
+                .then_with(|| a.pitch_mm.total_cmp(&b.pitch_mm))
+                .then_with(|| a.axis_index.cmp(&b.axis_index))
+        });
     }
-    candidates.dedup_by(|a, b| {
-        crate::math3::distance(a.axis, b.axis) <= DEFAULT_STEP_RECOVERY_TOLERANCES.solid_direction
-            && (a.pitch_mm - b.pitch_mm).abs() <= NUMERICAL_GEOMETRY_TOL_MM
-            && a.site_family_rows == b.site_family_rows
-    });
+    candidates.dedup_by(|a, b| same_lattice(a, b));
     candidates
+}
+
+fn same_lattice(a: &LatticeCandidate, b: &LatticeCandidate) -> bool {
+    crate::math3::distance(a.axis, b.axis) <= DEFAULT_STEP_RECOVERY_TOLERANCES.solid_direction
+        && (a.pitch_mm - b.pitch_mm).abs() <= NUMERICAL_GEOMETRY_TOL_MM
+        && a.site_family_rows == b.site_family_rows
 }
 
 fn infer_axis_lattice(
     geoms: &HashMap<u64, FaceGeom>,
     groups: &[Vec<u64>],
-    axis_index: usize,
-    axis: [f64; 3],
+    (axis_index, axis): (usize, [f64; 3]),
     grouping_tolerance: f64,
     tolerance_mm: f64,
-    best: &mut Option<LatticeCandidate>,
+    floor: EvidenceFloor,
+    candidates: &mut Vec<LatticeCandidate>,
 ) {
     let frame = noncartesian_frame(axis).unwrap_or_else(|| cartesian_frame(axis_index));
-    let rows = translation_rows(geoms, groups, frame, grouping_tolerance);
+    let rows = translation_rows(geoms, groups, frame, grouping_tolerance, floor.instances);
     let mut by_count = BTreeMap::<usize, Vec<(Row, DenseRowFit)>>::new();
     for row in rows {
-        if row.len() >= MIN_FAMILY_INSTANCES
-            && let Some(fit) = dense_row_fit(&row, tolerance_mm)
-        {
+        if let Some(fit) = dense_row_fit(&row, tolerance_mm) {
             by_count.entry(row.len()).or_default().push((row, fit));
         }
     }
     for (sites, rows) in by_count {
-        for (matched, pitch_mm, residual_mm) in common_pitches(&rows, tolerance_mm) {
-            let candidate = LatticeCandidate {
+        for (matched, pitch_mm, residual_mm) in common_pitches(&rows, tolerance_mm, floor.families)
+        {
+            candidates.push(LatticeCandidate {
                 axis_index,
                 axis,
                 pitch_mm,
@@ -457,13 +550,7 @@ fn infer_axis_lattice(
                 sites,
                 votes: matched.len(),
                 site_family_rows: matched,
-            };
-            if best
-                .as_ref()
-                .is_none_or(|current| better_lattice(&candidate, current))
-            {
-                *best = Some(candidate);
-            }
+            });
         }
     }
 }
@@ -578,12 +665,14 @@ fn overlay_rows(geoms: &HashMap<u64, FaceGeom>, candidate: &LatticeCandidate) ->
                 !assigned.contains(&face.id) && face.span[axis] <= candidate.pitch_mm + tolerance
             }),
             grouping_tolerance,
+            2,
         );
         rows.extend(translation_rows(
             geoms,
             &groups,
             cartesian_frame(axis),
             grouping_tolerance,
+            2,
         ));
     }
     rows
@@ -595,8 +684,8 @@ fn promote_periodic_overlays(
     partition: &mut Partition,
 ) {
     let sites = partition.centers.len();
-    let min_run = sites.saturating_sub(2).max(MIN_FAMILY_INSTANCES);
-    if sites < MIN_FAMILY_INSTANCES || candidate.pitch_mm <= 0. {
+    let min_run = sites.saturating_sub(2).max(2);
+    if sites < 2 || candidate.pitch_mm <= 0. {
         return;
     }
     let pitch = candidate.pitch_mm;
@@ -881,13 +970,10 @@ fn build_pattern(
     // against that actual edit seam, not the whole-chain midpoint: a central
     // key/housing feature must remain stationary even if it happens to lie on
     // the positive half of the model.
+    let seam = partition.centers.len().saturating_sub(3);
     let tail_split = f64::midpoint(
-        *partition
-            .centers
-            .get(partition.centers.len().checked_sub(3)?)?,
-        *partition
-            .centers
-            .get(partition.centers.len().checked_sub(2)?)?,
+        *partition.centers.get(seam)?,
+        *partition.centers.get(seam + 1)?,
     );
     let mut fixed_negative = Vec::new();
     let mut fixed_middle = Vec::new();
@@ -987,8 +1073,7 @@ fn build_pattern(
             + partition.fixed.len()
             == all_face_ids.len();
 
-    let read_only_proven = candidate.votes >= MIN_LATTICE_FAMILY_VOTES
-        && complete_partition
+    let read_only_proven = complete_partition
         && nonmanifold_edges == 0
         && nonlocal_cross_site_edges == 0
         && adjacent_site_consistent
@@ -1553,6 +1638,75 @@ mod tests {
     }
 
     #[test]
+    fn small_oblique_repeat_is_not_rejected_by_vote_counts() -> anyhow::Result<()> {
+        let pitch = 5.0;
+        let axis = [0.6, 0.8, 0.];
+        for sites in [2_u32, 3] {
+            let geoms = (0..sites)
+                .map(|site| {
+                    let id = u64::from(site) + 1;
+                    (id, test_face(id, mul(axis, f64::from(site) * pitch)))
+                })
+                .collect::<HashMap<_, _>>();
+            let candidate = infer_lattice(&geoms, GEOM_TOL_MM)
+                .ok_or_else(|| anyhow::anyhow!("small repeat missing"))?;
+            assert_eq!(candidate.votes, 1);
+            assert_eq!(candidate.sites, usize::try_from(sites)?);
+            assert!(crate::math3::norm(cross(candidate.axis, axis)) < 1e-10);
+            assert!((candidate.pitch_mm - pitch).abs() < 1e-10);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn small_fused_tooth_chains_have_bounded_repeat_proof() -> anyhow::Result<()> {
+        use crate::cad_ir::{CadModel, CadNode, Profile2d};
+        use crate::cad_kernel::{CadKernel, monstertruck::MonstertruckKernel};
+        let pitch = 5.0;
+        let kernel = MonstertruckKernel::project_standard();
+        for sites in [2_u32, 3] {
+            // Extrude an actual connected polygonal rack, not synthetic face
+            // census records. The repeated three-wall tooth is separated by
+            // a real gap and the two ends are independent terminal faces.
+            let mut outline = vec![
+                [0., 0.],
+                [f64::from(sites) * pitch, 0.],
+                [f64::from(sites) * pitch, 2.],
+            ];
+            for site in (0..sites).rev() {
+                let x = f64::from(site) * pitch;
+                outline.extend([[x + 3.8, 2.], [x + 3.4, 3.8], [x + 1.4, 3.8], [x + 1., 2.]]);
+            }
+            outline.push([0., 2.]);
+            let mut model = CadModel::new();
+            let root = model.add_node(CadNode::Extrude {
+                profile: Profile2d::polygon(outline)?,
+                vector_mm: [0., 0., 1.],
+            });
+            model.add_root(root)?;
+            let evaluated = kernel.evaluate(&model, root)?;
+            let bytes = kernel.to_step(&evaluated)?;
+            let patterns = crate::detect_periodic_chains_bytes(bytes.as_bytes())?;
+            let chain = patterns
+                .iter()
+                .find(|chain| {
+                    chain.read_only_proven
+                        && chain.sites == sites as usize
+                        && (chain.pitch_mm - pitch).abs() < 1e-8
+                })
+                .ok_or_else(|| anyhow::anyhow!("small fused chain missing: {patterns:?}"))?;
+            let proof = chain
+                .repeat_boundary_proof
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("chain lacks bounded translation proof"))?;
+            assert!(proof.matched_faces >= 3);
+            assert!(chain.complete_partition);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn lattice_ties_choose_a_stable_axis() -> anyhow::Result<()> {
         let pitch = 2.54;
         let mut geoms = HashMap::new();
@@ -1688,8 +1842,8 @@ mod tests {
                 );
             }
         }
-        let groups = intrinsic_groups(geoms.values(), GEOM_TOL_MM);
-        let rows = translation_rows(&geoms, &groups, cartesian_frame(0), GEOM_TOL_MM);
+        let groups = intrinsic_groups(geoms.values(), GEOM_TOL_MM, 2);
+        let rows = translation_rows(&geoms, &groups, cartesian_frame(0), GEOM_TOL_MM, 2);
         assert!(rows.iter().all(|row| row.len() <= 8));
         assert_eq!(rows.iter().map(Vec::len).sum::<usize>(), 12);
         Ok(())
@@ -1733,7 +1887,7 @@ mod tests {
             tolerance_mm: GEOM_TOL_MM,
             residual_mm: 0.0,
             sites: centers.len(),
-            votes: MIN_LATTICE_FAMILY_VOTES,
+            votes: PREFERRED_FAMILY_VOTES,
             site_family_rows: Vec::new(),
         };
         let mut partition = Partition {

@@ -89,10 +89,12 @@ fn blossom<T: Copy>(
     knots: &[f64],
     index: usize,
     degree: usize,
+    [start, end]: [f64; 2],
     blend: impl Fn(T, T, f64, f64, f64) -> Option<T>,
 ) -> Option<Vec<T>> {
-    let start = knots[index];
-    let end = knots[index + 1];
+    if !(knots[index] <= start && start < end && end <= knots[index + 1]) {
+        return None;
+    }
     let source = &points[index - degree..=index];
     // A clamped Bézier chain already has the desired coefficients. This also
     // preserves their exact floating representation in interval proofs.
@@ -144,6 +146,7 @@ pub fn proof_bezier_spans(curve: &BsplineCurve<Vector4>) -> Option<Vec<ProofBezi
                 knots,
                 index,
                 degree,
+                [knots[index], knots[index + 1]],
                 |a, b, parameter, left, right| {
                     let width = right - left;
                     let numerator = parameter - left;
@@ -211,11 +214,94 @@ impl IntervalBezierSpan {
     }
 }
 
+/// Exact active partition of a validated B-spline axis.
+pub fn active_knot_partition(knots: &[f64], count: usize) -> Option<Vec<f64>> {
+    let (_, indices) = span_layout(knots, count)?;
+    Some(
+        std::iter::once(knots[*indices.first()?])
+            .chain(indices.into_iter().map(|index| knots[index + 1]))
+            .collect(),
+    )
+}
+
+// Finite binary64 products have at most 106 significand bits. Compare
+// their exact dyadic values without rounding, overflow or underflow.
+// A single common weight ratio is sufficient for equality of rational
+// boundary curves in the same knot basis, including independently scaled
+// Bézier patches at a fully repeated knot.
+fn dyadic_product(a: f64, b: f64) -> Option<(u128, i32, i16)> {
+    if !a.is_finite() || !b.is_finite() {
+        return None;
+    }
+    let (a_mantissa, a_exp, a_sign) = num_traits::Float::integer_decode(a);
+    let (b_mantissa, b_exp, b_sign) = num_traits::Float::integer_decode(b);
+    let product = u128::from(a_mantissa) * u128::from(b_mantissa);
+    if product == 0 {
+        return Some((0, 0, 0));
+    }
+    let zeros = product.trailing_zeros();
+    let exponent = i32::from(a_exp) + i32::from(b_exp) + i32::try_from(zeros).ok()?;
+    Some((
+        product >> zeros,
+        exponent,
+        i16::from(a_sign) * i16::from(b_sign),
+    ))
+}
+
+pub fn same_rational_boundary<'a>(
+    mut pairs: impl Iterator<Item = (&'a Vector4, &'a Vector4)>,
+) -> bool {
+    let Some((first, second)) = pairs.next() else {
+        return false;
+    };
+    let weights = (first.w, second.w);
+    if weights.0 <= 0.0 || weights.1 <= 0.0 || !weights.0.is_finite() || !weights.1.is_finite() {
+        return false;
+    }
+    std::iter::once((first, second))
+        .chain(pairs)
+        .all(|(left, right)| {
+            left.w > 0.0
+                && right.w > 0.0
+                && (0..4).all(|i| {
+                    let product = dyadic_product(left[i], weights.1);
+                    product.is_some() && product == dyadic_product(right[i], weights.0)
+                })
+        })
+}
+
+/// Certify continuity at every full-multiplicity interior knot. Ordinary
+/// lower multiplicities already imply continuity of the homogeneous spline.
+pub fn continuous_axis_partition(
+    knots: &[f64],
+    count: usize,
+    seam_equal: impl Fn(usize, usize) -> bool,
+) -> Option<Vec<f64>> {
+    let (degree, indices) = span_layout(knots, count)?;
+    for pair in indices.windows(2) {
+        if pair[1] - pair[0] == degree + 1 && !seam_equal(pair[0], pair[1] - degree) {
+            return None;
+        }
+    }
+    active_knot_partition(knots, count)
+}
+
 /// Extract interval coefficient enclosures along one validated knot axis.
 #[must_use = "all active spans must be present for a whole-domain proof"]
 pub fn interval_bezier_spans(
     points: &[IntervalControl],
     knots: &[f64],
+) -> Option<Vec<IntervalBezierSpan>> {
+    interval_bezier_spans_on_partition(points, knots, &active_knot_partition(knots, points.len())?)
+}
+
+/// Refine the original partition by additional exact parameter stations.
+/// The original blossom is evaluated directly on each restricted interval;
+/// no rounded knot insertion or approximate equality is used.
+pub fn interval_bezier_spans_on_partition(
+    points: &[IntervalControl],
+    knots: &[f64],
+    cuts: &[f64],
 ) -> Option<Vec<IntervalBezierSpan>> {
     if !points
         .iter()
@@ -224,34 +310,58 @@ pub fn interval_bezier_spans(
         return None;
     }
     let (degree, indices) = span_layout(knots, points.len())?;
-    indices
-        .into_iter()
-        .map(|index| {
-            let values = blossom(
-                points,
-                knots,
-                index,
-                degree,
-                |a, b, parameter, left, right| {
-                    let left = Interval::point(left);
-                    let alpha = Interval::point(parameter)
-                        .sub_outward(left)
-                        .checked_div(Interval::point(right).sub_outward(left))?
-                        .intersection(Interval::range(0.0, 1.0))?;
-                    Some(std::array::from_fn(|i| {
-                        let hull = a[i].union(b[i]);
-                        a[i].add_outward(b[i].sub_outward(a[i]).mul_outward(alpha))
-                            .intersection(hull)
-                            .unwrap_or(hull)
-                    }))
-                },
-            )?;
-            Some(IntervalBezierSpan {
-                values,
-                parameter: [knots[index], knots[index + 1]],
-            })
-        })
-        .collect()
+    let count = cuts.len().checked_sub(1)?;
+    if count == 0
+        || count > MAX_PROOF_SPANS
+        || count
+            .checked_mul(degree)?
+            .checked_mul(degree + 1)?
+            .checked_mul(degree + 1)?
+            / 2
+            > MAX_BLOSSOM_STEPS
+        || !same_algebraic_knot(*cuts.first()?, knots[*indices.first()?])
+        || !same_algebraic_knot(*cuts.last()?, knots[*indices.last()? + 1])
+        || !cuts.iter().all(|knot| knot.is_finite())
+        || !cuts.windows(2).all(|pair| pair[0] < pair[1])
+    {
+        return None;
+    }
+    let mut span = 0;
+    let mut result = Vec::with_capacity(count);
+    for pair in cuts.windows(2) {
+        let parameter = [pair[0], pair[1]];
+        span += indices
+            .get(span..)?
+            .partition_point(|&index| knots[index + 1] <= parameter[0]);
+        let index = *indices.get(span)?;
+        // A missing original knot would make this subinterval cross a span.
+        if parameter[0] < knots[index] || parameter[1] > knots[index + 1] {
+            return None;
+        }
+        let values = blossom(points, knots, index, degree, parameter, interval_blend)?;
+        result.push(IntervalBezierSpan { values, parameter });
+    }
+    Some(result)
+}
+
+fn interval_blend(
+    a: IntervalControl,
+    b: IntervalControl,
+    parameter: f64,
+    left: f64,
+    right: f64,
+) -> Option<IntervalControl> {
+    let left = Interval::point(left);
+    let alpha = Interval::point(parameter)
+        .sub_outward(left)
+        .checked_div(Interval::point(right).sub_outward(left))?
+        .intersection(Interval::range(0.0, 1.0))?;
+    Some(std::array::from_fn(|i| {
+        let hull = a[i].union(b[i]);
+        a[i].add_outward(b[i].sub_outward(a[i]).mul_outward(alpha))
+            .intersection(hull)
+            .unwrap_or(hull)
+    }))
 }
 
 /// Enclose every active Bézier span of the actual homogeneous curve.
@@ -265,6 +375,84 @@ pub fn proof_interval_bezier_spans(
         .map(|v| [v.x, v.y, v.z, v.w].map(Interval::point))
         .collect();
     interval_bezier_spans(&points, curve.knot_vector().as_ref())
+}
+
+/// Bound the two-sided locus change from splitting an authored positive-weight
+/// rational B-spline into an ordered, complete partition of its original
+/// parameter domain.
+///
+/// Child knots must refine, rather than remove, every
+/// original positive knot interval, with the original degree retained.
+/// The certificate compares exact interval-enclosed Bernstein coefficients
+/// on each child span; no sampled curve equality or tolerance-based knot
+/// grouping is used. It also checks that no parameter interval was lost.
+/// Returns None for unresolved arithmetic or unsupported partitions.
+#[must_use = "subdivision must retain its complete original curve locus"]
+pub fn certify_rational_curve_subdivision<'a>(
+    source: &BsplineCurve<Vector4>,
+    pieces: impl IntoIterator<Item = &'a BsplineCurve<Vector4>>,
+) -> Option<f64> {
+    let knots = source.knot_vector().as_ref();
+    let points = source
+        .control_points()
+        .iter()
+        .map(|p| [p.x, p.y, p.z, p.w].map(Interval::point))
+        .collect::<Vec<_>>();
+    if !points
+        .iter()
+        .all(|p| p.iter().all(|v| v.finite()) && p[3].lo > 0.0)
+    {
+        return None;
+    }
+    let (degree, indices) = span_layout(knots, points.len())?;
+    // A cut at a discontinuity need not have a single shared vertex.
+    if indices.windows(2).any(|pair| pair[1] - pair[0] > degree) {
+        return None;
+    }
+    let mut parent = 0;
+    let mut cursor = knots[*indices.first()?];
+    let end = knots[*indices.last()? + 1];
+    let mut maximum = 0.0_f64;
+    let mut work = 0usize;
+    for piece in pieces {
+        let spans = proof_interval_bezier_spans(piece)?;
+        for child in spans {
+            work = work.checked_add(child.values.len().checked_pow(3)?)?;
+            if work > MAX_BLOSSOM_STEPS {
+                return None;
+            }
+            let [a, b] = child.parameter;
+            if !same_algebraic_knot(a, cursor) || child.values.len() != degree + 1 {
+                return None;
+            }
+            while indices.get(parent).is_some_and(|&i| knots[i + 1] <= a) {
+                parent += 1;
+            }
+            let index = *indices.get(parent)?;
+            let original = blossom(&points, knots, index, degree, [a, b], interval_blend)?;
+            let old = RationalControlBounds::from_controls(original.iter())?;
+            let new = RationalControlBounds::from_controls(child.values.iter())?;
+            let mut delta = [Interval::point(0.0); 4];
+            for (p, q) in original.iter().zip(&child.values) {
+                for axis in 0..4 {
+                    delta[axis] = delta[axis].union(q[axis].sub_outward(p[axis]));
+                }
+            }
+            // In homogeneous coordinates Q/W_new - P/W_old equals
+            // ((Q-P) - (P/W_old)*(W_new-W_old))/W_new.
+            // Bernstein convex hulls bound every term on the whole span.
+            let mut squared = Interval::point(0.0);
+            for axis in 0..3 {
+                let residual = delta[axis]
+                    .sub_outward(old.position[axis].mul_outward(delta[3]))
+                    .checked_div(new.weight)?;
+                squared = squared.add_outward(residual.square());
+            }
+            maximum = maximum.max(squared.sqrt()?.hi);
+            cursor = b;
+        }
+    }
+    (same_algebraic_knot(cursor, end) && maximum.is_finite()).then_some(maximum)
 }
 
 /// Positive rational control-hull bounds shared by curve and surface proofs.
@@ -339,6 +527,34 @@ mod tests {
     use crate::prelude::{InnerSpace, KnotVector, NurbsCurve, ParametricCurve};
 
     fn p(x: f64, y: f64, z: f64, w: f64) -> Vector4 { Vector4::new(x, y, z, w) }
+
+    #[test]
+    fn subdivision_certificate_covers_rational_knots_and_rejects_lost_domain() {
+        use crate::prelude::Cut;
+        let original = BsplineCurve::new_unchecked(
+            KnotVector::from(vec![0.0, 0.0, 0.0, 0.4, 0.4 + 1.0e-9, 1.0, 1.0, 1.0]),
+            vec![
+                p(0.0, 0.0, 0.0, 1.0),
+                p(1.0, 2.0, 0.0, 2.0),
+                p(2.0, -1.0, 0.0, 1.0),
+                p(3.0, 1.0, 0.0, 1.5),
+                p(4.0, 0.0, 0.0, 1.0),
+            ],
+        );
+        let mut left = original.clone();
+        let mut middle = left.cut(0.2);
+        let right = middle.cut(0.7);
+        let bound = certify_rational_curve_subdivision(&original, [&left, &middle, &right])
+            .expect("complete rational partition");
+        assert!(bound < 1.0e-10);
+        assert!(certify_rational_curve_subdivision(&original, [&left, &right]).is_none());
+        let mut controls = middle.control_points().clone();
+        controls[1].y += 0.01;
+        let displaced = BsplineCurve::new_unchecked(middle.knot_vector().clone(), controls);
+        let bound = certify_rational_curve_subdivision(&original, [&left, &displaced, &right])
+            .expect("same parameter partition");
+        assert!(bound > 0.001);
+    }
 
     #[test]
     fn single_bezier_preserves_homogeneous_controls() {

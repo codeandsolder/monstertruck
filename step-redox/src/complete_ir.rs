@@ -548,15 +548,15 @@ impl WholeSolidRecoveryState {
         Ok(changes)
     }
 
+    fn has_constructive_fragment(&self, source: SourceEntity) -> bool {
+        self.has_constructive_recovery(source, false)
+    }
+
     fn constructively_unresolved_sources(&self) -> BTreeSet<SourceEntity> {
         self.source_solids
             .iter()
             .copied()
-            .filter(|source| {
-                self.selected
-                    .get(source)
-                    .is_none_or(|selected| !is_constructive_source(&selected.fragment.source))
-            })
+            .filter(|&source| !self.has_constructive_fragment(source))
             .collect()
     }
 
@@ -4868,7 +4868,16 @@ END-ISO-10303-21;
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
         let report = recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
         assert_eq!(report.body_count, 1);
-        assert_eq!(report.constructively_recovered_solid_count, 1);
+        assert_eq!(
+            report.constructively_recovered_solid_count,
+            1,
+            "selected: {:?}; failures: {:?}",
+            report
+                .selected_fragments()
+                .map(|candidate| &candidate.fragment.source)
+                .collect::<Vec<_>>(),
+            report.kernel_recovery_failures
+        );
         assert_eq!(report.unrecovered_solid_count, 0);
         assert_eq!(
             report.source_boundary_verified_solids,
