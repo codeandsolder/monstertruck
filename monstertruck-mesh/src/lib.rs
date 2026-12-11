@@ -45,6 +45,8 @@ pub trait Attributes<V> {
     type Output;
     /// get attribution corresponding to vertex
     fn get(&self, vertex: V) -> Option<Self::Output>;
+    /// Whether the vertex references existing attributes, without retrieving them.
+    fn has_vertex(&self, vertex: V) -> bool;
 }
 
 /// transform attributions

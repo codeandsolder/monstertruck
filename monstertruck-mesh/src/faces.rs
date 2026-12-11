@@ -273,12 +273,13 @@ impl<V: Copy> Faces<V> {
     #[inline]
     pub(super) fn is_compatible(&self, attrs: &impl Attributes<V>) -> Result<(), Error<V>>
     where V: std::fmt::Debug {
-        self.face_iter()
-            .flatten()
-            .try_for_each(|v| match attrs.get(*v) {
-                Some(_) => Ok(()),
-                None => Err(Error::OutOfRange(*v)),
-            })
+        self.face_iter().flatten().try_for_each(|v| {
+            if attrs.has_vertex(*v) {
+                Ok(())
+            } else {
+                Err(Error::OutOfRange(*v))
+            }
+        })
     }
 
     /// Returns iterator with triangulation faces
