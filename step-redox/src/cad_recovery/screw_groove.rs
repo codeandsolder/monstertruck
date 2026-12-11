@@ -688,6 +688,7 @@ mod tests {
         use crate::cad_ir::BooleanOp;
         use crate::cad_kernel::{CadKernel, ReplayMode, monstertruck::MonstertruckKernel};
         use crate::cad_recovery::{ConstructiveStep, compose_constructive_sequence_model};
+        use anyhow::Context;
         use monstertruck_modeling::builder::{ScrewStockError, rational_screw_stock_cut_host};
 
         let parsed = ParsedStepSource::parse(include_bytes!(
