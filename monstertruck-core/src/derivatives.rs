@@ -201,7 +201,7 @@ impl<V> CurveDerivatives<V> {
     /// let derivs1 = CurveDerivatives::try_from(raw_derivs1).map_err(anyhow::Error::msg)?;
     ///
     /// // curve0(t).dot(&curve1(t)) = cos(t)
-    /// let res = derivs0.combinatorial_derivative(&derivs1, Vector2::dot, 2);
+    /// let res = derivs0.combinatorial_derivative(&derivs1, |a, b| a.dot(&b), 2);
     /// let ans = -f64::cos(t);
     ///
     /// assert_near2!(res, ans);
@@ -253,7 +253,7 @@ impl<V> CurveDerivatives<V> {
     /// let derivs1 = CurveDerivatives::try_from(raw_derivs1).map_err(anyhow::Error::msg)?;
     ///
     /// // curve0(t).dot(&curve1(t)) = cos(t)
-    /// let res = derivs0.combinatorial_derivatives(&derivs1, Vector2::dot);
+    /// let res = derivs0.combinatorial_derivatives(&derivs1, |a, b| a.dot(&b));
     /// let raw_ans: [f64; 3] = [f64::cos(t), -f64::sin(t), -f64::cos(t)];
     /// let ans = CurveDerivatives::try_from(raw_ans).map_err(anyhow::Error::msg)?;
     ///
