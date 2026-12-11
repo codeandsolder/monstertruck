@@ -25,6 +25,7 @@ mod stock;
 mod trim;
 pub use stock::{ScrewStockBand, ScrewStockEnvelope};
 pub use trim::ScrewGrooveTrimCertificate;
+pub(crate) use trim::{CertifiedScrewBoundary, CertifiedScrewChain, CertifiedScrewStrip};
 
 /// A connected external screw groove, with the original authored sweep
 /// domain (which can extend beyond the actual trimmed groove at both ends).
@@ -62,7 +63,7 @@ impl RationalScrewGroove {
         let index = crate::step_graph::build_index(entities);
         let units = SourceLengthUnits::new(entities, &index);
         let space = units.model_space(source.id)?;
-        trim::certify(&solid, self, entities, &index, space)
+        Ok(trim::certify_geometry(&solid, self, entities, &index, space)?.certificate)
     }
 
     /// Plan an atomic restoration of the pre-groove outer stock, retaining all
@@ -458,6 +459,29 @@ fn detect_in_solid(
         }
     }
     result
+}
+
+/// Discover and prove screw families under the caller's physical boundary
+/// comparison budget. Only independently qualified families contribute
+/// witnesses. Unsupported regions still fail the ordinary boundary proof.
+pub(crate) fn certified_screw_boundaries(
+    solid_id: u64,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+    space: StepModelSpace,
+    tolerance_mm: f64,
+) -> Vec<CertifiedScrewBoundary> {
+    let Some(solid) = ReducedSolid::from_step(solid_id, entities, index, space, tolerance_mm)
+    else {
+        return Vec::new();
+    };
+    if solid.validate_closed_topology().is_none() {
+        return Vec::new();
+    }
+    detect_in_solid(&solid, entities, index, space)
+        .into_iter()
+        .filter_map(|groove| trim::certify_geometry(&solid, &groove, entities, index, space).ok())
+        .collect()
 }
 
 /// Discover connected screw groove tool candidates in physical millimetres.

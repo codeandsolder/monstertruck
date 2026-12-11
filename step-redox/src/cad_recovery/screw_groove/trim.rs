@@ -33,6 +33,31 @@ pub struct ScrewGrooveTrimCertificate {
     pub max_residual_mm: f64,
 }
 
+/// The independently generated carrier and all actual trim witnesses used
+/// by the local proof. The boundary-signature provider consumes these
+/// exact same witnesses, rather than reconstructing a second hypothesis.
+pub(crate) struct CertifiedScrewStrip {
+    pub face_id: u64,
+    pub rows: [Curve; 2],
+    pub forward: bool,
+    pub residual_mm: f64,
+}
+
+pub(crate) struct CertifiedScrewChain {
+    pub edge_ids: Vec<u64>,
+    pub curve: Curve,
+    pub range: [f64; 2],
+    /// Original topological endpoints ordered by increasing motion parameter.
+    pub endpoints_mm: [[f64; 3]; 2],
+    pub residual_mm: f64,
+}
+
+pub(crate) struct CertifiedScrewBoundary {
+    pub certificate: ScrewGrooveTrimCertificate,
+    pub strips: Vec<CertifiedScrewStrip>,
+    pub chains: Vec<CertifiedScrewChain>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 enum Owner {
     Strip(u64),
@@ -521,13 +546,13 @@ fn source_chart_orientation(
     Ok((orientations, bound))
 }
 
-pub(super) fn certify(
+pub(super) fn certify_geometry(
     solid: &ReducedSolid,
     groove: &RationalScrewGroove,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
     space: StepModelSpace,
-) -> Result<ScrewGrooveTrimCertificate> {
+) -> Result<CertifiedScrewBoundary> {
     ensure!(
         solid.solid_id() == groove.solid_id,
         "screw trim body mismatch"
@@ -564,8 +589,29 @@ pub(super) fn certify(
     let curve_geometry = |id| brep::curve_geometry_for_incidence_proof(id, entities, index, space);
     let mut edges = BTreeSet::new();
     let mut max_fit = 0.0_f64;
+    let mut strips = Vec::new();
+    let mut chains = BTreeMap::<Vec<u64>, CertifiedScrewChain>::new();
     for (i, &id) in groove.meridian_face_ids.iter().enumerate() {
         let face = solid.face(id).context("source screw face missing")?;
+        let initial = |[r, z]| {
+            groove.motion.origin() + groove.motion.axis() * z + groove.radial_direction * r
+        };
+        let rows = [
+            groove
+                .motion
+                .curve(initial(groove.meridian_mm[i]))
+                .context("cannot construct first screw carrier row")?,
+            groove
+                .motion
+                .curve(initial(groove.meridian_mm[i + 1]))
+                .context("cannot construct second screw carrier row")?,
+        ];
+        strips.push(CertifiedScrewStrip {
+            face_id: id,
+            rows,
+            forward: orientations[i],
+            residual_mm: surface_error.max(groove.max_chart_residual_mm),
+        });
         let mut expected = chart
             .expected(i)
             .with_context(|| format!("source screw face #{id} predicted trim"))?;
@@ -584,7 +630,36 @@ pub(super) fn certify(
             )
             .with_context(|| format!("source screw face #{id} trim on {owner:?}"))?;
             max_fit = max_fit.max(fit);
-            edges.extend(chain.iter().map(|edge| edge.edge_id));
+            let ordered = self::chain(&chain)?;
+            let first = Point3::from(ordered.first().context("missing trim start")?.start_mm);
+            let last = Point3::from(ordered.last().context("missing trim end")?.end_mm);
+            let start = predicted.curve.evaluate(predicted.range[0]);
+            let end = predicted.curve.evaluate(predicted.range[1]);
+            let direct = first.distance(start).max(last.distance(end));
+            let reverse = first.distance(end).max(last.distance(start));
+            let endpoints_mm = if direct < reverse {
+                [first.into(), last.into()]
+            } else {
+                [last.into(), first.into()]
+            };
+            let mut ids = chain.iter().map(|edge| edge.edge_id).collect::<Vec<_>>();
+            ids.sort_unstable();
+            edges.extend(ids.iter().copied());
+            // A strip/strip rail is certified on both incident faces.
+            // Their shared source edge set is the exact identity of the
+            // witness; do not emit duplicate physical boundary chains.
+            chains
+                .entry(ids.clone())
+                .and_modify(|previous| {
+                    previous.residual_mm = previous.residual_mm.max(chart_error + fit)
+                })
+                .or_insert(CertifiedScrewChain {
+                    edge_ids: ids,
+                    curve: predicted.curve,
+                    range: predicted.range,
+                    endpoints_mm,
+                    residual_mm: chart_error + fit,
+                });
         }
         ensure!(
             expected.is_empty(),
@@ -592,9 +667,13 @@ pub(super) fn certify(
             expected.keys()
         );
     }
-    Ok(ScrewGrooveTrimCertificate {
-        face_ids: groove.strip_face_ids.clone(),
-        edge_ids: edges.into_iter().collect(),
-        max_residual_mm: chart_error + max_fit,
+    Ok(CertifiedScrewBoundary {
+        certificate: ScrewGrooveTrimCertificate {
+            face_ids: groove.strip_face_ids.clone(),
+            edge_ids: edges.into_iter().collect(),
+            max_residual_mm: chart_error + max_fit,
+        },
+        strips,
+        chains: chains.into_values().collect(),
     })
 }
