@@ -6,7 +6,7 @@
 use super::{ANGULAR, Incidence, certify_generated_face, line_axis, orient};
 use crate::{Curve, Edge, EdgeId, Face, Shell, Surface, Vertex, VertexId, Wire, builder};
 use monstertruck_geometry::{
-    analytic_carrier::AnalyticSupport,
+    analytic_carrier::{AnalyticSupport, CarrierDomainRelation},
     analytic_curve_incidence::{CircularArcFrame, certify_circular_arc_coverage},
     prelude::*,
 };
@@ -517,6 +517,189 @@ fn replace_faces(
     Some(result)
 }
 
+/// A cap can be partitioned into arbitrary coplanar sectors (for
+/// example by a revolution or sectional Boolean). Traverse its physical
+/// support through shared, oppositely used edges, never through proximity.
+fn cap_component(
+    shell: &Shell,
+    incidence: &Incidence,
+    seed: usize,
+    reference: &Surface,
+) -> Option<Set<usize>> {
+    let mut component = Set::default();
+    component.insert(seed);
+    let mut pending = vec![seed];
+    while let Some(face) = pending.pop() {
+        for edge in shell.get(face)?.edge_iter() {
+            let [a, b] = incidence.edges.get(&edge.id())?.uses.as_slice() else {
+                return None;
+            };
+            if a.forward == b.forward || a.face == b.face {
+                return None;
+            }
+            let neighbor = if a.face == face {
+                b.face
+            } else if b.face == face {
+                a.face
+            } else {
+                return None;
+            };
+            if component.contains(&neighbor) {
+                continue;
+            }
+            let candidate = shell.get(neighbor)?.oriented_surface();
+            if matches!(candidate, Surface::Plane(_))
+                && crate::same_analytic_surface_domain(
+                    reference,
+                    &candidate,
+                    KERNEL_EPSILON,
+                    ANGULAR,
+                ) == Some(CarrierDomainRelation::SameOrientation)
+            {
+                component.insert(neighbor);
+                pending.push(neighbor);
+            }
+        }
+    }
+    Some(component)
+}
+
+/// Remove only internal partition coedges. Every surviving directed edge
+/// must have exactly one incoming and one outgoing use at its vertex.
+/// The result retains the actual original edge objects and identities.
+fn cap_boundary(
+    shell: &Shell,
+    incidence: &Incidence,
+    component: &Set<usize>,
+    reference: &Surface,
+) -> Option<Vec<Wire>> {
+    let mut outgoing = Map::<VertexId, Edge>::default();
+    let mut incoming = Set::default();
+    let mut order = Vec::new();
+    for (index, face) in shell.iter().enumerate() {
+        if !component.contains(&index) {
+            continue;
+        }
+        for edge in face.edge_iter() {
+            let [a, b] = incidence.edges.get(&edge.id())?.uses.as_slice() else {
+                return None;
+            };
+            if a.forward == b.forward || a.face == b.face {
+                return None;
+            }
+            if component.contains(&a.face) && component.contains(&b.face) {
+                continue;
+            }
+            if crate::certify_analytic_curve_on_surface(&edge.curve(), reference, KERNEL_EPSILON)
+                .deviation_mm()
+                .is_none()
+            {
+                return None;
+            }
+            let start = edge.front().id();
+            let end = edge.back().id();
+            if !incoming.insert(end) || outgoing.insert(start, edge).is_some() {
+                return None;
+            }
+            order.push(start);
+        }
+    }
+    if outgoing.is_empty()
+        || incoming.len() != outgoing.len()
+        || incoming.iter().any(|id| !outgoing.contains_key(id))
+    {
+        return None;
+    }
+    let mut boundaries = Vec::new();
+    // Start loops in source face/edge order, not hash-table order.
+    for start in order {
+        if !outgoing.contains_key(&start) {
+            continue;
+        }
+        let mut wire = Wire::new();
+        let mut cursor = start;
+        loop {
+            let edge = outgoing.remove(&cursor)?;
+            cursor = edge.back().id();
+            wire.push_back(edge);
+            if cursor == start {
+                break;
+            }
+        }
+        boundaries.push(wire);
+    }
+    outgoing.is_empty().then_some(boundaries)
+}
+
+struct CapRim {
+    shell: Shell,
+    cap: usize,
+    normal: Vector3,
+    wire: Wire,
+}
+
+fn cap_rim(
+    shell: &Shell,
+    incidence: &Incidence,
+    seed: usize,
+    selected: &Set<EdgeId>,
+) -> Option<CapRim> {
+    let reference = shell.get(seed)?.oriented_surface();
+    let Surface::Plane(plane) = &reference else {
+        return None;
+    };
+    let normal = plane.normal();
+    let component = cap_component(shell, incidence, seed, &reference)?;
+    let boundaries = if component.len() == 1 {
+        shell[seed].boundaries()
+    } else {
+        cap_boundary(shell, incidence, &component, &reference)?
+    };
+    let mut wires = boundaries.iter().filter(|wire| {
+        wire.len() == selected.len() && wire.iter().all(|edge| selected.contains(&edge.id()))
+    });
+    let wire = wires.next()?.clone();
+    if wires.next().is_some() || !wire.is_closed() {
+        return None;
+    }
+    if component.len() == 1 {
+        return Some(CapRim {
+            shell: shell.clone(),
+            cap: seed,
+            normal,
+            wire,
+        });
+    }
+
+    // Only the cap component is replaced. In particular, do not round-trip
+    // the whole shell through compressed topology and invalidate all edge
+    // handles held by native callers.
+    let first = *component.iter().min()?;
+    let mut merged = Face::new(boundaries, reference).ok()?;
+    merged.set_stable_id(shell[first].stable_id());
+    if !merged.is_geometric_consistent() {
+        return None;
+    }
+    let mut faces = Vec::with_capacity(shell.len() - component.len() + 1);
+    let mut cap = None;
+    for (index, face) in shell.iter().enumerate() {
+        if index == first {
+            cap = Some(faces.len());
+            faces.push(merged.clone());
+        } else if !component.contains(&index) {
+            faces.push(face.clone());
+        }
+    }
+    let shell = Shell::from(faces);
+    shell.check_solid_boundary().ok()?;
+    Some(CapRim {
+        shell,
+        cap: cap?,
+        normal,
+        wire,
+    })
+}
+
 pub(super) fn try_tangent_rim(
     shell: &Shell,
     edges: &[Edge],
@@ -537,24 +720,29 @@ pub(super) fn try_tangent_rim(
     if selected.len() != edges.len() {
         return None;
     }
-    let mut candidates = shell.iter().enumerate().filter_map(|(index, face)| {
-        let Surface::Plane(plane) = face.oriented_surface() else {
-            return None;
-        };
-        let mut wires = face.boundaries().into_iter().filter(|wire| {
-            wire.len() == selected.len() && wire.iter().all(|edge| selected.contains(&edge.id()))
-        });
-        let wire = wires.next()?;
-        (wires.next().is_none() && wire.is_closed()).then_some((index, plane.normal(), wire))
-    });
-    let (cap, normal, wire) = candidates.next()?;
+    let incidence = Incidence::new(shell);
+    // Any complete cap rim is incident to the first selected edge.
+    // Searching the connected carrier components is sufficient and avoids
+    // scanning or normalizing unrelated faces.
+    let mut candidates = incidence
+        .edges
+        .get(&edges.first()?.id())?
+        .uses
+        .iter()
+        .filter_map(|use_| cap_rim(shell, &incidence, use_.face, &selected));
+    let CapRim {
+        shell,
+        cap,
+        normal,
+        wire,
+    } = candidates.next()?;
     if candidates.next().is_some() {
         return None;
     }
-    let incidence = Incidence::new(shell);
+    let incidence = Incidence::new(&shell);
     let rim = wire
         .iter()
-        .map(|edge| RimEdge::new(shell, &incidence, edge.clone(), cap, normal))
+        .map(|edge| RimEdge::new(&shell, &incidence, edge.clone(), cap, normal))
         .collect::<Option<Vec<_>>>()?;
     let convex = rim.first()?.convex;
     if rim.iter().any(|edge| edge.convex != convex) {
@@ -583,5 +771,5 @@ pub(super) fn try_tangent_rim(
             )
         })
         .collect::<Option<Vec<_>>>()?;
-    replace_faces(shell, cap, &rim, &patches, &retained)
+    replace_faces(&shell, cap, &rim, &patches, &retained)
 }
