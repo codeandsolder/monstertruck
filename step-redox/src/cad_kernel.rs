@@ -1492,14 +1492,15 @@ pub mod monstertruck {
             evaluate_node(model, id, policy, cache)
         })? {
             screw_stock::ClippedHost::Applied(solid) => return Ok(solid),
-            screw_stock::ClippedHost::Unmatched(host) => {
+            screw_stock::ClippedHost::Unmatched(host, reason) => {
                 let tool = evaluate_node(model, children[1], policy, cache)?;
                 return fold_boolean(
                     op,
                     [Ok(host), Ok(tool)].into_iter(),
                     policy,
                     cache.replay_mode,
-                );
+                )
+                .with_context(|| format!("analytic clipped screw host refused: {reason}"));
             }
             screw_stock::ClippedHost::NotApplicable => {}
         }

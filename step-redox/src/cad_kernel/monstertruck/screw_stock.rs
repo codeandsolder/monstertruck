@@ -229,7 +229,7 @@ pub(super) fn evaluate(
 pub(super) enum ClippedHost {
     NotApplicable,
     Applied(Solid),
-    Unmatched(Solid),
+    Unmatched(Solid, ScrewStockError),
 }
 
 /// Subtract the explicitly clipped editable cutter from an arbitrary
@@ -261,8 +261,8 @@ pub(super) fn evaluate_clipped_host(
     let solid = evaluate_host(*host)?;
     match rational_screw_stock_cut_host(&solid, motion, radial, &cutter, &stock) {
         Ok(result) => Ok(ClippedHost::Applied(result)),
-        Err(ScrewStockError::UnsupportedDomain | ScrewStockError::HostMismatch(_)) => {
-            Ok(ClippedHost::Unmatched(solid))
+        Err(reason @ (ScrewStockError::UnsupportedDomain | ScrewStockError::HostMismatch(_))) => {
+            Ok(ClippedHost::Unmatched(solid, reason))
         }
         Err(error) => Err(error.into()),
     }
