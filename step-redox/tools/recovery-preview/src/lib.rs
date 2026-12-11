@@ -1361,12 +1361,12 @@ fn add_mesh_component(
                     stage.partial(format!("Recovered face tessellation refused: {reason}"));
                 }
             }
-            if refused_faces != 0 {
-                if let Some(group_info) = stage.info.groups.last_mut() {
-                    group_info.diagnostic = Some(format!(
-                        "{refused_faces} recovered faces refused tessellation"
-                    ));
-                }
+            if refused_faces != 0
+                && let Some(group_info) = stage.info.groups.last_mut()
+            {
+                group_info.diagnostic = Some(format!(
+                    "{refused_faces} recovered faces refused tessellation"
+                ));
             }
             stage.info.topology_faces += faces.len();
             if let Some(covered) = &mut stage.info.covered_polygons {
