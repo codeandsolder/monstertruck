@@ -629,6 +629,26 @@ mod tests {
                     kernel.summarize(&rebuilt).is_single_solid()
                 );
                 let exported = ParsedStepSource::parse(kernel.to_step(&rebuilt)?.as_bytes())?;
+                if host.is_some() {
+                    let result_entities = &exported.exchange.data[0].entities;
+                    let ids = crate::brep::manifold_solid_ids(result_entities);
+                    if let [id] = ids.as_slice() {
+                        let comparison = crate::boundary_proof::compare_analytic_boundaries(
+                            source.id,
+                            &exchange.data[source.data_section].entities,
+                            *id,
+                            result_entities,
+                        );
+                        eprintln!(
+                            "full antenna boundary equivalent={}, source support={}, rebuilt support={}, reasons={:?}/{:?}",
+                            comparison.equivalent,
+                            comparison.first.supported,
+                            comparison.second.supported,
+                            comparison.first.reason,
+                            comparison.second.reason,
+                        );
+                    }
+                }
                 let recovered = detect_rational_screw_grooves(&exported.exchange.data[0].entities);
                 eprintln!("replayed screw groove families: {}", recovered.len());
                 let index = crate::step_graph::build_index(&exported.exchange.data[0].entities);
