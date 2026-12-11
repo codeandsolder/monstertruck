@@ -25,6 +25,7 @@ use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::BTreeMap;
 
 mod circular;
+mod continuity;
 mod ruled;
 mod transitions;
 
@@ -337,10 +338,6 @@ fn slice_rings(
     graph.rings()
 }
 
-fn slab_profiles(solid: &ReducedSolid, frame: Frame, level: f64) -> Option<Vec<Profile2d>> {
-    section_profiles(&slice_rings(solid, frame, level)?)
-}
-
 fn extrusion_node(
     model: &mut CadModel,
     frame: Frame,
@@ -425,9 +422,16 @@ pub fn recover<K: CadKernel>(
             }
             continue;
         };
-        let Some(sections) = levels
+        let Some(rings) = levels
             .windows(2)
-            .map(|pair| slab_profiles(solid, frame, pair[0].midpoint(pair[1])))
+            .map(|pair| slice_rings(solid, frame, pair[0].midpoint(pair[1])))
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        let Some(sections) = rings
+            .iter()
+            .map(|rings| section_profiles(rings))
             .collect::<Option<Vec<_>>>()
         else {
             continue;
@@ -442,6 +446,18 @@ pub fn recover<K: CadKernel>(
                 model,
                 root,
                 CadFragmentSource::SectionalExtrusionTransitions {
+                    solid_id,
+                    face_ids: face_ids(),
+                    slabs,
+                },
+            ));
+        }
+        if let Some((model, root)) = continuity::model(frame, &levels, &rings)? {
+            candidates.push((
+                model.complexity_score(root)?,
+                model,
+                root,
+                CadFragmentSource::SectionalExtrusionUnion {
                     solid_id,
                     face_ids: face_ids(),
                     slabs,
