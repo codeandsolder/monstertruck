@@ -38,3 +38,23 @@ export function executionSummary(stages, phase, activePanel, runError, replayIss
   return {phase, stages:stages.map((stage, panel) => stageOutcome(stage, phase, activePanel, panel)),
     error:runError, replay_issue:replayIssue};
 }
+
+// Never substitute source geometry for a failed recovery. Give each empty
+// panel its own outcome and evidence, independent of the renderer.
+export function emptyPanelNotice(stage, outcome, replay, renderError) {
+  if(renderError)return {title:"GPU upload failed",message:renderError};
+  if(stage?.triangles>0)return null;
+  if(stage){
+    const title=stage.status==="error"?"Computation error":replay?"No replay geometry":
+      stage.status==="unrecovered"?"No admitted recovery":
+      stage.status==="partial"?"No recovered geometry":"No emitted geometry";
+    return {title,message:stage.notes?.[0]??"See run diagnostics for details."};
+  }
+  switch(outcome){
+    case "queued":return {title:"Queued",message:"Waiting for earlier computation."};
+    case "running":return {title:"Computing",message:"Geometry will appear when this stage completes."};
+    case "cancelled":return {title:"Cancelled",message:"Run comparison to compute this stage."};
+    case "not run":return {title:"Not executed",message:"See run diagnostics for the run outcome."};
+    default:return null;
+  }
+}
