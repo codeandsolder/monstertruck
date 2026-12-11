@@ -136,7 +136,7 @@ struct Selection {
     external: Map<EdgeId, RimUse>,
 }
 
-fn select(shell: &Shell, domain: &Domain) -> Result<Selection, &'static str> {
+fn select(shell: &Shell, domain: &Domain) -> std::result::Result<Selection, &'static str> {
     let surfaces = (0..domain.bands.len())
         .map(|i| topology::stock_surface(domain, i))
         .collect::<Vec<_>>();
@@ -222,7 +222,9 @@ fn select(shell: &Shell, domain: &Domain) -> Result<Selection, &'static str> {
                         ring_uses[band + 1].push(r)
                     }
                     _ => {
-                        return Err("stock boundary is not a correctly oriented circular interface");
+                        return Err(
+                            "stock boundary is not a correctly oriented circular interface",
+                        );
                     }
                 }
             }
