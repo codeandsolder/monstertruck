@@ -95,7 +95,12 @@ impl MeshEvidence {
                 let vertices = self
                     .source_polygon_vertices(id)
                     .ok_or(MeshRecoveryError::DegeneratePolygon(id))?;
-                input_polygon_from_ids(&self.positions, vertices.to_vec(), id, KERNEL_EPSILON)
+                input_polygon_from_ids(
+                    &self.source.positions,
+                    vertices.to_vec(),
+                    id,
+                    KERNEL_EPSILON,
+                )
             })
             .collect::<Result<Vec<InputPolygon>, _>>()?;
         let incidence = source_edge_incidence(polygons.iter().map(|p| p.vertices.as_slice()));
@@ -131,7 +136,7 @@ impl MeshEvidence {
                 };
                 supports.push(measure_planar_support(
                     &polygons,
-                    &self.positions,
+                    &self.source.positions,
                     group,
                     origin,
                     normal,
@@ -140,17 +145,18 @@ impl MeshEvidence {
         }
         let membership = assign_membership(&supports, count)?;
         let (support_interfaces, support_interface_indices) = build_support_interfaces(
-            &self.positions,
+            &self.source.positions,
             &polygons,
             &incidence,
             &membership,
             supports.len(),
         );
-        let mut refined = self.clone();
-        refined.planar_supports = supports;
-        refined.source_planar_support = membership;
-        refined.support_interfaces = support_interfaces;
-        refined.support_interface_indices = support_interface_indices;
-        Ok(refined)
+        Ok(Self {
+            source: std::sync::Arc::clone(&self.source),
+            planar_supports: supports,
+            source_planar_support: membership,
+            support_interfaces,
+            support_interface_indices,
+        })
     }
 }

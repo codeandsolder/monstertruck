@@ -262,8 +262,13 @@ impl RecoveryStats {
                 "error":part.analytic.err().map(ToString::to_string)}));
             return;
         };
-        self.active_polygons += recovery.evidence.provenance.original_polygon_ids.len();
-        self.canceled_sheets += recovery.evidence.provenance.canceled_sheets.len();
+        self.active_polygons += recovery
+            .evidence
+            .source
+            .provenance
+            .original_polygon_ids
+            .len();
+        self.canceled_sheets += recovery.evidence.source.provenance.canceled_sheets.len();
         self.source_volume = self
             .source_volume
             .zip(recovery.evidence.closed_source_volume())

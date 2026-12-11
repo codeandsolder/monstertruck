@@ -300,7 +300,7 @@ fn shared_periodic_trim_graph_roundtrips_as_analytic_step_solid()
     let partition = boundary.select_surface_partition(&[proposal], &evidence, 100)?;
     let graph = boundary.assemble_shared_trims(
         &partition,
-        &evidence.positions,
+        &evidence.source.positions,
         SharedTrimOptions {
             absolute_tolerance: 1.0e-8,
             relative_tolerance: 1.0e-4,
@@ -311,7 +311,7 @@ fn shared_periodic_trim_graph_roundtrips_as_analytic_step_solid()
     let native = boundary.construct_native_trims(
         &partition,
         &graph,
-        &evidence.positions,
+        &evidence.source.positions,
         NativeTrimOptions {
             max_vertex_displacement: 1.0e-8,
             intersection_tolerance: 1.0e-10,

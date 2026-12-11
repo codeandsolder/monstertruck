@@ -85,7 +85,7 @@ impl PinchedRimCompletion {
 
 fn oriented_plane(source: &Source<'_>, id: usize) -> Option<PlaneFrame> {
     let polygon = input_polygon_from_ids(
-        &source.evidence.positions,
+        &source.evidence.source.positions,
         source.polygons[id].to_vec(),
         id,
         KERNEL_EPSILON,
@@ -215,7 +215,7 @@ fn reference_chart(
     plane: PlaneFrame,
     options: StripCompletionOptions,
 ) -> Option<(usize, SurfaceCarrier, Chart)> {
-    let points = &index.source.evidence.positions;
+    let points = &index.source.evidence.source.positions;
     let tolerance = options.boundary.fit_tolerance;
     let mut side_vertices = BTreeSet::new();
     let mut regions = BTreeSet::new();
@@ -292,7 +292,7 @@ struct RimEdits {
 impl RimEdits {
     fn new(index: &Index<'_>) -> Self {
         Self {
-            positions: index.source.evidence.positions.clone(),
+            positions: index.source.evidence.source.positions.clone(),
             cuts: EdgeCuts::new(),
             fills: Vec::new(),
             paths: Vec::new(),
@@ -348,7 +348,7 @@ impl RimEdits {
         chart: Chart,
         options: StripCompletionOptions,
     ) -> Option<()> {
-        let points = &index.source.evidence.positions;
+        let points = &index.source.evidence.source.positions;
         let stations = sample_stations_with(points, &paths, chart, options, |id, next, ray| {
             id.map_or_else(
                 || chord_station(chart, points, &paths[1], next, ray),
@@ -490,14 +490,15 @@ fn remesh_retained(
             affected.extend(polygon);
             continue;
         }
-        let origin =
-            BoundaryPolygonOrigin::Source(source.evidence.provenance.original_polygon_ids[id]);
+        let origin = BoundaryPolygonOrigin::Source(
+            source.evidence.source.provenance.original_polygon_ids[id],
+        );
         if !planar::edges(polygon).any(|(a, b)| edits.cuts.contains_key(&edge_key(a, b).0)) {
             facets.push((polygon.to_vec(), origin));
             continue;
         }
         let (children, displacement) = remesh_polygon(
-            &source.evidence.positions,
+            &source.evidence.source.positions,
             &edits.positions,
             polygon,
             id,
@@ -561,7 +562,7 @@ fn observed_coverage(
     plane: PlaneFrame,
     options: PinchedRimOptions,
 ) -> Option<(f64, usize)> {
-    let points = &index.source.evidence.positions;
+    let points = &index.source.evidence.source.positions;
     let projected = project(points, plane.origin, plane.normal);
     let mut source = Vec::new();
     for &id in removed {
@@ -626,7 +627,7 @@ fn complete(
     }
     let replaced_polygons = removed
         .iter()
-        .map(|&id| index.source.evidence.provenance.original_polygon_ids[id])
+        .map(|&id| index.source.evidence.source.provenance.original_polygon_ids[id])
         .collect();
     let (mesh, polygon_origins) = assemble(&edits.positions, facets);
     Some(PinchedRimCompletion {

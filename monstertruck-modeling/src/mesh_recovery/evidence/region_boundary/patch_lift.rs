@@ -144,7 +144,7 @@ impl RegionBoundaryIndex<'_> {
             .map(|&id| partition.region_by_polygon[id])
             .collect::<Vec<_>>();
         let approximation = approximate_boundary_patch(
-            &self.evidence.positions,
+            &self.evidence.source.positions,
             &polygons,
             &boundary_edges,
             BoundaryPatchOptions {
@@ -240,6 +240,7 @@ impl RegionBoundaryIndex<'_> {
             .map(|(id, regions)| {
                 let source = *self
                     .evidence
+                    .source
                     .positions
                     .get(id)
                     .ok_or(RegionPatchError::InvalidRegion)?;
@@ -271,7 +272,7 @@ impl RegionBoundaryIndex<'_> {
     ) -> Result<Edge, RegionPatchError> {
         lift_native_source_edge(
             Some(carrier),
-            ids.map(|id| self.evidence.positions[id]),
+            ids.map(|id| self.evidence.source.positions[id]),
             front,
             back,
             options,

@@ -175,7 +175,7 @@ pub use evidence::{
     RegionContactPath, RegionPatchError, RegionPatchOptions, RegionTrimBoundary, RegionTrimLoops,
     SeparatedSourceVertex, SharedAnalyticTrim, SharedTrimGeometry, SharedTrimGraph,
     SharedTrimOptions, SharedTrimPiece, SharedTrimSegmentation, SourceCircleObservation,
-    SourceForcedPair, SourceMultiplicityMethod, SourceMultiplicityPair,
+    SourceForcedPair, SourceMeshEvidence, SourceMultiplicityMethod, SourceMultiplicityPair,
     SourceMultiplicityResolution, SourcePlanarCollapse, SourceProvenance, SourceSamplingViolation,
     SourceSectorPair, SourceTransverseCrossing, SpatialTrackEvidence, SpatialTrackJoinEvidence,
     StationLinearCandidate, StationMeridianCandidate, StationMeridianDiscovery,

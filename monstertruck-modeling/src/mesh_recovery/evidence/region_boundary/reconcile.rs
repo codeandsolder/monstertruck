@@ -98,7 +98,7 @@ impl RegionBoundaryIndex<'_> {
         let seeds = self.plane_seeds(&partition, trim_options, options);
         let mut result = ReconciledPartition {
             partition,
-            positions: self.evidence.positions.clone(),
+            positions: self.evidence.source.positions.clone(),
             planes: Vec::new(),
             max_displacement: 0.0,
             rejected: 0,
@@ -163,11 +163,11 @@ impl RegionBoundaryIndex<'_> {
             };
             // A source-supported circle, rather than an arbitrary plane
             // passing through the endpoints, anchors this candidate.
-            let Some(mut fit) = measure_path_curves(&self.evidence.positions, &ids) else {
+            let Some(mut fit) = measure_path_curves(&self.evidence.source.positions, &ids) else {
                 continue;
             };
             for circle in supplied_circles(
-                &self.evidence.positions,
+                &self.evidence.source.positions,
                 &ids,
                 &[curved, plane],
                 trim.absolute_tolerance,
@@ -206,7 +206,7 @@ impl RegionBoundaryIndex<'_> {
     }
 
     fn vertex_supports(&self) -> Result<Vec<Vec<usize>>, RegionBoundaryError> {
-        let mut result = vec![Vec::new(); self.evidence.positions.len()];
+        let mut result = vec![Vec::new(); self.evidence.source.positions.len()];
         for (id, support) in self.evidence.planar_supports.iter().enumerate() {
             for &polygon in &support.source_face_indices {
                 for &vertex in self
@@ -278,7 +278,7 @@ impl RegionBoundaryIndex<'_> {
                 for &polygon in &support.source_face_indices {
                     for &v in self.evidence.source_polygon_vertices(polygon)? {
                         residual = residual.max(
-                            (self.evidence.positions[v] - seed.origin)
+                            (self.evidence.source.positions[v] - seed.origin)
                                 .dot(seed.normal)
                                 .abs(),
                         );
@@ -352,7 +352,7 @@ impl RegionBoundaryIndex<'_> {
             }
             for edge in &path.edges {
                 for v in edge.vertices {
-                    if (self.evidence.positions[v] - seed.origin)
+                    if (self.evidence.source.positions[v] - seed.origin)
                         .dot(seed.normal)
                         .abs()
                         <= tolerance
@@ -362,7 +362,7 @@ impl RegionBoundaryIndex<'_> {
                 }
             }
         }
-        noncollinear(&self.evidence.positions, &anchors, tolerance)
+        noncollinear(&self.evidence.source.positions, &anchors, tolerance)
     }
 
     fn apply_plane(
@@ -406,7 +406,7 @@ impl RegionBoundaryIndex<'_> {
                 .collect::<Result<Vec<_>, _>>()?;
             constraints.push(VertexConstraints {
                 vertex: v,
-                source: self.evidence.positions[v],
+                source: self.evidence.source.positions[v],
                 others: other,
             });
         }
@@ -454,7 +454,7 @@ impl RegionBoundaryIndex<'_> {
         if !preserves_contact_geometry(
             result,
             (&partition, &positions),
-            &self.evidence.positions,
+            &self.evidence.source.positions,
             &old_regions,
             &touched,
             region,
@@ -467,7 +467,7 @@ impl RegionBoundaryIndex<'_> {
         result.max_displacement = result
             .positions
             .iter()
-            .zip(&self.evidence.positions)
+            .zip(&self.evidence.source.positions)
             .map(|(p, q)| (*p - *q).magnitude())
             .fold(0.0_f64, f64::max);
         result.planes.push(proposal);
@@ -497,7 +497,7 @@ pub(super) fn preserves_polygon_orientation(
                 let Some(ids) = evidence.source_polygon_vertices(polygon) else {
                     return false;
                 };
-                let old = polygon_area(&evidence.positions, ids);
+                let old = polygon_area(&evidence.source.positions, ids);
                 let new = polygon_area(positions, ids);
                 new.dot(old) > 0.0
                     && ids

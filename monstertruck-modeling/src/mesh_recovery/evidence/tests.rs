@@ -47,12 +47,12 @@ fn unit_box_mesh() -> PolygonMesh {
 fn cube_diagonal_triangulation_disappears_before_parallel_grouping() {
     let input = unit_box_mesh();
     let evidence = analyze_mesh_evidence(&input, EvidenceOptions::default()).unwrap();
-    assert_eq!(evidence.positions.len(), 8);
-    assert_eq!(evidence.suppressed_interior_edge_count, 6);
-    assert_eq!(evidence.edges.len(), 12);
-    assert_eq!(evidence.chains.len(), 12);
-    assert_eq!(evidence.parallel_bundles.len(), 3);
-    for bundle in &evidence.parallel_bundles {
+    assert_eq!(evidence.source.positions.len(), 8);
+    assert_eq!(evidence.source.suppressed_interior_edge_count, 6);
+    assert_eq!(evidence.source.edges.len(), 12);
+    assert_eq!(evidence.source.chains.len(), 12);
+    assert_eq!(evidence.source.parallel_bundles.len(), 3);
+    for bundle in &evidence.source.parallel_bundles {
         assert_eq!(bundle.placements.len(), 4);
         assert!(
             bundle
@@ -93,11 +93,12 @@ fn exact_collinear_source_subdivisions_form_one_chain_with_provenance() {
         &[[0, 1, 4], [1, 2, 3], [1, 3, 4]],
     );
     let evidence = analyze_mesh_evidence(&input, EvidenceOptions::default()).unwrap();
-    assert_eq!(evidence.suppressed_interior_edge_count, 2);
-    assert_eq!(evidence.edges.len(), 5);
-    assert_eq!(evidence.chains.len(), 4);
-    assert_eq!(evidence.parallel_bundles.len(), 2);
+    assert_eq!(evidence.source.suppressed_interior_edge_count, 2);
+    assert_eq!(evidence.source.edges.len(), 5);
+    assert_eq!(evidence.source.chains.len(), 4);
+    assert_eq!(evidence.source.parallel_bundles.len(), 2);
     let subdivided = evidence
+        .source
         .chains
         .iter()
         .find(|chain| chain.edge_indices.len() == 2)
@@ -121,10 +122,11 @@ fn separate_nearby_parallel_lines_are_hypothesized_not_welded() {
         &[[0, 1, 2], [3, 4, 5]],
     );
     let evidence = analyze_mesh_evidence(&input, EvidenceOptions::default()).unwrap();
-    assert_eq!(evidence.positions.len(), 6);
-    assert_eq!(evidence.edges.len(), 6);
-    assert_eq!(evidence.chains.len(), 6);
+    assert_eq!(evidence.source.positions.len(), 6);
+    assert_eq!(evidence.source.edges.len(), 6);
+    assert_eq!(evidence.source.chains.len(), 6);
     let grouped = evidence
+        .source
         .parallel_bundles
         .iter()
         .find(|bundle| bundle.direction.dot(Vector3::unit_x()).abs() > 0.99999)
@@ -144,6 +146,7 @@ fn faceted_through_hole_exposes_parallel_generatrices_without_cylinder_assumptio
     .unwrap();
     let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default()).unwrap();
     let axial = evidence
+        .source
         .parallel_bundles
         .iter()
         .find(|bundle| bundle.direction.dot(Vector3::unit_z()).abs() > 0.99999)
@@ -155,11 +158,12 @@ fn faceted_through_hole_exposes_parallel_generatrices_without_cylinder_assumptio
     }));
     assert!(
         evidence
+            .source
             .edges
             .iter()
             .any(|edge| edge.kind == FeatureEdgeKind::Dihedral)
     );
-    assert!(evidence.suppressed_interior_edge_count > 0);
+    assert!(evidence.source.suppressed_interior_edge_count > 0);
 }
 
 #[test]
@@ -192,21 +196,22 @@ fn direction_cluster_does_not_grow_by_transitive_angular_drift() {
     )
     .unwrap();
     let seed = evidence
+        .source
         .parallel_bundles
         .iter()
         .find(|bundle| {
             bundle.placements.iter().any(|placement| {
-                let chain = &evidence.chains[placement.chain_index];
+                let chain = &evidence.source.chains[placement.chain_index];
                 chain.vertices.contains(&0) && chain.vertices.contains(&1)
             })
         })
         .unwrap();
     assert!(seed.placements.iter().any(|p| {
-        let chain = &evidence.chains[p.chain_index];
+        let chain = &evidence.source.chains[p.chain_index];
         chain.vertices.contains(&3) && chain.vertices.contains(&4)
     }));
     assert!(!seed.placements.iter().any(|p| {
-        let chain = &evidence.chains[p.chain_index];
+        let chain = &evidence.source.chains[p.chain_index];
         chain.vertices.contains(&6) && chain.vertices.contains(&7)
     }));
 }
@@ -241,6 +246,7 @@ fn invalid_evidence_options_are_rejected() {
 
 fn chain_at(evidence: &MeshEvidence, a: usize, b: usize) -> usize {
     evidence
+        .source
         .chains
         .iter()
         .position(|chain| {
@@ -276,23 +282,26 @@ fn line_pair_relations_distinguish_coplanar_intersecting_and_skew_supports() {
 }
 
 fn assert_chain_cover_is_exact(evidence: &MeshEvidence) {
-    let mut used = vec![0; evidence.edges.len()];
-    for chain in &evidence.chains {
+    let mut used = vec![0; evidence.source.edges.len()];
+    for chain in &evidence.source.chains {
         assert_eq!(chain.vertices.len(), chain.edge_indices.len() + 1);
         for (i, &id) in chain.edge_indices.iter().enumerate() {
             used[id] += 1;
-            let observed = evidence.edges[id].vertices;
+            let observed = evidence.source.edges[id].vertices;
             let mut expected = [chain.vertices[i], chain.vertices[i + 1]];
             expected.sort_unstable();
             assert_eq!(observed, expected);
         }
         if chain.vertices.len() > 2 {
-            let first = evidence.positions[chain.vertices[0]];
-            let last = evidence.positions[*chain.vertices.last().unwrap()];
+            let first = evidence.source.positions[chain.vertices[0]];
+            let last = evidence.source.positions[*chain.vertices.last().unwrap()];
             assert!(
                 chain.vertices[1..chain.vertices.len() - 1]
                     .iter()
-                    .all(|&id| seams::on_segment(first, last, evidence.positions[id]).is_some())
+                    .all(
+                        |&id| seams::on_segment(first, last, evidence.source.positions[id])
+                            .is_some()
+                    )
             );
         }
     }
@@ -321,12 +330,12 @@ fn dense_planar_grid_preserves_linear_boundary_evidence_without_diagonals() {
     let source = make_mesh(&positions, &triangles);
     let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default()).unwrap();
     assert_eq!(
-        evidence.suppressed_interior_edge_count,
+        evidence.source.suppressed_interior_edge_count,
         3 * grid_size * grid_size - 2 * grid_size
     );
-    assert_eq!(evidence.edges.len(), 4 * grid_size);
-    assert_eq!(evidence.chains.len(), 4);
-    assert_eq!(evidence.parallel_bundles.len(), 2);
+    assert_eq!(evidence.source.edges.len(), 4 * grid_size);
+    assert_eq!(evidence.source.chains.len(), 4);
+    assert_eq!(evidence.source.parallel_bundles.len(), 2);
     assert_eq!(evidence.planar_supports.len(), 1);
     assert_eq!(
         evidence.planar_supports[0].source_vertices().len(),
@@ -339,6 +348,7 @@ fn dense_planar_grid_preserves_linear_boundary_evidence_without_diagonals() {
 
     assert!(
         evidence
+            .source
             .chains
             .iter()
             .all(|chain| chain.edge_indices.len() == grid_size)
@@ -377,12 +387,12 @@ fn local_refinement_keeps_large_connected_planar_remainder()
     assert_eq!(remainder.origin, evidence.planar_supports[0].origin);
     assert_eq!(remainder.normal, evidence.planar_supports[0].normal);
     assert_eq!(
-        refined.source_polygon_vertex_indices,
-        evidence.source_polygon_vertex_indices
+        refined.source.source_polygon_vertex_indices,
+        evidence.source.source_polygon_vertex_indices
     );
     assert_eq!(
-        refined.provenance.original_polygon_ids,
-        evidence.provenance.original_polygon_ids
+        refined.source.provenance.original_polygon_ids,
+        evidence.source.provenance.original_polygon_ids
     );
     let boundary = RegionBoundaryIndex::new(&refined)?.boundary(&[1 - selected])?;
     assert_eq!(boundary.loops.len(), 2);
@@ -441,7 +451,7 @@ fn distant_world_offset_preserves_pairwise_line_relationships() {
         point.z += 1.0e9;
     }
     let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default()).unwrap();
-    assert_eq!(evidence.parallel_bundles.len(), 3);
+    assert_eq!(evidence.source.parallel_bundles.len(), 3);
     let x_front = chain_at(&evidence, 0, 1);
     let x_back = chain_at(&evidence, 3, 2);
     let relation = evidence.chain_pair(x_front, x_back).unwrap();
@@ -450,22 +460,32 @@ fn distant_world_offset_preserves_pairwise_line_relationships() {
     assert_chain_cover_is_exact(&evidence);
 }
 
-#[test]
-fn ambiguous_multiple_body_incidence_is_preserved_without_brep_certification() {
-    let source = make_mesh(
+fn ambiguous_junction_mesh(x: f64) -> PolygonMesh {
+    make_mesh(
         &[
             [0.0, 0.0, 0.0],
             [2.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, -1.0, 0.0],
-            [0.0, 0.0, 1.0],
+            [x, 1.0, 0.0],
+            [x, -1.0, 0.0],
+            [x, 0.0, 1.0],
         ],
         &[[0, 1, 2], [1, 0, 3], [0, 1, 4]],
-    );
-    let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default()).unwrap();
-    assert_eq!(evidence.non_manifold_edge_count, 1);
-    assert_eq!(evidence.inconsistent_winding_edge_count, 0);
+    )
+}
+
+fn ambiguous_junction_evidence(source: &PolygonMesh) -> MeshEvidence {
+    let evidence = analyze_mesh_evidence(source, EvidenceOptions::default()).unwrap();
+    assert_eq!(evidence.source.non_manifold_edge_count, 1);
+    evidence
+}
+
+#[test]
+fn ambiguous_multiple_body_incidence_is_preserved_without_brep_certification() {
+    let source = ambiguous_junction_mesh(0.0);
+    let evidence = ambiguous_junction_evidence(&source);
+    assert_eq!(evidence.source.inconsistent_winding_edge_count, 0);
     let junction = evidence
+        .source
         .edges
         .iter()
         .find(|edge| edge.kind == FeatureEdgeKind::NonManifoldJunction)
@@ -492,9 +512,10 @@ fn conflicting_mesh_windings_are_descriptive_not_implicitly_corrected() {
         &[[0, 1, 2], [0, 1, 3]],
     );
     let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default()).unwrap();
-    assert_eq!(evidence.non_manifold_edge_count, 0);
-    assert_eq!(evidence.inconsistent_winding_edge_count, 1);
+    assert_eq!(evidence.source.non_manifold_edge_count, 0);
+    assert_eq!(evidence.source.inconsistent_winding_edge_count, 1);
     let conflict = evidence
+        .source
         .edges
         .iter()
         .find(|edge| edge.kind == FeatureEdgeKind::WindingConflict)
@@ -585,7 +606,7 @@ fn connected_planar_supports_recover_cube_planes_with_measured_area() {
         assert!(support.max_vertex_plane_residual < 1.0e-12);
         assert!(support.max_normal_angle_radians < 1.0e-12);
     }
-    for (index, _) in evidence.edges.iter().enumerate() {
+    for (index, _) in evidence.source.edges.iter().enumerate() {
         let [a, b] = evidence.edge_planar_support_pair(index).unwrap();
         assert_ne!(a, b);
     }
@@ -674,26 +695,15 @@ fn planar_supports_do_not_depend_on_dihedral_feature_selection() {
         full.source_planar_support,
         fewer_features.source_planar_support
     );
-    assert_eq!(fewer_features.edges.len(), 0);
+    assert_eq!(fewer_features.source.edges.len(), 0);
 }
 
 #[test]
 fn partial_or_ambiguous_incidence_does_not_fuse_planar_supports() {
-    let source = make_mesh(
-        &[
-            [0.0, 0.0, 0.0],
-            [2.0, 0.0, 0.0],
-            [1.0, 1.0, 0.0],
-            [1.0, -1.0, 0.0],
-            [1.0, 0.0, 1.0],
-        ],
-        &[[0, 1, 2], [1, 0, 3], [0, 1, 4]],
-    );
-    let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default()).unwrap();
-    assert_eq!(evidence.non_manifold_edge_count, 1);
+    let evidence = ambiguous_junction_evidence(&ambiguous_junction_mesh(1.0));
     assert_eq!(evidence.planar_supports.len(), 3);
     assert_eq!(evidence.source_planar_support.len(), 3);
-    assert!(evidence.edges.iter().enumerate().any(|(id, edge)| {
+    assert!(evidence.source.edges.iter().enumerate().any(|(id, edge)| {
         edge.kind == FeatureEdgeKind::NonManifoldJunction
             && evidence.edge_planar_support_pair(id).is_none()
     }));
@@ -752,7 +762,7 @@ fn concave_polygon_support_uses_oriented_area_not_absolute_fan_triangles() {
     assert_eq!(evidence.source_planar_support, [0]);
     assert_eq!(evidence.planar_supports.len(), 1);
     assert!((evidence.planar_supports[0].area - 2.5).abs() < 1.0e-12);
-    assert_eq!(evidence.edges.len(), 5);
+    assert_eq!(evidence.source.edges.len(), 5);
 }
 
 #[test]
@@ -791,18 +801,7 @@ fn cube_support_interfaces_form_exact_original_shared_edges() {
 
 #[test]
 fn ambiguous_source_edge_incidence_does_not_produce_fake_interfaces() {
-    let source = make_mesh(
-        &[
-            [0.0, 0.0, 0.0],
-            [2.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, -1.0, 0.0],
-            [0.0, 0.0, 1.0],
-        ],
-        &[[0, 1, 2], [1, 0, 3], [0, 1, 4]],
-    );
-    let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default()).unwrap();
-    assert_eq!(evidence.non_manifold_edge_count, 1);
+    let evidence = ambiguous_junction_evidence(&ambiguous_junction_mesh(0.0));
     assert!(evidence.support_interfaces.is_empty());
     assert!(evidence.support_interface_indices.iter().all(Vec::is_empty));
 }
@@ -945,18 +944,7 @@ fn normal_space_axis_tracks_conical_surfaces_without_cylinder_assumption() {
 
 #[test]
 fn normal_space_tracks_validate_options_and_do_not_fuse_ambiguous_source_contacts() {
-    let source = make_mesh(
-        &[
-            [0.0, 0.0, 0.0],
-            [2.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, -1.0, 0.0],
-            [0.0, 0.0, 1.0],
-        ],
-        &[[0, 1, 2], [1, 0, 3], [0, 1, 4]],
-    );
-    let evidence = analyze_mesh_evidence(&source, EvidenceOptions::default()).unwrap();
-    assert_eq!(evidence.non_manifold_edge_count, 1);
+    let evidence = ambiguous_junction_evidence(&ambiguous_junction_mesh(0.0));
     assert!(
         trace_curvature_tracks(&evidence, CurvatureTrackOptions::default())
             .unwrap()
@@ -994,8 +982,8 @@ fn normal_space_tracks_validate_options_and_do_not_fuse_ambiguous_source_contact
 #[test]
 fn original_source_polygon_positions_are_available_without_mesh_reparsing() {
     let evidence = analyze_mesh_evidence(&unit_box_mesh(), EvidenceOptions::default()).unwrap();
-    assert_eq!(evidence.source_polygon_vertex_offsets.len(), 13);
-    assert_eq!(evidence.source_polygon_vertex_indices.len(), 36);
+    assert_eq!(evidence.source.source_polygon_vertex_offsets.len(), 13);
+    assert_eq!(evidence.source.source_polygon_vertex_indices.len(), 36);
     assert_eq!(evidence.source_polygon_vertices(0).unwrap().len(), 3);
     assert_eq!(evidence.source_polygon_vertices(11).unwrap().len(), 3);
     assert!(evidence.source_polygon_vertices(12).is_none());

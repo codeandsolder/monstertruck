@@ -22,7 +22,7 @@ impl RegionIncidence {
         if partition.region_by_polygon.len() != evidence.source_planar_support.len() {
             return Err(RegionBoundaryError::InvalidPartition);
         }
-        let mut vertex_polygons = vec![Vec::new(); evidence.positions.len()];
+        let mut vertex_polygons = vec![Vec::new(); evidence.source.positions.len()];
         let mut region_vertices = vec![Vec::new(); partition.carriers.len()];
         let mut region_sizes = vec![0; partition.carriers.len()];
         for (polygon, &region) in partition.region_by_polygon.iter().enumerate() {

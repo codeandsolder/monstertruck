@@ -29,15 +29,15 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 fn best_axes(evidence: &MeshEvidence) -> Vec<Value> {
-    let mut indices = (0..evidence.parallel_bundles.len()).collect::<Vec<_>>();
+    let mut indices = (0..evidence.source.parallel_bundles.len()).collect::<Vec<_>>();
     indices.sort_unstable_by_key(|&id| {
-        std::cmp::Reverse(evidence.parallel_bundles[id].placements.len())
+        std::cmp::Reverse(evidence.source.parallel_bundles[id].placements.len())
     });
     indices
         .into_iter()
         .take(6)
         .map(|id| {
-            let group = &evidence.parallel_bundles[id];
+            let group = &evidence.source.parallel_bundles[id];
             let max_residual = group
                 .placements
                 .iter()
@@ -117,6 +117,7 @@ fn support_interface_summary(evidence: &MeshEvidence) -> Value {
 /// assuming a primitive surface or consuming truth during region extraction.
 fn native_interface_error_examples(evidence: &MeshEvidence, labels: &[usize]) -> Vec<Value> {
     let selected_edges = evidence
+        .source
         .edges
         .iter()
         .filter(|edge| edge.kind == FeatureEdgeKind::Dihedral)
@@ -740,7 +741,7 @@ impl PartitionCarriers {
         for (polygon, &region) in region_by_polygon.iter().enumerate() {
             if let Some(vertices) = evidence.source_polygon_vertices(polygon) {
                 for &id in vertices {
-                    let point = evidence.positions[id];
+                    let point = evidence.source.positions[id];
                     if let Some(bounds) = &mut extents[region] {
                         bounds.include(point);
                     } else {
@@ -1535,7 +1536,7 @@ fn evaluate_native_face_labels(
     spatial: &[Option<SpatialTrackEvidence>],
     grown: &[CurvatureGrowthHypothesis],
 ) -> Result<Option<Value>, String> {
-    let Some(native) = read_native_labels(path, &evidence.provenance)? else {
+    let Some(native) = read_native_labels(path, &evidence.source.provenance)? else {
         return Ok(None);
     };
     let spatial_reference = native_spatial_track_reference(evidence, tracks, spatial, &native);
@@ -1562,7 +1563,7 @@ fn evaluate_native_face_labels(
     let angle_thresholds_degrees = [5.0_f64, 15.0, 30.0];
     let mut baseline = [[0_usize; 3]; 3];
     let mut union = [0_usize; 3];
-    for (index, edge) in evidence.edges.iter().enumerate() {
+    for (index, edge) in evidence.source.edges.iter().enumerate() {
         let Some([first_region, second_region]) = evidence.edge_planar_support_pair(index) else {
             continue;
         };
@@ -1643,7 +1644,7 @@ fn planar_candidate_counts(evidence: &MeshEvidence) -> [usize; 3] {
     let mut supported_seam_candidates = 0;
     let mut bilateral_plane_candidates = 0;
     let mut supported_region_internal_edges = 0;
-    for index in 0..evidence.edges.len() {
+    for index in 0..evidence.source.edges.len() {
         let Some([a, b]) = evidence.edge_planar_support_pair(index) else {
             continue;
         };
@@ -1745,16 +1746,19 @@ fn analyze_file(path: &Path) -> Value {
     match evidence {
         Ok(evidence) => {
             let boundaries = evidence
+                .source
                 .edges
                 .iter()
                 .filter(|edge| edge.kind == FeatureEdgeKind::Boundary)
                 .count();
             let dihedrals = evidence
+                .source
                 .edges
                 .iter()
                 .filter(|edge| edge.kind == FeatureEdgeKind::Dihedral)
                 .count();
             let total_segments = evidence
+                .source
                 .chains
                 .iter()
                 .map(|chain| chain.edge_indices.len())
@@ -1775,19 +1779,19 @@ fn analyze_file(path: &Path) -> Value {
                 "stage": "ok",
                 "ground_truth": analysis.native_ground_truth,
                 "source_faces": faces,
-                "original_polygon_ids":evidence.provenance.original_polygon_ids,
-                "collapsed_source_facets":evidence.provenance.collapsed_facets.iter().map(|f|json!({"polygon":f.polygon,"vertices":f.vertices,"ordered_vertices":f.ordered_vertices})).collect::<Vec<_>>(),
+                "original_polygon_ids":evidence.source.provenance.original_polygon_ids,
+                "collapsed_source_facets":evidence.source.provenance.collapsed_facets.iter().map(|f|json!({"polygon":f.polygon,"vertices":f.vertices,"ordered_vertices":f.ordered_vertices})).collect::<Vec<_>>(),
                 "source_vertices": vertices,
-                "canonical_vertices": evidence.positions.len(),
-                "feature_edges": evidence.edges.len(),
+                "canonical_vertices": evidence.source.positions.len(),
+                "feature_edges": evidence.source.edges.len(),
                 "boundary_edges": boundaries,
                 "dihedral_edges": dihedrals,
-                "suppressed_coplanar_edges": evidence.suppressed_interior_edge_count,
-                "non_manifold_edges": evidence.non_manifold_edge_count,
-                "winding_conflicts": evidence.inconsistent_winding_edge_count,
-                "chains": evidence.chains.len(),
+                "suppressed_coplanar_edges": evidence.source.suppressed_interior_edge_count,
+                "non_manifold_edges": evidence.source.non_manifold_edge_count,
+                "winding_conflicts": evidence.source.inconsistent_winding_edge_count,
+                "chains": evidence.source.chains.len(),
                 "chain_segment_total": total_segments,
-                "parallel_groups": evidence.parallel_bundles.len(),
+                "parallel_groups": evidence.source.parallel_bundles.len(),
                 "support_interfaces": support_interface_summary(&evidence),
                 "curvature_tracks": analysis.tracks,
                 "spatial_tracks": analysis.spatial,

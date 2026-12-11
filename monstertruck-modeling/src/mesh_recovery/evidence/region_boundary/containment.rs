@@ -117,8 +117,8 @@ impl MeshCarrierEvidence for SurfaceCarrier {
                 let vertices = evidence.source_polygon_vertices(polygon)?;
                 for (&a, &b) in vertices.iter().zip(vertices.iter().cycle().skip(1)) {
                     let measured = self.measure_segment_to_budget(
-                        *evidence.positions.get(a)?,
-                        *evidence.positions.get(b)?,
+                        *evidence.source.positions.get(a)?,
+                        *evidence.source.positions.get(b)?,
                         chord_budget,
                         8,
                     )?;
@@ -156,7 +156,7 @@ impl MeshCarrierEvidence for SurfaceCarrier {
                 let vertices = evidence.source_polygon_vertices(polygon)?;
                 let points = vertices
                     .iter()
-                    .map(|&id| evidence.positions.get(id).copied())
+                    .map(|&id| evidence.source.positions.get(id).copied())
                     .collect::<Option<Vec<_>>>()?;
                 let measured = self.measure_circular_polygon(&points, budget)?;
                 result = Some(result.map_or(measured, |previous| CarrierResidual {
@@ -295,7 +295,7 @@ mod tests {
             radial_center: 20.0,
             profile_radius: 1.0,
         };
-        for &point in &evidence.positions {
+        for &point in &evidence.source.positions {
             assert!(
                 carrier
                     .measure_segment(point, point)

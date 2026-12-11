@@ -51,7 +51,7 @@ fn plane_residual(
     let mut residual: f64 = 0.0;
     for &polygon in &plane.source_face_indices {
         for &vertex in evidence.source_polygon_vertices(polygon)? {
-            for positions in [&evidence.positions, &assembly.reconciled.positions] {
+            for positions in [&evidence.source.positions, &assembly.reconciled.positions] {
                 let distance = (positions[vertex] - origin).dot(normal).abs();
                 if !distance.is_finite() || distance > options.intersection_tolerance {
                     return None;

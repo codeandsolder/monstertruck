@@ -147,10 +147,10 @@ impl JointFitContext {
         options: JointFitOptions,
         witness: impl Fn(SurfaceCarrier, Point3, Point3) -> f64,
     ) -> Option<Self> {
-        let mut incidence = vec![Vec::new(); evidence.positions.len()];
-        let mut vertex_supports = vec![Vec::new(); evidence.positions.len()];
+        let mut incidence = vec![Vec::new(); evidence.source.positions.len()];
+        let mut vertex_supports = vec![Vec::new(); evidence.source.positions.len()];
         let mut region_vertices = vec![Vec::new(); partition.carriers.len()];
-        let mut allowances = vec![0.0_f64; evidence.positions.len()];
+        let mut allowances = vec![0.0_f64; evidence.source.positions.len()];
         for (support, source) in evidence.planar_supports.iter().enumerate() {
             let region = *partition.region_by_support.get(support)?;
             let carrier = partition.carriers[region]?;
@@ -161,7 +161,7 @@ impl JointFitContext {
                     vertex_supports[id].push(support);
                 }
                 for (&a, &b) in ids.iter().zip(ids.iter().cycle().skip(1)) {
-                    let (p, q) = (evidence.positions[a], evidence.positions[b]);
+                    let (p, q) = (evidence.source.positions[a], evidence.source.positions[b]);
                     let residual = witness(carrier, p, q);
                     for id in [a, b] {
                         allowances[id] = allowances[id].max(residual);
@@ -169,7 +169,7 @@ impl JointFitContext {
                 }
             }
         }
-        let mut boundary_vertices = vec![false; evidence.positions.len()];
+        let mut boundary_vertices = vec![false; evidence.source.positions.len()];
         let mut region_neighbors = vec![Vec::new(); partition.carriers.len()];
         for path in &partition.contacts.paths {
             if let Some(right) = path.regions.1 {
@@ -197,7 +197,7 @@ impl JointFitContext {
                 for &region in &regions {
                     region_vertices[region].push(id);
                 }
-                let p = evidence.positions[id];
+                let p = evidence.source.positions[id];
                 let roundoff = 32.0 * f64::EPSILON * p.x.abs().max(p.y.abs()).max(p.z.abs());
                 let allowance = allowances[id]
                     .max(options.declared_uncertainty)
@@ -313,7 +313,7 @@ impl<'a> Neighborhood<'a> {
                 vertex: sample.id,
                 allowance: sample.allowance,
             };
-            let source = self.evidence.positions[sample.id];
+            let source = self.evidence.source.positions[sample.id];
             let local = sample
                 .regions
                 .iter()
@@ -482,7 +482,7 @@ fn plane_from_junctions(
     let mut bound = 0.0_f64;
     let mut budget = 0.0_f64;
     for &id in ids {
-        let p = neighborhood.evidence.positions[id];
+        let p = neighborhood.evidence.source.positions[id];
         let change = ((p - pivot).dot(fitted) - (p - origin).dot(normal)).abs();
         if !change.is_finite() {
             return Err(JointFitRejection::Linearization);
@@ -520,7 +520,7 @@ fn fit_dependent_planes(
     let mut allowances = vec![0.0; prior.len()];
     let mut maximum_displacement = 0.0_f64;
     for sample in &neighborhood.samples {
-        let source = evidence.positions[sample.id];
+        let source = evidence.source.positions[sample.id];
         let fixed = sample
             .regions
             .iter()
@@ -608,10 +608,11 @@ impl CarrierModel {
             .iter()
             .filter(|s| s.regions.contains(&region));
         let first = samples.next()?;
-        let pivot = neighborhood.evidence.positions[first.id];
+        let pivot = neighborhood.evidence.source.positions[first.id];
         let (mut scale, mut allowance) = (0.0_f64, first.allowance);
         for sample in samples {
-            scale = scale.max((neighborhood.evidence.positions[sample.id] - pivot).magnitude());
+            scale =
+                scale.max((neighborhood.evidence.source.positions[sample.id] - pivot).magnitude());
             allowance = allowance.max(sample.allowance);
         }
         allowance = (allowance - neighborhood.context.carrier_change[region]).max(0.0);
@@ -874,7 +875,7 @@ fn sample_rows(
     sample: &VertexSample,
     models: &[(usize, CarrierModel)],
 ) -> Option<(Vec<usize>, Vec<ConstraintRow>)> {
-    let point = neighborhood.evidence.positions[sample.id];
+    let point = neighborhood.evidence.source.positions[sample.id];
     let active = models
         .iter()
         .enumerate()
@@ -1166,7 +1167,7 @@ mod tests {
             fit_neighborhood(
                 &evidence,
                 &partition,
-                &evidence.positions,
+                &evidence.source.positions,
                 &regions,
                 &context,
                 JointFitMethod::FixedCarriers,
@@ -1177,19 +1178,19 @@ mod tests {
         let dependent = fit_neighborhood(
             &evidence,
             &partition,
-            &evidence.positions,
+            &evidence.source.positions,
             &regions,
             &context,
             JointFitMethod::DependentPlanes,
             None,
         )?;
-        assert_eq!(dependent.positions, evidence.positions);
+        assert_eq!(dependent.positions, evidence.source.positions);
         assert!(dependent.refitted_regions > 0);
         assert!(dependent.max_additional_carrier_residual <= options.maximum_adjustment);
         let result = fit_neighborhood(
             &evidence,
             &partition,
-            &evidence.positions,
+            &evidence.source.positions,
             &regions,
             &context,
             JointFitMethod::JointRefit,

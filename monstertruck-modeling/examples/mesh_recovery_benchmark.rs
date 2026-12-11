@@ -88,10 +88,10 @@ fn trim_summary(
 // Preserve the original, reconciled and native endpoint coordinates and
 // original polygon provenance, without rerunning region discovery.
 fn trim_edges(recovery: &RecoveredAnalyticMesh, trim: &SharedAnalyticTrim) -> Vec<Value> {
-    let provenance = &recovery.evidence.provenance.original_polygon_ids;
+    let provenance = &recovery.evidence.source.provenance.original_polygon_ids;
     trim.source_edges.iter().map(|edge| {
         let source = edge.vertices.map(|id| {
-            let p = recovery.evidence.positions[id];
+            let p = recovery.evidence.source.positions[id];
             [p.x,p.y,p.z]
         });
         let points = edge.vertices.map(|id| {
@@ -140,7 +140,9 @@ fn trim_diagnostics(recovery: &RecoveredAnalyticMesh) -> (Vec<Value>, Vec<Value>
 // Preserve the complete post-welding incidence of unresolved source
 // edges; these defects precede analytical carrier and trim selection.
 fn ambiguous_source_incidence(evidence: &MeshEvidence) -> Vec<Value> {
-    if evidence.non_manifold_edge_count == 0 && evidence.inconsistent_winding_edge_count == 0 {
+    if evidence.source.non_manifold_edge_count == 0
+        && evidence.source.inconsistent_winding_edge_count == 0
+    {
         return Vec::new();
     }
     let mut components = vec![usize::MAX; evidence.planar_supports.len()];
@@ -162,10 +164,10 @@ fn ambiguous_source_incidence(evidence: &MeshEvidence) -> Vec<Value> {
         }
     }
     let point = |id: usize| {
-        let p = evidence.positions[id];
+        let p = evidence.source.positions[id];
         [p.x, p.y, p.z]
     };
-    evidence
+    evidence.source
         .edges
         .iter()
         .filter(|edge| {
@@ -183,7 +185,7 @@ fn ambiguous_source_incidence(evidence: &MeshEvidence) -> Vec<Value> {
                     let vertices = evidence
                         .source_polygon_vertices(polygon)
                         .unwrap_or_default();
-                    json!({"polygon":evidence.provenance.original_polygon_ids[polygon],
+                    json!({"polygon":evidence.source.provenance.original_polygon_ids[polygon],
                 "forward":forward,"regular_component":components[evidence.source_planar_support[polygon]],"vertices":vertices,
                 "points":vertices.iter().copied().map(point).collect::<Vec<_>>()})
                 })
@@ -271,15 +273,15 @@ fn evidence_summary(
             "status":"ok","source":path,"source_polygons":source_polygons,
             "read_seconds":read_seconds,"evidence_seconds":evidence_seconds,
             "source_supports":evidence.planar_supports.len(),
-            "collapsed_source_facets":evidence.provenance.collapsed_facets.iter().map(|f|json!({"polygon":f.polygon,"vertices":f.vertices,"ordered_vertices":f.ordered_vertices})).collect::<Vec<_>>(),
-            "original_polygon_ids":evidence.provenance.original_polygon_ids,
-            "separated_source_vertices":evidence.provenance.separated_vertices.len(),
-            "source_sector_pairs":evidence.provenance.sector_pairs.len(),
-            "source_forced_pairs":evidence.provenance.forced_pairs.len(),
-            "source_multiplicity_resolutions":evidence.provenance.multiplicity_resolutions.len(),
-            "source_nonmanifold_edges":evidence.non_manifold_edge_count,
+            "collapsed_source_facets":evidence.source.provenance.collapsed_facets.iter().map(|f|json!({"polygon":f.polygon,"vertices":f.vertices,"ordered_vertices":f.ordered_vertices})).collect::<Vec<_>>(),
+            "original_polygon_ids":evidence.source.provenance.original_polygon_ids,
+            "separated_source_vertices":evidence.source.provenance.separated_vertices.len(),
+            "source_sector_pairs":evidence.source.provenance.sector_pairs.len(),
+            "source_forced_pairs":evidence.source.provenance.forced_pairs.len(),
+            "source_multiplicity_resolutions":evidence.source.provenance.multiplicity_resolutions.len(),
+            "source_nonmanifold_edges":evidence.source.non_manifold_edge_count,
             "ambiguous_source_incidence":ambiguous_source_incidence(evidence),
-            "source_winding_conflicts":evidence.inconsistent_winding_edge_count,
+            "source_winding_conflicts":evidence.source.inconsistent_winding_edge_count,
             "source_signed_volume":evidence.closed_source_volume(),
     })
 }
@@ -338,6 +340,7 @@ fn benchmark(
     let regions = region_summary(&recovery)?;
     let canceled_sheets = recovery
         .evidence
+        .source
         .provenance
         .canceled_sheets
         .iter()
@@ -358,21 +361,21 @@ fn benchmark(
         "coplanar_reassignments":recovery.coplanar_reassignments.iter().map(|r|json!({"support":r.support,"old_region":r.old_region,"new_region":r.new_region,"max_plane_residual":r.max_plane_residual})).collect::<Vec<_>>(),
         "joint_fit_rejections":recovery.joint_fit_rejections.iter().map(|r|json!({"regions":r.regions,"method":format!("{:?}",r.method),"rejection":format!("{:?}",r.rejection)})).collect::<Vec<_>>(),
         "joint_fits":recovery.joint_fits.iter().map(|r|json!({"method":format!("{:?}",r.method),"regions":r.regions,"refitted_regions":r.refitted_regions,"repaired_edges":r.repaired_edges,"ownership_additions":r.ownership_additions,"max_displacement":r.max_displacement,"max_allowance":r.max_allowance,"max_additional_carrier_residual":r.max_additional_carrier_residual})).collect::<Vec<_>>(),
-        "original_polygon_ids":recovery.evidence.provenance.original_polygon_ids,
-        "collapsed_source_facets":recovery.evidence.provenance.collapsed_facets.iter().map(|f|json!({"polygon":f.polygon,"vertices":f.vertices,"ordered_vertices":f.ordered_vertices})).collect::<Vec<_>>(),
-        "separated_source_vertices":recovery.evidence.provenance.separated_vertices.iter().map(|v|json!([v.source_vertex,v.separated_vertex])).collect::<Vec<_>>(),
-        "source_forced_pairs":recovery.evidence.provenance.forced_pairs.iter().map(|p|json!({"edge":p.edge,"polygons":p.polygons})).collect::<Vec<_>>(),
-        "source_multiplicity_resolutions":recovery.evidence.provenance.multiplicity_resolutions.iter().map(|r|json!({"method":format!("{:?}",r.method),"states":r.states,"equivalent_fragments":r.equivalent_fragments,"opposed_faces":r.opposed_faces,"planar_collapses":r.planar_collapses.iter().map(|w|json!({"polygons":w.polygons,"displacement":w.displacement,"uncertainty":w.uncertainty})).collect::<Vec<_>>(),"transverse_crossings":r.transverse_crossings.iter().map(|w|json!({"polygons":w.polygons,"edge":w.edge})).collect::<Vec<_>>(),"pairs":r.pairs.iter().map(|p|json!({"edge":p.edge,"polygons":p.polygons})).collect::<Vec<_>>()})).collect::<Vec<_>>(),
-        "source_sector_pairs":recovery.evidence.provenance.sector_pairs.iter().map(|p|json!({"edge":p.edge,"polygons":p.polygons,"positive_volume":p.positive_volume})).collect::<Vec<_>>(),
+        "original_polygon_ids":recovery.evidence.source.provenance.original_polygon_ids,
+        "collapsed_source_facets":recovery.evidence.source.provenance.collapsed_facets.iter().map(|f|json!({"polygon":f.polygon,"vertices":f.vertices,"ordered_vertices":f.ordered_vertices})).collect::<Vec<_>>(),
+        "separated_source_vertices":recovery.evidence.source.provenance.separated_vertices.iter().map(|v|json!([v.source_vertex,v.separated_vertex])).collect::<Vec<_>>(),
+        "source_forced_pairs":recovery.evidence.source.provenance.forced_pairs.iter().map(|p|json!({"edge":p.edge,"polygons":p.polygons})).collect::<Vec<_>>(),
+        "source_multiplicity_resolutions":recovery.evidence.source.provenance.multiplicity_resolutions.iter().map(|r|json!({"method":format!("{:?}",r.method),"states":r.states,"equivalent_fragments":r.equivalent_fragments,"opposed_faces":r.opposed_faces,"planar_collapses":r.planar_collapses.iter().map(|w|json!({"polygons":w.polygons,"displacement":w.displacement,"uncertainty":w.uncertainty})).collect::<Vec<_>>(),"transverse_crossings":r.transverse_crossings.iter().map(|w|json!({"polygons":w.polygons,"edge":w.edge})).collect::<Vec<_>>(),"pairs":r.pairs.iter().map(|p|json!({"edge":p.edge,"polygons":p.polygons})).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+        "source_sector_pairs":recovery.evidence.source.provenance.sector_pairs.iter().map(|p|json!({"edge":p.edge,"polygons":p.polygons,"positive_volume":p.positive_volume})).collect::<Vec<_>>(),
         "canceled_sheets":canceled_sheets,
         "normalize_coincident_sheets":normalize,
         "failed_regions":regions.failed,"native_faces":regions.faces,"pending_chart_cuts":regions.chart_cuts,
         "native_region_errors":regions.errors,
         "native_trim_errors":recovery.native.trims.iter().filter(|trim|trim.is_err()).count(),
         "ambiguous_source_edges":recovery.trims.ambiguous_edges.len(),
-        "source_nonmanifold_edges":recovery.evidence.non_manifold_edge_count,
+        "source_nonmanifold_edges":recovery.evidence.source.non_manifold_edge_count,
         "ambiguous_source_incidence":ambiguous_source_incidence(&recovery.evidence),
-        "source_winding_conflicts":recovery.evidence.inconsistent_winding_edge_count,
+        "source_winding_conflicts":recovery.evidence.source.inconsistent_winding_edge_count,
         "source_signed_volume":recovery.evidence.closed_source_volume(),
     });
     let trim_summary = json!({

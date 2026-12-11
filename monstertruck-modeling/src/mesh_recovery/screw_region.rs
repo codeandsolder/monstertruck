@@ -606,6 +606,7 @@ pub fn discover_screw_regions(
     }
     let (reference, transverse) = normal_basis(axis);
     let samples = evidence
+        .source
         .positions
         .iter()
         .map(|&point| {
@@ -768,10 +769,11 @@ pub fn discover_contact_screw_regions(
     // Place the anchor using the strongest existing rotational region.
     // Axis equivalence is measured over the physical source extent, so
     // nearly parallel anchors may not drift apart across a long component.
-    let Some(&reference) = evidence.positions.first() else {
+    let Some(&reference) = evidence.source.positions.first() else {
         return ScrewRegionDiscovery::default();
     };
     let extent = evidence
+        .source
         .positions
         .iter()
         .map(|&point| (point - reference).magnitude())
@@ -917,7 +919,8 @@ mod tests {
             assert_eq!(region.pinched_vertices, Vec::<usize>::new());
             for &(id, [theta, radius]) in &region.vertex_chart {
                 assert!(
-                    (region.carrier.point(theta, radius) - evidence.positions[id]).magnitude()
+                    (region.carrier.point(theta, radius) - evidence.source.positions[id])
+                        .magnitude()
                         < 1.0e-10
                 );
             }
@@ -969,6 +972,7 @@ mod tests {
         )?;
         let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
         let samples = evidence
+            .source
             .positions
             .iter()
             .map(|p| Sample {

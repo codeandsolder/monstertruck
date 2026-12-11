@@ -343,7 +343,7 @@ fn measure_normals(
             let vertices = evidence.source_polygon_vertices(polygon)?;
             let mut centroid = Vector3::new(0.0, 0.0, 0.0);
             for &vertex in vertices {
-                centroid += *evidence.positions.get(vertex)? - center;
+                centroid += *evidence.source.positions.get(vertex)? - center;
             }
             centroid /= crate::usize_to_f64(vertices.len());
             let Some(normal) = circular_profile_normal(centroid, axis, radial_center) else {
@@ -492,6 +492,7 @@ mod tests {
             // clusters. Source member order and floating-point results must
             // not change as a consequence of discovery storage policy.
             let samples = evidence
+                .source
                 .positions
                 .iter()
                 .map(|&point| {
@@ -513,7 +514,7 @@ mod tests {
                 }
             }
             assert!(graph.station(eager.len()).is_none());
-            assert_eq!(by_vertex.len(), evidence.positions.len());
+            assert_eq!(by_vertex.len(), evidence.source.positions.len());
             let mut expected = BTreeMap::<[usize; 2], Vec<usize>>::new();
             for (id, support) in evidence.planar_supports.iter().enumerate() {
                 let stations = support
@@ -765,7 +766,10 @@ mod tests {
             .copied()
             .collect::<Vec<_>>();
         ids.sort_unstable();
-        assert_eq!(ids, (0..evidence.positions.len()).collect::<Vec<_>>());
+        assert_eq!(
+            ids,
+            (0..evidence.source.positions.len()).collect::<Vec<_>>()
+        );
         assert!(full.station_vertices(count).is_none());
 
         assert!(fast.is_none());
@@ -826,7 +830,7 @@ mod tests {
         };
         // All original vertices are on the fitted surface; the generous
         // chord budget cannot be the reason for rejection.
-        for &point in &evidence.positions {
+        for &point in &evidence.source.positions {
             assert!(
                 carrier
                     .measure_segment(point, point)
@@ -1015,10 +1019,10 @@ mod tests {
             split
         );
         let refined = baseline.refine_source_facets(&split)?;
-        assert_eq!(refined.positions, baseline.positions);
+        assert_eq!(refined.source.positions, baseline.source.positions);
         assert_eq!(
-            refined.source_polygon_vertex_indices,
-            baseline.source_polygon_vertex_indices
+            refined.source.source_polygon_vertex_indices,
+            baseline.source.source_polygon_vertex_indices
         );
         assert!(refined.planar_supports.len() > baseline.planar_supports.len());
         let boundary = RegionBoundaryIndex::new(&refined)?;

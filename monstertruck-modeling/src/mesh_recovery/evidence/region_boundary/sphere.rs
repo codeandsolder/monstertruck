@@ -154,7 +154,7 @@ pub(super) fn facet_residual_bound(
         let vertices = evidence.source_polygon_vertices(polygon)?;
         let mut maximum = 0.0_f64;
         for &id in vertices {
-            maximum = maximum.max((evidence.positions.get(id)? - center).magnitude());
+            maximum = maximum.max((evidence.source.positions.get(id)? - center).magnitude());
         }
         // Distance to the sphere is bounded by its maximum at the farthest
         // vertex and its minimum radial distance over the filled polygon.
@@ -180,7 +180,7 @@ fn projected_polygon_distance(
 ) -> Option<f64> {
     use robust::{Coord, orient2d};
     let project = |id: usize| {
-        let delta = *evidence.positions.get(id)? - center;
+        let delta = *evidence.source.positions.get(id)? - center;
         Some(Coord {
             x: delta.dot(u),
             y: delta.dot(v),
@@ -237,7 +237,10 @@ pub(super) fn independently_tested(
         };
         ids.extend(samples.source_vertices().iter().copied());
     }
-    let Some(&first) = ids.first().and_then(|&id| evidence.positions.get(id)) else {
+    let Some(&first) = ids
+        .first()
+        .and_then(|&id| evidence.source.positions.get(id))
+    else {
         return false;
     };
     if ids.len() < 9 {
@@ -245,7 +248,7 @@ pub(super) fn independently_tested(
     }
     let span = ids
         .iter()
-        .map(|&id| (evidence.positions[id] - first).magnitude())
+        .map(|&id| (evidence.source.positions[id] - first).magnitude())
         .fold(0.0_f64, f64::max);
     if !span.is_finite() || span <= 0.0 {
         return false;
@@ -253,7 +256,7 @@ pub(super) fn independently_tested(
     let mut rows = ids
         .iter()
         .map(|&id| {
-            let p = (evidence.positions[id] - first) / span;
+            let p = (evidence.source.positions[id] - first) / span;
             [
                 1.0,
                 p.x,
@@ -314,7 +317,7 @@ impl<'a> SphereDiscovery<'a> {
         let samples = (0..evidence.planar_supports.len())
             .map(|id| {
                 let vertices = evidence.planar_supports[id].source_vertices();
-                let circle = fit_circle_carrier(&evidence.positions, vertices).filter(|c| {
+                let circle = fit_circle_carrier(&evidence.source.positions, vertices).filter(|c| {
                     c.max_plane_residual <= absolute_tolerance
                         && c.max_radial_residual <= absolute_tolerance
                 });
@@ -342,7 +345,7 @@ impl<'a> SphereDiscovery<'a> {
 
     fn fits(&self, support: usize, sphere: SphereSeed, tolerance: f64) -> bool {
         self.samples[support].vertices.iter().all(|&id| {
-            ((self.evidence.positions[id] - sphere.center).magnitude() - sphere.radius).abs()
+            ((self.evidence.source.positions[id] - sphere.center).magnitude() - sphere.radius).abs()
                 <= tolerance
         }) && facet_residual_bound(self.evidence, support, sphere.center, sphere.radius)
             .is_some_and(|error| error <= self.chord_fraction * sphere.radius)
@@ -467,12 +470,13 @@ impl<'a> SphereDiscovery<'a> {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
-        let fitted = fit_sphere(&self.evidence.positions, &interior)?;
+        let fitted = fit_sphere(&self.evidence.source.positions, &interior)?;
         let error = |sphere: SphereSeed| {
             interior
                 .iter()
                 .map(|&id| {
-                    ((self.evidence.positions[id] - sphere.center).magnitude() - sphere.radius)
+                    ((self.evidence.source.positions[id] - sphere.center).magnitude()
+                        - sphere.radius)
                         .abs()
                 })
                 .fold(0.0_f64, f64::max)
@@ -897,9 +901,9 @@ mod tests {
                         evidence
                             .source_polygon_vertices(polygon)
                             .is_some_and(|vertices| {
-                                vertices
-                                    .iter()
-                                    .all(|&id| (evidence.positions[id].z + 0.5).abs() < 1.0e-10)
+                                vertices.iter().all(|&id| {
+                                    (evidence.source.positions[id].z + 0.5).abs() < 1.0e-10
+                                })
                             })
                     })
                 })

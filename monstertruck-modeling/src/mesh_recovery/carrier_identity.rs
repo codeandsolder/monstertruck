@@ -17,7 +17,8 @@ pub(in crate::mesh_recovery) fn source_ball(
     for &support in supports {
         for &polygon in &evidence.planar_supports.get(support)?.source_face_indices {
             for &vertex in evidence.source_polygon_vertices(polygon)? {
-                extent = extent.max((*evidence.positions.get(vertex)? - reference).magnitude());
+                extent =
+                    extent.max((*evidence.source.positions.get(vertex)? - reference).magnitude());
             }
         }
     }

@@ -76,7 +76,7 @@ impl RegionContactPath {
     #[must_use = "curve fit residuals and source coverage must be inspected"]
     pub fn measure_curves(&self, evidence: &MeshEvidence) -> Option<ContactCurveEvidence> {
         let ids = self.ordered_vertices()?;
-        measure_path_curves(&evidence.positions, &ids)
+        measure_path_curves(&evidence.source.positions, &ids)
     }
 
     pub(super) fn ordered_vertices(&self) -> Option<Vec<usize>> {
