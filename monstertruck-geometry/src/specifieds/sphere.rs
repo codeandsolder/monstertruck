@@ -5,10 +5,10 @@
 
 use super::{
     Bound, BoundedCurve, BoundedSurface, BsplineCurve, ElementWise, EuclideanSpace, IncludeCurve,
-    InnerSpace, KERNEL_EPSILON, MetricSpace, NurbsCurve, Origin, ParameterDivision2D,
-    ParameterRange, ParametricCurve, ParametricSurface, ParametricSurface3D, Point3,
-    SearchNearestParameter, SearchParameter, SearchParameterHint2D, Sphere, SurfaceParameter,
-    SurfaceParameterRange, Tolerance, Vector3, Vector4, Zero, nonpositive_tolerance,
+    KERNEL_EPSILON, MetricSpace, NurbsCurve, ParameterDivision2D, ParameterRange, ParametricCurve,
+    ParametricSurface, ParametricSurface3D, Point3, SearchNearestParameter, SearchParameter,
+    SearchParameterHint2D, Sphere, SurfaceParameter, SurfaceParameterRange, Tolerance, Vector3,
+    Vector4, Zero, nonpositive_tolerance,
 };
 use crate::{nearest_periodic_angle, parameter_hint_point};
 use std::f64::consts::PI;
@@ -268,7 +268,11 @@ fn radial_parameters(radial: Vector3, hint: Option<f64>) -> Option<(f64, f64)> {
         hint.unwrap_or(0.0)
     } else {
         let angle = radial.y.atan2(radial.x);
-        let canonical = if angle < 0.0 { angle + 2.0 * PI } else { angle };
+        let canonical = if angle < 0.0 {
+            angle + std::f64::consts::TAU
+        } else {
+            angle
+        };
         nearest_periodic_angle(canonical, hint)
     };
     Some((colatitude, longitude))
