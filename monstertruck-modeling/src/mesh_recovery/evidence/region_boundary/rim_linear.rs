@@ -155,9 +155,11 @@ fn projected_chord_normal_agrees(
         let du = (p[0] - p0) - u;
         let dv = (p[1] - p0) - v;
         area += u.cross(v);
-        perturbation += u.magnitude() * dv.magnitude()
-            + v.magnitude() * du.magnitude()
-            + du.magnitude() * dv.magnitude();
+        perturbation += du.magnitude().mul_add(
+            dv.magnitude(),
+            v.magnitude()
+                .mul_add(du.magnitude(), u.magnitude() * dv.magnitude()),
+        );
     }
     let length = area.magnitude();
     let signed = area.dot(expected);

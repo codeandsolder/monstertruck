@@ -24,7 +24,7 @@ pub struct ScrewStripApproximation {
 impl ScrewStripApproximation {
     /// Number of exact circular spans in the angular direction.
     #[must_use = "span count describes the approximation complexity"]
-    pub fn segment_count(&self) -> usize { self.angle_breaks.len() - 1 }
+    pub const fn segment_count(&self) -> usize { self.angle_breaks.len() - 1 }
 
     /// Convert a physical unwrapped azimuth to its rational-circle parameter.
     /// The spline knot positions are angular breakpoints, but between them
@@ -45,7 +45,7 @@ impl ScrewStripApproximation {
         let half = (b - a) * 0.5;
         let mid = a + half;
         let q = ((theta - mid) * 0.5).tan() / (half * 0.5).tan();
-        Some((b - a).mul_add(0.5 * (1.0 + q), a).clamp(a, b))
+        Some((b - a).mul_add(1.0_f64.midpoint(q), a).clamp(a, b))
     }
 
     /// Native rational helix at a constant radius, with exactly the same
@@ -101,11 +101,11 @@ fn angular_net(
             .then_some(point)
     };
     controls.push(control(first, 1.0)?);
-    for pair in breaks.windows(2) {
+    for (span, pair) in breaks.windows(2).enumerate() {
         let half = 0.5 * (pair[1] - pair[0]);
         controls.push(control(pair[0] + half, half.cos())?);
         controls.push(control(pair[1], 1.0)?);
-        if pair[1] != last {
+        if span + 2 < breaks.len() {
             knots.extend([pair[1]; 2]);
         }
     }

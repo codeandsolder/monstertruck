@@ -1,7 +1,7 @@
 //! Mesh-only evidence for helicoidal ruled carriers about a placed axis.
 //!
 //! In a continuous cylindrical chart, a screw flank is the affine graph
-//! z = intercept + advance * theta + radial_slope * radius. A local
+//! `z = intercept + advance * theta + radial_slope * radius`. A local
 //! differential fit supplies a growth hypothesis, never a global proof.
 //! Refit a connected source patch after unwrapping its actual edge graph;
 //! reject chart holonomy, and independently bound every filled source facet.
@@ -151,12 +151,12 @@ impl Sample {
     // the candidate carrier. Preserve its unwrapped angle.
     fn midpoint(self, other: Self) -> Self {
         let (sin, cos) = (other.theta - self.theta).sin_cos();
-        let x = 0.5 * (self.radius + other.radius * cos);
+        let x = self.radius.midpoint(other.radius * cos);
         let y = 0.5 * other.radius * sin;
         Self {
             theta: self.theta + y.atan2(x),
             radius: x.hypot(y),
-            z: 0.5 * (self.z + other.z),
+            z: self.z.midpoint(other.z),
         }
     }
 }
@@ -177,28 +177,35 @@ struct Fit {
 // nonidentifiable radial/azimuth directions instead of guessing a slope.
 fn fit(samples: &[Sample]) -> Option<Fit> {
     let first = *samples.first()?;
-    let n = usize_to_f64(samples.len());
-    let (t, r, z) = samples.iter().fold((0.0, 0.0, 0.0), |(t, r, z), p| {
-        (
-            t + p.theta - first.theta,
-            r + p.radius - first.radius,
-            z + p.z - first.z,
-        )
-    });
-    let (t, r, z) = (t / n + first.theta, r / n + first.radius, z / n + first.z);
+    let count = usize_to_f64(samples.len());
+    let (angle_sum, radial_sum, height_sum) = samples.iter().fold(
+        (0.0, 0.0, 0.0),
+        |(angle_sum, radial_sum, height_sum), sample| {
+            (
+                angle_sum + sample.theta - first.theta,
+                radial_sum + sample.radius - first.radius,
+                height_sum + sample.z - first.z,
+            )
+        },
+    );
+    let mean = Sample {
+        theta: angle_sum / count + first.theta,
+        radius: radial_sum / count + first.radius,
+        z: height_sum / count + first.z,
+    };
     let (tt, rr, tr, tz, rz) =
         samples
             .iter()
-            .fold((0.0, 0.0, 0.0, 0.0, 0.0), |(tt, rr, tr, tz, rz), p| {
-                let a = p.theta - t;
-                let b = p.radius - r;
-                let c = p.z - z;
+            .fold((0.0, 0.0, 0.0, 0.0, 0.0), |(tt, rr, tr, tz, rz), sample| {
+                let angle = sample.theta - mean.theta;
+                let radial = sample.radius - mean.radius;
+                let height = sample.z - mean.z;
                 (
-                    a.mul_add(a, tt),
-                    b.mul_add(b, rr),
-                    a.mul_add(b, tr),
-                    a.mul_add(c, tz),
-                    b.mul_add(c, rz),
+                    angle.mul_add(angle, tt),
+                    radial.mul_add(radial, rr),
+                    angle.mul_add(radial, tr),
+                    angle.mul_add(height, tz),
+                    radial.mul_add(height, rz),
                 )
             });
     let determinant = tt.mul_add(rr, -tr * tr);
@@ -207,12 +214,12 @@ fn fit(samples: &[Sample]) -> Option<Fit> {
     }
     let advance = tz.mul_add(rr, -rz * tr) / determinant;
     let slope = rz.mul_add(tt, -tz * tr) / determinant;
-    let intercept = z - advance.mul_add(t, slope * r);
+    let intercept = mean.z - advance.mul_add(mean.theta, slope * mean.radius);
     (advance.is_finite() && slope.is_finite() && intercept.is_finite()).then_some(Fit {
         advance,
         slope,
         intercept,
-        rank: determinant.sqrt() / n,
+        rank: determinant.sqrt() / count,
     })
 }
 
@@ -259,7 +266,7 @@ fn connected_growth(
     limit: usize,
     mut admits: impl FnMut(usize) -> bool,
 ) -> Vec<usize> {
-    let mut seen = BTreeSet::from([seed]);
+    let mut visited = BTreeSet::from([seed]);
     let mut result = Vec::new();
     if !admits(seed) {
         return result;
@@ -268,7 +275,7 @@ fn connected_growth(
     let mut queue = VecDeque::from([seed]);
     while let Some(id) = queue.pop_front() {
         for other in neighbors(evidence, id) {
-            if seen.insert(other) && admits(other) {
+            if visited.insert(other) && admits(other) {
                 result.push(other);
                 if result.len() >= limit {
                     result.sort_unstable();
@@ -339,7 +346,7 @@ fn triangle_bound(points: [Sample; 3], fit: Fit, budget: f64, depth: usize) -> O
     if hi - lo >= PI {
         return None;
     }
-    let mid = 0.5 * (lo + hi);
+    let mid = lo.midpoint(hi);
     let mut low_x = f64::INFINITY;
     let mut high_x = f64::NEG_INFINITY;
     let mut low_y = f64::INFINITY;
@@ -359,7 +366,8 @@ fn triangle_bound(points: [Sample; 3], fit: Fit, budget: f64, depth: usize) -> O
         return None;
     }
     let curvature = fit.advance.abs() / low_x.powi(2) + fit.slope.abs() / low_x;
-    let variance = (high_x - low_x).powi(2) + (high_y - low_y).powi(2);
+    let width = high_x - low_x;
+    let variance = width.mul_add(width, (high_y - low_y).powi(2));
     let bound = (curvature / 8.0).mul_add(variance, residual);
     if bound <= budget {
         return Some(bound);
@@ -424,7 +432,7 @@ fn chart_domain(
     chart: &[Option<Sample>],
     observations: &[Sample],
 ) -> Option<ScrewChartDomain> {
-    let (lo, hi) = angular_range(observations)?;
+    let angle_range = angular_range(observations)?.into();
     let mut rmin = f64::INFINITY;
     let rmax = observations
         .iter()
@@ -441,14 +449,14 @@ fn chart_domain(
             if b - a >= PI {
                 return None;
             }
-            let mid = 0.5 * (a + b);
+            let mid = a.midpoint(b);
             for p in points {
                 rmin = rmin.min(p.radius * (p.theta - mid).cos());
             }
         }
     }
     (rmin > 0.0 && rmax > rmin).then_some(ScrewChartDomain {
-        angle_range: [lo, hi],
+        angle_range,
         radius_range: [rmin, rmax],
     })
 }
@@ -532,9 +540,52 @@ fn refine(
     }
 }
 
-/// Discover screw flanks from placed-axis, original mesh evidence. The
-/// caller supplies eligible supports and seed IDs; a successful fit is a
-/// carrier hypothesis with bounded source residual, not a native B-rep.
+fn ranked_screw_seeds(
+    evidence: &MeshEvidence,
+    local: &[Option<Vec<Sample>>],
+    seeds: &[usize],
+    options: ScrewRegionOptions,
+) -> Vec<(usize, Fit, usize)> {
+    let seeds = seeds
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|id| Some((id, fit(local.get(id)?.as_ref()?)?)))
+        .filter(|(_, fit)| fit.advance != 0.0)
+        .collect::<Vec<_>>();
+    // A precise differential fit on one large planar facet is not strong
+    // evidence of a screw surface. Rank seeds by how far the *same* local
+    // differential predicts independently adjacent supports. The cap only
+    // bounds cheap ranking work; it does not limit full region growth.
+    let probe_limit = evidence
+        .planar_supports
+        .len()
+        .div_ceil(options.max_seed_trials.max(1))
+        .max(64);
+    let mut ranked = seeds
+        .into_iter()
+        .filter_map(|(seed, fit)| {
+            let probe = connected_growth(evidence, seed, probe_limit, |id| {
+                local[id].as_ref().is_some_and(|points| {
+                    differential_agrees(points, fit, options.vertex_tolerance)
+                })
+            });
+            (probe.len() >= 2).then_some((seed, fit, probe.len()))
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_unstable_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then(b.1.rank.total_cmp(&a.1.rank))
+            .then(a.0.cmp(&b.0))
+    });
+    ranked
+}
+
+/// Discover screw flanks from placed-axis, original mesh evidence.
+///
+/// The caller supplies eligible supports and seed IDs; a successful fit is
+/// a carrier hypothesis with bounded source residual, not a native B-rep.
 ///
 #[must_use = "candidate ownership and chart witnesses are required for later trim reconstruction"]
 pub fn discover_screw_regions(
@@ -586,39 +637,7 @@ pub fn discover_screw_regions(
                 .flatten()
         })
         .collect::<Vec<_>>();
-    let mut seeds = seeds
-        .iter()
-        .copied()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .filter_map(|id| Some((id, fit(local.get(id)?.as_ref()?)?)))
-        .filter(|(_, fit)| fit.advance != 0.0)
-        .collect::<Vec<_>>();
-    // A precise differential fit on one large planar facet is not strong
-    // evidence of a screw surface. Rank seeds by how far the *same* local
-    // differential predicts independently adjacent supports. The cap only
-    // bounds cheap ranking work; it does not limit full region growth.
-    let probe_limit = evidence
-        .planar_supports
-        .len()
-        .div_ceil(options.max_seed_trials.max(1))
-        .max(64);
-    let mut ranked = seeds
-        .drain(..)
-        .filter_map(|(seed, fit)| {
-            let probe = connected_growth(evidence, seed, probe_limit, |id| {
-                local[id].as_ref().is_some_and(|points| {
-                    differential_agrees(points, fit, options.vertex_tolerance)
-                })
-            });
-            (probe.len() >= 2).then_some((seed, fit, probe.len()))
-        })
-        .collect::<Vec<_>>();
-    ranked.sort_unstable_by(|a, b| {
-        b.2.cmp(&a.2)
-            .then(b.1.rank.total_cmp(&a.1.rank))
-            .then(a.0.cmp(&b.0))
-    });
+    let ranked = ranked_screw_seeds(evidence, &local, seeds, options);
     let index = RegionBoundaryIndex::new(evidence).ok()?;
     let mut result = ScrewRegionDiscovery {
         largest_probe_supports: ranked.first().map_or(0, |entry| entry.2),
@@ -665,15 +684,7 @@ pub fn discover_screw_regions(
     Some(result)
 }
 
-/// Discover screw carriers at refused rotational/planar interfaces. Axes
-/// come from independently placed carriers, never from authored CAD data.
-/// Hypotheses remain separate from native partition ownership until shared
-/// screw trims and finite chart topology can be constructed and certified.
-#[must_use = "the returned candidates retain source chart evidence"]
-pub fn discover_contact_screw_regions(
-    recovery: &super::RecoveredAnalyticMesh,
-    options: ScrewRegionOptions,
-) -> ScrewRegionDiscovery {
+fn ranked_contact_seeds(recovery: &super::RecoveredAnalyticMesh) -> Vec<(usize, BTreeSet<usize>)> {
     use super::SurfaceCarrier;
     let partition = &recovery.reconciled.partition;
     let evidence = &recovery.evidence;
@@ -682,7 +693,6 @@ pub fn discover_contact_screw_regions(
         .iter()
         .map(|&id| matches!(partition.carriers[id], Some(SurfaceCarrier::Plane { .. })))
         .collect::<Vec<_>>();
-    let eligible = vec![true; planar.len()];
     let mut weights = vec![0_usize; partition.carriers.len()];
     for (support, &region) in evidence
         .planar_supports
@@ -713,8 +723,10 @@ pub fn discover_contact_screw_regions(
                 )
                 || !matches!(
                     partition.carriers[rotation],
-                    Some(SurfaceCarrier::LinearRevolution { .. })
-                        | Some(SurfaceCarrier::CircularRevolution { .. })
+                    Some(
+                        SurfaceCarrier::LinearRevolution { .. }
+                            | SurfaceCarrier::CircularRevolution { .. }
+                    )
                 )
             {
                 continue;
@@ -735,11 +747,29 @@ pub fn discover_contact_screw_regions(
             }
         }
     }
-    // Place the anchor using the strongest existing rotational region.
-    // Axis equivalence is measured over the physical source extent, so
-    // nearly parallel axes may not drift apart across a long component.
     let mut ranked = by_region.into_iter().collect::<Vec<_>>();
     ranked.sort_unstable_by(|a, b| weights[b.0].cmp(&weights[a.0]).then(a.0.cmp(&b.0)));
+    ranked
+}
+
+/// Discover screw carriers at refused rotational/planar interfaces.
+///
+/// Axes come from independently placed carriers, never from authored CAD data.
+/// Hypotheses remain separate from native partition ownership until shared
+/// screw trims and finite chart topology can be constructed and certified.
+#[must_use = "the returned candidates retain source chart evidence"]
+pub fn discover_contact_screw_regions(
+    recovery: &super::RecoveredAnalyticMesh,
+    options: ScrewRegionOptions,
+) -> ScrewRegionDiscovery {
+    use super::SurfaceCarrier;
+    let partition = &recovery.reconciled.partition;
+    let evidence = &recovery.evidence;
+    let eligible = vec![true; evidence.planar_supports.len()];
+    let ranked = ranked_contact_seeds(recovery);
+    // Place the anchor using the strongest existing rotational region.
+    // Axis equivalence is measured over the physical source extent, so
+    // nearly parallel anchors may not drift apart across a long component.
     let Some(&reference) = evidence.positions.first() else {
         return ScrewRegionDiscovery::default();
     };
@@ -748,7 +778,7 @@ pub fn discover_contact_screw_regions(
         .iter()
         .map(|&point| (point - reference).magnitude())
         .fold(0.0_f64, f64::max);
-    let mut axes = Vec::<(Point3, Vector3, BTreeSet<usize>)>::new();
+    let mut anchors = Vec::<(Point3, Vector3, BTreeSet<usize>)>::new();
     for (region, seeds) in ranked {
         let (origin, axis) = match partition.carriers[region] {
             Some(SurfaceCarrier::LinearRevolution { origin, axis, .. }) => (origin, axis),
@@ -761,17 +791,19 @@ pub fn discover_contact_screw_regions(
             _ => continue,
         };
         let center = origin + axis * (reference - origin).dot(axis);
-        if let Some((_, _, existing)) = axes.iter_mut().find(|(other, direction, _)| {
-            (center - *other).magnitude() + extent * axis.cross(*direction).magnitude()
-                <= options.vertex_tolerance * 0.1
+        if let Some((_, _, existing)) = anchors.iter_mut().find(|(other, direction, _)| {
+            extent.mul_add(
+                axis.cross(*direction).magnitude(),
+                (center - *other).magnitude(),
+            ) <= options.vertex_tolerance * 0.1
         }) {
             existing.extend(seeds);
         } else {
-            axes.push((center, axis, seeds));
+            anchors.push((center, axis, seeds));
         }
     }
     let mut result = ScrewRegionDiscovery::default();
-    for (origin, axis, seeds) in axes {
+    for (origin, axis, seeds) in anchors {
         let seeds = seeds.into_iter().collect::<Vec<_>>();
         let Some(found) =
             discover_screw_regions(evidence, origin, axis, &eligible, &seeds, options)
