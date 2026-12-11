@@ -5,7 +5,7 @@ on:
     tags: ["v*"]
 
 env:
-  RECOVERY_RENDERER_REVISION: 49275ed55b886251be19f1d9169fc29537405609
+  RECOVERY_RENDERER_REVISION: 2b168cc11683cb05a7e71c4033ee5b990f42e606
 
 permissions:
   contents: read
