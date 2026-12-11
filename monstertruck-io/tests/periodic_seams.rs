@@ -178,3 +178,41 @@ fn round_treatment_preserves_closed_shell_through_quad_conversion() -> anyhow::R
     }
     Ok(())
 }
+
+#[test]
+fn fitted_cylinder_wire_closes_once_at_its_native_vertex() -> anyhow::Result<()> {
+    // The two fitted edges meeting at the lid's step have a small
+    // endpoint residual. Their common topological vertex is not an
+    // extra segment of the winding wire.
+    let source = include_bytes!("../../resources/step/abc-0008.step");
+    let document = ParsedStepSource::parse(source)?.resolve(StepCoordinateSpace::Millimetres);
+    let imported = document.import_solid(0, 88)?;
+    let shell = imported
+        .solid
+        .boundaries
+        .first()
+        .context("missing lid shell")?;
+    let face_index = imported
+        .provenance
+        .faces
+        .iter()
+        .position(|face| face.source.face_surface_id == Some(77))
+        .context("missing winding cylinder")?;
+    for tolerance in [0.1, 0.01] {
+        let options = TessellationOptions {
+            tolerance,
+            ..Default::default()
+        };
+        let mut mesh = trimmed_cshell_triangulation_with(shell, options, |surface, point, hint| {
+            surface
+                .search_parameter(point, hint, options.search_trials)
+                .or_else(|| surface.search_parameter(point, None, options.search_trials))
+        });
+        mesh.faces = vec![mesh.faces.remove(face_index)];
+        let stitched = stitch_compressed_shell(&mesh, KERNEL_EPSILON)
+            .with_context(|| format!("winding cylinder at tolerance {tolerance}"))?;
+        assert_eq!(stitched.shell_condition(), ShellCondition::Oriented);
+        assert_eq!(stitched.extract_boundaries().len(), 2);
+    }
+    Ok(())
+}

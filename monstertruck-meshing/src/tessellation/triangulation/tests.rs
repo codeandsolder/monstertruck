@@ -1036,7 +1036,7 @@ fn oblique_periodic_band_preserves_both_native_sample_chains() {
         let mut points = (0..64)
             .map(|index| {
                 let v = (phase + TAU * f64::from(index) / 64.0).rem_euclid(TAU);
-                let u = base + 0.1 * v.cos();
+                let u = 0.1_f64.mul_add(v.cos(), base);
                 SurfacePoint::from((Point2::new(u, v), surface.evaluate(u, v)))
             })
             .collect::<Vec<_>>();

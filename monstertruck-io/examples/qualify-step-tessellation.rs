@@ -164,6 +164,27 @@ fn stitch_failure(
     result
 }
 
+fn project(
+    surface: &Surface,
+    point: Point3,
+    hint: Option<(f64, f64)>,
+    trials: usize,
+    search: Search,
+) -> Option<(f64, f64)> {
+    surface
+        .search_parameter(point, hint, trials)
+        .or_else(|| surface.search_parameter(point, None, trials))
+        .or_else(|| {
+            if matches!(search, Search::Robust) {
+                surface
+                    .search_nearest_parameter(point, hint, trials)
+                    .or_else(|| surface.search_nearest_parameter(point, None, trials))
+            } else {
+                None
+            }
+        })
+}
+
 fn qualify(
     import: &StepSolidImport<StepCompressedTrimmedSolid>,
     settings: Settings,
@@ -178,20 +199,7 @@ fn qualify(
         ..Default::default()
     };
     let search = |surface: &Surface, point, hint| {
-        surface
-            .search_parameter(point, hint, options.search_trials)
-            .or_else(|| surface.search_parameter(point, None, options.search_trials))
-            .or_else(|| {
-                matches!(settings.search, Search::Robust)
-                    .then(|| {
-                        surface
-                            .search_nearest_parameter(point, hint, options.search_trials)
-                            .or_else(|| {
-                                surface.search_nearest_parameter(point, None, options.search_trials)
-                            })
-                    })
-                    .flatten()
-            })
+        project(surface, point, hint, options.search_trials, settings.search)
     };
     let mut missing = Vec::new();
     let mut shells = Vec::new();

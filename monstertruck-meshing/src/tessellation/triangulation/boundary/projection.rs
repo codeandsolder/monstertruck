@@ -244,6 +244,28 @@ impl PolyBoundaryPiece {
         }
     }
 
+    /// The endpoints of a closed native wire represent one vertex even
+    /// when their incident curve fits differ by a small spatial residual.
+    /// Keep the first representative, including its lifted periodic copy,
+    /// instead of appending a second corner after the last edge endpoint.
+    /// A pole is different: its two UV representatives delimit a chart cut.
+    fn from_aligned_surface_points<S: PreMeshableSurface>(
+        surface: &S,
+        mut points: Vec<SurfacePoint>,
+        tolerance: f64,
+    ) -> Option<Self> {
+        if surface.period_u().is_some() != surface.period_v().is_some()
+            && let Some(first) = points.first().copied()
+            && let Some(last) = points.last_mut()
+            && first.point.distance(last.point)
+                <= tolerance.min(monstertruck_geometry::prelude::KERNEL_EPSILON)
+            && !Self::periodic_pole_at(surface, first.point, tolerance)
+        {
+            *last = first;
+        }
+        Self::from_surface_points(points)
+    }
+
     fn from_parameter_boundary<S: PreMeshableSurface>(
         surface: &S,
         boundary: Vec<Point2>,
@@ -640,7 +662,7 @@ impl PolyBoundaryPiece {
                             acc.extend(piece);
                             acc
                         });
-                Self::from_surface_points(concatenated)
+                Self::from_aligned_surface_points(&chart, concatenated, tolerance)
             })
     }
 
@@ -821,7 +843,11 @@ impl PolyBoundaryPiece {
                             acc
                         },
                     );
-                    Self::from_surface_points(concatenated)
+                    Self::from_aligned_surface_points(
+                        surface,
+                        concatenated,
+                        monstertruck_geometry::prelude::KERNEL_EPSILON,
+                    )
                 })
         }
     }
