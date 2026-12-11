@@ -173,3 +173,116 @@ fn densely_sampled_boundary_keeps_identity_and_ambiguity_in_every_orientation() 
     }
     Ok(())
 }
+
+#[test]
+fn collapsed_source_corner_and_reversed_chart_preserve_oriented_face() -> anyhow::Result<()> {
+    let vertices = vec![point(2, 0.0, 0.0), point(2, 1.0, 0.0), point(2, 0.0, 1.0)];
+    let chains = std::array::from_fn::<_, 3, _>(|a| vec![vertices[a], vertices[(a + 1) % 3]]);
+    // Deliberately scramble the face's local position indices relative to
+    // source indices. Two adjacent chart corners represent the same native
+    // vertex, but use distinct local positions.
+    let positions = vec![vertices[2], vertices[0], vertices[1], vertices[0]];
+    let mut shell = sampled_face(
+        vertices,
+        chains,
+        positions,
+        Faces::from_iter([[1, 3, 2, 0]]),
+    )?;
+    for orientation in [true, false] {
+        shell.faces[0].orientation = orientation;
+        let stitched = monstertruck_meshing::tessellation::stitch_compressed_shell_with_provenance(
+            &shell, TOLERANCE,
+        )?;
+        assert_eq!(stitched.mesh.positions(), shell.vertices);
+        assert_eq!(stitched.mesh.tri_faces().len(), 1);
+        assert_eq!(stitched.polygon_sources, [0]);
+        let expected = if orientation { [0, 1, 2] } else { [2, 1, 0] };
+        assert_eq!(stitched.mesh.tri_faces()[0].map(|v| v.pos), expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn discarded_degenerate_polygons_do_not_duplicate_retained_edges() -> anyhow::Result<()> {
+    let vertices = vec![point(2, 0.0, 0.0), point(2, 1.0, 0.0), point(2, 0.0, 1.0)];
+    let chains = std::array::from_fn::<_, 3, _>(|a| vec![vertices[a], vertices[(a + 1) % 3]]);
+    let mut positions = vertices.clone();
+    positions.push(point(2, 0.25, 0.25));
+    // The first three triangles form a valid fan. The collapsed polygons
+    // repeat one authored edge and one private-to-source edge. Their raw
+    // directed uses must not count against the retained mesh.
+    let faces = Faces::from_iter([[0, 1, 3], [1, 2, 3], [2, 0, 3], [0, 1, 0], [0, 3, 0]]);
+    let shell = sampled_face(vertices, chains, positions, faces)?;
+    let stitched = monstertruck_meshing::tessellation::stitch_compressed_shell_with_provenance(
+        &shell, TOLERANCE,
+    )?;
+    assert_eq!(stitched.mesh.tri_faces().len(), 3);
+    assert_eq!(stitched.mesh.positions().len(), 4);
+    assert_eq!(stitched.polygon_sources, [0, 0, 0]);
+    Ok(())
+}
+
+#[test]
+fn aliases_cannot_create_duplicate_edges_to_a_private_vertex() -> anyhow::Result<()> {
+    let vertices = vec![
+        point(2, 0.0, 0.0),
+        point(2, 2.0, 0.0),
+        point(2, 0.0, 2.0),
+        point(2, -2.0, 0.0),
+        point(2, 0.0, -2.0),
+    ];
+    let edges = [(0, 1), (1, 2), (2, 0), (0, 3), (3, 4), (4, 0)]
+        .into_iter()
+        .map(|(a, b)| CompressedEdge {
+            vertices: (a, b),
+            curve: PolylineCurve(vec![vertices[a], vertices[b]]),
+        })
+        .collect();
+    let mut positions = vertices.clone();
+    positions.extend([vertices[0], point(2, 0.25, 0.25)]);
+    // Two disks use separate local copies of native vertex 0, and a single
+    // private position 6. Each raw radial edge has opposite uses, but
+    // merging the native copies would give the edge 0--6 four incidences.
+    let faces = Faces::from_iter([
+        [0, 1, 6],
+        [1, 2, 6],
+        [2, 0, 6],
+        [5, 3, 6],
+        [3, 4, 6],
+        [4, 5, 6],
+    ]);
+    let boundaries = [0..3, 3..6]
+        .into_iter()
+        .map(|indices| {
+            indices
+                .map(|index| CompressedEdgeIndex {
+                    index,
+                    orientation: true,
+                })
+                .collect()
+        })
+        .collect();
+    let shell = CompressedShell {
+        vertices,
+        edges,
+        faces: vec![CompressedFace {
+            boundaries,
+            orientation: true,
+            surface: Some(PolygonMesh::new(
+                StandardAttributes {
+                    positions,
+                    ..Default::default()
+                },
+                faces,
+            )?),
+        }],
+        vertex_stable_ids: None,
+        edge_stable_ids: None,
+        face_stable_ids: None,
+    };
+    assert_eq!(
+        stitch_compressed_shell(&shell, TOLERANCE),
+        Err(MeshStitchError::BoundaryMismatch(0))
+    );
+    Ok(())
+}
