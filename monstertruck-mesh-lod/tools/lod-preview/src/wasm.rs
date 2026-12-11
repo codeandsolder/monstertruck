@@ -60,3 +60,109 @@ impl LodPreviewStage {
     pub fn take_vertices(&mut self) -> Vec<f32> { std::mem::take(&mut self.0.vertices) }
     pub fn take_triangle_groups(&mut self) -> Vec<u32> { std::mem::take(&mut self.0.groups) }
 }
+
+/// Retain the normalized catalogue on the UI thread across scale changes.
+#[wasm_bindgen]
+pub struct LodBudgetCatalogue(super::BudgetCatalogue);
+
+#[wasm_bindgen]
+impl LodBudgetCatalogue {
+    #[wasm_bindgen(constructor)]
+    pub fn new(summary: &str) -> Result<Self, JsValue> {
+        super::BudgetCatalogue::from_summary(summary)
+            .map(Self)
+            .map_err(error)
+    }
+
+    pub fn curve(&self, scale: f64, scope: u32) -> Result<LodBudgetCurve, JsValue> {
+        self.0
+            .curve(scale, std::num::NonZeroU32::new(scope))
+            .map(LodBudgetCurve)
+            .map_err(error)
+    }
+}
+
+#[wasm_bindgen]
+pub struct LodBudgetCurve(super::BudgetCurve);
+
+#[wasm_bindgen]
+impl LodBudgetCurve {
+    #[wasm_bindgen(getter)]
+    pub fn source(&self) -> usize { self.0.source() }
+
+    pub fn points(&self) -> Result<String, JsValue> {
+        serde_json::to_string(self.0.points()).map_err(error)
+    }
+
+    pub fn cut_at(&self, error_px: f64) -> Result<String, JsValue> {
+        serde_json::to_string(&self.0.cut_at(error_px)).map_err(error)
+    }
+
+    pub fn budget_for(&self, panel: u32, triangles: usize) -> Result<String, JsValue> {
+        let panel = match panel {
+            1 => super::CataloguePanel::Current,
+            2 => super::CataloguePanel::External,
+            _ => return Err(error("unknown LOD catalogue")),
+        };
+        serde_json::to_string(&self.0.budget_for(panel, triangles)).map_err(error)
+    }
+}
+
+#[wasm_bindgen]
+pub fn demo_asset() -> Result<String, JsValue> { super::demo_asset().map_err(error) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+    use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
+
+    wasm_bindgen_test_configure!(run_in_browser);
+
+    #[wasm_bindgen_test]
+    fn procedural_asset_and_budget_use_the_baked_browser_catalogue() -> Result<(), JsValue> {
+        let asset = demo_asset()?;
+        let mut document = LodDocument::open(asset.as_bytes())?;
+        let config = document.default_config()?;
+        let summary = document.bake(&config)?;
+        let metadata: Value = serde_json::from_str(&summary).map_err(error)?;
+        let span = metadata["frame"]["span_m"]
+            .as_f64()
+            .ok_or_else(|| error("missing frame span"))?;
+        let extent = 512.0;
+        let catalogue = LodBudgetCatalogue::new(&summary)?;
+        let curve = catalogue.curve(extent / span, 0)?;
+        assert_eq!(curve.source(), 2048);
+        let points: Vec<Value> = serde_json::from_str(&curve.points()?).map_err(error)?;
+        for point in points {
+            let budget = point["error"]
+                .as_f64()
+                .ok_or_else(|| error("missing projected error"))?;
+            for (panel, key) in [(1, "current"), (2, "external")] {
+                let stage = document.stage(panel, extent, budget, 0, None)?;
+                let info: Value = serde_json::from_str(&stage.info()?).map_err(error)?;
+                let counts = info["selected"]
+                    .as_array()
+                    .ok_or_else(|| error("missing selected tiers"))?;
+                let count = counts
+                    .iter()
+                    .map(|value| {
+                        value["triangles"]
+                            .as_u64()
+                            .ok_or_else(|| error("missing triangle count"))
+                    })
+                    .sum::<Result<u64, JsValue>>()?;
+                assert_eq!(point[key], count);
+            }
+            assert_eq!(
+                serde_json::from_str::<Value>(&curve.cut_at(budget)?).map_err(error)?,
+                point
+            );
+        }
+        let selected = catalogue.curve(extent / span, 1)?;
+        assert_eq!(selected.source(), 512);
+        assert!(catalogue.curve(extent / span, 4).is_err());
+        assert!(curve.budget_for(3, 100).is_err());
+        Ok(())
+    }
+}

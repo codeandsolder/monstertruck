@@ -1,6 +1,5 @@
 import { pathToFileURL } from "node:url";
 import { resolve } from "node:path";
-import "./test-budget.mjs";
 import "./test-live-cut.mjs";
 import "./test-catalogue.mjs";
 import "./test-diagnostics.mjs";
@@ -576,8 +575,9 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
       check(!doc.getElementById("fileDropOverlay").hidden,"Missing file drop overlay");
       check(!canvas.dispatchEvent(new win.DragEvent("drop",{bubbles:true,cancelable:true,dataTransfer:transfer})),"Drop would navigate browser");
     }
-    const {demoAsset}=await import("/lod-demo.js");
-    const lodBytes=JSON.stringify(demoAsset());
+    const {default:initLod,demo_asset}=await import("/pkg/lod/monstertruck_lod_preview.js");
+    await initLod();
+    const lodBytes=demo_asset();
     dropFiles(lodFrame,[new lw.File(["not a model"],"notes.txt")]);
     check(!L("fileDropError").hidden&&L("fileDropOverlay").hidden,"Unsupported-file feedback missing");
     check(L("filename").textContent.includes("Procedural tank"),"Unsupported drop replaced loaded asset");

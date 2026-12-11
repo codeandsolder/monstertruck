@@ -10,6 +10,11 @@ use web_time::Instant;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
+mod budget;
+pub use budget::{BudgetCatalogue, BudgetCurve, BudgetPoint, CataloguePanel};
+mod demo;
+pub use demo::demo_asset;
+
 mod cluster;
 pub use cluster::ClusterPolicy;
 use cluster::{ClusterInfo, ClusterMesh};
@@ -253,7 +258,7 @@ impl Frame {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Tier {
     pub triangles: usize,
     pub error_m: f32,

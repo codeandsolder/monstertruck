@@ -24,6 +24,9 @@ step-redox = { path = "../..", features = ["cad-kernel-monstertruck"] }
 wasm-bindgen.workspace = true
 console_error_panic_hook.workspace = true
 
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test.workspace = true
+
 [lints.rust]
 unsafe_code = "forbid"
 

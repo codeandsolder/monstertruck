@@ -263,3 +263,16 @@ origin before transforming into the comparison frame, preserving local detail
 under large common translations. Camera-only updates do not clone or serialize
 generation policies, rebake geometry, or allocate replacement selection records
 when the exact cut remains unchanged.
+
+
+### Shared LOD budget and browser qualification
+
+The baked normalized mesh catalogue is consumed by Rust `BudgetCatalogue` and
+`BudgetCurve` in `monstertruck-lod-preview`. A retained WebAssembly catalogue
+owns the exact error sweep, inverse triangle-count selection and selected-instance
+filtering. The existing browser chart renders its snapshot and calls the same
+Rust queries; tier lists remain stored once per definition. The procedural
+sample is generated from Rust's asset schema, rather than a separate browser
+geometry implementation. Native tests compare every transition against actual
+numeric and cluster cuts. Chromium tests qualify the Rust recovery and LOD
+bindings with the version-matched wasm-bindgen runner before website publication.
