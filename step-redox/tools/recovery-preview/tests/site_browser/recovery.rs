@@ -89,6 +89,11 @@ async fn recovery_cancellation_and_rerun() -> Result<()> {
     verify_box_report(&app).await?;
     verify_constructive_examples(&app).await?;
     verify_assembly(&app).await?;
+    app.responsive(
+        &[(390, 844), (844, 390), (320, 568)],
+        &["body", "tol", "run", "exportReport"],
+    )
+    .await?;
     app.assert_gpu()
 }
 

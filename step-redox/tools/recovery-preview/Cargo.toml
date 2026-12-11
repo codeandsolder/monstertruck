@@ -27,13 +27,14 @@ console_error_panic_hook.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test.workspace = true
+monstertruck-lod-preview = { path = "../../../monstertruck-mesh-lod/tools/lod-preview" }
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
 web-sys = { workspace = true, features = [
     "Document", "DomRect", "HtmlAnchorElement", "Response", "HtmlDetailsElement", "PointerEvent", "PointerEventInit", "Element", "Event", "EventInit", "EventTarget",
     "HtmlElement", "HtmlScriptElement", "HtmlIFrameElement", "HtmlInputElement", "HtmlSelectElement",
     "KeyboardEvent", "KeyboardEventInit", "Node", "NodeList", "Storage",
-    "WheelEvent", "WheelEventInit", "Window",
+    "WheelEvent", "WheelEventInit", "Window", "Blob", "File", "DataTransfer", "DataTransferItemList", "DataTransferItem", "DragEvent", "DragEventInit", "Location", "IdbFactory", "IdbOpenDbRequest", "IdbRequest", "IdbRequestReadyState", "IdbDatabase", "IdbTransaction", "IdbObjectStore", "ScrollIntoViewOptions", "ScrollLogicalPosition", "Navigator", "Clipboard",
 ] }
 
 [lints.rust]

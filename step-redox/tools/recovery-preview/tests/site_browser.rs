@@ -402,6 +402,48 @@ impl Frame {
         Ok(())
     }
 
+    async fn responsive(&self, sizes: &[(u32, u32)], controls: &[&str]) -> Result<()> {
+        for &(width, height) in sizes {
+            self.0.set_attribute(
+                "style",
+                &format!("width:{width}px;height:{height}px;border:0"),
+            )?;
+            sleep(250).await?;
+            let doc = self.doc()?;
+            let root = doc
+                .document_element()
+                .ok_or_else(|| error("missing document root"))?;
+            assert!(
+                root.scroll_width() <= root.client_width() + 1,
+                "horizontal overflow at {width}x{height}: {} > {}",
+                root.scroll_width(),
+                root.client_width()
+            );
+            for id in controls {
+                let control = self.element(id)?;
+                let options = web_sys::ScrollIntoViewOptions::new();
+                options.set_block(web_sys::ScrollLogicalPosition::Center);
+                control.scroll_into_view_with_scroll_into_view_options(&options);
+                sleep(50).await?;
+                let rect = control.get_bounding_client_rect();
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "browser hit testing accepts CSS coordinates as f32"
+                )]
+                let hit = doc.element_from_point(
+                    (rect.left() + rect.width() * 0.5) as f32,
+                    (rect.top() + rect.height() * 0.5) as f32,
+                );
+                assert!(
+                    hit.is_some_and(|hit| control.contains(Some(&hit))),
+                    "unreachable {id} at {width}x{height}"
+                );
+            }
+            self.assert_gpu()?;
+        }
+        Ok(())
+    }
+
     fn live_extent(&self) -> Result<f64> {
         parse_number(&self.text("extentLabel")?.replace(" px", ""))
     }
@@ -437,3 +479,6 @@ fn parse_number(value: &str) -> Result<f64> {
 mod lod;
 #[path = "site_browser/recovery.rs"]
 mod recovery;
+
+#[path = "site_browser/handoff.rs"]
+mod handoff;

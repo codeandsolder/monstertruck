@@ -1875,6 +1875,7 @@ dependencies = [
  "monstertruck-core",
  "monstertruck-inspection-model",
  "monstertruck-io",
+ "monstertruck-lod-preview",
  "monstertruck-mesh",
  "monstertruck-meshing",
  "monstertruck-modeling",
