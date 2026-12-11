@@ -1,6 +1,6 @@
 use monstertruck_geometry::prelude::*;
 use proptest::prelude::*;
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 
 proptest! {
     #[test]
@@ -367,7 +367,7 @@ fn spherical_inverse_preserves_small_transverse_displacements_and_seam_angles() 
     // equal squared lengths. Exercise the exact and nearest query paths.
     let sphere = Sphere::new(Point3::origin(), 3.0);
     for polar in [1.0e-9, 0.6, PI - 1.0e-9] {
-        for longitude in [1.0e-9, 1.2, 2.0 * PI - 1.0e-9] {
+        for longitude in [1.0e-9, 1.2, TAU - 1.0e-9] {
             let point = sphere.evaluate(polar, longitude);
             for projected in [
                 sphere.search_parameter(point, Some((polar, longitude)), 0),
