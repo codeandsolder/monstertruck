@@ -258,7 +258,7 @@ pub(super) fn close_winding_pair(
 ) -> Option<WindingClosure> {
     let axes = WindingAxes::new(surface)?;
     let direction = axes.direction(first)?;
-    if axes.direction(second)? == direction {
+    if axes.direction(second)?.is_sign_positive() == direction.is_sign_positive() {
         return None;
     }
     let shift = direction * axes.period;
