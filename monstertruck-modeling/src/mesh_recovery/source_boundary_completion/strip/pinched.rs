@@ -695,7 +695,7 @@ mod tests {
         let circle = |i: usize, z: f64| {
             let axis = i / (n / 4);
             let theta = std::f64::consts::TAU * crate::usize_to_f64(i) / crate::usize_to_f64(n);
-            if i % (n / 4) == 0 {
+            if i.is_multiple_of(n / 4) {
                 let [x, y] = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]][axis];
                 Point3::new(x, y, z)
             } else {
@@ -703,10 +703,7 @@ mod tests {
             }
         };
         let outer_top = (0..n)
-            .map(|i| {
-                points.push(circle(i, 0.0));
-                i
-            })
+            .inspect(|&i| points.push(circle(i, 0.0)))
             .collect::<Vec<_>>();
         let outer_bottom = (0..n)
             .map(|i| {
