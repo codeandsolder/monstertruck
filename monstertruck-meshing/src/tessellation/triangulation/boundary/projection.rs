@@ -356,7 +356,7 @@ impl PolyBoundaryPiece {
         chart: &TrimChart<'_, S>,
         uv: (f64, f64),
     ) -> Option<(f64, f64)> {
-        let mut coordinates = [uv.0, uv.1];
+        let mut coordinates: [f64; 2] = uv.into();
         for (coordinate, range) in coordinates
             .iter_mut()
             .zip(Self::intrinsic_nonperiodic_ranges(chart))
@@ -371,7 +371,7 @@ impl PolyBoundaryPiece {
                 *coordinate = coordinate.clamp(min, max);
             }
         }
-        Some((coordinates[0], coordinates[1]))
+        Some(coordinates.into())
     }
 
     fn bounded_native_trim_uv<S: PreMeshableSurface>(

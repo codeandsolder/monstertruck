@@ -5,11 +5,17 @@
 //! refine the common topological edges before any incident face is meshed.
 
 use super::{
-    CompressedEdge, Edge, HashMap, InnerSpace, KERNEL_EPSILON, Point3, PolylineCurve,
-    PolylineableCurve, Shell, Vector3, sample_curve_with_min_points,
+    CompressedEdge, Edge, HashMap, InnerSpace, Invertible, KERNEL_EPSILON, Parallelizable, Point3,
+    PolylineCurve, PolylineableCurve, PreMeshableSurface, SP, Shell, Vector3,
+    boundary::{PolyBoundaryPiece, needs_boundary_refinement},
+    sample_curve_with_min_points,
 };
 use itertools::Itertools;
 use monstertruck_topology::EdgeId;
+#[cfg(not(target_arch = "wasm32"))]
+use rayon::prelude::*;
+use rustc_hash::FxHashSet as HashSet;
+use std::hash::Hash;
 
 #[derive(Default)]
 struct BoundaryRank {
@@ -38,7 +44,7 @@ impl BoundaryRank {
 /// Find a finer common sample chain with non-collinear spatial points. A
 /// genuinely degenerate loop (for example a collapsed pole) is left alone.
 fn refine_wire<'a, C: PolylineableCurve + 'a>(
-    curves: impl Iterator<Item = (&'a C, usize)> + Clone,
+    curves: &(impl Iterator<Item = (&'a C, usize)> + Clone),
     tolerance: f64,
 ) -> Option<Vec<PolylineCurve>> {
     if !tolerance.is_finite() {
@@ -65,19 +71,16 @@ fn refine_wire<'a, C: PolylineableCurve + 'a>(
 }
 
 /// Refine rank-deficient indexed loops using their shared edge identities.
-/// Return changed indices so authored-trim tessellation can use the same
-/// refined chains, including when a source edge has no authored pcurve.
+/// The resulting sample chains are shared by every incident face.
 pub(super) fn refine_indexed_boundaries<'a, C, E: 'a>(
     original: &[CompressedEdge<C>],
     sampled: &mut [CompressedEdge<PolylineCurve>],
     wires: impl Iterator<Item = &'a [E]>,
     index: impl Fn(&E) -> usize,
     tolerance: f64,
-) -> Vec<usize>
-where
+) where
     C: PolylineableCurve,
 {
-    let mut refined = Vec::new();
     for wire in wires.filter(|wire| !wire.is_empty()) {
         if wire.iter().any(|edge| index(edge) >= sampled.len()) {
             continue;
@@ -93,14 +96,12 @@ where
         let curves = indices
             .iter()
             .map(|&i| (&original[i].curve, sampled[i].curve.len()));
-        if let Some(replacements) = refine_wire(curves, tolerance) {
+        if let Some(replacements) = refine_wire(&curves, tolerance) {
             for (i, curve) in indices.into_iter().zip(replacements) {
                 sampled[i].curve = curve;
-                refined.push(i);
             }
         }
     }
-    refined
 }
 
 /// The live topology uses the same rule as compressed and imported topology.
@@ -111,7 +112,7 @@ pub(super) fn refine_live_boundaries<C: PolylineableCurve, S>(
 ) {
     for wire in shell
         .face_iter()
-        .flat_map(|face| face.absolute_boundaries())
+        .flat_map(monstertruck_topology::Face::absolute_boundaries)
     {
         if wire.is_empty() || wire.iter().any(|edge| !sampled.contains_key(&edge.id())) {
             continue;
@@ -134,7 +135,7 @@ pub(super) fn refine_live_boundaries<C: PolylineableCurve, S>(
             })
             .collect::<Vec<_>>();
         if let Some(replacements) = refine_wire(
-            curves.iter().map(|(curve, count)| (curve, *count)),
+            &curves.iter().map(|(curve, count)| (curve, *count)),
             tolerance,
         ) {
             for (edge, curve) in edges.into_iter().zip(replacements) {
@@ -142,4 +143,177 @@ pub(super) fn refine_live_boundaries<C: PolylineableCurve, S>(
             }
         }
     }
+}
+
+/// A cached face projection, including the topology check used to decide
+/// whether the common edge sample table must be refined.
+pub(super) struct ProjectedBoundary {
+    pieces: Option<Vec<PolyBoundaryPiece>>,
+    needs_refinement: bool,
+}
+
+impl ProjectedBoundary {
+    pub(super) fn new(
+        pieces: Option<Vec<PolyBoundaryPiece>>,
+        surface: &impl PreMeshableSurface,
+    ) -> Self {
+        let needs_refinement = pieces
+            .as_ref()
+            .is_some_and(|pieces| needs_boundary_refinement(pieces.clone(), surface));
+        Self {
+            pieces,
+            needs_refinement,
+        }
+    }
+}
+
+/// Project faces once, then invalidate only the incident faces of a changed
+/// edge. Both projection and final tessellation consume the same sample table.
+/// The cache is also the actual input to triangulation, not a second projection.
+fn refine_projected_boundaries<State: Parallelizable, F: Parallelizable, K: Clone + Eq + Hash>(
+    state: &mut State,
+    faces: &[F],
+    tolerance: f64,
+    project: impl Fn(&State, usize, &F) -> ProjectedBoundary + Parallelizable,
+    face_edges: impl Fn(&F) -> Vec<K>,
+    mut refine: impl FnMut(&mut State, &K, f64) -> bool,
+) -> Vec<Option<Vec<PolyBoundaryPiece>>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut projected: Vec<_> = faces
+        .par_iter()
+        .enumerate()
+        .map(|(index, face)| project(state, index, face))
+        .collect();
+    #[cfg(target_arch = "wasm32")]
+    let mut projected: Vec<_> = faces
+        .iter()
+        .enumerate()
+        .map(|(index, face)| project(state, index, face))
+        .collect();
+    let incidence = faces.iter().map(face_edges).collect::<Vec<_>>();
+    let mut chord = tolerance;
+    loop {
+        if !chord.is_finite() || chord <= KERNEL_EPSILON {
+            break;
+        }
+        let pending: HashSet<_> = projected
+            .iter()
+            .zip(&incidence)
+            .filter(|(face, _)| face.needs_refinement)
+            .flat_map(|(_, edges)| edges.iter().cloned())
+            .collect();
+        if pending.is_empty() {
+            break;
+        }
+        chord = (chord * 0.5).max(KERNEL_EPSILON);
+        let changed: HashSet<_> = pending
+            .into_iter()
+            .filter(|edge| refine(state, edge, chord))
+            .collect();
+        if changed.is_empty() {
+            continue;
+        }
+        let affected = incidence
+            .iter()
+            .enumerate()
+            .filter(|(_, edges)| edges.iter().any(|edge| changed.contains(edge)))
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        let reproject = |&index: &usize| (index, project(state, index, &faces[index]));
+        #[cfg(not(target_arch = "wasm32"))]
+        let replacements: Vec<_> = affected.par_iter().map(reproject).collect();
+        #[cfg(target_arch = "wasm32")]
+        let replacements: Vec<_> = affected.iter().map(reproject).collect();
+        for (index, replacement) in replacements {
+            projected[index] = replacement;
+        }
+    }
+    projected.into_iter().map(|face| face.pieces).collect()
+}
+
+fn refined_polyline(
+    original: &impl PolylineableCurve,
+    sampled: &PolylineCurve,
+    chord: f64,
+) -> Option<PolylineCurve> {
+    let candidate = sample_curve_with_min_points(original, chord, sampled.len());
+    (candidate != *sampled).then_some(candidate)
+}
+
+/// Both indexed representations refine the same shared edge table, rejecting
+/// invalid source references rather than indexing through them.
+pub(super) fn project_indexed_boundaries<C: PolylineableCurve, F: Parallelizable>(
+    original: &[CompressedEdge<C>],
+    sampled: &mut Vec<CompressedEdge<PolylineCurve>>,
+    faces: &[F],
+    tolerance: f64,
+    project: impl Fn(&[CompressedEdge<PolylineCurve>], usize, &F) -> ProjectedBoundary + Parallelizable,
+    face_edges: impl Fn(&F) -> Vec<usize>,
+) -> Vec<Option<Vec<PolyBoundaryPiece>>> {
+    refine_projected_boundaries(
+        sampled,
+        faces,
+        tolerance,
+        |edges, index, face| project(edges, index, face),
+        face_edges,
+        |edges, &index, chord| {
+            let Some((sample, original)) = edges.get_mut(index).zip(original.get(index)) else {
+                return false;
+            };
+            refined_polyline(&original.curve, &sample.curve, chord).is_some_and(|candidate| {
+                sample.curve = candidate;
+                true
+            })
+        },
+    )
+}
+
+pub(super) fn project_live_boundaries<C: PolylineableCurve, S: PreMeshableSurface>(
+    shell: &Shell<Point3, C, S>,
+    sampled: &HashMap<EdgeId<C>, Edge<Point3, PolylineCurve>>,
+    tolerance: f64,
+    sp: &impl SP<S>,
+) -> Vec<Option<Vec<PolyBoundaryPiece>>> {
+    let originals: HashMap<_, _> = shell.edge_iter().map(|edge| (edge.id(), edge)).collect();
+    let mut shared = sampled;
+    refine_projected_boundaries(
+        &mut shared,
+        shell.as_ref(),
+        tolerance,
+        |sampled, index, face| {
+            super::boundary::projection_debug_set_face(Some(index));
+            let surface = face.surface();
+            let pieces = face
+                .absolute_boundaries()
+                .iter()
+                .map(|wire| {
+                    let polylines = wire.iter().filter_map(|edge| {
+                        sampled.get(&edge.id()).map(|sample| {
+                            let curve = sample.curve();
+                            if edge.orientation() {
+                                curve
+                            } else {
+                                curve.inverse()
+                            }
+                        })
+                    });
+                    PolyBoundaryPiece::try_new(&surface, polylines, sp, tolerance)
+                })
+                .collect::<Option<Vec<_>>>();
+            ProjectedBoundary::new(pieces, &surface)
+        },
+        |face| face.edge_iter().map(|edge| edge.id()).collect(),
+        |sampled, id, chord| {
+            let Some((original, sample)) = originals.get(id).zip(sampled.get(id)) else {
+                return false;
+            };
+            let candidate = original.with_curve(|curve| {
+                sample.with_curve(|polyline| refined_polyline(curve, polyline, chord))
+            });
+            candidate.is_some_and(|curve| {
+                sample.set_curve(curve);
+                true
+            })
+        },
+    )
 }

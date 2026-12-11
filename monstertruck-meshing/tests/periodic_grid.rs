@@ -1,5 +1,6 @@
 //! Complete periodic carriers must have closed mesh topology without proximity welding.
 
+use anyhow::Context;
 use monstertruck_geometry::prelude::*;
 use monstertruck_meshing::prelude::*;
 use monstertruck_modeling::{Curve, Surface};
@@ -10,7 +11,7 @@ use monstertruck_topology::{
 use std::f64::consts::PI;
 
 #[test]
-fn periodic_carriers_are_closed_in_every_primitive_mode() {
+fn periodic_carriers_are_closed_in_every_primitive_mode() -> anyhow::Result<()> {
     let surfaces = [
         (
             Surface::Sphere(Processor::new(Sphere::new(Point3::origin(), 1.0))),
@@ -62,7 +63,7 @@ fn periodic_carriers_are_closed_in_every_primitive_mode() {
                 ];
                 for mesh in meshes {
                     let stitched = stitch_compressed_shell(&mesh, KERNEL_EPSILON)
-                        .unwrap_or_else(|error| panic!("{mode:?}, tolerance={tolerance}: {error}"));
+                        .with_context(|| format!("{mode:?}, tolerance={tolerance}"))?;
                     assert_eq!(stitched.shell_condition(), ShellCondition::Closed);
                     let relative_error = (stitched.volume().abs() / expected_volume - 1.0).abs();
                     assert!(
@@ -81,4 +82,5 @@ fn periodic_carriers_are_closed_in_every_primitive_mode() {
             }
         }
     }
+    Ok(())
 }

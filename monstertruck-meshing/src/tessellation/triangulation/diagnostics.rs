@@ -77,13 +77,14 @@ pub fn reset_face_drop_count() -> u64 { FACE_DROP_COUNT.swap(0, Ordering::Relaxe
 /// to capture drops for a census.
 fn census_enabled() -> bool { env::var_os("MT_FACE_DROP").is_some() || mesh_trace_enabled() }
 
-/// Classifies a completed face polygon into a drop reason, or `None` if the face
-/// meshed successfully. This is the single source of truth for "is this a
-/// drop"; it is pure and side-effect free so it can be unit tested directly.
+/// Classify a completed face polygon as a drop or a successful tessellation.
+///
+/// This is the shared, side-effect-free face-drop predicate.
 ///
 /// Shared with the opt-in strict meshing path
 /// ([`crate::tessellation::shell_to_polygon_strict`]) classifies a just-meshed
 /// shell's faces with the *same* logic the always-on warn floor uses.
+#[must_use = "The result identifies whether face tessellation failed."]
 pub const fn classify_face_drop(
     polygon: Option<&PolygonMesh>,
     is_untrimmed: bool,

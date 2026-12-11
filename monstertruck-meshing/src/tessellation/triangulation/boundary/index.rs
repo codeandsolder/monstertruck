@@ -3,6 +3,7 @@
 
 use super::{InnerSpace, Itertools, Point2, SurfacePoint};
 use crate::spatial_hierarchy::{Bounds, SpatialHierarchy};
+use monstertruck_planar::predicates::proper_crossing;
 
 type UvBounds = Bounds<2>;
 
@@ -140,7 +141,7 @@ impl BoundaryIndex {
         })
     }
 
-    pub(super) fn contains(&self, point: Point2) -> bool {
+    fn winding(&self, point: Point2) -> Option<i64> {
         let mut winding = 0_i64;
         let interior = self.all_matching(
             |bounds| bounds.crossing(point),
@@ -151,7 +152,43 @@ impl BoundaryIndex {
                 })
             },
         );
-        interior && winding > 0
+        interior.then_some(winding)
+    }
+
+    pub(super) fn contains(&self, point: Point2) -> bool {
+        self.winding(point).is_some_and(|winding| winding > 0)
+    }
+
+    pub(super) fn encloses(&self, point: Point2) -> bool {
+        self.winding(point).is_some_and(|winding| winding != 0)
+    }
+
+    /// Detect transverse crossings without confusing shared endpoints or
+    /// adjacent collinear segments with an intersecting trim.
+    pub(super) fn crosses(&self, wire: &[SurfacePoint]) -> bool {
+        let coord = |point: Point2| robust::Coord {
+            x: point.x,
+            y: point.y,
+        };
+        wire.iter().circular_tuple_windows().any(|(front, back)| {
+            let query = Segment::new(front.uv, back.uv);
+            !self.all_matching(
+                |bounds| {
+                    (0..2).all(|axis| {
+                        bounds.low[axis] <= query.bounds.high[axis]
+                            && query.bounds.low[axis] <= bounds.high[axis]
+                    })
+                },
+                |segment| {
+                    !proper_crossing(
+                        coord(query.front),
+                        coord(query.back),
+                        coord(segment.front),
+                        coord(segment.back),
+                    )
+                },
+            )
+        })
     }
 
     pub(super) fn clear(&self, point: Point2, slack: Point2) -> bool {

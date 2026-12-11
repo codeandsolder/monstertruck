@@ -14,6 +14,7 @@ use super::{
     resample_boundary, simplify_parameter_boundary,
 };
 
+mod constraints;
 mod index;
 mod loops;
 mod periodic;
@@ -28,6 +29,7 @@ use periodic::{
     periodic_open_axis_full_span, sampled_periodic_collapse,
 };
 
+pub(super) use constraints::ConstraintVertices;
 pub(super) use loops::*;
 pub(super) use projection::*;
 pub(super) use projection_debug::*;

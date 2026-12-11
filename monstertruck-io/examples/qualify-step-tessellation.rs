@@ -12,7 +12,9 @@ use monstertruck_topology::shell::ShellCondition;
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    time::Instant,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -64,10 +66,14 @@ struct Args {
     /// Include the implicated source edge samples and mesh for stitching refusals.
     #[arg(long)]
     diagnose_boundary: bool,
-    #[arg(long)]
-    body: Option<u64>,
+    /// Qualify only these source solid IDs; repeat to select multiple solids.
+    #[arg(long = "body")]
+    bodies: Vec<u64>,
     #[arg(long)]
     section: Option<usize>,
+    /// Isolate each file/settings case in a subprocess with this time budget.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+    case_timeout_seconds: Option<u64>,
 }
 
 #[derive(Default)]
@@ -277,7 +283,7 @@ fn qualify_file(input: &Path, args: &Args, settings: &[Settings]) -> Result<()> 
         ids.sort_unstable();
         for id in ids
             .into_iter()
-            .filter(|id| args.body.is_none_or(|wanted| wanted == *id))
+            .filter(|id| args.bodies.is_empty() || args.bodies.contains(id))
         {
             count += 1;
             let import = document.import_solid(section, id);
@@ -308,6 +314,78 @@ fn qualify_file(input: &Path, args: &Args, settings: &[Settings]) -> Result<()> 
     Ok(())
 }
 
+fn report_process_failure(input: &Path, setting: Settings, status: &str, detail: String) {
+    println!(
+        "{}",
+        json!({"path":input,"tol":setting.tolerance,"search":format!("{:?}",setting.search),
+            "primitive":format!("{:?}",setting.primitive),"status":status,"error":detail})
+    );
+}
+
+fn run_isolated_case(
+    input: &Path,
+    args: &Args,
+    setting: Settings,
+    timeout: Duration,
+) -> Result<()> {
+    let executable = std::env::current_exe()?;
+    let search = setting
+        .search
+        .to_possible_value()
+        .context("missing search argument")?;
+    let primitive = setting
+        .primitive
+        .to_possible_value()
+        .context("missing primitive argument")?;
+    let mut command = Command::new(executable);
+    command
+        .arg("--tolerance")
+        .arg(setting.tolerance.to_string())
+        .arg("--search")
+        .arg(search.get_name())
+        .arg("--primitive")
+        .arg(primitive.get_name())
+        .stdin(Stdio::null());
+    if let Some(section) = args.section {
+        command.arg("--section").arg(section.to_string());
+    }
+    for body in &args.bodies {
+        command.arg("--body").arg(body.to_string());
+    }
+    if setting.diagnose_boundary {
+        command.arg("--diagnose-boundary");
+    }
+    let mut child = command.arg("--").arg(input).spawn()?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            if !status.success() {
+                report_process_failure(input, setting, "process-error", status.to_string());
+            }
+            break;
+        }
+        let remaining = timeout.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            if let Err(error) = child.kill() {
+                // A process may have exited between the status check and kill.
+                if child.try_wait()?.is_none() {
+                    return Err(error.into());
+                }
+            }
+            child.wait()?;
+            report_process_failure(
+                input,
+                setting,
+                "timeout",
+                format!("{timeout:?} case budget exceeded"),
+            );
+            break;
+        }
+        thread::sleep(remaining.min(Duration::from_millis(25)));
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
     ensure!(
@@ -333,7 +411,15 @@ fn main() -> Result<()> {
         })
         .collect::<Vec<_>>();
     for input in &args.inputs {
-        if let Err(error) = qualify_file(input, &args, &settings) {
+        if let Some(seconds) = args.case_timeout_seconds {
+            for &setting in &settings {
+                if let Err(error) =
+                    run_isolated_case(input, &args, setting, Duration::from_secs(seconds))
+                {
+                    report_process_failure(input, setting, "process-error", format!("{error:#}"));
+                }
+            }
+        } else if let Err(error) = qualify_file(input, &args, &settings) {
             for setting in &settings {
                 println!(
                     "{}",

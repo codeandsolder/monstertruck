@@ -4,7 +4,7 @@
 )]
 
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
-use std::{collections::BTreeMap, iter};
+use std::collections::BTreeMap;
 
 use super::grid_topology::{covers_period, position_identities};
 use super::{
@@ -14,7 +14,7 @@ use super::{
     StructuringFilter, TessellationPrimitiveMode, TessellationPrimitiveOptions, Triangulation,
     Vector2, Vector3, VertexIterator, array, boundary, log_mesh_trace,
 };
-use boundary::{PolyBoundary, UvKey, boundary_segment_parameter, uv_key};
+use boundary::{ConstraintVertices, PolyBoundary, UvKey, uv_key};
 
 const MAX_SURFACE_SPAN_INTERVALS: usize = 32;
 
@@ -28,29 +28,14 @@ pub(super) fn spade_round(x: f64) -> f64 {
 
 fn add_constraint_through_existing_vertices(
     triangulation: &mut Cdt,
-    split_vertices: &[(FixedVertexHandle, Point2)],
+    split_vertices: &ConstraintVertices,
     front: (FixedVertexHandle, Point2),
     back: (FixedVertexHandle, Point2),
 ) {
     if front.0 == back.0 {
         return;
     }
-    let mut chain = split_vertices
-        .iter()
-        .filter_map(|(handle, point)| {
-            if *handle == front.0 || *handle == back.0 {
-                None
-            } else {
-                boundary_segment_parameter(*point, front.1, back.1)
-                    .map(|parameter| (parameter, *handle))
-            }
-        })
-        .collect::<Vec<_>>();
-    chain.sort_by(|lhs, rhs| lhs.0.total_cmp(&rhs.0));
-    let handles = iter::once(front.0)
-        .chain(chain.into_iter().map(|(_, handle)| handle))
-        .chain(iter::once(back.0))
-        .collect::<Vec<_>>();
+    let handles = split_vertices.chain(front, back);
     handles.windows(2).for_each(|window| {
         if window[0] != window[1] && triangulation.can_add_constraint(window[0], window[1]) {
             triangulation.add_constraint(window[0], window[1]);
@@ -755,13 +740,7 @@ fn insert_surface_grid(
     udiv: Vec<f64>,
     vdiv: &[f64],
 ) -> usize {
-    let split_vertices = triangulation
-        .vertices()
-        .map(|vertex| {
-            let point = *vertex.as_ref();
-            (vertex.fix(), Point2::new(point.x, point.y))
-        })
-        .collect::<Vec<_>>();
+    let split_vertices = ConstraintVertices::new(triangulation);
     let insert_res: Vec<Vec<Option<_>>> = udiv
         .into_iter()
         .map(|u| {

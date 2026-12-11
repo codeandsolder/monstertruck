@@ -16,7 +16,7 @@ pub(super) const fn initial_primitives(
     options
 }
 
-fn needs_completion(mesh: &PolygonMesh) -> bool {
+const fn needs_completion(mesh: &PolygonMesh) -> bool {
     !mesh.tri_faces().is_empty() || !mesh.other_faces().is_empty()
 }
 
@@ -61,12 +61,12 @@ pub(super) fn complete_live(
     if options.mode == TessellationPrimitiveMode::AllQuads
         && shell
             .face_iter()
-            .filter_map(|face| face.surface())
+            .filter_map(monstertruck_topology::Face::surface)
             .any(|mesh| needs_completion(&mesh))
     {
         shell
             .edge_iter()
-            .unique_by(|edge| edge.id())
+            .unique_by(monstertruck_topology::Edge::id)
             .for_each(|edge| {
                 let curve = edge.with_curve(subdivide_edge);
                 edge.set_curve(curve);

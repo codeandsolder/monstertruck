@@ -1,9 +1,10 @@
 //! Chord sampling must retain the requested accuracy after changing units.
 
+use anyhow::Context;
 use monstertruck_geometry::prelude::*;
 
 #[test]
-fn scaled_circle_respects_world_space_chord() {
+fn scaled_circle_respects_world_space_chord() -> anyhow::Result<()> {
     let curve = Processor::with_transform(UnitCircle::<Point3>::new(), Matrix4::from_scale(1000.0));
     let tolerance = 0.0001;
     let range = (0.0, 0.1);
@@ -11,7 +12,7 @@ fn scaled_circle_respects_world_space_chord() {
         curve.parameter_division(range, tolerance),
         curve
             .try_parameter_division(range, tolerance)
-            .expect("valid world-space chord"),
+            .context("valid world-space chord")?,
     ];
     for (parameters, points) in divisions {
         assert_eq!(parameters.len(), points.len());
@@ -24,6 +25,7 @@ fn scaled_circle_respects_world_space_chord() {
                 <= tolerance
         }));
     }
+    Ok(())
 }
 
 #[test]

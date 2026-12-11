@@ -1,5 +1,6 @@
 //! Coarse chord tolerances must not erase a valid boundary loop.
 
+use anyhow::Context;
 use monstertruck_geometry::prelude::*;
 use monstertruck_meshing::prelude::*;
 use monstertruck_modeling::{Curve, Curve2D, Surface, builder};
@@ -34,7 +35,7 @@ fn lens_prism() -> Solid<Point3, Curve, Surface> {
 }
 
 #[test]
-fn coarse_mesh_retains_lens_and_shared_edges() {
+fn coarse_mesh_retains_lens_and_shared_edges() -> anyhow::Result<()> {
     let solid = lens_prism();
     let shell = &solid.boundaries()[0];
     let compressed = shell.compress();
@@ -58,27 +59,12 @@ fn coarse_mesh_retains_lens_and_shared_edges() {
                     "{representation} tol={tolerance} face {index}"
                 );
             }
-            let stitched = stitch_compressed_shell(&mesh, KERNEL_EPSILON).unwrap_or_else(|error| {
-                panic!(
-                    "{representation} tol={tolerance}: {error:?}; source samples: {:?}; mesh: {:?}",
-                    mesh.edges
-                        .iter()
-                        .map(|edge| &edge.curve)
-                        .collect::<Vec<_>>(),
-                    mesh.faces
-                        .iter()
-                        .map(|face| (
-                            &face.boundaries,
-                            face.surface
-                                .as_ref()
-                                .map(|p| (p.positions(), p.tri_faces()))
-                        ))
-                        .collect::<Vec<_>>()
-                );
-            });
+            let stitched = stitch_compressed_shell(&mesh, KERNEL_EPSILON)
+                .with_context(|| format!("{representation} tol={tolerance}"))?;
             assert_eq!(stitched.shell_condition(), ShellCondition::Closed);
         }
     }
+    Ok(())
 }
 
 fn triangular_prism() -> Solid<Point3, Curve, Surface> {
@@ -103,7 +89,7 @@ fn triangular_prism() -> Solid<Point3, Curve, Surface> {
 }
 
 #[test]
-fn primitive_modes_preserve_a_closed_triangular_prism() {
+fn primitive_modes_preserve_a_closed_triangular_prism() -> anyhow::Result<()> {
     let solid = triangular_prism();
     let shell = &solid.boundaries()[0];
     let compressed = shell.compress();
@@ -139,7 +125,7 @@ fn primitive_modes_preserve_a_closed_triangular_prism() {
         ];
         for (representation, mesh) in meshes {
             let stitched = stitch_compressed_shell(&mesh, KERNEL_EPSILON)
-                .unwrap_or_else(|error| panic!("{representation} {mode:?}: {error}"));
+                .with_context(|| format!("{representation} {mode:?}"))?;
             assert_eq!(stitched.shell_condition(), ShellCondition::Closed);
             assert!(
                 (stitched.volume().abs() - 0.5).abs() <= KERNEL_EPSILON,
@@ -161,4 +147,5 @@ fn primitive_modes_preserve_a_closed_triangular_prism() {
             }
         }
     }
+    Ok(())
 }

@@ -5,18 +5,18 @@
 //! Split out of the module file so the source stays readable; the module path
 //! is unchanged.
 
-use super::index::BoundaryIndex;
 use super::{
-    Cdt, FixedVertexHandle, HashMap, InnerSpace, IsoparametricCurveOptions, Itertools, MetricSpace,
-    Origin, Point2, Point3, PolyBoundaryPiece, PreMeshableSurface, SPoint2, SurfacePoint,
-    Tolerance, Triangulation, UvKey, align_full_period_open_pair, align_periodic_open_pair,
+    Cdt, FixedVertexHandle, HashMap, IsoparametricCurveOptions, Itertools, MetricSpace, Point2,
+    Point3, PolyBoundaryPiece, PreMeshableSurface, SPoint2, SurfacePoint, Tolerance, Triangulation,
+    UvKey, align_full_period_open_pair, align_periodic_open_pair,
     close_open_periodic_curve_to_singular, compact_periodic_closed_loop, connect_edges, mesh,
     native_boundary_slack, normalize_range, open_periodic_closed_loop, periodic_axis_full_span,
     periodic_open_axis_full_span, polyline_on_surface, surface_point_with_cache,
 };
+use super::{ConstraintVertices, index::BoundaryIndex};
 use mesh::spade_round;
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
-use std::{iter, mem};
+use std::mem;
 
 const ISOPARAM_BOUNDARY_SEARCH_ITERATIONS: usize = 32;
 
@@ -123,26 +123,6 @@ fn reversed_connector_is_shorter(direct: f64, reversed: f64) -> bool {
         && relative.mul_add(direct.max(reversed), reversed) < direct
 }
 
-pub(in crate::tessellation::triangulation) fn boundary_segment_parameter(
-    point: Point2,
-    front: Point2,
-    back: Point2,
-) -> Option<f64> {
-    let segment = back - front;
-    let denom = segment.dot(segment);
-    if denom.so_small() {
-        None
-    } else {
-        let offset = point - front;
-        let parameter = offset.dot(segment) / denom;
-        let projected = front + segment * parameter;
-        (parameter > 0.0
-            && parameter < 1.0
-            && projected.distance(point) <= DEFAULT_NUMERICAL_TOLERANCES.parameter_projection)
-            .then_some(parameter)
-    }
-}
-
 fn push_isoparam_uv(curve: &mut Vec<Point2>, uv: Point2) {
     if curve.last().is_none_or(|previous| !previous.near(&uv)) {
         curve.push(uv);
@@ -200,6 +180,47 @@ fn classify_boundary_pieces(
     open.retain(|curve| curve.len() >= 2);
     closed.retain(|curve| curve.len() >= 2);
     (closed, open)
+}
+
+/// Check actual compact authored loops in a common periodic chart before
+/// generating artificial seam or singularity connectors. In addition to
+/// crossings, a coarse chord must not eject or swallow an entire inner loop.
+pub(in crate::tessellation::triangulation) fn needs_boundary_refinement(
+    pieces: Vec<PolyBoundaryPiece>,
+    surface: &impl PreMeshableSurface,
+) -> bool {
+    let (mut closed, open) = classify_boundary_pieces(pieces, surface);
+    let explicit_outer = closed.iter().any(|curve| loop_orientation(curve))
+        || surface.parameter_bounds_are_intrinsic() != (true, true);
+    normalize_closed_loop_winding(&mut closed);
+    align_periodic_inner_loops(&mut closed, surface);
+    let indexes = closed
+        .iter()
+        .map(|wire| BoundaryIndex::new(std::slice::from_ref(wire)))
+        .collect::<Option<Vec<_>>>();
+    let Some(indexes) = indexes else { return false };
+    if indexes
+        .iter()
+        .enumerate()
+        .any(|(i, index)| closed[i..].iter().any(|other| index.crosses(other)))
+    {
+        return true;
+    }
+    // With open periodic rings or an implicit intrinsic exterior, the
+    // artificial domain has not been built yet, so only crossings are evidence.
+    if !open.is_empty() || !explicit_outer || closed.len() < 2 {
+        return false;
+    }
+    let Some(outer) = closed.iter().position(|wire| loop_orientation(wire)) else {
+        return false;
+    };
+    (0..closed.len()).filter(|&i| i != outer).any(|i| {
+        let wire = &closed[i];
+        !wire.iter().all(|point| indexes[outer].contains(point.uv))
+            || (0..closed.len())
+                .filter(|&j| j != i && j != outer)
+                .any(|j| indexes[j].encloses(wire[0].uv))
+    })
 }
 
 fn close_curve_via_corners(
@@ -611,13 +632,7 @@ impl PolyBoundary {
                 })
             })
             .collect();
-        let split_vertices = triangulation
-            .vertices()
-            .map(|vertex| {
-                let point = vertex.position();
-                (vertex.fix(), Point2::new(point.x, point.y))
-            })
-            .collect::<Vec<_>>();
+        let split_vertices = ConstraintVertices::new(triangulation);
         let mut counter = 0;
         let mut added_constraints = 0usize;
         let mut skipped_constraints = 0usize;
@@ -629,22 +644,7 @@ impl PolyBoundary {
                 let back_point = triangulation.vertex(back).position();
                 let front_point = Point2::new(front_point.x, front_point.y);
                 let back_point = Point2::new(back_point.x, back_point.y);
-                let mut chain = split_vertices
-                    .iter()
-                    .filter_map(|(handle, point)| {
-                        if *handle == front || *handle == back {
-                            None
-                        } else {
-                            boundary_segment_parameter(*point, front_point, back_point)
-                                .map(|parameter| (parameter, *handle))
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                chain.sort_by(|lhs, rhs| lhs.0.total_cmp(&rhs.0));
-                let handles = iter::once(front)
-                    .chain(chain.into_iter().map(|(_, handle)| handle))
-                    .chain(iter::once(back))
-                    .collect::<Vec<_>>();
+                let handles = split_vertices.chain((front, front_point), (back, back_point));
                 let mut did_handle = false;
                 handles.windows(2).for_each(|window| {
                     if window[0] != window[1] {
