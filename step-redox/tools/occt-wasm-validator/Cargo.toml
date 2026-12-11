@@ -27,4 +27,4 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 
 [patch.crates-io]
 png = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/ksp-image-codecs" }
-zlib-rs = { git = "https://github.com/codeandsolder/zlib-rs-fast.git", rev = "9bcb777d447db3f8ad343c61254c5f24981d5745" }
+zlib-rs = { git = "https://github.com/codeandsolder/zlib-rs-fast.git", rev = "1ec3a5612ee28803a7756fa52bd013389507a2db" }

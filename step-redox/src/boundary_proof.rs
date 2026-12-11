@@ -268,6 +268,8 @@ struct FaceInfo {
 
 #[derive(Debug, Clone)]
 struct EdgeGeometry {
+    // Raw source coordinates are geometric evidence; keys identify topology.
+    points_mm: [[f64; 3]; 2],
     start: PointKey,
     end: PointKey,
     start_vertex: u64,
@@ -644,6 +646,7 @@ fn collect_boundary_graph(
                     effective_forward: effective_coedge_forward(edge, boundary.orientation),
                 });
                 let geometry = EdgeGeometry {
+                    points_mm: [edge.start_mm, edge.end_mm],
                     start: cells
                         .point(edge.start_mm)
                         .ok_or_else(|| format!("edge #{} has non-finite start", edge.edge_id))?,
@@ -679,11 +682,13 @@ fn validate_or_insert_edge_geometry(
         edge_geometry.insert(edge_id, geometry);
         return Ok(());
     };
-    let same = existing.start == geometry.start
+    let same = existing.points_mm == geometry.points_mm
+        && existing.start == geometry.start
         && existing.end == geometry.end
         && existing.start_vertex == geometry.start_vertex
         && existing.end_vertex == geometry.end_vertex;
-    let reversed = existing.start == geometry.end
+    let reversed = existing.points_mm == [geometry.points_mm[1], geometry.points_mm[0]]
+        && existing.start == geometry.end
         && existing.end == geometry.start
         && existing.start_vertex == geometry.end_vertex
         && existing.end_vertex == geometry.start_vertex;
@@ -1816,6 +1821,9 @@ fn quantize(value: f64, quantum: f64) -> Option<i64> {
 mod physical_units_tests;
 
 #[cfg(test)]
+mod elevated_circle_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2222,6 +2230,7 @@ mod tests {
     fn zero_length_topological_edge_requires_real_full_circle_carrier() {
         let point = point_key([1.0, 0.0, 0.0]).expect("finite test point");
         let mut edge = EdgeGeometry {
+            points_mm: [[1.0, 0.0, 0.0]; 2],
             start: point,
             end: point,
             start_vertex: 17,
@@ -2249,6 +2258,7 @@ mod tests {
         edge.end_vertex = 18;
         assert!(!edge_is_proven_closed_circle(&edge, &[], &index));
         edge.end_vertex = edge.start_vertex;
+        edge.points_mm = [[1.0, 0.0, 0.01]; 2];
         edge.start = point_key([1.0, 0.0, 0.01]).expect("finite test point");
         edge.end = edge.start;
         assert!(!edge_is_proven_closed_circle(&edge, &[], &index));

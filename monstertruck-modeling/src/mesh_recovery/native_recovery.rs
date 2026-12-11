@@ -5,7 +5,7 @@ use super::{
     AnalyticRecoveryError, AnalyticRecoveryOptions, HybridPlanarSimplification,
     HybridRecoveryError, HybridRefinementOptions, HybridSupportSearchOptions,
     HybridSupportSearchRecovery, NativeTrimOptions, RecoveredAnalyticMesh, RegionPatchOptions,
-    SurfaceRegionBudget, partition_recovery_mesh, recover_analytic_mesh,
+    SurfaceRegionBudget, partition_recovery_mesh, recover_analytic_mesh, repair_source_winding,
 };
 use crate::{KERNEL_EPSILON, Shell};
 use monstertruck_mesh::PolygonMesh;
@@ -149,6 +149,10 @@ pub struct NativeMeshRecovery {
     /// Present only if all jobs produced a complete closed, nonsingular,
     /// geometrically consistent assembly. Not a solid/intersection proof.
     pub shell: Option<Shell>,
+    /// Original polygon IDs reversed by the source winding repair.
+    pub reversed_source_polygons: Vec<usize>,
+    /// Original polygons in inconsistent winding groups left unchanged.
+    pub unresolved_source_winding: Vec<usize>,
     /// Number of independently processed source partitions.
     pub component_count: usize,
     /// Total released source polygons, never above the global allowance.
@@ -240,7 +244,9 @@ pub fn recover_native_mesh(
     mut observe: impl FnMut(NativeComponentReport<'_>),
 ) -> Result<NativeMeshRecovery, AnalyticRecoveryError> {
     let analytic = options.analytic_policy()?;
-    let partitions = partition_recovery_mesh(mesh, analytic.evidence.source_position_uncertainty)?;
+    let winding = repair_source_winding(mesh)?;
+    let partitions =
+        partition_recovery_mesh(&winding.mesh, analytic.evidence.source_position_uncertainty)?;
     let component_count = partitions.len();
     let allowance = options.hybrid.map_or(0, |h| h.max_released_polygons);
     let mut remaining = allowance;
@@ -270,6 +276,8 @@ pub fn recover_native_mesh(
     Ok(NativeMeshRecovery {
         shell: (all_closed && closed_shell(&shell)).then_some(shell),
         component_count,
+        reversed_source_polygons: winding.reversed_polygons,
+        unresolved_source_winding: winding.unresolved_polygons,
         released_polygons: allowance - remaining,
     })
 }
@@ -318,6 +326,23 @@ mod tests {
                 .len(),
             2
         );
+        Ok(())
+    }
+
+    #[test]
+    fn native_assembly_repairs_winding_without_losing_source_identity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut mesh = tetrahedron(0.);
+        mesh.face_iter_mut().nth(1).ok_or("source polygon")?[1..].reverse();
+        let mut original = Vec::new();
+        let result = recover_native_mesh(&mesh, &NativeRecoveryOptions::default(), |part| {
+            assert!(part.independently_closed_source);
+            original.extend_from_slice(part.original_polygons);
+        })?;
+        assert_eq!(result.reversed_source_polygons, [1]);
+        assert_eq!(result.unresolved_source_winding, [] as [usize; 0]);
+        assert_eq!(original, [0, 1, 2, 3]);
+        assert_eq!(result.shell.ok_or("closed shell")?.len(), 4);
         Ok(())
     }
 

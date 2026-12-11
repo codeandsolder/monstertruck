@@ -11,7 +11,7 @@ const ms = value => value == null ? "—" : value < 1000 ? n(value)+" ms" : n(va
 const titles = ["Original tessellation","Native recovery","Mesh recovery"];
 let renderer=null;
 let worker = null, request = 0, file = null, doc = null, entities = new Map(), incoming = new Map(), currentBody = null;
-let featureStage = null, nativeReady = false;
+let featureStage = null, nativeReady = false, pendingGraphReplay;
 let stages = [null,null,null], busy = false, pendingBody = null, reopening = false;
 let selected = new Set(), selectedWhole = false, detail = null, entitySelection = 0;
 let expanded = new Set(), showAll = false, treeLimit = 800;
@@ -101,7 +101,7 @@ function resetDocument() {
   resetStages();
 }
 function newWorker() {
-  worker?.terminate();if(detail)detail.recordPending=false;nativeReady=false;nativeControls();
+  worker?.terminate();if(detail)detail.recordPending=false;nativeReady=false;pendingGraphReplay=undefined;nativeControls();
   const current=new Worker(new URL("./worker.js",import.meta.url),{type:"module"});
   worker=current;
   current.onmessage=({data})=>{if(worker===current)onWorker(data);};
@@ -176,8 +176,19 @@ function previewNode(node) {
   replayPending=true;replayIssue=null;setBusy(true);renderDiagnostics();
   worker.postMessage({type:"preview",request:token,node});
 }
-$("nativeReset").onclick=()=>previewNode(null);
+// Only the latest graph intent survives a busy worker. Null denotes the
+// final solid; undefined means there is no queued selection.
+function flushGraphReplay(){
+  if(busy||!nativeReady||pendingGraphReplay===undefined)return;
+  const node=pendingGraphReplay;pendingGraphReplay=undefined;
+  if(node!==(featureStage?.preview_node??null))previewNode(node);
+}
+$("nativeReset").onclick=()=>{
+  const root=stages[1]?.nodes.find(node=>node.id===stages[1].root);
+  if(root)pickNode(root);
+};
 function workerFailed(message) {
+  pendingGraphReplay=undefined;
   if(runPhase==="running"){runPhase="failed";activePanel=null;}
   if(replayPending){replayIssue=message;replayPending=false;}
   else runError=message;
@@ -248,9 +259,9 @@ function onWorker(data) {
       break;
     }
     case "feature-error":replayIssue=data.error;activity("Feature replay: "+data.error);break;
-    case "feature-done":replayPending=false;setBusy(false);break;
+    case "feature-done":replayPending=false;setBusy(false);flushGraphReplay();break;
     case "stage-error":stages[data.panel]={status:"error",notes:[data.error],groups:[],nodes:[]};state(data.panel,"error");renderStats(data.panel);renderRecoveryLists();applySelection();break;
-    case "done":runPhase="finished";activePanel=null;setBusy(false);activity("Comparison finished · Select geometry or a source entity to inspect correspondence");break;
+    case "done":runPhase="finished";activePanel=null;setBusy(false);activity("Comparison finished · Select geometry or a source entity to inspect correspondence");flushGraphReplay();break;
     case "error":workerFailed("Error: "+data.error);if(!doc)$("tree").replaceChildren(el("div","note",data.error));break;
   }
   if(data.type!=="entity-record")renderDiagnostics();
@@ -316,6 +327,7 @@ function relatedSourceEntities(keys) {
 }
 function pickEntity(key) {
   const e=entities.get(key);if(!e)return;
+  pendingGraphReplay=undefined;
   showInspector(false);
   selected=relatedSourceEntities([key]);selectedWhole=selected.has(currentBody?.key);
   detail={entityKey:key,label:e.kinds.join(" + "),sources:[key],description:e.label||"",refs:e.references};entitySelection++;applySelection();requestSourceRecord();
@@ -336,17 +348,27 @@ function requestSourceRecord() {
 }
 function pickGroup(panel,id){
   const g=visibleStage(panel)?.groups.find(g=>g.id===id);if(!g)return;
+  pendingGraphReplay=undefined;
   showInspector(false);
   selectedWhole=!(panel===1&&featureStage)&&g.sources.includes(currentBody?.key);
   selected=panel===1&&featureStage?featureEvidence(g.sources):new Set(g.sources);detail={groupStage:visibleStage(panel),groupId:id,label:g.label,kind:g.kind,sources:g.sources,description:g.diagnostic||"",faces:g.faces,polygons:g.polygons,inputPolygons:g.input_polygons,surfaceArea:g.surface_area_mm2,parameters:g.parameters};applySelection();
 }
 function pickNode(node) {
+  showInspector(false);
   selectedWhole=node.id===stages[1]?.root;
   selected=selectedWhole?new Set(node.sources):featureEvidence(node.sources);detail={nodeId:node.id,label:node.label,kind:node.proof,sources:node.sources,description:node.residual_mm==null?"":"Maximum residual: "+mm(node.residual_mm),parameters:node.parameters};applySelection();
+  pendingGraphReplay=selectedWhole?null:node.id;
+  flushGraphReplay();
 }
-function clearSelection(){selected.clear();selectedWhole=false;detail=null;applySelection();}
+function clearSelection(){pendingGraphReplay=undefined;selected.clear();selectedWhole=false;detail=null;applySelection();}
 $("clear").onclick=clearSelection;
-function groupSelected(g,panel){return selectedWhole||(detail&&detail.groupStage===visibleStage(panel)&&detail.groupId===g.id)||g.sources.some(key=>selected.has(key));}
+function groupSelected(g,panel){
+  // The graph selects evaluated node geometry, not a set of authored IDs.
+  if(panel===1&&detail?.nodeId!=null){
+    return detail.nodeId===(featureStage?.preview_node??stages[1]?.root);
+  }
+  return selectedWhole||(detail&&detail.groupStage===visibleStage(panel)?detail.groupId===g.id:g.sources.some(key=>selected.has(key)));
+}
 function applySelection(){
   let count=0;
   for(let i=0;i<3;i++) {
@@ -367,7 +389,8 @@ function updateSelectionRows(){
     const groups=visibleStage(panel)?.groups??[];
     for(const row of state.root.querySelectorAll("[data-node-id]")){
       const node=nodes[Number(row.dataset.nodeId)];
-      row.classList.toggle("selected",!!node&&nodeSelected(node));
+      const isSelected=!!node&&nodeSelected(node);
+      row.classList.toggle("selected",isSelected);row.setAttribute("aria-pressed",String(isSelected));
     }
     for(const row of state.root.querySelectorAll("[data-group-id]")){
       const group=groups[Number(row.dataset.groupId)-1];
@@ -447,6 +470,7 @@ function occurrenceCenter(info,frame){
   return info.transform_mm.slice(0,3).map(row=>row.reduce((sum,value,i)=>sum+value*point[i],0));
 }
 function inspectOccurrence(info){
+  pendingGraphReplay=undefined;
   const refs=[...new Set([...info.path,info.product,info.representation,...(info.body?[info.body]:[])])];
   selected=new Set(refs);
   selectedWhole=info.body===currentBody?.key;
@@ -568,7 +592,9 @@ function renderStats(panel){
 }
 for(let i=0;i<3;i++)renderStats(i);
 function nodeSelected(node){
-  return detail?.nodeId===node.id||selectedWhole||node.sources.some(key=>selected.has(key));
+  if(detail?.nodeId!=null)return detail.nodeId===node.id;
+  if(featureStage&&detail?.groupStage===featureStage)return node.id===featureStage.preview_node;
+  return selectedWhole||node.sources.some(key=>selected.has(key));
 }
 function recoveryRowSelected(row,panel){
   if(row.node)return nodeSelected(row.node);
@@ -582,6 +608,7 @@ function renderRecoveryRow(row,panel){
   button.classList.toggle("selected",recoveryRowSelected(row,panel));
   if(row.node){
     button.dataset.nodeId=String(row.node.id);
+    button.setAttribute("aria-pressed",String(nodeSelected(row.node)));
     button.style.paddingLeft=(6+Math.min(row.depth,14)*10)+"px";
     button.onclick=()=>pickNode(row.node);
   }else if(row.group){
@@ -589,7 +616,7 @@ function renderRecoveryRow(row,panel){
     button.onclick=()=>pickGroup(panel,row.group.id);
   }else{
     button.onclick=()=>{
-      selected.clear();selectedWhole=false;
+      pendingGraphReplay=undefined;selected.clear();selectedWhole=false;
       detail={label:"Recovery diagnostic",kind:titles[panel],description:row.description,sources:[]};
       applySelection();
     };

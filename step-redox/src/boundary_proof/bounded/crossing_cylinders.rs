@@ -338,9 +338,12 @@ mod tests {
         let leader = arc.bounded_leader(1e-9, 8192).context("bounded leader")?;
         let key =
             |point: Point3| point_key([point.x, point.y, point.z]).context("invalid point key");
+        let start = arc.evaluate(0.0).context("start")?;
+        let end = arc.evaluate(arc.sweep()).context("end")?;
         let e = EdgeGeometry {
-            start: key(arc.evaluate(0.0).context("start")?)?,
-            end: key(arc.evaluate(arc.sweep()).context("end")?)?,
+            points_mm: [[start.x, start.y, start.z], [end.x, end.y, end.z]],
+            start: key(start)?,
+            end: key(end)?,
             start_vertex: id,
             end_vertex: id + 1,
             parameter_forward: true,
@@ -395,6 +398,7 @@ mod tests {
                 bail!("edge #{id} needs two incident carriers");
             };
             let edge = EdgeGeometry {
+                points_mm: [source.start_mm, source.end_mm],
                 start: point_key(source.start_mm).context("start key")?,
                 end: point_key(source.end_mm).context("end key")?,
                 start_vertex: source.start_vertex,
@@ -488,6 +492,10 @@ mod tests {
         let mid_control = leader.control_points().len() / 2;
         *leader.control_point_mut(mid_control) += Vector3::unit_z() * 0.001;
         let deformed_edge = EdgeGeometry {
+            points_mm: [
+                decode(arc.start).context("start")?,
+                decode(arc.end).context("end")?,
+            ],
             start: arc.start,
             end: arc.end,
             start_vertex: 1,
