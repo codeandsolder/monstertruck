@@ -354,6 +354,7 @@ fn prove_chain(
     edges: &[&OrientedEdgeUse],
     chart_forward: bool,
     wire_forward: bool,
+    curve_geometry: &impl Fn(u64) -> CurveSupport,
 ) -> Result<f64> {
     let mut edges = chain(edges)?;
     let first = Point3::from(edges.first().context("empty trim chain")?.start_mm);
@@ -390,9 +391,16 @@ fn prove_chain(
             next > current,
             "trim pieces omit or overlap a predicted interval"
         );
-        let CurveSupport::BSpline(spline) = &edge.support else {
-            anyhow::bail!("source screw trim is not a spline");
+        // The exporter marks some simple multi-turn rails self-intersecting.
+        // Ordinary recognizers correctly distrust that flag. Here the
+        // independent complete ordered-locus proof establishes simplicity.
+        let CurveSupport::BSpline(spline) = curve_geometry(edge.curve_id) else {
+            anyhow::bail!(
+                "source screw trim edge #{} has no supported spline geometry",
+                edge.edge_id
+            );
         };
+        let spline = &spline;
         let child = spline
             .rational_curve()
             .context("invalid authored screw trim spline")?;
@@ -563,6 +571,7 @@ pub(super) fn certify(
             );
         }
     }
+    let curve_geometry = |id| brep::curve_geometry_for_incidence_proof(id, entities, index, space);
     let mut edges = BTreeSet::new();
     let mut max_fit = 0.0_f64;
     for (i, &id) in groove.meridian_face_ids.iter().enumerate() {
@@ -581,6 +590,7 @@ pub(super) fn certify(
                 &chain,
                 orientations[i],
                 face.loops[0].orientation,
+                &curve_geometry,
             )
             .with_context(|| format!("source screw face #{id} trim on {owner:?}"))?;
             max_fit = max_fit.max(fit);
