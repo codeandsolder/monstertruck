@@ -2,6 +2,7 @@ import {installFileDrop} from "./file-drop.js";
 import {assemblyRows,indexAssembly,occurrenceInfo} from "./assembly.js";
 import {VirtualRows} from "./virtual-list.js";
 import {inspectionView} from "./viewport.js";
+import {profileSketchesForNode,renderProfileSketches} from "./sketch.js";
 import {collectDiagnostics,emptyPanelNotice,executionSummary,filterDiagnostics} from "./diagnostics.js";
 const $ = id => document.getElementById(id);
 const fmt = new Intl.NumberFormat(undefined, {maximumFractionDigits:2});
@@ -11,7 +12,8 @@ const ms = value => value == null ? "—" : value < 1000 ? n(value)+" ms" : n(va
 const titles = ["Original tessellation","Native recovery","Mesh recovery"];
 let renderer=null;
 let worker = null, request = 0, file = null, doc = null, entities = new Map(), incoming = new Map(), currentBody = null;
-let featureStage = null, nativeReady = false, pendingGraphReplay;
+let featureStage = null, nativeReady = false, pendingGraphReplay, activeGraphReplay;
+let expandedGraphPaths=new Set();
 let stages = [null,null,null], busy = false, pendingBody = null, reopening = false;
 let selected = new Set(), selectedWhole = false, detail = null, entitySelection = 0;
 let expanded = new Set(), showAll = false, treeLimit = 800;
@@ -75,6 +77,8 @@ function updateScaleLabel(){
 }
 $("assemblyAxes").onclick=()=>{assemblyAxes=!assemblyAxes;updateOrientation();};
 
+const pathKey=path=>path?.join("/")??"";
+const samePath=(left,right)=>pathKey(left)===pathKey(right);
 function visibleStage(panel) { return panel === 1 && featureStage ? featureStage : stages[panel]; }
 function nativeControls() {
   const button = $("nativeReset");
@@ -88,7 +92,7 @@ function setBusy(value) {
   if(!busy)requestSourceRecord();
 }
 function resetStages() {
-  stages=[null,null,null];renderErrors=[null,null,null];comparisonOptions=null;comparisonBody=null;$("exportReport").disabled=true;featureStage=null;nativeReady=false;nativeControls();renderer?.clear();
+  expandedGraphPaths.clear();pendingGraphReplay=undefined;stages=[null,null,null];renderErrors=[null,null,null];comparisonOptions=null;comparisonBody=null;$("exportReport").disabled=true;featureStage=null;nativeReady=false;nativeControls();renderer?.clear();
   for(let i=0;i<3;i++){state(i,"idle");renderStats(i);}
   runPhase="idle";activePanel=null;runError=null;replayIssue=null;replayPending=false;
   clearSelection();renderRecoveryLists();renderDiagnostics(true);$("scale").textContent="";invalidate();
@@ -169,23 +173,26 @@ async function cancel() {
   try{const bytes=await file.arrayBuffer();if(token!==request)return;worker.postMessage({type:"open",request:token,bytes},[bytes]);}
   catch(error){activity(String(error));setBusy(false);}
 }
-function previewNode(node) {
+function previewNode(path) {
   if(busy||!nativeReady)return;
   if(detail)detail.recordPending=false;
   const token=++request;
-  replayPending=true;replayIssue=null;setBusy(true);renderDiagnostics();
-  worker.postMessage({type:"preview",request:token,node});
+  activeGraphReplay=path;replayPending=true;replayIssue=null;setBusy(true);renderDiagnostics();
+  worker.postMessage({type:"preview",request:token,path});
 }
 // Only the latest graph intent survives a busy worker. Null denotes the
 // final solid; undefined means there is no queued selection.
+function replayMatchesSelection(path){
+  return !!detail?.nodePath && (pendingGraphReplay===undefined||samePath(pendingGraphReplay,path)) && samePath(detail.nodePath,path??[stages[1]?.root]);
+}
 function flushGraphReplay(){
   if(busy||!nativeReady||pendingGraphReplay===undefined)return;
-  const node=pendingGraphReplay;pendingGraphReplay=undefined;
-  if(node!==(featureStage?.preview_node??null))previewNode(node);
+  const path=pendingGraphReplay;pendingGraphReplay=undefined;
+  if(!samePath(path,featureStage?.preview_path??null))previewNode(path);
 }
 $("nativeReset").onclick=()=>{
   const root=stages[1]?.nodes.find(node=>node.id===stages[1].root);
-  if(root)pickNode(root);
+  if(root)pickNode(root,[root.id]);
 };
 function workerFailed(message) {
   pendingGraphReplay=undefined;
@@ -248,6 +255,9 @@ function onWorker(data) {
     }
     case "feature-working":activity("Replaying constructive node · Computing in WASM worker");break;
     case "feature": {
+      // Never publish an earlier occurrence after a newer graph or evidence
+      // selection. The old geometry stays in its own frame until replay ends.
+      if(!replayMatchesSelection(data.info.preview_path??null))break;
       if(!data.info.triangles){replayIssue=data.info.notes.join(" · ") || "No solid geometry for this node";activity(replayIssue);break;}
       try { renderer?.set_mesh(1,data.vertices,data.groups,data.info.groups.length); }
       catch(error){gpuError(error);replayIssue="Feature upload failed: "+String(error);activity(replayIssue);break;}
@@ -258,8 +268,13 @@ function onWorker(data) {
       activity(featureStage?"Intermediate replay · Final body proof does not apply":"Full recovered solid restored");
       break;
     }
-    case "feature-error":replayIssue=data.error;activity("Feature replay: "+data.error);break;
-    case "feature-done":replayPending=false;setBusy(false);flushGraphReplay();break;
+    case "feature-error":if(replayMatchesSelection(activeGraphReplay)){replayIssue=data.error;activity("Feature replay: "+data.error);}break;
+    case "feature-done": {
+      const superseded=!replayMatchesSelection(activeGraphReplay);
+      activeGraphReplay=undefined;replayPending=false;setBusy(false);flushGraphReplay();
+      if(superseded&&!busy)activity(featureStage?"Selection changed · Intermediate replay retained":"Full recovered solid restored");
+      break;
+    }
     case "stage-error":stages[data.panel]={status:"error",notes:[data.error],groups:[],nodes:[]};state(data.panel,"error");renderStats(data.panel);renderRecoveryLists();applySelection();break;
     case "done":runPhase="finished";activePanel=null;setBusy(false);activity("Comparison finished · Select geometry or a source entity to inspect correspondence");flushGraphReplay();break;
     case "error":workerFailed("Error: "+data.error);if(!doc)$("tree").replaceChildren(el("div","note",data.error));break;
@@ -353,11 +368,12 @@ function pickGroup(panel,id){
   selectedWhole=!(panel===1&&featureStage)&&g.sources.includes(currentBody?.key);
   selected=panel===1&&featureStage?featureEvidence(g.sources):new Set(g.sources);detail={groupStage:visibleStage(panel),groupId:id,label:g.label,kind:g.kind,sources:g.sources,description:g.diagnostic||"",faces:g.faces,polygons:g.polygons,inputPolygons:g.input_polygons,surfaceArea:g.surface_area_mm2,parameters:g.parameters};applySelection();
 }
-function pickNode(node) {
+function pickNode(node,path) {
   showInspector(false);
-  selectedWhole=node.id===stages[1]?.root;
-  selected=selectedWhole?new Set(node.sources):featureEvidence(node.sources);detail={nodeId:node.id,label:node.label,kind:node.proof,sources:node.sources,description:node.residual_mm==null?"":"Maximum residual: "+mm(node.residual_mm),parameters:node.parameters};applySelection();
-  pendingGraphReplay=selectedWhole?null:node.id;
+  $("selection").scrollTop=0;
+  selectedWhole=path.length===1;
+  selected=selectedWhole?new Set(node.sources):featureEvidence(node.sources);detail={nodeId:node.id,nodePath:path,label:node.label,kind:node.proof,sources:node.sources,description:node.residual_mm==null?"":"Maximum residual: "+mm(node.residual_mm),parameters:node.parameters};applySelection();
+  pendingGraphReplay=selectedWhole?null:path;
   flushGraphReplay();
 }
 function clearSelection(){pendingGraphReplay=undefined;selected.clear();selectedWhole=false;detail=null;applySelection();}
@@ -365,7 +381,7 @@ $("clear").onclick=clearSelection;
 function groupSelected(g,panel){
   // The graph selects evaluated node geometry, not a set of authored IDs.
   if(panel===1&&detail?.nodeId!=null){
-    return detail.nodeId===(featureStage?.preview_node??stages[1]?.root);
+    return samePath(detail.nodePath,featureStage?.preview_path??[stages[1]?.root]);
   }
   return selectedWhole||(detail&&detail.groupStage===visibleStage(panel)?detail.groupId===g.id:g.sources.some(key=>selected.has(key)));
 }
@@ -389,7 +405,7 @@ function updateSelectionRows(){
     const groups=visibleStage(panel)?.groups??[];
     for(const row of state.root.querySelectorAll("[data-node-id]")){
       const node=nodes[Number(row.dataset.nodeId)];
-      const isSelected=!!node&&nodeSelected(node);
+      const isSelected=!!node&&nodeSelected(node,row.dataset.nodePath);
       row.classList.toggle("selected",isSelected);row.setAttribute("aria-pressed",String(isSelected));
     }
     for(const row of state.root.querySelectorAll("[data-group-id]")){
@@ -411,11 +427,14 @@ function renderSelection(){
     return;
   }
   root.append(el("strong",null,detail.label));
-  if(detail.nodeId!=null) {
+  if(detail.nodePath) {
     const button=el("button","ref","Isolate this node");
-    button.disabled=busy||!nativeReady;button.onclick=()=>previewNode(detail.nodeId);
+    button.disabled=busy||!nativeReady;button.onclick=()=>previewNode(detail.nodePath);
     root.append(button);
   }
+  const sketchNode=detail.nodeId??(featureStage&&detail.groupStage===featureStage?featureStage.preview_node:null);
+  const sketches=profileSketchesForNode(stages[1]?.nodes??[],sketchNode);
+  if(sketches.length)root.append(renderProfileSketches(sketches));
   if(detail.kind)root.append(el("p",null,detail.kind));
   if(detail.description)root.append(el("p",null,detail.description));
   if(detail.entityKey){
@@ -591,26 +610,39 @@ function renderStats(panel){
   }
 }
 for(let i=0;i<3;i++)renderStats(i);
-function nodeSelected(node){
-  if(detail?.nodeId!=null)return detail.nodeId===node.id;
-  if(featureStage&&detail?.groupStage===featureStage)return node.id===featureStage.preview_node;
+function nodeSelected(node,key){
+  if(detail?.nodePath)return pathKey(detail.nodePath)===key;
+  if(featureStage&&detail?.groupStage===featureStage)return pathKey(featureStage.preview_path)===key;
   return selectedWhole||node.sources.some(key=>selected.has(key));
 }
 function recoveryRowSelected(row,panel){
-  if(row.node)return nodeSelected(row.node);
+  if(row.node)return nodeSelected(row.node,row.pathKey);
   if(row.group)return groupSelected(row.group,panel);
   return false;
 }
 function renderRecoveryRow(row,panel){
   if(row.heading||row.empty)return el("div",row.heading?"virtual-heading":"virtual-empty",row.label);
+  if(row.expandPath){
+    const button=el("button","list-row virtual-row graph-disclosure",row.label);
+    button.style.paddingLeft=(6+Math.min(row.depth,14)*10)+"px";
+    button.setAttribute("aria-expanded",String(expandedGraphPaths.has(row.expandPath)));
+    button.onclick=()=>{
+      if(expandedGraphPaths.has(row.expandPath))expandedGraphPaths.delete(row.expandPath);
+      else expandedGraphPaths.add(row.expandPath);
+      recoveryLists[1].rows=buildRecoveryRows(1);
+      filterRecoveryRows(1,false);
+    };
+    return button;
+  }
   const button=el("button","list-row virtual-row");
   button.title=row.description||row.label;
   button.classList.toggle("selected",recoveryRowSelected(row,panel));
   if(row.node){
     button.dataset.nodeId=String(row.node.id);
-    button.setAttribute("aria-pressed",String(nodeSelected(row.node)));
+    button.dataset.nodePath=row.pathKey;
+    button.setAttribute("aria-pressed",String(nodeSelected(row.node,row.pathKey)));
     button.style.paddingLeft=(6+Math.min(row.depth,14)*10)+"px";
-    button.onclick=()=>pickNode(row.node);
+    button.onclick=()=>pickNode(row.node,row.path);
   }else if(row.group){
     button.dataset.groupId=String(row.group.id);
     button.onclick=()=>pickGroup(panel,row.group.id);
@@ -630,13 +662,15 @@ function buildRecoveryRows(panel){
   const rows=[];
   if(panel===1){
     const nodes=new Map(stage.nodes.map(node=>[node.id,node]));
-    const seen=new Set(),pending=stage.root==null?[]:[{id:stage.root,depth:0}];
+    const seen=new Set(),pending=stage.root==null?[]:[[stage.root]];
     while(pending.length){
-      const {id,depth}=pending.pop(),node=nodes.get(id);
+      const path=pending.pop(),id=path.at(-1),depth=path.length-1,node=nodes.get(id);
       if(!node)continue;
-      const repeated=seen.has(id);seen.add(id);
-      rows.push({node,depth,label:(repeated?"↪ ":"")+node.label,secondary:node.proof??"node "+id,sources:node.sources});
-      if(!repeated)for(let i=node.children.length-1;i>=0;i--)pending.push({id:node.children[i],depth:depth+1});
+      const key=pathKey(path),repeated=seen.has(id);seen.add(id);
+      rows.push({node,path,pathKey:key,depth,label:(repeated?"↪ ":"")+node.label,secondary:node.proof??"node "+id,sources:node.sources});
+      const open=!repeated||expandedGraphPaths.has(key);
+      if(repeated&&node.children.length)rows.push({expandPath:key,depth:depth+1,label:open?"▾ Collapse shared subtree":"▸ Expand shared subtree"});
+      if(open)for(let i=node.children.length-1;i>=0;i--)pending.push([...path,node.children[i]]);
     }
     if(!featureStage&&stage.groups.length)rows.push({heading:true,label:"Native boundary groups ("+n(stage.groups.length)+")"});
   }
