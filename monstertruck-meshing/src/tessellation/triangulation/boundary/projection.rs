@@ -550,6 +550,7 @@ impl PolyBoundaryPiece {
         surface: &S,
         boundary: &[Point2],
         polyline: &PolylineCurve,
+        sp: &impl SP<S>,
         previous: Option<SurfacePoint>,
     ) -> Option<(Vec<SurfacePoint>, Option<SurfacePoint>)> {
         let mut next_previous = previous;
@@ -557,11 +558,18 @@ impl PolyBoundaryPiece {
             .into_iter()
             .zip(polyline.iter().copied())
             .map(|(uv, point)| {
-                let (u, v) = Self::normalize_uv(
-                    surface,
-                    (uv.x, uv.y),
-                    next_previous.as_ref().map(|point| (point.x, point.y)),
-                )?;
+                let previous_uv = next_previous.map(|point| (point.x, point.y));
+                let seed = Self::normalize_trim_uv(surface, (uv.x, uv.y), previous_uv)?;
+                // UV arc-length interpolation is only a hint: the shared 3D
+                // chain may resolve curvature absent from the coarse UV chain.
+                let exact = monstertruck_geometry::prelude::KERNEL_EPSILON;
+                let verify = |candidate| {
+                    let (u, v) = Self::normalize_trim_uv(surface, candidate, Some(seed))?;
+                    (surface.evaluate(u, v).distance(point) <= exact).then_some((u, v))
+                };
+                let (u, v) = verify(seed)
+                    .or_else(|| sp(surface, point, Some(seed)).and_then(verify))
+                    .or_else(|| verified_footpoint(surface, point, seed, exact).and_then(verify))?;
                 let surface_point = SurfacePoint::from((Point2::new(u, v), point));
                 next_previous = Some(surface_point);
                 Some(surface_point)
@@ -647,7 +655,7 @@ impl PolyBoundaryPiece {
                 .map(|(boundary, polyline)| {
                     let boundary_piece = || {
                         boundary.as_ref().and_then(|boundary| {
-                            Self::aligned_boundary_piece(surface, boundary, &polyline, previous)
+                            Self::aligned_boundary_piece(surface, boundary, &polyline, sp, previous)
                         })
                     };
                     let projected_piece =

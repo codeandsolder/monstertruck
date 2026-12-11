@@ -65,6 +65,40 @@ fn normalize_closed_loop_winding(closed: &mut [Vec<SurfacePoint>]) {
     }
 }
 
+/// Lift independently projected inner wires into the outer loop's chart.
+fn align_periodic_inner_loops(closed: &mut [Vec<SurfacePoint>], surface: &impl PreMeshableSurface) {
+    let periods = [surface.period_u(), surface.period_v()];
+    if closed.len() < 2 || periods.iter().all(Option::is_none) {
+        return;
+    }
+    let Some(outer_index) = closed.iter().position(|curve| loop_orientation(curve)) else {
+        return;
+    };
+    let (before, rest) = closed.split_at_mut(outer_index);
+    let Some((outer, after)) = rest.split_first_mut() else {
+        return;
+    };
+    let Some(index) = BoundaryIndex::new(std::slice::from_ref(outer)) else {
+        return;
+    };
+    for inner in before.iter_mut().chain(after) {
+        if inner.iter().all(|point| index.contains(point.uv)) {
+            continue;
+        }
+        let mut candidate = inner.clone();
+        for (axis, period) in periods.into_iter().enumerate() {
+            if let Some(period) = period {
+                align_periodic_open_pair(outer, &mut candidate, axis, period);
+            }
+        }
+        // Never translate a trim merely because its bounding box fits.
+        // Confirm that the lifted samples are actually within the exterior.
+        if candidate.iter().all(|point| index.contains(point.uv)) {
+            *inner = candidate;
+        }
+    }
+}
+
 fn open_pair_connector_score(
     p0: SurfacePoint,
     p1: SurfacePoint,
@@ -302,7 +336,11 @@ fn add_surface_domain_boundary_if_needed(
     tolerance: f64,
     point_cache: &mut HashMap<UvKey, Point3>,
 ) {
-    if closed.iter().any(|curve| loop_orientation(curve)) {
+    // A synthetic search range (e.g. the unit square of an infinite plane)
+    // is not a material boundary. A collapsed trim must not turn into it.
+    if surface.parameter_bounds_are_intrinsic() != (true, true)
+        || closed.iter().any(|curve| loop_orientation(curve))
+    {
         return;
     }
     let (Some((u0, u1)), Some((v0, v1))) = surface.try_range_tuple() else {
@@ -365,6 +403,7 @@ impl PolyBoundary {
         }
         add_surface_domain_boundary_if_needed(&mut closed, surface, tolerance, &mut point_cache);
         normalize_closed_loop_winding(&mut closed);
+        align_periodic_inner_loops(&mut closed, surface);
         Self::from_closed_loops(closed)
     }
 

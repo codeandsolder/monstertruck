@@ -349,7 +349,7 @@ pub trait ParameterDivision2D {
     ///
     /// # Panics
     ///
-    /// `tol` must be greater than or equal to `KERNEL_EPSILON`.
+    /// `tol` must be finite and positive in the surface's coordinate system.
     fn parameter_division(&self, range: SurfaceParameterRange, tol: f64) -> (Vec<f64>, Vec<f64>);
 }
 

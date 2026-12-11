@@ -401,3 +401,38 @@ fn closed_rational_chart_wraps_evaluation_instead_of_extrapolating() {
     let (_, vs) = chart.parameter_division(((0.0, 1.0), (0.9, 1.1)), 0.001);
     assert!(vs.contains(&1.0));
 }
+
+#[test]
+fn periodic_holes_share_the_outer_chart_without_moving_world_samples() {
+    let profile = Line(Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 0.0, 1.0));
+    let surface = RevolutionSurface::by_revolution(profile, Point3::origin(), Vector3::unit_z());
+    let make_loop = |coords: [(f64, f64); 5]| {
+        PolyBoundaryPiece(
+            coords
+                .into_iter()
+                .map(|(u, v)| SurfacePoint::from((Point2::new(u, v), surface.evaluate(u, v))))
+                .collect(),
+        )
+    };
+    let outer = make_loop([
+        (0.0, -2.0),
+        (1.0, -2.0),
+        (1.0, 0.0),
+        (0.0, 0.0),
+        (0.0, -2.0),
+    ]);
+    let hole = make_loop([
+        (0.2, TAU - 1.0),
+        (0.2, TAU - 0.5),
+        (0.8, TAU - 0.5),
+        (0.8, TAU - 1.0),
+        (0.2, TAU - 1.0),
+    ]);
+    let boundary = PolyBoundary::new(vec![outer, hole], &surface, 0.01);
+    assert!(!boundary.include(Point2::new(0.5, -0.75)));
+    assert!(boundary.include(Point2::new(0.1, -0.75)));
+    assert!(boundary.uv_max().y <= KERNEL_EPSILON);
+    for point in boundary.loops().iter().flatten() {
+        assert!(point.point.distance(surface.evaluate(point.x, point.y)) <= KERNEL_EPSILON);
+    }
+}

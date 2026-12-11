@@ -81,7 +81,7 @@ fn census_enabled() -> bool { env::var_os("MT_FACE_DROP").is_some() || mesh_trac
 /// meshed successfully. This is the single source of truth for "is this a
 /// drop"; it is pure and side-effect free so it can be unit tested directly.
 ///
-/// `pub(crate)` so the opt-in strict meshing path
+/// Shared with the opt-in strict meshing path
 /// ([`crate::tessellation::shell_to_polygon_strict`]) classifies a just-meshed
 /// shell's faces with the *same* logic the always-on warn floor uses.
 pub const fn classify_face_drop(

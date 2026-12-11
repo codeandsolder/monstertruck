@@ -4,8 +4,9 @@
 )]
 
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
-use std::iter;
+use std::{collections::BTreeMap, iter};
 
+use super::grid_topology::{covers_period, position_identities};
 use super::{
     Cdt, CdtEdge, EuclideanSpace, Faces, FixedVertexHandle, HashMap, InnerFaceIterator, InnerSpace,
     Instant, KERNEL_EPSILON, MIN_ALLOWED_VALUE, MetricSpace, Origin, ParametricSurface3D, Point2,
@@ -89,6 +90,32 @@ where
     S: PreMeshableSurface,
 {
     let (udiv, vdiv) = surface.parameter_division(range, tolerance);
+    let periodic_u = covers_period(range.0, surface.period_u());
+    let periodic_v = covers_period(range.1, surface.period_v());
+    // A complete ring needs at least three segments. The transverse axis
+    // needs an interior section if both ends collapse to poles.
+    let udiv = densify_divisions(
+        udiv,
+        range.0,
+        if periodic_u {
+            3
+        } else if periodic_v {
+            2
+        } else {
+            1
+        },
+    );
+    let vdiv = densify_divisions(
+        vdiv,
+        range.1,
+        if periodic_v {
+            3
+        } else if periodic_u {
+            2
+        } else {
+            1
+        },
+    );
     let nu = udiv.len();
     let nv = vdiv.len();
     let mut positions = Vec::with_capacity(nu * nv);
@@ -101,42 +128,65 @@ where
             normals.push(surface.normal(*u, *v));
         }
     }
-    let idx = |i: usize, j: usize| -> usize { i * nv + j };
-    let sv = |k: usize| -> StandardVertex { [k, k, k].into() };
-    let (tri_faces, quad_faces) = if primitive_mode == TessellationPrimitiveMode::Triangles {
-        let tri_faces: Vec<[StandardVertex; 3]> = (0..nu - 1)
-            .flat_map(|i| {
-                (0..nv - 1).flat_map(move |j| {
-                    let a = idx(i, j);
-                    let b = idx(i + 1, j);
-                    let c = idx(i + 1, j + 1);
-                    let d = idx(i, j + 1);
-                    [[sv(a), sv(b), sv(c)], [sv(a), sv(c), sv(d)]]
-                })
-            })
-            .collect();
-        (tri_faces, Vec::new())
-    } else {
-        let quad_faces: Vec<[StandardVertex; 4]> = (0..nu - 1)
-            .flat_map(|i| {
-                (0..nv - 1).map(move |j| {
-                    let a = idx(i, j);
-                    let b = idx(i + 1, j);
-                    let c = idx(i + 1, j + 1);
-                    let d = idx(i, j + 1);
-                    [sv(a), sv(b), sv(c), sv(d)]
-                })
-            })
-            .collect();
-        (Vec::new(), quad_faces)
+    let ids = position_identities(surface, &udiv, &vdiv, &positions, periodic_u, periodic_v);
+    let sv = |i: usize, j: usize| {
+        let k = i * nv + j;
+        StandardVertex {
+            pos: ids[k],
+            uv: Some(k),
+            nor: Some(k),
+        }
     };
+    let mut faces = Faces::default();
+    for i in 0..nu - 1 {
+        for j in 0..nv - 1 {
+            let [a, b, c, d] = [sv(i, j), sv(i + 1, j), sv(i + 1, j + 1), sv(i, j + 1)];
+            if primitive_mode == TessellationPrimitiveMode::Triangles {
+                for triangle in [[a, b, c], [a, c, d]] {
+                    let [a, b, c] = triangle;
+                    if a.pos != b.pos && b.pos != c.pos && a.pos != c.pos {
+                        faces.push(triangle);
+                    }
+                }
+            } else {
+                // A singular side of a quad is a triangle, not a second
+                // physical vertex with the same position.
+                let corners = [a, b, c, d];
+                if corners
+                    .iter()
+                    .enumerate()
+                    .all(|(i, v)| corners[..i].iter().all(|w| v.pos != w.pos))
+                {
+                    faces.push(corners);
+                    continue;
+                }
+                let mut polygon = corners.to_vec();
+                polygon.dedup_by_key(|vertex| vertex.pos);
+                if polygon
+                    .first()
+                    .zip(polygon.last())
+                    .is_some_and(|(first, last)| first.pos == last.pos)
+                {
+                    polygon.pop();
+                }
+                if polygon.len() >= 3
+                    && polygon
+                        .iter()
+                        .enumerate()
+                        .all(|(i, v)| polygon[..i].iter().all(|w| v.pos != w.pos))
+                {
+                    faces.push(polygon);
+                }
+            }
+        }
+    }
     PolygonMesh::new_unchecked(
         StandardAttributes {
             positions,
             uv_coords,
             normals,
         },
-        Faces::from_tri_and_quad_faces(tri_faces, quad_faces),
+        faces,
     )
 }
 
@@ -151,16 +201,17 @@ pub(super) fn trimming_tessellation<S>(
 where
     S: PreMeshableSurface,
 {
+    if polyboundary.loops().is_empty() {
+        return PolygonMesh::default();
+    }
     // The CDT emits counterclockwise UV triangles. Structured cells and
     // primitive conversion retain that orientation. A spatial chord can
     // point opposite the differential normal on a coarse curved sliver;
     // that is not evidence that the entire parameter chart is reversed.
     if primitive_config.mode == TessellationPrimitiveMode::IsoQuads {
-        iso_quad_trimmed_tessellation(surface, polyboundary, tolerance, face_idx).unwrap_or_else(
-            || cdt_trimming_tessellation(surface, polyboundary, tolerance, face_idx),
-        )
+        iso_quad_trimmed_tessellation(surface, polyboundary, tolerance, face_idx)
     } else {
-        let mut mesh = cdt_trimming_tessellation(surface, polyboundary, tolerance, face_idx);
+        let mut mesh = cdt_trimming_tessellation(surface, polyboundary, tolerance, face_idx, None);
         apply_primitive_mode(&mut mesh, primitive_config);
         mesh
     }
@@ -171,6 +222,7 @@ fn cdt_trimming_tessellation<S>(
     polyboundary: &PolyBoundary,
     tolerance: f64,
     face_idx: usize,
+    grid: Option<(&[f64], &[f64])>,
 ) -> PolygonMesh
 where
     S: PreMeshableSurface,
@@ -190,13 +242,17 @@ where
         insert_boundary_start,
     );
     let insert_surface_start = Instant::now();
-    insert_surface(
-        &mut triangulation,
-        surface,
-        polyboundary,
-        tolerance,
-        face_idx,
-    );
+    if let Some((udiv, vdiv)) = grid {
+        insert_surface_grid(&mut triangulation, polyboundary, udiv.to_vec(), vdiv);
+    } else {
+        insert_surface(
+            &mut triangulation,
+            surface,
+            polyboundary,
+            tolerance,
+            face_idx,
+        );
+    }
     log_mesh_trace(
         face_idx,
         "cdt_surface",
@@ -212,121 +268,72 @@ where
     )
 }
 
-fn iso_quad_full_cells(udiv: &[f64], vdiv: &[f64], polyboundary: &PolyBoundary) -> Vec<bool> {
-    let (nu, nv) = (udiv.len(), vdiv.len());
-    let idx = |i: usize, j: usize| i * nv + j;
-    let inside = udiv
-        .iter()
-        .flat_map(|u| {
-            vdiv.iter()
-                .map(move |v| polyboundary.include_grid_sample(Point2::new(*u, *v)))
-        })
-        .collect::<Vec<_>>();
-    (0..nu - 1)
-        .flat_map(|i| {
-            let inside = &inside;
-            (0..nv - 1).map(move |j| {
-                let corner_indices = [idx(i, j), idx(i, j + 1), idx(i + 1, j + 1), idx(i + 1, j)];
-                if !corner_indices.into_iter().all(|index| inside[index]) {
-                    return false;
-                }
-                let (u0, u1) = (udiv[i], udiv[i + 1]);
-                let (v0, v1) = (vdiv[j], vdiv[j + 1]);
-                let center = Point2::new(f64::midpoint(u0, u1), f64::midpoint(v0, v1));
-                let edge_midpoints = [
-                    Point2::new(f64::midpoint(u0, u1), v0),
-                    Point2::new(u1, f64::midpoint(v0, v1)),
-                    Point2::new(f64::midpoint(u0, u1), v1),
-                    Point2::new(u0, f64::midpoint(v0, v1)),
-                ];
-                polyboundary.include_grid_sample(center)
-                    && edge_midpoints
-                        .into_iter()
-                        .all(|midpoint| polyboundary.include_grid_sample(midpoint))
-            })
-        })
-        .collect()
-}
-
-fn iso_quad_interior_mesh<S>(
-    surface: &S,
-    udiv: &[f64],
-    vdiv: &[f64],
-    polyboundary: &PolyBoundary,
-) -> Option<(PolygonMesh, Vec<bool>)>
-where
-    S: PreMeshableSurface,
-{
-    let nv = vdiv.len();
-    let idx = |i: usize, j: usize| i * nv + j;
-    let vertex = |index: usize| StandardVertex::from([index, index, index]);
-    let full_cells = iso_quad_full_cells(udiv, vdiv, polyboundary);
-    let nv_cells = nv - 1;
-    let interior_quads = full_cells
-        .iter()
-        .enumerate()
-        .filter(|(_, is_full)| **is_full)
-        .map(|(cell_index, _)| {
-            let i = cell_index / nv_cells;
-            let j = cell_index % nv_cells;
-            [
-                vertex(idx(i, j)),
-                vertex(idx(i + 1, j)),
-                vertex(idx(i + 1, j + 1)),
-                vertex(idx(i, j + 1)),
-            ]
-        })
-        .collect::<Vec<_>>();
-    if interior_quads.is_empty() {
-        return None;
+/// Merge only two existing CDT triangles that exactly cover a grid cell.
+/// A trim crossing a cell or an additional vertex prevents replacement.
+/// The quad reuses the same position, UV and normal indices as its neighbors.
+fn merge_iso_grid_cells(mesh: &mut PolygonMesh, udiv: &[f64], vdiv: &[f64]) {
+    type Cell = (usize, usize);
+    let mut cells = BTreeMap::<Cell, Vec<usize>>::new();
+    for (index, triangle) in mesh.tri_faces().iter().enumerate() {
+        let [Some(a), Some(b), Some(c)] =
+            triangle.map(|vertex| vertex.uv.and_then(|i| mesh.uv_coords().get(i).copied()))
+        else {
+            continue;
+        };
+        let center = (a + b + c) / 3.0;
+        if let (Some(i), Some(j)) = (
+            parameter_cell_index(udiv, center.x),
+            parameter_cell_index(vdiv, center.y),
+        ) {
+            cells.entry((i, j)).or_default().push(index);
+        }
     }
-    let positions = udiv
-        .iter()
-        .flat_map(|u| vdiv.iter().map(move |v| surface.evaluate(*u, *v)))
-        .collect();
-    let uv_coords = udiv
-        .iter()
-        .flat_map(|u| vdiv.iter().map(move |v| Vector2::new(*u, *v)))
-        .collect();
-    let normals = udiv
-        .iter()
-        .flat_map(|u| vdiv.iter().map(move |v| surface.normal(*u, *v)))
-        .collect();
-    let mesh = PolygonMesh::new_unchecked(
-        StandardAttributes {
-            positions,
-            uv_coords,
-            normals,
-        },
-        Faces::from_tri_and_quad_faces(Vec::new(), interior_quads),
-    );
-    Some((mesh, full_cells))
-}
-
-fn remove_full_cells_from_boundary_mesh(
-    boundary_mesh: &mut PolygonMesh,
-    udiv: &[f64],
-    vdiv: &[f64],
-    full_cells: &[bool],
-) {
-    let boundary_triangles = boundary_mesh
+    let mut removed = vec![false; mesh.tri_faces().len()];
+    let mut quads = Vec::new();
+    for ((i, j), indices) in cells {
+        let [first, second] = indices.as_slice() else {
+            continue;
+        };
+        let corners = [
+            Vector2::new(udiv[i], vdiv[j]),
+            Vector2::new(udiv[i + 1], vdiv[j]),
+            Vector2::new(udiv[i + 1], vdiv[j + 1]),
+            Vector2::new(udiv[i], vdiv[j + 1]),
+        ];
+        let mut vertices = [None; 4];
+        let mut valid = true;
+        for vertex in mesh.tri_faces()[*first]
+            .iter()
+            .chain(&mesh.tri_faces()[*second])
+        {
+            let Some(corner) = vertex
+                .uv
+                .and_then(|index| corners.iter().position(|uv| *uv == mesh.uv_coords()[index]))
+            else {
+                valid = false;
+                break;
+            };
+            if vertices[corner].is_some_and(|existing| existing != *vertex) {
+                valid = false;
+                break;
+            }
+            vertices[corner] = Some(*vertex);
+        }
+        if valid && let [Some(a), Some(b), Some(c), Some(d)] = vertices {
+            removed[*first] = true;
+            removed[*second] = true;
+            quads.push([a, b, c, d]);
+        }
+    }
+    let triangles = mesh
         .tri_faces()
         .iter()
         .copied()
-        .filter(|triangle| {
-            !triangle_is_in_full_cell(*triangle, boundary_mesh.uv_coords(), udiv, vdiv, full_cells)
-        })
+        .zip(removed)
+        .filter_map(|(triangle, removed)| (!removed).then_some(triangle))
         .collect();
-    let boundary_quads = boundary_mesh
-        .quad_faces()
-        .iter()
-        .copied()
-        .filter(|quad| {
-            !quad_is_in_full_cell(*quad, boundary_mesh.uv_coords(), udiv, vdiv, full_cells)
-        })
-        .collect();
-    let editor = boundary_mesh.editor();
-    *editor.faces = Faces::from_tri_and_quad_faces(boundary_triangles, boundary_quads);
+    let editor = mesh.editor();
+    *editor.faces = Faces::from_tri_and_quad_faces(triangles, quads);
 }
 
 fn iso_quad_trimmed_tessellation<S>(
@@ -334,7 +341,7 @@ fn iso_quad_trimmed_tessellation<S>(
     polyboundary: &PolyBoundary,
     tolerance: f64,
     face_idx: usize,
-) -> Option<PolygonMesh>
+) -> PolygonMesh
 where
     S: PreMeshableSurface,
 {
@@ -342,80 +349,21 @@ where
         (polyboundary.uv_min().x, polyboundary.uv_max().x),
         (polyboundary.uv_min().y, polyboundary.uv_max().y),
     );
-    let division_start = Instant::now();
     let (udiv, vdiv) = densify_surface_divisions(
         &surface,
         range,
         surface.parameter_division(range, tolerance),
         tolerance,
     );
-    log_mesh_trace(
+    let mut mesh = cdt_trimming_tessellation(
+        surface,
+        polyboundary,
+        tolerance,
         face_idx,
-        "iso_division",
-        format!("udiv={} vdiv={}", udiv.len(), vdiv.len()),
-        division_start,
+        Some((&udiv, &vdiv)),
     );
-    if udiv.len() < 2 || vdiv.len() < 2 {
-        return None;
-    }
-    let (mut interior_mesh, full_cells) =
-        iso_quad_interior_mesh(surface, &udiv, &vdiv, polyboundary)?;
-    let mut boundary_mesh = cdt_trimming_tessellation(surface, polyboundary, tolerance, face_idx);
-    remove_full_cells_from_boundary_mesh(&mut boundary_mesh, &udiv, &vdiv, &full_cells);
-    interior_mesh.merge(boundary_mesh);
-    Some(interior_mesh)
-}
-
-fn triangle_is_in_full_cell(
-    triangle: [StandardVertex; 3],
-    uv_coords: &[Vector2],
-    udiv: &[f64],
-    vdiv: &[f64],
-    full_cells: &[bool],
-) -> bool {
-    triangle_center_uv(triangle, uv_coords)
-        .is_some_and(|uv| uv_is_in_full_cell(uv, udiv, vdiv, full_cells))
-}
-
-fn quad_is_in_full_cell(
-    quad: [StandardVertex; 4],
-    uv_coords: &[Vector2],
-    udiv: &[f64],
-    vdiv: &[f64],
-    full_cells: &[bool],
-) -> bool {
-    quad_center_uv(quad, uv_coords).is_some_and(|uv| uv_is_in_full_cell(uv, udiv, vdiv, full_cells))
-}
-
-fn triangle_center_uv(triangle: [StandardVertex; 3], uv_coords: &[Vector2]) -> Option<Vector2> {
-    let uv0 = uv_coords[*triangle[0].uv.as_ref()?];
-    let uv1 = uv_coords[*triangle[1].uv.as_ref()?];
-    let uv2 = uv_coords[*triangle[2].uv.as_ref()?];
-    Some((uv0 + uv1 + uv2) / 3.0)
-}
-
-fn quad_center_uv(quad: [StandardVertex; 4], uv_coords: &[Vector2]) -> Option<Vector2> {
-    let uv0 = uv_coords[*quad[0].uv.as_ref()?];
-    let uv1 = uv_coords[*quad[1].uv.as_ref()?];
-    let uv2 = uv_coords[*quad[2].uv.as_ref()?];
-    let uv3 = uv_coords[*quad[3].uv.as_ref()?];
-    Some((uv0 + uv1 + uv2 + uv3) / 4.0)
-}
-
-fn uv_is_in_full_cell(uv: Vector2, udiv: &[f64], vdiv: &[f64], full_cells: &[bool]) -> bool {
-    if vdiv.len() < 2 {
-        false
-    } else {
-        let nv_cells = vdiv.len() - 1;
-        if let (Some(i), Some(j)) = (
-            parameter_cell_index(udiv, uv.x),
-            parameter_cell_index(vdiv, uv.y),
-        ) {
-            full_cells.get(i * nv_cells + j).copied().unwrap_or(false)
-        } else {
-            false
-        }
-    }
+    merge_iso_grid_cells(&mut mesh, &udiv, &vdiv);
+    mesh
 }
 
 fn parameter_cell_index(parameters: &[f64], value: f64) -> Option<usize> {
@@ -439,93 +387,82 @@ fn apply_primitive_mode(mesh: &mut PolygonMesh, primitive_config: TessellationPr
             primitive_config.plane_tolerance,
             primitive_config.score_tolerance,
         );
-        if primitive_config.mode == TessellationPrimitiveMode::AllQuads {
-            force_all_triangles_to_quads(mesh, primitive_config);
+        if primitive_config.mode == TessellationPrimitiveMode::AllQuads
+            && !mesh.tri_faces().is_empty()
+        {
+            subdivide_polygons_to_quads(mesh, primitive_config);
         }
     }
 }
 
-fn force_all_triangles_to_quads(
+/// Subdivide every element using common edge midpoints. Subdivision is a
+/// shell-level decision: neighbors must subdivide even an already paired
+/// quad, or a mid-edge vertex would end at an unsplit polygon edge.
+pub(super) fn subdivide_polygons_to_quads(
     mesh: &mut PolygonMesh,
     primitive_config: TessellationPrimitiveOptions,
 ) {
-    if mesh.tri_faces().is_empty() {
-        return;
-    }
     let normal_blend_angle = primitive_config.normal_blend_angle;
-    let triangles = mesh.tri_faces().to_vec();
-    let mut quadrangles = mesh.quad_faces().to_vec();
-    let mut midpoint_cache = HashMap::<(VertexKey, VertexKey), StandardVertex>::default();
+    let triangles = mesh.faces().triangle_iter().collect::<Vec<_>>();
+    let mut quadrangles = Vec::new();
+    let mut midpoint_cache = MidpointCache::default();
     for triangle in triangles {
         let [vertex0, vertex1, vertex2] = triangle;
-        let point0 = mesh.positions()[vertex0.pos];
-        let point1 = mesh.positions()[vertex1.pos];
-        let point2 = mesh.positions()[vertex2.pos];
-        let point01 = point0.midpoint(point1);
-        let point12 = point1.midpoint(point2);
-        let point20 = point2.midpoint(point0);
-        let center_point =
-            Point3::from_vec((point0.to_vec() + point1.to_vec() + point2.to_vec()) / 3.0);
-        let split_quads = [
-            [point0, point01, center_point, point20],
-            [point1, point12, center_point, point01],
-            [point2, point20, center_point, point12],
-        ];
-        let quality_ok = split_quads
-            .into_iter()
-            .all(|quad| quad_passes_quality_gates(quad, primitive_config));
-        if quality_ok {
-            let midpoint01 = midpoint_for_edge(
-                mesh,
-                &mut midpoint_cache,
-                vertex0,
-                vertex1,
-                normal_blend_angle,
-            );
-            let midpoint12 = midpoint_for_edge(
-                mesh,
-                &mut midpoint_cache,
-                vertex1,
-                vertex2,
-                normal_blend_angle,
-            );
-            let midpoint20 = midpoint_for_edge(
-                mesh,
-                &mut midpoint_cache,
-                vertex2,
-                vertex0,
-                normal_blend_angle,
-            );
-            let center = create_centroid_vertex(mesh, triangle, normal_blend_angle);
-            quadrangles.extend([
-                [vertex0, midpoint01, center, midpoint20],
-                [vertex1, midpoint12, center, midpoint01],
-                [vertex2, midpoint20, center, midpoint12],
-            ]);
-        } else {
-            quadrangles.push([vertex0, vertex1, vertex2, vertex2]);
+        let midpoints = [(vertex0, vertex1), (vertex1, vertex2), (vertex2, vertex0)]
+            .map(|(a, b)| midpoint_for_edge(mesh, &mut midpoint_cache, a, b, normal_blend_angle));
+        let [midpoint01, midpoint12, midpoint20] = midpoints;
+        let center = create_centroid_vertex(mesh, triangle, normal_blend_angle);
+        for quad in [
+            [vertex0, midpoint01, center, midpoint20],
+            [vertex1, midpoint12, center, midpoint01],
+            [vertex2, midpoint20, center, midpoint12],
+        ] {
+            if quad_passes_quality_gates(
+                quad.map(|vertex| mesh.positions()[vertex.pos]),
+                primitive_config,
+            ) {
+                quadrangles.push(quad);
+            } else {
+                // Preserve both triangles of the rejected quad with the same
+                // four boundary segments. The existing collapsed-quad quality
+                // representation must not remove a shared midpoint.
+                let [a, b, c, d] = quad;
+                quadrangles.extend([[a, b, c, c], [a, c, d, d]]);
+            }
         }
     }
-    {
-        let editor = mesh.editor();
-        *editor.faces = Faces::from_tri_and_quad_faces(Vec::new(), quadrangles);
-    }
+    let editor = mesh.editor();
+    *editor.faces = Faces::from_tri_and_quad_faces(Vec::new(), quadrangles);
 }
 
 type VertexKey = (usize, Option<usize>, Option<usize>);
 
+#[derive(Default)]
+struct MidpointCache {
+    positions: HashMap<[usize; 2], usize>,
+    attributes: HashMap<(VertexKey, VertexKey), StandardVertex>,
+}
+
 fn midpoint_for_edge(
     mesh: &mut PolygonMesh,
-    midpoint_cache: &mut HashMap<(VertexKey, VertexKey), StandardVertex>,
+    midpoint_cache: &mut MidpointCache,
     vertex0: StandardVertex,
     vertex1: StandardVertex,
     normal_blend_angle: f64,
 ) -> StandardVertex {
     let key = edge_key(vertex0, vertex1);
-    midpoint_cache.get(&key).copied().unwrap_or_else(|| {
-        let midpoint = create_midpoint_vertex(mesh, vertex0, vertex1, normal_blend_angle);
-        midpoint_cache.insert(key, midpoint);
-        midpoint
+    *midpoint_cache.attributes.entry(key).or_insert_with(|| {
+        let position_key = [vertex0.pos.min(vertex1.pos), vertex0.pos.max(vertex1.pos)];
+        let position = *midpoint_cache
+            .positions
+            .entry(position_key)
+            .or_insert_with(|| {
+                let point = mesh.positions()[vertex0.pos].midpoint(mesh.positions()[vertex1.pos]);
+                let index = mesh.positions().len();
+                mesh.push_position(point);
+                index
+            });
+        create_midpoint_vertex(mesh, vertex0, vertex1, normal_blend_angle, position)
     })
 }
 
@@ -617,13 +554,8 @@ fn create_midpoint_vertex(
     vertex0: StandardVertex,
     vertex1: StandardVertex,
     normal_blend_angle: f64,
+    position_index: usize,
 ) -> StandardVertex {
-    let point0 = mesh.positions()[vertex0.pos];
-    let point1 = mesh.positions()[vertex1.pos];
-    let position = point0.midpoint(point1);
-    let position_index = mesh.positions().len();
-    mesh.push_position(position);
-
     let uv_coord = match (vertex0.uv, vertex1.uv) {
         (Some(index0), Some(index1)) => {
             Some((mesh.uv_coords()[index0] + mesh.uv_coords()[index1]) / 2.0)
