@@ -284,3 +284,63 @@ fn stepped_cylinder_winding_cut_preserves_axial_native_edge() -> anyhow::Result<
     assert_eq!(stitched.extract_boundaries().len(), 2);
     Ok(())
 }
+
+#[test]
+fn radial_slot_half_cone_preserves_authored_rim_and_closes_shell() -> anyhow::Result<()> {
+    let source = include_bytes!("../../step-redox/validation/fixtures/production_radial_slot.step");
+    let document = ParsedStepSource::parse(source)?.resolve(StepCoordinateSpace::Millimetres);
+    let imported = document.import_solid(0, 15_385)?;
+    let shell = imported
+        .solid
+        .boundaries
+        .first()
+        .context("missing radial-slot shell")?;
+    let cap_index = imported
+        .provenance
+        .faces
+        .iter()
+        .position(|face| face.source.face_surface_id == Some(140_138))
+        .context("missing half-conical cap")?;
+    // The apex is outside the nominal generator interval. The authored
+    // half-circle lies on the negative X side of its reference circle.
+    let radius = 0.4699_f64;
+    let height = 0.282_344_404_881_049_f64;
+    let expected_area = 0.5 * std::f64::consts::PI * radius * radius.hypot(height);
+    for tolerance in [0.1, 0.01, 0.001] {
+        let options = TessellationOptions {
+            tolerance,
+            ..Default::default()
+        };
+        let mesh = trimmed_cshell_triangulation_with(shell, options, |surface, point, hint| {
+            surface
+                .search_parameter(point, hint, options.search_trials)
+                .or_else(|| surface.search_parameter(point, None, options.search_trials))
+        });
+        let cap = mesh.faces[cap_index]
+            .surface
+            .as_ref()
+            .context("missing cap mesh")?;
+        let area: f64 = cap
+            .faces()
+            .triangle_iter()
+            .map(|tri| {
+                let [a, b, c] = tri.map(|v| cap.positions()[v.pos]);
+                0.5 * (b - a).cross(c - a).magnitude()
+            })
+            .sum();
+        assert!(
+            (area / expected_area - 1.0).abs() < 0.2,
+            "tolerance {tolerance}: incorrect cap area {area}"
+        );
+        assert!(
+            cap.positions()
+                .iter()
+                .all(|p| p.x <= 59.384_373_707_781_975 + KERNEL_EPSILON)
+        );
+        let stitched = stitch_compressed_shell(&mesh, KERNEL_EPSILON)
+            .with_context(|| format!("radial slot at {tolerance}"))?;
+        assert_eq!(stitched.shell_condition(), ShellCondition::Closed);
+        assert!((stitched.volume().abs() - 7.60).abs() < 0.8);
+    }
+    Ok(())
+}
