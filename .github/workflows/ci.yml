@@ -23,6 +23,8 @@ jobs:
       timeout-minutes: 90
       command: |
         cargo check --locked --manifest-path step-redox/fuzz/Cargo.toml --bins
+        cargo test --locked --manifest-path step-redox/web/step-redox-wasm/Cargo.toml --lib
+        cargo test --locked -p monstertruck-wasm --test geometry
         cargo test --locked -p step-redox --lib --bin step-validate-semantics --features cad-kernel-monstertruck
         cargo test --locked -p monstertruck-recovery-preview --lib
         cargo check --locked -p monstertruck-meshing --no-default-features --features analyzers
@@ -41,6 +43,8 @@ jobs:
       command: |
         cargo build --locked --target=wasm32-unknown-unknown --features monstertruck-modeling/font
         cargo build --locked --manifest-path step-redox/web/step-redox-wasm/Cargo.toml --target=wasm32-unknown-unknown
+      changed-commands: |
+        [{"name":"Rust browser regression","paths":["Cargo.toml","Cargo.lock","rust-toolchain.toml","step-redox","monstertruck-wasm","monstertruck-assembly","monstertruck-core","monstertruck-derive","monstertruck-fillet","monstertruck-geometry","monstertruck-healing","monstertruck-io","monstertruck-mesh","monstertruck-meshing","monstertruck-modeling","monstertruck-planar","monstertruck-solid","monstertruck-topology","monstertruck-traits"],"command":"bash step-redox/web/test-browser.sh"}]
   readme:
     name: README and workflow lint
     runs-on: ubuntu-26.04

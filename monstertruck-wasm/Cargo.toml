@@ -25,3 +25,6 @@ monstertruck-modeling = { workspace = true, features = ["fillet"] }
 monstertruck-solid = { workspace = true }
 monstertruck-io = { workspace = true, features = ["step"] }
 monstertruck-topology = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "=0.3.80"
