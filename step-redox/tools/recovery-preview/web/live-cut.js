@@ -1,19 +1,3 @@
-// Orthographic projection follows Yarugc's normalized-frame Camera::basis.
-// One normalized model unit spans zoom * min(panel width, height) / 2
-// framebuffer pixels. Use the widest pane to bound all visible panes.
-export function projectedExtent(zoom,width,height,panes){
-  let extent=0;
-  for(let pane=0;pane<panes;pane++){
-    const panelWidth=Math.max(1,Math.floor(width*(pane+1)/panes)-Math.floor(width*pane/panes));
-    const aspect=Math.fround(panelWidth/height);
-    const fit=Math.fround(Math.fround(zoom)*Math.min(1,aspect));
-    // Include both axes of the f32 renderer basis so rounding cannot cause
-    // a slightly larger horizontal error than the shared pixel budget.
-    extent=Math.max(extent,fit*height/2,Math.fround(fit/aspect)*panelWidth/2);
-  }
-  return extent;
-}
-
 // Same multiplication order and f32 error widening as LodSession::geometry.
 export function projectedError(level,instance,pixelsPerMetre){
   return Math.fround(level.error_m)*(instance.scale*pixelsPerMetre);
