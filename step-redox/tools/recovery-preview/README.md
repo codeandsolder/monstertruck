@@ -20,16 +20,24 @@ of CAD computation.
 
 Selection uses section-qualified STEP identities and actual source-face
 provenance, including the polygon journal returned by shell stitching.
-Constructive nodes expose their existing proof and source evidence. Native
+Constructive nodes expose their existing proof and source evidence. Selecting
+a graph occurrence replays its feature in the same body frame as the other
+views, retaining enclosing placement transforms and solver tolerance but
+excluding later modeling operations. Shared definitions retain distinct
+root-to-node occurrence identities. Selecting a generating profile operation
+shows its original recovered sketch in local XY millimetres: extrusion and
+sweep profiles, revolution profiles with their axis, and all loft sections.
+Interior loops and curved edges are retained; displayed curves are samples of
+the recovered geometry, not outlines inferred from the solid tessellation.
+Selecting the graph root restores the complete solid. Native
 boundary selection reuses the full oriented analytic boundary proof's support
 bijection and the STEP exporter's exact topology occurrence journal. Faces on
 the same oriented carrier form a many-to-many group, so merged/split face
 partitions are not assigned invented one-to-one identities. Disconnected
 patches sharing a carrier remain grouped. Where the authored boundary proof is
-unavailable, individual replayed faces are locally selectable with no claimed
-source correspondence. Select a constructive node and isolate it to replay its
-intermediate geometry without changing the other views. Intermediate replay
-does not inherit the final solid's boundary proof. Select an authored entity
+unavailable, connected same-oriented analytic patches are locally selectable
+with no claimed source correspondence. Intermediate replay does not inherit
+the final solid's boundary proof. Select an authored entity
 to retrieve its canonical Part 21 record on demand, without sending every record's
 parameter text to the UI during loading. No guessed geometry is used to fill
 failed regions. Native recovery and tessellation recovery have distinct tolerance policies. The mesh
