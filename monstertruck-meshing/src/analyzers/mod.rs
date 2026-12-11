@@ -1,7 +1,7 @@
 use crate::{
     Adjacency, BoundingBox, EuclideanSpace, Faces, InnerSpace, KERNEL_EPSILON,
-    KERNEL_EPSILON_SQUARED, Matrix3, MetricSpace, Origin, Point3, PolygonMesh, PolylineCurve,
-    SquareMatrix, StandardAttributes, StandardVertex, Vector3, Vector4, Vertex, face_normal, hash,
+    KERNEL_EPSILON_SQUARED, MetricSpace, Origin, Point3, PolygonMesh, PolylineCurve,
+    StandardAttributes, StandardVertex, Vector3, Vector4, Vertex, face_normal, hash,
     nonpositive_tolerance,
 };
 use std::cmp::Ordering;
