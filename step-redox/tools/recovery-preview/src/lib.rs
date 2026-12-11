@@ -1230,7 +1230,7 @@ mod tests {
             let wire: Wire = vec![builder::line(&first, &last)].into();
             Ok(builder::revolve(
                 &wire,
-                Point3::origin(),
+                Point3::new(0.0, 0.0, 0.0),
                 Vector3::unit_y(),
                 builder::SweepAngle::Closed,
                 2,
