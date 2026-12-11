@@ -216,3 +216,38 @@ fn fitted_cylinder_wire_closes_once_at_its_native_vertex() -> anyhow::Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn reversed_toroidal_faces_select_the_native_material_band() -> anyhow::Result<()> {
+    let source = include_bytes!("../../resources/step/abc-0000.step");
+    let document = ParsedStepSource::parse(source)?.resolve(StepCoordinateSpace::Millimetres);
+    for (body, source_face) in [(125, 92), (129, 86), (133, 112)] {
+        let imported = document.import_solid(0, body)?;
+        let shell = imported
+            .solid
+            .boundaries
+            .first()
+            .context("missing toroidal-band shell")?;
+        let face_index = imported
+            .provenance
+            .faces
+            .iter()
+            .position(|face| face.source.face_surface_id == Some(source_face))
+            .context("missing toroidal band")?;
+        let options = TessellationOptions {
+            tolerance: 0.1,
+            ..Default::default()
+        };
+        let mut mesh = trimmed_cshell_triangulation_with(shell, options, |surface, point, hint| {
+            surface
+                .search_parameter(point, hint, options.search_trials)
+                .or_else(|| surface.search_parameter(point, None, options.search_trials))
+        });
+        mesh.faces = vec![mesh.faces.remove(face_index)];
+        let stitched = stitch_compressed_shell(&mesh, KERNEL_EPSILON)
+            .with_context(|| format!("toroidal band #{source_face}"))?;
+        assert_eq!(stitched.shell_condition(), ShellCondition::Oriented);
+        assert_eq!(stitched.extract_boundaries().len(), 2);
+    }
+    Ok(())
+}

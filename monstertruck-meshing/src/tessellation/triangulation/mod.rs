@@ -19,7 +19,7 @@ use crate::common::point_segment_distance2;
 use crate::filters::StructuringFilter;
 use array_macro::array;
 use handles::FixedVertexHandle;
-use itertools::{Either, Itertools};
+use itertools::Itertools;
 use monstertruck_geometry::prelude::{ParameterCurve, ParametricSurface};
 use rustc_hash::FxHashMap as HashMap;
 use std::{collections::hash_map::Entry, env, iter};
@@ -328,45 +328,19 @@ fn untrimmed_isoparametric_curves<S: PreMeshableSurface>(
     }
 }
 
-fn oriented_edge_indices(
-    wire: &[CompressedEdgeIndex],
-    face_orientation: bool,
-) -> impl Iterator<Item = (usize, bool)> + '_ {
-    if face_orientation {
-        Either::Left(
-            wire.iter()
-                .map(|edge_idx| (edge_idx.index, edge_idx.orientation)),
-        )
-    } else {
-        Either::Right(
-            wire.iter()
-                .rev()
-                .map(|edge_idx| (edge_idx.index, !edge_idx.orientation)),
-        )
-    }
+// Compressed wires are stored in the underlying surface's absolute sense.
+// Tessellate that chart once; shell assembly applies the face orientation.
+// In particular a reversed face must not select the complementary winding
+// region of a periodic carrier.
+fn absolute_edge_indices(wire: &[CompressedEdgeIndex]) -> impl Iterator<Item = (usize, bool)> + '_ {
+    wire.iter().map(|edge| (edge.index, edge.orientation))
 }
 
-fn oriented_trimmed_edge_uses<T>(
+fn absolute_trimmed_edge_uses<T>(
     wire: &[CompressedEdgeUse<T>],
-    face_orientation: bool,
 ) -> impl Iterator<Item = (usize, bool, Option<&T>)> + '_ {
-    if face_orientation {
-        Either::Left(wire.iter().map(|edge_use| {
-            (
-                edge_use.index,
-                edge_use.orientation,
-                edge_use.trim_curve.as_ref(),
-            )
-        }))
-    } else {
-        Either::Right(wire.iter().rev().map(|edge_use| {
-            (
-                edge_use.index,
-                !edge_use.orientation,
-                edge_use.trim_curve.as_ref(),
-            )
-        }))
-    }
+    wire.iter()
+        .map(|edge| (edge.index, edge.orientation, edge.trim_curve.as_ref()))
 }
 
 fn polyline_from_trim_curve<S, T>(
@@ -763,7 +737,6 @@ fn tessellate_preboundary<S: PreMeshableSurface>(
 fn cshell_boundary_piece<C, S, P>(
     face_idx: usize,
     wire: &[CompressedEdgeIndex],
-    face_orientation: bool,
     surface: &S,
     context: &IndexedProjectionContext<'_, C, P>,
 ) -> Option<PolyBoundaryPiece>
@@ -777,7 +750,7 @@ where
     let tolerance = context.tolerance;
     let sp = context.sp;
     let exact_edges = |boundary_tolerance| {
-        oriented_edge_indices(wire, face_orientation)
+        absolute_edge_indices(wire)
             .filter_map(|(edge_index, edge_orientation)| {
                 let edge = original.get(edge_index)?;
                 let mut boundary = edge
@@ -830,15 +803,14 @@ where
                 .find_map(create_exact_piece)
         })
         .or_else(|| {
-            let wire_iter = oriented_edge_indices(wire, face_orientation).filter_map(
-                |(edge_index, edge_orientation)| {
+            let wire_iter =
+                absolute_edge_indices(wire).filter_map(|(edge_index, edge_orientation)| {
                     if edge_orientation {
                         Some(edges.get(edge_index)?.curve.clone())
                     } else {
                         Some(edges.get(edge_index)?.curve.inverse())
                     }
-                },
-            );
+                });
             PolyBoundaryPiece::try_new(surface, wire_iter, sp, tolerance)
         })
 }
@@ -857,7 +829,7 @@ where
     let preboundary: Option<Vec<_>> = face
         .boundaries
         .iter()
-        .map(|wire| cshell_boundary_piece(face_idx, wire, face.orientation, &face.surface, context))
+        .map(|wire| cshell_boundary_piece(face_idx, wire, &face.surface, context))
         .collect();
     if let Some(preboundary) = &preboundary {
         let point_count = preboundary.iter().map(|piece| piece.0.len()).sum::<usize>();
@@ -1105,7 +1077,6 @@ fn tessellate_trimmed_edges<C: PolylineableCurve>(
 
 fn fallback_trimmed_boundary_piece<C, S, T, P>(
     wire: &[CompressedEdgeUse<T>],
-    face_orientation: bool,
     surface: &S,
     context: &IndexedProjectionContext<'_, C, P>,
 ) -> Option<PolyBoundaryPiece>
@@ -1125,7 +1096,7 @@ where
         .find_map(|boundary_tolerance| {
             PolyBoundaryPiece::try_new_from_trimmed(
                 surface,
-                oriented_trimmed_edge_uses(wire, face_orientation).filter_map(
+                absolute_trimmed_edge_uses(wire).filter_map(
                     |(edge_index, edge_orientation, trim_curve)| {
                         original
                             .get(edge_index)
@@ -1135,7 +1106,7 @@ where
                 boundary_tolerance,
             )
             .or_else(|| {
-                let wire_iter = oriented_trimmed_edge_uses(wire, face_orientation).filter_map(
+                let wire_iter = absolute_trimmed_edge_uses(wire).filter_map(
                     |(edge_index, edge_orientation, _)| {
                         original.get(edge_index).map(|edge| {
                             fallback_polyline_curve(edge, edge_orientation, boundary_tolerance)
@@ -1189,7 +1160,6 @@ fn trace_trimmed_boundary_piece<C, S, T>(
 fn trimmed_boundary_piece<C, S, T, P>(
     face_idx: usize,
     wire: &[CompressedEdgeUse<T>],
-    face_orientation: bool,
     surface: &S,
     context: &IndexedProjectionContext<'_, C, P>,
 ) -> Option<PolyBoundaryPiece>
@@ -1209,7 +1179,7 @@ where
     let direct_trim_piece = || {
         PolyBoundaryPiece::try_new_from_trimmed(
             surface,
-            oriented_trimmed_edge_uses(wire, face_orientation).filter_map(
+            absolute_trimmed_edge_uses(wire).filter_map(
                 |(edge_index, edge_orientation, trim_curve)| {
                     original
                         .get(edge_index)
@@ -1222,7 +1192,7 @@ where
     let aligned_trim_piece = || {
         PolyBoundaryPiece::try_new_from_aligned_trimmed(
             surface,
-            oriented_trimmed_edge_uses(wire, face_orientation).filter_map(
+            absolute_trimmed_edge_uses(wire).filter_map(
                 |(edge_index, edge_orientation, trim_curve)| {
                     original
                         .get(edge_index)
@@ -1248,7 +1218,7 @@ where
         .filter(PolyBoundaryPiece::is_cdt_compatible)
         .or_else(direct_trim_piece);
     if piece.is_none() && !all_exact {
-        piece = fallback_trimmed_boundary_piece(wire, face_orientation, surface, context);
+        piece = fallback_trimmed_boundary_piece(wire, surface, context);
     }
     trace_trimmed_boundary_piece(
         face_idx,
@@ -1318,9 +1288,7 @@ where
     let preboundary = face
         .boundaries
         .iter()
-        .map(|wire| {
-            trimmed_boundary_piece(face_idx, wire, face.orientation, &face.surface, context)
-        })
+        .map(|wire| trimmed_boundary_piece(face_idx, wire, &face.surface, context))
         .collect::<Option<Vec<_>>>();
     if let Some(preboundary) = &preboundary {
         let point_count = preboundary.iter().map(|piece| piece.0.len()).sum::<usize>();
