@@ -197,7 +197,7 @@ dependencies = [
 [[package]]
 name = "btls"
 version = "0.5.6"
-source = "git+https://github.com/codeandsolder/btls-fast.git?rev=61d6a91f6e8031568a7e44f1bf51ae71456ee9d3#61d6a91f6e8031568a7e44f1bf51ae71456ee9d3"
+source = "git+https://github.com/codeandsolder/btls-fast.git?branch=main#e784d6fb72aa03e140537a55556572b642b36b3b"
 dependencies = [
  "bitflags",
  "btls-sys",
@@ -209,7 +209,7 @@ dependencies = [
 [[package]]
 name = "btls-sys"
 version = "0.5.6"
-source = "git+https://github.com/codeandsolder/btls-fast.git?rev=61d6a91f6e8031568a7e44f1bf51ae71456ee9d3#61d6a91f6e8031568a7e44f1bf51ae71456ee9d3"
+source = "git+https://github.com/codeandsolder/btls-fast.git?branch=main#e784d6fb72aa03e140537a55556572b642b36b3b"
 dependencies = [
  "bindgen",
  "cmake",
@@ -971,7 +971,7 @@ dependencies = [
 [[package]]
 name = "http2"
 version = "0.5.20"
-source = "git+https://github.com/codeandsolder/cargo-patches.git?tag=wreq-transport-v0.0.2#f7f3160031fa6ddb6cd8eb586259c8640235bd63"
+source = "git+https://github.com/codeandsolder/cargo-patches.git?tag=wreq-transport-v0.0.3#5f095ea426e2bf79653319e53dc251afe7efbb4a"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -1299,7 +1299,7 @@ dependencies = [
 [[package]]
 name = "netty"
 version = "0.2.5"
-source = "git+https://github.com/codeandsolder/cargo-patches.git?tag=wreq-transport-v0.0.2#f7f3160031fa6ddb6cd8eb586259c8640235bd63"
+source = "git+https://github.com/codeandsolder/cargo-patches.git?tag=wreq-transport-v0.0.3#5f095ea426e2bf79653319e53dc251afe7efbb4a"
 dependencies = [
  "bytes",
  "futures-channel",
@@ -1915,7 +1915,7 @@ dependencies = [
 [[package]]
 name = "tokio-btls"
 version = "0.5.6"
-source = "git+https://github.com/codeandsolder/btls-fast.git?rev=61d6a91f6e8031568a7e44f1bf51ae71456ee9d3#61d6a91f6e8031568a7e44f1bf51ae71456ee9d3"
+source = "git+https://github.com/codeandsolder/btls-fast.git?branch=main#e784d6fb72aa03e140537a55556572b642b36b3b"
 dependencies = [
  "btls",
  "btls-sys",
@@ -2532,7 +2532,7 @@ dependencies = [
 [[package]]
 name = "wreq"
 version = "0.16.1"
-source = "git+https://github.com/codeandsolder/wreq-exp.git?rev=d65314127236c9387e7c7ce67d4c19f009e75abc#d65314127236c9387e7c7ce67d4c19f009e75abc"
+source = "git+https://github.com/codeandsolder/wreq-exp.git?rev=feed4a137192b7093e3f61db565722901e13142c#feed4a137192b7093e3f61db565722901e13142c"
 dependencies = [
  "base64",
  "btls",
