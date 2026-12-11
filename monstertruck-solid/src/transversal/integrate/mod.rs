@@ -159,6 +159,37 @@ pub enum IntersectionProjectionFailure {
     },
 }
 
+/// A reliable local orientation observation on an exact SSI leader.
+#[derive(Clone, Copy, Debug)]
+pub struct IntersectionOrientationWitness {
+    /// Index of the chord's first sample.
+    pub segment: usize,
+    /// Corrected chord endpoints, in leader traversal order.
+    pub endpoints: [Point3; 2],
+    /// Signed alignment of the normalized chord with the oriented
+    /// carrier-normal cross product.
+    pub alignment: f64,
+}
+
+/// Failure to establish the orientation of a transverse intersection branch.
+#[derive(Debug, Error)]
+pub enum IntersectionOrientationFailure {
+    /// No reliable oriented transverse tangent was observed.
+    #[error("no reliable transverse tangent along the corrected leader")]
+    NoReliableTangent,
+    /// Local transverse tangent evidence contradicts the established traversal.
+    #[error("inconsistent corrected leader orientation: {first:?} versus {opposite:?}")]
+    Inconsistent {
+        /// Initial reliable observation.
+        first: IntersectionOrientationWitness,
+        /// Conflicting observation.
+        opposite: IntersectionOrientationWitness,
+    },
+    /// Corrected points and tangent evidence were malformed.
+    #[error("invalid corrected leader orientation evidence")]
+    InvalidEvidence,
+}
+
 /// Failure during immutable surface-pair intersection discovery.
 #[derive(Debug, Error)]
 pub enum SurfaceIntersectionFailure {
@@ -240,7 +271,7 @@ pub enum ShapeOpsError {
     },
     /// A regular SSI branch has no established carrier-normal orientation.
     #[error(
-        "cannot orient Boolean intersection branch {branch} for input faces ({first_face}, {second_face})"
+        "cannot orient Boolean intersection branch {branch} for input faces ({first_face}, {second_face}): {source}"
     )]
     InterfaceBranchOrientationFailed {
         /// Face index in the first shell.
@@ -249,6 +280,9 @@ pub enum ShapeOpsError {
         second_face: usize,
         /// Branch index in this face pair.
         branch: usize,
+        /// Corrected orientation evidence.
+        #[source]
+        source: IntersectionOrientationFailure,
     },
     /// An SSI branch could not be attached to the exact operand arrangements.
     #[error(

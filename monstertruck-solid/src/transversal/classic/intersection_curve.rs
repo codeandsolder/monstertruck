@@ -12,7 +12,10 @@ pub(in crate::transversal::classic) use analytic::{
 };
 
 use super::tolerance::BooleanTolerance;
-use crate::{IntersectionProjectionFailure, SurfaceIntersectionFailure};
+use crate::{
+    IntersectionOrientationFailure, IntersectionOrientationWitness, IntersectionProjectionFailure,
+    SurfaceIntersectionFailure,
+};
 use std::result::Result;
 
 use monstertruck_core::{
@@ -824,7 +827,7 @@ enum BranchDirection {
 /// rather than solving a new, unhinted inverse at the leader midpoint.
 pub(super) struct ProjectedIntersection<S> {
     curve: IntersectionCurve<Polyline, S, S>,
-    direction: Option<BranchDirection>,
+    direction: Result<BranchDirection, IntersectionOrientationFailure>,
 }
 
 impl<S> ProjectedIntersection<S> {
@@ -833,12 +836,12 @@ impl<S> ProjectedIntersection<S> {
     pub(super) fn oriented(
         mut self,
         mut raw: Polyline,
-    ) -> Option<(Polyline, IntersectionCurve<Polyline, S, S>)> {
+    ) -> Result<(Polyline, IntersectionCurve<Polyline, S, S>), IntersectionOrientationFailure> {
         if self.direction? == BranchDirection::Reverse {
             raw.invert();
             self.curve.leader_mut().invert();
         }
-        Some((raw, self.curve))
+        Ok((raw, self.curve))
     }
 }
 
@@ -851,16 +854,17 @@ fn branch_direction(
     polyline: &Polyline,
     tangents: &[Vector3],
     tolerances: BooleanTolerance,
-) -> Option<BranchDirection> {
+) -> Result<BranchDirection, IntersectionOrientationFailure> {
     if polyline.len() != tangents.len() {
-        return None;
+        return Err(IntersectionOrientationFailure::InvalidEvidence);
     }
-    let mut direction = None;
-    for (points, directions) in polyline.windows(2).zip(tangents.windows(2)) {
+    let mut direction = None::<(BranchDirection, IntersectionOrientationWitness)>;
+    for (segment, (points, directions)) in polyline.windows(2).zip(tangents.windows(2)).enumerate()
+    {
         let chord = points[1] - points[0];
         let length = chord.magnitude();
         if !length.is_finite() {
-            return None;
+            return Err(IntersectionOrientationFailure::InvalidEvidence);
         }
         if length <= tolerances.length {
             continue;
@@ -875,13 +879,26 @@ fn branch_direction(
             } else {
                 BranchDirection::Reverse
             };
-            if direction.is_some_and(|known| known != candidate) {
-                return None;
+            let witness = IntersectionOrientationWitness {
+                segment,
+                endpoints: [points[0], points[1]],
+                alignment,
+            };
+            if let Some((known, first)) = direction {
+                if known != candidate {
+                    return Err(IntersectionOrientationFailure::Inconsistent {
+                        first,
+                        opposite: witness,
+                    });
+                }
+            } else {
+                direction = Some((candidate, witness));
             }
-            direction = Some(candidate);
         }
     }
     direction
+        .map(|(direction, _)| direction)
+        .ok_or(IntersectionOrientationFailure::NoReliableTangent)
 }
 
 /// A surface tessellation error is not an intersection displacement error.
@@ -1523,7 +1540,7 @@ mod tests {
             assert!(point.x.abs() <= tolerance.surface_support_residual());
             assert!(point.z.abs() <= tolerance.surface_support_residual());
         }
-        assert!(recovered.direction.is_some());
+        assert!(recovered.direction.is_ok());
 
         // Two error tubes can overlap far from a nearly tangent actual
         // intersection. A tiny local guide segment is not evidence for
@@ -1611,7 +1628,7 @@ mod tests {
                     <= tolerance.surface_support_residual()
             );
         }
-        assert!(recovered.direction.is_some());
+        assert!(recovered.direction.is_ok());
         Ok(())
     }
 
@@ -1625,9 +1642,7 @@ mod tests {
             let raw = PolylineCurve(points);
             let projected =
                 build_intersection_curve(Plane::xy(), Plane::yz(), raw.clone(), tolerance)?;
-            let (raw, oriented) = projected
-                .oriented(raw)
-                .ok_or_else(|| anyhow::anyhow!("regular transverse intersection"))?;
+            let (raw, oriented) = projected.oriented(raw)?;
             assert_eq!(oriented.leader().0, raw.0);
             normalized.push(raw.0);
         }
@@ -1637,7 +1652,10 @@ mod tests {
         // oriented transverse interface.
         let raw = PolylineCurve(vec![start, end]);
         let projected = build_intersection_curve(Plane::xy(), Plane::xy(), raw.clone(), tolerance)?;
-        assert!(projected.oriented(raw).is_none());
+        assert!(matches!(
+            projected.oriented(raw),
+            Err(IntersectionOrientationFailure::NoReliableTangent)
+        ));
         Ok(())
     }
 
@@ -1725,7 +1743,7 @@ mod tests {
                 build_intersection_curve(strip, cylinder.clone(), raw.clone(), tolerance)?;
             assert_eq!(recovered.leader().len(), raw.len());
             assert!(
-                recovered.direction.is_some(),
+                recovered.direction.is_ok(),
                 "regular screw/cylinder crossing"
             );
             let mut previous = 0.0;

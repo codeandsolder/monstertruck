@@ -2175,13 +2175,15 @@ where
         .enumerate()
         .try_for_each(|(branch, (polyline, projected))| {
             let [first_face, second_face] = context.face_indices;
-            let (polyline, intersection_curve) = projected.oriented(polyline).ok_or(
-                ShapeOpsError::InterfaceBranchOrientationFailed {
-                    first_face,
-                    second_face,
-                    branch,
-                },
-            )?;
+            let (polyline, intersection_curve) =
+                projected.oriented(polyline).map_err(|source| {
+                    ShapeOpsError::InterfaceBranchOrientationFailed {
+                        first_face,
+                        second_face,
+                        branch,
+                        source,
+                    }
+                })?;
             let status = ShapesOpStatus::Or;
             let [status0, status1] = match orientations {
                 [true, true] => [status, status.not()],
