@@ -25,6 +25,7 @@ use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::BTreeMap;
 
 mod circular;
+mod continuity;
 mod local;
 pub(super) use local::propose_local_patch;
 mod ruled;
@@ -339,10 +340,6 @@ fn slice_rings(
     graph.rings()
 }
 
-fn slab_profiles(solid: &ReducedSolid, frame: Frame, level: f64) -> Option<Vec<Profile2d>> {
-    section_profiles(&slice_rings(solid, frame, level)?)
-}
-
 fn extrusion_node(
     model: &mut CadModel,
     frame: Frame,
@@ -426,9 +423,16 @@ pub fn propose(solid: &ReducedSolid) -> Result<Vec<(u64, CadFragment)>> {
             }
             continue;
         };
-        let Some(sections) = levels
+        let Some(rings) = levels
             .windows(2)
-            .map(|pair| slab_profiles(solid, frame, pair[0].midpoint(pair[1])))
+            .map(|pair| slice_rings(solid, frame, pair[0].midpoint(pair[1])))
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        let Some(sections) = rings
+            .iter()
+            .map(|rings| section_profiles(rings))
             .collect::<Option<Vec<_>>>()
         else {
             continue;
@@ -437,29 +441,34 @@ pub fn propose(solid: &ReducedSolid) -> Result<Vec<(u64, CadFragment)>> {
         // Try the simpler editable construction first, including continuous
         // host extrusions with source-witnessed recesses.
         let slabs = levels.len() - 1;
-        if let Some((model, root)) = transitions::model(solid, frame, &levels, &sections[0])? {
+        for (candidate, transitions) in [
+            (
+                transitions::model(solid, frame, &levels, &sections[0])?,
+                true,
+            ),
+            (continuity::model(frame, &levels, &rings)?, false),
+            (sectional_model(frame, &levels, &sections)?, false),
+        ] {
+            let Some((model, root)) = candidate else {
+                continue;
+            };
+            let candidate_source = if transitions {
+                CadFragmentSource::SectionalExtrusionTransitions {
+                    solid_id,
+                    face_ids: face_ids(),
+                    slabs,
+                }
+            } else {
+                CadFragmentSource::SectionalExtrusionUnion {
+                    solid_id,
+                    face_ids: face_ids(),
+                    slabs,
+                }
+            };
             candidates.push((
                 model.complexity_score(root)?,
                 CadFragment {
-                    source: CadFragmentSource::SectionalExtrusionTransitions {
-                        solid_id,
-                        face_ids: face_ids(),
-                        slabs,
-                    },
-                    model,
-                    root,
-                },
-            ));
-        }
-        if let Some((model, root)) = sectional_model(frame, &levels, &sections)? {
-            candidates.push((
-                model.complexity_score(root)?,
-                CadFragment {
-                    source: CadFragmentSource::SectionalExtrusionUnion {
-                        solid_id,
-                        face_ids: face_ids(),
-                        slabs,
-                    },
+                    source: candidate_source,
                     model,
                     root,
                 },
