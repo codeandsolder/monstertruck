@@ -271,14 +271,18 @@ impl ParameterDivision1D for Curve {
 
 impl From<IntersectionCurve<BsplineCurve<Point3>, Surface, Surface>> for Curve {
     fn from(c: IntersectionCurve<BsplineCurve<Point3>, Surface, Surface>) -> Self {
+        let guide = c.seed_guide().cloned();
         let (surface0, surface1, leader) = c.destruct();
-        Self::Intersection(SurfaceCurve::with_boundaries(
-            Box::new(surface0),
-            Box::new(surface1),
-            Box::new(leader.into()),
-            None,
-            None,
-        ))
+        Self::Intersection(
+            SurfaceCurve::with_boundaries(
+                Box::new(surface0),
+                Box::new(surface1),
+                Box::new(leader.into()),
+                None,
+                None,
+            )
+            .with_seed_guide(guide),
+        )
     }
 }
 

@@ -791,13 +791,26 @@ impl<P: Copy + Tolerance, C: Clone> LoopsStore<P, C> {
 ///
 /// Inverse search may find an approximate UV for an off-surface point. Only its
 /// forward-evaluated spatial residual is evidence of incidence.
-fn on_other_carrier<S>(point: Point3, other_surface: &S, tolerances: BooleanTolerance) -> bool
-where S: ParametricSurface3D + SearchNearestParameter<SurfaceParameter, Point = Point3> {
-    other_surface
-        .search_nearest_parameter(point, None, 25)
-        .is_some_and(|(u, v)| {
-            other_surface.evaluate(u, v).distance(point) <= tolerances.surface_support_residual()
-        })
+fn on_other_carrier<S>(
+    point: Point3,
+    other_surface: &S,
+    tolerances: BooleanTolerance,
+    hint: Option<(f64, f64)>,
+) -> bool
+where
+    S: ParametricSurface3D + SearchNearestParameter<SurfaceParameter, Point = Point3>,
+{
+    let verifies = |(u, v)| {
+        other_surface.evaluate(u, v).distance(point) <= tolerances.surface_support_residual()
+    };
+    hint.is_some_and(verifies)
+        || other_surface
+            .search_nearest_parameter(point, hint, 25)
+            .is_some_and(verifies)
+        || (hint.is_some()
+            && other_surface
+                .search_nearest_parameter(point, None, 25)
+                .is_some_and(verifies))
 }
 
 /// Verify that two independently represented exact trims lie on one
@@ -1188,6 +1201,7 @@ impl<C> LoopsStore<Point3, C> {
         nearest_tolerance: f64,
         tolerances: BooleanTolerance,
         other_surface: &S,
+        surface_hint: Option<(f64, f64)>,
     ) -> Option<Vec<Vertex<Point3>>>
     where
         S: ParametricSurface3D + SearchNearestParameter<SurfaceParameter, Point = Point3>,
@@ -1204,7 +1218,7 @@ impl<C> LoopsStore<Point3, C> {
             if distance > nearest_tolerance {
                 continue;
             }
-            if !on_other_carrier(location, other_surface, tolerances) {
+            if !on_other_carrier(location, other_surface, tolerances, surface_hint) {
                 continue;
             }
             if let Some((_, _, vertices)) = candidates
@@ -1253,6 +1267,7 @@ impl<C> LoopsStore<Point3, C> {
     {
         let BoundarySearchRequest {
             hint: boundary_hint,
+            surface_hint,
             sampled_on_boundary_vertex,
             nearest_tolerance,
         } = request;
@@ -1286,6 +1301,7 @@ impl<C> LoopsStore<Point3, C> {
                 nearest_tolerance,
                 tolerances,
                 another_surface,
+                surface_hint,
             )
         {
             let canonical = vertices[0].point();
@@ -1306,7 +1322,9 @@ impl<C> LoopsStore<Point3, C> {
             ParameterKind::Back => Some(wire_edge.absolute_back().point()),
             ParameterKind::Inner(_) => None,
         };
-        if endpoint.is_some_and(|point| !on_other_carrier(point, another_surface, tolerances)) {
+        if endpoint.is_some_and(|point| {
+            !on_other_carrier(point, another_surface, tolerances, surface_hint)
+        }) {
             return None;
         }
         if let Some(projected) = projected {
@@ -1320,7 +1338,7 @@ impl<C> LoopsStore<Point3, C> {
                 &curve,
                 Some(seed_parameter),
                 another_surface,
-                None,
+                surface_hint,
                 vertex.point(),
                 tolerances,
                 100,
@@ -1384,9 +1402,11 @@ where
         })
         .or_else(|| curve.search_parameter(point, curve_hint, 10))
         .or_else(|| curve.search_nearest_parameter(point, curve_hint, 10))?;
-    let (u, v) = surface
-        .search_parameter(point, surface_hint, 10)
-        .or_else(|| surface.search_nearest_parameter(point, surface_hint, 10))?;
+    let (u, v) = surface_hint
+        .filter(|&(u, v)| surface.evaluate(u, v).distance(point) <= radius)
+        .or_else(|| surface.search_parameter(point, surface_hint, 10))
+        .or_else(|| surface.search_nearest_parameter(point, surface_hint, 10))
+        .or_else(|| surface_hint.and_then(|_| surface.search_nearest_parameter(point, None, 10)))?;
 
     // Solve the original three chart coordinates directly. The old
     // recursive tangent/plane approximation re-inverted both geometries
@@ -1469,6 +1489,7 @@ struct BranchContext<'a, C, S> {
 #[derive(Clone, Copy)]
 struct BoundarySearchRequest {
     hint: Option<(usize, usize)>,
+    surface_hint: Option<(f64, f64)>,
     sampled_on_boundary_vertex: bool,
     nearest_tolerance: f64,
 }
@@ -1479,6 +1500,7 @@ struct BoundaryEndpoint<'a, S> {
     poly_vertex: &'a Vertex<Point3>,
     geom_vertex: &'a Vertex<Point3>,
     other_surface: &'a S,
+    surface_hint: Option<(f64, f64)>,
     nearest_tolerance: f64,
     tolerances: BooleanTolerance,
     other_branch_endpoint: Point3,
@@ -1498,6 +1520,7 @@ impl<C> OperandLoopStores<C> {
         nearest_tolerance: f64,
         tolerances: BooleanTolerance,
         other_surface: &S,
+        surface_hint: Option<(f64, f64)>,
     ) -> Option<Point3>
     where
         C: BoundedCurve<Point = Point3>
@@ -1522,7 +1545,7 @@ impl<C> OperandLoopStores<C> {
                 } else {
                     edge.absolute_back().point()
                 };
-                on_other_carrier(point, other_surface, tolerances).then_some(point)
+                on_other_carrier(point, other_surface, tolerances, surface_hint).then_some(point)
             }
             ParameterKind::Inner(parameter) => {
                 let curve = edge.curve();
@@ -1530,7 +1553,7 @@ impl<C> OperandLoopStores<C> {
                     &curve,
                     Some(parameter),
                     other_surface,
-                    None,
+                    surface_hint,
                     curve.evaluate(parameter),
                     tolerances,
                     100,
@@ -1563,6 +1586,7 @@ impl<C> OperandLoopStores<C> {
             poly_vertex,
             geom_vertex,
             other_surface,
+            surface_hint,
             nearest_tolerance,
             tolerances,
             other_branch_endpoint,
@@ -1585,6 +1609,7 @@ impl<C> OperandLoopStores<C> {
                 nearest_tolerance,
                 tolerances,
                 other_surface,
+                surface_hint,
             ) else {
                 return Some(false);
             };
@@ -1632,6 +1657,7 @@ impl<C> OperandLoopStores<C> {
                 face_index,
                 BoundarySearchRequest {
                     hint: Some((wi, ei)),
+                    surface_hint,
                     sampled_on_boundary_vertex: matches!(
                         kind,
                         ParameterKind::Front | ParameterKind::Back
@@ -1643,12 +1669,14 @@ impl<C> OperandLoopStores<C> {
                 tolerances,
                 geom_edge_map,
             )?;
+            poly_vertex.set_point(geom_vertex.point());
             return Some(true);
         };
         self.geom.add_geom_vertex(
             face_index,
             BoundarySearchRequest {
                 hint: Some((wire_index, edge_index)),
+                surface_hint,
                 sampled_on_boundary_vertex: matches!(
                     polygon_kind,
                     ParameterKind::Front | ParameterKind::Back
@@ -1687,10 +1715,17 @@ impl<C> OperandLoopStores<C> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct BranchEndpointSeed {
+    sampled: Point3,
+    exact: Point3,
+    hints: [Option<(f64, f64)>; 2],
+}
+
 fn add_branch_boundary_vertices<C, S>(
     context: &mut BranchContext<'_, C, S>,
-    front: Point3,
-    back: Point3,
+    front: BranchEndpointSeed,
+    back: BranchEndpointSeed,
 ) -> Option<BranchBoundaryVertices>
 where
     C: BoundedCurve<Point = Point3>
@@ -1706,23 +1741,25 @@ where
         + Send
         + Sync,
 {
-    let pv0 = Vertex::new(front);
-    let pv1 = Vertex::new(back);
-    let gv0 = Vertex::new(front);
-    let gv1 = Vertex::new(back);
+    let pv0 = Vertex::new(front.sampled);
+    let pv1 = Vertex::new(back.sampled);
+    let gv0 = Vertex::new(front.exact);
+    let gv1 = Vertex::new(back.exact);
     let mut pemap0 = HashMap::default();
     let mut pemap1 = HashMap::default();
     let mut gemap0 = HashMap::default();
     let mut gemap1 = HashMap::default();
     let mut anchored_front = false;
     let mut anchored_back = false;
-    for (operand, face_index, other_surface) in [
+    for (opposite, operand, face_index, other_surface) in [
         (
+            1,
             &mut *context.operand0,
             context.face_indices[0],
             context.surfaces[1],
         ),
         (
+            0,
             &mut *context.operand1,
             context.face_indices[1],
             context.surfaces[0],
@@ -1734,9 +1771,10 @@ where
                 poly_vertex: &pv0,
                 geom_vertex: &gv0,
                 other_surface,
+                surface_hint: front.hints[opposite],
                 nearest_tolerance: context.nearest_tolerance,
                 tolerances: context.tolerances,
-                other_branch_endpoint: back,
+                other_branch_endpoint: gv1.point(),
                 already_attached: anchored_front,
             },
             &mut pemap0,
@@ -1749,9 +1787,10 @@ where
                 poly_vertex: &pv1,
                 geom_vertex: &gv1,
                 other_surface,
+                surface_hint: back.hints[opposite],
                 nearest_tolerance: context.nearest_tolerance,
                 tolerances: context.tolerances,
-                other_branch_endpoint: front,
+                other_branch_endpoint: gv0.point(),
                 already_attached: anchored_back,
             },
             &mut pemap1,
@@ -1759,6 +1798,10 @@ where
         )?;
         anchored_back |= attached_back;
     }
+    // Even an endpoint with no original trim contact must keep the certified
+    // intersection position in both representations.
+    pv0.set_point(gv0.point());
+    pv1.set_point(gv1.point());
     Some((pv0, pv1, gv0, gv1))
 }
 
@@ -1770,6 +1813,7 @@ fn share_intersection_endpoint<C, S>(
     context: &mut BranchContext<'_, C, S>,
     polygon: &mut Vertex<Point3>,
     exact: &mut Vertex<Point3>,
+    hints: [Option<(f64, f64)>; 2],
 ) -> Option<()>
 where
     C: Clone,
@@ -1783,8 +1827,8 @@ where
         .filter(|(_, known)| known.point().distance(new_point) <= precision.length)
         .filter(|(_, known)| {
             let point = known.point();
-            on_other_carrier(point, context.surfaces[0], precision)
-                && on_other_carrier(point, context.surfaces[1], precision)
+            on_other_carrier(point, context.surfaces[0], precision, hints[0])
+                && on_other_carrier(point, context.surfaces[1], precision, hints[1])
         })
         .collect::<Vec<_>>();
     let matching = match compatible.as_slice() {
@@ -1841,35 +1885,55 @@ where
         + Send
         + Sync,
 {
-    let mut front = polyline.front();
-    let mut back = polyline.back();
-    if let Some(point) = unique_nearby_loop_point(
-        &context.operand0.geom[context.face_indices[0]],
-        &context.operand1.geom[context.face_indices[1]],
-        front,
-        context.tolerances,
-    ) {
-        front = point;
-    }
-    if let Some(point) = unique_nearby_loop_point(
-        &context.operand0.geom[context.face_indices[0]],
-        &context.operand1.geom[context.face_indices[1]],
-        back,
-        context.tolerances,
-    ) {
-        back = point;
-    }
-    // Canonicalization can collapse a numerically tiny SSI fragment to a point.
-    if front.distance(back) <= context.tolerances.length {
+    let (t0, t1) = intersection_curve.range_tuple();
+    let seed = |sampled, parameter| {
+        let (exact, uv0, uv1) = intersection_curve.search_triple(parameter, 100)?;
+        let hints = [Some((uv0.x, uv0.y)), Some((uv1.x, uv1.y))];
+        let supported =
+            |point| {
+                context.surfaces.iter().zip(hints).all(|(surface, hint)| {
+                    on_other_carrier(point, *surface, context.tolerances, hint)
+                })
+            };
+        if !supported(exact) {
+            return None;
+        }
+        let exact = unique_nearby_loop_point(
+            &context.operand0.geom[context.face_indices[0]],
+            &context.operand1.geom[context.face_indices[1]],
+            exact,
+            context.tolerances,
+        )
+        .filter(|&point| supported(point))
+        .unwrap_or(exact);
+        Some(BranchEndpointSeed {
+            sampled,
+            exact,
+            hints,
+        })
+    };
+    let front = seed(polyline.front(), t0)?;
+    let back = seed(polyline.back(), t1)?;
+    if front.exact.distance(back.exact) <= context.tolerances.length {
         return Some(());
     }
-    *polyline.first_mut()? = front;
-    *polyline.last_mut()? = back;
-    intersection_curve.snap_endpoints(front, back);
 
     let (mut pv0, mut pv1, mut gv0, mut gv1) = add_branch_boundary_vertices(context, front, back)?;
-    share_intersection_endpoint(context, &mut pv0, &mut gv0)?;
-    share_intersection_endpoint(context, &mut pv1, &mut gv1)?;
+    share_intersection_endpoint(context, &mut pv0, &mut gv0, front.hints)?;
+    share_intersection_endpoint(context, &mut pv1, &mut gv1, back.hints)?;
+    // Attachment must not replace a certified branch endpoint with a point
+    // off either carrier, or collapse a nonzero branch after topology edits.
+    if gv0.point().distance(gv1.point()) <= context.tolerances.length {
+        return None;
+    }
+    for (vertex, hints) in [(&gv0, front.hints), (&gv1, back.hints)] {
+        if !context.surfaces.iter().zip(hints).all(|(surface, hint)| {
+            on_other_carrier(vertex.point(), *surface, context.tolerances, hint)
+        }) {
+            return None;
+        }
+    }
+    polyline.snap_endpoints(pv0.point(), pv1.point());
     intersection_curve.snap_endpoints(gv0.point(), gv1.point());
 
     let pedge = Edge::new_unchecked(&pv0, &pv1, polyline);
@@ -2386,6 +2450,78 @@ mod projection_tests {
     use monstertruck_core::tolerance::KERNEL_EPSILON;
 
     #[test]
+    fn open_branch_preserves_corrected_endpoints_without_trim_contact() {
+        type TestCurve = crate::alternative::Alternative<
+            Line<Point3>,
+            IntersectionCurve<PolylineCurve, Plane, Plane>,
+        >;
+        let empty_operand = || OperandLoopStores::<TestCurve> {
+            geom: LoopsStore(vec![Loops(vec![])]),
+            poly: LoopsStore(vec![Loops(vec![])]),
+        };
+        let mut operand0 = empty_operand();
+        let mut operand1 = empty_operand();
+        let plane0 = Plane::xy();
+        let plane1 = Plane::new(
+            Point3::origin(),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(0.0, 0.0, 1.0),
+        );
+        let exact_points = [Point3::new(0.25, 0.0, 0.0), Point3::new(0.75, 0.0, 0.0)];
+        let sampled = PolylineCurve(
+            exact_points
+                .map(|p| p + Vector3::new(0.0, 0.0001, 0.0001))
+                .to_vec(),
+        );
+        let tolerances = BooleanTolerance::new(1.0e-8);
+        let guide = IntersectionSeedGuide::new(
+            exact_points
+                .map(|point| IntersectionSeedWitness {
+                    point,
+                    uv: [Point2::new(point.x, 0.0); 2],
+                })
+                .to_vec(),
+            tolerances.mesh_seed,
+            tolerances.surface_support_residual(),
+        );
+        let intersection =
+            IntersectionCurve::new(plane0, plane1, PolylineCurve(exact_points.to_vec()))
+                .with_seed_guide(guide);
+        let mut registry = Vec::new();
+        let mut context = BranchContext {
+            operand0: &mut operand0,
+            operand1: &mut operand1,
+            face_indices: [0, 0],
+            surfaces: [&plane0, &plane1],
+            nearest_tolerance: tolerances.mesh_seed,
+            tolerances,
+            reuse_coincident: false,
+            endpoint_registry: &mut registry,
+        };
+        add_open_intersection_branch(&mut context, sampled, intersection, [ShapesOpStatus::Or; 2])
+            .expect("exact intersection remains attached without a trim");
+        for operand in [&operand0, &operand1] {
+            assert!(loop_stores_are_synchronized(
+                &operand.geom,
+                &operand.poly,
+                tolerances
+            ));
+            for edge in operand.geom[0][0].iter() {
+                let curve = edge.curve();
+                assert_eq!(edge.absolute_front().point(), exact_points[0]);
+                assert_eq!(edge.absolute_back().point(), exact_points[1]);
+                assert_eq!(curve.front(), exact_points[0]);
+                assert_eq!(curve.back(), exact_points[1]);
+            }
+            for edge in operand.poly[0][0].iter() {
+                assert_eq!(edge.curve().front(), exact_points[0]);
+                assert_eq!(edge.curve().back(), exact_points[1]);
+            }
+        }
+        assert_eq!(registry.len(), 2);
+    }
+
+    #[test]
     fn exact_endpoint_lookup_keeps_internal_edges_not_on_original_trim() {
         let a0 = Vertex::new(Point3::new(0.0, 0.0, 0.0));
         let a1 = Vertex::new(Point3::new(0.0, 1.0, 0.0));
@@ -2455,6 +2591,7 @@ mod projection_tests {
                     poly_vertex: &poly_vertex,
                     geom_vertex: &geom_vertex,
                     other_surface: &crossing_surface,
+                    surface_hint: None,
                     nearest_tolerance: tolerances.mesh_seed,
                     tolerances,
                     other_branch_endpoint,
@@ -2755,6 +2892,7 @@ mod projection_tests {
                         0,
                         BoundarySearchRequest {
                             hint,
+                            surface_hint: None,
                             sampled_on_boundary_vertex: false,
                             nearest_tolerance: 1.0e-3,
                         },
@@ -2797,6 +2935,7 @@ mod projection_tests {
                     0,
                     BoundarySearchRequest {
                         hint: Some((0, 0)),
+                        surface_hint: None,
                         sampled_on_boundary_vertex: false,
                         nearest_tolerance: 1.0e-3,
                     },
@@ -2829,6 +2968,7 @@ mod projection_tests {
             0,
             BoundarySearchRequest {
                 hint: None,
+                surface_hint: None,
                 sampled_on_boundary_vertex: false,
                 nearest_tolerance: 8.0 * KERNEL_EPSILON,
             },
@@ -3188,6 +3328,7 @@ mod projection_tests {
                 0.001,
                 BooleanTolerance::new(KERNEL_EPSILON),
                 &Plane::xy(),
+                None,
             )
             .expect("one supported exact vertex is decisively nearer");
         assert_eq!(selected.len(), 1);
@@ -3228,7 +3369,8 @@ mod projection_tests {
                     Point3::new(0.0, 0.000_006, 0.0),
                     0.001,
                     BooleanTolerance::new(KERNEL_EPSILON),
-                    &Plane::xy()
+                    &Plane::xy(),
+                    None,
                 )
                 .is_none(),
             "two similarly close distinct vertices are ambiguous"
@@ -3250,7 +3392,8 @@ mod projection_tests {
                     Point3::new(0.0, 0.0, 0.02),
                     0.001,
                     BooleanTolerance::new(KERNEL_EPSILON),
-                    &Plane::xy()
+                    &Plane::xy(),
+                    None,
                 )
                 .is_none(),
             "vertex off opposite carrier cannot be reused"
