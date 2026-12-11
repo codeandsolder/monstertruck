@@ -2469,7 +2469,9 @@ fn is_bezier_support(spline: &BSplineSupport) -> bool {
         })
 }
 
-fn simplify_profile_curves(mut curves: Vec<RecoveredProfileCurve>) -> Vec<RecoveredProfileCurve> {
+pub(crate) fn simplify_profile_curves(
+    mut curves: Vec<RecoveredProfileCurve>,
+) -> Vec<RecoveredProfileCurve> {
     if curves.len() <= 1 {
         return curves;
     }
