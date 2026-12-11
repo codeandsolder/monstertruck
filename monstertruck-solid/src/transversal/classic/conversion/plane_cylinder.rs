@@ -4,30 +4,15 @@ use super::{
     Vector4,
 };
 use monstertruck_core::tolerance::KERNEL_EPSILON;
-use monstertruck_geometry::{
-    analytic_carrier::AnalyticSupport, analytic_cylinder_intersection::certified_circular_cylinder,
-    analytic_plane_cylinder_section::PlaneCylinderSection,
-};
+use monstertruck_geometry::analytic_plane_cylinder_section::PlaneCylinderSection;
 
-fn supports<S: ShapeOpsSurface>(plane: &S, cylinder: &S) -> Option<[AnalyticSupport; 2]> {
+fn certified_section<S: ShapeOpsSurface>(plane: &S, cylinder: &S) -> Option<PlaneCylinderSection> {
     let plane_net = plane.try_into_homogeneous_bspline_surface();
     let plane = super::super::intersection_curve::certified_plane(plane, plane_net.as_ref())?;
-    let mut net = cylinder.try_into_homogeneous_bspline_surface()?;
-    if net.degrees() == (1, 2) {
-        net.swap_axes();
-    }
-    let (origin, axis, radius, _) = certified_circular_cylinder(&net)?;
-    Some([
-        AnalyticSupport::Plane {
-            origin: plane.origin(),
-            normal: plane.normal(),
-        },
-        AnalyticSupport::Cylinder {
-            origin,
-            axis,
-            radius,
-        },
-    ])
+    PlaneCylinderSection::from_plane_and_tensor(
+        &plane,
+        cylinder.try_into_homogeneous_bspline_surface()?,
+    )
 }
 
 pub(super) fn section<S: ShapeOpsSurface>(
@@ -35,9 +20,9 @@ pub(super) fn section<S: ShapeOpsSurface>(
     endpoints: [Point3; 2],
     tolerance: BooleanTolerance,
 ) -> Option<NurbsCurve<Vector4>> {
-    let [a, b] = supports(intersection.surface0(), intersection.surface1())
-        .or_else(|| supports(intersection.surface1(), intersection.surface0()))?;
-    PlaneCylinderSection::from_supports(a, b)?.curve_from_trace(
+    let section = certified_section(intersection.surface0(), intersection.surface1())
+        .or_else(|| certified_section(intersection.surface1(), intersection.surface0()))?;
+    section.curve_from_trace(
         intersection.leader().as_ref(),
         endpoints,
         tolerance.surface_support_residual(),

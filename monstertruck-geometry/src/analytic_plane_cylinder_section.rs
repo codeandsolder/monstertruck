@@ -81,6 +81,28 @@ impl PlaneCylinderSection {
         })
     }
 
+    /// Recognize the complete circular tensor before selecting its section.
+    /// Both angular-first and axial-first homogeneous representations qualify.
+    #[must_use]
+    pub fn from_plane_and_tensor(plane: &Plane, mut net: BsplineSurface<Vector4>) -> Option<Self> {
+        if net.degrees() == (1, 2) {
+            net.swap_axes();
+        }
+        let (origin, axis, radius, _) =
+            crate::analytic_cylinder_intersection::certified_circular_cylinder(&net)?;
+        Self::from_supports(
+            AnalyticSupport::Plane {
+                origin: plane.origin(),
+                normal: plane.normal(),
+            },
+            AnalyticSupport::Cylinder {
+                origin,
+                axis,
+                radius,
+            },
+        )
+    }
+
     fn radial(self, p: Point3) -> Vector3 {
         let delta = p - self.origin;
         delta - self.axis * delta.dot(self.axis)
