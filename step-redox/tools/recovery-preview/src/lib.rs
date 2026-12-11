@@ -43,7 +43,7 @@ use web_time::Instant;
 mod assembly;
 mod occurrence;
 mod sketch;
-pub use assembly::{AssemblySection, Product, Usage};
+pub use monstertruck_inspection_model::assembly::{AssemblySection, Product, Usage};
 pub use sketch::ProfileSketch;
 
 #[cfg(target_arch = "wasm32")]
@@ -530,7 +530,7 @@ impl PreviewSession {
                 }
             }
         }
-        let assemblies = AssemblySection::all(&document);
+        let assemblies = assembly::all(&document);
         let summary = DocumentSummary {
             bytes: bytes.len(),
             encoding,

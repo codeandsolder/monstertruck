@@ -101,6 +101,7 @@ jobs:
           CHROMEDRIVER: chromedriver
           WASM_BINDGEN_TEST_TIMEOUT: "180"
         run: |
+          cargo test --locked --release --target wasm32-unknown-unknown -p monstertruck-inspection-model --lib --config 'target.wasm32-unknown-unknown.runner="wasm-bindgen-test-runner"'
           cargo test --locked --release --target wasm32-unknown-unknown -p monstertruck-recovery-preview --lib --config 'target.wasm32-unknown-unknown.runner="wasm-bindgen-test-runner"'
           cargo test --locked --release --target wasm32-unknown-unknown -p monstertruck-lod-preview --lib --config 'target.wasm32-unknown-unknown.runner="wasm-bindgen-test-runner"'
       - name: Validate built website in Chromium

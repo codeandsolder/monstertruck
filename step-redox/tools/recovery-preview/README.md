@@ -288,3 +288,5 @@ sample is generated from Rust's asset schema, rather than a separate browser
 geometry implementation. Native tests compare every transition against actual
 numeric and cluster cuts. Chromium tests qualify the Rust recovery and LOD
 bindings with the version-matched wasm-bindgen runner before website publication.
+
+Assembly occurrence navigation is provided by the lightweight `monstertruck-inspection-model` crate, shared by native and browser hosts. It retains authored product definitions, emits only bounded compact occurrence rows, and composes selected physical placements in Rust. The browser initializes its small WASM binding on the UI thread; CAD recovery remains worker-owned.
