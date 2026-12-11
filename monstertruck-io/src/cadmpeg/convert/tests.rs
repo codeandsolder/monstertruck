@@ -558,7 +558,7 @@ fn a_mirrored_body_keeps_every_face_outward() {
         let (mut sum, mut count) = (Vector3::new(0.0, 0.0, 0.0), 0.0);
         for edge_use in face.boundaries.iter().flatten() {
             let edge = &shell.edges[edge_use.index];
-            for vertex in [edge.vertices.0, edge.vertices.1] {
+            for vertex in <[_; 2]>::from(edge.vertices) {
                 sum += shell.vertices[vertex].coords;
                 count += 1.0;
             }
