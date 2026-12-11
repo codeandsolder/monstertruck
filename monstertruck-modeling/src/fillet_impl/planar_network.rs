@@ -981,14 +981,16 @@ fn planar_network(
 /// Construct an exact simultaneous convex planar three-way rolling-ball
 /// network, including oblique planar terminal caps. The input is never
 /// mutated and unsupported corner incidence is routed to the other solver.
-pub(super) fn try_round_planar_network(
+pub(super) fn round_planar_network(
     shell: &Shell,
     edges: &[Edge],
     radii: &[f64],
-) -> Option<Shell> {
-    planar_network(shell, edges, radii, PlanarTreatment::Round).or_else(|| {
-        tangent_rim::try_tangent_rim(shell, edges, radii, tangent_rim::RimProfile::Round)
-    })
+) -> std::result::Result<Shell, &'static str> {
+    if let Some(rebuilt) = planar_network(shell, edges, radii, PlanarTreatment::Round) {
+        Ok(rebuilt)
+    } else {
+        tangent_rim::construct_tangent_rim(shell, edges, radii, tangent_rim::RimProfile::Round)
+    }
 }
 
 pub(super) fn chamfer_planar_network(

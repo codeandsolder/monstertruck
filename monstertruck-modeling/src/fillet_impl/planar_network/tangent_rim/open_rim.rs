@@ -43,6 +43,30 @@ fn shorter_line(edge: &Edge, old: &Vertex, new: &Vertex) -> Option<Edge> {
     })
 }
 
+// Two interrupted ends can meet the same surviving cap line. Reconcile
+// their disjoint endpoint replacements into one finite line, rejecting
+// treatments that would consume or reverse that original edge.
+fn combine_shortened(original: &Edge, a: &Edge, b: &Edge) -> Option<Edge> {
+    let old_front = original.absolute_front();
+    let old_back = original.absolute_back();
+    let choose = |old: &Vertex, x: &Vertex, y: &Vertex| {
+        if x == old && y != old {
+            Some(y.clone())
+        } else if y == old && x != old {
+            Some(x.clone())
+        } else {
+            None
+        }
+    };
+    let front = choose(old_front, a.absolute_front(), b.absolute_front())?;
+    let back = choose(old_back, a.absolute_back(), b.absolute_back())?;
+    let direction = (old_back.point() - old_front.point()).normalize();
+    if (back.point() - front.point()).dot(direction) <= KERNEL_EPSILON {
+        return None;
+    }
+    Some(builder::line(&front, &back))
+}
+
 // A cap/terminal intersection is a finite straight line. Follow it from
 // the old rim corner to the first intersection with the new cap circle,
 // rather than shifting the old corner along a radial line out of its face.
@@ -280,8 +304,12 @@ pub(super) fn construct(
     )
     .ok_or("interrupted rim internal generators do not span setback")?;
     for (id, edge) in start.replacements.into_iter().chain(end.replacements) {
-        if retained.insert(id, edge).is_some() {
-            return Err("terminal edges overlap");
+        if let Some(previous) = retained.get(&id) {
+            let combined = combine_shortened(&incidence.edges[&id].edge, previous, &edge)
+                .ok_or("terminal treatments consume or overlap a shared edge")?;
+            retained.insert(id, combined);
+        } else {
+            retained.insert(id, edge);
         }
     }
     let mut terminals = Map::<usize, Vec<Edge>>::default();

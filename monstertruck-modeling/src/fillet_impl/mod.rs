@@ -1,5 +1,5 @@
 mod planar_network;
-use planar_network::try_round_planar_network;
+use planar_network::round_planar_network;
 
 use monstertruck_fillet::{FilletIntersectionCurve, ParameterCurveLinear};
 use monstertruck_geometry::prelude::*;
@@ -30,8 +30,22 @@ pub fn fillet_edges(
             RadiusSpec::PerEdge(radii) => Some(radii.as_slice()),
             RadiusSpec::Variable(_) => None,
         };
-        if radii.is_some_and(|radii| try_round_planar_edges(shell, edges, radii)) {
-            return Ok(());
+        if let Some(radii) = radii {
+            match round_planar_network(shell, edges, radii) {
+                Ok(rebuilt) => {
+                    *shell = rebuilt;
+                    return Ok(());
+                }
+                Err(native) => {
+                    return monstertruck_fillet::fillet_edges_generic(shell, edges, Some(options))
+                        .map_err(
+                            |general| monstertruck_fillet::FilletError::RoundConstruction {
+                                native,
+                                general: Box::new(general),
+                            },
+                        );
+                }
+            }
         }
     }
     monstertruck_fillet::fillet_edges_generic(shell, edges, Some(options))
@@ -45,7 +59,7 @@ pub fn try_round_planar_edges(
     edges: &[crate::Edge],
     radii: &[f64],
 ) -> bool {
-    let Some(rebuilt) = try_round_planar_network(shell, edges, radii) else {
+    let Ok(rebuilt) = round_planar_network(shell, edges, radii) else {
         return false;
     };
     *shell = rebuilt;
