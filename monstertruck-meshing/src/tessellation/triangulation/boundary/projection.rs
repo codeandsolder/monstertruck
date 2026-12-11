@@ -244,6 +244,28 @@ impl PolyBoundaryPiece {
         }
     }
 
+    /// The endpoints of a closed native wire represent one vertex even
+    /// when their incident curve fits differ by a small spatial residual.
+    /// Keep the first representative, including its lifted periodic copy,
+    /// instead of appending a second corner after the last edge endpoint.
+    /// A pole is different: its two UV representatives delimit a chart cut.
+    fn from_aligned_surface_points<S: PreMeshableSurface>(
+        surface: &S,
+        mut points: Vec<SurfacePoint>,
+        tolerance: f64,
+    ) -> Option<Self> {
+        if (surface.period_u().is_some() || surface.period_v().is_some())
+            && let Some(first) = points.first().copied()
+            && let Some(last) = points.last_mut()
+            && first.point.distance(last.point)
+                <= tolerance.min(monstertruck_geometry::prelude::KERNEL_EPSILON)
+            && !Self::periodic_pole_at(surface, first.point, tolerance)
+        {
+            *last = first;
+        }
+        Self::from_surface_points(points)
+    }
+
     fn from_parameter_boundary<S: PreMeshableSurface>(
         surface: &S,
         boundary: Vec<Point2>,
@@ -640,7 +662,7 @@ impl PolyBoundaryPiece {
                             acc.extend(piece);
                             acc
                         });
-                Self::from_surface_points(concatenated)
+                Self::from_aligned_surface_points(&chart, concatenated, tolerance)
             })
     }
 
@@ -680,6 +702,7 @@ impl PolyBoundaryPiece {
         surface: &S,
         boundary: &[Point2],
         polyline: &PolylineCurve,
+        sp: &impl SP<S>,
         previous: Option<SurfacePoint>,
     ) -> Option<(Vec<SurfacePoint>, Option<SurfacePoint>)> {
         let mut next_previous = previous;
@@ -687,11 +710,18 @@ impl PolyBoundaryPiece {
             .into_iter()
             .zip(polyline.iter().copied())
             .map(|(uv, point)| {
-                let (u, v) = Self::normalize_uv(
-                    surface,
-                    (uv.x, uv.y),
-                    next_previous.as_ref().map(|point| (point.x, point.y)),
-                )?;
+                let previous_uv = next_previous.map(|point| (point.x, point.y));
+                let seed = Self::normalize_trim_uv(surface, (uv.x, uv.y), previous_uv)?;
+                // UV arc-length interpolation is only a hint: the shared 3D
+                // chain may resolve curvature absent from the coarse UV chain.
+                let exact = monstertruck_geometry::prelude::KERNEL_EPSILON;
+                let verify = |candidate| {
+                    let (u, v) = Self::normalize_trim_uv(surface, candidate, Some(seed))?;
+                    (surface.evaluate(u, v).distance(point) <= exact).then_some((u, v))
+                };
+                let (u, v) = verify(seed)
+                    .or_else(|| sp(surface, point, Some(seed)).and_then(verify))
+                    .or_else(|| verified_footpoint(surface, point, seed, exact).and_then(verify))?;
                 let surface_point = SurfacePoint::from((Point2::new(u, v), point));
                 next_previous = Some(surface_point);
                 Some(surface_point)
@@ -777,7 +807,7 @@ impl PolyBoundaryPiece {
                 .map(|(boundary, polyline)| {
                     let boundary_piece = || {
                         boundary.as_ref().and_then(|boundary| {
-                            Self::aligned_boundary_piece(surface, boundary, &polyline, previous)
+                            Self::aligned_boundary_piece(surface, boundary, &polyline, sp, previous)
                         })
                     };
                     let projected_piece =
@@ -813,7 +843,11 @@ impl PolyBoundaryPiece {
                             acc
                         },
                     );
-                    Self::from_surface_points(concatenated)
+                    Self::from_aligned_surface_points(
+                        surface,
+                        concatenated,
+                        monstertruck_geometry::prelude::KERNEL_EPSILON,
+                    )
                 })
         }
     }

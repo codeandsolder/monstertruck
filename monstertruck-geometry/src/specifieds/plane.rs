@@ -192,6 +192,8 @@ impl ParametricSurface for Plane {
 }
 
 impl ParametricSurface3D for Plane {
+    fn has_affine_parameterization(&self) -> bool { true }
+
     #[inline]
     fn normal(&self, _: f64, _: f64) -> Vector3 { self.normal() }
     #[inline]

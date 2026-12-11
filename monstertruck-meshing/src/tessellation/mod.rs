@@ -29,7 +29,8 @@ pub enum TessellationPrimitiveMode {
     Triangles,
     /// Convert triangles to quads when possible.
     PreferQuads,
-    /// Force all triangles into quads.
+    /// Complete a shell using conforming quadrilateral subdivisions.
+    /// Poor-quality subdivisions may retain triangles encoded as collapsed quads.
     AllQuads,
     /// Prefer UV-grid quads and keep non-quad elements near trims.
     IsoQuads,

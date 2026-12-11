@@ -1,7 +1,4 @@
-use super::{
-    Adjacency, Faces, InnerSpace, Matrix3, PolygonMesh, SquareMatrix, Vector3, Vertex,
-    nonpositive_tolerance,
-};
+use super::{Adjacency, Faces, InnerSpace, PolygonMesh, Vector3, Vertex, nonpositive_tolerance};
 
 /// triangulation, quadrangulation, give a structure
 pub trait StructuringFilter {
@@ -123,7 +120,7 @@ impl SubStructureFilter for PolygonMesh {
         let tri_len = self.faces().tri_faces().len();
         for (i, face) in face_adjacency.iter().enumerate().take(tri_len) {
             for j in face {
-                if i > *j {
+                if i >= *j || *j >= tri_len {
                     continue;
                 }
                 if let Some(face_edge) = self.get_face_edge(i, *j, plane_tol, score_tol) {
@@ -158,7 +155,9 @@ impl SubStructureFilter for PolygonMesh {
             .enumerate()
             .filter_map(move |(i, flag)| if flag { None } else { Some(tri_faces[i]) })
             .collect::<Vec<_>>();
-        *self.editor().faces = Faces::from_tri_and_quad_faces(tri_faces, quad_faces);
+        let mut faces = Faces::from_tri_and_quad_faces(tri_faces, quad_faces);
+        faces.extend(self.faces().other_faces());
+        *self.editor().faces = faces;
     }
     fn get_face_edge(
         &self,
@@ -170,53 +169,42 @@ impl SubStructureFilter for PolygonMesh {
         let face0 = self.faces().tri_faces()[face0_id];
         let face1 = self.faces().tri_faces()[face1_id];
 
-        let k = (0..3).find(|k| face0.iter().all(|x| x.pos != face1[*k].pos))?;
-        let vec0 = self.positions()[face0[1].pos] - self.positions()[face0[0].pos];
-        let vec1 = self.positions()[face0[2].pos] - self.positions()[face0[0].pos];
-        let mut n = vec0.cross(vec1);
-        n /= n.magnitude();
-        let vec2 = self.positions()[face1[k].pos] - self.positions()[face0[0].pos];
-        let mat = Matrix3::from_cols(vec0, vec1, n);
-        let coef = mat.invert()? * vec2;
-
-        if coef[2] > plane_tol {
-            None
-        } else if coef[0] > 0.0 && coef[1] > 0.0 {
-            let score = calc_score(vec0, vec2 - vec0, vec1 - vec2, vec1);
-            if score < score_tol {
-                Some(FaceEdge {
-                    faces: (face0_id, face1_id),
-                    positions: [face0[0], face0[1], face1[k], face0[2]],
-                    score,
-                })
-            } else {
-                None
-            }
-        } else if coef[0] < 0.0 && coef[1] > 0.0 && coef[0] + coef[1] < 1.0 {
-            let score = calc_score(vec0, vec1 - vec0, vec2 - vec1, vec2);
-            if score < score_tol {
-                Some(FaceEdge {
-                    faces: (face0_id, face1_id),
-                    positions: [face0[0], face0[1], face0[2], face1[k]],
-                    score,
-                })
-            } else {
-                None
-            }
-        } else if coef[0] > 0.0 && coef[1] < 0.0 && coef[0] + coef[1] < 1.0 {
-            let score = calc_score(vec2, vec0 - vec2, vec1 - vec0, vec1);
-            if score < score_tol {
-                Some(FaceEdge {
-                    faces: (face0_id, face1_id),
-                    positions: [face0[0], face1[k], face0[1], face0[2]],
-                    score,
-                })
-            } else {
-                None
-            }
-        } else {
-            None
+        // Find the actual oppositely oriented shared edge, including its
+        // attributes. A geometric projection alone cannot identify which
+        // diagonal must cancel on a curved or folded patch.
+        let (shared0, shared1) = (0..3).find_map(|i| {
+            (0..3)
+                .find(|&j| face0[i] == face1[(j + 1) % 3] && face0[(i + 1) % 3] == face1[j])
+                .map(|j| (i, j))
+        })?;
+        let vertices = [
+            face0[shared0],
+            face1[(shared1 + 2) % 3],
+            face0[(shared0 + 1) % 3],
+            face0[(shared0 + 2) % 3],
+        ];
+        if (0..4).any(|i| (0..i).any(|j| vertices[i].pos == vertices[j].pos)) {
+            return None;
         }
+        let [a, b, c, d] = vertices.map(|v| self.positions()[v.pos]);
+        let normal = (c - a).cross(d - a).normalize();
+        let distance = (b - a).dot(normal).abs();
+        if !distance.is_finite() || distance > plane_tol {
+            return None;
+        }
+        let edges = [b - a, c - b, d - c, a - d];
+        if !(0..4).all(|i| edges[i].cross(edges[(i + 1) % 4]).dot(normal) > 0.0) {
+            return None;
+        }
+        let [e0, e1, e2, e3] = edges;
+        let score = calc_score(e0, e1, e2, e3);
+        // Keep the original shared edge at indices 0 and 2, so subsequent
+        // triangulation and quad subdivision preserve the original facets.
+        (score < score_tol).then_some(FaceEdge {
+            faces: (face0_id, face1_id),
+            positions: vertices,
+            score,
+        })
     }
 }
 

@@ -5,10 +5,10 @@
 
 use super::{
     Bound, BoundedCurve, BoundedSurface, BsplineCurve, ElementWise, EuclideanSpace, IncludeCurve,
-    KERNEL_EPSILON, MetricSpace, NurbsCurve, ParameterDivision2D, ParameterRange, ParametricCurve,
+    MetricSpace, NurbsCurve, ParameterDivision2D, ParameterRange, ParametricCurve,
     ParametricSurface, ParametricSurface3D, Point3, SearchNearestParameter, SearchParameter,
     SearchParameterHint2D, Sphere, SurfaceParameter, SurfaceParameterRange, Tolerance, Vector3,
-    Vector4, Zero, nonpositive_tolerance,
+    Vector4, Zero,
 };
 use crate::{nearest_periodic_angle, parameter_hint_point};
 use std::f64::consts::PI;
@@ -204,7 +204,10 @@ impl ParameterDivision2D for Sphere {
         (urange, vrange): ((f64, f64), (f64, f64)),
         tol: f64,
     ) -> (Vec<f64>, Vec<f64>) {
-        nonpositive_tolerance!(tol);
+        assert!(
+            tol.is_finite() && tol > 0.0,
+            "sampling tolerance must be finite and positive"
+        );
         // A chord ratio at or above 1 used to be `assert!(tol < self.radius)`.
         // That panic was unreachable while STEP spheres arrived here as rational
         // nets; spec 012 U1.2 routes them onto this closed form, so a viewer
@@ -220,7 +223,7 @@ impl ParameterDivision2D for Sphere {
         // coarsest division that still says something -- which is the honest
         // answer when the chord budget exceeds the whole sphere.
         let chord_ratio = f64::min(tol / self.radius, 1.0);
-        let delta = 2.0 * f64::acos(1.0 - chord_ratio);
+        let delta = 4.0 * (chord_ratio * 0.5).sqrt().asin();
         let Some((u_div, v_div)) = crate::closed_form_surface_segment_counts(
             urange.1 - urange.0,
             vrange.1 - vrange.0,

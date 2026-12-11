@@ -19,7 +19,7 @@ use crate::common::point_segment_distance2;
 use crate::filters::StructuringFilter;
 use array_macro::array;
 use handles::FixedVertexHandle;
-use itertools::{Either, Itertools};
+use itertools::Itertools;
 use monstertruck_geometry::prelude::{ParameterCurve, ParametricSurface};
 use rustc_hash::FxHashMap as HashMap;
 use std::{collections::hash_map::Entry, env, iter};
@@ -31,13 +31,21 @@ use web_time::Instant;
 mod boundary;
 mod charted;
 mod diagnostics;
+mod edge_sampling;
+mod grid_topology;
 mod mesh;
+mod quad_completion;
 
 use boundary::{PolyBoundary, PolyBoundaryPiece};
 use charted::TrimChart;
 use diagnostics::observe_face_drop;
 pub use diagnostics::{FaceDropReason, classify_face_drop, face_drop_count, reset_face_drop_count};
+use edge_sampling::{
+    IndexedProjectionContext, project_indexed_boundaries, project_live_boundaries,
+    refine_live_boundaries,
+};
 use mesh::{trimming_tessellation, untrimmed_tessellation};
+use quad_completion::{complete_compressed, complete_live, initial_primitives};
 
 type SPoint2 = spade::Point2<f64>;
 type Cdt = ConstrainedDelaunayTriangulation<SPoint2>;
@@ -249,22 +257,28 @@ fn densify_curve_parameters(mut parameters: Vec<f64>, min_points: usize) -> Vec<
     parameters
 }
 
+fn sample_curve_with_min_points<C: PolylineableCurve>(
+    curve: &C,
+    tolerance: f64,
+    min_points: usize,
+) -> PolylineCurve {
+    let parameters = densify_curve_parameters(
+        curve.parameter_division(curve.range_tuple(), tolerance).0,
+        min_points,
+    );
+    parameters
+        .into_iter()
+        .map(|parameter| curve.evaluate(parameter))
+        .collect()
+}
+
 fn fallback_polyline_curve_with_min_points<C: PolylineableCurve>(
     edge: &CompressedEdge<C>,
     orientation: bool,
     tolerance: f64,
     min_points: usize,
 ) -> PolylineCurve {
-    let parameters = densify_curve_parameters(
-        edge.curve
-            .parameter_division(edge.curve.range_tuple(), tolerance)
-            .0,
-        min_points,
-    );
-    let curve = parameters
-        .into_iter()
-        .map(|parameter| edge.curve.evaluate(parameter))
-        .collect::<PolylineCurve>();
+    let curve = sample_curve_with_min_points(&edge.curve, tolerance, min_points);
     if orientation { curve } else { curve.inverse() }
 }
 
@@ -314,45 +328,19 @@ fn untrimmed_isoparametric_curves<S: PreMeshableSurface>(
     }
 }
 
-fn oriented_edge_indices(
-    wire: &[CompressedEdgeIndex],
-    face_orientation: bool,
-) -> impl Iterator<Item = (usize, bool)> + '_ {
-    if face_orientation {
-        Either::Left(
-            wire.iter()
-                .map(|edge_idx| (edge_idx.index, edge_idx.orientation)),
-        )
-    } else {
-        Either::Right(
-            wire.iter()
-                .rev()
-                .map(|edge_idx| (edge_idx.index, !edge_idx.orientation)),
-        )
-    }
+// Compressed wires are stored in the underlying surface's absolute sense.
+// Tessellate that chart once; shell assembly applies the face orientation.
+// In particular a reversed face must not select the complementary winding
+// region of a periodic carrier.
+fn absolute_edge_indices(wire: &[CompressedEdgeIndex]) -> impl Iterator<Item = (usize, bool)> + '_ {
+    wire.iter().map(|edge| (edge.index, edge.orientation))
 }
 
-fn oriented_trimmed_edge_uses<T>(
+fn absolute_trimmed_edge_uses<T>(
     wire: &[CompressedEdgeUse<T>],
-    face_orientation: bool,
 ) -> impl Iterator<Item = (usize, bool, Option<&T>)> + '_ {
-    if face_orientation {
-        Either::Left(wire.iter().map(|edge_use| {
-            (
-                edge_use.index,
-                edge_use.orientation,
-                edge_use.trim_curve.as_ref(),
-            )
-        }))
-    } else {
-        Either::Right(wire.iter().rev().map(|edge_use| {
-            (
-                edge_use.index,
-                !edge_use.orientation,
-                edge_use.trim_curve.as_ref(),
-            )
-        }))
-    }
+    wire.iter()
+        .map(|edge| (edge.index, edge.orientation, edge.trim_curve.as_ref()))
 }
 
 fn polyline_from_trim_curve<S, T>(
@@ -570,6 +558,8 @@ where
     let Some(edge_map) = edge_pairs.into_iter().collect::<Option<HashMap<_, _>>>() else {
         return shell_tessellation_single_thread(shell, tolerance, sp, primitive_config);
     };
+    refine_live_boundaries(shell, &edge_map, tolerance);
+    let preboundaries = project_live_boundaries(shell, &edge_map, tolerance, &sp);
     let create_edge = |edge: &Edge<Point3, C>| -> Option<Edge<_, _>> {
         let new_edge = edge_map.get(&edge.id())?;
         Some(if edge.orientation() {
@@ -585,7 +575,7 @@ where
             .collect::<Option<Vec<_>>>()?;
         Some(edges.into_iter().collect())
     };
-    let create_face = |(face_idx, face): (usize, &Face<Point3, C, S>)| -> Option<Face<_, _, _>> {
+    let create_face = |(face_idx, (face, preboundary)): (usize, (&Face<Point3, C, S>, _))| -> Option<Face<_, _, _>> {
         let wires = face
             .absolute_boundaries()
             .iter()
@@ -596,15 +586,20 @@ where
             wires,
             face.orientation(),
             tolerance,
-            &sp,
-            primitive_config,
+            preboundary,
+            initial_primitives(primitive_config),
             Some(face_idx),
         ))
     };
-    let faces: Vec<_> = shell.face_par_iter().enumerate().map(create_face).collect();
+    let faces: Vec<_> = shell
+        .face_par_iter()
+        .zip(preboundaries.into_par_iter())
+        .enumerate()
+        .map(create_face)
+        .collect();
     faces.into_iter().collect::<Option<Vec<_>>>().map_or_else(
         || shell_tessellation_single_thread(shell, tolerance, sp, primitive_config),
-        |faces| faces.into_iter().collect(),
+        |faces| complete_live(faces.into_iter().collect(), primitive_config),
     )
 }
 
@@ -638,8 +633,20 @@ where
             Edge::new_unchecked(&v0, &v1, poly)
         },
     );
+    // Populate and refine shared samples before meshing any incident face.
+    shell
+        .face_iter()
+        .flat_map(monstertruck_topology::Face::absolute_boundaries)
+        .for_each(|wire| {
+            wire.iter().for_each(|edge| {
+                let _ = edge_map.entry_or_insert(edge);
+            });
+        });
+    let edge_map = HashMap::from(edge_map);
+    refine_live_boundaries(shell, &edge_map, tolerance);
+    let preboundaries = project_live_boundaries(shell, &edge_map, tolerance, &sp);
     let mut create_edge = move |edge: &'a Edge<Point3, C>| -> Edge<_, _> {
-        let new_edge = edge_map.entry_or_insert(edge);
+        let new_edge = &edge_map[&edge.id()];
         if edge.orientation() {
             new_edge.clone()
         } else {
@@ -649,7 +656,11 @@ where
     let mut create_boundary = move |wire: &'a Wire<Point3, C>| -> Wire<_, _> {
         wire.edge_iter().map(&mut create_edge).collect()
     };
-    let create_face = move |(face_idx, face): (usize, &'a Face<Point3, C, S>)| -> Face<_, _, _> {
+    let create_face = move |(face_idx, (face, preboundary)): (
+        usize,
+        (&'a Face<Point3, C, S>, _),
+    )|
+          -> Face<_, _, _> {
         let wires: Vec<_> = face
             .absolute_boundaries()
             .iter()
@@ -660,12 +671,20 @@ where
             wires,
             face.orientation(),
             tolerance,
-            &sp,
-            primitive_config,
+            preboundary,
+            initial_primitives(primitive_config),
             Some(face_idx),
         )
     };
-    shell.face_iter().enumerate().map(create_face).collect()
+    complete_live(
+        shell
+            .face_iter()
+            .zip(preboundaries)
+            .enumerate()
+            .map(create_face)
+            .collect(),
+        primitive_config,
+    )
 }
 
 fn log_exact_boundary(face_idx: usize, piece: Option<&PolyBoundaryPiece>) {
@@ -715,34 +734,25 @@ fn tessellate_preboundary<S: PreMeshableSurface>(
     polygon
 }
 
-struct CShellTessellationContext<'a, C, S, P> {
-    shell: &'a CompressedShell<Point3, C, S>,
-    edges: &'a [CompressedEdge<PolylineCurve>],
-    tolerance: f64,
-    sp: &'a P,
-    primitive_config: TessellationPrimitiveOptions,
-}
-
 fn cshell_boundary_piece<C, S, P>(
     face_idx: usize,
     wire: &[CompressedEdgeIndex],
-    face_orientation: bool,
     surface: &S,
-    context: &CShellTessellationContext<'_, C, S, P>,
+    context: &IndexedProjectionContext<'_, C, P>,
 ) -> Option<PolyBoundaryPiece>
 where
     C: PolylineableCurve + ParameterBoundary2D<S>,
     S: PreMeshableSurface,
     P: SP<S>,
 {
-    let shell = context.shell;
+    let original = context.original_edges;
     let edges = context.edges;
     let tolerance = context.tolerance;
     let sp = context.sp;
     let exact_edges = |boundary_tolerance| {
-        oriented_edge_indices(wire, face_orientation)
+        absolute_edge_indices(wire)
             .filter_map(|(edge_index, edge_orientation)| {
-                let edge = shell.edges.get(edge_index)?;
+                let edge = original.get(edge_index)?;
                 let mut boundary = edge
                     .curve
                     .parameter_boundary_2d(surface, boundary_tolerance);
@@ -793,31 +803,55 @@ where
                 .find_map(create_exact_piece)
         })
         .or_else(|| {
-            let wire_iter = oriented_edge_indices(wire, face_orientation).filter_map(
-                |(edge_index, edge_orientation)| {
+            let wire_iter =
+                absolute_edge_indices(wire).filter_map(|(edge_index, edge_orientation)| {
                     if edge_orientation {
                         Some(edges.get(edge_index)?.curve.clone())
                     } else {
                         Some(edges.get(edge_index)?.curve.inverse())
                     }
-                },
-            );
+                });
             PolyBoundaryPiece::try_new(surface, wire_iter, sp, tolerance)
         })
 }
 
-fn tessellate_cshell_face<C, S, P>(
+fn collect_cshell_preboundary<C, S, P>(
     face_idx: usize,
     face: &CompressedFace<S>,
-    context: &CShellTessellationContext<'_, C, S, P>,
-) -> CompressedFace<Option<PolygonMesh>>
+    context: &IndexedProjectionContext<'_, C, P>,
+) -> Option<Vec<PolyBoundaryPiece>>
 where
     C: PolylineableCurve + ParameterBoundary2D<S>,
     S: PreMeshableSurface,
     P: SP<S>,
 {
-    let tolerance = context.tolerance;
-    let primitive_config = context.primitive_config;
+    let boundary_start = Instant::now();
+    let preboundary: Option<Vec<_>> = face
+        .boundaries
+        .iter()
+        .map(|wire| cshell_boundary_piece(face_idx, wire, &face.surface, context))
+        .collect();
+    if let Some(preboundary) = &preboundary {
+        let point_count = preboundary.iter().map(|piece| piece.0.len()).sum::<usize>();
+        log_mesh_trace(
+            face_idx,
+            "preboundary",
+            format!("loops={} points={point_count}", preboundary.len()),
+            boundary_start,
+        );
+    } else {
+        log_mesh_trace(face_idx, "preboundary", "failed", boundary_start);
+    }
+    preboundary
+}
+
+fn tessellate_cshell_face<S: PreMeshableSurface>(
+    face_idx: usize,
+    face: &CompressedFace<S>,
+    preboundary: Option<Vec<PolyBoundaryPiece>>,
+    tolerance: f64,
+    primitive_config: TessellationPrimitiveOptions,
+) -> CompressedFace<Option<PolygonMesh>> {
     let face_start = Instant::now();
     let boundaries = face.boundaries.clone();
     let surface = &face.surface;
@@ -839,22 +873,6 @@ where
             orientation: face.orientation,
             surface: Some(polygon),
         };
-    }
-    let boundary_start = Instant::now();
-    let preboundary: Option<Vec<_>> = boundaries
-        .iter()
-        .map(|wire| cshell_boundary_piece(face_idx, wire, face.orientation, surface, context))
-        .collect();
-    if let Some(preboundary) = &preboundary {
-        let point_count = preboundary.iter().map(|piece| piece.0.len()).sum::<usize>();
-        log_mesh_trace(
-            face_idx,
-            "preboundary",
-            format!("loops={} points={point_count}", preboundary.len()),
-            boundary_start,
-        );
-    } else {
-        log_mesh_trace(face_idx, "preboundary", "failed", boundary_start);
     }
     let polygon = preboundary.map(|preboundary| {
         tessellate_preboundary(face_idx, preboundary, surface, tolerance, primitive_config)
@@ -897,23 +915,31 @@ where
         curve: PolylineCurve::from_curve(&edge.curve, edge.curve.range_tuple(), tolerance),
     };
     #[cfg(not(target_arch = "wasm32"))]
-    let edges: Vec<_> = shell.edges.par_iter().map(tessellate_edge).collect();
+    let mut edges: Vec<_> = shell.edges.par_iter().map(tessellate_edge).collect();
     #[cfg(target_arch = "wasm32")]
-    let edges: Vec<_> = shell.edges.iter().map(tessellate_edge).collect();
-    let context = CShellTessellationContext {
-        shell,
-        edges: &edges,
+    let mut edges: Vec<_> = shell.edges.iter().map(tessellate_edge).collect();
+    let preboundaries = project_indexed_boundaries(
+        &shell.edges,
+        &mut edges,
+        &shell.faces,
         tolerance,
-        sp: &sp,
-        primitive_config,
-    };
-    let tessellate_face = |(face_idx, face): (usize, &CompressedFace<S>)| {
-        tessellate_cshell_face(face_idx, face, &context)
+        &sp,
+        collect_cshell_preboundary,
+    );
+    let tessellate_face = |(face_idx, (face, preboundary)): (usize, (&CompressedFace<S>, _))| {
+        tessellate_cshell_face(
+            face_idx,
+            face,
+            preboundary,
+            tolerance,
+            initial_primitives(primitive_config),
+        )
     };
     #[cfg(not(target_arch = "wasm32"))]
     let faces = shell
         .faces
         .par_iter()
+        .zip(preboundaries.into_par_iter())
         .enumerate()
         .map(tessellate_face)
         .collect();
@@ -921,17 +947,21 @@ where
     let faces = shell
         .faces
         .iter()
+        .zip(preboundaries)
         .enumerate()
         .map(tessellate_face)
         .collect();
-    MeshedCompressedShell {
-        vertices,
-        edges,
-        faces,
-        vertex_stable_ids: None,
-        edge_stable_ids: None,
-        face_stable_ids: None,
-    }
+    complete_compressed(
+        MeshedCompressedShell {
+            vertices,
+            edges,
+            faces,
+            vertex_stable_ids: None,
+            edge_stable_ids: None,
+            face_stable_ids: None,
+        },
+        primitive_config,
+    )
 }
 
 pub(super) fn trimmed_cshell_tessellation<'a, C, S, T>(
@@ -1045,20 +1075,10 @@ fn tessellate_trimmed_edges<C: PolylineableCurve>(
     }
 }
 
-struct TrimmedTessellationContext<'a, C, S, T, P> {
-    shell: &'a TrimmedShell<C, S, T>,
-    exact_edge_polylines: &'a HashMap<usize, PolylineCurve>,
-    tolerance: f64,
-    sp: &'a P,
-    primitive_config: TessellationPrimitiveOptions,
-    isoparametric_options: Option<IsoparametricCurveOptions>,
-}
-
 fn fallback_trimmed_boundary_piece<C, S, T, P>(
     wire: &[CompressedEdgeUse<T>],
-    face_orientation: bool,
     surface: &S,
-    context: &TrimmedTessellationContext<'_, C, S, T, P>,
+    context: &IndexedProjectionContext<'_, C, P>,
 ) -> Option<PolyBoundaryPiece>
 where
     C: PolylineableCurve + ParameterBoundary2D<S> + ExactParameterBoundary2D<S>,
@@ -1067,7 +1087,7 @@ where
     <C as ExactParameterBoundary2D<S>>::BoundaryCurve: ExactTrimBoundary2D,
     P: SP<S>,
 {
-    let shell = context.shell;
+    let original = context.original_edges;
     let tolerance = context.tolerance;
     let sp = context.sp;
     boundary_tolerance_candidates(tolerance)
@@ -1076,10 +1096,9 @@ where
         .find_map(|boundary_tolerance| {
             PolyBoundaryPiece::try_new_from_trimmed(
                 surface,
-                oriented_trimmed_edge_uses(wire, face_orientation).filter_map(
+                absolute_trimmed_edge_uses(wire).filter_map(
                     |(edge_index, edge_orientation, trim_curve)| {
-                        shell
-                            .edges
+                        original
                             .get(edge_index)
                             .map(|edge| (edge_orientation, trim_curve, &edge.curve))
                     },
@@ -1087,9 +1106,9 @@ where
                 boundary_tolerance,
             )
             .or_else(|| {
-                let wire_iter = oriented_trimmed_edge_uses(wire, face_orientation).filter_map(
+                let wire_iter = absolute_trimmed_edge_uses(wire).filter_map(
                     |(edge_index, edge_orientation, _)| {
-                        shell.edges.get(edge_index).map(|edge| {
+                        original.get(edge_index).map(|edge| {
                             fallback_polyline_curve(edge, edge_orientation, boundary_tolerance)
                         })
                     },
@@ -1103,7 +1122,7 @@ fn trace_trimmed_boundary_piece<C, S, T>(
     face_idx: usize,
     wire: &[CompressedEdgeUse<T>],
     surface: &S,
-    shell: &TrimmedShell<C, S, T>,
+    original: &[CompressedEdge<C>],
     tolerance: f64,
     piece: Option<&PolyBoundaryPiece>,
     wire_start: Instant,
@@ -1117,7 +1136,7 @@ fn trace_trimmed_boundary_piece<C, S, T>(
             .filter(|edge_use| {
                 edge_use.trim_curve.as_ref().is_some_and(|trim_curve| {
                     !trim_curve.exact_trim_boundary_2d(tolerance).is_empty()
-                }) || shell.edges.get(edge_use.index).is_some_and(|edge| {
+                }) || original.get(edge_use.index).is_some_and(|edge| {
                     edge.curve
                         .parameter_boundary_2d(surface, tolerance)
                         .is_some()
@@ -1141,9 +1160,8 @@ fn trace_trimmed_boundary_piece<C, S, T>(
 fn trimmed_boundary_piece<C, S, T, P>(
     face_idx: usize,
     wire: &[CompressedEdgeUse<T>],
-    face_orientation: bool,
     surface: &S,
-    context: &TrimmedTessellationContext<'_, C, S, T, P>,
+    context: &IndexedProjectionContext<'_, C, P>,
 ) -> Option<PolyBoundaryPiece>
 where
     C: PolylineableCurve + ParameterBoundary2D<S> + ExactParameterBoundary2D<S>,
@@ -1152,8 +1170,8 @@ where
     <C as ExactParameterBoundary2D<S>>::BoundaryCurve: ExactTrimBoundary2D,
     P: SP<S>,
 {
-    let shell = context.shell;
-    let exact_edge_polylines = context.exact_edge_polylines;
+    let original = context.original_edges;
+    let edges = context.edges;
     let tolerance = context.tolerance;
     let sp = context.sp;
     let wire_start = Instant::now();
@@ -1161,10 +1179,9 @@ where
     let direct_trim_piece = || {
         PolyBoundaryPiece::try_new_from_trimmed(
             surface,
-            oriented_trimmed_edge_uses(wire, face_orientation).filter_map(
+            absolute_trimmed_edge_uses(wire).filter_map(
                 |(edge_index, edge_orientation, trim_curve)| {
-                    shell
-                        .edges
+                    original
                         .get(edge_index)
                         .map(|edge| (edge_orientation, trim_curve, &edge.curve))
                 },
@@ -1175,18 +1192,18 @@ where
     let aligned_trim_piece = || {
         PolyBoundaryPiece::try_new_from_aligned_trimmed(
             surface,
-            oriented_trimmed_edge_uses(wire, face_orientation).filter_map(
+            absolute_trimmed_edge_uses(wire).filter_map(
                 |(edge_index, edge_orientation, trim_curve)| {
-                    shell.edges.get(edge_index).map(|edge| {
-                        let mut polyline = exact_edge_polylines
-                            .get(&edge_index)
-                            .cloned()
-                            .unwrap_or_else(|| fallback_polyline_curve(edge, true, tolerance));
-                        if !edge_orientation {
-                            polyline.invert();
-                        }
-                        (edge_orientation, trim_curve, &edge.curve, polyline)
-                    })
+                    original
+                        .get(edge_index)
+                        .zip(edges.get(edge_index))
+                        .map(|(edge, sample)| {
+                            let mut polyline = sample.curve.clone();
+                            if !edge_orientation {
+                                polyline.invert();
+                            }
+                            (edge_orientation, trim_curve, &edge.curve, polyline)
+                        })
                 },
             ),
             sp,
@@ -1201,13 +1218,13 @@ where
         .filter(PolyBoundaryPiece::is_cdt_compatible)
         .or_else(direct_trim_piece);
     if piece.is_none() && !all_exact {
-        piece = fallback_trimmed_boundary_piece(wire, face_orientation, surface, context);
+        piece = fallback_trimmed_boundary_piece(wire, surface, context);
     }
     trace_trimmed_boundary_piece(
         face_idx,
         wire,
         surface,
-        shell,
+        original,
         tolerance,
         piece.as_ref(),
         wire_start,
@@ -1258,7 +1275,7 @@ fn tessellate_trimmed_preboundary<S: PreMeshableSurface>(
 fn collect_trimmed_preboundary<C, S, T, P>(
     face_idx: usize,
     face: &CompressedTrimmedFace<S, T>,
-    context: &TrimmedTessellationContext<'_, C, S, T, P>,
+    context: &IndexedProjectionContext<'_, C, P>,
 ) -> Option<Vec<PolyBoundaryPiece>>
 where
     C: PolylineableCurve + ParameterBoundary2D<S> + ExactParameterBoundary2D<S>,
@@ -1271,9 +1288,7 @@ where
     let preboundary = face
         .boundaries
         .iter()
-        .map(|wire| {
-            trimmed_boundary_piece(face_idx, wire, face.orientation, &face.surface, context)
-        })
+        .map(|wire| trimmed_boundary_piece(face_idx, wire, &face.surface, context))
         .collect::<Option<Vec<_>>>();
     if let Some(preboundary) = &preboundary {
         let point_count = preboundary.iter().map(|piece| piece.0.len()).sum::<usize>();
@@ -1289,21 +1304,14 @@ where
     preboundary
 }
 
-fn tessellate_trimmed_face<C, S, T, P>(
+fn tessellate_trimmed_face<S: PreMeshableSurface, T>(
     face_idx: usize,
     face: &CompressedTrimmedFace<S, T>,
-    context: &TrimmedTessellationContext<'_, C, S, T, P>,
-) -> (CompressedFace<Option<PolygonMesh>>, Vec<Vec<Point3>>)
-where
-    C: PolylineableCurve + ParameterBoundary2D<S> + ExactParameterBoundary2D<S>,
-    S: PreMeshableSurface,
-    T: ExactTrimBoundary2D,
-    <C as ExactParameterBoundary2D<S>>::BoundaryCurve: ExactTrimBoundary2D,
-    P: SP<S>,
-{
-    let tolerance = context.tolerance;
-    let primitive_config = context.primitive_config;
-    let isoparametric_options = context.isoparametric_options;
+    preboundary: Option<Vec<PolyBoundaryPiece>>,
+    tolerance: f64,
+    primitive_config: TessellationPrimitiveOptions,
+    isoparametric_options: Option<IsoparametricCurveOptions>,
+) -> (CompressedFace<Option<PolygonMesh>>, Vec<Vec<Point3>>) {
     let face_start = Instant::now();
     log_mesh_trace(face_idx, "face-start", "", face_start);
     let boundaries = face
@@ -1344,7 +1352,6 @@ where
             isoparams,
         );
     }
-    let preboundary = collect_trimmed_preboundary(face_idx, face, context);
     let (polygon, isoparams) = preboundary.map_or_default(|preboundary| {
         let chart = TrimChart::new(surface);
         if chart.is_wrapped() {
@@ -1415,22 +1422,31 @@ where
 {
     let vertices = shell.vertices.clone();
     let exact_edge_polylines = trimmed_exact_edge_polylines(shell, tolerance);
-    let edges = tessellate_trimmed_edges(&shell.edges, &exact_edge_polylines, tolerance);
-    let context = TrimmedTessellationContext {
-        shell,
-        exact_edge_polylines: &exact_edge_polylines,
+    let mut edges = tessellate_trimmed_edges(&shell.edges, &exact_edge_polylines, tolerance);
+    let preboundaries = project_indexed_boundaries(
+        &shell.edges,
+        &mut edges,
+        &shell.faces,
         tolerance,
-        sp: &sp,
-        primitive_config,
-        isoparametric_options,
-    };
-    let tessellate_face = |(face_idx, face): (usize, &CompressedTrimmedFace<S, T>)| {
-        tessellate_trimmed_face(face_idx, face, &context)
-    };
+        &sp,
+        collect_trimmed_preboundary,
+    );
+    let tessellate_face =
+        |(face_idx, (face, preboundary)): (usize, (&CompressedTrimmedFace<S, T>, _))| {
+            tessellate_trimmed_face(
+                face_idx,
+                face,
+                preboundary,
+                tolerance,
+                initial_primitives(primitive_config),
+                isoparametric_options,
+            )
+        };
     #[cfg(not(target_arch = "wasm32"))]
     let face_outputs = shell
         .faces
         .par_iter()
+        .zip(preboundaries.into_par_iter())
         .enumerate()
         .map(tessellate_face)
         .collect::<Vec<_>>();
@@ -1438,19 +1454,23 @@ where
     let face_outputs = shell
         .faces
         .iter()
+        .zip(preboundaries)
         .enumerate()
         .map(tessellate_face)
         .collect::<Vec<_>>();
     let (faces, face_isoparams) = face_outputs.into_iter().unzip();
     CompressedShellTessellation {
-        shell: MeshedCompressedShell {
-            vertices,
-            edges,
-            faces,
-            vertex_stable_ids: None,
-            edge_stable_ids: None,
-            face_stable_ids: None,
-        },
+        shell: complete_compressed(
+            MeshedCompressedShell {
+                vertices,
+                edges,
+                faces,
+                vertex_stable_ids: None,
+                edge_stable_ids: None,
+                face_stable_ids: None,
+            },
+            primitive_config,
+        ),
         face_isoparams,
     }
 }
@@ -1460,7 +1480,7 @@ fn shell_create_polygon<S: PreMeshableSurface>(
     wires: Vec<Wire<Point3, PolylineCurve>>,
     orientation: bool,
     tolerance: f64,
-    sp: impl SP<S>,
+    preboundary: Option<Vec<PolyBoundaryPiece>>,
     primitive_config: TessellationPrimitiveOptions,
     face_idx: Option<usize>,
 ) -> Face<Point3, PolylineCurve, Option<PolygonMesh>> {
@@ -1478,14 +1498,6 @@ fn shell_create_polygon<S: PreMeshableSurface>(
             None
         }
     } else {
-        boundary::projection_debug_set_face(face_idx);
-        let preboundary = wires
-            .iter()
-            .map(|wire: &Wire<_, _>| {
-                let wire_iter = wire.iter().map(Edge::oriented_curve);
-                PolyBoundaryPiece::try_new(surface, wire_iter, &sp, tolerance)
-            })
-            .collect::<Option<Vec<_>>>();
         preboundary.map(|preboundary| {
             let boundary = PolyBoundary::new(preboundary, &surface, tolerance);
             trimming_tessellation(surface, &boundary, tolerance, primitive_config, usize::MAX)

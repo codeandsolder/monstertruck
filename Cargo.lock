@@ -1795,6 +1795,7 @@ dependencies = [
  "monstertruck-geometry",
  "monstertruck-mesh",
  "monstertruck-modeling",
+ "monstertruck-planar",
  "monstertruck-topology",
  "proptest",
  "rand",

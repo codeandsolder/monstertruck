@@ -1372,7 +1372,7 @@ fn add_mesh_component(
             group_info.input_polygons = Some(input_polygons);
         }
         if let Ok(faces) = &region.faces {
-            let mut refused_faces = 0;
+            let mut refused_faces = Vec::new();
             let region_shell: Shell = faces.iter().cloned().collect();
             let tessellated = region_shell.compress().triangulation(source.tolerance_mm);
             for face in &tessellated.faces {
@@ -1383,16 +1383,19 @@ fn add_mesh_component(
                     face.surface.as_ref(),
                     face.boundaries.iter().all(Vec::is_empty),
                 ) {
-                    refused_faces += 1;
-                    stage.partial(format!("Recovered face tessellation refused: {reason}"));
+                    refused_faces.push(reason.to_string());
                 }
             }
-            if refused_faces != 0
-                && let Some(group_info) = stage.info.groups.last_mut()
-            {
-                group_info.diagnostic = Some(format!(
-                    "{refused_faces} recovered faces refused tessellation"
-                ));
+            if !refused_faces.is_empty() {
+                let reason = format!(
+                    "{} recovered faces refused tessellation: {}",
+                    refused_faces.len(),
+                    refused_faces.join(", ")
+                );
+                stage.partial(reason.clone());
+                if let Some(group_info) = stage.info.groups.last_mut() {
+                    group_info.diagnostic = Some(reason);
+                }
             }
             stage.info.topology_faces += faces.len();
             if let Some(covered) = &mut stage.info.covered_polygons {

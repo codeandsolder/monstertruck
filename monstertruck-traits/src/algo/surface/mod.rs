@@ -2,7 +2,7 @@ use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
 use newton::Jacobian;
 
 use super::{
-    CalcOutput, EuclideanSpace, HashGen, InnerSpace, KERNEL_EPSILON, Matrix2, Matrix3, MetricSpace,
+    CalcOutput, EuclideanSpace, HashGen, InnerSpace, Matrix2, Matrix3, MetricSpace,
     ParametricCurve3D, ParametricSurface, ParametricSurface3D, Point2, Point3,
     SurfaceParameterRange, Tolerance, Vector2, Vector3, newton, uniform_grid,
 };
@@ -457,7 +457,7 @@ where
 ///
 /// # Panics
 ///
-/// `tol` must be more than `KERNEL_EPSILON`.
+/// `tol` must be finite and positive in the surface's coordinate system.
 #[inline]
 pub fn parameter_division<S>(
     surface: &S,
@@ -499,7 +499,7 @@ pub struct BudgetedDivision {
 ///
 /// # Panics
 ///
-/// `tol` must be more than `KERNEL_EPSILON`.
+/// `tol` must be finite and positive in the surface's coordinate system.
 pub fn parameter_division_with_budget<S>(
     surface: &S,
     (urange, vrange): SurfaceParameterRange,
@@ -523,7 +523,7 @@ where
 ///
 /// # Panics
 /// Each axis must contain at least two finite nondecreasing coordinates and
-/// tolerance must be greater than or equal to the kernel epsilon.
+/// tolerance must be finite and positive in the surface's coordinate system.
 pub fn parameter_division_from_grid_with_budget<S>(
     surface: &S,
     (udiv, vdiv): (Vec<f64>, Vec<f64>),
@@ -534,7 +534,10 @@ where
     S: ParametricSurface,
     S::Point: EuclideanSpace<Scalar = f64> + MetricSpace<Metric = f64> + HashGen<f64>,
 {
-    nonpositive_tolerance!(tol);
+    assert!(
+        tol.is_finite() && tol > 0.0,
+        "sampling tolerance must be finite and positive"
+    );
     assert!([&udiv, &vdiv].into_iter().all(|axis| axis.len() >= 2
         && axis.iter().all(|x| x.is_finite())
         && axis.windows(2).all(|pair| pair[0] <= pair[1])));
@@ -551,7 +554,10 @@ where
     S: ParametricSurface,
     S::Point: EuclideanSpace<Scalar = f64> + MetricSpace<Metric = f64> + HashGen<f64>,
 {
-    nonpositive_tolerance!(tol);
+    assert!(
+        tol.is_finite() && tol > 0.0,
+        "sampling tolerance must be finite and positive"
+    );
     let mut budget = CellBudget {
         remaining: cell_budget,
         exhausted: false,
@@ -586,7 +592,7 @@ where
 ///
 /// # Panics
 ///
-/// `tol` must be more than `KERNEL_EPSILON`.
+/// `tol` must be finite and positive in the surface's coordinate system.
 ///
 /// # Errors
 ///

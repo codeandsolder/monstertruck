@@ -14,7 +14,7 @@ use monstertruck_core::{
     },
     hash::HashGen,
     newton::{self, CalcOutput},
-    tolerance::{KERNEL_EPSILON, Tolerance},
+    tolerance::Tolerance,
 };
 
 /// curve algorithms
