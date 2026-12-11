@@ -43,7 +43,7 @@ use web_time::Instant;
 mod assembly;
 mod occurrence;
 mod sketch;
-pub use assembly::{AssemblySection, Product, Usage};
+pub use monstertruck_inspection_model::assembly::{AssemblySection, Product, Usage};
 pub use sketch::ProfileSketch;
 
 #[cfg(target_arch = "wasm32")]
@@ -182,18 +182,12 @@ struct DistanceReference {
     samples: NonZeroU32,
 }
 
-/// A measured non-native carrier candidate. Never included in recovered
-/// face or polygon coverage until a shared native trim proof exists.
-#[derive(Debug, Serialize)]
-pub struct ScrewCandidateReport {
-    pub sources: Vec<String>,
-    pub input_polygons: usize,
-    pub parameters: serde_json::Value,
-}
+use monstertruck_inspection_model::diagnostics::{RegionDiagnostic, StageDiagnostics};
+pub use monstertruck_inspection_model::diagnostics::{ScrewCandidateReport, StageStatus};
 
 #[derive(Debug, Serialize)]
 pub struct StageInfo {
-    pub status: &'static str,
+    pub status: StageStatus,
     pub body: String,
     pub elapsed_ms: f64,
     pub triangles: usize,
@@ -219,6 +213,33 @@ pub struct StageInfo {
     pub native_correspondence_faces: Option<usize>,
 }
 
+impl StageInfo {
+    /// Diagnostic-only projection shared with native and browser inspectors.
+    #[must_use = "Use the projected diagnostic evidence"]
+    pub fn diagnostics(&self) -> StageDiagnostics {
+        StageDiagnostics {
+            status: self.status,
+            triangles: self.triangles,
+            notes: self.notes.clone(),
+            regions: self
+                .groups
+                .iter()
+                .filter_map(|group| {
+                    let message = group.diagnostic.as_ref()?;
+                    Some(RegionDiagnostic {
+                        id: group.id,
+                        label: group.label.clone(),
+                        sources: group.sources.clone(),
+                        message: message.clone(),
+                        input_polygons: group.input_polygons,
+                    })
+                })
+                .collect(),
+            screw_candidates: self.screw_candidates.clone(),
+        }
+    }
+}
+
 /// Triangle stream: 3 vertices per group ID; 6 f32 values per vertex.
 /// Positions share one body-centered physical frame across all stages.
 #[derive(Debug)]
@@ -234,7 +255,7 @@ impl Stage {
     const fn new(body: String, frame: Frame) -> Self {
         Self {
             info: StageInfo {
-                status: "complete",
+                status: StageStatus::Complete,
                 body,
                 elapsed_ms: 0.0,
                 triangles: 0,
@@ -362,7 +383,7 @@ impl Stage {
         };
         // Distances over incomplete surfaces would conflate holes with fitting
         // error. Keep coverage and recovery failures separate from this metric.
-        if self.info.status != "complete" {
+        if self.info.status != StageStatus::Complete {
             return;
         }
         let start = Instant::now();
@@ -393,7 +414,7 @@ impl Stage {
     }
 
     fn partial(&mut self, reason: impl Into<String>) {
-        self.info.status = "partial";
+        self.info.status = StageStatus::Partial;
         self.info.notes.push(reason.into());
     }
 }
@@ -445,7 +466,7 @@ impl SourceTessellation {
                 .first()
                 .cloned()
                 .unwrap_or_else(|| format!("Shell {shell_index} face {face}"));
-            stage.info.status = "partial";
+            stage.info.status = StageStatus::Partial;
             stage.add_group(
                 label,
                 "Shell stitching failure".into(),
@@ -530,7 +551,7 @@ impl PreviewSession {
                 }
             }
         }
-        let assemblies = AssemblySection::all(&document);
+        let assemblies = assembly::all(&document);
         let summary = DocumentSummary {
             bytes: bytes.len(),
             encoding,
@@ -638,7 +659,7 @@ impl PreviewSession {
             }
             stage.info.topology_faces += 1;
         }
-        source.partial = stage.info.status != "complete";
+        source.partial = stage.info.status != StageStatus::Complete;
         let mut stage = stage.finish(start);
         if let Some(samples) = deviation_samples
             && let Some(triangles) = stage.measurement_triangles.take()
@@ -763,7 +784,7 @@ impl PreviewSession {
         let Some(selected) = report.selected_fragments().find(|f| {
             f.source_solid.data_section == source.section && f.source_solid.id == source.id
         }) else {
-            stage.info.status = "unrecovered";
+            stage.info.status = StageStatus::Unrecovered;
             stage
                 .info
                 .notes
@@ -1331,7 +1352,7 @@ fn add_mesh_component(
         let faces = region.faces.as_ref().map_or(0, Vec::len);
         let diagnostic = region.faces.as_ref().err().map(ToString::to_string);
         if diagnostic.is_some() {
-            stage.info.status = "partial";
+            stage.info.status = StageStatus::Partial;
             let contacts = failed_contacts.remove(&region.region).unwrap_or_default();
             if let Some(object) = parameters
                 .as_mut()
@@ -1500,7 +1521,7 @@ mod tests {
             .faces[0]
             .surface = None;
         let result = session.recover_mesh(0.01)?;
-        assert_eq!(result.info.status, "partial");
+        assert_eq!(result.info.status, StageStatus::Partial);
         assert_eq!(result.info.triangles, 0);
         let diagnostic = result
             .info
@@ -1559,7 +1580,7 @@ mod tests {
         let mut session = PreviewSession::open(bytes)?;
         let body = session.summary().bodies.first().context("fixture body")?;
         let source = session.tessellate(body.section, body.id.parse()?, 0.01, None)?;
-        assert_eq!(source.info.status, "complete");
+        assert_eq!(source.info.status, StageStatus::Complete);
         assert!(source.info.triangles > 0);
         let mesh = session.recover_mesh(0.01)?;
         assert_eq!(mesh.info.input_polygons, Some(source.info.triangles));
@@ -1688,7 +1709,12 @@ mod tests {
         let section = body.section;
         let id = body.id.parse()?;
         let source = session.tessellate(section, id, 0.001, None)?;
-        assert_eq!(source.info.status, "complete", "{:?}", source.info.notes);
+        assert_eq!(
+            source.info.status,
+            StageStatus::Complete,
+            "{:?}",
+            source.info.notes
+        );
         assert_eq!(source.info.topology_faces, 2);
         let dome = source
             .info
@@ -1700,7 +1726,12 @@ mod tests {
         let exact_area = 2.0 * std::f64::consts::PI * 0.13 * 0.057;
         assert!((dome.surface_area_mm2 - exact_area).abs() < 0.001);
         let native = session.recover_native()?;
-        assert_eq!(native.info.status, "complete", "{:?}", native.info.notes);
+        assert_eq!(
+            native.info.status,
+            StageStatus::Complete,
+            "{:?}",
+            native.info.notes
+        );
         assert_eq!(native.info.native_boundary_verified, Some(true));
         assert!((source.info.surface_area_mm2 - native.info.surface_area_mm2).abs() < 0.002);
         Ok(())

@@ -97,7 +97,7 @@ fixtures: box, conical and hollow frusta, nested boss, U-shaped sweep, and a nes
 Browser smoke test (requires Chromium and the Yarugc shared browser runner):
 
 ```sh
-node test-browser.mjs /path/to/yarugc ../../../../target/recovery-preview-site
+bash test-site.sh ../../../../target/recovery-preview-site
 ```
 
 ## Publication
@@ -156,6 +156,18 @@ Export a stock craft with the private KSP-native command:
 ```sh
 ksp-native --export-lod-preview "$KSP_ROOT" "$CRAFT_FILE" "$OUTPUT.lod.json"
 ```
+
+Validate exported assets directly with the native shared engine (no browser
+site, Node, or generated Wasm required):
+
+```sh
+cargo run --locked --release -p monstertruck-lod-preview --bin validate-lod-assets -- "$OUTPUT.lod.json"
+```
+
+The command reports numeric and clustered cuts, immutable reference tiers,
+cluster storage, representative projected-error transitions and sampled
+deviation. It rejects disagreement between catalogue predictions and actual
+geometry.
 
 Open the file in the LOD tab. The schema
 `monstertruck-lod-asset-v1` has metre-space source meshes (`vertices` as
@@ -263,3 +275,21 @@ origin before transforming into the comparison frame, preserving local detail
 under large common translations. Camera-only updates do not clone or serialize
 generation policies, rebake geometry, or allocate replacement selection records
 when the exact cut remains unchanged.
+
+
+### Shared LOD budget and browser qualification
+
+The baked normalized mesh catalogue is consumed by Rust `BudgetCatalogue` and
+`BudgetCurve` in `monstertruck-lod-preview`. A retained WebAssembly catalogue
+owns the exact error sweep, inverse triangle-count selection and selected-instance
+filtering. The existing browser chart renders its snapshot and calls the same
+Rust queries; tier lists remain stored once per definition. The procedural
+sample is generated from Rust's asset schema, rather than a separate browser
+geometry implementation. Native tests compare every transition against actual
+numeric and cluster cuts. Chromium tests qualify the Rust recovery and LOD
+bindings with the version-matched wasm-bindgen runner before website publication.
+
+Assembly occurrence navigation is provided by the lightweight `monstertruck-inspection-model` crate, shared by native and browser hosts. It retains authored product definitions, emits only bounded compact occurrence rows, and composes selected physical placements in Rust. The browser initializes its small WASM binding on the UI thread; CAD recovery remains worker-owned.
+The full-site test uses the generated wasm-bindgen browser runner with explicit Chromium/Vulkan. The Rust site suite drives actual recovery and LOD workers, GPU picking and modal input, browser device loss, exports, mobile control reachability, file handoffs and large virtual lists. Reports include the current shared camera, layout and wireframe state. No handwritten JavaScript test module is staged or deployed.
+
+Recovery diagnostics also live in the shared model. Native stages publish a compact typed diagnostic projection, retaining computation outcomes separately from GPU failures. Browser filtering, ranking, stable selection and clipboard formatting use the same Rust snapshot; no repeated parsing of full stage geometry or constructive graph metadata.

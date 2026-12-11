@@ -1,18 +1,17 @@
-import {resolveCatalogue} from "./lod-catalogue.js";
-import {reprojectUnchanged} from "./live-cut.js";
-import {budgetCurve,budgetFor,BudgetPlot} from "./lod-budget.js";
+import {BudgetPlot} from "./lod-budget.js";
 import {PolicyEditor} from "./lod-policy.js";
 import {installFileDrop} from "./file-drop.js";
 import {inspectionView} from "./viewport.js";
 import {VirtualRows} from "./virtual-list.js";
-import {demoAsset} from "./lod-demo.js";
+import initLod,{LodBudgetCatalogue,demo_asset} from "./pkg/lod/monstertruck_lod_preview.js";
+await initLod();
 const $=id=>document.getElementById(id);
 const fmt=new Intl.NumberFormat(undefined,{maximumFractionDigits:2});
 const n=v=>v==null?"—":fmt.format(v);
 const precise=v=>v==null?"—":Number(v).toPrecision(4);
 const el=(tag,cls,value)=>{const item=document.createElement(tag);if(cls)item.className=cls;if(value!=null)item.textContent=value;return item;};
 let worker=null,request=0,file=null,summary=null,busy=false,selected=0,stages=[null,null,null],settings=null,rerun=false,completed=false,renderErrors=[null,null,null],thresholds=[0],curve=null,curveSignature=null,projectionTimer=null,liveUpdates=0,retainedUpdates=0;
-let viewportFailure=null;
+let viewportFailure=null,budgetCatalogue=null;
 const activity=value=>{$("activity").textContent=value;};
 const gpuError=error=>{$("viewportError").hidden=false;$("viewportError").textContent="WebGPU: "+String(error);};
 const view=inspectionView({
@@ -74,15 +73,33 @@ function applyBudget(budget){
   if(busy||!summary)return;
   if($("mode").value==="tier")$("mode").value="budget";$("budget").value=String(budget);labels();update();
 }
+function makeCurve(scale,scope){
+  const handle=budgetCatalogue.curve(scale,scope);
+  return {handle,source:handle.source,points:JSON.parse(handle.points())};
+}
+function releaseCurves(){
+  plot.setCurve(null);
+  if(curve&&curve!==curveSignature?.whole)curve.handle.free();
+  curveSignature?.whole.handle.free();
+  curve=null;curveSignature=null;
+}
+function releaseCatalogue(){
+  releaseCurves();
+  budgetCatalogue?.free();budgetCatalogue=null;
+}
 function refreshThresholds(){
   if(!summary)return;
   const scale=extentNow()/summary.frame.span_m;
   const scope=$("curveScope").value==="selected"&&selected?selected:0;
   if(curveSignature?.summary!==summary||curveSignature.scale!==scale||curveSignature.scope!==scope){
     const previous=curveSignature;
-    const whole=previous?.summary===summary&&previous.scale===scale?previous.whole:budgetCurve(summary.instances,scale);
+    const reuse=previous?.summary===summary&&previous.scale===scale;
+    const whole=reuse?previous.whole:makeCurve(scale,0);
+    const next=scope?makeCurve(scale,scope):whole;
     thresholds=whole.points.map(p=>p.error);
-    curve=scope?budgetCurve(summary.instances.filter(i=>i.id===scope),scale):whole;
+    if(curve&&curve!==previous?.whole)curve.handle.free();
+    if(!reuse)previous?.whole.handle.free();
+    curve=next;
     curveSignature={summary,scale,scope,whole};
     plot.setCurve(curve);
     $("triangleBudget").max=String(curve.source);
@@ -103,7 +120,7 @@ function fitTriangleBudget(panel){
   if(busy||!curve||projectionTimer)return;
   const count=Number($("triangleBudget").value);
   if(!Number.isSafeInteger(count)||count<1){$("triangleBudgetStatus").textContent="Enter a positive integer triangle count.";return;}
-  const point=budgetFor(curve,panel,count);
+  const point=JSON.parse(curve.handle.budget_for(panel==='current'?1:2,count));
   if(!point){
     $("triangleBudgetStatus").textContent="Unreachable with baked tiers. Minimum "+n(curve.points.at(-1)[panel])+" triangles; edit generation targets.";
     return;
@@ -125,7 +142,7 @@ function controls(){
 }
 function reset(){
   clearTimeout(projectionTimer);projectionTimer=null;liveUpdates=0;retainedUpdates=0;rerun=false;
-  summary=null;stages=[null,null,null];selected=0;settings=null;curve=null;curveSignature=null;plot.setCurve(null);$("curveScope").value="all";$("triangleBudget").value="";$("triangleBudgetStatus").textContent="";editor.reset();$("search").value="";$("modelScale").textContent="";$("budgetLabel").textContent="—";completed=false;renderErrors=[null,null,null];view.renderer?.clear();
+  releaseCatalogue();summary=null;stages=[null,null,null];selected=0;settings=null;$("curveScope").value="all";$("triangleBudget").value="";$("triangleBudgetStatus").textContent="";editor.reset();$("search").value="";$("modelScale").textContent="";$("budgetLabel").textContent="—";completed=false;renderErrors=[null,null,null];view.renderer?.clear();
   for(let i=0;i<3;i++){state(i,"idle","Idle");renderStats(i);}
   filterInstances();renderSelection();view.invalidate();
 }
@@ -189,10 +206,13 @@ function update({applyPolicy=false,liveOnly=false}={}){
       return;
     }
     const scale=next.extent/summary.frame.span_m,changed=[];
-    for(const [panel,key] of [[1,"current"],[2,"external"]]){
-      const retained=reprojectUnchanged(stages[panel],summary.instances,key,scale,next.budget);
-      if(retained){stages[panel]=retained;}
-      else changed.push(panel);
+    for(const panel of [1,2]){
+      const stage=stages[panel];
+      const retained=stage&&JSON.parse(budgetCatalogue.reproject(panel,scale,next.budget,JSON.stringify(stage.selected)));
+      if(retained){
+        for(const [i,error] of retained.errors.entries())stage.selected[i].error_px=error;
+        stage.max_error_px=retained.max_error_px;
+      }else changed.push(panel);
     }
     settings=next;
     for(const panel of panels)if(!changed.includes(panel))renderStats(panel);
@@ -209,13 +229,13 @@ function onWorker(data){
     case "defaults":editor.reset(data.defaults,data.defaults);break;
     case "baking":activity("Baking reusable LOD catalogues…");break;
     case "summary":{
-      summary=resolveCatalogue(data.summary);editor.load(summary);editor.select(summary.instances.find(i=>i.id===selected)?.mesh??null);
+      releaseCatalogue();budgetCatalogue=new LodBudgetCatalogue(JSON.stringify(data.summary));summary=data.summary;editor.load(summary);editor.select(summary.instances.find(i=>i.id===selected)?.mesh??null);
       $("filemeta").textContent=n(summary.unique_meshes)+" unique meshes · "+n(summary.instances.length)+" instances · "+n(summary.bake_ms)+" ms bake · "+summary.rebaked_meshes+" rebaked";
       $("meshCount").textContent=n(summary.unique_meshes);$("instanceCount").textContent=n(summary.instances.length);
       $("baseline").textContent=summary.external_backend;
       $("currentMode").textContent=summary.config.cluster?"Cluster DAG · experimental":Object.keys(summary.config.overrides).length?"Custom per-mesh LOD policies":summary.config.default.planar?"Exact planar + numeric tiers":"Numeric index-only tiers";
       $("policyNote").textContent=summary.policy==="vessel"?"Vessel defaults preserve alpha-tested and tiny meshes. Exact planar prepass is experimental for vessels.":"Static geometry defaults enable certified exact planar reduction. Edit generation settings to compare alternatives.";
-      let max=0;for(const i of summary.instances)max=Math.max(max,i.current.length,i.external.length);
+      let max=0;for(const {mesh} of summary.instances){const definition=summary.mesh_catalogue[mesh];max=Math.max(max,definition.current.length,definition.external.length);}
       $("tier").max=String(max);labels();filterInstances();renderSelection();break;
     }
     case "working":state(data.panel,"working","Running");activity("Building comparison cut…");break;
@@ -246,7 +266,7 @@ const rows=new VirtualRows($("instances"),instance=>{
   const button=el("button","tree-row virtual-row");
   button.dataset.instance=String(instance.id);
   button.classList.toggle("selected",selected===instance.id);
-  button.append(el("span","id","#"+instance.id),el("span","instance-label","Part "+(instance.part+1)+" · "+instance.material+" · "+n(instance.source_triangles)+" tris"));
+  button.append(el("span","id","#"+instance.id),el("span","instance-label","Part "+(instance.part+1)+" · "+instance.material+" · "+n(summary.mesh_catalogue[instance.mesh].triangles)+" tris"));
   button.onclick=()=>selectInstance(instance.id);return button;
 });
 function filterInstances(){
@@ -265,13 +285,13 @@ function renderSelection(){
   $("selectionCount").textContent=instance?"Instance #"+selected:"No instance selected";
   if(!instance){root.textContent="Select geometry or a mesh instance to inspect its complete LOD sequence.";return;}
   const meshInfo=summary.mesh_catalogue[instance.mesh];
-  const fields={Part:instance.part+1,"Mesh definition":instance.mesh,"Submesh":instance.submesh,"Material":instance.material,"Source triangles":n(instance.source_triangles),"Mesh extent":precise(meshInfo.extent_m)+" m","Referenced vertices":n(meshInfo.referenced_vertices),"Shared instances":meshInfo.instances,"Instance scale bound":precise(instance.scale),"Policy":Object.hasOwn(summary.config.overrides,instance.mesh)?"Custom mesh override":"Global defaults"};
-  if(instance.cluster)Object.assign(fields,{"Hierarchy depth":instance.cluster.levels,"Stored clusters":n(instance.cluster.clusters),"Hierarchy groups":n(instance.cluster.groups),"Pinned groups":n(instance.cluster.pinned),"Stored triangles":n(instance.cluster.stored_triangles),"Snapped vertices":n(instance.cluster.snapped_vertices),"Max snap displacement":precise(instance.cluster.snap_error_m)+" m"});
+  const fields={Part:instance.part+1,"Mesh definition":instance.mesh,"Submesh":instance.submesh,"Material":instance.material,"Source triangles":n(meshInfo.triangles),"Mesh extent":precise(meshInfo.extent_m)+" m","Referenced vertices":n(meshInfo.referenced_vertices),"Shared instances":meshInfo.instances,"Instance scale bound":precise(instance.scale),"Policy":Object.hasOwn(summary.config.overrides,instance.mesh)?"Custom mesh override":"Global defaults"};
+  if(meshInfo.cluster)Object.assign(fields,{"Hierarchy depth":meshInfo.cluster.levels,"Stored clusters":n(meshInfo.cluster.clusters),"Hierarchy groups":n(meshInfo.cluster.groups),"Pinned groups":n(meshInfo.cluster.pinned),"Stored triangles":n(meshInfo.cluster.stored_triangles),"Snapped vertices":n(meshInfo.cluster.snapped_vertices),"Max snap displacement":precise(meshInfo.cluster.snap_error_m)+" m"});
   else if(summary.config.cluster)fields["Cluster hierarchy"]="Excluded by generation policy";
   const dl=el("dl");for(const [key,value] of Object.entries(fields))dl.append(el("dt",null,key),el("dd",null,value));root.append(dl);
   for(const [panel,key,id] of [[1,"current","currentTiers"],[2,"external","externalTiers"]]){
     const target=$(id),chosen=stages[panel]?.selected.find(i=>i.id===selected)?.tier;
-    const levels=[{triangles:instance.source_triangles,error_m:0},...instance[key]];
+    const levels=[{triangles:meshInfo.triangles,error_m:0},...meshInfo[key]];
     levels.forEach((level,i)=>{
       const row=el("button","list-row tier-row"+(i===chosen?" selected":""));
       const name=panel===1&&summary.config.cluster?(i===0?"Source":i===1?"Finest":"Cut "+(i-1)):"LOD "+i;
@@ -292,15 +312,15 @@ $("findCurrent").onclick=()=>fitTriangleBudget("current");
 $("findExternal").onclick=()=>fitTriangleBudget("external");
 $("budgetSlider").onchange=()=>update();
 $("run").onclick=()=>update({applyPolicy:true});
-$("cancel").onclick=()=>{clearTimeout(projectionTimer);projectionTimer=null;++request;worker?.terminate();worker=null;busy=false;summary=null;rerun=false;controls();activity("Cancelled · Update comparison to reopen the asset");};
+$("cancel").onclick=()=>{clearTimeout(projectionTimer);projectionTimer=null;++request;worker?.terminate();worker=null;busy=false;releaseCatalogue();summary=null;rerun=false;controls();activity("Cancelled · Update comparison to reopen the asset");};
 for(const id of ["open","welcomeOpen"])$(id).onclick=()=>$("file").click();
 
-function sample(){void openFile(new File([JSON.stringify(demoAsset())],"Procedural tank and panels.lod.json",{type:"application/json"}),true);}
+function sample(){void openFile(new File([demo_asset()],"Procedural tank and panels.lod.json",{type:"application/json"}),true);}
 for(const id of ["sample","welcomeSample"]){$(id).disabled=false;$(id).onclick=sample;}
 installFileDrop({mode:"lod",input:$("file"),open:input=>openFile(input),onError:activity});
 $("exportReport").onclick=()=>{
   if(busy||!completed||!summary||!stages.every(Boolean))return;
-  const report={schema:"monstertruck-lod-report-v3",viewport_failure:viewportFailure,summary,settings,stages:stages.map((info,panel)=>({info,render_error:renderErrors[panel]}))};
+  const report={schema:"monstertruck-lod-report-v3",viewport_failure:viewportFailure,viewport_camera:view.camera,summary,settings,stages:stages.map((info,panel)=>({info,render_error:renderErrors[panel]}))};
   const link=el("a");const url=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)+"\n"],{type:"application/json"}));
   link.href=url;link.download="lod-comparison.json";document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 };

@@ -10,6 +10,14 @@ use web_time::Instant;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
+mod budget;
+pub use budget::{BudgetCatalogue, BudgetCurve, BudgetPoint, CataloguePanel, ReprojectedCut};
+mod demo;
+pub use demo::demo_asset;
+
+mod validation;
+pub use validation::{AssetValidation, validate_asset};
+
 mod cluster;
 pub use cluster::ClusterPolicy;
 use cluster::{ClusterInfo, ClusterMesh};
@@ -253,7 +261,7 @@ impl Frame {
     }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Tier {
     pub triangles: usize,
     pub error_m: f32,
@@ -364,7 +372,7 @@ struct Summary<'a> {
     instances: Vec<InstanceInfo<'a>>,
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 pub struct SelectedTier {
     pub id: u32,
     pub tier: usize,
@@ -602,7 +610,9 @@ impl LodSession {
     /// Serialize the compact instance/tier catalogue after baking.
     /// # Errors
     /// Reports invalid instance identity or serialization failure.
-    pub fn summary(&self) -> Result<String> {
+    pub fn summary(&self) -> Result<String> { Ok(serde_json::to_string(&self.summary_data()?)?) }
+
+    fn summary_data(&self) -> Result<Summary<'_>> {
         ensure!(
             self.baked.len() == self.asset.meshes.len(),
             "bake the LOD catalogue first"
@@ -625,7 +635,7 @@ impl LodSession {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(serde_json::to_string(&Summary {
+        Ok(Summary {
             name: &self.asset.name,
             policy: self.asset.policy,
             external_backend: self
@@ -641,7 +651,7 @@ impl LodSession {
             rebaked_meshes: self.rebaked_meshes,
             bake_ms: self.bake_ms,
             instances,
-        })?)
+        })
     }
 
     /// Build a deterministic orthographic error-budget cut of one tier family.
@@ -763,7 +773,7 @@ fn select<'a>(
     cut: Cut,
 ) -> (usize, &'a [u32], f64) {
     let tier = cut.ordinal.map_or_else(
-        || levels.partition_point(|level| f64::from(level.error) * scale <= cut.budget_px),
+        || budget::tier_for(levels, scale, cut.budget_px, |level| level.error),
         |ordinal| ordinal.min(levels.len()),
     );
     tier.checked_sub(1)
@@ -772,7 +782,7 @@ fn select<'a>(
             (
                 tier,
                 level.indices.as_slice(),
-                f64::from(level.error) * scale,
+                budget::projected_error(level.error, scale),
             )
         })
 }
@@ -796,11 +806,7 @@ impl LodStage {
         cache: &mut BTreeMap<(usize, usize), Vec<u32>>,
     ) -> Result<bool> {
         let tier = cut.ordinal.map_or_else(
-            || {
-                cluster
-                    .tiers
-                    .partition_point(|level| f64::from(level.error_m) * scale <= cut.budget_px)
-            },
+            || budget::tier_for(&cluster.tiers, scale, cut.budget_px, |level| level.error_m),
             |ordinal| ordinal.min(cluster.tiers.len()),
         );
         let Some(level) = tier
@@ -809,7 +815,7 @@ impl LodStage {
         else {
             return Ok(false);
         };
-        let error = f64::from(level.error_m) * scale;
+        let error = budget::projected_error(level.error_m, scale);
         ensure!(error.is_finite(), "projected cluster error overflow");
         let selected = match cache.entry((draw.mesh_id, tier)) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -1075,8 +1081,8 @@ mod tests {
         config.overrides.insert(0, override_policy);
         session.bake(config.clone())?;
         assert_eq!(session.rebaked_meshes, 1);
-        assert!(session.baked[0].current.tiers().is_empty());
-        assert!(!session.baked[1].current.tiers().is_empty());
+        assert_eq!(session.baked[0].current.tiers(), [] as [Tier; 0]);
+        assert_ne!(session.baked[1].current.tiers(), [] as [Tier; 0]);
         assert_eq!(
             session.baked[0]
                 .external
@@ -1089,7 +1095,7 @@ mod tests {
         assert_eq!(session.rebaked_meshes, 0);
         config.overrides.insert(99, config.default.clone());
         assert!(session.bake(config).is_err());
-        assert!(session.baked[0].current.tiers().is_empty());
+        assert_eq!(session.baked[0].current.tiers(), [] as [Tier; 0]);
         Ok(())
     }
 
