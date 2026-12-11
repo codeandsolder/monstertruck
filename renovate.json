@@ -3,5 +3,18 @@
   "extends": [
     "github>codeandsolder/ci-workflows:renovate-fleet",
     "github>codeandsolder/ci-workflows:renovate-native-automerge"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^justfile$/"
+      ],
+      "matchStrings": [
+        "rdme_version\\s*:=\\s*\"(?<currentValue>[^\"\\s]+)\""
+      ],
+      "datasourceTemplate": "crate",
+      "depNameTemplate": "cargo-rdme"
+    }
   ]
 }

@@ -32,6 +32,9 @@ const editor=new PolicyEditor($("policyEditor"),$("policyStatus"),()=>{
   $("run").textContent=editor.dirty?"Apply LOD settings":"Apply & compare";
 });
 const plot=new BudgetPlot($("budgetCurve"),$("budgetCaption"),budget=>applyBudget(budget));
+const liveOption=$("mode").querySelector('option[value="live"]');
+liveOption.disabled=true;
+$("mode").value="budget";
 const isLive=()=>$("mode").value==="live";
 const extentNow=()=>isLive()?view.projectedExtent:2**Number($("extent").value);
 const policyDirty=()=>!!summary&&editor.dirty;
@@ -42,6 +45,19 @@ function updateExtentLabel(){
   if(summary)$("modelScale").textContent="Model extent "+precise(summary.frame.span_m)+" m · "+precise(extent/summary.frame.span_m)+" px/m";
 }
 function projectionChanged(){
+  const available=view.projectedExtent!==null;
+  const wasDisabled=liveOption.disabled;
+  liveOption.disabled=!available;
+  if(!available&&isLive()){
+    $("mode").value="budget";
+    labels();
+    if(summary&&!busy)update();
+    return;
+  }
+  if(available&&wasDisabled&&!file){
+    $("mode").value="live";
+    labels();
+  }
   if(!isLive())return;
   updateExtentLabel();
   if(!summary)return;
@@ -134,12 +150,18 @@ function labels(){
 }
 async function openFile(input,planar=null,config=null){
   const token=++request;
-  if(file!==input){$("mode").value="live";$("extent").value="9";$("budget").value="1";$("tier").value="0";$("generation").open=false;}
+  const newAsset=file!==input;
+  if(newAsset){$("mode").value=view.projectedExtent===null?"budget":"live";$("extent").value="9";$("budget").value="1";$("tier").value="0";$("generation").open=false;}
   newWorker();file=input;reset();busy=true;labels();controls();
   $("filename").textContent=input.name;$("filemeta").textContent=n(input.size/1024)+" KiB · Local asset";
   $("welcome").hidden=true;if(!viewportFailure)$("viewportError").hidden=true;activity("Reading immutable mesh definitions…");
   try{
-    await view.ready;
+    await view.ready;if(token!==request)return;
+    // The sample may have been opened before the WASM controller initialized.
+    // Decide the default only once controls are ready, without overriding an
+    // existing asset's selected manual mode.
+    liveOption.disabled=view.projectedExtent===null;
+    if(newAsset){$("mode").value=liveOption.disabled?"budget":"live";labels();}
     const bytes=await input.arrayBuffer();if(token!==request)return;
     // The exported KSP policy is vessel; static public demo opts in explicitly.
     settings=readSettings();if(!settings)throw Error("Invalid settings");

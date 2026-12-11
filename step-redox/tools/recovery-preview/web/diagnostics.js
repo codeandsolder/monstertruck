@@ -11,9 +11,18 @@ export function collectDiagnostics(stages, renderErrors, replay, replayIssue, ru
   const rows = [];
   for (const [panel, stage] of stages.entries()) {
     for (const message of stage?.notes ?? []) rows.push({panel, kind:"Stage note", message});
-    for (const group of stage?.groups ?? []) {
-      if (group.diagnostic) rows.push({panel, kind:"Region", message:group.diagnostic,
-        label:group.label, sources:group.sources, group:group.id});
+    for (const candidate of stage?.screw_candidates ?? []) {
+      rows.push({panel, kind:"Screw hypothesis", label:"Measured screw carrier",
+        message:"Bounded carrier fit; shared native trim construction pending",
+        sources:candidate.sources, inputPolygons:candidate.input_polygons, parameters:candidate.parameters});
+    }
+    // Rank mesh failures by affected input coverage, not arbitrary region
+    // order. A single large failed carrier can dwarf hundreds of tiny ones.
+    const failed = (stage?.groups ?? []).filter(group => group.diagnostic);
+    if (panel === 2) failed.sort((a,b) => (b.input_polygons ?? 0) - (a.input_polygons ?? 0));
+    for (const group of failed) {
+      rows.push({panel, kind:"Region", message:group.diagnostic,
+        label:group.label, sources:group.sources, group:group.id, inputPolygons:group.input_polygons});
     }
     if (renderErrors[panel]) rows.push({panel, kind:"GPU upload", message:renderErrors[panel]});
   }

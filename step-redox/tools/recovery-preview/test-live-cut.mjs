@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import {projectedExtent,selectedTier,reprojectUnchanged} from "./web/live-cut.js";
-assert.equal(projectedExtent(2,1200,600,3),Math.max(Math.fround(2*Math.fround(400/600))*300,400));
-assert.equal(projectedExtent(2,1200,600,1),600);
+import {selectedTier,reprojectUnchanged} from "./web/live-cut.js";
 const instances=[
   {id:1,scale:1,current:[{error_m:0,triangles:20},{error_m:.02,triangles:10}]},
   {id:2,scale:2,current:[{error_m:.005,triangles:40},{error_m:.02,triangles:10}]}
@@ -23,4 +21,4 @@ const before=JSON.stringify(stage);
 assert.equal(reprojectUnchanged(stage,instances,"current",500,.6),null);
 assert.equal(JSON.stringify(stage),before);
 assert.equal(reprojectUnchanged({...stage,selected:[stage.selected[1],stage.selected[0]]},instances,"current",50,.6),null);
-console.log("Live camera projection, exact cut identity and retained geometry passed");
+console.log("Exact cut identity and retained geometry passed");

@@ -1169,6 +1169,10 @@ mod tests {
         curve: CurveSupport,
     ) -> EdgeGeometry {
         EdgeGeometry {
+            points_mm: [
+                decode(start).expect("test start"),
+                decode(end).expect("test end"),
+            ],
             start,
             end,
             start_vertex: 1,

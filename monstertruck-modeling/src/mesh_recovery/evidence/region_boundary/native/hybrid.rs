@@ -265,7 +265,7 @@ pub enum HybridRecoveryError {
         requires_chart_cut: bool,
         /// Original source paths implicated by face/periodic-chart witnesses.
         source_paths: Box<[Box<[RegionBoundaryEdge]>]>,
-        /// Original vertices implicated by a pinched boundary.
+        /// Original vertices implicated by pinches or finite-domain exclusion.
         vertices: Box<[usize]>,
     },
 }
@@ -282,7 +282,8 @@ fn retained_region_error(
     let mut vertices = BTreeSet::new();
     for obstacle in &region.face_obstacles {
         match *obstacle {
-            NativeFaceObstacle::PinchedVertex(vertex) => {
+            NativeFaceObstacle::PinchedVertex(vertex)
+            | NativeFaceObstacle::MissingSourceVertex(vertex) => {
                 vertices.insert(vertex);
             }
             NativeFaceObstacle::SharedEdge { trim, .. } => {

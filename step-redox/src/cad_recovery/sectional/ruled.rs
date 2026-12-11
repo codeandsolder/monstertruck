@@ -478,6 +478,30 @@ mod native_tests {
     use anyhow::Result;
 
     #[test]
+    fn partitioned_spline_relief_retains_raw_vertex_incidence() -> Result<()> {
+        let kernel = MonstertruckKernel::project_standard();
+        let bytes =
+            include_bytes!("../../../validation/fixtures/native_relief_raw_trim_52f96f03.step");
+        let report = recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
+        assert_eq!(report.body_count, 1);
+        assert_eq!(report.constructively_recovered_solid_count, 1);
+        assert_eq!(report.unrecovered_solid_count, 0);
+        assert_eq!(
+            report.source_boundary_verified_solids,
+            [report.body_scan.solids[0].source]
+        );
+        let fragments = report.selected_fragments().collect::<Vec<_>>();
+        let [body] = fragments.as_slice() else {
+            anyhow::bail!("expected one constructive body, got {}", fragments.len());
+        };
+        let fragment = &body.fragment;
+        let rebuilt = kernel.evaluate(&fragment.model, fragment.root)?;
+        let summary = kernel.summarize(&rebuilt);
+        assert!(summary.is_single_solid(), "{summary:?}");
+        Ok(())
+    }
+
+    #[test]
     fn tapered_host_prefers_a_certified_multistation_loft() -> Result<()> {
         let kernel = MonstertruckKernel::project_standard();
         let bytes =
