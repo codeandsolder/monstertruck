@@ -113,7 +113,7 @@ fn local_controls(net: &BsplineSurface<Vector4>, chart: ToroidalTensorChart) -> 
     if !scale.is_finite() || scale <= 0.0 {
         return None;
     }
-    let basis = [chart.radial, chart.axis.cross(chart.radial), chart.axis];
+    let basis = [chart.radial, chart.axis.cross(&chart.radial), chart.axis];
     let local = |p: &Vector4| -> Option<IntervalControl> {
         let weight = Interval::point(p.w).checked_div(Interval::point(scale))?;
         let xyz = [p.x, p.y, p.z];

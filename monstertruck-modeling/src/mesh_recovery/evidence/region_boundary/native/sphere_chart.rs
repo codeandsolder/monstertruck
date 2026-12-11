@@ -9,7 +9,7 @@ use super::{
     normal_basis,
 };
 use crate::mesh_recovery::RegionTrimLoops;
-use crate::{Edge, InnerSpace, Point3, Vector3};
+use crate::{Edge, Point3, Vector3};
 use monstertruck_geometry::prelude::TryIntoHomogeneousBsplineCurve;
 use std::collections::BTreeSet;
 
@@ -22,23 +22,23 @@ fn separator(vectors: &[Vector3], margin: f64) -> Option<Vector3> {
     // vertex centroid, this is not biased by the tessellation density.
     // The certificate is the minimum signed projection, not convergence.
     for _ in 0..256 {
-        let length = candidate.magnitude();
+        let length = candidate.norm();
         if !length.is_finite() || length <= margin {
             return None;
         }
         let direction = candidate / length;
         let support = *vectors
             .iter()
-            .min_by(|a, b| a.dot(direction).total_cmp(&b.dot(direction)))?;
-        if support.dot(direction) > margin {
+            .min_by(|a, b| a.dot(&direction).total_cmp(&b.dot(&direction)))?;
+        if support.dot(&direction) > margin {
             return Some(direction);
         }
         let delta = support - candidate;
-        let denom = delta.magnitude2();
+        let denom = delta.norm_squared();
         if !denom.is_finite() || denom <= 0.0 {
             return None;
         }
-        let step = (-candidate.dot(delta) / denom).clamp(0.0, 1.0);
+        let step = (-candidate.dot(&delta) / denom).clamp(0.0, 1.0);
         let next = candidate + delta * step;
         if next == candidate {
             return None;
@@ -204,7 +204,7 @@ mod tests {
         points.push(Vector3::new(-1.0, 1.0, 0.0));
         points.push(Vector3::new(-1.0, 0.2, 0.0));
         let direction = separator(&points, 1.0e-7);
-        assert!(direction.is_some_and(|n| points.iter().all(|p| p.dot(n) > 1.0e-7)));
+        assert!(direction.is_some_and(|n| points.iter().all(|p| p.dot(&n) > 1.0e-7)));
         points.push(Vector3::new(0.0, -1.0, 0.0));
         assert!(separator(&points, 1.0e-7).is_none());
     }

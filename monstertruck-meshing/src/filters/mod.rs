@@ -1,7 +1,7 @@
 use crate::{
-    Adjacency, BoundingBox, ElementWise, EuclideanSpace, Faces, InnerSpace, Matrix3, MetricSpace,
-    Point3, PolygonMesh, SquareMatrix, StandardAttributes, StandardVertex, Tolerance, Vector2,
-    Vector3, Vertex, Zero, face_normal, nonpositive_tolerance, polygon_mesh,
+    Adjacency, AffinePoint, BoundingBox, ComponentWise, Faces, Matrix3, MetricSpace, Point3,
+    PolygonMesh, StandardAttributes, StandardVertex, Tolerance, Vector2, Vector3, Vertex, Zero,
+    face_normal, nonpositive_tolerance, polygon_mesh,
 };
 use polygon_mesh::PolygonMeshEditor;
 

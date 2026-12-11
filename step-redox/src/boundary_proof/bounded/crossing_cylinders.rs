@@ -310,7 +310,7 @@ mod tests {
     use crate::boundary_proof::point_key;
     use crate::brep::CurveSupport;
     use anyhow::{Context, Result, bail};
-    use monstertruck_geometry::prelude::{InnerSpace, Point3, Vector3};
+    use monstertruck_geometry::prelude::{Point3, Vector3};
     use std::f64::consts::PI;
 
     fn supports() -> [OrientedSupportKey; 2] {
@@ -486,7 +486,7 @@ mod tests {
         // Endpoints match, but an off-carrier interior must not qualify.
         let mut leader = whole.bounded_leader(1e-9, 8192).context("leader")?.curve;
         let mid_control = leader.control_points().len() / 2;
-        *leader.control_point_mut(mid_control) += Vector3::unit_z() * 0.001;
+        *leader.control_point_mut(mid_control) += Vector3::z() * 0.001;
         let deformed_edge = EdgeGeometry {
             start: arc.start,
             end: arc.end,
@@ -505,7 +505,7 @@ mod tests {
             )
             .is_none()
         );
-        assert!((end - origin).magnitude() > 0.3);
+        assert!((end - origin).norm() > 0.3);
         Ok(())
     }
 }

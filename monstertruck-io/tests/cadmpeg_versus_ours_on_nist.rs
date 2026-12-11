@@ -93,7 +93,7 @@ fn centred_volume(mesh: &PolygonMesh) -> f64 {
             high[axis] = high[axis].max(p[axis]);
         }
     }
-    let centre = low.midpoint(high).to_vec();
+    let centre = low.midpoint(high).coords;
     mesh.faces()
         .triangle_iter()
         .map(|[a, b, c]| {
@@ -102,7 +102,8 @@ fn centred_volume(mesh: &PolygonMesh) -> f64 {
                 positions[b.pos] - centre,
                 positions[c.pos] - centre,
             );
-            p.to_vec().dot(q.to_vec().cross(r.to_vec()))
+            p.position_vector()
+                .dot(&q.position_vector().cross(&r.position_vector()))
         })
         .sum::<f64>()
         / 6.0
@@ -145,7 +146,7 @@ fn mesh_into(
     match catching(|| triangulate(diagonal * RELATIVE_TOLERANCE)) {
         Err(_) => total.panicked += 1,
         Ok(mut mesh) => {
-            mesh.put_together_same_attrs(TOLERANCE * 50.0)
+            mesh.put_together_same_attrs(KERNEL_EPSILON * 50.0)
                 .remove_degenerate_faces();
             match mesh.shell_condition() {
                 ShellCondition::Closed => total.closed += 1,
@@ -165,7 +166,7 @@ fn diagonal_of(points: impl Iterator<Item = Point3>) -> f64 {
             high[axis] = high[axis].max(p[axis]);
         }
     }
-    (high - low).magnitude().max(1.0)
+    (high - low).norm().max(1.0)
 }
 
 /// Our reader: every shell record, converted to a trimmed shell and meshed.

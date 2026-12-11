@@ -4,7 +4,7 @@ use crate::{BsplineCurve, KnotVector, Vector4};
 fn frame() -> Frame {
     Frame {
         center: Point3::new(0.0, 0.0, 0.0),
-        basis: [Vector3::unit_x(), Vector3::unit_y(), Vector3::unit_z()],
+        basis: [Vector3::x(), Vector3::y(), Vector3::z()],
         major: Some(3.0),
         varying: 0,
         direction: 1.0,
@@ -219,7 +219,7 @@ fn shared_chart_junction_encloses_physical_endpoint_discrepancy()
     assert!(
         enclose_endpoint(
             &mut control,
-            vertices[0].point() + Vector3::unit_z() * 2.0 * crate::KERNEL_EPSILON
+            vertices[0].point() + Vector3::z() * 2.0 * crate::KERNEL_EPSILON
         )
         .is_none()
     );

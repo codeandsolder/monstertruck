@@ -6,10 +6,7 @@ fn sphere_interference() -> anyhow::Result<()> {
     let sphere1 = common::shapes::sphere(Point3::new(0.0, 0.0, 2.0), 1.0, 50, 50)?;
     assert_eq!(
         sphere0.extract_interference(&sphere1),
-        [] as [(
-            monstertruck_modeling::cgmath::Point3<f64>,
-            monstertruck_modeling::cgmath::Point3<f64>
-        ); 0]
+        [] as [(monstertruck_modeling::Point3, monstertruck_modeling::Point3); 0]
     );
     let sphere0 = common::shapes::sphere(Point3::new(0.0, 0.0, -0.7), 1.0, 50, 50)?;
     let sphere1 = common::shapes::sphere(Point3::new(0.0, 0.0, 0.7), 1.0, 50, 50)?;
@@ -18,18 +15,15 @@ fn sphere_interference() -> anyhow::Result<()> {
     println!("extract interference: {}s", instant.elapsed().as_secs_f64());
     assert_ne!(
         segs,
-        [] as [(
-            monstertruck_modeling::cgmath::Point3<f64>,
-            monstertruck_modeling::cgmath::Point3<f64>
-        ); 0]
+        [] as [(monstertruck_modeling::Point3, monstertruck_modeling::Point3); 0]
     );
     let mut counter = Point3::origin();
     for (pt0, pt1) in segs {
         assert!(pt0[2].so_small());
         assert!(pt1[2].so_small());
-        assert!(f64::abs(pt0.to_vec().magnitude2() - 0.51) < 0.05);
-        assert!(f64::abs(pt1.to_vec().magnitude2() - 0.51) < 0.05);
-        counter += if pt0.to_vec().cross(pt1.to_vec())[2] > 0.0 {
+        assert!(f64::abs(pt0.position_vector().norm_squared() - 0.51) < 0.05);
+        assert!(f64::abs(pt1.position_vector().norm_squared() - 0.51) < 0.05);
+        counter += if pt0.position_vector().cross(&pt1.position_vector())[2] > 0.0 {
             pt1 - pt0
         } else {
             pt0 - pt1

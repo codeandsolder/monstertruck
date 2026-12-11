@@ -329,7 +329,7 @@ impl<'a> ReleaseContext<'a> {
         error: &HybridRecoveryError,
         selected: &[usize],
     ) -> Vec<Vec<Vec<usize>>> {
-        use crate::{InnerSpace, Point3, Vector3, mesh_recovery::BoundaryPatchError};
+        use crate::{Point3, Vector3, mesh_recovery::BoundaryPatchError};
         let HybridRecoveryError::Patch {
             error:
                 BoundaryPatchError::Facet {
@@ -347,7 +347,7 @@ impl<'a> ReleaseContext<'a> {
             points
                 .iter()
                 .zip(points.iter().cycle().skip(1))
-                .map(|(&a, &b)| (a - origin).cross(b - origin))
+                .map(|(&a, &b)| (a - origin).cross(&(b - origin)))
                 .sum::<Vector3>()
         };
         if input.source.len() < 3
@@ -360,7 +360,7 @@ impl<'a> ReleaseContext<'a> {
         {
             return Vec::new();
         }
-        let agreement = normal(&input.source).dot(normal(&input.native));
+        let agreement = normal(&input.source).dot(&normal(&input.native));
         if !agreement.is_finite() || agreement > 0.0 {
             return Vec::new();
         }
@@ -376,7 +376,7 @@ impl<'a> ReleaseContext<'a> {
             .zip(&input.source)
             .zip(&input.native)
         {
-            if (source - native).magnitude() <= tolerance {
+            if (source - native).norm() <= tolerance {
                 continue;
             }
             for &support in &self.vertex_supports[vertex] {
@@ -981,7 +981,7 @@ mod tests {
     fn cone_witness_is_normalized_spatial_distance() {
         let cone = SurfaceCarrier::LinearRevolution {
             origin: Point3::new(0.0, 0.0, 0.0),
-            axis: Vector3::unit_z(),
+            axis: Vector3::z(),
             radius_at_origin: 1.0,
             slope: 1.0,
         };

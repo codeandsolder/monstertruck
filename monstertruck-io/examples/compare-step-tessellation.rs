@@ -7,7 +7,7 @@ use anyhow::Result;
 use clap::Parser;
 use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::Table;
-use monstertruck_mesh::{InnerSpace, Point3, PolygonMesh};
+use monstertruck_mesh::{Point3, PolygonMesh};
 use monstertruck_meshing::{analyzers::CalcVolume, tessellation::MeshableShape};
 use monstertruck_modeling::{Curve, Surface};
 use monstertruck_topology::compress::CompressedShell;
@@ -65,7 +65,7 @@ fn mesh_area(mesh: &PolygonMesh) -> f64 {
                 .map(|pair| {
                     let a = mesh.positions()[pair[0].pos] - origin;
                     let b = mesh.positions()[pair[1].pos] - origin;
-                    a.cross(b).magnitude() * 0.5
+                    a.cross(&b).norm() * 0.5
                 })
                 .sum::<f64>()
         })

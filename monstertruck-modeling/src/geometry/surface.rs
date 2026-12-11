@@ -3,16 +3,16 @@
 use super::parameter_curves::{same_surface_parameterization, sampled_curve_lies_on_surface};
 use super::{
     AnalyticSurfaceKind, BoundedSurface, BsplineCurve, BsplineSurface, Curve, Deserialize,
-    ExtrusionSurface, From, Homogeneous, HomogeneousSurfaceConversion, HomotopySurface,
-    IncludeCurve, InnerSpace, Invertible, Matrix3, Matrix4, MetricSpace, NurbsCurve, NurbsSurface,
-    ParameterDivision2D, ParametricCurve, ParametricSurface, ParametricSurface3D, Plane, Point2,
-    Point3, Processor, Rad, RevolutionSurface, SearchNearestParameter, SearchParameter,
+    ExtrusionSurface, From, GeometryTransform, Homogeneous, HomogeneousSurfaceConversion,
+    HomotopySurface, IncludeCurve, Invertible, Matrix3, Matrix4, MetricSpace, NurbsCurve,
+    NurbsSurface, ParameterDivision2D, ParametricCurve, ParametricSurface, ParametricSurface3D,
+    Plane, Point2, Point3, Processor, RevolutionSurface, SearchNearestParameter, SearchParameter,
     SearchParameterD2, SearchParameterHint2D, Serialize, Sphere, SupportsExactPatchDomains,
     SurfaceParameter, SurfaceParameterRectangle, Tmesh, ToSameGeometry, Tolerance, Torus,
-    Transform, Transformed, TryIntoAnalyticSurfaceKind, TryIntoBsplineSurface,
+    Transformed, TryIntoAnalyticSurfaceKind, TryIntoBsplineSurface,
     TryIntoHomogeneousBsplineSurface, Vector3, Vector4, algo, env,
 };
-use crate::SquareMatrix;
+use monstertruck_core::math::{Rotation3, Unit};
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
 use monstertruck_geometry::analytic_carrier::{
     AnalyticCarrier, AnalyticSupport, CarrierDomainRelation,
@@ -229,7 +229,7 @@ fn revolution_surface_includes_curve(
 ) -> bool {
     // The revolution generator belongs to the processor's local chart,
     // while the incident edge is expressed in world coordinates.
-    let Some(inverse) = surface.transform().invert() else {
+    let Some(inverse) = surface.transform().try_inverse() else {
         return false;
     };
     let curve = &curve.transformed(inverse);
@@ -343,20 +343,20 @@ impl ToSameGeometry<Surface> for RevolutionSurface<Curve> {
 
 fn transform_preserves_nearest_parameter(transform: &Matrix4) -> bool {
     let tol = DEFAULT_NUMERICAL_TOLERANCES.same_domain_similarity;
-    let x = Vector3::new(transform.x.x, transform.x.y, transform.x.z);
-    let y = Vector3::new(transform.y.x, transform.y.y, transform.y.z);
-    let z = Vector3::new(transform.z.x, transform.z.y, transform.z.z);
-    let scale2 = x.magnitude2();
+    let x = Vector3::new(transform[(0, 0)], transform[(1, 0)], transform[(2, 0)]);
+    let y = Vector3::new(transform[(0, 1)], transform[(1, 1)], transform[(2, 1)]);
+    let z = Vector3::new(transform[(0, 2)], transform[(1, 2)], transform[(2, 2)]);
+    let scale2 = x.norm_squared();
     scale2 > tol
-        && f64::abs(y.magnitude2() - scale2) <= tol
-        && f64::abs(z.magnitude2() - scale2) <= tol
-        && f64::abs(x.dot(y)) <= tol
-        && f64::abs(x.dot(z)) <= tol
-        && f64::abs(y.dot(z)) <= tol
-        && f64::abs(transform.x.w) <= tol
-        && f64::abs(transform.y.w) <= tol
-        && f64::abs(transform.z.w) <= tol
-        && f64::abs(transform.w.w - 1.0) <= tol
+        && f64::abs(y.norm_squared() - scale2) <= tol
+        && f64::abs(z.norm_squared() - scale2) <= tol
+        && f64::abs(x.dot(&y)) <= tol
+        && f64::abs(x.dot(&z)) <= tol
+        && f64::abs(y.dot(&z)) <= tol
+        && f64::abs(transform[(3, 0)]) <= tol
+        && f64::abs(transform[(3, 1)]) <= tol
+        && f64::abs(transform[(3, 2)]) <= tol
+        && f64::abs(transform[(3, 3)] - 1.0) <= tol
 }
 
 fn revolution_surface_nearest_parameter(
@@ -368,8 +368,8 @@ fn revolution_surface_nearest_parameter(
     if env::var("MT_BOOL_DISABLE_REVOLUTION_NEAREST_FAST_PATH").is_err()
         && transform_preserves_nearest_parameter(surface.transform())
     {
-        let inv = surface.transform().inverse_transform()?;
-        let point = inv.transform_point(point);
+        let inv = surface.transform().inverse_map()?;
+        let point = inv.apply_point(point);
         let entity_hint = if surface.orientation() {
             hint
         } else {
@@ -405,10 +405,11 @@ fn revolution_processor_presearch_separable(
     // The factors swap axes on inversion, but the grid traversal, tie
     // rule, endpoint arithmetic and work accounting are shared.
     let curve_factor = |parameter| curve.evaluate(parameter);
-    let rotation_factor = |angle| Matrix3::from_axis_angle(axis, Rad(angle));
+    let rotation_factor =
+        |angle| Rotation3::from_axis_angle(&Unit::new_unchecked(axis), angle).into_inner();
     let distance = |curve_point: &Point3, rotation: &Matrix3| {
         transform
-            .transform_point(origin + *rotation * (*curve_point - origin))
+            .apply_point(origin + *rotation * (*curve_point - origin))
             .distance2(point)
     };
     if rotted.orientation() {
@@ -591,7 +592,7 @@ impl ToSameGeometry<Surface> for HomotopySurface<Curve, Curve> {
 impl ToSameGeometry<Surface> for ExtrusionSurface<Curve, Vector3> {
     fn to_same_geometry(&self) -> Surface {
         let vector = self.extruding_vector();
-        let translation = Matrix4::from_translation(vector);
+        let translation = Matrix4::new_translation(&vector);
         match self.entity_curve() {
             Curve::Line(line) => Plane::new(line.0, line.1, line.0 + vector).into(),
             Curve::BsplineCurve(curve0) => {
@@ -624,7 +625,7 @@ impl ToSameGeometry<Surface> for ExtrusionSurface<Curve, Vector3> {
 #[cfg(test)]
 mod revolution_presearch_tests {
     use super::*;
-    use crate::{EuclideanSpace, Line};
+    use crate::Line;
 
     #[test]
     fn separable_presearch_preserves_invalid_query_fallback_and_zero_divisions() {
@@ -632,7 +633,7 @@ mod revolution_presearch_tests {
         let mut surface = Processor::new(RevolutionSurface::by_revolution(
             profile,
             Point3::origin(),
-            Vector3::unit_z(),
+            Vector3::z(),
         ));
         let ranges = ((0.2, 0.7), (0.3, 0.8));
         for _ in 0..2 {
@@ -657,7 +658,7 @@ mod revolution_presearch_tests {
         let mut surface = Processor::new(RevolutionSurface::by_revolution(
             profile,
             Point3::origin(),
-            Vector3::unit_z(),
+            Vector3::z(),
         ));
         surface.invert();
         let angle = 20.0f64.mul_add(std::f64::consts::PI, 0.2);
@@ -676,7 +677,7 @@ mod revolution_presearch_tests {
         let surface = Processor::new(RevolutionSurface::by_revolution(
             profile,
             Point3::origin(),
-            Vector3::unit_z(),
+            Vector3::z(),
         ));
         let ranges = ((-10.0, -3.0), (0.0, 0.0));
         let ratio = 4.0 / 5.0;
@@ -727,7 +728,7 @@ mod extrusion_same_geometry_tests {
         for (u, v) in [(0.0, 0.0), (0.25, 0.75), (0.8, 0.4), (1.0, 1.0)] {
             let expected = extrusion.evaluate(u, v);
             let actual = converted.evaluate(u, v);
-            assert!((actual - expected).magnitude() < KERNEL_EPSILON);
+            assert!((actual - expected).norm() < KERNEL_EPSILON);
         }
     }
 }
@@ -744,7 +745,7 @@ mod analytic_carrier_tests {
         let revolution = RevolutionSurface::by_revolution(
             Curve::Line(Line(first, second)),
             Point3::new(0.0, 0.0, 0.0),
-            Vector3::unit_z(),
+            Vector3::z(),
         );
         Surface::Revolution(Processor::new(revolution))
     }

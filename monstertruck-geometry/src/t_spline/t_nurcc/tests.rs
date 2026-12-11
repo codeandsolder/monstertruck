@@ -7,14 +7,14 @@ use std::sync::Arc;
 /// and all verticies in the first octant.
 fn cube_spec() -> (Vec<Point3>, Vec<TnurccFaceSpec>) {
     let points = vec![
-        Point3::from((0.0, 0.0, 0.0)), // 0
-        Point3::from((0.0, 0.0, 1.0)), // 1
-        Point3::from((1.0, 0.0, 1.0)), // 2
-        Point3::from((1.0, 0.0, 0.0)), // 3
-        Point3::from((0.0, 1.0, 0.0)), // 4
-        Point3::from((0.0, 1.0, 1.0)), // 5
-        Point3::from((1.0, 1.0, 1.0)), // 6
-        Point3::from((1.0, 1.0, 0.0)), // 7
+        Point3::new(0.0, 0.0, 0.0), // 0
+        Point3::new(0.0, 0.0, 1.0), // 1
+        Point3::new(1.0, 0.0, 1.0), // 2
+        Point3::new(1.0, 0.0, 0.0), // 3
+        Point3::new(0.0, 1.0, 0.0), // 4
+        Point3::new(0.0, 1.0, 1.0), // 5
+        Point3::new(1.0, 1.0, 1.0), // 6
+        Point3::new(1.0, 1.0, 0.0), // 7
     ];
 
     let faces = vec![

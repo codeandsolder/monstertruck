@@ -348,7 +348,7 @@ fn trimmed_geometric_slit_cleanup_requires_face_local_retrace() {
         slit.faces,
         [] as [monstertruck_topology::compress::CompressedTrimmedFace<
             (),
-            monstertruck_modeling::Line<monstertruck_core::cgmath::Point2<f64>>,
+            monstertruck_modeling::Line<monstertruck_core::Point2>,
         >; 0]
     );
     assert_eq!(slit.face_stable_ids, Some(Vec::new()));

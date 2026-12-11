@@ -72,7 +72,7 @@ impl AssemblySection {
                     match document.physical_placement(section, edge.matrix()) {
                         Ok(matrix) => (
                             Some(std::array::from_fn(|row| {
-                                std::array::from_fn(|column| matrix[column][row])
+                                std::array::from_fn(|column| matrix[(row, column)])
                             })),
                             None,
                         ),
@@ -129,7 +129,7 @@ impl AssemblySection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use monstertruck_core::cgmath64::{Matrix4, Point3, Transform as _};
+    use monstertruck_core::{Matrix4, Point3};
     use monstertruck_io::step::load::{ParsedStepSource, StepCoordinateSpace};
 
     #[test]
@@ -168,12 +168,7 @@ mod tests {
             let m = usage
                 .transform_mm
                 .context("physical placement unavailable")?;
-            Ok(Matrix4::from_cols(
-                std::array::from_fn::<_, 4, _>(|row| m[row][0]).into(),
-                std::array::from_fn::<_, 4, _>(|row| m[row][1]).into(),
-                std::array::from_fn::<_, 4, _>(|row| m[row][2]).into(),
-                std::array::from_fn::<_, 4, _>(|row| m[row][3]).into(),
-            ))
+            Ok(Matrix4::from_fn(|row, column| m[row][column]))
         };
         let cases = [
             (0, 0, [99.0, 220.0, 300.0]),
@@ -183,7 +178,7 @@ mod tests {
         ];
         for (outer, inner, expected) in cases {
             let transform = matrix(&root.usages[outer])? * matrix(&carrier.usages[inner])?;
-            let actual = transform.transform_point(Point3::new(1.0, 0.0, 0.0));
+            let actual = transform.transform_point(&Point3::new(1.0, 0.0, 0.0));
             for axis in 0..3 {
                 assert!(
                     (actual[axis] - expected[axis]).abs() < 1e-10,

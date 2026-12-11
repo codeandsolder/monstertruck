@@ -264,7 +264,7 @@ where
             .search_parameter(point, None, 100)
             .or_else(|| surface.search_nearest_parameter(point, None, 100))?;
         let normal = surface.normal(u, v);
-        let length = normal.magnitude();
+        let length = normal.norm();
         if !length.is_finite() || length <= f64::EPSILON {
             return None;
         }
@@ -1091,9 +1091,9 @@ mod structural_classification_tests {
 
     fn unit_cube() -> Solid<Point3, Curve, Surface> {
         let vertex = builder::vertex(Point3::origin());
-        let edge = builder::extrude(&vertex, Vector3::unit_x());
-        let face = builder::extrude(&edge, Vector3::unit_y());
-        builder::extrude(&face, Vector3::unit_z())
+        let edge = builder::extrude(&vertex, Vector3::x());
+        let face = builder::extrude(&edge, Vector3::y());
+        builder::extrude(&face, Vector3::z())
     }
 
     fn flat_region(xlo: f64, xhi: f64, z: f64, key: usize) -> AltRegion<Curve, Surface> {
@@ -1392,7 +1392,7 @@ mod structural_classification_tests {
                 .collect(),
         );
         let samples = sample_points_on_face(&face, 1.0e-6).unwrap_or_default();
-        assert_ne!(samples, [] as [monstertruck_core::cgmath::Point3<f64>; 0]);
+        assert_ne!(samples, [] as [monstertruck_core::Point3; 0]);
         assert!(samples.len() <= 9);
         assert!(
             samples
@@ -1421,7 +1421,7 @@ mod structural_classification_tests {
         let face = Face::new_unchecked(vec![Wire::from(edges)], Surface::Plane(Plane::xy()));
 
         let samples = sample_points_on_face(&face, 1.0e-6).unwrap_or_default();
-        assert_ne!(samples, [] as [monstertruck_core::cgmath::Point3<f64>; 0]);
+        assert_ne!(samples, [] as [monstertruck_core::Point3; 0]);
         assert!(
             samples
                 .iter()
@@ -1497,7 +1497,7 @@ mod structural_classification_tests {
             Face::new_unchecked(vec![wire(&outer), wire(&hole)], Surface::Plane(Plane::xy()));
 
         let samples = sample_points_on_face(&face, 1.0e-6).unwrap_or_default();
-        assert_ne!(samples, [] as [monstertruck_core::cgmath::Point3<f64>; 0]);
+        assert_ne!(samples, [] as [monstertruck_core::Point3; 0]);
         assert!(samples.iter().all(|point| {
             let x = point.x;
             let y = point.y;
