@@ -186,6 +186,7 @@ async fn verify_replay_diagnostics(app: &Frame) -> Result<()> {
             .contains("final-body boundary proof does not apply"),
         "diagnostic detail retains full message"
     );
+    verify_clipboard(app).await?;
     app.set_value("diagnosticSearch", "no-such-diagnostic", &["input"])?;
     assert!(
         app.disabled("copyDiagnostics")?
@@ -488,4 +489,40 @@ async fn verify_assembly(app: &Frame) -> Result<()> {
         "export has physical occurrence center"
     );
     Ok(())
+}
+
+async fn verify_clipboard(app: &Frame) -> Result<()> {
+    let win = app
+        .0
+        .content_window()
+        .ok_or_else(|| error("missing application window"))?;
+    let clipboard = win.navigator().clipboard();
+    let key = JsValue::from_str("writeText");
+    let original = js_sys::Reflect::get(&clipboard, &key)?;
+    let value = Rc::new(RefCell::new(None));
+    let copied = Rc::clone(&value);
+    let write = Closure::<dyn FnMut(String) -> Promise>::new(move |text| {
+        *copied.borrow_mut() = Some(text);
+        Promise::resolve(&JsValue::UNDEFINED)
+    });
+    js_sys::Reflect::set(&clipboard, &key, write.as_ref())?;
+    let clicked = app.click("copyDiagnostics");
+    js_sys::Reflect::set(&clipboard, &key, &original)?;
+    clicked?;
+    let text = value
+        .borrow_mut()
+        .take()
+        .ok_or_else(|| error("clipboard write missing"))?;
+    assert!(
+        text.contains("final-body boundary proof does not apply"),
+        "clipboard lost replay note"
+    );
+    assert!(
+        !text.contains("Native recovery · Stage note"),
+        "clipboard ignored stage filter"
+    );
+    app.wait("clipboard completion", || {
+        Ok(app.text("activity")? == "Filtered diagnostics copied")
+    })
+    .await
 }

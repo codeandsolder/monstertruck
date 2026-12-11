@@ -358,6 +358,18 @@ impl Frame {
             Some("true"),
             "repeat and composition do not close modal"
         );
+        self.modal_pointer_cancellation()?;
+        assert_eq!(
+            button.get_attribute("aria-pressed").as_deref(),
+            Some("true"),
+            "pointer cancellation did not dismiss modal"
+        );
+        let win = self
+            .0
+            .content_window()
+            .ok_or_else(|| error("missing application window"))?;
+        win.dispatch_event(&Event::new("blur")?)?;
+        win.dispatch_event(&Event::new("focus")?)?;
         self.press_key("Escape", false, false)?;
         assert_eq!(
             button.get_attribute("aria-pressed").as_deref(),
@@ -383,6 +395,54 @@ impl Frame {
             "wire shortcut restores original state"
         );
         Ok(())
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "DOM coordinates are bounded CSS pixels"
+    )]
+    fn modal_pointer_cancellation(&self) -> Result<()> {
+        let canvas = self.element("canvas")?;
+        // Synthetic contacts cannot be captured by the browser's hardware
+        // pointer manager. Stub only that platform operation.
+        let key = JsValue::from_str("setPointerCapture");
+        let original = js_sys::Reflect::get(&canvas, &key)?;
+        let capture = Closure::<dyn FnMut(i32)>::new(|_| {});
+        js_sys::Reflect::set(&canvas, &key, capture.as_ref())?;
+        let result = (|| {
+            let rect = canvas.get_bounding_client_rect();
+            let x = (rect.left() + 2.) as i32;
+            let y = (rect.top() + 2.) as i32;
+            for (kind, id, pointer_type, buttons) in [
+                ("pointerdown", 12, "touch", 1),
+                ("pointerdown", 13, "pen", 1),
+                ("pointercancel", 13, "pen", 0),
+                ("pointerup", 12, "touch", 0),
+            ] {
+                let init = PointerEventInit::new();
+                init.set_client_x(x);
+                init.set_client_y(y);
+                init.set_pointer_id(id);
+                init.set_pointer_type(pointer_type);
+                init.set_bubbles(true);
+                init.set_buttons(buttons);
+                init.set_button(0);
+                canvas
+                    .dispatch_event(&PointerEvent::new_with_event_init_dict(kind, &init)?.into())?;
+            }
+            let wheel = WheelEventInit::new();
+            wheel.set_client_x(x);
+            wheel.set_client_y(y);
+            wheel.set_delta_y(1.);
+            wheel.set_delta_mode(1);
+            wheel.set_bubbles(true);
+            wheel.set_cancelable(true);
+            canvas
+                .dispatch_event(&WheelEvent::new_with_event_init_dict("wheel", &wheel)?.into())?;
+            Ok(())
+        })();
+        js_sys::Reflect::set(&canvas, &key, &original)?;
+        result
     }
 
     #[expect(
