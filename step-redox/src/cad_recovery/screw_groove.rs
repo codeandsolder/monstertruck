@@ -316,7 +316,7 @@ fn connected_profile(
     // material at the recovered mouth radius. This distinguishes a groove
     // from a free screw-swept rib or an unrelated connected ruled strip.
     let mut mouth_faces = BTreeSet::new();
-    for &(i, _) in ends {
+    for (i, _) in ends {
         let strip = &strips[family[i].0];
         let incident = solid
             .faces()
