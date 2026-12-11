@@ -11,7 +11,7 @@ keywords = ["truck", "graphics", "mesh"]
 categories = ["graphics"]
 
 [features]
-analyzers = []
+analyzers = ["robust"]
 filters = ["dep:num-traits"]
 tessellation = ["spade", "robust", "filters"]
 # Legacy-VTK mesh I/O, off by default: it is only needed to write `.vtu`.

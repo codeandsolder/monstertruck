@@ -1,5 +1,5 @@
 use crate::{
-    Adjacency, AffinePoint, BoundingBox, Faces, KERNEL_EPSILON, KERNEL_EPSILON_SQUARED, Matrix3,
+    Adjacency, AffinePoint, BoundingBox, Faces, KERNEL_EPSILON, KERNEL_EPSILON_SQUARED,
     MetricSpace, Origin, Point3, PolygonMesh, PolylineCurve, StandardAttributes, StandardVertex,
     Vector3, Vector4, Vertex, face_normal, hash, nonpositive_tolerance,
 };

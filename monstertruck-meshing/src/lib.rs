@@ -47,9 +47,9 @@ use monstertruck_mesh::{
     ParametricSurface3D, Point2, SearchNearestParameter, SearchParameter, SurfaceParameter, algo,
 };
 #[cfg(any(feature = "analyzers", feature = "filters"))]
-use monstertruck_mesh::{BoundingBox, Matrix3, MetricSpace};
+use monstertruck_mesh::{BoundingBox, MetricSpace};
 #[cfg(feature = "filters")]
-use monstertruck_mesh::{ComponentWise, Tolerance, Vector2, polygon_mesh};
+use monstertruck_mesh::{ComponentWise, Matrix3, Tolerance, Vector2, polygon_mesh};
 #[cfg(feature = "analyzers")]
 use monstertruck_mesh::{KERNEL_EPSILON, KERNEL_EPSILON_SQUARED, Vector4, hash};
 #[cfg(any(feature = "analyzers", feature = "filters", feature = "tessellation"))]
