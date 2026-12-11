@@ -5,8 +5,9 @@
 //! refine the common topological edges before any incident face is meshed.
 
 use super::{
-    CompressedEdge, Edge, HashMap, InnerSpace, Invertible, KERNEL_EPSILON, Parallelizable, Point3,
-    PolylineCurve, PolylineableCurve, PreMeshableSurface, SP, Shell, Vector3,
+    CompressedEdge, CompressedEdgeIndex, CompressedEdgeUse, CompressedFace, CompressedTrimmedFace,
+    Edge, HashMap, InnerSpace, Invertible, KERNEL_EPSILON, Parallelizable, Point3, PolylineCurve,
+    PolylineableCurve, PreMeshableSurface, SP, Shell, Vector3,
     boundary::{PolyBoundaryPiece, needs_boundary_refinement},
     sample_curve_with_min_points,
 };
@@ -72,7 +73,7 @@ fn refine_wire<'a, C: PolylineableCurve + 'a>(
 
 /// Refine rank-deficient indexed loops using their shared edge identities.
 /// The resulting sample chains are shared by every incident face.
-pub(super) fn refine_indexed_boundaries<'a, C, E: 'a>(
+fn refine_indexed_boundaries<'a, C, E: 'a>(
     original: &[CompressedEdge<C>],
     sampled: &mut [CompressedEdge<PolylineCurve>],
     wires: impl Iterator<Item = &'a [E]>,
@@ -147,16 +148,13 @@ pub(super) fn refine_live_boundaries<C: PolylineableCurve, S>(
 
 /// A cached face projection, including the topology check used to decide
 /// whether the common edge sample table must be refined.
-pub(super) struct ProjectedBoundary {
+struct ProjectedBoundary {
     pieces: Option<Vec<PolyBoundaryPiece>>,
     needs_refinement: bool,
 }
 
 impl ProjectedBoundary {
-    pub(super) fn new(
-        pieces: Option<Vec<PolyBoundaryPiece>>,
-        surface: &impl PreMeshableSurface,
-    ) -> Self {
+    fn new(pieces: Option<Vec<PolyBoundaryPiece>>, surface: &impl PreMeshableSurface) -> Self {
         let needs_refinement = pieces
             .as_ref()
             .is_some_and(|pieces| needs_boundary_refinement(pieces.clone(), surface));
@@ -240,22 +238,81 @@ fn refined_polyline(
     (candidate != *sampled).then_some(candidate)
 }
 
+/// Common inputs for projecting a compressed face, with or without authored
+/// face-local trims. The shared sample table is immutable during projection.
+pub(super) struct IndexedProjectionContext<'a, C, P> {
+    pub(super) original_edges: &'a [CompressedEdge<C>],
+    pub(super) edges: &'a [CompressedEdge<PolylineCurve>],
+    pub(super) tolerance: f64,
+    pub(super) sp: &'a P,
+}
+
+pub(super) trait IndexedBoundaryFace {
+    type EdgeUse;
+    type Surface: PreMeshableSurface;
+
+    fn wires(&self) -> &[Vec<Self::EdgeUse>];
+    fn surface(&self) -> &Self::Surface;
+    fn edge_index(edge: &Self::EdgeUse) -> usize;
+}
+
+impl<S: PreMeshableSurface> IndexedBoundaryFace for CompressedFace<S> {
+    type EdgeUse = CompressedEdgeIndex;
+    type Surface = S;
+
+    fn wires(&self) -> &[Vec<Self::EdgeUse>] { &self.boundaries }
+    fn surface(&self) -> &S { &self.surface }
+    fn edge_index(edge: &Self::EdgeUse) -> usize { edge.index }
+}
+
+impl<S: PreMeshableSurface, T> IndexedBoundaryFace for CompressedTrimmedFace<S, T> {
+    type EdgeUse = CompressedEdgeUse<T>;
+    type Surface = S;
+
+    fn wires(&self) -> &[Vec<Self::EdgeUse>] { &self.boundaries }
+    fn surface(&self) -> &S { &self.surface }
+    fn edge_index(edge: &Self::EdgeUse) -> usize { edge.index }
+}
+
 /// Both indexed representations refine the same shared edge table, rejecting
 /// invalid source references rather than indexing through them.
-pub(super) fn project_indexed_boundaries<C: PolylineableCurve, F: Parallelizable>(
+pub(super) fn project_indexed_boundaries<C, F, P>(
     original: &[CompressedEdge<C>],
     sampled: &mut Vec<CompressedEdge<PolylineCurve>>,
     faces: &[F],
     tolerance: f64,
-    project: impl Fn(&[CompressedEdge<PolylineCurve>], usize, &F) -> ProjectedBoundary + Parallelizable,
-    face_edges: impl Fn(&F) -> Vec<usize>,
-) -> Vec<Option<Vec<PolyBoundaryPiece>>> {
+    sp: &P,
+    collect: impl Fn(usize, &F, &IndexedProjectionContext<'_, C, P>) -> Option<Vec<PolyBoundaryPiece>>
+    + Parallelizable,
+) -> Vec<Option<Vec<PolyBoundaryPiece>>>
+where
+    C: PolylineableCurve,
+    F: IndexedBoundaryFace + Parallelizable,
+    P: SP<F::Surface>,
+{
+    refine_indexed_boundaries(
+        original,
+        sampled,
+        faces
+            .iter()
+            .flat_map(|face| face.wires().iter().map(Vec::as_slice)),
+        F::edge_index,
+        tolerance,
+    );
     refine_projected_boundaries(
         sampled,
         faces,
         tolerance,
-        |edges, index, face| project(edges, index, face),
-        face_edges,
+        |edges, index, face| {
+            let context = IndexedProjectionContext {
+                original_edges: original,
+                edges,
+                tolerance,
+                sp,
+            };
+            ProjectedBoundary::new(collect(index, face, &context), face.surface())
+        },
+        |face| face.wires().iter().flatten().map(F::edge_index).collect(),
         |edges, &index, chord| {
             let Some((sample, original)) = edges.get_mut(index).zip(original.get(index)) else {
                 return false;

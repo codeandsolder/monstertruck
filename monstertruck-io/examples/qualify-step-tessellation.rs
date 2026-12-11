@@ -120,7 +120,7 @@ impl MeshMetrics {
         metrics
     }
 
-    fn failure(&self) -> Option<&'static str> {
+    const fn failure(&self) -> Option<&'static str> {
         if self.invalid {
             Some("invalid-geometry")
         } else if self.triangles == 0 {
@@ -314,7 +314,7 @@ fn qualify_file(input: &Path, args: &Args, settings: &[Settings]) -> Result<()> 
     Ok(())
 }
 
-fn report_process_failure(input: &Path, setting: Settings, status: &str, detail: String) {
+fn report_process_failure(input: &Path, setting: Settings, status: &str, detail: &str) {
     println!(
         "{}",
         json!({"path":input,"tol":setting.tolerance,"search":format!("{:?}",setting.search),
@@ -360,7 +360,7 @@ fn run_isolated_case(
     loop {
         if let Some(status) = child.try_wait()? {
             if !status.success() {
-                report_process_failure(input, setting, "process-error", status.to_string());
+                report_process_failure(input, setting, "process-error", &status.to_string());
             }
             break;
         }
@@ -377,7 +377,7 @@ fn run_isolated_case(
                 input,
                 setting,
                 "timeout",
-                format!("{timeout:?} case budget exceeded"),
+                &format!("{timeout:?} case budget exceeded"),
             );
             break;
         }
@@ -416,7 +416,7 @@ fn main() -> Result<()> {
                 if let Err(error) =
                     run_isolated_case(input, &args, setting, Duration::from_secs(seconds))
                 {
-                    report_process_failure(input, setting, "process-error", format!("{error:#}"));
+                    report_process_failure(input, setting, "process-error", &format!("{error:#}"));
                 }
             }
         } else if let Err(error) = qualify_file(input, &args, &settings) {
