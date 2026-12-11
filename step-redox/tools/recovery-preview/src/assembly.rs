@@ -78,7 +78,7 @@ fn resolve(
     })
 }
 
-pub(super) fn all(document: &ResolvedStepDocument) -> Vec<AssemblySection> {
+pub fn all(document: &ResolvedStepDocument) -> Vec<AssemblySection> {
     (0..document.exchange().data.len())
         .filter_map(|section| {
             let table = document.table(section)?;
