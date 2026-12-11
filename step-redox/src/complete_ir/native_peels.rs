@@ -436,10 +436,7 @@ mod tests {
             Profile2d, RigidTransform,
         },
         cad_kernel::monstertruck::MonstertruckKernel,
-        cad_recovery::{
-            ConstructiveStep, RationalScrewGroove, SourceRecovery,
-            compose_constructive_sequence_model,
-        },
+        cad_recovery::SourceRecovery,
         kernel_source_load::SourceStepLoadInspector,
     };
 

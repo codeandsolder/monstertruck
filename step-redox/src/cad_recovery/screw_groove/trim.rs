@@ -593,7 +593,7 @@ pub(super) fn certify_geometry(
     let mut chains = BTreeMap::<Vec<u64>, CertifiedScrewChain>::new();
     for (i, &id) in groove.meridian_face_ids.iter().enumerate() {
         let face = solid.face(id).context("source screw face missing")?;
-        let initial = |[r, z]| {
+        let initial = |[r, z]: [f64; 2]| {
             groove.motion.origin() + groove.motion.axis() * z + groove.radial_direction * r
         };
         let rows = [
