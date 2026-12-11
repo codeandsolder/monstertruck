@@ -289,7 +289,9 @@ pub fn proof_interval_bezier_spans(
 
 /// Bound the two-sided locus change from splitting an authored positive-weight
 /// rational B-spline into an ordered, complete partition of its original
-/// parameter domain. Child knots must refine, rather than remove, every
+/// parameter domain.
+///
+/// Child knots must refine, rather than remove, every
 /// original positive knot interval, with the original degree retained.
 /// The certificate compares exact interval-enclosed Bernstein coefficients
 /// on each child span; no sampled curve equality or tolerance-based knot
