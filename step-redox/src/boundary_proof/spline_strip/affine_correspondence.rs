@@ -154,7 +154,30 @@ pub(super) fn certify(
     tolerance: f64,
 ) -> Option<f64> {
     let child_range = [child.first()?.start, child.last()?.end];
-    let a = normalized(parent, range, true)?;
+    certify_ranges(
+        parent,
+        range,
+        true,
+        child,
+        child_range,
+        forward,
+        input_error,
+        tolerance,
+    )
+}
+
+/// The same complete correspondence for two finite restrictions.
+pub(super) fn certify_ranges(
+    parent: Vec<ProofBezierSpan>,
+    range: [f64; 2],
+    parent_forward: bool,
+    child: Vec<ProofBezierSpan>,
+    child_range: [f64; 2],
+    forward: bool,
+    input_error: f64,
+    tolerance: f64,
+) -> Option<f64> {
+    let a = normalized(parent, range, parent_forward)?;
     let b = normalized(child, child_range, forward)?;
     if !continuous(&a, input_error) || !continuous(&b, input_error) {
         return None;

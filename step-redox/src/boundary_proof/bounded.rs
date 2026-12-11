@@ -91,7 +91,7 @@ pub(super) fn analytic_support(support: &SupportLocusKey) -> Option<AnalyticSupp
             major_radius: dequantize_scalar(*major_radius_mm)?,
             minor_radius: dequantize_scalar(*minor_radius_mm)?,
         }),
-        SupportLocusKey::SplineStrip { .. } => None,
+        SupportLocusKey::SplineStrip { .. } | SupportLocusKey::ScrewStrip => None,
     }
 }
 

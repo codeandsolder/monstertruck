@@ -223,6 +223,16 @@ impl Metric<'_> {
             (Support::SplineStrip { strip: a, .. }, Support::SplineStrip { strip: b, .. }) => {
                 self.strip_displacement(a, b)
             }
+            (
+                Support::ScrewStrip {
+                    strip: a,
+                    outward_positive: af,
+                },
+                Support::ScrewStrip {
+                    strip: b,
+                    outward_positive: bf,
+                },
+            ) => a.displacement_mm(b, *af, *bf),
             _ => None,
         }
     }
@@ -336,7 +346,13 @@ impl Metric<'_> {
     }
 
     pub(super) fn support_matches(&self, a: &OrientedSupportKey, b: &OrientedSupportKey) -> bool {
-        structural_match(a, b, map_support, &|x, y| self.fits(x, y))
+        (matches!(
+            (a, b),
+            (
+                OrientedSupportKey::ScrewStrip { .. },
+                OrientedSupportKey::ScrewStrip { .. }
+            )
+        ) || structural_match(a, b, map_support, &|x, y| self.fits(x, y)))
             && self
                 .support_displacement(a, b)
                 .zip(
@@ -481,6 +497,24 @@ impl Metric<'_> {
             }
             (BoundaryChainKey::Spline { .. }, BoundaryChainKey::Spline { .. }) => {
                 self.spline_matches(a, b)
+            }
+            (
+                BoundaryChainKey::ScrewTrim { curve: first, .. },
+                BoundaryChainKey::ScrewTrim { curve: second, .. },
+            ) => {
+                let Some((&af, &bf)) = self
+                    .target
+                    .chain_fit_mm
+                    .get(a)
+                    .zip(self.source.chain_fit_mm.get(b))
+                else {
+                    return false;
+                };
+                let budget = self.tolerance_mm - af - bf;
+                budget > 0.
+                    && first
+                        .displacement_mm(second, reverse, budget)
+                        .is_some_and(|fit| fit <= budget)
             }
             _ => false,
         }

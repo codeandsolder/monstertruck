@@ -275,6 +275,48 @@ fn certified_bspline_extraction_error_mm(spline: &BSplineSupport) -> Option<f64>
     (error.is_finite() && error <= POINT_Q_MM / 4.0).then_some(error)
 }
 
+/// Compare two independently constructed bounded rational loci, allowing
+/// different positive-weight Bernstein degrees and knot partitions.
+pub(super) fn certified_rational_curve_pair(
+    a: &monstertruck_geometry::prelude::NurbsCurve<Vector4>,
+    ar: [f64; 2],
+    af: bool,
+    b: &monstertruck_geometry::prelude::NurbsCurve<Vector4>,
+    br: [f64; 2],
+    bf: bool,
+    tolerance: f64,
+) -> Option<f64> {
+    let error = |curve: &monstertruck_geometry::prelude::NurbsCurve<Vector4>| {
+        let net = curve.non_rationalized();
+        let points = net
+            .control_points()
+            .iter()
+            .map(|p| [p.x / p.w, p.y / p.w, p.z / p.w])
+            .collect::<Vec<_>>();
+        let scale = points
+            .iter()
+            .map(|p| crate::math3::norm(*p))
+            .fold(1., f64::max);
+        let spline = BSplineSupport {
+            degree: net.degree(),
+            knots: net.knot_vector().as_ref().to_vec(),
+            control_points_mm: points,
+            weights: Some(net.control_points().iter().map(|p| p.w).collect()),
+        };
+        Some(certified_bspline_extraction_error_mm(&spline)? + 4096. * f64::EPSILON * scale)
+    };
+    affine_correspondence::certify_ranges(
+        proof_bezier_spans(a.non_rationalized())?,
+        ar,
+        af,
+        proof_bezier_spans(b.non_rationalized())?,
+        br,
+        bf,
+        error(a)? + error(b)?,
+        tolerance,
+    )
+}
+
 /// Prove an authored curve against a finite restriction of an independently
 /// constructed rational carrier. Parameter endpoints are proposals only;
 /// the ordered Bernstein correspondence certifies both complete loci.
