@@ -17,7 +17,7 @@ use super::{
 use super::{
     ConstraintVertices,
     index::BoundaryIndex,
-    winding::{close_singular_winding, lift_singular_winding},
+    winding::{close_singular_winding, close_winding_pair, lift_periodic_winding},
 };
 use mesh::spade_round;
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
@@ -198,7 +198,7 @@ fn classify_boundary_pieces(
 ) -> (Vec<Vec<SurfacePoint>>, Vec<Vec<SurfacePoint>>) {
     let (mut closed, mut open) = (Vec::new(), Vec::new());
     for PolyBoundaryPiece(mut curve) in pieces {
-        if let Some(mut lifted) = lift_singular_winding(&curve, surface) {
+        if let Some(mut lifted) = lift_periodic_winding(&curve, surface) {
             remove_chart_corner_duplicates(&mut lifted);
             open.push(lifted);
             continue;
@@ -542,13 +542,24 @@ impl PolyBoundary {
                     closed.push(curve);
                 }
             }
-            2 => closed.push(close_open_boundary_pair(
-                open.remove(0),
-                open.remove(0),
-                surface,
-                tolerance,
-                &mut point_cache,
-            )),
+            2 => {
+                let first = open.remove(0);
+                let second = open.remove(0);
+                if let Some(winding) =
+                    close_winding_pair(&first, &second, surface, tolerance, &mut point_cache)
+                {
+                    identifications = winding.identifications;
+                    closed.push(winding.wire);
+                } else {
+                    closed.push(close_open_boundary_pair(
+                        first,
+                        second,
+                        surface,
+                        tolerance,
+                        &mut point_cache,
+                    ));
+                }
+            }
             _ => {}
         }
         if closed.len() == 1 && !loop_orientation(&closed[0]) {

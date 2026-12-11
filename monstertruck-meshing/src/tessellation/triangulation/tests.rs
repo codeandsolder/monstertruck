@@ -678,23 +678,31 @@ fn seam_crossing_step_cylinder_ring_pair_compacts_to_one_period() {
 }
 
 #[test]
-fn mismatched_seam_step_cylinder_ring_pair_compacts_to_one_period() {
+fn mismatched_seam_step_cylinder_ring_pair_preserves_one_turn_and_native_chains() {
     let surface = step_cylinder_surface();
-    let boundary = PolyBoundary::new(
-        vec![
-            seam_crossing_step_cylinder_ring_piece_from(&surface, 0.0, FRAC_PI_2 * 3.0, false),
-            seam_crossing_step_cylinder_ring_piece_from(&surface, 1.0, 0.0, true),
-        ],
-        &surface,
-        0.01,
-    );
+    let pieces = vec![
+        seam_crossing_step_cylinder_ring_piece_from(&surface, 0.0, FRAC_PI_2 * 3.0, false),
+        seam_crossing_step_cylinder_ring_piece_from(&surface, 1.0, 0.0, true),
+    ];
+    let boundary = PolyBoundary::new(pieces.clone(), &surface, 0.01);
 
+    // The ten-point rings are offset by half a sample interval. The
+    // periodic cut may be oblique rather than inventing a native sample.
+    // Its bounding rectangle is therefore wider than one physical turn.
     assert_step_cylinder_boundary(
         &surface,
         &boundary,
-        TAU,
-        "paired rings with mismatched seam starts should not span multiple angular periods",
+        TAU + TAU / 20.0,
+        "an oblique cut should add at most the nearest sample offset",
     );
+    let mesh = trimming_tessellation(
+        &surface,
+        &boundary,
+        0.01,
+        TessellationPrimitiveOptions::default(),
+        usize::MAX,
+    );
+    assert_native_boundary_chains(&mesh, &pieces);
 }
 
 #[test]
@@ -988,4 +996,71 @@ fn observe_face_drop_advances_the_loud_metric() {
         face_drop_count() > before,
         "a boundary-projection drop must advance the face-drop metric",
     );
+}
+
+// Compare complete cyclic chains, not just point membership. The seam
+// must be interior to the mesh and neither native loop may be subdivided.
+fn assert_native_boundary_chains(mesh: &PolygonMesh, pieces: &[PolyBoundaryPiece]) {
+    use crate::analyzers::Topology;
+    use monstertruck_topology::shell::ShellCondition;
+
+    assert_eq!(mesh.shell_condition(), ShellCondition::Oriented);
+    let wires = mesh.extract_boundaries();
+    assert_eq!(wires.len(), pieces.len());
+    for piece in pieces {
+        let samples = &piece.0[..piece.0.len() - 1];
+        let matching = wires.iter().any(|wire| {
+            if wire.len() != samples.len() {
+                return false;
+            }
+            wire.iter().enumerate().any(|(start, &index)| {
+                mesh.positions()[index].near(&samples[0].point)
+                    && [false, true].into_iter().any(|reverse| {
+                        samples.iter().enumerate().all(|(offset, sample)| {
+                            let offset = if reverse { wire.len() - offset } else { offset };
+                            let index = wire[(start + offset) % wire.len()];
+                            mesh.positions()[index].near(&sample.point)
+                        })
+                    })
+            })
+        });
+        assert!(matching, "artificial cut changed a native boundary chain");
+    }
+}
+
+#[test]
+fn oblique_periodic_band_preserves_both_native_sample_chains() {
+    let profile = Line(Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 0.0, 10.0));
+    let surface = RevolutionSurface::by_revolution(profile, Point3::origin(), Vector3::unit_z());
+    let ring = |base: f64, phase: f64, reverse: bool| {
+        let mut points = (0..64)
+            .map(|index| {
+                let v = (phase + TAU * f64::from(index) / 64.0).rem_euclid(TAU);
+                let u = base + 0.1 * v.cos();
+                SurfacePoint::from((Point2::new(u, v), surface.evaluate(u, v)))
+            })
+            .collect::<Vec<_>>();
+        if reverse {
+            points.reverse();
+        }
+        points.push(points[0]);
+        PolyBoundaryPiece(points)
+    };
+    for phase in [0.0, 0.23] {
+        let pieces = vec![ring(0.25, 0.0, false), ring(0.75, phase, true)];
+        assert!(!boundary::needs_boundary_refinement(
+            pieces.clone(),
+            &surface
+        ));
+        let boundary = PolyBoundary::new(pieces.clone(), &surface, 0.01);
+        assert!(boundary.include(Point2::new(0.5, TAU * 0.5)));
+        let mesh = trimming_tessellation(
+            &surface,
+            &boundary,
+            0.01,
+            TessellationPrimitiveOptions::default(),
+            usize::MAX,
+        );
+        assert_native_boundary_chains(&mesh, &pieces);
+    }
 }
