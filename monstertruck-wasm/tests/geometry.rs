@@ -21,8 +21,9 @@ fn verify_round_trip(solid: &Solid, bounds: &[f64], tolerance: f64) {
     let buffer = polygon.to_buffer().expect("valid indexed render mesh");
     let vertices = buffer.vertex_buffer();
     let indices = buffer.index_buffer();
-    assert!(
-        !indices.is_empty(),
+    assert_ne!(
+        indices,
+        [] as [u32; 0],
         "a solid must contain tessellated triangles"
     );
     assert_eq!(indices.len() % 3, 0);
