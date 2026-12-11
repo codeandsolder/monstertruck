@@ -604,9 +604,7 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn native_treatment_inversion_exposes_mapped_boundary_feature() -> Result<()> {
-        let kernel = MonstertruckKernel::project_standard();
+    fn treated_boss_model() -> Result<(CadModel, crate::cad_ir::NodeId)> {
         let mut model = CadModel::new();
         let base = model.add_node(CadNode::Extrude {
             profile: Profile2d::polygon(vec![[0., 0.], [10., 0.], [10., 8.], [0., 8.]])?,
@@ -636,6 +634,13 @@ mod tests {
             }],
         });
         model.add_root(root)?;
+        Ok((model, root))
+    }
+
+    #[test]
+    fn native_treatment_inversion_exposes_mapped_boundary_feature() -> Result<()> {
+        let kernel = MonstertruckKernel::project_standard();
+        let (model, root) = treated_boss_model()?;
         let evaluated = kernel.evaluate(&model, root)?;
         let text = kernel.to_step(&evaluated)?;
         let document = kernel.resolve_source_exchange(
