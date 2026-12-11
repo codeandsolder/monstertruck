@@ -2614,6 +2614,7 @@ dependencies = [
  "monstertruck-core",
  "monstertruck-geometry",
  "monstertruck-mesh",
+ "monstertruck-planar",
  "monstertruck-topology",
  "rayon",
  "robust",
