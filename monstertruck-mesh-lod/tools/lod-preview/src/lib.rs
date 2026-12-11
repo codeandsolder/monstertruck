@@ -868,7 +868,7 @@ impl LodStage {
         } = *draw;
         let points =
             indices.map(|i| placement.point(&position(&vertices[i as usize]), frame.origin));
-        let cross = (points[1] - points[0]).cross(&points[2] - points[0]);
+        let cross = (points[1] - points[0]).cross(&(points[2] - points[0]));
         let length = cross.norm();
         if length == 0.0 || !length.is_finite() {
             self.info.degenerate_triangles += 1;

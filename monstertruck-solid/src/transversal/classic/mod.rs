@@ -970,7 +970,7 @@ fn independent_exterior_shell<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
         return false;
     };
     for point in polygon.positions_mut() {
-        *point -= origin.to_vec();
+        *point -= origin.coords;
     }
     let volume = polygon.volume();
     volume.is_finite() && volume > 0.0
