@@ -139,6 +139,7 @@ fn face_position_map(
 // The link of a manifold mesh vertex must be one connected cycle or
 // path. Edge incidence alone accepts bow-tie vertices.
 fn manifold_links(faces: &Faces) -> bool {
+    const NONE: usize = usize::MAX;
     // Group vertex links in contiguous storage indexed by the already dense
     // assembled position IDs. No per-vertex allocation or global tree lookup
     // is required to gather the incident wedges.
@@ -165,7 +166,6 @@ fn manifold_links(faces: &Faces) -> bool {
     // A degree-two link is a path or cycle. Reuse dense adjacency rows,
     // clearing only the vertices touched by this link. This also keeps
     // subsequent small links cheap after a very high-valence pole.
-    const NONE: usize = usize::MAX;
     let mut neighbors = vec![[NONE; 2]; maximum + 1];
     let mut touched = Vec::new();
     offsets.windows(2).all(|range| {
@@ -173,9 +173,10 @@ fn manifold_links(faces: &Faces) -> bool {
         if pairs.is_empty() {
             return true;
         }
-        for id in touched.drain(..) {
+        for &id in &touched {
             neighbors[id] = [NONE; 2];
         }
+        touched.clear();
         for &[a, b] in pairs {
             for (from, to) in [(a, b), (b, a)] {
                 let row = &mut neighbors[from];
@@ -284,6 +285,32 @@ struct Candidate {
     point: Point3,
 }
 
+/// Distinguish absence from contradictory evidence; repeated sightings of one
+/// source identity do not make a candidate ambiguous.
+#[derive(Clone, Copy)]
+enum IdentityMatch {
+    Absent,
+    Unique(usize),
+    Ambiguous,
+}
+
+impl IdentityMatch {
+    const fn observe(&mut self, id: usize) {
+        match *self {
+            Self::Absent => *self = Self::Unique(id),
+            Self::Unique(previous) if previous != id => *self = Self::Ambiguous,
+            _ => {}
+        }
+    }
+
+    const fn unique(self) -> Option<usize> {
+        match self {
+            Self::Unique(id) => Some(id),
+            _ => None,
+        }
+    }
+}
+
 struct FaceSamples {
     candidates: Vec<Candidate>,
     expected: Incidence,
@@ -336,18 +363,8 @@ impl FaceSamples {
         let end = self
             .candidates
             .partition_point(|c| c.point.x <= p.x + tolerance);
-        // None = no evidence, Some(Some(id)) = unique identity,
-        // Some(None) = ambiguous. Repeated observations of one ID are not
-        // ambiguity, and exact matches take precedence over near matches.
-        fn observe(slot: &mut Option<Option<usize>>, id: usize) {
-            match *slot {
-                None => *slot = Some(Some(id)),
-                Some(Some(previous)) if previous != id => *slot = Some(None),
-                _ => {}
-            }
-        }
-        let mut exact = None;
-        let mut near = None;
+        let mut exact = IdentityMatch::Absent;
+        let mut near = IdentityMatch::Absent;
         for candidate in &self.candidates[start..end] {
             if p.distance(candidate.point) > tolerance
                 || p.distance(positions[candidate.id]) > tolerance
@@ -355,11 +372,27 @@ impl FaceSamples {
                 continue;
             }
             if p == candidate.point {
-                observe(&mut exact, candidate.id);
+                exact.observe(candidate.id);
             }
-            observe(&mut near, candidate.id);
+            near.observe(candidate.id);
         }
-        exact.or(near).flatten()
+        match exact {
+            IdentityMatch::Absent => near.unique(),
+            _ => exact.unique(),
+        }
+    }
+}
+
+// Small polygons dominate tessellation; avoid allocating a set for triangles
+// and quads while preserving the general n-gon path.
+fn has_repeated_positions(polygon: &[StandardVertex]) -> bool {
+    if polygon.len() <= 4 {
+        polygon
+            .iter()
+            .enumerate()
+            .any(|(i, v)| polygon[..i].iter().any(|other| other.pos == v.pos))
+    } else {
+        polygon.iter().map(|v| v.pos).collect::<BTreeSet<_>>().len() != polygon.len()
     }
 }
 
@@ -438,22 +471,7 @@ impl Assembly {
             if converted.len() < 3 {
                 continue;
             }
-            // Small polygons dominate tessellation; avoid allocating a set
-            // to check each triangle or quad. Preserve the general n-gon path.
-            let repeated = if converted.len() <= 4 {
-                converted
-                    .iter()
-                    .enumerate()
-                    .any(|(i, v)| converted[..i].iter().any(|other| other.pos == v.pos))
-            } else {
-                converted
-                    .iter()
-                    .map(|v| v.pos)
-                    .collect::<BTreeSet<_>>()
-                    .len()
-                    != converted.len()
-            };
-            if repeated {
+            if has_repeated_positions(&converted) {
                 return Err(MeshStitchError::BoundaryMismatch(index));
             }
             // The combinatorial chain alone cannot certify a usable face.
@@ -486,6 +504,11 @@ impl Assembly {
         if !matches_chain(&samples.expected, &actual) {
             return Err(MeshStitchError::BoundaryMismatch(index));
         }
+        self.merge_shared_incidence(actual);
+        Ok(())
+    }
+
+    fn merge_shared_incidence(&mut self, actual: Incidence) {
         // Local incidence has already been checked. Only an edge whose
         // *both* endpoints are source identities can occur in another face.
         // Interior positions are appended privately for each face. Retain
@@ -500,7 +523,6 @@ impl Assembly {
                 }
             }
         }
-        Ok(())
     }
 }
 
