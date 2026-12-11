@@ -1451,7 +1451,10 @@ mod tests {
             .context("source face")?
             .sources
             .clone();
-        assert!(!expected.is_empty());
+        ensure!(
+            !expected.is_empty(),
+            "source face must have an authored identity"
+        );
         // Fault injection: a shell missing an emitted face is not admitted
         // into mesh recognition, but that authored face is inspectable.
         session
