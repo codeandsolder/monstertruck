@@ -163,7 +163,7 @@ impl PlaneCylinderSection {
         let mut previous = x;
         let mut sweep = 0.0_f64;
         let mut previous_error = 0.0_f64;
-        let mut previous_point = None;
+        let mut previous_point: Option<Point3> = None;
         for &point in points {
             let radial = self.radial(point);
             let ray = radial.normalize();
