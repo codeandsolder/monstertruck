@@ -459,17 +459,7 @@ fn curve_edit(
     })
 }
 
-/// Plan a valid exact conic reconstruction when the retained neighbors are
-/// B-spline approximations to existing plane/cylinder intersection curves.
-/// The original per-face source `StableId`s are preserved.
-pub(super) fn plan_curved_segment_patch(
-    solid: &ReducedSolid,
-    evidence: &EdgeTreatmentEvidence,
-    data_section: usize,
-    provenance: &impl TreatmentTopology,
-    virtual_start: [f64; 3],
-    virtual_end: [f64; 3],
-) -> Result<Option<KernelTopologyPatch>> {
+fn has_spline_neighbors(solid: &ReducedSolid, evidence: &EdgeTreatmentEvidence) -> Result<bool> {
     let mut has_spline = false;
     for carrier in &evidence.carriers {
         let planar_carrier = face(solid, carrier.face_id)?;
@@ -482,7 +472,21 @@ pub(super) fn plan_curved_segment_patch(
         has_spline |= matches!(prev.support, CurveSupport::BSpline(_))
             || matches!(next.support, CurveSupport::BSpline(_));
     }
-    if !has_spline {
+    Ok(has_spline)
+}
+
+/// Plan a valid exact conic reconstruction when the retained neighbors are
+/// B-spline approximations to existing plane/cylinder intersection curves.
+/// The original per-face source `StableId`s are preserved.
+pub(super) fn plan_curved_segment_patch(
+    solid: &ReducedSolid,
+    evidence: &EdgeTreatmentEvidence,
+    data_section: usize,
+    provenance: &impl TreatmentTopology,
+    virtual_start: [f64; 3],
+    virtual_end: [f64; 3],
+) -> Result<Option<KernelTopologyPatch>> {
+    if !has_spline_neighbors(solid, evidence)? {
         return Ok(None);
     }
 

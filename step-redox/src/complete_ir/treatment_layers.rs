@@ -293,7 +293,7 @@ mod tests {
             |a, b| crate::math3::distance(a, b) <= crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
         let uses = native
             .faces()
-            .flat_map(|face| face.loop_edges())
+            .flat_map(crate::reduced_brep::ReducedFace::loop_edges)
             .filter(|edge| {
                 (close(edge.start_mm, start_mm) && close(edge.end_mm, end_mm)
                     || close(edge.start_mm, end_mm) && close(edge.end_mm, start_mm))
