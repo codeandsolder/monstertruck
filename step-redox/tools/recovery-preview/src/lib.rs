@@ -1247,7 +1247,7 @@ mod tests {
             .context("source face")?
             .sources
             .clone();
-        assert!(!expected.is_empty());
+        assert_ne!(expected, [] as [String; 0]);
         // Fault injection: a shell missing an emitted face is not admitted
         // into mesh recognition, but that authored face is inspectable.
         session
