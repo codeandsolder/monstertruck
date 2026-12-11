@@ -509,15 +509,17 @@ impl WholeSolidRecoveryState {
         Ok(changes)
     }
 
+    fn has_constructive_fragment(&self, source: SourceEntity) -> bool {
+        self.selected
+            .get(&source)
+            .is_some_and(|selected| is_constructive_source(&selected.fragment.source))
+    }
+
     fn constructively_unresolved_sources(&self) -> BTreeSet<SourceEntity> {
         self.source_solids
             .iter()
             .copied()
-            .filter(|source| {
-                self.selected
-                    .get(source)
-                    .is_none_or(|selected| !is_constructive_source(&selected.fragment.source))
-            })
+            .filter(|&source| !self.has_constructive_fragment(source))
             .collect()
     }
 
@@ -876,7 +878,7 @@ fn recover_native_histories<K: CadKernel + SourceStepLoadInspector + SourceTopol
         &[ReplayMode::General][..]
     };
     for &mode in modes {
-        if recovery.selected.contains_key(&source) {
+        if recovery.has_constructive_fragment(source) {
             break;
         }
         let target = native_peels::ReplayTarget {
@@ -887,7 +889,7 @@ fn recover_native_histories<K: CadKernel + SourceStepLoadInspector + SourceTopol
         let candidate =
             recover_kernel_boundary_feature_fragment(&target, source_load, document, kernel, index);
         failures.extend(recovery.admit_replay_candidate(source, candidate, mode));
-        if !recovery.selected.contains_key(&source) {
+        if !recovery.has_constructive_fragment(source) {
             let candidate =
                 recover_kernel_topology_normalized_fragment(document, &target, source_load, kernel);
             failures.extend(recovery.admit_replay_candidate(source, candidate, mode));
@@ -4562,7 +4564,16 @@ END-ISO-10303-21;
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
         let report = recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
         assert_eq!(report.body_count, 1);
-        assert_eq!(report.constructively_recovered_solid_count, 1);
+        assert_eq!(
+            report.constructively_recovered_solid_count,
+            1,
+            "selected: {:?}; failures: {:?}",
+            report
+                .selected_fragments()
+                .map(|candidate| &candidate.fragment.source)
+                .collect::<Vec<_>>(),
+            report.kernel_recovery_failures
+        );
         assert_eq!(report.unrecovered_solid_count, 0);
         assert_eq!(
             report.source_boundary_verified_solids,

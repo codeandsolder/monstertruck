@@ -2,7 +2,8 @@
 //! Partition vertices are parameter proposals; complete homogeneous
 //! coefficient comparison and ordered coverage are the geometric evidence.
 use super::{
-    BernsteinSpanKey, CurveEvidence, POINT_Q_MM, PointKey, SplineCurveKey, decode, point_key,
+    BernsteinSpanKey, CurveEvidence, POINT_Q_MM, PointKey, SplineCurveKey, TrimEndpoint, decode,
+    point_key,
 };
 use crate::math3::{distance, dot, mul, normalize, sub};
 use monstertruck_geometry::prelude::Vector4;
@@ -275,6 +276,21 @@ fn restricted_span(
     (error <= tolerance_mm).then_some(([lo, hi], error))
 }
 
+/// Bound incidence on the canonical parent using the actual authored point.
+/// Unlike a decoded topological key, it has no half-cell uncertainty.
+fn endpoint_fit(controls: &[Vector4], t: f64, endpoint: TrimEndpoint) -> Option<f64> {
+    let weight_max = controls.iter().map(|p| p.w).reduce(f64::max)?;
+    let weight_min = controls.iter().map(|p| p.w / weight_max).fold(1., f64::min);
+    let order = controls.len().to_f64()?;
+    let coordinate_scale = controls
+        .iter()
+        .map(|&p| crate::math3::norm(projected(p)))
+        .fold(1., f64::max);
+    let arithmetic = 32. * order * order * f64::EPSILON * coordinate_scale / weight_min.powi(2);
+    let error = distance(projected(blossom(controls, t, t, 0)), endpoint.mm) + arithmetic;
+    (weight_min > 0. && error.is_finite()).then_some(error)
+}
+
 /// A directed restriction and its measured physical deviation from the
 /// canonical parent. Coverage and error are deliberately separate.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -289,7 +305,7 @@ pub(super) struct ProfileRestriction {
 fn restriction_in_order(
     parent: &SplineCurveKey,
     piece: &CurveEvidence,
-    ends: [PointKey; 2],
+    ends: [TrimEndpoint; 2],
     tolerance_mm: f64,
 ) -> Option<ProfileRestriction> {
     let mut interval: Option<[ProfilePosition; 2]> = None;
@@ -299,12 +315,12 @@ fn restriction_in_order(
             if j == 0 {
                 ends[0]
             } else {
-                *span.points_mm.first()?
+                TrimEndpoint::new(projected(*actual.first()?))?
             },
             if j + 1 == piece.key.spans.len() {
                 ends[1]
             } else {
-                *span.points_mm.last()?
+                TrimEndpoint::new(projected(*actual.last()?))?
             },
         ];
         let mut matches = parent
@@ -317,8 +333,8 @@ fn restriction_in_order(
             .filter_map(|(i, candidate)| {
                 let [start, end] = parent.ends();
                 let endpoint_parameters = [
-                    (i == 0 && points[0] == start).then_some(0.),
-                    (i + 1 == parent.spans.len() && points[1] == end).then_some(1.),
+                    (i == 0 && points[0].key == start).then_some(0.),
+                    (i + 1 == parent.spans.len() && points[1].key == end).then_some(1.),
                 ];
                 let ([lo, hi], mut error) = restricted_span(
                     candidate,
@@ -331,23 +347,18 @@ fn restriction_in_order(
                 // Topological vertices may differ slightly from the spline
                 // trim's evaluated endpoints, but must still be on the
                 // parent at their certified parameter position.
-                let expected = [*span.points_mm.first()?, *span.points_mm.last()?];
-                if points != expected {
-                    let controls = span_controls(candidate)?;
-                    for (t, point) in [lo, hi].into_iter().zip(points) {
-                        let endpoint_error =
-                            distance(projected(blossom(&controls, t, t, 0)), decode(point)?)
-                                + POINT_Q_MM * 3.0_f64.sqrt() / 2.;
-                        if endpoint_error > tolerance_mm || !endpoint_error.is_finite() {
-                            return None;
-                        }
-                        error = error.max(endpoint_error);
+                let controls = span_controls(candidate)?;
+                for (t, point) in [lo, hi].into_iter().zip(points) {
+                    let endpoint_error = endpoint_fit(&controls, t, point)?;
+                    if endpoint_error > tolerance_mm {
+                        return None;
                     }
+                    error = error.max(endpoint_error);
                 }
                 Some((
                     [
-                        ProfilePosition::new(i, lo, points[0]),
-                        ProfilePosition::new(i, hi, points[1]),
+                        ProfilePosition::new(i, lo, points[0].key),
+                        ProfilePosition::new(i, hi, points[1].key),
                     ],
                     error,
                 ))
@@ -383,7 +394,7 @@ const fn full_profile_interval(parent: &SplineCurveKey) -> [ProfilePosition; 2] 
 fn ordered_graph_restriction(
     parent: &SplineCurveKey,
     piece: &CurveEvidence,
-    ends: [PointKey; 2],
+    ends: [TrimEndpoint; 2],
     tolerance: f64,
 ) -> Option<ProfileRestriction> {
     let controls = parent
@@ -413,16 +424,16 @@ fn ordered_graph_restriction(
         };
         Some((position.span, position.fraction))
     };
-    let (first, lo) = locate(ends[0])?;
-    let (last, hi) = locate(ends[1])?;
-    let endpoint_fit = [(first, lo, ends[0]), (last, hi, ends[1])]
-        .into_iter()
-        .try_fold(0.0_f64, |maximum, (span, t, point)| {
-            Some(maximum.max(distance(
-                projected(blossom(controls.get(span)?, t, t, 0)),
-                decode(point)?,
-            )))
-        })?;
+    let (first, lo) = locate(ends[0].key)?;
+    let (last, hi) = locate(ends[1].key)?;
+    let incidence = endpoint_fit(controls.get(first)?, lo, ends[0])?.max(endpoint_fit(
+        controls.get(last)?,
+        hi,
+        ends[1],
+    )?);
+    if incidence > tolerance {
+        return None;
+    }
     if first > last || (first == last && lo >= hi) {
         return None;
     }
@@ -449,20 +460,20 @@ fn ordered_graph_restriction(
     )?;
     Some(ProfileRestriction {
         interval: [
-            ProfilePosition::new(first, lo, ends[0]),
-            ProfilePosition::new(last, hi, ends[1]),
+            ProfilePosition::new(first, lo, ends[0].key),
+            ProfilePosition::new(last, hi, ends[1].key),
         ],
-        fit_mm: fit.max(endpoint_fit),
+        fit_mm: fit.max(incidence),
     })
 }
 
 pub(super) fn profile_piece(
     parent: &SplineCurveKey,
     piece: &CurveEvidence,
-    mut ends: [PointKey; 2],
+    mut ends: [TrimEndpoint; 2],
     tolerance_mm: f64,
 ) -> Option<ProfileRestriction> {
-    if *parent == piece.key && parent.ends() == ends {
+    if *parent == piece.key && parent.ends() == ends.map(|point| point.key) {
         let fit_mm = parent.spans.iter().zip(&piece.controls).try_fold(
             0.0_f64,
             |bound, (span, actual)| {
@@ -471,6 +482,10 @@ pub(super) fn profile_piece(
                 Some(bound.max(error))
             },
         )?;
+        let incidence = endpoint_fit(&span_controls(parent.spans.first()?)?, 0., ends[0])?.max(
+            endpoint_fit(&span_controls(parent.spans.last()?)?, 1., ends[1])?,
+        );
+        let fit_mm = fit_mm.max(incidence);
         return (fit_mm <= tolerance_mm).then_some(ProfileRestriction {
             interval: full_profile_interval(parent),
             fit_mm,
@@ -547,6 +562,53 @@ mod tests {
         }
     }
 
+    fn trim_endpoints(evidence: &CurveEvidence) -> Result<[TrimEndpoint; 2]> {
+        Ok([
+            TrimEndpoint::new(projected(
+                *evidence
+                    .controls
+                    .first()
+                    .context("first span")?
+                    .first()
+                    .context("first point")?,
+            ))
+            .context("start")?,
+            TrimEndpoint::new(projected(
+                *evidence
+                    .controls
+                    .last()
+                    .context("last span")?
+                    .last()
+                    .context("last point")?,
+            ))
+            .context("end")?,
+        ])
+    }
+
+    #[test]
+    fn raw_trim_incidence_preserves_the_physical_tolerance() -> Result<()> {
+        let original = BSplineSupport {
+            degree: 2,
+            control_points_mm: vec![[0., 0., 0.], [0.5, 0.5, 0.], [1., 0., 0.]],
+            knots: vec![0., 0., 0., 1., 1., 1.],
+            weights: None,
+        };
+        let parent = curve_evidence(&original).context("parent")?;
+        let child = curve_evidence(&restricted(&parent.controls[0], 0., 0.5)).context("child")?;
+        let [start, end] = trim_endpoints(&child)?;
+        let tolerance = 2. * POINT_Q_MM;
+        let mut point = end.mm;
+        point[2] = 0.9_f64.mul_add(tolerance, point[2]);
+        let within = TrimEndpoint::new(point).context("within")?;
+        let fit = profile_piece(&parent.key, &child, [start, within], tolerance)
+            .context("raw endpoint within tolerance")?;
+        assert!(fit.fit_mm >= 0.9 * tolerance && fit.fit_mm <= tolerance);
+        point[2] = 1.05 * tolerance;
+        let outside = TrimEndpoint::new(point).context("outside")?;
+        assert!(profile_piece(&parent.key, &child, [start, outside], tolerance).is_none());
+        Ok(())
+    }
+
     #[test]
     fn independent_degree_and_knot_layout_preserve_directed_restriction() -> Result<()> {
         let parent = BSplineSupport {
@@ -559,7 +621,7 @@ mod tests {
         let controls = span_controls(&original.key.spans[0]).context("controls")?;
         let elevated = elevated_controls(&controls, 4).context("elevated")?;
         let child = curve_evidence(&restricted(&elevated, 0., 1.)).context("child")?;
-        let ends = child.key.ends();
+        let ends = trim_endpoints(&child)?;
         let fit =
             profile_piece(&original.key, &child, ends, 1e-5).context("elevated restriction")?;
         assert_eq!(fit.interval, full_profile_interval(&original.key));
@@ -572,7 +634,7 @@ mod tests {
         };
         let original = curve_evidence(&line(vec![1., 1., 1.])).context("line parent")?;
         let child = curve_evidence(&line(vec![1., 3., 1.])).context("different rational speed")?;
-        let ends = child.key.ends();
+        let ends = trim_endpoints(&child)?;
         let fit = profile_piece(&original.key, &child, ends, 1e-5).context("non-affine speed")?;
         assert_eq!(fit.interval, full_profile_interval(&original.key));
         let mut backtrack = line(vec![1., 3., 1.]);
@@ -606,15 +668,15 @@ mod tests {
             weights: None,
         };
         let parent = curve_evidence(&split).context("partitioned parent")?;
-        let ends = single_evidence.key.ends();
+        let ends = trim_endpoints(&single_evidence)?;
         let whole = profile_piece(&parent.key, &single_evidence, ends, 1e-4)
             .context("cross-partition restriction")?;
         assert_eq!(whole.interval, full_profile_interval(&parent.key));
         let left = curve_evidence(&restricted(&controls, 0., 0.5)).context("left")?;
         let right = curve_evidence(&restricted(&controls, 0.5, 1.)).context("right")?;
-        let a =
-            profile_piece(&parent.key, &left, left.key.ends(), 1e-4).context("left restriction")?;
-        let b = profile_piece(&parent.key, &right, right.key.ends(), 1e-4)
+        let a = profile_piece(&parent.key, &left, trim_endpoints(&left)?, 1e-4)
+            .context("left restriction")?;
+        let b = profile_piece(&parent.key, &right, trim_endpoints(&right)?, 1e-4)
             .context("right restriction")?;
         assert!(complete_profile_cover(&parent.key, &[a.interval, b.interval]).is_some());
         Ok(())
@@ -634,7 +696,7 @@ mod tests {
         changed.control_points_mm[1][1] += delta;
         let child = curve_evidence(&changed).context("child")?;
         assert_eq!(original.key, child.key);
-        let ends = child.key.ends();
+        let ends = trim_endpoints(&child)?;
         let fit = profile_piece(&original.key, &child, ends, POINT_Q_MM).context("fit")?;
         assert!(fit.fit_mm >= delta * 0.99);
         assert!(profile_piece(&original.key, &child, ends, delta * 0.5).is_none());
@@ -660,7 +722,7 @@ mod tests {
             profile_piece(
                 &parent.key,
                 &piece,
-                piece.key.ends(),
+                trim_endpoints(&piece).ok()?,
                 crate::boundary_proof::TEST_BOUNDARY_TOL_MM,
             )
             .map(|restriction| restriction.interval)

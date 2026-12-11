@@ -1158,9 +1158,6 @@ where
     let sp = context.sp;
     let wire_start = Instant::now();
     let all_exact = wire.iter().all(|edge_use| edge_use.trim_curve.is_some());
-    let has_shared_edge_polyline = wire
-        .iter()
-        .any(|edge_use| exact_edge_polylines.contains_key(&edge_use.index));
     let direct_trim_piece = || {
         PolyBoundaryPiece::try_new_from_trimmed(
             surface,
@@ -1188,7 +1185,7 @@ where
                         if !edge_orientation {
                             polyline.invert();
                         }
-                        (trim_curve, &edge.curve, polyline)
+                        (edge_orientation, trim_curve, &edge.curve, polyline)
                     })
                 },
             ),
@@ -1196,13 +1193,13 @@ where
             tolerance,
         )
     };
-    let mut piece = if has_shared_edge_polyline || TrimChart::new(surface).is_wrapped() {
-        aligned_trim_piece()
-            .filter(PolyBoundaryPiece::is_cdt_compatible)
-            .or_else(direct_trim_piece)
-    } else {
-        direct_trim_piece().or_else(aligned_trim_piece)
-    };
+    // Every topological edge has a shell-wide sample chain, including
+    // edges without authored pcurves. Prefer those exact 3D samples on
+    // every face; independently evaluating a sampled UV trim can move
+    // a point by the inverse-projection residual and break shell stitching.
+    let mut piece = aligned_trim_piece()
+        .filter(PolyBoundaryPiece::is_cdt_compatible)
+        .or_else(direct_trim_piece);
     if piece.is_none() && !all_exact {
         piece = fallback_trimmed_boundary_piece(wire, face_orientation, surface, context);
     }

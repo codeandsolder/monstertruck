@@ -1,17 +1,16 @@
 //! Closed two-dimensional AABB broad phase for planar certificates.
 
 #[derive(Clone, Copy, Debug)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "The broad phase is shared only within this crate and must not expose unreachable public types."
-)]
-pub(super) struct Bounds {
+/// Finite closed axis-aligned box in a two-dimensional chart.
+pub struct Bounds {
     min: [f64; 2],
     max: [f64; 2],
 }
 
 impl Bounds {
-    pub(super) fn from_points<const N: usize>(points: [[f64; 2]; N]) -> Option<Self> {
+    /// Enclose all supplied finite points; empty or nonfinite input has no bounds.
+    #[must_use = "a query or indexed entry requires finite bounds"]
+    pub fn from_points<const N: usize>(points: [[f64; 2]; N]) -> Option<Self> {
         let first = *points.first()?;
         if !points.iter().flatten().all(|value| value.is_finite()) {
             return None;
@@ -42,26 +41,42 @@ impl Bounds {
 }
 
 #[derive(Clone, Copy, Debug)]
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "The broad phase is shared only within this crate and must not expose unreachable public types."
-)]
-pub(super) struct Entry<T> {
-    pub(super) value: T,
-    pub(super) bounds: Bounds,
+/// A spatially indexed value with its complete closed bounds.
+pub struct Entry<T> {
+    /// Value returned for overlapping queries.
+    pub value: T,
+    /// Box enclosing the entire value.
+    pub bounds: Bounds,
 }
 
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "The broad phase is shared only within this crate and must not expose unreachable public types."
-)]
-pub(super) enum Tree<T> {
+enum Node<T> {
     Leaf(Bounds, Vec<Entry<T>>),
     Branch(Bounds, Box<[Self; 2]>),
 }
 
+/// Immutable median-split spatial index for complete closed-box queries.
+pub struct Tree<T>(Node<T>);
+
 impl<T: Copy + Ord> Tree<T> {
-    pub(super) fn build(mut entries: Vec<Entry<T>>) -> Option<Self> {
+    /// Build a deterministic index of the supplied entries.
+    #[must_use = "an empty index has no queryable entries"]
+    pub fn build(entries: Vec<Entry<T>>) -> Option<Self> { Node::build(entries).map(Self) }
+
+    /// Visit every entry overlapping `query`, charging node and entry visits
+    /// to `work`. Exhausted work or a declined visitor returns `None`.
+    #[must_use = "only a complete query may certify absence of overlap"]
+    pub fn visit(
+        &self,
+        query: Bounds,
+        work: &mut usize,
+        visit: &mut impl FnMut(T) -> Option<()>,
+    ) -> Option<()> {
+        self.0.visit(query, work, visit)
+    }
+}
+
+impl<T: Copy + Ord> Node<T> {
+    fn build(mut entries: Vec<Entry<T>>) -> Option<Self> {
         // A small leaf avoids per-entry allocation and pointer traversal.
         const LEAF_CAPACITY: usize = 8;
         let bounds = entries
@@ -89,7 +104,7 @@ impl<T: Copy + Ord> Tree<T> {
 
     // Only closed-box overlaps reach the exact narrow phase. Neither
     // rounding a coordinate nor an intersection tolerance is necessary.
-    pub(super) fn visit(
+    fn visit(
         &self,
         query: Bounds,
         work: &mut usize,

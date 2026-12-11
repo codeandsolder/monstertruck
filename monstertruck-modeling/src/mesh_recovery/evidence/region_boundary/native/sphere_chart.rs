@@ -48,6 +48,32 @@ fn separator(vectors: &[Vector3], margin: f64) -> Option<Vector3> {
     None
 }
 
+// Propose a cap axis from the directed vector area of its source rim.
+// This does not assume the native rim is circular or even planar. The
+// candidate is only used by the continuous cap planner, which independently
+// proves the winding, regularity, simplicity, source coverage and seams.
+pub(super) fn rim_axis(
+    center: Point3,
+    boundary: &RegionTrimLoops,
+    graph: &super::SharedTrimGraph,
+    points: &[Point3],
+) -> Option<Vector3> {
+    let [cycle] = boundary.loops.as_slice() else {
+        return None;
+    };
+    let mut area = Vector3::new(0.0, 0.0, 0.0);
+    for reference in cycle {
+        let trim = graph.trims.get(reference.trim)?;
+        for edge in &trim.source_edges {
+            let [a, b] = edge.vertices;
+            let cross = (*points.get(a)? - center).cross(*points.get(b)? - center);
+            area += if reference.reversed { -cross } else { cross };
+        }
+    }
+    let magnitude = area.magnitude();
+    (magnitude.is_finite() && magnitude > 0.0).then(|| area / magnitude)
+}
+
 pub(super) fn compact_axis(
     center: Point3,
     boundary: &RegionTrimLoops,

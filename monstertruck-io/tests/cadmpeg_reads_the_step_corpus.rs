@@ -97,7 +97,7 @@ const CONVERTS: [ConversionOutcome; 10] = [
 ];
 
 /// The stable refusal word, without the entity id that `Display` appends.
-fn refusal_word(reason: &monstertruck_io::Error) -> &'static str {
+const fn refusal_word(reason: &monstertruck_io::Error) -> &'static str {
     use monstertruck_io::Error;
     match reason {
         Error::UnsupportedSurfaceKind { kind, .. }
@@ -164,12 +164,13 @@ fn cadmpeg_recovers_the_expected_topology_from_every_fixture() {
                     .expect("every decoded fixture has a pinned conversion outcome");
                 // Count INSTANCES per refusal word, so one entry per refused body
                 // and one entry per whole uninstanced body compare the same way.
-                let mut refused: std::collections::BTreeMap<&str, usize> = Default::default();
+                let mut refused: std::collections::BTreeMap<&str, usize> =
+                    std::collections::BTreeMap::new();
                 for refusal in &recovered.refused {
                     *refused.entry(refusal_word(&refusal.reason)).or_default() += refusal.instances;
                 }
                 let mut expected_refused: std::collections::BTreeMap<&str, usize> =
-                    Default::default();
+                    std::collections::BTreeMap::new();
                 for &(word, instances) in expected.2 {
                     *expected_refused.entry(word).or_default() += instances;
                 }
@@ -256,7 +257,10 @@ fn every_instance_of_an_assembly_part_converts_at_its_own_placement() {
                 panic!("every body here is a solid");
             };
             let shell = &solid.boundaries[0];
-            let count = shell.vertices.len() as f64;
+            let count = f64::from(
+                u32::try_from(shell.vertices.len()).expect("fixture vertex count fits in u32"),
+            );
+            assert!(count > 0.0, "solid has vertices");
             let mut centre = [0.0; 3];
             for vertex in &shell.vertices {
                 centre[0] += vertex.x / count;
@@ -280,8 +284,7 @@ fn every_instance_of_an_assembly_part_converts_at_its_own_placement() {
         .collect();
     for (index, a) in tires.iter().enumerate() {
         for b in &tires[index + 1..] {
-            let gap =
-                ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+            let gap = (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2]);
             assert!(gap > 1.0e-6, "two tire instances coincide: {tires:?}");
         }
     }

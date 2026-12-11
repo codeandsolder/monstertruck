@@ -38,7 +38,7 @@ fn successful_iges_decode_preserves_loss_details() {
     );
     for loss in &recovered.losses {
         assert!(loss.code.starts_with("iges/"), "{}", loss.code);
-        assert!(!loss.message.is_empty());
+        assert_ne!(loss.message, "");
     }
     assert!(
         recovered
