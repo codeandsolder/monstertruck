@@ -4192,7 +4192,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "step-p21"
 version = "0.1.1"
-source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=bea5d523ab62249ccecfb9dc2575a857485dc9b2#bea5d523ab62249ccecfb9dc2575a857485dc9b2"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=b5d24bd0e84ddae80b3ced319aa0a5cdae9f517c#b5d24bd0e84ddae80b3ced319aa0a5cdae9f517c"
 dependencies = [
  "Inflector",
  "derive_more",
@@ -4207,7 +4207,7 @@ dependencies = [
 [[package]]
 name = "step-p21-derive"
 version = "0.1.1"
-source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=bea5d523ab62249ccecfb9dc2575a857485dc9b2#bea5d523ab62249ccecfb9dc2575a857485dc9b2"
+source = "git+https://github.com/codeandsolder/step-p21-fast.git?rev=b5d24bd0e84ddae80b3ced319aa0a5cdae9f517c#b5d24bd0e84ddae80b3ced319aa0a5cdae9f517c"
 dependencies = [
  "Inflector",
  "proc-macro-crate",
