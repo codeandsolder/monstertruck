@@ -230,6 +230,95 @@ mod tests {
     };
 
     #[test]
+    fn native_miter_and_sphere_rounds_roundtrip_one_network() -> Result<()> {
+        use crate::cad_ir::{
+            CadModel, CadNode, EdgeSelector, EdgeTreatmentEdge, EdgeTreatmentProfile, Primitive,
+        };
+        let kernel = MonstertruckKernel::project_standard();
+        let mut model = CadModel::new();
+        let child = model.add_node(CadNode::Primitive(Primitive::Box {
+            size_mm: [6., 5., 4.],
+        }));
+        let corners = [[0., 0., 4.], [6., 0., 4.], [6., 5., 4.], [0., 5., 4.]];
+        let segments = [
+            (corners[0], corners[1]),
+            (corners[1], corners[2]),
+            (corners[2], corners[3]),
+            (corners[1], [6., 0., 0.]),
+        ];
+        let root = model.add_node(CadNode::EdgeTreatment {
+            child,
+            profile: EdgeTreatmentProfile::Round,
+            edges: segments
+                .into_iter()
+                .map(|(start_mm, end_mm)| EdgeTreatmentEdge {
+                    selector: EdgeSelector::Segment { start_mm, end_mm },
+                    radius_mm: 0.25,
+                })
+                .collect(),
+        });
+        model.add_root(root)?;
+        let rounded = kernel.evaluate_replay(
+            &model,
+            root,
+            None,
+            crate::cad_kernel::ReplayMode::AnalyticOnly,
+        )?;
+        assert_eq!(kernel.summarize(&rounded).faces, 11);
+        let step = kernel.to_step(&rounded)?;
+        let report = super::super::recover_complete_ir_with_kernel_bytes(step.as_bytes(), &kernel)?;
+        assert_eq!(
+            report.source_boundary_verified_solids.len(),
+            1,
+            "{:?}",
+            report.kernel_recovery_failures
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn native_miter_rounds_peel_as_one_connected_chain() -> Result<()> {
+        let bytes =
+            include_bytes!("../../validation/fixtures/native_contracting_chamfer_57495.step");
+        let kernel = MonstertruckKernel::project_standard();
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
+        )?;
+        let load = kernel
+            .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
+        let loaded = &load.solids[0];
+        let source = loaded.source;
+        let provenance = loaded
+            .topology_provenance
+            .as_ref()
+            .context("missing provenance")?;
+        let result = peel(&kernel, &document, source, provenance)?;
+        let rounds = result
+            .layers
+            .iter()
+            .flat_map(|layer| &layer.groups)
+            .find(|group| {
+                group.profile == crate::cad_ir::EdgeTreatmentProfile::Round
+                    && group.edges.len() == 5
+            })
+            .with_context(|| {
+                format!(
+                    "five mitered source rounds must invert together: {:?}",
+                    result.stop
+                )
+            })?;
+        assert_eq!(rounds.face_ids.len(), 5);
+        let reduced = kernel.edited_source_reduced_brep(&result.edited)?;
+        assert!(reduced.validate_closed_topology().is_some());
+        assert!(
+            reduced
+                .faces()
+                .all(|face| matches!(face.surface, crate::brep::SurfaceSupport::Plane(_)))
+        );
+        Ok(())
+    }
+
+    #[test]
     fn native_inverse_chamfer_consumes_terminal_at_existing_corner() -> Result<()> {
         let bytes =
             include_bytes!("../../validation/fixtures/native_contracting_chamfer_57495.step");

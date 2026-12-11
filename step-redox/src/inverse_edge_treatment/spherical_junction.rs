@@ -25,14 +25,14 @@ pub struct SphericalJunction {
     pub point: [f64; 3],
 }
 
-fn plane(solid: &ReducedSolid, id: u64) -> Result<PlaneSupport> {
+pub(super) fn plane(solid: &ReducedSolid, id: u64) -> Result<PlaneSupport> {
     let SurfaceSupport::Plane(plane) = face(solid, id)?.surface else {
         anyhow::bail!("junction carrier #{id} is not planar");
     };
     Ok(plane)
 }
 
-fn triple_intersection(planes: [PlaneSupport; 3]) -> Result<[f64; 3]> {
+pub(super) fn triple_intersection(planes: [PlaneSupport; 3]) -> Result<[f64; 3]> {
     let [a, b, c] = planes;
     let [an, bn, cn] = [a.normal, b.normal, c.normal].map(|normal| normalize(normal, DIR_TOL));
     let (an, bn, cn) = (
@@ -104,19 +104,8 @@ fn certify_sphere(
         let SurfaceSupport::Cylinder(cylinder) = face(solid, neighbor)?.surface else {
             anyhow::bail!("junction neighbor is not cylindrical");
         };
-        let axis = normalize(cylinder.axis, DIR_TOL).context("degenerate cylinder axis")?;
-        let CurveSupport::Circle(circle) = edge.support else {
-            anyhow::bail!("sphere/cylinder seam is not a circle");
-        };
-        ensure!(
-            (cylinder.radius_mm - support.radius_mm).abs() <= GEOM_TOL_MM
-                && (circle.radius_mm - support.radius_mm).abs() <= GEOM_TOL_MM
-                && distance(circle.center_mm, support.center_mm) <= GEOM_TOL_MM
-                && dot(circle.normal, axis).abs() >= 1.0 - DIR_TOL
-                && point_to_unit_line_distance(support.center_mm, cylinder.axis_origin_mm, axis)
-                    <= GEOM_TOL_MM,
-            "sphere/cylinder seam does not certify a common rolling ball"
-        );
+        crate::edge_treatments::certified_rolling_ball_seam(edge, cylinder, support)
+            .context("sphere/cylinder seam does not certify a common rolling ball")?;
         neighbors.insert(neighbor);
     }
     let cylinders: [u64; 3] = neighbors
@@ -162,11 +151,12 @@ fn certify_sphere(
     })
 }
 
-/// A connected component of exact three-way rolling-ball junctions and
-/// their cylindrical seams. A component may have other planar endpoints.
+/// A connected component of spherical or mitered round junctions.
+/// A component may also have independent planar endpoints.
 pub struct RoundNetwork<'a> {
     pub rounds: Vec<&'a EdgeTreatmentEvidence>,
     pub junctions: Vec<SphericalJunction>,
+    miters: super::miter_junction::Miters,
 }
 
 pub fn round_networks<'a>(
@@ -187,39 +177,66 @@ pub fn round_networks<'a>(
             certify_sphere(solid, face, support, &candidates).ok()
         })
         .collect::<Vec<_>>();
-    let mut by_round = BTreeMap::<u64, Vec<usize>>::new();
-    for (i, junction) in junctions.iter().enumerate() {
-        for cylinder in junction.cylinders {
-            by_round.entry(cylinder).or_default().push(i);
+    connected_networks(
+        &candidates,
+        junctions,
+        &super::miter_junction::links(solid, &candidates),
+    )
+}
+
+fn connected_networks<'a>(
+    candidates: &EvidenceIndex<'a>,
+    junctions: Vec<SphericalJunction>,
+    miters: &super::miter_junction::Miters,
+) -> Vec<RoundNetwork<'a>> {
+    let mut links = BTreeMap::<u64, BTreeSet<u64>>::new();
+    for junction in &junctions {
+        for id in junction.cylinders {
+            links.entry(id).or_default().extend(junction.cylinders);
         }
     }
+    for &(a, b) in miters.keys() {
+        links.entry(a).or_default().insert(b);
+    }
     let mut seen = BTreeSet::new();
-    let mut junctions = junctions.into_iter().map(Some).collect::<Vec<_>>();
+    let mut junctions_by_owner = BTreeMap::<u64, Vec<SphericalJunction>>::new();
+    for junction in junctions {
+        junctions_by_owner
+            .entry(junction.cylinders[0])
+            .or_default()
+            .push(junction);
+    }
     let mut networks = Vec::new();
-    for start in 0..junctions.len() {
+    for &start in links.keys() {
         if !seen.insert(start) {
             continue;
         }
         let mut stack = vec![start];
-        let mut members = Vec::new();
         let mut rounds = BTreeSet::new();
-        while let Some(index) = stack.pop() {
-            let Some(junction) = junctions[index].take() else {
-                continue;
-            };
-            for id in junction.cylinders {
-                rounds.insert(id);
-                for &next in &by_round[&id] {
-                    if seen.insert(next) {
-                        stack.push(next);
-                    }
+        while let Some(id) = stack.pop() {
+            rounds.insert(id);
+            for &next in &links[&id] {
+                if seen.insert(next) {
+                    stack.push(next);
                 }
             }
-            members.push(junction);
         }
+        let members = rounds
+            .iter()
+            .flat_map(|id| junctions_by_owner.remove(id).unwrap_or_default())
+            .collect();
+        let local_miters = rounds
+            .iter()
+            .flat_map(|&id| {
+                miters
+                    .range((id, 0)..=(id, u64::MAX))
+                    .map(|(&ids, &point)| (ids, point))
+            })
+            .collect();
         networks.push(RoundNetwork {
             rounds: rounds.into_iter().map(|id| candidates[&id]).collect(),
             junctions: members,
+            miters: local_miters,
         });
     }
     networks
@@ -236,6 +253,7 @@ fn terminal_runs(
     solid: &ReducedSolid,
     item: &EdgeTreatmentEvidence,
     junctions: &BTreeMap<u64, [f64; 3]>,
+    miters: &BTreeMap<(u64, u64), [f64; 3]>,
 ) -> Result<Vec<Terminal>> {
     let EdgeTreatmentVirtualEdge::Segment { start_mm, end_mm } = item.virtual_edge else {
         anyhow::bail!("round lacks a sharp segment");
@@ -271,7 +289,10 @@ fn terminal_runs(
     terminal
         .into_iter()
         .map(|(id, (edges, vertices))| {
-            let point = if let Some(point) = junctions.get(&id) {
+            let point = if let Some(point) = junctions
+                .get(&id)
+                .or_else(|| miters.get(&(item.treatment_face_id, id)))
+            {
                 *point
             } else {
                 let cap = plane(solid, id)?;
@@ -458,7 +479,7 @@ fn retained_edits(
     Ok(edits)
 }
 
-/// Invert a complete connected rolling-ball network. Every sphere is removed
+/// Invert a complete connected round network. Every sphere is removed
 /// with all three adjacent rounds; all newly shortened or extended retained
 /// line endpoints retain their original geometric support. No coordinate weld.
 pub fn plan_round_network(
@@ -472,9 +493,28 @@ pub fn plan_round_network(
         .iter()
         .map(|j| (j.face_id, j.point))
         .collect::<BTreeMap<_, _>>();
+    plan_round_component(
+        solid,
+        &network.rounds,
+        &junctions,
+        &network.miters,
+        section,
+        provenance,
+    )
+}
+
+/// The same exact rail and vertex-identity surgery applies to spherical
+/// junctions and directly intersecting cylindrical terminals.
+fn plan_round_component(
+    solid: &ReducedSolid,
+    rounds: &[&EdgeTreatmentEvidence],
+    junctions: &BTreeMap<u64, [f64; 3]>,
+    miters: &BTreeMap<(u64, u64), [f64; 3]>,
+    section: usize,
+    provenance: &impl TreatmentTopology,
+) -> Result<PlannedRoundNetwork> {
     let junction_faces = junctions.keys().copied().collect::<Vec<_>>();
-    let removed_faces = network
-        .rounds
+    let removed_faces = rounds
         .iter()
         .map(|e| e.treatment_face_id)
         .chain(junction_faces.iter().copied())
@@ -487,8 +527,8 @@ pub fn plan_round_network(
     let mut new_edges = Vec::new();
     let mut splices = Vec::new();
     let mut selectors = Vec::new();
-    for item in &network.rounds {
-        let terminals = terminal_runs(solid, item, &junctions)?;
+    for item in rounds {
+        let terminals = terminal_runs(solid, item, junctions, miters)?;
         let [first, last] = terminals.as_slice() else {
             anyhow::bail!("round has wrong number of terminal runs");
         };

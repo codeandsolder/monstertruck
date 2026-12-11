@@ -90,6 +90,7 @@ impl TreatmentTopology for NativeTreatmentTopology {
 
 mod coupled;
 mod curved_segment;
+mod miter_junction;
 mod segment;
 mod segment_contraction;
 pub mod spherical_junction;
