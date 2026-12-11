@@ -8,7 +8,7 @@
 use super::faces_classification::{FacesClassification, cancel_retraced_edge_uses};
 use super::loops_store::{BoundaryWire, Loops, LoopsStore, ShapesOpStatus};
 use super::tolerance::BooleanTolerance;
-use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
+use monstertruck_core::{scalar::lift_periodic_parameter, tolerance::DEFAULT_NUMERICAL_TOLERANCES};
 use monstertruck_geometry::prelude::{AnalyticSurfaceKind, TryIntoAnalyticSurfaceKind};
 use monstertruck_meshing::prelude::*;
 use monstertruck_topology::{EdgeId, Face, Shell, Wire};
@@ -27,7 +27,18 @@ where
         + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
     let hint = hint.map(|uv| (uv.x, uv.y));
-    let accept_nearest = |parameter: (f64, f64)| {
+    let accept_nearest = |mut parameter: (f64, f64)| {
+        // Even a successful unhinted retry must continue the same
+        // periodic chart. Inverse implementations need not return the
+        // spelling nearest a hint.
+        if let Some((u, v)) = hint {
+            if let Some(period) = surface.period_u() {
+                parameter.0 = lift_periodic_parameter(parameter.0, u, period);
+            }
+            if let Some(period) = surface.period_v() {
+                parameter.1 = lift_periodic_parameter(parameter.1, v, period);
+            }
+        }
         let projected = surface.evaluate(parameter.0, parameter.1);
         (projected.distance2(point).sqrt() <= tol).then(|| parameter.into())
     };
@@ -310,6 +321,51 @@ fn split_non_simple_wire<P: Clone, C: Clone>(wire: &Wire<P, C>) -> Vec<Wire<P, C
 // collection of nearby points with correlated numerical error.
 const MAX_REGION_WITNESSES: usize = 9;
 
+/// Midrange of the continuous parameter walk, not its first sample or
+/// arithmetic mean (which depends on tessellation density).
+fn parameter_midrange(poly: &PolylineCurve<Point2>, axis: usize) -> Option<f64> {
+    let (lo, hi) =
+        poly.iter()
+            .try_fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), point| {
+                let value = point[axis];
+                value.is_finite().then_some((lo.min(value), hi.max(value)))
+            })?;
+    (!poly.is_empty()).then_some(lo.midpoint(hi))
+}
+
+/// All contours of one bounded face must inhabit one lift of its periodic
+/// chart. Lifting only successive samples is insufficient: a hole or an
+/// imprinted disk may start on a different spelling of the same angle.
+/// Translate the complete walk by an integral period, preserving winding,
+/// segment lengths and source edge identities.
+fn align_periodic_contour(
+    poly: &mut PolylineCurve<Point2>,
+    reference: &PolylineCurve<Point2>,
+    periods: [Option<f64>; 2],
+) -> Option<()> {
+    for (axis, period) in periods.into_iter().enumerate() {
+        let Some(period) = period else { continue };
+        if !period.is_finite() || period <= 0.0 {
+            return None;
+        }
+        let center = parameter_midrange(poly, axis)?;
+        let target = parameter_midrange(reference, axis)?;
+        let turns = ((target - center) / period).round();
+        if !turns.is_finite() {
+            return None;
+        }
+        if turns != 0.0 {
+            for uv in poly.iter_mut() {
+                uv[axis] = turns.mul_add(period, uv[axis]);
+                if !uv[axis].is_finite() {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(())
+}
+
 pub(super) fn sample_points_on_region<C, S>(
     boundaries: &[Wire<Point3, C>],
     surface: &S,
@@ -340,11 +396,25 @@ where
         + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
     let mut polys = HashMap::default();
-    let parameter_loops = boundaries
+    let mut parameter_loops = boundaries
         .iter()
         .flat_map(split_non_simple_wire)
         .map(|wire| create_parameter_boundary_on_surface(surface, &wire, None, &mut polys, tol))
         .collect::<Option<Vec<_>>>()?;
+    let periods = [surface.period_u(), surface.period_v()];
+    if periods.iter().any(Option::is_some) {
+        let reference = parameter_loops
+            .iter()
+            .max_by(|a, b| {
+                polyline_signed_area(a)
+                    .abs()
+                    .total_cmp(&polyline_signed_area(b).abs())
+            })?
+            .clone();
+        for poly in &mut parameter_loops {
+            align_periodic_contour(poly, &reference, periods)?;
+        }
+    }
     let parameters = sample_parameters_in_region(&parameter_loops);
     (!parameters.is_empty()).then_some(parameters)
 }
@@ -723,6 +793,16 @@ where
     );
     let (mut pre_faces, mut negative_wires) = (Vec::new(), Vec::new());
     let mut map = HashMap::default();
+    let surface = face.surface();
+    let periods = [surface.period_u(), surface.period_v()];
+    // Anchor every divided contour to the original bounded face, not to
+    // whichever intersection fragment happens to be visited first.
+    let reference = if periods.iter().any(Option::is_some) {
+        let outer = face.absolute_boundaries().first()?;
+        Some(create_parameter_boundary(face, outer, None, &mut map, tol)?)
+    } else {
+        None
+    };
     loops
         .iter()
         .enumerate()
@@ -730,7 +810,10 @@ where
             let sampled_wire = sampled_loops
                 .and_then(|sampled| sampled.get(wire_index))
                 .map(Deref::deref);
-            let poly = create_parameter_boundary(face, wire, sampled_wire, &mut map, tol)?;
+            let mut poly = create_parameter_boundary(face, wire, sampled_wire, &mut map, tol)?;
+            if let Some(reference) = &reference {
+                align_periodic_contour(&mut poly, reference, periods)?;
+            }
             let area = polyline_signed_area(&poly);
             if area.abs() <= polyline_area_epsilon(&poly) {
                 return Some(());
@@ -1130,6 +1213,79 @@ mod tests {
                 vec![front.point(), back.point()],
             ),
         )
+    }
+
+    #[test]
+    fn periodic_imprinted_disk_and_hole_share_the_bounded_source_chart() -> anyhow::Result<()> {
+        use monstertruck_geometry::prelude::RevolutionSurface;
+        use monstertruck_modeling::{Curve, Processor, Surface, builder};
+        // The source is a regular conical patch crossing the angular seam.
+        // Its outer walk begins on the positive-angle side. The same
+        // interior cut starts at negative angle (canonical angle near TAU),
+        // while its reverse starts on the positive side.
+        let surface = Surface::Revolution(Processor::new(RevolutionSurface::by_revolution(
+            Curve::Line(Line(Point3::new(2.0, 0.0, 0.0), Point3::new(3.0, 0.0, 4.0))),
+            Point3::origin(),
+            Vector3::unit_z(),
+        )));
+        let ring = |u0: f64,
+                    u1: f64,
+                    v0: f64,
+                    v1: f64,
+                    first: usize|
+         -> anyhow::Result<Wire<Point3, Curve>> {
+            let corners = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)];
+            let vertices = corners.map(|(u, v)| Vertex::new(surface.evaluate(u, v)));
+            let edges = (0..4)
+                .map(|i| {
+                    let j = (i + 1) % 4;
+                    let (u, v) = corners[i];
+                    let (_, end_v) = corners[j];
+                    if v == end_v {
+                        Ok(builder::line(&vertices[i], &vertices[j]))
+                    } else {
+                        Ok(builder::try_circle_arc(
+                            &vertices[i],
+                            &vertices[j],
+                            surface.evaluate(u, v.midpoint(end_v)),
+                        )?)
+                    }
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            Ok((0..4).map(|i| edges[(first + i) % 4].clone()).collect())
+        };
+        let outer = ring(0.0, 1.0, -0.5, 0.5, 2)?;
+        let inner = ring(0.25, 0.75, -0.2, 0.2, 0)?;
+        let source = Face::new(vec![outer.clone()], surface.clone())?;
+        let loops: Loops<_, _> = [
+            BoundaryWire::new(outer, ShapesOpStatus::Unknown),
+            BoundaryWire::new(inner.clone(), ShapesOpStatus::Unknown),
+            BoundaryWire::new(inner.inverse(), ShapesOpStatus::Unknown),
+        ]
+        .into_iter()
+        .collect();
+        let regions = divide_one_face(&source, &loops, None, 1.0e-6)
+            .ok_or_else(|| anyhow::anyhow!("valid seam-crossing region failed"))?;
+        assert_eq!(regions.len(), 2);
+        let mut disk = 0;
+        let mut holed = 0;
+        for (region, _) in regions {
+            let inside_cut = |uv: &Point2| {
+                let angle = lift_periodic_parameter(uv.y, 0.0, std::f64::consts::TAU);
+                uv.x > 0.25 && uv.x < 0.75 && angle.abs() < 0.2
+            };
+            assert!(!region.witness_parameters.is_empty());
+            if region.wires.len() == 1 {
+                disk += 1;
+                assert!(region.witness_parameters.iter().all(inside_cut));
+            } else {
+                holed += 1;
+                assert_eq!(region.wires.len(), 2);
+                assert!(region.witness_parameters.iter().all(|uv| !inside_cut(uv)));
+            }
+        }
+        assert_eq!((disk, holed), (1, 1));
+        Ok(())
     }
 
     #[test]
