@@ -7,6 +7,11 @@
 
 use crate::{prelude::*, usize_to_f64};
 
+mod meridian_intersection;
+pub use meridian_intersection::{
+    ScrewMeridianCarrier, ScrewMeridianIntersection, intersect_screw_meridian_carrier,
+};
+
 /// A finite screw motion with a uniform angular increment per rational span.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RationalScrewMotion {
