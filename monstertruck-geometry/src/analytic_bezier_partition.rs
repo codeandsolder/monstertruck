@@ -458,7 +458,7 @@ mod tests {
             .expect("complete rational partition");
         assert!(bound < 1.0e-10);
         assert!(certify_rational_curve_subdivision(&original, [&left, &right]).is_none());
-        let mut controls = middle.control_points().to_vec();
+        let mut controls = middle.control_points().clone();
         controls[1].y += 0.01;
         let displaced = BsplineCurve::new_unchecked(middle.knot_vector().clone(), controls);
         let bound = certify_rational_curve_subdivision(&original, [&left, &displaced, &right])
