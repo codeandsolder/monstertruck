@@ -24,13 +24,13 @@ jobs:
           persist-credentials: false
       - name: Resolve repository compiler
         id: compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@7f7207bf30084053ea56f878e0ee5b7d1c6a7b03 # main
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
       - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
         with:
           toolchain: ${{ steps.compiler.outputs.channel }}
           components: clippy
       - name: Setup mandatory sccache
-        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@7f7207bf30084053ea56f878e0ee5b7d1c6a7b03 # main
+        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
         with:
           rust-toolchain: ${{ steps.compiler.outputs.channel }}
           repository-path: step-redox/tools/occt-wasm-validator
@@ -58,12 +58,12 @@ jobs:
           if-no-files-found: error
       - name: Finalize mandatory sccache
         if: always()
-        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@7f7207bf30084053ea56f878e0ee5b7d1c6a7b03 # main
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
   merge-gate:
     name: OCCT validator merge gate
     if: ${{ always() }}
     needs: [validate]
-    uses: codeandsolder/ci-workflows/.github/workflows/merge-gate.yml@7f7207bf30084053ea56f878e0ee5b7d1c6a7b03 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/merge-gate.yml@814b6d6788fa8aa979c413787d3c178ddd34c64f # main
     with:
       needs-json: ${{ toJSON(needs) }}
       expected-results: '[["validate","success"]]'

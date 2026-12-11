@@ -33,3 +33,33 @@
 /* Native retained settings are drawn into the same WebGPU canvas. During
    modal interaction lift it above the document, including the welcome layer. */
 .viewport.graphics-settings-open #canvas{position:fixed;inset:0;width:100vw;height:100dvh;z-index:1000;cursor:default;background:var(--bg)}
+
+/* Run diagnostics uses the existing inspector footprint, not another viewport row. */
+.inspector-heading{gap:8px;flex-wrap:wrap}
+.inspector-tabs{display:flex;gap:4px;flex-wrap:wrap}
+.inspector-tabs button,.diagnostic-toolbar button,.diagnostic-toolbar select,.diagnostic-toolbar input{font-size:10px;padding:4px 7px}
+.inspector-tabs button[aria-pressed=true]{color:var(--ink);background:#2b3747}
+.inspector-tabs button span{font-variant-numeric:tabular-nums;color:var(--muted)}
+.inspector [hidden]{display:none}
+.diagnostics-view{display:flex;flex-direction:column;flex:1;min-height:0;padding:0 12px 10px;gap:5px}
+.run-summary{display:flex;align-items:center;gap:5px 12px;flex-wrap:wrap;font-size:11px;color:var(--muted)}
+.run-summary strong{color:var(--ink)}
+.run-stage[data-outcome=complete]{color:#71d7b1}
+.run-stage[data-outcome=partial],.run-stage[data-outcome=unrecovered],.run-stage[data-outcome=cancelled]{color:#f4b672}
+.run-stage[data-outcome=error]{color:#ffa0a0}
+.run-stage[data-outcome=running]{color:var(--accent)}
+.run-settings{flex-basis:100%}
+.diagnostic-toolbar{display:flex;gap:5px;flex-wrap:wrap}
+.diagnostic-toolbar input{flex:1;min-width:80px}
+.diagnostic-toolbar select{max-width:100%}
+.diagnostic-content{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:10px;min-height:0;flex:1}
+#diagnosticDetail{border-left:1px solid var(--edge);padding-left:10px}
+.diagnostic-message{white-space:pre-wrap}
+@media(max-width:720px){.diagnostics-view{min-height:260px}.diagnostic-content{grid-template-columns:minmax(0,1fr);grid-template-rows:150px minmax(70px,auto)}#diagnosticDetail{border-left:0;border-top:1px solid var(--edge);padding:8px 0;max-height:160px}}
+
+/* Empty stages are explicit outcomes, not unexplained black panes. */
+.pane-overlay>div{position:relative}
+.pane-notice{position:absolute;inset:50% 12px auto;transform:translateY(-50%);display:flex;flex-direction:column;align-items:center;text-align:center;gap:7px;max-height:85%;overflow:hidden;color:var(--muted)}
+.pane-notice[hidden],.graphics-settings-open .pane-notice{display:none}
+.pane-notice strong{color:var(--ink);font-size:clamp(12px,1.2vw,16px)}
+.pane-notice span{font-size:11px;line-height:1.4;overflow-wrap:anywhere;max-width:42ch}
