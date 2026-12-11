@@ -353,6 +353,9 @@ impl AnalyticCarrier {
     /// arbitrary point-set fit or sampled normal is insufficient.
     #[must_use = "the complete cylinder chart must qualify before using its carrier"]
     pub fn circular_tensor(net: &BsplineSurface<Vector4>) -> Option<Self> {
+        if !matches!(net.degrees(), (2, 1) | (1, 2)) {
+            return None;
+        }
         let chart =
             crate::analytic_cylinder_intersection::certified_circular_cylinder_chart(net.clone())?;
         let axis = canonical_direction(chart.axis)?;

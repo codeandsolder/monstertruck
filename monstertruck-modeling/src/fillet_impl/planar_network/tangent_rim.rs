@@ -245,18 +245,20 @@ impl RimEdge {
             .oriented_surface();
         let carrier = crate::geometry::analytic_carrier(&surface)
             .ok_or("rim side surface has no typed analytic carrier")?;
-        if crate::certify_analytic_curve_on_surface(&edge.curve(), &surface, KERNEL_EPSILON)
-            .deviation_mm()
-            .is_none()
-            || crate::certify_analytic_curve_on_surface(
-                &edge.curve(),
-                &shell[cap].surface(),
-                KERNEL_EPSILON,
-            )
-            .deviation_mm()
-            .is_none()
-        {
-            return Err("rim edge lacks certified incidence on both carriers");
+        let curve = edge.curve();
+        let side_incidence =
+            crate::certify_analytic_curve_on_surface(&curve, &surface, KERNEL_EPSILON);
+        let cap_incidence =
+            crate::certify_analytic_curve_on_surface(&curve, &shell[cap].surface(), KERNEL_EPSILON);
+        if !side_incidence.is_proven() || !cap_incidence.is_proven() {
+            return Err(match curve {
+                Curve::ParameterCurve(_) => "rim parameter curve lacks certified incidence",
+                Curve::Intersection(_) => "rim projected intersection lacks certified incidence",
+                _ if !side_incidence.is_proven() => {
+                    "rim spatial curve lacks certified side incidence"
+                }
+                _ => "rim spatial curve lacks certified cap incidence",
+            });
         }
         let sign = if carrier.positive_orientation() {
             1.0
