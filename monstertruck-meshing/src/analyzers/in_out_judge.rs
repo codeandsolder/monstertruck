@@ -1,7 +1,7 @@
 use super::{Point3, PolygonMesh, Vector3, hash};
 use crate::spatial_hierarchy::{Bounds, SpatialHierarchy};
 use derive_more::{Deref, DerefMut};
-use robust::{Coord3D, orient3d};
+use robust::{Coord, Coord3D, orient2d, orient3d};
 use std::borrow::Borrow;
 
 #[cfg(test)]
@@ -11,6 +11,56 @@ use crate::{Faces, StandardAttributes};
 struct Ray {
     origin: Point3,
     direction: Vector3,
+}
+
+impl Ray {
+    fn new(origin: Point3, direction: Vector3) -> Option<Self> {
+        if ![origin.x, origin.y, origin.z]
+            .into_iter()
+            .all(f64::is_finite)
+        {
+            return None;
+        }
+        let d = normalized(direction)?;
+        Some(Self {
+            origin,
+            direction: Vector3::new(d.x, d.y, d.z),
+        })
+    }
+
+    /// The half-open projected edge convention resolves a ray through a
+    /// shared trim without dropping both triangles or counting both. The
+    /// cyclic projection basis is oriented toward the positive ray.
+    fn includes_edge(self, start: Point3, end: Point3, sign: isize) -> bool {
+        let d = [self.direction.x, self.direction.y, self.direction.z];
+        let k = (0..3)
+            .max_by(|&a, &b| d[a].abs().total_cmp(&d[b].abs()))
+            .expect("three ray components");
+        let (mut i, mut j) = ((k + 1) % 3, (k + 2) % 3);
+        if d[k] < 0.0 {
+            std::mem::swap(&mut i, &mut j);
+        }
+        let (start, end) = if sign > 0 { (start, end) } else { (end, start) };
+        let Some(edge) = relative(end, start) else {
+            return false;
+        };
+        let e = [edge.x, edge.y, edge.z];
+        let projected_sign = |axis| {
+            orient2d(
+                Coord { x: 0.0, y: 0.0 },
+                Coord {
+                    x: d[k],
+                    y: d[axis],
+                },
+                Coord {
+                    x: e[k],
+                    y: e[axis],
+                },
+            ) * d[k].signum()
+        };
+        let dy = projected_sign(j);
+        dy > 0.0 || (dy == 0.0 && projected_sign(i) < 0.0)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deref, DerefMut)]
@@ -51,8 +101,10 @@ fn relative(point: Point3, origin: Point3) -> Option<Coord3D<f64>> {
 
 impl Triangle {
     fn signed_crossing(self, ray: Ray) -> isize {
-        let Some(direction) = normalized(ray.direction) else {
-            return 0;
+        let direction = Coord3D {
+            x: ray.direction.x,
+            y: ray.direction.y,
+            z: ray.direction.z,
         };
         let [Some(a), Some(b), Some(c)] = self.0.map(|point| relative(point, ray.origin)) else {
             return 0;
@@ -71,15 +123,27 @@ impl Triangle {
             orient3d(c, a, direction, zero),
             orient3d(a, b, direction, zero),
         ];
-        let sign = if weights.iter().all(|&w| w.is_finite() && w > 0.0) {
+        let sign = if weights.iter().all(|&w| w.is_finite() && w >= 0.0)
+            && weights.iter().any(|&w| w > 0.0)
+        {
             1
-        } else if weights.iter().all(|&w| w.is_finite() && w < 0.0) {
+        } else if weights.iter().all(|&w| w.is_finite() && w <= 0.0)
+            && weights.iter().any(|&w| w < 0.0)
+        {
             -1
         } else {
-            // Retain strict interior crossing semantics: exact edge or
-            // vertex hits are not counted as two distinct face crossings.
             return 0;
         };
+        // Orient all projected triangles consistently for the half-open
+        // rule. Transverse neighbors include a shared edge exactly once;
+        // tangent neighbors include both or neither and cancel by sign.
+        for (index, &weight) in weights.iter().enumerate() {
+            if weight == 0.0
+                && !ray.includes_edge(self[(index + 1) % 3], self[(index + 2) % 3], sign)
+            {
+                return 0;
+            }
+        }
         let distance_numerator = orient3d(a, b, c, zero);
         if distance_numerator.is_finite()
             && ((sign > 0 && distance_numerator > 0.0) || (sign < 0 && distance_numerator < 0.0))
@@ -192,17 +256,14 @@ impl SignedRayIndex {
             .sum()
     }
 
-    /// Count signed crossings of a positive ray. Nonfinite input uses the
-    /// exhaustive narrow phase instead of unsafe spatial rejection.
+    /// Count signed crossings of a positive ray. A zero or nonfinite ray
+    /// cannot produce a crossing; nonfinite mesh bounds disable indexing.
     #[must_use = "use the signed crossing count when classifying a point against the mesh"]
     pub fn signed_crossing_faces(&self, point: Point3, ray_direction: Vector3) -> isize {
-        let ray = Ray {
-            origin: point,
-            direction: ray_direction,
+        let Some(ray) = Ray::new(point, ray_direction) else {
+            return 0;
         };
-        let Some(hierarchy) = self.hierarchy.as_ref().filter(|_| {
-            (0..3).all(|axis| point[axis].is_finite() && ray_direction[axis].is_finite())
-        }) else {
+        let Some(hierarchy) = self.hierarchy.as_ref() else {
             return Self::sum_triangles(&self.triangles, ray);
         };
         let mut total = 0;
@@ -279,9 +340,8 @@ pub trait IncludingPointInDomain {
 
 impl IncludingPointInDomain for PolygonMesh {
     fn signed_crossing_faces(&self, point: Point3, ray_direction: Vector3) -> isize {
-        let ray = Ray {
-            origin: point,
-            direction: ray_direction,
+        let Some(ray) = Ray::new(point, ray_direction) else {
+            return 0;
         };
         triangles(self)
             .map(|triangle| triangle.signed_crossing(ray))
@@ -361,6 +421,48 @@ fn signed_winding_is_invariant_under_length_and_ray_scaling() {
             }
         }
     }
+}
+
+#[test]
+fn shared_edges_and_vertices_contribute_exactly_one_transverse_crossing() {
+    let positions = vec![
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(1.0, 0.0, 0.0),
+        Point3::new(0.0, 1.0, 0.0),
+        Point3::new(0.0, 0.0, 1.0),
+    ];
+    let mesh = PolygonMesh::new(
+        StandardAttributes {
+            positions,
+            ..Default::default()
+        },
+        Faces::from_iter([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]),
+    )
+    .expect("closed tetrahedron");
+    let index = SignedRayIndex::new([(&mesh, true)]);
+    let inside = Point3::new(0.25, 0.25, 0.25);
+    for direction in [
+        Vector3::new(-1.0, -1.0, 0.0),  // shared edge
+        Vector3::new(-1.0, -1.0, -1.0), // shared vertex
+        Vector3::new(3.0, -1.0, -1.0),  // opposite vertex
+    ] {
+        assert_eq!(
+            mesh.signed_crossing_faces(inside, direction),
+            1,
+            "direction={direction:?}"
+        );
+        assert_eq!(index.signed_crossing_faces(inside, direction), 1);
+    }
+    let through_vertex = Point3::new(-0.25, -0.25, -0.25);
+    assert_eq!(
+        index.signed_crossing_faces(through_vertex, Vector3::new(1.0, 1.0, 1.0)),
+        0
+    );
+    // A tangent touches the edge x=y=0 without entering the tetrahedron.
+    assert_eq!(
+        index.signed_crossing_faces(Point3::new(-0.25, 0.25, 0.25), Vector3::new(1.0, -1.0, 0.0)),
+        0
+    );
 }
 
 #[test]
