@@ -288,6 +288,24 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     check($("selection").querySelector(".profile-sketch svg"),"Replay removed the selected sketch");
     $("nativeReset").click();
     await until(()=>$("activity").textContent.startsWith("Full recovered solid restored"),"Restore frustum");
+    // The U-shaped authored sweep is recovered as a rational extrusion.
+    // The displayed profile must include actual curved samples, not merely
+    // endpoints or the spline control polygon.
+    $("sample").value="native_rational_u_sweep.step";
+    $("sample").dispatchEvent(new w.Event("change"));
+    await until(()=>$("filename").textContent.includes("U-shaped sweep"),"Rational extrusion example open");
+    await until(()=>$("activity").textContent.startsWith("Comparison finished"),"Rational extrusion recovery");
+    const extrusion=[...$("constructive").querySelectorAll("button[data-node-path]")].find(row=>row.textContent.includes("Extrusion"));
+    check(extrusion,"Missing recovered rational extrusion");
+    extrusion.click();
+    const extrusionProfile=$("selection").querySelector(".profile-sketch svg");
+    check(extrusionProfile,"Extrusion base sketch is missing");
+    check([...extrusionProfile.querySelectorAll(".profile-curve")].some(curve=>curve.getAttribute("points").split(" ").length>2),
+      "Rational extrusion profile lost its curved boundary");
+    check(!extrusionProfile.querySelector(".profile-axis,.profile-axis-point"),"Extrusion acquired a spurious revolution axis");
+    await until(()=>$("activity").textContent.startsWith("Intermediate replay")&&!$("nativeReset").disabled,"Placed rational extrusion replay");
+    $("nativeReset").click();
+    await until(()=>$("activity").textContent.startsWith("Full recovered solid restored"),"Restore extrusion");
     // Distinct repeated occurrences retain the same recovered definition and
     // have independent root-space positions and orientations.
     $("sample").value="native_repeated_box_assembly.step";
