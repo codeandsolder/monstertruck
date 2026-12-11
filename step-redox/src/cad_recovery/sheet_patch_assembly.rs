@@ -419,6 +419,7 @@ fn incident_patch_clips(
     })
 }
 
+#[derive(Clone, Copy)]
 struct PatchBounds {
     planar: [f64; 4],
     thickness: f64,
