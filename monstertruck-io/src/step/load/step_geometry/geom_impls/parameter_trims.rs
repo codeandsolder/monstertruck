@@ -1360,7 +1360,11 @@ fn spherical_latitudes_and_polar_meridians_have_exact_step_chart_trims() {
             sphere.invert();
         }
         let surface = Surface::Elementary(ElementarySurface::Sphere(sphere));
-        for curve in [&latitude_curve, &meridian_curve, &reversed_meridian] {
+        for (curve, is_latitude) in [
+            (&latitude_curve, true),
+            (&meridian_curve, false),
+            (&reversed_meridian, false),
+        ] {
             let trim = curve
                 .exact_parameter_boundary_2d(&surface)
                 .expect("exact latitude or meridian on the STEP sphere");
@@ -1374,7 +1378,7 @@ fn spherical_latitudes_and_polar_meridians_have_exact_step_chart_trims() {
                     .evaluate((trim_end - trim_start).mul_add(fraction, trim_start));
                 assert!(surface.evaluate(uv.x, uv.y).distance(curve.evaluate(t)) < 1e-8);
             }
-            if std::ptr::eq(curve, &latitude_curve) {
+            if is_latitude {
                 let front = trim.curve().evaluate(trim_start);
                 let back = trim.curve().evaluate(trim_end);
                 let periodic_axis = usize::from(inverted);
