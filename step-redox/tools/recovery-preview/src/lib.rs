@@ -10,7 +10,7 @@ use monstertruck_mesh::{InnerSpace, Point3, PolygonMesh};
 use monstertruck_meshing::{
     analyzers::{SampledSurfaceDistance, TriangleSurfaceIndex},
     tessellation::{
-        MeshableShape, StitchedShell, TriangulatedCompressedShell,
+        MeshableShape, StitchedShell, TriangulatedCompressedShell, classify_face_drop,
         stitch_compressed_shell_with_provenance,
     },
 };
@@ -565,19 +565,22 @@ impl PreviewSession {
                 .first()
                 .cloned()
                 .unwrap_or_else(|| format!("Imported face {index}"));
-            let missing = face.surface.as_ref().is_none_or(|m| m.faces().is_empty());
+            let drop = classify_face_drop(
+                face.surface.as_ref(),
+                face.boundaries.iter().all(Vec::is_empty),
+            );
             let group = stage.add_group(
                 label,
                 "STEP face".into(),
                 sources,
                 1,
-                missing.then(|| "Face tessellation refused".into()),
+                drop.map(|reason| format!("Face tessellation refused: {reason}")),
             )?;
             if let Some(mesh) = &face.surface {
                 stage.add_mesh(mesh, face.orientation, group)?;
             }
-            if missing {
-                stage.partial(format!("Face {index} produced no mesh"));
+            if let Some(reason) = drop {
+                stage.partial(format!("Face {index} produced no usable mesh: {reason}"));
             }
             stage.info.topology_faces += 1;
         }
@@ -837,12 +840,16 @@ impl PreviewSession {
                     let group = groups
                         .next()
                         .context("missing native face selection group")?;
-                    if let Some(mesh) = &face.surface
-                        && !mesh.faces().is_empty()
-                    {
+                    if let Some(mesh) = &face.surface {
                         stage.add_mesh(mesh, face.orientation, group)?;
-                    } else {
-                        stage.partial("Recovered solid face tessellation refused");
+                    }
+                    if let Some(reason) = classify_face_drop(
+                        face.surface.as_ref(),
+                        face.boundaries.iter().all(Vec::is_empty),
+                    ) {
+                        stage.partial(format!(
+                            "Recovered solid face tessellation refused: {reason}"
+                        ));
                     }
                     stage.info.topology_faces += 1;
                 }
@@ -853,9 +860,10 @@ impl PreviewSession {
         Ok(())
     }
 
-    /// Build a complete selection journal before emitting geometry. If the
-    /// proof is unavailable, individual native faces remain locally selectable
-    /// without attaching invented source identities.
+    /// Preserve complete certified carrier correspondence when available.
+    ///
+    /// Without proof, select connected, same-oriented analytic patches
+    /// without inventing authored face identities.
     fn native_face_groups(
         &self,
         source: &SourceTessellation,
@@ -904,17 +912,7 @@ impl PreviewSession {
                 stage.info.notes.push(format!(
                     "Native face cross-selection unavailable: {error:#}"
                 ));
-                (0..faces)
-                    .map(|face| {
-                        stage.add_group(
-                            format!("Native face {}", face + 1),
-                            "Native face · local only".into(),
-                            Vec::new(),
-                            1,
-                            None,
-                        )
-                    })
-                    .collect()
+                local_native_face_groups(shape.solid().boundaries(), stage)
             }
         }
     }
@@ -948,6 +946,35 @@ impl PreviewSession {
         );
         NativeSelectionPlan::new(source.section, layout, proof.face_groups)
     }
+}
+
+// Local topology grouping is intentionally independent of the authored
+// carrier bijection. A proof may cover several disconnected components;
+// its source IDs must never be copied onto each component individually.
+fn local_native_face_groups(shells: &[Shell], stage: &mut Stage) -> Result<Vec<u32>> {
+    let mut ids = Vec::new();
+    for shell in shells {
+        let offset = ids.len();
+        ids.resize(offset + shell.len(), 0);
+        for component in monstertruck_modeling::analytic_face_components(shell) {
+            let count = component.len();
+            let group = stage.add_group(
+                format!("Native carrier · {count} faces"),
+                "Native carrier · local only".into(),
+                Vec::new(),
+                count,
+                None,
+            )?;
+            for face in component {
+                ids[offset + face] = group;
+            }
+        }
+    }
+    ensure!(
+        ids.iter().all(|&id| id != 0),
+        "native face omitted from selection partition"
+    );
+    Ok(ids)
 }
 
 struct NativeSelectionGroup {
@@ -1102,12 +1129,14 @@ fn add_mesh_component(
             let region_shell: Shell = faces.iter().cloned().collect();
             let tessellated = region_shell.compress().triangulation(source.tolerance_mm);
             for face in &tessellated.faces {
-                if let Some(mesh) = &face.surface
-                    && !mesh.faces().is_empty()
-                {
+                if let Some(mesh) = &face.surface {
                     stage.add_mesh(mesh, face.orientation, group)?;
-                } else {
-                    stage.partial("Recovered face tessellation refused");
+                }
+                if let Some(reason) = classify_face_drop(
+                    face.surface.as_ref(),
+                    face.boundaries.iter().all(Vec::is_empty),
+                ) {
+                    stage.partial(format!("Recovered face tessellation refused: {reason}"));
                 }
             }
             stage.info.topology_faces += faces.len();
@@ -1190,6 +1219,83 @@ const fn node_label(node: &CadNode) -> &'static str {
 mod tests {
     use super::*;
     #[test]
+    fn local_native_selection_joins_chart_halves_without_claiming_source_ids() -> Result<()> {
+        use monstertruck_modeling::{Vector3, Wire, builder};
+
+        // Same cylinder carrier in two disconnected patches. Each half-turn
+        // is a topology face, but the paired chart halves are one selection.
+        let make_band = |y: f64| -> Result<Shell> {
+            let first = builder::vertex(Point3::new(2.0, y, 0.0));
+            let last = builder::vertex(Point3::new(2.0, y + 1.0, 0.0));
+            let wire: Wire = vec![builder::line(&first, &last)].into();
+            Ok(builder::revolve(
+                &wire,
+                Point3::new(0.0, 0.0, 0.0),
+                Vector3::unit_y(),
+                builder::SweepAngle::Closed,
+                2,
+            )?)
+        };
+        let shell: Shell = make_band(0.0)?.into_iter().chain(make_band(3.0)?).collect();
+        let mut stage = Stage::new(
+            "local-replay".into(),
+            Frame {
+                center_mm: [0.0; 3],
+                span_mm: 4.0,
+            },
+        );
+        let ids = local_native_face_groups(&[shell], &mut stage)?;
+        assert_eq!(ids.len(), 4);
+        assert_eq!(ids[0], ids[1]);
+        assert_eq!(ids[2], ids[3]);
+        assert_ne!(ids[0], ids[2]);
+        assert_eq!(stage.info.groups.len(), 2);
+        for group in &stage.info.groups {
+            assert_eq!(group.faces, 2);
+            assert_eq!(group.sources, Vec::<String>::new());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn production_radial_slot_selects_native_carriers_without_source_proof() -> Result<()> {
+        let bytes = include_bytes!("../../../validation/fixtures/production_radial_slot.step");
+        let mut session = PreviewSession::open(bytes)?;
+        let body = session.summary().bodies.first().context("fixture body")?;
+        session.tessellate(body.section, body.id.parse()?, 0.01, None)?;
+        let native = session.recover_native()?;
+        assert!(native.info.triangles > 0);
+        assert!(native.info.groups.len() < native.info.topology_faces);
+        assert_eq!(
+            native
+                .info
+                .groups
+                .iter()
+                .map(|group| group.faces)
+                .sum::<usize>(),
+            native.info.topology_faces
+        );
+        assert!(
+            native
+                .info
+                .groups
+                .iter()
+                .any(|group| group.faces > 1 && group.polygons > 0)
+        );
+        if native.info.native_boundary_verified != Some(true) {
+            assert_eq!(native.info.native_correspondence_faces, Some(0));
+            assert!(
+                native
+                    .info
+                    .groups
+                    .iter()
+                    .all(|group| group.sources.is_empty())
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn nested_constructive_graph_replays_intermediate_solid() -> Result<()> {
         let bytes = include_bytes!("../../../validation/fixtures/boundary_boss_nested.step");
         let mut session = PreviewSession::open(bytes)?;
@@ -1215,6 +1321,34 @@ mod tests {
             replay.vertices, native.vertices,
             "intermediate must not substitute final solid"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn spherical_cap_source_preview_has_a_complete_dome_and_disk() -> Result<()> {
+        let bytes = include_bytes!(
+            "../../../../monstertruck-io/tests/fixtures/occt-spherical-cap-seam.step"
+        );
+        let mut session = PreviewSession::open(bytes)?;
+        let body = session.summary().bodies.first().context("fixture body")?;
+        let section = body.section;
+        let id = body.id.parse()?;
+        let source = session.tessellate(section, id, 0.001, None)?;
+        assert_eq!(source.info.status, "complete", "{:?}", source.info.notes);
+        assert_eq!(source.info.topology_faces, 2);
+        let dome = source
+            .info
+            .groups
+            .iter()
+            .find(|group| group.sources.iter().any(|id| id == "0:#17"))
+            .context("authored spherical face")?;
+        assert!(dome.diagnostic.is_none());
+        let exact_area = 2.0 * std::f64::consts::PI * 0.13 * 0.057;
+        assert!((dome.surface_area_mm2 - exact_area).abs() < 0.001);
+        let native = session.recover_native()?;
+        assert_eq!(native.info.status, "complete", "{:?}", native.info.notes);
+        assert_eq!(native.info.native_boundary_verified, Some(true));
+        assert!((source.info.surface_area_mm2 - native.info.surface_area_mm2).abs() < 0.002);
         Ok(())
     }
 

@@ -28,3 +28,7 @@ assert.deepEqual(emptyPanelNotice({status:"partial",triangles:0,notes:["Shell 0:
 assert.deepEqual(emptyPanelNotice({status:"complete",triangles:63446},"complete",false,"Buffer allocation failed"),{title:"GPU upload failed",message:"Buffer allocation failed"});
 assert.equal(emptyPanelNotice(null,"cancelled",false,null).title,"Cancelled");
 assert.equal(emptyPanelNotice(null,"idle",false,null),null);
+
+const lost=collectDiagnostics([null,null,null],[null,null,null],null,null,null,"Device destroyed");
+assert.deepEqual(lost,[{panel:5,kind:"GPU device",message:"Device destroyed"}]);
+assert.deepEqual(filterDiagnostics(lost,"5","destroyed"),lost);
