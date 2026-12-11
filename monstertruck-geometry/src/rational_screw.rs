@@ -306,6 +306,61 @@ fn propose_motion(
     RationalScrewMotion::new(origin, axis, step * usize_to_f64(spans), travel, spans)
 }
 
+/// Bound the distance between two rational control nets in a common
+/// nonnegative partition-of-unity basis, with a possible common scale
+/// difference between their homogeneous weights.
+struct ControlNetDeviation {
+    anchor: Point3,
+    point_error: f64,
+    weight_error: f64,
+    extent: f64,
+}
+
+impl ControlNetDeviation {
+    fn new(anchor: Point3) -> Self {
+        Self {
+            anchor,
+            point_error: 0.0,
+            weight_error: 0.0,
+            extent: 0.0,
+        }
+    }
+
+    fn observe(
+        &mut self,
+        source: Vector4,
+        source_scale: f64,
+        expected: Point3,
+        expected_weight: f64,
+    ) -> Option<()> {
+        let point = project(source)?;
+        let ratio = (source.w / source_scale) / expected_weight;
+        if !expected_weight.is_finite()
+            || expected_weight <= 0.0
+            || !ratio.is_finite()
+            || ratio <= 0.0
+        {
+            return None;
+        }
+        self.point_error = self.point_error.max(point.distance(expected));
+        self.weight_error = self.weight_error.max((ratio - 1.0).abs());
+        self.extent = self.extent.max(expected.distance(self.anchor));
+        Some(())
+    }
+
+    fn bound(self) -> Option<f64> {
+        if self.weight_error >= 1.0 {
+            return None;
+        }
+        // Positive weights give normalized convex combinations. Changing
+        // all poles costs at most point_error; relative weight perturbation
+        // contributes at most the hull diameter times 2*delta/(1-delta).
+        let bound =
+            self.point_error + 4.0 * self.extent * self.weight_error / (1.0 - self.weight_error);
+        bound.is_finite().then_some(bound)
+    }
+}
+
 fn certify_motion(
     rows: &[Vec<Vector4>; 2],
     motion: RationalScrewMotion,
@@ -317,29 +372,14 @@ fn certify_motion(
         return None;
     }
     let section_weights = [rows[0][0].w, rows[1][0].w];
-    let mut point_error = 0.0_f64;
-    let mut weight_error = 0.0_f64;
-    let mut extent = 0.0_f64;
+    let mut deviation = ControlNetDeviation::new(section[0]);
     for ((row, point), weight) in rows.iter().zip(section).zip(section_weights) {
         for (index, &authored) in row.iter().enumerate() {
-            let source = project(authored)?;
             let (pole, relative_weight) = motion.control(point, index)?;
-            point_error = point_error.max(source.distance(pole));
-            let expected_weight = weight * relative_weight;
-            if !expected_weight.is_finite() || expected_weight <= 0.0 {
-                return None;
-            }
-            weight_error = weight_error.max((authored.w / expected_weight - 1.0).abs());
-            extent = extent.max(pole.distance(section[0]));
+            deviation.observe(authored, 1.0, pole, weight * relative_weight)?;
         }
     }
-    // With positive weights, the normalized rational basis is a convex
-    // combination. Bound the Euclidean control perturbation directly and
-    // the normalized-basis perturbation by the control-net diameter.
-    if weight_error >= 1.0 {
-        return None;
-    }
-    let max_deviation_mm = point_error + 4.0 * extent * weight_error / (1.0 - weight_error);
+    let max_deviation_mm = deviation.bound()?;
     (max_deviation_mm.is_finite() && max_deviation_mm <= tolerance_mm).then_some(
         RationalScrewStrip {
             motion,
@@ -365,6 +405,123 @@ pub fn certify_rational_screw_strip(
     if !tolerance_mm.is_finite() || tolerance_mm < 0.0 {
         return None;
     }
+    if let Some(chart) = certify_bezier_screw_strip(net, tolerance_mm) {
+        return Some(chart);
+    }
+    // Redundant knot insertion in either axis is a representation change,
+    // not a different sweep. Use knot removal only as a proposal; prove
+    // the reduced net against the original before spending any of the
+    // remaining geometric budget on screw recognition.
+    let [degree_u, degree_v] = [net.udegree(), net.vdegree()];
+    if !matches!((degree_u, degree_v), (1, 2) | (2, 1))
+        || !clamped_knots(net.knot_vector_u(), degree_u)
+        || !clamped_knots(net.knot_vector_v(), degree_v)
+    {
+        return None;
+    }
+    let scale = net
+        .control_points()
+        .iter()
+        .flatten()
+        .try_fold(0.0_f64, |scale, &pole| {
+            project(pole)?;
+            Some(scale.max(pole.w))
+        })?;
+    let mut reduced = net.clone();
+    reduced.transform_control_points(|pole| *pole /= scale);
+    if reduced
+        .control_points()
+        .iter()
+        .flatten()
+        .any(|&pole| project(pole).is_none())
+    {
+        return None;
+    }
+    reduced.optimize();
+    if reduced.knot_vectors().0.len() == net.knot_vectors().0.len()
+        && reduced.knot_vectors().1.len() == net.knot_vectors().1.len()
+    {
+        return None;
+    }
+    let refinement_error = refinement_deviation(net, &reduced, scale)?;
+    if refinement_error > tolerance_mm {
+        return None;
+    }
+    let mut chart = certify_bezier_screw_strip(&reduced, tolerance_mm - refinement_error)?;
+    chart.max_deviation_mm += refinement_error;
+    (chart.max_deviation_mm <= tolerance_mm).then_some(chart)
+}
+
+fn clamped_knots(knots: &KnotVector, degree: usize) -> bool {
+    let n = knots.len();
+    let multiplicity = degree + 1;
+    n >= 2 * multiplicity
+        && knots.iter().all(|knot| knot.is_finite())
+        && knots.windows(2).all(|pair| pair[0] <= pair[1])
+        && knots[..multiplicity].iter().all(|&knot| knot == knots[0])
+        && knots[n - multiplicity..]
+            .iter()
+            .all(|&knot| knot == knots[n - 1])
+        && knots[multiplicity] > knots[0]
+        && knots[n - multiplicity - 1] < knots[n - 1]
+}
+
+/// The exact multiset difference, preserving even distinct very narrow spans.
+fn missing_knots(original: &KnotVector, reduced: &KnotVector) -> Option<Vec<f64>> {
+    let mut remaining = reduced.iter().copied().peekable();
+    let mut missing = Vec::new();
+    for &knot in original.iter() {
+        if remaining.peek().is_some_and(|&other| knot == other) {
+            remaining.next();
+        } else {
+            missing.push(knot);
+        }
+    }
+    remaining.next().is_none().then_some(missing)
+}
+
+/// Reinsert every removed knot. Both surfaces then have the original
+/// tensor-product basis, so a pole/relative-weight bound covers the
+/// complete source domain, not only sampled parameter values.
+fn refinement_deviation(
+    original: &BsplineSurface<Vector4>,
+    reduced: &BsplineSurface<Vector4>,
+    source_scale: f64,
+) -> Option<f64> {
+    let mut refined = reduced.clone();
+    for knot in missing_knots(original.knot_vector_u(), reduced.knot_vector_u())? {
+        refined.add_knot_u(knot);
+    }
+    for knot in missing_knots(original.knot_vector_v(), reduced.knot_vector_v())? {
+        refined.add_knot_v(knot);
+    }
+    if refined.knot_vector_u().as_ref() != original.knot_vector_u().as_ref()
+        || refined.knot_vector_v().as_ref() != original.knot_vector_v().as_ref()
+        || refined.degrees() != original.degrees()
+    {
+        return None;
+    }
+    let mut deviation = ControlNetDeviation::new(project(*refined.control_point(0, 0))?);
+    let authored = original.control_points();
+    let replayed = refined.control_points();
+    if authored.len() != replayed.len() {
+        return None;
+    }
+    for (source, expected) in authored.iter().zip(replayed) {
+        if source.len() != expected.len() {
+            return None;
+        }
+        for (&source, &expected) in source.iter().zip(expected) {
+            deviation.observe(source, source_scale, project(expected)?, expected.w)?;
+        }
+    }
+    deviation.bound()
+}
+
+fn certify_bezier_screw_strip(
+    net: &BsplineSurface<Vector4>,
+    tolerance_mm: f64,
+) -> Option<RationalScrewStrip> {
     let grid = net.control_points();
     let (rows, sweep_knots, section_knots, sweep_along_u) = match net.degrees() {
         (1, 2) if grid.len() == 2 => (
@@ -485,6 +642,72 @@ mod tests {
                     assert!(certify_rational_screw_strip(&net, 1.0e-6).is_none());
                 }
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn screw_recognition_is_invariant_to_redundant_knot_insertion() -> anyhow::Result<()> {
+        let origin = Point3::new(4.0, -2.0, 7.0);
+        let axis = Vector3::new(1.0, -2.0, 3.0).normalize();
+        let radial = axis.cross(Vector3::unit_x()).normalize();
+        let motion = RationalScrewMotion::new(origin, axis, 2.4, 1.2, 3).expect("motion");
+        let profile = BsplineCurve::new(
+            KnotVector::bezier_knot(1),
+            vec![
+                (origin + radial * 2.0).to_homogeneous(),
+                (origin + radial * 3.0 + axis * 0.4).to_homogeneous() * 0.7,
+            ],
+        )?;
+        let source = motion.surface(&profile).expect("original sweep");
+        let mut refined: BsplineSurface<Vector4> = source.clone().into();
+        for knot in [0.2, 0.6] {
+            refined.add_knot_u(knot);
+        }
+        for knot in [0.13, 0.27, 0.27, 0.64, 0.83] {
+            refined.add_knot_v(knot);
+        }
+        for scale in [1.0e-12, 1.0, 1.0e12] {
+            let mut net = refined.clone();
+            net.transform_control_points(|pole| *pole *= scale);
+            for sweep_along_u in [false, true] {
+                let recovered = certify_rational_screw_strip(&net, 1.0e-8)
+                    .expect("knot-refined screw has a complete certificate");
+                assert_eq!(recovered.sweep_along_u, sweep_along_u);
+                assert_eq!(recovered.motion.spans(), 3);
+                assert!((recovered.motion.pitch_mm() - motion.pitch_mm()).abs() < 1.0e-9);
+                let profile = BsplineCurve::new(
+                    KnotVector::bezier_knot(1),
+                    recovered
+                        .section
+                        .into_iter()
+                        .zip(recovered.section_weights)
+                        .map(|(p, w)| p.to_homogeneous() * w)
+                        .collect(),
+                )?;
+                let replay = recovered.motion.surface(&profile).expect("replay");
+                let authored = NurbsSurface::new(net.clone());
+                for u in [0.0, 0.2, 0.6, 1.0] {
+                    for v in [0.0, 0.13, 0.27, 0.64, 0.83, 1.0] {
+                        let p = if sweep_along_u {
+                            authored.evaluate(v, u)
+                        } else {
+                            authored.evaluate(u, v)
+                        };
+                        assert!(
+                            p.distance(replay.evaluate(u, v))
+                                <= recovered.max_deviation_mm + 1.0e-12
+                        );
+                    }
+                }
+                net.swap_axes();
+            }
+            let pole = net
+                .control_points_mut()
+                .nth(7)
+                .expect("interior refined pole");
+            pole.x += 0.02 * pole.w;
+            assert!(certify_rational_screw_strip(&net, 1.0e-6).is_none());
         }
         Ok(())
     }
