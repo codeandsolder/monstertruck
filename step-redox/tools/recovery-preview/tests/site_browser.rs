@@ -542,3 +542,6 @@ mod recovery;
 
 #[path = "site_browser/handoff.rs"]
 mod handoff;
+
+#[path = "site_browser/device_loss.rs"]
+mod device_loss;
