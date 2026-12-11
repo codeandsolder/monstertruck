@@ -525,14 +525,13 @@ impl TorusPlaneSection {
                 stack.push((left, depth + 1));
                 continue;
             };
-            if let Some(previous) = last {
-                if previous.positive != piece.positive
+            if let Some(previous) = last
+                && (previous.positive != piece.positive
                     || previous.forward != piece.forward
                     || ((piece.start - previous.end + PI).rem_euclid(TAU) - PI).abs()
-                        > previous.error + piece.error
-                {
-                    return None;
-                }
+                        > previous.error + piece.error)
+            {
+                return None;
             }
             first.get_or_insert(piece);
             last = Some(piece);

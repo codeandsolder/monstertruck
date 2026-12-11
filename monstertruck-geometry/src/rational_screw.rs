@@ -225,7 +225,7 @@ fn bezier_partition(knots: &KnotVector, spans: usize) -> bool {
         return false;
     }
     let mut previous = first;
-    for pair in knots[3..n - 3].chunks_exact(2) {
+    for pair in knots[3..n - 3].as_chunks::<2>().0 {
         if !pair[0].is_finite() || pair[0] <= previous || pair[0] != pair[1] {
             return false;
         }
