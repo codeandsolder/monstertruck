@@ -540,7 +540,7 @@ fn xor_crossing_disconnected_components_preserves_material_and_manifold_sheets()
             for x in [0.125, 0.75, 1.5, 2.5, 3.25, 3.875] {
                 for y in [0.125, 0.5, 0.875] {
                     for z in [0.125, 0.5, 0.875] {
-                        let point = transform.transform_point(Point3::new(x, y, z));
+                        let point = transform.transform_point(&Point3::new(x, y, z));
                         assert_eq!(
                             solid_angle_contains(&result_mesh, point),
                             solid_angle_contains(&left_mesh, point)
