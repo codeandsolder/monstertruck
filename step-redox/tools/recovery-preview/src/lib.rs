@@ -1243,7 +1243,7 @@ mod tests {
         assert_eq!(stage.info.groups.len(), 2);
         for group in &stage.info.groups {
             assert_eq!(group.faces, 2);
-            assert!(group.sources.is_empty());
+            assert_eq!(group.sources, Vec::<String>::new());
         }
         Ok(())
     }
