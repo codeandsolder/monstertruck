@@ -15,13 +15,15 @@ use monstertruck_geometry::{
 use monstertruck_topology::{EdgeId, shell::ShellCondition};
 use rustc_hash::FxHashMap;
 
+const PARALLEL_DOT_MIN: f64 = 1.0 - 64.0 * f64::EPSILON;
+
 /// Independent physical and work limits for synchronizing narrow native strips.
 #[derive(Clone, Copy, Debug)]
 pub struct StripTrimOptions {
     /// Maximum radial deviation of the opposed curve from the reference circle.
     pub max_strip_width: f64,
     /// Maximum roundoff-induced two-sided change to any subdivided native curve.
-    pub max_curve_displacement: f64,
+    pub displacement_budget: f64,
     /// Maximum number of additional shared edges across the shell.
     pub max_added_edges: usize,
 }
@@ -59,7 +61,7 @@ impl Chart {
         self.axis.dot(a.cross(b)).atan2(a.dot(b))
     }
 
-    fn support(self) -> AnalyticSupport {
+    const fn support(self) -> AnalyticSupport {
         AnalyticSupport::Cylinder {
             origin: self.center,
             axis: self.axis,
@@ -167,7 +169,7 @@ fn parameter_at_station(edge: &Edge, chart: Chart, station: f64) -> Option<f64> 
     let start = edge.front().point();
     for _ in 0..64 {
         let t = lo.midpoint(hi);
-        if t == lo || t == hi {
+        if t <= lo.min(hi) || t >= lo.max(hi) {
             break;
         }
         if chart.step(start, curve.evaluate(t)) < station {
@@ -264,10 +266,7 @@ fn adjacent_cylinder_axes(shell: &Shell) -> CylinderAxes {
         };
         for edge in face.edge_iter() {
             let axes = result.entry(edge.id()).or_default();
-            if !axes
-                .iter()
-                .any(|a| a.dot(axis).abs() >= 1.0 - 64.0 * f64::EPSILON)
-            {
+            if !axes.iter().any(|a| a.dot(axis).abs() >= PARALLEL_DOT_MIN) {
                 axes.push(axis);
             }
         }
@@ -284,10 +283,7 @@ fn plan_face(face: &Face, width: f64, adjacent: &CylinderAxes) -> Option<EdgeCut
         let mut axes = Vec::<Vector3>::new();
         for edge in &chains[master] {
             for &axis in adjacent.get(&edge.id()).into_iter().flatten() {
-                if !axes
-                    .iter()
-                    .any(|a| a.dot(axis).abs() >= 1.0 - 64.0 * f64::EPSILON)
-                {
+                if !axes.iter().any(|a| a.dot(axis).abs() >= PARALLEL_DOT_MIN) {
                     axes.push(axis);
                 }
             }
@@ -296,7 +292,7 @@ fn plan_face(face: &Face, width: f64, adjacent: &CylinderAxes) -> Option<EdgeCut
         // Every proposed chart is checked against the entire master curve.
         if !axes
             .iter()
-            .any(|a| a.dot(plane.normal()).abs() >= 1.0 - 64.0 * f64::EPSILON)
+            .any(|a| a.dot(plane.normal()).abs() >= PARALLEL_DOT_MIN)
         {
             axes.push(plane.normal());
         }
@@ -408,7 +404,9 @@ fn replace_face(face: &Face, replacements: &FxHashMap<EdgeId<Curve>, Vec<Edge>>)
 }
 
 /// Propose a topology-only resegmentation of narrow, radially monotone
-/// planar strips. Both opposed chains must lie on independently retained
+/// planar strips.
+///
+/// Both opposed chains must lie on independently retained
 /// curves in a common angular chart. Every cut is propagated to every
 /// incident face, and the complete replacement curve partition is checked
 /// by an outward-rounded rational subdivision certificate. Original
@@ -425,8 +423,8 @@ pub fn synchronize_planar_strip_trims(
 ) -> Option<SynchronizedStripTrims> {
     if !options.max_strip_width.is_finite()
         || options.max_strip_width <= 0.0
-        || !options.max_curve_displacement.is_finite()
-        || options.max_curve_displacement <= 0.0
+        || !options.displacement_budget.is_finite()
+        || options.displacement_budget <= 0.0
         || options.max_added_edges == 0
         || shell.shell_condition() != ShellCondition::Closed
     {
@@ -468,8 +466,7 @@ pub fn synchronize_planar_strip_trims(
                 valid = false;
                 break;
             }
-            let Some((pieces, delta)) = split_edge(edge, cuts, options.max_curve_displacement)
-            else {
+            let Some((pieces, delta)) = split_edge(edge, cuts, options.displacement_budget) else {
                 valid = false;
                 break;
             };
@@ -593,7 +590,7 @@ mod tests {
             &shell,
             StripTrimOptions {
                 max_strip_width: 0.01,
-                max_curve_displacement: 1.0e-9,
+                displacement_budget: 1.0e-9,
                 max_added_edges: 16,
             },
         )

@@ -22,7 +22,7 @@ fn main() -> Result<()> {
     let output = PathBuf::from(&args[1]);
     let options = StripTrimOptions {
         max_strip_width: args[2].to_str().context("numeric width")?.parse()?,
-        max_curve_displacement: args[3].to_str().context("numeric displacement")?.parse()?,
+        displacement_budget: args[3].to_str().context("numeric displacement")?.parse()?,
         max_added_edges: args[4].to_str().context("numeric edge limit")?.parse()?,
     };
     let compressed: CompressedShell<Point3, Curve, Surface> =
