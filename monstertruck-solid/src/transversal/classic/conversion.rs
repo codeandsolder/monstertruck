@@ -459,7 +459,8 @@ pub(super) fn altshell_to_shell<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
                 // The original SSI trace supplies the selected finite branch.
                 // Materialize the exact section, not a numerically projected
                 // wrapper whose endpoints are subsequently deformed by snapping.
-                if let Some(exact) = plane_cylinder::section(intersection, [start, end], tolerances)
+                if let Some(exact) =
+                    plane_cylinder::section(&intersection, [start, end], tolerances)
                 {
                     target.set_curve(C::from(exact));
                     continue;
