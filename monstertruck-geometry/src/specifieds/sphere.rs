@@ -5,10 +5,10 @@
 
 use super::{
     Bound, BoundedCurve, BoundedSurface, BsplineCurve, ElementWise, EuclideanSpace, IncludeCurve,
-    InnerSpace, MetricSpace, NurbsCurve, Origin, ParameterDivision2D, ParameterRange,
-    ParametricCurve, ParametricSurface, ParametricSurface3D, Point3, SearchNearestParameter,
-    SearchParameter, SearchParameterHint2D, Sphere, SurfaceParameter, SurfaceParameterRange,
-    Tolerance, Vector3, Vector4, Zero,
+    MetricSpace, NurbsCurve, ParameterDivision2D, ParameterRange, ParametricCurve,
+    ParametricSurface, ParametricSurface3D, Point3, SearchNearestParameter, SearchParameter,
+    SearchParameterHint2D, Sphere, SurfaceParameter, SurfaceParameterRange, Tolerance, Vector3,
+    Vector4, Zero,
 };
 use crate::{nearest_periodic_angle, parameter_hint_point};
 use std::f64::consts::PI;
@@ -254,9 +254,35 @@ impl ParameterDivision2D for Sphere {
     }
 }
 
-// The common angle lift disambiguates longitude at the seam in the caller's
-// chart. Colatitude remains non-periodic; at a pole only the hint determines
-// the longitude. Range hints are not point anchors.
+// Use the original Cartesian components: acos(z / r) loses the
+// transverse displacement near a pole, and acos(x / rho) similarly loses
+// longitude near the seam. atan2 preserves both without normalization.
+fn radial_parameters(radial: Vector3, hint: Option<f64>) -> Option<(f64, f64)> {
+    if ![radial.x, radial.y, radial.z]
+        .into_iter()
+        .all(f64::is_finite)
+    {
+        return None;
+    }
+    let transverse = radial.x.hypot(radial.y);
+    let colatitude = transverse.atan2(radial.z);
+    let longitude = if transverse <= 4.0 * f64::EPSILON * radial.z.abs() {
+        // At the represented pole the longitude is free. Preserve the hint.
+        hint.unwrap_or(0.0)
+    } else {
+        let angle = radial.y.atan2(radial.x);
+        let canonical = if angle < 0.0 {
+            angle + std::f64::consts::TAU
+        } else {
+            angle
+        };
+        nearest_periodic_angle(canonical, hint)
+    };
+    Some((colatitude, longitude))
+}
+
+// Exact and nearest searches must use the same angular inverse and branch
+// selection. Only exact search additionally checks carrier incidence.
 impl SearchParameter<SurfaceParameter> for Sphere {
     type Point = Point3;
     #[inline]
@@ -267,25 +293,12 @@ impl SearchParameter<SurfaceParameter> for Sphere {
         _: usize,
     ) -> Option<(f64, f64)> {
         let hint = parameter_hint_point(hint.into()).map(|(_, longitude)| longitude);
-        let radius = point - self.center;
-        if (self.radius * self.radius).near(&radius.magnitude2()) {
-            let radius = radius.normalize();
-            let u = f64::acos(radius[2]);
-            let sinu = f64::sqrt(radius[2].mul_add(-radius[2], 1.0));
-            let cosv = f64::clamp(radius[0] / sinu, -1.0, 1.0);
-            // At a pole every `v` is the same 3D point, so the hint is not a
-            // disambiguation there but the whole answer -- unchanged.
-            let v = if sinu.so_small() {
-                hint.unwrap_or(0.0)
-            } else if radius[1] > 0.0 {
-                nearest_periodic_angle(f64::acos(cosv), hint)
-            } else {
-                nearest_periodic_angle(2.0f64.mul_add(PI, -f64::acos(cosv)), hint)
-            };
-            Some((u, v))
-        } else {
-            None
+        let radial = point - self.center;
+        let length = radial.x.hypot(radial.y).hypot(radial.z);
+        if length == 0.0 || !length.is_finite() || !self.radius.near(&length) {
+            return None;
         }
+        radial_parameters(radial, hint)
     }
 }
 
@@ -298,42 +311,12 @@ impl SearchNearestParameter<SurfaceParameter> for Sphere {
         hint: H,
         _: usize,
     ) -> Option<(f64, f64)> {
-        // The seam twin of the exact solver above; see [`nearest_periodic_angle`].
-        // `project_onto_surface_domain` ALTERNATES the two solvers, so teaching
-        // only one would leave the defect reachable on every other attempt.
         let hint = parameter_hint_point(hint.into()).map(|(_, longitude)| longitude);
-        let radial_vector = point - self.center;
-        // When `point` coincides with `center`, every `(u, v)` on the
-        // sphere is equidistant -- there is no unique nearest parameter.
-        // `radial_vector.normalize()` would divide by zero and propagate
-        // `NaN` through the rest of the routine; return an arbitrary
-        // valid `(u, v)` instead.
-        if radial_vector.magnitude2().so_small() {
-            return Some((0.0, 0.0));
+        let radial = point - self.center;
+        if radial == Vector3::zero() {
+            // Every point on the sphere is equally near its exact center.
+            return Some((0.0, hint.unwrap_or(0.0)));
         }
-        let radius = radial_vector.normalize();
-        // Clamp the `acos` argument to `[-1.0, 1.0]` so floating-point
-        // error in `normalize()` cannot push it slightly outside the
-        // domain and produce `NaN`.
-        let u = f64::acos(f64::clamp(radius[2], -1.0, 1.0));
-        let sinu = f64::sqrt(radius[2].mul_add(-radius[2], 1.0));
-        // The poles (`sinu == 0`, i.e. `point` on the sphere's
-        // axis-of-symmetry through `center`) are a coordinate
-        // singularity: every value of `v` maps to the same 3D point, so
-        // pick `0` rather than evaluating `radius[0] / sinu` (which
-        // would be `0 / 0`, producing `NaN` that propagates through
-        // every following `clamp` and `acos`).
-        let v = if sinu.so_small() {
-            0.0
-        } else {
-            let cosv = f64::clamp(radius[0] / sinu, -1.0, 1.0);
-            let v = if radius[1] > 0.0 {
-                f64::acos(cosv)
-            } else {
-                2.0f64.mul_add(PI, -f64::acos(cosv))
-            };
-            nearest_periodic_angle(v, hint)
-        };
-        Some((u, v))
+        radial_parameters(radial, hint)
     }
 }

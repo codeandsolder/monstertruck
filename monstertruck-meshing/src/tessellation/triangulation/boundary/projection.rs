@@ -200,6 +200,28 @@ impl PolyBoundaryPiece {
         }
     }
 
+    /// A pole is a cut in the boundary chart, not an ordinary edge join.
+    /// Starting at it preserves the winding of the noncollapsed edges:
+    /// normalizing a full-turn seam at an intermediate pole would otherwise
+    /// identify its two parameter representatives and erase the face.
+    fn periodic_pole_at<S: PreMeshableSurface>(surface: &S, point: Point3, tolerance: f64) -> bool {
+        if surface.period_u().is_none() && surface.period_v().is_none() {
+            return false;
+        }
+        let (u, v) = surface.try_range_tuple();
+        let (Some((u0, u1)), Some((v0, v1))) = (u, v) else {
+            return false;
+        };
+        let tolerance = tolerance.min(monstertruck_geometry::prelude::KERNEL_EPSILON);
+        Self::recover_periodic_pole(
+            surface,
+            point,
+            (f64::midpoint(u0, u1), f64::midpoint(v0, v1)),
+            tolerance,
+        )
+        .is_some()
+    }
+
     fn from_surface_points(mut vec: Vec<SurfacePoint>) -> Option<Self> {
         vec = vec
             .into_iter()
@@ -275,18 +297,32 @@ impl PolyBoundaryPiece {
             Some(boundary)
         })
         .collect::<Option<Vec<Vec<Point2>>>>()
-        .and_then(|boundaries| {
+        .and_then(|mut boundaries| {
+            let chart = TrimChart::new(surface);
+            if let Some(start) = boundaries.iter().position(|boundary| {
+                boundary.first().is_some_and(|uv| {
+                    Self::periodic_pole_at(&chart, chart.evaluate(uv.x, uv.y), tolerance)
+                })
+            }) {
+                boundaries.rotate_left(start);
+            }
             let concatenated =
                 boundaries
                     .into_iter()
                     .fold(Vec::<Point2>::new(), |mut acc, mut boundary| {
                         if !acc.is_empty() && !boundary.is_empty() {
-                            boundary.remove(0);
+                            let uv = boundary[0];
+                            if !Self::periodic_pole_at(
+                                &chart,
+                                chart.evaluate(uv.x, uv.y),
+                                tolerance,
+                            ) {
+                                boundary.remove(0);
+                            }
                         }
                         acc.extend(boundary);
                         acc
                     });
-            let chart = TrimChart::new(surface);
             if chart.is_wrapped() {
                 let mut previous = None;
                 let points = concatenated
@@ -522,75 +558,90 @@ impl PolyBoundaryPiece {
         <C as ExactParameterBoundary2D<S>>::BoundaryCurve: ExactTrimBoundary2D,
     {
         let chart = TrimChart::new(surface);
+        let mut edges = wire.collect::<Vec<_>>();
+        if let Some(start) = edges.iter().position(|(_, _, _, polyline)| {
+            polyline
+                .first()
+                .is_some_and(|point| Self::periodic_pole_at(&chart, *point, tolerance))
+        }) {
+            edges.rotate_left(start);
+        }
         let mut previous = None::<SurfacePoint>;
-        wire.map(|(orientation, trim_curve, edge_curve, polyline)| {
-            let seed_uv = previous.map(|p| (p.x, p.y));
-            let projected = trim_curve
-                .and_then(|trim_curve| {
-                    let mut previous_t = None;
-                    let mut previous_uv = seed_uv;
-                    polyline
-                        .iter()
-                        .copied()
-                        .map(|point| {
-                            let (t, uv) =
-                                trim_curve.project_boundary_point(point, previous_t, tolerance)?;
-                            let (u, v) = Self::refine_trim_sample(
-                                &chart,
-                                sp,
-                                point,
-                                uv,
-                                previous_uv,
-                                tolerance,
-                            )?;
-                            previous_t = Some(t);
-                            previous_uv = Some((u, v));
-                            Some(SurfacePoint::from((Point2::new(u, v), point)))
-                        })
-                        .collect::<Option<Vec<_>>>()
-                })
-                .or_else(|| {
-                    let mut boundary = edge_curve.parameter_boundary_2d(surface, tolerance)?;
-                    if !orientation {
-                        boundary.reverse();
-                    }
-                    Self::align_sampled_trim(&chart, sp, &polyline, boundary, seed_uv, tolerance)
-                })
-                .or_else(|| {
-                    let mut previous_uv = seed_uv;
-                    polyline
-                        .iter()
-                        .copied()
-                        .map(|point| {
-                            let (u, v) = Self::search_trim_sample(
-                                &chart,
-                                sp,
-                                point,
-                                previous_uv,
-                                tolerance,
-                            )?;
-                            previous_uv = Some((u, v));
-                            Some(SurfacePoint::from((Point2::new(u, v), point)))
-                        })
-                        .collect::<Option<Vec<_>>>()
-                })?;
-            previous = projected.last().copied();
-            Some(projected)
-        })
-        .collect::<Option<Vec<Vec<SurfacePoint>>>>()
-        .and_then(|pieces| {
-            let concatenated =
-                pieces
-                    .into_iter()
-                    .fold(Vec::<SurfacePoint>::new(), |mut acc, mut piece| {
-                        if !acc.is_empty() && !piece.is_empty() {
-                            piece.remove(0);
+        edges
+            .into_iter()
+            .map(|(orientation, trim_curve, edge_curve, polyline)| {
+                let seed_uv = previous.map(|p| (p.x, p.y));
+                let projected = trim_curve
+                    .and_then(|trim_curve| {
+                        let mut previous_t = None;
+                        let mut previous_uv = seed_uv;
+                        polyline
+                            .iter()
+                            .copied()
+                            .map(|point| {
+                                let (t, uv) = trim_curve
+                                    .project_boundary_point(point, previous_t, tolerance)?;
+                                let (u, v) = Self::refine_trim_sample(
+                                    &chart,
+                                    sp,
+                                    point,
+                                    uv,
+                                    previous_uv,
+                                    tolerance,
+                                )?;
+                                previous_t = Some(t);
+                                previous_uv = Some((u, v));
+                                Some(SurfacePoint::from((Point2::new(u, v), point)))
+                            })
+                            .collect::<Option<Vec<_>>>()
+                    })
+                    .or_else(|| {
+                        let mut boundary = edge_curve.parameter_boundary_2d(surface, tolerance)?;
+                        if !orientation {
+                            boundary.reverse();
                         }
-                        acc.extend(piece);
-                        acc
-                    });
-            Self::from_surface_points(concatenated)
-        })
+                        Self::align_sampled_trim(
+                            &chart, sp, &polyline, boundary, seed_uv, tolerance,
+                        )
+                    })
+                    .or_else(|| {
+                        let mut previous_uv = seed_uv;
+                        polyline
+                            .iter()
+                            .copied()
+                            .map(|point| {
+                                let (u, v) = Self::search_trim_sample(
+                                    &chart,
+                                    sp,
+                                    point,
+                                    previous_uv,
+                                    tolerance,
+                                )?;
+                                previous_uv = Some((u, v));
+                                Some(SurfacePoint::from((Point2::new(u, v), point)))
+                            })
+                            .collect::<Option<Vec<_>>>()
+                    })?;
+                previous = projected.last().copied();
+                Some(projected)
+            })
+            .collect::<Option<Vec<Vec<SurfacePoint>>>>()
+            .and_then(|pieces| {
+                let concatenated =
+                    pieces
+                        .into_iter()
+                        .fold(Vec::<SurfacePoint>::new(), |mut acc, mut piece| {
+                            if !acc.is_empty()
+                                && !piece.is_empty()
+                                && !Self::periodic_pole_at(&chart, piece[0].point, tolerance)
+                            {
+                                piece.remove(0);
+                            }
+                            acc.extend(piece);
+                            acc
+                        });
+                Self::from_surface_points(concatenated)
+            })
     }
 
     pub(in crate::tessellation::triangulation) fn try_new_from_exact<
@@ -867,6 +918,7 @@ impl PolyBoundaryPiece {
         surface: &S,
         point: Point3,
         previous: (f64, f64),
+        tolerance: f64,
     ) -> Option<(f64, f64)> {
         let (u_range, v_range) = surface.try_range_tuple();
         [
@@ -893,10 +945,7 @@ impl PolyBoundaryPiece {
             let mut uv = Point2::new(previous.0, previous.1);
             uv[bounded_axis] = boundary;
             let pole = surface.evaluate(uv.x, uv.y);
-            let at_pole = pole.distance2(point)
-                <= DEFAULT_NUMERICAL_TOLERANCES
-                    .mesh_singularity_distance
-                    .powi(2);
+            let at_pole = pole.distance2(point) <= tolerance.powi(2);
             (at_pole && sampled_periodic_collapse(surface, 1 - bounded_axis, uv, period))
                 .then_some((uv.x, uv.y))
         })
@@ -978,7 +1027,7 @@ impl PolyBoundaryPiece {
                 .or_else(|| {
                     // A numerical inverse is undefined at a periodic pole.
                     // Recover an endpoint only after proving its orbit collapses.
-                    Self::recover_periodic_pole(surface, point, previous?)
+                    Self::recover_periodic_pole(surface, point, previous?, tolerance.min(DEFAULT_NUMERICAL_TOLERANCES.mesh_singularity_distance))
                 })
                 .or_else(|| {
                     let uv = verified_footpoint(surface, point, previous?, tolerance)?;
@@ -1280,14 +1329,15 @@ mod numerical_projection_tests {
         let base = RevolutionSurface::by_revolution(profile, origin, Vector3::unit_z());
         let surface: Processor<_, Matrix4> = Processor::new(base);
         let pt = surface.evaluate(0.0, 0.7);
-        let recovered = PolyBoundaryPiece::recover_periodic_pole(&surface, pt, (0.5, 0.7))
+        let recovered = PolyBoundaryPiece::recover_periodic_pole(&surface, pt, (0.5, 0.7), 1e-6)
             .expect("genuine cone endpoint must be recoverable");
         assert_eq!(recovered, (0.0, 0.7));
         assert!(
             PolyBoundaryPiece::recover_periodic_pole(
                 &surface,
                 Point3::new(0.005, 0.0, 0.0),
-                (0.5, 0.7)
+                (0.5, 0.7),
+                1e-6
             )
             .is_none()
         );
@@ -1296,7 +1346,7 @@ mod numerical_projection_tests {
         swapped.invert();
         let swapped_pole = swapped.evaluate(0.7, 0.0);
         let recovered =
-            PolyBoundaryPiece::recover_periodic_pole(&swapped, swapped_pole, (0.7, 0.5))
+            PolyBoundaryPiece::recover_periodic_pole(&swapped, swapped_pole, (0.7, 0.5), 1e-6)
                 .expect("periodic U and bounded V must recover same pole");
         assert_eq!(recovered, (0.7, 0.0));
     }
@@ -1310,7 +1360,9 @@ mod numerical_projection_tests {
             Vector3::unit_z(),
         );
         let point = surface.evaluate(0.0, 0.7);
-        assert!(PolyBoundaryPiece::recover_periodic_pole(&surface, point, (0.5, 0.7)).is_none());
+        assert!(
+            PolyBoundaryPiece::recover_periodic_pole(&surface, point, (0.5, 0.7), 1e-6).is_none()
+        );
         assert!(!sampled_periodic_collapse(
             &surface,
             1,

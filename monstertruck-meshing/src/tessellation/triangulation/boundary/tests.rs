@@ -528,3 +528,31 @@ fn periodic_holes_share_the_outer_chart_without_moving_world_samples() {
         assert!(point.point.distance(surface.evaluate(point.x, point.y)) <= KERNEL_EPSILON);
     }
 }
+
+#[test]
+fn full_period_pole_bridge_keeps_its_chart_area() {
+    let surface = monstertruck_geometry::prelude::Sphere::new(Point3::origin(), 1.0);
+    // Geometry sphere coordinates are colatitude U and azimuth V.
+    // Two distinct chart vertices at the north pole share one world point.
+    let points = [
+        (0.0, 0.0),
+        (0.5, 0.0),
+        (0.5, TAU / 4.0),
+        (0.5, TAU / 2.0),
+        (0.5, TAU * 0.75),
+        (0.5, TAU),
+        (0.0, TAU),
+        (0.0, 0.0),
+    ];
+    let piece = PolyBoundaryPiece(
+        points
+            .into_iter()
+            .map(|(u, v)| SurfacePoint::from((Point2::new(u, v), surface.evaluate(u, v))))
+            .collect(),
+    );
+    let boundary = PolyBoundary::new(vec![piece], &surface, 0.01);
+    for angle in [0.1, 1.0, 3.0, 5.0, 6.1] {
+        assert!(boundary.include(Point2::new(0.25, angle)));
+    }
+    assert!(!boundary.include(Point2::new(0.75, 3.0)));
+}

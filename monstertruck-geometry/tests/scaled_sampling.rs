@@ -36,9 +36,9 @@ fn scaled_sphere_respects_world_space_chord() {
     );
     let tolerance = 0.0001;
     let range = ((1.5, 1.52), (0.0, 0.02));
-    let (udiv, vdiv) = surface.parameter_division(range, tolerance);
-    assert!(udiv.len() > 2 && vdiv.len() > 2);
-    assert!(udiv.windows(2).all(|u| vdiv.iter().all(|&v| {
+    let (latitudes, longitudes) = surface.parameter_division(range, tolerance);
+    assert!(latitudes.len() > 2 && longitudes.len() > 2);
+    assert!(latitudes.windows(2).all(|u| longitudes.iter().all(|&v| {
         let chord = surface
             .evaluate(u[0], v)
             .midpoint(surface.evaluate(u[1], v));
@@ -47,7 +47,7 @@ fn scaled_sphere_respects_world_space_chord() {
             .distance(chord)
             <= tolerance
     })));
-    assert!(vdiv.windows(2).all(|v| udiv.iter().all(|&u| {
+    assert!(longitudes.windows(2).all(|v| latitudes.iter().all(|&u| {
         let chord = surface
             .evaluate(u, v[0])
             .midpoint(surface.evaluate(u, v[1]));

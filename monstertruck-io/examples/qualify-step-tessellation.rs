@@ -287,6 +287,7 @@ fn qualify_file(input: &Path, args: &Args, settings: &[Settings]) -> Result<()> 
         {
             count += 1;
             let import = document.import_solid(section, id);
+            let source_uncertainty_mm = document.source_uncertainty_mm(section, id);
             for &setting in settings {
                 let result = import
                     .as_ref()
@@ -298,7 +299,7 @@ fn qualify_file(input: &Path, args: &Args, settings: &[Settings]) -> Result<()> 
                 };
                 println!(
                     "{}",
-                    json!({"path":input,"section":section,"body":id.to_string(),"tol":setting.tolerance,"search":format!("{:?}",setting.search),"primitive":format!("{:?}",setting.primitive),"status":status,"metrics":metrics})
+                    json!({"path":input,"section":section,"body":id.to_string(),"source_uncertainty_mm":source_uncertainty_mm,"tol":setting.tolerance,"search":format!("{:?}",setting.search),"primitive":format!("{:?}",setting.primitive),"status":status,"metrics":metrics})
                 );
             }
         }
