@@ -11,5 +11,5 @@ artifact="$(cargo test --locked --release --target wasm32-unknown-unknown \
     | jq -r 'select(.reason=="compiler-artifact" and .target.name=="site_browser" and .executable!=null) | .executable')"
 [[ -f "$artifact" ]]
 cd "$site"
-WASM_BINDGEN_TEST_WEBDRIVER_JSON="$tool/webdriver-vulkan.json" \
+CHROMEDRIVER="$(command -v chromedriver)" WASM_BINDGEN_TEST_WEBDRIVER_JSON="$tool/webdriver-vulkan.json" \
     WASM_BINDGEN_TEST_TIMEOUT=300 wasm-bindgen-test-runner "$artifact"
