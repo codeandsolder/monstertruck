@@ -58,7 +58,11 @@ impl RationalScrewGroove {
         source: crate::SourceEntity,
     ) -> Result<ScrewGrooveTrimCertificate> {
         let solid = crate::kernel_topology::source_reduced_solid(exchange, source)?;
-        trim::certify(&solid, self)
+        let entities = &exchange.data[source.data_section].entities;
+        let index = crate::step_graph::build_index(entities);
+        let units = SourceLengthUnits::new(entities, &index);
+        let space = units.model_space(source.id)?;
+        trim::certify(&solid, self, entities, &index, space)
     }
 
     /// Plan an atomic restoration of the pre-groove outer stock, retaining all
@@ -169,6 +173,7 @@ struct Strip<'a> {
 struct AlignedStrip {
     section: [Point3; 2],
     residual: f64,
+    reversed_motion: bool,
 }
 
 fn aligned_strip(
@@ -209,7 +214,11 @@ fn aligned_strip(
             }
             let residual =
                 chart.max_deviation_mm + error + 4.0 * extent * weight_error / (1.0 - weight_error);
-            (residual <= tolerance).then_some(AlignedStrip { section, residual })
+            (residual <= tolerance).then_some(AlignedStrip {
+                section,
+                residual,
+                reversed_motion: reverse,
+            })
         })
         .min_by(|a, b| a.residual.total_cmp(&b.residual))
 }

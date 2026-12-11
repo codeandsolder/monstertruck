@@ -4,10 +4,10 @@
 //! Its exact boundary curves can be independently constructed and compared
 //! to every authored edge, including arbitrary same-carrier subdivisions.
 
-use super::{RationalScrewGroove, ScrewStockEnvelope};
+use super::{RationalScrewGroove, ScrewStockEnvelope, aligned_strip};
 use crate::{
     boundary_proof::certified_rational_curve_restriction,
-    brep::{CurveSupport, OrientedEdgeUse},
+    brep::{self, CurveSupport, OrientedEdgeUse},
     reduced_brep::{ReducedFace, ReducedSolid},
 };
 use anyhow::{Context, Result, ensure};
@@ -15,7 +15,9 @@ use monstertruck_geometry::{
     prelude::*,
     rational_screw::{RationalScrewMotion, ScrewMeridianCarrier, intersect_screw_meridian_carrier},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use monstertruck_io::step::load::StepModelSpace;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use step_p21::ast::EntityInstance;
 
 type Curve = NurbsCurve<Vector4>;
 
@@ -40,6 +42,8 @@ enum Owner {
 struct Expected {
     curve: Curve,
     range: [f64; 2],
+    // Traversal in increasing t for a positive (s,t) chart orientation.
+    positive_chart_forward: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -155,7 +159,7 @@ impl<'a> Chart<'a> {
 
     fn motion(&self) -> RationalScrewMotion { self.groove.motion }
 
-    fn rail(&self, point: [f64; 2]) -> Result<Expected> {
+    fn rail(&self, point: [f64; 2], upper_section: bool) -> Result<Expected> {
         let [r, z] = point;
         let mut range = [
             self.travel[0].max(self.axial[0] - z),
@@ -184,6 +188,7 @@ impl<'a> Chart<'a> {
                 .curve(initial)
                 .context("cannot construct screw rail")?,
             range: [a.min(b), a.max(b)],
+            positive_chart_forward: upper_section,
         })
     }
 
@@ -216,10 +221,13 @@ impl<'a> Chart<'a> {
         let faces = &self.groove.meridian_face_ids;
         let mut result = BTreeMap::new();
         if index > 0 {
-            result.insert(Owner::Strip(faces[index - 1]), self.rail(section[0])?);
+            result.insert(
+                Owner::Strip(faces[index - 1]),
+                self.rail(section[0], false)?,
+            );
         }
         if index + 1 < faces.len() {
-            result.insert(Owner::Strip(faces[index + 1]), self.rail(section[1])?);
+            result.insert(Owner::Strip(faces[index + 1]), self.rail(section[1], true)?);
         }
         for (i, band) in self.stock.bands.iter().enumerate() {
             let carrier = ScrewMeridianCarrier {
@@ -237,6 +245,11 @@ impl<'a> Chart<'a> {
                     Expected {
                         curve: intersection.curve,
                         range: intersection.motion_range,
+                        positive_chart_forward: {
+                            let dr = section[1][0] - section[0][0];
+                            let dz = section[1][1] - section[0][1];
+                            self.halfspaces[i].slope.mul_add(dz, -dr) < 0.0
+                        },
                     },
                 );
             }
@@ -335,7 +348,13 @@ fn chain<'a>(edges: &[&'a OrientedEdgeUse]) -> Result<Vec<&'a OrientedEdgeUse>> 
     Ok(result)
 }
 
-fn prove_chain(chart: &Chart<'_>, expected: &Expected, edges: &[&OrientedEdgeUse]) -> Result<f64> {
+fn prove_chain(
+    chart: &Chart<'_>,
+    expected: &Expected,
+    edges: &[&OrientedEdgeUse],
+    chart_forward: bool,
+    wire_forward: bool,
+) -> Result<f64> {
     let mut edges = chain(edges)?;
     let first = Point3::from(edges.first().context("empty trim chain")?.start_mm);
     let last = Point3::from(edges.last().context("empty trim chain")?.end_mm);
@@ -348,6 +367,10 @@ fn prove_chain(chart: &Chart<'_>, expected: &Expected, edges: &[&OrientedEdgeUse
     ensure!(
         direct.min(opposite) <= chart.tolerance && direct != opposite,
         "trim chain misses predicted endpoints"
+    );
+    ensure!(
+        (forward == wire_forward) == (expected.positive_chart_forward == chart_forward),
+        "authored screw trim traverses the wrong side of its oriented carrier"
     );
     if !forward {
         edges.reverse();
@@ -440,9 +463,72 @@ fn face_groups<'a>(
     Ok(groups)
 }
 
+/// Re-read each authored surface and certify its full net against this
+/// specific proposed meridian and motion, including chart handedness.
+fn source_chart_orientation(
+    solid: &ReducedSolid,
+    groove: &RationalScrewGroove,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+    space: StepModelSpace,
+) -> Result<(Vec<bool>, f64)> {
+    let motion = groove.motion;
+    let points = &groove.meridian_mm;
+    let area = points
+        .iter()
+        .zip(points.iter().cycle().skip(1))
+        .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+        .sum::<f64>();
+    ensure!(
+        area.is_finite() && area.abs() > KERNEL_EPSILON * KERNEL_EPSILON,
+        "degenerate screw section orientation"
+    );
+    let cutter_inside_positive = (area > 0.0) == (motion.angle_rad() > 0.0);
+    let mut orientations = Vec::new();
+    let mut bound = 0.0_f64;
+    let tolerance = solid.recovery_tolerance_mm();
+    for (segment, &id) in groove.meridian_face_ids.iter().enumerate() {
+        let face = solid.face(id).context("missing authored screw strip")?;
+        let surface =
+            brep::face_surface(id, entities, index).context("missing authored screw carrier")?;
+        let chart = crate::surface_recovery::analyze_rational_screw_strip(
+            surface, entities, index, tolerance, space,
+        )
+        .context("authored screw carrier no longer certifies")?;
+        let aligned = aligned_strip(motion, chart, tolerance)
+            .context("authored strip cannot be aligned to proposed motion")?;
+        let predicted = [points[segment], points[segment + 1]]
+            .map(|[r, z]| motion.origin() + motion.axis() * z + groove.radial_direction * r);
+        let direct = predicted[0]
+            .distance(aligned.section[0])
+            .max(predicted[1].distance(aligned.section[1]));
+        let reverse = predicted[0]
+            .distance(aligned.section[1])
+            .max(predicted[1].distance(aligned.section[0]));
+        ensure!(
+            direct != reverse && direct.min(reverse) + aligned.residual <= tolerance,
+            "authored strip section does not match the proposed meridian"
+        );
+        bound = bound.max(direct.min(reverse) + aligned.residual);
+        let forward = (!chart.sweep_along_u)
+            ^ aligned.reversed_motion
+            ^ (reverse < direct)
+            ^ (!face.surface_forward);
+        ensure!(
+            forward == cutter_inside_positive,
+            "authored screw face #{id} has incorrect material orientation"
+        );
+        orientations.push(forward);
+    }
+    Ok((orientations, bound))
+}
+
 pub(super) fn certify(
     solid: &ReducedSolid,
     groove: &RationalScrewGroove,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+    space: StepModelSpace,
 ) -> Result<ScrewGrooveTrimCertificate> {
     ensure!(
         solid.solid_id() == groove.solid_id,
@@ -453,7 +539,9 @@ pub(super) fn certify(
         "screw meridian face correspondence incomplete"
     );
     let stock = groove.stock.as_ref().context("missing stock envelope")?;
-    let chart_error = groove.max_chart_residual_mm + stock.max_residual_mm;
+    let (orientations, surface_error) =
+        source_chart_orientation(solid, groove, entities, index, space)?;
+    let chart_error = surface_error.max(groove.max_chart_residual_mm) + stock.max_residual_mm;
     let budget = solid.recovery_tolerance_mm() - chart_error;
     ensure!(budget > 0.0, "screw carrier error exhausted source budget");
     let chart = Chart::new(groove, budget)?;
@@ -487,8 +575,14 @@ pub(super) fn certify(
             let predicted = expected.remove(&owner).with_context(|| {
                 format!("source screw face #{id} has unexpected trim on {owner:?}")
             })?;
-            let fit = prove_chain(&chart, &predicted, &chain)
-                .with_context(|| format!("source screw face #{id} trim on {owner:?}"))?;
+            let fit = prove_chain(
+                &chart,
+                &predicted,
+                &chain,
+                orientations[i],
+                face.loops[0].orientation,
+            )
+            .with_context(|| format!("source screw face #{id} trim on {owner:?}"))?;
             max_fit = max_fit.max(fit);
             edges.extend(chain.iter().map(|edge| edge.edge_id));
         }
