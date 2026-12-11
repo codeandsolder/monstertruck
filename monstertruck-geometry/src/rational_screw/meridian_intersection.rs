@@ -70,6 +70,23 @@ fn fraction_at_height(h: f64, start: f64, end: f64, w: f64) -> f64 {
     f64::midpoint(lo, hi)
 }
 
+impl RationalScrewMotion {
+    /// Invert the monotone rational axial shift, not a linear helix surrogate.
+    #[must_use]
+    pub fn parameter_at_axial_shift(self, shift: f64) -> Option<f64> {
+        let travel = self.axial_travel_mm();
+        let fraction = shift / travel;
+        if !fraction.is_finite() || !(0.0..=1.0).contains(&fraction) {
+            return None;
+        }
+        let n = usize_to_f64(self.spans());
+        let index = (fraction * n).floor().min(n - 1.0);
+        let delta = travel / n;
+        let w = (self.angle_rad() * 0.5 / n).cos();
+        Some((index + fraction_at_height(shift, index * delta, (index + 1.0) * delta, w)) / n)
+    }
+}
+
 fn restrict_quartic(poles: [Vector4; 5], lo: f64, hi: f64) -> [Vector4; 5] {
     std::array::from_fn(|right| {
         let mut work = poles;
@@ -162,10 +179,16 @@ pub fn intersect_screw_meridian_carrier(
         return None;
     }
     // r0+dr*s = intercept+slope*(z0+dz*s+h).
-    let s = Affine {
+    let mut s = Affine {
         offset: (slope.mul_add(z0, intercept) - r0) / denominator,
         slope: slope / denominator,
     };
+    // A rail on the cylinder is a regular boundary intersection. Numerical
+    // reconstruction of an exact mouth radius can shift its constant
+    // segment fraction by a few ulps outside [0,1].
+    if s.slope == 0.0 && (-64.0 * f64::EPSILON..=1.0 + 64.0 * f64::EPSILON).contains(&s.offset) {
+        s.offset = s.offset.clamp(0.0, 1.0);
+    }
     let radius = Affine {
         offset: dr.mul_add(s.offset, r0),
         slope: dr * s.slope,

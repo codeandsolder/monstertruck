@@ -30,7 +30,7 @@ pub use spline_strip::coincidence::{
     SplineCapPrecisionWitness, audit_source_spline_cap_precision,
 };
 mod strip_sense;
-pub(crate) use spline_strip::certified_native_sweep_face;
+pub(crate) use spline_strip::{certified_native_sweep_face, certified_rational_curve_restriction};
 pub use spline_strip::{SplineCurveKey, SplineStripKey};
 pub use strip_sense::StripFaceSenseRepair;
 pub(crate) use strip_sense::{ReconciledStripBoundary, reconcile_strip_face_senses};

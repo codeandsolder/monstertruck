@@ -224,6 +224,77 @@ fn certified_bspline_extraction_error_mm(spline: &BSplineSupport) -> Option<f64>
     (error_mm.is_finite() && error_mm <= POINT_Q_MM / 4.).then_some(error_mm)
 }
 
+/// Prove an authored curve against a finite restriction of an independently
+/// constructed rational carrier. Parameter endpoints are proposals only;
+/// the ordered Bernstein correspondence certifies both complete loci.
+pub(crate) fn certified_rational_curve_restriction(
+    parent: &monstertruck_geometry::prelude::NurbsCurve<Vector4>,
+    range: [f64; 2],
+    child: &BSplineSupport,
+    child_forward: bool,
+    tolerance_mm: f64,
+) -> Option<f64> {
+    let [lo, hi] = range;
+    if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+        return None;
+    }
+    let raw = proof_bezier_spans(parent.non_rationalized())?;
+    if lo < raw.first()?.start || hi > raw.last()?.end {
+        return None;
+    }
+    let mut parent_pieces = Vec::new();
+    for span in raw {
+        let a = lo.max(span.start);
+        let b = hi.min(span.end);
+        if a >= b {
+            continue;
+        }
+        let controls = span
+            .controls
+            .into_iter()
+            .map(Vector4::from)
+            .collect::<Vec<_>>();
+        let width = span.end - span.start;
+        parent_pieces.push(restriction::restrict_span(
+            &controls,
+            (a - span.start) / width,
+            (b - span.start) / width,
+        ));
+    }
+    let parent_error = parent_pieces
+        .iter()
+        .flatten()
+        .map(|p| crate::math3::norm([p.x / p.w, p.y / p.w, p.z / p.w]))
+        .fold(1.0, f64::max)
+        * 4096.0
+        * f64::EPSILON;
+    let child_error = certified_bspline_extraction_error_mm(child)?;
+    let child = child.rational_curve()?;
+    let mut pieces = proof_bezier_spans(child.non_rationalized())?
+        .into_iter()
+        .map(|span| {
+            span.controls
+                .into_iter()
+                .map(Vector4::from)
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    if !child_forward {
+        pieces.reverse();
+        for piece in &mut pieces {
+            piece.reverse();
+        }
+    }
+    coincidence::certified_ordered_span_loci(
+        &parent_pieces,
+        &pieces,
+        parent_error,
+        child_error,
+        tolerance_mm,
+        None,
+    )
+}
+
 /// A finite union of planes and elliptic cylinders cannot contain an
 /// open nonplanar polynomial surface patch. Substituting its polynomial
 /// parameterization into a carrier's implicit equation must give the

@@ -1,0 +1,506 @@
+//! Whole-domain local trim certificate for screw strips cut by convex
+//! rotational stock. In the (meridian fraction, axial motion) chart the
+//! stock inequalities are affine, so the retained domain is convex.
+//! Its exact boundary curves can be independently constructed and compared
+//! to every authored edge, including arbitrary same-carrier subdivisions.
+
+use super::{RationalScrewGroove, ScrewStockEnvelope};
+use crate::{
+    boundary_proof::certified_rational_curve_restriction,
+    brep::{CurveSupport, OrientedEdgeUse},
+    reduced_brep::{ReducedFace, ReducedSolid},
+};
+use anyhow::{Context, Result, ensure};
+use monstertruck_geometry::{
+    prelude::*,
+    rational_screw::{RationalScrewMotion, ScrewMeridianCarrier, intersect_screw_meridian_carrier},
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+type Curve = NurbsCurve<Vector4>;
+
+/// Local evidence that the source screw trim follows the independently
+/// reconstructed finite stock intersection. Not a whole-solid certificate.
+#[derive(Clone, Debug)]
+pub struct ScrewGrooveTrimCertificate {
+    /// Authored screw-strip faces whose complete trim chains were covered.
+    pub face_ids: Vec<u64>,
+    /// All unique source boundary edges of these strips.
+    pub edge_ids: Vec<u64>,
+    /// Largest composed chart, carrier and edge deviation bound.
+    pub max_residual_mm: f64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+enum Owner {
+    Strip(u64),
+    Stock(usize),
+}
+
+struct Expected {
+    curve: Curve,
+    range: [f64; 2],
+}
+
+#[derive(Clone, Copy)]
+struct Halfspace {
+    // Inside when radius <= intercept + slope*height.
+    intercept: f64,
+    slope: f64,
+}
+
+fn convex_stock(stock: &ScrewStockEnvelope) -> Result<Vec<Halfspace>> {
+    let mut result = Vec::<Halfspace>::new();
+    for band in &stock.bands {
+        let [[r0, z0], [r1, z1]] = band.endpoints_mm;
+        ensure!(
+            z1 > z0 && r0 > 0.0 && r1 > 0.0,
+            "nonpositive or degenerate stock band"
+        );
+        let slope = (r1 - r0) / (z1 - z0);
+        let intercept = slope.mul_add(-z0, r0);
+        ensure!(
+            slope.is_finite() && intercept.is_finite(),
+            "invalid stock carrier"
+        );
+        if let Some(previous) = result.last() {
+            ensure!(
+                previous.slope >= slope,
+                "stock outer profile is not concave"
+            );
+        }
+        result.push(Halfspace { intercept, slope });
+    }
+    for pair in stock.bands.windows(2) {
+        let a = pair[0].endpoints_mm[1];
+        let b = pair[1].endpoints_mm[0];
+        ensure!(
+            (a[0] - b[0]).hypot(a[1] - b[1]) <= KERNEL_EPSILON,
+            "stock interfaces do not coincide"
+        );
+    }
+    ensure!(!result.is_empty(), "empty stock envelope");
+    Ok(result)
+}
+
+// Clip an interval with a + b*x >= 0. Only numerical representation
+// uncertainty is used for effectively constant inequalities.
+fn clip(range: &mut [f64; 2], a: f64, b: f64) -> bool {
+    if !a.is_finite() || !b.is_finite() {
+        return false;
+    }
+    if b == 0.0 {
+        return a >= -64.0 * f64::EPSILON * a.abs().max(1.0);
+    }
+    let bound = -a / b;
+    if b > 0.0 {
+        range[0] = range[0].max(bound);
+    } else {
+        range[1] = range[1].min(bound);
+    }
+    range[0] < range[1]
+}
+
+struct Chart<'a> {
+    groove: &'a RationalScrewGroove,
+    stock: &'a ScrewStockEnvelope,
+    halfspaces: Vec<Halfspace>,
+    axial: [f64; 2],
+    travel: [f64; 2],
+    tolerance: f64,
+}
+
+impl<'a> Chart<'a> {
+    fn new(groove: &'a RationalScrewGroove, tolerance: f64) -> Result<Self> {
+        let stock = groove.stock.as_ref().context("missing stock envelope")?;
+        let halfspaces = convex_stock(stock)?;
+        let first = stock.bands.first().context("empty stock")?.endpoints_mm[0];
+        let last = stock.bands.last().context("empty stock")?.endpoints_mm[1];
+        let min_radius = groove
+            .meridian_mm
+            .iter()
+            .map(|p| p[0])
+            .fold(f64::INFINITY, f64::min);
+        // No axial end-cap can participate in this open groove boundary.
+        // Stock intersections and the shared screw rails therefore cover
+        // every side of the clipped convex chart.
+        ensure!(
+            min_radius > first[0] + KERNEL_EPSILON && min_radius > last[0] + KERNEL_EPSILON,
+            "stock end caps intersect the screw section"
+        );
+        let lo = groove
+            .meridian_mm
+            .iter()
+            .map(|p| p[1])
+            .fold(f64::INFINITY, f64::min);
+        let hi = groove
+            .meridian_mm
+            .iter()
+            .map(|p| p[1])
+            .fold(f64::NEG_INFINITY, f64::max);
+        ensure!(
+            hi - lo < groove.motion.pitch_mm().abs() - 2.0 * groove.motion.max_axial_deviation_mm(),
+            "screw chart can overlap itself between revolutions"
+        );
+        let travel = groove.motion.axial_travel_mm();
+        Ok(Self {
+            groove,
+            stock,
+            halfspaces,
+            axial: [first[1], last[1]],
+            travel: [travel.min(0.0), travel.max(0.0)],
+            tolerance,
+        })
+    }
+
+    fn motion(&self) -> RationalScrewMotion { self.groove.motion }
+
+    fn rail(&self, point: [f64; 2]) -> Result<Expected> {
+        let [r, z] = point;
+        let mut range = [
+            self.travel[0].max(self.axial[0] - z),
+            self.travel[1].min(self.axial[1] - z),
+        ];
+        for plane in &self.halfspaces {
+            ensure!(
+                clip(
+                    &mut range,
+                    plane.slope.mul_add(z, plane.intercept) - r,
+                    plane.slope
+                ),
+                "shared screw rail does not intersect stock"
+            );
+        }
+        let motion = self.motion();
+        let [a, b] = range.map(|h| motion.parameter_at_axial_shift(h));
+        let (a, b) = (
+            a.context("invalid rail start")?,
+            b.context("invalid rail end")?,
+        );
+        ensure!(a != b, "degenerate screw rail");
+        let initial = motion.origin() + motion.axis() * z + self.groove.radial_direction * r;
+        Ok(Expected {
+            curve: motion
+                .curve(initial)
+                .context("cannot construct screw rail")?,
+            range: [a.min(b), a.max(b)],
+        })
+    }
+
+    fn motion_end_inside(&self, section: [[f64; 2]; 2], h: f64) -> bool {
+        let [[r0, z0], [r1, z1]] = section;
+        let z = z0 + h;
+        let dz = z1 - z0;
+        let dr = r1 - r0;
+        let mut range = [0.0, 1.0];
+        if !clip(&mut range, z - self.axial[0], dz) || !clip(&mut range, self.axial[1] - z, -dz) {
+            return false;
+        }
+        self.halfspaces.iter().all(|plane| {
+            clip(
+                &mut range,
+                plane.slope.mul_add(z, plane.intercept) - r0,
+                plane.slope.mul_add(dz, -dr),
+            )
+        })
+    }
+
+    fn expected(&self, index: usize) -> Result<BTreeMap<Owner, Expected>> {
+        let points = &self.groove.meridian_mm;
+        let section = [points[index], points[index + 1]];
+        ensure!(
+            !self.motion_end_inside(section, self.travel[0])
+                && !self.motion_end_inside(section, self.travel[1]),
+            "screw motion caps intersect stock"
+        );
+        let faces = &self.groove.meridian_face_ids;
+        let mut result = BTreeMap::new();
+        if index > 0 {
+            result.insert(Owner::Strip(faces[index - 1]), self.rail(section[0])?);
+        }
+        if index + 1 < faces.len() {
+            result.insert(Owner::Strip(faces[index + 1]), self.rail(section[1])?);
+        }
+        for (i, band) in self.stock.bands.iter().enumerate() {
+            let carrier = ScrewMeridianCarrier {
+                start: band.endpoints_mm[0],
+                end: band.endpoints_mm[1],
+            };
+            if let Some(intersection) = intersect_screw_meridian_carrier(
+                self.motion(),
+                self.groove.radial_direction,
+                section,
+                carrier,
+            ) {
+                result.insert(
+                    Owner::Stock(i),
+                    Expected {
+                        curve: intersection.curve,
+                        range: intersection.motion_range,
+                    },
+                );
+            }
+        }
+        Ok(result)
+    }
+
+    fn parameter(&self, expected: &Expected, point: Point3) -> Result<f64> {
+        let motion = self.motion();
+        let delta = point - motion.origin();
+        let radial = delta - motion.axis() * delta.dot(motion.axis());
+        let radius = radial.magnitude();
+        ensure!(radius > 0.0, "trim vertex lies on screw axis");
+        let phase = self.groove.radial_direction;
+        let sign = motion.angle_rad().signum();
+        let count = f64::from(u32::try_from(motion.spans())?);
+        let step = motion.angle_rad().abs() / count;
+        let angle_margin = (self.tolerance / radius).min(0.1);
+        let mut candidates = Vec::new();
+        for index in 0..motion.spans() {
+            let i = f64::from(u32::try_from(index)?);
+            let start = i * step * sign;
+            let (sin, cos) = start.sin_cos();
+            let x = phase * cos + motion.axis().cross(phase) * sin;
+            let angle = motion.axis().dot(x.cross(radial)).atan2(x.dot(radial)) * sign;
+            if angle < -angle_margin || angle > step + angle_margin {
+                continue;
+            }
+            let target = angle.clamp(0.0, step);
+            let (mut lo, mut hi) = (0.0, 1.0);
+            let (half_sin, half_cos) = (step * 0.5).sin_cos();
+            let (end_sin, end_cos) = step.sin_cos();
+            // The common rational denominator cancels in atan2.
+            for _ in 0..53 {
+                let t = f64::midpoint(lo, hi);
+                let a = 1.0 - t;
+                let mixed = 2.0 * a * t;
+                let xx = a * a + mixed * half_cos + t * t * end_cos;
+                let yy = mixed * half_sin + t * t * end_sin;
+                if yy.atan2(xx) < target {
+                    lo = t;
+                } else {
+                    hi = t;
+                }
+            }
+            let t =
+                ((i + f64::midpoint(lo, hi)) / count).clamp(expected.range[0], expected.range[1]);
+            let fit = expected.curve.evaluate(t).distance(point);
+            if fit <= self.tolerance {
+                candidates.push((t, fit));
+            }
+        }
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        candidates.dedup_by(|a, b| (a.0 - b.0).abs() <= 64.0 * f64::EPSILON);
+        // Small approximation error near a rational knot can yield nearby
+        // proposals from both adjacent spans. Choose the closest geometric
+        // proposal, but refuse another remote turn with comparable evidence.
+        let best = candidates
+            .iter()
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .context("trim vertex not on predicted boundary curve")?;
+        ensure!(
+            candidates
+                .iter()
+                .all(|p| (p.0 - best.0).abs() * motion.angle_rad().abs() <= 2.0 * angle_margin),
+            "trim vertex is ambiguous between screw turns"
+        );
+        Ok(best.0)
+    }
+}
+
+fn chain<'a>(edges: &[&'a OrientedEdgeUse]) -> Result<Vec<&'a OrientedEdgeUse>> {
+    let mut starts = BTreeMap::new();
+    let mut ends = BTreeSet::new();
+    for &edge in edges {
+        ensure!(
+            starts.insert(edge.start_vertex, edge).is_none() && ends.insert(edge.end_vertex),
+            "trim chain branches or retraces a vertex"
+        );
+    }
+    let starts_of_chain = starts
+        .keys()
+        .filter(|id| !ends.contains(id))
+        .copied()
+        .collect::<Vec<_>>();
+    let [first] = starts_of_chain.as_slice() else {
+        anyhow::bail!("trim chain is not one open path");
+    };
+    let mut cursor = *first;
+    let mut result = Vec::new();
+    while let Some(edge) = starts.remove(&cursor) {
+        result.push(edge);
+        cursor = edge.end_vertex;
+    }
+    ensure!(starts.is_empty(), "disconnected trim boundary pieces");
+    Ok(result)
+}
+
+fn prove_chain(chart: &Chart<'_>, expected: &Expected, edges: &[&OrientedEdgeUse]) -> Result<f64> {
+    let mut edges = chain(edges)?;
+    let first = Point3::from(edges.first().context("empty trim chain")?.start_mm);
+    let last = Point3::from(edges.last().context("empty trim chain")?.end_mm);
+    let [lo, hi] = expected.range;
+    let start = expected.curve.evaluate(lo);
+    let end = expected.curve.evaluate(hi);
+    let direct = first.distance(start).max(last.distance(end));
+    let opposite = first.distance(end).max(last.distance(start));
+    let forward = direct < opposite;
+    ensure!(
+        direct.min(opposite) <= chart.tolerance && direct != opposite,
+        "trim chain misses predicted endpoints"
+    );
+    if !forward {
+        edges.reverse();
+    }
+    let mut current = lo;
+    let mut max_fit = direct.min(opposite);
+    for (i, edge) in edges.iter().enumerate() {
+        let point = Point3::from(if forward { edge.end_mm } else { edge.start_mm });
+        let next = if i + 1 == edges.len() {
+            hi
+        } else {
+            chart
+                .parameter(expected, point)
+                .with_context(|| format!("source trim edge #{} end", edge.edge_id))?
+        };
+        ensure!(
+            next > current,
+            "trim pieces omit or overlap a predicted interval"
+        );
+        let CurveSupport::BSpline(spline) = &edge.support else {
+            anyhow::bail!("source screw trim is not a spline");
+        };
+        let child = spline
+            .rational_curve()
+            .context("invalid authored screw trim spline")?;
+        let domain = crate::boundary_proof::bspline_domain(spline)
+            .context("invalid authored screw trim domain")?;
+        let child_forward = forward == edge.parameter_forward;
+        let authored_start = child.evaluate(if child_forward { domain.0 } else { domain.1 });
+        let authored_end = child.evaluate(if child_forward { domain.1 } else { domain.0 });
+        let actual_start = Point3::from(if forward { edge.start_mm } else { edge.end_mm });
+        let endpoint_fit = authored_start
+            .distance(actual_start)
+            .max(authored_end.distance(point));
+        let budget = chart.tolerance - endpoint_fit;
+        ensure!(budget > 0.0, "source screw edge endpoint exceeds tolerance");
+        let fit = certified_rational_curve_restriction(
+            &expected.curve,
+            [current, next],
+            spline,
+            child_forward,
+            budget,
+        )
+        .with_context(|| {
+            format!(
+                "source trim edge #{} has no full-domain rational correspondence",
+                edge.edge_id
+            )
+        })?;
+        max_fit = max_fit.max(fit + endpoint_fit);
+        current = next;
+    }
+    Ok(max_fit)
+}
+
+fn face_groups<'a>(
+    face: &'a ReducedFace,
+    owners: &BTreeMap<u64, Vec<u64>>,
+    face_owner: &BTreeMap<u64, Owner>,
+) -> Result<BTreeMap<Owner, Vec<&'a OrientedEdgeUse>>> {
+    let [wire] = face.loops.as_slice() else {
+        anyhow::bail!("screw strip has multiple trim loops");
+    };
+    ensure!(
+        wire.outer && !wire.edges.is_empty(),
+        "screw strip lacks outer trim"
+    );
+    let mut groups = BTreeMap::<Owner, Vec<_>>::new();
+    for (edge, next) in wire.edges.iter().zip(wire.edges.iter().cycle().skip(1)) {
+        ensure!(
+            edge.end_vertex == next.start_vertex,
+            "screw face trim loop disconnected"
+        );
+        let attached = owners
+            .get(&edge.edge_id)
+            .context("missing screw trim incidence")?;
+        ensure!(
+            attached.len() == 2 && attached.contains(&face.id),
+            "nonmanifold screw trim"
+        );
+        let other = attached
+            .iter()
+            .find(|&&id| id != face.id)
+            .context("self-adjacent screw strip")?;
+        let owner = *face_owner
+            .get(other)
+            .context("screw strip borders unwitnessed carrier")?;
+        groups.entry(owner).or_default().push(edge);
+    }
+    Ok(groups)
+}
+
+pub(super) fn certify(
+    solid: &ReducedSolid,
+    groove: &RationalScrewGroove,
+) -> Result<ScrewGrooveTrimCertificate> {
+    ensure!(
+        solid.solid_id() == groove.solid_id,
+        "screw trim body mismatch"
+    );
+    ensure!(
+        groove.meridian_face_ids.len() + 1 == groove.meridian_mm.len(),
+        "screw meridian face correspondence incomplete"
+    );
+    let stock = groove.stock.as_ref().context("missing stock envelope")?;
+    let chart_error = groove.max_chart_residual_mm + stock.max_residual_mm;
+    let budget = solid.recovery_tolerance_mm() - chart_error;
+    ensure!(budget > 0.0, "screw carrier error exhausted source budget");
+    let chart = Chart::new(groove, budget)?;
+    let mut owners = BTreeMap::<u64, Vec<u64>>::new();
+    for face in solid.faces() {
+        for edge in face.loop_edges() {
+            owners.entry(edge.edge_id).or_default().push(face.id);
+        }
+    }
+    let mut face_owner = BTreeMap::<u64, Owner>::new();
+    for &face in &groove.strip_face_ids {
+        face_owner.insert(face, Owner::Strip(face));
+    }
+    for (index, band) in stock.bands.iter().enumerate() {
+        for &face in &band.face_ids {
+            ensure!(
+                face_owner.insert(face, Owner::Stock(index)).is_none(),
+                "overlapping carrier families"
+            );
+        }
+    }
+    let mut edges = BTreeSet::new();
+    let mut max_fit = 0.0_f64;
+    for (i, &id) in groove.meridian_face_ids.iter().enumerate() {
+        let face = solid.face(id).context("source screw face missing")?;
+        let mut expected = chart
+            .expected(i)
+            .with_context(|| format!("source screw face #{id} predicted trim"))?;
+        let groups = face_groups(face, &owners, &face_owner)?;
+        for (owner, chain) in groups {
+            let predicted = expected.remove(&owner).with_context(|| {
+                format!("source screw face #{id} has unexpected trim on {owner:?}")
+            })?;
+            let fit = prove_chain(&chart, &predicted, &chain)
+                .with_context(|| format!("source screw face #{id} trim on {owner:?}"))?;
+            max_fit = max_fit.max(fit);
+            edges.extend(chain.iter().map(|edge| edge.edge_id));
+        }
+        ensure!(
+            expected.is_empty(),
+            "source screw face #{id} lacks predicted trim coverage: {:?}",
+            expected.keys()
+        );
+    }
+    Ok(ScrewGrooveTrimCertificate {
+        face_ids: groove.strip_face_ids.clone(),
+        edge_ids: edges.into_iter().collect(),
+        max_residual_mm: chart_error + max_fit,
+    })
+}

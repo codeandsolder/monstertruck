@@ -24,7 +24,7 @@ mod multi_axis_sheet;
 mod proposal_extent;
 pub(crate) mod sectional;
 mod screw_groove;
-pub use screw_groove::{RationalScrewGroove, ScrewStockBand, ScrewStockEnvelope, detect_rational_screw_grooves};
+pub use screw_groove::{RationalScrewGroove, ScrewGrooveTrimCertificate, ScrewStockBand, ScrewStockEnvelope, detect_rational_screw_grooves};
 mod signed_caps;
 mod solid;
 mod source_incidence;

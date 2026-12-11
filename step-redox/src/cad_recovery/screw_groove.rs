@@ -22,7 +22,9 @@ use step_p21::ast::EntityInstance;
 
 mod restore;
 mod stock;
+mod trim;
 pub use stock::{ScrewStockBand, ScrewStockEnvelope};
+pub use trim::ScrewGrooveTrimCertificate;
 
 /// A connected external screw groove, with the original authored sweep
 /// domain (which can extend beyond the actual trimmed groove at both ends).
@@ -30,6 +32,8 @@ pub use stock::{ScrewStockBand, ScrewStockEnvelope};
 pub struct RationalScrewGroove {
     pub solid_id: u64,
     pub strip_face_ids: Vec<u64>,
+    /// Source faces in the same order as the open meridian segments.
+    pub meridian_face_ids: Vec<u64>,
     pub mouth_cylinder_face_ids: Vec<u64>,
     pub motion: RationalScrewMotion,
     /// Ordered open meridian profile, from one mouth edge to the other.
@@ -43,6 +47,20 @@ pub struct RationalScrewGroove {
 }
 
 impl RationalScrewGroove {
+    /// Certify the complete authored local screw trim against independently
+    /// constructed bounded curves. This does not certify the whole solid.
+    ///
+    /// # Errors
+    /// Refuses incomplete or ambiguous local trim coverage.
+    pub fn certify_local_trim(
+        &self,
+        exchange: &step_p21::ast::Exchange,
+        source: crate::SourceEntity,
+    ) -> Result<ScrewGrooveTrimCertificate> {
+        let solid = crate::kernel_topology::source_reduced_solid(exchange, source)?;
+        trim::certify(&solid, self)
+    }
+
     /// Plan an atomic restoration of the pre-groove outer stock, retaining all
     /// unaffected source topology. This is a material hypothesis: callers
     /// must qualify the complete forward subtraction before admission.
@@ -279,11 +297,13 @@ fn connected_profile(
     let mut visited = BTreeSet::new();
     let mut points = vec![family[cursor.0].1.section[cursor.1]];
     let mut residual = 0.0_f64;
+    let mut meridian_face_ids = Vec::new();
     loop {
         if !visited.insert(cursor.0) {
             return None;
         }
         let strip = family[cursor.0].1;
+        meridian_face_ids.push(strips[family[cursor.0].0].face.id);
         residual = residual
             .max(strip.residual)
             .max(points.last()?.distance(strip.section[cursor.1]));
@@ -359,6 +379,7 @@ fn connected_profile(
     Some(RationalScrewGroove {
         solid_id: solid.solid_id(),
         strip_face_ids,
+        meridian_face_ids,
         mouth_cylinder_face_ids: mouth_faces.into_iter().collect(),
         motion,
         meridian_mm,
@@ -546,6 +567,37 @@ mod tests {
                 brep::CurveSupport::Circle(_) | brep::CurveSupport::Line(_)
             )));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn native_antenna_screw_groove_trim_covers_authored_curves() -> Result<()> {
+        let parsed = ParsedStepSource::parse(include_bytes!(
+            "../../validation/fixtures/native_split_ring_antenna.step"
+        ))?;
+        let entities = &parsed.exchange.data[0].entities;
+        let index = crate::step_graph::build_index(entities);
+        let source = monstertruck_io::step::load::source::StepSection::new(0, entities, &index)
+            .entity(4570)
+            .ok_or_else(|| anyhow::anyhow!("missing antenna solid"))?
+            .source();
+        let grooves = detect_rational_screw_grooves(entities);
+        let [groove] = grooves.as_slice() else {
+            anyhow::bail!("expected one screw groove");
+        };
+        let proof = groove.certify_local_trim(&parsed.exchange, source)?;
+        assert_eq!(proof.face_ids, [467, 1504, 2174]);
+        let solid = crate::kernel_topology::source_reduced_solid(&parsed.exchange, source)?;
+        let expected = solid
+            .faces()
+            .filter(|face| proof.face_ids.contains(&face.id))
+            .flat_map(|face| face.loop_edges().map(|edge| edge.edge_id))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            proof.edge_ids.into_iter().collect::<BTreeSet<_>>(),
+            expected
+        );
+        assert!(proof.max_residual_mm <= solid.recovery_tolerance_mm());
         Ok(())
     }
 
