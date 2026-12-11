@@ -108,7 +108,6 @@ jobs:
         run: bash step-redox/tools/recovery-preview/test-site.sh target/recovery-preview-site site_browser
       - name: Validate built website in Chromium
         run: |
-          node step-redox/tools/recovery-preview/test-diagnostics.mjs
           bash step-redox/tools/recovery-preview/test-site.sh target/recovery-preview-site
       - name: Finalize mandatory sccache
         if: always()

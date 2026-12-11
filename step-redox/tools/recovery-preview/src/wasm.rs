@@ -71,6 +71,10 @@ impl RecoveryStage {
         serde_json::to_string(&self.0.info).map_err(error)
     }
 
+    pub fn diagnostics(&self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.0.info.diagnostics()).map_err(error)
+    }
+
     pub fn take_vertices(&mut self) -> Vec<f32> { std::mem::take(&mut self.0.vertices) }
     pub fn take_triangle_groups(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.0.triangle_groups)

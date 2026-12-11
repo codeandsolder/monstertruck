@@ -291,3 +291,5 @@ bindings with the version-matched wasm-bindgen runner before website publication
 
 Assembly occurrence navigation is provided by the lightweight `monstertruck-inspection-model` crate, shared by native and browser hosts. It retains authored product definitions, emits only bounded compact occurrence rows, and composes selected physical placements in Rust. The browser initializes its small WASM binding on the UI thread; CAD recovery remains worker-owned.
 The full-site test uses the generated wasm-bindgen browser runner with explicit Chromium/Vulkan, not Yarugc's removed handwritten browser-test runner. Remaining legacy application assertions are staged temporarily in the built test site and removed after execution. They are being migrated to Rust without discarding the application-level checks.
+
+Recovery diagnostics also live in the shared model. Native stages publish a compact typed diagnostic projection, retaining computation outcomes separately from GPU failures. Browser filtering, ranking, stable selection and clipboard formatting use the same Rust snapshot; no repeated parsing of full stage geometry or constructive graph metadata.

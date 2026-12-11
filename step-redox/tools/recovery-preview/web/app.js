@@ -1,9 +1,8 @@
 import {installFileDrop} from "./file-drop.js";
-import initInspectionModel, {AssemblyModel} from "./pkg/model/monstertruck_inspection_model.js";
+import initInspectionModel, {AssemblyModel,DiagnosticsModel} from "./pkg/model/monstertruck_inspection_model.js";
 import {VirtualRows} from "./virtual-list.js";
 import {inspectionView} from "./viewport.js";
 import {profileSketchesForNode,renderProfileSketches} from "./sketch.js";
-import {collectDiagnostics,emptyPanelNotice,executionSummary,filterDiagnostics} from "./diagnostics.js";
 await initInspectionModel();
 const $ = id => document.getElementById(id);
 const fmt = new Intl.NumberFormat(undefined, {maximumFractionDigits:2});
@@ -21,6 +20,10 @@ let expanded = new Set(), showAll = false, treeLimit = 800;
 let documentIntent = 0, comparisonOptions = null, comparisonBody = null, sourceRoots = [];
 let renderErrors = [null,null,null], viewportFailure=null;
 let runPhase="idle",activePanel=null,runError=null,replayIssue=null,replayPending=false;
+const diagnostics=new DiagnosticsModel();
+const diagnosticContext=()=>JSON.stringify({phase:runPhase,active_panel:activePanel,render_errors:renderErrors,error:runError,replay_issue:replayIssue,viewport_failure:viewportFailure});
+const diagnosticPanel=()=>$("diagnosticStage").value==="all"?undefined:Number($("diagnosticStage").value);
+
 let assembly=new AssemblyModel("[]"),assemblyMeta=JSON.parse(assembly.metadata()),assemblyExpanded=new Set(),sourceMode="step",currentOccurrence=null,assemblyAxes=true;
 function replaceAssembly(sections){
   const next=new AssemblyModel(JSON.stringify(sections));
@@ -98,7 +101,7 @@ function setBusy(value) {
   if(!busy)requestSourceRecord();
 }
 function resetStages() {
-  expandedGraphPaths.clear();pendingGraphReplay=undefined;stages=[null,null,null];renderErrors=[null,null,null];comparisonOptions=null;comparisonBody=null;$("exportReport").disabled=true;featureStage=null;nativeReady=false;nativeControls();renderer?.clear();
+  diagnostics.clear();expandedGraphPaths.clear();pendingGraphReplay=undefined;stages=[null,null,null];renderErrors=[null,null,null];comparisonOptions=null;comparisonBody=null;$("exportReport").disabled=true;featureStage=null;nativeReady=false;nativeControls();renderer?.clear();
   for(let i=0;i<3;i++){state(i,"idle");renderStats(i);}
   runPhase="idle";activePanel=null;runError=null;replayIssue=null;replayPending=false;
   clearSelection();renderRecoveryLists();renderDiagnostics(true);$("scale").textContent="";invalidate();
@@ -240,7 +243,7 @@ function onWorker(data) {
     }
     case "working":activePanel=data.panel;state(data.panel,"working");activity(titles[data.panel]+" · Computing in WASM worker");break;
     case "stage": {
-      stages[data.panel]=data.info;
+      diagnostics.set_stage(data.panel,data.diagnostics);stages[data.panel]=data.info;
       if(data.panel===1){featureStage=null;nativeReady=data.info.root!=null;nativeControls();}
       state(data.panel,data.info.status);
       if(renderer){
@@ -268,7 +271,8 @@ function onWorker(data) {
       try { renderer?.set_mesh(1,data.vertices,data.groups,data.info.groups.length); }
       catch(error){gpuError(error);replayIssue="Feature upload failed: "+String(error);activity(replayIssue);break;}
       featureStage=data.info.preview_node==null?null:data.info;
-      if(!featureStage){stages[1]=data.info;renderErrors[1]=null;}
+      if(featureStage)diagnostics.set_replay(data.diagnostics);
+      else{diagnostics.set_stage(1,data.diagnostics);stages[1]=data.info;renderErrors[1]=null;}
       state(1,data.info.status,featureStage?(data.info.status==="partial"?"Partial replay":"Intermediate"):undefined);
       nativeControls();renderStats(1);renderRecoveryLists();applySelection();invalidate();
       activity(featureStage?"Intermediate replay · Final body proof does not apply":"Full recovered solid restored");
@@ -281,7 +285,7 @@ function onWorker(data) {
       if(superseded&&!busy)activity(featureStage?"Selection changed · Intermediate replay retained":"Full recovered solid restored");
       break;
     }
-    case "stage-error":stages[data.panel]={status:"error",notes:[data.error],groups:[],nodes:[]};state(data.panel,"error");renderStats(data.panel);renderRecoveryLists();applySelection();break;
+    case "stage-error":diagnostics.set_failure(data.panel,data.error);stages[data.panel]={status:"error",notes:[data.error],groups:[],nodes:[]};state(data.panel,"error");renderStats(data.panel);renderRecoveryLists();applySelection();break;
     case "done":runPhase="finished";activePanel=null;setBusy(false);activity("Comparison finished · Select geometry or a source entity to inspect correspondence");flushGraphReplay();break;
     case "error":workerFailed("Error: "+data.error);if(!doc)$("tree").replaceChildren(el("div","note",data.error));break;
   }
@@ -310,7 +314,7 @@ $("exportReport").onclick=()=>{
   const report={
     schema:"monstertruck-recovery-comparison-v3",
     viewport_failure:viewportFailure,
-    execution:executionSummary(stages,runPhase,activePanel,runError,replayIssue),
+    execution:JSON.parse(diagnostics.execution(diagnosticContext())),
     source:{name:file?.name??null,bytes:doc?.bytes??null,encoding:doc?.encoding??null,body:comparisonBody},
     settings:{tessellation_mm:comparisonOptions.tolerance,mesh_chord_budget_mm:comparisonOptions.chord,deviation_samples_per_direction:comparisonOptions.deviationSamples},
     stages:stages.map((info,panel)=>({panel:titles[panel],info,render_error:renderErrors[panel]})),
@@ -733,7 +737,7 @@ const diagnosticView=new VirtualRows($("diagnosticList"),row=>{
   const button=el("button","list-row virtual-row");
   button.title=row.message;
   button.append(el("span","virtual-label",row.label?row.label+": "+row.message:row.message),
-    el("span","secondary",row.inputPolygons!=null?n(row.inputPolygons)+" polygons":diagnosticTitles[row.panel]));
+    el("span","secondary",row.input_polygons!=null?n(row.input_polygons)+" polygons":diagnosticTitles[row.panel]));
   button.onclick=()=>showDiagnostic(row);
   return button;
 });
@@ -743,7 +747,7 @@ function showDiagnostic(row){
   root.append(el("strong",null,diagnosticTitles[row.panel]+" · "+row.kind));
   if(row.label)root.append(el("p",null,row.label));
   root.append(el("p","diagnostic-message",row.message));
-  if(row.inputPolygons!=null)root.append(el("p",null,n(row.inputPolygons)+" affected input polygons"));
+  if(row.input_polygons!=null)root.append(el("p",null,n(row.input_polygons)+" affected input polygons"));
   if(row.parameters){
     const disclosure=el("details","parameters");disclosure.open=true;
     disclosure.append(el("summary",null,"Measured carrier evidence"),el("pre",null,JSON.stringify(row.parameters,null,2)));
@@ -771,7 +775,7 @@ function clearDiagnosticSelection(){
   $("diagnosticDetail").textContent="Select a diagnostic for its full message and source references.";
 }
 function applyDiagnosticFilter(resetScroll=true){
-  visibleDiagnostics=filterDiagnostics(diagnosticRows,$("diagnosticStage").value,$("diagnosticSearch").value);
+  visibleDiagnostics=Array.from(diagnostics.filter(diagnosticPanel(),$("diagnosticSearch").value),index=>diagnosticRows[index]);
   if(selectedDiagnostic&&!visibleDiagnostics.includes(selectedDiagnostic))clearDiagnosticSelection();
   diagnosticView.setRows(visibleDiagnostics.length?visibleDiagnostics:[{empty:true,message:diagnosticRows.length?"No matching diagnostics":"No diagnostic messages"}],resetScroll);
   $("copyDiagnostics").disabled=!visibleDiagnostics.length;
@@ -779,7 +783,7 @@ function applyDiagnosticFilter(resetScroll=true){
 $("diagnosticStage").onchange=()=>applyDiagnosticFilter();
 $("diagnosticSearch").oninput=()=>applyDiagnosticFilter();
 $("copyDiagnostics").onclick=async()=>{
-  const text=visibleDiagnostics.map(row=>diagnosticTitles[row.panel]+" · "+row.kind+"\n"+(row.label?row.label+": ":"")+row.message+(row.sources?.length?"\nReferences: "+row.sources.join(", "):"")).join("\n\n");
+  const text=diagnostics.copy_filtered(diagnosticPanel(),$("diagnosticSearch").value);
   try{await navigator.clipboard.writeText(text);activity("Filtered diagnostics copied");}
   catch(error){activity("Clipboard: "+String(error));}
 };
@@ -787,10 +791,10 @@ function renderDiagnostics(reset=false){
   if(reset){
     $("diagnosticSearch").value="";$("diagnosticStage").value="all";clearDiagnosticSelection();
   }
-  const execution=executionSummary(stages,runPhase,activePanel,runError,replayIssue);
-  for(const [panel,outcome] of execution.stages.entries()){
+  const snapshot=JSON.parse(diagnostics.update(diagnosticContext())),execution=snapshot.execution;
+  for(const panel of execution.stages.keys()){
     const root=$("paneOverlay").children[panel].querySelector(".pane-notice");
-    const notice=emptyPanelNotice(visibleStage(panel),outcome,panel===1&&!!featureStage,renderErrors[panel]);
+    const notice=snapshot.notices[panel];
     root.hidden=!notice;
     root.replaceChildren();
     if(notice)root.append(el("strong",null,notice.title),el("span",null,notice.message));
@@ -807,11 +811,10 @@ function renderDiagnostics(reset=false){
     const settings=comparisonOptions;
     summary.append(el("span","run-settings","Executed: "+mm(settings.tolerance)+" tessellation · "+mm(settings.chord)+" chord · "+n(settings.deviationSamples)+" samples/direction"));
   }
-  diagnosticRows=collectDiagnostics(stages,renderErrors,featureStage,replayIssue,runError,viewportFailure);
+  diagnosticRows=snapshot.rows;
   if(selectedDiagnostic){
-    const previous=selectedDiagnostic;
-    const current=diagnosticRows.find(row=>row.panel===previous.panel&&row.kind===previous.kind&&row.group===previous.group&&row.message===previous.message&&row.label===previous.label&&row.sources===previous.sources);
-    if(current)showDiagnostic(current);
+    const index=diagnostics.find_row(JSON.stringify(selectedDiagnostic));
+    if(index!=null)showDiagnostic(diagnosticRows[index]);
     else clearDiagnosticSelection();
   }
   $("diagnosticCount").textContent=n(diagnosticRows.length);
