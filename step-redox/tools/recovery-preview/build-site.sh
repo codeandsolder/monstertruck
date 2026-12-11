@@ -50,7 +50,7 @@ fi
 mkdir -p "$(dirname "$out")"
 staging="$(mktemp -d "$(dirname "$out")/.recovery-preview.XXXXXX")"
 trap 'rm -rf -- "$staging"' EXIT
-cp "$tool/web/"{index.html,style.css,app.js,sketch.js,diagnostics.js,worker.js,virtual-list.js,viewport.js,lod.html,lod.css,lod.js,lod-worker.js,file-drop.js,lod-policy.js,lod-budget.js} "$staging/"
+cp "$tool/web/"{index.html,style.css,app.js,sketch.js,worker.js,virtual-list.js,viewport.js,lod.html,lod.css,lod.js,lod-worker.js,file-drop.js,lod-policy.js,lod-budget.js} "$staging/"
 mkdir -p "$staging/examples" "$staging/pkg/recovery" "$staging/pkg/viewport" "$staging/pkg/lod" "$staging/pkg/model"
 bash "$tool/copy-examples.sh" "$monstertruck/step-redox/validation/fixtures" "$staging/examples"
 "$bindgen" --target web --no-typescript --out-dir "$staging/pkg/recovery" "$monstertruck/target/wasm32-unknown-unknown/release/monstertruck_recovery_preview.wasm"

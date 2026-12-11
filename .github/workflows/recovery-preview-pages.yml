@@ -106,7 +106,6 @@ jobs:
           cargo test --locked --release --target wasm32-unknown-unknown -p monstertruck-lod-preview --lib --config 'target.wasm32-unknown-unknown.runner="wasm-bindgen-test-runner"'
       - name: Validate built website in Chromium
         run: |
-          node step-redox/tools/recovery-preview/test-diagnostics.mjs
           bash step-redox/tools/recovery-preview/test-site.sh target/recovery-preview-site
       - name: Finalize mandatory sccache
         if: always()
