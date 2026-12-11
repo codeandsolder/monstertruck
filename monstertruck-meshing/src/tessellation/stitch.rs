@@ -6,8 +6,8 @@
 //! samples, never to merge unrelated source identities.
 
 use super::{
-    CompressedEdge, CompressedFace, CompressedShell, Faces, Point3, PolygonMesh, PolylineCurve,
-    StandardAttributes, StandardVertex,
+    CompressedEdge, CompressedFace, CompressedShell, Faces, InnerSpace, Point3, PolygonMesh,
+    PolylineCurve, StandardAttributes, StandardVertex,
 };
 use monstertruck_mesh::MetricSpace;
 use std::collections::{BTreeMap, BTreeSet};
@@ -326,7 +326,7 @@ impl Assembly {
                 .map(|&n| if face.orientation { n } else { -n }),
         );
         let mut actual = Incidence::new();
-        let initial_count = self.faces.len();
+        let mut has_area = false;
         for polygon in mesh.face_iter() {
             let mut converted = Vec::with_capacity(polygon.len());
             for &vertex in polygon {
@@ -374,6 +374,18 @@ impl Assembly {
             {
                 return Err(MeshStitchError::BoundaryMismatch(index));
             }
+            // The combinatorial chain alone cannot certify a usable face.
+            // Check physical area after mapping the original sample identities,
+            // because snapping to a shared source vertex can collapse geometry.
+            if !has_area {
+                let origin = self.attributes.positions[converted[0].pos];
+                has_area = converted[1..].windows(2).any(|pair| {
+                    let a = self.attributes.positions[pair[0].pos] - origin;
+                    let b = self.attributes.positions[pair[1].pos] - origin;
+                    let area2 = a.cross(b).magnitude2();
+                    area2.is_finite() && area2 > 0.0
+                });
+            }
             add_polygon(&mut actual, &converted);
             if let Some(sources) = &mut self.face_sources {
                 // Faces stores triangles, quads and other polygons separately.
@@ -386,7 +398,7 @@ impl Assembly {
             }
             self.faces.push(converted);
         }
-        if self.faces.len() == initial_count {
+        if !has_area {
             return Err(MeshStitchError::MissingFace(index));
         }
         if !matches_chain(&samples.expected, &actual) {
@@ -597,6 +609,54 @@ mod tests {
         assert_eq!(
             stitch_compressed_shell(&shell, 1.0e-9),
             Err(MeshStitchError::BoundaryMismatch(1))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_a_collinear_face_even_when_its_native_boundary_is_complete()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let vertices = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(2.0, 0.0, 0.0),
+        ];
+        let edges = [(0, 1), (1, 2), (2, 0)]
+            .into_iter()
+            .map(|(a, b)| CompressedEdge {
+                vertices: (a, b),
+                curve: monstertruck_mesh::PolylineCurve(vec![vertices[a], vertices[b]]),
+            })
+            .collect();
+        let face = CompressedFace {
+            boundaries: vec![
+                (0..3)
+                    .map(|index| CompressedEdgeIndex {
+                        index,
+                        orientation: true,
+                    })
+                    .collect(),
+            ],
+            orientation: true,
+            surface: Some(PolygonMesh::new(
+                StandardAttributes {
+                    positions: vertices.clone(),
+                    ..Default::default()
+                },
+                Faces::from_iter([[0, 1, 2]]),
+            )?),
+        };
+        let shell = CompressedShell {
+            vertices,
+            edges,
+            faces: vec![face],
+            vertex_stable_ids: None,
+            edge_stable_ids: None,
+            face_stable_ids: None,
+        };
+        assert_eq!(
+            stitch_compressed_shell(&shell, 1e-9),
+            Err(MeshStitchError::MissingFace(0))
         );
         Ok(())
     }
