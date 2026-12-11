@@ -440,6 +440,7 @@ pub(super) fn altshell_to_shell<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
         },
         |s| Some(s.clone()),
     )?;
+    let mut processed = std::collections::HashSet::new();
     for (source_face, converted_face) in altshell.iter().zip(converted.iter()) {
         for (source_wire, converted_wire) in source_face
             .absolute_boundaries()
@@ -447,6 +448,9 @@ pub(super) fn altshell_to_shell<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
             .zip(converted_face.absolute_boundaries())
         {
             for (source, target) in source_wire.iter().zip(converted_wire.iter()) {
+                if !processed.insert(source.id()) {
+                    continue;
+                }
                 let Alternative::SecondType(intersection) = source.curve() else {
                     continue;
                 };

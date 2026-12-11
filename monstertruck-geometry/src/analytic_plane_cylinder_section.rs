@@ -162,6 +162,7 @@ impl PlaneCylinderSection {
         let major_bound = self.radius / self.axis.dot(self.normal).abs();
         let mut previous = x;
         let mut sweep = 0.0_f64;
+        let mut direction = 0.0_f64;
         let mut previous_error = 0.0_f64;
         let mut previous_point: Option<Point3> = None;
         for &point in points {
@@ -184,8 +185,11 @@ impl PlaneCylinderSection {
                     if (point - last).magnitude() > trace_tol {
                         return None;
                     }
-                } else if sweep != 0. && step.signum() != sweep.signum() {
-                    return None;
+                } else {
+                    if direction != 0. && step.signum() != direction {
+                        return None;
+                    }
+                    direction = step.signum();
                 }
                 let sagitta = major_bound * 2. * (step * 0.25).sin().powi(2);
                 if sagitta + previous_error.max(error) > chord_tol {
@@ -289,7 +293,7 @@ mod tests {
     fn exact_section_retains_directed_major_and_minor_branches() {
         for normal in [Vector3::unit_z(), Vector3::new(0.2, 0.4, 1.).normalize()] {
             let section = section(normal);
-            for sweep in [0.8, -0.8, 4., -4.] {
+            for sweep in [0.8, -0.8, 4., -4., TAU, -TAU] {
                 let trace = (0..=64)
                     .map(|i| {
                         let a = sweep * f64::from(i) / 64.;
