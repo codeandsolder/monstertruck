@@ -610,6 +610,61 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn native_antenna_screw_groove_boolean_partitions() -> Result<()> {
+        use crate::cad_ir::BooleanOp;
+        use crate::cad_kernel::{CadKernel, ReplayMode, monstertruck::MonstertruckKernel};
+        use crate::cad_recovery::{ConstructiveStep, compose_constructive_sequence_model};
+
+        let parsed = ParsedStepSource::parse(include_bytes!(
+            "../../validation/fixtures/native_split_ring_antenna.step"
+        ))?;
+        let candidates = detect_rational_screw_grooves(&parsed.exchange.data[0].entities);
+        let [groove] = candidates.as_slice() else {
+            anyhow::bail!("expected one screw groove");
+        };
+        let (stock, stock_root) = groove.stock_model()?;
+        let (tool, tool_root) = groove.tool_model(0.1)?;
+        let kernel = MonstertruckKernel::project_standard();
+        for operation in [BooleanOp::Difference, BooleanOp::Intersection] {
+            let (model, root) = compose_constructive_sequence_model(&[
+                ConstructiveStep {
+                    model: &stock,
+                    root: stock_root,
+                    operation: None,
+                },
+                ConstructiveStep {
+                    model: &tool,
+                    root: tool_root,
+                    operation: Some(operation),
+                },
+            ])?;
+            // AnalyticOnly excludes the generic intersection marcher.
+            let evaluated = kernel.evaluate_replay(&model, root, None, ReplayMode::AnalyticOnly)?;
+            let [shell] = evaluated.solid().boundaries().as_slice() else {
+                anyhow::bail!("expected one regularized material partition");
+            };
+            shell.check_solid_boundary()?;
+            assert!(shell.edge_iter().all(|edge| edge.is_geometric_consistent()));
+            assert_eq!(
+                shell
+                    .iter()
+                    .filter(|face| matches!(
+                        face.surface(),
+                        monstertruck_modeling::Surface::NurbsSurface(_)
+                    ))
+                    .count(),
+                3
+            );
+            assert!(
+                kernel.summarize(&evaluated).is_single_solid(),
+                "native {operation:?} must have geometrically consistent bounded faces"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn native_antenna_screw_groove_has_authored_meridian_and_editable_tool() -> Result<()> {
         let document = ParsedStepSource::parse(include_bytes!(

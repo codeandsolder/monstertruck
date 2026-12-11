@@ -241,6 +241,7 @@ pub mod monstertruck {
     mod planar_boundary_export;
     mod planar_loft;
     mod plane_cylinder_export;
+    mod screw_stock;
 
     #[derive(Debug, Clone, Copy)]
     pub struct MonstertruckKernel {
@@ -1464,6 +1465,9 @@ pub mod monstertruck {
         policy: GeometryPolicy,
         cache: &mut EvaluationCache,
     ) -> Result<Solid> {
+        if let Some(result) = screw_stock::evaluate(model, op, children)? {
+            return Ok(result);
+        }
         if let Some(result) = parallel_prisms::evaluate(model, op, children, policy)? {
             return Ok(result);
         }
