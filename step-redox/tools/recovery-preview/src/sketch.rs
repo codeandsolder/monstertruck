@@ -40,7 +40,7 @@ impl ProfileSketch {
     }
 }
 
-pub(super) fn sketches(node: &CadNode) -> Vec<ProfileSketch> {
+pub fn sketches(node: &CadNode) -> Vec<ProfileSketch> {
     let base = |profile, axis| vec![ProfileSketch::new("Base sketch".into(), profile, axis)];
     match node {
         CadNode::Extrude { profile, .. } | CadNode::Sweep { profile, .. } => base(profile, None),
@@ -121,8 +121,11 @@ fn curve_points(curve: &Curve2d) -> Result<Vec<[f64; 2]>> {
             // At least 128 segments per full turn, including directed full circles.
             #[expect(
                 clippy::cast_possible_truncation,
+                reason = "finite segment count is rounded up and clamped to 1..=128"
+            )]
+            #[expect(
                 clippy::cast_sign_loss,
-                reason = "clamped finite segment count"
+                reason = "the segment count is clamped to a positive range"
             )]
             let segments = (sweep.abs() * 128.0 / std::f64::consts::TAU)
                 .ceil()

@@ -5,7 +5,7 @@ use step_redox::cad_ir::{CadModel, CadNode, NodeId};
 /// Replay the selected graph occurrence rather than its unplaced definition.
 /// Retain the enclosing placement and solver context, but not sibling solids
 /// or subsequent modeling operations.
-pub(super) fn replay_occurrence<'a>(
+pub fn replay_occurrence<'a>(
     model: &'a CadModel,
     root: NodeId,
     path: &[usize],
