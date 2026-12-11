@@ -786,7 +786,8 @@ mod tests {
             -motion.angle_rad(),
             -motion.axial_travel_mm(),
             motion.spans(),
-        )?;
+        )
+        .ok_or_else(|| anyhow::anyhow!("invalid reversed screw motion"))?;
         reversed.radial_direction = motion
             .end_transform()
             .transform_vector(groove.radial_direction);
