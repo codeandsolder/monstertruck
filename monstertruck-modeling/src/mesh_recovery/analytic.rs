@@ -166,8 +166,9 @@ impl AnalyticRecoveryOptions {
     /// separately limited by the kernel's numerical resolution.
     #[must_use = "the returned options define source trim acceptance"]
     pub fn trim_options(&self, evidence: &MeshEvidence) -> SharedTrimOptions {
-        let extent = evidence.positions.first().map_or(0.0, |&reference| {
+        let extent = evidence.source.positions.first().map_or(0.0, |&reference| {
             evidence
+                .source
                 .positions
                 .iter()
                 .map(|&p| (p - reference).magnitude())
@@ -682,7 +683,7 @@ fn assemble_native(
     } else {
         ReconciledPartition {
             partition,
-            positions: evidence.positions.clone(),
+            positions: evidence.source.positions.clone(),
             planes: Vec::new(),
             max_displacement: 0.0,
             rejected: 0,
@@ -778,10 +779,11 @@ fn independent_axes(
     local_tracks: &[CurvatureTrack],
     options: &AnalyticRecoveryOptions,
 ) -> Vec<PlacedAxis> {
-    let Some(&reference) = evidence.positions.first() else {
+    let Some(&reference) = evidence.source.positions.first() else {
         return Vec::new();
     };
     let extent = evidence
+        .source
         .positions
         .iter()
         .map(|&p| (p - reference).magnitude())
@@ -843,8 +845,9 @@ fn extend_with_circle_axes(
 ) -> (Option<CircleAxisSummary>, Vec<SourceCircleObservation>) {
     let mut circle_summary = None;
     let mut circles = Vec::new();
-    if let Some(&reference) = evidence.positions.first() {
+    if let Some(&reference) = evidence.source.positions.first() {
         let extent = evidence
+            .source
             .positions
             .iter()
             .map(|&point| (point - reference).magnitude())
@@ -895,6 +898,7 @@ fn graph_options(
     options: &AnalyticRecoveryOptions,
 ) -> MeridianGraphOptions {
     let extent = evidence
+        .source
         .positions
         .iter()
         .map(|&p| (p - placed.origin).magnitude())
@@ -1315,7 +1319,7 @@ mod tests {
             .ok_or("source volume")?;
         assert!((volume - 1.0).abs() < 1.0e-12);
         assert_eq!(
-            recovered.evidence.provenance.original_polygon_ids,
+            recovered.evidence.source.provenance.original_polygon_ids,
             (0..6).collect::<Vec<_>>()
         );
         Ok(())

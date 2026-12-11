@@ -176,8 +176,8 @@ impl<'a> ReleaseContext<'a> {
         {
             return Err(HybridRecoveryError::InvalidInput);
         }
-        let mut vertex_supports = vec![Vec::new(); evidence.positions.len()];
-        let mut vertex_conflicts = vec![Vec::new(); evidence.positions.len()];
+        let mut vertex_supports = vec![Vec::new(); evidence.source.positions.len()];
+        let mut vertex_conflicts = vec![Vec::new(); evidence.source.positions.len()];
         for (support, plane) in evidence.planar_supports.iter().enumerate() {
             let parent_region = partition.region_by_support[support];
             let carrier = partition
@@ -188,6 +188,7 @@ impl<'a> ReleaseContext<'a> {
                 .ok_or(HybridRecoveryError::InvalidInput)?;
             for &vertex in plane.source_vertices() {
                 let point = *evidence
+                    .source
                     .positions
                     .get(vertex)
                     .ok_or(HybridRecoveryError::InvalidInput)?;
@@ -378,7 +379,7 @@ impl<'a> ReleaseContext<'a> {
             || source_vertex_ids
                 .iter()
                 .zip(&input.source)
-                .any(|(&id, point)| self.evidence.positions.get(id) != Some(point))
+                .any(|(&id, point)| self.evidence.source.positions.get(id) != Some(point))
         {
             return Vec::new();
         }
@@ -548,7 +549,7 @@ impl<'a> ReleaseContext<'a> {
                 let parent_region = self.partition.region_by_support[outside];
                 let carrier = self.partition.carriers[parent_region]?;
                 interface.source_edges.iter().find_map(|&edge| {
-                    let [a, b] = edge.map(|id| self.evidence.positions[id]);
+                    let [a, b] = edge.map(|id| self.evidence.source.positions[id]);
                     let distance_lower_witness = carrier_distance_witness(carrier, a, b)?;
                     (distance_lower_witness
                         > self.options.patch.budget.chord
@@ -1195,7 +1196,7 @@ mod tests {
                 .all(|choice| { sphere_supports.iter().all(|id| !choice.contains(id)) })
         );
         assert_eq!(
-            context.junction_choices(evidence.positions.len(), &selected),
+            context.junction_choices(evidence.source.positions.len(), &selected),
             [] as [std::vec::Vec<usize>; 0]
         );
         Ok(())
@@ -1464,7 +1465,7 @@ mod tests {
             .to_vec();
         let source = vertices
             .iter()
-            .map(|&id| evidence.positions[id])
+            .map(|&id| evidence.source.positions[id])
             .collect::<Vec<_>>();
         let mut native = source.clone();
         native.reverse();

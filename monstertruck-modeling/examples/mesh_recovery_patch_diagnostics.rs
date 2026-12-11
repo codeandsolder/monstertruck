@@ -291,7 +291,7 @@ fn retained_trim_diagnostic(
     json!({"id":id,"original_parent_regions":parents,
       "carriers":parents.iter().map(|&r|format!("{:?}",partition.carriers[r])).collect::<Vec<_>>(),
       "edges":source_edges.iter().map(|e|json!({"vertices":e.vertices,"polygons":[Some(e.interior_polygon),e.exterior_polygon]})).collect::<Vec<_>>(),
-      "vertices":endpoints.into_iter().map(|id|json!({"id":id,"source":recovery.evidence.positions[id],"reconciled":recovery.reconciled.positions[id],"native":recovery.native.vertices[id].as_ref().map(monstertruck_modeling::Vertex::point)})).collect::<Vec<_>>()})
+      "vertices":endpoints.into_iter().map(|id|json!({"id":id,"source":recovery.evidence.source.positions[id],"reconciled":recovery.reconciled.positions[id],"native":recovery.native.vertices[id].as_ref().map(monstertruck_modeling::Vertex::point)})).collect::<Vec<_>>()})
 }
 
 fn simplification_report(report: Option<&HybridPlanarSimplification>, enabled: bool) -> Value {
@@ -756,6 +756,7 @@ fn component_report(part: &NativeComponentReport<'_>, simplify: bool) -> Value {
                     .iter()
                     .filter_map(|&id| recovery
                         .evidence
+                        .source
                         .provenance
                         .original_polygon_ids
                         .get(id)

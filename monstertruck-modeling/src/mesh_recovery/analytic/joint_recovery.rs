@@ -189,7 +189,7 @@ pub(super) fn native_displacement(
         let Some(vertex) = vertex else {
             continue;
         };
-        let source = evidence.positions[id];
+        let source = evidence.source.positions[id];
         let displacement = (vertex.point() - source).magnitude();
         let allowed = if candidate.allowances[id] > 0.0 {
             maximum = maximum.max(displacement);
@@ -291,7 +291,13 @@ fn try_fit(
         return Ok(Err(JointFitRejection::SourceSampling(violation)));
     }
     let trim = options.trim_options(evidence);
-    if !can_improve_trims(assembly, &candidate, &evidence.positions, regions, trim) {
+    if !can_improve_trims(
+        assembly,
+        &candidate,
+        &evidence.source.positions,
+        regions,
+        trim,
+    ) {
         return Ok(Err(JointFitRejection::TrimPreflight));
     }
     let trims = boundary.assemble_shared_trims(&candidate.partition, &candidate.positions, trim)?;

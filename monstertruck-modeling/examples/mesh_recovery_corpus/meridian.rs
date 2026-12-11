@@ -103,7 +103,7 @@ impl<'a> CandidateIndex<'a> {
             let Some(reference) = path
                 .edges
                 .first()
-                .map(|edge| evidence.positions[edge.vertices[0]])
+                .map(|edge| evidence.source.positions[edge.vertices[0]])
             else {
                 continue;
             };

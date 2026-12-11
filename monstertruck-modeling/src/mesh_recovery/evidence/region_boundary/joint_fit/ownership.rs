@@ -109,7 +109,7 @@ fn place_junctions(
             .map(|&id| partition.carriers[id])
             .collect::<Option<Vec<_>>>()
             .ok_or(JointFitRejection::Neighborhood)?;
-        let source = evidence.positions[sample.id];
+        let source = evidence.source.positions[sample.id];
         let next = fixed_sample_position(
             source,
             point,
@@ -279,11 +279,12 @@ mod tests {
         let (candidate, frozen) = fit_ownership_junctions(
             &evidence,
             &partition,
-            &evidence.positions,
+            &evidence.source.positions,
             &BTreeSet::from([side]),
             policy,
         )?;
         let id = evidence
+            .source
             .positions
             .iter()
             .position(|&p| p == perturbed)
@@ -303,7 +304,7 @@ mod tests {
             candidate
                 .positions
                 .iter()
-                .zip(&evidence.positions)
+                .zip(&evidence.source.positions)
                 .enumerate()
                 .all(|(i, (a, b))| i == id || a == b)
         );
@@ -318,7 +319,7 @@ mod tests {
         let denied = fit_ownership_junctions(
             &evidence,
             &partition,
-            &evidence.positions,
+            &evidence.source.positions,
             &BTreeSet::from([side]),
             JointFitOptions {
                 maximum_adjustment: 1.0e-6,

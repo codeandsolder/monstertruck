@@ -1180,7 +1180,7 @@ fn failed_contact_evidence(
                 "region": region,
                 "kind": kind,
                 "carrier": parameters,
-                "source_vertex_residual_mm": residual(&recovery.evidence.positions),
+                "source_vertex_residual_mm": residual(&recovery.evidence.source.positions),
                 "reconciled_vertex_residual_mm": residual(&recovery.reconciled.positions)
             }));
         }
@@ -1190,8 +1190,8 @@ fn failed_contact_evidence(
             .zip(trim.source_edges.last())
             .map(|(first, last)| [first.vertices[0], last.vertices[1]]);
         let points = endpoints.and_then(|ids| {
-            let a = recovery.evidence.positions.get(ids[0])?;
-            let b = recovery.evidence.positions.get(ids[1])?;
+            let a = recovery.evidence.source.positions.get(ids[0])?;
+            let b = recovery.evidence.source.positions.get(ids[1])?;
             Some([[a.x, a.y, a.z], [b.x, b.y, b.z]])
         });
         let record = json!({
@@ -1243,7 +1243,7 @@ fn report_screw_candidates(
         let mut polygons = BTreeSet::new();
         for support in region.supports {
             for &local in &recovery.evidence.planar_supports[support].source_face_indices {
-                let original = recovery.evidence.provenance.original_polygon_ids[local];
+                let original = recovery.evidence.source.provenance.original_polygon_ids[local];
                 let polygon = *component
                     .original_polygons
                     .get(original)
@@ -1319,7 +1319,7 @@ fn add_mesh_component(
         offset,
         component.original_polygons,
         &partition.region_by_polygon,
-        &recovery.evidence.provenance.original_polygon_ids,
+        &recovery.evidence.source.provenance.original_polygon_ids,
     )?;
     let mut failed_contacts = failed_contact_evidence(recovery);
     for region in &recovery.native.regions {
