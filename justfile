@@ -74,7 +74,7 @@ webgl-build:
 # Run binding-facing geometry regressions natively and in browser WASM.
 wasm-binding-test:
     cargo test --locked -p monstertruck-wasm --test geometry
-    cargo test --locked -p monstertruck-wasm --test geometry --target wasm32-unknown-unknown --config 'target.wasm32-unknown-unknown.runner="wasm-bindgen-test-runner"'
+    bash step-redox/web/test-browser.sh
 
 # Full wasm test suite: wasm32 build + webgl build + browser tests.
 wasm-test: wasm-build webgl-build wasm-binding-test

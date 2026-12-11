@@ -11,7 +11,7 @@ read-only in the standalone pattern panel. The compact browser profile
 retains instances but omits translated spline-curve factoring so the
 displayed periodic-body proof refers to the same editable graph.
 
-Build with [Trunk](https://trunkrs.dev/) and the repository's Rust toolchain
+Build with [Trunk](https://trunkrs.dev/) 0.21.14 and the repository's Rust toolchain
 (with the wasm32-unknown-unknown target installed):
 
 ```sh
@@ -27,4 +27,10 @@ Run the shared native document tests from the sibling WASM crate:
 
 ```sh
 cargo test --locked --manifest-path ../step-redox-wasm/Cargo.toml
+```
+
+Run the shared Chromium regression suite from the repository root (requires ChromeDriver):
+
+```sh
+bash step-redox/web/test-browser.sh
 ```
