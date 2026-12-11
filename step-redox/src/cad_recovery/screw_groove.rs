@@ -20,6 +20,7 @@ use monstertruck_io::step::load::{StepModelSpace, units::SourceLengthUnits};
 use std::collections::{BTreeSet, HashMap};
 use step_p21::ast::EntityInstance;
 
+mod restore;
 mod stock;
 pub use stock::{ScrewStockBand, ScrewStockEnvelope};
 
@@ -42,6 +43,23 @@ pub struct RationalScrewGroove {
 }
 
 impl RationalScrewGroove {
+    /// Plan an atomic restoration of the pre-groove outer stock, retaining all
+    /// unaffected source topology. This is a material hypothesis: callers
+    /// must qualify the complete forward subtraction before admission.
+    ///
+    /// # Errors
+    /// Incomplete rim coverage, inconsistent identities or unsupported charts
+    /// cannot produce a native restoration transaction.
+    pub fn restoration_patch(
+        &self,
+        exchange: &step_p21::ast::Exchange,
+        source: crate::SourceEntity,
+        provenance: &crate::kernel_source_load::KernelTopologyProvenance,
+    ) -> Result<crate::kernel_topology::KernelTopologyPatch> {
+        let solid = crate::kernel_topology::source_reduced_solid(exchange, source)?;
+        restore::plan(&solid, self, source.data_section, provenance)
+    }
+
     /// Build an independently editable candidate cutting tool. The
     /// clearance extends only the unobserved closure, not the authored
     /// flank segments. The caller must independently verify a difference
@@ -433,6 +451,103 @@ pub fn detect_rational_screw_grooves(entities: &[EntityInstance]) -> Vec<Rationa
 mod tests {
     use super::*;
     use monstertruck_io::step::load::ParsedStepSource;
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn native_antenna_screw_groove_restores_stock_topology() -> Result<()> {
+        use crate::{
+            cad_kernel::{CadKernel, monstertruck::MonstertruckKernel},
+            kernel_source_load::{SourceScope, SourceStepLoadInspector},
+            kernel_topology::SourceTopologyEditor,
+        };
+        let parsed = ParsedStepSource::parse(include_bytes!(
+            "../../validation/fixtures/native_split_ring_antenna.step"
+        ))?;
+        let kernel = MonstertruckKernel::project_standard();
+        let document = kernel.resolve_source_exchange(parsed.exchange)?;
+        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+        let source = load
+            .solids
+            .iter()
+            .find(|solid| solid.source.id == 4570)
+            .ok_or_else(|| anyhow::anyhow!("missing antenna solid"))?;
+        let provenance = source
+            .topology_provenance
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("missing antenna topology provenance"))?;
+        let exchange = document.as_ref();
+        let entities = &exchange.data[source.source.data_section].entities;
+        let candidates = detect_rational_screw_grooves(entities);
+        let [groove] = candidates.as_slice() else {
+            anyhow::bail!("expected one groove");
+        };
+        let original = crate::kernel_topology::source_reduced_solid(exchange, source.source)?;
+        let stock = groove
+            .stock
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("missing stock envelope"))?;
+        let patch = groove.restoration_patch(exchange, source.source, provenance)?;
+        let kernel = kernel.for_source_recovery(original.recovery_tolerance_mm());
+        let edited = kernel.edit_source_topology(&document, source.source, &[patch])?;
+        let evidence = kernel.inspect_edited_source(&edited)?;
+        assert_eq!(evidence.boundary_shells, 1);
+        let neighborhood = groove
+            .strip_face_ids
+            .iter()
+            .copied()
+            .chain(
+                stock
+                    .bands
+                    .iter()
+                    .flat_map(|band| band.face_ids.iter().copied()),
+            )
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            evidence.faces,
+            original.faces().count() - neighborhood.len() + 2 * stock.bands.len()
+        );
+        let retained = &evidence.retained_source_topology;
+        for face in original.faces() {
+            let id = retained.face_for_source_id(source.source.data_section, face.id);
+            if !neighborhood.contains(&face.id) {
+                assert_eq!(
+                    id,
+                    provenance.face_for_source_id(source.source.data_section, face.id),
+                    "unrelated source face #{} lost native identity",
+                    face.id
+                );
+            }
+            if groove.strip_face_ids.contains(&face.id) {
+                assert!(id.is_none());
+            }
+        }
+        let reduced = kernel.edited_source_reduced_brep(&edited)?;
+        let restored = stock
+            .bands
+            .iter()
+            .flat_map(|band| {
+                band.face_ids
+                    .iter()
+                    .filter_map(|&id| retained.face_for_source_id(source.source.data_section, id))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(restored.len(), 2 * stock.bands.len());
+        for id in restored {
+            let face = reduced
+                .face(id.raw())
+                .ok_or_else(|| anyhow::anyhow!("missing restored face"))?;
+            assert!(matches!(
+                face.surface,
+                SurfaceSupport::Cone(_) | SurfaceSupport::Cylinder(_)
+            ));
+            assert_eq!(face.loops.len(), 1);
+            assert!(face.loop_edges().all(|edge| matches!(
+                edge.support,
+                brep::CurveSupport::Circle(_) | brep::CurveSupport::Line(_)
+            )));
+        }
+        Ok(())
+    }
 
     #[test]
     fn native_antenna_screw_groove_has_authored_meridian_and_editable_tool() -> Result<()> {
