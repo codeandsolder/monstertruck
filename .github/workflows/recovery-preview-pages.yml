@@ -10,7 +10,7 @@ on:
       - ".github/workflows/recovery-preview-pages.yml"
 
 env:
-  RECOVERY_RENDERER_REVISION: 2b168cc11683cb05a7e71c4033ee5b990f42e606
+  RECOVERY_RENDERER_REVISION: 81ec7efcc87a88d7f5c778bc6a6fe0257c539b68
 
 permissions:
   contents: read
@@ -106,7 +106,8 @@ jobs:
           cargo test --locked --release --target wasm32-unknown-unknown -p monstertruck-lod-preview --lib --config 'target.wasm32-unknown-unknown.runner="wasm-bindgen-test-runner"'
       - name: Validate built website in Chromium
         run: |
-          node step-redox/tools/recovery-preview/test-browser.mjs target/recovery-preview-deps/yarugc target/recovery-preview-site "$(command -v google-chrome)"
+          node step-redox/tools/recovery-preview/test-diagnostics.mjs
+          bash step-redox/tools/recovery-preview/test-site.sh target/recovery-preview-site
       - name: Finalize mandatory sccache
         if: always()
         uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@d995b50b8dd69b7cc2e8b4e190f938e4f6ff2d1a # main

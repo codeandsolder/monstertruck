@@ -1,12 +1,7 @@
-import { pathToFileURL } from "node:url";
-import { resolve } from "node:path";
-import "./test-diagnostics.mjs";
-
-const [yarugc, directory, chromium = "chromium"] = process.argv.slice(2);
-if (!yarugc || !directory) throw Error("Usage: node test-browser.mjs YARUGC SITE [CHROMIUM]");
-const { runBrowserTest } = await import(pathToFileURL(resolve(yarugc, ".github/scripts/browser-test.mjs")));
-
-await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, script: `
+// Remaining end-to-end assertions during the Rust site-test migration.
+// This module is served only by the wasm-bindgen test runner, never deployed.
+const testRoot=document.documentElement;
+try {
     const check = (condition, message) => { if (!condition) throw Error(message); };
     const settingsKey = "monstertruck.viewport.settings.v1";
     function seedGraphics(reconstruction,scale_percent){
@@ -426,11 +421,11 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     // A zero-error cut cannot change with scale. Preserve GPU geometry.
     L("budget").value="0";L("budget").dispatchEvent(new lw.Event("change"));
     await lodUntil(readyLive,"Zero-error live cut");
-    const zero=[liveCount(1),liveCount(2)],retainedBefore=Number(L("liveStatus").textContent.match(/(\\d+) unchanged projections/)[1]);
+    const zero=[liveCount(1),liveCount(2)],retainedBefore=Number(L("liveStatus").textContent.match(/(\d+) unchanged projections/)[1]);
     L("fit").click();
     await lodUntil(()=>readyLive()&&Math.abs(liveExtent()-fittedExtent)<1,"Live fit");
     check(liveCount(1)===zero[0]&&liveCount(2)===zero[1],"Zero-error zoom changed the cut");
-    check(Number(L("liveStatus").textContent.match(/(\\d+) unchanged projections/)[1])>retainedBefore,"Unchanged geometry was not retained");
+    check(Number(L("liveStatus").textContent.match(/(\d+) unchanged projections/)[1])>retainedBefore,"Unchanged geometry was not retained");
     L("zoomIn").click();
     await lodUntil(()=>readyLive()&&liveExtent()>fittedExtent*1.4,"Zoom button updates live projection");
     L("zoomOut").click();
@@ -665,5 +660,8 @@ await runBrowserTest({directory, chromium, webgpu: "vulkan", timeoutMs: 200000, 
     check(host.querySelectorAll("button").length===2&&host.scrollTop===0,"Virtual list failed to shrink after filtering");
     host.remove();css.remove();
 
-`});
-console.log("Recovery Lab: Chromium/WebGPU worker, box and nested constructive comparison, certified native selection, deviation, assembly placements, export, responsive controls, LOD comparison, model-specific policy edits, error/cost curves, cluster DAG cuts, live camera LOD, cross-tab file drops and 100000-row virtualization passed");
+    testRoot.setAttribute("data-legacy-site-result","passed");
+} catch (cause) {
+    testRoot.setAttribute("data-legacy-site-error",String(cause?.stack??cause));
+    testRoot.setAttribute("data-legacy-site-result","failed");
+}
