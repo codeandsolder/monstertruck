@@ -2742,7 +2742,12 @@ pub mod monstertruck {
                 let Err(error) = analytic else {
                     bail!("expected general asymmetric chamfer");
                 };
-                assert!(error.to_string().contains("general fillet deferred"));
+                assert!(
+                    error
+                        .chain()
+                        .any(|cause| cause.to_string() == "general fillet deferred"),
+                    "unexpected analytic replay refusal: {error:#}"
+                );
             } else {
                 assert_same_analytic_boundary(&kernel, &evaluated, &analytic?)?;
             }
