@@ -45,7 +45,7 @@ fn local_shape_agrees(a: &FaceGeom, b: &FaceGeom, tolerance: f64) -> bool {
 /// caller; no choice here can authorize an edit.
 fn bounded_groups<T>(
     observations: impl IntoIterator<Item = T>,
-    compatible: impl Fn(&T, &T) -> bool,
+    mut compatible: impl FnMut(&T, &T) -> bool,
 ) -> Vec<Vec<T>> {
     let mut groups = Vec::<Vec<T>>::new();
     for observation in observations {
@@ -61,10 +61,30 @@ fn bounded_groups<T>(
     groups
 }
 
+/// Shape comparisons do not depend on the candidate axis, pitch or selected
+/// subset: projection changes only world-space bounds, centers and spans.
+/// Cache the original continuous predicate, not a quantized shape signature
+/// or a group membership (complete-link groups depend on the subset).
+#[derive(Default)]
+pub(super) struct ShapeAgreementCache {
+    pairs: HashMap<(u64, u64, u64), bool>,
+}
+
+impl ShapeAgreementCache {
+    fn agrees(&mut self, a: &FaceGeom, b: &FaceGeom, tolerance: f64) -> bool {
+        let key = (a.id.min(b.id), a.id.max(b.id), tolerance.to_bits());
+        *self
+            .pairs
+            .entry(key)
+            .or_insert_with(|| local_shape_agrees(a, b, tolerance))
+    }
+}
+
 pub(super) fn intrinsic_groups<'a>(
     faces: impl Iterator<Item = &'a FaceGeom>,
     tolerance: f64,
     min_instances: usize,
+    cache: &mut ShapeAgreementCache,
 ) -> Vec<Vec<u64>> {
     let mut classes = BTreeMap::<FaceClass, Vec<&FaceGeom>>::new();
     for face in faces {
@@ -74,7 +94,7 @@ pub(super) fn intrinsic_groups<'a>(
     for mut faces in classes.into_values() {
         faces.sort_unstable_by_key(|face| face.id);
         groups.extend(
-            bounded_groups(faces, |a, b| local_shape_agrees(a, b, tolerance))
+            bounded_groups(faces, |a, b| cache.agrees(a, b, tolerance))
                 .into_iter()
                 .filter(|group| group.len() >= min_instances)
                 .map(|group| group.into_iter().map(|face| face.id).collect::<Vec<_>>()),
