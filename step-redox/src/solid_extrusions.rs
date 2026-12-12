@@ -83,8 +83,14 @@ struct FaceInfo {
     surface: SurfaceSupport,
     surface_forward: bool,
     loops: Vec<brep::FaceLoop>,
-    /// Flattened boundary edges retained for the existing manifold/side proof.
-    loop_edges: Vec<OrientedEdgeUse>,
+}
+
+impl FaceInfo {
+    fn loop_edges(&self) -> impl Iterator<Item = &OrientedEdgeUse> {
+        self.loops.iter().flat_map(|wire| &wire.edges)
+    }
+
+    fn edge_count(&self) -> usize { self.loops.iter().map(|wire| wire.edges.len()).sum() }
 }
 
 #[derive(Debug, Clone)]
@@ -187,13 +193,13 @@ fn source_cap_generator_station(
     inward: [f64; 3],
 ) -> Option<f64> {
     let mut heights = Vec::new();
-    for edge in &cap.loop_edges {
+    for edge in cap.loop_edges() {
         for (vertex, at) in [
             (edge.start_vertex, edge.start_mm),
             (edge.end_vertex, edge.end_mm),
         ] {
             for &side_index in side_indices {
-                for wall_edge in &faces[side_index].loop_edges {
+                for wall_edge in faces[side_index].loop_edges() {
                     if !matches!(wall_edge.support, CurveSupport::Line(_)) {
                         continue;
                     }
@@ -313,7 +319,7 @@ pub(crate) fn partial_source_cap_extrusion_candidates(
         .collect::<Vec<_>>();
     let mut edge_faces = HashMap::<u64, Vec<usize>>::new();
     for (face_index, face) in faces.iter().enumerate() {
-        for edge in &face.loop_edges {
+        for edge in face.loop_edges() {
             edge_faces.entry(edge.edge_id).or_default().push(face_index);
         }
     }
@@ -331,7 +337,7 @@ pub(crate) fn partial_source_cap_extrusion_candidates(
         let inward = mul(normal, if cap.surface_forward { -1.0 } else { 1.0 });
         let mut side_indices = HashSet::new();
         let mut all_edges_attached = true;
-        for edge in &cap.loop_edges {
+        for edge in cap.loop_edges() {
             let Some(attached) = edge_faces.get(&edge.edge_id) else {
                 all_edges_attached = false;
                 break;
@@ -508,17 +514,12 @@ fn face_info_from_reduced(face: &ReducedFace, tolerance_mm: f64) -> Option<FaceI
         return None;
     }
     let loops = brep::normalize_straight_spline_loops(face.loops.clone());
-    let loop_edges = loops
-        .iter()
-        .flat_map(|wire| wire.edges.iter().cloned())
-        .collect();
     Some(FaceInfo {
         id: face.id,
         tolerance_mm,
         surface: face.surface.clone(),
         surface_forward: face.surface_forward,
         loops,
-        loop_edges,
     })
 }
 
@@ -533,7 +534,7 @@ fn open_cap_side_extrusion_candidates(
 ) -> Vec<RecoveredSolidExtrusion> {
     let mut adjacent = HashMap::<u64, Vec<usize>>::new();
     for (face_index, face) in faces.iter().enumerate() {
-        for edge in &face.loop_edges {
+        for edge in face.loop_edges() {
             adjacent.entry(edge.edge_id).or_default().push(face_index);
         }
     }
@@ -549,7 +550,7 @@ fn cap_side_generator_length(
     vertex: u64,
     inward: [f64; 3],
 ) -> Option<f64> {
-    let source_point = cap.loop_edges.iter().find_map(|edge| {
+    let source_point = cap.loop_edges().find_map(|edge| {
         if edge.start_vertex == vertex {
             Some(edge.start_mm)
         } else if edge.end_vertex == vertex {
@@ -560,7 +561,7 @@ fn cap_side_generator_length(
     })?;
     let mut connector = None;
     for &side_index in side_indices {
-        for edge in &faces[side_index].loop_edges {
+        for edge in faces[side_index].loop_edges() {
             if !matches!(edge.support, CurveSupport::Line(_)) {
                 continue;
             }
@@ -607,7 +608,7 @@ fn open_cap_side_extrusion_candidate(
     let mut side_indices = HashSet::new();
     let mut lengths = Vec::<f64>::new();
     let mut top_vertices = HashSet::<u64>::new();
-    for edge in &cap.loop_edges {
+    for edge in cap.loop_edges() {
         top_vertices.insert(edge.start_vertex);
         top_vertices.insert(edge.end_vertex);
         let [first, second] = edge_faces.get(&edge.edge_id)?.as_slice() else {
@@ -712,9 +713,9 @@ pub(crate) fn discard_boundary_penetrating_extrusion_cores(
         .faces()
         .filter_map(|face| face_info_from_reduced(face, solid.recovery_tolerance_mm()))
     {
-        for edge in face.loop_edges {
+        for edge in face.loop_edges() {
             if seen_edges.insert(edge.edge_id) {
-                witness_points.extend(source_boundary_edge_witness_points(&edge));
+                witness_points.extend(source_boundary_edge_witness_points(edge));
             }
         }
     }
@@ -1236,7 +1237,7 @@ fn detect_one_solid_from_faces(
     }
     let mut edge_faces = HashMap::<u64, Vec<usize>>::new();
     for (face_index, face) in faces.iter().enumerate() {
-        for edge in &face.loop_edges {
+        for edge in face.loop_edges() {
             edge_faces.entry(edge.edge_id).or_default().push(face_index);
         }
     }
@@ -1335,8 +1336,8 @@ fn ordered_cap_pair(
     else {
         return None;
     };
-    if first.loop_edges.is_empty()
-        || first.loop_edges.len() != second.loop_edges.len()
+    if first.edge_count() == 0
+        || first.edge_count() != second.edge_count()
         || first.loops.len() != second.loops.len()
         || !parallel(first_plane.normal, second_plane.normal)
     {
@@ -1422,11 +1423,10 @@ fn prove_translated_caps(pair: &CapPairProof<'_>) -> Option<f64> {
     let mut used_top_edges = HashSet::<u64>::new();
     let mut max_residual_mm = pair.max_residual_mm;
 
-    for bottom_edge in &pair.bottom.loop_edges {
+    for bottom_edge in pair.bottom.loop_edges() {
         let matches = pair
             .top
-            .loop_edges
-            .iter()
+            .loop_edges()
             .filter(|top_edge| !used_top_edges.contains(&top_edge.edge_id))
             .filter_map(|top_edge| {
                 let residual = translated_profile_edge_residual(
@@ -1445,7 +1445,7 @@ fn prove_translated_caps(pair: &CapPairProof<'_>) -> Option<f64> {
         translated_edges.insert(bottom_edge.edge_id, *top_edge_id);
         max_residual_mm = max_residual_mm.max(*residual);
     }
-    if used_top_edges.len() != pair.top.loop_edges.len()
+    if used_top_edges.len() != pair.top.edge_count()
         || !translated_cap_loops_match(
             pair.bottom,
             pair.top,
@@ -1480,7 +1480,7 @@ fn has_intervening_translated_boundary(pair: &CapPairProof<'_>, faces: &[FaceInf
             return false;
         }
         if face.loops.len() != pair.bottom.loops.len()
-            || face.loop_edges.len() != pair.bottom.loop_edges.len()
+            || face.edge_count() != pair.bottom.edge_count()
         {
             return false;
         }
@@ -1514,14 +1514,12 @@ fn prove_extrusion_sides(
     }
     let bottom_edges = pair
         .bottom
-        .loop_edges
-        .iter()
+        .loop_edges()
         .map(|edge| edge.edge_id)
         .collect::<HashSet<_>>();
     let top_edges = pair
         .top
-        .loop_edges
-        .iter()
+        .loop_edges()
         .map(|edge| edge.edge_id)
         .collect::<HashSet<_>>();
     if !bottom_edges.is_disjoint(&top_edges) {
@@ -1629,7 +1627,7 @@ fn projected_cap_loops(
     z_axis: [f64; 3],
 ) -> Option<Vec<Vec<RecoveredProfileCurve>>> {
     let (x_axis, y_axis) = profile_axes(z_axis)?;
-    let origin_mm = face.loop_edges.first()?.start_mm;
+    let origin_mm = face.loop_edges().next()?.start_mm;
     face.loops
         .iter()
         .map(|loop_| {
@@ -1909,8 +1907,7 @@ fn translated_cap_loops_match(
     used_top_loops.len() == top.loops.len()
 }
 fn face_lies_on_plane(face: &FaceInfo, plane: PlaneSupport) -> bool {
-    face.loop_edges
-        .iter()
+    face.loop_edges()
         .all(|edge| edge_lies_on_plane(edge, plane, face.tolerance_mm))
 }
 
@@ -2109,8 +2106,7 @@ fn side_support_residual(
             (dot(z_axis, plane.normal).abs() <= DIR_TOL
                 && edge_lies_on_plane(profile_edge, *plane, side.tolerance_mm)
                 && side
-                    .loop_edges
-                    .iter()
+                    .loop_edges()
                     .all(|edge| edge_lies_on_plane(edge, *plane, side.tolerance_mm)))
             .then_some(plane.max_residual_mm)
         }
@@ -2978,7 +2974,7 @@ mod tests {
             loop_id: id + 2_000,
             outer: true,
             orientation: true,
-            edges: edges.clone(),
+            edges,
         };
         FaceInfo {
             id,
@@ -2990,7 +2986,6 @@ mod tests {
             }),
             surface_forward,
             loops: vec![loop_],
-            loop_edges: edges,
         }
     }
 

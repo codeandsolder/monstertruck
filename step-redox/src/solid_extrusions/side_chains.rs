@@ -108,10 +108,13 @@ impl<'a> SideProofContext<'a> {
 }
 
 fn side_cap_runs<'a>(side: &'a FaceInfo, context: &SideProofContext<'_>) -> Option<SideRuns<'a>> {
-    if side.loops.len() != 1 || !raw_loop_is_continuous(&side.loop_edges) {
+    let [wire] = side.loops.as_slice() else {
+        return None;
+    };
+    let edges = &wire.edges;
+    if !raw_loop_is_continuous(edges) {
         return None;
     }
-    let edges = &side.loop_edges;
     let regions = edges
         .iter()
         .map(|edge| {
@@ -518,9 +521,8 @@ mod tests {
                 loop_id: id + 200,
                 outer: true,
                 orientation: true,
-                edges: edges.clone(),
+                edges,
             }],
-            loop_edges: edges,
         }
     }
 
@@ -555,8 +557,8 @@ mod tests {
             ],
         );
         let wall = vec![
-            bottom.loop_edges[0].clone(),
-            bottom.loop_edges[1].clone(),
+            bottom.loops[0].edges[0].clone(),
+            bottom.loops[0].edges[1].clone(),
             line(7, [1., 0., 0.], [1., 0., 0.4]),
             line(8, [1., 0., 0.4], [1., 0., 1.]),
             line(5, [1., 0., 1.], [0., 0., 1.]),
@@ -578,9 +580,9 @@ mod tests {
     #[test]
     fn independently_segmented_caps_and_generators_are_proven_without_edge_pairs() {
         let (bottom, top, mut side) = independently_segmented_caps_fixture();
-        let bottom_ids = bottom.loop_edges.iter().map(|e| e.edge_id).collect();
-        let top_ids = top.loop_edges.iter().map(|e| e.edge_id).collect();
-        for _ in 0..side.loop_edges.len() {
+        let bottom_ids = bottom.loops[0].edges.iter().map(|e| e.edge_id).collect();
+        let top_ids = top.loops[0].edges.iter().map(|e| e.edge_id).collect();
+        for _ in 0..side.loops[0].edges.len() {
             let mut context = SideProofContext::new(
                 &bottom,
                 &top,
@@ -605,7 +607,7 @@ mod tests {
             assert!(
                 prove_side_face(&side, &mut context, &mut used_bottom, &mut used_top).is_none()
             );
-            side.loop_edges.rotate_left(1);
+            side.loops[0].edges.rotate_left(1);
         }
         let mut swapped_role = SideProofContext::new(
             &bottom,
@@ -629,8 +631,8 @@ mod tests {
         );
 
         let mut retracing = side.clone();
-        retracing.loop_edges[2] = line(7, [1., 0., 0.], [1., 0., 1.2]);
-        retracing.loop_edges[3] = line(8, [1., 0., 1.2], [1., 0., 1.]);
+        retracing.loops[0].edges[2] = line(7, [1., 0., 0.], [1., 0., 1.2]);
+        retracing.loops[0].edges[3] = line(8, [1., 0., 1.2], [1., 0., 1.]);
         let mut retraced_context = SideProofContext::new(
             &bottom,
             &top,
@@ -652,7 +654,7 @@ mod tests {
             "a generator must not overshoot and retrace the extrusion"
         );
 
-        side.loop_edges[0].end_mm[1] += 0.0001;
+        side.loops[0].edges[0].end_mm[1] += 0.0001;
         let mut context = SideProofContext::new(
             &bottom,
             &top,
@@ -748,15 +750,15 @@ mod tests {
                 radius_mm: 1.,
             }),
             vec![
-                bottom.loop_edges[0].clone(),
-                bottom.loop_edges[1].clone(),
+                bottom.loops[0].edges[0].clone(),
+                bottom.loops[0].edges[1].clone(),
                 line(7, c, top_of(c)),
                 circle(5, top_of(c), top_of(a), false),
                 line(8, top_of(a), a),
             ],
         );
-        let bottom_ids = bottom.loop_edges.iter().map(|e| e.edge_id).collect();
-        let top_ids = top.loop_edges.iter().map(|e| e.edge_id).collect();
+        let bottom_ids = bottom.loops[0].edges.iter().map(|e| e.edge_id).collect();
+        let top_ids = top.loops[0].edges.iter().map(|e| e.edge_id).collect();
         let validate = |side: &FaceInfo| {
             let mut context = SideProofContext::new(
                 &bottom,
@@ -771,7 +773,7 @@ mod tests {
             prove_side_face(side, &mut context, &mut HashSet::new(), &mut HashSet::new())
         };
         assert!(validate(&side).is_some_and(|residual| residual <= super::super::GEOM_TOL_MM));
-        side.loop_edges[3].parameter_forward = true;
+        side.loops[0].edges[3].parameter_forward = true;
         assert!(
             validate(&side).is_none(),
             "complementary half-circle must be rejected"
