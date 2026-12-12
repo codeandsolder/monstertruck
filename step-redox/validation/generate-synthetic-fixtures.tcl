@@ -4,14 +4,15 @@
 pload MODELING
 pload XDE
 
-proc export_fixture {name shape} {
+proc export_fixture {name shape {expected_solids 1}} {
     set validity [uplevel 1 [list checkshape $shape]]
     if {![string match "*This shape seems to be valid*" $validity]} {
         error "invalid authored fixture $name: $validity"
     }
     set counts [uplevel 1 [list nbshapes $shape]]
-    if {![regexp {SOLID[ \t]*:[ \t]*1[ \t]*\n} $counts]} {
-        error "expected one solid in $name"
+    if {![regexp {\n SOLID[ \t]*:[ \t]*([0-9]+)[ \t]*\n} $counts -> solids] ||
+        $solids != $expected_solids} {
+        error "unexpected solid count in $name"
     }
     set output "${name}.step"
     set temporary "${output}.tmp"
@@ -405,20 +406,142 @@ proc prune_chart_curves {records_var} {
     }
 }
 
-# Exact tensor-product re-encoding of the authored cubic extrusion sides.
-# The u coordinate and original negative-z extrusion parameter are preserved:
-# the linear v poles at the host plane and cutter floor have v=-depth,0.
-proc encode_batched_spline_strips {path} {
+proc read_authored_step {path} {
     set fp [open $path rb]
     set text [read $fp]
     close $fp
     set records {}
-    set next 0
     foreach {match id record} [regexp -all -inline -lineanchor {^#([0-9]+) = ([^;]*);} $text] {
         dict set records $id $record
-        set next [expr {max($next,$id)}]
     }
     if {![dict size $records]} {error "empty authored STEP DATA"}
+    return [list $text $records]
+}
+
+proc write_authored_step {path text records} {
+    set data ""
+    foreach id [lsort -integer [dict keys $records]] {
+        foreach ref [record_refs [dict get $records $id]] {
+            if {![dict exists $records $ref]} {error "dangling authored reference #$ref"}
+        }
+        append data "#$id = [dict get $records $id];\n"
+    }
+    set begin [string first "DATA;" $text]
+    set end [string last "ENDSEC;" $text]
+    set fp [open $path wb]
+    puts -nonewline $fp "[string range $text 0 [expr {$begin+4}]]\n$data[string range $text $end end]"
+    close $fp
+}
+
+# These authored hole loops are planar, axis-aligned polygons, with each
+# hole strictly inside the outer wire's bounding rectangle. For every
+# multi-bound face, explicitly check this authored geometry invariant.
+proc polygon_bound_extent {records bound} {
+    set loop [lindex [record_refs [dict get $records $bound]] 0]
+    set low {Inf Inf Inf}
+    set high {-Inf -Inf -Inf}
+    foreach oriented [record_refs [dict get $records $loop]] {
+        set edge [lindex [record_refs [dict get $records $oriented]] 0]
+        foreach vertex [lrange [record_refs [dict get $records $edge]] 0 1] {
+            set point [lindex [record_refs [dict get $records $vertex]] 0]
+            if {![regexp {^CARTESIAN_POINT\('',\(([^,]+),([^,]+),([^,]+)\)\)$} [dict get $records $point] -> x y z]} {
+                error "expected authored polygon vertex"
+            }
+            set low [lmap a $low b [list $x $y $z] {expr {min($a,$b)}}]
+            set high [lmap a $high b [list $x $y $z] {expr {max($a,$b)}}]
+        }
+    }
+    return [list $low $high]
+}
+
+proc contains_polygon_hole {outer inner} {
+    lassign $outer outer_low outer_high
+    lassign $inner inner_low inner_high
+    set strict 0
+    foreach a $outer_low b $outer_high c $inner_low d $inner_high {
+        if {$a>$c || $b<$d} {return 0}
+        if {$a<$c && $b>$d} {incr strict}
+    }
+    return [expr {$strict==2}]
+}
+
+proc mark_authored_polygon_outer_bounds {records_var} {
+    upvar 1 $records_var records
+    dict for {id record} $records {
+        if {![string match "ADVANCED_FACE(*" $record]} {continue}
+        set bounds [lrange [record_refs $record] 0 end-1]
+        set outer ""
+        if {[llength $bounds]==1} {
+            set outer [lindex $bounds 0]
+        } else {
+            set extents {}
+            foreach bound $bounds {
+                dict set extents $bound [polygon_bound_extent $records $bound]
+            }
+            foreach bound $bounds {
+                set contains 1
+                foreach other $bounds {
+                    if {$other != $bound && ![contains_polygon_hole [dict get $extents $bound] [dict get $extents $other]]} {
+                        set contains 0
+                    }
+                }
+                if {$contains} {
+                    if {$outer ne ""} {error "ambiguous authored polygon outer wire"}
+                    set outer $bound
+                }
+            }
+        }
+        if {$outer eq ""} {error "missing authored polygon outer wire"}
+        set bound [dict get $records $outer]
+        if {![regsub {^FACE_BOUND\(} $bound {FACE_OUTER_BOUND(} bound]} {
+            error "unexpected authored face bound"
+        }
+        dict set records $outer $bound
+    }
+}
+
+proc encode_periodic_rail {path} {
+    lassign [read_authored_step $path] text records
+    prune_chart_curves records
+    mark_authored_polygon_outer_bounds records
+    write_authored_step $path $text $records
+}
+
+# One fused rail with an independently modeled tooth/gap motif and square
+# through-holes. Three lengths are generated directly in OCCT, never by
+# our resize editor, so the target geometry is an independent oracle.
+proc periodic_rails {} {
+    foreach sites {6 7 8} {
+        set pitch 5.
+        set length [expr {$sites*$pitch}]
+        set outline [list 0 0 0 $length 0 0 $length 3 0]
+        for {set i [expr {$sites-1}]} {$i >= 0} {incr i -1} {
+            set x [expr {$i*$pitch}]
+            foreach {dx y} {4 3 3.5 5 1.5 5 1 3} {
+                lappend outline [expr {$x+$dx}] $y 0
+            }
+        }
+        lappend outline 0 3 0 0 0 0
+        polyline w {*}$outline
+        mkplane f w
+        prism body f 0 0 2
+        for {set i 0} {$i < $sites} {incr i} {
+            set x [expr {$i*$pitch}]
+            box hole [expr {$x+1.6}] 0.8 -1 1.4 1.4 4
+            bcut body body hole
+        }
+        unifysamedom rail body
+        export_fixture synthetic_periodic_rail_$sites rail
+        encode_periodic_rail synthetic_periodic_rail_$sites.step
+    }
+}
+
+# Exact tensor-product re-encoding of the authored cubic extrusion sides.
+# The u coordinate and original negative-z extrusion parameter are preserved:
+# the linear v poles at the host plane and cutter floor have v=-depth,0.
+proc encode_batched_spline_strips {path} {
+    lassign [read_authored_step $path] text records
+    set next [lindex [lsort -integer [dict keys $records]] end]
     prune_chart_curves records
     set count 0
     dict for {id record} $records {
@@ -446,15 +569,7 @@ proc encode_batched_spline_strips {path} {
         incr count
     }
     if {$count != 13} {error "expected thirteen authored tensor-product strips"}
-    set data ""
-    foreach id [lsort -integer [dict keys $records]] {
-        append data "#$id = [dict get $records $id];\n"
-    }
-    set begin [string first "DATA;" $text]
-    set end [string last "ENDSEC;" $text]
-    set fp [open $path wb]
-    puts -nonewline $fp "[string range $text 0 [expr {$begin+4}]]\n$data[string range $text $end end]"
-    close $fp
+    write_authored_step $path $text $records
 }
 
 # Nine distinct depths, thirteen cubic relief instances. This exercises
@@ -476,6 +591,124 @@ proc batched_spline_reliefs {} {
     encode_batched_spline_strips synthetic_batched_spline_reliefs.step
 }
 
+# Construct a single shared product representation from the authored
+# housing and two canonical pin solids. All exported component placements
+# must be identity, so flattening cannot silently move source geometry.
+proc authored_frame {records placement} {
+    set frame {}
+    foreach ref [record_refs [dict get $records $placement]] {
+        lappend frame [dict get $records $ref]
+    }
+    return $frame
+}
+
+proc retain_authored_closure {records roots} {
+    set kept {}
+    while {[llength $roots]} {
+        set id [lindex $roots end]
+        set roots [lrange $roots 0 end-1]
+        if {[dict exists $kept $id]} {continue}
+        set record [dict get $records $id]
+        dict set kept $id $record
+        lappend roots {*}[record_refs $record]
+    }
+    return $kept
+}
+
+proc push_authored_record {records_var next_var record} {
+    upvar 1 $records_var records $next_var next
+    incr next
+    dict set records $next $record
+    return $next
+}
+
+proc encode_coupled_header {path sites} {
+    lassign [read_authored_step $path] text records
+    set root ""
+    set solids {}
+    set transforms 0
+    dict for {id record} $records {
+        if {[string match "SHAPE_REPRESENTATION(*" $record]} {
+            if {$root ne ""} {error "multiple authored assembly roots"}
+            set root $id
+        } elseif {[string match "MANIFOLD_SOLID_BREP(*" $record]} {
+            lappend solids $id
+        } elseif {[string match "ITEM_DEFINED_TRANSFORMATION(*" $record]} {
+            lassign [record_refs $record] a b
+            if {[authored_frame $records $a] ne [authored_frame $records $b]} {
+                error "nonidentity authored assembly placement"
+            }
+            incr transforms
+        }
+    }
+    if {$root eq "" || [llength $solids]!=3 || $transforms!=3} {
+        error "expected housing and two canonical pin rows"
+    }
+    set parent_refs [record_refs [dict get $records $root]]
+    set placement [lindex $parent_refs 0]
+    set context [lindex $parent_refs end]
+    lassign [record_refs [dict get $records $placement]] origin axis ref
+    if {[dict get $records $origin] ne "CARTESIAN_POINT('',(0.,0.,0.))"} {
+        error "expected identity map origin"
+    }
+    lassign $solids housing pin0 pin1
+    set product ""
+    dict for {id record} $records {
+        if {[string match "SHAPE_DEFINITION_REPRESENTATION(*" $record] &&
+            [lindex [record_refs $record] end]==$root} {
+            if {$product ne ""} {error "duplicate authored product root"}
+            set product $id
+        }
+    }
+    if {$product eq ""} {error "missing authored product root"}
+    set items [list #$placement #$housing]
+    set styles {}
+    set next [lindex [lsort -integer [dict keys $records]] end]
+    set color [push_authored_record records next "COLOUR_RGB('pins',0.7,0.5,0.15)"]
+    set fc [push_authored_record records next "FILL_AREA_STYLE_COLOUR('',#$color)"]
+    set fill [push_authored_record records next "FILL_AREA_STYLE('',(#$fc))"]
+    set sf [push_authored_record records next "SURFACE_STYLE_FILL_AREA(#$fill)"]
+    set side [push_authored_record records next "SURFACE_SIDE_STYLE('',(#$sf))"]
+    set usage [push_authored_record records next "SURFACE_STYLE_USAGE(.BOTH.,#$side)"]
+    set assignment [push_authored_record records next "PRESENTATION_STYLE_ASSIGNMENT((#$usage))"]
+    foreach pin [list $pin0 $pin1] {
+        set rep [push_authored_record records next "ADVANCED_BREP_SHAPE_REPRESENTATION('',(#$placement,#$pin),#$context)"]
+        set map [push_authored_record records next "REPRESENTATION_MAP(#$placement,#$rep)"]
+        for {set site 0} {$site<$sites} {incr site} {
+            set point [push_authored_record records next "CARTESIAN_POINT('',([expr {5*$site}].,0.,0.))"]
+            set target [push_authored_record records next "AXIS2_PLACEMENT_3D('',#$point,#$axis,#$ref)"]
+            set item [push_authored_record records next "MAPPED_ITEM('',#$map,#$target)"]
+            lappend items #$item
+            lappend styles #[push_authored_record records next "STYLED_ITEM('',(#$assignment),#$item)"]
+        }
+    }
+    dict set records $root "SHAPE_REPRESENTATION('',([join $items ,]),#$context)"
+    set presentation [push_authored_record records next "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',([join $styles ,]),#$context)"]
+    set records [retain_authored_closure $records [list $product $presentation]]
+    prune_chart_curves records
+    mark_authored_polygon_outer_bounds records
+    write_authored_step $path $text $records
+}
+
+proc coupled_headers {} {
+    foreach sites {6 8} {
+        box housing 0 0 0 [expr {5*$sites}] 5 2
+        for {set site 0} {$site<$sites} {incr site} {
+            foreach y {1.25 3.75} {
+                set x [expr {5*$site+2.5}]
+                box cutter [expr {$x-0.8}] [expr {$y-0.7}] -0.5 1.6 1.4 3
+                bcut housing housing cutter
+            }
+        }
+        unifysamedom housing housing
+        box pin0 2.15 0.95 -0.8 0.7 0.6 4
+        box pin1 2.15 3.45 -0.8 0.7 0.6 4
+        compound housing pin0 pin1 header
+        export_fixture synthetic_coupled_header_$sites header 3
+        encode_coupled_header synthetic_coupled_header_$sites.step $sites
+    }
+}
+
 if {[catch {
     rational_prism
     relief
@@ -493,6 +726,8 @@ if {[catch {
     spherical_rounds
     spline_reliefs
     batched_spline_reliefs
+    periodic_rails
+    coupled_headers
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

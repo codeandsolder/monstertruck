@@ -514,50 +514,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn manufacturer_header_resize_keeps_complete_housing() -> anyhow::Result<()> {
-        use sha2::{Digest, Sha256};
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        flate2::read::GzDecoder::new(
-            &include_bytes!("../validation/fixtures/bundled/jlc-header-2x24-2mm.step.gz")[..],
-        )
-        .read_to_end(&mut bytes)?;
-        assert_eq!(
-            hex::encode(Sha256::digest(&bytes)),
-            "8ea8569dbf2f45128374ce085e694567083335cd36463c8ffa8ea775864a4294"
-        );
+    fn authored_header_resize_keeps_housing_and_both_pin_rows() -> anyhow::Result<()> {
+        let bytes = include_bytes!("../validation/fixtures/synthetic_coupled_header_6.step");
         let mut options = crate::Options::for_profile(crate::OutputProfile::Compact);
         options.experimental_instance_translated_bspline_curves = false;
-        let source = crate::clean_bytes(&bytes, &options)?;
+        let source = crate::clean_bytes(bytes, &options)?;
         let (index, parameter) = source
             .count_parameters
             .iter()
             .enumerate()
-            .find(|(_, p)| p.sites == 24 && p.body_grammar_proven && p.instances_per_site == 2)
+            .find(|(_, p)| p.sites == 6 && p.body_grammar_proven && p.instances_per_site == 2)
             .ok_or_else(|| anyhow::anyhow!("source count parameter missing"))?;
         let body = &source.periodic_bodies[parameter.periodic_bodies[0]];
-        assert_eq!(body.faces_per_site, 24);
-        assert_eq!(body.repeat_faces, 576);
+        assert_eq!(body.faces_per_site, 8);
+        assert_eq!(body.repeat_faces, 48);
         let result = crate::resize_count_parameter_bytes_with_anchor(
             &source.bytes,
             index,
-            36,
+            8,
             crate::CountAnchor::Center,
         )?;
-        verify_header_edit(&result, 36)?;
+        verify_header_edit(&result, 8)?;
         let (index, _) = result
             .count_parameters
             .iter()
             .enumerate()
-            .find(|(_, p)| p.sites == 36 && p.body_grammar_proven && p.instances_per_site == 2)
+            .find(|(_, p)| p.sites == 8 && p.body_grammar_proven && p.instances_per_site == 2)
             .ok_or_else(|| anyhow::anyhow!("expanded count parameter missing"))?;
         let restored = crate::resize_count_parameter_bytes_with_anchor(
             &result.bytes,
             index,
-            24,
+            6,
             crate::CountAnchor::Center,
         )?;
-        verify_header_edit(&restored, 24)?;
+        verify_header_edit(&restored, 6)?;
 
         // Independently certify the round trip in the original physical
         // placement, without relying on identities in either edit graph.
@@ -565,18 +555,18 @@ mod tests {
         let restored_body = restored
             .periodic_bodies
             .iter()
-            .find(|b| b.sites == 24)
+            .find(|b| b.sites == 6)
             .ok_or_else(|| anyhow::anyhow!("restored housing missing"))?;
         let restored_solid = read_header_solid(&restored.bytes, restored_body.solid_id)?;
         let proof = crate::periodic_chains::resize_proof::prove_body_resize(
             &original_solid,
             &restored_solid,
             body,
-            24,
+            6,
         )?;
-        assert_eq!(proof.placed_faces + proof.spanning_faces, 810);
+        assert_eq!(proof.placed_faces + proof.spanning_faces, 54);
         assert!(proof.max_residual_mm <= 1e-8, "{proof:?}");
-        eprintln!("JLC centered round trip: {proof:?}");
+        eprintln!("Authored housing centered round trip: {proof:?}");
 
         let mut incomplete = body.clone();
         assert!(incomplete.fixed_face_ids.pop().is_some());
@@ -585,7 +575,7 @@ mod tests {
                 &original_solid,
                 &restored_solid,
                 &incomplete,
-                24,
+                6,
             )
             .is_err()
         );
@@ -611,7 +601,7 @@ mod tests {
                 &original_solid,
                 &damaged,
                 body,
-                24,
+                6,
             )
             .is_err()
         );
@@ -630,18 +620,29 @@ mod tests {
             .find(|b| b.sites == new_sites)
             .ok_or_else(|| anyhow::anyhow!("edited housing missing"))?;
         assert_eq!(result.resize.body_resizes.len(), 2);
+        assert_eq!(result.resize.pattern_resizes.len(), 4);
+        let parameter = result
+            .count_parameters
+            .iter()
+            .find(|p| p.sites == new_sites && p.body_grammar_proven && p.instances_per_site == 2)
+            .ok_or_else(|| anyhow::anyhow!("edited coupled parameter missing"))?;
+        assert_eq!(parameter.total_instances, 2 * new_sites);
+        assert_eq!(parameter.instance_patterns.len(), 2);
+        for &index in &parameter.instance_patterns {
+            assert_eq!(result.patterns[index].item_ids.len(), new_sites);
+        }
         for stage in &result.resize.body_resizes {
             let proof = &stage.boundary_proof;
-            assert_eq!(proof.spanning_faces, 8);
-            assert_eq!(proof.placed_faces, 226 + 24 * stage.new_sites);
+            assert_eq!(proof.spanning_faces, 4);
+            assert_eq!(proof.placed_faces, 2 + 8 * stage.new_sites);
             assert!(proof.spanning_edge_uses > 0);
             assert!(proof.max_residual_mm <= 1e-8, "{proof:?}");
-            eprintln!("JLC {} sites: {proof:?}", stage.new_sites);
+            eprintln!("Authored housing {} sites: {proof:?}", stage.new_sites);
         }
-        assert_eq!(body.faces_per_site, 24);
-        assert_eq!(body.repeat_faces, 24 * new_sites);
+        assert_eq!(body.faces_per_site, 8);
+        assert_eq!(body.repeat_faces, 8 * new_sites);
         let solid = read_header_solid(&result.bytes, body.solid_id)?;
-        assert_eq!(solid.faces().count(), 234 + 24 * new_sites);
+        assert_eq!(solid.faces().count(), 6 + 8 * new_sites);
         assert!(solid.validate_closed_topology().is_some());
         assert!(crate::periodic_chains::resize_proof::has_oriented_boundary(
             &solid

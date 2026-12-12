@@ -123,8 +123,8 @@ jobs:
           set -euo pipefail
           validator="$RUNNER_TEMP/occt-validator/release/step-redox-occt-wasm-validator"
           manifest=step-redox/validation/synthetic-smoke.json
-          "$validator" fetch-fixtures --manifest "$manifest" --cache "$RUNNER_TEMP/step-fixtures"
-          "$validator" run --manifest "$manifest" --cache "$RUNNER_TEMP/step-fixtures" --out "$RUNNER_TEMP/step-compare" --step-redox /bin/cp
+          "$validator" fetch-fixtures --manifest "$manifest" --cache "$RUNNER_TEMP/step-fixtures" --case box --case nested_boss
+          "$validator" run --manifest "$manifest" --cache "$RUNNER_TEMP/step-fixtures" --out "$RUNNER_TEMP/step-compare" --step-redox /bin/cp --case box --case nested_boss
           jq -e 'length == 2 and all(.[]; .pass and (.comparison.renders | length == 8))' "$RUNNER_TEMP/step-compare/report.json"
       - name: Retain the qualified validator for fixture differential testing
         if: steps.scope.outputs.required == 'true'

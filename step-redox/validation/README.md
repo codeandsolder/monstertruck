@@ -6,16 +6,18 @@ Routine tests and public examples should use independently authored
 synthetic geometry. The synthetic smoke manifest resolves small local STEP
 specimens with exact SHA-256 verification; no network or supplier archive is
 needed. The external corpus manifest retains checksum-pinned manufacturer
-download locations for explicit comparative qualification. Existing bundled
-manufacturer fixtures are being retired as their behavioral replacements
-are qualified. Do not add new supplier CAD or source-derived subsets.
+download locations for explicit comparative qualification. All bundled
+manufacturer archives have been retired. Some legacy extracted STEP
+regressions remain until their behavioral replacements are qualified.
+Do not add new supplier CAD or source-derived subsets.
 
 Each case runs step-redox or the semantic count-generator CLI and validates
 the result with several independent signals. The same manifest therefore covers
-ordinary optimizer roundtrips and cross-model generation. The strongest
-pair now exercises the same recovered header grammar in both directions:
-48 contacts → 72 contacts and 72 contacts → 48 contacts, each compared with an
-independently published sibling model.
+ordinary optimizer roundtrips and cross-model generation. The synthetic
+manifest includes independently authored six-, seven-, and eight-site fused
+rails with square through-holes, plus six- and eight-site housings with two
+mapped pin rows. Count changes are compared with independently authored
+targets in both directions; the supplier corpus is optional.
 
 - OCCT import and BRepCheck validity
 - solid, shell, face, edge, and vertex counts
@@ -46,7 +48,7 @@ Local invocation from the workspace root:
     cargo build --release --locked \
       --manifest-path step-redox/tools/occt-wasm-validator/Cargo.toml
     step-redox/tools/occt-wasm-validator/target/release/step-redox-occt-wasm-validator run \
-      --manifest step-redox/validation/fixtures.json \
+      --manifest step-redox/validation/synthetic-smoke.json \
       --cache step-redox/.cache/step-redox-validation \
       --out step-redox/validation/out \
       --step-redox target/release/step-redox \
@@ -55,7 +57,11 @@ Local invocation from the workspace root:
 
 The executable paths are explicit: use your actual exported artifact paths
 when building with a managed Cargo wrapper. The runner skips disabled
-manifest cases; repeat `--case NAME` for a targeted subset.
+manifest cases; repeat `--case NAME` for a targeted subset. The normal CI
+validator smoke explicitly selects `box` and `nested_boss` with `/bin/cp`;
+the full synthetic manifest also needs the two real resize executables.
+For optional downloaded corpus qualification, select `fixtures.json`
+instead.
 
 After fixture acquisition, run the independent semantic probe:
 
@@ -96,6 +102,9 @@ Regenerate the authored fixtures in an empty scratch directory using OCCT DRAW 7
 Compare the generated files against the checked-in specimens. The recipe uses
 independent OCCT modeling, normalizes volatile STEP header metadata, and
 explicitly refines the rational prism side curve without changing its locus.
+The planar periodic fixtures remove optional parametric chart curves and
+identify their authored outer wires; the coupled housing uses explicit
+identity-source mapped pin rows with real presentation assignments.
 No manufacturer geometry is used.
 
 
