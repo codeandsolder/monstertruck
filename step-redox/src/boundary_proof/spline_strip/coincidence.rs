@@ -20,7 +20,7 @@ use monstertruck_geometry::proof_bezier_spans;
 use monstertruck_geometry::subdivide_homogeneous_bezier;
 
 mod ordered;
-pub(super) use ordered::certified_ordered_span_loci;
+pub(super) use ordered::{certified_directed_span_loci, certified_ordered_span_loci};
 
 const MAX_DEPTH: usize = 32;
 const MAX_COMPARISONS: usize = 262_144;
