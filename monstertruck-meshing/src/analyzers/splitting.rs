@@ -1,55 +1,14 @@
 use super::{
-    Adjacency, Faces, InnerSpace, MetricSpace, Point3, PolygonMesh, StandardAttributes, Vector3,
-    Vertex, face_normal, nonpositive_tolerance,
+    Adjacency, InnerSpace, MetricSpace, Point3, PolygonMesh, Vector3, Vertex, face_normal,
+    nonpositive_tolerance,
 };
 use std::f64::consts::PI;
 
 #[cfg(test)]
-use crate::EuclideanSpace;
+use crate::{EuclideanSpace, Faces, StandardAttributes};
 
 /// Splitting the faces into several clusters.
 pub trait Splitting {
-    /// Creates a sub mesh by the face indices.
-    /// # Examples
-    /// ```
-    /// use monstertruck_mesh::*;
-    /// use monstertruck_meshing::analyzers::*;
-    ///
-    /// // cube
-    /// let mesh = PolygonMesh::new(
-    ///     StandardAttributes {
-    ///         positions: vec![
-    ///             Point3::new(0.0, 0.0, 0.0),
-    ///             Point3::new(1.0, 0.0, 0.0),
-    ///             Point3::new(1.0, 1.0, 0.0),
-    ///             Point3::new(0.0, 1.0, 0.0),
-    ///             Point3::new(0.0, 0.0, 1.0),
-    ///             Point3::new(1.0, 0.0, 1.0),
-    ///             Point3::new(1.0, 1.0, 1.0),
-    ///             Point3::new(0.0, 1.0, 1.0),
-    ///         ],
-    ///         ..Default::default()
-    ///     },
-    ///     Faces::from_iter(&[
-    ///         &[3, 2, 1, 0], &[0, 1, 5, 4], &[1, 2, 6, 5],
-    ///         &[2, 3, 7, 6], &[3, 0, 4, 7], &[4, 5, 6, 7],
-    ///     ]),
-    /// ).expect("fixture mesh is valid");
-    ///
-    /// let submesh = mesh.create_mesh_by_face_indices(&[0, 3, 5]);
-    ///
-    /// // the same attributes vector
-    /// assert_eq!(mesh.positions(), submesh.positions());
-    ///
-    /// let faces0 = Faces::from_iter(&[
-    ///     &[3, 2, 1, 0], &[2, 3, 7, 6], &[4, 5, 6, 7],
-    /// ]);
-    /// assert_eq!(submesh.faces().len(), faces0.len());
-    /// assert_eq!(submesh.faces()[0], faces0[0]);
-    /// assert_eq!(submesh.faces()[1], faces0[1]);
-    /// assert_eq!(submesh.faces()[2], faces0[2]);
-    /// ```
-    fn create_mesh_by_face_indices(&self, indices: &[usize]) -> PolygonMesh;
     /// Extracts polygons such that there exists its normal is the same as its face normal.
     /// # Arguments
     /// - `tol`: tolerance to be regarded as the same normal as the face normal
@@ -137,21 +96,6 @@ pub trait Splitting {
 }
 
 impl Splitting for PolygonMesh {
-    fn create_mesh_by_face_indices(&self, indices: &[usize]) -> PolygonMesh {
-        let positions = self.positions().to_vec();
-        let uv_coords = self.uv_coords().to_vec();
-        let normals = self.normals().to_vec();
-        let faces: Faces = indices.iter().map(|i| &self.faces()[*i]).collect();
-        Self::new_unchecked(
-            StandardAttributes {
-                positions,
-                uv_coords,
-                normals,
-            },
-            faces,
-        )
-    }
-
     fn extract_planes(&self, tol: f64) -> (Vec<usize>, Vec<usize>) {
         nonpositive_tolerance!(tol, 0.0);
         self.faces_into_two_clusters(|face: &[Vertex]| {

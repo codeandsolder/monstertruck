@@ -35,6 +35,9 @@ pub enum Error<V = crate::StandardVertex> {
     /// ```
     #[error("The index {0:?} is out of range.")]
     OutOfRange(V),
+    /// A selected face ordinal does not exist in the source mesh.
+    #[error("The face index {0} is out of range.")]
+    FaceOutOfRange(usize),
     /// There are no normal in polygon mesh.
     #[error("This mesh has no normal vectors.")]
     NoNormal,

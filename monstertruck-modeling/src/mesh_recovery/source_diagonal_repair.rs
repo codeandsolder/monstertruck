@@ -222,16 +222,15 @@ fn apply(
 // Certify the tentative partition once, then retain every original use
 // at a chord connecting distinct independently closed components.
 fn preserve_component_contacts(
-    positions: &[Point3],
+    positions: &mut Vec<Point3>,
     polygons: &mut [Vec<usize>],
     incidence: &EdgeIncidence,
     origins: &mut [DiagonalPolygonOrigin],
     applied: Vec<AppliedFlip>,
 ) -> (Vec<SourceDiagonalFlip>, Vec<EdgeKey>) {
-    let mut proof_positions = positions.to_vec();
     // This guard only proves independently closed exact contacts. The
     // diagonal displacement allowance is not source positional uncertainty.
-    let parts = certified_partition(&mut proof_positions, polygons, 0.0);
+    let parts = certified_partition(positions, polygons, 0.0);
     let mut owners = vec![None; polygons.len()];
     for (owner, (ids, closed)) in parts.into_iter().enumerate() {
         if closed {
@@ -286,7 +285,7 @@ pub fn repair_source_diagonals(
     if !options.max_deviation.is_finite() || options.max_deviation < 0.0 {
         return Err(MeshRecoveryError::InvalidTolerance);
     }
-    let (positions, mut polygons) = welded_source_polygons(mesh)?;
+    let (mut positions, mut polygons) = welded_source_polygons(mesh)?;
     for (id, p) in polygons.iter().enumerate() {
         // General polygons are retained, but cannot supply a triangle pair.
         let mut distinct = p.clone();
@@ -351,8 +350,13 @@ pub fn repair_source_diagonals(
     if flips.is_empty() {
         return Ok(None);
     }
-    let (flips, preserved_component_contacts) =
-        preserve_component_contacts(&positions, &mut polygons, &incidence, &mut origins, flips);
+    let (flips, preserved_component_contacts) = preserve_component_contacts(
+        &mut positions,
+        &mut polygons,
+        &incidence,
+        &mut origins,
+        flips,
+    );
     if flips.is_empty() {
         return Ok(None);
     }

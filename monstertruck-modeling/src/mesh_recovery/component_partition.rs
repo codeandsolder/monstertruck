@@ -57,6 +57,9 @@ pub(super) fn certified_partition(
     polygons: &[Vec<usize>],
     uncertainty: f64,
 ) -> Vec<(Vec<usize>, bool)> {
+    // Component separation only appends temporary copies at exact contacts.
+    // The returned groups refer to original polygon IDs, never these IDs.
+    let original_position_count = positions.len();
     let mut measured = Vec::new();
     let mut provenance = SourceProvenance::empty(polygons.len());
     let mut unresolved = Vec::new();
@@ -97,6 +100,7 @@ pub(super) fn certified_partition(
         unresolved.sort_unstable();
         partitions.push((unresolved, false));
     }
+    positions.truncate(original_position_count);
     partitions
 }
 
@@ -248,6 +252,14 @@ mod tests {
             p.z = -p.z;
         }
         mesh.merge(other);
+        let (mut positions, polygons) = welded_source_polygons(&mesh)?;
+        let original_positions = positions.clone();
+        let certified = certified_partition(&mut positions, &polygons, 0.0);
+        assert_eq!(
+            certified,
+            [(vec![0, 1, 2, 3], true), (vec![4, 5, 6, 7], true)]
+        );
+        assert_eq!(positions, original_positions);
         let parts = partition_recovery_mesh(&mesh, 0.0)?;
         assert_eq!(parts.len(), 2);
         assert!(parts.iter().all(|part| part.independently_closed));

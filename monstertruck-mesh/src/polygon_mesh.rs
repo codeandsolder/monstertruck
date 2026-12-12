@@ -588,3 +588,138 @@ mod totality_tests {
         assert_eq!(mesh, original);
     }
 }
+
+/// Map an original attribute index to its first occurrence in the extracted
+/// mesh. The map scales with selected attributes, not source table lengths.
+fn select_attribute<T: Copy>(
+    source: &[T],
+    output: &mut Vec<T>,
+    indices: &mut rustc_hash::FxHashMap<usize, usize>,
+    id: usize,
+) -> Option<usize> {
+    let value = source.get(id)?;
+    Some(*indices.entry(id).or_insert_with(|| {
+        let local = output.len();
+        output.push(*value);
+        local
+    }))
+}
+
+impl crate::PolygonMesh {
+    /// Extract an owned compact submesh from the selected face ordinals.
+    ///
+    /// Copies only referenced positions, UVs and normals. Distinct original
+    /// attribute identities and missing attributes are preserved. Repeated
+    /// face selections remain repeated. The usual triangle/quad/n-gon
+    /// storage grouping is retained, with selection order within each group.
+    ///
+    /// # Errors
+    /// An invalid face ordinal or referenced attribute index is reported.
+    pub fn select_faces(&self, indices: &[usize]) -> Result<Self, crate::errors::Error> {
+        let mut faces = crate::Faces::default();
+        for &id in indices {
+            faces.push(
+                self.faces()
+                    .get(id)
+                    .ok_or(crate::errors::Error::FaceOutOfRange(id))?,
+            );
+        }
+        let mut attributes = crate::StandardAttributes::default();
+        let mut positions = rustc_hash::FxHashMap::default();
+        let mut uvs = rustc_hash::FxHashMap::default();
+        let mut normals = rustc_hash::FxHashMap::default();
+        for vertex in faces.face_iter_mut().flatten() {
+            let original = *vertex;
+            vertex.pos = select_attribute(
+                self.positions(),
+                &mut attributes.positions,
+                &mut positions,
+                original.pos,
+            )
+            .ok_or(crate::errors::Error::OutOfRange(original))?;
+            if let Some(id) = original.uv {
+                vertex.uv = Some(
+                    select_attribute(self.uv_coords(), &mut attributes.uv_coords, &mut uvs, id)
+                        .ok_or(crate::errors::Error::OutOfRange(original))?,
+                );
+            }
+            if let Some(id) = original.nor {
+                vertex.nor = Some(
+                    select_attribute(self.normals(), &mut attributes.normals, &mut normals, id)
+                        .ok_or(crate::errors::Error::OutOfRange(original))?,
+                );
+            }
+        }
+        Ok(Self::new_unchecked(attributes, faces))
+    }
+}
+
+#[cfg(test)]
+mod selected_submesh_tests {
+    use crate::{
+        Attributes, Faces, Point3, PolygonMesh, StandardAttributes, Vector2, Vector3, errors::Error,
+    };
+
+    #[test]
+    fn selected_faces_preserve_attribute_identity_winding_and_repetition() -> Result<(), Error> {
+        let mut points = vec![Point3::new(0.0, 0.0, 0.0); 1000];
+        points[999] = Point3::new(2.0, 0.0, 0.0);
+        points[998] = Point3::new(1.0, 0.0, 0.0);
+        let source = PolygonMesh::new(
+            StandardAttributes {
+                positions: points,
+                uv_coords: vec![
+                    Vector2::new(0.0, 0.0),
+                    Vector2::new(0.0, 0.0),
+                    Vector2::new(8.0, 8.0),
+                ],
+                normals: vec![Vector3::unit_z(), Vector3::unit_x()],
+            },
+            Faces::from_iter([
+                vec![(1usize, None, None), (2, None, None), (3, None, None)],
+                vec![
+                    (999, Some(0), Some(0)),
+                    (998, Some(1), Some(0)),
+                    (0, None, None),
+                ],
+                vec![
+                    (999, Some(1), Some(0)),
+                    (998, None, None),
+                    (5, Some(0), None),
+                    (0, None, None),
+                ],
+                vec![
+                    (999, None, None),
+                    (998, None, None),
+                    (5, None, None),
+                    (0, None, None),
+                    (6, None, None),
+                ],
+            ]),
+        )?;
+        let selected = source.select_faces(&[3, 1, 2, 1])?;
+        assert_eq!(selected.faces().len(), 4);
+        assert_eq!(selected.positions().len(), 5);
+        assert_eq!(selected.uv_coords().len(), 2);
+        assert_eq!(selected.normals().len(), 1);
+        for (face, source_id) in selected.face_iter().zip([1, 1, 2, 3]) {
+            assert_eq!(face.len(), source.faces()[source_id].len());
+            for (&local, &original) in face.iter().zip(&source.faces()[source_id]) {
+                assert_eq!(
+                    selected.attributes.get(local),
+                    source.attributes.get(original)
+                );
+            }
+        }
+        assert_ne!(selected.faces()[0][0].uv, selected.faces()[0][1].uv);
+        assert_ne!(selected.faces()[2][2].pos, selected.faces()[2][3].pos);
+        let empty = source.select_faces(&[])?;
+        assert!(empty.positions().is_empty());
+        assert!(empty.faces().is_empty());
+        assert!(matches!(
+            source.select_faces(&[4]),
+            Err(Error::FaceOutOfRange(4))
+        ));
+        Ok(())
+    }
+}

@@ -336,6 +336,23 @@ impl<V> Default for Faces<V> {
     }
 }
 
+impl<V> Faces<V> {
+    /// Retrieve a face in triangle, quad, then general-polygon order.
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<&[V]> {
+        if index < self.tri_faces.len() {
+            return self.tri_faces.get(index).map(<[V; 3]>::as_slice);
+        }
+        let index = index - self.tri_faces.len();
+        if index < self.quad_faces.len() {
+            return self.quad_faces.get(index).map(<[V; 4]>::as_slice);
+        }
+        self.other_faces
+            .get(index - self.quad_faces.len())
+            .map(Vec::as_slice)
+    }
+}
+
 impl<V> std::ops::Index<usize> for Faces<V> {
     type Output = [V];
     fn index(&self, idx: usize) -> &Self::Output {
