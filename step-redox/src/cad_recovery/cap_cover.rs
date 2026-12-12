@@ -16,6 +16,7 @@ use crate::solid_extrusions::{
 };
 use anyhow::Result;
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
+use rustc_hash::FxHashMap;
 use std::collections::HashSet;
 
 const LENGTH: f64 = NATIVE_STEP_RECOVERY_MM;
@@ -60,6 +61,28 @@ struct Candidate {
     witnesses: Vec<usize>,
 }
 
+/// A geometric point can occur on several source edges. Evaluate it once
+/// per cap, but retain its original multiplicity in greedy coverage scores.
+/// Otherwise deduplication could silently change the selected cap sequence.
+struct WeightedWitness {
+    point: [f64; 3],
+    weight: usize,
+}
+
+fn weighted_witnesses(points: &[[f64; 3]]) -> Vec<WeightedWitness> {
+    let mut indices = FxHashMap::<[u64; 3], usize>::default();
+    let mut witnesses: Vec<WeightedWitness> = Vec::new();
+    for &point in points {
+        let index = *indices.entry(point.map(f64::to_bits)).or_insert_with(|| {
+            let index = witnesses.len();
+            witnesses.push(WeightedWitness { point, weight: 0 });
+            index
+        });
+        witnesses[index].weight += 1;
+    }
+    witnesses
+}
+
 fn select_caps(
     caps: Vec<RecoveredSourceCapExtrusion>,
     witnesses: &[[f64; 3]],
@@ -67,17 +90,19 @@ fn select_caps(
     if witnesses.is_empty() {
         return None;
     }
+    let remaining_weight = witnesses.len();
+    let witnesses = weighted_witnesses(witnesses);
     let mut candidates = caps
         .into_iter()
         .filter_map(|cap| {
             let volume = volume(&cap)?;
-            if witnesses.iter().any(|&p| strict_contains(&cap, p)) {
+            if witnesses.iter().any(|w| strict_contains(&cap, w.point)) {
                 return None;
             }
             let covered = witnesses
                 .iter()
                 .enumerate()
-                .filter_map(|(i, &p)| cap_contains(&cap, p).then_some(i))
+                .filter_map(|(i, w)| cap_contains(&cap, w.point).then_some(i))
                 .collect::<Vec<_>>();
             (!covered.is_empty()).then_some(Candidate {
                 cap,
@@ -87,13 +112,21 @@ fn select_caps(
         })
         .collect::<Vec<_>>();
     let mut uncovered = vec![true; witnesses.len()];
-    let mut remaining = witnesses.len();
+    let mut remaining = remaining_weight;
     let mut selected = Vec::new();
     while remaining > 0 {
         let (index, gain) = candidates
             .iter()
             .enumerate()
-            .map(|(i, c)| (i, c.witnesses.iter().filter(|&&j| uncovered[j]).count()))
+            .map(|(i, c)| {
+                let gain = c
+                    .witnesses
+                    .iter()
+                    .filter(|&&j| uncovered[j])
+                    .map(|&j| witnesses[j].weight)
+                    .sum::<usize>();
+                (i, gain)
+            })
             .max_by(|(i, a), (j, b)| {
                 a.cmp(b)
                     .then_with(|| candidates[*i].volume.total_cmp(&candidates[*j].volume))
@@ -199,6 +232,49 @@ pub(super) fn recover<K: CadKernel>(
         model,
         root,
     }))
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    use crate::profile_curves::RecoveredProfileCurve;
+
+    fn square(id: u64, x: f64) -> RecoveredSourceCapExtrusion {
+        let corners = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]];
+        let curves = (0..corners.len())
+            .map(|i| RecoveredProfileCurve::Line {
+                source_edge_ids: vec![],
+                start_mm: corners[i],
+                end_mm: corners[(i + 1) % corners.len()],
+            })
+            .collect();
+        RecoveredSourceCapExtrusion {
+            solid_id: 1,
+            source_tolerance_mm: 1e-6,
+            cap_face_id: id,
+            profile_curves: curves,
+            inner_profile_loops: vec![],
+            origin_mm: [x, 0., 0.],
+            x_axis: [1., 0., 0.],
+            y_axis: [0., 1., 0.],
+            z_axis: [0., 0., 1.],
+            height_mm: 1.,
+            max_residual_mm: 0.,
+        }
+    }
+
+    #[test]
+    fn repeated_boundary_witnesses_retain_greedy_selection_weight() -> anyhow::Result<()> {
+        let repeated = [0., 0., 0.];
+        let witnesses = [repeated, repeated, repeated, [2., 0., 0.], [3., 1., 0.]];
+        let caps = select_caps(vec![square(10, 0.), square(20, 2.)], &witnesses)
+            .ok_or_else(|| anyhow::anyhow!("both disconnected cap proposals should be selected"))?;
+        assert_eq!(
+            caps.iter().map(|c| c.cap_face_id).collect::<Vec<_>>(),
+            [10, 20]
+        );
+        Ok(())
+    }
 }
 
 #[cfg(all(test, feature = "cad-kernel-monstertruck"))]
