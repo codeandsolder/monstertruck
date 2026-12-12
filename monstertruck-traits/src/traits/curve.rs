@@ -22,6 +22,10 @@ pub trait ParametricCurve: Clone {
     type Point;
     /// The derivative vector type (e.g. `Vector2`, `Vector3`).
     type Vector: Zero + Copy;
+    /// Exact affine line representatives at parameters zero and one.
+    /// This is a structural certificate for the carrier, never a sampled
+    /// collinearity test. A non-affine parameterization returns None.
+    fn affine_endpoints(&self) -> Option<[Self::Point; 2]> { None }
     /// Evaluates the curve at parameter `t`, returning the point `P(t)`.
     fn evaluate(&self, t: f64) -> Self::Point;
     /// Returns `dP/dt` -- the first derivative (tangent) at `t`.
@@ -92,6 +96,7 @@ impl BoundedCurve for (usize, usize) {
 impl<C: ParametricCurve> ParametricCurve for &C {
     type Point = C::Point;
     type Vector = C::Vector;
+    fn affine_endpoints(&self) -> Option<[Self::Point; 2]> { (*self).affine_endpoints() }
     fn evaluate(&self, t: f64) -> Self::Point { (*self).evaluate(t) }
     #[inline]
     fn derivative(&self, t: f64) -> Self::Vector { (*self).derivative(t) }
@@ -125,6 +130,7 @@ impl<C: BoundedCurve> BoundedCurve for &C {
 impl<C: ParametricCurve> ParametricCurve for Box<C> {
     type Point = C::Point;
     type Vector = C::Vector;
+    fn affine_endpoints(&self) -> Option<[Self::Point; 2]> { (**self).affine_endpoints() }
     fn evaluate(&self, t: f64) -> Self::Point { (**self).evaluate(t) }
     #[inline]
     fn derivative(&self, t: f64) -> Self::Vector { (**self).derivative(t) }

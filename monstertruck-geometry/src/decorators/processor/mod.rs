@@ -339,6 +339,45 @@ where
     S: ParametricSurface3D,
     T: Transform<Point3> + SquareMatrix<Scalar = f64> + Clone,
 {
+    fn analytic_facet_model(
+        &self,
+    ) -> Option<monstertruck_core::analytic_support::AnalyticFacetModel> {
+        use monstertruck_core::cgmath64::{Array, Vector4};
+        let model = self.entity.analytic_facet_model()?;
+        let matrix = match T::ColumnRow::len() {
+            3 => Matrix4::from(Matrix3::from_cols(
+                Vector3::new(
+                    self.transform[0][0],
+                    self.transform[0][1],
+                    self.transform[0][2],
+                ),
+                Vector3::new(
+                    self.transform[1][0],
+                    self.transform[1][1],
+                    self.transform[1][2],
+                ),
+                Vector3::new(
+                    self.transform[2][0],
+                    self.transform[2][1],
+                    self.transform[2][2],
+                ),
+            )),
+            4 => {
+                let col = |i: usize| {
+                    Vector4::new(
+                        self.transform[i][0],
+                        self.transform[i][1],
+                        self.transform[i][2],
+                        self.transform[i][3],
+                    )
+                };
+                Matrix4::from_cols(col(0), col(1), col(2), col(3))
+            }
+            _ => return None,
+        };
+        model.transformed(matrix)
+    }
+
     fn closed_chart_periods(&self) -> (Option<f64>, Option<f64>) {
         let (u, v) = self.entity.closed_chart_periods();
         if self.orientation { (u, v) } else { (v, u) }

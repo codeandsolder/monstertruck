@@ -3,7 +3,9 @@
     reason = "parameter grid and indexed mesh names encode paired geometric axes and topology"
 )]
 
+use super::facet_refinement::{EdgeKey, edge_key as position_edge_key, refine_facets};
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
+use rustc_hash::FxHashSet as HashSet;
 use std::collections::BTreeMap;
 
 use super::grid_topology::{covers_period, position_identities};
@@ -147,14 +149,19 @@ where
             }
         }
     }
-    PolygonMesh::new_unchecked(
+    let mut mesh = PolygonMesh::new_unchecked(
         StandardAttributes {
             positions,
             uv_coords,
             normals,
         },
         faces,
-    )
+    );
+    refine_facets(&mut mesh, surface, &HashSet::default(), tolerance);
+    if primitive_mode != TessellationPrimitiveMode::Triangles && mesh.quad_faces().is_empty() {
+        merge_iso_grid_cells(&mut mesh, &udiv, &vdiv);
+    }
+    mesh
 }
 
 /// Tessellates one surface trimmed by polyline.
@@ -208,6 +215,15 @@ where
         ),
         insert_boundary_start,
     );
+    let protected = if surface.analytic_facet_model().is_some() {
+        triangulation
+            .undirected_edges()
+            .filter(|edge| edge.is_constraint_edge())
+            .map(|edge| edge.vertices().map(|vertex| vertex.fix()))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let insert_surface_start = Instant::now();
     if let Some((udiv, vdiv)) = grid {
         insert_surface_grid(&mut triangulation, polyboundary, udiv.to_vec(), vdiv);
@@ -226,13 +242,16 @@ where
         format!("vertices={}", triangulation.num_vertices()),
         insert_surface_start,
     );
-    triangulation_into_polymesh(
+    let (mut mesh, protected) = triangulation_into_polymesh(
         triangulation.vertices(),
         triangulation.inner_faces(),
         surface,
         polyboundary,
         &boundary_map,
-    )
+        &protected,
+    );
+    refine_facets(&mut mesh, surface, &protected, tolerance);
+    mesh
 }
 
 /// Merge only two existing CDT triangles that exactly cover a grid cell.
@@ -287,9 +306,20 @@ fn merge_iso_grid_cells(mesh: &mut PolygonMesh, udiv: &[f64], vdiv: &[f64]) {
             vertices[corner] = Some(*vertex);
         }
         if valid && let [Some(a), Some(b), Some(c), Some(d)] = vertices {
+            let first_triangle = &mesh.tri_faces()[*first];
+            let second_triangle = &mesh.tri_faces()[*second];
+            let shared =
+                |vertex| first_triangle.contains(&vertex) && second_triangle.contains(&vertex);
+            let quad = if shared(a) && shared(c) {
+                [a, b, c, d]
+            } else if shared(b) && shared(d) {
+                [b, c, d, a]
+            } else {
+                continue;
+            };
             removed[*first] = true;
             removed[*second] = true;
-            quads.push([a, b, c, d]);
+            quads.push(quad);
         }
     }
     let triangles = mesh
@@ -840,7 +870,8 @@ fn triangulation_into_polymesh<'a>(
     surface: &impl ParametricSurface3D,
     polyline: &PolyBoundary,
     boundary_map: &HashMap<FixedVertexHandle, Point3>,
-) -> PolygonMesh {
+    protected: &[[FixedVertexHandle; 2]],
+) -> (PolygonMesh, HashSet<EdgeKey>) {
     let mut positions = Vec::<Point3>::new();
     let mut uv_coords = Vec::<Vector2>::new();
     let mut normals = Vec::<Vector3>::new();
@@ -902,12 +933,17 @@ fn triangulation_into_polymesh<'a>(
             (a.pos != b.pos && b.pos != c.pos && a.pos != c.pos).then_some(vertices)
         })
         .collect();
-    PolygonMesh::new_unchecked(
+    let protected = protected
+        .iter()
+        .filter_map(|[a, b]| Some(position_edge_key(vmap.get(a)?.pos, vmap.get(b)?.pos)))
+        .collect();
+    let mesh = PolygonMesh::new_unchecked(
         StandardAttributes {
             positions,
             uv_coords,
             normals,
         },
         Faces::from_tri_and_quad_faces(tri_faces, Vec::new()),
-    )
+    );
+    (mesh, protected)
 }

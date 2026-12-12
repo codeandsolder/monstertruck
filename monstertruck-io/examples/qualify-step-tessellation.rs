@@ -197,6 +197,7 @@ fn qualify(
     settings: Settings,
 ) -> Result<Value> {
     let start = Instant::now();
+    let _ = reset_unresolved_facet_face_count();
     let options = TessellationOptions {
         tolerance: settings.tolerance,
         primitive: TessellationPrimitiveOptions {
@@ -284,6 +285,7 @@ fn qualify(
         "face provenance is not aligned"
     );
     let mut result = json!({
+        "unresolved_analytic_faces":unresolved_facet_face_count(),
         "faces":faces,"triangles":triangles,"triangle_faces":triangle_faces,"quad_faces":quad_faces,
         "other_faces":other_faces,"degenerate":degenerate,"area":area,
         "missing":missing,"import_lost":import_lost,"import_losses":losses,"shells":shells,
