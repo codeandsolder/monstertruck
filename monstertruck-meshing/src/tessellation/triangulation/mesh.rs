@@ -4,7 +4,6 @@
 )]
 
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
-use std::iter;
 
 use super::{
     Cdt, CdtEdge, EuclideanSpace, Faces, FixedVertexHandle, HashMap, InnerFaceIterator, InnerSpace,
@@ -13,7 +12,7 @@ use super::{
     StructuringFilter, TessellationPrimitiveMode, TessellationPrimitiveOptions, Triangulation,
     Vector2, Vector3, VertexIterator, array, boundary, log_mesh_trace,
 };
-use boundary::{PolyBoundary, UvKey, boundary_segment_parameter, uv_key};
+use boundary::{ConstraintVertices, PolyBoundary};
 
 const MAX_SURFACE_SPAN_INTERVALS: usize = 32;
 
@@ -27,29 +26,14 @@ pub(super) fn spade_round(x: f64) -> f64 {
 
 fn add_constraint_through_existing_vertices(
     triangulation: &mut Cdt,
-    split_vertices: &[(FixedVertexHandle, Point2)],
+    split_vertices: &ConstraintVertices,
     front: (FixedVertexHandle, Point2),
     back: (FixedVertexHandle, Point2),
 ) {
     if front.0 == back.0 {
         return;
     }
-    let mut chain = split_vertices
-        .iter()
-        .filter_map(|(handle, point)| {
-            if *handle == front.0 || *handle == back.0 {
-                None
-            } else {
-                boundary_segment_parameter(*point, front.1, back.1)
-                    .map(|parameter| (parameter, *handle))
-            }
-        })
-        .collect::<Vec<_>>();
-    chain.sort_by(|lhs, rhs| lhs.0.total_cmp(&rhs.0));
-    let handles = iter::once(front.0)
-        .chain(chain.into_iter().map(|(_, handle)| handle))
-        .chain(iter::once(back.0))
-        .collect::<Vec<_>>();
+    let handles = split_vertices.chain(front, back);
     handles.windows(2).for_each(|window| {
         if window[0] != window[1] && triangulation.can_add_constraint(window[0], window[1]) {
             triangulation.add_constraint(window[0], window[1]);
@@ -822,13 +806,7 @@ fn insert_surface_grid(
     udiv: Vec<f64>,
     vdiv: &[f64],
 ) -> usize {
-    let split_vertices = triangulation
-        .vertices()
-        .map(|vertex| {
-            let point = *vertex.as_ref();
-            (vertex.fix(), Point2::new(point.x, point.y))
-        })
-        .collect::<Vec<_>>();
+    let split_vertices = ConstraintVertices::new(triangulation);
     let insert_res: Vec<Vec<Option<_>>> = udiv
         .into_iter()
         .map(|u| {
@@ -949,32 +927,25 @@ fn triangulation_into_polymesh<'a>(
     polyline: &PolyBoundary,
     boundary_map: &HashMap<FixedVertexHandle, Point3>,
 ) -> PolygonMesh {
-    let mut positions = Vec::<Point3>::new();
-    let mut uv_coords = Vec::<Vector2>::new();
-    let mut normals = Vec::<Vector3>::new();
-    let mut surface_point_cache = HashMap::<UvKey, Point3>::default();
-    let mut normal_cache = HashMap::<UvKey, Vector3>::default();
-    let vmap: HashMap<_, _> = vertices
-        .enumerate()
-        .map(|(i, v)| {
-            let p = *v.as_ref();
-            let uv = Point2::new(p.x, p.y);
-            let key = uv_key(uv);
-            let idx = v.fix();
-            let point = boundary_map.get(&idx).copied().unwrap_or_else(|| {
-                *surface_point_cache
-                    .entry(key)
-                    .or_insert_with(|| surface.evaluate(p.x, p.y))
-            });
-            let normal = *normal_cache
-                .entry(key)
-                .or_insert_with(|| surface.normal(p.x, p.y));
-            positions.push(point);
-            uv_coords.push(Vector2::new(p.x, p.y));
-            normals.push(normal);
-            (idx, i)
-        })
-        .collect();
+    let count = vertices.len();
+    let mut positions = Vec::<Point3>::with_capacity(count);
+    let mut uv_coords = Vec::<Vector2>::with_capacity(count);
+    let mut normals = Vec::<Vector3>::with_capacity(count);
+    // Spade's fixed vertex handles index the dense vertex store. Keep a
+    // dense remapping rather than hashing every handle and triangle corner.
+    let mut vmap = vec![0; count];
+    for (i, vertex) in vertices.enumerate() {
+        let p = *vertex.as_ref();
+        let handle = vertex.fix();
+        let point = boundary_map
+            .get(&handle)
+            .copied()
+            .unwrap_or_else(|| surface.evaluate(p.x, p.y));
+        positions.push(point);
+        uv_coords.push(Vector2::new(p.x, p.y));
+        normals.push(surface.normal(p.x, p.y));
+        vmap[handle.index()] = i;
+    }
     let tri_faces: Vec<[StandardVertex; 3]> = triangles
         .map(|tri| tri.vertices())
         .filter(|tri| {
@@ -986,7 +957,7 @@ fn triangulation_into_polymesh<'a>(
             polyline.include(c) && !area.so_small2()
         })
         .map(|tri| {
-            let idcs = array![i => vmap[&tri[i].fix()]; 3];
+            let idcs = array![i => vmap[tri[i].fix().index()]; 3];
             array![i => [idcs[i], idcs[i], idcs[i]].into(); 3]
         })
         .collect();

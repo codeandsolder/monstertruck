@@ -5,7 +5,7 @@
 //! Split out of the module file so the source stays readable; the module path
 //! is unchanged.
 
-use super::index::BoundaryIndex;
+use super::index::{BoundaryIndex, ConstraintVertices};
 use super::{
     Cdt, FixedVertexHandle, HashMap, InnerSpace, IsoparametricCurveOptions, Itertools, MetricSpace,
     Origin, Point2, Point3, PolyBoundaryPiece, PreMeshableSurface, SPoint2, SurfacePoint,
@@ -16,7 +16,7 @@ use super::{
 };
 use mesh::spade_round;
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
-use std::{iter, mem};
+use std::mem;
 
 const ISOPARAM_BOUNDARY_SEARCH_ITERATIONS: usize = 32;
 
@@ -572,13 +572,7 @@ impl PolyBoundary {
                 })
             })
             .collect();
-        let split_vertices = triangulation
-            .vertices()
-            .map(|vertex| {
-                let point = vertex.position();
-                (vertex.fix(), Point2::new(point.x, point.y))
-            })
-            .collect::<Vec<_>>();
+        let split_vertices = ConstraintVertices::new(triangulation);
         let mut counter = 0;
         let mut added_constraints = 0usize;
         let mut skipped_constraints = 0usize;
@@ -590,22 +584,7 @@ impl PolyBoundary {
                 let back_point = triangulation.vertex(back).position();
                 let front_point = Point2::new(front_point.x, front_point.y);
                 let back_point = Point2::new(back_point.x, back_point.y);
-                let mut chain = split_vertices
-                    .iter()
-                    .filter_map(|(handle, point)| {
-                        if *handle == front || *handle == back {
-                            None
-                        } else {
-                            boundary_segment_parameter(*point, front_point, back_point)
-                                .map(|parameter| (parameter, *handle))
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                chain.sort_by(|lhs, rhs| lhs.0.total_cmp(&rhs.0));
-                let handles = iter::once(front)
-                    .chain(chain.into_iter().map(|(_, handle)| handle))
-                    .chain(iter::once(back))
-                    .collect::<Vec<_>>();
+                let handles = split_vertices.chain((front, front_point), (back, back_point));
                 let mut did_handle = false;
                 handles.windows(2).for_each(|window| {
                     if window[0] != window[1] {

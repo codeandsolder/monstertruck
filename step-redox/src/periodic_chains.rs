@@ -161,7 +161,7 @@ pub(crate) fn detect_periodic_chains_with_index(
                 units.declared_uncertainties_mm().get(&id).copied(),
             );
             let solid = ReducedSolid::from_step(id, entities, index, space, tolerance)?;
-            detect_from_reduced(&solid)
+            detect_from_reduced(&solid, true)
         })
         .collect::<Vec<_>>();
     out.sort_by(|a, b| {
@@ -177,7 +177,16 @@ pub(crate) fn detect_periodic_chains_with_index(
 /// Discover the repeat grammar from the same bounded source topology used
 /// by the other constructive families. The result remains structural evidence,
 /// not a full geometric replay of the chain.
-pub(crate) fn detect_from_reduced(solid: &ReducedSolid) -> Option<PeriodicChainPattern> {
+pub(crate) fn detect_proven_from_reduced(solid: &ReducedSolid) -> Option<PeriodicChainPattern> {
+    detect_from_reduced(solid, false)
+}
+
+/// The diagnostic API also retains the first plausible unproven partition.
+/// Recovery requests only a proof and need not materialize diagnostics.
+fn detect_from_reduced(
+    solid: &ReducedSolid,
+    retain_diagnostic: bool,
+) -> Option<PeriodicChainPattern> {
     let face_ids = solid.faces().map(|face| face.id).collect::<Vec<_>>();
     let geoms = solid
         .faces()
@@ -186,6 +195,9 @@ pub(crate) fn detect_from_reduced(solid: &ReducedSolid) -> Option<PeriodicChainP
     let missing = face_ids.len().saturating_sub(geoms.len());
     let mut diagnostic = None;
     let closed = solid.validate_closed_topology().is_some();
+    if !retain_diagnostic && (missing != 0 || !closed) {
+        return None;
+    }
     let mut shape_cache = ShapeAgreementCache::default();
     // Try the most strongly supported proposals before enumerating weaker
     // alternatives. The second tier is not a weaker geometric proof.
@@ -219,9 +231,24 @@ pub(crate) fn detect_from_reduced(solid: &ReducedSolid) -> Option<PeriodicChainP
             let projected =
                 noncartesian_frame(candidate.axis).map(|frame| project_geometries(&geoms, frame));
             let geometry = projected.as_ref().unwrap_or(&geoms);
+            let need_diagnostic = retain_diagnostic && diagnostic.is_none();
+            // Stretch faces are never reassigned by the partition or overlay
+            // search. Even granting every other face to the repeat, this
+            // candidate cannot meet the existing proof coverage requirement.
+            if !need_diagnostic && !can_cover_half(geometry, candidate, face_ids.len()) {
+                continue;
+            }
             let Some(partition) = choose_partition(geometry, candidate, &mut shape_cache) else {
                 continue;
             };
+            if !need_diagnostic
+                && !covers_half(
+                    partition.site_of.len() + partition.gap_of.len(),
+                    face_ids.len(),
+                )
+            {
+                continue;
+            }
             let Some(mut pattern) = build_pattern(
                 solid.solid_id(),
                 &face_ids,
@@ -242,7 +269,7 @@ pub(crate) fn detect_from_reduced(solid: &ReducedSolid) -> Option<PeriodicChainP
                 // correspondence is diagnostic evidence, not a proven chain.
                 pattern.read_only_proven = false;
             }
-            if diagnostic.is_none() {
+            if need_diagnostic {
                 // Missing face geometry or an open source makes a complete
                 // repeat proof impossible for every partition. Preserve the
                 // same first diagnostic without exhaustively ranking further
@@ -615,6 +642,41 @@ fn better_lattice(a: &LatticeCandidate, b: &LatticeCandidate) -> bool {
         })
         .then_with(|| b.axis_index.cmp(&a.axis_index))
         .is_gt()
+}
+
+/// The required 50% coverage is exact for integral face counts. Retain the
+/// same f64 conversion boundary used by the final proof.
+fn covers_half(periodic: usize, total: usize) -> bool {
+    crate::numeric::exact_usize_to_f64(periodic)
+        .zip(crate::numeric::exact_usize_to_f64(total.max(1)))
+        .is_some_and(|(periodic, total)| periodic / total >= 0.5)
+}
+
+fn can_cover_half(
+    geoms: &HashMap<u64, FaceGeom>,
+    candidate: &LatticeCandidate,
+    total: usize,
+) -> bool {
+    let axis = candidate.axis_index;
+    let limit = candidate.pitch_mm + candidate.tolerance_mm;
+    let short_faces = geoms
+        .values()
+        .filter(|face| face.span[axis].partial_cmp(&limit) != Some(std::cmp::Ordering::Greater))
+        .count();
+    if covers_half(short_faces, total) {
+        return true;
+    }
+    // Site-family assignment precedes stretch classification. Count those
+    // long faces as well, even if a later consistency check rejects the row.
+    let assigned_long = candidate
+        .site_family_rows
+        .iter()
+        .flatten()
+        .filter_map(|&(_, id)| geoms.get(&id))
+        .filter(|face| face.span[axis] > limit)
+        .map(|face| face.id)
+        .collect::<HashSet<_>>();
+    covers_half(short_faces + assigned_long.len(), total)
 }
 
 fn choose_partition(
@@ -1375,6 +1437,36 @@ mod tests {
         zip.by_name(member)?.read_to_end(&mut bytes)?;
         assert_eq!(hex::encode(Sha256::digest(&bytes)), hash);
         Ok(bytes)
+    }
+
+    #[test]
+    fn proof_only_recovery_preserves_real_connector_chain() -> anyhow::Result<()> {
+        let bytes = te_fixture(14)?;
+        let exchange = monstertruck_io::step::load::ParsedStepSource::parse(&bytes)?.exchange;
+        let mut found = false;
+        for section in &exchange.data {
+            let index = build_index(&section.entities);
+            let units = SourceLengthUnits::new(&section.entities, &index);
+            let ids = brep::manifold_solid_ids(&section.entities);
+            for solid in
+                crate::reduced_brep::physical_step_solids(&section.entities, &index, &units, &ids)
+            {
+                if let Some(chain) = detect_proven_from_reduced(&solid) {
+                    assert!(chain.read_only_proven);
+                    assert!(chain.repeat_boundary_proof.is_some());
+                    if chain.sites == 14 {
+                        assert!((chain.pitch_mm - 1.5).abs() <= 1e-9);
+                        assert_eq!(chain.interior_site_face_count, 70);
+                        found = true;
+                    }
+                }
+            }
+        }
+        assert!(
+            found,
+            "the known 14-site connector must remain constructively recoverable"
+        );
+        Ok(())
     }
 
     #[test]

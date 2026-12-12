@@ -29,6 +29,7 @@ use periodic::{
     periodic_open_axis_full_span, sampled_periodic_collapse,
 };
 
+pub(super) use index::ConstraintVertices;
 pub(super) use loops::*;
 pub(super) use projection::*;
 pub(super) use projection_debug::*;

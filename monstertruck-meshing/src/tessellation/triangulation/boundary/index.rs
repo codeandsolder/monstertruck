@@ -162,6 +162,78 @@ impl BoundaryIndex {
     }
 }
 
+/// Snapshot the existing vertices before adding constraints. A shared broad
+/// phase keeps both boundary and grid edges from scanning the entire mesh.
+pub(in crate::tessellation::triangulation) struct ConstraintVertices {
+    vertices: Vec<(super::FixedVertexHandle, Point2, usize)>,
+    hierarchy: SpatialHierarchy<2>,
+}
+
+impl ConstraintVertices {
+    pub(in crate::tessellation::triangulation) fn new(triangulation: &super::Cdt) -> Self {
+        use super::Triangulation;
+        let mut vertices = triangulation
+            .vertices()
+            .enumerate()
+            .map(|(ordinal, vertex)| {
+                let point = vertex.position();
+                (vertex.fix(), Point2::new(point.x, point.y), ordinal)
+            })
+            .collect();
+        let hierarchy = SpatialHierarchy::new(&mut vertices, |(_, point, _)| {
+            Bounds::from_points([[point.x, point.y]])
+        });
+        Self {
+            vertices,
+            hierarchy,
+        }
+    }
+
+    pub(in crate::tessellation::triangulation) fn chain(
+        &self,
+        front: (super::FixedVertexHandle, Point2),
+        back: (super::FixedVertexHandle, Point2),
+    ) -> Vec<super::FixedVertexHandle> {
+        use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
+        // The narrow phase accepts a point within the projection tolerance
+        // of a computed interior point. Expand the segment AABB for both
+        // that tolerance and rounding in subtract/multiply/add projection.
+        let limits: [(f64, f64); 2] = std::array::from_fn(|axis| {
+            let a = front.1[axis];
+            let b = back.1[axis];
+            let roundoff = 8.0 * f64::EPSILON * a.abs().max(b.abs()).max(1.0);
+            let padding = DEFAULT_NUMERICAL_TOLERANCES.parameter_projection + roundoff;
+            (a.min(b) - padding, a.max(b) + padding)
+        });
+        let mut matches = Vec::new();
+        self.hierarchy.all_matching(
+            |bounds| {
+                limits.iter().enumerate().all(|(axis, &(low, high))| {
+                    bounds.low[axis] <= high && low <= bounds.high[axis]
+                })
+            },
+            |range| {
+                for &(handle, point, ordinal) in &self.vertices[range] {
+                    if handle != front.0
+                        && handle != back.0
+                        && let Some(parameter) =
+                            super::boundary_segment_parameter(point, front.1, back.1)
+                    {
+                        matches.push((parameter, ordinal, handle));
+                    }
+                }
+                true
+            },
+        );
+        // Reproduce the original stable ordering even after spatial partitioning.
+        matches.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        std::iter::once(front.0)
+            .chain(matches.into_iter().map(|(_, _, handle)| handle))
+            .chain(std::iter::once(back.0))
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::Point3;
@@ -205,6 +277,33 @@ mod tests {
             .segments
             .iter()
             .all(|&segment| segment.clear(point, slack))
+    }
+
+    #[test]
+    fn constraint_chain_preserves_interior_vertices_in_geometric_order() {
+        use super::super::{Cdt, SPoint2, Triangulation};
+        let mut triangulation = Cdt::new();
+        let mut insert = |x, y| {
+            triangulation
+                .insert(SPoint2::new(x, y))
+                .expect("finite distinct vertex")
+        };
+        let front = insert(0.0, 0.0);
+        let back = insert(10.0, 0.0);
+        let late = insert(8.0, 0.0);
+        let near = insert(5.0, 5e-10);
+        let early = insert(2.0, 0.0);
+        insert(4.0, 2e-9); // Outside the projection tolerance.
+        insert(-1.0, 0.0); // Outside the open interval.
+        insert(11.0, 0.0);
+        for i in 1..=64 {
+            insert(f64::from(i), 2.0);
+        }
+        let index = ConstraintVertices::new(&triangulation);
+        let start = (front, Point2::new(0.0, 0.0));
+        let end = (back, Point2::new(10.0, 0.0));
+        assert_eq!(index.chain(start, end), [front, early, near, late, back]);
+        assert_eq!(index.chain(end, start), [back, late, near, early, front]);
     }
 
     #[test]
