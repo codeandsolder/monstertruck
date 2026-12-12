@@ -5,7 +5,7 @@ use std::fmt::Debug;
 /// Native parameter slack: relative drift over a span plus arithmetic
 /// roundoff at the represented coordinate magnitude. Zero span is meaningful
 /// for constant UV axes; reversed or nonfinite intervals are invalid.
-#[must_use]
+#[must_use = "Refuse invalid parameter spans or arithmetic."]
 pub fn parameter_span_slack(span: f64, coordinate_scale: f64, relative: f64) -> Option<f64> {
     if ![span, coordinate_scale, relative]
         .into_iter()
@@ -20,7 +20,7 @@ pub fn parameter_span_slack(span: f64, coordinate_scale: f64, relative: f64) -> 
 
 /// Native parameter interval slack. Callers requiring a nonempty interval
 /// must separately reject equal endpoints.
-#[must_use]
+#[must_use = "Use only finite parameter interval slack."]
 pub fn parameter_interval_slack((lo, hi): (f64, f64), relative: f64) -> Option<f64> {
     if !lo.is_finite() || !hi.is_finite() {
         return None;

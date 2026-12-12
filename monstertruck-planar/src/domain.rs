@@ -13,7 +13,7 @@ const fn coord([x, y]: [f64; 2]) -> Coord<f64> { Coord { x, y } }
 pub fn turn(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 { orient2d(coord(a), coord(b), coord(c)) }
 
 /// Exact contact between two closed planar segments.
-#[must_use]
+#[must_use = "Observe the segment contact predicate."]
 pub fn segments_intersect(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
     planar_predicates::intersects(coord(a), coord(b), coord(c), coord(d))
 }
@@ -102,7 +102,7 @@ pub struct Winding {
 
 impl Winding {
     /// Combine oriented contributions, including holes and retraced edges.
-    #[must_use]
+    #[must_use = "Observe the checked sum of winding contributions."]
     pub fn combine(self, other: Self) -> Option<Self> {
         Some(Self {
             crossings: self.crossings.checked_add(other.crossings)?,
@@ -112,7 +112,7 @@ impl Winding {
 }
 
 /// One exact half-open crossing contribution, with explicit boundary contact.
-#[must_use]
+#[must_use = "Distinguish a valid crossing contribution from invalid geometry."]
 pub fn edge_winding(start: [f64; 2], end: [f64; 2], point: [f64; 2]) -> Option<Winding> {
     if !start
         .into_iter()
@@ -152,7 +152,7 @@ pub fn edge_winding(start: [f64; 2], end: [f64; 2], point: [f64; 2]) -> Option<W
 /// Winding of an implicitly closed polygon. Boundary tolerance is a
 /// distance in the supplied chart, not an orientation determinant threshold.
 /// A zero tolerance uses exact predicates. Empty rings contribute zero.
-#[must_use]
+#[must_use = "Inspect valid winding and boundary membership."]
 pub fn polygon_winding(
     vertices: impl IntoIterator<Item = [f64; 2]>,
     point: [f64; 2],

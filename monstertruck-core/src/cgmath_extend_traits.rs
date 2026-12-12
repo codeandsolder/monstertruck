@@ -6,7 +6,7 @@ use cgmath::{
 /// Squared Euclidean distance to a closed segment, including a collapsed
 /// segment. Compute the residual in coordinates relative to the first
 /// endpoint rather than adding the absolute origin back into the projection.
-#[must_use]
+#[must_use = "Use the closed segment distance measurement."]
 pub fn point_segment_distance_squared<P>(point: P, start: P, end: P) -> f64
 where
     P: EuclideanSpace<Scalar = f64>,

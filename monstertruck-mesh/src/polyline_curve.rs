@@ -73,7 +73,7 @@ impl PolylineCurve<Point2> {
     }
 
     /// Signed winding and boundary membership with explicit chart distance.
-    #[must_use]
+    #[must_use = "Inspect valid winding and boundary membership."]
     pub fn winding(
         &self,
         point: Point2,
