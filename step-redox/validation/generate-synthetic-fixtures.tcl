@@ -184,6 +184,72 @@ proc circular_reliefs {name translated} {
     export_fixture $name body
 }
 
+# Slender pins exercise the small cross-section / long axial interval
+# regime separately from the larger beveled bar. Reverse the axial direction
+# far from the origin, and include a one-sided three-station taper.
+proc beveled_pins {} {
+    rectangle pin0 0.075 0.075 0
+    rectangle pin1 0.19 0.19 0.27
+    rectangle pin2 0.19 0.19 8.6
+    rectangle pin3 0.075 0.075 9.02
+    thrusections pin 1 1 pin0 pin1 pin2 pin3
+    export_fixture synthetic_slender_pin pin
+    ttranslate pin 413.27 -281.13 5.2
+    trotate pin 413.27 -281.13 5.2 1 0 0 180
+    export_fixture synthetic_remote_pin pin
+
+    rectangle tip0 0.32 0.32 0
+    rectangle tip1 0.32 0.32 3.2
+    rectangle tip2 0.085 0.085 3.51
+    thrusections single 1 1 tip0 tip1 tip2
+    trotate single 0 0 0 1 0 0 90
+    ttranslate single -2.35 6.27 1.18
+    export_fixture synthetic_one_end_pin single
+}
+
+# Independently authored five-slab solid with offset, unequal station
+# footprints. The recess provides a two-station nested-loop case.
+proc sectional_solids {} {
+    box body 0 0 0 5 4 0.6
+    foreach {x y z w d h} {0.6 -0.3 0.6 3.8 4.1 0.8 0.2 0.8 1.4 4.7 2.7 0.7 1.2 0.5 2.1 2.6 3.2 1.2 1.8 1.4 3.3 1.7 1.3 0.9} {
+        box next $x $y $z $w $d $h
+        bfuse body body next
+    }
+    unifysamedom body body
+    export_fixture synthetic_sectional_five body
+
+    box body 0 0 0 8 6 2
+    box cutter 1 1 0.8 4 1.5 2
+    box cutter2 3.5 1 0.8 1.5 3.5 2
+    bfuse tool cutter cutter2
+    bcut body body tool
+    unifysamedom body body
+    export_fixture synthetic_sectional_recess body
+}
+
+# Capsule-shaped sections retain actual circular side carriers.
+proc capsule {name x y r len z h} {
+    uplevel 1 [list box $name $x [expr {$y-$r}] $z $len [expr {2*$r}] $h]
+    foreach cx [list $x [expr {$x+$len}]] {
+        uplevel 1 [list pcylinder disc $r $h]
+        uplevel 1 [list ttranslate disc $cx $y $z]
+        uplevel 1 [list bfuse $name $name disc]
+    }
+}
+
+proc rounded_sectional_solids {} {
+    capsule body 0 0 1.5 4 0 0.9
+    capsule top 0.4 0.25 0.8 3.2 0.9 1.4
+    bfuse body body top
+    unifysamedom body body
+    export_fixture synthetic_sectional_capsules body
+    pcylinder tool 0.3 2
+    ttranslate tool 2.4 0.25 1.8
+    bcut body body tool
+    unifysamedom body body
+    export_fixture synthetic_sectional_capsules_blind body
+}
+
 if {[catch {
     rational_prism
     relief
@@ -194,6 +260,9 @@ if {[catch {
     curved_prism
     circular_reliefs synthetic_circular_reliefs 0
     circular_reliefs synthetic_translated_circular_reliefs 1
+    beveled_pins
+    sectional_solids
+    rounded_sectional_solids
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

@@ -84,6 +84,48 @@
       "local_step": "fixtures/synthetic_translated_circular_reliefs.step",
       "sha256": "74d2b424782013baa39c075c3447823ca6dffa48dc44ae427a2af26ca451d1c6",
       "source_note": "Independently authored circular relief geometry translated off integral coordinates."
+    },
+    "slender_pin": {
+      "filename": "synthetic_slender_pin.step",
+      "local_step": "fixtures/synthetic_slender_pin.step",
+      "sha256": "0fe2ef20cb28fabe19e48577baf44fc5a5fc9d59e750e825a9e4541cbbc54960",
+      "source_note": "Independent slender double-beveled pin with unequal taper lengths."
+    },
+    "remote_pin": {
+      "filename": "synthetic_remote_pin.step",
+      "local_step": "fixtures/synthetic_remote_pin.step",
+      "sha256": "a21cc0e1e3270142b8ae567cf3769a2dbb60a3b562b0a964719640e43ab3f641",
+      "source_note": "Same pin with reversed axis and large nonintegral world displacement."
+    },
+    "one_end_pin": {
+      "filename": "synthetic_one_end_pin.step",
+      "local_step": "fixtures/synthetic_one_end_pin.step",
+      "sha256": "d62848e6fdbf4e56ae2b74e59041bd12bdc286ac19a41b49bc646b4ce4ae87ce",
+      "source_note": "Independent three-station one-ended taper with transverse axis."
+    },
+    "sectional_five": {
+      "filename": "synthetic_sectional_five.step",
+      "local_step": "fixtures/synthetic_sectional_five.step",
+      "sha256": "11b6af91898cf4f7bdb81a6d9e605a68e94fce7d0c324cd7c67814c4ef1da3f6",
+      "source_note": "Independent five-slab offset rectangular solid."
+    },
+    "sectional_recess": {
+      "filename": "synthetic_sectional_recess.step",
+      "local_step": "fixtures/synthetic_sectional_recess.step",
+      "sha256": "6853ae7608033d8202921ae087a962bf45972f33f277176e720cb09d990b5060",
+      "source_note": "Independent two-slab solid with L-shaped blind recess."
+    },
+    "sectional_capsules": {
+      "filename": "synthetic_sectional_capsules.step",
+      "local_step": "fixtures/synthetic_sectional_capsules.step",
+      "sha256": "633120d7172c5941366e7d05b4631f890553f448129027a4dfede06aa7d5424a",
+      "source_note": "Independent stepped capsule sections."
+    },
+    "sectional_capsules_blind": {
+      "filename": "synthetic_sectional_capsules_blind.step",
+      "local_step": "fixtures/synthetic_sectional_capsules_blind.step",
+      "sha256": "bf736cbf1c29cfed0f962c7ed50a6f760baee449fabf7e21f9c7ac1a47dc5aa0",
+      "source_note": "Independent stepped capsules with blind cylindrical recess."
     }
   },
   "cases": [

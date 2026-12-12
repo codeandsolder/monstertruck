@@ -4987,15 +4987,19 @@ END-ISO-10303-21;
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
     fn healed_host_can_use_independently_proven_sectional_recovery() -> Result<()> {
-        let bytes = include_bytes!("../validation/fixtures/native_sectional_stepped_655821f7.step");
+        let bytes = include_bytes!("../validation/fixtures/synthetic_sectional_five.step");
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
         let exchange = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
         let host = recognize_single_healed_host(&exchange, &kernel, None, ReplayMode::General)?
             .context("no constructive healed sectional host")?;
         let entities = &exchange.data[0].entities;
+        let ids = crate::brep::manifold_solid_ids(entities);
+        let &[id] = ids.as_slice() else {
+            bail!("expected a single stepped source solid");
+        };
         let index = crate::step_graph::build_index(entities);
         let source =
-            crate::cad_recovery::SourceRecovery::from_physical(99, entities, &index, &kernel)
+            crate::cad_recovery::SourceRecovery::from_physical(id, entities, &index, &kernel)
                 .context("source boundary proof")?;
         let sectional = crate::cad_recovery::sectional::recover(&source, None)?
             .context("independently proven sectional candidate")?;
@@ -5012,7 +5016,7 @@ END-ISO-10303-21;
         assert!(crate::cad_recovery::rebuilt_kernel_boundary_matches_source(
             &kernel,
             &evaluated,
-            99,
+            id,
             &exchange.data[0].entities
         )?);
         Ok(())
@@ -5828,7 +5832,7 @@ END-ISO-10303-21;
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[derive(Clone, Copy)]
     enum TargetedFamily {
-        Loft,
+        Loft(usize),
         SourceCapUnion,
         CoreRuledEnds,
         CapRuledEnds,
@@ -5836,24 +5840,19 @@ END-ISO-10303-21;
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     impl TargetedFamily {
-        fn matches(self, source: &CadFragmentSource, solid_id: u64) -> bool {
-            source_solid_id(source) == solid_id
-                && matches!(
-                    (self, source),
-                    (Self::Loft, CadFragmentSource::SolidLoft { .. })
-                        | (
-                            Self::SourceCapUnion,
-                            CadFragmentSource::SourceCapExtrusionUnion { .. }
-                        )
-                        | (
-                            Self::CoreRuledEnds,
-                            CadFragmentSource::ExtrusionCoreRuledEnds { .. }
-                        )
-                        | (
-                            Self::CapRuledEnds,
-                            CadFragmentSource::CapExtrusionRuledEnds { .. }
-                        )
-                )
+        fn matches(self, fragment: &CadFragment, solid_id: u64) -> bool {
+            if source_solid_id(&fragment.source) != solid_id {
+                return false;
+            }
+            match (self, &fragment.source) {
+                (Self::Loft(count), CadFragmentSource::SolidLoft { .. }) => {
+                    matches!(fragment.model.nodes.as_slice(), [CadNode::Loft { sections }] if sections.len() == count)
+                }
+                (Self::SourceCapUnion, CadFragmentSource::SourceCapExtrusionUnion { .. })
+                | (Self::CoreRuledEnds, CadFragmentSource::ExtrusionCoreRuledEnds { .. })
+                | (Self::CapRuledEnds, CadFragmentSource::CapExtrusionRuledEnds { .. }) => true,
+                _ => false,
+            }
         }
     }
 
@@ -5876,14 +5875,16 @@ END-ISO-10303-21;
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
-    fn verify_targeted_analytic_sources(
-        samples: &[(&str, &[u8], u64, TargetedFamily)],
-    ) -> Result<()> {
+    fn verify_targeted_analytic_sources(samples: &[(&str, &[u8], TargetedFamily)]) -> Result<()> {
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        for &(label, input, solid_id, family) in samples {
+        for &(label, input, family) in samples {
             let exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
             let [section] = exchange.data.as_slice() else {
                 bail!("{label}: expected sole source DATA section");
+            };
+            let ids = crate::brep::manifold_solid_ids(&section.entities);
+            let &[solid_id] = ids.as_slice() else {
+                bail!("{label}: expected exactly one source solid");
             };
             let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
             assert_eq!(report.body_count, 1, "{label}");
@@ -5892,9 +5893,14 @@ END-ISO-10303-21;
                 "{label}: {:?}",
                 report.kernel_recovery_failures
             );
+            assert_eq!(
+                report.source_boundary_verified_solids,
+                [report.body_scan.solids[0].source],
+                "{label}"
+            );
             let fragment = selected_unique_source_fragment(&report)?;
             assert!(
-                family.matches(&fragment.source, solid_id),
+                family.matches(fragment, solid_id),
                 "{label}: unexpected constructive family {:?}",
                 fragment.source
             );
@@ -5903,134 +5909,68 @@ END-ISO-10303-21;
         Ok(())
     }
 
-    /// Representative previously unrecovered source bodies from the frozen
-    /// catalog census. Admit their whole editable solid, not just a candidate
-    /// with a valid topology. Both the loft and constructive union paths
-    /// must reproduce the original oriented analytic boundary.
+    // Thin pins must select a whole certified loft before competing material
+    // alternatives. The three cases distinguish taper station count, physical
+    // placement, and axial orientation.
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn synthetic_pin_lofts_are_source_certified_before_candidate_ranking() -> Result<()> {
+        verify_targeted_analytic_sources(&[
+            (
+                "slender double taper",
+                include_bytes!("../validation/fixtures/synthetic_slender_pin.step"),
+                TargetedFamily::Loft(4),
+            ),
+            (
+                "remote reversed double taper",
+                include_bytes!("../validation/fixtures/synthetic_remote_pin.step"),
+                TargetedFamily::Loft(4),
+            ),
+            (
+                "one-ended transverse taper",
+                include_bytes!("../validation/fixtures/synthetic_one_end_pin.step"),
+                TargetedFamily::Loft(3),
+            ),
+        ])
+    }
+
+    // Historical core-union and ruled-end cases remain until equivalent
+    // independently authored Boolean/ruled-end specimens are qualified.
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
     fn real_targeted_analytic_sources_are_automatically_recovered() -> Result<()> {
-        let samples: &[(&str, &[u8], u64, TargetedFamily)] = &[
-            (
-                "42c4c451",
-                include_bytes!("../validation/fixtures/native_targeted_42c4c451.step"),
-                22,
-                TargetedFamily::Loft,
-            ),
-            (
-                "5c8c706c",
-                include_bytes!("../validation/fixtures/native_targeted_5c8c706c.step"),
-                50,
-                TargetedFamily::Loft,
-            ),
-            (
-                "66abf5fd",
-                include_bytes!("../validation/fixtures/native_targeted_66abf5fd.step"),
-                38,
-                TargetedFamily::Loft,
-            ),
-            (
-                "eb76f3ce",
-                include_bytes!("../validation/fixtures/native_targeted_eb76f3ce.step"),
-                20,
-                TargetedFamily::Loft,
-            ),
+        verify_targeted_analytic_sources(&[
             (
                 "58dd1537",
                 include_bytes!("../validation/fixtures/native_targeted_58dd1537.step"),
-                66,
                 TargetedFamily::SourceCapUnion,
             ),
             (
                 "b13fc76c",
                 include_bytes!("../validation/fixtures/native_targeted_b13fc76c.step"),
-                54,
                 TargetedFamily::SourceCapUnion,
             ),
-        ];
-        verify_targeted_analytic_sources(samples)
-    }
-
-    /// Additional historical failures, all now representable as exact
-    /// lofts or extrusions with source-witnessed ruled ends. Keep whole-source
-    /// equivalence as the acceptance condition rather than matching only caps.
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn real_low_face_analytic_sources_are_automatically_recovered() -> Result<()> {
-        verify_targeted_analytic_sources(&[
             (
                 "119a071d",
                 include_bytes!("../validation/fixtures/native_targeted_119a071d.step"),
-                40,
                 TargetedFamily::CoreRuledEnds,
             ),
             (
                 "14116ee2",
                 include_bytes!("../validation/fixtures/native_targeted_14116ee2.step"),
-                60,
                 TargetedFamily::CoreRuledEnds,
-            ),
-            (
-                "2b38a50f",
-                include_bytes!("../validation/fixtures/native_targeted_2b38a50f.step"),
-                6,
-                TargetedFamily::Loft,
             ),
             (
                 "3752a555",
                 include_bytes!("../validation/fixtures/native_targeted_3752a555.step"),
-                139,
                 TargetedFamily::CapRuledEnds,
-            ),
-            (
-                "49a2725d",
-                include_bytes!("../validation/fixtures/native_targeted_49a2725d.step"),
-                8,
-                TargetedFamily::Loft,
-            ),
-            (
-                "530c77f2",
-                include_bytes!("../validation/fixtures/native_targeted_530c77f2.step"),
-                38,
-                TargetedFamily::Loft,
             ),
             (
                 "7b59e66c",
                 include_bytes!("../validation/fixtures/native_targeted_7b59e66c.step"),
-                37,
                 TargetedFamily::CoreRuledEnds,
             ),
-            (
-                "c146449c",
-                include_bytes!("../validation/fixtures/native_targeted_c146449c.step"),
-                53,
-                TargetedFamily::Loft,
-            ),
-            (
-                "ed8dbb8d",
-                include_bytes!("../validation/fixtures/native_targeted_ed8dbb8d.step"),
-                16,
-                TargetedFamily::Loft,
-            ),
         ])
-    }
-
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_loft_is_source_certified_before_ranking_material_alternatives() -> Result<()> {
-        let input = include_bytes!("../validation/fixtures/native_targeted_530c77f2.step");
-        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
-        assert_eq!(
-            report.source_boundary_verified_solids,
-            [report.body_scan.solids[0].source]
-        );
-        let fragment = selected_unique_source_fragment(&report)?;
-        assert!(matches!(
-            fragment.source,
-            CadFragmentSource::SolidLoft { solid_id: 38, .. }
-        ));
-        Ok(())
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
