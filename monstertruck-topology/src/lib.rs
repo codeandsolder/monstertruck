@@ -233,59 +233,34 @@ fn take_geometry<T: Clone>(geometry: Arc<Mutex<T>>) -> T {
     }
 }
 
-impl<P> GeometryAccess for Vertex<P> {
-    type Geometry = P;
+// Every topology element owns the same kind of geometry lock. Keep the
+// borrowing, alias handling and consuming contract identical across them.
+macro_rules! impl_geometry_access {
+    ($element:ident<$($param:ident),+>, $geometry:ident, $field:ident) => {
+        impl<$($param),+> GeometryAccess for $element<$($param),+> {
+            type Geometry = $geometry;
 
-    #[inline]
-    fn with_geometry<R>(&self, f: impl FnOnce(&P) -> R) -> R { f(&self.point.lock()) }
+            #[inline]
+            fn with_geometry<R>(&self, f: impl FnOnce(&$geometry) -> R) -> R {
+                f(&self.$field.lock())
+            }
 
-    #[inline]
-    fn with_geometry_pair<R>(&self, other: &Self, f: impl FnOnce(&P, &P) -> R) -> R {
-        borrow_geometry_pair(&self.point, &other.point, f)
-    }
+            #[inline]
+            fn with_geometry_pair<R>(&self, other: &Self, f: impl FnOnce(&$geometry, &$geometry) -> R) -> R {
+                borrow_geometry_pair(&self.$field, &other.$field, f)
+            }
 
-    #[inline]
-    fn into_geometry(self) -> P
-    where P: Clone {
-        take_geometry(self.point)
-    }
+            #[inline]
+            fn into_geometry(self) -> $geometry
+            where $geometry: Clone {
+                take_geometry(self.$field)
+            }
+        }
+    };
 }
-
-impl<P, C> GeometryAccess for Edge<P, C> {
-    type Geometry = C;
-
-    #[inline]
-    fn with_geometry<R>(&self, f: impl FnOnce(&C) -> R) -> R { f(&self.curve.lock()) }
-
-    #[inline]
-    fn with_geometry_pair<R>(&self, other: &Self, f: impl FnOnce(&C, &C) -> R) -> R {
-        borrow_geometry_pair(&self.curve, &other.curve, f)
-    }
-
-    #[inline]
-    fn into_geometry(self) -> C
-    where C: Clone {
-        take_geometry(self.curve)
-    }
-}
-
-impl<P, C, S> GeometryAccess for Face<P, C, S> {
-    type Geometry = S;
-
-    #[inline]
-    fn with_geometry<R>(&self, f: impl FnOnce(&S) -> R) -> R { f(&self.surface.lock()) }
-
-    #[inline]
-    fn with_geometry_pair<R>(&self, other: &Self, f: impl FnOnce(&S, &S) -> R) -> R {
-        borrow_geometry_pair(&self.surface, &other.surface, f)
-    }
-
-    #[inline]
-    fn into_geometry(self) -> S
-    where S: Clone {
-        take_geometry(self.surface)
-    }
-}
+impl_geometry_access!(Vertex<P>, P, point);
+impl_geometry_access!(Edge<P, C>, C, curve);
+impl_geometry_access!(Face<P, C, S>, S, surface);
 
 /// `Result` with crate's errors.
 pub type Result<T> = std::result::Result<T, errors::Error>;
