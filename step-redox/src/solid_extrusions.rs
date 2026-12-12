@@ -895,7 +895,7 @@ pub(crate) fn profile_contains_with_rotated_ray(
     point: [f64; 2],
     margin: f64,
 ) -> Option<bool> {
-    let mut forbidden = Vec::new();
+    let mut forbidden = smallvec::SmallVec::<[f64; 16]>::new();
     for curve in ring {
         for vertex in [curve.start_point()?, curve.end_point()?] {
             let relative = sub2(vertex, point);
@@ -934,35 +934,33 @@ pub(crate) fn profile_contains_with_rotated_ray(
         let [x, y] = sub2(p, point);
         [x.mul_add(cos, y * sin), y.mul_add(cos, -x * sin)]
     };
-    let rotated = ring
-        .iter()
-        .map(|curve| match curve {
-            RecoveredProfileCurve::Line {
-                source_edge_ids,
-                start_mm,
-                end_mm,
-            } => Some(RecoveredProfileCurve::Line {
-                source_edge_ids: source_edge_ids.clone(),
-                start_mm: rotate(*start_mm),
-                end_mm: rotate(*end_mm),
-            }),
-            RecoveredProfileCurve::CircleArc {
-                source_edge_ids,
-                center_mm,
-                radius_mm,
-                start_angle_rad,
-                end_angle_rad,
-            } => Some(RecoveredProfileCurve::CircleArc {
-                source_edge_ids: source_edge_ids.clone(),
-                center_mm: rotate(*center_mm),
-                radius_mm: *radius_mm,
-                start_angle_rad: start_angle_rad - angle,
-                end_angle_rad: end_angle_rad - angle,
-            }),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()?;
-    strict_profile_contains(&rotated, [0.0; 2], margin)
+    // The inclusion predicate only consumes curve geometry. Stream the
+    // rotated curves through it without copying provenance or allocating a
+    // second ring. Keep the same rotation and endpoint arithmetic.
+    let rotated = ring.iter().map(|curve| match curve {
+        RecoveredProfileCurve::Line {
+            start_mm, end_mm, ..
+        } => Some(RecoveredProfileCurve::Line {
+            source_edge_ids: Vec::new(),
+            start_mm: rotate(*start_mm),
+            end_mm: rotate(*end_mm),
+        }),
+        RecoveredProfileCurve::CircleArc {
+            center_mm,
+            radius_mm,
+            start_angle_rad,
+            end_angle_rad,
+            ..
+        } => Some(RecoveredProfileCurve::CircleArc {
+            source_edge_ids: Vec::new(),
+            center_mm: rotate(*center_mm),
+            radius_mm: *radius_mm,
+            start_angle_rad: start_angle_rad - angle,
+            end_angle_rad: end_angle_rad - angle,
+        }),
+        _ => None,
+    });
+    strict_profile_contains_iter(rotated, ring.len(), [0.0; 2], margin)
 }
 
 /// Strict odd-even inclusion for closed line/circular-arc profiles. This
@@ -974,36 +972,48 @@ pub(crate) fn strict_profile_contains(
     point: [f64; 2],
     margin: f64,
 ) -> Option<bool> {
-    if loop_.is_empty() || !point.iter().all(|v| v.is_finite()) {
+    strict_profile_contains_iter(loop_.iter().map(Some), loop_.len(), point, margin)
+}
+
+fn strict_profile_contains_iter<C: std::borrow::Borrow<RecoveredProfileCurve>>(
+    curves: impl Iterator<Item = Option<C>>,
+    count: usize,
+    point: [f64; 2],
+    margin: f64,
+) -> Option<bool> {
+    if count == 0 || !point.iter().all(|v| v.is_finite()) {
         return None;
     }
-    // Invalid or open profiles cannot establish a material contradiction.
-    for (index, curve) in loop_.iter().enumerate() {
-        if distance2(
-            curve.end_point()?,
-            loop_[(index + 1) % loop_.len()].start_point()?,
-        ) > margin
-        {
+    let mut first = None;
+    let mut previous = None;
+    let mut crossings = 0_usize;
+    for curve in curves {
+        let curve = curve?;
+        let curve = curve.borrow();
+        let start = curve.start_point()?;
+        let end = curve.end_point()?;
+        if previous.is_some_and(|p| distance2(p, start) > margin) {
             return None;
         }
-    }
-
-    if let [
-        RecoveredProfileCurve::CircleArc {
-            center_mm,
-            radius_mm,
-            start_angle_rad,
-            end_angle_rad,
-            ..
-        },
-    ] = loop_
-        && (*end_angle_rad - *start_angle_rad).abs() >= TAU - DIR_TOL
-    {
-        let radial = distance2(point, *center_mm);
-        return ((radial - radius_mm).abs() > margin).then_some(radial < *radius_mm);
-    }
-    let mut crossings = 0_usize;
-    for curve in loop_ {
+        first.get_or_insert(start);
+        previous = Some(end);
+        if count == 1 {
+            if distance2(start, end) > margin {
+                return None;
+            }
+            if let RecoveredProfileCurve::CircleArc {
+                center_mm,
+                radius_mm,
+                start_angle_rad,
+                end_angle_rad,
+                ..
+            } = curve
+                && (*end_angle_rad - *start_angle_rad).abs() >= TAU - DIR_TOL
+            {
+                let radial = distance2(point, *center_mm);
+                return ((radial - radius_mm).abs() > margin).then_some(radial < *radius_mm);
+            }
+        }
         match curve {
             RecoveredProfileCurve::Line {
                 start_mm: a,
@@ -1055,6 +1065,9 @@ pub(crate) fn strict_profile_contains(
                 return None;
             }
         }
+    }
+    if distance2(previous?, first?) > margin {
+        return None;
     }
     Some(crossings % 2 == 1)
 }
@@ -2801,6 +2814,27 @@ mod tests {
             );
             assert_eq!(strict_profile_contains(&segment, [0.0, 1.0], 1.0e-7), None);
         }
+    }
+
+    #[test]
+    fn rotated_ray_classifies_axis_aligned_vertices_and_rejects_open_rings() {
+        let rect = rectangle_loop(1, [0.0, 0.0], [4.0, 4.0]);
+        assert_eq!(
+            profile_contains_with_rotated_ray(&rect, [2.0, 2.0], 1e-6),
+            Some(true)
+        );
+        assert_eq!(
+            profile_contains_with_rotated_ray(&rect, [6.0, 0.0], 1e-6),
+            Some(false)
+        );
+        assert_eq!(
+            profile_contains_with_rotated_ray(&rect, [0.0, 2.0], 1e-6),
+            None
+        );
+        assert_eq!(
+            profile_contains_with_rotated_ray(&rect[..3], [2.0, 2.0], 1e-6),
+            None
+        );
     }
 
     #[test]

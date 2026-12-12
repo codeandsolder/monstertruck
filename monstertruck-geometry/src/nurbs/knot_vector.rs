@@ -7,6 +7,7 @@ use std::vec::Vec;
 /// The ordinary recurrence uses reciprocal multiplication. A subnormal
 /// nonzero interval can have an overflowing reciprocal even though its
 /// dimensionless basis weight is perfectly representable.
+#[inline]
 fn basis_weight(numerator: f64, interval: f64) -> f64 {
     if interval == 0.0 {
         return 0.0;
@@ -366,6 +367,7 @@ impl KnotVector {
 
     /// Owning splines have already validated finite, ordered knots. A
     /// partition search finds the final occurrence even at repeated knots.
+    #[inline]
     fn basis_span(&self, t: f64) -> usize {
         let last = self.len() - 1;
         let span = self
@@ -383,12 +385,16 @@ impl KnotVector {
         }
     }
 
+    #[inline]
+
     fn basis_seed(degree: usize, span: usize, start: usize) -> SmallVec<[f64; 32]> {
         // A trailing sentinel permits the same recurrence at the final span.
         let mut eval = smallvec::smallvec![0.0; degree + 2];
         eval[span - start] = 1.0;
         eval
     }
+
+    #[inline]
 
     fn basis_step(&self, eval: &mut [f64], start: usize, span: usize, order: usize, t: f64) {
         let base = span.saturating_sub(order);
@@ -403,6 +409,8 @@ impl KnotVector {
         }
     }
 
+    #[inline]
+
     fn basis_derivative_step(&self, eval: &mut [f64], start: usize, span: usize, order: usize) {
         let base = span.saturating_sub(order);
         let delta = self[base + order] - self[base];
@@ -416,6 +424,8 @@ impl KnotVector {
             left_weight = right_weight;
         }
     }
+
+    #[inline]
 
     fn finish_basis(
         &self,
