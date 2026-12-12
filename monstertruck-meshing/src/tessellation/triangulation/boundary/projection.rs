@@ -11,6 +11,7 @@
 //! is unchanged.
 
 use super::super::charted::TrimChart;
+use super::periodic::authored_periodic_pole;
 use super::{
     BoundedCurve, EuclideanSpace, ExactParameterBoundary2D, ExactTrimBoundary2D, HashMap,
     InnerSpace, MetricSpace, Origin, ParameterBoundary2D, ParametricCurve3D, ParametricSurface3D,
@@ -222,6 +223,45 @@ impl PolyBoundaryPiece {
         .is_some()
     }
 
+    fn projected_periodic_pole<S: PreMeshableSurface>(
+        surface: &S,
+        point: SurfacePoint,
+        tolerance: f64,
+    ) -> bool {
+        let tolerance = tolerance.min(monstertruck_geometry::prelude::KERNEL_EPSILON);
+        [surface.period_u(), surface.period_v()]
+            .into_iter()
+            .enumerate()
+            .any(|(axis, period)| {
+                period.is_some_and(|period| {
+                    authored_periodic_pole(surface, point, axis, period, tolerance)
+                })
+            })
+    }
+
+    fn trim_starts_at_periodic_pole<S: PreMeshableSurface, T: ExactTrimBoundary2D>(
+        chart: &TrimChart<'_, S>,
+        sp: &impl SP<S>,
+        trim: Option<&T>,
+        point: Point3,
+        tolerance: f64,
+    ) -> bool {
+        if chart.period_u().is_none() && chart.period_v().is_none() {
+            return false;
+        }
+        if Self::periodic_pole_at(chart, point, tolerance) {
+            return true;
+        }
+        trim.and_then(|trim| {
+            trim.project_boundary_point(point, None, tolerance)
+                .map(|(_, uv)| uv)
+        })
+        .or_else(|| sp(chart.original(), point, None).map(|(u, v)| Point2::new(u, v)))
+        .is_some_and(|uv| {
+            Self::projected_periodic_pole(chart, SurfacePoint::from((uv, point)), tolerance)
+        })
+    }
+
     fn from_surface_points(mut vec: Vec<SurfacePoint>) -> Option<Self> {
         vec = vec
             .into_iter()
@@ -259,7 +299,8 @@ impl PolyBoundaryPiece {
             && let Some(last) = points.last_mut()
             && first.point.distance(last.point)
                 <= tolerance.min(monstertruck_geometry::prelude::KERNEL_EPSILON)
-            && !Self::periodic_pole_at(surface, first.point, tolerance)
+            && !Self::projected_periodic_pole(surface, first, tolerance)
+            && !Self::projected_periodic_pole(surface, *last, tolerance)
         {
             *last = first;
         }
@@ -323,7 +364,11 @@ impl PolyBoundaryPiece {
             let chart = TrimChart::new(surface);
             if let Some(start) = boundaries.iter().position(|boundary| {
                 boundary.first().is_some_and(|uv| {
-                    Self::periodic_pole_at(&chart, chart.evaluate(uv.x, uv.y), tolerance)
+                    Self::projected_periodic_pole(
+                        &chart,
+                        SurfacePoint::from((*uv, chart.evaluate(uv.x, uv.y))),
+                        tolerance,
+                    )
                 })
             }) {
                 boundaries.rotate_left(start);
@@ -334,9 +379,9 @@ impl PolyBoundaryPiece {
                     .fold(Vec::<Point2>::new(), |mut acc, mut boundary| {
                         if !acc.is_empty() && !boundary.is_empty() {
                             let uv = boundary[0];
-                            if !Self::periodic_pole_at(
+                            if !Self::projected_periodic_pole(
                                 &chart,
-                                chart.evaluate(uv.x, uv.y),
+                                SurfacePoint::from((uv, chart.evaluate(uv.x, uv.y))),
                                 tolerance,
                             ) {
                                 boundary.remove(0);
@@ -581,10 +626,10 @@ impl PolyBoundaryPiece {
     {
         let chart = TrimChart::new(surface);
         let mut edges = wire.collect::<Vec<_>>();
-        if let Some(start) = edges.iter().position(|(_, _, _, polyline)| {
-            polyline
-                .first()
-                .is_some_and(|point| Self::periodic_pole_at(&chart, *point, tolerance))
+        if let Some(start) = edges.iter().position(|(_, trim, _, polyline)| {
+            polyline.first().is_some_and(|&point| {
+                Self::trim_starts_at_periodic_pole(&chart, sp, *trim, point, tolerance)
+            })
         }) {
             edges.rotate_left(start);
         }
@@ -655,7 +700,7 @@ impl PolyBoundaryPiece {
                         .fold(Vec::<SurfacePoint>::new(), |mut acc, mut piece| {
                             if !acc.is_empty()
                                 && !piece.is_empty()
-                                && !Self::periodic_pole_at(&chart, piece[0].point, tolerance)
+                                && !Self::projected_periodic_pole(&chart, piece[0], tolerance)
                             {
                                 piece.remove(0);
                             }

@@ -5,7 +5,10 @@
 use super::{
     HashMap, MetricSpace, Point2, Point3, PreMeshableSurface, SurfacePoint, UvKey, connect_edges,
     index::BoundaryIndex,
-    periodic::{native_boundary_slack, periodic_min_difference, sampled_periodic_collapse},
+    periodic::{
+        authored_periodic_pole, native_boundary_slack, periodic_min_difference,
+        sampled_periodic_collapse,
+    },
     polyline_on_surface,
 };
 use monstertruck_geometry::prelude::KERNEL_EPSILON;
@@ -87,29 +90,12 @@ impl WindingAxes {
     }
 
     fn has_authored_pole(self, surface: &impl PreMeshableSurface, curve: &[SurfacePoint]) -> bool {
-        let Some(bounds) = self.transverse else {
-            return false;
-        };
-        let Some(slack) = native_boundary_slack(bounds, 0.0) else {
-            return false;
-        };
-        let Some(first) = curve.first() else {
-            return false;
-        };
-        // An authored pole on the boundary already has a chart cut. Do
-        // not reinterpret its deliberately distinct UV representatives.
-        for bound in <[f64; 2]>::from(bounds) {
-            let mut probe = first.uv;
-            probe[1 - self.periodic] = bound;
-            if curve
-                .iter()
-                .any(|point| (point[1 - self.periodic] - bound).abs() <= slack)
-                && sampled_periodic_collapse(surface, self.periodic, probe, self.period)
-            {
-                return true;
-            }
-        }
-        false
+        // A pole is not necessarily at either nominal range endpoint.
+        // Its angular coordinate is undefined; do not infer a homology
+        // class by unwrapping across a collapsed orbit.
+        curve.iter().copied().any(|point| {
+            authored_periodic_pole(surface, point, self.periodic, self.period, KERNEL_EPSILON)
+        })
     }
 }
 

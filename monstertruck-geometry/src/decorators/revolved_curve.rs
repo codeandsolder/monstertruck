@@ -447,6 +447,50 @@ impl<C: ParametricCurve3D + BoundedCurve> RevolutionSurface<C> {
     pub fn is_back_fixed(&self) -> bool { self.revolution.contains(self.curve.back()) }
 }
 
+impl<C: ParametricCurve3D + BoundedCurve> RevolutionSurface<C> {
+    /// A target on the axis is unchanged by every rotation. Its exact
+    /// inverse is therefore a point on the original generator, without
+    /// differentiating the cusp in the projected radial norm. The pole
+    /// can be inside or beyond the generator's nominal range.
+    fn exact_axis_parameter(
+        &self,
+        point: Point3,
+        hint: SearchParameterHint2D,
+        trials: usize,
+    ) -> Option<(f64, f64)> {
+        if !self.revolution.contains(point) {
+            return None;
+        }
+        let seed = match hint.first_axis() {
+            SearchParameterHint1D::Parameter(parameter) => parameter,
+            SearchParameterHint1D::Range(a, b) => {
+                algo::curve::presearch(&self.curve, point, (a, b), PRESEARCH_DIVISION)
+            }
+            SearchParameterHint1D::None => algo::curve::presearch(
+                &self.curve,
+                point,
+                self.curve.range_tuple(),
+                PRESEARCH_DIVISION,
+            ),
+        };
+        let t = algo::curve::search_parameter(&self.curve, point, seed, trials)?;
+        let angle = pole_angle(hint, true);
+        (self.revolution.contains(self.curve.evaluate(t)) && self.evaluate(t, angle).near(&point))
+            .then_some((t, angle))
+    }
+
+    fn inverse_angle(&self, generator: Point3, point: Point3, hint: SearchParameterHint2D) -> f64 {
+        if self.revolution.contains(generator) || self.revolution.contains(point) {
+            pole_angle(hint, true)
+        } else {
+            nearest_periodic_angle(
+                self.revolution.proj_angle(generator, point),
+                parameter_hint_point(hint).map(|(_, angle)| angle),
+            )
+        }
+    }
+}
+
 /// At a fixed pole every rotation has the same world point. Choose the
 /// explicitly requested angle or the corresponding angular interval end.
 const fn pole_angle(hint: SearchParameterHint2D, front: bool) -> f64 {
@@ -485,6 +529,8 @@ impl<C: ParametricCurve3D + BoundedCurve> SearchParameter<SurfaceParameter>
             Some((t0, pole_angle(hint, true)))
         } else if self.is_back_fixed() && self.curve.back().near(&point) {
             Some((t1, pole_angle(hint, false)))
+        } else if let Some(parameter) = self.exact_axis_parameter(point, hint, trials) {
+            Some(parameter)
         } else {
             let proj_curve = ProjectedCurve {
                 curve: &self.curve,
@@ -494,10 +540,7 @@ impl<C: ParametricCurve3D + BoundedCurve> SearchParameter<SurfaceParameter>
             let hint0 = hint.first_axis();
             let t = proj_curve.search_parameter(p, hint0, trials)?;
             let p = self.curve.evaluate(t);
-            let ang = nearest_periodic_angle(
-                self.revolution.proj_angle(p, point),
-                parameter_hint_point(hint).map(|(_, angle)| angle),
-            );
+            let ang = self.inverse_angle(p, point, hint);
             if self.evaluate(t, ang).near(&point) {
                 Some((t, ang))
             } else {
@@ -527,6 +570,8 @@ impl<C: ParametricCurve3D + BoundedCurve> SearchNearestParameter<SurfaceParamete
             Some((t0, pole_angle(hint, true)))
         } else if self.is_back_fixed() && on_axis(self.curve.back(), self.normal(t1, 0.0)) {
             Some((t1, pole_angle(hint, false)))
+        } else if let Some(parameter) = self.exact_axis_parameter(point, hint, trials) {
+            Some(parameter)
         } else {
             let proj_curve = ProjectedCurve {
                 curve: &self.curve,
@@ -536,13 +581,7 @@ impl<C: ParametricCurve3D + BoundedCurve> SearchNearestParameter<SurfaceParamete
             let hint0 = hint.first_axis();
             let t = proj_curve.search_nearest_parameter(p, hint0, trials)?;
             let p = self.curve.evaluate(t);
-            Some((
-                t,
-                nearest_periodic_angle(
-                    self.revolution.proj_angle(p, point),
-                    parameter_hint_point(hint).map(|(_, angle)| angle),
-                ),
-            ))
+            Some((t, self.inverse_angle(p, point, hint)))
         }
     }
 }

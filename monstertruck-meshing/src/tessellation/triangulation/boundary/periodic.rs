@@ -599,6 +599,20 @@ pub(super) fn sampled_periodic_collapse(
     })
 }
 
+/// Certify that an authored sample represents a collapsed periodic orbit at
+/// its actual chart parameter. Analytic carriers can extend outside nominal
+/// ranges, so range endpoints are not an exhaustive catalogue of their poles.
+pub(super) fn authored_periodic_pole(
+    surface: &impl PreMeshableSurface,
+    point: SurfacePoint,
+    axis: usize,
+    period: f64,
+    tolerance: f64,
+) -> bool {
+    surface.evaluate(point.x, point.y).distance(point.point) <= tolerance
+        && sampled_periodic_collapse(surface, axis, point.uv, period)
+}
+
 fn singular_periodic_other_parameter(
     curve: &[SurfacePoint],
     surface: &impl PreMeshableSurface,

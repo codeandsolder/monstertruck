@@ -202,3 +202,28 @@ fn certified_knot_span_preserves_nonuniform_parameter_stations_and_reversal() {
     assert_eq!(uv.curve().0.y.to_bits(), 0.0_f64.to_bits());
     assert_eq!(uv.curve().1.y.to_bits(), 0.0_f64.to_bits());
 }
+
+#[test]
+fn exact_revolution_generator_trim_retains_angle_at_an_extrapolated_apex() {
+    // A STEP cone's line profile starts on the reference circle; its apex
+    // is an ordinary point of the analytic continuation, outside [0, 1].
+    let profile = Line(Point3::new(1.0, 0.0, 0.0), Point3::new(2.0, 0.0, 1.0));
+    let surface = RevolutionSurface::by_revolution(profile, Point3::origin(), Vector3::unit_z());
+    for angle in [FRAC_PI_4, std::f64::consts::PI, 5.0] {
+        let apex = surface.evaluate(-1.0, angle);
+        let rim = surface.evaluate(0.0, angle);
+        for (u0, u1, curve) in [(-1.0, 0.0, Line(apex, rim)), (0.0, -1.0, Line(rim, apex))] {
+            let boundary = curve
+                .exact_parameter_boundary_2d(&surface)
+                .expect("the apex-to-rim generator is an exact isoparametric trim");
+            let line = boundary.curve();
+            assert!((line.0.x - u0).abs() <= KERNEL_EPSILON);
+            assert!((line.1.x - u1).abs() <= KERNEL_EPSILON);
+            assert!((line.0.y - line.1.y).abs() <= KERNEL_EPSILON);
+            for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let uv = line.evaluate(t);
+                assert!(surface.evaluate(uv.x, uv.y).near(&curve.evaluate(t)));
+            }
+        }
+    }
+}
