@@ -541,8 +541,24 @@ impl Frame {
                     .map(|node| node.unchecked_into::<Element>())
                     .filter_map(|element| {
                         let edge = element.get_bounding_client_rect().right();
-                        (edge > right)
-                            .then(|| format!("{}#{} {:.1}", element.tag_name(), element.id(), edge))
+                        (edge > right).then(|| {
+                            let parent = element.parent_element().map_or_else(String::new, |p| {
+                                format!(
+                                    "{}#{}.{}",
+                                    p.tag_name(),
+                                    p.id(),
+                                    p.get_attribute("class").unwrap_or_default()
+                                )
+                            });
+                            format!(
+                                "{}#{}.{} within {} {:.1}",
+                                element.tag_name(),
+                                element.id(),
+                                element.get_attribute("class").unwrap_or_default(),
+                                parent,
+                                edge
+                            )
+                        })
                     })
                     .take(12)
                     .collect::<Vec<_>>();
