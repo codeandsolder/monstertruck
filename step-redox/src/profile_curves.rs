@@ -1,4 +1,7 @@
-use monstertruck_planar::curved::{AnalyticEdge, analytic_area_twice};
+use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use monstertruck_planar::curved::{
+    AnalyticEdge, ContainmentTolerance, analytic_area_twice, analytic_contains,
+};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -70,43 +73,25 @@ impl RecoveredProfileCurve {
 
     pub(crate) fn start_point(&self) -> Option<[f64; 2]> {
         match self {
-            Self::Line { start_mm, .. } => Some(*start_mm),
-            Self::CircleArc {
-                center_mm,
-                radius_mm,
-                start_angle_rad,
-                ..
-            } => Some([
-                center_mm[0] + radius_mm * start_angle_rad.cos(),
-                center_mm[1] + radius_mm * start_angle_rad.sin(),
-            ]),
             Self::Bezier {
                 control_points_mm, ..
             }
             | Self::BSpline {
                 control_points_mm, ..
             } => control_points_mm.first().copied(),
+            _ => self.analytic_edge().map(AnalyticEdge::start_point),
         }
     }
 
     pub(crate) fn end_point(&self) -> Option<[f64; 2]> {
         match self {
-            Self::Line { end_mm, .. } => Some(*end_mm),
-            Self::CircleArc {
-                center_mm,
-                radius_mm,
-                end_angle_rad,
-                ..
-            } => Some([
-                center_mm[0] + radius_mm * end_angle_rad.cos(),
-                center_mm[1] + radius_mm * end_angle_rad.sin(),
-            ]),
             Self::Bezier {
                 control_points_mm, ..
             }
             | Self::BSpline {
                 control_points_mm, ..
             } => control_points_mm.last().copied(),
+            _ => self.analytic_edge().map(AnalyticEdge::end_point),
         }
     }
 
@@ -159,6 +144,30 @@ impl RecoveredProfileCurve {
         }
     }
 
+    pub(crate) const fn analytic_edge(&self) -> Option<AnalyticEdge> {
+        match self {
+            Self::Line {
+                start_mm, end_mm, ..
+            } => Some(AnalyticEdge::Line {
+                start: *start_mm,
+                end: *end_mm,
+            }),
+            Self::CircleArc {
+                center_mm,
+                radius_mm,
+                start_angle_rad,
+                end_angle_rad,
+                ..
+            } => Some(AnalyticEdge::Circle {
+                center: *center_mm,
+                radius: *radius_mm,
+                start_angle: *start_angle_rad,
+                end_angle: *end_angle_rad,
+            }),
+            Self::Bezier { .. } | Self::BSpline { .. } => None,
+        }
+    }
+
     pub(crate) const fn is_spline(&self) -> bool {
         matches!(self, Self::Bezier { .. } | Self::BSpline { .. })
     }
@@ -167,28 +176,24 @@ impl RecoveredProfileCurve {
 /// Signed area of a complete line/circular-arc profile. Splines have no
 /// analytic measurement through this interface, rather than zero area.
 pub(crate) fn signed_area_curves(curves: &[RecoveredProfileCurve]) -> Option<f64> {
-    let edges = curves.iter().map(|curve| match curve {
-        RecoveredProfileCurve::Line {
-            start_mm, end_mm, ..
-        } => Some(AnalyticEdge::Line {
-            start: *start_mm,
-            end: *end_mm,
-        }),
-        RecoveredProfileCurve::CircleArc {
-            center_mm,
-            radius_mm,
-            start_angle_rad,
-            end_angle_rad,
-            ..
-        } => Some(AnalyticEdge::Circle {
-            center: *center_mm,
-            radius: *radius_mm,
-            start_angle: *start_angle_rad,
-            end_angle: *end_angle_rad,
-        }),
-        RecoveredProfileCurve::Bezier { .. } | RecoveredProfileCurve::BSpline { .. } => None,
-    });
-    Some(0.5 * analytic_area_twice(edges)?)
+    Some(0.5 * analytic_area_twice(curves.iter().map(RecoveredProfileCurve::analytic_edge))?)
+}
+
+/// Analytic containment without copying source-edge provenance.
+pub(crate) fn profile_contains(
+    curves: &[RecoveredProfileCurve],
+    point: [f64; 2],
+    margin: f64,
+) -> Option<bool> {
+    analytic_contains(
+        curves.iter().map(RecoveredProfileCurve::analytic_edge),
+        point,
+        ContainmentTolerance {
+            margin,
+            minimum_length: DEFAULT_STEP_RECOVERY_TOLERANCES.numerical_geometry_mm,
+            angular: DEFAULT_STEP_RECOVERY_TOLERANCES.solid_direction,
+        },
+    )
 }
 
 /// Filled area of an outer profile with holes, independent of traversal sign.

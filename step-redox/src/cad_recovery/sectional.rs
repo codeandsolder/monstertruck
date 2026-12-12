@@ -17,9 +17,9 @@ use crate::math3::{
     add, canonical_unit_direction, cross, distance, dot, mul, norm, normalize,
     point_to_unit_line_distance, sub,
 };
+use crate::profile_curves::profile_contains;
 use crate::profile_curves::{RecoveredProfileCurve, signed_area_curves};
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
-use crate::solid_extrusions::profile_contains_with_rotated_ray;
 use anyhow::Result;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::BTreeMap;
@@ -290,9 +290,7 @@ fn section_groups(rings: &[Vec<RecoveredProfileCurve>]) -> Option<Vec<Vec<usize>
         let mut parents = Vec::new();
         let witness = ring.first()?.start_point()?;
         for &j in outers.keys() {
-            if areas[j] > -areas[i]
-                && profile_contains_with_rotated_ray(&rings[j], witness, IDENTITY_MM)?
-            {
+            if areas[j] > -areas[i] && profile_contains(&rings[j], witness, IDENTITY_MM)? {
                 parents.push(j);
             }
         }
@@ -585,17 +583,14 @@ mod tests {
         }];
         let island = rectangle(-0.5, -0.5, 1.0, 1.0);
         assert_eq!(
-            profile_contains_with_rotated_ray(&circle, [0.0, 0.0], IDENTITY_MM),
+            profile_contains(&circle, [0.0, 0.0], IDENTITY_MM),
             Some(true)
         );
         assert_eq!(
-            profile_contains_with_rotated_ray(&circle, [3.0, 0.0], IDENTITY_MM),
+            profile_contains(&circle, [3.0, 0.0], IDENTITY_MM),
             Some(false)
         );
-        assert_eq!(
-            profile_contains_with_rotated_ray(&circle, [2.0, 0.0], IDENTITY_MM),
-            None
-        );
+        assert_eq!(profile_contains(&circle, [2.0, 0.0], IDENTITY_MM), None);
         let profiles = section_profiles(&[outer, circle, island]).unwrap();
         assert_eq!(profiles.len(), 2);
         assert_eq!(profiles[0].loops.len(), 2);
