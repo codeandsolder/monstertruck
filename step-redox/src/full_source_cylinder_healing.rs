@@ -11,20 +11,24 @@ use monstertruck_io::step::load::StepModelSpace;
 use crate::{
     brep,
     source_edge_healing::{
-        CylinderHealingEvidence, CylinderHealingRequest, propose_cylinder_intersection_healing,
-        require_source_displacement_budget, require_source_repair_scope,
+        CylinderHealingEvidence, CylinderHealingRequest,
+        finite_document::{
+            SerializedIntersection, repair_finite_document, replace_finite_edge,
+            serialize_intersection,
+        },
+        propose_cylinder_intersection_healing, require_source_displacement_budget,
+        require_source_repair_scope,
     },
     source_edge_locus::StepEdge,
-    step_entities::{enumeration_bool, simple_parameters_mut},
-    step_graph::{build_index, entity_id, entity_ref_value, visit_entity_refs},
-    step_io::write_exchange,
+    step_graph::{build_index, entity_id},
 };
 use anyhow::{Context, Result, bail};
 use monstertruck_geometry::prelude::{InnerSpace, Matrix4, Point3, Transformed};
-use monstertruck_io::step::{load::ParsedStepSource, save::StepDisplay};
+#[cfg(test)]
+use monstertruck_io::step::load::ParsedStepSource;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
-use step_p21::ast::{DataSection, EntityInstance, Name, Parameter};
+use std::collections::HashMap;
+use step_p21::ast::{DataSection, EntityInstance};
 
 /// Explicit request to heal a particular source edge in its own solid.
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -120,13 +124,6 @@ fn prepare(source: &DataSection, request: FullSourceCylinderRepair) -> Result<Pr
     })
 }
 
-struct NativeEntities {
-    entities: Vec<EntityInstance>,
-    intersection: u64,
-    leader: u64,
-    control_error_mm: f64,
-}
-
 fn serialized_control_error(
     prepared: &PreparedRepair,
     entities: &[EntityInstance],
@@ -180,59 +177,21 @@ fn serialized_control_error(
     Ok(error)
 }
 
-fn native_entities(section: &DataSection, prepared: &PreparedRepair) -> Result<NativeEntities> {
-    let high = section.entities.iter().map(entity_id).max().unwrap_or(0);
-    let intersection = high
-        .checked_add(1)
-        .context("STEP entity namespace exhausted")?;
-    let leader_id = intersection
-        .checked_add(1)
-        .context("STEP entity namespace exhausted")?;
+fn native_entities(
+    section: &DataSection,
+    prepared: &PreparedRepair,
+) -> Result<(SerializedIntersection, f64)> {
     let mut leader = prepared.leader.curve.clone();
     let inverse_scale = prepared.evidence.source_coordinate_scale_mm.recip();
     if !inverse_scale.is_finite() || inverse_scale <= 0.0 {
         bail!("invalid coordinate conversion for finite STEP leader");
     }
     leader.transform_by(Matrix4::from_scale(inverse_scale));
-    let first = usize::try_from(leader_id)?;
-    let [primary, secondary] = prepared.surfaces;
-    let fragment = format!(
-        "#{intersection}=INTERSECTION_CURVE('',#{leader_id},(#{primary},#{secondary}),.CURVE_3D.);\n{}",
-        StepDisplay::new(&leader, first),
-    );
-    let document = format!(
-        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('bounded analytical intersection'),'2;1');\n\
-        FILE_NAME('geometry','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n{fragment}\nENDSEC;\nEND-ISO-10303-21;\n"
-    );
-    let mut exchange = step_p21::parser::parse(&document)?;
-    let local = exchange
-        .data
-        .pop()
-        .context("generated STEP leader has no DATA section")?;
-    let index = build_index(&local.entities);
-    if index.len() != local.entities.len()
-        || !index.contains_key(&intersection)
-        || !index.contains_key(&leader_id)
-        || index.keys().any(|&id| id <= high)
-    {
-        bail!("generated intersection has invalid local entity IDs");
-    }
-    for entity in &local.entities {
-        let mut valid = true;
-        visit_entity_refs(entity, &mut |id| {
-            valid &= index.contains_key(&id) || prepared.surfaces.contains(&id);
-        });
-        if !valid {
-            bail!("generated intersection contains dangling references");
-        }
-    }
-    let control_error_mm = serialized_control_error(prepared, &local.entities, &index, leader_id)?;
-    Ok(NativeEntities {
-        entities: local.entities,
-        intersection,
-        leader: leader_id,
-        control_error_mm,
-    })
+    let native = serialize_intersection(section, prepared.surfaces, &leader)?;
+    let index = build_index(&native.entities);
+    let control_error =
+        serialized_control_error(prepared, &native.entities, &index, native.leader)?;
+    Ok((native, control_error))
 }
 
 fn apply(
@@ -240,12 +199,14 @@ fn apply(
     request: FullSourceCylinderRepair,
     prepared: PreparedRepair,
 ) -> Result<FullSourceCylinderRepairEvidence> {
-    let NativeEntities {
-        entities: extra,
-        intersection,
-        leader,
+    let (
+        SerializedIntersection {
+            entities: extra,
+            intersection,
+            leader,
+        },
         control_error_mm,
-    } = native_entities(section, &prepared)?;
+    ) = native_entities(section, &prepared)?;
     let maximum_error = prepared.leader.maximum_error + control_error_mm;
     if !maximum_error.is_finite()
         || maximum_error > request.leader_tolerance_mm
@@ -264,20 +225,17 @@ fn apply(
         source_to_leader_separation_mm[1],
         request.max_source_displacement_mm,
     )?;
-    let index = build_index(&section.entities);
-    let edge = simple_parameters_mut(section, &index, request.edge_id, "EDGE_CURVE")?;
-    if edge.len() != 5
-        || entity_ref_value(&edge[1]) != Some(original.source_start_vertex_id)
-        || entity_ref_value(&edge[2]) != Some(original.source_end_vertex_id)
-        || entity_ref_value(&edge[3]) != Some(original.original_basis_curve_id)
-        || enumeration_bool(&edge[4]) != Some(original.source_curve_same_sense)
-    {
-        bail!("source edge topology changed during repair");
-    }
-    // The normalized leader parameter follows the original spline basis
-    // direction even when the analytical sweep is negative. Consequently
-    // the original EDGE_CURVE same_sense and all coedges remain unchanged.
-    edge[3] = Parameter::Ref(Name::Entity(intersection));
+    replace_finite_edge(
+        section,
+        request.edge_id,
+        [
+            original.source_start_vertex_id,
+            original.source_end_vertex_id,
+        ],
+        original.original_basis_curve_id,
+        original.source_curve_same_sense,
+        intersection,
+    )?;
     let ids = extra.iter().map(entity_id).collect();
     section.entities.extend(extra);
     Ok(FullSourceCylinderRepairEvidence {
@@ -311,38 +269,13 @@ pub fn heal_cylinder_step_document(
     bytes: &[u8],
     requests: &[FullSourceCylinderRepair],
 ) -> Result<FullSourceCylinderHealing> {
-    if requests.is_empty() {
-        bail!("no requested cylinder intersection repairs");
-    }
-    let original = ParsedStepSource::parse(bytes)?.exchange;
-    crate::step_io::require_supported_sections(&original)?;
-    let mut revised = original.clone();
-    let mut seen = HashSet::new();
-    let mut manifest = Vec::with_capacity(requests.len());
-    for &request in requests {
-        if !seen.insert((request.data_section, request.edge_id)) {
-            bail!("duplicate cylinder intersection repair");
-        }
-        let source = original
-            .data
-            .get(request.data_section)
-            .context("source DATA section absent")?;
-        let prepared = prepare(source, request)?;
-        let destination = revised
-            .data
-            .get_mut(request.data_section)
-            .context("destination DATA section absent")?;
-        manifest.push(apply(destination, request, prepared)?);
-    }
-    let step = write_exchange(&revised)?;
-    let roundtrip = ParsedStepSource::parse(step.as_bytes())?.exchange;
-    if roundtrip.data != revised.data {
-        bail!("serialized repaired source changed DATA entity values");
-    }
-    Ok(FullSourceCylinderHealing {
-        step,
-        repairs: manifest,
-    })
+    let (step, repairs) = repair_finite_document(
+        bytes,
+        requests,
+        |r| (r.data_section, r.edge_id),
+        |source, destination, request| apply(destination, request, prepare(source, request)?),
+    )?;
+    Ok(FullSourceCylinderHealing { step, repairs })
 }
 
 #[cfg(test)]

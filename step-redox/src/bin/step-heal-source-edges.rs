@@ -55,6 +55,16 @@ enum Healing {
         #[arg(long)]
         max_leader_segments: u32,
     },
+    /// Regular analytical intersection of a spline extrusion and a cylinder.
+    ExtrusionCylinders {
+        /// Repeat `DATA_SECTION:SOLID_ID:EDGE_ID:EXTRUSION_FACE_ID:CYLINDER_FACE_ID`.
+        #[arg(long, required = true)]
+        repair: Vec<String>,
+        #[arg(long)]
+        leader_tolerance_mm: f64,
+        #[arg(long)]
+        max_leader_segments: usize,
+    },
 }
 
 #[cfg(feature = "cad-kernel-monstertruck")]
@@ -107,6 +117,9 @@ fn main() -> Result<()> {
     use step_redox::{
         full_source_cylinder_healing::{FullSourceCylinderRepair, heal_cylinder_step_document},
         full_source_hyperbola_healing::{FullSourceHyperbolaRepair, heal_step_document},
+        source_edge_healing::extrusion_cylinder::{
+            FullSourceExtrusionCylinderRepair, heal_extrusion_cylinder_step_document,
+        },
     };
     let cli = Cli::parse();
     let original = std::fs::read(&cli.input)
@@ -159,6 +172,33 @@ fn main() -> Result<()> {
             let revised = heal_cylinder_step_document(&original, &specs)?;
             write_new(&cli.output, &revised.step, &revised.repairs)
         }
+        Healing::ExtrusionCylinders {
+            repair,
+            leader_tolerance_mm,
+            max_leader_segments,
+        } => {
+            let specs = repair
+                .iter()
+                .map(|s| {
+                    let (data_section, [solid_id, edge_id, extrusion_face_id, cylinder_face_id]) =
+                        parse_repair(s)?;
+                    Ok(FullSourceExtrusionCylinderRepair {
+                        data_section,
+                        solid_id,
+                        edge_id,
+                        extrusion_face_id,
+                        cylinder_face_id,
+                        endpoint_tolerance_mm,
+                        target_gap_mm,
+                        max_source_displacement_mm: cli.max_source_displacement_mm,
+                        leader_tolerance_mm,
+                        max_leader_segments,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let revised = heal_extrusion_cylinder_step_document(&original, &specs)?;
+            write_new(&cli.output, &revised.step, &revised.repairs)
+        }
     }
 }
 
@@ -205,7 +245,20 @@ mod tests {
             "--max-leader-segments",
             "8192",
         ];
-        for suffix in [hyperbolas.as_slice(), cylinders.as_slice()] {
+        let extrusion_cylinders = [
+            "extrusion-cylinders",
+            "--repair",
+            "0:7849:3744:4915:3748",
+            "--leader-tolerance-mm",
+            "1e-8",
+            "--max-leader-segments",
+            "8192",
+        ];
+        for suffix in [
+            hyperbolas.as_slice(),
+            cylinders.as_slice(),
+            extrusion_cylinders.as_slice(),
+        ] {
             assert!(Cli::try_parse_from(prefix.into_iter().chain(suffix.iter().copied())).is_err());
             let cli = Cli::try_parse_from(
                 prefix

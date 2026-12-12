@@ -172,6 +172,61 @@ pub fn proof_bezier_spans(curve: &BsplineCurve<Vector4>) -> Option<Vec<ProofBezi
 
 use monstertruck_core::interval::Interval;
 
+fn binomials(degree: usize) -> Option<Vec<Interval>> {
+    let degree = u32::try_from(degree).ok()?;
+    let mut result = vec![Interval::point(1.0)];
+    for i in 0..degree {
+        let next = result
+            .last()?
+            .scale(f64::from(degree - i))
+            .checked_div(Interval::point(f64::from(i + 1)))?;
+        result.push(next);
+    }
+    Some(result)
+}
+
+pub(crate) fn product_weights(a: usize, b: usize) -> Option<Vec<Vec<Interval>>> {
+    let left = binomials(a)?;
+    let right = binomials(b)?;
+    let combined = binomials(a.checked_add(b)?)?;
+    left.iter()
+        .enumerate()
+        .map(|(i, x)| {
+            right
+                .iter()
+                .enumerate()
+                .map(|(j, y)| {
+                    x.mul_outward(*y)
+                        .checked_div(combined[i + j])?
+                        .intersection(Interval::range(0.0, 1.0))
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Multiply two scalar Bernstein polynomials with the supplied product weights.
+pub(crate) fn interval_product(
+    a: &[Interval],
+    b: &[Interval],
+    weights: &[Vec<Interval>],
+) -> Option<Vec<Interval>> {
+    if a.is_empty()
+        || b.is_empty()
+        || weights.len() != a.len()
+        || weights.iter().any(|row| row.len() != b.len())
+    {
+        return None;
+    }
+    let mut result = vec![Interval::point(0.0); a.len() + b.len() - 1];
+    for (i, &x) in a.iter().enumerate() {
+        for (j, &y) in b.iter().enumerate() {
+            result[i + j] = result[i + j].add_outward(x.mul_outward(y).mul_outward(weights[i][j]));
+        }
+    }
+    result.iter().all(|v| v.finite()).then_some(result)
+}
+
 /// Four outward-rounded homogeneous Cartesian coefficients (X, Y, Z, W).
 pub type IntervalControl = [Interval; 4];
 
@@ -453,6 +508,34 @@ pub fn certify_rational_curve_subdivision<'a>(
         }
     }
     (same_algebraic_knot(cursor, end) && maximum.is_finite()).then_some(maximum)
+}
+
+/// Bound the pointwise displacement of two positive rational control nets in
+/// the same basis (Bernstein or B-spline). All control coefficients may be
+/// interval-enclosed, so this also covers extraction and storage arithmetic.
+pub(crate) fn rational_control_difference(
+    original: &[IntervalControl],
+    replacement: &[IntervalControl],
+) -> Option<f64> {
+    if original.len() != replacement.len() {
+        return None;
+    }
+    let old = RationalControlBounds::from_controls(original.iter())?;
+    let new = RationalControlBounds::from_controls(replacement.iter())?;
+    let mut delta = [Interval::point(0.0); 4];
+    for (p, q) in original.iter().zip(replacement) {
+        for k in 0..4 {
+            delta[k] = delta[k].union(q[k].sub_outward(p[k]));
+        }
+    }
+    let mut squared = Interval::point(0.0);
+    for k in 0..3 {
+        let error = delta[k]
+            .sub_outward(old.position[k].mul_outward(delta[3]))
+            .checked_div(new.weight)?;
+        squared = squared.add_outward(error.square());
+    }
+    Some(squared.sqrt()?.hi)
 }
 
 /// Positive rational control-hull bounds shared by curve and surface proofs.

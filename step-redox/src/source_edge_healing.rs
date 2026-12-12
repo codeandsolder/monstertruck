@@ -25,6 +25,9 @@ use monstertruck_geometry::prelude::{
 use serde::Serialize;
 
 mod cylinder_intersection;
+/// Bounded repair of source spline-extrusion/cylinder intersection edges.
+pub mod extrusion_cylinder;
+pub(crate) mod finite_document;
 #[cfg(test)]
 mod tessellation_tests;
 pub use cylinder_intersection::{
