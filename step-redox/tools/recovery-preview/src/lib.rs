@@ -1604,10 +1604,20 @@ mod tests {
         let body = session.summary().bodies.first().context("fixture body")?;
         assert_eq!(body.id, "4570");
         let source = session.tessellate(body.section, body.id.parse()?, 0.01, None)?;
-        assert_eq!(source.info.status, "complete", "{:?}", source.info.notes);
+        assert_eq!(
+            source.info.status,
+            StageStatus::Complete,
+            "{:?}",
+            source.info.notes
+        );
         assert!(source.info.triangles > 0);
         let native = session.recover_native()?;
-        assert_eq!(native.info.status, "complete", "{:?}", native.info.notes);
+        assert_eq!(
+            native.info.status,
+            StageStatus::Complete,
+            "{:?}",
+            native.info.notes
+        );
         assert_eq!(native.info.native_boundary_verified, Some(true));
         assert!(native.info.triangles > 0);
         assert_eq!(
