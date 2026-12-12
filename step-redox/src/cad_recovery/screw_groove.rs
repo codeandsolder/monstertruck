@@ -496,7 +496,7 @@ pub fn certified_screw_boundaries(
 ///
 /// The authored rational sweep and the mouth support are retained separately
 /// from the trim: no source solid is admitted by this detector alone.
-#[must_use]
+#[must_use = "The returned candidates must be independently qualified before recovery."]
 pub fn detect_rational_screw_grooves(entities: &[EntityInstance]) -> Vec<RationalScrewGroove> {
     let index = crate::step_graph::build_index(entities);
     let units = SourceLengthUnits::new(entities, &index);
