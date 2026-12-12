@@ -172,7 +172,7 @@ fn combine(
         }
     }
     chosen.sort_unstable_by_key(|(id, _)| *id);
-    let (selected_proposals, selected) = chosen.into_iter().unzip();
+    let (selected_proposals, selected): (Vec<_>, Vec<_>) = chosen.into_iter().unzip();
     let consolidated_supports = count - carriers.iter().flatten().count();
     Ok(PartitionAlternative {
         partition: SurfaceRegionPartition {
