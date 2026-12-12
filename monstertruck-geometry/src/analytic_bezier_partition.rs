@@ -243,18 +243,9 @@ impl IntervalBezierSpan {
     /// Subdivide at the exact local midpoint by outward-rounded de Casteljau.
     #[must_use = "both subspans together enclose the complete original span"]
     pub fn split(&self) -> Option<[Self; 2]> {
-        let mut work = self.values.clone();
-        let mut first = vec![*work.first()?];
-        let mut last = vec![*work.last()?];
-        for count in (1..work.len()).rev() {
-            for i in 0..count {
-                work[i] =
-                    std::array::from_fn(|k| work[i][k].add_outward(work[i + 1][k]).scale(0.5));
-            }
-            first.push(work[0]);
-            last.push(work[count - 1]);
-        }
-        last.reverse();
+        let [first, last] = subdivide_controls(&self.values, |a, b| {
+            Some(std::array::from_fn(|k| a[k].add_outward(b[k]).scale(0.5)))
+        })?;
         let middle = self.parameter[0].midpoint(self.parameter[1]);
         Some([
             Self {
@@ -267,6 +258,69 @@ impl IntervalBezierSpan {
             },
         ])
     }
+}
+
+fn subdivide_controls(
+    values: &[IntervalControl],
+    blend: impl Fn(IntervalControl, IntervalControl) -> Option<IntervalControl>,
+) -> Option<[Vec<IntervalControl>; 2]> {
+    let mut work = values.to_vec();
+    let mut first = vec![*work.first()?];
+    let mut last = vec![*work.last()?];
+    for count in (1..work.len()).rev() {
+        for i in 0..count {
+            work[i] = blend(work[i], work[i + 1])?;
+        }
+        first.push(work[0]);
+        last.push(work[count - 1]);
+    }
+    last.reverse();
+    Some([first, last])
+}
+
+fn subdivide_at(
+    values: &[IntervalControl],
+    [left, right]: [f64; 2],
+    cut: f64,
+) -> Option<[Vec<IntervalControl>; 2]> {
+    if same_algebraic_knot(cut, left) {
+        return Some([vec![*values.first()?; values.len()], values.to_vec()]);
+    }
+    if same_algebraic_knot(cut, right) {
+        return Some([values.to_vec(), vec![*values.last()?; values.len()]]);
+    }
+    let alpha = interval_alpha(cut, left, right)?;
+    subdivide_controls(values, |a, b| Some(interval_affine_blend(a, b, alpha)))
+}
+
+/// Restrict an already enclosed Bernstein span to an exact input subinterval.
+/// A zero-width subinterval is its constant one-sided boundary value.
+pub(crate) fn restrict_controls(
+    values: &[IntervalControl],
+    source: [f64; 2],
+    target: [f64; 2],
+) -> Option<Vec<IntervalControl>> {
+    if ![source[0], source[1], target[0], target[1]]
+        .into_iter()
+        .all(f64::is_finite)
+        || !(source[0] <= target[0] && target[0] <= target[1] && target[1] <= source[1])
+        || source[0] >= source[1]
+    {
+        return None;
+    }
+    if source
+        .into_iter()
+        .zip(target)
+        .all(|(a, b)| same_algebraic_knot(a, b))
+    {
+        return Some(values.to_vec());
+    }
+    if same_algebraic_knot(target[0], source[1]) {
+        return Some(vec![*values.last()?; values.len()]);
+    }
+    let [_, right] = subdivide_at(values, source, target[0])?;
+    let [restricted, _] = subdivide_at(&right, [target[0], source[1]], target[1])?;
+    Some(restricted)
 }
 
 /// Exact active partition of a validated B-spline axis.
@@ -406,17 +460,32 @@ fn interval_blend(
     left: f64,
     right: f64,
 ) -> Option<IntervalControl> {
+    Some(interval_affine_blend(
+        a,
+        b,
+        interval_alpha(parameter, left, right)?,
+    ))
+}
+
+fn interval_alpha(parameter: f64, left: f64, right: f64) -> Option<Interval> {
     let left = Interval::point(left);
-    let alpha = Interval::point(parameter)
+    Interval::point(parameter)
         .sub_outward(left)
         .checked_div(Interval::point(right).sub_outward(left))?
-        .intersection(Interval::range(0.0, 1.0))?;
-    Some(std::array::from_fn(|i| {
+        .intersection(Interval::range(0.0, 1.0))
+}
+
+fn interval_affine_blend(
+    a: IntervalControl,
+    b: IntervalControl,
+    alpha: Interval,
+) -> IntervalControl {
+    std::array::from_fn(|i| {
         let hull = a[i].union(b[i]);
         a[i].add_outward(b[i].sub_outward(a[i]).mul_outward(alpha))
             .intersection(hull)
             .unwrap_or(hull)
-    }))
+    })
 }
 
 /// Enclose every active Bézier span of the actual homogeneous curve.

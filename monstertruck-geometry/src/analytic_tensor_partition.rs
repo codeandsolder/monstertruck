@@ -3,11 +3,13 @@
 use crate::{
     IntervalBezierSpan, IntervalControl,
     analytic_bezier_partition::{
-        active_knot_partition, interval_bezier_spans_on_partition, same_algebraic_knot,
+        active_knot_partition, interval_bezier_spans_on_partition, restrict_controls,
+        same_algebraic_knot,
     },
-    prelude::{BsplineSurface, Vector4},
+    prelude::{BsplineSurface, Point3, Vector4},
 };
 use monstertruck_core::interval::Interval;
+use std::borrow::Cow;
 
 const MAX_COEFFICIENTS: usize = 1 << 20;
 const MAX_EXTRACTION_STEPS: usize = 1 << 25;
@@ -131,21 +133,65 @@ pub fn extract(
     origin: [f64; 3],
 ) -> Option<Vec<Net>> {
     let net = normalized_controls(surface, origin)?;
+    extract_net(
+        &net,
+        [
+            surface.knot_vector_u().as_ref(),
+            surface.knot_vector_v().as_ref(),
+        ],
+        u,
+        v,
+    )
+}
+
+/// Extract polynomial controls directly with unit homogeneous weights,
+/// without first cloning and rationalizing the original B-spline surface.
+pub(crate) fn extract_polynomial(
+    surface: &BsplineSurface<Point3>,
+    u: &[f64],
+    v: &[f64],
+    origin: [f64; 3],
+) -> Option<Vec<Net>> {
+    let controls = surface.control_points();
+    let width = controls.first()?.len();
+    if controls.len().checked_mul(width)? > MAX_COEFFICIENTS
+        || controls.iter().any(|row| row.len() != width)
+    {
+        return None;
+    }
+    let net = controls
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|point| {
+                    let coords = std::array::from_fn::<_, 3, _>(|axis| {
+                        Interval::point(point[axis]).sub_outward(Interval::point(origin[axis]))
+                    });
+                    coords
+                        .iter()
+                        .all(|coordinate| coordinate.finite())
+                        .then_some([coords[0], coords[1], coords[2], Interval::point(1.0)])
+                })
+                .collect::<Option<Vec<_>>>()
+        })
+        .collect::<Option<Net>>()?;
+    extract_net(
+        &net,
+        [
+            surface.knot_vector_u().as_ref(),
+            surface.knot_vector_v().as_ref(),
+        ],
+        u,
+        v,
+    )
+}
+
+fn extract_net(net: &Net, knots: [&[f64]; 2], u: &[f64], v: &[f64]) -> Option<Vec<Net>> {
     let mut result = Vec::new();
     let mut coefficients = 0_usize;
     let mut work = MAX_EXTRACTION_STEPS;
-    for strip in extract_rows(
-        &transpose(&net)?,
-        surface.knot_vector_u().as_ref(),
-        u,
-        &mut work,
-    )? {
-        for patch in extract_rows(
-            &transpose(&strip)?,
-            surface.knot_vector_v().as_ref(),
-            v,
-            &mut work,
-        )? {
+    for strip in extract_rows(&transpose(net)?, knots[0], u, &mut work)? {
+        for patch in extract_rows(&transpose(&strip)?, knots[1], v, &mut work)? {
             coefficients =
                 coefficients.checked_add(patch.len().checked_mul(patch.first()?.len())?)?;
             if coefficients > MAX_COEFFICIENTS {
@@ -178,6 +224,47 @@ pub fn split(net: &Net, along_u: bool) -> Option<[Net; 2]> {
     }
     let [a, b] = split_rows(&transpose(net)?)?;
     Some([transpose(&a)?, transpose(&b)?])
+}
+
+/// Restrict a tensor Bernstein patch without knot snapping or re-extracting
+/// the whole original surface. An unchanged rectangle retains its borrow.
+pub(crate) fn restrict<'a>(
+    net: &'a Net,
+    source: [[f64; 2]; 2],
+    target: [[f64; 2]; 2],
+    work: &mut usize,
+) -> Option<Cow<'a, Net>> {
+    let unchanged = |axis: usize| {
+        source[axis]
+            .into_iter()
+            .zip(target[axis])
+            .all(|(a, b)| same_algebraic_knot(a, b))
+    };
+    if unchanged(0) && unchanged(1) {
+        return Some(Cow::Borrowed(net));
+    }
+    let nu = net.len();
+    let nv = net.first()?.len();
+    // Two de Casteljau splits per restricted axis. Charge the same proof
+    // work pool for all restriction arithmetic, including transpositions.
+    let count = nu.checked_mul(nv)?;
+    let operations = count.checked_mul(nu.checked_add(nv)?)?.checked_mul(2)?;
+    *work = work.checked_sub(operations)?;
+    let restrict_rows = |rows: &Net, axis: usize| {
+        rows.iter()
+            .map(|row| restrict_controls(row, source[axis], target[axis]))
+            .collect::<Option<Net>>()
+    };
+    let v = if unchanged(1) {
+        Cow::Borrowed(net)
+    } else {
+        Cow::Owned(restrict_rows(net, 1)?)
+    };
+    if unchanged(0) {
+        Some(v)
+    } else {
+        Some(Cow::Owned(transpose(&restrict_rows(&transpose(&v)?, 0)?)?))
+    }
 }
 
 pub fn boundary_spans(patches: &[Net], nu: usize, nv: usize) -> Option<[Vec<Arc>; 4]> {

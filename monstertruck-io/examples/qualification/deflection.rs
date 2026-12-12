@@ -1,10 +1,14 @@
-//! Filled-facet accuracy is independent of strict shell closure. Only
-//! structurally recognized carriers have a continuous residual certificate;
-//! unknown surfaces and inconclusive bounds remain explicitly unqualified.
+//! Filled-facet accuracy is independent of strict shell closure.
+//! Analytic carriers have continuous residual bounds; tensor splines
+//! have outward-rounded UV correspondence proofs. Unsupported surfaces
+//! and inconclusive bounds remain explicitly unqualified.
 
 use anyhow::{Result, ensure};
 use monstertruck_core::analytic_support::AnalyticFacetModel;
-use monstertruck_geometry::meridian_carrier::SurfaceCarrier;
+use monstertruck_geometry::{
+    analytic_tensor_deviation::{TensorDeviationOptions, TensorFacetModel},
+    meridian_carrier::SurfaceCarrier,
+};
 use monstertruck_io::step::load::{
     StepFaceProvenance, convert::StepCompressedTrimmedShell, step_geometry::Surface,
 };
@@ -112,6 +116,32 @@ impl AuditCarrier {
     }
 }
 
+enum AuditModel {
+    Analytic(AuditCarrier),
+    Tensor(TensorFacetModel),
+}
+
+impl AuditModel {
+    fn from_surface(surface: &Surface) -> Option<Self> {
+        if let Some(model) = surface.analytic_facet_model() {
+            return Some(Self::Analytic(AuditCarrier::new(model)));
+        }
+        let tensor = match surface {
+            Surface::Bspline(surface) => TensorFacetModel::from_polynomial(surface),
+            Surface::Nurbs(surface) => TensorFacetModel::new(surface.non_rationalized()),
+            _ => None,
+        }?;
+        Some(Self::Tensor(tensor))
+    }
+
+    const fn kind(&self) -> &'static str {
+        match self {
+            Self::Analytic(_) => "analytic_carrier",
+            Self::Tensor(_) => "tensor_uv",
+        }
+    }
+}
+
 #[derive(Default)]
 struct FaceAudit {
     counts: Counts,
@@ -123,8 +153,9 @@ struct FaceAudit {
 impl FaceAudit {
     fn observe(
         &mut self,
-        carrier: Option<&AuditCarrier>,
+        model: Option<&AuditModel>,
         triangle: [Point3; 3],
+        uv: Option<[Point2; 3]>,
         tolerance: f64,
         index: usize,
     ) {
@@ -138,15 +169,27 @@ impl FaceAudit {
             self.counts.degenerate += 1;
             return;
         }
-        let Some(measured) = carrier.and_then(|carrier| carrier.measure(triangle, tolerance))
-        else {
-            self.counts.unmeasured += 1;
-            return;
-        };
-        self.max_upper = Some(
-            self.max_upper
-                .map_or(measured.upper, |m| m.max(measured.upper)),
-        );
+        match model {
+            Some(AuditModel::Analytic(carrier)) => {
+                if let Some(measured) = carrier.measure(triangle, tolerance) {
+                    self.record_analytic(measured, tolerance, index);
+                } else {
+                    self.counts.unmeasured += 1;
+                }
+            }
+            Some(AuditModel::Tensor(tensor)) => {
+                self.observe_tensor(tensor, triangle, uv, tolerance)
+            }
+            None => self.counts.unmeasured += 1,
+        }
+    }
+
+    fn record_upper(&mut self, upper: f64) {
+        self.max_upper = Some(self.max_upper.map_or(upper, |max| max.max(upper)));
+    }
+
+    fn record_analytic(&mut self, measured: Measurement, tolerance: f64, index: usize) {
+        self.record_upper(measured.upper);
         self.max_witness = Some(
             self.max_witness
                 .map_or(measured.witness, |m| m.max(measured.witness)),
@@ -161,7 +204,33 @@ impl FaceAudit {
         }
     }
 
-    fn from_mesh(carrier: Option<&AuditCarrier>, mesh: &PolygonMesh, tolerance: f64) -> Self {
+    fn observe_tensor(
+        &mut self,
+        tensor: &TensorFacetModel,
+        triangle: [Point3; 3],
+        uv: Option<[Point2; 3]>,
+        tolerance: f64,
+    ) {
+        let Some(uv) = uv else {
+            self.counts.unmeasured += 1;
+            return;
+        };
+        // Bounded proof work per facet. A failed same-parameter proof
+        // does not imply a witnessed nearest-surface distance violation.
+        let options = TensorDeviationOptions {
+            max_deviation: tolerance,
+            max_depth: 16,
+            cell_budget: 4096,
+        };
+        if let Some(certificate) = tensor.certify(uv, triangle, options) {
+            self.record_upper(certificate.upper_bound);
+            self.counts.certified += 1;
+        } else {
+            self.counts.inconclusive += 1;
+        }
+    }
+
+    fn from_mesh(model: Option<&AuditModel>, mesh: &PolygonMesh, tolerance: f64) -> Self {
         let mut audit = Self::default();
         for (index, triangle) in mesh.faces().triangle_iter().enumerate() {
             let [Some(a), Some(b), Some(c)] =
@@ -170,7 +239,14 @@ impl FaceAudit {
                 audit.counts.unmeasured += 1;
                 continue;
             };
-            audit.observe(carrier, [a, b, c], tolerance, index);
+            let uv = match triangle.map(|vertex| {
+                let uv = mesh.uv_coords().get(vertex.uv?)?;
+                Some(Point2::new(uv.x, uv.y))
+            }) {
+                [Some(a), Some(b), Some(c)] => Some([a, b, c]),
+                _ => None,
+            };
+            audit.observe(model, [a, b, c], uv, tolerance, index);
         }
         audit
     }
@@ -180,6 +256,7 @@ impl FaceAudit {
 pub(super) struct Audit {
     counts: Counts,
     unsupported_faces: usize,
+    tensor_faces: usize,
     missing_meshes: usize,
     faces: Vec<Value>,
 }
@@ -225,9 +302,10 @@ impl Audit {
         location: FaceLocation,
         tolerance: f64,
     ) {
-        let carrier = surface.analytic_facet_model().map(AuditCarrier::new);
-        let audit = mesh.map(|mesh| FaceAudit::from_mesh(carrier.as_ref(), mesh, tolerance));
-        self.unsupported_faces += usize::from(carrier.is_none());
+        let model = AuditModel::from_surface(surface);
+        let audit = mesh.map(|mesh| FaceAudit::from_mesh(model.as_ref(), mesh, tolerance));
+        self.unsupported_faces += usize::from(model.is_none());
+        self.tensor_faces += usize::from(matches!(model.as_ref(), Some(AuditModel::Tensor(_))));
         self.missing_meshes += usize::from(mesh.is_none());
         if let Some(audit) = &audit {
             self.counts.add(&audit.counts);
@@ -236,10 +314,13 @@ impl Audit {
             "shell":location.shell,
             "face":location.face,
             "source":location.source,
-            "analytic_carrier":carrier.is_some(),
+            "analytic_carrier":matches!(model.as_ref(),Some(AuditModel::Analytic(_))),
+            "proof_kind":model.as_ref().map_or("unsupported",AuditModel::kind),
             "mesh_present":mesh.is_some(),
             "facets":audit.as_ref().map(|a| a.counts.json()),
             "max_upper_mm":audit.as_ref().and_then(|a| a.max_upper),
+            "upper_bound_complete":audit.as_ref().is_some_and(|a|
+                a.counts.inconclusive == 0 && a.counts.unmeasured == 0),
             "max_witness_mm":audit.as_ref().and_then(|a| a.max_witness),
             "first_violation_triangle":audit.as_ref().and_then(|a| a.first_violation),
         }));
@@ -247,9 +328,10 @@ impl Audit {
 
     pub(super) fn finish(self) -> Value {
         json!({
-            "scope":"filled triangles to infinite analytic carrier; numerical analytic bounds, not finite-trim or reverse-distance proof",
+            "scope":"analytic: filled triangles to infinite carrier; tensor_uv: outward-rounded corresponding UV triangle displacement; finite-trim ownership is separate",
             "facets":self.counts.json(),
             "unsupported_faces":self.unsupported_faces,
+            "tensor_faces":self.tensor_faces,
             "missing_meshes":self.missing_meshes,
             "faces":self.faces,
         })
@@ -262,12 +344,12 @@ mod tests {
 
     #[test]
     fn cospherical_vertices_do_not_certify_the_filled_facet() {
-        let carrier = AuditCarrier::new(AnalyticFacetModel::new(
+        let carrier = AuditModel::Analytic(AuditCarrier::new(AnalyticFacetModel::new(
             monstertruck_core::analytic_support::AnalyticSupport::Sphere {
                 center: Point3::origin(),
                 radius: 1.0,
             },
-        ));
+        )));
         // All three vertices are on a unit sphere, but the centroid
         // of this equilateral triangle is 0.2 inside it.
         let triangle = [
@@ -277,11 +359,11 @@ mod tests {
         ]
         .map(|angle| Point3::new(0.6 * angle.cos(), 0.6 * angle.sin(), 0.8));
         let mut audit = FaceAudit::default();
-        audit.observe(Some(&carrier), triangle, 0.19, 0);
+        audit.observe(Some(&carrier), triangle, None, 0.19, 0);
         assert_eq!(audit.counts.witnessed_violation, 1);
         assert!(audit.max_witness.is_some_and(|r| (r - 0.2).abs() < 1e-12));
         let mut audit = FaceAudit::default();
-        audit.observe(Some(&carrier), triangle, 0.21, 0);
+        audit.observe(Some(&carrier), triangle, None, 0.21, 0);
         assert_eq!(audit.counts.certified, 1);
     }
 
@@ -309,13 +391,51 @@ mod tests {
     }
 
     #[test]
+    fn tensor_audit_measures_the_actual_filled_uv_triangle() {
+        use monstertruck_geometry::prelude::{BsplineSurface, KnotVector};
+        let controls = (0..=1)
+            .map(|u| {
+                (0..=1)
+                    .map(|v| Point3::new(f64::from(u), f64::from(v), f64::from(u * v)))
+                    .collect()
+            })
+            .collect();
+        let surface = Surface::Bspline(BsplineSurface::new_unchecked(
+            (KnotVector::bezier_knot(1), KnotVector::bezier_knot(1)),
+            controls,
+        ));
+        let model = AuditModel::from_surface(&surface).expect("polynomial surface model");
+        assert_eq!(model.kind(), "tensor_uv");
+        let uv = [
+            Point2::new(0.0, 0.0),
+            Point2::new(1.0, 0.0),
+            Point2::new(0.0, 1.0),
+        ];
+        let points = uv.map(|p| Point3::new(p.x, p.y, 0.0));
+        let mut audit = FaceAudit::default();
+        audit.observe(Some(&model), points, Some(uv), 0.26, 0);
+        assert_eq!(audit.counts.certified, 1);
+        assert!(
+            audit
+                .max_upper
+                .is_some_and(|upper| (0.25..=0.26).contains(&upper))
+        );
+        audit.observe(Some(&model), points, Some(uv), 0.24, 1);
+        assert_eq!(audit.counts.inconclusive, 1);
+        assert_eq!(audit.counts.witnessed_violation, 0);
+        assert!(audit.max_witness.is_none());
+        audit.observe(Some(&model), points, None, 0.26, 2);
+        assert_eq!(audit.counts.unmeasured, 1);
+    }
+
+    #[test]
     fn unsupported_carrier_and_degenerate_facet_are_not_certified() {
         let a = Point3::origin();
         let b = Point3::new(1.0, 0.0, 0.0);
         let c = Point3::new(0.0, 1.0, 0.0);
         let mut audit = FaceAudit::default();
-        audit.observe(None, [a, b, c], 0.01, 0);
-        audit.observe(None, [a, a, b], 0.01, 1);
+        audit.observe(None, [a, b, c], None, 0.01, 0);
+        audit.observe(None, [a, a, b], None, 0.01, 1);
         assert_eq!(audit.counts.certified, 0);
         assert_eq!(audit.counts.unmeasured, 1);
         assert_eq!(audit.counts.degenerate, 1);

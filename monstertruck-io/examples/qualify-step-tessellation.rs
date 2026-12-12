@@ -70,7 +70,7 @@ struct Args {
     /// Include the implicated source edge samples and mesh for stitching refusals.
     #[arg(long)]
     diagnose_boundary: bool,
-    /// Audit filled facets against structurally certified analytic carriers.
+    /// Audit filled facets against analytic carriers and tensor spline UV patches.
     #[arg(long)]
     audit_deflection: bool,
     /// Qualify only these source solid IDs; repeat to select multiple solids.

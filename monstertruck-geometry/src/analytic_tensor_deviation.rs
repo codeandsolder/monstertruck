@@ -13,6 +13,10 @@ use crate::{
 };
 use monstertruck_core::interval::Interval;
 
+mod facet;
+pub use facet::TensorFacetModel;
+use facet::TriangleMask;
+
 const MAX_PRODUCT_TERMS: usize = 1 << 24;
 const MAX_PROOF_CELLS: usize = 1 << 20;
 const MAX_REFINEMENT_STEPS: usize = 1 << 26;
@@ -92,6 +96,13 @@ struct Proof {
 
 impl Proof {
     fn visit(&mut self, net: &Net, depth: usize) -> Option<()> {
+        self.visit_domain(net, depth, None)
+    }
+
+    fn visit_domain(&mut self, net: &Net, depth: usize, mask: Option<TriangleMask>) -> Option<()> {
+        if mask.is_some_and(|mask| mask.outside()) {
+            return Some(());
+        }
         let width = net.first()?.len();
         let count = net.len().checked_mul(width)?;
         self.work = self.work.checked_sub(count)?;
@@ -110,9 +121,11 @@ impl Proof {
         }
         // Corner coefficients are actual values at the one-sided limits of
         // this rectangle. A witnessed violation cannot be removed by splitting.
-        for row in [net.first()?, net.last()?] {
-            for corner in [row.first()?, row.last()?] {
-                if norm(corner)?.lo > self.options.max_deviation {
+        for (u, row) in [net.first()?, net.last()?].into_iter().enumerate() {
+            for (v, corner) in [row.first()?, row.last()?].into_iter().enumerate() {
+                if mask.is_none_or(|mask| mask.contains_corner(u, v))
+                    && norm(corner)?.lo > self.options.max_deviation
+                {
                     return None;
                 }
             }
@@ -124,8 +137,9 @@ impl Proof {
         self.work =
             self.work
                 .checked_sub(count.checked_mul(if along_u { net.len() } else { width })?)?;
-        for child in split(net, along_u)? {
-            self.visit(&child, depth + 1)?;
+        let children = mask.map(|mask| mask.split(along_u));
+        for (index, child) in split(net, along_u)?.into_iter().enumerate() {
+            self.visit_domain(&child, depth + 1, children.map(|masks| masks[index]))?;
         }
         Some(())
     }
