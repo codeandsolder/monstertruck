@@ -381,7 +381,7 @@ pub fn build_index(entities: &[EntityInstance]) -> HashMap<u64, usize> {
 fn indexed_entry<'a>(
     id: u64,
     entities: &'a [EntityInstance],
-    index: &HashMap<u64, usize>,
+    index: &HashMap<u64, usize, impl std::hash::BuildHasher>,
 ) -> Option<(usize, &'a EntityInstance)> {
     let ordinal = *index.get(&id)?;
     let entity = entities.get(ordinal)?;
@@ -393,7 +393,7 @@ fn indexed_entry<'a>(
 pub fn indexed_entity<'a>(
     id: u64,
     entities: &'a [EntityInstance],
-    index: &HashMap<u64, usize>,
+    index: &HashMap<u64, usize, impl std::hash::BuildHasher>,
 ) -> Option<&'a EntityInstance> {
     indexed_entry(id, entities, index).map(|(_, entity)| entity)
 }
@@ -403,7 +403,7 @@ pub fn indexed_entity<'a>(
 pub fn indexed_entity_ordinal(
     id: u64,
     entities: &[EntityInstance],
-    index: &HashMap<u64, usize>,
+    index: &HashMap<u64, usize, impl std::hash::BuildHasher>,
 ) -> Option<usize> {
     indexed_entry(id, entities, index).map(|(ordinal, _)| ordinal)
 }
@@ -413,7 +413,7 @@ pub fn indexed_entity_ordinal(
 pub fn indexed_entity_mut<'a>(
     id: u64,
     entities: &'a mut [EntityInstance],
-    index: &HashMap<u64, usize>,
+    index: &HashMap<u64, usize, impl std::hash::BuildHasher>,
 ) -> Option<&'a mut EntityInstance> {
     let ordinal = indexed_entity_ordinal(id, entities, index)?;
     entities.get_mut(ordinal)
