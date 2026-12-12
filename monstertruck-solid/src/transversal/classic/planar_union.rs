@@ -283,8 +283,76 @@ impl<'a> PreparedWinding<'a> {
     fn contains(&self, point: Point2) -> bool { self.winding(point) != 0 }
 }
 
-fn covered(polygons: &[PreparedWinding<'_>], point: Point2) -> bool {
-    polygons.iter().any(|region| region.contains(point))
+/// Region-level broad phase for the same signed-winding predicates. A
+/// region with no segment crossing the query's Y cannot contribute winding.
+/// Retain source indices for arbitrary material-selection expressions.
+struct PreparedOccupancy<'a> {
+    regions: Vec<PreparedWinding<'a>>,
+    indexed: Option<(Vec<(usize, Bounds<1>)>, SpatialHierarchy<1>)>,
+}
+
+impl<'a> PreparedOccupancy<'a> {
+    fn new(polygons: &'a [Vec<Vec<Point2>>]) -> Self {
+        let regions = polygons
+            .iter()
+            .map(|region| PreparedWinding::new(region.iter().map(Vec::as_slice)))
+            .collect::<Vec<_>>();
+        let indexed = (|| {
+            if regions.len() <= 8 {
+                return None;
+            }
+            let mut entries = regions
+                .iter()
+                .enumerate()
+                .map(|(index, region)| {
+                    let [lo, hi] = region.extent?;
+                    (lo.is_finite() && hi.is_finite())
+                        .then(|| (index, Bounds::from_points([[lo], [hi]])))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let hierarchy = SpatialHierarchy::new(&mut entries, |entry| entry.1);
+            Some((entries, hierarchy))
+        })();
+        Self { regions, indexed }
+    }
+
+    fn all_candidates(
+        &self,
+        mut range: std::ops::Range<usize>,
+        point: Point2,
+        mut predicate: impl FnMut(usize, &PreparedWinding<'a>) -> bool,
+    ) -> bool {
+        if point.x.is_finite()
+            && point.y.is_finite()
+            && let Some((entries, hierarchy)) = &self.indexed
+        {
+            let query = Bounds::from_points([[point.y]]);
+            return hierarchy.all_matching(
+                |bounds| bounds.overlaps_with_padding(query, 0.0),
+                |leaf| {
+                    entries[leaf].iter().all(|&(index, bounds)| {
+                        !range.contains(&index)
+                            || !bounds.overlaps_with_padding(query, 0.0)
+                            || predicate(index, &self.regions[index])
+                    })
+                },
+            );
+        }
+        range.all(|index| predicate(index, &self.regions[index]))
+    }
+
+    fn covered(&self, range: std::ops::Range<usize>, point: Point2) -> bool {
+        !self.all_candidates(range, point, |_, region| !region.contains(point))
+    }
+
+    fn occupancy(&self, point: Point2, output: &mut Vec<bool>) {
+        output.resize(self.regions.len(), false);
+        output.fill(false);
+        self.all_candidates(0..self.regions.len(), point, |index, region| {
+            output[index] = region.contains(point);
+            true
+        });
+    }
 }
 
 /// Return true when existing exact edge identities are insufficient to form
@@ -1222,7 +1290,9 @@ pub(super) fn overlay_one_source<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     source: &[AltRegion<C, S>],
     tol: f64,
 ) -> Option<Vec<AltRegion<C, S>>> {
-    let regions = overlay_occupancy(source, tol, false, covered)?;
+    let regions = overlay_occupancy(source, tol, false, |occupancy, point| {
+        occupancy.covered(0..occupancy.regions.len(), point)
+    })?;
     (!regions.is_empty()).then_some(regions)
 }
 
@@ -1233,7 +1303,7 @@ fn overlay_occupancy<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     source: &[AltRegion<C, S>],
     tol: f64,
     certified_curved: bool,
-    select: impl Fn(&[PreparedWinding<'_>], Point2) -> bool,
+    select: impl Fn(&PreparedOccupancy<'_>, Point2) -> bool,
 ) -> Option<Vec<AltRegion<C, S>>> {
     let reference = source.first()?;
     let canonical = node_selected_regions(source, &[], BooleanTolerance::new(tol))?;
@@ -1245,11 +1315,7 @@ fn overlay_occupancy<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     } else {
         initial
     };
-    let prepared = arrangement
-        .polygons
-        .iter()
-        .map(|region| PreparedWinding::new(region.iter().map(Vec::as_slice)))
-        .collect::<Vec<_>>();
+    let prepared = PreparedOccupancy::new(&arrangement.polygons);
     let membership = |point| select(&prepared, point);
     let boundary = selected_boundary_with(&arrangement, membership)?;
     if needs_exact_noding(&boundary, arrangement.span, tol)? {
@@ -1270,11 +1336,10 @@ pub(super) fn overlay_profile_selection<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>
     tol: f64,
     select: impl Fn(&[bool]) -> bool,
 ) -> Option<Vec<AltRegion<C, S>>> {
-    overlay_occupancy(source, tol, false, |polygons, point| {
-        let occupied = polygons
-            .iter()
-            .map(|region| region.contains(point))
-            .collect::<Vec<_>>();
+    let occupied = std::cell::RefCell::new(Vec::new());
+    overlay_occupancy(source, tol, false, |occupancy, point| {
+        let mut occupied = occupied.borrow_mut();
+        occupancy.occupancy(point, &mut occupied);
         select(&occupied)
     })
 }
@@ -1481,8 +1546,9 @@ pub(super) fn overlay_planar_subtract<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
 ) -> Option<Vec<AltRegion<C, S>>> {
     let joined = positive.iter().chain(cutter).cloned().collect::<Vec<_>>();
     let positive_count = positive.len();
-    overlay_occupancy(&joined, tol, true, |polygons, point| {
-        covered(&polygons[..positive_count], point) && !covered(&polygons[positive_count..], point)
+    overlay_occupancy(&joined, tol, true, |occupancy, point| {
+        occupancy.covered(0..positive_count, point)
+            && !occupancy.covered(positive_count..occupancy.regions.len(), point)
     })
 }
 
@@ -1626,6 +1692,42 @@ mod tests {
         assert_eq!(result, [3, 4]);
         index.candidates(4, 0.25, &mut result);
         assert!(result.is_empty());
+    }
+
+    #[test]
+    fn indexed_occupancy_preserves_source_order_and_material_ranges() {
+        let polygons = (0..32_u32)
+            .map(|i| {
+                let y = f64::from(i) * 4.0;
+                vec![vec![
+                    Point2::new(0.0, y),
+                    Point2::new(2.0, y),
+                    Point2::new(2.0, y + 2.0),
+                    Point2::new(0.0, y + 2.0),
+                ]]
+            })
+            .collect::<Vec<_>>();
+        let occupancy = PreparedOccupancy::new(&polygons);
+        let mut occupied = Vec::new();
+        for (index, y) in [(0, 1.0), (17, 69.0), (31, 125.0)] {
+            let point = Point2::new(1.0, y);
+            occupancy.occupancy(point, &mut occupied);
+            assert_eq!(occupied.len(), 32);
+            assert_eq!(
+                occupied
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &is_occupied)| is_occupied.then_some(i))
+                    .collect::<Vec<_>>(),
+                [index]
+            );
+            assert!(occupancy.covered(index..index + 1, point));
+            assert!(!occupancy.covered(0..index, point));
+            assert!(!occupancy.covered(index + 1..32, point));
+        }
+        occupancy.occupancy(Point2::new(1.0, 67.0), &mut occupied);
+        assert!(occupied.iter().all(|&value| !value));
+        assert!(!occupancy.covered(0..32, Point2::new(1.0, 67.0)));
     }
 
     #[test]
