@@ -3,11 +3,9 @@
 //! transaction to replace both rails, shorten the original terminal edges,
 //! and share the certified section with the unchanged planar carrier.
 use super::{
-    ANGULAR, Angle, Array, BoundedCurve, Curve, CurveScalarFunction, Edge, EdgeId, EuclideanSpace,
-    Incidence, InnerSpace, Junction, KERNEL_EPSILON, Map, ParametricCurve, ParametricSurface,
-    ParametricSurface3D, Patch, Point3, RimEdge, RimOffsets, Set, Shell, Side, Surface,
-    SurfaceScalarFunction, Vector3, Vertex, builder, line_axis, replace_faces, tangent_junction,
-    trim_generators,
+    ANGULAR, Curve, Edge, EdgeId, Incidence, InnerSpace, Junction, KERNEL_EPSILON, Map, Patch,
+    Point3, RimEdge, RimOffsets, Set, Shell, Side, Surface, Vector3, Vertex, builder, line_axis,
+    replace_faces, tangent_junction, trim_generators,
 };
 use monstertruck_geometry::analytic_torus_plane_section::TorusPlaneSection;
 use std::f64::consts::{PI, TAU};
