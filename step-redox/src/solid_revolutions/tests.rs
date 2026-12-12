@@ -1994,3 +1994,46 @@ fn complete_circular_rim_requires_connected_once_covered_edges() {
     whole.end_vertex = whole.start_vertex;
     assert!(certify(vec![&whole]));
 }
+
+#[test]
+fn mixed_literal_and_rational_rim_retains_curve_deviation_and_identity() -> anyhow::Result<()> {
+    let center = [0.0; 3];
+    let normal = [0.0, 0.0, 1.0];
+    let p = [1.0, 0.0, 0.0];
+    let q = [-1.0, 0.0, 0.0];
+    let mut first = test_circle_edge(1, p, q, center, normal, 1.0);
+    let mut second = test_circle_edge(2, q, p, center, normal, 1.0);
+    first.start_vertex = 1;
+    first.end_vertex = 2;
+    second.start_vertex = 2;
+    second.end_vertex = 1;
+    // Two rational quadrants, with a small independently measurable axial
+    // deviation at their interior poles. The actual source trim stays intact.
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    second.support = CurveSupport::BSpline(brep::BSplineSupport {
+        degree: 2,
+        control_points_mm: vec![
+            q,
+            [-1.0, -1.0, 1.0e-6],
+            [0.0, -1.0, 0.0],
+            [1.0, -1.0, 1.0e-6],
+            p,
+        ],
+        knots: vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0],
+        weights: Some(vec![1.0, w, 1.0, w, 1.0]),
+    });
+    let rim = crate::circular_edges::certify_circular_ring(vec![&second, &first], 1.0e-5)
+        .ok_or_else(|| anyhow::anyhow!("complete mixed circle rim was refused"))?;
+    assert!(rim.max_curve_deviation_mm > 0.0);
+    assert!(rim.max_curve_deviation_mm <= 1.0e-5);
+    let normalized = rim
+        .edges
+        .iter()
+        .find(|edge| edge.edge_id == second.edge_id)
+        .ok_or_else(|| anyhow::anyhow!("missing rational edge identity"))?;
+    assert!(matches!(normalized.support, CurveSupport::Circle(_)));
+    assert_eq!(normalized.start_vertex, second.start_vertex);
+    assert_eq!(normalized.end_vertex, second.end_vertex);
+    assert!(matches!(second.support, CurveSupport::BSpline(_)));
+    Ok(())
+}

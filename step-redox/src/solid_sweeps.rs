@@ -291,10 +291,14 @@ pub(crate) fn detect_one_revolved_round_tail(
                         tolerance_mm,
                     )
                     .is_none()
-                        || prove_hemispherical_end(sphere, outgoing, solid, tolerance_mm).is_none()
                     {
                         continue;
                     }
+                    let Some(end_fit_mm) =
+                        prove_hemispherical_end(sphere, outgoing, solid, tolerance_mm)
+                    else {
+                        continue;
+                    };
 
                     let path_start_mm = interface_mm;
 
@@ -309,19 +313,20 @@ pub(crate) fn detect_one_revolved_round_tail(
                     {
                         continue;
                     }
-                    let max_residual_mm = head.max_residual_mm.max(span.residual).max(
-                        (distance(interface_mm, bend.center_mm) - bend.major_radius_mm)
-                            .abs()
-                            .max(
-                                (distance(bend_end_mm, bend.center_mm) - bend.major_radius_mm)
-                                    .abs(),
-                            )
-                            .max(point_to_unit_line_distance(
-                                sphere.center_mm,
-                                outgoing.origin_mm,
-                                outgoing.direction,
-                            )),
-                    );
+                    let max_residual_mm =
+                        head.max_residual_mm.max(span.residual).max(end_fit_mm).max(
+                            (distance(interface_mm, bend.center_mm) - bend.major_radius_mm)
+                                .abs()
+                                .max(
+                                    (distance(bend_end_mm, bend.center_mm) - bend.major_radius_mm)
+                                        .abs(),
+                                )
+                                .max(point_to_unit_line_distance(
+                                    sphere.center_mm,
+                                    outgoing.origin_mm,
+                                    outgoing.direction,
+                                )),
+                        );
                     if max_residual_mm > tolerance_mm {
                         continue;
                     }
@@ -355,7 +360,7 @@ fn prove_hemispherical_end(
     run: &CylinderRun,
     solid: &ReducedSolid,
     tolerance_mm: f64,
-) -> Option<()> {
+) -> Option<f64> {
     if !near(sphere.radius_mm, run.radius_mm, tolerance_mm) {
         return None;
     }
@@ -399,14 +404,15 @@ fn prove_hemispherical_end(
     {
         return None;
     }
-    let circle = crate::circular_edges::certify_circular_ring(boundary, tolerance_mm)?;
+    let rim = crate::circular_edges::certify_circular_ring(boundary, tolerance_mm)?;
+    let circle = rim.circle;
     if !near(circle.radius_mm, sphere.radius_mm, tolerance_mm)
         || distance(circle.center_mm, sphere.center_mm) > tolerance_mm
         || 1.0 - dot(normalize(circle.normal, NORMALIZE_MIN)?, run.direction).abs() > DIR_TOL
     {
         return None;
     }
-    Some(())
+    Some(rim.max_curve_deviation_mm)
 }
 
 fn prove_cylinder_between_points(

@@ -41,8 +41,19 @@ pub fn normalize_circular_edge(
     expected: Option<CircleSupport>,
     tolerance_mm: f64,
 ) -> Option<OrientedEdgeUse> {
+    certify_circular_edge(edge, expected, tolerance_mm).map(|(edge, _)| edge)
+}
+
+/// The geometric normalization and its source-to-circle deviation are one
+/// certificate. Callers replacing evidence in a reduced analytic view must
+/// retain the deviation rather than treating a fitted support as exact.
+fn certify_circular_edge(
+    edge: &OrientedEdgeUse,
+    expected: Option<CircleSupport>,
+    tolerance_mm: f64,
+) -> Option<(OrientedEdgeUse, f64)> {
     let CurveSupport::BSpline(spline) = &edge.support else {
-        return matches!(edge.support, CurveSupport::Circle(_)).then(|| edge.clone());
+        return matches!(edge.support, CurveSupport::Circle(_)).then(|| (edge.clone(), 0.0));
     };
     let curve = spline.rational_curve()?;
     let circle = expected.or_else(|| propose_spline_circle(&curve, tolerance_mm))?;
@@ -54,9 +65,9 @@ pub fn normalize_circular_edge(
     } else {
         (back, front)
     };
-    if distance(point(start), edge.start_mm) > tolerance_mm
-        || distance(point(end), edge.end_mm) > tolerance_mm
-    {
+    let vertex_deviation_mm =
+        distance(point(start), edge.start_mm).max(distance(point(end), edge.end_mm));
+    if vertex_deviation_mm > tolerance_mm {
         return None;
     }
     let frame = CircularArcFrame::new(
@@ -68,7 +79,7 @@ pub fn normalize_circular_edge(
     )?;
     let coverage = certify_circular_arc_coverage(&curve, frame)?;
     let circle = CircleSupport {
-        x_direction: normalize(sub(point(front), circle.center_mm), 0.0)?,
+        x_direction: normalize(sub(point(frame.point(0.0)), circle.center_mm), 0.0)?,
         ..circle
     };
     let mut normalized = edge.clone();
@@ -76,7 +87,10 @@ pub fn normalize_circular_edge(
     normalized.parameter_forward = coverage.forward == edge.parameter_forward;
     let sweep = circle_edge_sweep(&normalized, circle, tolerance_mm)?;
     let angle_tolerance = TOL.source_sweep_angle_rad.max(frame.angle_tolerance());
-    ((sweep.abs() - coverage.sweep_rad).abs() <= angle_tolerance).then_some(normalized)
+    ((sweep.abs() - coverage.sweep_rad).abs() <= angle_tolerance).then_some((
+        normalized,
+        coverage.max_deviation_mm.max(vertex_deviation_mm),
+    ))
 }
 
 pub fn circle_edge_sweep(
@@ -214,27 +228,44 @@ pub(crate) fn prove_complete_circle(
     (discrepancy + (TAU - end).abs() <= tolerance).then_some(())
 }
 
+/// Complete circular rim evidence in a disposable analytic view. The authored
+/// edge identities and endpoints are retained, but certified rational trims
+/// can be consumed by recognizers as circular geometry.
+pub(crate) struct CertifiedCircularRing {
+    pub circle: CircleSupport,
+    pub edges: Vec<OrientedEdgeUse>,
+    pub max_curve_deviation_mm: f64,
+}
+
 /// Establish the support and complete coverage of a bounded circular rim.
 /// Prefer a literal source carrier; otherwise use a deterministic edge to
 /// propose the carrier, and certify every edge against it.
 pub(crate) fn certify_circular_ring(
     mut edges: Vec<&OrientedEdgeUse>,
     tolerance_mm: f64,
-) -> Option<CircleSupport> {
+) -> Option<CertifiedCircularRing> {
     edges.sort_by_key(|edge| {
         (
             !matches!(edge.support, CurveSupport::Circle(_)),
             edge.edge_id,
         )
     });
-    let first = normalize_circular_edge(edges.first()?, None, tolerance_mm)?;
+    let mut edges = edges.into_iter();
+    let (first, mut max_curve_deviation_mm) =
+        certify_circular_edge(edges.next()?, None, tolerance_mm)?;
     let CurveSupport::Circle(circle) = first.support else {
         return None;
     };
-    let normalized = edges
-        .into_iter()
-        .map(|edge| normalize_circular_edge(edge, Some(circle), tolerance_mm))
-        .collect::<Option<Vec<_>>>()?;
+    let mut normalized = vec![first];
+    for edge in edges {
+        let (edge, deviation_mm) = certify_circular_edge(edge, Some(circle), tolerance_mm)?;
+        max_curve_deviation_mm = max_curve_deviation_mm.max(deviation_mm);
+        normalized.push(edge);
+    }
     prove_complete_circle(circle, &normalized, tolerance_mm)?;
-    Some(circle)
+    Some(CertifiedCircularRing {
+        circle,
+        edges: normalized,
+        max_curve_deviation_mm,
+    })
 }

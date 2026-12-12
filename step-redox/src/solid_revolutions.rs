@@ -566,7 +566,7 @@ pub(crate) fn recover_axisymmetric_subbody_with_circular_cap(
         .iter()
         .map(|&id| solid.face(id))
         .collect::<Option<Vec<_>>>()?;
-    let (faces, carrier_fit) = revolution_faces(selected.into_iter(), source_tolerance_mm);
+    let (mut faces, carrier_fit) = revolution_faces(selected.into_iter(), source_tolerance_mm);
     let edge_faces = face_edge_uses(&faces)?;
     if !selected_faces_connected(faces.len(), &edge_faces) {
         return None;
@@ -586,7 +586,25 @@ pub(crate) fn recover_axisymmetric_subbody_with_circular_cap(
             .find(|edge| edge.edge_id == *edge_id)?;
         rim.push(edge);
     }
-    let interface_circle = crate::circular_edges::certify_circular_ring(rim, tolerance_mm)?;
+    let rim = crate::circular_edges::certify_circular_ring(rim, tolerance_mm)?;
+    let interface_circle = rim.circle;
+    let carrier_fit = carrier_fit + rim.max_curve_deviation_mm;
+    let tolerance_mm = source_tolerance_mm - carrier_fit;
+    // Replace only the proved open rim's circular evidence in this copied
+    // view, not the original B-rep. A rational rim has no actual neighboring
+    // plane before closure; the ring certificate supplies its missing locus.
+    for edge in rim.edges {
+        let &[face_index] = edge_faces.get(&edge.edge_id)?.as_slice() else {
+            return None;
+        };
+        let authored = faces
+            .get_mut(face_index)?
+            .loops
+            .iter_mut()
+            .flat_map(|loop_| &mut loop_.edges)
+            .find(|authored| authored.edge_id == edge.edge_id)?;
+        *authored = edge;
+    }
 
     let (axis_reference_origin_mm, axis_reference_direction) =
         faces.iter().find_map(|face| match face.surface {
