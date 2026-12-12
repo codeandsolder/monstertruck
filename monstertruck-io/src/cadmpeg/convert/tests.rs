@@ -1311,8 +1311,9 @@ fn periodic_and_unclamped_nurbs_surfaces_map_exactly() {
 fn procedural_triangle(cache: Option<SolvedSurfaceGeometry>, fit: Option<f64>) -> Builder {
     use cadmpeg_ir::geometry::surface_payloads::SumSurfaceConstruction;
     use cadmpeg_ir::geometry::{
-        ProceduralSurface, ProceduralSurfaceDefinition,
+        ProceduralSurface,
         legacy_cache::{CacheContract, LegacyCache},
+        procedural_surfaces::ProceduralSurfaceDefinition,
     };
     let mut builder = triangle_sheet();
     let construction = builder.id("procedural-surface");
@@ -1380,7 +1381,7 @@ fn a_procedural_carrier_uses_its_exact_cache_and_ignores_the_construction() {
 /// construction is not replayed. The surface arm had a row; this one did not.
 #[test]
 fn a_procedural_curve_uses_its_exact_cache_and_ignores_the_construction() {
-    use cadmpeg_ir::geometry::{ProceduralCurve, ProceduralCurveDefinition};
+    use cadmpeg_ir::geometry::{ProceduralCurve, procedural_curves::ProceduralCurveDefinition};
     let mut builder = triangle_sheet();
     let construction = builder.id("procedural-curve");
     builder
@@ -1416,7 +1417,7 @@ fn a_procedural_curve_uses_its_exact_cache_and_ignores_the_construction() {
 #[test]
 fn a_procedural_curve_with_a_fitted_or_absent_cache_is_refused_by_name() {
     use cadmpeg_ir::geometry::{
-        ProceduralCurve, ProceduralCurveDefinition, legacy_cache::LegacyCache,
+        ProceduralCurve, legacy_cache::LegacyCache, procedural_curves::ProceduralCurveDefinition,
     };
     for (cache, definition, expected) in [
         (
@@ -1649,7 +1650,7 @@ fn a_fitted_nurbs_surface_is_refused_rather_than_called_exact() {
         unreachable!()
     };
     net.set_cache_fit_tolerance(Some(
-        cadmpeg_ir::geometry::FitTolerance::try_new(1.0e-3).unwrap(),
+        cadmpeg_ir::geometry::legacy_cache::FitTolerance::try_new(1.0e-3).unwrap(),
     ));
     let error = convert_surface(&solved_surface(SolvedSurfaceGeometry::Nurbs(net)))
         .expect_err("a fit must be refused");
