@@ -5,6 +5,7 @@ use crate::math3::{
 use crate::numeric::{quantize, quantize_vec3 as vector_key};
 use crate::step_graph::{build_index, entity_ref_value, indexed_entity, simple_record};
 use crate::step_identity::ExactSourceClosure;
+use monstertruck_core::disjoint_set::DenseDisjointSet;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
 use monstertruck_io::step::load::StepModelSpace;
 use num_traits::ToPrimitive;
@@ -335,47 +336,6 @@ struct BoundaryGraph {
     faces: Vec<FaceInfo>,
     edge_uses: HashMap<u64, Vec<CoedgeUse>>,
     edge_geometry: HashMap<u64, EdgeGeometry>,
-}
-
-#[derive(Debug)]
-struct UnionFind {
-    parent: Vec<usize>,
-}
-
-impl UnionFind {
-    fn new(len: usize) -> Self {
-        Self {
-            parent: (0..len).collect(),
-        }
-    }
-
-    fn find(&mut self, index: usize) -> usize {
-        let mut root = index;
-        while self.parent[root] != root {
-            root = self.parent[root];
-        }
-        let mut cursor = index;
-        while self.parent[cursor] != root {
-            let next = self.parent[cursor];
-            self.parent[cursor] = root;
-            cursor = next;
-        }
-        root
-    }
-
-    fn union(&mut self, first: usize, second: usize) {
-        let first = self.find(first);
-        let second = self.find(second);
-        if first == second {
-            return;
-        }
-        let (keep, replace) = if first < second {
-            (first, second)
-        } else {
-            (second, first)
-        };
-        self.parent[replace] = keep;
-    }
 }
 
 #[must_use = "The analytic boundary comparison is returned for exact-geometry validation."]
@@ -773,8 +733,8 @@ fn validate_or_insert_edge_geometry(
 
 fn merge_support_components(
     graph: &BoundaryGraph,
-) -> Result<(UnionFind, HashMap<usize, OrientedSupportKey>), String> {
-    let mut union_find = UnionFind::new(graph.faces.len());
+) -> Result<(DenseDisjointSet, HashMap<usize, OrientedSupportKey>), String> {
+    let mut union_find = DenseDisjointSet::new(graph.faces.len());
     // A closed, orientable B-rep has precisely two COEDGE occurrences per
     // topological edge, including seams used twice by the same face. Checking
     // merely the number of distinct incident faces misses duplicate coedges
@@ -841,7 +801,7 @@ const fn curve_description(curve: Option<&CurveSupport>) -> &'static str {
 )]
 fn group_physical_boundaries(
     graph: &BoundaryGraph,
-    union_find: &mut UnionFind,
+    union_find: &mut DenseDisjointSet,
     component_support: &HashMap<usize, OrientedSupportKey>,
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
