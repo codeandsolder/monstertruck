@@ -347,23 +347,24 @@ mod tests {
             let path = motion.curve(origin + radial).unwrap();
             let [lo, hi] = intersection.motion_range;
             for i in 0..=200 {
-                let t = lo + (hi - lo) * f64::from(i) / 200.0;
-                let local = intersection.curve.evaluate(t) - origin;
-                let z = local.dot(axis);
-                let r = (local - axis * z).magnitude();
-                let moving = path.evaluate(t) - origin;
-                let h = moving.dot(axis);
-                let direction = moving - axis * h;
-                let s = r - 2.0;
-                assert!((-1e-10..=1.0 + 1e-10).contains(&s));
-                assert!((z - h - 0.5 * s).abs() < 1e-10);
+                let parameter = (hi - lo).mul_add(f64::from(i) / 200.0, lo);
+                let local = intersection.curve.evaluate(parameter) - origin;
+                let axial = local.dot(axis);
+                let radius = (local - axis * axial).magnitude();
+                let moving = path.evaluate(parameter) - origin;
+                let height = moving.dot(axis);
+                let direction = moving - axis * height;
+                let fraction = radius - 2.0;
+                assert!((-1e-10..=1.0 + 1e-10).contains(&fraction));
+                assert!((-0.5_f64).mul_add(fraction, axial - height).abs() < 1e-10);
                 assert!(
-                    (r - (2.0 + (z - carrier.start[1]) / (carrier.end[1] - carrier.start[1])))
+                    (radius
+                        - (2.0 + (axial - carrier.start[1]) / (carrier.end[1] - carrier.start[1])))
                         .abs()
                         < 1e-10
                 );
-                assert!((local - axis * z - direction * r).magnitude() < 1e-10);
-                assert!(z >= carrier.start[1] - 1e-10 && z <= carrier.end[1] + 1e-10);
+                assert!((local - axis * axial - direction * radius).magnitude() < 1e-10);
+                assert!(axial >= carrier.start[1] - 1e-10 && axial <= carrier.end[1] + 1e-10);
             }
         }
     }

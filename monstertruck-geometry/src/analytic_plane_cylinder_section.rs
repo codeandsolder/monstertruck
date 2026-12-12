@@ -368,7 +368,7 @@ mod tests {
         );
         let switched = [
             points[0],
-            Point3::new(1. + 0.5 * PI.cos(), 2., 4.),
+            Point3::new(0.5_f64.mul_add(PI.cos(), 1.0), 2., 4.),
             points[2],
         ];
         assert!(

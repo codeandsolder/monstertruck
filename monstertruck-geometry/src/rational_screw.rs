@@ -680,7 +680,7 @@ mod tests {
             ],
         )?;
         let source = motion.surface(&profile).expect("original sweep");
-        let mut refined: BsplineSurface<Vector4> = source.clone().into();
+        let mut refined: BsplineSurface<Vector4> = source.into();
         for knot in [0.2, 0.6] {
             refined.add_knot_u(knot);
         }
@@ -726,7 +726,7 @@ mod tests {
                 .control_points_mut()
                 .nth(7)
                 .expect("interior refined pole");
-            pole.x += 0.02 * pole.w;
+            pole.x = 0.02_f64.mul_add(pole.w, pole.x);
             assert!(certify_rational_screw_strip(&net, 1.0e-6).is_none());
         }
         Ok(())
