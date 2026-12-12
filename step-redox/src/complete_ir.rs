@@ -1679,9 +1679,7 @@ fn section_direct_candidates(
         solid_ids,
     ) {
         section_candidates.extend(recover_typed_solid_fragments(&solid)?);
-        if let Some(chain) = crate::periodic_chains::detect_from_reduced(&solid)
-            && chain.read_only_proven
-        {
+        if let Some(chain) = crate::periodic_chains::detect_proven_from_reduced(&solid) {
             section_candidates.push(crate::cad_recovery::recover_periodic_chain_fragment(
                 &chain,
             )?);
