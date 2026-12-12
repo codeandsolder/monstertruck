@@ -1,4 +1,4 @@
-use crate::step_graph::visit_entity_refs;
+use crate::step_graph::{entity_id, rewrite_entity_refs, set_entity_id, visit_entity_refs};
 use crate::step_identity::{
     IndexBucket, hash_parameter_with_alias, parameters_equivalent_with_alias, resolve_alias,
 };
@@ -478,18 +478,6 @@ pub fn dense_renumber(entities: &mut [EntityInstance]) {
     }
 }
 
-const fn entity_id(entity: &EntityInstance) -> u64 {
-    match entity {
-        EntityInstance::Simple { id, .. } | EntityInstance::Complex { id, .. } => *id,
-    }
-}
-
-const fn set_entity_id(entity: &mut EntityInstance, new_id: u64) {
-    match entity {
-        EntityInstance::Simple { id, .. } | EntityInstance::Complex { id, .. } => *id = new_id,
-    }
-}
-
 fn entity_type_label(entity: &EntityInstance) -> String {
     match entity {
         EntityInstance::Simple { record, .. } => record.name.clone(),
@@ -499,34 +487,6 @@ fn entity_type_label(entity: &EntityInstance) -> String {
             .map(|r| r.name.as_str())
             .collect::<Vec<_>>()
             .join("+"),
-    }
-}
-
-fn rewrite_entity_refs(entity: &mut EntityInstance, map: &HashMap<u64, u64>) {
-    match entity {
-        EntityInstance::Simple { record, .. } => rewrite_param_refs(&mut record.parameter, map),
-        EntityInstance::Complex { subsuper, .. } => {
-            for record in &mut subsuper.0 {
-                rewrite_param_refs(&mut record.parameter, map);
-            }
-        }
-    }
-}
-
-fn rewrite_param_refs(param: &mut Parameter, map: &HashMap<u64, u64>) {
-    match param {
-        Parameter::Ref(Name::Entity(id)) => {
-            if let Some(&new) = map.get(id) {
-                *id = new;
-            }
-        }
-        Parameter::List(items) => {
-            for item in items {
-                rewrite_param_refs(item, map);
-            }
-        }
-        Parameter::Typed { parameter, .. } => rewrite_param_refs(parameter, map),
-        _ => {}
     }
 }
 

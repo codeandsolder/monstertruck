@@ -1592,8 +1592,9 @@ fn cone_profile_segment_with_angular_trims_inner(
                     source_support_residual.max(edge_length * angle_error.sin().abs());
 
                 for point in [edge.start_mm, edge.end_mm] {
-                    source_support_residual = source_support_residual
-                        .max(norm(cross(sub(point, line.origin_mm), direction)));
+                    source_support_residual = source_support_residual.max(
+                        point_to_unit_line_distance(point, line.origin_mm, direction),
+                    );
                 }
             }
             CurveSupport::Circle(circle) => {
@@ -2034,8 +2035,9 @@ fn plane_profile_segment_with_angular_trims(
                         .max((axial_coordinate(line.origin_mm, axis_origin, axis) - t).abs());
                     let direction = normalize(line.direction)?;
                     for point in [edge.start_mm, edge.end_mm] {
-                        source_support_residual = source_support_residual
-                            .max(norm(cross(sub(point, line.origin_mm), direction)));
+                        source_support_residual = source_support_residual.max(
+                            point_to_unit_line_distance(point, line.origin_mm, direction),
+                        );
                     }
 
                     // A radial meridian line must intersect the revolution axis.
