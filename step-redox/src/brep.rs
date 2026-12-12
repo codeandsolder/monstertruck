@@ -1210,25 +1210,11 @@ pub fn axis2_placement_3d(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
-    let placement = simple_record(indexed_entity(placement_id, entities, index)?)?;
-    if placement.name != "AXIS2_PLACEMENT_3D" {
-        return None;
-    }
-    let Parameter::List(params) = &placement.parameter else {
-        return None;
-    };
-    let origin_mm = cartesian_point(entity_ref_value(params.get(1)?)?, entities, index)?;
-    let axis = match params.get(2)? {
-        Parameter::Ref(_) => {
-            direction_components(entity_ref_value(params.get(2)?)?, entities, index)?
-        }
-        Parameter::Omitted | Parameter::NotProvided => [0.0, 0.0, 1.0],
-        _ => return None,
-    };
-    let axis = normalize(axis)?;
+    let params = named_entity_parameters(placement_id, "AXIS2_PLACEMENT_3D", entities, index)?;
+    let (origin_mm, axis) = placement_origin_axis(params, entities, index)?;
     let raw_x = match params.get(3)? {
-        Parameter::Ref(_) => {
-            direction_components(entity_ref_value(params.get(3)?)?, entities, index)?
+        reference @ Parameter::Ref(_) => {
+            direction_components(entity_ref_value(reference)?, entities, index)?
         }
         Parameter::Omitted | Parameter::NotProvided => default_ref_direction(axis),
         _ => return None,
@@ -1242,22 +1228,24 @@ pub fn axis1_placement(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<([f64; 3], [f64; 3])> {
-    let placement = simple_record(indexed_entity(placement_id, entities, index)?)?;
-    if placement.name != "AXIS1_PLACEMENT" {
-        return None;
-    }
-    let Parameter::List(params) = &placement.parameter else {
-        return None;
-    };
-    let origin_mm = cartesian_point(entity_ref_value(params.get(1)?)?, entities, index)?;
+    let params = named_entity_parameters(placement_id, "AXIS1_PLACEMENT", entities, index)?;
+    placement_origin_axis(params, entities, index)
+}
+
+fn placement_origin_axis(
+    params: &[Parameter],
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+) -> Option<([f64; 3], [f64; 3])> {
+    let origin = cartesian_point(entity_ref_value(params.get(1)?)?, entities, index)?;
     let axis = match params.get(2)? {
-        Parameter::Ref(_) => {
-            direction_components(entity_ref_value(params.get(2)?)?, entities, index)?
+        reference @ Parameter::Ref(_) => {
+            direction_components(entity_ref_value(reference)?, entities, index)?
         }
         Parameter::Omitted | Parameter::NotProvided => [0.0, 0.0, 1.0],
         _ => return None,
     };
-    Some((origin_mm, normalize(axis)?))
+    Some((origin, axis))
 }
 
 pub fn direction_components(
