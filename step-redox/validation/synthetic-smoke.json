@@ -288,6 +288,12 @@
       "local_step": "fixtures/synthetic_formed_sheet_wide_tab.step",
       "sha256": "13e42125afaa3caa468a2f4a58d3ec8aba61ec265f8fabb77dc4cdd1fe17a1ee",
       "source_note": "Independent uniform-thickness sheet with two perpendicular bends and wider flat tab. Optional private parametric chart curves omitted."
+    },
+    "partial_bored_cap": {
+      "filename": "synthetic_partial_bored_cap.step",
+      "local_step": "fixtures/synthetic_partial_bored_cap.step",
+      "sha256": "c379e2aacf8bfc1188baa7242f391372c082b905862a434b043e9f772c97723b",
+      "source_note": "Independent eight-edge bored core with two axially aligned tapered terminal protrusions occluding its forward cap."
     }
   },
   "cases": [

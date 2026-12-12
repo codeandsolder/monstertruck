@@ -971,6 +971,23 @@ proc formed_sheet_solids {} {
     }
 }
 
+# Rear cap is intact, but two distinct ruled terminal shoulders occlude
+# parts of the forward cap. The circular bore is invariant through the core.
+proc partial_cap_ruled_ends {} {
+    polyline outline 0 0 0 8 0 0 8 4 0 6 4 0 6 6 0 2 6 0 2 4 0 0 4 0 0 0 0
+    mkplane f outline
+    prism host f 0 0 4
+    pcylinder hole .6 4
+    ttranslate hole 4 2 0
+    bcut host host hole
+    planar_station_solid tip0 {{{.5 .5 4} {2.5 .5 4} {2.5 3.5 4} {.5 3.5 4}} {{.8 .8 5} {2.2 .8 5} {2.2 3.2 5} {.8 3.2 5}}}
+    planar_station_solid tip1 {{{5.5 .5 4} {7.5 .5 4} {7.5 3.5 4} {5.5 3.5 4}} {{5.8 .8 5.2} {7.2 .8 5.2} {7.2 3.2 5.2} {5.8 3.2 5.2}}}
+    bfuse body host tip0
+    bfuse body body tip1
+    unifysamedom body body
+    export_fixture synthetic_partial_bored_cap body
+}
+
 if {[catch {
     rational_prism
     relief
@@ -997,6 +1014,7 @@ if {[catch {
     turning_spline_relief
     orthogonal_material_solids
     formed_sheet_solids
+    partial_cap_ruled_ends
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

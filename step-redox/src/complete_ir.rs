@@ -5980,7 +5980,11 @@ END-ISO-10303-21;
                     cap_face_ids.len() == 1 && tip_face_ids.len() == 2
                         && fragment.model.nodes.iter().filter(|node| matches!(node, CadNode::Loft { sections } if sections.len() == 2)).count() == 2
                 }
-                (Self::CapRuledEnds, CadFragmentSource::CapExtrusionRuledEnds { .. }) => true,
+                (Self::CapRuledEnds, CadFragmentSource::CapExtrusionRuledEnds { tip_face_ids, .. }) => {
+                    tip_face_ids.len() == 2
+                        && fragment.model.nodes.iter().filter(|node| matches!(node, CadNode::Loft { sections } if sections.len() == 2)).count() == 2
+                        && fragment.model.nodes.iter().any(|node| matches!(node, CadNode::Extrude { profile, .. } if profile.loops.iter().any(|ring| matches!(ring.curves.as_slice(), [crate::cad_ir::Curve2d::CircleArc { radius_mm, .. }] if (*radius_mm - 0.6).abs() <= 1e-8))))
+                },
                 _ => false,
             }
         }
@@ -6097,7 +6101,7 @@ END-ISO-10303-21;
             ),
             (
                 "bored cap with ruled ends",
-                include_bytes!("../validation/fixtures/native_targeted_3752a555.step"),
+                include_bytes!("../validation/fixtures/synthetic_partial_bored_cap.step"),
                 TargetedFamily::CapRuledEnds,
             ),
         ])
