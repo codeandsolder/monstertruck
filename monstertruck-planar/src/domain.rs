@@ -268,7 +268,7 @@ pub fn segment_in_disk(points: &[[f64; 2]], ring: &[usize], a: [f64; 2], b: [f64
     }
     let contains = |p| {
         polygon_winding(ring.iter().map(|&id| points[id]), p, 0.0)
-            .is_some_and(|result| result.on_boundary || result.crossings == 1)
+            .is_some_and(|result| result.on_boundary || matches!(result.crossings, -1 | 1))
     };
     if !contains(a) || !contains(b) {
         return false;
@@ -296,6 +296,57 @@ pub fn segment_in_disk(points: &[[f64; 2]], ring: &[usize], a: [f64; 2], b: [f64
             on_segment(points[i], points[j], a) && on_segment(points[i], points[j], b)
         }) || contains([a[0].midpoint(b[0]), a[1].midpoint(b[1])])
     })
+}
+
+/// Select a nonadjacent interior diagonal from a reflex vertex of a simple ring.
+///
+/// The returned IDs refer to the original projected points. Both ring
+/// orientations are supported. No area, angle, or endpoint-distance threshold
+/// is used for the topological decision. Unlike a general closed-disk segment,
+/// a splitting diagonal must not follow the boundary or touch another vertex.
+#[must_use = "Use only a certified interior splitting diagonal."]
+pub fn concave_diagonal(points: &[[f64; 2]], ring: &[usize]) -> Option<(usize, usize)> {
+    let positive = orientation(points, ring)?;
+    let count = ring.len();
+    let oriented_turn = |a, b, c| {
+        let value = turn(points[a], points[b], points[c]);
+        if positive { value } else { -value }
+    };
+    for (i, &start) in ring.iter().enumerate() {
+        let previous = ring[(i + count - 1) % count];
+        let next = ring[(i + 1) % count];
+        let reflex = oriented_turn(previous, start, next);
+        if !reflex.is_finite() || reflex >= 0.0 {
+            continue;
+        }
+        for &end in ring {
+            if [previous, start, next].contains(&end) {
+                continue;
+            }
+            // At a reflex vertex the interior cone is the union of the
+            // two inward half planes. This avoids inferring interior from
+            // a midpoint that can round onto an endpoint.
+            let sides = [
+                oriented_turn(previous, start, end),
+                oriented_turn(start, next, end),
+            ];
+            if !sides.into_iter().all(f64::is_finite) || !sides.into_iter().any(|side| side > 0.0) {
+                continue;
+            }
+            let [a, b] = [points[start], points[end]];
+            if ring
+                .iter()
+                .copied()
+                .any(|id| id != start && id != end && on_segment(a, b, points[id]))
+            {
+                continue;
+            }
+            if segment_in_disk(points, ring, a, b) {
+                return Some((start, end));
+            }
+        }
+    }
+    None
 }
 
 // Oriented chain boundary with exactly two opposite uses for each
@@ -524,6 +575,72 @@ pub fn retriangulate_patch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reflex_diagonal_is_interior_for_both_orientations_and_independent_axis_scales() {
+        let polygon = [
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 1.0],
+            [2.0, 1.0],
+            [2.0, 3.0],
+            [0.0, 3.0],
+        ];
+        let mut ring = (0..polygon.len()).collect::<Vec<_>>();
+        let expected = Some((3, 0));
+        for scales in [[1.0, 1.0], [1.0e-9, 1.0e9], [1.0e9, 1.0e-9]] {
+            let points = polygon.map(|point| [point[0] * scales[0], point[1] * scales[1]]);
+            assert_eq!(concave_diagonal(&points, &ring), expected);
+        }
+        ring.reverse();
+        assert_eq!(concave_diagonal(&polygon, &ring), Some((3, 5)));
+        let convex = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        assert_eq!(concave_diagonal(&convex, &[0, 1, 2, 3]), None);
+        let bow_tie = [convex[0], convex[2], convex[1], convex[3]];
+        assert_eq!(concave_diagonal(&bow_tie, &[0, 1, 2, 3]), None);
+        let shallow_notch = [
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 4.0],
+            [2.0, 4.0 - 1.0e-10],
+            [0.0, 4.0],
+        ];
+        assert_eq!(
+            concave_diagonal(&shallow_notch, &[0, 1, 2, 3, 4]),
+            Some((3, 0))
+        );
+    }
+
+    #[test]
+    fn reflex_diagonal_does_not_follow_a_reentrant_boundary_or_hit_another_vertex() {
+        let points = [
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 4.0],
+            [3.0, 4.0],
+            [3.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 4.0],
+            [0.0, 4.0],
+        ];
+        let ring = (0..points.len()).collect::<Vec<_>>();
+        assert_eq!(concave_diagonal(&points, &ring), Some((4, 0)));
+        // A straight-through third vertex lies between reflex vertex 4 and
+        // the first candidate; it must not be bypassed by a new coedge.
+        let points = [
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 4.0],
+            [3.0, 4.0],
+            [3.0, 1.0],
+            [2.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 4.0],
+            [0.0, 4.0],
+        ];
+        let ring = [4, 5, 6, 7, 8, 0, 1, 2, 3];
+        assert_eq!(concave_diagonal(&points, &ring), Some((4, 0)));
+    }
 
     #[test]
     fn winding_resolves_vertices_holes_and_boundary_distance() {

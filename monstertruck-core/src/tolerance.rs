@@ -126,10 +126,6 @@ pub struct NumericalTolerances {
     pub mesh_uv_closure: f64,
     /// Spatial distance used by tessellation to rescue samples at analytic poles.
     pub mesh_singularity_distance: f64,
-    /// Dimensionless predicates on affine-normalized healing polygon coordinates.
-    pub healing_polygon_normalized_geometric: f64,
-    /// Dimensionless strict edge-intersection fractional endpoint exclusion.
-    pub healing_polygon_intersection_parameter: f64,
     /// Dimensionless normalized UV residual for point-on-divisor candidates.
     pub healing_divisor_parameter_relative: f64,
     /// Parameter-space probe step used to recover a normal at a singular NURBS point.
@@ -292,8 +288,6 @@ pub const DEFAULT_NUMERICAL_TOLERANCES: NumericalTolerances = NumericalTolerance
     mesh_periodic_period_match_relative: 1.0e-6,
     mesh_uv_closure: 1.0e-3,
     mesh_singularity_distance: 1.0e-3,
-    healing_polygon_normalized_geometric: 1.0e-6,
-    healing_polygon_intersection_parameter: 1.0e-6,
     healing_divisor_parameter_relative: 1.0e-6,
     normal_probe_step: 1.0e-4,
     derivative_residual: 1.0e-4,
