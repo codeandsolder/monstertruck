@@ -89,6 +89,7 @@ struct MeshMetrics {
     triangles: usize,
     triangle_faces: usize,
     quad_faces: usize,
+    collapsed_quad_faces: usize,
     other_faces: usize,
     degenerate: usize,
     invalid: bool,
@@ -103,6 +104,17 @@ impl MeshMetrics {
                 .any(|p| ![p.x, p.y, p.z].into_iter().all(f64::is_finite)),
             triangle_faces: mesh.tri_faces().len(),
             quad_faces: mesh.quad_faces().len(),
+            collapsed_quad_faces: mesh
+                .quad_faces()
+                .iter()
+                .filter(|quad| {
+                    quad.iter().enumerate().any(|(index, vertex)| {
+                        quad[..index]
+                            .iter()
+                            .any(|previous| previous.pos == vertex.pos)
+                    })
+                })
+                .count(),
             other_faces: mesh.other_faces().len(),
             ..Self::default()
         };
@@ -125,6 +137,17 @@ impl MeshMetrics {
         }
         metrics.invalid |= !metrics.area.is_finite();
         metrics
+    }
+
+    fn accumulate(&mut self, other: &Self) {
+        self.area += other.area;
+        self.triangles += other.triangles;
+        self.triangle_faces += other.triangle_faces;
+        self.quad_faces += other.quad_faces;
+        self.collapsed_quad_faces += other.collapsed_quad_faces;
+        self.other_faces += other.other_faces;
+        self.degenerate += other.degenerate;
+        self.invalid |= other.invalid;
     }
 
     const fn failure(&self) -> Option<&'static str> {
@@ -213,12 +236,7 @@ fn qualify(
     let mut missing = Vec::new();
     let mut shells = Vec::new();
     let mut faces = 0;
-    let mut triangles = 0;
-    let mut triangle_faces = 0;
-    let mut quad_faces = 0;
-    let mut other_faces = 0;
-    let mut degenerate = 0;
-    let mut area = 0.0;
+    let mut totals = MeshMetrics::default();
     let mut tessellation_time = Duration::ZERO;
     let mut stitch_time = Duration::ZERO;
     for (shell_index, shell) in import.solid.boundaries.iter().enumerate() {
@@ -244,12 +262,7 @@ fn qualify(
                 missing.push(json!({"shell":shell_index,"face":face_index,"source":provenance.source.face_surface_id,"reason":reason}));
             }
             if let Some(metrics) = metrics {
-                triangles += metrics.triangles;
-                triangle_faces += metrics.triangle_faces;
-                quad_faces += metrics.quad_faces;
-                other_faces += metrics.other_faces;
-                degenerate += metrics.degenerate;
-                area += metrics.area;
+                totals.accumulate(&metrics);
             }
         }
         if let Some(audit) = &mut deflection {
@@ -286,8 +299,9 @@ fn qualify(
     );
     let mut result = json!({
         "unresolved_analytic_faces":unresolved_facet_face_count(),
-        "faces":faces,"triangles":triangles,"triangle_faces":triangle_faces,"quad_faces":quad_faces,
-        "other_faces":other_faces,"degenerate":degenerate,"area":area,
+        "faces":faces,"triangles":totals.triangles,"triangle_faces":totals.triangle_faces,
+        "quad_faces":totals.quad_faces,"collapsed_quad_faces":totals.collapsed_quad_faces,
+        "other_faces":totals.other_faces,"degenerate":totals.degenerate,"area":totals.area,
         "missing":missing,"import_lost":import_lost,"import_losses":losses,"shells":shells,
         "tessellation_ms":tessellation_time.as_secs_f64()*1000.0,"stitch_ms":stitch_time.as_secs_f64()*1000.0,
         "elapsed_ms":start.elapsed().as_secs_f64()*1000.0

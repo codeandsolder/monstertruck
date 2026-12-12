@@ -1129,3 +1129,49 @@ fn torus_winding_bands_select_the_oriented_material_and_preserve_chains() {
         }
     }
 }
+
+#[test]
+fn all_quad_subdivision_preserves_real_quad_cells_at_different_scales() {
+    for scale in [0.001, 0.01, 1.0, 1000.0] {
+        let mut mesh = PolygonMesh::new(
+            StandardAttributes {
+                positions: vec![
+                    Point3::origin(),
+                    Point3::new(scale, 0.0, 0.0),
+                    Point3::new(0.0, scale, 0.0),
+                ],
+                ..Default::default()
+            },
+            Faces::from_tri_and_quad_faces(
+                vec![[0, 1, 2].map(|pos| StandardVertex {
+                    pos,
+                    uv: None,
+                    nor: None,
+                })],
+                Vec::new(),
+            ),
+        )
+        .expect("valid triangular face");
+        super::mesh::subdivide_polygons_to_quads(
+            &mut mesh,
+            TessellationPrimitiveOptions {
+                mode: TessellationPrimitiveMode::AllQuads,
+                ..Default::default()
+            },
+        );
+        assert!(mesh.tri_faces().is_empty());
+        assert_eq!(mesh.quad_faces().len(), 3, "scale {scale}");
+        for quad in mesh.quad_faces() {
+            assert_eq!(quad.iter().map(|vertex| vertex.pos).unique().count(), 4);
+        }
+        let area: f64 = mesh
+            .faces()
+            .triangle_iter()
+            .map(|tri| {
+                let [a, b, c] = tri.map(|v| mesh.positions()[v.pos]);
+                0.5 * (b - a).cross(c - a).magnitude()
+            })
+            .sum();
+        assert!((area / (0.5 * scale * scale) - 1.0).abs() <= 1.0e-12);
+    }
+}

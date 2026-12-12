@@ -3,11 +3,10 @@
 //! unknown surfaces and inconclusive bounds remain explicitly unqualified.
 
 use anyhow::{Result, ensure};
+use monstertruck_core::analytic_support::AnalyticFacetModel;
 use monstertruck_geometry::meridian_carrier::SurfaceCarrier;
 use monstertruck_io::step::load::{
-    StepFaceProvenance,
-    convert::StepCompressedTrimmedShell,
-    step_geometry::{Surface, analytic_carrier},
+    StepFaceProvenance, convert::StepCompressedTrimmedShell, step_geometry::Surface,
 };
 use monstertruck_meshing::prelude::*;
 use serde_json::{Value, json};
@@ -88,6 +87,31 @@ fn measure(carrier: SurfaceCarrier, triangle: [Point3; 3], tolerance: f64) -> Op
     })
 }
 
+struct AuditCarrier {
+    model: AnalyticFacetModel,
+    local: SurfaceCarrier,
+    lower_scale: f64,
+}
+
+impl AuditCarrier {
+    fn new(model: AnalyticFacetModel) -> Self {
+        Self {
+            local: SurfaceCarrier::from(model.support()),
+            lower_scale: model.distance_lower_scale(),
+            model,
+        }
+    }
+
+    fn measure(&self, triangle: [Point3; 3], tolerance: f64) -> Option<Measurement> {
+        let scale = self.model.distance_scale();
+        let local = triangle.map(|point| self.model.local_point(point));
+        let residual = measure(self.local, local, tolerance / scale)?;
+        let upper = residual.upper * scale;
+        let witness = residual.witness * self.lower_scale;
+        (upper.is_finite() && witness.is_finite()).then_some(Measurement { upper, witness })
+    }
+}
+
 #[derive(Default)]
 struct FaceAudit {
     counts: Counts,
@@ -99,7 +123,7 @@ struct FaceAudit {
 impl FaceAudit {
     fn observe(
         &mut self,
-        carrier: Option<SurfaceCarrier>,
+        carrier: Option<&AuditCarrier>,
         triangle: [Point3; 3],
         tolerance: f64,
         index: usize,
@@ -114,7 +138,7 @@ impl FaceAudit {
             self.counts.degenerate += 1;
             return;
         }
-        let Some(measured) = carrier.and_then(|carrier| measure(carrier, triangle, tolerance))
+        let Some(measured) = carrier.and_then(|carrier| carrier.measure(triangle, tolerance))
         else {
             self.counts.unmeasured += 1;
             return;
@@ -137,7 +161,7 @@ impl FaceAudit {
         }
     }
 
-    fn from_mesh(carrier: Option<SurfaceCarrier>, mesh: &PolygonMesh, tolerance: f64) -> Self {
+    fn from_mesh(carrier: Option<&AuditCarrier>, mesh: &PolygonMesh, tolerance: f64) -> Self {
         let mut audit = Self::default();
         for (index, triangle) in mesh.faces().triangle_iter().enumerate() {
             let [Some(a), Some(b), Some(c)] =
@@ -201,8 +225,8 @@ impl Audit {
         location: FaceLocation,
         tolerance: f64,
     ) {
-        let carrier = analytic_carrier(surface).map(SurfaceCarrier::from);
-        let audit = mesh.map(|mesh| FaceAudit::from_mesh(carrier, mesh, tolerance));
+        let carrier = surface.analytic_facet_model().map(AuditCarrier::new);
+        let audit = mesh.map(|mesh| FaceAudit::from_mesh(carrier.as_ref(), mesh, tolerance));
         self.unsupported_faces += usize::from(carrier.is_none());
         self.missing_meshes += usize::from(mesh.is_none());
         if let Some(audit) = &audit {
@@ -238,12 +262,12 @@ mod tests {
 
     #[test]
     fn cospherical_vertices_do_not_certify_the_filled_facet() {
-        let carrier = SurfaceCarrier::CircularRevolution {
-            axial_center: Point3::origin(),
-            axis: Vector3::unit_z(),
-            radial_center: 0.0,
-            profile_radius: 1.0,
-        };
+        let carrier = AuditCarrier::new(AnalyticFacetModel::new(
+            monstertruck_core::analytic_support::AnalyticSupport::Sphere {
+                center: Point3::origin(),
+                radius: 1.0,
+            },
+        ));
         // All three vertices are on a unit sphere, but the centroid
         // of this equilateral triangle is 0.2 inside it.
         let triangle = [
@@ -253,12 +277,35 @@ mod tests {
         ]
         .map(|angle| Point3::new(0.6 * angle.cos(), 0.6 * angle.sin(), 0.8));
         let mut audit = FaceAudit::default();
-        audit.observe(Some(carrier), triangle, 0.19, 0);
+        audit.observe(Some(&carrier), triangle, 0.19, 0);
         assert_eq!(audit.counts.witnessed_violation, 1);
         assert!(audit.max_witness.is_some_and(|r| (r - 0.2).abs() < 1e-12));
         let mut audit = FaceAudit::default();
-        audit.observe(Some(carrier), triangle, 0.21, 0);
+        audit.observe(Some(&carrier), triangle, 0.21, 0);
         assert_eq!(audit.counts.certified, 1);
+    }
+
+    #[test]
+    fn affine_distance_bounds_are_in_physical_units() {
+        use monstertruck_core::analytic_support::AnalyticSupport;
+        let model = AnalyticFacetModel::new(AnalyticSupport::Sphere {
+            center: Point3::origin(),
+            radius: 1.0,
+        })
+        .transformed(Matrix4::from_nonuniform_scale(2.0, 3.0, 4.0))
+        .expect("invertible embedding");
+        let carrier = AuditCarrier::new(model);
+        // The first point has local radius 0.8. The inverse norm
+        // certifies a physical distance of at least 0.4.
+        let triangle = [
+            Point3::new(0.0, 0.0, 3.2),
+            Point3::new(0.1, 0.0, 3.2),
+            Point3::new(0.0, 0.1, 3.2),
+        ];
+        let measured = carrier.measure(triangle, 0.3).expect("continuous bound");
+        assert!(measured.witness > 0.3);
+        assert!(measured.witness <= measured.upper);
+        assert!(measured.upper >= 0.4);
     }
 
     #[test]

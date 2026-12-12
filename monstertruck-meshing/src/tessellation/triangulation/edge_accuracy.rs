@@ -59,7 +59,10 @@ pub(super) fn refined_chain(
         return None;
     }
     let mut chord = tolerance;
-    while chord > KERNEL_EPSILON {
+    loop {
+        if chord <= KERNEL_EPSILON || !chord.is_finite() {
+            break;
+        }
         chord = (chord * 0.5).max(KERNEL_EPSILON);
         let candidate = sample_curve_with_min_points(original, chord, samples.len());
         if candidate == *samples {

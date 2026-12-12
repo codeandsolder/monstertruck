@@ -494,54 +494,46 @@ fn triangle_area(point0: Point3, point1: Point3, point2: Point3) -> f64 {
     vector0.cross(vector1).magnitude() * 0.5
 }
 
-fn is_convex_quad(quad: [Point3; 4]) -> bool {
-    let diagonal0 = quad[1].to_vec() - quad[0].to_vec();
-    let diagonal1 = quad[2].to_vec() - quad[0].to_vec();
-    let normal = diagonal0.cross(diagonal1);
-    if normal.so_small() {
-        false
-    } else {
-        let (has_positive, has_negative, has_nonzero) = quad
-            .iter()
-            .enumerate()
-            .map(|(index, _)| corner_turn(quad, index, normal))
-            .fold(
-                (false, false, false),
-                |(positive, negative, nonzero), turn| {
-                    (
-                        positive || turn > KERNEL_EPSILON,
-                        negative || turn < -KERNEL_EPSILON,
-                        nonzero || f64::abs(turn) > KERNEL_EPSILON,
-                    )
-                },
-            );
-        has_nonzero && !(has_positive && has_negative)
-    }
+fn unit_edge(edge: Vector3) -> Option<Vector3> {
+    let length = edge.magnitude();
+    (length.is_finite() && length > 0.0).then(|| edge / length)
 }
 
-fn corner_turn(quad: [Point3; 4], index: usize, normal: Vector3) -> f64 {
-    let previous = quad[(index + 3) % 4];
-    let current = quad[index];
-    let next = quad[(index + 1) % 4];
-    let edge0 = current.to_vec() - previous.to_vec();
-    let edge1 = next.to_vec() - current.to_vec();
-    edge0.cross(edge1).dot(normal)
+fn is_convex_quad(quad: [Point3; 4]) -> bool {
+    // All turns must have the same orientation. Normalize the edges before
+    // comparing the turns: an unnormalized cross-dot-cross scales as length
+    // to the fourth power, whereas convexity is independent of physical units.
+    let [Some(a), Some(b), Some(c), Some(d)] =
+        std::array::from_fn(|i| unit_edge(quad[(i + 1) % 4] - quad[i]))
+    else {
+        return false;
+    };
+    let edges = [a, b, c, d];
+    let turns = std::array::from_fn::<_, 4, _>(|i| edges[i].cross(edges[(i + 1) % 4]));
+    let Some(normal) = turns
+        .iter()
+        .copied()
+        .max_by(|a, b| a.magnitude2().total_cmp(&b.magnitude2()))
+        .and_then(unit_edge)
+    else {
+        return false;
+    };
+    let angular_slack = 64.0 * f64::EPSILON;
+    turns
+        .into_iter()
+        .all(|turn| turn.dot(normal) >= -angular_slack)
 }
 
 fn corner_angle(quad: [Point3; 4], index: usize) -> Option<f64> {
-    let previous = quad[(index + 3) % 4];
     let current = quad[index];
-    let next = quad[(index + 1) % 4];
-    let vector0 = previous.to_vec() - current.to_vec();
-    let vector1 = next.to_vec() - current.to_vec();
-    let length0 = vector0.magnitude();
-    let length1 = vector1.magnitude();
-    if length0.so_small() || length1.so_small() {
-        None
-    } else {
-        let cosine = (vector0.dot(vector1) / (length0 * length1)).clamp(-1.0, 1.0);
-        Some(cosine.acos())
-    }
+    let incoming = unit_edge(quad[(index + 3) % 4] - current)?;
+    let outgoing = unit_edge(quad[(index + 1) % 4] - current)?;
+    Some(
+        incoming
+            .cross(outgoing)
+            .magnitude()
+            .atan2(incoming.dot(outgoing)),
+    )
 }
 
 fn create_midpoint_vertex(

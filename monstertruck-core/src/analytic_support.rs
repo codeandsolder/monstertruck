@@ -70,6 +70,22 @@ impl AnalyticFacetModel {
     #[must_use]
     pub const fn distance_scale(&self) -> f64 { self.scale }
 
+    /// Lower bound on the physical length of a unit local displacement.
+    ///
+    /// The reciprocal of the inverse embedding's operator norm provides
+    /// a conservative scale for witnessed local carrier deviations.
+    #[must_use]
+    pub fn distance_lower_scale(&self) -> f64 {
+        self.world_to_local.map_or(1.0, |matrix| {
+            let norm = operator_norm_upper(linear_part(matrix));
+            if norm.is_finite() && norm > 0.0 {
+                norm.recip()
+            } else {
+                0.0
+            }
+        })
+    }
+
     /// Map an actual physical point back to the carrier's local frame.
     #[must_use]
     pub fn local_point(&self, point: Point3) -> Point3 {
@@ -90,25 +106,8 @@ impl AnalyticFacetModel {
             return None;
         }
         let matrix = transform / transform.w.w;
-        let linear = Matrix3::from_cols(
-            matrix.x.truncate(),
-            matrix.y.truncate(),
-            matrix.z.truncate(),
-        );
-        let columns = [linear.x, linear.y, linear.z];
-        // Gershgorin's bound on the largest eigenvalue of A^T A. Unlike
-        // Frobenius scaling this is tight for orthogonal scaled axes.
-        let scale = columns
-            .iter()
-            .map(|column| {
-                columns
-                    .iter()
-                    .map(|other| column.dot(*other).abs())
-                    .sum::<f64>()
-            })
-            .fold(0.0_f64, f64::max)
-            .sqrt();
-        let scale = scale * 16.0_f64.mul_add(f64::EPSILON, 1.0);
+        let linear = linear_part(matrix);
+        let scale = operator_norm_upper(linear);
         if !scale.is_finite() || scale <= 0.0 {
             return None;
         }
@@ -136,4 +135,29 @@ impl AnalyticFacetModel {
             scale,
         })
     }
+}
+
+fn linear_part(matrix: Matrix4) -> Matrix3 {
+    Matrix3::from_cols(
+        matrix.x.truncate(),
+        matrix.y.truncate(),
+        matrix.z.truncate(),
+    )
+}
+
+fn operator_norm_upper(linear: Matrix3) -> f64 {
+    let columns = [linear.x, linear.y, linear.z];
+    // Gershgorin's bound on the largest eigenvalue of A^T A. Unlike
+    // Frobenius scaling this is tight for orthogonal scaled axes.
+    let scale = columns
+        .iter()
+        .map(|column| {
+            columns
+                .iter()
+                .map(|other| column.dot(*other).abs())
+                .sum::<f64>()
+        })
+        .fold(0.0_f64, f64::max)
+        .sqrt();
+    scale * 16.0_f64.mul_add(f64::EPSILON, 1.0)
 }
