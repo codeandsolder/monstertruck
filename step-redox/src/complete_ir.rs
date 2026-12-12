@@ -2926,10 +2926,9 @@ fn scan_source_solids(section: &RecoverySection<'_>, solid_ids: &[u64]) -> Vec<S
         let mut faces = 0usize;
         let mut edges = 0usize;
         for id in &closure {
-            let Some(&entity_index) = section.index.get(id) else {
-                continue;
-            };
-            let Some(child) = crate::step_graph::simple_record(&section.entities[entity_index])
+            let Some(child) =
+                crate::step_graph::indexed_entity(*id, section.entities, &section.index)
+                    .and_then(crate::step_graph::simple_record)
             else {
                 continue;
             };

@@ -202,9 +202,8 @@ fn ensure_cap_edge_solely_owned(
                 .context("proposed cap edge has no complete owning face topology")?;
             ensure!(!users.is_empty(), "unreferenced cap topology node #{child}");
             for &parent in users {
-                let record = index
-                    .get(&parent)
-                    .and_then(|&i| simple_record(&entities[i]))
+                let record = crate::step_graph::indexed_entity(parent, entities, index)
+                    .and_then(simple_record)
                     .context("cap edge has a non-simple or dangling incoming reference")?;
                 ensure!(
                     permitted.contains(&record.name.as_str()),
@@ -237,8 +236,7 @@ fn identify_rechart_cap_candidates(
             .context("source EDGE_CURVE missing")?;
         let curve_id = entity_ref_value(params.get(3).context("missing edge geometry")?)
             .context("edge geometry is not an entity reference")?;
-        let original_curve = source
-            .get(*index.get(&curve_id).context("missing curve ID")?)
+        let original_curve = crate::step_graph::indexed_entity(curve_id, source, index)
             .context("unresolvable original curve")?;
         ensure!(
             match original_curve {
@@ -376,9 +374,8 @@ fn apply_private_cap_patches(
 ) -> Result<()> {
     for patch in patches {
         let record = simple_record_mut(
-            entities
-                .get_mut(*index.get(&patch.edge_id).context("candidate edge lost")?)
-                .context("candidate edge out of bounds")?,
+            crate::step_graph::indexed_entity_mut(patch.edge_id, entities, index)
+                .context("candidate edge missing or stale")?,
         )
         .context("candidate edge not a simple record")?;
         ensure!(record.name == "EDGE_CURVE", "candidate edge type altered");
@@ -429,13 +426,9 @@ fn apply_private_cap_patches(
             "proof curve #{} changed direction",
             patch.private_curve_id
         );
-        let actual = entities
-            .get(
-                *proof_index
-                    .get(&patch.private_curve_id)
-                    .context("new curve reference missing")?,
-            )
-            .context("new curve not found")?;
+        let actual =
+            crate::step_graph::indexed_entity(patch.private_curve_id, entities, &proof_index)
+                .context("new curve not found")?;
         ensure!(
             *actual == expected_entity,
             "edge #{} private curve differs from the literal surface-row STEP data",

@@ -112,6 +112,42 @@ impl_has_scalar!(Vector2);
 impl_has_scalar!(Vector3);
 impl_has_scalar!(Vector4);
 
+/// Euclidean length of a three-dimensional vector without squaring its components.
+#[must_use = "Use the computed Euclidean length."]
+pub fn norm3(vector: [f64; 3]) -> f64 { vector[0].hypot(vector[1]).hypot(vector[2]) }
+
+/// Normalize a finite direction only if its length exceeds the explicit minimum.
+#[must_use = "Reject directions that cannot be normalized."]
+pub fn normalize3(vector: [f64; 3], min_norm: f64) -> Option<[f64; 3]> {
+    let length = norm3(vector);
+    if !length.is_finite() || !min_norm.is_finite() || min_norm < 0.0 || length <= min_norm {
+        return None;
+    }
+    Some(vector.map(|coordinate| coordinate / length))
+}
+
+/// Choose a sign for an unoriented finite direction, without changing its length.
+///
+/// The largest-magnitude component is positive; exact ties favor the later
+/// coordinate. Signed zero is cleared. This is not a quantized identity
+/// certificate, and must not be used to change the orientation of a chart.
+#[must_use = "Use the canonical unoriented representative."]
+pub fn canonical_direction(mut direction: [f64; 3]) -> [f64; 3] {
+    let dominant = (0..3)
+        .max_by(|&a, &b| direction[a].abs().total_cmp(&direction[b].abs()))
+        .unwrap_or(0);
+    if direction[dominant] < 0.0 {
+        direction = direction.map(|value| -value);
+    }
+    direction.map(|value| if value == 0.0 { 0.0 } else { value })
+}
+
+/// Normalize a finite vector and choose a deterministic unoriented sign.
+#[must_use = "Use only a valid canonical unit direction."]
+pub fn canonical_unit_direction(direction: [f64; 3], min_norm: f64) -> Option<[f64; 3]> {
+    Some(canonical_direction(normalize3(direction, min_norm)?))
+}
+
 const MAX_EXACT_F64_INTEGER: u64 = 1_u64 << 53;
 const TWO_POW_32: f64 = 4_294_967_296.0;
 

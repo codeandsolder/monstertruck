@@ -202,11 +202,7 @@ fn project_cylinder_wire<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
 }
 
 fn signed_area(poly: &[Point2]) -> f64 {
-    poly.iter()
-        .zip(poly.iter().cycle().skip(1))
-        .take(poly.len())
-        .map(|(start, end)| start.x.mul_add(end.y, -end.x * start.y))
-        .sum::<f64>()
+    monstertruck_planar::domain::polygon_area_twice(poly.iter().map(|point| [point.x, point.y]))
         * 0.5
 }
 

@@ -37,10 +37,7 @@ impl Default for PolyBoundary {
 }
 
 fn loop_signed_area(curve: &[SurfacePoint]) -> f64 {
-    curve
-        .iter()
-        .circular_tuple_windows()
-        .fold(0.0, |sum, (p, q)| f64::mul_add(q.x + p.x, q.y - p.y, sum))
+    monstertruck_planar::domain::polygon_area_twice(curve.iter().map(|point| [point.x, point.y]))
 }
 
 fn loop_orientation(curve: &[SurfacePoint]) -> bool { loop_signed_area(curve) > 0.0 }
