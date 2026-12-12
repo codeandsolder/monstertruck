@@ -1181,9 +1181,9 @@ pub mod monstertruck {
                         .total_cmp(&point_axis_distance(b.point(), origin, direction))
                 })
                 .context("empty revolution face")?;
-        let tangent = direction.cross(vertex.point() - origin)
+        let tangent = direction.cross(&(vertex.point() - origin))
             * if closed { 1.0 } else { angle_rad.signum() };
-        if plane.normal().dot(tangent) < 0.0 {
+        if plane.normal().dot(&tangent) < 0.0 {
             face.invert();
         }
         regularize_generated_revolution_caps(builder::revolve(
@@ -3466,9 +3466,9 @@ pub mod monstertruck {
                 };
                 let chart = TorusPlaneSection::new(
                     Point3::new(0.0, 0.0, 2.0 - fillet),
-                    Vector3::unit_z(),
+                    Vector3::z(),
                     Point3::new(offset, 0.0, 0.0),
-                    Vector3::unit_x(),
+                    Vector3::x(),
                     major,
                     fillet,
                 )
