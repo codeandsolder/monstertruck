@@ -6,7 +6,7 @@ use monstertruck_core::{
     assert_near,
     bounding_box::BoundingBox,
     cgmath64::{Point2, Point3, Vector2, Vector3},
-    tolerance::{KERNEL_EPSILON, Tolerance},
+    tolerance::Tolerance,
 };
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use std::fmt::Debug;
@@ -22,6 +22,10 @@ pub trait ParametricCurve: Clone {
     type Point;
     /// The derivative vector type (e.g. `Vector2`, `Vector3`).
     type Vector: Zero + Copy;
+    /// Exact affine line representatives at parameters zero and one.
+    /// This is a structural certificate for the carrier, never a sampled
+    /// collinearity test. A non-affine parameterization returns None.
+    fn affine_endpoints(&self) -> Option<[Self::Point; 2]> { None }
     /// Evaluates the curve at parameter `t`, returning the point `P(t)`.
     fn evaluate(&self, t: f64) -> Self::Point;
     /// Returns `dP/dt` -- the first derivative (tangent) at `t`.
@@ -92,6 +96,7 @@ impl BoundedCurve for (usize, usize) {
 impl<C: ParametricCurve> ParametricCurve for &C {
     type Point = C::Point;
     type Vector = C::Vector;
+    fn affine_endpoints(&self) -> Option<[Self::Point; 2]> { (*self).affine_endpoints() }
     fn evaluate(&self, t: f64) -> Self::Point { (*self).evaluate(t) }
     #[inline]
     fn derivative(&self, t: f64) -> Self::Vector { (*self).derivative(t) }
@@ -125,6 +130,7 @@ impl<C: BoundedCurve> BoundedCurve for &C {
 impl<C: ParametricCurve> ParametricCurve for Box<C> {
     type Point = C::Point;
     type Vector = C::Vector;
+    fn affine_endpoints(&self) -> Option<[Self::Point; 2]> { (**self).affine_endpoints() }
     fn evaluate(&self, t: f64) -> Self::Point { (**self).evaluate(t) }
     #[inline]
     fn derivative(&self, t: f64) -> Self::Vector { (**self).derivative(t) }
@@ -178,14 +184,14 @@ pub trait ParameterDivision1D {
         range: (f64, f64),
         tol: f64,
     ) -> Option<(Vec<f64>, Vec<Self::Point>)> {
-        (tol >= KERNEL_EPSILON).then(|| self.parameter_division(range, tol))
+        (tol.is_finite() && tol > 0.0).then(|| self.parameter_division(range, tol))
     }
 
     /// Creates the curve division (parameters, corresponding points).
     ///
     /// # Panics
     ///
-    /// `tol` must be greater than or equal to `KERNEL_EPSILON`.
+    /// `tol` must be finite and positive in the curve's coordinate system.
     fn parameter_division(&self, range: (f64, f64), tol: f64) -> (Vec<f64>, Vec<Self::Point>);
 }
 

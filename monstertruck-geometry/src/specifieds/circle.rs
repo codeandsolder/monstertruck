@@ -1,9 +1,8 @@
 use super::{
-    Bound, BoundedCurve, BsplineCurve, CurveParameter, EuclideanSpace, InnerSpace, KERNEL_EPSILON,
-    KnotVector, Matrix2, Matrix3, NurbsCurve, Origin, ParameterDivision1D, ParameterRange,
-    ParametricCurve, Point2, Point3, Rad, SearchNearestParameter, SearchParameter,
-    SearchParameterHint1D, ToSameGeometry, Tolerance, TrimmedCurve, UnitCircle, Vector2, Vector3,
-    Vector4, nonpositive_tolerance,
+    Bound, BoundedCurve, BsplineCurve, CurveParameter, EuclideanSpace, InnerSpace, KnotVector,
+    Matrix2, Matrix3, NurbsCurve, Origin, ParameterDivision1D, ParameterRange, ParametricCurve,
+    Point2, Point3, Rad, SearchNearestParameter, SearchParameter, SearchParameterHint1D,
+    ToSameGeometry, Tolerance, TrimmedCurve, UnitCircle, Vector2, Vector3, Vector4,
 };
 use std::f64::consts::TAU;
 
@@ -113,11 +112,11 @@ where Self: ParametricCurve<Point = P>
     type Point = P;
 
     fn try_parameter_division(&self, range: (f64, f64), tol: f64) -> Option<(Vec<f64>, Vec<P>)> {
-        if tol < KERNEL_EPSILON {
+        if !tol.is_finite() || tol <= 0.0 {
             return None;
         }
         let tol = f64::min(tol, 0.8);
-        let delta = 2.0 * f64::acos(1.0 - tol);
+        let delta = 4.0 * (tol * 0.5).sqrt().asin();
         let segments = crate::strict_segment_count(range.1 - range.0, delta)?;
         let params = (0..=segments)
             .map(|i| {
@@ -130,7 +129,10 @@ where Self: ParametricCurve<Point = P>
     }
 
     fn parameter_division(&self, range: (f64, f64), tol: f64) -> (Vec<f64>, Vec<P>) {
-        nonpositive_tolerance!(tol);
+        assert!(
+            tol.is_finite() && tol > 0.0,
+            "sampling tolerance must be finite and positive"
+        );
         self.try_parameter_division(range, tol).unwrap_or_else(|| {
             let params = vec![range.0, range.1];
             let points = params.iter().map(|t| self.evaluate(*t)).collect();

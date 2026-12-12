@@ -138,6 +138,14 @@ impl ParametricSurface for Torus {
 }
 
 impl ParametricSurface3D for Torus {
+    fn analytic_facet_model(
+        &self,
+    ) -> Option<monstertruck_core::analytic_support::AnalyticFacetModel> {
+        let carrier =
+            crate::analytic_carrier::AnalyticCarrier::torus(&super::Processor::new(*self))?;
+        Some(monstertruck_core::analytic_support::AnalyticFacetModel::new(carrier.support()))
+    }
+
     #[inline]
     fn normal(&self, u: f64, v: f64) -> Vector3 {
         let sv = Vector2::new(f64::cos(v), f64::sin(v));

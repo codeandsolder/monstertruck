@@ -13,7 +13,7 @@ categories = ["graphics"]
 [features]
 analyzers = ["robust"]
 filters = []
-tessellation = ["spade", "robust", "filters"]
+tessellation = ["spade", "robust", "filters", "dep:monstertruck-planar"]
 # Legacy-VTK mesh I/O, off by default: it is only needed to write `.vtu`.
 # `vtkio` no longer drags `lz4_flex` (RUSTSEC-2026-0041) -- the workspace
 # dependency drops its compression feature, so the advisory is absent from the
@@ -39,6 +39,7 @@ robust = { workspace = true, optional = true }
 monstertruck-core = { workspace = true }
 monstertruck-geometry = { workspace = true }
 monstertruck-mesh = { workspace = true }
+monstertruck-planar = { workspace = true, optional = true }
 monstertruck-topology = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

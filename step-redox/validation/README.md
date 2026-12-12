@@ -144,6 +144,7 @@ identities and construct a bounded finite 3D leader for the analytic branch:
     cargo run --release -p step-redox --features cad-kernel-monstertruck \
       --bin step-heal-source-edges -- original.step repaired.step \
       --endpoint-tolerance-mm 1e-8 --target-gap-mm 1e-9 \
+      --max-source-displacement-mm 0.0004 \
       cylinders --repair 0:171:1049 --repair 0:171:1063 \
       --leader-tolerance-mm 2e-10 --max-leader-segments 8192
 
@@ -153,4 +154,34 @@ control-hull bounds, and all original and new entity identities. The new
 document is independently checked as a new source; it is not admitted as
 equivalent to the original defective source. The same CLI's `hyperbolas`
 subcommand accepts the five-field DATA_SECTION:SOLID:EDGE:PLANE_FACE:CONE_FACE
-repair specification and the two common error budgets.
+repair specification and the same common error budgets. All subcommands
+require `--max-source-displacement-mm` before the subcommand. This is the
+whole-locus symmetric repair budget, including serialized leader error for
+cylinders; the manifest records the budget and separation bounds. It is not
+a tessellation tolerance or an increase of STEP uncertainty.
+
+
+Regular intersections between an authored spline extrusion and a circular
+cylinder use a separate finite rational leader, without changing either
+carrier or the generating profile. For example, the first two discrepant
+edges of the native split-ring hollow-cylinder fixture can be reconstructed
+with:
+
+    cargo run --release -p step-redox --features cad-kernel-monstertruck \
+      --bin step-heal-source-edges -- original.step repaired.step \
+      --endpoint-tolerance-mm 1e-8 --target-gap-mm 5e-6 \
+      --max-source-displacement-mm 0.0004 \
+      extrusion-cylinders --repair 0:7849:3744:4915:3748 \
+      --repair 0:7849:3526:4915:3588 \
+      --leader-tolerance-mm 1e-8 --max-leader-segments 8192
+
+The five fields identify DATA section, solid, edge, extrusion face and
+cylinder face. The proof requires a regular injective projected profile,
+unique directed endpoint coverage and a separated quadratic intersection
+branch. Outward-rounded interval bounds cover the whole leader, including
+control conversion and serialization, and certify symmetric source-to-leader
+locus displacement independently of parameterization. The original source
+uncertainty is preserved even if larger than the requested repair budget:
+a source-distinct representation is not a declaration that the exporter
+violated its own tolerance. Independently qualify the resulting document's
+mesh and boundary; edge repair alone does not establish solid closure.
