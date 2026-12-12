@@ -1,4 +1,7 @@
-use super::{MeshRecoveryError, PlanarRecoveryOptions, recover_planar_mesh};
+use super::{
+    CylinderFeature, CylinderRecoveryOptions, MeshRecoveryError, PlanarRecoveryOptions,
+    recover_cylindrical_feature, recover_planar_mesh,
+};
 use crate::{Point3, Solid};
 use monstertruck_mesh::{Faces, PolygonMesh, StandardAttributes};
 use monstertruck_topology::shell::ShellCondition;
@@ -410,7 +413,41 @@ fn geometric_t_junction_in_cube_is_split_and_then_globally_simplified() {
             [3, 4, 7],
         ],
     );
-    let recovered = recover_planar_mesh(&source, PlanarRecoveryOptions::default()).unwrap();
+    let prepared = super::prepare_planar_mesh(&source, PlanarRecoveryOptions::default()).unwrap();
+    // Source samples retain their original facet membership; the normalized
+    // incidence, however, covers the two real seam subdivisions.
+    assert!(
+        prepared
+            .polygons
+            .iter()
+            .all(|polygon| polygon.vertices.len() == 3)
+    );
+    let midpoint = prepared
+        .planar
+        .canonical_positions
+        .iter()
+        .position(|p| *p == Point3::new(0.5, 0.0, 1.0))
+        .unwrap();
+    let endpoint = |point| {
+        prepared
+            .planar
+            .canonical_positions
+            .iter()
+            .position(|p| *p == point)
+            .unwrap()
+    };
+    let a = endpoint(Point3::new(0.0, 0.0, 1.0));
+    let b = endpoint(Point3::new(1.0, 0.0, 1.0));
+    assert_eq!(prepared.incidence[&super::edge_key(a, midpoint).0].len(), 2);
+    assert_eq!(prepared.incidence[&super::edge_key(midpoint, b).0].len(), 2);
+    assert!(!prepared.incidence.contains_key(&super::edge_key(a, b).0));
+    let chord = super::edge_key(a, b).0;
+    let sources = prepared.seam_chains.source_edges(&chord);
+    assert_eq!(sources.len(), 2);
+    assert!(sources.contains(&super::edge_key(a, midpoint).0));
+    assert!(sources.contains(&super::edge_key(midpoint, b).0));
+
+    let recovered = prepared.planar;
     assert_eq!(recovered.patches.len(), 6);
     assert_eq!(recovered.shell.shell_condition(), ShellCondition::Closed);
     assert!(
@@ -554,4 +591,60 @@ fn oriented_area_retains_subtraction_and_product_tails() {
     let c = Point3::new(1.0, 2.0, 0.0);
     let area = super::seams::oriented_triangle_area(a, b, c);
     assert_eq!(area, crate::Vector3::new(0.0, 0.0, -1.0));
+}
+
+/// Refine a triangular source facet without changing its planar geometry.
+pub(super) fn subdivide_triangle(source: &PolygonMesh, face_index: usize) -> PolygonMesh {
+    let mut positions = source.positions().to_vec();
+    let mut triangles = Vec::<[usize; 3]>::new();
+    for (index, polygon) in source.face_iter().enumerate() {
+        let [a, b, c] = std::array::from_fn(|i| polygon[i].pos);
+        if index == face_index {
+            let middle = positions.len();
+            positions.push(
+                positions[a]
+                    + ((positions[b] - positions[a]) + (positions[c] - positions[a])) / 3.0,
+            );
+            triangles.extend([[a, b, middle], [b, c, middle], [c, a, middle]]);
+        } else {
+            triangles.push([a, b, c]);
+        }
+    }
+    PolygonMesh::new(
+        StandardAttributes {
+            positions,
+            ..Default::default()
+        },
+        Faces::from_iter(triangles),
+    )
+    .unwrap()
+}
+
+/// Geometry-preserving wall refinement must not change the inferred feature.
+pub(super) fn assert_wall_refinement_preserves_feature(
+    mesh: &PolygonMesh,
+    face_index: usize,
+    feature: CylinderFeature,
+) {
+    let options = CylinderRecoveryOptions::default();
+    let original = recover_cylindrical_feature(mesh, options, feature)
+        .unwrap()
+        .expect("unrefined cylinder fits");
+    let refined = subdivide_triangle(mesh, face_index);
+    let recovered = recover_cylindrical_feature(&refined, options, feature)
+        .unwrap()
+        .expect("interior facet refinement cannot change the inferred feature");
+    assert_eq!(
+        recovered.wall_source_face_indices.len(),
+        original.wall_source_face_indices.len() + 2
+    );
+    assert!((recovered.radius - original.radius).abs() < 1.0e-9);
+    assert!((recovered.height - original.height).abs() < 1.0e-9);
+    assert!((recovered.max_surface_deviation - original.max_surface_deviation).abs() < 1.0e-9);
+    assert!(recovered.max_radial_residual < 1.0e-9);
+    assert!(recovered.solid.is_geometric_consistent());
+    assert_eq!(
+        recovered.solid.boundaries()[0].shell_condition(),
+        ShellCondition::Closed
+    );
 }
