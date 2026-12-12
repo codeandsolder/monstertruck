@@ -1,7 +1,7 @@
 //! Independent single-solid diagnostics. Import entity IDs from OCCT's parsed
 //! STEP model, never textual order or an approximate shape correspondence.
 use crate::{
-    geometry::{self, boolean::result_volume},
+    geometry::{self, boolean::operation_volume},
     paired_volume,
 };
 use anyhow::{Context, Result, ensure};
@@ -183,17 +183,8 @@ struct BooleanResidual {
     b_minus_a_error: Option<String>,
 }
 
-fn directed_cut(kernel: &mut OcctKernel, a: ShapeHandle, b: ShapeHandle) -> Result<f64> {
-    let shape = kernel.cut(a, b)?;
-    ensure!(
-        kernel.is_valid(shape)?,
-        "Boolean cut produced an invalid BRep"
-    );
-    Ok(result_volume(kernel, shape)?.abs())
-}
-
 fn boolean_residual(kernel: &mut OcctKernel, a: ShapeHandle, b: ShapeHandle) -> BooleanResidual {
-    let mut run = |lhs, rhs| match directed_cut(kernel, lhs, rhs) {
+    let mut run = |lhs, rhs| match operation_volume(kernel, |k| Ok(k.cut(lhs, rhs)?)) {
         Ok(volume) => (Some(volume), None),
         Err(error) => (None, Some(format!("{error:#}"))),
     };

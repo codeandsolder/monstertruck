@@ -28,10 +28,73 @@ impl Inventory {
             .iter()
             .map(|&solid| {
                 ensure!(kernel.is_valid(solid)?, "invalid BRep solid");
-                Solid::measure(kernel, solid)
+                let metrics = Solid::measure(kernel, solid)?;
+                ensure!(
+                    metrics.volume.is_finite() && metrics.volume > 0.0,
+                    "nonpositive or nonfinite input solid volume"
+                );
+                Ok(metrics)
             })
             .collect::<Result<_>>()?;
         Ok(Self { handles, solids })
+    }
+}
+
+/// An unavailable operation is not a measured zero-volume result.
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum VolumeMeasurement {
+    Measured { volume: f64 },
+    Unavailable { error: String },
+}
+
+impl From<Result<f64>> for VolumeMeasurement {
+    fn from(result: Result<f64>) -> Self {
+        match result {
+            Ok(volume) => Self::Measured { volume },
+            Err(error) => Self::Unavailable {
+                error: format!("{error:#}"),
+            },
+        }
+    }
+}
+
+impl VolumeMeasurement {
+    const fn value(&self) -> Option<f64> {
+        match self {
+            Self::Measured { volume } => Some(*volume),
+            Self::Unavailable { .. } => None,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct Partition {
+    common: VolumeMeasurement,
+    reference_minus_candidate: VolumeMeasurement,
+    candidate_minus_reference: VolumeMeasurement,
+}
+
+impl Partition {
+    fn measure(kernel: &mut OcctKernel, a: ShapeHandle, b: ShapeHandle) -> Self {
+        Self {
+            common: operation_volume(kernel, |k| Ok(k.common(a, b)?)).into(),
+            reference_minus_candidate: operation_volume(kernel, |k| Ok(k.cut(a, b)?)).into(),
+            candidate_minus_reference: operation_volume(kernel, |k| Ok(k.cut(b, a)?)).into(),
+        }
+    }
+
+    /// The common and directed differences partition each operand's material.
+    /// A valid shape with inconsistent integral volumes is inconclusive, not
+    /// evidence of either a material difference or equality.
+    fn conservation_error(&self, reference: f64, candidate: f64) -> Option<f64> {
+        let common = self.common.value()?;
+        let a = self.reference_minus_candidate.value()?;
+        let b = self.candidate_minus_reference.value()?;
+        let error = ((reference - common) - a)
+            .abs()
+            .max(((candidate - common) - b).abs());
+        error.is_finite().then_some(error)
     }
 }
 
@@ -41,11 +104,44 @@ struct Residual {
     candidate_index: usize,
     reference_volume: f64,
     candidate_volume: f64,
-    common_volume: f64,
-    reference_minus_candidate: f64,
-    candidate_minus_reference: f64,
-    common_missing_volume: f64,
+    #[serde(flatten)]
+    partition: Partition,
+    partition_volume_error: Option<f64>,
+    partition_consistent: bool,
+    common_missing_volume: Option<f64>,
     pass: bool,
+}
+
+impl Residual {
+    fn new(i: usize, j: usize, va: f64, vb: f64, partition: Partition, tolerance: f64) -> Self {
+        let partition_volume_error = partition.conservation_error(va, vb);
+        let partition_consistent = partition_volume_error.is_some_and(|error| error <= tolerance);
+        let common_missing_volume = partition
+            .common
+            .value()
+            .filter(|_| partition_consistent)
+            .map(|common| (va - common).abs().max((vb - common).abs()));
+        let pass = common_missing_volume.is_some_and(|v| v <= tolerance)
+            && partition
+                .reference_minus_candidate
+                .value()
+                .is_some_and(|v| v <= tolerance)
+            && partition
+                .candidate_minus_reference
+                .value()
+                .is_some_and(|v| v <= tolerance);
+        Self {
+            reference_index: i,
+            candidate_index: j,
+            reference_volume: va,
+            candidate_volume: vb,
+            partition,
+            partition_volume_error,
+            partition_consistent,
+            common_missing_volume,
+            pass,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -60,10 +156,40 @@ struct Report {
     pass: bool,
 }
 
-pub(crate) fn result_volume(kernel: &mut OcctKernel, shape: ShapeHandle) -> Result<f64> {
-    let volume = kernel.get_b_rep_properties(shape)?.volume;
-    kernel.release(shape)?;
-    ensure!(volume.is_finite(), "invalid Boolean result volume");
+/// Measure the regularized material of a valid Boolean result. Empty and
+/// lower-dimensional intersections have zero material; an invalid shape or
+/// inverted solid must not be interpreted as a volume residual. Use a shape
+/// checkpoint so every temporary handle is released even on failure.
+pub(super) fn operation_volume(
+    kernel: &mut OcctKernel,
+    operation: impl FnOnce(&mut OcctKernel) -> Result<ShapeHandle>,
+) -> Result<f64> {
+    let mark = kernel.checkpoint()?;
+    let measured = (|| {
+        let result = operation(kernel)?;
+        ensure!(
+            kernel.is_valid(result)?,
+            "Boolean operation produced an invalid BRep"
+        );
+        let solids = kernel.get_sub_shape_occurrences(result, "solid")?;
+        let volume = solids
+            .into_iter()
+            .try_fold(0.0, |sum, solid| -> Result<f64> {
+                let volume = kernel.get_b_rep_properties(solid)?.volume;
+                ensure!(
+                    volume.is_finite() && volume > 0.0,
+                    "Boolean result contains a nonpositive or nonfinite solid volume"
+                );
+                Ok(sum + volume)
+            })?;
+        ensure!(volume.is_finite(), "nonfinite total Boolean volume");
+        Ok(volume)
+    })();
+    let released = kernel
+        .release_since(mark)
+        .context("release Boolean operation shapes");
+    let volume = measured?;
+    released?;
     Ok(volume)
 }
 
@@ -98,33 +224,10 @@ fn compare(
         let b = candidate.handles[j];
         let va = reference.solids[i].volume;
         let vb = candidate.solids[j].volume;
-        let common = kernel
-            .common(a, b)
-            .with_context(|| format!("common of solid pair {i}/{j}"))?;
-        let common_volume = result_volume(kernel, common)?;
-        let ab = kernel
-            .cut(a, b)
-            .with_context(|| format!("reference minus candidate solid pair {i}/{j}"))?;
-        let a_minus_b = result_volume(kernel, ab)?;
-        let ba = kernel
-            .cut(b, a)
-            .with_context(|| format!("candidate minus reference solid pair {i}/{j}"))?;
-        let b_minus_a = result_volume(kernel, ba)?;
-        let missing = (va - common_volume).abs().max((vb - common_volume).abs());
-        ensure!(missing.is_finite(), "nonfinite common volume residual");
-        report.pairs.push(Residual {
-            reference_index: i,
-            candidate_index: j,
-            reference_volume: va,
-            candidate_volume: vb,
-            common_volume,
-            reference_minus_candidate: a_minus_b,
-            candidate_minus_reference: b_minus_a,
-            common_missing_volume: missing,
-            pass: [missing, a_minus_b.abs(), b_minus_a.abs()]
-                .into_iter()
-                .all(|v| v <= tolerance),
-        });
+        let partition = Partition::measure(kernel, a, b);
+        report
+            .pairs
+            .push(Residual::new(i, j, va, vb, partition, tolerance));
     }
     report.pairs.sort_by_key(|pair| pair.reference_index);
     report.pass = report.pairs.iter().all(|pair| pair.pass);
@@ -149,6 +252,83 @@ mod tests {
     use super::*;
 
     #[test]
+    fn disjoint_and_touching_solids_have_valid_zero_material_common() -> Result<()> {
+        let mut kernel = crate::test_kernel()?;
+        let a = kernel.make_box(2.0, 3.0, 4.0)?;
+        for offset in [2.0, 3.0] {
+            let b = kernel.translate(a, offset, 0.0, 0.0)?;
+            let report = compare(&mut kernel, a, b, 1e-9)?;
+            let pair = report.pairs.first().context("missing solid pair")?;
+            assert!(pair.partition_consistent);
+            assert!(!pair.pass);
+            assert_eq!(pair.partition.common.value(), Some(0.0));
+            assert!(
+                (pair
+                    .common_missing_volume
+                    .context("missing material difference")?
+                    - 24.0)
+                    .abs()
+                    < 1e-9
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_or_inverted_result_is_not_a_volume_and_releases_handles() -> Result<()> {
+        let mut kernel = crate::test_kernel()?;
+        let a = kernel.make_box(2.0, 3.0, 4.0)?;
+        let before = kernel.get_shape_count()?;
+        let reversed = operation_volume(&mut kernel, |k| Ok(k.reverse_shape(a)?));
+        assert!(
+            reversed.is_err(),
+            "inverted material must not cancel positive volume"
+        );
+        assert_eq!(kernel.get_shape_count()?, before);
+        let empty = operation_volume(&mut kernel, |k| Ok(k.cut(a, a)?))?;
+        assert!(empty.abs() < 1e-9);
+        assert_eq!(kernel.get_shape_count()?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn inconsistent_or_unavailable_operations_cannot_claim_material_equality() {
+        let measure = |volume| VolumeMeasurement::Measured { volume };
+        let incomplete = Residual::new(
+            0,
+            0,
+            24.,
+            24.,
+            Partition {
+                common: measure(24.),
+                reference_minus_candidate: VolumeMeasurement::Unavailable {
+                    error: "invalid BRep".into(),
+                },
+                candidate_minus_reference: measure(0.),
+            },
+            1e-9,
+        );
+        assert!(!incomplete.pass);
+        assert!(!incomplete.partition_consistent);
+        assert!(incomplete.common_missing_volume.is_none());
+        let inconsistent = Residual::new(
+            0,
+            0,
+            24.,
+            24.,
+            Partition {
+                common: measure(24.),
+                reference_minus_candidate: measure(1.),
+                candidate_minus_reference: measure(0.),
+            },
+            1e-9,
+        );
+        assert!(!inconsistent.pass);
+        assert!(!inconsistent.partition_consistent);
+        assert!(inconsistent.common_missing_volume.is_none());
+    }
+
+    #[test]
     fn directed_cuts_common_and_reordered_inventory() -> Result<()> {
         let mut kernel = crate::test_kernel()?;
         let small = kernel.make_box(1.0, 2.0, 3.0)?;
@@ -165,10 +345,20 @@ mod tests {
         assert!(!report.pass);
         let pair = report.pairs.first().context("no paired solid")?;
         for value in [
-            pair.common_volume,
-            pair.reference_minus_candidate,
-            pair.candidate_minus_reference,
-            pair.common_missing_volume,
+            pair.partition
+                .common
+                .value()
+                .context("missing common volume")?,
+            pair.partition
+                .reference_minus_candidate
+                .value()
+                .context("missing forward cut")?,
+            pair.partition
+                .candidate_minus_reference
+                .value()
+                .context("missing reverse cut")?,
+            pair.common_missing_volume
+                .context("inconsistent partition")?,
         ] {
             assert!((value - 3.0).abs() < 1e-9);
         }

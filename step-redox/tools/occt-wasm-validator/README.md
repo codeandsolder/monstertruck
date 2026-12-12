@@ -83,7 +83,13 @@ This reports both directed cut volumes and the missing volume relative to
 the common intersection for each matched solid occurrence. Matching uses
 the same deterministic geometry metric correspondence as the release
 validator, without truncating uneven inventories. The report identifies
-both occurrence indices. These are diagnostics, not an exact boundary
+both occurrence indices. Each operation reports either a measured nonnegative
+solid volume (zero includes empty or lower-dimensional intersections) or an
+explicit unavailable result. Invalid BReps and inverted solid volumes are
+rejected before integration. The common and both cuts must conserve each
+operand's volume within the requested absolute tolerance; inconsistent or
+unavailable partitions cannot report a physical residual or pass. These are
+diagnostics, not an exact boundary
 certificate or a proof of globally optimal material correspondence.
 
 ## Exact single-solid diagnostic comparison
