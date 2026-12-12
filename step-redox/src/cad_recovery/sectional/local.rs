@@ -151,7 +151,7 @@ fn segments(face: &ReducedFace, frame: Frame, limits: [f64; 2]) -> Option<Segmen
             }
         }
     }
-    let trim = circular::CylinderTrim::new(&analytic, frame)?;
+    let trim = circular::RotationalTrim::new(&analytic, frame)?;
     let mut graph = SliceGraph::default();
     trim.add_slice(&mut graph, limits[0].midpoint(limits[1]))?;
     // The local trace enters and leaves through actual finite generators.
