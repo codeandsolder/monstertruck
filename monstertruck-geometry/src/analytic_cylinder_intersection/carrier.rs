@@ -294,9 +294,11 @@ pub fn certified_circular_cylinder_chart(
 ) -> Option<CircularCylinderChart> {
     use super::{
         CylinderCarrier,
-        source::{clamped_continuous, euclidean_controls, ordered_sweep},
+        source::{euclidean_controls, ordered_sweep},
     };
-    use crate::analytic_curve_incidence::{CircularArcFrame, certify_circular_arc_coverage};
+    use crate::analytic_curve_incidence::{
+        CircularArcFrame, certify_circular_arc_coverage, clamped_continuous,
+    };
     let angular_first = match net.degrees() {
         (2, 1) => true,
         (1, 2) => {

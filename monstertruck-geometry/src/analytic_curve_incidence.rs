@@ -248,6 +248,26 @@ pub(crate) fn valid(curve: &BsplineCurve<Vector4>) -> bool {
             .all(|p| [p.x, p.y, p.z, p.w].iter().all(|x| x.is_finite()) && p.w > 0.0)
 }
 
+/// Clamped positive-weight spline with no internal full-multiplicity break.
+pub(crate) fn clamped_continuous(curve: &BsplineCurve<Vector4>) -> bool {
+    if !valid(curve) {
+        return false;
+    }
+    let degree = curve.degree();
+    let knots = curve.knot_vector();
+    let count = curve.control_points().len();
+    let lo = knots[degree];
+    let hi = knots[count];
+    let same = |a: f64, b: f64| {
+        a.total_cmp(&b).is_eq() || a.abs().to_bits() == 0 && b.abs().to_bits() == 0
+    };
+    knots.iter().take(degree + 1).all(|&k| same(k, lo))
+        && knots.iter().skip(count).all(|&k| same(k, hi))
+        && knots[degree + 1] > lo
+        && knots[count - 1] < hi
+        && !(degree + 1..count).any(|i| same(knots[i - degree], knots[i]))
+}
+
 fn valid_axis(axis: Vector3) -> bool {
     axis.magnitude2().is_finite()
         && (axis.magnitude2() - 1.0).abs() <= DEFAULT_NUMERICAL_TOLERANCES.analytic_curve_axis_unit
