@@ -728,7 +728,11 @@ fn choose_partition(
         let mut partition = classify_faces(geoms, centers, candidate, seed, &mut gap_memo)?;
         let overlay_rows =
             overlays.get_or_insert_with(|| overlay_rows(geoms, candidate, shape_cache));
-        promote_periodic_overlays(overlay_rows, candidate, &mut partition);
+        let memo = gap_memo.as_mut()?;
+        let runs = memo
+            .overlay_runs
+            .get_or_init(|| eligible_overlay_runs(overlay_rows, candidate, &memo.fixed));
+        promote_periodic_overlays(runs, candidate, &mut partition);
         partition.score = partition_score(
             geoms,
             &partition,
@@ -812,40 +816,55 @@ fn overlay_rows(
     rows
 }
 
-fn promote_periodic_overlays(
+/// Run discovery depends on the fixed face membership and the pitch, not
+/// on the trial phase. Reuse it until gap classification changes.
+fn eligible_overlay_runs(
     rows: &[Row],
+    candidate: &LatticeCandidate,
+    fixed: &FxHashSet<u64>,
+) -> Vec<Row> {
+    let sites = candidate.sites;
+    let min_run = sites.saturating_sub(2).max(2);
+    if sites < 2 || candidate.pitch_mm <= 0.0 {
+        return Vec::new();
+    }
+    let mut runs = Vec::new();
+    let mut remaining = Row::new();
+    for row in rows {
+        if row.len() < min_run {
+            continue;
+        }
+        remaining.clear();
+        remaining.extend(row.iter().copied().filter(|&(_, id)| fixed.contains(&id)));
+        if remaining.len() >= min_run {
+            runs.extend(
+                periodic_runs(&remaining, candidate.pitch_mm, candidate.tolerance_mm)
+                    .into_iter()
+                    .filter(|run| (min_run..=sites).contains(&run.len())),
+            );
+        }
+    }
+    runs
+}
+
+fn promote_periodic_overlays(
+    runs: &[Row],
     candidate: &LatticeCandidate,
     partition: &mut Partition,
 ) {
-    let sites = partition.centers.len();
-    let min_run = sites.saturating_sub(2).max(2);
-    if sites < 2 || candidate.pitch_mm <= 0. {
-        return;
-    }
-    let pitch = candidate.pitch_mm;
-    let tolerance = candidate.tolerance_mm;
     let mut promote = Vec::<(u64, usize)>::new();
-    for row in rows {
-        let remaining = row
-            .iter()
-            .copied()
-            .filter(|&(_, id)| partition.fixed.contains(&id))
-            .collect::<Row>();
-        if remaining.len() < min_run {
-            continue;
-        }
-        for run in periodic_runs(&remaining, pitch, tolerance) {
-            if run.len() >= min_run
-                && run.len() <= sites
-                && let Some(site_start) =
-                    overlay_site_alignment(&run, &partition.centers, pitch, tolerance)
-            {
-                promote.extend(
-                    run.iter()
-                        .enumerate()
-                        .map(|(index, &(_, face))| (face, site_start + index)),
-                );
-            }
+    for run in runs {
+        if let Some(site_start) = overlay_site_alignment(
+            run,
+            &partition.centers,
+            candidate.pitch_mm,
+            candidate.tolerance_mm,
+        ) {
+            promote.extend(
+                run.iter()
+                    .enumerate()
+                    .map(|(index, &(_, face))| (face, site_start + index)),
+            );
         }
     }
     promote.sort_unstable();
@@ -1030,6 +1049,7 @@ struct GapMemo {
     gaps: Vec<Vec<u64>>,
     gap_of: FxHashMap<u64, usize>,
     fixed: FxHashSet<u64>,
+    overlay_runs: std::cell::OnceCell<Vec<Row>>,
 }
 
 fn classify_faces(
@@ -1082,6 +1102,7 @@ fn classify_faces(
             gaps,
             gap_of,
             fixed,
+            overlay_runs: std::cell::OnceCell::new(),
         });
     }
     let memo = gap_memo.as_ref()?;
@@ -2193,11 +2214,9 @@ mod tests {
             fixed: fixed.clone(),
             score: [0; 8],
         };
-        promote_periodic_overlays(
-            &overlay_rows(&geoms, &candidate, &mut ShapeAgreementCache::default()),
-            &candidate,
-            &mut partition,
-        );
+        let rows = overlay_rows(&geoms, &candidate, &mut ShapeAgreementCache::default());
+        let runs = eligible_overlay_runs(&rows, &candidate, &partition.fixed);
+        promote_periodic_overlays(&runs, &candidate, &mut partition);
         (partition, fixed)
     }
 

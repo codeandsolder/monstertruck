@@ -390,21 +390,32 @@ pub(super) fn gap_membership(
                 let mut used = vec![false; row.len()];
                 for &(span, id) in source {
                     let expected = add(geoms[&id].center, shift);
-                    let candidate = row
-                        .iter()
-                        .enumerate()
-                        .filter(|(j, (other_span, _))| {
-                            !used[*j] && (span - other_span).abs() <= tolerance
+                    // Census rows are sorted by span. Use the same subtraction
+                    // as the narrow-phase tolerance check to preserve endpoints.
+                    let lo = row.partition_point(|&(other, _)| span - other > tolerance);
+                    let hi = row.partition_point(|&(other, _)| other - span <= tolerance);
+                    let candidate = (lo..hi)
+                        .filter(|&j| !used[j])
+                        .filter_map(|j| {
+                            let (other_span, other_id) = row[j];
+                            let error = (span - other_span).abs();
+                            (error <= tolerance).then(|| {
+                                (
+                                    j,
+                                    other_id,
+                                    distance(expected, geoms[&other_id].center),
+                                    error,
+                                )
+                            })
                         })
-                        .min_by(|(_, a), (_, b)| {
-                            distance(expected, geoms[&a.1].center)
-                                .total_cmp(&distance(expected, geoms[&b.1].center))
-                                .then_with(|| (span - a.0).abs().total_cmp(&(span - b.0).abs()))
+                        .min_by(|a, b| {
+                            a.2.total_cmp(&b.2)
+                                .then_with(|| a.3.total_cmp(&b.3))
                                 .then_with(|| a.1.cmp(&b.1))
                         });
-                    if let Some((j, (_, id))) = candidate {
+                    if let Some((j, id, _, _)) = candidate {
                         used[j] = true;
-                        selected.push(*id);
+                        selected.push(id);
                     }
                 }
             }
