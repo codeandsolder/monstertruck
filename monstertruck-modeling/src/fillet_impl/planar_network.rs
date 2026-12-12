@@ -211,7 +211,7 @@ fn projected_radial(radial: Vector3, kind: &CornerKind, edge_axis: Vector3) -> V
     match *kind {
         CornerKind::Sphere => radial,
         CornerKind::Miter { normal, .. } => {
-            radial - edge_axis * (normal.dot(radial) / normal.dot(edge_axis))
+            radial - edge_axis * (normal.dot(&radial) / normal.dot(&edge_axis))
         }
         CornerKind::Cap { normal, axis, .. } => {
             radial - axis * (normal.dot(&radial) / normal.dot(&axis))

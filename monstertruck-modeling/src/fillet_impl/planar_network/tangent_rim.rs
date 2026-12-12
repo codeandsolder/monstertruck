@@ -116,7 +116,7 @@ impl Side {
         };
         // In both convex and reentrant cases the outward bevel normal
         // has a positive component along the oriented cap normal.
-        let alignment = surface.normal(0.5, 0.0).dot(normal);
+        let alignment = surface.normal(0.5, 0.0).dot(&normal);
         if !alignment.is_finite() || alignment.abs() <= ANGULAR {
             return None;
         }
@@ -154,9 +154,7 @@ impl RimProfile {
                 cap_normal,
                 side_setback,
             } => {
-                if !cap_normal.magnitude().near(&1.0)
-                    || cap_normal.cross(normal).magnitude() > ANGULAR
-                {
+                if !cap_normal.norm().near(&1.0) || cap_normal.cross(&normal).norm() > ANGULAR {
                     return None;
                 }
                 side_setback
@@ -334,7 +332,7 @@ fn tangent_junction(
     }
     let point = vertex.point();
     let outward = next.side.outward(point);
-    if (previous.side.outward(point) - outward).magnitude() > ANGULAR {
+    if (previous.side.outward(point) - outward).norm() > ANGULAR {
         return None;
     }
     let cap = Vertex::new(point - outward * offsets.cap);
@@ -407,12 +405,12 @@ fn circular_rail(
     };
     let ray = |p: Point3, c: Point3| {
         let d = p - c;
-        let radial = d - normal * d.dot(normal);
+        let radial = d - normal * d.dot(&normal);
         radial.normalize()
     };
     let a = ray(start.point(), center);
     let b = ray(end.point(), center);
-    let angle = |x: Vector3, y: Vector3| normal.dot(x.cross(y)).atan2(x.dot(y));
+    let angle = |x: Vector3, y: Vector3| normal.dot(&x.cross(&y)).atan2(x.dot(&y));
     let sweep = signed + angle(ray(source_end, original_center), b)
         - angle(ray(source_start, original_center), a);
     if !sweep.is_finite() || sweep * signed <= 0. || sweep.abs() > std::f64::consts::TAU + ANGULAR {
@@ -421,11 +419,11 @@ fn circular_rail(
     let rational = monstertruck_geometry::analytic_conic::affine_arc(
         center,
         a * radius,
-        normal.cross(a) * radius,
+        normal.cross(&a) * radius,
         sweep.clamp(-std::f64::consts::TAU, std::f64::consts::TAU),
     )?;
-    if (rational.front() - start.point()).magnitude() > KERNEL_EPSILON
-        || (rational.back() - end.point()).magnitude() > KERNEL_EPSILON
+    if (rational.front() - start.point()).norm() > KERNEL_EPSILON
+        || (rational.back() - end.point()).norm() > KERNEL_EPSILON
     {
         return None;
     }
