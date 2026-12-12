@@ -281,8 +281,8 @@ pub(crate) struct PlannedTreatmentTransaction {
     pub coupled_groups: Vec<CoupledTreatmentReplay>,
 }
 
-/// One connected forward operation, including generated corner blend faces
-/// which have no standalone selected sharp edge of their own.
+/// One connected forward operation, including generated terminal and corner
+/// faces which have no standalone selected sharp edge of their own.
 pub(crate) struct CoupledTreatmentReplay {
     pub selectors: Vec<(u64, crate::cad_ir::EdgeSelector)>,
     pub junction_faces: Vec<u64>,
@@ -352,14 +352,81 @@ fn plan_treatment_component(
     } else {
         crate::inverse_edge_treatment::plan_circle_family_patch(solid, group, section, provenance)?
     };
-    let coupled_groups = circular_replay_selectors(&patch, group)?
-        .into_iter()
-        .map(CoupledTreatmentReplay::edges)
-        .collect();
+    let coupled_groups = if let Some(terminal) =
+        contracted_terminal_replay(solid, section, group, &patch, provenance)?
+    {
+        vec![terminal]
+    } else {
+        circular_replay_selectors(&patch, group)?
+            .into_iter()
+            .map(CoupledTreatmentReplay::edges)
+            .collect()
+    };
     Ok(PlannedTreatmentTransaction {
         patch,
         coupled_groups,
     })
+}
+
+/// A consumed terminal face is generated again by the same forward feature.
+/// Map each additional native face to its exact semantic identity; never
+/// satisfy the provenance count by inventing another sharp-edge selection.
+fn contracted_terminal_replay(
+    solid: &crate::reduced_brep::ReducedSolid,
+    section: usize,
+    group: &[&crate::edge_treatments::EdgeTreatmentEvidence],
+    patch: &KernelTopologyPatch,
+    provenance: &impl crate::inverse_edge_treatment::TreatmentTopology,
+) -> Result<Option<CoupledTreatmentReplay>> {
+    if patch.remove_faces.len() == group.len() {
+        return Ok(None);
+    }
+    let [item] = group else {
+        bail!("terminal contraction must belong to one inverse segment");
+    };
+    anyhow::ensure!(
+        matches!(
+            item.virtual_edge,
+            crate::edge_treatments::EdgeTreatmentVirtualEdge::Segment { .. }
+        ),
+        "unexpected additional inverse face removals"
+    );
+    let treatment = provenance
+        .face(section, item.treatment_face_id)
+        .context("missing treatment face identity")?;
+    let mut additional = patch.remove_faces.iter().copied().collect::<BTreeSet<_>>();
+    anyhow::ensure!(
+        additional.len() == patch.remove_faces.len() && additional.remove(&treatment),
+        "invalid inverse segment removal identities"
+    );
+    let mut junction_faces = Vec::new();
+    for face in solid.faces() {
+        if provenance
+            .face(section, face.id)
+            .is_some_and(|id| additional.remove(&id))
+        {
+            junction_faces.push(face.id);
+        }
+    }
+    anyhow::ensure!(
+        additional.is_empty(),
+        "missing consumed terminal face provenance"
+    );
+    let KernelPatchCurve::Line { start_mm, end_mm } = patch
+        .new_edges
+        .first()
+        .context("contracted segment has no sharp edge")?
+        .curve
+    else {
+        bail!("contracted segment has no straight sharp edge");
+    };
+    Ok(Some(CoupledTreatmentReplay {
+        selectors: vec![(
+            item.treatment_face_id,
+            crate::cad_ir::EdgeSelector::Segment { start_mm, end_mm },
+        )],
+        junction_faces,
+    }))
 }
 
 /// A partial sharp circle is a bounded arc, while a full split circle is one

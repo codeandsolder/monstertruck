@@ -749,6 +749,15 @@ pub(super) fn section_correspondence(
     }
     let (a, ea) = section_chart(target)?;
     let (b, eb) = section_chart(source)?;
+    ellipse_correspondence(&a, ea, &b, eb)
+}
+
+fn ellipse_correspondence(
+    a: &CylinderSectionChart,
+    ea: Option<[PointKey; 2]>,
+    b: &CylinderSectionChart,
+    eb: Option<[PointKey; 2]>,
+) -> Option<f64> {
     let reference = stable_radial_direction(a.axis)?;
     let a = a.registered_ellipse(ea, reference)?;
     let b = b.registered_ellipse(eb, reference)?;
@@ -1373,6 +1382,61 @@ mod tests {
             anyhow::bail!("exact oblique ellipse rejected");
         };
         Ok(arc)
+    }
+
+    #[test]
+    fn equal_radius_crossing_ellipse_branches_preserve_trim_partition() -> anyhow::Result<()> {
+        let supports = [
+            OrientedSupportKey::Cylinder {
+                axis: Z,
+                closest_mm: [0; 3],
+                radius_mm: R,
+                radial_outward: true,
+            },
+            OrientedSupportKey::Cylinder {
+                axis: [10_000_000_000, 0, 0],
+                closest_mm: [0; 3],
+                radius_mm: R,
+                radial_outward: true,
+            },
+        ];
+        let loci = supports.each_ref().map(support_locus_key);
+        let certify = |lo, hi, sign: f64| -> anyhow::Result<(CylinderIntersectionKey, Arc)> {
+            let mut spline = ellipse_arc(lo, hi);
+            for point in &mut spline.control_points_mm {
+                point[2] *= sign;
+            }
+            let start = point_key(spline.control_points_mm[0])
+                .ok_or_else(|| anyhow::anyhow!("invalid start"))?;
+            let end = point_key(spline.control_points_mm[2])
+                .ok_or_else(|| anyhow::anyhow!("invalid end"))?;
+            let curve = CurveSupport::BSpline(spline);
+            let e = edge(start, end, true, curve.clone());
+            let Some(BoundedEdge::CylinderIntersection(key, arc)) =
+                classify(&e, &curve, &loci, &mut BoundaryProofContext::default())
+            else {
+                anyhow::bail!("equal-radius branch not certified");
+            };
+            Ok((key, arc))
+        };
+        let (key, whole) = certify(0., FRAC_PI_2, 1.)?;
+        let (a, first) = certify(0., FRAC_PI_2 * 0.5, 1.)?;
+        let (b, second) = certify(FRAC_PI_2 * 0.5, FRAC_PI_2, 1.)?;
+        let (r, reverse) = certify(FRAC_PI_2, 0., 1.)?;
+        let (other, _) = certify(0., FRAC_PI_2, -1.)?;
+        assert_eq!(key, a);
+        assert_eq!(key, b);
+        assert_eq!(key, r);
+        assert_ne!(key, other);
+        let normalize = |arcs: &[Arc]| {
+            normalize_intersections(&supports, key, arcs, &mut BoundaryProofContext::default())
+                .map_err(anyhow::Error::msg)
+        };
+        let expected = normalize(&[whole])?;
+        assert_eq!(normalize(&[second, first])?, expected);
+        assert_eq!(normalize(&[reverse])?, expected);
+        assert!(normalize(&[whole, first, second]).is_err());
+        Ok(())
     }
 
     #[test]
