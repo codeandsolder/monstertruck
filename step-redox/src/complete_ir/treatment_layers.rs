@@ -320,7 +320,7 @@ mod tests {
             .topology_provenance
             .as_ref()
             .context("missing provenance")?;
-        let result = peel(&kernel, &document, source, provenance)?;
+        let result = peel(&kernel, &document, source, provenance, TreatmentPolicy::All)?;
         let rounds = result
             .layers
             .iter()
@@ -392,7 +392,7 @@ mod tests {
         let mut edited = kernel.edit_source_topology(&document, source, &[])?;
         let before = kernel.inspect_edited_source(&edited)?;
         let planned = plan_treatment_layer(&reduced, source.data_section, &evidence, provenance)?;
-        let layer = apply_layer(&kernel, &mut edited, planned, Ok)?
+        let layer = apply_layer(&kernel, &mut edited, planned, |id| Ok(vec![id]))?
             .context("terminal-consuming chamfer must commit as one inverse transaction")?;
         let [group] = layer.groups.as_slice() else {
             anyhow::bail!("expected one forward chamfer operation");

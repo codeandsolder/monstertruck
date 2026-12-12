@@ -983,7 +983,6 @@ fn recover_kernel_screw_fragment<K: CadKernel + SourceStepLoadInspector + Source
         kernel,
         &mut edited,
         target,
-        provenance,
         native_peels::NextPeel::Treatment,
         None,
     )?

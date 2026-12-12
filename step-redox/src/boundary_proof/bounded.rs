@@ -1656,9 +1656,14 @@ mod tests {
         let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, 1295);
         let space = units.model_space(1295)?;
         let mut cells = BoundaryProofContext::tracked(tolerance, space);
-        let graph =
-            super::super::collect_boundary_graph(&[814, 1008, 824], entities, &index, &mut cells)
-                .map_err(anyhow::Error::msg)?;
+        let (graph, _) = super::super::collect_boundary_graph(
+            1295,
+            &[814, 1008, 824],
+            entities,
+            &index,
+            &mut cells,
+        )
+        .map_err(anyhow::Error::msg)?;
         for (edge_id, plane) in [(836, 0), (1004, 2)] {
             let loci = [
                 support_locus_key(&graph.faces[plane].support),
