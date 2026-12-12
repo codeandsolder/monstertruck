@@ -500,6 +500,14 @@ proc mark_authored_polygon_outer_bounds {records_var} {
     }
 }
 
+# Retain the complete 3-D boundary while dropping optional private
+# parametric chart records in fixtures whose tests use 3-D carriers.
+proc encode_3d_carriers {path} {
+    lassign [read_authored_step $path] text records
+    prune_chart_curves records
+    write_authored_step $path $text $records
+}
+
 proc encode_periodic_rail {path} {
     lassign [read_authored_step $path] text records
     prune_chart_curves records
@@ -909,6 +917,60 @@ proc turning_spline_relief {} {
     encode_spline_strips synthetic_turning_spline_relief.step 3. 1
 }
 
+# Independent caps along different axes. Two full curved straps require
+# distinct extrusion axes, and a rounded terminal tab adds a third.
+proc orthogonal_material_solids {} {
+    bent_strap a .6 .4
+    bent_strap b .4 .6
+    trotate b 0 0 0 1 0 1 180
+    bfuse body a b
+    unifysamedom body body
+    export_fixture synthetic_double_bend body
+    encode_3d_carriers synthetic_double_bend.step
+
+    ttranslate b 0 -1 0
+    box connector 0 -1 0 .4 1 .6
+    bfuse body a connector
+    bfuse body body b
+    unifysamedom body body
+    set angle_pi [expr {acos(-1)}]
+    polyline edge0 4 4.6 0 5 4.6 0
+    circle end_arc 5 4.6 .3 0 -1 0 1 0 0 .3
+    mkedge edge1 end_arc [expr {-$angle_pi/2}] [expr {$angle_pi/2}]
+    polyline edge2 5 4.6 .6 4 4.6 .6 4 4.6 0
+    wire tab_wire edge0 edge1 edge2
+    mkplane f tab_wire
+    prism tab f 0 .4 0
+    bfuse body body tab
+    unifysamedom body body
+    export_fixture synthetic_three_axis_bend body
+    encode_3d_carriers synthetic_three_axis_bend.step
+}
+
+# Two perpendicular bends on one uniform-thickness sheet. A separate
+# flat tab cannot be merged into either bend extrusion without changing
+# its finite extent. Change the tab geometry between the two specimens.
+proc formed_sheet_solids {} {
+    bent_strap a .6 .2
+    bent_strap b 1 .2
+    trotate b 0 0 0 1 0 0 90
+    ttranslate b 0 1.5 1.
+    box connector 0 .5 .6 .2 1 .4
+    bfuse host a connector
+    bfuse host host b
+    unifysamedom host host
+    foreach {name y width height} {
+        synthetic_formed_sheet_tab 1.8 .9 .8
+        synthetic_formed_sheet_wide_tab 2.0 1.3 1.1
+    } {
+        box tab 0 $y .6 .2 $width $height
+        bfuse body host tab
+        unifysamedom body body
+        export_fixture $name body
+        encode_3d_carriers $name.step
+    }
+}
+
 if {[catch {
     rational_prism
     relief
@@ -933,6 +995,8 @@ if {[catch {
     bent_material_solids
     relief_host_variants
     turning_spline_relief
+    orthogonal_material_solids
+    formed_sheet_solids
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

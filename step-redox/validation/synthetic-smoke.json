@@ -264,6 +264,30 @@
       "local_step": "fixtures/synthetic_turning_spline_relief.step",
       "sha256": "0193f8d5705ab7f3e0e9e072a74a353d7032f40b0243487baa2b1a36b1819107",
       "source_note": "Independent embedded nonmonotone two-span cubic relief with exact tensor-product carrier."
+    },
+    "double_bend": {
+      "filename": "synthetic_double_bend.step",
+      "local_step": "fixtures/synthetic_double_bend.step",
+      "sha256": "8f739579fdd5c5224186b3e5196dcaa6561b713f47ff57e8419abfb381db3a85",
+      "source_note": "Independent curved material strips with perpendicular extrusion axes and four circular walls. Optional private parametric chart curves omitted."
+    },
+    "three_axis_bend": {
+      "filename": "synthetic_three_axis_bend.step",
+      "local_step": "fixtures/synthetic_three_axis_bend.step",
+      "sha256": "374d37e602f1f15f05e4b771ec4aeeec6011c18f1d0402dc1450d3842d7b4f92",
+      "source_note": "Independent two curved strips with a third transverse rounded terminal tab. Optional private parametric chart curves omitted."
+    },
+    "formed_sheet_tab": {
+      "filename": "synthetic_formed_sheet_tab.step",
+      "local_step": "fixtures/synthetic_formed_sheet_tab.step",
+      "sha256": "a8a731bd73777622f2fcece538bc13c8b736864ed8398967e7355eb0024021e0",
+      "source_note": "Independent uniform-thickness sheet with two perpendicular bends and separate flat tab. Optional private parametric chart curves omitted."
+    },
+    "formed_sheet_wide_tab": {
+      "filename": "synthetic_formed_sheet_wide_tab.step",
+      "local_step": "fixtures/synthetic_formed_sheet_wide_tab.step",
+      "sha256": "13e42125afaa3caa468a2f4a58d3ec8aba61ec265f8fabb77dc4cdd1fe17a1ee",
+      "source_note": "Independent uniform-thickness sheet with two perpendicular bends and wider flat tab. Optional private parametric chart curves omitted."
     }
   },
   "cases": [
