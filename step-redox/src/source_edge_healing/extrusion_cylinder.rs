@@ -407,7 +407,7 @@ mod tests {
     const SOURCE: &[u8] =
         include_bytes!("../../validation/fixtures/native_split_ring_hollow_cylinder.step");
 
-    fn requests() -> [FullSourceExtrusionCylinderRepair; 14] {
+    fn requests() -> [FullSourceExtrusionCylinderRepair; 16] {
         [
             (5466, 7429, 5608),
             (4059, 7429, 4082),
@@ -423,6 +423,8 @@ mod tests {
             (3872, 5992, 3876),
             (5520, 5992, 5608),
             (5524, 6055, 5608),
+            (3740, 4975, 3748),
+            (3530, 4975, 3588),
         ]
         .map(|(edge_id, extrusion_face_id, cylinder_face_id)| {
             FullSourceExtrusionCylinderRepair {

@@ -314,7 +314,7 @@ mod tests {
             let Err(error) = result else {
                 bail!("invalid displacement budget admitted")
             };
-            assert!(error.to_string().contains("displacement upper bound"));
+            assert!(format!("{error:#}").contains("displacement upper bound"));
         }
         Ok(())
     }
