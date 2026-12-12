@@ -357,7 +357,7 @@ fn benchmark(
         "status":"ok","source":path,"source_polygons":mesh.face_iter().count(),
         "read_seconds":read_seconds,"evidence_seconds":evidence_seconds,
         "total_seconds":start.elapsed().as_secs_f64(),
-        "regions":regions.info,"region_by_polygon":partition.region_by_polygon,
+        "regions":regions.info,"region_by_polygon":partition.region_by_polygon.as_slice(),
         "coplanar_reassignments":recovery.coplanar_reassignments.iter().map(|r|json!({"support":r.support,"old_region":r.old_region,"new_region":r.new_region,"max_plane_residual":r.max_plane_residual})).collect::<Vec<_>>(),
         "joint_fit_rejections":recovery.joint_fit_rejections.iter().map(|r|json!({"regions":r.regions,"method":format!("{:?}",r.method),"rejection":format!("{:?}",r.rejection)})).collect::<Vec<_>>(),
         "joint_fits":recovery.joint_fits.iter().map(|r|json!({"method":format!("{:?}",r.method),"regions":r.regions,"refitted_regions":r.refitted_regions,"repaired_edges":r.repaired_edges,"ownership_additions":r.ownership_additions,"max_displacement":r.max_displacement,"max_allowance":r.max_allowance,"max_additional_carrier_residual":r.max_additional_carrier_residual})).collect::<Vec<_>>(),

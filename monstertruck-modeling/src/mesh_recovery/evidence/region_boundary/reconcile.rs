@@ -84,12 +84,12 @@ impl RegionBoundaryIndex<'_> {
             || !options.intersection_tolerance.is_finite()
             || options.intersection_tolerance <= 0.0
             || partition.region_by_support.len() != self.evidence.planar_supports.len()
-            || partition.contacts != self.partition_contacts(&partition.region_by_polygon)?
+            || *partition.contacts != self.partition_contacts(&partition.region_by_polygon)?
             || self
                 .evidence
                 .source_planar_support
                 .iter()
-                .zip(&partition.region_by_polygon)
+                .zip(partition.region_by_polygon.iter())
                 .any(|(&support, &region)| {
                     partition.region_by_support.get(support) != Some(&region)
                 })
@@ -508,12 +508,12 @@ impl RegionBoundaryIndex<'_> {
         old_regions: &BTreeSet<usize>,
         carrier: SurfaceCarrier,
     ) -> Result<SurfaceRegionPartition, RegionBoundaryError> {
-        let mut carriers = before.carriers.clone();
+        let mut carriers = before.carriers.as_ref().clone();
         for &old in old_regions {
             carriers[old] = None;
         }
         carriers[proposal.region] = Some(carrier);
-        let mut region_by_support = before.region_by_support.clone();
+        let mut region_by_support = before.region_by_support.as_ref().clone();
         for &support in &proposal.supports {
             region_by_support[support] = proposal.region;
         }
@@ -527,10 +527,10 @@ impl RegionBoundaryIndex<'_> {
         let consolidated_supports = carriers.len() - carriers.iter().flatten().count();
         Ok(SurfaceRegionPartition {
             selected_proposals: before.selected_proposals.clone(),
-            region_by_support,
-            region_by_polygon,
-            carriers,
-            contacts,
+            region_by_support: region_by_support.into(),
+            region_by_polygon: region_by_polygon.into(),
+            carriers: carriers.into(),
+            contacts: contacts.into(),
             consolidated_supports,
             exact_components: before.exact_components,
             limited_components: before.limited_components,
@@ -1000,7 +1000,7 @@ mod tests {
         )?);
         assert_eq!(result.positions, positions);
         assert_eq!(result.partition.contacts, contacts);
-        assert_eq!(result.partition.region_by_support, [0]);
+        assert_eq!(result.partition.region_by_support.as_slice(), &[0]);
         assert!(result.planes.is_empty());
         assert!((result.max_displacement - 0.001).abs() < 1.0e-12);
         Ok(())

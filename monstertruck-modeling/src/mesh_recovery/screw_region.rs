@@ -696,7 +696,7 @@ fn ranked_contact_seeds(recovery: &super::RecoveredAnalyticMesh) -> Vec<(usize, 
     for (support, &region) in evidence
         .planar_supports
         .iter()
-        .zip(&partition.region_by_support)
+        .zip(partition.region_by_support.iter())
     {
         weights[region] += support.source_face_indices.len();
     }

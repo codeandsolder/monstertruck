@@ -556,7 +556,7 @@ fn fit_dependent_planes(
     let mut max_additional_carrier_residual = 0.0_f64;
     for &region in &dependent {
         let (carrier, bound) = plane_from_junctions(&neighborhood, region, &positions)?;
-        partition.carriers[region] = Some(carrier);
+        std::sync::Arc::make_mut(&mut partition.carriers)[region] = Some(carrier);
         if bound > 0.0 {
             carrier_changes.push((region, bound));
         }
@@ -1086,7 +1086,7 @@ pub(in crate::mesh_recovery) fn fit_neighborhood(
                 .iter()
                 .any(|p| p.abs() > KERNEL_EPSILON * 0.01)
             {
-                partition.carriers[id] = Some(model.carrier());
+                std::sync::Arc::make_mut(&mut partition.carriers)[id] = Some(model.carrier());
                 max_additional_carrier_residual =
                     max_additional_carrier_residual.max(model.additional_residual_bound());
                 carrier_changes.push((id, model.additional_residual_bound()));
@@ -1152,7 +1152,7 @@ mod tests {
         let Some(SurfaceCarrier::Plane { origin, normal }) = partition.carriers[bad] else {
             return Err("expected source plane".into());
         };
-        partition.carriers[bad] = Some(SurfaceCarrier::Plane {
+        std::sync::Arc::make_mut(&mut partition.carriers)[bad] = Some(SurfaceCarrier::Plane {
             origin: origin + normal * 0.003,
             normal,
         });

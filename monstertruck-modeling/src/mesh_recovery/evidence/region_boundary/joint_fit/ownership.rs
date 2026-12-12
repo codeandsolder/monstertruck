@@ -157,7 +157,7 @@ pub(in crate::mesh_recovery) fn fit_ownership_junctions(
             .ok_or(JointFitRejection::Neighborhood)?;
         for &region in &dependent {
             let (carrier, bound) = plane_from_junctions(&neighborhood, region, &placed.positions)?;
-            candidate.carriers[region] = Some(carrier);
+            std::sync::Arc::make_mut(&mut candidate.carriers)[region] = Some(carrier);
             if bound > 0.0 {
                 changes.push((region, bound));
             }

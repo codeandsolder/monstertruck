@@ -307,7 +307,11 @@ pub(super) fn accept(
     let new = &candidate.reconciled.partition;
     let old_valid = valid_regions(baseline);
     let new_valid = valid_regions(candidate);
-    for (&a, &b) in old.region_by_support.iter().zip(&new.region_by_support) {
+    for (&a, &b) in old
+        .region_by_support
+        .iter()
+        .zip(new.region_by_support.iter())
+    {
         if old_valid.contains(&a) && !new_valid.contains(&b) {
             let error = candidate
                 .native

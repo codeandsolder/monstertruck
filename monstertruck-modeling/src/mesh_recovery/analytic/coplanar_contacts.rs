@@ -152,7 +152,7 @@ pub(super) fn repair(
         return Ok(Vec::new());
     }
     let original = &assembly.reconciled.partition;
-    let mut labels = original.region_by_support.clone();
+    let mut labels = original.region_by_support.as_ref().clone();
     for (&support, &(target, _)) in &selected {
         labels[support] = target;
     }
@@ -198,7 +198,7 @@ pub(super) fn repair(
         || original
             .region_by_support
             .iter()
-            .zip(&new_partition.region_by_support)
+            .zip(new_partition.region_by_support.iter())
             .any(|(old, new)| old_valid.contains(old) && !new_valid.contains(new))
     {
         return Ok(Vec::new());

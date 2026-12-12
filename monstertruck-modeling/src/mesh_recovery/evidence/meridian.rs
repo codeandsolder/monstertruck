@@ -1104,7 +1104,7 @@ mod tests {
         assert!(proposals.len() > 1);
         assert!(proposals[0].independently_tested_profile());
         let partition = boundary.select_surface_partition(&proposals, &evidence, 10_000)?;
-        assert_eq!(partition.selected_proposals, vec![0]);
+        assert_eq!(partition.selected_proposals.as_slice(), &[0]);
         assert_eq!(partition.consolidated_supports, c.supports.len() - 1);
         Ok(())
     }

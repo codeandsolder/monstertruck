@@ -430,7 +430,7 @@ pub(super) fn fit(
         match candidate_positions(neighborhood, region, torus, prior) {
             Ok((positions, allowances, maximum_displacement)) => {
                 let mut partition = neighborhood.partition.clone();
-                partition.carriers[region] = Some(torus.carrier());
+                std::sync::Arc::make_mut(&mut partition.carriers)[region] = Some(torus.carrier());
                 return Ok(JointFitCandidate {
                     partition,
                     positions,
