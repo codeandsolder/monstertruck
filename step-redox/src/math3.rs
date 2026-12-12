@@ -16,13 +16,9 @@ pub fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-pub fn norm(v: [f64; 3]) -> f64 { v[0].hypot(v[1]).hypot(v[2]) }
-
-pub fn normalize(v: [f64; 3], min_norm: f64) -> Option<[f64; 3]> {
-    let length = normalization_length(v, min_norm)?;
-    // Divide each component directly so each coordinate gets one rounding step.
-    Some([v[0] / length, v[1] / length, v[2] / length])
-}
+pub use monstertruck_core::scalar::{
+    canonical_direction, canonical_unit_direction, norm3 as norm, normalize3 as normalize,
+};
 
 /// Select the least-aligned coordinate axis, with stable X/Y/Z tie breaking.
 /// The caller supplies its own minimum usable perpendicular length.
@@ -37,34 +33,12 @@ pub fn deterministic_perpendicular(normal: [f64; 3], min_norm: f64) -> Option<[f
     normalize(cross(normal, seed), min_norm)
 }
 
-pub fn canonical_direction(mut direction: [f64; 3]) -> [f64; 3] {
-    let dominant = (0..3)
-        .max_by(|&a, &b| direction[a].abs().total_cmp(&direction[b].abs()))
-        .unwrap_or(0);
-    if direction[dominant] < 0.0 {
-        direction = scale(direction, -1.0);
-    }
-    direction.map(|value| if value == 0.0 { 0.0 } else { value })
-}
-
-pub fn canonical_unit_direction(direction: [f64; 3], min_norm: f64) -> Option<[f64; 3]> {
-    Some(canonical_direction(normalize(direction, min_norm)?))
-}
-
 pub fn closest_point_on_unit_line_to_origin(origin: [f64; 3], direction: [f64; 3]) -> [f64; 3] {
     sub(origin, scale(direction, dot(origin, direction)))
 }
 
 pub fn point_to_unit_line_distance(point: [f64; 3], origin: [f64; 3], direction: [f64; 3]) -> f64 {
     norm(cross(sub(point, origin), direction))
-}
-
-fn normalization_length(v: [f64; 3], min_norm: f64) -> Option<f64> {
-    let length = norm(v);
-    if !length.is_finite() || !min_norm.is_finite() || min_norm < 0.0 || length <= min_norm {
-        return None;
-    }
-    Some(length)
 }
 
 pub fn distance(a: [f64; 3], b: [f64; 3]) -> f64 { norm(sub(a, b)) }

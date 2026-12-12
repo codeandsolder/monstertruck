@@ -20,6 +20,34 @@ pub fn edges(ring: &[usize]) -> impl Iterator<Item = (usize, usize)> + '_ {
         .zip(ring.iter().copied().cycle().skip(1))
 }
 
+/// Twice the signed area of a polygon in traversal order.
+///
+/// Use a translated triangle fan and robust orientation to avoid the
+/// cancellation of a global-origin shoelace sum. The polygon is implicitly
+/// closed, and may explicitly repeat the first vertex. Empty, one-point and
+/// two-point polygons have zero area; nonfinite coordinates produce NaN.
+/// This measures area, not simplicity or a topological certificate.
+#[must_use = "Use the planar area measurement."]
+pub fn polygon_area_twice(points: impl IntoIterator<Item = [f64; 2]>) -> f64 {
+    let mut points = points.into_iter();
+    let Some(origin) = points.next() else {
+        return 0.0;
+    };
+    if !origin.into_iter().all(f64::is_finite) {
+        return f64::NAN;
+    }
+    let mut previous = origin;
+    let mut area = 0.0;
+    for next in points {
+        if !next.into_iter().all(f64::is_finite) {
+            return f64::NAN;
+        }
+        area += turn(origin, previous, next);
+        previous = next;
+    }
+    area
+}
+
 /// Twice the signed polygon area, for measurement rather than certification.
 ///
 /// Returns NaN for invalid rings or coordinates.
@@ -28,10 +56,7 @@ pub fn area_twice(points: &[[f64; 2]], ring: &[usize]) -> f64 {
     if !valid_ring(points, ring) {
         return f64::NAN;
     }
-    let p = points[ring[0]];
-    edges(ring)
-        .map(|(a, b)| turn(p, points[a], points[b]))
-        .sum()
+    polygon_area_twice(ring.iter().map(|&id| points[id]))
 }
 
 fn on_segment(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> bool {
@@ -401,6 +426,27 @@ pub fn retriangulate_patch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polygon_area_is_translation_invariant_and_oriented() {
+        let base = 1.0e12;
+        let points = [
+            [base, -base],
+            [base + 4.0, -base],
+            [base + 4.0, -base + 3.0],
+            [base, -base + 3.0],
+        ];
+        assert_eq!(polygon_area_twice(points), 24.0);
+        assert_eq!(polygon_area_twice(points.into_iter().rev()), -24.0);
+        assert_eq!(
+            polygon_area_twice(points.into_iter().chain([points[0]])),
+            24.0
+        );
+        assert_eq!(area_twice(&points, &[0, 1, 2, 3]), 24.0);
+        assert_eq!(polygon_area_twice([points[0], points[1]]), 0.0);
+        assert!(polygon_area_twice([[f64::NAN, 1.0]]).is_nan());
+        assert!(area_twice(&points, &[0, 1, 9]).is_nan());
+    }
 
     #[test]
     fn dual_graph_respects_concavity_holes_and_exterior_retained_points() {

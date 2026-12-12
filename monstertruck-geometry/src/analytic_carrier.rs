@@ -60,20 +60,12 @@ pub enum CarrierDomainRelation {
 
 /// A finite, nonzero direction normalized with a deterministic sign.
 #[must_use = "The optional canonical direction outcome must be inspected to distinguish a value from absence."]
-pub fn canonical_direction(mut vector: Vector3) -> Option<Vector3> {
-    let magnitude = vector.magnitude();
-    if !magnitude.is_finite() || magnitude <= KERNEL_EPSILON {
-        return None;
-    }
-    vector /= magnitude;
-    let flip = [vector.x, vector.y, vector.z]
-        .into_iter()
-        .find(|component| component.abs() > 64.0 * f64::EPSILON)
-        .is_some_and(|component| component < 0.0);
-    if flip {
-        vector = -vector;
-    }
-    Some(vector)
+pub fn canonical_direction(vector: Vector3, min_norm: f64) -> Option<Vector3> {
+    let [x, y, z] = monstertruck_core::scalar::canonical_unit_direction(
+        [vector.x, vector.y, vector.z],
+        min_norm,
+    )?;
+    Some(Vector3::new(x, y, z))
 }
 
 /// Validate that a homogeneous transform is a finite uniform similarity.
@@ -160,7 +152,7 @@ impl AnalyticCarrier {
     /// Certify a planar carrier with its parametric orientation.
     #[must_use = "The optional planar carrier must be retained only if geometric certification succeeds."]
     pub fn plane(plane: &Plane) -> Option<Self> {
-        let normal = canonical_direction(plane.normal())?;
+        let normal = canonical_direction(plane.normal(), KERNEL_EPSILON)?;
         let origin = plane.origin();
         if !finite_point(origin) {
             return None;
@@ -215,7 +207,10 @@ impl AnalyticCarrier {
         let transform = *torus.transform();
         let scale = similarity_scale(transform)?;
         let center = transform.transform_point(torus.entity().center());
-        let axis = canonical_direction(transform.transform_vector(Vector3::unit_z()))?;
+        let axis = canonical_direction(
+            transform.transform_vector(Vector3::unit_z()),
+            KERNEL_EPSILON,
+        )?;
         let major_radius = torus.entity().large_radius() * scale;
         let minor_radius = torus.entity().small_radius() * scale;
         if !finite_point(center)
@@ -267,7 +262,7 @@ impl AnalyticCarrier {
         let orientation =
             -axial_step.signum() * processor_orientation(chart_orientation, transform)?;
         let origin = transform.transform_point(origin);
-        let axis = canonical_direction(transform.transform_vector(axis))?;
+        let axis = canonical_direction(transform.transform_vector(axis), KERNEL_EPSILON)?;
         let front = transform.transform_point(local_front);
         let back = transform.transform_point(local_back);
         if !finite_point(origin) || !finite_point(front) || !finite_point(back) {
@@ -360,7 +355,7 @@ impl AnalyticCarrier {
         }
         let chart =
             crate::analytic_cylinder_intersection::certified_circular_cylinder_chart(net.clone())?;
-        let axis = canonical_direction(chart.axis)?;
+        let axis = canonical_direction(chart.axis, KERNEL_EPSILON)?;
         if !finite_point(chart.origin)
             || !chart.radius.is_finite()
             || chart.radius <= KERNEL_EPSILON
@@ -398,11 +393,24 @@ impl AnalyticCarrier {
         ) {
             return None;
         }
-        Some(if self.orientation == other.orientation {
-            CarrierDomainRelation::SameOrientation
-        } else {
-            CarrierDomainRelation::ReversedOrientation
-        })
+        // An unoriented sign representative is necessarily discontinuous.
+        // Near a hemisphere boundary equivalent plane charts can receive
+        // opposite canonical normals. Transport the orientation comparison
+        // into the same representative before comparing chart signs.
+        let same_reference = match (self.support, other.support) {
+            (
+                AnalyticSupport::Plane { normal: left, .. },
+                AnalyticSupport::Plane { normal: right, .. },
+            ) => left.dot(right) > 0.0,
+            _ => true,
+        };
+        Some(
+            if (self.orientation == other.orientation) == same_reference {
+                CarrierDomainRelation::SameOrientation
+            } else {
+                CarrierDomainRelation::ReversedOrientation
+            },
+        )
     }
 }
 
@@ -480,7 +488,9 @@ pub fn same_support(
                 positive_nappe: n1,
             },
         ) => {
-            n0 == n1
+            let a0 = if n0 { a0 } else { -a0 };
+            let a1 = if n1 { a1 } else { -a1 };
+            a0.dot(a1) > 0.0
                 && p0.distance(p1) <= linear_tolerance
                 && parallel(a0, a1, angular_tolerance)
                 && (s0.atan() - s1.atan()).abs() <= angular_tolerance
@@ -522,6 +532,70 @@ mod tests {
             Matrix4::from_scale(1.0),
             true,
         )
+    }
+
+    #[test]
+    fn canonical_direction_uses_one_unoriented_sign_and_explicit_length_threshold()
+    -> anyhow::Result<()> {
+        let positive = canonical_direction(Vector3::new(0.1, -1.0, -0.0), 0.0);
+        let negative = canonical_direction(Vector3::new(-0.1, 1.0, 0.0), 0.0);
+        assert_eq!(positive, negative);
+        let direction =
+            positive.ok_or_else(|| anyhow::anyhow!("finite direction should normalize"))?;
+        assert!(direction.y > 0.0);
+        assert_eq!(direction.z.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(
+            canonical_direction(Vector3::new(1.0e-12, 0.0, 0.0), 1.0e-9),
+            None
+        );
+        assert!(canonical_direction(Vector3::new(1.0e-300, 0.0, 0.0), 0.0).is_some());
+        assert!(canonical_direction(Vector3::new(f64::INFINITY, 0.0, 0.0), 0.0).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn equivalent_plane_orientation_survives_sign_representative_boundary() -> anyhow::Result<()> {
+        let origin = point(0.0, 0.0, 0.0);
+        let first = point(0.0, 0.0, 1.0);
+        let second = point(-1.0, -1.0, 0.0);
+        let perturbed = point(-1.0, -1.000_000_000_001, 0.0);
+        let a = AnalyticCarrier::plane(&Plane::new(origin, first, second))
+            .ok_or_else(|| anyhow::anyhow!("valid plane"))?;
+        let b = AnalyticCarrier::plane(&Plane::new(origin, first, perturbed))
+            .ok_or_else(|| anyhow::anyhow!("equivalent plane"))?;
+        let reversed = AnalyticCarrier::plane(&Plane::new(origin, perturbed, first))
+            .ok_or_else(|| anyhow::anyhow!("reversed plane"))?;
+        assert_eq!(
+            a.same_domain(b, 1.0e-9, 1.0e-9),
+            Some(CarrierDomainRelation::SameOrientation)
+        );
+        assert_eq!(
+            b.same_domain(a, 1.0e-9, 1.0e-9),
+            Some(CarrierDomainRelation::SameOrientation)
+        );
+        assert_eq!(
+            a.same_domain(reversed, 1.0e-9, 1.0e-9),
+            Some(CarrierDomainRelation::ReversedOrientation)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cone_support_compares_physical_nappe_not_axis_sign() {
+        let apex = point(0.0, 0.0, 0.0);
+        let axis = Vector3::new(1.0, -1.0, 0.0).normalize();
+        let same = |axis, positive_nappe| AnalyticSupport::Cone {
+            apex,
+            axis,
+            slope: 0.5,
+            positive_nappe,
+        };
+        let a = same(axis, true);
+        let b = same(-axis, false);
+        let opposite = same(-axis, true);
+        assert!(same_support(a, b, 1.0e-9, 1.0e-9));
+        assert!(same_support(b, a, 1.0e-9, 1.0e-9));
+        assert!(!same_support(a, opposite, 1.0e-9, 1.0e-9));
     }
 
     #[test]

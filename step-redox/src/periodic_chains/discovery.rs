@@ -1,7 +1,7 @@
 //! Continuous proposal geometry. These groups are discovery hypotheses;
 //! only the bounded source-surface and topology proof authorizes a repeat.
 use super::{EvidenceFloor, FaceGeom, Row, noncartesian_frame};
-use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
+use crate::math3::{add, canonical_direction, cross, distance, dot, mul, norm, normalize, sub};
 use crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES as TOL;
 use std::collections::{BTreeMap, HashMap};
@@ -137,17 +137,6 @@ struct Displacement {
     axis: [f64; 3],
 }
 
-fn canonical_axis(mut axis: [f64; 3]) -> [f64; 3] {
-    if axis
-        .iter()
-        .find(|v| v.abs() > TOL.solid_direction)
-        .is_some_and(|&v| v < 0.)
-    {
-        axis = mul(axis, -1.);
-    }
-    axis
-}
-
 struct AxisVotes {
     seed: [f64; 3],
     sum: [f64; 3],
@@ -179,7 +168,7 @@ fn collect_displacements(
                     observations.push(Displacement {
                         delta,
                         length,
-                        axis: canonical_axis(axis),
+                        axis: canonical_direction(axis),
                     });
                 }
             }
@@ -246,7 +235,7 @@ pub(super) fn proposed_axes(
         if vote.count < floor.families * (floor.instances - 1) {
             continue;
         }
-        let fitted = normalize(vote.sum, 0.).map(canonical_axis);
+        let fitted = normalize(vote.sum, 0.).map(canonical_direction);
         for axis in std::iter::once(vote.seed).chain(fitted) {
             if noncartesian_frame(axis).is_some()
                 && !axes

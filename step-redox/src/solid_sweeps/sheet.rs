@@ -972,15 +972,7 @@ fn cyclic_polygon_match(a: &[[f64; 3]], b: &[[f64; 3]]) -> bool {
 }
 
 fn signed_area(points: &[[f64; 2]]) -> f64 {
-    points
-        .iter()
-        .enumerate()
-        .map(|(i, &a)| {
-            let b = points[(i + 1) % points.len()];
-            a[0].mul_add(b[1], -a[1] * b[0])
-        })
-        .sum::<f64>()
-        * 0.5
+    monstertruck_planar::domain::polygon_area_twice(points.iter().copied()) * 0.5
 }
 
 fn common_value(values: &[f64]) -> Option<f64> {

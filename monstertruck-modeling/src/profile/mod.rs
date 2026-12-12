@@ -33,11 +33,8 @@ where C: ParametricCurve3D + BoundedCurve + Clone {
 /// Signed area of a 2D polyline treated as a closed polygon (shoelace formula).
 /// Positive means counter-clockwise, negative means clockwise.
 fn signed_area_2d(pts: &[Point2]) -> f64 {
-    pts.iter()
-        .circular_tuple_windows()
-        .map(|(p, q)| (q.x + p.x) * (q.y - p.y))
-        .sum::<f64>()
-        / 2.0
+    monstertruck_planar::domain::polygon_area_twice(pts.iter().map(|point| [point.x, point.y]))
+        * 0.5
 }
 
 /// Centroid of 2D sample points.

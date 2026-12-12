@@ -1139,6 +1139,7 @@ dependencies = [
  "monstertruck-core",
  "monstertruck-geometry",
  "monstertruck-io",
+ "monstertruck-planar",
  "num-traits",
  "rayon",
  "serde",
