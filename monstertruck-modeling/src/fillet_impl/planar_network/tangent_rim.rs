@@ -148,7 +148,7 @@ struct RimOffsets {
 
 impl RimProfile {
     fn offsets(self, size: f64, normal: Vector3, convex: bool) -> Option<RimOffsets> {
-        let side = match self {
+        let lateral_setback = match self {
             Self::Round | Self::Chamfer => size,
             Self::CarrierChamfer {
                 cap_normal,
@@ -162,13 +162,13 @@ impl RimProfile {
                 side_setback
             }
         };
-        if !side.is_finite() || side <= KERNEL_EPSILON {
+        if !lateral_setback.is_finite() || lateral_setback <= KERNEL_EPSILON {
             return None;
         }
         let sign = if convex { 1.0 } else { -1.0 };
         Some(RimOffsets {
             cap: size * sign,
-            side: side * sign,
+            side: lateral_setback * sign,
             round: matches!(self, Self::Round),
         })
     }

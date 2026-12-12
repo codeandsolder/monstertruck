@@ -224,10 +224,10 @@ fn walls(domain: &Domain, mut edges: Vec<Vec<Edge>>, removed_material: bool) -> 
         let surface = Surface::NurbsSurface(domain.motion.surface(&profile)?);
         let wire = directed_wire(std::mem::take(&mut edges[index]))?;
         let face = Face::new(vec![wire], surface).ok()?;
-        result.push(if domain.positive_wall != removed_material {
-            face
-        } else {
+        result.push(if domain.positive_wall == removed_material {
             face.inverse()
+        } else {
+            face
         });
     }
     Some(result)
@@ -238,10 +238,10 @@ pub(super) fn construct(
     removed_material: bool,
 ) -> std::result::Result<Solid, ScrewStockError> {
     let fail = ScrewStockError::Arrangement;
-    let vertices = Vertices::new(domain).ok_or(fail("event vertex scale"))?;
+    let vertices = Vertices::new(domain).ok_or_else(|| fail("event vertex scale"))?;
     let (mut faces, rims) = construct_boundary(domain, removed_material, vertices)?;
     if !removed_material {
-        faces.extend(caps(domain, &rims).ok_or(fail("stock end caps"))?);
+        faces.extend(caps(domain, &rims).ok_or_else(|| fail("stock end caps"))?);
     }
     let shell = Shell::from(faces);
     shell
@@ -259,26 +259,26 @@ pub(super) fn construct_boundary(
     let mut wall_edges = vec![Vec::<Edge>::new(); domain.section.len() - 1];
     let mut pieces = Vec::new();
     for cut in &domain.cuts {
-        for (sector, range) in
-            sector_ranges(domain, cut.rail.range).ok_or(fail("complete sector partition"))?
+        for (sector, range) in sector_ranges(domain, cut.rail.range)
+            .ok_or_else(|| fail("complete sector partition"))?
         {
             let edge = vertices
                 .rational_edge(domain, &cut.rail, range)
-                .ok_or(fail("exact stock intersection edge"))?;
+                .ok_or_else(|| fail("exact stock intersection edge"))?;
             // Evaluate in the middle of the *angular* sector to compare
             // different turns in one common stock chart.
             let start = domain
                 .motion
                 .azimuth_at_parameter(range[0])
-                .ok_or(fail("intersection start azimuth"))?;
+                .ok_or_else(|| fail("intersection start azimuth"))?;
             let end = domain
                 .motion
                 .azimuth_at_parameter(range[1])
-                .ok_or(fail("intersection end azimuth"))?;
+                .ok_or_else(|| fail("intersection end azimuth"))?;
             let t = domain
                 .motion
                 .parameter_at_azimuth(f64::midpoint(start, end))
-                .ok_or(fail("intersection interior azimuth"))?;
+                .ok_or_else(|| fail("intersection interior azimuth"))?;
             let station = domain.station(cut.rail.curve.evaluate(t));
             pieces.push(Piece {
                 band: cut.band,
@@ -301,7 +301,7 @@ pub(super) fn construct_boundary(
         if let Some(rail) = rail {
             let edge = vertices
                 .rational_edge(domain, rail, rail.range)
-                .ok_or(fail("shared screw rail"))?;
+                .ok_or_else(|| fail("shared screw rail"))?;
             wall_edges[index - 1].push(edge.clone());
             wall_edges[index].push(edge.inverse());
         }
@@ -310,7 +310,7 @@ pub(super) fn construct_boundary(
     for g in &domain.generators {
         let phase = domain
             .phase_index(g.parameter)
-            .ok_or(fail("generator phase"))?;
+            .ok_or_else(|| fail("generator phase"))?;
         let band = domain.bands[g.band];
         let a = vertices
             .vertex(
@@ -320,7 +320,7 @@ pub(super) fn construct_boundary(
                     domain.phases[phase],
                 ),
             )
-            .ok_or(fail("generator start vertex"))?;
+            .ok_or_else(|| fail("generator start vertex"))?;
         let b = vertices
             .vertex(
                 phase,
@@ -329,7 +329,7 @@ pub(super) fn construct_boundary(
                     domain.phases[phase],
                 ),
             )
-            .ok_or(fail("generator end vertex"))?;
+            .ok_or_else(|| fail("generator end vertex"))?;
         generators.push((g, phase, a, b));
     }
     let mut rims = Vec::new();
@@ -337,22 +337,23 @@ pub(super) fn construct_boundary(
         let row = (0..domain.sectors())
             .map(|sector| rim_edge(domain, &mut vertices, station, sector))
             .collect::<Option<Vec<_>>>()
-            .ok_or(fail("exact stock rim"))?;
+            .ok_or_else(|| fail("exact stock rim"))?;
         rims.push(row);
     }
-    let seams = Seams::new(domain, &vertices).ok_or(fail("shared generator seams"))?;
+    let seams = Seams::new(domain, &vertices).ok_or_else(|| fail("shared generator seams"))?;
     for (g, phase, a, b) in generators {
         let (from, to) = if g.forward { (&a, &b) } else { (&b, &a) };
         wall_edges[g.wall].extend(
             seams
                 .chain(g.band, phase, from, to)
-                .ok_or(fail("parallel stock intersection chain"))?,
+                .ok_or_else(|| fail("parallel stock intersection chain"))?,
         );
     }
     let mut faces = stock_patches(domain, &rims, &pieces, &seams, removed_material)
-        .ok_or(fail("bounded stock cells"))?;
+        .ok_or_else(|| fail("bounded stock cells"))?;
     faces.extend(
-        walls(domain, wall_edges, removed_material).ok_or(fail("directed screw wall trims"))?,
+        walls(domain, wall_edges, removed_material)
+            .ok_or_else(|| fail("directed screw wall trims"))?,
     );
     Ok((faces, rims))
 }

@@ -2,7 +2,13 @@
 //! terminal faces, not artificial radial meridian planes. Use a single
 //! transaction to replace both rails, shorten the original terminal edges,
 //! and share the certified section with the unchanged planar carrier.
-use super::*;
+use super::{
+    ANGULAR, Angle, Array, BoundedCurve, Curve, CurveScalarFunction, Edge, EdgeId, EuclideanSpace,
+    Incidence, InnerSpace, Junction, KERNEL_EPSILON, Map, ParametricCurve, ParametricSurface,
+    ParametricSurface3D, Patch, Point3, RimEdge, RimOffsets, Set, Shell, Side, Surface,
+    SurfaceScalarFunction, Vector3, Vertex, builder, line_axis, replace_faces, tangent_junction,
+    trim_generators,
+};
 use monstertruck_geometry::analytic_torus_plane_section::TorusPlaneSection;
 use std::f64::consts::{PI, TAU};
 
@@ -88,7 +94,7 @@ fn cap_contact(
     let radial = vertex.point() - center;
     let projection = radial.dot(axis);
     let perpendicular = radial - axis * projection;
-    let discriminant = radius.powi(2) - perpendicular.magnitude2();
+    let discriminant = radius.mul_add(radius, -perpendicular.magnitude2());
     if !discriminant.is_finite() || discriminant <= 0. {
         return None;
     }
@@ -100,6 +106,10 @@ fn cap_contact(
     Some(vertex.point() + axis * station)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "The terminal rail and incident face rewrites must be derived from one certified section."
+)]
 fn terminal(
     shell: &Shell,
     incidence: &Incidence,
@@ -209,7 +219,7 @@ fn terminal(
         builder::try_circle_arc(
             &cap_vertex,
             &side_vertex,
-            chart.evaluate(start + sweep * 0.5, branch),
+            chart.evaluate(sweep.mul_add(0.5, start), branch),
         )
         .ok()?
     } else {

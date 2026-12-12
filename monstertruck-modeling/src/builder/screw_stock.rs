@@ -35,8 +35,9 @@ pub enum ScrewStockError {
     Arrangement(&'static str),
 }
 
-/// Construct a complete native boundary of a bounded external screw cut
-/// on a concave piecewise-linear coaxial stock envelope. Both the stock
+/// Construct a complete native boundary of a bounded external screw cut.
+///
+/// The stock is a concave piecewise-linear coaxial envelope. Both the stock
 /// and the cutter are supplied as editable meridian geometry, with the
 /// latter open at the common maximum stock radius. The missing closure is
 /// outside the stock. Supports either sweep direction and arbitrary
@@ -61,8 +62,9 @@ pub fn rational_screw_stock_partition(
     topology::construct(&domain, partition == ScrewStockPartition::RemovedMaterial)
 }
 
-/// Clip an actual closed cutter meridian at the stock's maximum radius,
-/// then construct its regularized intersection or difference. The
+/// Construct a regularized screw/stock intersection or difference.
+///
+/// Clip the actual closed cutter meridian at the stock's maximum radius. The
 /// discarded outer portion must be one connected exterior path. This
 /// accepts arbitrary linear cutter closures, not a particular recovery
 /// tool representation.
@@ -81,8 +83,9 @@ pub fn rational_screw_stock_boolean(
     topology::construct(&domain, partition == ScrewStockPartition::RemovedMaterial)
 }
 
-/// Apply a clipped screw cutter to an existing native body, replacing only
-/// its complete matching outer rotational bands. The remainder of the
+/// Apply a clipped screw cutter to an existing native body.
+///
+/// Replace only its complete matching outer rotational bands. The remainder of the
 /// boundary is retained, including any bore, end features, or other material
 /// proved disjoint from the cutter. No source-specific topology is required.
 /// # Errors
@@ -124,7 +127,7 @@ fn clipped_domain(
         .fold(f64::NEG_INFINITY, f64::max);
     if motion.angle_rad().abs() >= std::f64::consts::TAU
         && high - low + KERNEL_EPSILON
-            >= motion.pitch_mm().abs() - 2.0 * motion.max_axial_deviation_mm()
+            >= 2.0f64.mul_add(-motion.max_axial_deviation_mm(), motion.pitch_mm().abs())
     {
         return Err(ScrewStockError::UnsupportedDomain);
     }

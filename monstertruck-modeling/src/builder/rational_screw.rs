@@ -60,7 +60,7 @@ fn section_curves(face: &Face, motion: RationalScrewMotion) -> Result<Vec<Bsplin
     // not just its vertices, so this excludes overlap between turns.
     if motion.angle_rad().abs() >= std::f64::consts::TAU
         && high - low + KERNEL_EPSILON
-            >= motion.pitch_mm().abs() - 2.0 * motion.max_axial_deviation_mm()
+            >= 2.0f64.mul_add(-motion.max_axial_deviation_mm(), motion.pitch_mm().abs())
     {
         return Err(Error::OverlappingRationalScrewTurns);
     }

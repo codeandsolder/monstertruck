@@ -116,13 +116,13 @@ fn curve_inside_radius(edge: &Edge, domain: &Domain, limit: f64) -> Option<bool>
     Some(true)
 }
 
-fn planar_inside_radius(face: &Face, domain: &Domain, limit: f64) -> Option<bool> {
+fn planar_inside_radius(face: &Face, domain: &Domain, limit: f64) -> bool {
     for edge in face.edge_iter() {
         if curve_inside_radius(&edge, domain, limit) != Some(true) {
-            return Some(false);
+            return false;
         }
     }
-    Some(true)
+    true
 }
 
 // For a finite cylinder or cone, use its own axis and its finite axial
@@ -153,10 +153,12 @@ fn linear_revolution_radius(
     );
     // Dot product extrema over the complete certified local AABB.
     let middle = (center - origin).dot(d);
-    let spread = half.x * d.x.abs() + half.y * d.y.abs() + half.z * d.z.abs();
+    let spread = half
+        .z
+        .mul_add(d.z.abs(), half.y.mul_add(d.y.abs(), half.x * d.x.abs()));
     let t0 = middle - spread;
     let t1 = middle + spread;
-    let center_radius = |t: f64| (origin.x + d.x * t).hypot(origin.y + d.y * t);
+    let center_radius = |t: f64| d.x.mul_add(t, origin.x).hypot(d.y.mul_add(t, origin.y));
     let bound = center_radius(t0).max(center_radius(t1)) + radius(t0).max(radius(t1));
     bound.is_finite().then_some(bound)
 }
@@ -188,7 +190,8 @@ fn separated(face: &Face, domain: &Domain) -> Option<bool> {
         axial[1] = axial[1].max(hi);
     }
     let surface = face.surface();
-    let support = crate::geometry::analytic_carrier(&surface).map(|c| c.support());
+    let support = crate::geometry::analytic_carrier(&surface)
+        .map(monstertruck_geometry::analytic_carrier::AnalyticCarrier::support);
     let a = domain.motion.axis();
     let origin = domain.motion.origin();
     let offset = |p: Point3| (p - origin).cross(a).magnitude();
@@ -227,7 +230,7 @@ fn separated(face: &Face, domain: &Domain) -> Option<bool> {
             apex, axis, slope, ..
         }) => linear_revolution_radius(apex, axis, |t| t.abs() * slope.abs(), domain, &bbox)
             .map(|r| r < threshold),
-        Some(AnalyticSupport::Plane { .. }) => planar_inside_radius(face, domain, threshold),
+        Some(AnalyticSupport::Plane { .. }) => Some(planar_inside_radius(face, domain, threshold)),
         _ => Some(false),
     }
 }
@@ -241,6 +244,10 @@ struct Selection {
     external: Map<EdgeId, RimUse>,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Select the complete stock and verify all incident rim cycles within one topology transaction."
+)]
 fn select(shell: &Shell, domain: &Domain) -> std::result::Result<Selection, String> {
     let surfaces = (0..domain.bands.len())
         .map(|i| topology::stock_surface(domain, i))
@@ -287,7 +294,8 @@ fn select(shell: &Shell, domain: &Domain) -> std::result::Result<Selection, Stri
             groups[band].push(i);
             selected.insert(i);
         } else if separated(face, domain) != Some(true) {
-            let support = crate::geometry::analytic_carrier(&surface).map(|c| c.support());
+            let support = crate::geometry::analytic_carrier(&surface)
+                .map(monstertruck_geometry::analytic_carrier::AnalyticCarrier::support);
             let bounds = local_bounds(face, domain).map(|b| (b.min(), b.max()));
             return Err(format!(
                 "nonselected face {i} overlaps cut envelope or lacks enclosure; carrier={support:?}, local bounds={bounds:?}, matching bands={candidates:?}"
@@ -323,10 +331,10 @@ fn select(shell: &Shell, domain: &Domain) -> std::result::Result<Selection, Stri
                 let upper = rim(domain, &edge, band + 1);
                 match (lower, upper) {
                     (Some(r), None) if (r.sweep > 0.0) == (domain.motion.angle_rad() > 0.0) => {
-                        ring_uses[band].push(r)
+                        ring_uses[band].push(r);
                     }
                     (None, Some(r)) if (r.sweep > 0.0) != (domain.motion.angle_rad() > 0.0) => {
-                        ring_uses[band + 1].push(r)
+                        ring_uses[band + 1].push(r);
                     }
                     _ => {
                         return Err(
@@ -470,33 +478,33 @@ pub(super) fn apply(
         }
     }
     let (index, selection) =
-        found.ok_or(ScrewStockError::HostMismatch("no matching shell".into()))?;
+        found.ok_or_else(|| ScrewStockError::HostMismatch("no matching shell".into()))?;
+    // Finish the immutable chart reads before modifying its event set.
+    let rim_phases = selection
+        .external
+        .values()
+        .flat_map(|r| [r.edge.front(), r.edge.back()])
+        .map(|v| domain.phase_of(v.point()))
+        .collect::<Vec<_>>();
     domain
-        .add_phases(
-            selection
-                .external
-                .values()
-                .flat_map(|r| [r.edge.front(), r.edge.back()])
-                .map(|v| domain.phase_of(v.point()))
-                .collect::<Vec<_>>(),
-        )
-        .ok_or(fail("host rim chart events"))?;
-    let mut vertices = Vertices::new(domain).ok_or(fail("host event vertex scale"))?;
+        .add_phases(rim_phases)
+        .ok_or_else(|| fail("host rim chart events"))?;
+    let mut vertices = Vertices::new(domain).ok_or_else(|| fail("host event vertex scale"))?;
     for r in selection.external.values() {
         for v in [r.edge.front(), r.edge.back()] {
             let phase = domain
                 .phase_index_for_angle(domain.phase_of(v.point()))
-                .ok_or(fail("host rim vertex phase"))?;
+                .ok_or_else(|| fail("host rim vertex phase"))?;
             vertices
                 .register(phase, v)
-                .ok_or(fail("host rim vertex identity"))?;
+                .ok_or_else(|| fail("host rim vertex identity"))?;
         }
     }
     let (mut faces, rims) = topology::construct_boundary(domain, false, vertices)?;
     let mut replacements = Map::default();
     for (id, rim) in selection.external {
         let chain = replacement(domain, &rim, &rims[rim.station])
-            .ok_or(fail("complete host rim replacement"))?;
+            .ok_or_else(|| fail("complete host rim replacement"))?;
         replacements.insert(id, (rim.edge.orientation(), chain));
     }
     for (i, face) in solid.boundaries()[index].iter().enumerate() {

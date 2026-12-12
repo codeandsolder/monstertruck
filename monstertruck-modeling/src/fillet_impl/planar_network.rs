@@ -1036,11 +1036,10 @@ pub(super) fn round_planar_network(
     edges: &[Edge],
     radii: &[f64],
 ) -> std::result::Result<Shell, &'static str> {
-    if let Some(rebuilt) = planar_network(shell, edges, radii, PlanarTreatment::Round) {
-        Ok(rebuilt)
-    } else {
-        tangent_rim::construct_tangent_rim(shell, edges, radii, tangent_rim::RimProfile::Round)
-    }
+    planar_network(shell, edges, radii, PlanarTreatment::Round).map_or_else(
+        || tangent_rim::construct_tangent_rim(shell, edges, radii, tangent_rim::RimProfile::Round),
+        Ok,
+    )
 }
 
 pub(super) fn chamfer_planar_network(
@@ -1048,11 +1047,17 @@ pub(super) fn chamfer_planar_network(
     edges: &[Edge],
     setbacks: &[f64],
 ) -> std::result::Result<Shell, &'static str> {
-    if let Some(rebuilt) = planar_network(shell, edges, setbacks, PlanarTreatment::Chamfer) {
-        Ok(rebuilt)
-    } else {
-        tangent_rim::construct_tangent_rim(shell, edges, setbacks, tangent_rim::RimProfile::Chamfer)
-    }
+    planar_network(shell, edges, setbacks, PlanarTreatment::Chamfer).map_or_else(
+        || {
+            tangent_rim::construct_tangent_rim(
+                shell,
+                edges,
+                setbacks,
+                tangent_rim::RimProfile::Chamfer,
+            )
+        },
+        Ok,
+    )
 }
 
 pub(super) fn try_carrier_chamfer(

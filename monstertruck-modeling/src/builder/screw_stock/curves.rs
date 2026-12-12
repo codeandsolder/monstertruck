@@ -23,6 +23,10 @@ fn restricted(poles: &[Vector4], lo: f64, hi: f64) -> Vec<Vector4> {
 
 /// Extract all positive rational spans in the finite requested interval.
 /// Do not use the modeling-tolerance knot grouping of a generic curve cut.
+#[expect(
+    clippy::float_cmp,
+    reason = "Every original positive knot span must be covered exactly, including narrow spans."
+)]
 pub(super) fn restrict_curve(
     curve: &NurbsCurve<Vector4>,
     range: [f64; 2],
@@ -105,7 +109,7 @@ impl Vertices {
         })
     }
 
-    pub fn tolerance(&self) -> f64 { self.tolerance }
+    pub const fn tolerance(&self) -> f64 { self.tolerance }
 
     /// Reuse an existing native rim vertex, not merely its coordinates.
     pub fn register(&mut self, phase: usize, vertex: &Vertex) -> Option<()> {
@@ -148,6 +152,10 @@ impl Vertices {
 /// Split a finite intersection at every angular arrangement event in every
 /// visited turn. Each piece spans exactly one global sector; the original
 /// endpoint parameters are retained rather than re-inverting them.
+#[expect(
+    clippy::float_cmp,
+    reason = "The final sector must reach the original finite parameter endpoint without gaps."
+)]
 pub(super) fn sector_ranges(domain: &Domain, range: [f64; 2]) -> Option<Vec<(usize, [f64; 2])>> {
     let [start, end] = [
         domain.motion.azimuth_at_parameter(range[0])?,

@@ -32,7 +32,7 @@ impl Band {
         })
     }
 
-    pub fn radius(self, z: f64) -> f64 { self.slope.mul_add(z, self.intercept) }
+    pub const fn radius(self, z: f64) -> f64 { self.slope.mul_add(z, self.intercept) }
 }
 
 pub(super) struct Rail {
@@ -116,6 +116,14 @@ fn clip_stock(
 }
 
 impl Domain {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Validate the complete screw and stock arrangement before constructing any native topology."
+    )]
+    #[expect(
+        clippy::float_cmp,
+        reason = "Only identical slopes are eligible for removal of a redundant stock subdivision."
+    )]
     pub fn new(
         motion: RationalScrewMotion,
         radial: Vector3,
@@ -164,7 +172,7 @@ impl Domain {
             .fold(f64::NEG_INFINITY, f64::max);
         if motion.angle_rad().abs() >= TAU
             && z_max - z_min + KERNEL_EPSILON
-                >= motion.pitch_mm().abs() - 2.0 * motion.max_axial_deviation_mm()
+                >= 2.0f64.mul_add(-motion.max_axial_deviation_mm(), motion.pitch_mm().abs())
         {
             return None;
         }
@@ -406,7 +414,7 @@ impl Domain {
         delta.dot(y).atan2(delta.dot(self.radial)).rem_euclid(TAU)
     }
 
-    pub fn sectors(&self) -> usize { self.phases.len() - 1 }
+    pub const fn sectors(&self) -> usize { self.phases.len() - 1 }
 
     pub fn point(&self, [radius, z]: [f64; 2], phase: f64) -> Point3 {
         let (sin, cos) = (phase * self.motion.angle_rad().signum()).sin_cos();
