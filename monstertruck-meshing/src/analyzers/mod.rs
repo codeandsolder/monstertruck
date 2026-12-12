@@ -101,4 +101,4 @@ pub use splitting::ExperimentalSplitters;
 pub use splitting::Splitting;
 pub use surface_distance::{SampledSurfaceDistance, TriangleSurfaceIndex};
 pub use topology::Topology;
-pub use volume::CalcVolume;
+pub use volume::{CalcVolume, signed_shell_volume};

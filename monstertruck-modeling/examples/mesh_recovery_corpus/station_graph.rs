@@ -139,7 +139,7 @@ pub fn summarize(
         "circle_axis_discovery":circle_summary,
         "support_refinement":{"passes":history,"original_supports":stats.original_supports,"final_supports":active.planar_supports.len(),"placed_axes":stats.placed_axes},
     });
-    if evidence.non_manifold_edge_count > 0 {
+    if evidence.source.non_manifold_edge_count > 0 {
         let normalized = recover_analytic_evidence(
             evidence,
             &AnalyticRecoveryOptions {
@@ -149,8 +149,8 @@ pub fn summarize(
         )
         .map_err(|e| e.to_string())?;
         result["normalized_recovery"] = json!({
-            "canceled_sheets":normalized.evidence.provenance.canceled_sheets.iter().map(|s|json!({"sides":s.sides,"resolved_edges":s.resolved_edges,"max_plane_residual":s.max_plane_residual})).collect::<Vec<_>>(),
-            "original_polygon_ids":normalized.evidence.provenance.original_polygon_ids,
+            "canceled_sheets":normalized.evidence.source.provenance.canceled_sheets.iter().map(|s|json!({"sides":s.sides,"resolved_edges":s.resolved_edges,"max_plane_residual":s.max_plane_residual})).collect::<Vec<_>>(),
+            "original_polygon_ids":normalized.evidence.source.provenance.original_polygon_ids,
             "joint_partition":joint_summary(&normalized),
             "complete_shell":normalized.complete_shell().is_some(),
         });

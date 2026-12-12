@@ -34,7 +34,7 @@ pub(super) fn facet_bound(
         let mut angles = Vec::with_capacity(ids.len());
         let mut samples = Vec::with_capacity(ids.len());
         for &id in ids {
-            let (z, radial) = profile.sample(*evidence.positions.get(id)?);
+            let (z, radial) = profile.sample(*evidence.source.positions.get(id)?);
             let expected = profile.expected(z);
             let rho = radial.magnitude();
             if !expected.is_finite() || expected < -tolerance || (rho - expected).abs() > tolerance
@@ -84,7 +84,7 @@ pub(super) fn absolute_facet_admissible(
         let ids = evidence.source_polygon_vertices(polygon)?;
         let points = ids
             .iter()
-            .map(|&id| evidence.positions.get(id).copied())
+            .map(|&id| evidence.source.positions.get(id).copied())
             .collect::<Option<Vec<_>>>()?;
         if LinearMeridian::from_carrier(carrier)?.absolute_polygon_bound(&points)? > budget {
             return None;
@@ -190,7 +190,7 @@ struct LocalGrowth<'a> {
 impl<'a> LocalGrowth<'a> {
     fn new(index: &RegionBoundaryIndex<'a>, options: RimLinearOptions) -> Self {
         let evidence = index.evidence;
-        let mut ring_edges = vec![Vec::new(); evidence.positions.len()];
+        let mut ring_edges = vec![Vec::new(); evidence.source.positions.len()];
         for (&[a, b], uses) in &index.incidence {
             if uses.len() > 2 || (uses.len() == 2 && uses[0].1 == uses[1].1) {
                 continue;
@@ -227,7 +227,7 @@ impl<'a> LocalGrowth<'a> {
         let mut low = f64::INFINITY;
         let mut high = f64::NEG_INFINITY;
         for &vertex in ids {
-            let (z, radial) = profile.sample(self.evidence.positions[vertex]);
+            let (z, radial) = profile.sample(self.evidence.source.positions[vertex]);
             low = low.min(z);
             high = high.max(z);
             if (radial.magnitude() - profile.expected(z)).abs() > tolerance {
@@ -244,7 +244,7 @@ impl<'a> LocalGrowth<'a> {
             let centroid = vertices
                 .iter()
                 .fold(Vector3::new(0.0, 0.0, 0.0), |sum, &id| {
-                    sum + (self.evidence.positions[id] - profile.origin)
+                    sum + (self.evidence.source.positions[id] - profile.origin)
                 })
                 / crate::usize_to_f64(vertices.len());
             let expected = carrier.signed_constraint(profile.origin + centroid)?.0;
@@ -254,7 +254,7 @@ impl<'a> LocalGrowth<'a> {
                 .iter()
                 .filter_map(|&id| {
                     carrier
-                        .signed_constraint(self.evidence.positions[id])
+                        .signed_constraint(self.evidence.source.positions[id])
                         .map(|(normal, _)| {
                             expected
                                 .cross(normal)
@@ -274,7 +274,7 @@ impl<'a> LocalGrowth<'a> {
                 let budget = self.source_chord_budget?;
                 let points = vertices
                     .iter()
-                    .map(|&id| self.evidence.positions[id])
+                    .map(|&id| self.evidence.source.positions[id])
                     .collect::<Vec<_>>();
                 if !projected_chord_normal_agrees(
                     profile,
@@ -330,7 +330,7 @@ impl<'a> LocalGrowth<'a> {
         let tolerance = tolerance.min(crate::KERNEL_EPSILON);
         let Some((_, radial)) = ids
             .iter()
-            .map(|&id| profile.sample(self.evidence.positions[id]))
+            .map(|&id| profile.sample(self.evidence.source.positions[id]))
             .max_by(|a, b| a.1.magnitude2().total_cmp(&b.1.magnitude2()))
         else {
             return false;
@@ -340,7 +340,7 @@ impl<'a> LocalGrowth<'a> {
         }
         let direction = radial.normalize();
         ids.iter().all(|&id| {
-            let (z, radial) = profile.sample(self.evidence.positions[id]);
+            let (z, radial) = profile.sample(self.evidence.source.positions[id]);
             let radius = profile.expected(z);
             radius >= -tolerance && (radial - direction * radius).magnitude() <= tolerance
         })
@@ -427,8 +427,8 @@ impl<'a> LocalGrowth<'a> {
                         if owner != support || id >= other {
                             return false;
                         }
-                        let (za, va) = profile.sample(self.evidence.positions[id]);
-                        let (zb, vb) = profile.sample(self.evidence.positions[other]);
+                        let (za, va) = profile.sample(self.evidence.source.positions[id]);
+                        let (zb, vb) = profile.sample(self.evidence.source.positions[other]);
                         if (za - zb).abs() <= tolerance {
                             return false;
                         }
@@ -465,12 +465,12 @@ impl<'a> LocalGrowth<'a> {
             .iter()
             .max_by(|&&a, &&b| {
                 profile
-                    .sample(self.evidence.positions[a])
+                    .sample(self.evidence.source.positions[a])
                     .0
                     .abs()
-                    .total_cmp(&profile.sample(self.evidence.positions[b]).0.abs())
+                    .total_cmp(&profile.sample(self.evidence.source.positions[b]).0.abs())
             })?;
-        let (z, radial) = profile.sample(self.evidence.positions[slope_sample]);
+        let (z, radial) = profile.sample(self.evidence.source.positions[slope_sample]);
         if z.abs() <= tolerance {
             return None;
         }
@@ -516,7 +516,7 @@ impl<'a> LocalGrowth<'a> {
         let mut high = f64::NEG_INFINITY;
         let mut axial = Vec::with_capacity(ids.len());
         for &id in &ids {
-            let (z, _) = profile.sample(self.evidence.positions[id]);
+            let (z, _) = profile.sample(self.evidence.source.positions[id]);
             low = low.min(z);
             high = high.max(z);
             axial.push(z);
@@ -585,7 +585,7 @@ fn has_independent_section(
 ) -> bool {
     let mut samples = ids
         .iter()
-        .map(|&id| (profile.sample(evidence.positions[id]).0, id))
+        .map(|&id| (profile.sample(evidence.source.positions[id]).0, id))
         .collect::<Vec<_>>();
     samples.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     let mut start = 0;
@@ -597,9 +597,10 @@ fn has_independent_section(
                 .iter()
                 .map(|&(_, id)| id)
                 .collect::<Vec<_>>();
-            if let Some(fit) =
-                super::super::super::sample_fit::fit_circle_carrier(&evidence.positions, &station)
-            {
+            if let Some(fit) = super::super::super::sample_fit::fit_circle_carrier(
+                &evidence.source.positions,
+                &station,
+            ) {
                 let delta = fit.center - profile.origin;
                 if fit.source_span * fit.plane_span_strength > tolerance
                     && fit.max_plane_residual.max(fit.max_radial_residual) <= tolerance
@@ -636,7 +637,7 @@ fn independent_profile_rank(
     let (u, v) = normal_basis(profile.axis);
     let samples = ids
         .iter()
-        .map(|&id| profile.sample(evidence.positions[id]))
+        .map(|&id| profile.sample(evidence.source.positions[id]))
         .collect::<Vec<_>>();
     let center = samples.iter().map(|&(z, _)| z).sum::<f64>() / crate::usize_to_f64(samples.len());
     let scale = samples
@@ -729,7 +730,7 @@ impl<'a> RegionBoundaryIndex<'a> {
                     .supports
                     .iter()
                     .flat_map(|&id| growth.evidence.planar_supports[id].source_vertices())
-                    .map(|&id| profile.sample(self.evidence.positions[id]))
+                    .map(|&id| profile.sample(self.evidence.source.positions[id]))
                     .fold(
                         (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY),
                         |(low, high, radius), (z, radial)| {
@@ -767,11 +768,12 @@ impl<'a> RegionBoundaryIndex<'a> {
         options: RimLinearOptions,
     ) -> Vec<SurfaceRegionProposal<'a>> {
         let growth = LocalGrowth::new(self, options);
-        let Some(&reference) = self.evidence.positions.first() else {
+        let Some(&reference) = self.evidence.source.positions.first() else {
             return Vec::new();
         };
         let extent = self
             .evidence
+            .source
             .positions
             .iter()
             .map(|&point| (point - reference).magnitude())
@@ -1187,6 +1189,27 @@ mod tests {
         Ok(())
     }
 
+    fn equatorial_circle(
+        evidence: &MeshEvidence,
+        resolved_curvature_span: f64,
+    ) -> SourceCircleObservation {
+        SourceCircleObservation {
+            vertices: evidence
+                .source
+                .positions
+                .iter()
+                .enumerate()
+                .filter_map(|(id, p)| (p.z == 0.0).then_some(id))
+                .collect(),
+            center: Point3::new(0.0, 0.0, 0.0),
+            normal: Vector3::unit_z(),
+            radius: 1.0,
+            max_plane_residual: 0.0,
+            max_radial_residual: 0.0,
+            resolved_curvature_span,
+        }
+    }
+
     #[test]
     fn interior_circle_can_seed_both_sides_of_a_cone() -> Result<(), Box<dyn std::error::Error>> {
         let n = 16;
@@ -1220,20 +1243,7 @@ mod tests {
         )?;
         let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
         let index = RegionBoundaryIndex::new(&evidence)?;
-        let circle = SourceCircleObservation {
-            vertices: evidence
-                .positions
-                .iter()
-                .enumerate()
-                .filter_map(|(id, p)| (p.z == 0.0).then_some(id))
-                .collect(),
-            center: Point3::new(0.0, 0.0, 0.0),
-            normal: Vector3::unit_z(),
-            radius: 1.0,
-            max_plane_residual: 0.0,
-            max_radial_residual: 0.0,
-            resolved_curvature_span: 1.0,
-        };
+        let circle = equatorial_circle(&evidence, 1.0);
         let candidates = index.discover_rim_linear_regions(&[circle], options());
         assert!(
             candidates
@@ -1331,20 +1341,7 @@ mod tests {
         )?;
         let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
         let index = RegionBoundaryIndex::new(&evidence)?;
-        let circle = SourceCircleObservation {
-            vertices: evidence
-                .positions
-                .iter()
-                .enumerate()
-                .filter_map(|(id, p)| (p.z == 0.0).then_some(id))
-                .collect(),
-            center: Point3::new(0.0, 0.0, 0.0),
-            normal: Vector3::unit_z(),
-            radius: 1.0,
-            max_plane_residual: 0.0,
-            max_radial_residual: 0.0,
-            resolved_curvature_span: 0.1,
-        };
+        let circle = equatorial_circle(&evidence, 0.1);
         assert!(
             index
                 .discover_rim_linear_regions(&[circle], options())

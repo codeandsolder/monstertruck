@@ -75,15 +75,13 @@ impl<'a> NormalUpdate<'a> {
 impl PolygonMesh {
     fn validate_non_normal_indices(&self) -> Result<(), Error> {
         for &vertex in self.face_iter().flatten() {
-            if crate::Attributes::get(
+            if !crate::Attributes::has_vertex(
                 &self.attributes,
                 StandardVertex {
                     nor: None,
                     ..vertex
                 },
-            )
-            .is_none()
-            {
+            ) {
                 return Err(Error::OutOfRange(vertex));
             }
         }
@@ -109,6 +107,77 @@ impl PolygonMesh {
             vertex.nor = vertex
                 .nor
                 .filter(|&index| self.attributes.normals.get(index).is_some_and(&keep));
+        }
+        Ok(())
+    }
+
+    /// Generates one normal per face and assigns it to the selected corners.
+    ///
+    /// In append mode only missing normal references are filled; in overwrite
+    /// mode all corners of a face with a generated normal are replaced.
+    /// Faces for which the callback returns `None` retain their references.
+    /// The plan stores only one flag per face and the generated normals.
+    ///
+    /// # Errors
+    /// Returns an out-of-range error without editing if a retained reference
+    /// would be invalid in the resulting mesh, or a position or UV is invalid.
+    pub fn assign_face_normals(
+        &mut self,
+        overwrite: bool,
+        mut generate: impl FnMut(&[Point3], &[StandardVertex]) -> Option<Vector3>,
+    ) -> Result<(), Error> {
+        self.validate_non_normal_indices()?;
+        let base = if overwrite { 0 } else { self.normals().len() };
+        let mut assigned = Vec::with_capacity(self.faces.len());
+        let mut added = if overwrite || base == 0 {
+            Vec::with_capacity(self.faces.len())
+        } else {
+            Vec::new()
+        };
+        let mut highest_retained = None::<StandardVertex>;
+        for face in self.face_iter() {
+            let needs_normal = overwrite || face.iter().any(|vertex| vertex.nor.is_none());
+            let normal = if needs_normal {
+                generate(self.positions(), face)
+            } else {
+                None
+            };
+            assigned.push(normal.is_some());
+            if let Some(normal) = normal {
+                added.push(normal);
+                if overwrite {
+                    continue;
+                }
+            }
+            for &vertex in face {
+                if vertex.nor.is_some()
+                    && highest_retained.is_none_or(|highest| vertex.nor > highest.nor)
+                {
+                    highest_retained = Some(vertex);
+                }
+            }
+        }
+        let final_len = base + added.len();
+        if let Some(vertex) =
+            highest_retained.filter(|vertex| vertex.nor.is_some_and(|index| index >= final_len))
+        {
+            return Err(Error::OutOfRange(vertex));
+        }
+        if overwrite {
+            self.attributes.normals = added;
+        } else {
+            self.attributes.normals.extend(added);
+        }
+        let mut index = base;
+        for (face, assigned) in self.faces.face_iter_mut().zip(assigned) {
+            if assigned {
+                for vertex in face {
+                    if overwrite || vertex.nor.is_none() {
+                        vertex.nor = Some(index);
+                    }
+                }
+                index += 1;
+            }
         }
         Ok(())
     }

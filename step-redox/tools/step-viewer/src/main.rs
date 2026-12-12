@@ -3,6 +3,7 @@ use clap::Parser;
 use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::Table;
 use monstertruck_meshing::prelude::*;
+use monstertruck_topology::compress::CompressedFace;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -398,19 +399,21 @@ fn mesh_shell_and_face(
     // Tessellate in full-shell context first: constrained face meshing can depend on
     // shared edge polylines. Isolating the CompressedFace before tessellation caused
     // valid trimmed faces to produce no polygon at all.
-    let one_face = monstertruck_topology::compress::CompressedShell {
-        vertices: meshed.vertices.clone(),
-        edges: meshed.edges.clone(),
-        faces: vec![meshed.faces[face_index].clone()],
-        vertex_stable_ids: meshed.vertex_stable_ids.clone(),
-        edge_stable_ids: meshed.edge_stable_ids.clone(),
-        face_stable_ids: meshed
-            .face_stable_ids
-            .as_ref()
-            .map(|ids| vec![ids[face_index]]),
-    };
-    let face_obj = polygon_to_obj(&one_face.to_polygon())?;
+    let face = meshed
+        .faces
+        .into_iter()
+        .nth(face_index)
+        .context("missing tessellated face")?;
+    let face_obj = face_to_obj(face)?;
     Ok((body_obj, Some(face_obj)))
+}
+
+fn face_to_obj(face: CompressedFace<Option<PolygonMesh>>) -> Result<String> {
+    let mut polygon = face.surface.unwrap_or_default();
+    if !face.orientation {
+        polygon.invert();
+    }
+    polygon_to_obj(&polygon)
 }
 
 fn polygon_to_obj(polygon: &monstertruck_mesh::PolygonMesh) -> Result<String> {
@@ -573,5 +576,74 @@ const fn entity_ref_value(parameter: &Parameter) -> Option<u64> {
     match parameter {
         Parameter::Ref(Name::Entity(id)) => Some(*id),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_face_obj_preserves_orientation_and_attributes() -> Result<()> {
+        let mesh = PolygonMesh::new(
+            StandardAttributes {
+                positions: vec![
+                    Point3::new(0.0, 0.0, 0.0),
+                    Point3::new(1.0, 0.0, 0.0),
+                    Point3::new(0.0, 1.0, 0.0),
+                ],
+                uv_coords: vec![
+                    Vector2::new(0.0, 0.0),
+                    Vector2::new(1.0, 0.0),
+                    Vector2::new(0.0, 1.0),
+                ],
+                normals: vec![Vector3::new(0.0, 0.0, 1.0)],
+            },
+            Faces::from_iter([[
+                (0, Some(0), Some(0)),
+                (1, Some(1), Some(0)),
+                (2, Some(2), Some(0)),
+            ]]),
+        )?;
+        let forward = face_to_obj(CompressedFace {
+            boundaries: Vec::new(),
+            orientation: true,
+            surface: Some(mesh.clone()),
+        })?;
+        let reversed = face_to_obj(CompressedFace {
+            boundaries: Vec::new(),
+            orientation: false,
+            surface: Some(mesh.clone()),
+        })?;
+        let forward = monstertruck_mesh::obj::read(forward.as_bytes())?;
+        let reversed = monstertruck_mesh::obj::read(reversed.as_bytes())?;
+        assert_eq!(forward, mesh);
+        assert_eq!(reversed.positions(), mesh.positions());
+        assert_eq!(reversed.uv_coords(), mesh.uv_coords());
+        assert_eq!(reversed.normals(), &[Vector3::new(0.0, 0.0, -1.0)]);
+        assert_eq!(
+            reversed.tri_faces()[0].map(|v| (v.pos, v.uv, v.nor)),
+            [
+                (2, Some(2), Some(0)),
+                (1, Some(1), Some(0)),
+                (0, Some(0), Some(0))
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn dropped_face_exports_empty_obj() -> Result<()> {
+        for orientation in [true, false] {
+            let obj = face_to_obj(CompressedFace {
+                boundaries: Vec::new(),
+                orientation,
+                surface: None,
+            })?;
+            let mesh = monstertruck_mesh::obj::read(obj.as_bytes())?;
+            assert_eq!(mesh.positions(), []);
+            assert!(mesh.faces().is_empty());
+        }
+        Ok(())
     }
 }
