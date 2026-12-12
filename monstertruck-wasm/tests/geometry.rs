@@ -14,11 +14,11 @@ fn assert_near(actual: &[f64], expected: &[f64], tolerance: f64) {
     }
 }
 
-fn verify_round_trip(solid: &Solid, bounds: &[f64], tolerance: f64) {
+fn verify_round_trip(solid: &Solid, bounds: &[f64], tolerance: f64) -> Result<(), String> {
     let polygon = solid.to_polygon(0.01);
     let original_bounds = polygon.bounding_box();
     assert_near(&original_bounds, bounds, tolerance);
-    let buffer = polygon.to_buffer().expect("valid indexed render mesh");
+    let buffer = polygon.to_buffer().ok_or("valid indexed render mesh")?;
     let vertices = buffer.vertex_buffer();
     let indices = buffer.index_buffer();
     assert_ne!(
@@ -34,43 +34,48 @@ fn verify_round_trip(solid: &Solid, bounds: &[f64], tolerance: f64) {
             .all(|index| usize::try_from(*index).is_ok_and(|index| index < vertices.len() / 8))
     );
     assert!(polygon.to_obj().is_some(), "exportable polygon mesh");
-    let json = solid.to_json().expect("serialize native solid");
-    let decoded = Solid::from_json(&json).expect("deserialize native solid");
+    let json = solid
+        .to_json()
+        .map_err(|error| format!("serialize native solid: {error:?}"))?;
+    let decoded = Solid::from_json(&json).ok_or("deserialize native solid")?;
     let decoded = decoded.to_polygon(0.01);
     assert_near(&decoded.bounding_box(), &original_bounds, 1.0e-6);
     assert_eq!(
         decoded
             .to_buffer()
-            .expect("round-trip render mesh")
+            .ok_or("round-trip render mesh")?
             .index_buffer_size(),
         buffer.index_buffer_size()
     );
+    Ok(())
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
-fn swept_cube_has_unit_geometry_and_json_round_trips() {
+fn swept_cube_has_unit_geometry_and_json_round_trips() -> Result<(), String> {
     let vertex = builder::vertex(-0.5, -0.5, -0.5).upcast();
-    let edge = builder::extrude(&vertex, &[1.0, 0.0, 0.0]).expect("edge sweep");
-    let face = builder::extrude(&edge, &[0.0, 1.0, 0.0]).expect("face sweep");
+    let edge = builder::extrude(&vertex, &[1.0, 0.0, 0.0])
+        .map_err(|error| format!("edge sweep: {error:?}"))?;
+    let face = builder::extrude(&edge, &[0.0, 1.0, 0.0])
+        .map_err(|error| format!("face sweep: {error:?}"))?;
     let solid = builder::extrude(&face, &[0.0, 0.0, 1.0])
-        .expect("solid sweep")
+        .map_err(|error| format!("solid sweep: {error:?}"))?
         .into_solid()
-        .expect("swept solid");
-    verify_round_trip(&solid, &[-0.5, -0.5, -0.5, 0.5, 0.5, 0.5], 1.0e-6);
+        .ok_or("swept solid")?;
+    verify_round_trip(&solid, &[-0.5, -0.5, -0.5, 0.5, 0.5, 0.5], 1.0e-6)
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
-fn closed_torus_has_analytic_extents_and_json_round_trips() {
+fn closed_torus_has_analytic_extents_and_json_round_trips() -> Result<(), String> {
     let vertex = builder::vertex(0.75, 0.0, 0.25).upcast();
     let wire = builder::revolve(&vertex, &[0.75, 0.0, 0.0], &[0.0, 1.0, 0.0], None, 2)
-        .expect("closed generating circle");
+        .map_err(|error| format!("closed generating circle: {error:?}"))?;
     let solid = builder::revolve(&wire, &[0.0, 0.0, 0.0], &[0.0, 0.0, 1.0], None, 2)
-        .expect("closed toroidal sweep")
+        .map_err(|error| format!("closed toroidal sweep: {error:?}"))?
         .into_shell()
-        .expect("toroidal shell")
+        .ok_or("toroidal shell")?
         .into_solid()
-        .expect("closed torus");
-    verify_round_trip(&solid, &[-1.0, -1.0, -0.25, 1.0, 1.0, 0.25], 0.02);
+        .ok_or("closed torus")?;
+    verify_round_trip(&solid, &[-1.0, -1.0, -0.25, 1.0, 1.0, 0.25], 0.02)
 }
