@@ -2,7 +2,7 @@ use super::{
     BoundedCurve, CdtEdge, CompressedEdge, CompressedEdgeIndex, CompressedEdgeUse, CompressedFace,
     CompressedShell, CompressedShellTessellation, CompressedTrimmedFace, CompressedTrimmedShell,
     ConstrainedDelaunayTriangulation, CurveParameter, Edge, EuclideanSpace,
-    ExactParameterBoundary2D, Face, Faces, InnerFaceIterator, InnerSpace, Invertible,
+    ExactParameterBoundary2D, Face, Faces, InnerFaceIterator, InnerSpace,
     IsoparametricCurveOptions, KERNEL_EPSILON, MIN_ALLOWED_VALUE, MeshableSurface, MetricSpace,
     Origin, Parallelizable, ParameterBoundary2D, ParameterDivision1D, ParametricCurve2D,
     ParametricCurve3D, ParametricSurface3D, Point3, PolygonMesh, PolylineCurve, PolylineableCurve,
@@ -21,8 +21,11 @@ use array_macro::array;
 use handles::FixedVertexHandle;
 use itertools::Itertools;
 use monstertruck_geometry::prelude::{ParameterCurve, ParametricSurface};
+#[cfg(test)]
+use monstertruck_mesh::Invertible;
+use monstertruck_topology::GeometryAccess;
 use rustc_hash::FxHashMap as HashMap;
-use std::{collections::hash_map::Entry, env, iter};
+use std::{env, iter};
 // `std::time::Instant::now()` panics on `wasm32-unknown-unknown`.
 // `web_time::Instant` is std-compatible on native and uses
 // `performance.now()` in the browser.
@@ -36,7 +39,7 @@ mod grid_topology;
 mod mesh;
 mod quad_completion;
 
-use boundary::{PolyBoundary, PolyBoundaryPiece};
+use boundary::{BoundarySamples, OrientedSamples, PolyBoundary, PolyBoundaryPiece};
 use charted::TrimChart;
 use diagnostics::observe_face_drop;
 pub use diagnostics::{FaceDropReason, classify_face_drop, face_drop_count, reset_face_drop_count};
@@ -227,11 +230,9 @@ fn boundary_tolerance_candidates(tolerance: f64) -> Vec<f64> {
 
 fn fallback_polyline_curve<C: PolylineableCurve>(
     edge: &CompressedEdge<C>,
-    orientation: bool,
     tolerance: f64,
 ) -> PolylineCurve {
-    let curve = PolylineCurve::from_curve(&edge.curve, edge.curve.range_tuple(), tolerance);
-    if orientation { curve } else { curve.inverse() }
+    PolylineCurve::from_curve(&edge.curve, edge.curve.range_tuple(), tolerance)
 }
 
 fn densify_curve_parameters(mut parameters: Vec<f64>, min_points: usize) -> Vec<f64> {
@@ -274,12 +275,10 @@ fn sample_curve_with_min_points<C: PolylineableCurve>(
 
 fn fallback_polyline_curve_with_min_points<C: PolylineableCurve>(
     edge: &CompressedEdge<C>,
-    orientation: bool,
     tolerance: f64,
     min_points: usize,
 ) -> PolylineCurve {
-    let curve = sample_curve_with_min_points(&edge.curve, tolerance, min_points);
-    if orientation { curve } else { curve.inverse() }
+    sample_curve_with_min_points(&edge.curve, tolerance, min_points)
 }
 
 fn untrimmed_isoparametric_curves<S: PreMeshableSurface>(
@@ -550,8 +549,9 @@ where
         .map(|(id, edge)| {
             let v0 = vmap.get(&edge.absolute_front().id())?;
             let v1 = vmap.get(&edge.absolute_back().id())?;
-            let curve = edge.curve();
-            let poly = PolylineCurve::from_curve(&curve, curve.range_tuple(), tolerance);
+            let poly = edge.with_geometry(|curve| {
+                PolylineCurve::from_curve(curve, curve.range_tuple(), tolerance)
+            });
             Some((id, Edge::new_unchecked(v0, v1, poly)))
         })
         .collect();
@@ -581,15 +581,10 @@ where
             .iter()
             .map(create_boundary)
             .collect::<Option<Vec<_>>>()?;
-        Some(shell_create_polygon(
-            &face.surface(),
-            wires,
-            face.orientation(),
-            tolerance,
-            preboundary,
-            initial_primitives(primitive_config),
-            Some(face_idx),
-        ))
+        Some(face.with_geometry(|surface| {
+            shell_create_polygon(surface, wires, face.orientation(), tolerance, preboundary,
+                initial_primitives(primitive_config), Some(face_idx))
+        }))
     };
     let faces: Vec<_> = shell
         .face_par_iter()
@@ -627,8 +622,9 @@ where
             let v0 = vmap.entry_or_insert(vf).clone();
             let vb = edge.absolute_back();
             let v1 = vmap.entry_or_insert(vb).clone();
-            let curve = edge.curve();
-            let poly = PolylineCurve::from_curve(&curve, curve.range_tuple(), tolerance);
+            let poly = edge.with_geometry(|curve| {
+                PolylineCurve::from_curve(curve, curve.range_tuple(), tolerance)
+            });
             // Spec 012 U4, as the parallel sibling above.
             Edge::new_unchecked(&v0, &v1, poly)
         },
@@ -666,15 +662,17 @@ where
             .iter()
             .map(&mut create_boundary)
             .collect();
-        shell_create_polygon(
-            &face.surface(),
-            wires,
-            face.orientation(),
-            tolerance,
-            preboundary,
-            initial_primitives(primitive_config),
-            Some(face_idx),
-        )
+        face.with_geometry(|surface| {
+            shell_create_polygon(
+                surface,
+                wires,
+                face.orientation(),
+                tolerance,
+                preboundary,
+                initial_primitives(primitive_config),
+                Some(face_idx),
+            )
+        })
     };
     complete_live(
         shell
@@ -763,13 +761,12 @@ where
                     });
                 }
                 let polyline = if boundary_tolerance.near(&tolerance) {
-                    if edge_orientation {
-                        edges.get(edge_index)?.curve.clone()
-                    } else {
-                        edges.get(edge_index)?.curve.inverse()
-                    }
+                    OrientedSamples::borrowed(&edges.get(edge_index)?.curve, edge_orientation)
                 } else {
-                    fallback_polyline_curve(edge, edge_orientation, boundary_tolerance)
+                    OrientedSamples::owned(
+                        fallback_polyline_curve(edge, boundary_tolerance),
+                        edge_orientation,
+                    )
                 };
                 Some((edge_orientation, &edge.curve, boundary, polyline))
             })
@@ -803,15 +800,13 @@ where
                 .find_map(create_exact_piece)
         })
         .or_else(|| {
-            let wire_iter =
-                absolute_edge_indices(wire).filter_map(|(edge_index, edge_orientation)| {
-                    if edge_orientation {
-                        Some(edges.get(edge_index)?.curve.clone())
-                    } else {
-                        Some(edges.get(edge_index)?.curve.inverse())
-                    }
-                });
-            PolyBoundaryPiece::try_new(surface, wire_iter, sp, tolerance)
+            let mut samples = BoundarySamples::default();
+            for (edge_index, edge_orientation) in absolute_edge_indices(wire) {
+                if let Some(edge) = edges.get(edge_index) {
+                    samples.push(&OrientedSamples::borrowed(&edge.curve, edge_orientation));
+                }
+            }
+            PolyBoundaryPiece::try_new(surface, samples, sp, tolerance)
         })
 }
 
@@ -989,7 +984,7 @@ where
 fn trimmed_exact_edge_polylines<C, S, T>(
     shell: &TrimmedShell<C, S, T>,
     tolerance: f64,
-) -> HashMap<usize, PolylineCurve>
+) -> Vec<Option<PolylineCurve>>
 where
     C: PolylineableCurve,
     S: PreMeshableSurface,
@@ -1009,7 +1004,7 @@ where
             })
         })
         .fold(
-            HashMap::<usize, PolylineCurve>::default(),
+            vec![None::<PolylineCurve>; shell.edges.len()],
             |mut acc, (edge_idx, surface, trim_curve)| {
                 let edge = &shell.edges[edge_idx];
                 let candidate = polyline_from_trim_curve(
@@ -1020,20 +1015,15 @@ where
                     tolerance,
                 )
                 .map_or_else(
-                    || fallback_polyline_curve(edge, true, tolerance),
-                    |curve| {
-                        fallback_polyline_curve_with_min_points(edge, true, tolerance, curve.len())
-                    },
+                    || fallback_polyline_curve(edge, tolerance),
+                    |curve| fallback_polyline_curve_with_min_points(edge, tolerance, curve.len()),
                 );
-                match acc.entry(edge_idx) {
-                    Entry::Occupied(mut entry) => {
-                        if candidate.len() > entry.get().len() {
-                            entry.insert(candidate);
-                        }
-                    }
-                    Entry::Vacant(entry) => {
-                        entry.insert(candidate);
-                    }
+                let slot = &mut acc[edge_idx];
+                if slot
+                    .as_ref()
+                    .is_none_or(|current| candidate.len() > current.len())
+                {
+                    *slot = Some(candidate);
                 }
                 acc
             },
@@ -1042,26 +1032,23 @@ where
 
 fn tessellate_trimmed_edges<C: PolylineableCurve>(
     shell_edges: &[CompressedEdge<C>],
-    exact_edge_polylines: &HashMap<usize, PolylineCurve>,
+    exact_edge_polylines: Vec<Option<PolylineCurve>>,
     tolerance: f64,
 ) -> Vec<CompressedEdge<PolylineCurve>> {
-    let tessellate_edge = |(edge_idx, edge): (usize, &CompressedEdge<C>)| {
+    let tessellate_edge = |(edge, exact): (&CompressedEdge<C>, Option<PolylineCurve>)| {
         let curve = &edge.curve;
         CompressedEdge {
             vertices: edge.vertices,
-            curve: exact_edge_polylines
-                .get(&edge_idx)
-                .cloned()
-                .unwrap_or_else(|| {
-                    PolylineCurve::from_curve(curve, curve.range_tuple(), tolerance)
-                }),
+            curve: exact.unwrap_or_else(|| {
+                PolylineCurve::from_curve(curve, curve.range_tuple(), tolerance)
+            }),
         }
     };
     #[cfg(not(target_arch = "wasm32"))]
     {
         shell_edges
             .par_iter()
-            .enumerate()
+            .zip(exact_edge_polylines.into_par_iter())
             .map(tessellate_edge)
             .collect()
     }
@@ -1069,7 +1056,7 @@ fn tessellate_trimmed_edges<C: PolylineableCurve>(
     {
         shell_edges
             .iter()
-            .enumerate()
+            .zip(exact_edge_polylines)
             .map(tessellate_edge)
             .collect()
     }
@@ -1106,14 +1093,14 @@ where
                 boundary_tolerance,
             )
             .or_else(|| {
-                let wire_iter = absolute_trimmed_edge_uses(wire).filter_map(
-                    |(edge_index, edge_orientation, _)| {
-                        original.get(edge_index).map(|edge| {
-                            fallback_polyline_curve(edge, edge_orientation, boundary_tolerance)
-                        })
-                    },
-                );
-                PolyBoundaryPiece::try_new(surface, wire_iter, sp, tolerance)
+                let mut samples = BoundarySamples::default();
+                for (edge_index, edge_orientation, _) in absolute_trimmed_edge_uses(wire) {
+                    if let Some(edge) = original.get(edge_index) {
+                        let polyline = fallback_polyline_curve(edge, boundary_tolerance);
+                        samples.push(&OrientedSamples::borrowed(&polyline, edge_orientation));
+                    }
+                }
+                PolyBoundaryPiece::try_new(surface, samples, sp, tolerance)
             })
         })
 }
@@ -1194,16 +1181,10 @@ where
             surface,
             absolute_trimmed_edge_uses(wire).filter_map(
                 |(edge_index, edge_orientation, trim_curve)| {
-                    original
-                        .get(edge_index)
-                        .zip(edges.get(edge_index))
-                        .map(|(edge, sample)| {
-                            let mut polyline = sample.curve.clone();
-                            if !edge_orientation {
-                                polyline.invert();
-                            }
-                            (edge_orientation, trim_curve, &edge.curve, polyline)
-                        })
+                    let edge = original.get(edge_index)?;
+                    let samples =
+                        OrientedSamples::borrowed(&edges.get(edge_index)?.curve, edge_orientation);
+                    Some((edge_orientation, trim_curve, &edge.curve, samples))
                 },
             ),
             sp,
@@ -1422,7 +1403,7 @@ where
 {
     let vertices = shell.vertices.clone();
     let exact_edge_polylines = trimmed_exact_edge_polylines(shell, tolerance);
-    let mut edges = tessellate_trimmed_edges(&shell.edges, &exact_edge_polylines, tolerance);
+    let mut edges = tessellate_trimmed_edges(&shell.edges, exact_edge_polylines, tolerance);
     let preboundaries = project_indexed_boundaries(
         &shell.edges,
         &mut edges,

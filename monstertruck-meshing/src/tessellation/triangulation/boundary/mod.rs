@@ -20,6 +20,7 @@ mod loops;
 mod periodic;
 mod projection;
 mod projection_debug;
+mod samples;
 mod winding;
 
 // `periodic` is used only within `boundary`, so its glob stays module-private.
@@ -34,6 +35,7 @@ pub(super) use constraints::ConstraintVertices;
 pub(super) use loops::*;
 pub(super) use projection::*;
 pub(super) use projection_debug::*;
+pub(super) use samples::{BoundarySamples, OrientedSamples};
 
 #[derive(Clone, Copy, Debug, derive_more::Deref, derive_more::DerefMut)]
 pub(super) struct SurfacePoint {

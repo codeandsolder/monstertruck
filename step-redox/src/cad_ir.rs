@@ -75,6 +75,10 @@ impl CadModel {
     ///
     /// # Errors
     /// Returns an error if the model contains invalid child/root references, an invalid proof record, an underspecified boolean, or a cycle.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Validate the complete CAD DAG and its cross-node invariants in one pass."
+    )]
     pub fn validate(&self) -> Result<()> {
         for &root in &self.roots {
             self.require_node(root)?;
@@ -122,7 +126,29 @@ impl CadModel {
                     .iter()
                     .map(|loop_| loop_.curves.len())
                     .collect::<Vec<_>>();
-                if loop_curve_counts.is_empty() || loop_curve_counts.iter().any(|count| *count < 3)
+                // A circle is a complete loop in one analytic curve;
+                // a circular segment can use only two. The polygon-only
+                // minimum of three must not reject curved sections.
+                let valid_loop =
+                    |loop_: &ProfileLoop| match loop_.curves.as_slice() {
+                        [
+                            Curve2d::CircleArc {
+                                radius_mm,
+                                start_angle_rad,
+                                end_angle_rad,
+                                ..
+                            },
+                        ] => radius_mm.is_finite()
+                            && *radius_mm > 0.0
+                            && ((end_angle_rad - start_angle_rad).abs() - std::f64::consts::TAU)
+                                .abs()
+                                <= monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES
+                                    .cad_axis_locus_mm,
+                        [] | [_] => false,
+                        [a, b] => !matches!((a, b), (Curve2d::Line { .. }, Curve2d::Line { .. })),
+                        _ => true,
+                    };
+                if loop_curve_counts.is_empty() || !sections[0].profile.loops.iter().all(valid_loop)
                 {
                     bail!("loft node {} has an invalid first section", id.0);
                 }
@@ -133,6 +159,7 @@ impl CadModel {
                         .iter()
                         .flatten()
                         .any(|value| !value.is_finite())
+                        || !section.profile.loops.iter().all(valid_loop)
                         || section.profile.loops.len() != loop_curve_counts.len()
                         || section
                             .profile
@@ -527,7 +554,7 @@ pub struct LoftSection {
 pub struct SweepPath3d {
     /// Places the profile in world space before the first path segment.
     pub initial_transform: RigidTransform,
-    /// Exact rigid motions applied in order. Straight runs are translations; bends are rotations.
+    /// Rigid motions applied in order, preserving the authored rational chart for screw sweeps.
     pub segments: Vec<SweepSegment3d>,
     /// The final segment returns to the initial section and the sweep has no end caps.
     pub closed: bool,
@@ -558,6 +585,11 @@ impl SweepPath3d {
                         bail!("sweep translation must be finite and nonzero");
                     }
                 }
+                SweepSegment3d::Screw { .. } => {
+                    if segment.screw_motion().is_none() {
+                        bail!("invalid rational screw sweep segment");
+                    }
+                }
                 SweepSegment3d::Rotation { axis, angle_rad } => {
                     if axis.origin_mm.iter().any(|value| !value.is_finite())
                         || axis.direction.iter().any(|value| !value.is_finite())
@@ -577,8 +609,45 @@ impl SweepPath3d {
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub enum SweepSegment3d {
-    Translation { vector_mm: [f64; 3] },
-    Rotation { axis: Axis3, angle_rad: f64 },
+    Translation {
+        vector_mm: [f64; 3],
+    },
+    Rotation {
+        axis: Axis3,
+        angle_rad: f64,
+    },
+    /// Finite screw with a reproducible piecewise rational-quadratic path.
+    /// The span count is part of the authored geometry, not a mesh setting.
+    Screw {
+        axis: Axis3,
+        angle_rad: f64,
+        axial_travel_mm: f64,
+        spans: usize,
+    },
+}
+
+impl SweepSegment3d {
+    pub(crate) fn screw_motion(
+        self,
+    ) -> Option<monstertruck_geometry::rational_screw::RationalScrewMotion> {
+        use monstertruck_geometry::{prelude::*, rational_screw::RationalScrewMotion};
+        let Self::Screw {
+            axis,
+            angle_rad,
+            axial_travel_mm,
+            spans,
+        } = self
+        else {
+            return None;
+        };
+        RationalScrewMotion::new(
+            Point3::from(axis.origin_mm),
+            Vector3::from(axis.direction),
+            angle_rad,
+            axial_travel_mm,
+            spans,
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -597,10 +666,10 @@ pub enum BooleanOp {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub enum EdgeTreatmentProfile {
     Round,
-    /// Equal transverse setback on both planar carriers (not rolling radius).
+    /// Equal physical setback on both incident carriers (not rolling radius).
     Chamfer,
-    /// Unequal planar setbacks, with the first dimension attached to its
-    /// unoriented carrier normal. Edge `radius_mm` specifies the first setback.
+    /// Unequal setbacks, with the first dimension attached to a planar
+    /// carrier's unoriented normal. Edge `radius_mm` specifies the first setback.
     CarrierChamfer {
         first_carrier_normal: [f64; 3],
         second_setback_mm: f64,
@@ -643,7 +712,7 @@ impl EdgeTreatmentProfile {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct EdgeTreatmentEdge {
     pub selector: EdgeSelector,
-    /// Rolling radius for rounds; first physical setback for planar chamfers.
+    /// Rolling radius for rounds; first physical setback for chamfers.
     pub radius_mm: f64,
 }
 
@@ -1375,6 +1444,51 @@ mod tests {
                 provenance: BTreeMap::new(),
             };
             assert!(model.validate().is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn loft_validation_accepts_single_closed_circle_and_two_arc_rings() -> Result<()> {
+        let arc = |radius, a, b| Curve2d::CircleArc {
+            center_mm: [0., 0.],
+            radius_mm: radius,
+            start_angle_rad: a,
+            end_angle_rad: b,
+        };
+        let tau = std::f64::consts::TAU;
+        for split in [false, true] {
+            let profile = |r| Profile2d {
+                loops: vec![ProfileLoop {
+                    curves: if split {
+                        vec![arc(r, 0., tau / 2.), arc(r, tau / 2., tau)]
+                    } else {
+                        vec![arc(r, 0., tau)]
+                    },
+                }],
+            };
+            let mut model = CadModel::new();
+            let root = model.add_node(CadNode::Loft {
+                sections: vec![
+                    LoftSection {
+                        profile: profile(2.),
+                        transform: RigidTransform::identity(),
+                    },
+                    LoftSection {
+                        profile: profile(3.),
+                        transform: RigidTransform::translation_mm([0., 0., 1.]),
+                    },
+                ],
+            });
+            model.add_root(root)?;
+            model.validate()?;
+            if !split {
+                let CadNode::Loft { sections } = &mut model.nodes[root.0] else {
+                    unreachable!()
+                };
+                sections[1].profile.loops[0].curves[0] = arc(3., 0., tau / 2.);
+                assert!(model.validate().is_err());
+            }
         }
         Ok(())
     }

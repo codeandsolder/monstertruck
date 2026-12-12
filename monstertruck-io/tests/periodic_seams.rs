@@ -295,52 +295,133 @@ fn radial_slot_half_cone_preserves_authored_rim_and_closes_shell() -> anyhow::Re
         .boundaries
         .first()
         .context("missing radial-slot shell")?;
-    let cap_index = imported
-        .provenance
-        .faces
-        .iter()
-        .position(|face| face.source.face_surface_id == Some(140_138))
-        .context("missing half-conical cap")?;
-    // The apex is outside the nominal generator interval. The authored
-    // half-circle lies on the negative X side of its reference circle.
-    let radius = 0.4699_f64;
-    let height = 0.282_344_404_881_049_f64;
-    let expected_area = 0.5 * std::f64::consts::PI * radius * radius.hypot(height);
+    // Both authored half-cones have an apex outside the nominal generator
+    // interval and a negative-X rim. Test actual facet geometry, not merely
+    // whether the seam and apex positions happen to stitch.
+    let caps = [
+        (140_138, 0.4699_f64, 0.282_344_404_881_049_f64),
+        (143_281, 0.3302_f64, 0.198_404_176_402_884_f64),
+    ]
+    .into_iter()
+    .map(|(source_face, radius, height)| {
+        let index = imported
+            .provenance
+            .faces
+            .iter()
+            .position(|face| face.source.face_surface_id == Some(source_face))
+            .context("missing half-conical cap")?;
+        Ok((source_face, index, radius, height))
+    })
+    .collect::<anyhow::Result<Vec<_>>>()?;
     for tolerance in [0.1, 0.01, 0.001] {
-        let options = TessellationOptions {
-            tolerance,
-            ..Default::default()
-        };
-        let mesh = trimmed_cshell_triangulation_with(shell, options, |surface, point, hint| {
-            surface
-                .search_parameter(point, hint, options.search_trials)
-                .or_else(|| surface.search_parameter(point, None, options.search_trials))
-        });
-        let cap = mesh.faces[cap_index]
-            .surface
-            .as_ref()
-            .context("missing cap mesh")?;
-        let area: f64 = cap
-            .faces()
-            .triangle_iter()
-            .map(|tri| {
-                let [a, b, c] = tri.map(|v| cap.positions()[v.pos]);
-                0.5 * (b - a).cross(c - a).magnitude()
-            })
-            .sum();
-        assert!(
-            (area / expected_area - 1.0).abs() < 0.2,
-            "tolerance {tolerance}: incorrect cap area {area}"
-        );
-        assert!(
-            cap.positions()
-                .iter()
-                .all(|p| p.x <= 59.384_373_707_781_975 + KERNEL_EPSILON)
-        );
-        let stitched = stitch_compressed_shell(&mesh, KERNEL_EPSILON)
-            .with_context(|| format!("radial slot at {tolerance}"))?;
-        assert_eq!(stitched.shell_condition(), ShellCondition::Closed);
-        assert!((stitched.volume().abs() - 7.60).abs() < 0.8);
+        for mode in [
+            TessellationPrimitiveMode::Triangles,
+            TessellationPrimitiveMode::PreferQuads,
+            TessellationPrimitiveMode::AllQuads,
+            TessellationPrimitiveMode::IsoQuads,
+        ] {
+            for robust in [false, true] {
+                let options = TessellationOptions {
+                    tolerance,
+                    primitive: TessellationPrimitiveOptions {
+                        mode,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let mesh =
+                    trimmed_cshell_triangulation_with(shell, options, |surface, point, hint| {
+                        surface
+                            .search_parameter(point, hint, options.search_trials)
+                            .or_else(|| {
+                                surface.search_parameter(point, None, options.search_trials)
+                            })
+                            .or_else(|| {
+                                if robust {
+                                    surface
+                                        .search_nearest_parameter(
+                                            point,
+                                            hint,
+                                            options.search_trials,
+                                        )
+                                        .or_else(|| {
+                                            surface.search_nearest_parameter(
+                                                point,
+                                                None,
+                                                options.search_trials,
+                                            )
+                                        })
+                                } else {
+                                    None
+                                }
+                            })
+                    });
+                let settings = || format!("radial slot at {tolerance}, {mode:?}, robust={robust}");
+                let stitched =
+                    stitch_compressed_shell(&mesh, KERNEL_EPSILON).with_context(settings)?;
+                assert_eq!(
+                    stitched.shell_condition(),
+                    ShellCondition::Closed,
+                    "{}",
+                    settings()
+                );
+                assert!(
+                    (stitched.volume().abs() - 7.60).abs() < 0.8,
+                    "{}",
+                    settings()
+                );
+                for &(source_face, index, radius, height) in &caps {
+                    let cap = mesh.faces[index]
+                        .surface
+                        .as_ref()
+                        .context("missing cap mesh")?;
+                    assert_half_cone_geometry(
+                        cap,
+                        source_face,
+                        radius,
+                        height,
+                        tolerance,
+                        &settings(),
+                    );
+                }
+            }
+        }
     }
     Ok(())
+}
+
+fn assert_half_cone_geometry(
+    cap: &PolygonMesh,
+    source_face: u64,
+    radius: f64,
+    height: f64,
+    tolerance: f64,
+    settings: &str,
+) {
+    let area: f64 = cap
+        .faces()
+        .triangle_iter()
+        .map(|tri| {
+            let [a, b, c] = tri.map(|v| cap.positions()[v.pos]);
+            assert!(
+                [a, b, c]
+                    .into_iter()
+                    .all(|p| p.x <= 59.384_373_707_781_975 + KERNEL_EPSILON),
+                "opposite half-cone #{source_face}: {settings}"
+            );
+            0.5 * (b - a).cross(c - a).magnitude()
+        })
+        .sum();
+    // An inscribed conical fan with the largest allowed chord angle
+    // minimizes its lateral area. For a chord of half-angle alpha its
+    // area ratio is sinc(alpha) times the facet/cone slant-height ratio.
+    let alpha = (1.0 - tolerance / radius).acos();
+    let minimum_ratio =
+        alpha.sin() / alpha * height.hypot(radius * alpha.cos()) / height.hypot(radius);
+    let expected_area = 0.5 * std::f64::consts::PI * radius * radius.hypot(height);
+    assert!(
+        area >= expected_area.mul_add(minimum_ratio, -KERNEL_EPSILON)
+            && area <= expected_area + KERNEL_EPSILON,
+        "cap #{source_face} area {area}, expected {expected_area}, minimum ratio {minimum_ratio}: {settings}"
+    );
 }
