@@ -27,9 +27,9 @@ const abst = Truck.extrude(f, [0.0, 0.0, 1.0]);
 const solid = abst.into_solid();
 let polygon = solid.to_polygon(0.01);
 const object = polygon.to_buffer();
-let vBuffer = object.vertex_buffer();
-let iBuffer = object.index_buffer();
-let indexLength = object.index_buffer_size() / 4;
+let vBuffer = object.take_vertex_buffer();
+let iBuffer = object.take_index_buffer();
+let indexLength = iBuffer.length;
 
 let loaded = true;
 
@@ -266,9 +266,9 @@ function fileRead(e) {
     cameraGaze = boxCenter;
     cameraGaze = boxCenter;
     const object = polygon.to_buffer();
-    vBuffer = object.vertex_buffer();
-    iBuffer = object.index_buffer();
-    indexLength = object.index_buffer_size() / 4;
+    vBuffer = object.take_vertex_buffer();
+    iBuffer = object.take_index_buffer();
+    indexLength = iBuffer.length;
     loaded = true;
   };
 }

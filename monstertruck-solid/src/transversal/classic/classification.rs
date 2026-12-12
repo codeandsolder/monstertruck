@@ -1,10 +1,10 @@
 //! Geometric inside/outside and coincident-face classification.
 
 use super::{
-    AltRegion, BooleanTolerance, EuclideanSpace, Face, InnerSpace, Invertible, MeshableShape,
-    MeshableSurface, MetricSpace, ParametricSurface3D, Point3, PolyShell, PolylineableCurve,
-    SearchNearestParameter, SearchParameter, ShapeOpsCurve, ShapeOpsSurface, Shell, SignedRayIndex,
-    SurfaceParameter, Vector3, divide_face, hash, loops_store,
+    AltRegion, BooleanTolerance, EuclideanSpace, Face, GeometryAccess, InnerSpace, Invertible,
+    MeshableShape, MeshableSurface, MetricSpace, ParametricSurface3D, Point3, PolyShell,
+    PolylineableCurve, SearchNearestParameter, SearchParameter, ShapeOpsCurve, ShapeOpsSurface,
+    Shell, SignedRayIndex, SurfaceParameter, Vector3, divide_face, hash, loops_store,
 };
 
 /// Snapshot the tessellated operand once for every repeated ray query.
@@ -50,23 +50,27 @@ where
 
     let shell = Shell::from(vec![face.clone()]);
     let triangulated = shell.triangulation(BooleanTolerance::new(tol).mesh_seed);
-    let polygon = triangulated.first()?.surface()?;
-    let positions = polygon.positions();
     let minimum_triangle_area = BooleanTolerance::new(tol).area_floor;
-    let mut candidates = polygon
-        .faces()
-        .triangle_iter()
-        .filter_map(|triangle| {
-            let a = positions[triangle[0].pos];
-            let b = positions[triangle[1].pos];
-            let c = positions[triangle[2].pos];
-            let area2 = (b - a).cross(c - a).magnitude();
-            (area2.is_finite() && area2 > minimum_triangle_area).then_some((
-                area2,
-                Point3::from_vec((a.to_vec() + b.to_vec() + c.to_vec()) / 3.0),
-            ))
-        })
-        .collect::<Vec<_>>();
+    let mut candidates = triangulated.first()?.with_geometry(|mesh| {
+        let polygon = mesh.as_ref()?;
+        let positions = polygon.positions();
+        Some(
+            polygon
+                .faces()
+                .triangle_iter()
+                .filter_map(|triangle| {
+                    let a = positions[triangle[0].pos];
+                    let b = positions[triangle[1].pos];
+                    let c = positions[triangle[2].pos];
+                    let area2 = (b - a).cross(c - a).magnitude();
+                    (area2.is_finite() && area2 > minimum_triangle_area).then_some((
+                        area2,
+                        Point3::from_vec((a.to_vec() + b.to_vec() + c.to_vec()) / 3.0),
+                    ))
+                })
+                .collect::<Vec<_>>(),
+        )
+    })?;
     if candidates.is_empty() {
         // A perfectly valid face may have just two curved edges and two
         // topological vertices. When its tessellator emits no triangles, use
@@ -279,8 +283,13 @@ where
         + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
     let points = sample_points_on_face(face, tol)?;
-    let surface = face.oriented_surface();
-    classify_points_relation(winding, points, &surface, tol)
+    face.with_geometry(|surface| {
+        if face.orientation() {
+            classify_points_relation(winding, points, surface, tol)
+        } else {
+            classify_points_relation(winding, points, &surface.inverse(), tol)
+        }
+    })
 }
 
 pub(super) fn planar_partition_same_facing<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
@@ -306,14 +315,8 @@ pub(super) fn planar_partition_same_facing<C: ShapeOpsCurve<S>, S: ShapeOpsSurfa
         .vertex_iter()
         .next()?
         .point();
-    let mut lhs = region.surface();
-    if !region.orientation() {
-        lhs.invert();
-    }
-    let mut rhs = other.surface();
-    if !other.orientation() {
-        rhs.invert();
-    }
+    let lhs = region.oriented_surface();
+    let rhs = other.oriented_surface();
     let (lhs_u, lhs_v) = lhs
         .search_parameter(point, None, 100)
         .or_else(|| lhs.search_nearest_parameter(point, None, 100))?;
