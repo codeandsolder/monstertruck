@@ -1,7 +1,7 @@
 use crate::step_graph::{entity_ref_value, simple_record, simple_record_mut, visit_entity_refs};
 #[cfg(feature = "cad-kernel-monstertruck")]
 use anyhow::{Result, anyhow, bail};
-pub use monstertruck_io::step::load::source::representation_items_and_context;
+pub use monstertruck_io::step::load::source::{number, representation_items_and_context};
 use std::collections::{HashMap, HashSet};
 #[cfg(feature = "cad-kernel-monstertruck")]
 use step_p21::ast::DataSection;
@@ -86,14 +86,6 @@ pub fn cartesian_point(
     index: &HashMap<u64, usize>,
 ) -> Option<[f64; 3]> {
     coordinate_components(id, "CARTESIAN_POINT", entities, index)
-}
-
-pub fn number(param: &Parameter) -> Option<f64> {
-    match param {
-        Parameter::Real(value) => Some(*value),
-        Parameter::Integer(value) => crate::numeric::exact_i64_to_f64(*value),
-        _ => None,
-    }
 }
 
 pub fn direction_components(

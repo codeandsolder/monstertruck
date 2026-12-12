@@ -38,16 +38,21 @@ pub fn rounded_f64_to_i64(value: f64) -> Option<i64> {
         .and_then(|value| value.to_i64())
 }
 
-/// Quantize all components without allowing saturation, nonfinite values, or
-/// a nonpositive quantum to become a false geometric identity.
-pub fn quantize_vec3(vector: [f64; 3], quantum: f64) -> Option<[i64; 3]> {
+/// Quantize a finite coordinate by a positive finite quantum.
+pub fn quantize(value: f64, quantum: f64) -> Option<i64> {
     if !quantum.is_finite() || quantum <= 0.0 {
         return None;
     }
+    rounded_f64_to_i64(value / quantum)
+}
+
+/// Quantize all components without allowing saturation, nonfinite values, or
+/// a nonpositive quantum to become a false geometric identity.
+pub fn quantize_vec3(vector: [f64; 3], quantum: f64) -> Option<[i64; 3]> {
     Some([
-        rounded_f64_to_i64(vector[0] / quantum)?,
-        rounded_f64_to_i64(vector[1] / quantum)?,
-        rounded_f64_to_i64(vector[2] / quantum)?,
+        quantize(vector[0], quantum)?,
+        quantize(vector[1], quantum)?,
+        quantize(vector[2], quantum)?,
     ])
 }
 
@@ -93,6 +98,15 @@ mod tests {
         assert_eq!(exact_i64_to_f64(-9_007_199_254_740_993), None);
         assert_eq!(exact_i64_to_f64(i64::MIN), None);
         assert_eq!(exact_i64_to_f64(i64::MAX), None);
+    }
+
+    #[test]
+    fn scalar_quantization_rejects_invalid_grid_spacing() {
+        assert_eq!(quantize(-1.25, 0.5), Some(-3));
+        for quantum in [0.0, -0.5, f64::NAN, f64::INFINITY] {
+            assert_eq!(quantize(1.0, quantum), None);
+        }
+        assert_eq!(quantize(f64::MAX, 0.5), None);
     }
 
     #[test]

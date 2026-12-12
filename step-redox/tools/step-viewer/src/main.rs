@@ -2,12 +2,15 @@ use anyhow::{Context, Result, bail};
 use clap::Parser;
 use monstertruck_io::step::load::StepModelSpace;
 use monstertruck_io::step::load::Table;
+use monstertruck_io::step::load::source::{
+    entity_id, entity_ref_value, simple_record, visit_entity_refs,
+};
 use monstertruck_meshing::prelude::*;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use step_p21::ast::{EntityInstance, Name, Parameter, Record};
+use step_p21::ast::{EntityInstance, Parameter, Record};
 
 #[derive(Parser, Debug)]
 #[command(about = "Generate an interactive before/after STEP body/face viewer")]
@@ -152,10 +155,9 @@ impl StepDoc {
             for entity in &section.entities {
                 let id = entity_id(entity);
                 let ty = entity_type(entity);
-                let children = entity_refs(entity);
-                for &child in &children {
+                visit_entity_refs(entity, &mut |child| {
                     inbound.entry(child).or_default().push(id);
-                }
+                });
                 if matches!(ty.as_str(), "OPEN_SHELL" | "CLOSED_SHELL")
                     && let Some(record) = simple_record(entity)
                     && let Some(faces) = shell_face_refs(record)
@@ -513,23 +515,10 @@ function resize(){{left.resize();right.resize();}}window.addEventListener("resiz
     Ok(html)
 }
 
-const fn entity_id(entity: &EntityInstance) -> u64 {
-    match entity {
-        EntityInstance::Simple { id, .. } | EntityInstance::Complex { id, .. } => *id,
-    }
-}
-
 fn entity_type(entity: &EntityInstance) -> String {
     match entity {
         EntityInstance::Simple { record, .. } => record.name.clone(),
         EntityInstance::Complex { .. } => "COMPLEX".to_string(),
-    }
-}
-
-const fn simple_record(entity: &EntityInstance) -> Option<&Record> {
-    match entity {
-        EntityInstance::Simple { record, .. } => Some(record),
-        EntityInstance::Complex { .. } => None,
     }
 }
 
@@ -541,37 +530,4 @@ fn shell_face_refs(record: &Record) -> Option<Vec<u64>> {
         return None;
     };
     faces.iter().map(entity_ref_value).collect()
-}
-
-fn entity_refs(entity: &EntityInstance) -> Vec<u64> {
-    let mut out = Vec::new();
-    match entity {
-        EntityInstance::Simple { record, .. } => visit_parameter_refs(&record.parameter, &mut out),
-        EntityInstance::Complex { subsuper, .. } => {
-            for record in &subsuper.0 {
-                visit_parameter_refs(&record.parameter, &mut out);
-            }
-        }
-    }
-    out
-}
-
-fn visit_parameter_refs(parameter: &Parameter, out: &mut Vec<u64>) {
-    match parameter {
-        Parameter::Ref(Name::Entity(id)) => out.push(*id),
-        Parameter::Typed { parameter, .. } => visit_parameter_refs(parameter, out),
-        Parameter::List(items) => {
-            for item in items {
-                visit_parameter_refs(item, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-const fn entity_ref_value(parameter: &Parameter) -> Option<u64> {
-    match parameter {
-        Parameter::Ref(Name::Entity(id)) => Some(*id),
-        _ => None,
-    }
 }

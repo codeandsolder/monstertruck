@@ -1,8 +1,9 @@
 pub use monstertruck_io::step::load::source::{
-    build_index, entity_id, entity_ref_value, simple_record,
+    build_index, entity_id, entity_ref_value, rewrite_entity_refs, set_entity_id, simple_record,
+    simple_record_mut, visit_entity_refs,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
-use step_p21::ast::{EntityInstance, Name, Parameter, Record};
+use step_p21::ast::{EntityInstance, Parameter};
 
 /// Connected components in a symmetric adjacency graph, ordered by their
 /// smallest node. Singleton nodes are not candidate merge groups.
@@ -32,65 +33,6 @@ pub fn undirected_components(adjacency: &HashMap<u64, BTreeSet<u64>>) -> Vec<BTr
         }
     }
     components
-}
-
-pub const fn simple_record_mut(entity: &mut EntityInstance) -> Option<&mut Record> {
-    match entity {
-        EntityInstance::Simple { record, .. } => Some(record),
-        EntityInstance::Complex { .. } => None,
-    }
-}
-
-pub fn visit_entity_refs(entity: &EntityInstance, f: &mut impl FnMut(u64)) {
-    match entity {
-        EntityInstance::Simple { record, .. } => visit_param_refs(&record.parameter, f),
-        EntityInstance::Complex { subsuper, .. } => {
-            for record in &subsuper.0 {
-                visit_param_refs(&record.parameter, f);
-            }
-        }
-    }
-}
-
-fn visit_param_refs(param: &Parameter, f: &mut impl FnMut(u64)) {
-    match param {
-        Parameter::Ref(Name::Entity(id)) => f(*id),
-        Parameter::List(items) => {
-            for item in items {
-                visit_param_refs(item, f);
-            }
-        }
-        Parameter::Typed { parameter, .. } => visit_param_refs(parameter, f),
-        _ => {}
-    }
-}
-
-pub fn rewrite_entity_refs(entity: &mut EntityInstance, aliases: &HashMap<u64, u64>) {
-    fn rewrite_parameter(parameter: &mut Parameter, aliases: &HashMap<u64, u64>) {
-        match parameter {
-            Parameter::Ref(Name::Entity(id)) => {
-                if let Some(&replacement) = aliases.get(id) {
-                    *id = replacement;
-                }
-            }
-            Parameter::List(items) => {
-                for item in items {
-                    rewrite_parameter(item, aliases);
-                }
-            }
-            Parameter::Typed { parameter, .. } => rewrite_parameter(parameter, aliases),
-            _ => {}
-        }
-    }
-
-    match entity {
-        EntityInstance::Simple { record, .. } => rewrite_parameter(&mut record.parameter, aliases),
-        EntityInstance::Complex { subsuper, .. } => {
-            for record in &mut subsuper.0 {
-                rewrite_parameter(&mut record.parameter, aliases);
-            }
-        }
-    }
 }
 
 /// Immutable STEP entity-reference snapshot.
@@ -313,6 +255,7 @@ impl ReferenceGraph {
 #[cfg(test)]
 mod connected_component_tests {
     use super::*;
+    use step_p21::ast::{Name, Record};
 
     fn ref_entity(id: u64, children: &[u64]) -> EntityInstance {
         EntityInstance::Simple {
