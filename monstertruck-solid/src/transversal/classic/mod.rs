@@ -900,19 +900,29 @@ fn finalize<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
         let open_boundaries = boundary.extract_boundaries();
         let first_boundary = open_boundaries.first();
         let singular = boundary.singular_vertices();
-        let mut edge_uses = Vec::<(EdgeId<C>, Edge<Point3, C>, usize)>::new();
+        let mut edge_uses = rustc_hash::FxHashMap::<EdgeId<C>, (Edge<Point3, C>, usize)>::default();
         for edge in boundary.edge_iter() {
-            if let Some((_, _, uses)) = edge_uses.iter_mut().find(|(id, _, _)| *id == edge.id()) {
-                *uses += 1;
-            } else {
-                edge_uses.push((edge.id(), edge, 1));
+            edge_uses.entry(edge.id()).or_insert((edge, 0)).1 += 1;
+        }
+        // Representatives in error messages should depend on geometry, not
+        // allocation identities or hash-table iteration order.
+        let mut overused_count = 0;
+        let mut first_overused: Option<(Point3, Point3, usize)> = None;
+        for (edge, uses) in edge_uses.into_values().filter(|(_, uses)| *uses > 2) {
+            overused_count += 1;
+            let (mut front, mut back) = (edge.front().point(), edge.back().point());
+            if weld::point_lex_cmp(&front, &back).is_gt() {
+                std::mem::swap(&mut front, &mut back);
+            }
+            if first_overused.as_ref().is_none_or(|(a, b, n)| {
+                weld::point_lex_cmp(&front, a)
+                    .then_with(|| weld::point_lex_cmp(&back, b))
+                    .then_with(|| uses.cmp(n))
+                    .is_lt()
+            }) {
+                first_overused = Some((front, back, uses));
             }
         }
-        let overused = edge_uses
-            .iter()
-            .filter(|(_, _, uses)| *uses > 2)
-            .collect::<Vec<_>>();
-        let first_overused = overused.first();
         return Err(ShapeOpsError::InvalidOutputShellCondition(Box::new(
             InvalidOutputShellConditionData {
                 operation,
@@ -929,12 +939,15 @@ fn finalize<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
                 first_boundary_back: first_boundary
                     .and_then(Wire::back_vertex)
                     .map(Vertex::point),
-                overused_edges: overused.len(),
-                first_overused_uses: first_overused.map(|(_, _, uses)| *uses),
-                first_overused_front: first_overused.map(|(_, edge, _)| edge.front().point()),
-                first_overused_back: first_overused.map(|(_, edge, _)| edge.back().point()),
+                overused_edges: overused_count,
+                first_overused_uses: first_overused.map(|(_, _, uses)| uses),
+                first_overused_front: first_overused.map(|(front, _, _)| front),
+                first_overused_back: first_overused.map(|(_, back, _)| back),
                 singular_vertices: singular.len(),
-                first_singular: singular.first().map(Vertex::point),
+                first_singular: singular
+                    .iter()
+                    .map(Vertex::point)
+                    .min_by(weld::point_lex_cmp),
             },
         )));
     }
