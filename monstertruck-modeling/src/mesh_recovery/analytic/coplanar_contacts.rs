@@ -179,7 +179,7 @@ pub(super) fn repair(
     let candidate = NativeAssembly {
         reconciled: super::ReconciledPartition {
             partition,
-            positions: Vec::new(),
+            positions: assembly.reconciled.positions.clone(),
             planes: Vec::new(),
             max_displacement: assembly.reconciled.max_displacement,
             rejected: assembly.reconciled.rejected,

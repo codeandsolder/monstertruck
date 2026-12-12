@@ -1184,7 +1184,10 @@ mod tests {
             JointFitMethod::DependentPlanes,
             None,
         )?;
-        assert_eq!(dependent.positions, evidence.source.positions);
+        assert_eq!(
+            dependent.positions.as_slice(),
+            evidence.source.positions.as_slice()
+        );
         assert!(dependent.refitted_regions > 0);
         assert!(dependent.max_additional_carrier_residual <= options.maximum_adjustment);
         let result = fit_neighborhood(

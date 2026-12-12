@@ -340,7 +340,7 @@ impl SourceProvenance {
 pub struct SourceMeshEvidence {
     /// Exactly welded source positions, except separately certified closed
     /// component vertices that retain distinct topological IDs at contacts.
-    pub positions: Vec<Point3>,
+    pub positions: Arc<Vec<Point3>>,
     /// Original source ownership and exact/optional normalization certificates.
     pub provenance: SourceProvenance,
     /// Boundary and dihedral source edges in canonical index order.
@@ -1057,7 +1057,10 @@ pub fn analyze_mesh_evidence(
     }
     source_collapse::verify_repairs(&positions, &polygons, &repairs)?;
     Ok(analyze_welded_evidence(
-        positions, &polygons, options, provenance,
+        Arc::new(positions),
+        &polygons,
+        options,
+        provenance,
     ))
 }
 
@@ -1080,7 +1083,7 @@ fn validate_evidence_options(options: EvidenceOptions) -> Result<(), MeshRecover
 }
 
 fn analyze_welded_evidence(
-    positions: Vec<Point3>,
+    positions: Arc<Vec<Point3>>,
     polygons: &[InputPolygon],
     options: EvidenceOptions,
     provenance: SourceProvenance,

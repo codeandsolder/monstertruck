@@ -634,7 +634,7 @@ impl HybridInput<'_> {
         regions.sort_unstable_by_key(|r| r.region);
         let max_vertex_displacement = vertices
             .iter()
-            .zip(&self.evidence.source.positions)
+            .zip(self.evidence.source.positions.iter())
             .filter_map(|(v, p)| v.as_ref().map(|v| (v.point() - p).magnitude()))
             .fold(0.0_f64, f64::max);
         Ok(HybridRecovery {

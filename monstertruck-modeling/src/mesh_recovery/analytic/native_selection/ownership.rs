@@ -256,7 +256,7 @@ fn fit_partition(
     let assembly = NativeAssembly {
         reconciled: ReconciledPartition {
             partition: candidate.partition,
-            positions: candidate.positions,
+            positions: std::sync::Arc::new(candidate.positions),
             planes: raw
                 .reconciled
                 .planes

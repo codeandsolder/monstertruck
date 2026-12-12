@@ -292,7 +292,7 @@ struct RimEdits {
 impl RimEdits {
     fn new(index: &Index<'_>) -> Self {
         Self {
-            positions: index.source.evidence.source.positions.clone(),
+            positions: index.source.evidence.source.positions.as_ref().clone(),
             cuts: EdgeCuts::new(),
             fills: Vec::new(),
             paths: Vec::new(),

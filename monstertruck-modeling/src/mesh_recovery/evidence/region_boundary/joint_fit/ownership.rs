@@ -304,7 +304,7 @@ mod tests {
             candidate
                 .positions
                 .iter()
-                .zip(&evidence.source.positions)
+                .zip(evidence.source.positions.iter())
                 .enumerate()
                 .all(|(i, (a, b))| i == id || a == b)
         );

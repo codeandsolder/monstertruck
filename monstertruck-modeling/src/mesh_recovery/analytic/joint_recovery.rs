@@ -283,7 +283,9 @@ fn try_fit(
         Ok(candidate) => candidate,
         Err(reason) => return Ok(Err(reason)),
     };
-    if candidate.refitted_regions == 0 && candidate.positions == assembly.reconciled.positions {
+    if candidate.refitted_regions == 0
+        && candidate.positions.as_slice() == assembly.reconciled.positions.as_slice()
+    {
         return Ok(Err(JointFitRejection::Unchanged));
     }
     let boundary = RegionBoundaryIndex::new(evidence)?;
@@ -322,7 +324,7 @@ fn try_fit(
     let mut next = NativeAssembly {
         reconciled: ReconciledPartition {
             partition: candidate.partition,
-            positions: candidate.positions,
+            positions: std::sync::Arc::new(candidate.positions),
             planes: Vec::new(),
             max_displacement: candidate
                 .maximum_displacement

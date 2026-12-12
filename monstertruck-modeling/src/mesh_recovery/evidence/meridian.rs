@@ -830,7 +830,7 @@ mod tests {
         };
         // All original vertices are on the fitted surface; the generous
         // chord budget cannot be the reason for rejection.
-        for &point in &evidence.source.positions {
+        for &point in evidence.source.positions.iter() {
             assert!(
                 carrier
                     .measure_segment(point, point)
