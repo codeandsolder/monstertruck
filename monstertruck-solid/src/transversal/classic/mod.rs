@@ -199,9 +199,6 @@ where
         + SearchParameter<SurfaceParameter, Point = Point3>
         + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
-    if let Ok(label) = classify_unknown(winding, region, tol, shell_index) {
-        return Ok(label);
-    }
     let points = region
         .try_face()
         .map_or_else(
@@ -215,6 +212,9 @@ where
             |face| classification::sample_points_on_face(&face, tol),
         )
         .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index })?;
+    if let Some(label) = classify_points_inside(winding, points.iter().copied()) {
+        return Ok(label);
+    }
     let [exterior, interior] = classification::unanimous_boundary_contact_sides(
         winding,
         &points,
@@ -286,6 +286,7 @@ fn classify_relation<C, S>(
     region: &faces_classification::BooleanRegion<Point3, C, S>,
     tol: f64,
     shell_index: usize,
+    polygon: Option<&PolygonMesh>,
 ) -> ClassicResult<FaceRelation>
 where
     C: PolylineableCurve + ParameterDivision1D<Point = Point3> + Clone,
@@ -297,7 +298,7 @@ where
         + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
     if let Some(face) = region.try_face() {
-        return classify_face_relation(winding, &face, tol)
+        return classify_face_relation(winding, &face, tol, polygon)
             .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index });
     }
     let points =
@@ -345,23 +346,37 @@ fn process_difference_analysis<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     let full_cutter_regions = analysis.cls1.all_regions();
     // Bind the material-side selection once; both the labeled overlay and
     // the fallback reconstruction must make identical contact decisions.
-    let source_inside_cutter = |region: &AltRegion<C, S>| {
-        classify_difference_unknown(
+    // Each classification owns unique region keys. These closures are only
+    // called on its original regions, before inversion or boundary changes.
+    let mut source_labels = rustc_hash::FxHashMap::default();
+    let mut cutter_labels = rustc_hash::FxHashMap::default();
+    let mut source_inside_cutter = |region: &AltRegion<C, S>| {
+        if let Some(&label) = source_labels.get(&region.key()) {
+            return Ok(label);
+        }
+        let label = classify_difference_unknown(
             &analysis.winding1,
             region,
             tol,
             0,
             DifferenceContactSide::SourceInterior,
-        )
+        )?;
+        source_labels.insert(region.key(), label);
+        Ok::<_, ShapeOpsError>(label)
     };
-    let cutter_exterior_inside_source = |region: &AltRegion<C, S>| {
-        classify_difference_unknown(
+    let mut cutter_exterior_inside_source = |region: &AltRegion<C, S>| {
+        if let Some(&label) = cutter_labels.get(&region.key()) {
+            return Ok(label);
+        }
+        let label = classify_difference_unknown(
             &analysis.winding0,
             region,
             tol,
             1,
             DifferenceContactSide::CutterExterior,
-        )
+        )?;
+        cutter_labels.insert(region.key(), label);
+        Ok::<_, ShapeOpsError>(label)
     };
 
     let [known_and0, known_or0, unknown0] = analysis.cls0.and_or_unknown();
@@ -593,7 +608,7 @@ fn classify_complete_label_shells<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     let [mut and0, mut or0, unknown0] = analysis.cls0.and_or_unknown();
     for region in unknown0 {
         for region in positive_region_components(&region, tol) {
-            match classify_relation(&analysis.winding1, &region, tol, 0)? {
+            match classify_relation(&analysis.winding1, &region, tol, 0, None)? {
                 FaceRelation::Inside => and0.push(region),
                 FaceRelation::Outside | FaceRelation::CoincidentSameFacing => or0.push(region),
             }
@@ -602,7 +617,7 @@ fn classify_complete_label_shells<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     let [mut and1, mut or1, unknown1] = analysis.cls1.and_or_unknown();
     for region in unknown1 {
         for region in positive_region_components(&region, tol) {
-            match classify_relation(&analysis.winding0, &region, tol, 1)? {
+            match classify_relation(&analysis.winding0, &region, tol, 1, None)? {
                 FaceRelation::Inside | FaceRelation::CoincidentSameFacing => and1.push(region),
                 FaceRelation::Outside => or1.push(region),
             }
@@ -677,7 +692,16 @@ fn process_coplanar_analysis<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
             let relation = if coincident {
                 FaceRelation::CoincidentSameFacing
             } else {
-                classify_relation(&analysis.winding1, &region, tol, 0)?
+                classify_relation(
+                    &analysis.winding1,
+                    &region,
+                    tol,
+                    0,
+                    evidence0
+                        .by_key
+                        .get(&region.key())
+                        .and_then(|&i| evidence0.polygons[i].as_ref()),
+                )?
             };
             match relation {
                 FaceRelation::Inside => and0.push(region),
@@ -707,7 +731,16 @@ fn process_coplanar_analysis<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
             let relation = if coincident {
                 FaceRelation::CoincidentSameFacing
             } else {
-                classify_relation(&analysis.winding0, &region, tol, 1)?
+                classify_relation(
+                    &analysis.winding0,
+                    &region,
+                    tol,
+                    1,
+                    evidence1
+                        .by_key
+                        .get(&region.key())
+                        .and_then(|&i| evidence1.polygons[i].as_ref()),
+                )?
             };
             match relation {
                 FaceRelation::Inside | FaceRelation::CoincidentSameFacing => and1.push(region),
