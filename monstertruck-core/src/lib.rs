@@ -29,6 +29,8 @@ pub mod cgmath_extend_traits;
 pub mod content_hash;
 /// Utilities for performing calculations related to differentiation
 pub mod derivatives;
+/// Shared dense and sparse disjoint sets.
+pub mod disjoint_set;
 /// Utility
 pub mod entry_map;
 /// Generic point/vector/matrix aliases parameterized over scalar type.
