@@ -199,7 +199,7 @@ mod tests {
         let partition = index.select_surface_partition(&[], &evidence, 100)?;
         let mut graph = index.assemble_shared_trims(
             &partition,
-            &evidence.positions,
+            &evidence.source.positions,
             SharedTrimOptions {
                 absolute_tolerance: 1e-8,
                 relative_tolerance: 1e-4,
@@ -212,8 +212,12 @@ mod tests {
             intersection_tolerance: 1e-10,
             angular_resolution: 1e-8,
         };
-        let mut native =
-            index.construct_native_trims(&partition, &graph, &evidence.positions, options)?;
+        let mut native = index.construct_native_trims(
+            &partition,
+            &graph,
+            &evidence.source.positions,
+            options,
+        )?;
         let witnesses =
             native.planar_intersections(&partition, &graph, options.intersection_tolerance)?;
         assert!(
@@ -228,7 +232,7 @@ mod tests {
         assert_eq!(
             index.repair_planar_intersections(
                 &partition,
-                &evidence.positions,
+                &evidence.source.positions,
                 &mut graph,
                 &mut native,
                 options
@@ -253,7 +257,7 @@ mod tests {
         assert_eq!(
             index.repair_planar_intersections(
                 &partition,
-                &evidence.positions,
+                &evidence.source.positions,
                 &mut graph,
                 &mut native,
                 options
