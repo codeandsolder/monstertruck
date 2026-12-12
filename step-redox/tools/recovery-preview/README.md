@@ -77,6 +77,14 @@ constructive graph, diagnostics and any isolated intermediate replay as JSON.
 A cancelled comparison with no results cannot be exported. No file content
 is uploaded.
 
+## Inspection host
+
+The site delegates viewport scheduling, canvas resizing, pointer capture,
+selection and GPU lifecycle to the shared Yarugc `InspectionHost`. The site
+adapter owns only application controls, settings, and status presentation.
+CPU navigation remains available after GPU device loss. The publishing workflow
+pins a merged Yarugc revision.
+
 ## Build and run
 
 Requires the repositories' pinned Rust toolchains and wasm32-unknown-unknown
