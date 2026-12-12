@@ -21,7 +21,6 @@ use monstertruck_meshing::spatial_hierarchy::{Bounds, SpatialHierarchy};
 use monstertruck_topology::GeometryAccess;
 use monstertruck_topology::{Edge, EdgeId, Face, Shell, VertexId, Wire};
 use rustc_hash::FxHashMap as HashMap;
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 type OverlayLoop<C, S> = (Wire<Point3, AltCurve<C, S>>, Vec<Point2>);
@@ -665,6 +664,7 @@ fn reconcile_shared_vertex_uv<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
         uv: Point2,
         local_step2: f64,
         world: Point3,
+        residual: std::cell::OnceCell<f64>,
     }
 
     let mut occurrences = HashMap::<VertexId<Point3>, Vec<Occurrence>>::default();
@@ -697,6 +697,7 @@ fn reconcile_shared_vertex_uv<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
                             uv,
                             local_step2,
                             world: vertex.point(),
+                            residual: std::cell::OnceCell::new(),
                         });
                 }
                 current = next;
@@ -720,12 +721,14 @@ fn reconcile_shared_vertex_uv<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
                 })
                 .min_by(|lhs, rhs| {
                     let residual = |occ: &Occurrence| {
-                        cylinder
-                            .map_or_else(
-                                || surface.evaluate(occ.uv.x, occ.uv.y),
-                                |chart| chart.evaluate(occ.uv),
-                            )
-                            .distance2(occ.world)
+                        *occ.residual.get_or_init(|| {
+                            cylinder
+                                .map_or_else(
+                                    || surface.evaluate(occ.uv.x, occ.uv.y),
+                                    |chart| chart.evaluate(occ.uv),
+                                )
+                                .distance2(occ.world)
+                        })
                     };
                     residual(lhs)
                         .total_cmp(&residual(rhs))
@@ -994,14 +997,20 @@ fn trace_boundary<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
             .or_default()
             .push(index);
     }
-    let mut unseen = (0..boundary.len()).collect::<BTreeSet<_>>();
+    // Boundary order is already canonical. A dense visited array and a
+    // monotonically advancing start index preserve the same loop ordering
+    // without tree lookups, allocations or removals for each traversed edge.
+    let mut visited = vec![false; boundary.len()];
     let mut loops = Vec::new();
-    while let Some(&first) = unseen.first() {
+    for first in 0..boundary.len() {
+        if visited[first] {
+            continue;
+        }
         let mut index = first;
         let start = boundary[first].edge.front().id();
         let (mut chain, mut points) = (Vec::new(), Vec::new());
         loop {
-            if !unseen.remove(&index) {
+            if std::mem::replace(&mut visited[index], true) {
                 return None;
             }
             let item = &boundary[index];
@@ -1011,22 +1020,31 @@ fn trace_boundary<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
             if back == start {
                 break;
             }
-            let candidates = outgoing.get(&back)?;
+            let mut candidates = outgoing
+                .get(&back)?
+                .iter()
+                .copied()
+                .filter(|&candidate| !visited[candidate]);
+            let next = candidates.next()?;
+            // Angular comparison is needed only at an actual junction.
+            let Some(second) = candidates.next() else {
+                index = next;
+                continue;
+            };
             let previous = item.uv[item.uv.len() - 1] - item.uv[item.uv.len() - 2];
             let reverse_angle = (-previous.y).atan2(-previous.x);
-            let next = candidates
-                .iter()
-                .filter(|&&candidate| unseen.contains(&candidate))
-                .min_by(|&&lhs, &&rhs| {
-                    let angle = |candidate: usize| {
-                        let uv = &boundary[candidate].uv;
-                        let tangent = uv[1] - uv[0];
-                        (reverse_angle - tangent.y.atan2(tangent.x))
-                            .rem_euclid(std::f64::consts::TAU)
-                    };
-                    angle(lhs).total_cmp(&angle(rhs))
-                })?;
-            index = *next;
+            index = std::iter::once(next)
+                .chain(std::iter::once(second))
+                .chain(candidates)
+                .map(|candidate| {
+                    let uv = &boundary[candidate].uv;
+                    let tangent = uv[1] - uv[0];
+                    let angle = (reverse_angle - tangent.y.atan2(tangent.x))
+                        .rem_euclid(std::f64::consts::TAU);
+                    (candidate, angle)
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))?
+                .0;
         }
         loops.push((Wire::from(chain), points));
     }
