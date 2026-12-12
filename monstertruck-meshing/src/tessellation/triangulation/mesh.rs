@@ -16,7 +16,7 @@ use super::{
     StructuringFilter, TessellationPrimitiveMode, TessellationPrimitiveOptions, Triangulation,
     Vector2, Vector3, VertexIterator, array, boundary, log_mesh_trace,
 };
-use boundary::{ConstraintVertices, PolyBoundary, UvKey, uv_key};
+use boundary::{ConstraintVertices, PolyBoundary, UvKey};
 
 const MAX_SURFACE_SPAN_INTERVALS: usize = 32;
 
@@ -864,28 +864,27 @@ fn triangulation_into_polymesh<'a>(
     boundary_map: &HashMap<FixedVertexHandle, Point3>,
     protected: &[[FixedVertexHandle; 2]],
 ) -> (PolygonMesh, HashSet<EdgeKey>) {
-    let mut positions = Vec::<Point3>::new();
-    let mut uv_coords = Vec::<Vector2>::new();
-    let mut normals = Vec::<Vector3>::new();
-    let mut surface_point_cache = HashMap::<UvKey, Point3>::default();
-    let mut normal_cache = HashMap::<UvKey, Vector3>::default();
+    let count = vertices.len();
+    let mut positions = Vec::<Point3>::with_capacity(count);
+    let mut uv_coords = Vec::<Vector2>::with_capacity(count);
+    let mut normals = Vec::<Vector3>::with_capacity(count);
     let mut identified_positions = HashMap::<UvKey, usize>::default();
-    let vmap: HashMap<_, _> = vertices
+    // Spade's fixed vertex handles index the dense vertex store, and the
+    // vertex iterator traverses that store in index order. Each UV vertex
+    // is visited once, so per-UV point and normal caches are redundant.
+    // Chart aliases still require sharing positions across distinct UVs.
+    let vmap: Vec<_> = vertices
         .enumerate()
-        .map(|(i, v)| {
-            let p = *v.as_ref();
+        .map(|(i, vertex)| {
+            let p = *vertex.as_ref();
             let uv = Point2::new(p.x, p.y);
-            let key = uv_key(uv);
-            let idx = v.fix();
-            let point = boundary_map.get(&idx).copied().unwrap_or_else(|| {
-                *surface_point_cache
-                    .entry(key)
-                    .or_insert_with(|| surface.evaluate(p.x, p.y))
-            });
-            let normal = *normal_cache
-                .entry(key)
-                .or_insert_with(|| surface.normal(p.x, p.y));
+            let handle = vertex.fix();
+            debug_assert_eq!(handle.index(), i);
             let mut allocate_position = || {
+                let point = boundary_map
+                    .get(&handle)
+                    .copied()
+                    .unwrap_or_else(|| surface.evaluate(p.x, p.y));
                 let index = positions.len();
                 positions.push(point);
                 index
@@ -898,15 +897,12 @@ fn triangulation_into_polymesh<'a>(
                 allocate_position()
             };
             uv_coords.push(Vector2::new(p.x, p.y));
-            normals.push(normal);
-            (
-                idx,
-                StandardVertex {
-                    pos,
-                    uv: Some(i),
-                    nor: Some(i),
-                },
-            )
+            normals.push(surface.normal(p.x, p.y));
+            StandardVertex {
+                pos,
+                uv: Some(i),
+                nor: Some(i),
+            }
         })
         .collect();
     let tri_faces: Vec<[StandardVertex; 3]> = triangles
@@ -920,14 +916,19 @@ fn triangulation_into_polymesh<'a>(
             polyline.include(c) && !area.so_small2()
         })
         .filter_map(|tri| {
-            let vertices = array![i => vmap[&tri[i].fix()]; 3];
+            let vertices = array![i => vmap[tri[i].fix().index()]; 3];
             let [a, b, c] = vertices;
             (a.pos != b.pos && b.pos != c.pos && a.pos != c.pos).then_some(vertices)
         })
         .collect();
     let protected = protected
         .iter()
-        .filter_map(|[a, b]| Some(position_edge_key(vmap.get(a)?.pos, vmap.get(b)?.pos)))
+        .filter_map(|[a, b]| {
+            Some(position_edge_key(
+                vmap.get(a.index())?.pos,
+                vmap.get(b.index())?.pos,
+            ))
+        })
         .collect();
     let mesh = PolygonMesh::new_unchecked(
         StandardAttributes {
