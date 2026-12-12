@@ -3009,8 +3009,7 @@ dependencies = [
 [[package]]
 name = "robust"
 version = "1.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e27ee8bb91ca0adcf0ecb116293afa12d393f9c2b9b9cd54d33e8078fe19839"
+source = "git+https://github.com/codeandsolder/cargo-patches.git?branch=generated%2Frobust-exact-predicates#4443868bce8e743c8cf8b7233996871810327125"
 
 [[package]]
 name = "roxmltree"

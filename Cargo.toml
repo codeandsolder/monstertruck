@@ -135,6 +135,7 @@ debug = false
 opt-level = "z"
 
 [patch.crates-io]
+robust = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/robust-exact-predicates" }
 quick-xml = { git = "https://github.com/codeandsolder/cargo-patches.git", tag = "vtkio-xml-security-v0.0.1" }
 # Cadmpeg core and container must share one Git family identity with the codecs.
 cadmpeg-core = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/cadmpeg-compression" }
