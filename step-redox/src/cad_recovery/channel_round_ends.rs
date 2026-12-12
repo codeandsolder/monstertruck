@@ -351,32 +351,81 @@ fn proposal(
     })
 }
 
-pub(super) fn detect(
-    incidence: &FaceIncidence<'_>,
-    channel: &RecoveredSolidExtrusion,
-) -> Vec<RoundEndProposal> {
-    let solid = incidence.solid();
-    let mut seen = BTreeSet::new();
-    let mut proposals = Vec::new();
-    for face in solid.faces() {
-        let SurfaceSupport::Cylinder(cylinder) = face.surface else {
-            continue;
-        };
-        if face.surface_forward || seen.contains(&face.id) {
-            continue;
-        }
-        let Some(frame) = RoundFrame::from_channel(cylinder, channel) else {
-            continue;
-        };
-        let Some(group) = group(incidence, face, cylinder) else {
-            continue;
-        };
-        seen.extend(group.iter().map(|f| f.id));
-        if let Some(proposal) = proposal(solid.solid_id(), incidence, &group, channel, frame) {
-            proposals.push(proposal);
+/// Source cylinders are immutable throughout the signed-cap search. Index
+/// inward carriers by radius so every cutter need not scan every source face.
+pub(super) struct Candidates<'g, 's> {
+    incidence: &'g FaceIncidence<'s>,
+    cylinders: Vec<(&'s ReducedFace, CylinderSupport)>,
+}
+
+impl<'g, 's> Candidates<'g, 's> {
+    pub(super) fn new(incidence: &'g FaceIncidence<'s>) -> Self {
+        let mut cylinders = incidence
+            .solid()
+            .faces()
+            .filter_map(|face| {
+                let SurfaceSupport::Cylinder(cylinder) = face.surface else {
+                    return None;
+                };
+                (!face.surface_forward
+                    && cylinder.radius_mm.is_finite()
+                    && cylinder.radius_mm > LENGTH)
+                    .then_some((face, cylinder))
+            })
+            .collect::<Vec<_>>();
+        cylinders.sort_unstable_by(|a, b| a.1.radius_mm.total_cmp(&b.1.radius_mm));
+        Self {
+            incidence,
+            cylinders,
         }
     }
-    proposals
+
+    pub(super) fn detect(&self, channel: &RecoveredSolidExtrusion) -> Vec<RoundEndProposal> {
+        // Use the identical fused diameter predicate as RoundFrame::from_channel.
+        // Its signed difference is monotonic for finite ordered radii.
+        let diameter_error = |c: &(&ReducedFace, CylinderSupport)| {
+            2.0_f64.mul_add(c.1.radius_mm, -channel.height_mm)
+        };
+        let candidates = if channel.height_mm.is_finite() {
+            let first = self
+                .cylinders
+                .partition_point(|c| diameter_error(c) < -LENGTH);
+            let last = self
+                .cylinders
+                .partition_point(|c| diameter_error(c) <= LENGTH);
+            &self.cylinders[first..last]
+        } else {
+            self.cylinders.as_slice()
+        };
+        let mut candidates = candidates.to_vec();
+        // Preserve original source-ID order: the first member of a connected
+        // group determines its frame and the seen set prevents duplicates.
+        candidates.sort_unstable_by_key(|(face, _)| face.id);
+        let mut seen = BTreeSet::new();
+        let mut proposals = Vec::new();
+        for (face, cylinder) in candidates {
+            if seen.contains(&face.id) {
+                continue;
+            }
+            let Some(frame) = RoundFrame::from_channel(cylinder, channel) else {
+                continue;
+            };
+            let Some(group) = group(self.incidence, face, cylinder) else {
+                continue;
+            };
+            seen.extend(group.iter().map(|f| f.id));
+            if let Some(proposal) = proposal(
+                self.incidence.solid().solid_id(),
+                self.incidence,
+                &group,
+                channel,
+                frame,
+            ) {
+                proposals.push(proposal);
+            }
+        }
+        proposals
+    }
 }
 
 #[cfg(test)]
@@ -410,7 +459,8 @@ mod tests {
             ),
         )
         .context("source topology absent")?;
-        Ok(detect(&FaceIncidence::new(&solid), &channel.prism))
+        let incidence = FaceIncidence::new(&solid);
+        Ok(Candidates::new(&incidence).detect(&channel.prism))
     }
 
     #[test]

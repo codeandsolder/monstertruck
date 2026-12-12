@@ -19,6 +19,7 @@ use crate::{
 };
 use anyhow::Result;
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::{
     cell::OnceCell,
     collections::{HashMap, HashSet},
@@ -68,7 +69,33 @@ fn cutter_cap_witnesses(
             points.extend(source_boundary_edge_witness_points(edge));
         }
     }
+    let mut seen = FxHashSet::default();
+    points.retain(|point| seen.insert(point.map(f64::to_bits)));
     (!points.is_empty()).then_some(points)
+}
+
+/// Several cutter proposals share actual cap vertices and boundary witnesses.
+/// Containment is a pure predicate for one fixed host. Cache exact coordinate
+/// bits, never tolerance-quantized points, and discard the cache with the host.
+struct HostContainment {
+    cap: RecoveredSourceCapExtrusion,
+    points: FxHashMap<[u64; 3], bool>,
+}
+
+impl HostContainment {
+    fn new(host: &RecoveredSolidExtrusion) -> Self {
+        Self {
+            cap: cap(host),
+            points: FxHashMap::default(),
+        }
+    }
+
+    fn contains(&mut self, point: [f64; 3]) -> bool {
+        *self
+            .points
+            .entry(point.map(f64::to_bits))
+            .or_insert_with(|| cap_contains(&self.cap, point))
+    }
 }
 
 /// Round-end evidence depends only on the source incidence and this cutter,
@@ -125,7 +152,7 @@ fn compose(
     host: &SignedCapPairProposal,
     additions: &[AdditiveFeature],
     cutters: &[&SignedCapPairProposal],
-    rounds: &[super::channel_round_ends::RoundEndProposal],
+    rounds: &[&RoundEndProposal],
 ) -> Result<(CadModel, NodeId)> {
     let host_model = model(&host.prism)?;
     let mut models = Vec::with_capacity(cutters.len() + rounds.len());
@@ -195,12 +222,12 @@ fn additive_features(
     lips: &super::tapered_lip::Candidates<'_, '_>,
     host: &SignedCapPairProposal,
     extensions: &[crate::solid_lofts::RuledEndExtension],
+    containment: &mut HostContainment,
 ) -> Result<Vec<AdditiveFeature>> {
-    let host_cap = cap(&host.prism);
     let mut features = Vec::new();
     for extension in extensions {
-        if !cap_contains(&host_cap, extension.shoulder_point_mm)
-            || cap_contains(&host_cap, extension.tip_point_mm)
+        if !containment.contains(extension.shoulder_point_mm)
+            || containment.contains(extension.tip_point_mm)
         {
             continue;
         }
@@ -236,8 +263,8 @@ fn additive_features(
 fn select_cutters<'a, 's>(
     host: &SignedCapPairProposal,
     cutters: &'a [CutterEvidence<'s>],
+    containment: &mut HostContainment,
 ) -> Vec<&'a CutterEvidence<'s>> {
-    let host_cap = cap(&host.prism);
     // Actual boundary witnesses of a cutter must be contained by the
     // positive prism if this simple subtraction grammar is sufficient.
     // This is only candidate selection, never a material admission proof.
@@ -250,9 +277,7 @@ fn select_cutters<'a, 's>(
         .any(crate::profile_curves::RecoveredProfileCurve::is_spline);
     let eligible = cutters
         .iter()
-        .filter(|cutter| {
-            spline_host || cutter.witnesses.iter().all(|&p| cap_contains(&host_cap, p))
-        })
+        .filter(|cutter| spline_host || cutter.witnesses.iter().all(|&p| containment.contains(p)))
         .collect::<Vec<_>>();
     let mut selected: Vec<&CutterEvidence<'_>> = Vec::new();
     for candidate in adjacent_pairs(&eligible) {
@@ -272,7 +297,7 @@ fn proven_assembly_fragment(
     host: &SignedCapPairProposal,
     additions: &[AdditiveFeature],
     selected: &[&SignedCapPairProposal],
-    rounds: &[super::channel_round_ends::RoundEndProposal],
+    rounds: &[&RoundEndProposal],
     mut model: CadModel,
     root: NodeId,
 ) -> Result<CadFragment> {
@@ -332,6 +357,7 @@ pub(super) fn recover<K: CadKernel>(
     let proposals = detect_signed_cap_pairs_from_reduced(reduced);
     let incidence = FaceIncidence::new(reduced);
     let lips = super::tapered_lip::Candidates::new(&incidence, &proposals);
+    let round_search = super::channel_round_ends::Candidates::new(&incidence);
     let cutters = proposals
         .iter()
         .filter(|p| p.interval == CapInterval::Void)
@@ -349,8 +375,9 @@ pub(super) fn recover<K: CadKernel>(
         .iter()
         .filter(|p| p.interval == CapInterval::Material)
     {
-        let selected = select_cutters(host, &cutters);
-        let additions = match additive_features(&lips, host, &extensions) {
+        let mut containment = HostContainment::new(&host.prism);
+        let selected = select_cutters(host, &cutters, &mut containment);
+        let additions = match additive_features(&lips, host, &extensions, &mut containment) {
             Ok(features) => features,
             Err(error) => {
                 best.consider(MaterialFamily::SignedCaps, Err(error))?;
@@ -365,11 +392,8 @@ pub(super) fn recover<K: CadKernel>(
             .flat_map(|cutter| {
                 cutter
                     .rounds
-                    .get_or_init(|| {
-                        super::channel_round_ends::detect(&incidence, &cutter.proposal.prism)
-                    })
+                    .get_or_init(|| round_search.detect(&cutter.proposal.prism))
                     .iter()
-                    .cloned()
             })
             .collect::<Vec<_>>();
         let selected = selected
@@ -514,7 +538,8 @@ mod tests {
         let extensions = detect_extended_ruled_end_extensions(&reduced);
         let incidence = FaceIncidence::new(&reduced);
         let lips = super::super::tapered_lip::Candidates::new(&incidence, &proposals);
-        let additions = additive_features(&lips, host, &extensions)?;
+        let mut containment = HostContainment::new(&host.prism);
+        let additions = additive_features(&lips, host, &extensions, &mut containment)?;
         assert!(
             additions.iter().any(|p| p
                 .model
@@ -534,7 +559,8 @@ mod tests {
             2,
             "competing partial lofts must not be composed twice"
         );
-        let rounds = super::super::channel_round_ends::detect(&incidence, &cutter.prism);
+        let rounds =
+            super::super::channel_round_ends::Candidates::new(&incidence).detect(&cutter.prism);
         assert_eq!(rounds.len(), 2);
         let kernel = MonstertruckKernel::standard_mm(1e-5);
         let source = SourceRecovery::from_physical(171, entities, &index, &kernel);
@@ -543,7 +569,12 @@ mod tests {
         // regression). The original source is admissible at that accuracy,
         // without replacing those edges or claiming exact geometry.
         assert!(source.is_some());
-        let (model, root) = compose(host, &additions, &[cutter], &rounds)?;
+        let (model, root) = compose(
+            host,
+            &additions,
+            &[cutter],
+            &rounds.iter().collect::<Vec<_>>(),
+        )?;
         assert_eq!(model.roots, [root]);
         model.validate()?;
         Ok(())

@@ -19,7 +19,7 @@ use anyhow::Result;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
 #[cfg(test)]
 use monstertruck_io::step::load::StepModelSpace;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const LENGTH: f64 = NATIVE_STEP_RECOVERY_MM;
 const DIRECTION: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.solid_direction;
@@ -507,22 +507,25 @@ impl<'a, 's> Candidates<'a, 's> {
         graph: &'a FaceIncidence<'s>,
         proposals: &'a [SignedCapPairProposal],
     ) -> Self {
-        let has_generator = |id| {
-            graph.face(id).is_some_and(|face| {
-                matches!(face.surface, SurfaceSupport::Plane(_))
-                    && face.loop_edges().any(|edge| {
-                        matches!(edge.support, CurveSupport::Line(_))
-                            && graph.neighbor(id, edge.edge_id).is_some_and(|neighbor| {
-                                matches!(neighbor.surface, SurfaceSupport::Cylinder(_))
-                            })
-                    })
+        let mut generators = BTreeMap::new();
+        let mut has_generator = |id| {
+            *generators.entry(id).or_insert_with(|| {
+                graph.face(id).is_some_and(|face| {
+                    matches!(face.surface, SurfaceSupport::Plane(_))
+                        && face.loop_edges().any(|edge| {
+                            matches!(edge.support, CurveSupport::Line(_))
+                                && graph.neighbor(id, edge.edge_id).is_some_and(|neighbor| {
+                                    matches!(neighbor.surface, SurfaceSupport::Cylinder(_))
+                                })
+                        })
+                })
             })
         };
         let prisms = proposals
             .iter()
             .filter(|p| {
                 p.interval == CapInterval::Material
-                    && p.prism.cap_face_ids.into_iter().all(has_generator)
+                    && p.prism.cap_face_ids.into_iter().all(&mut has_generator)
             })
             .map(|p| &p.prism)
             .collect();
