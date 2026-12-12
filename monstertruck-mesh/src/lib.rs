@@ -187,6 +187,7 @@ mod attributes;
 /// Defines errors
 pub mod errors;
 mod expand;
+pub use expand::TriangleBuffers;
 /// Defines triangle
 pub mod faces;
 mod meshing_shape;
