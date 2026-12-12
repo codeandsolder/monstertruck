@@ -32,9 +32,11 @@ impl RationalScrewMotion {
         Some(step.mul_add(index, angle))
     }
 
-    /// Inverse of the nonnegative unwrapped azimuth. The formula follows
-    /// by intersecting the complex chord with the ray at half the desired
-    /// azimuth, and retains the exact authored rational chart.
+    /// Inverse of the nonnegative unwrapped azimuth.
+    ///
+    /// The formula follows by intersecting the complex chord with the ray
+    /// at half the desired azimuth, and retains the exact authored rational
+    /// chart.
     #[must_use = "Only in-domain angular progress has a parameter."]
     pub fn parameter_at_azimuth(self, progress_rad: f64) -> Option<f64> {
         let total = self.angle_rad().abs();

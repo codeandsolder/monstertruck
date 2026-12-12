@@ -14,9 +14,11 @@ pub fn project_positive_homogeneous_point(point: Vector4) -> Option<Point3> {
 }
 
 /// Certify a full quadratic rational Bezier span algebraically, not from
-/// sampled points. Every coefficient of the degree-four circle polynomial
-/// must vanish within its accumulated homogeneous roundoff budget.
-/// The single homogeneous circle identity shared by all Bezier knot spans.
+/// sampled points.
+///
+/// Every coefficient of the degree-four circle polynomial must vanish
+/// within its accumulated homogeneous roundoff budget. The single
+/// homogeneous circle identity shared by all Bezier knot spans.
 #[derive(Clone, Copy)]
 struct CircleEvidence {
     origin: Point3,
@@ -114,10 +116,12 @@ fn normalized_profile(surface: &BsplineSurface<Vector4>) -> Option<BsplineCurve<
 }
 
 /// The second axial column must be a translated copy with proportional
-/// positive weights. Homogeneous scale is arbitrary; comparing absolute
-/// weight differences would accept unrelated tiny-weight rational profiles.
-/// Bound the effect of the residual relative weight perturbation on the
-/// full tensor-product control hull, not just the two endpoint columns.
+/// positive weights.
+///
+/// Homogeneous scale is arbitrary; comparing absolute weight differences
+/// would accept unrelated tiny-weight rational profiles. Bound the effect
+/// of the residual relative weight perturbation on the full tensor-product
+/// control hull, not just the two endpoint columns.
 fn certify_axial_tensor(
     net: &[Vec<Vector4>],
     origin: Point3,

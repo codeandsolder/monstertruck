@@ -347,10 +347,12 @@ impl AnalyticCarrier {
         })
     }
 
-    /// Certify the oriented carrier of a circular rational extrusion without
-    /// altering its authored parameterization. The complete directed circular
-    /// profile and the proportional axial control columns must qualify; an
-    /// arbitrary point-set fit or sampled normal is insufficient.
+    /// Certify the oriented carrier of a circular rational extrusion
+    /// without altering its authored parameterization.
+    ///
+    /// The complete directed circular profile and the proportional axial
+    /// control columns must qualify; an arbitrary point-set fit or sampled
+    /// normal is insufficient.
     #[must_use = "the complete cylinder chart must qualify before using its carrier"]
     pub fn circular_tensor(net: &BsplineSurface<Vector4>) -> Option<Self> {
         if !matches!(net.degrees(), (2, 1) | (1, 2)) {

@@ -237,11 +237,14 @@ impl PlaneCylinderSection {
         )
     }
 
-    /// Build the exact finite branch represented by an ordered spatial trace.
+    /// Build the exact finite branch represented by an ordered spatial
+    /// trace.
+    ///
     /// The trace's piecewise straight segments must be consistently ordered
-    /// and within `chord_tolerance` of the selected branch. The output itself
-    /// is certified at `proof_tolerance` independently of that mesh allowance.
-    /// Its endpoints must register with the actual topology at proof precision.
+    /// and within `chord_tolerance` of the selected branch. The output
+    /// itself is certified at `proof_tolerance` independently of that mesh
+    /// allowance. Its endpoints must register with the actual topology at
+    /// proof precision.
     #[must_use = "Only a fully certified finite branch may replace the trace."]
     pub fn curve_from_trace(
         self,

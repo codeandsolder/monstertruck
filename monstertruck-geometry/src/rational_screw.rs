@@ -494,9 +494,11 @@ fn missing_knots(original: &KnotVector, reduced: &KnotVector) -> Option<Vec<f64>
     remaining.next().is_none().then_some(missing)
 }
 
-/// Reinsert every removed knot. Both surfaces then have the original
-/// tensor-product basis, so a pole/relative-weight bound covers the
-/// complete source domain, not only sampled parameter values.
+/// Reinsert every removed knot.
+///
+/// Both surfaces then have the original tensor-product basis, so a
+/// pole/relative-weight bound covers the complete source domain, not only
+/// sampled parameter values.
 fn refinement_deviation(
     original: &BsplineSurface<Vector4>,
     reduced: &BsplineSurface<Vector4>,

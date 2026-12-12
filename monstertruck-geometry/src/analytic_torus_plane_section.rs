@@ -143,8 +143,9 @@ impl TorusPlaneSection {
         .sqrt()
     }
 
-    /// Bound both complete exact curves at equal meridian angle. Pair
-    /// the same branch sign in both charts. The square-root difference
+    /// Bound both complete exact curves at equal meridian angle.
+    ///
+    /// Pair the same branch sign in both charts. The square-root difference
     /// factors through its positive separated roots; no sampled point
     /// correspondence is required.
     #[must_use = "An available bound is required for continuous section equivalence."]
@@ -224,8 +225,10 @@ impl TorusPlaneSection {
     }
 
     /// Construct a finite directed section spline with a complete physical
-    /// error bound and actual topology endpoints. A regular noncircular
-    /// torus-plane section is not itself a rational conic.
+    /// error bound and actual topology endpoints.
+    ///
+    /// A regular noncircular torus-plane section is not itself a rational
+    /// conic.
     #[must_use = "The result is the certified finite spline, if one exists."]
     pub fn spline_between(
         self,
@@ -492,9 +495,11 @@ impl TorusPlaneSection {
         })
     }
 
-    /// Certify branch separation, incidence and strictly directed continuous
-    /// angular coverage for every positive source knot span. Failure or
-    /// exhaustion of the explicit subdivision budget is not acceptance.
+    /// Certify branch separation, incidence and strictly directed
+    /// continuous angular coverage for every positive source knot span.
+    ///
+    /// Failure or exhaustion of the explicit subdivision budget is not
+    /// acceptance.
     #[must_use = "The caller must inspect the complete geometric certificate before using the section."]
     #[expect(
         clippy::float_cmp,

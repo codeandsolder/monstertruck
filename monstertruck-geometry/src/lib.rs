@@ -94,6 +94,7 @@ fn closed_form_surface_segment_counts(
 
 /// Select the angle spelling nearest an actual point hint, leaving the
 /// unhinted value (including signed zero) unchanged.
+///
 /// A range is a search domain, not an anchor for periodic branch selection.
 #[inline]
 fn nearest_periodic_angle(angle: f64, hint: Option<f64>) -> f64 {

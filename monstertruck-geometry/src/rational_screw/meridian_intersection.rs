@@ -7,6 +7,7 @@ use super::RationalScrewMotion;
 use crate::{prelude::*, usize_to_f64};
 
 /// Bounded generatrix of a cylinder or cone in a screw motion's frame.
+///
 /// Radius is affine in axial station, and only the stated positive-radius
 /// branch and axial interval are included.
 #[derive(Clone, Copy, Debug)]
