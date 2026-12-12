@@ -131,7 +131,7 @@ struct PositionEdits<'a> {
 }
 
 impl<'a> PositionEdits<'a> {
-    fn new(prior: &'a Arc<Vec<Point3>>) -> Self {
+    const fn new(prior: &'a Arc<Vec<Point3>>) -> Self {
         Self {
             prior,
             edits: BTreeMap::new(),

@@ -85,6 +85,7 @@ impl SurfaceRegionProposal<'_> {
 }
 
 /// A complete provisional partition of the original support graph.
+///
 /// Singleton planes retain unresolved source geometry exactly; they are
 /// not necessarily true original planar CAD faces.
 /// Cloned alternatives share their unchanged ownership, carrier and contact tables.
