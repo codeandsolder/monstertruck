@@ -1,8 +1,115 @@
 //! Located STEP records and read-only views over the authored exchange.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::ops::{Index, IndexMut};
 use step_p21::ast::{EntityInstance, Parameter, Record};
+
+/// Ordered STEP records with stable ordinals, independent of their storage.
+pub trait EntityRecords: Index<usize, Output = EntityInstance> {
+    /// Number of original and appended records.
+    fn len(&self) -> usize;
+    /// Whether the table contains no records.
+    fn is_empty(&self) -> bool { self.len() == 0 }
+    /// Resolve a record by ordinal.
+    fn get(&self, ordinal: usize) -> Option<&EntityInstance>;
+    /// Iterate all records in ordinal order.
+    fn iter(&self) -> impl Iterator<Item = &EntityInstance>;
+}
+
+impl<T> EntityRecords for T
+where T: AsRef<[EntityInstance]> + Index<usize, Output = EntityInstance> + ?Sized
+{
+    fn len(&self) -> usize { self.as_ref().len() }
+    fn get(&self, ordinal: usize) -> Option<&EntityInstance> { self.as_ref().get(ordinal) }
+    fn iter(&self) -> impl Iterator<Item = &EntityInstance> { self.as_ref().iter() }
+}
+
+/// Editable ordered records that also support appending new entities.
+pub trait AppendEntityRecords: EntityRecords + IndexMut<usize> {
+    /// Append a record without changing any existing ordinal.
+    fn push(&mut self, entity: EntityInstance);
+}
+
+impl AppendEntityRecords for Vec<EntityInstance> {
+    fn push(&mut self, entity: EntityInstance) { Vec::push(self, entity); }
+}
+
+/// A disposable semantic projection of an immutable entity table.
+///
+/// Records retain their original ordinals. Only records actually edited are
+/// cloned, and synthetic records are owned in a separate append-only buffer.
+/// A child projection can borrow another projection without copying its edits.
+#[derive(Debug)]
+pub struct EntityOverlay<'a, E: EntityRecords + ?Sized> {
+    base: &'a E,
+    replacements: BTreeMap<usize, EntityInstance>,
+    appended: Vec<EntityInstance>,
+}
+
+impl<'a, E: EntityRecords + ?Sized> EntityOverlay<'a, E> {
+    /// Begin an empty projection borrowing all original records.
+    #[must_use = "use the projection to read and edit the source records"]
+    pub const fn new(base: &'a E) -> Self {
+        Self {
+            base,
+            replacements: BTreeMap::new(),
+            appended: Vec::new(),
+        }
+    }
+}
+
+impl<E: EntityRecords + ?Sized> EntityRecords for EntityOverlay<'_, E> {
+    fn len(&self) -> usize { self.base.len() + self.appended.len() }
+    fn get(&self, ordinal: usize) -> Option<&EntityInstance> {
+        if ordinal < self.base.len() {
+            self.replacements
+                .get(&ordinal)
+                .or_else(|| self.base.get(ordinal))
+        } else {
+            self.appended.get(ordinal - self.base.len())
+        }
+    }
+    fn iter(&self) -> impl Iterator<Item = &EntityInstance> {
+        let mut replacements = self.replacements.iter().peekable();
+        self.base
+            .iter()
+            .enumerate()
+            .map(move |(ordinal, original)| {
+                if replacements.peek().is_some_and(|(key, _)| **key == ordinal) {
+                    replacements
+                        .next()
+                        .map_or(original, |(_, replacement)| replacement)
+                } else {
+                    original
+                }
+            })
+            .chain(self.appended.iter())
+    }
+}
+
+impl<E: EntityRecords + ?Sized> Index<usize> for EntityOverlay<'_, E> {
+    type Output = EntityInstance;
+    fn index(&self, ordinal: usize) -> &Self::Output {
+        self.get(ordinal).expect("STEP entity ordinal out of range")
+    }
+}
+
+impl<E: EntityRecords + ?Sized> IndexMut<usize> for EntityOverlay<'_, E> {
+    fn index_mut(&mut self, ordinal: usize) -> &mut Self::Output {
+        if ordinal < self.base.len() {
+            self.replacements
+                .entry(ordinal)
+                .or_insert_with(|| self.base[ordinal].clone())
+        } else {
+            &mut self.appended[ordinal - self.base.len()]
+        }
+    }
+}
+
+impl<E: EntityRecords + ?Sized> AppendEntityRecords for EntityOverlay<'_, E> {
+    fn push(&mut self, entity: EntityInstance) { self.appended.push(entity); }
+}
 
 /// Parser-neutral read-only view over one located STEP DATA section.
 ///
@@ -72,16 +179,20 @@ impl<'a> StepSection<'a> {
 /// Parser-neutral entity lookup for callers that have one DATA section's
 /// contents but no document-level section index. This view deliberately cannot
 /// manufacture [`SourceEntity`] provenance.
-#[derive(Clone, Copy)]
-pub struct StepSectionView<'a> {
-    entities: &'a [EntityInstance],
+pub struct StepSectionView<'a, E: EntityRecords + ?Sized = [EntityInstance]> {
+    entities: &'a E,
     index: &'a HashMap<u64, usize>,
 }
 
-impl<'a> StepSectionView<'a> {
+impl<E: EntityRecords + ?Sized> Copy for StepSectionView<'_, E> {}
+impl<E: EntityRecords + ?Sized> Clone for StepSectionView<'_, E> {
+    fn clone(&self) -> Self { *self }
+}
+
+impl<'a, E: EntityRecords + ?Sized> StepSectionView<'a, E> {
     /// Create a read-only source view using the supplied section-local index.
     #[must_use = "The returned source value carries the requested information."]
-    pub const fn new(entities: &'a [EntityInstance], index: &'a HashMap<u64, usize>) -> Self {
+    pub const fn new(entities: &'a E, index: &'a HashMap<u64, usize>) -> Self {
         Self { entities, index }
     }
 
@@ -286,7 +397,7 @@ impl<'a> StepList<'a> {
 
 /// Index the original records by entity ID, retaining the last duplicate record.
 #[must_use = "The returned source value carries the requested information."]
-pub fn build_index(entities: &[EntityInstance]) -> HashMap<u64, usize> {
+pub fn build_index(entities: &(impl EntityRecords + ?Sized)) -> HashMap<u64, usize> {
     entities
         .iter()
         .enumerate()
@@ -340,6 +451,58 @@ pub fn representation_items_and_context(entity: &EntityInstance) -> Option<(Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_entity_overlays_preserve_ordinals_and_source_storage() {
+        fn point(id: u64, x: f64) -> EntityInstance {
+            EntityInstance::Simple {
+                id,
+                record: Record {
+                    name: "CARTESIAN_POINT".to_owned(),
+                    parameter: Parameter::List(vec![
+                        Parameter::String(String::new()),
+                        Parameter::List(vec![
+                            Parameter::Real(x),
+                            Parameter::Real(0.0),
+                            Parameter::Real(0.0),
+                        ]),
+                    ]),
+                },
+            }
+        }
+        let original = [point(9, 1.0), point(3, 2.0), point(15, 3.0)];
+        let mut parent = EntityOverlay::new(&original[..]);
+        assert!(
+            parent
+                .iter()
+                .zip(&original)
+                .all(|(a, b)| std::ptr::eq(a, b))
+        );
+        parent[1] = point(3, 5.0);
+        parent.push(point(20, 6.0));
+        let mut child = EntityOverlay::new(&parent);
+        assert!(
+            child
+                .iter()
+                .zip(parent.iter())
+                .all(|(a, b)| std::ptr::eq(a, b))
+        );
+        child[3] = point(20, 7.0);
+        child[0] = point(9, 8.0);
+        child.push(point(21, 9.0));
+        assert_eq!(
+            child.iter().map(entity_id).collect::<Vec<_>>(),
+            [9, 3, 15, 20, 21]
+        );
+        assert_eq!(build_index(&child)[&20], 3);
+        assert!(std::ptr::eq(&child[1], &parent[1]));
+        assert!(std::ptr::eq(&child[2], &original[2]));
+        assert_ne!(child[0], parent[0]);
+        assert_ne!(child[3], parent[3]);
+        assert_eq!(original[0], point(9, 1.0));
+        assert_eq!(original[1], point(3, 2.0));
+        assert!(child.get(5).is_none());
+    }
 
     #[test]
     fn hides_parser_ast_behind_source_stable_views() -> anyhow::Result<()> {
