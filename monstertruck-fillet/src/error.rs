@@ -43,6 +43,16 @@ pub enum FilletError {
     /// The requested edge was not found in the shell.
     #[error("Edge not found in shell.")]
     EdgeNotFound,
+    /// Both the native analytic transaction and the general solver refused
+    /// the request. Retain the distinct geometric causes for diagnostics.
+    #[error("Native round construction: {native}; general solver: {general}")]
+    RoundConstruction {
+        /// Native analytic refusal.
+        native: &'static str,
+        /// General solver refusal.
+        #[source]
+        general: Box<Self>,
+    },
     /// The shell contains geometry that cannot be converted for filleting.
     #[error("Unsupported geometry: {context}.")]
     UnsupportedGeometry {

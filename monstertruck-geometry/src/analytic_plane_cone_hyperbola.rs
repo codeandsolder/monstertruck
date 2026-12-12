@@ -277,7 +277,7 @@ impl AxisParallelPlaneConeHyperbola {
         if !source_first.is_finite() || !source_last.is_finite() {
             return None;
         }
-        let overshoot = (transverse_extent.upper - (hi - lo) * 0.5).max(0.0);
+        let overshoot = (hi - lo).mul_add(-0.5, transverse_extent.upper).max(0.0);
         let endpoint_gap = (source_first.min(source_last) - lo)
             .max(hi - source_first.max(source_last))
             .max(0.0);

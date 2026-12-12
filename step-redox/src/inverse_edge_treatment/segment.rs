@@ -7,8 +7,8 @@ use super::{
     KernelNewEdge, KernelPatchCurve, KernelPatchEdgeRef, KernelPatchEdgeUse, KernelPatchVertexRef,
     KernelTopologyPatch, OrientedEdgeUse, ReducedFace, ReducedSolid, SurfaceSupport,
     TreatmentTopology, carrier_run_neighbors, curved_segment, distance, dot, edge_face_users,
-    edges_form_one_cyclic_run, face, normalize, normalize_retained_edge_rewrites,
-    point_to_unit_line_distance, sub, terminal_run_edges, topology_edges, topology_face,
+    edges_form_one_cyclic_run, face, normalize, point_to_unit_line_distance,
+    segment_contraction::finish, sub, terminal_run_edges, topology_edges, topology_face,
     topology_vertex, unique_face_edges,
 };
 use anyhow::{Context, Result, ensure};
@@ -377,17 +377,23 @@ pub(super) fn plan_segment_patch(
     edits
         .splices
         .extend(bounds.terminal_splices(&edits.connectors, section, provenance)?);
-    Ok(KernelTopologyPatch {
-        remove_faces: vec![topology_face(
-            provenance,
-            section,
-            evidence.treatment_face_id,
-        )?],
-        new_vertices: bounds.points.to_vec(),
-        new_edges: edits.edges,
-        rewrite_edges: normalize_retained_edge_rewrites(&edits.rewrites, section, provenance)?,
-        face_splices: edits.splices,
-        face_boundary_replacements: Vec::new(),
-        require_unused_edges: topology_edges(provenance, section, treatment_edges)?,
-    })
+    finish(
+        solid,
+        &edits.rewrites,
+        section,
+        provenance,
+        KernelTopologyPatch {
+            remove_faces: vec![topology_face(
+                provenance,
+                section,
+                evidence.treatment_face_id,
+            )?],
+            new_vertices: bounds.points.to_vec(),
+            new_edges: edits.edges,
+            rewrite_edges: Vec::new(),
+            face_splices: edits.splices,
+            face_boundary_replacements: Vec::new(),
+            require_unused_edges: topology_edges(provenance, section, treatment_edges)?,
+        },
+    )
 }

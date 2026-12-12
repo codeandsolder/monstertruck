@@ -14,9 +14,11 @@ pub fn project_positive_homogeneous_point(point: Vector4) -> Option<Point3> {
 }
 
 /// Certify a full quadratic rational Bezier span algebraically, not from
-/// sampled points. Every coefficient of the degree-four circle polynomial
-/// must vanish within its accumulated homogeneous roundoff budget.
-/// The single homogeneous circle identity shared by all Bezier knot spans.
+/// sampled points.
+///
+/// Every coefficient of the degree-four circle polynomial must vanish
+/// within its accumulated homogeneous roundoff budget. The single
+/// homogeneous circle identity shared by all Bezier knot spans.
 #[derive(Clone, Copy)]
 struct CircleEvidence {
     origin: Point3,
@@ -114,10 +116,12 @@ fn normalized_profile(surface: &BsplineSurface<Vector4>) -> Option<BsplineCurve<
 }
 
 /// The second axial column must be a translated copy with proportional
-/// positive weights. Homogeneous scale is arbitrary; comparing absolute
-/// weight differences would accept unrelated tiny-weight rational profiles.
-/// Bound the effect of the residual relative weight perturbation on the
-/// full tensor-product control hull, not just the two endpoint columns.
+/// positive weights.
+///
+/// Homogeneous scale is arbitrary; comparing absolute weight differences
+/// would accept unrelated tiny-weight rational profiles. Bound the effect
+/// of the residual relative weight perturbation on the full tensor-product
+/// control hull, not just the two endpoint columns.
 fn certify_axial_tensor(
     net: &[Vec<Vector4>],
     origin: Point3,
@@ -384,6 +388,45 @@ mod tests {
             let wrong = quarter_net(scales, true);
             assert!(certified_circular_cylinder(&wrong).is_none());
         }
+    }
+
+    #[test]
+    fn rational_cylinder_carrier_tracks_chart_handedness() {
+        use crate::analytic_carrier::{AnalyticCarrier, AnalyticSupport, CarrierDomainRelation};
+        let original = quarter_net([1.0, 3.0], false);
+        let reference = AnalyticCarrier::circular_tensor(&original).expect("rational cylinder");
+        assert!(reference.positive_orientation());
+        let AnalyticSupport::Cylinder {
+            radius,
+            axis,
+            origin,
+        } = reference.support()
+        else {
+            panic!("expected cylindrical support");
+        };
+        assert!((radius - 2.0).abs() < 1e-12 && axis.cross(Vector3::unit_z()).magnitude() < 1e-12);
+        assert!(origin.to_vec().cross(axis).magnitude() < 1e-12);
+        let mut swapped = original.clone();
+        swapped.swap_axes();
+        let other = AnalyticCarrier::circular_tensor(&swapped).expect("swapped cylinder");
+        assert_eq!(
+            reference.same_domain(other, 1e-9, 1e-9),
+            Some(CarrierDomainRelation::ReversedOrientation)
+        );
+        let reversed = BsplineSurface::new_unchecked(
+            original.knot_vectors().clone(),
+            original
+                .control_points()
+                .iter()
+                .map(|row| row.iter().rev().copied().collect())
+                .collect(),
+        );
+        let other = AnalyticCarrier::circular_tensor(&reversed).expect("reversed cylinder axis");
+        assert_eq!(
+            reference.same_domain(other, 1e-9, 1e-9),
+            Some(CarrierDomainRelation::ReversedOrientation)
+        );
+        assert!(AnalyticCarrier::circular_tensor(&quarter_net([1.0, 3.0], true)).is_none());
     }
 
     #[test]

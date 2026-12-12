@@ -299,8 +299,7 @@ fn merge_iso_grid_cells(mesh: &mut PolygonMesh, udiv: &[f64], vdiv: &[f64]) {
         .zip(removed)
         .filter_map(|(triangle, removed)| (!removed).then_some(triangle))
         .collect();
-    let editor = mesh.editor();
-    *editor.faces = Faces::from_tri_and_quad_faces(triangles, quads);
+    let _ = mesh.replace_faces(Faces::from_tri_and_quad_faces(triangles, quads));
 }
 
 fn iso_quad_trimmed_tessellation<S>(
@@ -398,8 +397,7 @@ pub(super) fn subdivide_polygons_to_quads(
             }
         }
     }
-    let editor = mesh.editor();
-    *editor.faces = Faces::from_tri_and_quad_faces(Vec::new(), quadrangles);
+    let _ = mesh.replace_faces(Faces::from_tri_and_quad_faces(Vec::new(), quadrangles));
 }
 
 type VertexKey = (usize, Option<usize>, Option<usize>);

@@ -5,6 +5,7 @@ use super::{
     TessellationPrimitiveMode, TessellationPrimitiveOptions, mesh::subdivide_polygons_to_quads,
 };
 use itertools::Itertools;
+use monstertruck_topology::GeometryAccess;
 
 /// Delay the subdivision decision until all faces have been tessellated.
 pub(super) const fn initial_primitives(
@@ -61,14 +62,13 @@ pub(super) fn complete_live(
     if options.mode == TessellationPrimitiveMode::AllQuads
         && shell
             .face_iter()
-            .filter_map(monstertruck_topology::Face::surface)
-            .any(|mesh| needs_completion(&mesh))
+            .any(|face| face.with_geometry(|mesh| mesh.as_ref().is_some_and(needs_completion)))
     {
         shell
             .edge_iter()
             .unique_by(monstertruck_topology::Edge::id)
             .for_each(|edge| {
-                let curve = edge.with_curve(subdivide_edge);
+                let curve = edge.with_geometry(subdivide_edge);
                 edge.set_curve(curve);
             });
         shell
