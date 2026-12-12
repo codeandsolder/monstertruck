@@ -2,8 +2,8 @@
 use super::{
     LoadError, StepModelSpace,
     source::{
-        StepRecord, StepSectionView, StepValue, build_index, representation_items_and_context,
-        simple_record,
+        EntityRecords, StepRecord, StepSectionView, StepValue, build_index,
+        representation_items_and_context, simple_record,
     },
 };
 use std::collections::{HashMap, HashSet};
@@ -44,18 +44,28 @@ impl MeasureKind {
 
 /// Resolve a STEP length unit to millimetres per source unit.
 #[must_use = "Inspect the resolved physical length scale."]
-pub fn length_unit_scale_mm(unit_id: u64, section: &StepSectionView<'_>) -> Option<f64> {
+pub fn length_unit_scale_mm(
+    unit_id: u64,
+    section: &StepSectionView<'_, impl EntityRecords + ?Sized>,
+) -> Option<f64> {
     unit_scale(unit_id, section, MeasureKind::Length)
 }
 
 /// Resolve a STEP plane-angle unit to radians per source unit. Conversion
 /// names are labels, not evidence: the typed measure and unit chain decide.
 #[must_use = "Inspect the resolved physical angular scale."]
-pub fn plane_angle_unit_scale_rad(unit_id: u64, section: &StepSectionView<'_>) -> Option<f64> {
+pub fn plane_angle_unit_scale_rad(
+    unit_id: u64,
+    section: &StepSectionView<'_, impl EntityRecords + ?Sized>,
+) -> Option<f64> {
     unit_scale(unit_id, section, MeasureKind::PlaneAngle)
 }
 
-fn unit_scale(mut unit_id: u64, section: &StepSectionView<'_>, kind: MeasureKind) -> Option<f64> {
+fn unit_scale(
+    mut unit_id: u64,
+    section: &StepSectionView<'_, impl EntityRecords + ?Sized>,
+    kind: MeasureKind,
+) -> Option<f64> {
     let mut visited = HashSet::new();
     let mut factors = Vec::new();
     let base = loop {
@@ -87,7 +97,7 @@ fn unit_scale(mut unit_id: u64, section: &StepSectionView<'_>, kind: MeasureKind
 
 fn conversion_factor(
     factor_id: u64,
-    section: &StepSectionView<'_>,
+    section: &StepSectionView<'_, impl EntityRecords + ?Sized>,
     kind: MeasureKind,
 ) -> Option<(f64, u64)> {
     let entity = section.entity(factor_id)?;
@@ -154,7 +164,7 @@ fn si_unit_scale(record: StepRecord<'_>, kind: MeasureKind) -> Option<f64> {
 /// Returns an error when the context or its length-unit chain is invalid.
 pub fn representation_length_scale_mm(
     context_id: u64,
-    section: &StepSectionView<'_>,
+    section: &StepSectionView<'_, impl EntityRecords + ?Sized>,
 ) -> Result<f64, LoadError> {
     representation_unit_scale(context_id, section, MeasureKind::Length)?.ok_or_else(|| {
         format!("representation context #{context_id} has no declared length unit").into()
@@ -167,14 +177,14 @@ pub fn representation_length_scale_mm(
 /// Invalid or conflicting assigned units are rejected.
 pub fn representation_plane_angle_scale_rad(
     context_id: u64,
-    section: &StepSectionView<'_>,
+    section: &StepSectionView<'_, impl EntityRecords + ?Sized>,
 ) -> Result<Option<f64>, LoadError> {
     representation_unit_scale(context_id, section, MeasureKind::PlaneAngle)
 }
 
 fn representation_unit_scale(
     context_id: u64,
-    section: &StepSectionView<'_>,
+    section: &StepSectionView<'_, impl EntityRecords + ?Sized>,
     kind: MeasureKind,
 ) -> Result<Option<f64>, LoadError> {
     let params = section
@@ -214,7 +224,10 @@ fn representation_unit_scale(
     Ok(scale)
 }
 
-fn context_uncertainty_mm(context_id: u64, section: &StepSectionView<'_>) -> Option<f64> {
+fn context_uncertainty_mm(
+    context_id: u64,
+    section: &StepSectionView<'_, impl EntityRecords + ?Sized>,
+) -> Option<f64> {
     let params = section
         .entity(context_id)?
         .record_named("GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT")?
@@ -232,7 +245,10 @@ fn context_uncertainty_mm(context_id: u64, section: &StepSectionView<'_>) -> Opt
         .reduce(f64::max)
 }
 
-fn uncertainty_measure_mm(id: u64, section: &StepSectionView<'_>) -> Option<f64> {
+fn uncertainty_measure_mm(
+    id: u64,
+    section: &StepSectionView<'_, impl EntityRecords + ?Sized>,
+) -> Option<f64> {
     let params = section
         .entity(id)?
         .record_named("UNCERTAINTY_MEASURE_WITH_UNIT")?
@@ -271,13 +287,13 @@ impl SourceLengthUnits {
     /// Resolve every distinct representation context once and assign its
     /// physical scale to the directly owned representation items.
     #[must_use = "Use this unit context to resolve authored geometry lengths."]
-    pub fn new(entities: &[EntityInstance], index: &HashMap<u64, usize>) -> Self {
+    pub fn new(entities: &(impl EntityRecords + ?Sized), index: &HashMap<u64, usize>) -> Self {
         let section = StepSectionView::new(entities, index);
         let mut contexts = HashMap::<u64, RepresentationLengthContext>::new();
         let mut uncertainties = HashMap::<u64, f64>::new();
         let mut items = HashMap::<u64, Result<f64, String>>::new();
         let mut angles = HashMap::<u64, Result<Option<f64>, String>>::new();
-        for entity in entities {
+        for entity in entities.iter() {
             let Some(record) = simple_record(entity) else {
                 continue;
             };

@@ -5,6 +5,7 @@ use crate::step_entities::{
 };
 use crate::step_graph::{entity_ref_value, indexed_entity, simple_record};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use monstertruck_io::step::load::source::EntityRecords;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Name, Parameter, Record};
@@ -36,7 +37,7 @@ pub struct SolidIdentity {
 /// rewrite policy such as presentation-style preservation.
 pub fn solid_identity(
     root: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<SolidIdentity> {
     let closure = semantic_solid_closure(root, entities, index)?;
@@ -124,7 +125,7 @@ pub fn solid_identity(
 pub fn relative_z90_quarter(
     source: &SolidIdentity,
     target: &SolidIdentity,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<u8> {
     if source.key != target.key {
@@ -143,7 +144,7 @@ pub fn relative_z90_quarter(
 /// Translation- and Z-quarter-turn-invariant identity for one manifold solid.
 pub fn solid_shape_key(
     root: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<(ShapeKey, [f64; 3], u8, usize)> {
     let identity = solid_identity(root, entities, index)?;
@@ -158,7 +159,7 @@ pub fn solid_shape_key(
 
 pub fn semantic_solid_closure(
     root: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<HashSet<u64>> {
     let root_record = simple_record(indexed_entity(root, entities, index)?)?;
@@ -179,7 +180,7 @@ pub fn semantic_solid_closure(
 
 pub fn manifold_solid_face_ids(
     root: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<Vec<u64>> {
     let root_record = simple_record(indexed_entity(root, entities, index)?)?;
@@ -211,7 +212,7 @@ pub fn manifold_solid_face_ids(
 
 pub fn solid_topology_signature(
     root: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     center: [f64; 3],
     quarter: u8,
@@ -230,7 +231,7 @@ pub fn solid_topology_signature(
 
 pub fn face_topology_signature(
     face_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     center: [f64; 3],
     quarter: u8,
@@ -275,7 +276,7 @@ pub fn face_topology_signature(
 
 fn bound_topology_signature(
     bound_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     center: [f64; 3],
     quarter: u8,
@@ -295,7 +296,7 @@ fn bound_topology_signature(
 
 fn edge_loop_signature(
     loop_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     center: [f64; 3],
     quarter: u8,
@@ -330,7 +331,7 @@ fn edge_loop_signature(
 /// exporters and tolerated by `OpenCascade`.
 pub fn resolve_edge_curve_use(
     use_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<(u64, bool)> {
     let mut current = use_id;
@@ -366,7 +367,7 @@ pub fn resolve_edge_curve_use(
 
 pub fn oriented_edge_signature(
     oriented_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     center: [f64; 3],
     quarter: u8,
@@ -410,7 +411,7 @@ pub fn oriented_edge_signature(
 
 fn vertex_signature(
     vertex_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     center: [f64; 3],
     quarter: u8,
@@ -427,7 +428,7 @@ fn vertex_signature(
 
 pub fn support_entity_signature(
     id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     center: [f64; 3],
     quarter: u8,
@@ -524,7 +525,7 @@ pub fn support_entity_signature(
 
 fn curve_replica_support_signature(
     record: &Record,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     center: [f64; 3],
     quarter: u8,
@@ -583,7 +584,7 @@ fn curve_replica_support_signature(
 
 fn line_support_signature(
     record: &Record,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     center: [f64; 3],
     quarter: u8,
@@ -621,7 +622,7 @@ fn line_support_signature(
 /// Extract a placement origin and oriented axis with entity-kind and ID checks.
 fn axis2_placement_frame(
     placement_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<([f64; 3], [f64; 3])> {
     let params = named_entity_parameters(placement_id, "AXIS2_PLACEMENT_3D", entities, index)?;
@@ -636,7 +637,7 @@ fn axis2_placement_frame(
 
 pub fn circle_support_signature(
     record: &Record,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     center: [f64; 3],
     quarter: u8,
@@ -666,7 +667,7 @@ pub fn circle_support_signature(
 
 pub fn cylindrical_surface_signature(
     record: &Record,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     center: [f64; 3],
     quarter: u8,
@@ -737,7 +738,7 @@ pub fn canonical_axis_offset(
 
 fn plane_support_signature(
     record: &Record,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     center: [f64; 3],
     quarter: u8,
@@ -779,7 +780,7 @@ fn plane_support_signature(
 
 fn support_record_signature(
     record: &Record,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     center: [f64; 3],
     quarter: u8,
@@ -846,7 +847,7 @@ fn support_record_signature(
 
 fn support_param_signature(
     parameter: &Parameter,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     center: [f64; 3],
     quarter: u8,
@@ -1024,7 +1025,7 @@ fn canonical_cycle(items: &[String]) -> Vec<&str> {
 
 pub fn resolved_geometry_signatures(
     ids: &[u64],
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     center: [f64; 3],
     quarter: u8,
@@ -1041,7 +1042,7 @@ pub fn resolved_geometry_signatures(
 pub fn canonical_z90_solid_signature(
     root: u64,
     points: &[[f64; 3]],
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     center: [f64; 3],
 ) -> Option<(Vec<[i64; 3]>, String, u8)> {
