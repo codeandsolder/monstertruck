@@ -17,9 +17,9 @@ use crate::math3::{
     add, canonical_unit_direction, cross, distance, dot, mul, norm, normalize,
     point_to_unit_line_distance, sub,
 };
-use crate::profile_curves::RecoveredProfileCurve;
+use crate::profile_curves::{RecoveredProfileCurve, signed_area_curves};
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
-use crate::solid_extrusions::{profile_contains_with_rotated_ray, signed_area_curves};
+use crate::solid_extrusions::profile_contains_with_rotated_ray;
 use anyhow::Result;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::BTreeMap;
@@ -268,7 +268,7 @@ fn section_groups(rings: &[Vec<RecoveredProfileCurve>]) -> Option<Vec<Vec<usize>
     let areas = rings
         .iter()
         .map(|ring| signed_area_curves(ring))
-        .collect::<Vec<_>>();
+        .collect::<Option<Vec<_>>>()?;
     if areas
         .iter()
         .any(|a| !a.is_finite() || a.abs() <= IDENTITY_MM * IDENTITY_MM)

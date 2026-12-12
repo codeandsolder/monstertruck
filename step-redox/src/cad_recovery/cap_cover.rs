@@ -9,10 +9,11 @@ use super::{
 };
 use crate::cad_kernel::CadKernel;
 use crate::math3::{dot, sub};
+use crate::profile_curves::analytic_profile_volume;
 use crate::reduced_brep::ReducedFace;
 use crate::solid_extrusions::{
     RecoveredSourceCapExtrusion, cap_contains, partial_source_cap_extrusion_candidates,
-    profile_contains_with_rotated_ray, signed_area_curves, source_boundary_edge_witness_points,
+    profile_contains_with_rotated_ray, source_boundary_edge_witness_points,
 };
 use anyhow::Result;
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
@@ -36,22 +37,7 @@ fn strict_contains(cap: &RecoveredSourceCapExtrusion, point: [f64; 3]) -> bool {
 }
 
 fn volume(cap: &RecoveredSourceCapExtrusion) -> Option<f64> {
-    if cap
-        .profile_curves
-        .iter()
-        .chain(cap.inner_profile_loops.iter().flatten())
-        .any(crate::profile_curves::RecoveredProfileCurve::is_spline)
-    {
-        return None;
-    }
-    let volume = (signed_area_curves(&cap.profile_curves).abs()
-        - cap
-            .inner_profile_loops
-            .iter()
-            .map(|r| signed_area_curves(r).abs())
-            .sum::<f64>())
-        * cap.height_mm;
-    (volume.is_finite() && volume > 0.0).then_some(volume)
+    analytic_profile_volume(&cap.profile_curves, &cap.inner_profile_loops, cap.height_mm)
 }
 
 struct Candidate {

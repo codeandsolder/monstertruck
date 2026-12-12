@@ -1,3 +1,4 @@
+use monstertruck_planar::curved::{AnalyticEdge, analytic_area_twice};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -160,5 +161,89 @@ impl RecoveredProfileCurve {
 
     pub(crate) const fn is_spline(&self) -> bool {
         matches!(self, Self::Bezier { .. } | Self::BSpline { .. })
+    }
+}
+
+/// Signed area of a complete line/circular-arc profile. Splines have no
+/// analytic measurement through this interface, rather than zero area.
+pub(crate) fn signed_area_curves(curves: &[RecoveredProfileCurve]) -> Option<f64> {
+    let edges = curves.iter().map(|curve| match curve {
+        RecoveredProfileCurve::Line {
+            start_mm, end_mm, ..
+        } => Some(AnalyticEdge::Line {
+            start: *start_mm,
+            end: *end_mm,
+        }),
+        RecoveredProfileCurve::CircleArc {
+            center_mm,
+            radius_mm,
+            start_angle_rad,
+            end_angle_rad,
+            ..
+        } => Some(AnalyticEdge::Circle {
+            center: *center_mm,
+            radius: *radius_mm,
+            start_angle: *start_angle_rad,
+            end_angle: *end_angle_rad,
+        }),
+        RecoveredProfileCurve::Bezier { .. } | RecoveredProfileCurve::BSpline { .. } => None,
+    });
+    Some(0.5 * analytic_area_twice(edges)?)
+}
+
+/// Filled area of an outer profile with holes, independent of traversal sign.
+/// All rings must have an analytic area; nesting is proved by the caller.
+pub(crate) fn analytic_profile_area(
+    outer: &[RecoveredProfileCurve],
+    holes: &[Vec<RecoveredProfileCurve>],
+) -> Option<f64> {
+    let area = holes
+        .iter()
+        .try_fold(signed_area_curves(outer)?.abs(), |area, hole| {
+            Some(area - signed_area_curves(hole)?.abs())
+        })?;
+    (area.is_finite() && area > 0.0).then_some(area)
+}
+
+pub(crate) fn analytic_profile_volume(
+    outer: &[RecoveredProfileCurve],
+    holes: &[Vec<RecoveredProfileCurve>],
+    height: f64,
+) -> Option<f64> {
+    let volume = analytic_profile_area(outer, holes)? * height;
+    (volume.is_finite() && volume > 0.0).then_some(volume)
+}
+
+#[cfg(test)]
+mod area_tests {
+    use super::*;
+    use std::f64::consts::{PI, TAU};
+
+    fn circle(radius: f64, reversed: bool) -> Vec<RecoveredProfileCurve> {
+        vec![RecoveredProfileCurve::CircleArc {
+            source_edge_ids: vec![],
+            center_mm: [1.0e12, -1.0e12],
+            radius_mm: radius,
+            start_angle_rad: if reversed { TAU } else { 0.0 },
+            end_angle_rad: if reversed { 0.0 } else { TAU },
+        }]
+    }
+
+    #[test]
+    fn analytic_profile_volume_subtracts_holes_and_refuses_unmeasured_splines() {
+        let outer = circle(2.0, false);
+        let holes = vec![circle(1.0, true)];
+        assert!(
+            analytic_profile_volume(&outer, &holes, 3.0)
+                .is_some_and(|volume| { (-9.0_f64).mul_add(PI, volume).abs() < 1.0e-12 })
+        );
+        let mut incomplete = outer.clone();
+        incomplete.push(RecoveredProfileCurve::Bezier {
+            source_edge_ids: vec![],
+            control_points_mm: vec![[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]],
+        });
+        assert!(analytic_profile_volume(&incomplete, &holes, 3.0).is_none());
+        assert!(analytic_profile_area(&outer, &[circle(3.0, false)]).is_none());
+        assert!(analytic_profile_volume(&outer, &holes, -3.0).is_none());
     }
 }
