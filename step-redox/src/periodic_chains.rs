@@ -373,6 +373,11 @@ fn dense_row_fit(row: &[(f64, u64)], tolerance_mm: f64) -> Option<DenseRowFit> {
             let displacement = y - x;
             lower = lower.max(2.0_f64.mul_add(-tolerance_mm, displacement) / steps);
             upper = upper.min(2.0_f64.mul_add(tolerance_mm, displacement) / steps);
+            // Every additional pair can only narrow the feasible interval.
+            // A contradicted row cannot become valid by considering more pairs.
+            if lower > upper || upper <= 0.0 {
+                return None;
+            }
         }
     }
     let least_squares_pitch = numerator / denominator;
@@ -697,6 +702,7 @@ fn choose_partition(
     starts.dedup_by(|a, b| (*a - *b).abs() <= crate::numeric::NUMERICAL_GEOMETRY_TOL_MM);
     let mut best: Option<Partition> = None;
     let mut overlays = None;
+    let mut seed = None;
     for start in starts {
         let centers = (0..candidate.sites)
             .map(|site| Some(pitch.mul_add(crate::numeric::exact_usize_to_f64(site)?, start)))
@@ -711,7 +717,11 @@ fn choose_partition(
             .iter()
             .filter(|&&value| has_station(&centers, value, tolerance))
             .count();
-        let mut partition = classify_faces(geoms, &centers, axis, pitch, candidate)?;
+        if seed.is_none() {
+            seed = Some(PartitionSeed::new(geoms, candidate)?);
+        }
+        let seed = seed.as_ref()?;
+        let mut partition = classify_faces(geoms, centers, candidate, seed)?;
         let overlay_rows =
             overlays.get_or_insert_with(|| overlay_rows(geoms, candidate, shape_cache));
         promote_periodic_overlays(overlay_rows, candidate, &mut partition);
@@ -886,69 +896,97 @@ fn overlay_site_alignment(
     pitch: f64,
     tolerance: f64,
 ) -> Option<usize> {
-    let mut candidates = centers
+    let limit = pitch.mul_add(0.5, tolerance);
+    let mut best: Option<(usize, f64)> = None;
+    let mut second: Option<f64> = None;
+    for (i, &center) in centers
         .iter()
         .take(centers.len().checked_sub(run.len())? + 1)
         .enumerate()
-        .map(|(i, &center)| (i, (run[0].0 - center).abs()))
-        .filter(|(_, error)| *error <= pitch.mul_add(0.5, tolerance))
-        .collect::<Vec<_>>();
-    candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let &(best, error) = candidates.first()?;
-    if candidates
-        .get(1)
-        .is_some_and(|(_, other)| (other - error).abs() <= tolerance)
     {
+        let error = (run[0].0 - center).abs();
+        if error.partial_cmp(&limit).is_none_or(|order| order.is_gt()) {
+            continue;
+        }
+        if best.is_none_or(|(_, previous)| error.total_cmp(&previous).is_lt()) {
+            second = best.map(|(_, previous)| previous);
+            best = Some((i, error));
+        } else if second.is_none_or(|previous| error.total_cmp(&previous).is_lt()) {
+            second = Some(error);
+        }
+    }
+    let (index, error) = best?;
+    if second.is_some_and(|other| (other - error).abs() <= tolerance) {
         return None;
     }
-    Some(best)
+    Some(index)
+}
+
+/// The proven family assignment and stretch classification depend on the
+/// candidate pitch, not on the trial phase. Build them once per candidate.
+struct PartitionSeed {
+    site_of: HashMap<u64, usize>,
+    sites: Vec<Vec<u64>>,
+    stretch: HashSet<u64>,
+    remaining: HashSet<u64>,
+}
+
+impl PartitionSeed {
+    fn new(geoms: &HashMap<u64, FaceGeom>, candidate: &LatticeCandidate) -> Option<Self> {
+        let sites_count = candidate.sites;
+        let axis = candidate.axis_index;
+        let pitch = candidate.pitch_mm;
+        if sites_count < 2 {
+            return None;
+        }
+        let mut site_of = HashMap::<u64, usize>::new();
+        let mut sites = vec![Vec::<u64>::new(); sites_count];
+        let mut stretch = HashSet::<u64>::new();
+        let mut remaining = geoms.keys().copied().collect::<HashSet<_>>();
+
+        // The lattice inference already proved exact translated face families.
+        // Assign these before identifying long, nonperiodic stretch faces.
+        let tolerance = candidate.tolerance_mm;
+        for row in &candidate.site_family_rows {
+            if row.len() != sites_count || row_residual(row, pitch)? > tolerance {
+                continue;
+            }
+            for (site, &(_, face)) in row.iter().enumerate() {
+                if site_of.insert(face, site).is_some() {
+                    return None;
+                }
+                sites[site].push(face);
+                remaining.remove(&face);
+            }
+        }
+        for geom in geoms.values() {
+            if remaining.contains(&geom.id) && geom.span[axis] > pitch + tolerance {
+                stretch.insert(geom.id);
+                remaining.remove(&geom.id);
+            }
+        }
+        for site in &mut sites {
+            site.sort_unstable();
+        }
+        Some(Self {
+            site_of,
+            sites,
+            stretch,
+            remaining,
+        })
+    }
 }
 
 fn classify_faces(
     geoms: &HashMap<u64, FaceGeom>,
-    centers: &[f64],
-    axis: usize,
-    pitch: f64,
+    centers: Vec<f64>,
     candidate: &LatticeCandidate,
+    seed: &PartitionSeed,
 ) -> Option<Partition> {
-    let sites_count = centers.len();
-    if sites_count < 2 {
-        return None;
-    }
-
-    let mut site_of = HashMap::<u64, usize>::new();
-    let mut sites = vec![Vec::<u64>::new(); sites_count];
-    let mut stretch = HashSet::<u64>::new();
-    let mut remaining = geoms.keys().copied().collect::<HashSet<_>>();
-
-    // The lattice inference already proved exact translated face families. Use
-    // those families as site membership instead of treating every face that
-    // happens to fit inside a site window as periodic. The latter swallows
-    // unique connector end-cap/housing geometry into the end sites.
+    let axis = candidate.axis_index;
+    let pitch = candidate.pitch_mm;
     let tolerance = candidate.tolerance_mm;
-    for row in &candidate.site_family_rows {
-        if row.len() != sites_count {
-            continue;
-        }
-        if row_residual(row, pitch)? > tolerance {
-            continue;
-        }
-        for (site, &(_, face)) in row.iter().enumerate() {
-            if site_of.insert(face, site).is_some() {
-                return None;
-            }
-            sites[site].push(face);
-            remaining.remove(&face);
-        }
-    }
-
-    for geom in geoms.values() {
-        if remaining.contains(&geom.id) && geom.span[axis] > pitch + tolerance {
-            stretch.insert(geom.id);
-            remaining.remove(&geom.id);
-        }
-    }
-
+    let mut remaining = seed.remaining.clone();
     let mids = centers
         .windows(2)
         .map(|pair| f64::midpoint(pair[0], pair[1]))
@@ -983,20 +1021,17 @@ fn classify_faces(
         }
     }
 
-    for site in &mut sites {
-        site.sort_unstable();
-    }
     for gap in &mut gaps {
         gap.sort_unstable();
     }
 
     Some(Partition {
-        centers: centers.to_vec(),
-        site_of,
-        sites,
+        centers,
+        site_of: seed.site_of.clone(),
+        sites: seed.sites.clone(),
         gap_of,
         gaps,
-        stretch,
+        stretch: seed.stretch.clone(),
         fixed: remaining,
         score: [0; 8],
     })
@@ -1960,6 +1995,16 @@ mod tests {
         assert!(crate::math3::norm(cross(candidate.axis, axis)) < 0.001);
         assert!((candidate.pitch_mm - pitch).abs() < 0.001);
         Ok(())
+    }
+
+    #[test]
+    fn uneven_station_row_cannot_fit_a_single_pitch() {
+        let row = [(0.0, 1), (2.0, 2), (4.0, 3), (9.0, 4), (11.0, 5)];
+        assert!(fit_dense_row(&row, 0.01).is_none());
+        let row = [(0.0, 1), (2.001, 2), (3.999, 3), (6.0, 4), (8.001, 5)];
+        let (pitch, residual) = fit_dense_row(&row, 0.01).expect("consistent noisy station row");
+        assert!((pitch - 2.0).abs() < 0.002);
+        assert!(residual <= 0.01);
     }
 
     #[test]
