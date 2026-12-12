@@ -405,8 +405,8 @@ mod tests {
         else {
             panic!("expected cylindrical support");
         };
-        assert!((radius - 2.0).abs() < 1e-12 && axis.cross(Vector3::unit_z()).magnitude() < 1e-12);
-        assert!(origin.to_vec().cross(axis).magnitude() < 1e-12);
+        assert!((radius - 2.0).abs() < 1e-12 && axis.cross(&Vector3::z()).norm() < 1e-12);
+        assert!(origin.coords.cross(&axis).norm() < 1e-12);
         let mut swapped = original.clone();
         swapped.swap_axes();
         let other = AnalyticCarrier::circular_tensor(&swapped).expect("swapped cylinder");

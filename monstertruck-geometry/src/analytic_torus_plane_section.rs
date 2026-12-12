@@ -178,7 +178,7 @@ impl TorusPlaneSection {
         );
         let scale = self
             .center
-            .to_vec()
+            .coords
             .norm()
             .max(other.center.coords.norm())
             .max(rho_a)

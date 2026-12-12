@@ -182,7 +182,7 @@ impl RationalScrewMotion {
     }
 }
 
-const fn finite_point(point: Point3) -> bool {
+fn finite_point(point: Point3) -> bool {
     point.x.is_finite() && point.y.is_finite() && point.z.is_finite()
 }
 
