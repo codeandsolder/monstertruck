@@ -287,9 +287,12 @@ fn needs_exact_noding<C>(edges: &[ProjectedEdge<C>], span: f64, tol: f64) -> Opt
                         segment.owner != owner
                             && segment.bounds.overlaps_with_padding(point, pad)
                             && on_interior(uv, segment.start, segment.end)
-                            && endpoints[segment.owner]
-                                .iter()
-                                .all(|&(_, other)| world.distance(other) > tol)
+                            && endpoints[segment.owner].iter().all(|&(_, other)| {
+                                !matches!(
+                                    world.distance(other).partial_cmp(&tol),
+                                    Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+                                )
+                            })
                     })
                 },
             );
@@ -1805,7 +1808,7 @@ mod tests {
             },
         ];
         assert!(
-            needs_exact_noding(&edges, 1.0, 1.0e-6) == Some(false) == Some(true),
+            needs_exact_noding(&edges, 1.0, 1.0e-6) == Some(false),
             "inverse-mapping drift at the SAME analytic 3D endpoint is not an interior cut"
         );
     }
@@ -1895,7 +1898,7 @@ mod tests {
             },
         ];
         assert!(
-            needs_exact_noding(&edges, 1.0, 1.0e-6) == Some(false) == Some(true),
+            needs_exact_noding(&edges, 1.0, 1.0e-6) == Some(false),
             "a coarsely admitted shared endpoint does not need a second node"
         );
         assert!(

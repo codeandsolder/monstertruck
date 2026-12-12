@@ -237,7 +237,6 @@ impl<const N: usize> SpatialHierarchy<N> {
 
     /// Visit all potentially overlapping contiguous leaf ranges; false
     /// from the caller terminates the query immediately.
-    #[must_use]
     pub fn all_matching(
         &self,
         overlaps: impl Fn(Bounds<N>) -> bool,
