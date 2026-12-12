@@ -214,11 +214,10 @@ pub fn signed_shell_volume<C>(shell: &Shell<Point3, C, Option<PolygonMesh>>) -> 
             if origin.is_none() {
                 origin = mesh.positions().first().copied();
             }
-            if let Some(origin) = origin {
-                accumulate_oriented_volume(mesh, origin, face.orientation(), sum)
-            } else {
-                mesh.faces().is_empty().then_some(sum)
-            }
+            origin.map_or_else(
+                || mesh.faces().is_empty().then_some(sum),
+                |origin| accumulate_oriented_volume(mesh, origin, face.orientation(), sum),
+            )
         })?;
     }
     origin.map(|_| sum / 6.0)

@@ -191,6 +191,7 @@ pub trait GeometryAccess {
     /// Consumes the element, moving its absolute geometry when uniquely owned.
     ///
     /// Shared geometry is copied without changing any surviving element.
+    #[must_use = "consuming the topological element yields its geometry"]
     fn into_geometry(self) -> Self::Geometry
     where Self::Geometry: Clone;
 }
