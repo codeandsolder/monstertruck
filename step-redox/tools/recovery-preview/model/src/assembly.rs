@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
+use nalgebra::{Matrix4, Vector4};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -38,17 +39,10 @@ pub struct AssemblySection {
 
 type Matrix = [[f64; 4]; 4];
 
-const IDENTITY: Matrix = [
-    [1., 0., 0., 0.],
-    [0., 1., 0., 0.],
-    [0., 0., 1., 0.],
-    [0., 0., 0., 1.],
-];
+fn from_rows(rows: Matrix) -> Matrix4<f64> { Matrix4::from_fn(|row, column| rows[row][column]) }
 
-fn multiply(left: Matrix, right: Matrix) -> Matrix {
-    std::array::from_fn(|row| {
-        std::array::from_fn(|column| (0..4).map(|k| left[row][k] * right[k][column]).sum())
-    })
+fn to_rows(matrix: Matrix4<f64>) -> Matrix {
+    std::array::from_fn(|row| std::array::from_fn(|column| matrix[(row, column)]))
 }
 
 fn first_name<'a>(names: &[&'a str]) -> &'a str {
@@ -75,15 +69,9 @@ impl OccurrenceInfo<'_> {
     /// Transform a definition-space point to assembly-root millimetres.
     #[must_use = "Use the computed model result"]
     pub fn center_in_root_mm(&self, center: [f64; 3]) -> Option<[f64; 3]> {
-        let matrix = self.transform_mm?;
-        let point = [center[0], center[1], center[2], 1.];
-        let result = std::array::from_fn(|row| {
-            matrix[row]
-                .iter()
-                .zip(point)
-                .map(|(a, b)| a * b)
-                .sum::<f64>()
-        });
+        let matrix = from_rows(self.transform_mm?);
+        let point = matrix * Vector4::new(center[0], center[1], center[2], 1.);
+        let result = [point.x, point.y, point.z];
         result
             .iter()
             .all(|value| value.is_finite())
@@ -211,7 +199,7 @@ impl AssemblyIndex {
             return None;
         }
         let root = product.key.as_str();
-        let mut matrix = Some(IDENTITY);
+        let mut matrix = Some(Matrix4::identity());
         let mut names = vec![first_name(&[
             &product.name,
             &product.identifier,
@@ -226,12 +214,12 @@ impl AssemblyIndex {
             names.push(first_name(&[&usage.name, &product.name, &product.key]));
             matrix = matrix
                 .zip(usage.transform_mm)
-                .map(|(left, right)| multiply(left, right));
+                .map(|(left, right)| left * from_rows(right));
             if let Some(message) = &usage.diagnostic {
                 diagnostics.push(format!("{id}: {message}"));
             }
         }
-        if matrix.is_some_and(|matrix| !matrix.iter().flatten().all(|value| value.is_finite())) {
+        if matrix.is_some_and(|matrix| !matrix.iter().all(|value| value.is_finite())) {
             matrix = None;
             diagnostics.push("Composed placement is not finite.".to_owned());
         }
@@ -246,7 +234,7 @@ impl AssemblyIndex {
             product: &product.key,
             representation: &product.representation,
             body,
-            transform_mm: matrix,
+            transform_mm: matrix.map(to_rows),
             diagnostics,
         })
     }
@@ -466,7 +454,7 @@ mod tests {
             key: key.to_owned(),
             child: child.to_owned(),
             name: name.to_owned(),
-            transform_mm: Some(IDENTITY),
+            transform_mm: Some(to_rows(Matrix4::identity())),
             diagnostic: None,
         }
     }
