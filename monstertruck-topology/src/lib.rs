@@ -594,14 +594,11 @@ mod geometry_ownership_tests {
 
     #[test]
     fn geometry_pair_borrows_original_buffers_and_preserves_argument_order() {
-        let vertices = Vertex::from_points(&[(), ()]);
+        let vertices = Vertex::from_points([(), ()]);
         let a = Edge::new_unchecked(&vertices[0], &vertices[1], vec![1u8, 2]);
         let b = Edge::new_unchecked(&vertices[0], &vertices[1], vec![3u8, 4]);
         let alias = a.inverse();
-        let (a_storage, b_storage) = (
-            a.with_geometry(|v| v.as_ptr()),
-            b.with_geometry(|v| v.as_ptr()),
-        );
+        let (a_storage, b_storage) = (a.with_geometry(Vec::as_ptr), b.with_geometry(Vec::as_ptr));
         a.with_geometry_pair(&alias, |lhs, rhs| {
             assert_eq!(lhs.as_ptr(), a_storage);
             assert!(std::ptr::eq(lhs, rhs));
