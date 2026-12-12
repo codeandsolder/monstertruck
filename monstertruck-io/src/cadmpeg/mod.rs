@@ -320,7 +320,7 @@ pub(crate) fn import_reported(
 /// # Errors
 /// Returns an error for an empty document or a document-level conversion failure. Individual body refusals are returned in the import report.
 pub fn import(ir: &cadmpeg_ir::CadIr, format: &'static str) -> Result<Import> {
-    if ir.model.bodies.is_empty() {
+    if ir.geometry.bodies.is_empty() {
         return Err(Error::NoGeometry { format });
     }
     convert::import(ir, format)
@@ -346,7 +346,7 @@ pub fn import(ir: &cadmpeg_ir::CadIr, format: &'static str) -> Result<Import> {
 /// # Errors
 /// Returns an error for an empty document, any body refusal, or a document-level conversion failure.
 pub fn to_bodies(ir: &cadmpeg_ir::CadIr, format: &'static str) -> Result<Vec<ImportedBody>> {
-    if ir.model.bodies.is_empty() {
+    if ir.geometry.bodies.is_empty() {
         return Err(Error::NoGeometry { format });
     }
     convert::convert(ir, format)
