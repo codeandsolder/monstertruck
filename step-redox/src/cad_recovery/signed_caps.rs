@@ -370,14 +370,14 @@ pub(super) fn recover<K: CadKernel>(
         })
         .collect::<Vec<_>>();
     let mut best = CheapestProvenFragment::default();
-    let extensions = crate::solid_lofts::detect_extended_ruled_end_extensions(reduced);
+    let extensions = source.extended_ruled_ends();
     for host in proposals
         .iter()
         .filter(|p| p.interval == CapInterval::Material)
     {
         let mut containment = HostContainment::new(&host.prism);
         let selected = select_cutters(host, &cutters, &mut containment);
-        let additions = match additive_features(&lips, host, &extensions, &mut containment) {
+        let additions = match additive_features(&lips, host, extensions, &mut containment) {
             Ok(features) => features,
             Err(error) => {
                 best.consider(MaterialFamily::SignedCaps, Err(error))?;

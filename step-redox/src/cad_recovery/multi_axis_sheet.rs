@@ -255,8 +255,9 @@ pub(super) fn recover<K: CadKernel>(
     };
     let frame = assembly_frame(&caps, solid);
     let mut selected = None;
+    let parts = caps.iter().collect::<Vec<_>>();
     for frame in std::iter::once(None).chain(frame.map(Some)) {
-        if let Some((model, root)) = proven_cap_assembly(&caps, frame, source, ceiling)? {
+        if let Some((model, root)) = proven_cap_assembly(&parts, frame, source, ceiling)? {
             selected = Some((model, root));
             break;
         }

@@ -56,7 +56,7 @@ impl AssemblyFrame {
 }
 
 fn compose_caps(
-    caps: &[RecoveredSourceCapExtrusion],
+    caps: &[&RecoveredSourceCapExtrusion],
     frame: Option<AssemblyFrame>,
     replacement: Option<(usize, &Profile2d)>,
 ) -> Result<(CadModel, NodeId)> {
@@ -101,7 +101,7 @@ fn compose_caps(
 }
 /// Replay an exact cap assembly and admit it only after full source proof.
 pub(super) fn proven_cap_assembly<K: crate::cad_kernel::CadKernel>(
-    caps: &[RecoveredSourceCapExtrusion],
+    caps: &[&RecoveredSourceCapExtrusion],
     frame: Option<AssemblyFrame>,
     source: &SourceRecovery<'_, K>,
     ceiling: Option<u64>,
@@ -117,7 +117,7 @@ pub(super) fn proven_cap_assembly<K: crate::cad_kernel::CadKernel>(
 /// profile is constructive CAD, not a claim that its new closing line
 /// was an authored source edge. Complete source proof is mandatory.
 pub(super) fn proven_separated_cap_assembly<K: crate::cad_kernel::CadKernel>(
-    caps: &[RecoveredSourceCapExtrusion],
+    caps: &[&RecoveredSourceCapExtrusion],
     frame: Option<AssemblyFrame>,
     source: &SourceRecovery<'_, K>,
     ceiling: Option<u64>,

@@ -4,7 +4,7 @@ use crate::cad_ir::{
 use crate::cad_kernel::{CadKernel, ReplayMode};
 use crate::math3::dot;
 use crate::periodic_chains::PeriodicChainPattern;
-use crate::solid_extrusions::RecoveredSolidExtrusion;
+use crate::solid_extrusions::{RecoveredSolidExtrusion, RecoveredSourceCapExtrusion};
 use crate::solid_lofts::RuledEndExtension;
 use crate::step_graph::{build_index, entity_id, simple_record};
 use anyhow::{Result, bail};
@@ -507,6 +507,8 @@ pub(crate) struct SourceRecovery<'a, K: CadKernel> {
     strip_face_sense_repairs: Vec<crate::boundary_proof::StripFaceSenseRepair>,
     boundary_vertices: Vec<[f64; 3]>,
     reduced: std::cell::OnceCell<Option<crate::reduced_brep::ReducedSolid>>,
+    partial_caps: std::cell::OnceCell<Vec<RecoveredSourceCapExtrusion>>,
+    extended_ruled_ends: std::cell::OnceCell<Vec<RuledEndExtension>>,
     acceptance: Option<&'a CandidateAcceptance<'a, K>>,
     mode: ReplayMode,
 }
@@ -581,6 +583,8 @@ impl<'a, K: CadKernel> SourceRecovery<'a, K> {
             strip_face_sense_repairs,
             boundary_vertices,
             reduced: std::cell::OnceCell::new(),
+            partial_caps: std::cell::OnceCell::new(),
+            extended_ruled_ends: std::cell::OnceCell::new(),
             acceptance: None,
             mode: ReplayMode::General,
         })
@@ -600,6 +604,26 @@ impl<'a, K: CadKernel> SourceRecovery<'a, K> {
                 )
             })
             .as_ref()
+    }
+
+    /// These proposals depend only on the immutable source B-rep, never
+    /// on the recovery family, ranking ceiling, or native replay mode.
+    fn partial_caps(&self) -> &[RecoveredSourceCapExtrusion] {
+        self.partial_caps.get_or_init(|| {
+            self.reduced_solid().map_or_else(
+                Vec::new,
+                crate::solid_extrusions::partial_source_cap_extrusion_candidates,
+            )
+        })
+    }
+
+    fn extended_ruled_ends(&self) -> &[RuledEndExtension] {
+        self.extended_ruled_ends.get_or_init(|| {
+            self.reduced_solid().map_or_else(
+                Vec::new,
+                crate::solid_lofts::detect_extended_ruled_end_extensions,
+            )
+        })
     }
 
     pub(crate) fn screw_grooves(&self) -> Vec<RationalScrewGroove> {
@@ -886,14 +910,11 @@ fn recover_auto_proven_partial_cap_ruled_ends_fragment<K: CadKernel>(
     ceiling: Option<u64>,
 ) -> Result<Option<CadFragment>> {
     let solid_id = source.solid_id;
-    let Some(reduced) = source.reduced_solid() else {
-        return Ok(None);
-    };
-    let extensions = crate::solid_lofts::detect_extended_ruled_end_extensions(reduced);
+    let extensions = source.extended_ruled_ends();
     if extensions.is_empty() {
         return Ok(None);
     }
-    let cap_candidates = crate::solid_extrusions::partial_source_cap_extrusion_candidates(reduced);
+    let cap_candidates = source.partial_caps();
     let mut best = CheapestProvenFragment::default();
     for cap in cap_candidates {
         // The source-witnessed shoulder must coincide with the extrusion's
@@ -926,7 +947,7 @@ fn recover_auto_proven_partial_cap_ruled_ends_fragment<K: CadKernel>(
             .map(|ext| ext.tip_face_id)
             .collect::<Vec<_>>();
         let cap_face_id = cap.cap_face_id;
-        let (cap_model, cap_root) = solid::recover_source_cap_extrusion_model(&cap)?;
+        let (cap_model, cap_root) = solid::recover_source_cap_extrusion_model(cap)?;
         let mut parts = Vec::with_capacity(1 + aligned.len());
         parts.push((&cap_model, cap_root));
         parts.extend(

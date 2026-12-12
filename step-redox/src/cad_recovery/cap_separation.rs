@@ -198,7 +198,7 @@ fn separated_profile(cap: &RecoveredSourceCapExtrusion, plane: Plane) -> Option<
     Profile2d::polygon(clip_polygon(&points, normal, offset)?).ok()
 }
 
-pub(super) fn proposals(caps: &[RecoveredSourceCapExtrusion]) -> Vec<(usize, Profile2d)> {
+pub(super) fn proposals(caps: &[&RecoveredSourceCapExtrusion]) -> Vec<(usize, Profile2d)> {
     let mut proposals = Vec::new();
     for (i, host) in caps.iter().enumerate() {
         for plane in supporting_planes(host) {

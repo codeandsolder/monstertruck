@@ -11,8 +11,8 @@ use crate::cad_kernel::CadKernel;
 use crate::math3::{dot, sub};
 use crate::reduced_brep::ReducedFace;
 use crate::solid_extrusions::{
-    RecoveredSourceCapExtrusion, cap_contains, partial_source_cap_extrusion_candidates,
-    profile_contains_with_rotated_ray, signed_area_curves, source_boundary_edge_witness_points,
+    RecoveredSourceCapExtrusion, cap_contains, profile_contains_with_rotated_ray,
+    signed_area_curves, source_boundary_edge_witness_points,
 };
 use anyhow::Result;
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
@@ -55,8 +55,8 @@ fn volume(cap: &RecoveredSourceCapExtrusion) -> Option<f64> {
     (volume.is_finite() && volume > 0.0).then_some(volume)
 }
 
-struct Candidate {
-    cap: RecoveredSourceCapExtrusion,
+struct Candidate<'a> {
+    cap: &'a RecoveredSourceCapExtrusion,
     volume: f64,
     witnesses: Vec<usize>,
 }
@@ -83,26 +83,26 @@ fn weighted_witnesses(points: &[[f64; 3]]) -> Vec<WeightedWitness> {
     witnesses
 }
 
-fn select_caps(
-    caps: Vec<RecoveredSourceCapExtrusion>,
+fn select_caps<'a>(
+    caps: &'a [RecoveredSourceCapExtrusion],
     witnesses: &[[f64; 3]],
-) -> Option<Vec<RecoveredSourceCapExtrusion>> {
+) -> Option<Vec<&'a RecoveredSourceCapExtrusion>> {
     if witnesses.is_empty() {
         return None;
     }
     let remaining_weight = witnesses.len();
     let witnesses = weighted_witnesses(witnesses);
     let mut candidates = caps
-        .into_iter()
+        .iter()
         .filter_map(|cap| {
-            let volume = volume(&cap)?;
-            if witnesses.iter().any(|w| strict_contains(&cap, w.point)) {
+            let volume = volume(cap)?;
+            if witnesses.iter().any(|w| strict_contains(cap, w.point)) {
                 return None;
             }
             let covered = witnesses
                 .iter()
                 .enumerate()
-                .filter_map(|(i, w)| cap_contains(&cap, w.point).then_some(i))
+                .filter_map(|(i, w)| cap_contains(cap, w.point).then_some(i))
                 .collect::<Vec<_>>();
             (!covered.is_empty()).then_some(Candidate {
                 cap,
@@ -172,20 +172,22 @@ pub(super) fn recover<K: CadKernel>(
                 .chain(source_boundary_edge_witness_points(edge))
         })
         .collect::<Vec<_>>();
-    let caps = partial_source_cap_extrusion_candidates(solid);
+    let caps = source.partial_caps();
     let Some(caps) = select_caps(caps, &witnesses) else {
         return Ok(None);
     };
     // For more than two components, assemble smaller features before the
     // large host, in a shared local frame. This avoids repeatedly classifying
     // the largest curved shell against small, nearly coincident attachments.
-    let mut compact = caps.clone();
-    compact.sort_by(|a, b| {
-        volume(a)
-            .unwrap_or(0.0)
-            .total_cmp(&volume(b).unwrap_or(0.0))
+    let mut compact = caps
+        .iter()
+        .map(|&cap| (cap, volume(cap).unwrap_or(0.0)))
+        .collect::<Vec<_>>();
+    compact.sort_by(|(a, av), (b, bv)| {
+        av.total_cmp(bv)
             .then_with(|| a.cap_face_id.cmp(&b.cap_face_id))
     });
+    let compact = compact.into_iter().map(|(cap, _)| cap).collect::<Vec<_>>();
     let centered = AssemblyFrame::centered(
         [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
         witnesses.iter().copied(),
@@ -267,7 +269,8 @@ mod selection_tests {
     fn repeated_boundary_witnesses_retain_greedy_selection_weight() -> anyhow::Result<()> {
         let repeated = [0., 0., 0.];
         let witnesses = [repeated, repeated, repeated, [2., 0., 0.], [3., 1., 0.]];
-        let caps = select_caps(vec![square(10, 0.), square(20, 2.)], &witnesses)
+        let proposals = [square(10, 0.), square(20, 2.)];
+        let caps = select_caps(&proposals, &witnesses)
             .ok_or_else(|| anyhow::anyhow!("both disconnected cap proposals should be selected"))?;
         assert_eq!(
             caps.iter().map(|c| c.cap_face_id).collect::<Vec<_>>(),
