@@ -332,27 +332,24 @@ impl Frame {
         let storage = window()?
             .local_storage()?
             .ok_or_else(|| error("localStorage unavailable"))?;
-        let raw = storage
-            .get_item("monstertruck.viewport.settings.v1")?
-            .ok_or_else(|| error("restored settings missing"))?;
-        let restored: Value =
-            serde_json::from_str(&raw).map_err(|cause| error(cause.to_string()))?;
-        assert_eq!(
-            restored["graphics"]["reconstruction"], reconstruction,
-            "restored reconstruction"
-        );
-        assert_eq!(
-            restored["graphics"]["scale_percent"], scale,
-            "restored scale"
-        );
-        assert!(
-            restored["bindings"]
-                .as_array()
-                .is_some_and(|bindings| bindings
-                    .iter()
-                    .any(|binding| binding["id"] == "wire" && !binding["shortcut"].is_null())),
-            "default wire binding restored"
-        );
+        // Availability means the renderer exists; its first frame publishes
+        // normalized settings and restored default shortcuts asynchronously.
+        self.wait("normalized persisted graphics settings", || {
+            let Some(raw) = storage.get_item("monstertruck.viewport.settings.v1")? else {
+                return Ok(false);
+            };
+            let restored: Value =
+                serde_json::from_str(&raw).map_err(|cause| error(cause.to_string()))?;
+            self.assert_gpu()?;
+            Ok(restored["graphics"]["reconstruction"] == reconstruction
+                && restored["graphics"]["scale_percent"] == scale
+                && restored["bindings"].as_array().is_some_and(|bindings| {
+                    bindings
+                        .iter()
+                        .any(|binding| binding["id"] == "wire" && !binding["shortcut"].is_null())
+                }))
+        })
+        .await?;
         let button = self.element("graphicsSettings")?;
         let wire = self.element("wire")?;
         let before = wire.get_attribute("aria-pressed");
