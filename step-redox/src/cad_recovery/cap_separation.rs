@@ -5,8 +5,8 @@ use crate::{
     cad_ir::Profile2d,
     math2::{cross as cross2, distance as distance2, dot as dot2, norm as norm2, sub as sub2},
     math3::{add, cross, dot, mul, normalize, sub},
-    profile_curves::RecoveredProfileCurve,
-    solid_extrusions::{RecoveredSourceCapExtrusion, angle_on_arc, signed_area_curves},
+    profile_curves::{RecoveredProfileCurve, signed_area_curves},
+    solid_extrusions::{RecoveredSourceCapExtrusion, angle_on_arc},
 };
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
 
@@ -100,18 +100,19 @@ fn supporting_planes(cap: &RecoveredSourceCapExtrusion) -> Vec<Plane> {
             normal: cap.z_axis,
         },
     ];
-    let sign = signed_area_curves(&cap.profile_curves).signum();
-    for curve in &cap.profile_curves {
-        let RecoveredProfileCurve::Line {
-            start_mm, end_mm, ..
-        } = curve
-        else {
-            continue;
-        };
-        let point = world(cap, *start_mm);
-        let direction = sub(world(cap, *end_mm), point);
-        if let Some(normal) = normalize(mul(cross(direction, cap.z_axis), sign), LENGTH) {
-            planes.push(Plane { point, normal });
+    if let Some(sign) = signed_area_curves(&cap.profile_curves).map(f64::signum) {
+        for curve in &cap.profile_curves {
+            let RecoveredProfileCurve::Line {
+                start_mm, end_mm, ..
+            } = curve
+            else {
+                continue;
+            };
+            let point = world(cap, *start_mm);
+            let direction = sub(world(cap, *end_mm), point);
+            if let Some(normal) = normalize(mul(cross(direction, cap.z_axis), sign), LENGTH) {
+                planes.push(Plane { point, normal });
+            }
         }
     }
     planes.retain(|&plane| support_height(cap, plane).is_some_and(|h| h <= LENGTH));
@@ -135,7 +136,7 @@ fn convex_profile(cap: &RecoveredSourceCapExtrusion) -> Option<Vec<[f64; 2]>> {
             Some(*start_mm)
         })
         .collect::<Option<Vec<_>>>()?;
-    let sign = signed_area_curves(&cap.profile_curves).signum();
+    let sign = signed_area_curves(&cap.profile_curves)?.signum();
     if points.len() < 3 || !sign.is_finite() || sign.abs() < 0.5 {
         return None;
     }

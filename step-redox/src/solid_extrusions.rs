@@ -11,6 +11,7 @@ use crate::math3::{
     point_to_unit_line_distance, sub,
 };
 pub use crate::profile_curves::RecoveredProfileCurve;
+use crate::profile_curves::{analytic_profile_volume, signed_area_curves};
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use crate::step_graph::build_index;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
@@ -1695,7 +1696,7 @@ fn convex_line_polygon(curves: &[RecoveredProfileCurve]) -> Option<(Vec<[f64; 2]
         points.push(*start_mm);
     }
 
-    let area = signed_area_curves(curves);
+    let area = signed_area_curves(curves)?;
     if !area.is_finite() || area.abs() <= NUMERICAL_GEOMETRY_MM * NUMERICAL_GEOMETRY_MM {
         return None;
     }
@@ -2272,7 +2273,7 @@ fn canonical_profile_loop(
         .collect::<Option<Vec<_>>>()?;
 
     if !curves.iter().any(RecoveredProfileCurve::is_spline) {
-        let area = signed_area_curves(&curves);
+        let area = signed_area_curves(&curves)?;
         let wrong_winding = if outer { area < 0.0 } else { area > 0.0 };
         if wrong_winding {
             curves = curves
@@ -2609,54 +2610,11 @@ fn point_angle_2d(point: [f64; 2], center: [f64; 2]) -> Option<f64> {
 /// admission criterion; every candidate is still independently checked
 /// against the whole source boundary.
 pub(crate) fn analytic_extrusion_volume(core: &RecoveredSolidExtrusion) -> Option<f64> {
-    if core.profile_loops().flatten().any(|curve| {
-        !matches!(
-            curve,
-            RecoveredProfileCurve::Line { .. } | RecoveredProfileCurve::CircleArc { .. }
-        )
-    }) {
-        return None;
-    }
-    let outer = signed_area_curves(&core.profile_curves).abs();
-    let holes: f64 = core
-        .inner_profile_loops
-        .iter()
-        .map(|loop_| signed_area_curves(loop_).abs())
-        .sum();
-    let volume = (outer - holes) * core.height_mm;
-    (volume.is_finite() && volume > 0.0).then_some(volume)
-}
-
-pub(crate) fn signed_area_curves(curves: &[RecoveredProfileCurve]) -> f64 {
-    curves
-        .iter()
-        .map(|curve| match curve {
-            RecoveredProfileCurve::Line {
-                start_mm, end_mm, ..
-            } => 0.5 * f64::mul_add(end_mm[0], -start_mm[1], start_mm[0] * end_mm[1]),
-            RecoveredProfileCurve::CircleArc {
-                center_mm,
-                radius_mm,
-                start_angle_rad,
-                end_angle_rad,
-                ..
-            } => {
-                let theta0 = *start_angle_rad;
-                let theta1 = *end_angle_rad;
-                let r = *radius_mm;
-                0.5 * f64::mul_add(
-                    r * r,
-                    theta1 - theta0,
-                    f64::mul_add(
-                        r * center_mm[1],
-                        -(theta1.cos() - theta0.cos()),
-                        r * center_mm[0] * (theta1.sin() - theta0.sin()),
-                    ),
-                )
-            }
-            RecoveredProfileCurve::Bezier { .. } | RecoveredProfileCurve::BSpline { .. } => 0.0,
-        })
-        .sum()
+    analytic_profile_volume(
+        &core.profile_curves,
+        &core.inner_profile_loops,
+        core.height_mm,
+    )
 }
 
 fn project2(point: [f64; 3], origin: [f64; 3], x_axis: [f64; 3], y_axis: [f64; 3]) -> [f64; 2] {
@@ -3162,6 +3120,9 @@ mod tests {
                 end_angle_rad: std::f64::consts::PI,
             },
         ];
-        assert!((signed_area_curves(&curves) - std::f64::consts::FRAC_PI_2).abs() < 1.0e-12);
+        assert!(
+            signed_area_curves(&curves)
+                .is_some_and(|area| (area - std::f64::consts::FRAC_PI_2).abs() < 1.0e-12)
+        );
     }
 }

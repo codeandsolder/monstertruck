@@ -1,6 +1,7 @@
 use crate::math2::{cross, distance, dot, sub};
 use crate::profile_curves::RecoveredProfileCurve;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
+use monstertruck_planar::curved::{AnalyticEdge, analytic_area_twice};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct MeridianLine {
@@ -363,7 +364,7 @@ fn node_degree(node: usize, edges: &[(usize, usize, MeridianCurve)]) -> usize {
 }
 
 fn canonicalize_orientation(curves: &mut Vec<MeridianCurve>, tolerance: f64) -> Option<()> {
-    let area = signed_area(curves);
+    let area = signed_area(curves)?;
     if !area.is_finite() || area.abs() <= tolerance * tolerance {
         return None;
     }
@@ -385,26 +386,22 @@ fn canonicalize_orientation(curves: &mut Vec<MeridianCurve>, tolerance: f64) -> 
     Some(())
 }
 
-fn signed_area(curves: &[MeridianCurve]) -> f64 {
-    let mut twice_area = 0.0_f64;
-    for curve in curves {
-        match curve {
-            MeridianCurve::Line(line) => {
-                twice_area += cross(line.start, line.end);
-            }
-            MeridianCurve::Arc(arc) => {
-                let start = arc.start_angle;
-                let end = arc.end_angle;
-                let center_term = arc.center[1].mul_add(
-                    start.cos() - end.cos(),
-                    arc.center[0] * (end.sin() - start.sin()),
-                );
-                let integrand = arc.radius.mul_add(end - start, center_term);
-                twice_area = arc.radius.mul_add(integrand, twice_area);
-            }
-        }
-    }
-    0.5 * twice_area
+fn signed_area(curves: &[MeridianCurve]) -> Option<f64> {
+    let edges = curves.iter().map(|curve| {
+        Some(match curve {
+            MeridianCurve::Line(line) => AnalyticEdge::Line {
+                start: line.start,
+                end: line.end,
+            },
+            MeridianCurve::Arc(arc) => AnalyticEdge::Circle {
+                center: arc.center,
+                radius: arc.radius,
+                start_angle: arc.start_angle,
+                end_angle: arc.end_angle,
+            },
+        })
+    });
+    Some(0.5 * analytic_area_twice(edges)?)
 }
 
 fn point_order(a: [f64; 2], b: [f64; 2]) -> std::cmp::Ordering {

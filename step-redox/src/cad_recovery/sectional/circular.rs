@@ -457,7 +457,9 @@ mod tests {
             let rings = graph.rings().unwrap();
             assert_eq!(rings.len(), 1);
             assert_eq!(rings[0].len(), 1);
-            assert!(crate::solid_extrusions::signed_area_curves(&rings[0]) < 0.0);
+            assert!(
+                crate::profile_curves::signed_area_curves(&rings[0]).is_some_and(|area| area < 0.0)
+            );
         }
     }
 
