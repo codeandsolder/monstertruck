@@ -477,13 +477,7 @@ pub(super) fn node_selected_regions<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
                     Some(Wire::from(pieces.into_iter().flatten().collect::<Vec<_>>()))
                 })
                 .collect::<Option<Vec<_>>>()?;
-            Some(faces_classification::BooleanRegion::new(
-                wires,
-                region.surface(),
-                region.orientation(),
-                region.key(),
-                region.source_face(),
-            ))
+            Some(region.with_boundaries(wires))
         })
         .collect()
 }

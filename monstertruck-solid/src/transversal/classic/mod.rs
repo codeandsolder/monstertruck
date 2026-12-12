@@ -168,7 +168,7 @@ where
             .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index });
     }
     let points =
-        divide_face::sample_points_on_region(region.absolute_boundaries(), &region.surface(), tol)
+        divide_face::sample_points_on_region(region.absolute_boundaries(), region.surface(), tol)
             .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index })?;
     classify_points_inside(winding, points)
         .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index })
@@ -208,7 +208,7 @@ where
             || {
                 divide_face::sample_points_on_region(
                     region.absolute_boundaries(),
-                    &region.surface(),
+                    region.surface(),
                     tol,
                 )
             },
@@ -218,7 +218,7 @@ where
     let [exterior, interior] = classification::unanimous_boundary_contact_sides(
         winding,
         &points,
-        &region.surface(),
+        region.surface(),
         region.orientation(),
         tol,
     )
@@ -253,7 +253,7 @@ where
     let samples = if let Some(face) = region.try_face() {
         classification::sample_points_on_face(&face, tol)?
     } else {
-        divide_face::sample_points_on_region(region.absolute_boundaries(), &region.surface(), tol)?
+        divide_face::sample_points_on_region(region.absolute_boundaries(), region.surface(), tol)?
     };
     let surface = region.surface();
     let classify = |point: Point3| -> Option<bool> {
@@ -301,13 +301,10 @@ where
             .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index });
     }
     let points =
-        divide_face::sample_points_on_region(region.absolute_boundaries(), &region.surface(), tol)
+        divide_face::sample_points_on_region(region.absolute_boundaries(), region.surface(), tol)
             .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index })?;
-    let mut surface = region.surface();
-    if !region.orientation() {
-        surface.invert();
-    }
-    classify_points_relation(winding, points, &surface, tol)
+    let surface = region.oriented_surface();
+    classify_points_relation(winding, points, surface.as_ref(), tol)
         .ok_or(ShapeOpsError::UnknownClassificationFailed { shell_index })
 }
 
@@ -566,28 +563,23 @@ fn positive_region_components<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     tol: f64,
 ) -> Vec<AltRegion<C, S>> {
     let boundaries = region.absolute_boundaries();
-    if boundaries.len() < 2 || region.try_face().is_some() {
+    if boundaries.len() < 2 || region.is_materializable() {
         return vec![region.clone()];
     }
     let mut parts = Vec::with_capacity(boundaries.len());
     for wire in boundaries {
-        if Face::new(vec![wire.clone()], region.surface()).is_err()
+        if Face::<Point3, AltCurve<C, S>, S>::validate_boundaries(std::slice::from_ref(wire))
+            .is_err()
             || divide_face::sample_points_on_region(
                 std::slice::from_ref(wire),
-                &region.surface(),
+                region.surface(),
                 tol,
             )
             .is_none()
         {
             return vec![region.clone()];
         }
-        parts.push(AltRegion::new(
-            vec![wire.clone()],
-            region.surface(),
-            region.orientation(),
-            region.key(),
-            region.source_face(),
-        ));
+        parts.push(region.with_boundaries(vec![wire.clone()]));
     }
     parts
 }

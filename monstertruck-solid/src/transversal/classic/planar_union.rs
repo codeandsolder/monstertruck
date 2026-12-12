@@ -17,9 +17,11 @@ use super::{AltCurve, AltRegion, ShapeOpsCurve, ShapeOpsSurface};
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
 use monstertruck_geometry::prelude::*;
 use monstertruck_meshing::prelude::PolylineCurve;
+use monstertruck_topology::GeometryAccess;
 use monstertruck_topology::{Edge, EdgeId, Face, Shell, VertexId, Wire};
 use rustc_hash::FxHashMap as HashMap;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 type OverlayLoop<C, S> = (Wire<Point3, AltCurve<C, S>>, Vec<Point2>);
 
@@ -29,7 +31,7 @@ struct ProjectedEdge<C> {
 }
 
 struct PlanarArrangement<C, S> {
-    surface: S,
+    surface: Arc<S>,
     cylinder: Option<CylinderChart>,
     polygons: Vec<Vec<Vec<Point2>>>,
     edges: Vec<ProjectedEdge<AltCurve<C, S>>>,
@@ -591,7 +593,7 @@ fn finish_projected_arrangement<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     source: &[AltRegion<C, S>],
     projected: Vec<Vec<Vec<Point2>>>,
     samples: &HashMap<EdgeId<AltCurve<C, S>>, PolylineCurve<Point3>>,
-    surface: S,
+    surface: Arc<S>,
     cylinder: Option<CylinderChart>,
 ) -> Option<PlanarArrangement<C, S>> {
     let mut polygons = Vec::new();
@@ -666,7 +668,7 @@ fn project_source<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     tol: f64,
     certified_curved: bool,
 ) -> Option<PlanarArrangement<C, S>> {
-    let surface = source.first()?.surface();
+    let surface = source.first()?.shared_surface();
     if !matches!(
         surface.try_into_analytic_surface_kind(),
         Some(AnalyticSurfaceKind::Plane(_))
@@ -694,7 +696,7 @@ fn project_source<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
         .first()?
         .front_vertex()?
         .point();
-    let mut cylinder = CylinderChart::new(&surface, first, tol);
+    let mut cylinder = CylinderChart::new(surface.as_ref(), first, tol);
     if let Some(chart) = cylinder.as_mut() {
         let mut world_samples = Vec::new();
         for region in source {
@@ -704,15 +706,16 @@ fn project_source<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
                 .flat_map(|wire| wire.iter())
             {
                 let poly = samples.entry(edge.id()).or_insert_with(|| {
-                    let curve = edge.curve();
-                    PolylineCurve(
-                        curve
-                            .parameter_division(
-                                curve.range_tuple(),
-                                BooleanTolerance::new(tol).mesh_seed,
-                            )
-                            .1,
-                    )
+                    edge.with_geometry(|curve| {
+                        PolylineCurve(
+                            curve
+                                .parameter_division(
+                                    curve.range_tuple(),
+                                    BooleanTolerance::new(tol).mesh_seed,
+                                )
+                                .1,
+                        )
+                    })
                 });
                 world_samples.extend(poly.iter().copied());
             }
@@ -726,7 +729,13 @@ fn project_source<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
             let mut loop_uv = if let Some(chart) = cylinder.as_ref() {
                 project_cylinder_wire(chart, wire, &mut samples, tol)?
             } else {
-                create_parameter_boundary_on_surface(&surface, wire, None, &mut samples, tol)?
+                create_parameter_boundary_on_surface(
+                    surface.as_ref(),
+                    wire,
+                    None,
+                    &mut samples,
+                    tol,
+                )?
             };
             if loop_uv.len() < 3 {
                 return None;
@@ -734,7 +743,7 @@ fn project_source<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
             let front = wire.front_vertex()?;
             if front.id() == wire.back_vertex()?.id() {
                 reconcile_local_wire_uv_closure(
-                    &surface,
+                    surface.as_ref(),
                     cylinder.as_ref(),
                     front.point(),
                     &mut loop_uv.0,
@@ -746,7 +755,7 @@ fn project_source<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     }
     reconcile_shared_vertex_uv(
         source,
-        &surface,
+        surface.as_ref(),
         cylinder.as_ref(),
         &samples,
         &mut projected,
@@ -937,16 +946,16 @@ fn group_planar_contours<W>(
 fn assemble_regions<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     loops: Vec<OverlayLoop<C, S>>,
     reference: &AltRegion<C, S>,
-    surface: &S,
+    surface: &Arc<S>,
 ) -> Option<Vec<AltRegion<C, S>>> {
     Some(
         group_planar_contours(loops)?
             .into_iter()
             .enumerate()
             .map(|(key, wires)| {
-                BooleanRegion::new(
+                BooleanRegion::from_shared(
                     wires,
-                    surface.clone(),
+                    Arc::clone(surface),
                     reference.orientation(),
                     key,
                     reference.source_face(),
@@ -964,23 +973,15 @@ pub(super) fn split_disconnected_planar_region<C: ShapeOpsCurve<S>, S: ShapeOpsS
     region: &AltRegion<C, S>,
     tol: f64,
 ) -> Option<Vec<AltRegion<C, S>>> {
-    let surface = region.surface();
-    let groups = split_disconnected_planar_wires(region.absolute_boundaries(), &surface, tol)?;
+    let groups =
+        split_disconnected_planar_wires(region.absolute_boundaries(), region.surface(), tol)?;
     let parts = groups
         .into_iter()
-        .map(|wires| {
-            BooleanRegion::new(
-                wires,
-                surface.clone(),
-                region.orientation(),
-                region.key(),
-                region.source_face(),
-            )
-        })
+        .map(|wires| region.with_boundaries(wires))
         .collect::<Vec<_>>();
     parts
         .iter()
-        .all(|part| part.try_face().is_some())
+        .all(|part| part.is_materializable())
         .then_some(parts)
 }
 
@@ -1208,14 +1209,8 @@ fn same_oriented_difference_support<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     else {
         return false;
     };
-    let mut lhs_surface = lhs.surface();
-    let mut rhs_surface = rhs.surface();
-    if !lhs.orientation() {
-        lhs_surface.invert();
-    }
-    if !rhs.orientation() {
-        rhs_surface.invert();
-    }
+    let lhs_surface = lhs.oriented_surface();
+    let rhs_surface = rhs.oriented_surface();
     let Some(lhs_uv) = lhs_surface
         .search_parameter(point, None, 100)
         .or_else(|| lhs_surface.search_nearest_parameter(point, None, 100))
@@ -1343,7 +1338,7 @@ pub(super) fn overlay_difference_regions<C: ShapeOpsCurve<S>, S: ShapeOpsSurface
     let mut normalized = Vec::new();
     let mut normalized_positive_count = 0;
     for (index, region) in regions.into_iter().enumerate() {
-        let fragments = if region.try_face().is_none()
+        let fragments = if !region.is_materializable()
             && matches!(
                 region.surface().try_into_analytic_surface_kind(),
                 Some(AnalyticSurfaceKind::Plane(_))
@@ -1843,11 +1838,11 @@ mod tests {
             .point();
         let displaced = point + Vector3::new(0.0, 5.0e-7, 0.0);
         assert!(
-            CylinderChart::new(&surface, displaced, 1.0e-8).is_none(),
+            CylinderChart::new(surface, displaced, 1.0e-8).is_none(),
             "a 500 nm radial error is not a 10 nm certified chart point"
         );
         assert!(
-            CylinderChart::new(&surface, displaced, 1.0e-6).is_some(),
+            CylinderChart::new(surface, displaced, 1.0e-6).is_some(),
             "an explicitly coarser tolerance may qualify the same chart point"
         );
     }
@@ -1923,7 +1918,7 @@ mod tests {
                     .iter()
                     .map(|wire| {
                         create_parameter_boundary_on_surface(
-                            &region.surface(),
+                            region.surface(),
                             wire,
                             None,
                             &mut polylines,

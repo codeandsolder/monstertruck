@@ -11,9 +11,9 @@ use super::tolerance::BooleanTolerance;
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
 use monstertruck_geometry::prelude::{AnalyticSurfaceKind, TryIntoAnalyticSurfaceKind};
 use monstertruck_meshing::prelude::*;
-use monstertruck_topology::{EdgeId, Face, Shell, Wire};
+use monstertruck_topology::{EdgeId, Face, GeometryAccess, Shell, Wire};
 use rustc_hash::FxHashMap as HashMap;
-use std::ops::Deref;
+use std::{borrow::Cow, ops::Deref, sync::Arc};
 
 fn project_to_parameter<S>(
     surface: &S,
@@ -80,103 +80,78 @@ where
     let mut vec = vec![p];
     if let Some(sampled) = sampled_wire {
         for edge in sampled {
-            let poly = edge.curve();
-            let mut previous = vec.last().copied()?;
-            let mut project = |q: &Point3| -> Option<Point2> {
-                previous = project_to_parameter(surface, *q, Some(previous), sampling_tol)?;
-                Some(previous)
-            };
-            let mut add = if edge.orientation() {
-                poly.iter()
-                    .skip(1)
-                    .map(&mut project)
-                    .collect::<Option<Vec<_>>>()?
-            } else {
-                poly.iter()
-                    .rev()
-                    .skip(1)
-                    .map(&mut project)
-                    .collect::<Option<Vec<_>>>()?
-            };
-            vec.append(&mut add);
+            edge.with_geometry(|poly| {
+                for i in 1..poly.len() {
+                    let index = if edge.orientation() {
+                        i
+                    } else {
+                        poly.len() - 1 - i
+                    };
+                    let previous = vec.last().copied()?;
+                    vec.push(project_to_parameter(
+                        surface,
+                        poly[index],
+                        Some(previous),
+                        sampling_tol,
+                    )?);
+                }
+                Some(())
+            })?;
         }
         return Some(PolylineCurve(vec));
     }
 
     for edge in wire {
-        let curve = edge.curve();
-        let poly = polys.entry(edge.id()).or_insert_with(|| {
-            PolylineCurve(
-                curve
-                    .parameter_division(curve.range_tuple(), sampling_tol)
-                    .1,
-            )
+        let (poly, exact_front, exact_back) = edge.with_geometry(|curve| {
+            let poly = polys.entry(edge.id()).or_insert_with(|| {
+                PolylineCurve(
+                    curve
+                        .parameter_division(curve.range_tuple(), sampling_tol)
+                        .1,
+                )
+            });
+            let (t0, t1) = curve.range_tuple();
+            let (exact_front, exact_back) = if edge.orientation() {
+                (curve.evaluate(t0), curve.evaluate(t1))
+            } else {
+                (curve.evaluate(t1), curve.evaluate(t0))
+            };
+            (poly, exact_front, exact_back)
         });
-        // The exact curve endpoints, not independently sampled SSI leader
-        // points, must agree with the topological vertices. The guide may
-        // depart from the exact curve within the mesh sampling budget even
-        // though the vertices remain correct to numerical precision.
-        // Validate the two contracts separately before anchoring this walk.
+        // Exact endpoints and sampled guide endpoints have independent
+        // numerical and tessellation budgets. Preserve both proofs.
         let (sampled_front, sampled_back) = if edge.orientation() {
             (poly.first()?, poly.last()?)
         } else {
             (poly.last()?, poly.first()?)
         };
-        let (t0, t1) = curve.range_tuple();
-        let (exact_front, exact_back) = if edge.orientation() {
-            (curve.evaluate(t0), curve.evaluate(t1))
-        } else {
-            (curve.evaluate(t1), curve.evaluate(t0))
-        };
         let endpoint_tol = DEFAULT_NUMERICAL_TOLERANCES.boolean_curve_endpoint_factor * tol;
-        // The curve's parameter division is only a sampled approximation,
-        // notably for SSI guides. Prove the exact curve endpoint agrees with
-        // the topological vertex at numerical precision, and *independently*
-        // prove the sampled point approximates that exact curve within the
-        // tessellation budget. Never promote a sampled endpoint to exact
-        // topological evidence.
-        if exact_front.distance(edge.front().point()) > endpoint_tol
-            || exact_back.distance(edge.back().point()) > endpoint_tol
+        let front = edge.front().point();
+        let back = edge.back().point();
+        if exact_front.distance(front) > endpoint_tol
+            || exact_back.distance(back) > endpoint_tol
             || sampled_front.distance(exact_front) > sampling_tol
             || sampled_back.distance(exact_back) > sampling_tol
+            || poly.len() < 2
         {
             return None;
         }
-        let mut world_walk = if edge.orientation() {
-            poly.iter().skip(1).copied().collect::<Vec<_>>()
-        } else {
-            poly.iter().rev().skip(1).copied().collect::<Vec<_>>()
-        };
-        *world_walk.last_mut()? = edge.back().point();
-        let mut previous = vec.last().copied()?;
-        let mut project = |q: &Point3| -> Option<Point2> {
-            previous = project_to_parameter(surface, *q, Some(previous), tol)?;
-            Some(previous)
-        };
-        let mut add = world_walk
-            .iter()
-            .map(&mut project)
-            .collect::<Option<Vec<_>>>()?;
-        vec.append(&mut add);
+        for i in 1..poly.len() {
+            let index = if edge.orientation() {
+                i
+            } else {
+                poly.len() - 1 - i
+            };
+            let point = if i + 1 == poly.len() {
+                back
+            } else {
+                poly[index]
+            };
+            let previous = vec.last().copied()?;
+            vec.push(project_to_parameter(surface, point, Some(previous), tol)?);
+        }
     }
     Some(PolylineCurve(vec))
-}
-
-fn create_parameter_boundary<C, S>(
-    face: &Face<Point3, C, S>,
-    wire: &Wire<Point3, C>,
-    sampled_wire: Option<&Wire<Point3, PolylineCurve<Point3>>>,
-    polys: &mut HashMap<EdgeId<C>, PolylineCurve<Point3>>,
-    tol: f64,
-) -> Option<PolylineCurve<Point2>>
-where
-    C: BoundedCurve<Point = Point3> + ParameterDivision1D<Point = Point3> + Clone,
-    S: Clone
-        + ParametricSurface3D
-        + SearchParameter<SurfaceParameter, Point = Point3>
-        + SearchNearestParameter<SurfaceParameter, Point = Point3>,
-{
-    create_parameter_boundary_on_surface(&face.surface(), wire, sampled_wire, polys, tol)
 }
 
 #[derive(Clone, Debug)]
@@ -189,7 +164,7 @@ struct WireChunk<'a, C> {
 #[derive(Clone, Debug)]
 struct FaceFragment<C, S> {
     wires: Vec<Wire<Point3, C>>,
-    surface: S,
+    surface: Arc<S>,
     orientation: bool,
 }
 
@@ -209,10 +184,11 @@ fn polyline_interior_candidates(poly: &PolylineCurve<Point2>) -> Vec<Point2> {
     if area.abs() <= polyline_area_epsilon(poly) {
         return Vec::new();
     }
-    let mut domain = poly.clone();
-    if area < 0.0 {
-        domain.invert();
-    }
+    let domain = if area < 0.0 {
+        Cow::Owned(poly.inverse())
+    } else {
+        Cow::Borrowed(poly)
+    };
     let points = &poly.0;
     if points.len() < 2 {
         return Vec::new();
@@ -456,14 +432,13 @@ fn polyline_area_epsilon(poly: &PolylineCurve<Point2>) -> f64 {
 }
 
 fn materialize_pre_face<C, S>(
-    face: &Face<Point3, C, S>,
+    surface: Arc<S>,
+    orientation: bool,
     pre_face: Vec<WireChunk<'_, C>>,
 ) -> (FaceFragment<C, S>, ShapesOpStatus)
 where
     C: Clone,
-    S: Clone,
 {
-    let surface = face.surface();
     let status = pre_face
         .iter()
         .find(|chunk| chunk.wire.status() != ShapesOpStatus::Unknown)
@@ -471,11 +446,10 @@ where
     let wires = pre_face
         .into_iter()
         .map(|chunk| {
-            let wire = chunk.wire.deref().clone();
             if chunk.reverse_for_face {
-                wire.inverse()
+                chunk.wire.deref().inverse()
             } else {
-                wire
+                chunk.wire.deref().clone()
             }
         })
         .collect::<Vec<_>>();
@@ -483,14 +457,14 @@ where
     // region. Cancel only those exact shared uses; the remaining directed
     // edges then form the true exterior, including an opening into a cavity.
     let wires = match cancel_retraced_edge_uses(&wires) {
-        Some((normalized, true)) => normalized,
+        Some(Cow::Owned(normalized)) => normalized,
         _ => wires,
     };
     (
         FaceFragment {
             wires,
             surface,
-            orientation: face.orientation(),
+            orientation,
         },
         status,
     )
@@ -577,8 +551,10 @@ fn adjoining_negative_contour_parent<C: Clone>(
                 .map(|existing| existing.wire.deref().clone())
                 .collect::<Vec<_>>();
             wires.push(chunk.wire.deref().clone());
-            let (normalized, cancelled) = cancel_retraced_edge_uses(&wires)?;
-            (cancelled && normalized.len() == 1).then_some(index)
+            match cancel_retraced_edge_uses(&wires)? {
+                Cow::Owned(normalized) if normalized.len() == 1 => Some(index),
+                _ => None,
+            }
         })
 }
 
@@ -596,8 +572,9 @@ where
         + SearchParameter<SurfaceParameter, Point = Point3>
         + SearchNearestParameter<SurfaceParameter, Point = Point3>,
 {
+    let surface = Arc::new(face.surface());
     let is_planar = matches!(
-        face.surface().try_into_analytic_surface_kind(),
+        surface.try_into_analytic_surface_kind(),
         Some(AnalyticSurfaceKind::Plane(_))
     );
     let (mut pre_faces, mut negative_wires) = (Vec::new(), Vec::new());
@@ -609,7 +586,13 @@ where
             let sampled_wire = sampled_loops
                 .and_then(|sampled| sampled.get(wire_index))
                 .map(Deref::deref);
-            let poly = create_parameter_boundary(face, wire, sampled_wire, &mut map, tol)?;
+            let poly = create_parameter_boundary_on_surface(
+                surface.as_ref(),
+                wire,
+                sampled_wire,
+                &mut map,
+                tol,
+            )?;
             let area = polyline_signed_area(&poly);
             if area.abs() <= polyline_area_epsilon(&poly) {
                 return Some(());
@@ -704,7 +687,9 @@ where
         pre_faces
             .into_iter()
             .filter(|pre_face| !pre_face.is_empty())
-            .map(|pre_face| materialize_pre_face(face, pre_face))
+            .map(|pre_face| {
+                materialize_pre_face(Arc::clone(&surface), face.orientation(), pre_face)
+            })
             .collect(),
     )
 }
@@ -1131,6 +1116,7 @@ mod tests {
 
         let divided = divide_one_face(&face, &loops, None, 0.01).expect("split must succeed");
         assert_eq!(divided.len(), 2);
+        assert!(Arc::ptr_eq(&divided[0].0.surface, &divided[1].0.surface));
         assert!(divided.iter().all(|(face, _)| face.boundaries().len() == 1));
         assert!(
             divided
