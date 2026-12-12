@@ -7,6 +7,7 @@
 //! Outward-rounded subdivision refines that bound without sampling assumptions.
 use crate::{
     IntervalControl,
+    analytic_bezier_partition::product_weights,
     analytic_tensor_partition::{Net, boundary_spans, common_partition, extract, split},
     prelude::{BsplineSurface, Vector4},
 };
@@ -36,39 +37,6 @@ pub struct TensorDeviationCertificate {
     pub knot_rectangles: usize,
     /// Total visited proof cells.
     pub visited_cells: usize,
-}
-
-fn binomials(degree: usize) -> Option<Vec<Interval>> {
-    let degree = u32::try_from(degree).ok()?;
-    let mut result = vec![Interval::point(1.0)];
-    for i in 0..degree {
-        let next = result
-            .last()?
-            .scale(f64::from(degree - i))
-            .checked_div(Interval::point(f64::from(i + 1)))?;
-        result.push(next);
-    }
-    Some(result)
-}
-
-fn product_weights(a: usize, b: usize) -> Option<Vec<Vec<Interval>>> {
-    let left = binomials(a)?;
-    let right = binomials(b)?;
-    let combined = binomials(a.checked_add(b)?)?;
-    left.iter()
-        .enumerate()
-        .map(|(i, x)| {
-            right
-                .iter()
-                .enumerate()
-                .map(|(j, y)| {
-                    x.mul_outward(*y)
-                        .checked_div(combined[i + j])?
-                        .intersection(Interval::range(0.0, 1.0))
-                })
-                .collect()
-        })
-        .collect()
 }
 
 fn difference_net(a: &Net, b: &Net, remaining: &mut usize) -> Option<Net> {
