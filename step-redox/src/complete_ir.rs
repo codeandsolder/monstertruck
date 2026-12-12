@@ -5952,36 +5952,48 @@ END-ISO-10303-21;
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
+    fn certified_single_source(
+        input: &[u8],
+        kernel: &crate::cad_kernel::monstertruck::MonstertruckKernel,
+        label: &str,
+    ) -> Result<(CompleteIr, Vec<EntityInstance>, u64)> {
+        let exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
+        let [section]: [_; 1] = exchange
+            .data
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("{label}: expected exactly one DATA section"))?;
+        let ids = crate::brep::manifold_solid_ids(&section.entities);
+        let &[solid_id] = ids.as_slice() else {
+            bail!("{label}: expected exactly one source solid");
+        };
+        let report = recover_complete_ir_with_kernel_bytes(input, kernel)?;
+        assert_eq!(report.body_count, 1, "{label}");
+        assert_eq!(
+            report.constructively_recovered_solid_count, 1,
+            "{label}: {:?}",
+            report.kernel_recovery_failures
+        );
+        assert_eq!(report.unrecovered_solid_count, 0, "{label}");
+        assert_eq!(
+            report.source_boundary_verified_solids,
+            [report.body_scan.solids[0].source],
+            "{label}"
+        );
+        Ok((report, section.entities, solid_id))
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
     fn verify_targeted_analytic_sources(samples: &[(&str, &[u8], TargetedFamily)]) -> Result<()> {
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
         for &(label, input, family) in samples {
-            let exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
-            let [section] = exchange.data.as_slice() else {
-                bail!("{label}: expected sole source DATA section");
-            };
-            let ids = crate::brep::manifold_solid_ids(&section.entities);
-            let &[solid_id] = ids.as_slice() else {
-                bail!("{label}: expected exactly one source solid");
-            };
-            let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
-            assert_eq!(report.body_count, 1, "{label}");
-            assert_eq!(
-                report.constructively_recovered_solid_count, 1,
-                "{label}: {:?}",
-                report.kernel_recovery_failures
-            );
-            assert_eq!(
-                report.source_boundary_verified_solids,
-                [report.body_scan.solids[0].source],
-                "{label}"
-            );
+            let (report, entities, solid_id) = certified_single_source(input, &kernel, label)?;
             let fragment = selected_unique_source_fragment(&report)?;
             assert!(
                 family.matches(fragment, solid_id),
                 "{label}: unexpected constructive family {:?}",
                 fragment.source
             );
-            verify_fragment_replay(&kernel, fragment, solid_id, &section.entities, label)?;
+            verify_fragment_replay(&kernel, fragment, solid_id, &entities, label)?;
         }
         Ok(())
     }
@@ -6056,37 +6068,13 @@ END-ISO-10303-21;
         ];
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
         for &(label, source, side_count, arc_count, height) in samples {
-            let exchange = monstertruck_io::step::load::ParsedStepSource::parse(source)?.exchange;
-            let [section] = exchange.data.as_slice() else {
-                bail!("{label}: source did not contain exactly one DATA section");
-            };
-            let ids = crate::brep::manifold_solid_ids(&section.entities);
-            let &[solid_id] = ids.as_slice() else {
-                bail!("{label}: expected exactly one solid");
-            };
-            let report = recover_complete_ir_with_kernel_bytes(source, &kernel)?;
-            assert_eq!(report.body_count, 1, "{label}");
-            assert_eq!(
-                report.unrecovered_solid_count, 0,
-                "{label}: {:?}",
-                report.kernel_recovery_failures
-            );
-            assert_eq!(
-                report.source_boundary_verified_solids,
-                [report.body_scan.solids[0].source],
-                "{label}"
-            );
+            let (report, entities, solid_id) = certified_single_source(source, &kernel, label)?;
             let selected = selected_unique_source_fragment(&report)?;
             crate::test_fixtures::assert_authored_prism(
-                selected,
-                &section.entities,
-                solid_id,
-                height,
-                side_count,
-                arc_count,
+                selected, &entities, solid_id, height, side_count, arc_count,
             )
             .with_context(|| label.to_owned())?;
-            verify_fragment_replay(&kernel, selected, solid_id, &section.entities, label)?;
+            verify_fragment_replay(&kernel, selected, solid_id, &entities, label)?;
         }
         Ok(())
     }
