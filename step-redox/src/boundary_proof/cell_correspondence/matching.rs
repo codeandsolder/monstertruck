@@ -118,8 +118,22 @@ fn chain_geometry_matches(
     {
         *primary_is_second = !*primary_is_second;
     }
+    if let (
+        BoundaryChainKey::ScrewTrim {
+            curve: target_curve,
+            ..
+        },
+        BoundaryChainKey::ScrewTrim { curve, .. },
+    ) = (target, &mut remapped)
+    {
+        // The real rational coefficients are compared below by the
+        // complete ordered metric. Only endpoint cells are remapped here.
+        curve.clone_from(target_curve);
+    }
     if reverse {
-        let BoundaryChainKey::Open { endpoints_mm, .. } = &mut remapped else {
+        let (BoundaryChainKey::Open { endpoints_mm, .. }
+        | BoundaryChainKey::ScrewTrim { endpoints_mm, .. }) = &mut remapped
+        else {
             return false;
         };
         endpoints_mm.reverse();
@@ -153,7 +167,12 @@ fn local_matches(
             continue;
         }
         for reverse in [false, true] {
-            if reverse && !matches!(source.key, BoundaryChainKey::Open { .. }) {
+            if reverse
+                && !matches!(
+                    source.key,
+                    BoundaryChainKey::Open { .. } | BoundaryChainKey::ScrewTrim { .. }
+                )
+            {
                 continue;
             }
             let Ok(endpoints) = endpoint_pairs(source, target, reverse) else {

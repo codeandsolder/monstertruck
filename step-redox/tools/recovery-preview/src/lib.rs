@@ -1097,6 +1097,7 @@ const fn support_kind(support: &OrientedSupportKey) -> &'static str {
         OrientedSupportKey::Sphere { .. } => "Sphere",
         OrientedSupportKey::Torus { .. } => "Torus",
         OrientedSupportKey::SplineStrip { .. } => "Spline strip",
+        OrientedSupportKey::ScrewStrip { .. } => "Screw strip",
     }
 }
 
@@ -1572,6 +1573,48 @@ mod tests {
                 .iter()
                 .any(|group| group.polygons > 0 && !group.sources.is_empty())
         );
+        Ok(())
+    }
+
+    #[test]
+    fn split_ring_antenna_displays_complete_certified_native_replay() -> Result<()> {
+        let bytes = include_bytes!("../../../validation/fixtures/native_split_ring_antenna.step");
+        let mut session = PreviewSession::open(bytes)?;
+        let body = session.summary().bodies.first().context("fixture body")?;
+        assert_eq!(body.id, "4570");
+        let source = session.tessellate(body.section, body.id.parse()?, 0.01, None)?;
+        assert_eq!(source.info.status, "complete", "{:?}", source.info.notes);
+        assert!(source.info.triangles > 0);
+        let native = session.recover_native()?;
+        assert_eq!(native.info.status, "complete", "{:?}", native.info.notes);
+        assert_eq!(native.info.native_boundary_verified, Some(true));
+        assert!(native.info.triangles > 0);
+        assert_eq!(
+            native.info.native_correspondence_faces,
+            Some(native.info.topology_faces)
+        );
+        let authored_faces = source
+            .info
+            .groups
+            .iter()
+            .flat_map(|group| &group.sources)
+            .collect::<BTreeSet<_>>();
+        let recovered_faces = native
+            .info
+            .groups
+            .iter()
+            .flat_map(|group| &group.sources)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(recovered_faces, authored_faces);
+        assert!(
+            native
+                .info
+                .groups
+                .iter()
+                .any(|group| group.label.starts_with("Screw strip") && group.polygons > 0)
+        );
+        assert_eq!(native.vertices.len(), native.info.triangles * 18);
+        assert_eq!(native.triangle_groups.len(), native.info.triangles);
         Ok(())
     }
 

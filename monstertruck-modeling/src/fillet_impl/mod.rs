@@ -1,5 +1,5 @@
 mod planar_network;
-use planar_network::try_round_planar_network;
+use planar_network::round_planar_network;
 
 use monstertruck_fillet::{FilletIntersectionCurve, ParameterCurveLinear};
 use monstertruck_geometry::prelude::*;
@@ -30,8 +30,30 @@ pub fn fillet_edges(
             RadiusSpec::PerEdge(radii) => Some(radii.as_slice()),
             RadiusSpec::Variable(_) => None,
         };
-        if radii.is_some_and(|radii| try_round_planar_edges(shell, edges, radii)) {
-            return Ok(());
+        if let Some(radii) = radii {
+            match round_planar_network(shell, edges, radii) {
+                Ok(rebuilt) => {
+                    *shell = rebuilt;
+                    return Ok(());
+                }
+                Err(native) => {
+                    return monstertruck_fillet::fillet_edges_generic(shell, edges, Some(options))
+                        .map_err(|general| {
+                            use monstertruck_fillet::FilletError;
+                            match general {
+                                FilletError::UnsupportedGeometry { .. }
+                                | FilletError::GeometryFailed { .. }
+                                | FilletError::FilletSurfaceComputationFailed => {
+                                    FilletError::RoundConstruction {
+                                        native,
+                                        general: Box::new(general),
+                                    }
+                                }
+                                other => other,
+                            }
+                        });
+                }
+            }
         }
     }
     monstertruck_fillet::fillet_edges_generic(shell, edges, Some(options))
@@ -45,14 +67,14 @@ pub fn try_round_planar_edges(
     edges: &[crate::Edge],
     radii: &[f64],
 ) -> bool {
-    let Some(rebuilt) = try_round_planar_network(shell, edges, radii) else {
+    let Ok(rebuilt) = round_planar_network(shell, edges, radii) else {
         return false;
     };
     *shell = rebuilt;
     true
 }
 
-/// Attempt native planar chamfer construction without general solver
+/// Attempt native planar seam or tangent cap-rim chamfer construction without general solver
 /// fallback. Failure leaves the shell unchanged.
 #[must_use = "check whether analytic construction succeeded before considering fallback"]
 pub fn try_chamfer_planar_edges(
@@ -60,35 +82,36 @@ pub fn try_chamfer_planar_edges(
     edges: &[crate::Edge],
     setbacks: &[f64],
 ) -> bool {
-    let Some(rebuilt) = planar_network::try_chamfer_planar_network(shell, edges, setbacks) else {
+    let Ok(rebuilt) = planar_network::chamfer_planar_network(shell, edges, setbacks) else {
         return false;
     };
     *shell = rebuilt;
     true
 }
 
-/// Form planar chamfers using physical, equal setbacks measured from the
-/// sharp seam on each carrier.
+/// Form planar seam and tangent cap-rim chamfers using physical, equal
+/// setbacks measured from the sharp seam on each carrier.
 ///
 /// The native graph edits only incident topology; unsupported corner topology
 /// may use the generic solver with the correctly
 /// converted auxiliary rolling radii.
 /// # Errors
-/// Returns an error for nonplanar or invalid selections, or failed construction.
+/// Returns an error for unsupported or invalid selections, or failed construction.
 pub fn chamfer_planar_edges(
     shell: &mut crate::Shell,
     edges: &[crate::Edge],
     setbacks: &[f64],
 ) -> std::result::Result<(), monstertruck_fillet::FilletError> {
     use monstertruck_fillet::{FilletError, FilletOptions, FilletProfile, RadiusSpec};
-    if try_chamfer_planar_edges(shell, edges, setbacks) {
-        return Ok(());
-    }
-    let radii = planar_network::planar_chamfer_radii(shell, edges, setbacks).ok_or(
-        FilletError::UnsupportedGeometry {
-            context: "chamfer requires certified straight seams and convex planar carriers",
-        },
-    )?;
+    let context = match planar_network::chamfer_planar_network(shell, edges, setbacks) {
+        Ok(rebuilt) => {
+            *shell = rebuilt;
+            return Ok(());
+        }
+        Err(reason) => reason,
+    };
+    let radii = planar_network::planar_chamfer_radii(shell, edges, setbacks)
+        .ok_or(FilletError::UnsupportedGeometry { context })?;
     fillet_edges(
         shell,
         edges,
@@ -100,8 +123,8 @@ pub fn chamfer_planar_edges(
     )
 }
 
-/// Form exact unequal planar bevels, with the first setback attached to a
-/// specified carrier normal independently of face iteration order.
+/// Form exact unequal bevels, with the first setback attached to a
+/// specified planar carrier normal independently of face iteration order.
 /// # Errors
 /// Returns an error if the selected topology does not support native construction.
 pub fn chamfer_carrier_edges(
@@ -114,7 +137,7 @@ pub fn chamfer_carrier_edges(
     let rebuilt =
         planar_network::try_carrier_chamfer(shell, edges, setbacks, first_normal, second_setback)
             .ok_or(monstertruck_fillet::FilletError::UnsupportedGeometry {
-            context: "carrier-bound planar chamfer construction failed",
+            context: "carrier-bound chamfer construction failed",
         })?;
     *shell = rebuilt;
     Ok(())
