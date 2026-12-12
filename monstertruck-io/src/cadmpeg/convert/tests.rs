@@ -1920,7 +1920,7 @@ fn occurrence(
                 .model
                 .product_definitions
                 .iter()
-                .find(|definition| definition.id.as_str() == "test:root")
+                .find(|definition| definition.id.as_str() == "test:model:product#root")
             {
                 root.id.to_string()
             } else {
@@ -1929,10 +1929,10 @@ fn occurrence(
                     .model
                     .product_definitions
                     .push(ProductDefinition::new(
-                        ident("test:root"),
+                        ident("test:model:product#root"),
                         Storage::Embedded,
                     ));
-                "test:root".to_owned()
+                "test:model:product#root".to_owned()
             }
         }
     };
@@ -2150,6 +2150,106 @@ fn reused_subassembly_places_same_child_on_each_path() {
     assert_eq!(imported.bodies.len(), 2);
     assert!(first_vertex(&imported.bodies[0]).distance(Point3::new(105.0, 0.0, 0.0)) < 1e-12);
     assert!(first_vertex(&imported.bodies[1]).distance(Point3::new(-90.0, 0.0, 0.0)) < 1e-12);
+}
+
+#[test]
+fn nested_instance_placement_override_affects_only_its_path() {
+    use cadmpeg_ir::design::selection::{OccurrencePath, PathStep, StepRef};
+    use cadmpeg_ir::products::NestedOverride;
+    let mut builder = triangle_sheet();
+    let body = builder.ir.geometry.bodies[0].id.to_string();
+    let part = definition(&mut builder, &[&body]);
+    let assembly = definition(&mut builder, &[]);
+    let left = occurrence(
+        &mut builder,
+        &assembly,
+        None,
+        translation(100.0, 0.0, 0.0),
+        1.0,
+    );
+    occurrence(
+        &mut builder,
+        &assembly,
+        None,
+        translation(-100.0, 0.0, 0.0),
+        1.0,
+    );
+    let child = occurrence(
+        &mut builder,
+        &part,
+        Some(&left),
+        translation(5.0, 0.0, 0.0),
+        1.0,
+    );
+    builder.ir.model.occurrences[0]
+        .overrides
+        .push(NestedOverride {
+            path: OccurrencePath(vec![PathStep {
+                occurrence: StepRef::Occurrence(ident(&child)),
+                configuration: None,
+            }]),
+            transform: Some(translation(9.0, 0.0, 0.0)),
+            suppressed: None,
+            visible: None,
+            representation: None,
+        });
+    let imported = builder.import().expect("overridden assembly converts");
+    assert!(imported.refused.is_empty());
+    assert_eq!(imported.bodies.len(), 2);
+    assert!(first_vertex(&imported.bodies[0]).distance(Point3::new(109.0, 0.0, 0.0)) < 1e-12);
+    assert!(first_vertex(&imported.bodies[1]).distance(Point3::new(-95.0, 0.0, 0.0)) < 1e-12);
+}
+
+#[test]
+fn instance_body_replacement_preserves_other_paths() {
+    use cadmpeg_ir::design::selection::{OccurrencePath, PathStep, StepRef};
+    use cadmpeg_ir::products::InstanceBodies;
+    let mut builder = triangle_sheet();
+    let body = builder.ir.geometry.bodies[0].id.to_string();
+    let part = definition(&mut builder, &[&body]);
+    let left = occurrence(&mut builder, &part, None, translation(100.0, 0.0, 0.0), 1.0);
+    occurrence(
+        &mut builder,
+        &part,
+        None,
+        translation(-100.0, 0.0, 0.0),
+        1.0,
+    );
+    let mut replacement = builder.ir.geometry.bodies[0].clone();
+    replacement.id = ident(&builder.id("body"));
+    replacement.transform = Some(translation(0.0, 8.0, 0.0));
+    let replacement_id = replacement.id.clone();
+    builder.ir.geometry.bodies.push(replacement);
+    builder
+        .ir
+        .model
+        .product_definitions
+        .iter_mut()
+        .find(|definition| definition.id.as_str() == "test:model:product#root")
+        .unwrap()
+        .instance_bodies
+        .push(InstanceBodies {
+            occurrence: OccurrencePath(vec![PathStep {
+                occurrence: StepRef::Occurrence(ident(&left)),
+                configuration: None,
+            }]),
+            bodies: vec![replacement_id],
+        });
+    let imported = builder.import().expect("replacement converts");
+    assert!(imported.refused.is_empty());
+    assert_eq!(imported.bodies.len(), 2);
+    assert!(
+        imported
+            .bodies
+            .iter()
+            .any(|body| first_vertex(body).distance(Point3::new(100.0, 8.0, 0.0)) < 1e-12)
+    );
+    assert!(
+        imported
+            .bodies
+            .iter()
+            .any(|body| first_vertex(body).distance(Point3::new(-100.0, 0.0, 0.0)) < 1e-12)
+    );
 }
 
 /// A body that fails to convert is refused ONCE, naming how many instances it
