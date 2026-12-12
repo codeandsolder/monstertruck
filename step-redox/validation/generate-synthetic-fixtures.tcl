@@ -539,7 +539,7 @@ proc periodic_rails {} {
 # Exact tensor-product re-encoding of the authored cubic extrusion sides.
 # The u coordinate and original negative-z extrusion parameter are preserved:
 # the linear v poles at the host plane and cutter floor have v=-depth,0.
-proc encode_batched_spline_strips {path} {
+proc encode_spline_strips {path cap_height expected_count} {
     lassign [read_authored_step $path] text records
     set next [lindex [lsort -integer [dict keys $records]] end]
     prune_chart_curves records
@@ -547,8 +547,9 @@ proc encode_batched_spline_strips {path} {
     dict for {id record} $records {
         if {![regexp {^SURFACE_OF_LINEAR_EXTRUSION\('',#([0-9]+),#([0-9]+)\)$} $record -> curve vector]} {continue}
         set profile [dict get $records $curve]
+        regsub -all {\s+} $profile "" profile
         set poles [record_refs $profile]
-        if {[llength $poles] != 4 || ![string match "B_SPLINE_CURVE_WITH_KNOTS('',3,*" $profile] ||
+        if {![regexp {^B_SPLINE_CURVE_WITH_KNOTS\('',3,\([^)]*\),\.UNSPECIFIED\.,\.F\.,\.F\.,\(([^)]*)\),\(([^)]*)\),\.[A-Z_]+\.\)$} $profile -> multiplicities knots] ||
             ![regexp {^VECTOR\('',#([0-9]+),1\.\)$} [dict get $records $vector] -> direction] ||
             ![regexp {^DIRECTION\('',\(-?0\.,-?0\.,-1\.\)\)$} [dict get $records $direction]]} {
             error "unexpected authored cubic extrusion #$id"
@@ -559,16 +560,16 @@ proc encode_batched_spline_strips {path} {
             if {![regexp {^CARTESIAN_POINT\('',\(([^,]+),([^,]+),([^,]+)\)\)$} [dict get $records $pole] -> x y z]} {
                 error "unexpected authored pole #$pole"
             }
-            if {$depth eq ""} {set depth [expr {3.0-$z}]}
-            if {abs(3.0-$z-$depth)>1e-14} {error "nonplanar authored profile"}
+            if {$depth eq ""} {set depth [expr {$cap_height-$z}]}
+            if {abs($cap_height-$z-$depth)>1e-14} {error "nonplanar authored profile"}
             incr next
-            dict set records $next "CARTESIAN_POINT('',($x,$y,3.))"
+            dict set records $next "CARTESIAN_POINT('',($x,$y,$cap_height))"
             lappend rows "(#$next,#$pole)"
         }
-        dict set records $id "B_SPLINE_SURFACE_WITH_KNOTS('',3,1,([join $rows ,]),.UNSPECIFIED.,.F.,.F.,.F.,(4,4),(2,2),(0.,1.),([format %.17E [expr {-$depth}]],0.),.UNSPECIFIED.)"
+        dict set records $id "B_SPLINE_SURFACE_WITH_KNOTS('',3,1,([join $rows ,]),.UNSPECIFIED.,.F.,.F.,.F.,($multiplicities),(2,2),($knots),([format %.17E [expr {-$depth}]],0.),.UNSPECIFIED.)"
         incr count
     }
-    if {$count != 13} {error "expected thirteen authored tensor-product strips"}
+    if {$count != $expected_count} {error "unexpected authored tensor-product strip count"}
     write_authored_step $path $text $records
 }
 
@@ -588,7 +589,7 @@ proc batched_spline_reliefs {} {
         incr i
     }
     export_fixture synthetic_batched_spline_reliefs $body
-    encode_batched_spline_strips synthetic_batched_spline_reliefs.step
+    encode_spline_strips synthetic_batched_spline_reliefs.step 3. 13
 }
 
 # Construct a single shared product representation from the authored
@@ -856,6 +857,58 @@ proc bent_material_solids {} {
     export_fixture synthetic_transverse_tab_bend body
 }
 
+# Independent host Boolean and mixed straight/circular section regression
+# bodies. The cubic tools meet exactly coincident cap planes.
+proc relief_host_variants {} {
+    box a 0 0 0 12 6 3
+    box b 3 -2 0 6 10 2
+    bfuse host a b
+    unifysamedom host host
+    spline_relief_tool tool 1 1 2.8 .2
+    bcut body host tool
+    spline_relief_tool tool 4 -1.8 1.8 .2
+    bcut body body tool
+    unifysamedom body body
+    export_fixture synthetic_boolean_host_reliefs body
+
+    box base 0 0 0 10 8 2
+    capsule top 2 4 2 6 2 1
+    bfuse host base top
+    unifysamedom host host
+    spline_relief_tool tool 3 3.2 2.8 .2
+    bcut body host tool
+    unifysamedom body body
+    export_fixture synthetic_mixed_section_relief body
+
+    # Two unequal rounded stations expose an additional local feature layer.
+    capsule base 0 0 2 6 0 .9
+    capsule top .4 .25 1.4 5.2 .9 2.1
+    bfuse host base top
+    unifysamedom host host
+    spline_relief_tool tool 1 -.4 2.8 .2
+    bcut body host tool
+    unifysamedom body body
+    export_fixture synthetic_layered_capsule_relief body
+}
+
+# Two cubic Bezier spans, with x reversing and y reversing near both
+# terminals. The profile is embedded by separated span hulls, not by
+# monotonicity of either coordinate. Retain the exact source knot vector.
+proc turning_spline_relief {} {
+    polyline side0 0 0 0 -1 0 0 -1 4 0 0 4 0
+    bsplinecurve turning 3 3 0 4 0.5 3 1 4 0 0 0 1 1 -.001 0 1 2 1 0 1 2 2 0 1 2 3 0 1 1 4.001 0 1 0 4 0 1
+    mkedge side1 turning
+    wire w side0 side1
+    mkplane f w
+    prism tool f 0 0 .2
+    ttranslate tool 4 1 2.8
+    box host 12 8 3
+    bcut body host tool
+    unifysamedom body body
+    export_fixture synthetic_turning_spline_relief body
+    encode_spline_strips synthetic_turning_spline_relief.step 3. 1
+}
+
 if {[catch {
     rational_prism
     relief
@@ -878,6 +931,8 @@ if {[catch {
     tapered_reliefs
     batched_tapered_reliefs
     bent_material_solids
+    relief_host_variants
+    turning_spline_relief
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

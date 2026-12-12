@@ -240,6 +240,30 @@
       "local_step": "fixtures/synthetic_transverse_tab_bend.step",
       "sha256": "db9e2f18640b185e9a2ed23c3ebe22a19e794e2a92928d562bcb0bea4a320416",
       "source_note": "Independent bent strip with rounded tab extruded in a perpendicular direction."
+    },
+    "boolean_host_reliefs": {
+      "filename": "synthetic_boolean_host_reliefs.step",
+      "local_step": "fixtures/synthetic_boolean_host_reliefs.step",
+      "sha256": "39a31f14dabb0f88d5525ca084130bbbb9f1a28367826012b392fe24a43487dc",
+      "source_note": "Independent intersecting planar host solids with cubic cuts on distinct cap planes."
+    },
+    "mixed_section_relief": {
+      "filename": "synthetic_mixed_section_relief.step",
+      "local_step": "fixtures/synthetic_mixed_section_relief.step",
+      "sha256": "67a929e3227157b5f2af5d5beb68cab3920890f647bedb6a06b35bc9712f19a2",
+      "source_note": "Independent planar base with circular-ended upper station and cubic recess."
+    },
+    "layered_capsule_relief": {
+      "filename": "synthetic_layered_capsule_relief.step",
+      "local_step": "fixtures/synthetic_layered_capsule_relief.step",
+      "sha256": "a683adf5bce22bde5007ff41719de76020a1f737093327a6acdd94c43e18dc0b",
+      "source_note": "Independent unequal rounded stations with cubic recess; nested feature layers."
+    },
+    "turning_spline_relief": {
+      "filename": "synthetic_turning_spline_relief.step",
+      "local_step": "fixtures/synthetic_turning_spline_relief.step",
+      "sha256": "0193f8d5705ab7f3e0e9e072a74a353d7032f40b0243487baa2b1a36b1819107",
+      "source_note": "Independent embedded nonmonotone two-span cubic relief with exact tensor-product carrier."
     }
   },
   "cases": [

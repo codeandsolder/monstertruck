@@ -4789,15 +4789,108 @@ END-ISO-10303-21;
     #[cfg(feature = "cad-kernel-monstertruck")]
     source_verified_relief_cases! {
         native_large_relief_housing_recovery_is_source_verified => "native_relief_housing_271239a1.step",
-        native_relief_on_boolean_host_is_source_verified => "native_relief_boolean_host_22bfe2fc.step",
         synthetic_circular_reliefs_is_source_verified => "synthetic_circular_reliefs.step",
         synthetic_translated_circular_reliefs_is_source_verified => "synthetic_translated_circular_reliefs.step",
-        native_relief_mixed_sectional_host_is_source_verified => "native_relief_mixed_65712a81.step",
-        native_turning_spline_relief_is_source_verified => "native_relief_turning_09b26184.step",
         native_relief_polynomial_crossings_and_core_exclusion_are_source_verified => "native_relief_polynomial_622f6bfb.step",
         synthetic_relief_is_source_verified => "synthetic_relief.step",
         native_relief_partitioned_63d50d37_is_source_verified => "native_relief_partitioned_63d50d37.step",
         native_relief_partitioned_67cf7259_is_source_verified => "native_relief_partitioned_67cf7259.step",
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn synthetic_reliefs_recover_boolean_and_curved_hosts() -> Result<()> {
+        use crate::cad_ir::{BooleanOp, Curve2d};
+        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        for (label, bytes, curved_host, turning) in [
+            (
+                "intersecting planar host",
+                include_bytes!("../validation/fixtures/synthetic_boolean_host_reliefs.step")
+                    .as_slice(),
+                false,
+                false,
+            ),
+            (
+                "mixed planar and cylindrical stations",
+                include_bytes!("../validation/fixtures/synthetic_mixed_section_relief.step")
+                    .as_slice(),
+                true,
+                false,
+            ),
+            (
+                "nested rounded stations",
+                include_bytes!("../validation/fixtures/synthetic_layered_capsule_relief.step")
+                    .as_slice(),
+                true,
+                false,
+            ),
+            (
+                "turning polynomial relief",
+                include_bytes!("../validation/fixtures/synthetic_turning_spline_relief.step")
+                    .as_slice(),
+                false,
+                true,
+            ),
+        ] {
+            let (report, entities, solid_id) = certified_single_source(bytes, &kernel, label)?;
+            let fragment = selected_unique_source_fragment(&report)?;
+            assert!(
+                matches!(
+                    fragment.source,
+                    CadFragmentSource::BoundaryFeatureComposite { .. }
+                ),
+                "{label}"
+            );
+            let nodes = &fragment.model.nodes;
+            assert!(
+                nodes.iter().any(|node| matches!(
+                    node,
+                    CadNode::Boolean {
+                        op: BooleanOp::Difference,
+                        ..
+                    }
+                )),
+                "{label}"
+            );
+            if label == "intersecting planar host" {
+                assert!(
+                    nodes.iter().any(|node| matches!(
+                        node,
+                        CadNode::Boolean {
+                            op: BooleanOp::Union,
+                            ..
+                        }
+                    )),
+                    "{label}"
+                );
+            }
+            let curves = nodes
+                .iter()
+                .filter_map(|node| {
+                    if let CadNode::Extrude { profile, .. } = node {
+                        Some(profile)
+                    } else {
+                        None
+                    }
+                })
+                .flat_map(|profile| &profile.loops)
+                .flat_map(|ring| &ring.curves)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                curves
+                    .iter()
+                    .any(|curve| matches!(curve, Curve2d::CircleArc { .. })),
+                curved_host,
+                "{label}"
+            );
+            if turning {
+                assert!(curves.iter().any(|curve| matches!(curve, Curve2d::BSpline { degree: 3, control_points_mm, weights: None, .. } if control_points_mm.len() == 7)), "{label}: complete two-span polynomial profile");
+            } else {
+                assert!(curves.iter().any(|curve| matches!(curve, Curve2d::Bezier { control_points_mm } if control_points_mm.len() == 4)), "{label}");
+            }
+            verify_fragment_replay(&kernel, fragment, solid_id, &entities, label)?;
+        }
+        Ok(())
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]

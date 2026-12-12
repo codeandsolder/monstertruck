@@ -3364,7 +3364,6 @@ dependencies = [
  "anyhow",
  "clap",
  "csv",
- "flate2",
  "hex",
  "monstertruck-core",
  "monstertruck-fillet",
@@ -3380,7 +3379,6 @@ dependencies = [
  "sha2",
  "step-p21",
  "tempfile",
- "zip",
 ]
 
 [[package]]
