@@ -14,7 +14,7 @@ use crate::formed_sheet::{self, FormedSheetEvidence, SheetCylinderPair};
 use crate::math3::{add, cross, dot, mul, norm, normalize, sub};
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use crate::solid_extrusions::{
-    RecoveredSourceCapExtrusion, cap_contains, signed_area_curves,
+    PreparedCap, RecoveredSourceCapExtrusion, signed_area_curves,
     source_cap_extrusion_proposal_at_station,
 };
 use anyhow::Result;
@@ -154,6 +154,10 @@ fn remaining_plane_caps(
     bend_caps: &[RecoveredSourceCapExtrusion],
 ) -> Option<Vec<RecoveredSourceCapExtrusion>> {
     let mut caps = Vec::new();
+    let bends = bend_caps
+        .iter()
+        .map(PreparedCap::from_cap)
+        .collect::<Vec<_>>();
     for pair in &evidence.plane_pairs {
         let negative = solid.faces().find(|f| f.id == pair.negative_face_id)?;
         let positive = solid.faces().find(|f| f.id == pair.positive_face_id)?;
@@ -163,7 +167,7 @@ fn remaining_plane_caps(
             .into_iter()
             .flat_map(ReducedFace::loop_edges)
             .flat_map(|e| [e.start_mm, e.end_mm])
-            .all(|p| bend_caps.iter().any(|cap| cap_contains(cap, p)))
+            .all(|p| bends.iter().any(|cap| cap.contains(p)))
         {
             continue;
         }

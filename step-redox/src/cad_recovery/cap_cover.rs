@@ -8,11 +8,10 @@ use super::{
     cap_assembly::{AssemblyFrame, proven_cap_assembly, proven_separated_cap_assembly},
 };
 use crate::cad_kernel::CadKernel;
-use crate::math3::{dot, sub};
 use crate::reduced_brep::ReducedFace;
 use crate::solid_extrusions::{
-    RecoveredSourceCapExtrusion, cap_contains, profile_contains_with_rotated_ray,
-    signed_area_curves, source_boundary_edge_witness_points,
+    PreparedCap, RecoveredSourceCapExtrusion, signed_area_curves,
+    source_boundary_edge_witness_points,
 };
 use anyhow::Result;
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
@@ -20,21 +19,6 @@ use rustc_hash::FxHashMap;
 use std::collections::HashSet;
 
 const LENGTH: f64 = NATIVE_STEP_RECOVERY_MM;
-
-fn strict_contains(cap: &RecoveredSourceCapExtrusion, point: [f64; 3]) -> bool {
-    let delta = sub(point, cap.origin_mm);
-    let depth = dot(delta, cap.z_axis);
-    let margin = 4.0 * LENGTH;
-    if depth <= margin || depth >= cap.height_mm - margin {
-        return false;
-    }
-    let point = [dot(delta, cap.x_axis), dot(delta, cap.y_axis)];
-    profile_contains_with_rotated_ray(&cap.profile_curves, point, margin) == Some(true)
-        && cap
-            .inner_profile_loops
-            .iter()
-            .all(|ring| profile_contains_with_rotated_ray(ring, point, margin) == Some(false))
-}
 
 fn volume(cap: &RecoveredSourceCapExtrusion) -> Option<f64> {
     if cap
@@ -96,13 +80,17 @@ fn select_caps<'a>(
         .iter()
         .filter_map(|cap| {
             let volume = volume(cap)?;
-            if witnesses.iter().any(|w| strict_contains(cap, w.point)) {
+            let prepared = PreparedCap::from_cap(cap);
+            if witnesses
+                .iter()
+                .any(|w| prepared.strictly_contains(w.point, 4.0 * LENGTH))
+            {
                 return None;
             }
             let covered = witnesses
                 .iter()
                 .enumerate()
-                .filter_map(|(i, w)| cap_contains(cap, w.point).then_some(i))
+                .filter_map(|(i, w)| prepared.contains(w.point).then_some(i))
                 .collect::<Vec<_>>();
             (!covered.is_empty()).then_some(Candidate {
                 cap,

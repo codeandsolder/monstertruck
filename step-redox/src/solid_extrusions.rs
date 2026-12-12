@@ -867,25 +867,163 @@ fn point_on_curve(curve: &RecoveredProfileCurve, point: [f64; 2], tolerance_mm: 
     }
 }
 
-pub(crate) fn cap_contains(cap: &RecoveredSourceCapExtrusion, point: [f64; 3]) -> bool {
-    let relative = sub(point, cap.origin_mm);
-    let z = dot(relative, cap.z_axis);
-    if z < -cap.source_tolerance_mm || z > cap.height_mm + cap.source_tolerance_mm {
-        return false;
+/// Immutable ray-selection evidence shared across queries on one profile.
+/// Preserve exact coordinates; coincident endpoints contribute the same
+/// forbidden angle and cannot change the largest open angular interval.
+struct PreparedRayRing<'a> {
+    ring: &'a [RecoveredProfileCurve],
+    obstacles: Option<Vec<RayObstacle>>,
+}
+
+#[derive(Clone, Copy)]
+enum RayObstacle {
+    Vertex([f64; 2]),
+    Circle([f64; 2], f64),
+}
+
+impl RayObstacle {
+    fn key(self) -> [u64; 4] {
+        match self {
+            Self::Vertex([x, y]) => [0, x.to_bits(), y.to_bits(), 0],
+            Self::Circle([x, y], r) => [1, x.to_bits(), y.to_bits(), r.to_bits()],
+        }
     }
-    let p = [dot(relative, cap.x_axis), dot(relative, cap.y_axis)];
-    let within = |ring: &[RecoveredProfileCurve]| {
-        ring.iter()
-            .any(|curve| point_on_curve(curve, p, cap.source_tolerance_mm))
-            || profile_contains_with_rotated_ray(ring, p, cap.source_tolerance_mm) == Some(true)
-    };
-    within(&cap.profile_curves)
-        && cap.inner_profile_loops.iter().all(|ring| {
-            ring.iter()
-                .any(|curve| point_on_curve(curve, p, cap.source_tolerance_mm))
-                || profile_contains_with_rotated_ray(ring, p, cap.source_tolerance_mm)
-                    == Some(false)
-        })
+}
+
+fn ray_obstacles(ring: &[RecoveredProfileCurve]) -> impl Iterator<Item = Option<RayObstacle>> + '_ {
+    ring.iter().flat_map(|curve| {
+        let circle = match curve {
+            RecoveredProfileCurve::CircleArc {
+                center_mm,
+                radius_mm,
+                ..
+            } => Some(RayObstacle::Circle(*center_mm, *radius_mm)),
+            _ => None,
+        };
+        [
+            curve.start_point().map(RayObstacle::Vertex),
+            curve.end_point().map(RayObstacle::Vertex),
+        ]
+        .into_iter()
+        .chain(circle.map(Some))
+    })
+}
+
+impl<'a> PreparedRayRing<'a> {
+    fn new(ring: &'a [RecoveredProfileCurve]) -> Self {
+        let obstacles = (|| {
+            let mut seen = rustc_hash::FxHashSet::default();
+            let mut unique = Vec::new();
+            for obstacle in ray_obstacles(ring) {
+                let obstacle = obstacle?;
+                if seen.insert(obstacle.key()) {
+                    unique.push(obstacle);
+                }
+            }
+            Some(unique)
+        })();
+        Self { ring, obstacles }
+    }
+
+    fn on_boundary(&self, point: [f64; 2], margin: f64) -> bool {
+        self.ring
+            .iter()
+            .any(|curve| point_on_curve(curve, point, margin))
+    }
+
+    fn contains(&self, point: [f64; 2], margin: f64) -> Option<bool> {
+        rotated_ray_inclusion(
+            self.ring,
+            point,
+            margin,
+            self.obstacles.as_ref()?.iter().copied().map(Some),
+        )
+    }
+}
+
+/// The same borrowed analytic containment evaluator for both recovered prism
+/// kinds. The cap geometry is immutable while a family selects witnesses.
+pub(crate) struct PreparedCap<'a> {
+    origin: [f64; 3],
+    axes: [[f64; 3]; 3],
+    height: f64,
+    tolerance: f64,
+    outer: PreparedRayRing<'a>,
+    holes: Vec<PreparedRayRing<'a>>,
+}
+
+impl<'a> PreparedCap<'a> {
+    pub(crate) fn from_cap(cap: &'a RecoveredSourceCapExtrusion) -> Self {
+        Self::new(
+            cap.origin_mm,
+            [cap.x_axis, cap.y_axis, cap.z_axis],
+            cap.height_mm,
+            cap.source_tolerance_mm,
+            &cap.profile_curves,
+            &cap.inner_profile_loops,
+        )
+    }
+
+    pub(crate) fn from_prism(prism: &'a RecoveredSolidExtrusion) -> Self {
+        Self::new(
+            prism.origin_mm,
+            [prism.x_axis, prism.y_axis, prism.z_axis],
+            prism.height_mm,
+            prism.source_tolerance_mm,
+            &prism.profile_curves,
+            &prism.inner_profile_loops,
+        )
+    }
+
+    fn new(
+        origin: [f64; 3],
+        axes: [[f64; 3]; 3],
+        height: f64,
+        tolerance: f64,
+        outer: &'a [RecoveredProfileCurve],
+        holes: &'a [Vec<RecoveredProfileCurve>],
+    ) -> Self {
+        Self {
+            origin,
+            axes,
+            height,
+            tolerance,
+            outer: PreparedRayRing::new(outer),
+            holes: holes
+                .iter()
+                .map(|ring| PreparedRayRing::new(ring))
+                .collect(),
+        }
+    }
+
+    pub(crate) fn contains(&self, point: [f64; 3]) -> bool {
+        let relative = sub(point, self.origin);
+        let z = dot(relative, self.axes[2]);
+        let margin = self.tolerance;
+        if z < -margin || z > self.height + margin {
+            return false;
+        }
+        let p = [dot(relative, self.axes[0]), dot(relative, self.axes[1])];
+        (self.outer.on_boundary(p, margin) || self.outer.contains(p, margin) == Some(true))
+            && self
+                .holes
+                .iter()
+                .all(|ring| ring.on_boundary(p, margin) || ring.contains(p, margin) == Some(false))
+    }
+
+    pub(crate) fn strictly_contains(&self, point: [f64; 3], margin: f64) -> bool {
+        let relative = sub(point, self.origin);
+        let z = dot(relative, self.axes[2]);
+        if z <= margin || z >= self.height - margin {
+            return false;
+        }
+        let p = [dot(relative, self.axes[0]), dot(relative, self.axes[1])];
+        self.outer.contains(p, margin) == Some(true)
+            && self
+                .holes
+                .iter()
+                .all(|ring| ring.contains(p, margin) == Some(false))
+    }
 }
 
 /// Pick a ray separated from all endpoints and circular tangencies, then use
@@ -896,30 +1034,36 @@ pub(crate) fn profile_contains_with_rotated_ray(
     point: [f64; 2],
     margin: f64,
 ) -> Option<bool> {
+    rotated_ray_inclusion(ring, point, margin, ray_obstacles(ring))
+}
+
+fn rotated_ray_inclusion(
+    ring: &[RecoveredProfileCurve],
+    point: [f64; 2],
+    margin: f64,
+    obstacles: impl Iterator<Item = Option<RayObstacle>>,
+) -> Option<bool> {
     let mut forbidden = smallvec::SmallVec::<[f64; 16]>::new();
-    for curve in ring {
-        for vertex in [curve.start_point()?, curve.end_point()?] {
-            let relative = sub2(vertex, point);
-            if relative[0].hypot(relative[1]) <= margin {
-                return None;
+    for obstacle in obstacles {
+        match obstacle? {
+            RayObstacle::Vertex(vertex) => {
+                let relative = sub2(vertex, point);
+                if relative[0].hypot(relative[1]) <= margin {
+                    return None;
+                }
+                forbidden.push(relative[1].atan2(relative[0]).rem_euclid(PI));
             }
-            forbidden.push(relative[1].atan2(relative[0]).rem_euclid(PI));
-        }
-        if let RecoveredProfileCurve::CircleArc {
-            center_mm,
-            radius_mm,
-            ..
-        } = curve
-        {
-            let relative = sub2(*center_mm, point);
-            let distance = relative[0].hypot(relative[1]);
-            if distance >= *radius_mm {
-                let bearing = relative[1].atan2(relative[0]);
-                let tangent = (radius_mm / distance).asin();
-                forbidden.extend([
-                    (bearing - tangent).rem_euclid(PI),
-                    (bearing + tangent).rem_euclid(PI),
-                ]);
+            RayObstacle::Circle(center, radius) => {
+                let relative = sub2(center, point);
+                let distance = relative[0].hypot(relative[1]);
+                if distance >= radius {
+                    let bearing = relative[1].atan2(relative[0]);
+                    let tangent = (radius / distance).asin();
+                    forbidden.extend([
+                        (bearing - tangent).rem_euclid(PI),
+                        (bearing + tangent).rem_euclid(PI),
+                    ]);
+                }
             }
         }
     }
@@ -3137,6 +3281,40 @@ mod tests {
             profile_line(id + 2, [max[0], max[1]], [min[0], max[1]]),
             profile_line(id + 3, [min[0], max[1]], [min[0], min[1]]),
         ]
+    }
+
+    #[test]
+    fn prepared_cap_preserves_boundary_holes_and_strict_inclusion() {
+        let cap = RecoveredSourceCapExtrusion {
+            solid_id: 1,
+            source_tolerance_mm: 1e-6,
+            cap_face_id: 2,
+            profile_curves: rectangle_loop(10, [0., 0.], [10., 10.]),
+            inner_profile_loops: vec![vec![RecoveredProfileCurve::CircleArc {
+                source_edge_ids: vec![30],
+                center_mm: [5., 5.],
+                radius_mm: 1.,
+                start_angle_rad: 0.,
+                end_angle_rad: TAU,
+            }]],
+            origin_mm: [0., 0., 0.],
+            x_axis: [1., 0., 0.],
+            y_axis: [0., 1., 0.],
+            z_axis: [0., 0., 1.],
+            height_mm: 2.,
+            max_residual_mm: 0.,
+        };
+        let prepared = PreparedCap::from_cap(&cap);
+        assert!(prepared.contains([2., 2., 1.]));
+        assert!(prepared.strictly_contains([2., 2., 1.], 1e-6));
+        assert!(!prepared.contains([5., 5., 1.]));
+        assert!(prepared.contains([6., 5., 1.]));
+        assert!(!prepared.strictly_contains([6., 5., 1.], 1e-6));
+        assert!(prepared.contains([0., 2., 1.]));
+        assert!(!prepared.strictly_contains([0., 2., 1.], 1e-6));
+        assert!(prepared.contains([2., 2., 0.]));
+        assert!(!prepared.strictly_contains([2., 2., 0.], 1e-6));
+        assert!(!prepared.contains([2., 2., 3.]));
     }
 
     #[test]

@@ -13,8 +13,9 @@ use crate::{
     cad_ir::{BooleanOp, CadModel, NodeId, ProofStatus, Provenance},
     cad_kernel::CadKernel,
     solid_extrusions::{
-        CapInterval, RecoveredSolidExtrusion, RecoveredSourceCapExtrusion, SignedCapPairProposal,
-        cap_contains, detect_signed_cap_pairs_from_reduced, source_boundary_edge_witness_points,
+        CapInterval, PreparedCap, RecoveredSolidExtrusion, RecoveredSourceCapExtrusion,
+        SignedCapPairProposal, detect_signed_cap_pairs_from_reduced,
+        source_boundary_edge_witness_points,
     },
 };
 use anyhow::Result;
@@ -77,15 +78,15 @@ fn cutter_cap_witnesses(
 /// Several cutter proposals share actual cap vertices and boundary witnesses.
 /// Containment is a pure predicate for one fixed host. Cache exact coordinate
 /// bits, never tolerance-quantized points, and discard the cache with the host.
-struct HostContainment {
-    cap: RecoveredSourceCapExtrusion,
+struct HostContainment<'a> {
+    cap: PreparedCap<'a>,
     points: FxHashMap<[u64; 3], bool>,
 }
 
-impl HostContainment {
-    fn new(host: &RecoveredSolidExtrusion) -> Self {
+impl<'a> HostContainment<'a> {
+    fn new(host: &'a RecoveredSolidExtrusion) -> Self {
         Self {
-            cap: cap(host),
+            cap: PreparedCap::from_prism(host),
             points: FxHashMap::default(),
         }
     }
@@ -94,7 +95,7 @@ impl HostContainment {
         *self
             .points
             .entry(point.map(f64::to_bits))
-            .or_insert_with(|| cap_contains(&self.cap, point))
+            .or_insert_with(|| self.cap.contains(point))
     }
 }
 
@@ -222,7 +223,7 @@ fn additive_features(
     lips: &super::tapered_lip::Candidates<'_, '_>,
     host: &SignedCapPairProposal,
     extensions: &[crate::solid_lofts::RuledEndExtension],
-    containment: &mut HostContainment,
+    containment: &mut HostContainment<'_>,
 ) -> Result<Vec<AdditiveFeature>> {
     let mut features = Vec::new();
     for extension in extensions {
@@ -263,7 +264,7 @@ fn additive_features(
 fn select_cutters<'a, 's>(
     host: &SignedCapPairProposal,
     cutters: &'a [CutterEvidence<'s>],
-    containment: &mut HostContainment,
+    containment: &mut HostContainment<'_>,
 ) -> Vec<&'a CutterEvidence<'s>> {
     // Actual boundary witnesses of a cutter must be contained by the
     // positive prism if this simple subtraction grammar is sufficient.
