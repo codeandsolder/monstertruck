@@ -628,7 +628,7 @@ mod tests {
                 // The generatrix expands by one millimeter over four axial
                 // millimeters; the actual carrier axis stays axial.
                 let axis = revolution.entity().axis();
-                assert!(axis.cross(Vector3::z()).magnitude() < 1e-8);
+                assert!(axis.cross(&Vector3::z()).norm() < 1e-8);
                 for edge in face.edge_iter() {
                     let p = edge.front().point();
                     assert!((p.x.hypot(p.y) - (2. + p.z / 4.)).abs() < 1e-8);
