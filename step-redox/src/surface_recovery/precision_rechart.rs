@@ -6,6 +6,7 @@
 //! boundary diagnostic is evidence, never an automatic recovery admission.
 
 use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_io::step::load::source::EntityRecords;
 
 use super::{SplineProfile, parse_surface};
 use crate::{
@@ -89,7 +90,7 @@ fn private_surface_row_curve(
     row: usize,
     original: &BSplineSupport,
     bound_coordinate: f64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     id: u64,
 ) -> Option<(EntityInstance, bool)> {
@@ -183,7 +184,7 @@ fn private_surface_row_curve(
 fn ensure_cap_edge_solely_owned(
     edge_id: u64,
     selected_faces: &HashSet<u64>,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     graph: &ReferenceGraph,
 ) -> Result<()> {

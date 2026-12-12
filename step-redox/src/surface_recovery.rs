@@ -1,4 +1,5 @@
 use monstertruck_io::step::load::StepModelSpace;
+use monstertruck_io::step::load::source::EntityRecords;
 #[cfg(feature = "cad-kernel-monstertruck")]
 mod precision_rechart;
 #[cfg(test)]
@@ -221,7 +222,7 @@ fn plan_extrusion_edit(candidate: &Candidate, last_id: u64) -> Option<[EntityIns
 
 fn parse_surface(
     id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
 ) -> Option<ParsedSurface> {
     match indexed_entity(id, entities, index)? {
@@ -370,7 +371,7 @@ fn is_not_true(parameter: &Parameter) -> bool {
 fn detect_v_extrusion(
     surface_id: u64,
     surface: &ParsedSurface,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     geometry_tolerance_mm: f64,
     space: StepModelSpace,
@@ -501,7 +502,7 @@ fn oriented_planar_control_net_normal(grid: &[Vec<[f64; 3]>]) -> Option<[f64; 3]
 
 pub fn analyze_planar_surface(
     surface_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     geometry_tolerance_mm: f64,
     space: StepModelSpace,
@@ -548,7 +549,7 @@ pub fn analyze_planar_surface(
 /// Extract the authored rational tensor, without changing its surface chart.
 fn rational_surface_net(
     parsed: ParsedSurface,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     space: StepModelSpace,
 ) -> Option<monstertruck_geometry::prelude::BsplineSurface<monstertruck_geometry::prelude::Vector4>>
@@ -603,7 +604,7 @@ fn rational_surface_net(
 
 pub fn analyze_toroidal_surface(
     surface_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     tolerance: f64,
     space: StepModelSpace,
@@ -632,7 +633,7 @@ pub fn analyze_toroidal_surface(
 /// occupied-solid certificate.
 pub fn analyze_rational_screw_strip(
     surface_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     tolerance_mm: f64,
     space: StepModelSpace,
@@ -649,7 +650,7 @@ pub fn analyze_rational_screw_strip(
 /// Recognize the affine carrier without rewriting its authored UV chart.
 pub fn analyze_affine_extrusion_surface(
     surface_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     tolerance_mm: f64,
     space: StepModelSpace,
@@ -709,7 +710,7 @@ pub fn analyze_affine_extrusion_surface(
 /// full trim; a swapped U/V chart reverses the surface normal.
 pub fn boundary_strip_profiles(
     surface_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     space: StepModelSpace,
 ) -> Option<([crate::brep::BSplineSupport; 2], bool)> {
@@ -882,7 +883,7 @@ fn record_by_name<'a>(subsuper: &'a SubSuperRecord, name: &str) -> Option<&'a Re
 
 fn surface_is_face_support_only(
     surface_id: u64,
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     index: &HashMap<u64, usize>,
     parents: &HashMap<u64, Vec<u64>>,
 ) -> bool {
@@ -906,11 +907,11 @@ fn surface_is_face_support_only(
 }
 
 fn targeted_inbound_parents(
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     targets: &HashSet<u64>,
 ) -> HashMap<u64, Vec<u64>> {
     let mut out = HashMap::<u64, Vec<u64>>::new();
-    for entity in entities {
+    for entity in entities.iter() {
         let parent = entity_id(entity);
         visit_entity_refs(entity, &mut |child| {
             if targets.contains(&child) {
@@ -922,11 +923,11 @@ fn targeted_inbound_parents(
 }
 
 fn targeted_inbound_counts(
-    entities: &[EntityInstance],
+    entities: &(impl EntityRecords + ?Sized),
     targets: &HashSet<u64>,
 ) -> HashMap<u64, usize> {
     let mut out = HashMap::<u64, usize>::new();
-    for entity in entities {
+    for entity in entities.iter() {
         visit_entity_refs(entity, &mut |child| {
             if targets.contains(&child) {
                 *out.entry(child).or_default() += 1;
