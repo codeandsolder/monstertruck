@@ -483,7 +483,7 @@ mod tests {
             else {
                 panic!("expected circle");
             };
-            assert!((*radius_mm - (1. + 0.5 * level)).abs() < IDENTITY_MM);
+            assert!((*radius_mm - 0.5_f64.mul_add(level, 1.)).abs() < IDENTITY_MM);
             assert!((end_angle_rad - start_angle_rad - (TAU - FRAC_PI_2)).abs() < DIRECTION);
             assert!(
                 (trim
