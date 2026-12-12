@@ -1561,27 +1561,14 @@ pub mod monstertruck {
         policy: monstertruck_solid::GeometryPolicy,
         replay_mode: ReplayMode,
     ) -> Result<Solid> {
-        use monstertruck_solid::PlanarContactOp;
-        if tools.is_empty() {
-            return Ok(host);
-        }
-        if let Some(result) = monstertruck_solid::try_planar_contact_many(&host, tools, op, policy)?
-        {
-            return Ok(result);
-        }
-        if let [tool] = tools {
-            ensure!(
-                replay_mode == ReplayMode::General,
-                "general Boolean deferred"
-            );
-            return Ok(match op {
-                PlanarContactOp::Union => monstertruck_solid::or(&host, tool, policy)?,
-                PlanarContactOp::Difference => monstertruck_solid::difference(&host, tool, policy)?,
-            });
-        }
-        let (first, rest) = tools.split_at(tools.len() / 2);
-        let host = apply_contact_batch(host, first, op, policy, replay_mode)?;
-        apply_contact_batch(host, rest, op, policy, replay_mode)
+        monstertruck_solid::apply_planar_contact_batch(
+            host,
+            tools,
+            op,
+            policy,
+            replay_mode == ReplayMode::General,
+        )?
+        .context("general Boolean deferred")
     }
 
     fn fold_boolean(

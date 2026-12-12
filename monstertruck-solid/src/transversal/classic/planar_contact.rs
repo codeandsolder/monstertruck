@@ -291,7 +291,7 @@ fn local_union<C: ShapeOpsCurve<S> + TryIntoHomogeneousBsplineCurve, S: ShapeOps
     lhs: &Solid<Point3, C, S>,
     rhs: &[&Solid<Point3, C, S>],
     lhs_bounds: &[FaceBounds],
-    rhs_bounds: &[Vec<FaceBounds>],
+    rhs_bounds: &[&[FaceBounds]],
     tol: f64,
 ) -> Option<Solid<Point3, C, S>> {
     let host = regions(lhs, &vec![false; lhs_bounds.len()], 0).retained;
@@ -357,14 +357,14 @@ fn separated_union<C: ShapeOpsCurve<S> + TryIntoHomogeneousBsplineCurve, S: Shap
     lhs: &Solid<Point3, C, S>,
     rhs: &[&Solid<Point3, C, S>],
     lhs_bounds: &[FaceBounds],
-    rhs_bounds: &[Vec<FaceBounds>],
+    rhs_bounds: &[&[FaceBounds]],
     tol: f64,
 ) -> Option<Solid<Point3, C, S>> {
     let solids = std::iter::once(lhs)
         .chain(rhs.iter().copied())
         .collect::<Vec<_>>();
     let bounds = std::iter::once(lhs_bounds)
-        .chain(rhs_bounds.iter().map(Vec::as_slice))
+        .chain(rhs_bounds.iter().copied())
         .collect::<Vec<_>>();
     let boxes = bounds
         .iter()
@@ -452,17 +452,28 @@ pub(in crate::transversal) fn union_many<
         .iter()
         .map(|&solid| shell_bounds(solid))
         .collect::<Option<Vec<_>>>()?;
+    let rhs_bounds = rhs_bounds.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    union_prepared(lhs, rhs, &lhs_bounds, &rhs_bounds, tol)
+}
+
+fn union_prepared<C: ShapeOpsCurve<S> + TryIntoHomogeneousBsplineCurve, S: ShapeOpsSurface>(
+    lhs: &Solid<Point3, C, S>,
+    rhs: &[&Solid<Point3, C, S>],
+    lhs_bounds: &[FaceBounds],
+    rhs_bounds: &[&[FaceBounds]],
+    tol: f64,
+) -> Option<Solid<Point3, C, S>> {
     let boxes = rhs_bounds
         .iter()
         .map(|b| bounds_box(b))
         .collect::<Option<Vec<_>>>()?;
     for (i, a) in boxes.iter().enumerate() {
         if boxes[..i].iter().any(|b| !disjoint_boxes(a, b, tol)) {
-            return separated_union(lhs, rhs, &lhs_bounds, &rhs_bounds, tol);
+            return separated_union(lhs, rhs, lhs_bounds, rhs_bounds, tol);
         }
     }
     for separator in lhs_bounds.iter().filter_map(|face| face.outward_plane) {
-        let Some(left_caps) = cap_partition(&lhs_bounds, separator, 1.0, tol) else {
+        let Some(left_caps) = cap_partition(lhs_bounds, separator, 1.0, tol) else {
             continue;
         };
         let Some(right_caps) = rhs_bounds
@@ -479,7 +490,7 @@ pub(in crate::transversal) fn union_many<
         let mut right_contact = Vec::new();
         let mut right = Vec::new();
         let mut offset = lhs_bounds.len();
-        for ((solid, caps), bounds) in rhs.iter().zip(&right_caps).zip(&rhs_bounds) {
+        for ((solid, caps), bounds) in rhs.iter().zip(&right_caps).zip(rhs_bounds) {
             let part = regions(solid, caps, offset);
             offset += bounds.len();
             right_contact.extend(part.contact);
@@ -500,9 +511,9 @@ pub(in crate::transversal) fn union_many<
         left.extend(right);
         return finish_union(&left, tol);
     }
-    local_union(lhs, rhs, &lhs_bounds, &rhs_bounds, tol).or_else(|| {
+    local_union(lhs, rhs, lhs_bounds, rhs_bounds, tol).or_else(|| {
         (rhs.len() > 1)
-            .then(|| separated_union(lhs, rhs, &lhs_bounds, &rhs_bounds, tol))
+            .then(|| separated_union(lhs, rhs, lhs_bounds, rhs_bounds, tol))
             .flatten()
     })
 }
@@ -540,6 +551,17 @@ pub(in crate::transversal) fn difference_many<
         .iter()
         .map(|&solid| shell_bounds(solid))
         .collect::<Option<Vec<_>>>()?;
+    let rhs_bounds = rhs_bounds.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    difference_prepared(lhs, rhs, lhs_bounds, rhs_bounds, tol)
+}
+
+fn difference_prepared<C: ShapeOpsCurve<S> + TryIntoHomogeneousBsplineCurve, S: ShapeOpsSurface>(
+    lhs: &Solid<Point3, C, S>,
+    rhs: &[&Solid<Point3, C, S>],
+    lhs_bounds: &[FaceBounds],
+    rhs_bounds: &[&[FaceBounds]],
+    tol: f64,
+) -> Option<Solid<Point3, C, S>> {
     let boxes = rhs_bounds
         .iter()
         .map(|b| bounds_box(b))
@@ -552,7 +574,7 @@ pub(in crate::transversal) fn difference_many<
     let mut cutters = vec![Vec::new(); host.len()];
     let mut retained = Vec::new();
     let mut offset = lhs_bounds.len();
-    for (i, (solid, bounds)) in rhs.iter().zip(&rhs_bounds).enumerate() {
+    for (i, (solid, bounds)) in rhs.iter().zip(rhs_bounds).enumerate() {
         if solid.boundaries().len() != 1
             || boxes[..i]
                 .iter()
@@ -607,6 +629,90 @@ pub(in crate::transversal) fn difference_many<
         }
     }
     finish_union(&retained, tol)
+}
+
+/// Replay an ordered batch, preserving the original certification and
+/// bisection order. Tool geometry is unchanged by the Boolean operations;
+/// both the classic general kernel and contact arrangement operate on mapped
+/// copies. Bounds belong to this call only and are never exposed to callers.
+pub(in crate::transversal) fn apply_batch<C, S>(
+    host: Solid<Point3, C, S>,
+    tools: &[&Solid<Point3, C, S>],
+    op: crate::PlanarContactOp,
+    tol: f64,
+    allow_general: bool,
+) -> Result<Option<Solid<Point3, C, S>>, crate::ShapeOpsError>
+where
+    C: ShapeOpsCurve<S> + TryIntoHomogeneousBsplineCurve,
+    S: ShapeOpsSurface,
+{
+    struct Tool<'a, C, S> {
+        solid: &'a Solid<Point3, C, S>,
+        bounds: std::cell::OnceCell<Option<Vec<FaceBounds>>>,
+    }
+    fn recurse<C, S>(
+        host: Solid<Point3, C, S>,
+        tools: &[Tool<'_, C, S>],
+        host_bounds: Option<Vec<FaceBounds>>,
+        op: crate::PlanarContactOp,
+        tol: f64,
+        allow_general: bool,
+    ) -> Result<Option<Solid<Point3, C, S>>, crate::ShapeOpsError>
+    where
+        C: ShapeOpsCurve<S> + TryIntoHomogeneousBsplineCurve,
+        S: ShapeOpsSurface,
+    {
+        let certified = host_bounds.as_ref().and_then(|host_bounds| {
+            let bounds = tools
+                .iter()
+                .map(|tool| {
+                    tool.bounds
+                        .get_or_init(|| shell_bounds(tool.solid))
+                        .as_deref()
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let solids = tools.iter().map(|tool| tool.solid).collect::<Vec<_>>();
+            match op {
+                crate::PlanarContactOp::Union => {
+                    union_prepared(&host, &solids, host_bounds, &bounds, tol)
+                }
+                crate::PlanarContactOp::Difference => {
+                    difference_prepared(&host, &solids, host_bounds, &bounds, tol)
+                }
+            }
+        });
+        if certified.is_some() {
+            return Ok(certified);
+        }
+        if let [tool] = tools {
+            if !allow_general {
+                return Ok(None);
+            }
+            return match op {
+                crate::PlanarContactOp::Union => super::or(&host, tool.solid, tol),
+                crate::PlanarContactOp::Difference => super::difference(&host, tool.solid, tol),
+            }
+            .map(Some);
+        }
+        let (first, rest) = tools.split_at(tools.len() / 2);
+        let Some(host) = recurse(host, first, host_bounds, op, tol, allow_general)? else {
+            return Ok(None);
+        };
+        let next_bounds = shell_bounds(&host);
+        recurse(host, rest, next_bounds, op, tol, allow_general)
+    }
+    if tools.is_empty() {
+        return Ok(Some(host));
+    }
+    let tools = tools
+        .iter()
+        .map(|&solid| Tool {
+            solid,
+            bounds: std::cell::OnceCell::new(),
+        })
+        .collect::<Vec<_>>();
+    let host_bounds = shell_bounds(&host);
+    recurse(host, &tools, host_bounds, op, tol, allow_general)
 }
 
 /// Select cells of co-oriented planar material regions, including overlapping

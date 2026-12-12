@@ -769,6 +769,43 @@ pub fn try_planar_contact_many<
     }
 }
 
+/// Apply an ordered planar-contact batch, bisecting uncertified arrangements.
+/// Reuse certified bounds of unchanged tools and recompute the intermediate
+/// host's bounds only after its geometry changes. If `allow_general` is false,
+/// return `None` when a singleton needs general Boolean evaluation.
+///
+/// # Errors
+/// Returns invalid policy or general Boolean evaluation errors.
+pub fn apply_planar_contact_batch<C, S>(
+    host: Solid<Point3, C, S>,
+    tools: &[&Solid<Point3, C, S>],
+    op: PlanarContactOp,
+    policy: GeometryPolicy,
+    allow_general: bool,
+) -> ShapeOpsResult<Option<Solid<Point3, C, S>>>
+where
+    C: ShapeOpsCurve<S> + TryIntoHomogeneousBsplineCurve,
+    S: ShapeOpsSurface,
+{
+    if tools.is_empty() {
+        return Ok(Some(host));
+    }
+    let tol = classic_boolean_tolerance(policy, "planar contact arrangement")?;
+    #[cfg(feature = "marching-ssi")]
+    {
+        classic::planar_contact::apply_batch(host, tools, op, tol, allow_general)
+    }
+    #[cfg(not(feature = "marching-ssi"))]
+    {
+        let _ = (host, tools, op, tol);
+        if allow_general {
+            Err(ShapeOpsError::NoBackend)
+        } else {
+            Ok(None)
+        }
+    }
+}
+
 /// Evaluate a bounded Boolean expression in one shared analytic plane.
 ///
 /// The predicate receives one occupancy flag per input face. It must be
