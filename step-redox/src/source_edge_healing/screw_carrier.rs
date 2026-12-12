@@ -481,6 +481,24 @@ mod tests {
     #[test]
     fn original_antenna_cone_intersections_have_bounded_direct_repairs() -> Result<()> {
         let requests = requests();
+        // Both edges terminate at #1144, which is outside the admissible
+        // intersection of the original screw strip and cone. The other
+        // incident seam also needs repair; a fixed-vertex operation must refuse.
+        for (edge_id, carrier_face_id) in [(816, 1601), (1441, 69)] {
+            let request = FullSourceScrewCarrierRepair {
+                edge_id,
+                strip_face_id: 1504,
+                carrier_face_id,
+                ..requests[0]
+            };
+            let refusal = heal_screw_carrier_step_document(SOURCE, &[request])
+                .expect_err("off-carrier shared vertex cannot be retained");
+            assert!(
+                format!("{refusal:#}")
+                    .contains("original vertex has no unique finite screw intersection parameter"),
+                "unexpected refusal: {refusal:#}"
+            );
+        }
         let result = heal_screw_carrier_step_document(SOURCE, &requests)?;
         let original = monstertruck_io::step::load::ParsedStepSource::parse(SOURCE)?;
         let repaired =
