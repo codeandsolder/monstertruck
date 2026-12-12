@@ -2929,7 +2929,7 @@ fn scan_source_solids(section: &RecoverySection<'_>, solid_ids: &[u64]) -> Vec<S
         let mut edges = 0usize;
         for id in &closure {
             let Some(child) =
-                crate::step_graph::indexed_entity(*id, &section.entities, &section.index)
+                crate::step_graph::indexed_entity(*id, section.entities, &section.index)
                     .and_then(crate::step_graph::simple_record)
             else {
                 continue;
