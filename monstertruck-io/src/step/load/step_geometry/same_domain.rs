@@ -7,7 +7,10 @@ use monstertruck_geometry::analytic_carrier::{
     AnalyticCarrier, AnalyticSupport, CarrierDomainRelation, similarity_scale,
 };
 
-fn carrier(surface: &Surface) -> Option<AnalyticCarrier> {
+/// Certify the untrimmed analytic carrier in the imported physical coordinates.
+/// Does not establish finite trim ownership or source-edge incidence.
+#[must_use = "check whether an exact analytic carrier was certified before using it"]
+pub fn analytic_carrier(surface: &Surface) -> Option<AnalyticCarrier> {
     match surface {
         Surface::Elementary(ElementarySurface::Plane(plane)) => AnalyticCarrier::plane(plane),
         Surface::Elementary(ElementarySurface::Sphere(sphere)) => AnalyticCarrier::sphere_pose(
@@ -356,8 +359,11 @@ pub fn same_surface_domain(
     {
         return None;
     }
-    let relation =
-        carrier(left)?.same_domain(carrier(right)?, linear_tolerance, angular_tolerance)?;
+    let relation = analytic_carrier(left)?.same_domain(
+        analytic_carrier(right)?,
+        linear_tolerance,
+        angular_tolerance,
+    )?;
     Some(match relation {
         CarrierDomainRelation::SameOrientation => SurfaceDomainRelation::SameOrientation,
         CarrierDomainRelation::ReversedOrientation => SurfaceDomainRelation::ReversedOrientation,
@@ -421,7 +427,7 @@ mod tests {
             )),
             shear,
         )));
-        assert!(carrier(&sphere).is_none());
+        assert!(analytic_carrier(&sphere).is_none());
 
         let profile = Line(Point3::new(2.0, 0.0, 0.0), Point3::new(2.0, 0.0, 1.0));
         let cylinder = surface(ElementarySurface::CylindricalSurface(
@@ -430,7 +436,7 @@ mod tests {
                 shear,
             ),
         ));
-        assert!(carrier(&cylinder).is_none());
+        assert!(analytic_carrier(&cylinder).is_none());
     }
 
     #[test]

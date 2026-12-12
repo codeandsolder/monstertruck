@@ -17,6 +17,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "qualification/deflection.rs"]
+mod deflection;
+
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum Primitive {
     Triangles,
@@ -48,6 +51,7 @@ struct Settings {
     search: Search,
     primitive: Primitive,
     diagnose_boundary: bool,
+    audit_deflection: bool,
 }
 
 #[derive(Parser)]
@@ -66,6 +70,9 @@ struct Args {
     /// Include the implicated source edge samples and mesh for stitching refusals.
     #[arg(long)]
     diagnose_boundary: bool,
+    /// Audit filled facets against structurally certified analytic carriers.
+    #[arg(long)]
+    audit_deflection: bool,
     /// Qualify only these source solid IDs; repeat to select multiple solids.
     #[arg(long = "body")]
     bodies: Vec<u64>,
@@ -201,6 +208,7 @@ fn qualify(
     let search = |surface: &Surface, point, hint| {
         project(surface, point, hint, options.search_trials, settings.search)
     };
+    let mut deflection = settings.audit_deflection.then(deflection::Audit::default);
     let mut missing = Vec::new();
     let mut shells = Vec::new();
     let mut faces = 0;
@@ -243,6 +251,15 @@ fn qualify(
                 area += metrics.area;
             }
         }
+        if let Some(audit) = &mut deflection {
+            audit.observe_shell(
+                shell,
+                &meshed,
+                &import.provenance.faces[face_start..faces],
+                shell_index,
+                settings.tolerance,
+            )?;
+        }
         let phase_start = Instant::now();
         let stitched = stitch_compressed_shell(&meshed, KERNEL_EPSILON);
         stitch_time += phase_start.elapsed();
@@ -261,6 +278,25 @@ fn qualify(
         };
         shells.push(topology);
     }
+    let (import_lost, losses) = import_losses(import);
+    ensure!(
+        faces == import.provenance.faces.len(),
+        "face provenance is not aligned"
+    );
+    let mut result = json!({
+        "faces":faces,"triangles":triangles,"triangle_faces":triangle_faces,"quad_faces":quad_faces,
+        "other_faces":other_faces,"degenerate":degenerate,"area":area,
+        "missing":missing,"import_lost":import_lost,"import_losses":losses,"shells":shells,
+        "tessellation_ms":tessellation_time.as_secs_f64()*1000.0,"stitch_ms":stitch_time.as_secs_f64()*1000.0,
+        "elapsed_ms":start.elapsed().as_secs_f64()*1000.0
+    });
+    if let Some(audit) = deflection {
+        result["deflection"] = audit.finish();
+    }
+    Ok(result)
+}
+
+fn import_losses(import: &StepSolidImport<StepCompressedTrimmedSolid>) -> (usize, Vec<Value>) {
     let import_lost: usize = import
         .shell_reports
         .iter()
@@ -269,17 +305,7 @@ fn qualify(
     let losses = import.shell_reports.iter().flat_map(ShellLoadReport::losses).map(|(category,reason,tally)| {
         json!({"category":format!("{category:?}"),"reason":format!("{reason:?}"),"count":tally.count,"first_id":tally.first_id,"detail":tally.first_detail})
     }).collect::<Vec<_>>();
-    ensure!(
-        faces == import.provenance.faces.len(),
-        "face provenance is not aligned"
-    );
-    Ok(json!({
-        "faces":faces,"triangles":triangles,"triangle_faces":triangle_faces,"quad_faces":quad_faces,
-        "other_faces":other_faces,"degenerate":degenerate,"area":area,
-        "missing":missing,"import_lost":import_lost,"import_losses":losses,"shells":shells,
-        "tessellation_ms":tessellation_time.as_secs_f64()*1000.0,"stitch_ms":stitch_time.as_secs_f64()*1000.0,
-        "elapsed_ms":start.elapsed().as_secs_f64()*1000.0
-    }))
+    (import_lost, losses)
 }
 
 fn qualify_file(input: &Path, args: &Args, settings: &[Settings]) -> Result<()> {
@@ -372,6 +398,9 @@ fn run_isolated_case(
     if setting.diagnose_boundary {
         command.arg("--diagnose-boundary");
     }
+    if setting.audit_deflection {
+        command.arg("--audit-deflection");
+    }
     let mut child = command.arg("--").arg(input).spawn()?;
     let start = Instant::now();
     loop {
@@ -413,6 +442,7 @@ fn main() -> Result<()> {
     );
     let primitives = &args.primitive;
     let diagnose_boundary = args.diagnose_boundary;
+    let audit_deflection = args.audit_deflection;
     let settings = args
         .tolerances
         .iter()
@@ -423,6 +453,7 @@ fn main() -> Result<()> {
                     search,
                     primitive,
                     diagnose_boundary,
+                    audit_deflection,
                 })
             })
         })
