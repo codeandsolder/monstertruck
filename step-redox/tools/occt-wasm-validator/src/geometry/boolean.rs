@@ -43,7 +43,7 @@ impl Inventory {
 /// An unavailable operation is not a measured zero-volume result.
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
-enum VolumeMeasurement {
+pub(super) enum VolumeMeasurement {
     Measured { volume: f64 },
     Unavailable { error: String },
 }
@@ -60,7 +60,7 @@ impl From<Result<f64>> for VolumeMeasurement {
 }
 
 impl VolumeMeasurement {
-    const fn value(&self) -> Option<f64> {
+    pub(super) const fn value(&self) -> Option<f64> {
         match self {
             Self::Measured { volume } => Some(*volume),
             Self::Unavailable { .. } => None,
@@ -69,13 +69,24 @@ impl VolumeMeasurement {
 }
 
 #[derive(Debug, Serialize)]
-struct Partition {
+pub(super) struct Partition {
     common: VolumeMeasurement,
-    reference_minus_candidate: VolumeMeasurement,
+    pub(super) reference_minus_candidate: VolumeMeasurement,
     candidate_minus_reference: VolumeMeasurement,
 }
 
 impl Partition {
+    fn unavailable(reason: &str) -> Self {
+        let unavailable = || VolumeMeasurement::Unavailable {
+            error: reason.to_owned(),
+        };
+        Self {
+            common: unavailable(),
+            reference_minus_candidate: unavailable(),
+            candidate_minus_reference: unavailable(),
+        }
+    }
+
     fn measure(kernel: &mut OcctKernel, a: ShapeHandle, b: ShapeHandle) -> Self {
         Self {
             common: operation_volume(kernel, |k| Ok(k.common(a, b)?)).into(),
@@ -99,23 +110,45 @@ impl Partition {
 }
 
 #[derive(Debug, Serialize)]
-struct Residual {
-    reference_index: usize,
-    candidate_index: usize,
+pub(super) struct MaterialResidual {
     reference_volume: f64,
     candidate_volume: f64,
     #[serde(flatten)]
-    partition: Partition,
+    pub(super) partition: Partition,
     partition_volume_error: Option<f64>,
     partition_consistent: bool,
     common_missing_volume: Option<f64>,
-    pass: bool,
+    pub(super) pass: bool,
 }
 
-impl Residual {
-    fn new(i: usize, j: usize, va: f64, vb: f64, partition: Partition, tolerance: f64) -> Self {
+impl MaterialResidual {
+    pub(super) fn measure(
+        kernel: &mut OcctKernel,
+        a: ShapeHandle,
+        b: ShapeHandle,
+        volumes: [f64; 2],
+        inputs_valid: bool,
+        tolerance: f64,
+    ) -> Self {
+        let partition = if !inputs_valid {
+            Partition::unavailable("invalid input BRep")
+        } else if !volumes.into_iter().all(|v| v.is_finite() && v > 0.0) {
+            Partition::unavailable("nonpositive or nonfinite input solid volume")
+        } else {
+            Partition::measure(kernel, a, b)
+        };
+        Self::new(volumes, partition, tolerance)
+    }
+
+    fn new([va, vb]: [f64; 2], partition: Partition, tolerance: f64) -> Self {
         let partition_volume_error = partition.conservation_error(va, vb);
-        let partition_consistent = partition_volume_error.is_some_and(|error| error <= tolerance);
+        let partition_consistent = va.is_finite()
+            && va > 0.0
+            && vb.is_finite()
+            && vb > 0.0
+            && tolerance.is_finite()
+            && tolerance > 0.0
+            && partition_volume_error.is_some_and(|error| error <= tolerance);
         let common_missing_volume = partition
             .common
             .value()
@@ -131,8 +164,6 @@ impl Residual {
                 .value()
                 .is_some_and(|v| v <= tolerance);
         Self {
-            reference_index: i,
-            candidate_index: j,
             reference_volume: va,
             candidate_volume: vb,
             partition,
@@ -142,6 +173,14 @@ impl Residual {
             pass,
         }
     }
+}
+
+#[derive(Debug, Serialize)]
+struct Residual {
+    reference_index: usize,
+    candidate_index: usize,
+    #[serde(flatten)]
+    material: MaterialResidual,
 }
 
 #[derive(Debug, Serialize)]
@@ -160,7 +199,7 @@ struct Report {
 /// lower-dimensional intersections have zero material; an invalid shape or
 /// inverted solid must not be interpreted as a volume residual. Use a shape
 /// checkpoint so every temporary handle is released even on failure.
-pub(super) fn operation_volume(
+fn operation_volume(
     kernel: &mut OcctKernel,
     operation: impl FnOnce(&mut OcctKernel) -> Result<ShapeHandle>,
 ) -> Result<f64> {
@@ -224,13 +263,14 @@ fn compare(
         let b = candidate.handles[j];
         let va = reference.solids[i].volume;
         let vb = candidate.solids[j].volume;
-        let partition = Partition::measure(kernel, a, b);
-        report
-            .pairs
-            .push(Residual::new(i, j, va, vb, partition, tolerance));
+        report.pairs.push(Residual {
+            reference_index: i,
+            candidate_index: j,
+            material: MaterialResidual::measure(kernel, a, b, [va, vb], true, tolerance),
+        });
     }
     report.pairs.sort_by_key(|pair| pair.reference_index);
-    report.pass = report.pairs.iter().all(|pair| pair.pass);
+    report.pass = report.pairs.iter().all(|pair| pair.material.pass);
     Ok(report)
 }
 
@@ -259,11 +299,12 @@ mod tests {
             let b = kernel.translate(a, offset, 0.0, 0.0)?;
             let report = compare(&mut kernel, a, b, 1e-9)?;
             let pair = report.pairs.first().context("missing solid pair")?;
-            assert!(pair.partition_consistent);
-            assert!(!pair.pass);
-            assert_eq!(pair.partition.common.value(), Some(0.0));
+            assert!(pair.material.partition_consistent);
+            assert!(!pair.material.pass);
+            assert_eq!(pair.material.partition.common.value(), Some(0.0));
             assert!(
                 (pair
+                    .material
                     .common_missing_volume
                     .context("missing material difference")?
                     - 24.0)
@@ -294,11 +335,8 @@ mod tests {
     #[test]
     fn inconsistent_or_unavailable_operations_cannot_claim_material_equality() {
         let measure = |volume| VolumeMeasurement::Measured { volume };
-        let incomplete = Residual::new(
-            0,
-            0,
-            24.,
-            24.,
+        let incomplete = MaterialResidual::new(
+            [24., 24.],
             Partition {
                 common: measure(24.),
                 reference_minus_candidate: VolumeMeasurement::Unavailable {
@@ -311,11 +349,21 @@ mod tests {
         assert!(!incomplete.pass);
         assert!(!incomplete.partition_consistent);
         assert!(incomplete.common_missing_volume.is_none());
-        let inconsistent = Residual::new(
-            0,
-            0,
-            24.,
-            24.,
+        let missing_common = MaterialResidual::new(
+            [24., 24.],
+            Partition {
+                common: VolumeMeasurement::Unavailable {
+                    error: "common unavailable".into(),
+                },
+                reference_minus_candidate: measure(0.),
+                candidate_minus_reference: measure(0.),
+            },
+            1e-9,
+        );
+        assert!(!missing_common.pass);
+        assert!(missing_common.common_missing_volume.is_none());
+        let inconsistent = MaterialResidual::new(
+            [24., 24.],
             Partition {
                 common: measure(24.),
                 reference_minus_candidate: measure(1.),
@@ -345,19 +393,23 @@ mod tests {
         assert!(!report.pass);
         let pair = report.pairs.first().context("no paired solid")?;
         for value in [
-            pair.partition
+            pair.material
+                .partition
                 .common
                 .value()
                 .context("missing common volume")?,
-            pair.partition
+            pair.material
+                .partition
                 .reference_minus_candidate
                 .value()
                 .context("missing forward cut")?,
-            pair.partition
+            pair.material
+                .partition
                 .candidate_minus_reference
                 .value()
                 .context("missing reverse cut")?,
-            pair.common_missing_volume
+            pair.material
+                .common_missing_volume
                 .context("inconsistent partition")?,
         ] {
             assert!((value - 3.0).abs() < 1e-9);

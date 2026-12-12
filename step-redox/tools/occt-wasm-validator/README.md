@@ -116,10 +116,11 @@ missing, ambiguous, or nontransferable identifiers.
 
 The JSON includes signed default BRep properties, topology, center/bounds,
 native whole-solid adaptive Gauss–Kronrod volumes and relative error
-estimates, both directed Boolean cut volumes, and the shared-reference
+estimates, the common and both directed Boolean cut measurements, and the shared-reference
 paired absolute face-integral diagnostic. `geometry_equal` requires both
-valid solids, consistent adaptive volumes, and both material cuts below
-the existing absolute/relative policy. The stricter paired-volume result is
+valid solids, consistent adaptive volumes, and a valid, volume-conserving
+Boolean partition with both material cuts and the missing common volume
+below the existing absolute/relative policy. The stricter paired-volume result is
 reported **separately**, not used to override that decision. Face-count
 equality is deliberately not required. Exit status 0 indicates equality,
 1 a measured mismatch, and an execution error fails with an error message.
