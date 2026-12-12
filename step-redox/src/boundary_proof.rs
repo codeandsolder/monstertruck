@@ -1,5 +1,8 @@
 use crate::brep::{self, BSplineSupport, CurveSupport, SurfaceSupport, strict_closed_shell_faces};
-use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
+use crate::math3::{
+    add, cross, distance, dot, mul, norm, normalize, point_to_unit_line_distance, sub,
+};
+use crate::numeric::{quantize, quantize_vec3 as vector_key};
 use crate::step_graph::{build_index, entity_ref_value, simple_record};
 use crate::step_identity::ExactSourceClosure;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
@@ -1263,7 +1266,7 @@ fn bspline_line_support(spline: &BSplineSupport, tolerance_mm: f64) -> Option<br
     if spline
         .control_points_mm
         .iter()
-        .any(|point| norm(cross(sub(*point, origin), direction)) > tolerance_mm)
+        .any(|point| point_to_unit_line_distance(*point, origin, direction) > tolerance_mm)
     {
         return None;
     }
@@ -1896,21 +1899,6 @@ fn sorted_pair(first: OrientedSupportKey, second: OrientedSupportKey) -> [Orient
 }
 
 fn point_key(point: [f64; 3]) -> Option<PointKey> { vector_key(point, POINT_Q_MM) }
-
-fn vector_key(vector: [f64; 3], quantum: f64) -> Option<[i64; 3]> {
-    Some([
-        quantize(vector[0], quantum)?,
-        quantize(vector[1], quantum)?,
-        quantize(vector[2], quantum)?,
-    ])
-}
-
-fn quantize(value: f64, quantum: f64) -> Option<i64> {
-    if !value.is_finite() || !quantum.is_finite() || quantum <= 0.0 {
-        return None;
-    }
-    (value / quantum).round().to_i64()
-}
 
 #[cfg(all(test, feature = "cad-kernel-monstertruck"))]
 mod physical_units_tests;

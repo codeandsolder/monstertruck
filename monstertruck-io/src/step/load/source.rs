@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use step_p21::ast::{EntityInstance, Parameter, Record};
+use step_p21::ast::{EntityInstance, Name, Parameter, Record};
 
 /// Parser-neutral read-only view over one located STEP DATA section.
 ///
@@ -130,11 +130,7 @@ impl<'a> StepEntity<'a> {
 
     /// Iterate the authored record components without flattening complex entities.
     pub fn records(self) -> impl Iterator<Item = StepRecord<'a>> {
-        let records = match self.entity {
-            EntityInstance::Simple { record, .. } => std::slice::from_ref(record),
-            EntityInstance::Complex { subsuper, .. } => &subsuper.0,
-        };
-        records.iter().map(StepRecord)
+        entity_records(self.entity).iter().map(StepRecord)
     }
 
     /// Find a named simple record or component of a complex entity.
@@ -159,16 +155,10 @@ impl<'a> StepEntityView<'a> {
 }
 
 fn entity_record_named<'a>(entity: &'a EntityInstance, name: &str) -> Option<StepRecord<'a>> {
-    match entity {
-        EntityInstance::Simple { record, .. } => {
-            (record.name == name).then_some(StepRecord(record))
-        }
-        EntityInstance::Complex { subsuper, .. } => subsuper
-            .0
-            .iter()
-            .find(|record| record.name == name)
-            .map(StepRecord),
-    }
+    entity_records(entity)
+        .iter()
+        .find(|record| record.name == name)
+        .map(StepRecord)
 }
 
 /// Read-only view of a STEP record.
@@ -183,18 +173,7 @@ impl<'a> StepRecord<'a> {
     /// Visit every local entity reference, including nested and typed parameters,
     /// in authored parameter order. Repeated references remain observable.
     pub fn visit_entity_refs(self, mut visit: impl FnMut(u64)) {
-        let mut pending = vec![&self.0.parameter];
-        while let Some(value) = pending.pop() {
-            match value {
-                Parameter::List(values) => pending.extend(values.iter().rev()),
-                Parameter::Typed { parameter, .. } => pending.push(parameter),
-                _ => {
-                    if let Some(id) = entity_ref_value(value) {
-                        visit(id);
-                    }
-                }
-            }
-        }
+        visit_parameter_refs(&self.0.parameter, &mut visit);
     }
 
     /// Return the record parameter value.
@@ -249,13 +228,7 @@ impl<'a> StepValue<'a> {
 
     /// Read a real or exactly representable integer value.
     #[must_use = "The returned source value carries the requested information."]
-    pub fn number(self) -> Option<f64> {
-        match self.0 {
-            Parameter::Real(value) => Some(*value),
-            Parameter::Integer(value) => monstertruck_core::scalar::exact_i64_to_f64(*value),
-            _ => None,
-        }
-    }
+    pub fn number(self) -> Option<f64> { number(self.0) }
 
     /// Check whether the parameter is explicitly omitted.
     #[must_use = "The returned source value carries the requested information."]
@@ -282,6 +255,121 @@ impl<'a> StepList<'a> {
     /// Iterate the source records in their original order.
     #[must_use = "The returned source value carries the requested information."]
     pub fn iter(self) -> impl Iterator<Item = StepValue<'a>> { self.0.iter().map(StepValue) }
+}
+
+fn entity_records(entity: &EntityInstance) -> &[Record] {
+    match entity {
+        EntityInstance::Simple { record, .. } => std::slice::from_ref(record),
+        EntityInstance::Complex { subsuper, .. } => &subsuper.0,
+    }
+}
+
+fn entity_records_mut(entity: &mut EntityInstance) -> &mut [Record] {
+    match entity {
+        EntityInstance::Simple { record, .. } => std::slice::from_mut(record),
+        EntityInstance::Complex { subsuper, .. } => &mut subsuper.0,
+    }
+}
+
+// A depth-first traversal shared by borrowed and mutable parameters. Flat
+// records need no worklist allocation; only suspended sibling iterators do.
+fn walk_parameters<I: ExactSizeIterator>(
+    mut current: I,
+    mut descend: impl FnMut(I::Item) -> Option<I>,
+) {
+    let mut pending = Vec::new();
+    loop {
+        if let Some(parameter) = current.next() {
+            if let Some(children) = descend(parameter) {
+                if current.len() != 0 {
+                    pending.push(current);
+                }
+                current = children;
+            }
+        } else if let Some(parent) = pending.pop() {
+            current = parent;
+        } else {
+            break;
+        }
+    }
+}
+
+fn visit_parameter_refs(parameter: &Parameter, visit: &mut impl FnMut(u64)) {
+    walk_parameters(
+        std::slice::from_ref(parameter).iter(),
+        |value| match value {
+            Parameter::List(values) => Some(values.iter()),
+            Parameter::Typed { parameter, .. } => {
+                Some(std::slice::from_ref(parameter.as_ref()).iter())
+            }
+            _ => {
+                if let Some(id) = entity_ref_value(value) {
+                    visit(id);
+                }
+                None
+            }
+        },
+    );
+}
+
+/// Visit local entity references in authored order, including repeated
+/// references in lists, typed parameters and complex record components.
+pub fn visit_entity_refs(entity: &EntityInstance, visit: &mut impl FnMut(u64)) {
+    for record in entity_records(entity) {
+        visit_parameter_refs(&record.parameter, visit);
+    }
+}
+
+/// Replace each local entity reference once according to the supplied mapping.
+/// Non-entity references, unmapped IDs and record order are preserved.
+pub fn rewrite_entity_refs<S: std::hash::BuildHasher>(
+    entity: &mut EntityInstance,
+    aliases: &HashMap<u64, u64, S>,
+) {
+    for record in entity_records_mut(entity) {
+        walk_parameters(
+            std::slice::from_mut(&mut record.parameter).iter_mut(),
+            |value| match value {
+                Parameter::List(values) => Some(values.iter_mut()),
+                Parameter::Typed { parameter, .. } => {
+                    Some(std::slice::from_mut(parameter.as_mut()).iter_mut())
+                }
+                Parameter::Ref(Name::Entity(id)) => {
+                    if let Some(&replacement) = aliases.get(id) {
+                        *id = replacement;
+                    }
+                    None
+                }
+                _ => None,
+            },
+        );
+    }
+}
+
+/// Set an entity's own ID without rewriting its references.
+pub const fn set_entity_id(entity: &mut EntityInstance, new_id: u64) {
+    match entity {
+        EntityInstance::Simple { id, .. } | EntityInstance::Complex { id, .. } => *id = new_id,
+    }
+}
+
+/// Borrow a mutable simple record without flattening complex entities.
+#[must_use = "Use the mutable record to edit a simple entity."]
+pub const fn simple_record_mut(entity: &mut EntityInstance) -> Option<&mut Record> {
+    match entity {
+        EntityInstance::Simple { record, .. } => Some(record),
+        EntityInstance::Complex { .. } => None,
+    }
+}
+
+/// Read a real or exactly representable integer without implicit coercion.
+#[must_use = "Inspect the numeric parameter result."]
+pub fn number(parameter: &Parameter) -> Option<f64> {
+    match parameter {
+        Parameter::Real(value) => Some(*value),
+        Parameter::Integer(value) => monstertruck_core::scalar::exact_i64_to_f64(*value),
+        _ => None,
+    }
 }
 
 /// Index the original records by entity ID, retaining the last duplicate record.
@@ -340,6 +428,56 @@ pub fn representation_items_and_context(entity: &EntityInstance) -> Option<(Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_rewrite_preserves_order_multiplicity_and_other_parameter_kinds()
+    -> anyhow::Result<()> {
+        let mut entity: EntityInstance =
+            "#10=(FIRST(#1,(#2,TYPE_NAME(#1),@1),#3)SECOND((#2),#4));".parse()?;
+        let mut before = Vec::new();
+        visit_entity_refs(&entity, &mut |id| before.push(id));
+        assert_eq!(before, [1, 2, 1, 3, 2, 4]);
+
+        rewrite_entity_refs(&mut entity, &HashMap::from([(1, 2), (2, 5), (4, 6)]));
+        set_entity_id(&mut entity, 20);
+        let expected: EntityInstance =
+            "#20=(FIRST(#2,(#5,TYPE_NAME(#2),@1),#3)SECOND((#5),#6));".parse()?;
+        assert_eq!(entity, expected);
+
+        let entities = [entity];
+        let index = build_index(&entities);
+        let section = StepSection::new(0, &entities, &index);
+        let located = section
+            .entity(20)
+            .ok_or_else(|| anyhow::anyhow!("missing rewritten entity"))?;
+        let mut after = Vec::new();
+        for record in located.records() {
+            record.visit_entity_refs(|id| after.push(id));
+        }
+        assert_eq!(after, [2, 5, 2, 3, 5, 6]);
+        Ok(())
+    }
+
+    #[test]
+    fn reference_traversal_handles_nested_sibling_lists() {
+        let mut value = Parameter::Ref(Name::Entity(1));
+        for _ in 0..1024 {
+            value = Parameter::List(vec![value, Parameter::Ref(Name::Entity(2))]);
+        }
+        let mut entity = EntityInstance::Simple {
+            id: 8,
+            record: Record {
+                name: "TEST".to_owned(),
+                parameter: value,
+            },
+        };
+        rewrite_entity_refs(&mut entity, &HashMap::from([(1, 7), (2, 9)]));
+        let mut visited = Vec::new();
+        visit_entity_refs(&entity, &mut |id| visited.push(id));
+        assert_eq!(visited.first(), Some(&7));
+        assert_eq!(visited.len(), 1025);
+        assert!(visited[1..].iter().all(|&id| id == 9));
+    }
 
     #[test]
     fn hides_parser_ast_behind_source_stable_views() -> anyhow::Result<()> {

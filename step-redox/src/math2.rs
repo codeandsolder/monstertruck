@@ -12,7 +12,7 @@ pub fn distance(left: [f64; 2], right: [f64; 2]) -> f64 { norm(sub(left, right))
 
 pub fn normalize(vector: [f64; 2], min_norm: f64) -> Option<[f64; 2]> {
     let length = norm(vector);
-    if !length.is_finite() || length <= min_norm {
+    if !length.is_finite() || !min_norm.is_finite() || min_norm < 0.0 || length <= min_norm {
         return None;
     }
     Some([vector[0] / length, vector[1] / length])
@@ -31,6 +31,15 @@ pub fn rotate_quarter_xy(x: f64, y: f64, quarter: u8) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::{cross, distance, dot, norm, normalize, rotate_quarter_xy, sub};
+
+    #[test]
+    fn normalization_rejects_invalid_thresholds() {
+        for threshold in [-1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(normalize([3.0, 4.0], threshold), None);
+            assert_eq!(normalize([0.0, 0.0], threshold), None);
+        }
+        assert_eq!(normalize([3.0, 4.0], 5.0), None);
+    }
 
     #[test]
     fn basic_operations_are_stable() {

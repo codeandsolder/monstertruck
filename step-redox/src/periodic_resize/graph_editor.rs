@@ -2,14 +2,14 @@ use super::{entity_ref, entity_ref_list, list_params, numeric_value};
 use crate::instances::StyleRef;
 use crate::math3::{add, cross, dot, norm, scale};
 use crate::step_graph::{
-    ReferenceGraph, build_index, entity_id, entity_ref_value, simple_record, simple_record_mut,
-    visit_entity_refs,
+    ReferenceGraph, build_index, entity_id, entity_ref_value, rewrite_entity_refs, set_entity_id,
+    simple_record, simple_record_mut, visit_entity_refs,
 };
 use anyhow::{Result, anyhow, bail};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use monstertruck_io::step::load::StepModelSpace;
 use std::collections::{HashMap, HashSet};
-use step_p21::ast::{EntityInstance, Name, Parameter, Record};
+use step_p21::ast::{EntityInstance, Parameter, Record};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Traversal {
@@ -406,7 +406,7 @@ impl<'a> GraphEditor<'a> {
                 .ok_or_else(|| anyhow!("clone graph missing entity #{old}"))?;
             let mut entity = self.entities[idx].clone();
             set_entity_id(&mut entity, mapping[&old]);
-            remap_entity_refs(&mut entity, &mapping);
+            rewrite_entity_refs(&mut entity, &mapping);
             if !relative_transform_origins.contains(&old) {
                 translate_cartesian_point(&mut entity, delta)?;
             }
@@ -963,39 +963,4 @@ fn translate_cartesian_point(entity: &mut EntityInstance, delta: [f64; 3]) -> Re
         *coord = Parameter::Real(translated);
     }
     Ok(())
-}
-
-fn remap_entity_refs(entity: &mut EntityInstance, mapping: &HashMap<u64, u64>) {
-    match entity {
-        EntityInstance::Simple { record, .. } => remap_param_refs(&mut record.parameter, mapping),
-        EntityInstance::Complex { subsuper, .. } => {
-            for record in &mut subsuper.0 {
-                remap_param_refs(&mut record.parameter, mapping);
-            }
-        }
-    }
-}
-
-fn remap_param_refs(param: &mut Parameter, mapping: &HashMap<u64, u64>) {
-    match param {
-        Parameter::Ref(Name::Entity(id)) => {
-            if let Some(new) = mapping.get(id) {
-                *id = *new;
-            }
-        }
-        Parameter::List(items) => {
-            for item in items {
-                remap_param_refs(item, mapping);
-            }
-        }
-        Parameter::Typed { parameter, .. } => remap_param_refs(parameter, mapping),
-        _ => {}
-    }
-}
-
-const fn set_entity_id(entity: &mut EntityInstance, id: u64) {
-    match entity {
-        EntityInstance::Simple { id: current, .. }
-        | EntityInstance::Complex { id: current, .. } => *current = id,
-    }
 }
