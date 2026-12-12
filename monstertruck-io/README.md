@@ -13,7 +13,7 @@ compiles only the formats it asks for.
 | format | feature | default | state |
 | --- | --- | --- | --- |
 | ISO 10303-21 (STEP) | `step` | yes | read and write, ours |
-| IGES 4.0 to 5.3 | `iges` | no | read only, via cadmpeg 0.6 |
+| IGES 4.0 to 5.3 | `iges` | no | read only, via cadmpeg 0.7 |
 
 ```rust
 use monstertruck_io::step::load::{*, step_geometry::*};
@@ -34,7 +34,7 @@ let compressed = table.to_compressed_shell(step_shell, StepModelSpace::AUTHORED)
 
 It deliberately does **not** go through cadmpeg. It is measured against a
 corpus, routes analytic surfaces onto closed forms so booleans stay exact,
-and reports what a file lost. The cadmpeg 0.6 bridge is a separate,
+and reports what a file lost. The cadmpeg 0.7 bridge is a separate,
 opt-in alternative used for comparative import testing, not our STEP writer.
 Earlier cadmpeg losses on circular edges (cadmpeg/cadmpeg#79) were fixed
 upstream (cadmpeg/cadmpeg#83).
@@ -53,7 +53,7 @@ reports CLOSED.
 
 ### What still stops a real file
 
-**`cadmpeg-codec-iges` 0.6 decodes fixed-format ASCII IGES 4.0 through 5.3.**
+**`cadmpeg-codec-iges` 0.7 decodes fixed-format ASCII IGES 4.0 through 5.3.**
 It returns decoder losses with their original provenance, even when the
 decoder succeeds. Unsupported body types remain named refusals.
 

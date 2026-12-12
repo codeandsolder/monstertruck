@@ -1973,7 +1973,7 @@ fn first_vertex(body: &ImportedBody) -> Point3 {
 
 /// An assembly that uses one part twice, through a sub-assembly placed at
 /// (100, 0, 0): the part's ONE body must come back twice, each at the full
-/// chain of placements down to it. Reading `model.bodies` alone returned it
+/// chain of placements down to it. Reading `geometry.bodies` alone returned it
 /// once, at its definition's origin -- the silent drop this replaces.
 #[test]
 fn an_instanced_part_appears_at_every_instance() {
@@ -2272,7 +2272,7 @@ fn an_unconvertible_instanced_body_is_refused_for_all_its_instances() {
     );
 }
 
-/// An occurrence tree with a cycle places nothing honestly, so it fails the
+/// A definition graph with a cycle places nothing honestly, so it fails the
 /// document rather than any one body.
 #[test]
 fn an_occurrence_cycle_fails_the_document() {

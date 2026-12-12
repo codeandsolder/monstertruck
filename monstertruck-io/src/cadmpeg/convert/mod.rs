@@ -158,7 +158,7 @@ resolvers! {
 ///
 /// A body-level refusal is collected, not propagated. A DOCUMENT-level failure
 /// still propagates: a dangling reference means the decoded graph is not closed,
-/// and an occurrence tree with a cycle or a missing parent places nothing
+/// and a definition graph with a cycle or a missing prototype places nothing
 /// honestly, so neither has a partial answer worth returning.
 ///
 /// The returned [`Import`] carries no decoder losses: this function sees only

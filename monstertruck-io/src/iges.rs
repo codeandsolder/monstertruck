@@ -7,7 +7,7 @@
 //!
 //! # Which versions
 //!
-//! cadmpeg 0.6 decodes fixed-format ASCII IGES **4.0 through 5.3**. 0.5 read
+//! cadmpeg 0.7 decodes fixed-format ASCII IGES **4.0 through 5.3**. 0.5 read
 //! only 5.1 to 5.3 and refused a 4.0 file before this crate saw anything; the
 //! envelope widened upstream (cadmpeg/cadmpeg#133). Compressed ASCII and binary
 //! IGES are read-only upstream and untested here.
@@ -48,7 +48,7 @@ use cadmpeg_core::ReadSeek;
 
 /// Re-exported so bounding a decode does not require a direct cadmpeg dependency.
 /// See the module note -- these bound the codec's own accounting, not memory.
-pub use cadmpeg_core::decode::{DecodeMode, DecodePolicy, ResourceLimits};
+pub use cadmpeg_core::decode::{DecodePolicy, ResourceLimits};
 
 const FORMAT: &str = "IGES";
 
