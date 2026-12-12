@@ -1576,8 +1576,8 @@ mod tests {
     }
 
     #[test]
-    fn split_ring_antenna_mesh_recovery() -> Result<()> {
-        let bytes = include_bytes!("../../../validation/fixtures/native_split_ring_antenna.step");
+    fn synthetic_frustum_mesh_recovery_preserves_source_groups() -> Result<()> {
+        let bytes = include_bytes!("../../../validation/fixtures/native_conical_frustum.step");
         let mut session = PreviewSession::open(bytes)?;
         let body = session.summary().bodies.first().context("fixture body")?;
         let source = session.tessellate(body.section, body.id.parse()?, 0.01, None)?;

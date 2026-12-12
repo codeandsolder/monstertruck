@@ -1,0 +1,109 @@
+{
+  "schema": 1,
+  "fixtures": {
+    "box": {
+      "filename": "native_body_corpus_box.step",
+      "local_step": "fixtures/native_body_corpus_box.step",
+      "sha256": "8a62058a18a45c4f7f20dd8f258352527eb8c253bcc0707bfa7cb1483d996a04",
+      "source_note": "Synthetic OCCT-generated box added with the native body-corpus test harness (#290)."
+    },
+    "nested_boss": {
+      "filename": "boundary_boss_nested.step",
+      "local_step": "fixtures/boundary_boss_nested.step",
+      "sha256": "13d53bc268c6683adc4735014f47e1124e7a050c9eff275e0425141cd4853e85",
+      "source_note": "Synthetic nested boss exported from the native modeling kernel; constructive topology test."
+    },
+    "conical_frustum": {
+      "filename": "native_conical_frustum.step",
+      "local_step": "fixtures/native_conical_frustum.step",
+      "sha256": "e94e5076070cfe1359f727ba1cd0a2050fc01dd90e6aff89e6df6b3d9c042ee2",
+      "source_note": "Authored conical frustum regression."
+    },
+    "hollow_frustum": {
+      "filename": "native_hollow_conical_frustum.step",
+      "local_step": "fixtures/native_hollow_conical_frustum.step",
+      "sha256": "fbd18c253e700350305e0ce60094413d1c8641f619da3af6c0f425d92ca5de4a",
+      "source_note": "Authored hollow conical frustum regression."
+    },
+    "rational_prism": {
+      "filename": "synthetic_rational_prism.step",
+      "local_step": "fixtures/synthetic_rational_prism.step",
+      "sha256": "374976cd180104f7d1de7a1e2c1162678dea2ec275b53f5f7bfe79806ed15053",
+      "source_note": "Independent OCCT DRAW recipe; exact rational knot refinement."
+    },
+    "relief": {
+      "filename": "synthetic_relief.step",
+      "local_step": "fixtures/synthetic_relief.step",
+      "sha256": "45e5c7f908ed7135d6701aab7b581e5ba9b259cf05ee11f721f6fa0b8b4ee314",
+      "source_note": "Independent OCCT DRAW recipe; raised island and blind recess."
+    },
+    "repeated_box": {
+      "filename": "native_repeated_box_assembly.step",
+      "local_step": "fixtures/native_repeated_box_assembly.step",
+      "sha256": "f4ded678ae17bd9685c553c40bea3aba39accb96515825c7181b99cb4f32eb81",
+      "source_note": "Authored repeated box assembly occurrence regression."
+    }
+  },
+  "cases": [
+    {
+      "name": "box",
+      "input_fixture": "box",
+      "command": [
+        "{step_redox}",
+        "{input}",
+        "{output}"
+      ],
+      "alignment": "identity",
+      "thresholds": {
+        "topology_exact": true,
+        "volume_rel": 2e-05,
+        "area_rel": 1e-08,
+        "edge_length_rel": 1e-08,
+        "solid_volume_sum_rel": 1e-07,
+        "solid_area_sum_rel": 1e-08,
+        "bbox_extent_abs_mm": 1e-06,
+        "center_abs_mm": 1e-06,
+        "com_abs_mm": 0.00025,
+        "inertia_rel": 2e-05,
+        "solid_topology_exact": true,
+        "solid_center_abs_mm": 1e-06,
+        "solid_bbox_extent_abs_mm": 1e-06,
+        "solid_volume_rel": 2e-05,
+        "solid_area_rel": 1e-08,
+        "render_mean_abs": 0.004,
+        "render_changed_fraction": 0.015,
+        "silhouette_xor": 0.0015
+      }
+    },
+    {
+      "name": "nested_boss",
+      "input_fixture": "nested_boss",
+      "command": [
+        "{step_redox}",
+        "{input}",
+        "{output}"
+      ],
+      "alignment": "identity",
+      "thresholds": {
+        "topology_exact": true,
+        "volume_rel": 2e-05,
+        "area_rel": 1e-08,
+        "edge_length_rel": 1e-08,
+        "solid_volume_sum_rel": 1e-07,
+        "solid_area_sum_rel": 1e-08,
+        "bbox_extent_abs_mm": 1e-06,
+        "center_abs_mm": 1e-06,
+        "com_abs_mm": 0.00025,
+        "inertia_rel": 2e-05,
+        "solid_topology_exact": true,
+        "solid_center_abs_mm": 1e-06,
+        "solid_bbox_extent_abs_mm": 1e-06,
+        "solid_volume_rel": 2e-05,
+        "solid_area_rel": 1e-08,
+        "render_mean_abs": 0.004,
+        "render_changed_fraction": 0.015,
+        "silhouette_xor": 0.0015
+      }
+    }
+  ]
+}

@@ -4898,13 +4898,13 @@ END-ISO-10303-21;
         ))
     }
 
-    // Adjacent canonical cells occur simultaneously in plane direction,
-    // plane offset, and the spline/endpoint coordinates of this original.
+    // Exercise full recovery on an authored raised island and blind recess.
+    // Adjacent canonical cells are covered directly by cell_correspondence tests.
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn native_relief_mixed_boundary_cells_are_source_verified() -> Result<()> {
+    fn synthetic_relief_is_source_verified() -> Result<()> {
         assert_source_verified_relief(include_bytes!(
-            "../validation/fixtures/native_relief_mixed_cells_30821d92.step"
+            "../validation/fixtures/synthetic_relief.step"
         ))
     }
 
@@ -5589,13 +5589,12 @@ END-ISO-10303-21;
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn real_curved_u_sweep_recovers_native_rational_extrusion_without_step_snapshot() -> Result<()>
-    {
-        // A real STEP solid whose caps use a three-pole rational quadratic
+    fn synthetic_refined_rational_prism_recovers_without_step_snapshot() -> Result<()> {
+        // An independently generated solid whose caps use a three-pole rational quadratic
         // arc but whose exactly swept side describes the *same* arc with five
-        // poles and a different knot basis. Both cap faces are encoded as
-        // B-spline surfaces, not as PLANE records.
-        let input = include_bytes!("../validation/fixtures/native_rational_u_sweep.step");
+        // poles and a different knot basis. Planar B-spline support is tested
+        // separately by the surface recovery tests.
+        let input = include_bytes!("../validation/fixtures/synthetic_rational_prism.step");
         let kernel = NoSourceSnapshotKernel(
             crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard(),
         );
@@ -5608,7 +5607,7 @@ END-ISO-10303-21;
         );
         assert_eq!(result.unrecovered_solid_count, 0);
         let [recovered] = result.solid_extrusions.as_slice() else {
-            bail!("native U-sweep must recover exactly one executable extrusion");
+            bail!("synthetic rational prism must recover exactly one executable extrusion");
         };
         let fragment = &recovered.fragment;
         assert!(matches!(
@@ -5619,7 +5618,7 @@ END-ISO-10303-21;
         let rebuilt = kernel.evaluate(&fragment.model, fragment.root)?;
         assert!(
             kernel.summarize(&rebuilt).is_single_solid(),
-            "native U-sweep CAD did not rebuild a single geometric solid"
+            "synthetic rational prism CAD did not rebuild a single geometric solid"
         );
         Ok(())
     }

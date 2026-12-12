@@ -437,8 +437,8 @@ async fn verify_constructive_examples(app: &Frame) -> Result<()> {
     .await?;
     verify_profile(
         app,
-        "native_rational_u_sweep.step",
-        "U-shaped sweep",
+        "synthetic_rational_prism.step",
+        "Rational prism",
         "Extrusion",
         false,
     )

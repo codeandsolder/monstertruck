@@ -30,7 +30,6 @@
       "url": "https://modules.easyeda.com/qAxj6KHrDKw4blvCG8QJPs7Y/7c7e5c95024e4504899bb9db9346a373",
       "sha256": "5427a07ac8237d50b062b85a920a8e74c132879f20f8b4689c9e587b5b431b06",
       "filename": "jlc-header-2x36-2mm.step",
-      "bundled_gzip": "fixtures/bundled/jlc-header-2x36-2mm.step.gz",
       "source_note": "Public EasyEDA/JLC model endpoint; HDR-TH_72P-P2.00-V-F-R2-C36-S2.00",
       "formed_sheet_expectation": {
         "candidates": 2,
@@ -154,7 +153,6 @@
       ],
       "archive": "zip",
       "archive_filename": "te-2513069-1.zip",
-      "bundled_archive": "fixtures/bundled/te-2513069-1.zip",
       "archive_sha256": "e5ea35357c10192b96eb254c57deb8d3b2f316df3179d0030b60c1f03987f8e1",
       "member": "c-2513069-1-1-3d.stp",
       "sha256": "7e3bb4d8c9b08e32b5fcae2e7f5d840016f1c22ddb3df7d03a71eadcc3cdbbda",

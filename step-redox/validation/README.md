@@ -2,11 +2,13 @@
 
 This directory is the regression suite for step-redox.
 
-The fixture manifest records public download URLs, SHA-256 checksums, and source
-notes. Raw upstream STEP files are not committed; compressed fixture bundles
-provide reproducible offline acquisition. The Rust validator verifies cached
-files and bundled decompression results before accepting them, and uses the
-recorded download URLs only when the bundle and verified cache are unavailable.
+Routine tests and public examples should use independently authored
+synthetic geometry. The synthetic smoke manifest resolves small local STEP
+specimens with exact SHA-256 verification; no network or supplier archive is
+needed. The external corpus manifest retains checksum-pinned manufacturer
+download locations for explicit comparative qualification. Existing bundled
+manufacturer fixtures are being retired as their behavioral replacements
+are qualified. Do not add new supplier CAD or source-derived subsets.
 
 Each case runs step-redox or the semantic count-generator CLI and validates
 the result with several independent signals. The same manifest therefore covers
@@ -67,15 +69,35 @@ It checks the cached fixture hashes independently before testing periodic-chain
 topology, CAD proof provenance, instance patterns, and formed-sheet metadata.
 
 The release workflow retains the aggregate report.json, summary.md, per-case
-reports and reference/candidate/difference images as an artifact.
+reports as an artifact. Source-derived models and renders stay local.
 
 Fixture policy:
 
-1. Prefer public first-party manufacturer CAD URLs when practical.
-2. Otherwise use stable public first-party distribution/model endpoints.
-3. Never commit the downloaded STEP files.
-4. Pin every fixture by SHA-256.
-5. Keep enough provenance in source_note to locate/review the source later.
+1. Author the smallest meaningful solid, surface, curve or topology that
+   exercises the behavior. Use independently chosen dimensions, not
+   reconstructed supplier-part geometry.
+2. Keep the generation recipe in source control. For integration-level STEP
+   specimens, prefer the independent OCCT generator in
+   `generate-synthetic-fixtures.tcl`.
+3. Test numerical invariants directly with deliberate perturbations and
+   negative controls. Test complete constructive recovery on synthetic
+   solids, without repeating a full recovery for each local assertion.
+4. Never commit or publish downloaded manufacturer CAD, derived subsets,
+   healed vendor snapshots, or their archives. Public preview examples
+   must be synthetic or have explicitly documented redistribution rights.
+5. Pin local STEP specimens and externally acquired corpus inputs by SHA-256.
+   External corpus comparisons are for locally acquired validation; do
+   not attach candidate STEP exports or vendor-derived assets to reports.
+
+Regenerate the authored fixtures in an empty scratch directory using OCCT DRAW 7.9:
+
+    DRAWEXE -b -f /path/to/step-redox/validation/generate-synthetic-fixtures.tcl
+
+Compare the generated files against the checked-in specimens. The recipe uses
+independent OCCT modeling, normalizes volatile STEP header metadata, and
+explicitly refines the rational prism side curve without changing its locus.
+No manufacturer geometry is used.
+
 
 ## Constructive recovery coverage survey
 

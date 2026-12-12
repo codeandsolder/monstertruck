@@ -323,18 +323,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn real_manifest_acquires_gzip_and_zip_fixtures() -> Result<()> {
+    fn synthetic_manifest_acquires_exact_local_fixtures() -> Result<()> {
         let cache = tempfile::tempdir()?;
         let args = FixtureArgs {
-            manifest: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../validation/fixtures.json"),
+            manifest: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../validation/synthetic-smoke.json"),
             cache: cache.path().to_path_buf(),
-            cases: vec!["compact_header_2x24".into(), "compact_te_3_353293_4".into()],
+            cases: vec!["box".into(), "nested_boss".into()],
         };
         let manifest = args.load()?;
         let selected = args.select(&manifest)?;
         let paths = args.acquire(&manifest, &selected)?;
-        assert!(paths.contains_key("jlc_header_2x24_2mm"));
-        assert!(paths.contains_key("te_3_353293_4"));
+        assert!(paths.contains_key("box"));
+        assert!(paths.contains_key("nested_boss"));
         // The second acquisition must come from the verified cache.
         assert_eq!(paths, args.acquire(&manifest, &selected)?);
         Ok(())
