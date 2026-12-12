@@ -191,9 +191,9 @@ pub(super) fn native_displacement(
         };
         let source = evidence.source.positions[id];
         let displacement = (vertex.point() - source).magnitude();
-        let allowed = if candidate.allowances[id] > 0.0 {
+        let allowed = if candidate.allowance(id) > 0.0 {
             maximum = maximum.max(displacement);
-            candidate.allowances[id]
+            candidate.allowance(id)
         } else {
             // No fresh approximation allowance for unrelated vertices.
             let old = old.as_ref().map_or(
@@ -230,7 +230,7 @@ fn can_improve_trims(
             && !path
                 .edges
                 .iter()
-                .any(|e| e.vertices.iter().any(|&id| candidate.allowances[id] > 0.0))
+                .any(|e| e.vertices.iter().any(|&id| candidate.allowance(id) > 0.0))
         {
             continue;
         }
@@ -284,7 +284,8 @@ fn try_fit(
         Err(reason) => return Ok(Err(reason)),
     };
     if candidate.refitted_regions == 0
-        && candidate.positions.as_slice() == assembly.reconciled.positions.as_slice()
+        && (std::sync::Arc::ptr_eq(&candidate.positions, &assembly.reconciled.positions)
+            || candidate.positions.as_slice() == assembly.reconciled.positions.as_slice())
     {
         return Ok(Err(JointFitRejection::Unchanged));
     }
@@ -320,11 +321,11 @@ fn try_fit(
     };
     let refitted_regions = candidate.refitted_regions;
     let max_additional_carrier_residual = candidate.max_additional_carrier_residual;
-    let max_allowance = candidate.allowances.iter().copied().fold(0.0_f64, f64::max);
+    let max_allowance = candidate.max_allowance();
     let mut next = NativeAssembly {
         reconciled: ReconciledPartition {
             partition: candidate.partition,
-            positions: std::sync::Arc::new(candidate.positions),
+            positions: candidate.positions,
             planes: Vec::new(),
             max_displacement: candidate
                 .maximum_displacement

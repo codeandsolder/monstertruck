@@ -250,13 +250,13 @@ fn fit_partition(
         repaired_edges: 0,
         ownership_additions: 0,
         max_displacement,
-        max_allowance: candidate.allowances.iter().copied().fold(0.0, f64::max),
+        max_allowance: candidate.max_allowance(),
         max_additional_carrier_residual: candidate.max_additional_carrier_residual,
     };
     let assembly = NativeAssembly {
         reconciled: ReconciledPartition {
             partition: candidate.partition,
-            positions: std::sync::Arc::new(candidate.positions),
+            positions: candidate.positions,
             planes: raw
                 .reconciled
                 .planes

@@ -538,18 +538,26 @@ impl RegionBoundaryIndex<'_> {
     }
 }
 
-fn polygon_area(points: &[Point3], ids: &[usize]) -> Vector3 {
-    let origin = points[ids[0]];
+fn polygon_area(point: impl Fn(usize) -> Point3, ids: &[usize]) -> Vector3 {
+    let origin = point(ids[0]);
     ids.iter()
         .zip(ids.iter().cycle().skip(1))
         .fold(Vector3::new(0.0, 0.0, 0.0), |area, (&a, &b)| {
-            area + (points[a] - origin).cross(points[b] - origin)
+            area + (point(a) - origin).cross(point(b) - origin)
         })
 }
 
 pub(super) fn preserves_polygon_orientation(
     evidence: &super::MeshEvidence,
     positions: &[Point3],
+    supports: &BTreeSet<usize>,
+) -> bool {
+    preserves_polygon_orientation_with(evidence, |id| positions[id], supports)
+}
+
+pub(super) fn preserves_polygon_orientation_with(
+    evidence: &super::MeshEvidence,
+    point: impl Fn(usize) -> Point3,
     supports: &BTreeSet<usize>,
 ) -> bool {
     supports.iter().all(|&support| {
@@ -560,13 +568,13 @@ pub(super) fn preserves_polygon_orientation(
                 let Some(ids) = evidence.source_polygon_vertices(polygon) else {
                     return false;
                 };
-                let old = polygon_area(&evidence.source.positions, ids);
-                let new = polygon_area(positions, ids);
+                let old = polygon_area(|id| evidence.source.positions[id], ids);
+                let new = polygon_area(&point, ids);
                 new.dot(old) > 0.0
                     && ids
                         .iter()
                         .zip(ids.iter().cycle().skip(1))
-                        .all(|(&a, &b)| positions[a] != positions[b])
+                        .all(|(&a, &b)| point(a) != point(b))
             })
     })
 }
