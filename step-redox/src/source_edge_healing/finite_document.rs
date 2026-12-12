@@ -94,9 +94,10 @@ pub fn replace_finite_edge(
     Ok(())
 }
 
-/// Each candidate is derived from the same immutable original, not from
-/// earlier repairs in the transaction. Publication occurs only after every
-/// request and the serialized DATA round trip have succeeded.
+/// Derive every candidate from the immutable original.
+///
+/// Publication occurs only after every request and the serialized DATA
+/// round trip have succeeded.
 pub fn repair_finite_document<R: Copy, E>(
     bytes: &[u8],
     requests: &[R],
