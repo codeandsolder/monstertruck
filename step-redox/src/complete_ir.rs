@@ -4796,115 +4796,38 @@ END-ISO-10303-21;
         Ok(())
     }
 
-    // Real high-face-count relief housing, formerly timing out in repeated
-    // core recognition. Require complete independent original-boundary proof,
-    // not any particular reconstruction family or operation count.
+    // Every specimen needs the same independent recovery and replay proof.
+    // Keep individual cases as separate tests so failures retain their fixture
+    // names and the test runner can schedule them independently.
     #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_large_relief_housing_recovery_is_source_verified() -> Result<()> {
-        assert_source_verified_relief(include_bytes!(
-            "../validation/fixtures/native_relief_housing_271239a1.step"
-        ))
-    }
-
-    // The host itself requires intersecting planar Booleans. Their rebuilt
-    // transverse edges must retain certified finite bounds for the next
-    // shallow contact batch.
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_relief_on_boolean_host_is_source_verified() -> Result<()> {
-        assert_source_verified_relief(include_bytes!(
-            "../validation/fixtures/native_relief_boolean_host_22bfe2fc.step"
-        ))
-    }
-
-    // The affine-cap and near-axis-pole cases are tested directly in
-    // cad_kernel. Here exercise complete original-boundary recovery of
-    // several shallow signed circular tools, before and after translation.
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn synthetic_circular_reliefs_preserve_translated_caps() -> Result<()> {
-        for bytes in [
-            include_bytes!("../validation/fixtures/synthetic_circular_reliefs.step").as_slice(),
-            include_bytes!("../validation/fixtures/synthetic_translated_circular_reliefs.step")
-                .as_slice(),
-        ] {
-            assert_source_verified_relief(bytes)?;
-        }
-        Ok(())
+    macro_rules! source_verified_relief_cases {
+        ($($name:ident => $fixture:literal),+ $(,)?) => {
+            $(
+                #[test]
+                fn $name() -> Result<()> {
+                    assert_source_verified_relief(include_bytes!(concat!("../validation/fixtures/", $fixture)))
+                }
+            )+
+        };
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_relief_limiting_hollow_analytic_loft_is_source_verified() -> Result<()> {
-        assert_source_verified_relief(include_bytes!(
-            "../validation/fixtures/native_relief_mixed_cda28227.step"
-        ))
-    }
-
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_relief_mixed_sectional_host_is_source_verified() -> Result<()> {
-        assert_source_verified_relief(include_bytes!(
-            "../validation/fixtures/native_relief_mixed_65712a81.step"
-        ))
-    }
-
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_relief_tapered_hosts_are_source_verified() -> Result<()> {
-        for bytes in [
-            include_bytes!("../validation/fixtures/native_relief_tapered_4eef029b.step").as_slice(),
-            include_bytes!("../validation/fixtures/native_relief_tapered_a9bc1938.step").as_slice(),
-            include_bytes!("../validation/fixtures/native_relief_tapered_6a408847.step").as_slice(),
-            include_bytes!("../validation/fixtures/native_relief_tapered_e43d7cca.step").as_slice(),
-        ] {
-            assert_source_verified_relief(bytes)?;
-        }
-        Ok(())
-    }
-
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_turning_spline_relief_is_source_verified() -> Result<()> {
-        assert_source_verified_relief(include_bytes!(
-            "../validation/fixtures/native_relief_turning_09b26184.step"
-        ))
-    }
-
-    // The host requires parallel extrusion transition algebra. Replayed
-    // spline contact intersections must converge beyond the weld radius;
-    // competing analytic-only cores cannot cover its polynomial strips.
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_relief_polynomial_crossings_and_core_exclusion_are_source_verified() -> Result<()> {
-        assert_source_verified_relief(include_bytes!(
-            "../validation/fixtures/native_relief_polynomial_622f6bfb.step"
-        ))
-    }
-
-    // Exercise full recovery on an authored raised island and blind recess.
-    // Adjacent canonical cells are covered directly by cell_correspondence tests.
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn synthetic_relief_is_source_verified() -> Result<()> {
-        assert_source_verified_relief(include_bytes!(
-            "../validation/fixtures/synthetic_relief.step"
-        ))
-    }
-
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_relief_partitioned_spline_caps_are_source_verified() -> Result<()> {
-        for bytes in [
-            include_bytes!("../validation/fixtures/native_relief_partitioned_63d50d37.step")
-                .as_slice(),
-            include_bytes!("../validation/fixtures/native_relief_partitioned_67cf7259.step")
-                .as_slice(),
-        ] {
-            assert_source_verified_relief(bytes)?;
-        }
-        Ok(())
+    source_verified_relief_cases! {
+        native_large_relief_housing_recovery_is_source_verified => "native_relief_housing_271239a1.step",
+        native_relief_on_boolean_host_is_source_verified => "native_relief_boolean_host_22bfe2fc.step",
+        synthetic_circular_reliefs_is_source_verified => "synthetic_circular_reliefs.step",
+        synthetic_translated_circular_reliefs_is_source_verified => "synthetic_translated_circular_reliefs.step",
+        native_relief_limiting_hollow_analytic_loft_is_source_verified => "native_relief_mixed_cda28227.step",
+        native_relief_mixed_sectional_host_is_source_verified => "native_relief_mixed_65712a81.step",
+        native_relief_tapered_4eef029b_is_source_verified => "native_relief_tapered_4eef029b.step",
+        native_relief_tapered_a9bc1938_is_source_verified => "native_relief_tapered_a9bc1938.step",
+        native_relief_tapered_6a408847_is_source_verified => "native_relief_tapered_6a408847.step",
+        native_relief_tapered_e43d7cca_is_source_verified => "native_relief_tapered_e43d7cca.step",
+        native_turning_spline_relief_is_source_verified => "native_relief_turning_09b26184.step",
+        native_relief_polynomial_crossings_and_core_exclusion_are_source_verified => "native_relief_polynomial_622f6bfb.step",
+        synthetic_relief_is_source_verified => "synthetic_relief.step",
+        native_relief_partitioned_63d50d37_is_source_verified => "native_relief_partitioned_63d50d37.step",
+        native_relief_partitioned_67cf7259_is_source_verified => "native_relief_partitioned_67cf7259.step",
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
@@ -5711,7 +5634,7 @@ END-ISO-10303-21;
                     .all(|(i, segment)| match segment {
                         crate::cad_ir::SweepSegment3d::Translation { .. } => i % 2 == 0,
                         crate::cad_ir::SweepSegment3d::Rotation { .. } => i % 2 == 1,
-                        _ => false,
+                        crate::cad_ir::SweepSegment3d::Screw { .. } => false,
                     }),
                 "{name}: expected three straight legs and two elbows"
             );
@@ -5935,6 +5858,24 @@ END-ISO-10303-21;
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
+    fn verify_fragment_replay(
+        kernel: &crate::cad_kernel::monstertruck::MonstertruckKernel,
+        fragment: &CadFragment,
+        solid_id: u64,
+        entities: &[step_p21::ast::EntityInstance],
+        label: &str,
+    ) -> Result<()> {
+        fragment.model.validate()?;
+        let rebuilt = kernel.evaluate(&fragment.model, fragment.root)?;
+        assert!(kernel.summarize(&rebuilt).is_single_solid(), "{label}");
+        assert!(
+            rebuilt_kernel_boundary_matches_source(kernel, &rebuilt, solid_id, entities)?,
+            "{label}: source boundary differs"
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "cad-kernel-monstertruck")]
     fn verify_targeted_analytic_sources(
         samples: &[(&str, &[u8], u64, TargetedFamily)],
     ) -> Result<()> {
@@ -5957,18 +5898,7 @@ END-ISO-10303-21;
                 "{label}: unexpected constructive family {:?}",
                 fragment.source
             );
-            fragment.model.validate()?;
-            let rebuilt = kernel.evaluate(&fragment.model, fragment.root)?;
-            assert!(kernel.summarize(&rebuilt).is_single_solid(), "{label}");
-            assert!(
-                rebuilt_kernel_boundary_matches_source(
-                    &kernel,
-                    &rebuilt,
-                    solid_id,
-                    &section.entities
-                )?,
-                "{label}: source boundary differs"
-            );
+            verify_fragment_replay(&kernel, fragment, solid_id, &section.entities, label)?;
         }
         Ok(())
     }
@@ -6229,18 +6159,7 @@ END-ISO-10303-21;
                 (crate::math3::norm(**vector_mm) - height).abs() < 1e-8,
                 "{label}"
             );
-            selected.model.validate()?;
-            let rebuilt = kernel.evaluate(&selected.model, selected.root)?;
-            assert!(kernel.summarize(&rebuilt).is_single_solid(), "{label}");
-            assert!(
-                rebuilt_kernel_boundary_matches_source(
-                    &kernel,
-                    &rebuilt,
-                    solid_id,
-                    &section.entities
-                )?,
-                "{label}: source boundary differs"
-            );
+            verify_fragment_replay(&kernel, selected, solid_id, &section.entities, label)?;
         }
         Ok(())
     }
