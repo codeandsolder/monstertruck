@@ -19,6 +19,7 @@ hex = "0.4"
 tempfile = { version = "3.27", default-features = false }
 csv = "1.4"
 rayon = { workspace = true }
+rustc-hash = { workspace = true }
 monstertruck-geometry = { workspace = true }
 monstertruck-modeling = { workspace = true, features = ["fillet"], optional = true }
 monstertruck-io = { workspace = true, features = ["step"] }

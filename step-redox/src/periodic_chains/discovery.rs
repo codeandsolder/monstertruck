@@ -4,7 +4,8 @@ use super::{EvidenceFloor, FaceGeom, Row, noncartesian_frame};
 use crate::math3::{add, cross, distance, dot, mul, norm, normalize, sub};
 use crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES as TOL;
-use std::collections::{BTreeMap, HashMap};
+use rustc_hash::FxHashMap;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct FaceClass {
@@ -67,7 +68,7 @@ fn bounded_groups<T>(
 /// or a group membership (complete-link groups depend on the subset).
 #[derive(Default)]
 pub(super) struct ShapeAgreementCache {
-    pairs: HashMap<(u64, u64, u64), bool>,
+    pairs: FxHashMap<(u64, u64, u64), bool>,
 }
 
 impl ShapeAgreementCache {
@@ -108,7 +109,7 @@ pub(super) fn intrinsic_groups<'a>(
 /// every frame. Project just these centers for axis voting; only the
 /// selected lattice needs a fully reprojected boundary extent.
 pub(super) fn translation_rows(
-    geoms: &HashMap<u64, FaceGeom>,
+    geoms: &FxHashMap<u64, FaceGeom>,
     groups: &[Vec<u64>],
     frame: [[f64; 3]; 3],
     tolerance: f64,
@@ -185,7 +186,7 @@ const fn ordered_coordinate(value: f64) -> u64 {
 }
 
 fn collect_displacements(
-    geoms: &HashMap<u64, FaceGeom>,
+    geoms: &FxHashMap<u64, FaceGeom>,
     groups: &[Vec<u64>],
     tolerance: f64,
 ) -> Vec<Displacement> {
@@ -219,7 +220,7 @@ fn collect_displacements(
 /// the actual test is the transverse error of the original displacement.
 /// Both signs are searched to avoid any hemisphere-boundary discontinuity.
 pub(super) fn proposed_axes(
-    geoms: &HashMap<u64, FaceGeom>,
+    geoms: &FxHashMap<u64, FaceGeom>,
     groups: &[Vec<u64>],
     tolerance: f64,
     floor: EvidenceFloor,
@@ -288,7 +289,7 @@ struct GapClass {
 
 type Census = BTreeMap<GapClass, Vec<(f64, u64)>>;
 
-fn census(geoms: &HashMap<u64, FaceGeom>, ids: &[u64], axis: usize) -> Census {
+fn census(geoms: &FxHashMap<u64, FaceGeom>, ids: &[u64], axis: usize) -> Census {
     let mut out = Census::new();
     for id in ids {
         let face = &geoms[id];
@@ -333,7 +334,7 @@ fn census_deviation(a: &Census, b: &Census) -> Option<f64> {
 /// wins over unrelated same-span faces. The complete bounded proof still
 /// checks the selected patch, including its shared site seams.
 pub(super) fn gap_membership(
-    geoms: &HashMap<u64, FaceGeom>,
+    geoms: &FxHashMap<u64, FaceGeom>,
     candidates: &[Vec<u64>],
     axis: usize,
     pitch: f64,
