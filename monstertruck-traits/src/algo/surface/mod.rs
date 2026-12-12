@@ -700,11 +700,26 @@ fn sub_parameter_division<S>(
                     + pt11.to_vec() * p * q,
             );
             if p0.distance2(pt) > tol * tol {
-                let delu = pt00.midpoint(pt01).distance(p0) + pt10.midpoint(pt11).distance(p0);
-                let delv = pt00.midpoint(pt10).distance(p0) + pt01.midpoint(pt11).distance(p0);
-                if delu > delv * 2.0 {
+                // A long curved isoparametric interval can have almost
+                // coincident endpoints (a full revolution, for example).
+                // Physical chord lengths then say nothing about which axis
+                // caused the interpolation error. Probe the two actual
+                // isoparametric midlines at the same jittered parameters.
+                let interpolate =
+                    |start: S::Point, end: S::Point, weight| start + (end - start) * weight;
+                let along_u =
+                    interpolate(surface.evaluate(u[0], v0), surface.evaluate(u[1], v0), p);
+                let along_v =
+                    interpolate(surface.evaluate(u0, v[0]), surface.evaluate(u0, v[1]), q);
+                let error_u = p0.distance2(along_u);
+                let error_v = p0.distance2(along_v);
+                // Splitting the dominant error direction first leaves
+                // exact rulings intact. If neither direction dominates,
+                // or the bilinear interaction alone is inaccurate, refine
+                // both and re-evaluate the complete next grid level.
+                if error_v < error_u * 0.25 {
                     *ub = true;
-                } else if delv > delu * 2.0 {
+                } else if error_u < error_v * 0.25 {
                     *vb = true;
                 } else {
                     (*ub, *vb) = (true, true);
