@@ -259,7 +259,7 @@ pub fn plan_treatment_layer(
     let users = carrier_users(evidence);
     let mut candidates = Vec::new();
     let mut refusals = Vec::new();
-    // Certified three-way corner components must never be split into
+    // Certified spherical or mitered corner components must never be split into
     // individual cylindrical strips, even if some member is ready alone.
     let networks =
         crate::inverse_edge_treatment::spherical_junction::round_networks(solid, evidence);

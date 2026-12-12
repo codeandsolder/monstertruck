@@ -1,9 +1,8 @@
 use crate::{
     Adjacency, BoundingBox, ElementWise, EuclideanSpace, Faces, InnerSpace, MetricSpace, Point3,
-    PolygonMesh, StandardAttributes, StandardVertex, Tolerance, Vector2, Vector3, Vertex, Zero,
-    face_normal, nonpositive_tolerance, polygon_mesh,
+    PolygonMesh, StandardVertex, Tolerance, Vector2, Vector3, Vertex, Zero, face_normal,
+    nonpositive_tolerance,
 };
-use polygon_mesh::PolygonMeshEditor;
 
 mod normal_filters;
 mod optimizing;

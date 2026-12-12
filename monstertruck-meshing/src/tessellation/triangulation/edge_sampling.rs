@@ -6,13 +6,13 @@
 
 use super::{
     CompressedEdge, CompressedEdgeIndex, CompressedEdgeUse, CompressedFace, CompressedTrimmedFace,
-    Edge, HashMap, InnerSpace, Invertible, KERNEL_EPSILON, Parallelizable, Point3, PolylineCurve,
+    Edge, HashMap, InnerSpace, KERNEL_EPSILON, Parallelizable, Point3, PolylineCurve,
     PolylineableCurve, PreMeshableSurface, SP, Shell, Vector3,
-    boundary::{PolyBoundaryPiece, needs_boundary_refinement},
+    boundary::{BoundarySamples, OrientedSamples, PolyBoundaryPiece, needs_boundary_refinement},
     sample_curve_with_min_points,
 };
 use itertools::Itertools;
-use monstertruck_topology::EdgeId;
+use monstertruck_topology::{EdgeId, GeometryAccess};
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 use rustc_hash::FxHashSet as HashSet;
@@ -121,7 +121,7 @@ pub(super) fn refine_live_boundaries<C: PolylineableCurve, S>(
         let mut rank = BoundaryRank::default();
         if wire
             .iter()
-            .any(|edge| sampled[&edge.id()].with_curve(|polyline| rank.spans_area(polyline)))
+            .any(|edge| sampled[&edge.id()].with_geometry(|polyline| rank.spans_area(polyline)))
         {
             continue;
         }
@@ -131,7 +131,7 @@ pub(super) fn refine_live_boundaries<C: PolylineableCurve, S>(
             .map(|edge| {
                 (
                     edge.curve(),
-                    sampled[&edge.id()].with_curve(|polyline| polyline.len()),
+                    sampled[&edge.id()].with_geometry(|polyline| polyline.len()),
                 )
             })
             .collect::<Vec<_>>();
@@ -422,31 +422,33 @@ pub(super) fn project_live_boundaries<C: PolylineableCurve, S: PreMeshableSurfac
         tolerance,
         |sampled, index, face| {
             super::boundary::projection_debug_set_face(Some(index));
-            let surface = face.surface();
-            let pieces = face
-                .absolute_boundaries()
-                .iter()
-                .map(|wire| {
-                    let polylines = wire.iter().filter_map(|edge| {
-                        sampled.get(&edge.id()).map(|sample| {
-                            let curve = sample.curve();
-                            if edge.orientation() {
-                                curve
-                            } else {
-                                curve.inverse()
+            face.with_geometry(|surface| {
+                let pieces = face
+                    .absolute_boundaries()
+                    .iter()
+                    .map(|wire| {
+                        let mut samples = BoundarySamples::default();
+                        for edge in wire {
+                            if let Some(sample) = sampled.get(&edge.id()) {
+                                sample.with_geometry(|curve| {
+                                    samples.push(&OrientedSamples::borrowed(
+                                        curve,
+                                        edge.orientation(),
+                                    ));
+                                });
                             }
-                        })
-                    });
-                    PolyBoundaryPiece::try_new(&surface, polylines, sp, tolerance)
-                })
-                .collect::<Option<Vec<_>>>();
-            ProjectedBoundary::new(pieces, &surface)
+                        }
+                        PolyBoundaryPiece::try_new(surface, samples, sp, tolerance)
+                    })
+                    .collect::<Option<Vec<_>>>();
+                ProjectedBoundary::new(pieces, surface)
+            })
         },
         |face| face.edge_iter().map(|edge| edge.id()).collect(),
         |sampled, id, chord| {
             let (original, sample) = originals.get(id).zip(sampled.get(id))?;
-            let candidate = original.with_curve(|curve| {
-                sample.with_curve(|polyline| refined_polyline(curve, polyline, chord))
+            let candidate = original.with_geometry(|curve| {
+                sample.with_geometry(|polyline| refined_polyline(curve, polyline, chord))
             })?;
             let previous = sample.curve();
             sample.set_curve(candidate);
