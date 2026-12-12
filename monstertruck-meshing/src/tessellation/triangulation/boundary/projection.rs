@@ -12,10 +12,10 @@
 
 use super::super::charted::TrimChart;
 use super::{
-    BoundedCurve, EuclideanSpace, ExactParameterBoundary2D, ExactTrimBoundary2D, HashMap,
-    InnerSpace, MetricSpace, Origin, ParameterBoundary2D, ParametricCurve3D, ParametricSurface3D,
-    Point2, Point3, PolylineCurve, PreMeshableSurface, ProjectionLocation, SP, SurfacePoint,
-    Tolerance, algo, env, mesh, native_boundary_slack, periodic_min_difference,
+    BoundarySamples, BoundedCurve, EuclideanSpace, ExactParameterBoundary2D, ExactTrimBoundary2D,
+    HashMap, InnerSpace, MetricSpace, OrientedSamples, Origin, ParameterBoundary2D,
+    ParametricCurve3D, ParametricSurface3D, Point2, Point3, PreMeshableSurface, ProjectionLocation,
+    SP, SurfacePoint, Tolerance, algo, env, mesh, native_boundary_slack, periodic_min_difference,
     projection_debug_enabled, projection_debug_face, report_projection_failure,
     report_projection_outcome, resample_boundary, sampled_periodic_collapse,
     simplify_parameter_boundary,
@@ -525,7 +525,7 @@ impl PolyBoundaryPiece {
     fn align_sampled_trim<S: PreMeshableSurface>(
         chart: &TrimChart<'_, S>,
         sp: &impl SP<S>,
-        polyline: &PolylineCurve,
+        polyline: &OrientedSamples<'_>,
         boundary: Vec<Point2>,
         mut previous: Option<(f64, f64)>,
         tolerance: f64,
@@ -535,7 +535,6 @@ impl PolyBoundaryPiece {
         }
         polyline
             .iter()
-            .copied()
             .zip(boundary)
             .map(|(point, uv)| {
                 let (u, v) = Self::refine_trim_sample(chart, sp, point, uv, previous, tolerance)?;
@@ -545,9 +544,9 @@ impl PolyBoundaryPiece {
             .collect()
     }
 
-    pub(in crate::tessellation::triangulation) fn try_new_from_aligned_trimmed<'a, S, T, C>(
+    pub(in crate::tessellation::triangulation) fn try_new_from_aligned_trimmed<'a, S, T, C, P>(
         surface: &S,
-        wire: impl Iterator<Item = (bool, Option<&'a T>, &'a C, PolylineCurve)>,
+        wire: impl Iterator<Item = (bool, Option<&'a T>, &'a C, P)>,
         sp: &impl SP<S>,
         tolerance: f64,
     ) -> Option<Self>
@@ -556,92 +555,88 @@ impl PolyBoundaryPiece {
         T: ExactTrimBoundary2D + 'a,
         C: ParameterBoundary2D<S> + ExactParameterBoundary2D<S> + 'a,
         <C as ExactParameterBoundary2D<S>>::BoundaryCurve: ExactTrimBoundary2D,
+        P: Into<OrientedSamples<'a>>,
     {
         let chart = TrimChart::new(surface);
-        let mut edges = wire.collect::<Vec<_>>();
+        let mut edges = wire
+            .map(|(orientation, trim, curve, polyline)| (orientation, trim, curve, polyline.into()))
+            .collect::<Vec<_>>();
         if let Some(start) = edges.iter().position(|(_, _, _, polyline)| {
             polyline
                 .first()
-                .is_some_and(|point| Self::periodic_pole_at(&chart, *point, tolerance))
+                .is_some_and(|point| Self::periodic_pole_at(&chart, point, tolerance))
         }) {
             edges.rotate_left(start);
         }
         let mut previous = None::<SurfacePoint>;
         edges
             .into_iter()
-            .map(|(orientation, trim_curve, edge_curve, polyline)| {
-                let seed_uv = previous.map(|p| (p.x, p.y));
-                let projected = trim_curve
-                    .and_then(|trim_curve| {
-                        let mut previous_t = None;
-                        let mut previous_uv = seed_uv;
-                        polyline
-                            .iter()
-                            .copied()
-                            .map(|point| {
-                                let (t, uv) = trim_curve
-                                    .project_boundary_point(point, previous_t, tolerance)?;
-                                let (u, v) = Self::refine_trim_sample(
-                                    &chart,
-                                    sp,
-                                    point,
-                                    uv,
-                                    previous_uv,
-                                    tolerance,
-                                )?;
-                                previous_t = Some(t);
-                                previous_uv = Some((u, v));
-                                Some(SurfacePoint::from((Point2::new(u, v), point)))
-                            })
-                            .collect::<Option<Vec<_>>>()
-                    })
-                    .or_else(|| {
-                        let mut boundary = edge_curve.parameter_boundary_2d(surface, tolerance)?;
-                        if !orientation {
-                            boundary.reverse();
-                        }
-                        Self::align_sampled_trim(
-                            &chart, sp, &polyline, boundary, seed_uv, tolerance,
-                        )
-                    })
-                    .or_else(|| {
-                        let mut previous_uv = seed_uv;
-                        polyline
-                            .iter()
-                            .copied()
-                            .map(|point| {
-                                let (u, v) = Self::search_trim_sample(
-                                    &chart,
-                                    sp,
-                                    point,
-                                    previous_uv,
-                                    tolerance,
-                                )?;
-                                previous_uv = Some((u, v));
-                                Some(SurfacePoint::from((Point2::new(u, v), point)))
-                            })
-                            .collect::<Option<Vec<_>>>()
-                    })?;
-                previous = projected.last().copied();
-                Some(projected)
-            })
-            .collect::<Option<Vec<Vec<SurfacePoint>>>>()
-            .and_then(|pieces| {
-                let concatenated =
-                    pieces
-                        .into_iter()
-                        .fold(Vec::<SurfacePoint>::new(), |mut acc, mut piece| {
-                            if !acc.is_empty()
-                                && !piece.is_empty()
-                                && !Self::periodic_pole_at(&chart, piece[0].point, tolerance)
-                            {
-                                piece.remove(0);
+            .try_fold(
+                Vec::<SurfacePoint>::new(),
+                |mut acc, (orientation, trim_curve, edge_curve, polyline)| {
+                    let seed_uv = previous.map(|p| (p.x, p.y));
+                    let projected = trim_curve
+                        .and_then(|trim_curve| {
+                            let mut previous_t = None;
+                            let mut previous_uv = seed_uv;
+                            polyline
+                                .iter()
+                                .map(|point| {
+                                    let (t, uv) = trim_curve
+                                        .project_boundary_point(point, previous_t, tolerance)?;
+                                    let (u, v) = Self::refine_trim_sample(
+                                        &chart,
+                                        sp,
+                                        point,
+                                        uv,
+                                        previous_uv,
+                                        tolerance,
+                                    )?;
+                                    previous_t = Some(t);
+                                    previous_uv = Some((u, v));
+                                    Some(SurfacePoint::from((Point2::new(u, v), point)))
+                                })
+                                .collect::<Option<Vec<_>>>()
+                        })
+                        .or_else(|| {
+                            let mut boundary =
+                                edge_curve.parameter_boundary_2d(surface, tolerance)?;
+                            if !orientation {
+                                boundary.reverse();
                             }
-                            acc.extend(piece);
-                            acc
-                        });
-                Self::from_surface_points(concatenated)
-            })
+                            Self::align_sampled_trim(
+                                &chart, sp, &polyline, boundary, seed_uv, tolerance,
+                            )
+                        })
+                        .or_else(|| {
+                            let mut previous_uv = seed_uv;
+                            polyline
+                                .iter()
+                                .map(|point| {
+                                    let (u, v) = Self::search_trim_sample(
+                                        &chart,
+                                        sp,
+                                        point,
+                                        previous_uv,
+                                        tolerance,
+                                    )?;
+                                    previous_uv = Some((u, v));
+                                    Some(SurfacePoint::from((Point2::new(u, v), point)))
+                                })
+                                .collect::<Option<Vec<_>>>()
+                        })?;
+                    previous = projected.last().copied();
+                    let skip = usize::from(
+                        !acc.is_empty()
+                            && projected.first().is_some_and(|point| {
+                                !Self::periodic_pole_at(&chart, point.point, tolerance)
+                            }),
+                    );
+                    acc.extend(projected.into_iter().skip(skip));
+                    Some(acc)
+                },
+            )
+            .and_then(Self::from_surface_points)
     }
 
     pub(in crate::tessellation::triangulation) fn try_new_from_exact<
@@ -665,11 +660,9 @@ impl PolyBoundaryPiece {
             let concatenated =
                 boundaries
                     .into_iter()
-                    .fold(Vec::<Point2>::new(), |mut acc, mut boundary| {
-                        if !acc.is_empty() && !boundary.is_empty() {
-                            boundary.remove(0);
-                        }
-                        acc.extend(boundary);
+                    .fold(Vec::<Point2>::new(), |mut acc, boundary| {
+                        let skip = usize::from(!acc.is_empty());
+                        acc.extend(boundary.into_iter().skip(skip));
                         acc
                     });
             Self::from_parameter_boundary(surface, concatenated)
@@ -679,13 +672,13 @@ impl PolyBoundaryPiece {
     fn aligned_boundary_piece<S: PreMeshableSurface>(
         surface: &S,
         boundary: &[Point2],
-        polyline: &PolylineCurve,
+        polyline: &OrientedSamples<'_>,
         previous: Option<SurfacePoint>,
     ) -> Option<(Vec<SurfacePoint>, Option<SurfacePoint>)> {
         let mut next_previous = previous;
         let piece = resample_boundary(boundary, polyline.len())?
             .into_iter()
-            .zip(polyline.iter().copied())
+            .zip(polyline.iter())
             .map(|(uv, point)| {
                 let (u, v) = Self::normalize_uv(
                     surface,
@@ -702,7 +695,7 @@ impl PolyBoundaryPiece {
 
     fn projected_polyline_piece<S: PreMeshableSurface>(
         surface: &S,
-        polyline: &PolylineCurve,
+        polyline: &OrientedSamples<'_>,
         sp: &impl SP<S>,
         previous: Option<SurfacePoint>,
     ) -> Option<(Vec<SurfacePoint>, Option<SurfacePoint>)> {
@@ -710,111 +703,100 @@ impl PolyBoundaryPiece {
         let seed = next_previous.as_ref().and_then(|previous_point| {
             polyline
                 .first()
-                .copied()
                 .filter(|point| point.near(&previous_point.point))
                 .map(|point| {
                     SurfacePoint::from((Point2::new(previous_point.x, previous_point.y), point))
                 })
         });
-        let prefix = seed.into_iter().collect::<Vec<_>>();
-        let suffix = polyline
-            .iter()
-            .copied()
-            .skip(prefix.len())
-            .map(|point| {
-                let surface_point = if next_previous
-                    .as_ref()
-                    .is_some_and(|previous_point| point.near(&previous_point.point))
-                {
-                    next_previous.as_ref().map(|previous_point| {
-                        SurfacePoint::from((Point2::new(previous_point.x, previous_point.y), point))
-                    })?
-                } else {
-                    let (u, v) = sp(
+        let mut piece = Vec::with_capacity(polyline.len());
+        piece.extend(seed);
+        for point in polyline.iter().skip(piece.len()) {
+            let surface_point = if next_previous
+                .as_ref()
+                .is_some_and(|previous_point| point.near(&previous_point.point))
+            {
+                next_previous.as_ref().map(|previous_point| {
+                    SurfacePoint::from((Point2::new(previous_point.x, previous_point.y), point))
+                })?
+            } else {
+                let (u, v) = sp(
+                    surface,
+                    point,
+                    next_previous.as_ref().map(|point| (point.x, point.y)),
+                )
+                .and_then(|uv| {
+                    Self::normalize_uv(
                         surface,
-                        point,
+                        uv,
                         next_previous.as_ref().map(|point| (point.x, point.y)),
                     )
-                    .and_then(|uv| {
-                        Self::normalize_uv(
-                            surface,
-                            uv,
-                            next_previous.as_ref().map(|point| (point.x, point.y)),
-                        )
-                    })?;
-                    SurfacePoint::from((Point2::new(u, v), point))
-                };
-                next_previous = Some(surface_point);
-                Some(surface_point)
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Some((prefix.into_iter().chain(suffix).collect(), next_previous))
+                })?;
+                SurfacePoint::from((Point2::new(u, v), point))
+            };
+            next_previous = Some(surface_point);
+            piece.push(surface_point);
+        }
+        Some((piece, next_previous))
     }
 
     pub(in crate::tessellation::triangulation) fn try_new_from_aligned_exact<
+        'a,
         S: PreMeshableSurface,
+        P: Into<OrientedSamples<'a>>,
     >(
         surface: &S,
-        wire: impl Iterator<Item = (Option<Vec<Point2>>, PolylineCurve)>,
+        wire: impl Iterator<Item = (Option<Vec<Point2>>, P)>,
         sp: &impl SP<S>,
     ) -> Option<Self> {
-        let pieces = wire.collect::<Vec<_>>();
+        let mut pieces = wire
+            .map(|(boundary, polyline)| (boundary, polyline.into()))
+            .collect::<Vec<_>>();
         if pieces.is_empty() {
             None
         } else {
-            let piece_count = pieces.len();
             let start = pieces
                 .iter()
                 .position(|(boundary, _)| boundary.is_some())
                 .unwrap_or(0);
+            pieces.rotate_left(start);
             let mut previous = None::<SurfacePoint>;
             let periodic_surface = surface.period_u().is_some() || surface.period_v().is_some();
             pieces
                 .into_iter()
-                .cycle()
-                .skip(start)
-                .take(piece_count)
-                .map(|(boundary, polyline)| {
-                    let boundary_piece = || {
-                        boundary.as_ref().and_then(|boundary| {
-                            Self::aligned_boundary_piece(surface, boundary, &polyline, previous)
-                        })
-                    };
-                    let projected_piece =
-                        || Self::projected_polyline_piece(surface, &polyline, sp, previous);
-                    let piece = if periodic_surface {
-                        projected_piece().or_else(boundary_piece)
-                    } else {
-                        boundary_piece().or_else(projected_piece)
-                    };
-                    piece
-                        .map(|(piece, next_previous)| {
-                            previous = next_previous;
-                            piece
-                        })
-                        .or_else(|| {
-                            boundary.and_then(|boundary| {
-                                Self::from_parameter_boundary(surface, boundary).map(|piece| {
-                                    previous = piece.0.last().copied();
-                                    piece.0
-                                })
+                .try_fold(
+                    Vec::<SurfacePoint>::new(),
+                    |mut acc, (boundary, polyline)| {
+                        let boundary_piece = || {
+                            boundary.as_ref().and_then(|boundary| {
+                                Self::aligned_boundary_piece(surface, boundary, &polyline, previous)
                             })
-                        })
-                })
-                .collect::<Option<Vec<Vec<SurfacePoint>>>>()
-                .and_then(|pieces| {
-                    let concatenated = pieces.into_iter().fold(
-                        Vec::<SurfacePoint>::new(),
-                        |mut acc, mut piece| {
-                            if !acc.is_empty() && !piece.is_empty() {
-                                piece.remove(0);
-                            }
-                            acc.extend(piece);
-                            acc
-                        },
-                    );
-                    Self::from_surface_points(concatenated)
-                })
+                        };
+                        let projected_piece =
+                            || Self::projected_polyline_piece(surface, &polyline, sp, previous);
+                        let piece = if periodic_surface {
+                            projected_piece().or_else(boundary_piece)
+                        } else {
+                            boundary_piece().or_else(projected_piece)
+                        };
+                        let piece = piece
+                            .map(|(piece, next_previous)| {
+                                previous = next_previous;
+                                piece
+                            })
+                            .or_else(|| {
+                                boundary.and_then(|boundary| {
+                                    Self::from_parameter_boundary(surface, boundary).map(|piece| {
+                                        previous = piece.0.last().copied();
+                                        piece.0
+                                    })
+                                })
+                            })?;
+                        let skip = usize::from(!acc.is_empty());
+                        acc.extend(piece.into_iter().skip(skip));
+                        Some(acc)
+                    },
+                )
+                .and_then(Self::from_surface_points)
         }
     }
 
@@ -1053,22 +1035,15 @@ impl PolyBoundaryPiece {
 
     pub(in crate::tessellation::triangulation) fn try_new<S: PreMeshableSurface>(
         surface: &S,
-        wire: impl Iterator<Item = PolylineCurve>,
+        samples: BoundarySamples,
         sp: impl SP<S>,
         tolerance: f64,
     ) -> Option<Self> {
         let (urange, vrange) = surface.try_range_tuple();
-        let (bdry3d, candidate_starts) = wire.fold(
-            (Vec::<Point3>::new(), Vec::<usize>::new()),
-            |(mut boundary, mut starts), poly_edge| {
-                let edge_len = poly_edge.len().saturating_sub(1);
-                if edge_len != 0 {
-                    starts.push(boundary.len());
-                    boundary.extend(poly_edge.into_iter().take(edge_len));
-                }
-                (boundary, starts)
-            },
-        );
+        let BoundarySamples {
+            points: bdry3d,
+            starts: candidate_starts,
+        } = samples;
         if bdry3d.is_empty() {
             return None;
         }

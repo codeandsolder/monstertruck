@@ -7,6 +7,7 @@ use crate::{Curve, Edge, InnerSpace, NurbsCurve, Point3};
 use monstertruck_geometry::{
     analytic_line_segment::bound_nurbs_segment_locus, prelude::TryIntoHomogeneousBsplineCurve,
 };
+use monstertruck_topology::GeometryAccess;
 
 fn line_bound(
     [start, end]: [Point3; 2],
@@ -201,7 +202,7 @@ impl NativeSourceLocus<'_> {
             | SharedTrimGeometry::ToroidalSection(_)
             | SharedTrimGeometry::LinearSection(_) => {
                 path.len() == 1
-                    && native.with_curve(|curve| {
+                    && native.with_geometry(|curve| {
                         curve_within_chord(curve, source_endpoints, self.budget)
                     })
             }

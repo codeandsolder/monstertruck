@@ -143,6 +143,17 @@ enum SupportLocusKey {
     ScrewStrip,
 }
 
+/// Distinguish regular transverse roots from the two planar components of
+/// an equal-radius intersection of cylinders with intersecting axes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CylinderIntersectionBranch {
+    RegularPositive,
+    RegularNegative,
+    MiterSum,
+    MiterDifference,
+}
+
 /// Parameterization-independent circle carrier for a bounded physical chain.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct CircleLocusKey {
@@ -176,7 +187,7 @@ pub enum BoundaryChainKey {
     CylinderIntersection {
         supports: [OrientedSupportKey; 2],
         primary_is_second: bool,
-        positive_branch: bool,
+        branch: CylinderIntersectionBranch,
         endpoints_mm: Option<[PointKey; 2]>,
     },
     /// One separated regular plane/ring-torus intersection branch.

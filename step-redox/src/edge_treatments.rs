@@ -9,6 +9,8 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::EntityInstance;
 
+mod miter;
+
 const GEOM_TOL_MM: f64 = crate::numeric::NUMERICAL_GEOMETRY_TOL_MM;
 const DIR_TOL: f64 = DEFAULT_STEP_RECOVERY_TOLERANCES.edge_treatment_direction;
 
@@ -202,16 +204,25 @@ fn detect_face_treatments(solid_id: u64, faces: &[FaceInfo]) -> Vec<EdgeTreatmen
                     edge_geometry: &edge_geometry,
                 };
                 let evidence = match &treatment.surface {
-                    SurfaceSupport::Cylinder(cylinder) => prove_cylindrical_fillet(
-                        &proof,
-                        *cylinder,
-                        strip_terminal_planes(
-                            treatment,
-                            faces,
-                            &entries,
-                            [first_index, second_index],
-                        ),
-                    ),
+                    SurfaceSupport::Cylinder(cylinder) => {
+                        prove_cylindrical_fillet(&proof, *cylinder, || {
+                            strip_terminal_planes(
+                                treatment,
+                                faces,
+                                &entries,
+                                [first_index, second_index],
+                            )
+                            .or_else(|| {
+                                miter::terminal_planes(
+                                    &proof,
+                                    faces,
+                                    &entries,
+                                    [first_index, second_index],
+                                    &edge_faces,
+                                )
+                            })
+                        })
+                    }
                     SurfaceSupport::Plane(plane) => prove_planar_chamfer(&proof, *plane),
                     SurfaceSupport::Torus(torus) => prove_toroidal_fillet(&proof, *torus),
                     SurfaceSupport::Cone(cone) => prove_conical_chamfer(&proof, *cone),
@@ -417,10 +428,49 @@ impl TreatmentProof<'_> {
     }
 }
 
+/// A sphere/round seam is a bounded circle in the plane normal to the
+/// cylinder axis through the rolling-ball center. Accept exact rational
+/// representations only after whole-curve circular coverage is certified.
+pub(crate) fn certified_rolling_ball_seam(
+    edge: &brep::OrientedEdgeUse,
+    cylinder: brep::CylinderSupport,
+    sphere: brep::SphereSupport,
+) -> Option<()> {
+    let axis = normalize(cylinder.axis, DIR_TOL)?;
+    if (cylinder.radius_mm - sphere.radius_mm).abs() > GEOM_TOL_MM
+        || crate::math3::point_to_unit_line_distance(
+            sphere.center_mm,
+            cylinder.axis_origin_mm,
+            axis,
+        ) > GEOM_TOL_MM
+    {
+        return None;
+    }
+    let expected = brep::CircleSupport {
+        center_mm: sphere.center_mm,
+        normal: axis,
+        radius_mm: sphere.radius_mm,
+        x_direction: normalize(sub(edge.start_mm, sphere.center_mm), DIR_TOL)?,
+    };
+    let normalized =
+        crate::circular_edges::normalize_circular_edge(edge, Some(expected), GEOM_TOL_MM)?;
+    let CurveSupport::Circle(circle) = normalized.support else {
+        return None;
+    };
+    if (circle.radius_mm - expected.radius_mm).abs() > GEOM_TOL_MM
+        || crate::math3::distance(circle.center_mm, expected.center_mm) > GEOM_TOL_MM
+        || !parallel(circle.normal, axis)
+    {
+        return None;
+    }
+    crate::circular_edges::circle_edge_sweep(&normalized, circle, GEOM_TOL_MM)?;
+    Some(())
+}
+
 fn prove_cylindrical_fillet(
     proof: &TreatmentProof<'_>,
     cylinder: brep::CylinderSupport,
-    terminal_planes: Option<[brep::PlaneSupport; 2]>,
+    terminal_planes: impl FnOnce() -> Option<[brep::PlaneSupport; 2]>,
 ) -> Option<EdgeTreatmentEvidence> {
     let [
         CarrierBoundary {
@@ -477,7 +527,7 @@ fn prove_cylindrical_fillet(
     if !crate::numeric::near_imported_feature_mm(max_boundary_residual_mm) {
         return None;
     }
-    let virtual_edge = if let Some(terminals) = terminal_planes {
+    let virtual_edge = if let Some(terminals) = terminal_planes() {
         terminal_plane_segment(*first_plane, *second_plane, axis, terminals)?
     } else {
         plane_intersection_segment(
@@ -504,12 +554,11 @@ fn prove_cylindrical_fillet(
 /// Recognize the four complete boundary runs of a treatment strip. Each
 /// terminal plane must own one entire run between the two carrier runs;
 /// a plane touching only a corner does not determine a treatment endpoint.
-fn strip_terminal_planes(
+fn strip_terminal_runs(
     treatment: &FaceInfo,
-    faces: &[FaceInfo],
     neighbors: &[(usize, Vec<u64>)],
     carriers: [usize; 2],
-) -> Option<[brep::PlaneSupport; 2]> {
+) -> Option<[usize; 2]> {
     let [boundary] = treatment.loops.as_slice() else {
         return None;
     };
@@ -535,13 +584,25 @@ fn strip_terminal_planes(
     if runs.iter().copied().collect::<HashSet<_>>().len() != 4 {
         return None;
     }
-    let terminals = if carriers.contains(a) && carriers.contains(c) {
-        [*b, *d]
+    if carriers.contains(a) && carriers.contains(c) {
+        Some([*b, *d])
     } else if carriers.contains(b) && carriers.contains(d) {
-        [*a, *c]
+        Some([*a, *c])
     } else {
+        None
+    }
+}
+
+fn strip_terminal_planes(
+    treatment: &FaceInfo,
+    faces: &[FaceInfo],
+    neighbors: &[(usize, Vec<u64>)],
+    carriers: [usize; 2],
+) -> Option<[brep::PlaneSupport; 2]> {
+    let [boundary] = treatment.loops.as_slice() else {
         return None;
     };
+    let terminals = strip_terminal_runs(treatment, neighbors, carriers)?;
     let plane = |index: usize| {
         let (face_index, edges) = &neighbors[index];
         let SurfaceSupport::Plane(plane) = faces[*face_index].surface else {

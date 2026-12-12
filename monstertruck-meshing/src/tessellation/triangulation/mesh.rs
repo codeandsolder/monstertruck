@@ -325,8 +325,10 @@ fn remove_full_cells_from_boundary_mesh(
             !quad_is_in_full_cell(*quad, boundary_mesh.uv_coords(), udiv, vdiv, full_cells)
         })
         .collect();
-    let editor = boundary_mesh.editor();
-    *editor.faces = Faces::from_tri_and_quad_faces(boundary_triangles, boundary_quads);
+    let _ = boundary_mesh.replace_faces(Faces::from_tri_and_quad_faces(
+        boundary_triangles,
+        boundary_quads,
+    ));
 }
 
 fn iso_quad_trimmed_tessellation<S>(
@@ -506,10 +508,7 @@ fn force_all_triangles_to_quads(
             quadrangles.push([vertex0, vertex1, vertex2, vertex2]);
         }
     }
-    {
-        let editor = mesh.editor();
-        *editor.faces = Faces::from_tri_and_quad_faces(Vec::new(), quadrangles);
-    }
+    let _ = mesh.replace_faces(Faces::from_tri_and_quad_faces(Vec::new(), quadrangles));
 }
 
 type VertexKey = (usize, Option<usize>, Option<usize>);
