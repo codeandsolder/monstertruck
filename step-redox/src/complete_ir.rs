@@ -301,7 +301,7 @@ impl ParserPeelJournal {
     fn commit(
         &mut self,
         steps: Vec<(u64, LocalReductionStep)>,
-        plan: BoundaryFeaturePeelPlan,
+        plan: &BoundaryFeaturePeelPlan,
         current: &mut (impl EntityRecords + std::ops::IndexMut<usize> + ?Sized),
         index: &HashMap<u64, usize>,
     ) -> Result<bool> {
@@ -316,7 +316,7 @@ impl ParserPeelJournal {
             );
         }
         plan.require_progress()?;
-        crate::planar_features::apply_boundary_feature_peel_plan(current, index, &plan)?;
+        crate::planar_features::apply_boundary_feature_peel_plan(current, index, plan)?;
         for (solid_id, step) in steps {
             self.replay.entry(solid_id).or_default().push(step);
         }
@@ -2091,7 +2091,7 @@ fn recover_boundary_feature_pass(
         &report,
         &prepared.family_indices,
     )?;
-    journal.commit(prepared.steps, plan, current, index)
+    journal.commit(prepared.steps, &plan, current, index)
 }
 
 fn prepare_boundary_feature_reduction(
@@ -4016,7 +4016,7 @@ mod tests {
 
         let mut journal = ParserPeelJournal::default();
         let mut projected = EntityOverlay::new(entities);
-        assert!(!journal.commit(Vec::new(), plan.clone(), &mut projected, &index)?);
+        assert!(!journal.commit(Vec::new(), &plan, &mut projected, &index)?);
 
         let mut invalid = plan.clone();
         invalid.host_bound_removals[0].bound_ids.push(u64::MAX);
@@ -4024,7 +4024,7 @@ mod tests {
             journal
                 .commit(
                     vec![boundary_reduction_step(7)?],
-                    invalid,
+                    &invalid,
                     &mut projected,
                     &index
                 )
@@ -4045,7 +4045,7 @@ mod tests {
             journal
                 .commit(
                     vec![boundary_reduction_step(7)?],
-                    plan.clone(),
+                    &plan,
                     &mut projected,
                     &stale_index
                 )
@@ -4061,7 +4061,7 @@ mod tests {
 
         assert!(journal.commit(
             vec![boundary_reduction_step(7)?],
-            plan.clone(),
+            &plan,
             &mut projected,
             &index
         )?);
@@ -4084,7 +4084,7 @@ mod tests {
             journal
                 .commit(
                     vec![boundary_reduction_step(7)?],
-                    plan,
+                    &plan,
                     &mut projected,
                     &index
                 )

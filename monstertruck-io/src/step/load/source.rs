@@ -32,7 +32,7 @@ pub trait AppendEntityRecords: EntityRecords + IndexMut<usize> {
 }
 
 impl AppendEntityRecords for Vec<EntityInstance> {
-    fn push(&mut self, entity: EntityInstance) { Vec::push(self, entity); }
+    fn push(&mut self, entity: EntityInstance) { Self::push(self, entity); }
 }
 
 /// A disposable semantic projection of an immutable entity table.
@@ -91,7 +91,13 @@ impl<E: EntityRecords + ?Sized> EntityRecords for EntityOverlay<'_, E> {
 impl<E: EntityRecords + ?Sized> Index<usize> for EntityOverlay<'_, E> {
     type Output = EntityInstance;
     fn index(&self, ordinal: usize) -> &Self::Output {
-        self.get(ordinal).expect("STEP entity ordinal out of range")
+        if ordinal < self.base.len() {
+            self.replacements
+                .get(&ordinal)
+                .unwrap_or_else(|| &self.base[ordinal])
+        } else {
+            &self.appended[ordinal - self.base.len()]
+        }
     }
 }
 
@@ -495,8 +501,8 @@ mod tests {
             [9, 3, 15, 20, 21]
         );
         assert_eq!(build_index(&child)[&20], 3);
-        assert!(std::ptr::eq(&child[1], &parent[1]));
-        assert!(std::ptr::eq(&child[2], &original[2]));
+        assert!(std::ptr::eq(&raw const child[1], &raw const parent[1]));
+        assert!(std::ptr::eq(&raw const child[2], &raw const original[2]));
         assert_ne!(child[0], parent[0]);
         assert_ne!(child[3], parent[3]);
         assert_eq!(original[0], point(9, 1.0));
