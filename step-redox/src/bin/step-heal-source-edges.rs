@@ -65,6 +65,15 @@ enum Healing {
         #[arg(long)]
         max_leader_segments: usize,
     },
+    /// Finite intersection of a rational screw strip and a coaxial cone or cylinder.
+    ScrewCarriers {
+        /// Repeat `DATA_SECTION:SOLID_ID:EDGE_ID:STRIP_FACE_ID:CARRIER_FACE_ID`.
+        #[arg(long, required = true)]
+        repair: Vec<String>,
+        /// Maximum complete-curve residual to either original carrier in mm.
+        #[arg(long)]
+        carrier_tolerance_mm: f64,
+    },
 }
 
 #[cfg(feature = "cad-kernel-monstertruck")]
@@ -119,6 +128,9 @@ fn main() -> Result<()> {
         full_source_hyperbola_healing::{FullSourceHyperbolaRepair, heal_step_document},
         source_edge_healing::extrusion_cylinder::{
             FullSourceExtrusionCylinderRepair, heal_extrusion_cylinder_step_document,
+        },
+        source_edge_healing::screw_carrier::{
+            FullSourceScrewCarrierRepair, heal_screw_carrier_step_document,
         },
     };
     let cli = Cli::parse();
@@ -199,6 +211,31 @@ fn main() -> Result<()> {
             let revised = heal_extrusion_cylinder_step_document(&original, &specs)?;
             write_new(&cli.output, &revised.step, &revised.repairs)
         }
+        Healing::ScrewCarriers {
+            repair,
+            carrier_tolerance_mm,
+        } => {
+            let specs = repair
+                .iter()
+                .map(|s| {
+                    let (data_section, [solid_id, edge_id, strip_face_id, carrier_face_id]) =
+                        parse_repair(s)?;
+                    Ok(FullSourceScrewCarrierRepair {
+                        data_section,
+                        solid_id,
+                        edge_id,
+                        strip_face_id,
+                        carrier_face_id,
+                        endpoint_tolerance_mm,
+                        target_gap_mm,
+                        max_source_displacement_mm: cli.max_source_displacement_mm,
+                        carrier_tolerance_mm,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let revised = heal_screw_carrier_step_document(&original, &specs)?;
+            write_new(&cli.output, &revised.step, &revised.repairs)
+        }
     }
 }
 
@@ -254,10 +291,18 @@ mod tests {
             "--max-leader-segments",
             "8192",
         ];
+        let screw_carriers = [
+            "screw-carriers",
+            "--repair",
+            "0:4570:2651:1504:872",
+            "--carrier-tolerance-mm",
+            "1e-8",
+        ];
         for suffix in [
             hyperbolas.as_slice(),
             cylinders.as_slice(),
             extrusion_cylinders.as_slice(),
+            screw_carriers.as_slice(),
         ] {
             assert!(Cli::try_parse_from(prefix.into_iter().chain(suffix.iter().copied())).is_err());
             let cli = Cli::try_parse_from(

@@ -28,6 +28,8 @@ mod cylinder_intersection;
 /// Bounded repair of source spline-extrusion/cylinder intersection edges.
 pub mod extrusion_cylinder;
 pub(crate) mod finite_document;
+/// Bounded repair of screw-strip/coaxial rotational intersection edges.
+pub mod screw_carrier;
 #[cfg(test)]
 mod tessellation_tests;
 pub use cylinder_intersection::{

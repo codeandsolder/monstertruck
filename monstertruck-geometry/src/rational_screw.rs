@@ -9,9 +9,12 @@ use crate::{prelude::*, usize_to_f64};
 
 mod meridian_intersection;
 mod parameterization;
+mod strip_incidence;
 pub use meridian_intersection::{
     ScrewMeridianCarrier, ScrewMeridianIntersection, intersect_screw_meridian_carrier,
 };
+pub use parameterization::register_screw_curve_parameter;
+pub use strip_incidence::bound_screw_strip_curve_incidence;
 
 /// A finite screw motion with a uniform angular increment per rational span.
 #[derive(Clone, Copy, Debug, PartialEq)]

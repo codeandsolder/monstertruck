@@ -492,6 +492,110 @@ pub fn certify_rational_curve_subdivision<'a>(
     (same_algebraic_knot(cursor, end) && maximum.is_finite()).then_some(maximum)
 }
 
+/// A stored finite restriction of a positive rational spline.
+///
+/// Every original knot interval in the restriction is represented, with an
+/// independent affine parameter map. The error bounds the complete ordered
+/// locus, including coefficient rounding and shared endpoints.
+pub struct RationalCurveRestriction {
+    pub curve: crate::prelude::NurbsCurve<Vector4>,
+    pub maximum_error: f64,
+}
+
+/// Restrict a continuous homogeneous rational curve without tolerant cuts.
+///
+/// The result has integer Bezier knot stations and can follow either direction.
+/// A discontinuous homogeneous interior join is not a single continuous trim.
+#[must_use = "the stored curve and its complete restriction error must be checked"]
+pub fn restrict_rational_curve(
+    source: &BsplineCurve<Vector4>,
+    [lo, hi]: [f64; 2],
+    forward: bool,
+) -> Option<RationalCurveRestriction> {
+    use crate::prelude::{KnotVector, NurbsCurve};
+    let knots = source.knot_vector().as_ref();
+    let points = source
+        .control_points()
+        .iter()
+        .map(|p| [p.x, p.y, p.z, p.w].map(Interval::point))
+        .collect::<Vec<_>>();
+    if !(lo.is_finite() && hi.is_finite() && lo < hi)
+        || !points
+            .iter()
+            .all(|p| p.iter().all(|v| v.finite()) && p[3].lo > 0.0)
+    {
+        return None;
+    }
+    let (degree, indices) = span_layout(knots, points.len())?;
+    if lo < knots[*indices.first()?] || hi > knots[*indices.last()? + 1] {
+        return None;
+    }
+    let mut spans = Vec::new();
+    if indices
+        .windows(2)
+        .any(|pair| pair[1] - pair[0] > degree && lo < knots[pair[1]] && knots[pair[1]] < hi)
+    {
+        return None;
+    }
+    for index in indices {
+        let a = lo.max(knots[index]);
+        let b = hi.min(knots[index + 1]);
+        if a < b {
+            spans.push(blossom(
+                &points,
+                knots,
+                index,
+                degree,
+                [a, b],
+                interval_blend,
+            )?);
+        }
+        if b >= hi {
+            break;
+        }
+    }
+    if !forward {
+        spans.reverse();
+        for span in &mut spans {
+            span.reverse();
+        }
+    }
+    let count = spans.len();
+    if count == 0 {
+        return None;
+    }
+    let mut controls = Vec::new();
+    let mut output_knots = vec![0.0; degree + 1];
+    let mut maximum_error = 0.0_f64;
+    for (i, span) in spans.iter().enumerate() {
+        let mut stored = span
+            .iter()
+            .map(|p| Vector4::from(p.map(Interval::mid)))
+            .collect::<Vec<_>>();
+        if let Some(last) = controls.last() {
+            stored[0] = *last;
+        }
+        let exact = stored
+            .iter()
+            .map(|p| [p.x, p.y, p.z, p.w].map(Interval::point))
+            .collect::<Vec<_>>();
+        maximum_error = maximum_error.max(rational_control_difference(span, &exact)?);
+        controls.extend(stored.into_iter().skip(usize::from(i != 0)));
+        let end = f64::from(u32::try_from(i + 1).ok()?);
+        output_knots.extend(std::iter::repeat_n(
+            end,
+            degree + usize::from(i + 1 == count),
+        ));
+    }
+    let curve = NurbsCurve::new(
+        BsplineCurve::new(KnotVector::try_from(output_knots).ok()?, controls).ok()?,
+    );
+    Some(RationalCurveRestriction {
+        curve,
+        maximum_error,
+    })
+}
+
 /// Bound the pointwise displacement of two positive rational control nets in
 /// the same basis (Bernstein or B-spline). All control coefficients may be
 /// interval-enclosed, so this also covers extraction and storage arithmetic.
@@ -597,6 +701,41 @@ mod tests {
     use crate::prelude::{InnerSpace, KnotVector, NurbsCurve, ParametricCurve};
 
     fn p(x: f64, y: f64, z: f64, w: f64) -> Vector4 { Vector4::new(x, y, z, w) }
+
+    #[test]
+    fn restricted_rational_curve_keeps_narrow_spans_and_reversed_order() {
+        let source = BsplineCurve::new_unchecked(
+            KnotVector::from(vec![0.0, 0.0, 0.0, 0.4, 0.4 + 1e-9, 1.0, 1.0, 1.0]),
+            vec![
+                p(0.0, 0.0, 0.0, 1.0),
+                p(1.0, 2.0, 0.0, 2.0),
+                p(2.0, -1.0, 0.0, 1.0),
+                p(3.0, 1.0, 0.0, 1.5),
+                p(4.0, 0.0, 0.0, 1.0),
+            ],
+        );
+        let original = NurbsCurve::new(source.clone());
+        let stations: [f64; 4] = [0.2, 0.4, 0.4 + 1e-9, 0.7];
+        for forward in [true, false] {
+            let trim =
+                restrict_rational_curve(&source, [0.2, 0.7], forward).expect("valid restriction");
+            assert!(trim.maximum_error < 1e-10);
+            for i in 0..3 {
+                for j in 0..=10 {
+                    let t = f64::from(j) / 10.0;
+                    let a =
+                        original.evaluate((stations[i + 1] - stations[i]).mul_add(t, stations[i]));
+                    let u = f64::from(u32::try_from(i).unwrap()) + t;
+                    let b = trim.curve.evaluate(if forward { u } else { 3.0 - u });
+                    // At very narrow spans binary64 parameter evaluation has
+                    // limited resolution, independent of the exact basis proof.
+                    assert!((a - b).magnitude() < 1e-6);
+                }
+            }
+        }
+        assert!(restrict_rational_curve(&source, [-0.1, 0.5], true).is_none());
+        assert!(restrict_rational_curve(&source, [0.5, 0.5], true).is_none());
+    }
 
     #[test]
     fn subdivision_certificate_covers_rational_knots_and_rejects_lost_domain() {

@@ -5,7 +5,10 @@
 
 use super::{
     SourceFaceEdgeUse,
-    finite_document::{repair_finite_document, replace_finite_edge, serialize_intersection},
+    finite_document::{
+        cartesian_conversion_error, physical_spline, repair_finite_document, replace_finite_edge,
+        serialize_intersection,
+    },
     opposing_source_coedges, point3, require_source_displacement_budget,
     require_source_repair_scope, source_edge_topology,
 };
@@ -18,7 +21,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use monstertruck_core::interval::Interval;
 use monstertruck_geometry::{
-    analytic_curve_locus::{bound_cartesian_spline_roundtrip, bound_curve_loci},
+    analytic_curve_locus::bound_curve_loci,
     analytic_extrusion_cylinder::{
         ExtrusionCylinderLeader, ExtrusionCylinderOptions, lift_extrusion_cylinder,
     },
@@ -148,30 +151,6 @@ fn carriers(
         direction: Vector3::from(extrusion.vector_mm),
         cylinder,
     })
-}
-
-fn physical_spline(spline: &BSplineSupport, scale: f64) -> Result<(NurbsCurve<Vector4>, f64)> {
-    let mut curve = spline
-        .rational_curve()
-        .context("invalid positive rational spline")?;
-    curve.transform_by(Matrix4::from_scale(scale));
-    let bound = cartesian_conversion_error(&curve, spline, scale)?;
-    Ok((curve, bound))
-}
-
-fn cartesian_conversion_error(
-    curve: &NurbsCurve<Vector4>,
-    spline: &BSplineSupport,
-    scale: f64,
-) -> Result<f64> {
-    bound_cartesian_spline_roundtrip(
-        curve,
-        &spline.knots,
-        &spline.control_points_mm,
-        spline.weights.as_deref(),
-        scale,
-    )
-    .context("unable to bound physical rational control conversion")
 }
 
 struct Prepared {

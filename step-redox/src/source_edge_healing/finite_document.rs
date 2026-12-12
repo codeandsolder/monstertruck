@@ -1,11 +1,13 @@
 //! Shared transactional publication of finite, two-carrier intersection curves.
 
 use crate::{
+    brep::BSplineSupport,
     step_entities::{enumeration_bool, simple_parameters_mut},
     step_graph::{build_index, entity_id, entity_ref_value, visit_entity_refs},
     step_io::write_exchange,
 };
 use anyhow::{Context, Result, bail};
+use monstertruck_geometry::{analytic_curve_locus::bound_cartesian_spline_roundtrip, prelude::*};
 use monstertruck_io::step::{
     load::ParsedStepSource,
     save::{StepDisplay, StepFormat},
@@ -138,4 +140,62 @@ pub fn repair_finite_document<R: Copy, E>(
         bail!("serialized repaired source changed DATA entity values");
     }
     Ok((step, manifest))
+}
+
+pub fn physical_spline(spline: &BSplineSupport, scale: f64) -> Result<(NurbsCurve<Vector4>, f64)> {
+    let mut curve = spline
+        .rational_curve()
+        .context("invalid positive rational spline")?;
+    curve.transform_by(Matrix4::from_scale(scale));
+    let bound = cartesian_conversion_error(&curve, spline, scale)?;
+    Ok((curve, bound))
+}
+
+pub fn cartesian_conversion_error(
+    curve: &NurbsCurve<Vector4>,
+    spline: &BSplineSupport,
+    scale: f64,
+) -> Result<f64> {
+    bound_cartesian_spline_roundtrip(
+        curve,
+        &spline.knots,
+        &spline.control_points_mm,
+        spline.weights.as_deref(),
+        scale,
+    )
+    .context("unable to bound physical rational control conversion")
+}
+
+/// Bound both directed endpoints against original source-coordinate vertices.
+/// Exact interval span extraction also handles nonclamped rational bases.
+pub fn endpoint_residual_upper(
+    curve: &NurbsCurve<Vector4>,
+    vertices: [[f64; 3]; 2],
+    scale: f64,
+) -> Result<f64> {
+    use monstertruck_core::interval::Interval;
+    use monstertruck_geometry::proof_interval_bezier_spans;
+    let spans = proof_interval_bezier_spans(curve.non_rationalized())
+        .context("cannot enclose rational endpoint coefficients")?;
+    let first = spans
+        .first()
+        .and_then(|span| span.values.first())
+        .context("missing first endpoint")?;
+    let last = spans
+        .last()
+        .and_then(|span| span.values.last())
+        .context("missing last endpoint")?;
+    let error = |p: &[Interval; 4], vertex: [f64; 3]| -> Option<f64> {
+        let mut squared = Interval::point(0.0);
+        for (coordinate, authored) in p[..3].iter().zip(vertex) {
+            let delta = coordinate
+                .checked_div(p[3])?
+                .sub_outward(Interval::point(authored).scale(scale));
+            squared = squared.add_outward(delta.square());
+        }
+        Some(squared.sqrt()?.hi)
+    };
+    Ok(error(first, vertices[0])
+        .context("cannot bound first source vertex")?
+        .max(error(last, vertices[1]).context("cannot bound last source vertex")?))
 }
