@@ -341,27 +341,40 @@ impl KnotVector {
         let total = self.len() - 1 - degree;
         let span = self.basis_span(t);
         let start = span.saturating_sub(degree);
-        let mut eval = Self::basis_seed(degree, span, start);
         let mut windows = std::array::from_fn(|_| BasisWindow::empty(total));
+        let Some((value, derivatives)) = windows.split_first_mut() else {
+            return windows;
+        };
+        // The value window is also the ordinary recurrence workspace. Write
+        // derivative windows directly into their output slots; avoid moving
+        // the full inline SmallVec storage through temporary return values.
+        value.start = start;
+        value.values.resize(degree + 2, 0.0);
+        value.values[span - start] = 1.0;
+        let length = usize::min(degree + 1, total - start);
         for order in 0..degree {
             if order != 0 {
-                self.basis_step(&mut eval, start, span, order, t);
+                self.basis_step(&mut value.values, start, span, order, t);
             }
             let rank = degree - order;
-            if rank < N {
-                let mut derivative = eval.clone();
+            if let Some(derivative) = derivatives.get_mut(rank - 1) {
+                derivative.start = start;
+                derivative.values.extend_from_slice(&value.values);
                 for derivative_order in order + 1..=degree {
-                    self.basis_derivative_step(&mut derivative, start, span, derivative_order);
+                    self.basis_derivative_step(
+                        &mut derivative.values,
+                        start,
+                        span,
+                        derivative_order,
+                    );
                 }
-                windows[rank] = self.finish_basis(degree, start, derivative);
+                derivative.values.truncate(length);
             }
         }
         if degree != 0 {
-            self.basis_step(&mut eval, start, span, degree, t);
+            self.basis_step(&mut value.values, start, span, degree, t);
         }
-        if let Some(value) = windows.first_mut() {
-            *value = self.finish_basis(degree, start, eval);
-        }
+        value.values.truncate(length);
         windows
     }
 
