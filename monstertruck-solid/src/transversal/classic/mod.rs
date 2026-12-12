@@ -1226,6 +1226,60 @@ mod structural_classification_tests {
     }
 
     #[test]
+    fn prepared_classification_retains_distinct_inside_outside_material_regions()
+    -> ClassicResult<()> {
+        let solid = unit_cube();
+        let tol = 1.0e-5;
+        let poly_shell = solid.boundaries()[0].triangulation(BooleanTolerance::new(tol).mesh_seed);
+        let winding = WindingClassifier::new(&poly_shell);
+        let inside = flat_region(0.25, 0.75, 0.5, 1);
+        let outside = flat_region(1.25, 1.75, 0.5, 2);
+        let mut labels = PreparedLabels::default();
+        assert_eq!(
+            prepare_label(&winding, &inside, tol, 0, true, &mut labels)?,
+            FaceRelation::Inside
+        );
+        assert_eq!(
+            prepare_label(&winding, &outside, tol, 0, true, &mut labels)?,
+            FaceRelation::Outside
+        );
+        let evidence = partition_evidence(
+            &[inside, outside],
+            BooleanTolerance::new(tol).mesh_seed,
+            labels,
+        );
+        assert_eq!(evidence.regions.len(), 2);
+        for (region, expected) in evidence
+            .regions
+            .iter()
+            .zip([FaceRelation::Inside, FaceRelation::Outside])
+        {
+            let polygon = evidence
+                .by_key
+                .get(&region.key())
+                .and_then(|&index| evidence.polygons[index].as_ref());
+            assert_eq!(
+                classify_relation(&winding, region, tol, 0, polygon)?,
+                expected
+            );
+        }
+        // Child regions inherit a source key but their geometric votes must
+        // remain independent when the original region had to be split.
+        let first = flat_region(0.25, 0.75, 0.5, 7);
+        let second = flat_region(1.25, 1.75, 0.5, 7);
+        let mut labels = PreparedLabels::default();
+        assert_eq!(
+            prepare_label(&winding, &first, tol, 0, false, &mut labels)?,
+            FaceRelation::Inside
+        );
+        assert_eq!(
+            prepare_label(&winding, &second, tol, 0, false, &mut labels)?,
+            FaceRelation::Outside
+        );
+        Ok(())
+    }
+
+    #[test]
     fn preclassified_difference_regions_require_unanimous_geometric_corroboration() {
         let solid = unit_cube();
         let poly_shell = solid.boundaries()[0].triangulation(0.01);
