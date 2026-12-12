@@ -195,6 +195,22 @@ struct Report {
     pass: bool,
 }
 
+/// Keep temporary OCCT topology handles scoped to a diagnostic, including
+/// the operand occurrence inventory and any failed Boolean operation.
+fn with_temporary_shapes<T>(
+    kernel: &mut OcctKernel,
+    operation: impl FnOnce(&mut OcctKernel) -> Result<T>,
+) -> Result<T> {
+    let mark = kernel.checkpoint()?;
+    let result = operation(kernel);
+    let released = kernel
+        .release_since(mark)
+        .context("release diagnostic shapes");
+    let result = result?;
+    released?;
+    Ok(result)
+}
+
 /// Measure the regularized material of a valid Boolean result. Empty and
 /// lower-dimensional intersections have zero material; an invalid shape or
 /// inverted solid must not be interpreted as a volume residual. Use a shape
@@ -203,8 +219,7 @@ fn operation_volume(
     kernel: &mut OcctKernel,
     operation: impl FnOnce(&mut OcctKernel) -> Result<ShapeHandle>,
 ) -> Result<f64> {
-    let mark = kernel.checkpoint()?;
-    let measured = (|| {
+    with_temporary_shapes(kernel, |kernel| {
         let result = operation(kernel)?;
         ensure!(
             kernel.is_valid(result)?,
@@ -223,13 +238,7 @@ fn operation_volume(
             })?;
         ensure!(volume.is_finite(), "nonfinite total Boolean volume");
         Ok(volume)
-    })();
-    let released = kernel
-        .release_since(mark)
-        .context("release Boolean operation shapes");
-    let volume = measured?;
-    released?;
-    Ok(volume)
+    })
 }
 
 fn compare(
@@ -242,36 +251,39 @@ fn compare(
         tolerance.is_finite() && tolerance > 0.0,
         "volume tolerance must be finite and positive"
     );
-    let reference = Inventory::measure(kernel, a)?;
-    let candidate = Inventory::measure(kernel, b)?;
-    let mut report = Report {
-        absolute_tolerance: tolerance,
-        reference_solids: reference.solids.len(),
-        candidate_solids: candidate.solids.len(),
-        pairs: Vec::new(),
-        unmatched_reason: None,
-        pass: false,
-    };
-    if report.reference_solids != report.candidate_solids || reference.solids.is_empty() {
-        report.unmatched_reason =
-            Some("nonempty equal-size solid inventories are required for per-solid diagnostics");
-        return Ok(report);
-    }
-    for (i, m) in match_solids(&reference.solids, &candidate.solids, [0.0; 3])? {
-        let j = m.index;
-        let a = reference.handles[i];
-        let b = candidate.handles[j];
-        let va = reference.solids[i].volume;
-        let vb = candidate.solids[j].volume;
-        report.pairs.push(Residual {
-            reference_index: i,
-            candidate_index: j,
-            material: MaterialResidual::measure(kernel, a, b, [va, vb], true, tolerance),
-        });
-    }
-    report.pairs.sort_by_key(|pair| pair.reference_index);
-    report.pass = report.pairs.iter().all(|pair| pair.material.pass);
-    Ok(report)
+    with_temporary_shapes(kernel, |kernel| {
+        let reference = Inventory::measure(kernel, a)?;
+        let candidate = Inventory::measure(kernel, b)?;
+        let mut report = Report {
+            absolute_tolerance: tolerance,
+            reference_solids: reference.solids.len(),
+            candidate_solids: candidate.solids.len(),
+            pairs: Vec::new(),
+            unmatched_reason: None,
+            pass: false,
+        };
+        if report.reference_solids != report.candidate_solids || reference.solids.is_empty() {
+            report.unmatched_reason = Some(
+                "nonempty equal-size solid inventories are required for per-solid diagnostics",
+            );
+            return Ok(report);
+        }
+        for (i, m) in match_solids(&reference.solids, &candidate.solids, [0.0; 3])? {
+            let j = m.index;
+            let a = reference.handles[i];
+            let b = candidate.handles[j];
+            let va = reference.solids[i].volume;
+            let vb = candidate.solids[j].volume;
+            report.pairs.push(Residual {
+                reference_index: i,
+                candidate_index: j,
+                material: MaterialResidual::measure(kernel, a, b, [va, vb], true, tolerance),
+            });
+        }
+        report.pairs.sort_by_key(|pair| pair.reference_index);
+        report.pass = report.pairs.iter().all(|pair| pair.material.pass);
+        Ok(report)
+    })
 }
 
 pub fn run(args: &BooleanArgs) -> Result<ExitCode> {
@@ -333,6 +345,31 @@ mod tests {
     }
 
     #[test]
+    fn open_shell_solid_cannot_be_integrated_as_boolean_material() -> Result<()> {
+        let mut kernel = crate::test_kernel()?;
+        let a = kernel.make_box(2.0, 3.0, 4.0)?;
+        let before = kernel.get_shape_count()?;
+        let result = operation_volume(&mut kernel, |k| {
+            let faces = k.get_sub_shape_occurrences(a, "face")?;
+            ensure!(faces.len() == 6, "expected box faces");
+            let shell = k.sew(&faces[..5], 1e-9)?;
+            let solid = k.make_solid(shell)?;
+            ensure!(
+                !k.is_valid(solid)?,
+                "test must construct an open-shell invalid solid"
+            );
+            Ok(solid)
+        });
+        let error = result.err().context("open-shell result must be rejected")?;
+        assert!(
+            format!("{error:#}").contains("Boolean operation produced an invalid BRep"),
+            "{error:#}"
+        );
+        assert_eq!(kernel.get_shape_count()?, before);
+        Ok(())
+    }
+
+    #[test]
     fn inconsistent_or_unavailable_operations_cannot_claim_material_equality() {
         let measure = |volume| VolumeMeasurement::Measured { volume };
         let incomplete = MaterialResidual::new(
@@ -383,7 +420,9 @@ mod tests {
         let large = kernel.make_box_from_corners(5.0, 0.0, 0.0, 7.0, 2.0, 3.0)?;
         let a = kernel.make_compound(&[small, large])?;
         let b = kernel.make_compound(&[large, small])?;
+        let before = kernel.get_shape_count()?;
         let report = compare(&mut kernel, a, b, 1e-9)?;
+        assert_eq!(kernel.get_shape_count()?, before);
         assert!(report.pass);
         assert_eq!(report.pairs.len(), 2);
         assert_eq!(report.pairs[0].candidate_index, 1);
