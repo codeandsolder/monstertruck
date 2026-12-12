@@ -1981,7 +1981,9 @@ fn complete_circular_rim_requires_connected_once_covered_edges() {
     first.end_vertex = 2;
     second.start_vertex = 2;
     second.end_vertex = 1;
-    let certify = |edges| crate::circular_edges::certify_circular_ring(edges, 1.0e-7).is_some();
+    let certify = |edges: Vec<&brep::OrientedEdgeUse>| {
+        crate::circular_edges::certify_circular_ring(edges, 1.0e-7).is_some()
+    };
     assert!(certify(vec![&first, &second]));
     second.parameter_forward = false;
     assert!(!certify(vec![&first, &second]));

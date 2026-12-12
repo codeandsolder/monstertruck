@@ -15,7 +15,7 @@ use crate::brep::{CircleSupport, CurveSupport, OrientedEdgeUse, PlaneSupport, Su
 use crate::circular_edges::{
     circle_edge_sweep, normalize_circular_edge, prove_complete_circle, same_circle_support,
 };
-use crate::math3::{cross, distance, dot, mul, norm, normalize, point_to_unit_line_distance, sub};
+use crate::math3::{cross, dot, mul, norm, normalize, point_to_unit_line_distance, sub};
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES as TOL;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
