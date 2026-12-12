@@ -322,7 +322,10 @@ pub fn visit_entity_refs(entity: &EntityInstance, visit: &mut impl FnMut(u64)) {
 
 /// Replace each local entity reference once according to the supplied mapping.
 /// Non-entity references, unmapped IDs and record order are preserved.
-pub fn rewrite_entity_refs(entity: &mut EntityInstance, aliases: &HashMap<u64, u64>) {
+pub fn rewrite_entity_refs<S: std::hash::BuildHasher>(
+    entity: &mut EntityInstance,
+    aliases: &HashMap<u64, u64, S>,
+) {
     for record in entity_records_mut(entity) {
         walk_parameters(
             std::slice::from_mut(&mut record.parameter).iter_mut(),
