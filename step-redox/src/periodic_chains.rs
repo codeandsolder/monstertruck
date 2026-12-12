@@ -709,6 +709,7 @@ fn choose_partition(
     let mut best: Option<Partition> = None;
     let mut overlays = None;
     let mut seed = None;
+    let mut gap_memo = None;
     for start in starts {
         let centers = (0..candidate.sites)
             .map(|site| Some(pitch.mul_add(crate::numeric::exact_usize_to_f64(site)?, start)))
@@ -719,15 +720,12 @@ fn choose_partition(
         {
             continue;
         }
-        let observation_score = observations
-            .iter()
-            .filter(|&&value| has_station(&centers, value, tolerance))
-            .count();
+        let observation_score = count_station_observations(&observations, &centers, tolerance);
         if seed.is_none() {
             seed = Some(PartitionSeed::new(geoms, candidate)?);
         }
         let seed = seed.as_ref()?;
-        let mut partition = classify_faces(geoms, centers, candidate, seed)?;
+        let mut partition = classify_faces(geoms, centers, candidate, seed, &mut gap_memo)?;
         let overlay_rows =
             overlays.get_or_insert_with(|| overlay_rows(geoms, candidate, shape_cache));
         promote_periodic_overlays(overlay_rows, candidate, &mut partition);
@@ -757,6 +755,27 @@ fn has_station(sorted: &[f64], target: f64, tolerance: f64) -> bool {
             .checked_sub(1)
             .and_then(|i| sorted.get(i))
             .is_some_and(|&x| (x - target).abs() <= tolerance)
+}
+
+/// Count the union of closed station windows on the ordered observations.
+/// Compare differences directly, rather than rounding a center +/- tolerance
+/// endpoint, so boundary membership is identical to `has_station`.
+fn count_station_observations(observations: &[f64], centers: &[f64], tolerance: f64) -> usize {
+    if !tolerance.is_finite() || tolerance < 0.0 || centers.iter().any(|c| !c.is_finite()) {
+        return observations
+            .iter()
+            .filter(|&&x| has_station(centers, x, tolerance))
+            .count();
+    }
+    let mut end = 0;
+    let mut count = 0;
+    for &center in centers {
+        let lo = observations.partition_point(|&x| center - x > tolerance);
+        let hi = observations.partition_point(|&x| x - center <= tolerance);
+        count += hi.saturating_sub(lo.max(end));
+        end = end.max(hi);
+    }
+    count
 }
 
 fn overlay_rows(
@@ -1004,23 +1023,32 @@ fn nearest_gap(mids: &[f64], center: f64) -> Option<(usize, f64)> {
     Some((first, error))
 }
 
+/// Adjacent phase candidates often classify exactly the same gap members.
+/// Keep only the previous correspondence, not an unbounded cache of phases.
+struct GapMemo {
+    candidates: Vec<Vec<u64>>,
+    gaps: Vec<Vec<u64>>,
+    gap_of: FxHashMap<u64, usize>,
+    fixed: FxHashSet<u64>,
+}
+
 fn classify_faces(
     geoms: &FxHashMap<u64, FaceGeom>,
     centers: Vec<f64>,
     candidate: &LatticeCandidate,
     seed: &PartitionSeed,
+    gap_memo: &mut Option<GapMemo>,
 ) -> Option<Partition> {
     let axis = candidate.axis_index;
     let pitch = candidate.pitch_mm;
     let tolerance = candidate.tolerance_mm;
-    let mut remaining = seed.remaining.clone();
     let mids = centers
         .windows(2)
         .map(|pair| f64::midpoint(pair[0], pair[1]))
         .collect::<Vec<_>>();
     let mut gap_candidates = vec![Vec::<u64>::new(); mids.len()];
 
-    for &face in &remaining {
+    for &face in &seed.remaining {
         let geom = &geoms[&face];
         let (gap_index, distance) = nearest_gap(&mids, geom.center[axis])?;
         if distance > pitch {
@@ -1035,27 +1063,37 @@ fn classify_faces(
         }
     }
 
-    let mut gaps = gap_membership(geoms, &gap_candidates, axis, pitch, tolerance);
-    let mut gap_of = FxHashMap::<u64, usize>::default();
-    for (index, faces) in gaps.iter().enumerate() {
-        for &face in faces {
-            gap_of.insert(face, index);
-            remaining.remove(&face);
+    if gap_memo
+        .as_ref()
+        .is_none_or(|memo| memo.candidates != gap_candidates)
+    {
+        let mut gaps = gap_membership(geoms, &gap_candidates, axis, pitch, tolerance);
+        let mut gap_of = FxHashMap::<u64, usize>::default();
+        let mut fixed = seed.remaining.clone();
+        for (index, faces) in gaps.iter_mut().enumerate() {
+            for &face in faces.iter() {
+                gap_of.insert(face, index);
+                fixed.remove(&face);
+            }
+            faces.sort_unstable();
         }
+        *gap_memo = Some(GapMemo {
+            candidates: gap_candidates,
+            gaps,
+            gap_of,
+            fixed,
+        });
     }
-
-    for gap in &mut gaps {
-        gap.sort_unstable();
-    }
+    let memo = gap_memo.as_ref()?;
 
     Some(Partition {
         centers,
         site_of: seed.site_of.clone(),
         sites: seed.sites.clone(),
-        gap_of,
-        gaps,
+        gap_of: memo.gap_of.clone(),
+        gaps: memo.gaps.clone(),
         stretch: seed.stretch.clone(),
-        fixed: remaining,
+        fixed: memo.fixed.clone(),
         score: [0; 8],
     })
 }
@@ -2034,6 +2072,16 @@ mod tests {
         assert!(crate::math3::norm(cross(candidate.axis, axis)) < 0.001);
         assert!((candidate.pitch_mm - pitch).abs() < 0.001);
         Ok(())
+    }
+
+    #[test]
+    fn station_union_counts_duplicates_once_and_includes_exact_boundaries() {
+        let observations = [-2., -1., -1., 0., 0.5, 1., 1., 2., 3., 4.];
+        assert_eq!(count_station_observations(&observations, &[0., 2.], 1.), 8);
+        assert_eq!(count_station_observations(&observations, &[0., 0.5], 0.), 2);
+        assert_eq!(count_station_observations(&observations, &[], 1.), 0);
+        let values = [1., 2., 3.];
+        assert_eq!(count_station_observations(&values, &[1e30], 1e30), 3);
     }
 
     #[test]
