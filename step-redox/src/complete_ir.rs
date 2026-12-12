@@ -5920,26 +5920,21 @@ END-ISO-10303-21;
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn real_open_cap_and_hook_union_reconstructs_complete_editable_body() -> Result<()> {
-        let input = include_bytes!("../validation/fixtures/native_open_cap_hook_union.step");
+    fn authored_open_cap_and_hook_union_reconstructs_complete_editable_body() -> Result<()> {
+        let input = crate::test_fixtures::HOOKED_TUBE;
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
-        assert_eq!(report.body_count, 1);
+        let (report, entities, solid_id) = certified_single_source(input, &kernel, "hooked tube")?;
+        let (_, mut caps, _) = crate::test_fixtures::authored_hooked_tube_faces()?;
+        caps.sort_unstable();
+        let union = selected_unique_source_fragment(&report)?;
         assert_eq!(
-            report.unrecovered_solid_count, 0,
-            "{:?}",
-            report.kernel_recovery_failures
-        );
-        assert_eq!(report.extrusion_core_unions.len(), 1);
-        let union = &report.extrusion_core_unions[0].fragment;
-        assert!(matches!(
             union.source,
-            CadFragmentSource::ExtrusionCoreUnion { solid_id: 30, .. }
-        ));
-        union.model.validate()?;
-        let rebuilt = kernel.evaluate(&union.model, union.root)?;
-        assert!(kernel.summarize(&rebuilt).is_single_solid());
-        Ok(())
+            CadFragmentSource::ExtrusionCoreUnion {
+                solid_id,
+                cap_face_ids: caps.to_vec()
+            }
+        );
+        verify_fragment_replay(&kernel, union, solid_id, &entities, "hooked tube")
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
@@ -6132,65 +6127,16 @@ END-ISO-10303-21;
         for &(label, source, side_count, arc_count, height) in samples {
             let (report, entities, solid_id) = certified_single_source(source, &kernel, label)?;
             let selected = selected_unique_source_fragment(&report)?;
+            assert!(
+                matches!(&selected.source, CadFragmentSource::SolidExtrusion { side_face_ids, .. } if side_face_ids.len() == side_count),
+                "{label}: full source-side incidence"
+            );
             crate::test_fixtures::assert_authored_prism(
                 selected, &entities, solid_id, height, side_count, arc_count,
             )
             .with_context(|| label.to_owned())?;
             verify_fragment_replay(&kernel, selected, solid_id, &entities, label)?;
         }
-        Ok(())
-    }
-
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn real_beveled_l_ruled_ends_reconstruct_complete_editable_body() -> Result<()> {
-        let input = include_bytes!("../validation/fixtures/native_beveled_l_hook.step");
-        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
-        assert_eq!(report.body_count, 1);
-        assert_eq!(
-            report.unrecovered_solid_count, 0,
-            "{:?}",
-            report.kernel_recovery_failures
-        );
-        assert_eq!(report.constructively_recovered_solid_count, 1);
-        // Complete IR is allowed to prefer a cheaper verified primitive,
-        // sweep or source-derived core union. Do not pin an inferior
-        // representation simply because it happened to be reconstructed
-        // first; test the *chosen* constructive model against source geometry.
-        let recovered = selected_unique_source_fragment(&report)?;
-        recovered.model.validate()?;
-        let evaluated = kernel.evaluate(&recovered.model, recovered.root)?;
-        assert!(kernel.summarize(&evaluated).is_single_solid());
-
-        let output = kernel.to_step(&evaluated)?;
-        let source_exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
-        let rebuilt_exchange =
-            monstertruck_io::step::load::ParsedStepSource::parse(output.as_bytes())?.exchange;
-        let source_entities = &source_exchange.data[0].entities;
-        let rebuilt_entities = &rebuilt_exchange.data[0].entities;
-        let output_solid_ids = rebuilt_entities
-            .iter()
-            .filter_map(|entity| {
-                crate::step_graph::simple_record(entity)
-                    .filter(|record| record.name == "MANIFOLD_SOLID_BREP")
-                    .map(|_| crate::step_graph::entity_id(entity))
-            })
-            .collect::<Vec<_>>();
-        let [output_solid_id] = output_solid_ids.as_slice() else {
-            bail!("recovered complete IR did not export exactly one STEP solid");
-        };
-        let comparison = crate::boundary_proof::compare_analytic_boundaries(
-            84,
-            source_entities,
-            *output_solid_id,
-            rebuilt_entities,
-        );
-        assert!(
-            comparison.equivalent,
-            "Complete IR selected {:?}, but its exported boundary does not equal the source: {comparison:?}",
-            recovered.source
-        );
         Ok(())
     }
 

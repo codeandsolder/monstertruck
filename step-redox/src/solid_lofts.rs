@@ -1036,16 +1036,17 @@ mod terminal_extension_tests {
 
     #[test]
     fn discovers_exact_planar_beveled_ends_of_mixed_analytic_elbow() -> anyhow::Result<()> {
-        let bytes = include_bytes!("../validation/fixtures/native_beveled_l_hook.step");
+        let bytes = crate::test_fixtures::RULED_BEND;
+        let (solid_id, _, tips) = crate::test_fixtures::authored_ruled_bend_faces()?;
         let source = ParsedStepSource::parse(bytes)?.exchange;
         let entities = &source.data[0].entities;
         let reduced = ReducedSolid::from_step(
-            84,
+            solid_id,
             entities,
             &build_index(entities),
             StepModelSpace::AUTHORED,
             crate::source_accuracy::source_recovery_tolerance_mm(
-                84,
+                solid_id,
                 entities,
                 &build_index(entities),
             ),
@@ -1066,8 +1067,8 @@ mod terminal_extension_tests {
             2,
             "both source end treatments must be reconstructed"
         );
-        assert_eq!(ends[0].0, 330);
-        assert_eq!(ends[1].0, 355);
+        assert_eq!(ends.iter().map(|end| end.0).collect::<Vec<_>>(), tips);
+        assert!(ends.iter().all(|(_, walls)| walls.len() == 4));
         Ok(())
     }
 }

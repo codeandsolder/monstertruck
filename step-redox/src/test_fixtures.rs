@@ -52,6 +52,79 @@ pub fn contradictory_strip_senses(count: usize) -> Result<(Exchange, Vec<u64>)> 
     Ok((source, strips))
 }
 
+/// Plane identity of the authored bent strip and its perpendicular tips.
+pub const RULED_BEND: &[u8] = include_bytes!("../validation/fixtures/synthetic_ruled_bend.step");
+
+pub const HOOKED_TUBE: &[u8] = include_bytes!("../validation/fixtures/synthetic_hooked_tube.step");
+
+/// Resolve independently authored cap planes without relying on STEP numbering.
+fn authored_plane_faces(bytes: &[u8], planes: &[(usize, f64)]) -> Result<(u64, Vec<u64>)> {
+    let source = ParsedStepSource::parse(bytes)?.exchange;
+    let entities = &source.data[0].entities;
+    let ids = crate::brep::manifold_solid_ids(entities);
+    let &[solid_id] = ids.as_slice() else {
+        anyhow::bail!("expected one authored solid");
+    };
+    let index = crate::step_graph::build_index(entities);
+    let reduced = crate::reduced_brep::ReducedSolid::from_step(
+        solid_id,
+        entities,
+        &index,
+        monstertruck_io::step::load::StepModelSpace::AUTHORED,
+        crate::source_accuracy::source_recovery_tolerance_mm(solid_id, entities, &index),
+    )
+    .context("authored solid boundary")?;
+    let ids = planes
+        .iter()
+        .map(|&(axis, station)| {
+            let faces = reduced
+                .faces()
+                .filter_map(|face| {
+                    let crate::brep::SurfaceSupport::Plane(plane) = &face.surface else {
+                        return None;
+                    };
+                    ((plane.normal[axis].abs() - 1.).abs() < 1e-10
+                        && (plane.origin_mm[axis] - station).abs() < 1e-10)
+                        .then_some(face.id)
+                })
+                .collect::<Vec<_>>();
+            let &[id] = faces.as_slice() else {
+                anyhow::bail!(
+                    "expected one authored face on axis {axis} at {station}, found {faces:?}"
+                );
+            };
+            Ok(id)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok((solid_id, ids))
+}
+
+pub fn authored_ruled_bend_faces() -> Result<(u64, [u64; 2], Vec<u64>)> {
+    let (solid_id, faces) =
+        authored_plane_faces(RULED_BEND, &[(2, 0.), (2, 0.6), (0, 4.7), (1, -0.5)])?;
+    let [a, b, c, d] = faces.as_slice() else {
+        anyhow::bail!("expected two authored core and two terminal caps");
+    };
+    let mut caps = [*a, *b];
+    caps.sort_unstable();
+    let mut tips = vec![*c, *d];
+    tips.sort_unstable();
+    Ok((solid_id, caps, tips))
+}
+
+pub fn authored_hooked_tube_faces() -> Result<(u64, [[u64; 2]; 2], u64)> {
+    let (solid_id, faces) =
+        authored_plane_faces(HOOKED_TUBE, &[(2, 2.5), (2, 0.), (0, 0.6), (0, 1.25)])?;
+    let [top, bottom, left, right] = faces.as_slice() else {
+        anyhow::bail!("expected two tube and two hook caps");
+    };
+    let mut caps = [[*top, *bottom], [*left, *right]];
+    for pair in &mut caps {
+        pair.sort_unstable();
+    }
+    Ok((solid_id, caps, *top))
+}
+
 #[cfg(feature = "cad-kernel-monstertruck")]
 fn authored_prism_caps(
     section: &[step_p21::ast::EntityInstance],
@@ -102,7 +175,7 @@ pub fn assert_authored_prism(
     let CadFragmentSource::SolidExtrusion {
         solid_id: actual_id,
         cap_face_ids,
-        side_face_ids,
+        ..
     } = &fragment.source
     else {
         anyhow::bail!("expected an editable extrusion, got {:?}", fragment.source);
@@ -115,7 +188,6 @@ pub fn assert_authored_prism(
             .collect::<std::collections::BTreeSet<_>>(),
         expected_caps
     );
-    assert_eq!(side_face_ids.len(), side_count);
     let extrusions = fragment
         .model
         .nodes

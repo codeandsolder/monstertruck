@@ -46,7 +46,7 @@
     "beveled_bar": {
       "filename": "synthetic_beveled_bar.step",
       "local_step": "fixtures/synthetic_beveled_bar.step",
-      "sha256": "bda2da3faab76b2220338f66b2e2e72979d4b479e945082ed19d432b15396814",
+      "sha256": "19075cbc4930bad3a627948da5e23cf54a912c0f59d944632d6150ba0dbcdfe9",
       "source_note": "Independent OCCT DRAW asymmetric four-station loft."
     },
     "round_sweep": {
@@ -154,7 +154,7 @@
     "batched_spline_reliefs": {
       "filename": "synthetic_batched_spline_reliefs.step",
       "local_step": "fixtures/synthetic_batched_spline_reliefs.step",
-      "sha256": "ce4fbf4479b88268f1c813a61a87c626b5bfbbdb639dafda93d93ffa4afc445b",
+      "sha256": "4df015402407880b5e7aa3455b346550db1a062543b9ad85a87dbcf538e76f8b",
       "source_note": "Independent box with thirteen exact cubic blind tools in nine depth families, encoded as tensor-product strips with optional chart curves removed."
     },
     "periodic_rail_6": {
@@ -262,7 +262,7 @@
     "turning_spline_relief": {
       "filename": "synthetic_turning_spline_relief.step",
       "local_step": "fixtures/synthetic_turning_spline_relief.step",
-      "sha256": "0193f8d5705ab7f3e0e9e072a74a353d7032f40b0243487baa2b1a36b1819107",
+      "sha256": "50cca402ddb81bba88d16d642d289f4e76b1b851b26847960eb102967bd0865b",
       "source_note": "Independent embedded nonmonotone two-span cubic relief with exact tensor-product carrier."
     },
     "double_bend": {
@@ -294,6 +294,12 @@
       "local_step": "fixtures/synthetic_partial_bored_cap.step",
       "sha256": "c379e2aacf8bfc1188baa7242f391372c082b905862a434b043e9f772c97723b",
       "source_note": "Independent eight-edge bored core with two axially aligned tapered terminal protrusions occluding its forward cap."
+    },
+    "hooked_tube": {
+      "filename": "synthetic_hooked_tube.step",
+      "local_step": "fixtures/synthetic_hooked_tube.step",
+      "sha256": "968e4c76ae5c2d562a6b6c4e9c9a9fbf3af87b85e0416f186c6b4fb9a19aaff9",
+      "source_note": "Independent square annular tube and transverse nonconvex hook partially occluding its lower cap; optional private chart records omitted."
     }
   },
   "cases": [

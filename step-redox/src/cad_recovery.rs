@@ -1879,67 +1879,84 @@ mod tests {
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn source_single_spine_plus_ruled_ends_has_exact_geometry() -> Result<()> {
-        let source = include_bytes!("../validation/fixtures/native_beveled_l_hook.step");
+    fn explicit_and_automatic_ruled_end_recovery_preserve_authored_caps() -> Result<()> {
+        use crate::test_fixtures::{RULED_BEND, authored_ruled_bend_faces};
+        let (solid_id, caps, tips) = authored_ruled_bend_faces()?;
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let recovered =
-            recover_proven_extrusion_core_union_fragment(source, 0, 84, &[[50, 245]], &kernel)?
-                .ok_or_else(|| {
-                    anyhow::anyhow!("complete spine and both end treatments must admit")
-                })?;
-        assert_eq!(
-            recovered.source,
-            CadFragmentSource::ExtrusionCoreRuledEnds {
-                solid_id: 84,
-                cap_face_ids: vec![[50, 245]],
-                tip_face_ids: vec![330, 355],
-            }
-        );
+        let explicit = recover_proven_extrusion_core_union_fragment(
+            RULED_BEND,
+            0,
+            solid_id,
+            &[caps],
+            &kernel,
+        )?;
+        let automatic =
+            recover_auto_proven_extrusion_core_union_fragment(RULED_BEND, 0, solid_id, &kernel)?;
+        let exchange = ParsedStepSource::parse(RULED_BEND)?.exchange;
+        for recovered in [explicit, automatic] {
+            let fragment = recovered.ok_or_else(|| {
+                anyhow::anyhow!("complete spine and both tapered ends must admit")
+            })?;
+            assert_eq!(
+                fragment.source,
+                CadFragmentSource::ExtrusionCoreRuledEnds {
+                    solid_id,
+                    cap_face_ids: vec![caps],
+                    tip_face_ids: tips.clone(),
+                }
+            );
+            assert_eq!(
+                fragment
+                    .model
+                    .nodes
+                    .iter()
+                    .filter(
+                        |node| matches!(node, CadNode::Loft { sections } if sections.len() == 2)
+                    )
+                    .count(),
+                2
+            );
+            let shape = kernel.evaluate(&fragment.model, fragment.root)?;
+            assert!(rebuilt_kernel_boundary_matches_source(
+                &kernel,
+                &shape,
+                solid_id,
+                &exchange.data[0].entities
+            )?);
+        }
         Ok(())
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn source_ruled_end_extensions_recover_beveled_elbow() -> Result<()> {
-        let source = include_bytes!("../validation/fixtures/native_beveled_l_hook.step");
+    fn explicit_and_automatic_hooked_tube_recover_two_cores() -> Result<()> {
+        use crate::test_fixtures::{HOOKED_TUBE, authored_hooked_tube_faces};
+        let (solid_id, mut caps, _) = authored_hooked_tube_faces()?;
+        caps.sort_unstable();
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let recovered = recover_auto_proven_extrusion_core_union_fragment(source, 0, 84, &kernel)?
-            .ok_or_else(|| anyhow::anyhow!("beveled source must admit its ruled end extensions"))?;
-        assert_eq!(
-            recovered.source,
-            CadFragmentSource::ExtrusionCoreRuledEnds {
-                solid_id: 84,
-                cap_face_ids: vec![[50, 245]],
-                tip_face_ids: vec![330, 355],
-            }
-        );
-        assert_eq!(
-            recovered
-                .model
-                .nodes
-                .iter()
-                .filter(|node| matches!(node, CadNode::Loft { .. }))
-                .count(),
-            2,
-            "both source-derived tapered ends must remain independently editable",
-        );
-        Ok(())
-    }
-
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn real_open_cap_hook_automatic_material_core_union() -> Result<()> {
-        let source = include_bytes!("../validation/fixtures/native_open_cap_hook_union.step");
-        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let recovered = recover_auto_proven_extrusion_core_union_fragment(source, 0, 30, &kernel)?
-            .ok_or_else(|| anyhow::anyhow!("source-derived material cores must reconstruct"))?;
-        assert_eq!(
-            recovered.source,
-            CadFragmentSource::ExtrusionCoreUnion {
-                solid_id: 30,
-                cap_face_ids: vec![[65, 168], [116, 199]],
-            }
-        );
+        let explicit =
+            recover_proven_extrusion_core_union_fragment(HOOKED_TUBE, 0, solid_id, &caps, &kernel)?;
+        let automatic =
+            recover_auto_proven_extrusion_core_union_fragment(HOOKED_TUBE, 0, solid_id, &kernel)?;
+        let exchange = ParsedStepSource::parse(HOOKED_TUBE)?.exchange;
+        for result in [explicit, automatic] {
+            let fragment = result
+                .ok_or_else(|| anyhow::anyhow!("source-derived two-core union must recover"))?;
+            assert_eq!(
+                fragment.source,
+                CadFragmentSource::ExtrusionCoreUnion {
+                    solid_id,
+                    cap_face_ids: caps.to_vec()
+                }
+            );
+            let shape = kernel.evaluate(&fragment.model, fragment.root)?;
+            assert!(rebuilt_kernel_boundary_matches_source(
+                &kernel,
+                &shape,
+                solid_id,
+                &exchange.data[0].entities
+            )?);
+        }
         Ok(())
     }
 
@@ -2031,25 +2048,6 @@ mod tests {
                 &kernel, &evaluated, solid_id, entities
             )?);
         }
-        Ok(())
-    }
-
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn real_open_cap_hook_explicit_core_union() -> Result<()> {
-        let source = include_bytes!("../validation/fixtures/native_open_cap_hook_union.step");
-        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let recovered = recover_proven_extrusion_core_union_fragment(
-            source,
-            0,
-            30,
-            &[[65, 168], [116, 199]],
-            &kernel,
-        )?;
-        anyhow::ensure!(
-            recovered.is_some(),
-            "source-derived two-core union must recover"
-        );
         Ok(())
     }
 

@@ -558,19 +558,31 @@ mod tests {
         assert_coupled_round_layers(&result.layers)?;
         let mut edited = result.edited;
         kernel.normalize_edited_source(&mut edited)?;
-        let snapshot = kernel.edited_source_to_step(&edited)?;
-        let exchange =
-            monstertruck_io::step::load::ParsedStepSource::parse(snapshot.as_bytes())?.exchange;
-        let host = super::super::recognize_single_healed_host(
-            &exchange,
-            &kernel,
-            None,
-            crate::cad_kernel::ReplayMode::General,
-        )?
-        .context("normalized authored host did not pass analytic boundary proof")?;
-        let rebuilt = kernel.evaluate(&host.model, host.root)?;
-        assert!(kernel.summarize(&rebuilt).is_single_solid());
-        let recovered = replay(host, source.id, result.layers)?;
+        let entities = &document.as_ref().data[source.data_section].entities;
+        let index = crate::step_graph::build_index(entities);
+        let proof = crate::cad_recovery::SourceRecovery::from_physical(
+            source.id, entities, &index, &kernel,
+        )
+        .context("authored original boundary proof")?;
+        // A cheap host can be geometrically valid but unable to replay a
+        // particular treatment history. Qualify the entire journal before
+        // admitting a host, exactly as the production provider must.
+        let mut journal = super::super::native_peels::Journal::default();
+        journal.treatment(result.layers);
+        let recovered = journal
+            .finish(
+                &kernel,
+                &mut edited,
+                &super::super::native_peels::ReplayTarget {
+                    source,
+                    proof: Some(&proof),
+                    mode: crate::cad_kernel::ReplayMode::General,
+                },
+                provenance,
+                super::super::native_peels::NextPeel::Boundary,
+                result.stop,
+            )?
+            .context("no peeled host supports the complete authored treatment journal")?;
         let reconstructed = kernel.evaluate(&recovered.model, recovered.root)?;
         let summary = kernel.summarize(&reconstructed);
         assert!(summary.is_single_solid(), "{summary:?}");

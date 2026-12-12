@@ -106,11 +106,7 @@ proc rectangle {name x y z} {
 }
 
 proc beveled_bar {} {
-    rectangle bar0 1.5 0.8 0
-    rectangle bar1 2.0 1.2 0.75
-    rectangle bar2 2.0 1.2 6.5
-    rectangle bar3 1.3 0.7 7.5
-    thrusections bar 1 1 bar0 bar1 bar2 bar3
+    planar_station_solid bar [rectangular_stations {{1.5 .8 0} {2.0 1.2 .75} {2.0 1.2 6.5} {1.3 .7 7.5}}]
     export_fixture synthetic_beveled_bar bar
 }
 
@@ -545,8 +541,9 @@ proc periodic_rails {} {
 }
 
 # Exact tensor-product re-encoding of the authored cubic extrusion sides.
-# The u coordinate and original negative-z extrusion parameter are preserved:
-# the linear v poles at the host plane and cutter floor have v=-depth,0.
+# Keep the original cubic u basis. The optional private chart records
+# have been removed, so use a unit v interval for the exact affine sweep:
+# v=0 is the host cap and v=1 is the cutter floor.
 proc encode_spline_strips {path cap_height expected_count} {
     lassign [read_authored_step $path] text records
     set next [lindex [lsort -integer [dict keys $records]] end]
@@ -574,7 +571,7 @@ proc encode_spline_strips {path cap_height expected_count} {
             dict set records $next "CARTESIAN_POINT('',($x,$y,$cap_height))"
             lappend rows "(#$next,#$pole)"
         }
-        dict set records $id "B_SPLINE_SURFACE_WITH_KNOTS('',3,1,([join $rows ,]),.UNSPECIFIED.,.F.,.F.,.F.,($multiplicities),(2,2),($knots),([format %.17E [expr {-$depth}]],0.),.UNSPECIFIED.)"
+        dict set records $id "B_SPLINE_SURFACE_WITH_KNOTS('',3,1,([join $rows ,]),.UNSPECIFIED.,.F.,.F.,.F.,($multiplicities),(2,2),($knots),(0.,1.),.UNSPECIFIED.)"
         incr count
     }
     if {$count != $expected_count} {error "unexpected authored tensor-product strip count"}
@@ -988,6 +985,21 @@ proc partial_cap_ruled_ends {} {
     export_fixture synthetic_partial_bored_cap body
 }
 
+# One full annular cap, one partially occluded annular cap, and an
+# independently extruded nonconvex hook meeting only part of the lower rim.
+proc hooked_tube {} {
+    box outer 2 2 2.5
+    box bore .3 .3 0 1.4 1.4 2.5
+    bcut tube outer bore
+    polyline hook_wire .6 0 0 .6 0 -.3 .6 .7 -.6 .6 .7 -.8 .6 1 -.8 .6 1 -.4 .6 .3 -.1 .6 .3 0 .6 0 0
+    mkplane f hook_wire
+    prism hook f .65 0 0
+    bfuse body tube hook
+    unifysamedom body body
+    export_fixture synthetic_hooked_tube body
+    encode_3d_carriers synthetic_hooked_tube.step
+}
+
 if {[catch {
     rational_prism
     relief
@@ -1015,6 +1027,7 @@ if {[catch {
     orthogonal_material_solids
     formed_sheet_solids
     partial_cap_ruled_ends
+    hooked_tube
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1
