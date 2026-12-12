@@ -420,7 +420,7 @@ fn assert_half_cone_geometry(
         alpha.sin() / alpha * height.hypot(radius * alpha.cos()) / height.hypot(radius);
     let expected_area = 0.5 * std::f64::consts::PI * radius * radius.hypot(height);
     assert!(
-        area >= expected_area * minimum_ratio - KERNEL_EPSILON
+        area >= expected_area.mul_add(minimum_ratio, -KERNEL_EPSILON)
             && area <= expected_area + KERNEL_EPSILON,
         "cap #{source_face} area {area}, expected {expected_area}, minimum ratio {minimum_ratio}: {settings}"
     );
