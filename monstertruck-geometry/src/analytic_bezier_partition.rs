@@ -485,25 +485,7 @@ pub fn certify_rational_curve_subdivision<'a>(
             }
             let index = *indices.get(parent)?;
             let original = blossom(&points, knots, index, degree, [a, b], interval_blend)?;
-            let old = RationalControlBounds::from_controls(original.iter())?;
-            let new = RationalControlBounds::from_controls(child.values.iter())?;
-            let mut delta = [Interval::point(0.0); 4];
-            for (p, q) in original.iter().zip(&child.values) {
-                for axis in 0..4 {
-                    delta[axis] = delta[axis].union(q[axis].sub_outward(p[axis]));
-                }
-            }
-            // In homogeneous coordinates Q/W_new - P/W_old equals
-            // ((Q-P) - (P/W_old)*(W_new-W_old))/W_new.
-            // Bernstein convex hulls bound every term on the whole span.
-            let mut squared = Interval::point(0.0);
-            for axis in 0..3 {
-                let residual = delta[axis]
-                    .sub_outward(old.position[axis].mul_outward(delta[3]))
-                    .checked_div(new.weight)?;
-                squared = squared.add_outward(residual.square());
-            }
-            maximum = maximum.max(squared.sqrt()?.hi);
+            maximum = maximum.max(rational_control_difference(&original, &child.values)?);
             cursor = b;
         }
     }
@@ -521,21 +503,26 @@ pub(crate) fn rational_control_difference(
         return None;
     }
     let old = RationalControlBounds::from_controls(original.iter())?;
-    let new = RationalControlBounds::from_controls(replacement.iter())?;
-    let mut delta = [Interval::point(0.0); 4];
-    for (p, q) in original.iter().zip(replacement) {
-        for k in 0..4 {
-            delta[k] = delta[k].union(q[k].sub_outward(p[k]));
-        }
-    }
-    let mut squared = Interval::point(0.0);
-    for k in 0..3 {
-        let error = delta[k]
-            .sub_outward(old.position[k].mul_outward(delta[3]))
-            .checked_div(new.weight)?;
-        squared = squared.add_outward(error.square());
-    }
-    Some(squared.sqrt()?.hi)
+    RationalControlBounds::from_controls(replacement.iter())?;
+    // Write the displacement as a convex combination with the replacement's
+    // positive rational basis weights. Keep each control's numerator and
+    // denominator paired; a global minimum weight would needlessly magnify
+    // uniform Cartesian translations of nonuniformly weighted curves.
+    original
+        .iter()
+        .zip(replacement)
+        .try_fold(0.0_f64, |maximum, (p, q)| {
+            let weight_delta = q[3].sub_outward(p[3]);
+            let mut squared = Interval::point(0.0);
+            for k in 0..3 {
+                let error = q[k]
+                    .sub_outward(p[k])
+                    .sub_outward(old.position[k].mul_outward(weight_delta))
+                    .checked_div(q[3])?;
+                squared = squared.add_outward(error.square());
+            }
+            Some(maximum.max(squared.sqrt()?.hi))
+        })
 }
 
 /// Positive rational control-hull bounds shared by curve and surface proofs.

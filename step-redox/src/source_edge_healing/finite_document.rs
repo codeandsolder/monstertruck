@@ -124,7 +124,10 @@ pub fn repair_finite_document<R: Copy, E>(
             .data
             .get_mut(section)
             .context("destination DATA section absent")?;
-        manifest.push(repair(source, destination, request)?);
+        manifest.push(
+            repair(source, destination, request)
+                .with_context(|| format!("DATA section {section}, edge #{edge}"))?,
+        );
     }
     let step = write_exchange(&revised)?;
     let roundtrip = ParsedStepSource::parse(step.as_bytes())?.exchange;

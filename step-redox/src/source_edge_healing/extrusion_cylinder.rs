@@ -407,17 +407,33 @@ mod tests {
     const SOURCE: &[u8] =
         include_bytes!("../../validation/fixtures/native_split_ring_hollow_cylinder.step");
 
-    fn requests() -> [FullSourceExtrusionCylinderRepair; 2] {
-        [(3744, 3748), (3526, 3588)].map(|(edge_id, cylinder_face_id)| {
+    fn requests() -> [FullSourceExtrusionCylinderRepair; 14] {
+        [
+            (5466, 7429, 5608),
+            (4059, 7429, 4082),
+            (4043, 7197, 4082),
+            (3504, 7197, 3588),
+            (3744, 4915, 3748),
+            (3526, 4915, 3588),
+            (3847, 5697, 3853),
+            (5506, 5811, 5608),
+            (5462, 7370, 5608),
+            (4063, 7370, 4082),
+            (4047, 7602, 4082),
+            (3872, 5992, 3876),
+            (5520, 5992, 5608),
+            (5524, 6055, 5608),
+        ]
+        .map(|(edge_id, extrusion_face_id, cylinder_face_id)| {
             FullSourceExtrusionCylinderRepair {
                 data_section: 0,
                 solid_id: 7849,
                 edge_id,
-                extrusion_face_id: 4915,
+                extrusion_face_id,
                 cylinder_face_id,
-                endpoint_tolerance_mm: 1e-8,
+                endpoint_tolerance_mm: 1e-7,
                 target_gap_mm: 5e-6,
-                max_source_displacement_mm: 0.000_4,
+                max_source_displacement_mm: 0.000_5,
                 leader_tolerance_mm: 1e-8,
                 max_leader_segments: 8192,
             }
@@ -426,7 +442,8 @@ mod tests {
 
     #[test]
     fn original_split_ring_profile_and_topology_survive_bounded_intersections() -> Result<()> {
-        let repaired = heal_extrusion_cylinder_step_document(SOURCE, &requests())?;
+        let requests = requests();
+        let repaired = heal_extrusion_cylinder_step_document(SOURCE, &requests)?;
         let original = ParsedStepSource::parse(SOURCE)?.resolve(StepCoordinateSpace::Millimetres);
         let target = ParsedStepSource::parse(repaired.step.as_bytes())?
             .resolve(StepCoordinateSpace::Millimetres);
@@ -435,22 +452,23 @@ mod tests {
         let index = build_index(new);
         for entity in old {
             let id = entity_id(entity);
-            if ![3744, 3526].contains(&id) {
+            if !requests.iter().any(|r| r.edge_id == id) {
                 assert_eq!(entity, &new[index[&id]], "source entity #{id} was altered");
             }
         }
-        for evidence in repaired.repairs {
-            eprintln!("{evidence:?}");
+        assert_eq!(repaired.repairs.len(), requests.len());
+        for (request, evidence) in requests.iter().zip(&repaired.repairs) {
+            assert_eq!(evidence.original_edge_id, request.edge_id);
             assert!(evidence.source_to_leader_separation_mm[0] > 0.000_1);
             assert!(
-                evidence.source_to_leader_separation_mm[1] <= evidence.max_source_displacement_mm
+                evidence.source_to_leader_separation_mm[1] <= request.max_source_displacement_mm
             );
-            assert!(evidence.serialized_leader_error_upper_mm <= 1e-8);
+            assert!(evidence.serialized_leader_error_upper_mm <= request.leader_tolerance_mm);
             assert!(
                 evidence
                     .healed_endpoint_residual_upper_mm
                     .iter()
-                    .all(|&x| x <= 1e-8)
+                    .all(|&x| x <= request.endpoint_tolerance_mm)
             );
         }
         let old = original.import_solid(0, 7849)?;
@@ -458,5 +476,18 @@ mod tests {
         assert_eq!(old.provenance, new.provenance);
         assert_eq!(old.shell_reports, new.shell_reports);
         Ok(())
+    }
+
+    #[test]
+    fn repairs_respect_independent_vertex_and_whole_locus_budgets() {
+        let mut request = requests()[0];
+        // This fixture has a genuine ~32.6 pm analytical endpoint mismatch.
+        request.endpoint_tolerance_mm = 1e-8;
+        let error = heal_extrusion_cylinder_step_document(SOURCE, &[request]).unwrap_err();
+        assert!(matches!(error.downcast_ref::<monstertruck_geometry::analytic_extrusion_cylinder::ExtrusionCylinderError>(), Some(monstertruck_geometry::analytic_extrusion_cylinder::ExtrusionCylinderError::EndpointMismatch(_))));
+        request.endpoint_tolerance_mm = 1e-7;
+        request.max_source_displacement_mm = 1e-4;
+        let error = heal_extrusion_cylinder_step_document(SOURCE, &[request]).unwrap_err();
+        assert!(format!("{error:#}").contains("exceeds or lacks a valid explicit repair budget"));
     }
 }

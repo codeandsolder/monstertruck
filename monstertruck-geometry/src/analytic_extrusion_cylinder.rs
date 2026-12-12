@@ -500,12 +500,41 @@ fn build_leader(
     })
 }
 
+/// A failed proof obligation for the bounded extrusion-cylinder intersection.
+#[derive(Debug, thiserror::Error)]
+pub enum ExtrusionCylinderError {
+    #[error("invalid profile, nonpositive tolerance or work budget")]
+    InvalidInput,
+    #[error("invalid or parallel extrusion/cylinder axes")]
+    Frame,
+    #[error("endpoints do not select a common separated cylinder branch")]
+    Branch,
+    #[error("cannot certify a regular injective projected profile")]
+    Profile,
+    #[error("cannot locate a profile station for an endpoint")]
+    Station,
+    #[error("cannot extract a nonempty finite profile trim")]
+    Trim,
+    #[error("cannot enclose the selected intersection root at an endpoint")]
+    Root,
+    #[error("analytical intersection misses an authored endpoint by up to {0:e}")]
+    EndpointMismatch(f64),
+    #[error("cannot bound finite rational leader within the supplied error and segment budgets")]
+    Leader,
+    #[error("stored leader endpoint misses the authored vertex by up to {0:e}")]
+    LeaderEndpointMismatch(f64),
+}
+
 /// Construct a bounded regular intersection of a full authored spline
 /// extrusion with a cylinder, trimmed to two directed authored vertices.
+///
 /// The projected profile must be globally regular and injective; the selected
 /// quadratic root must be strictly separated over every trimmed span. Neither
 /// the source vertices nor the profile are changed. The error bounds refer to
 /// physical loci, independently of tessellation and STEP serialization.
+///
+/// # Errors
+/// Returns the specific failed proof obligation if no certified leader is available.
 #[must_use = "a regular bounded intersection must be established before use"]
 pub fn lift_extrusion_cylinder(
     profile: &NurbsCurve<Vector4>,
@@ -515,7 +544,8 @@ pub fn lift_extrusion_cylinder(
     radius: f64,
     endpoints: [Point3; 2],
     options: ExtrusionCylinderOptions,
-) -> Option<ExtrusionCylinderLeader> {
+) -> std::result::Result<ExtrusionCylinderLeader, ExtrusionCylinderError> {
+    use ExtrusionCylinderError as E;
     if !options.endpoint_tolerance.is_finite()
         || options.endpoint_tolerance <= 0.0
         || !options.leader_tolerance.is_finite()
@@ -523,47 +553,60 @@ pub fn lift_extrusion_cylinder(
         || !(1..=MAX_SEGMENTS).contains(&options.max_segments)
         || !clamped_continuous(profile.non_rationalized())
     {
-        return None;
+        return Err(E::InvalidInput);
     }
-    let frame = Frame::new(cylinder_origin, cylinder_axis, direction, radius)?;
-    let sign = frame.branch(endpoints)?;
+    let frame = Frame::new(cylinder_origin, cylinder_axis, direction, radius).ok_or(E::Frame)?;
+    let sign = frame.branch(endpoints).ok_or(E::Branch)?;
     let points = controls(profile);
-    let projected = projected_profile(profile, frame, &points)?;
+    let projected = projected_profile(profile, frame, &points).ok_or(E::Profile)?;
     let [a, b] = [
-        profile_station(&projected, frame.projected_point(endpoints[0]))?,
-        profile_station(&projected, frame.projected_point(endpoints[1]))?,
+        profile_station(&projected, frame.projected_point(endpoints[0])).ok_or(E::Station)?,
+        profile_station(&projected, frame.projected_point(endpoints[1])).ok_or(E::Station)?,
     ];
     let trim = [a.min(b), a.max(b)];
     if trim[0] >= trim[1] {
-        return None;
+        return Err(E::Trim);
     }
-    let spans = trim_spans(profile, &points, trim)?;
-    let ends = [spans.first()?.values.first()?, spans.last()?.values.last()?];
+    let spans = trim_spans(profile, &points, trim).ok_or(E::Trim)?;
+    let ends = [
+        spans
+            .first()
+            .and_then(|s| s.values.first())
+            .ok_or(E::Trim)?,
+        spans.last().and_then(|s| s.values.last()).ok_or(E::Trim)?,
+    ];
     let authored = if a < b {
         endpoints
     } else {
         [endpoints[1], endpoints[0]]
     };
     for (p, target) in ends.into_iter().zip(authored) {
-        let actual = frame.lift(cartesian(p)?, sign)?;
-        if norm(sub(actual, point(target)))?.hi > options.endpoint_tolerance {
-            return None;
+        let actual = frame
+            .lift(cartesian(p).ok_or(E::Root)?, sign)
+            .ok_or(E::Root)?;
+        let error = norm(sub(actual, point(target))).ok_or(E::Root)?.hi;
+        if error > options.endpoint_tolerance {
+            return Err(E::EndpointMismatch(error));
         }
     }
-    let mut leader = build_leader(frame, spans, trim, sign, options)?;
+    let mut leader = build_leader(frame, spans, trim, sign, options).ok_or(E::Leader)?;
     if a > b {
         leader.curve.invert();
     }
     leader.profile_trim = [a, b];
     leader.endpoint_errors = [
-        norm(sub(point(leader.curve.front()), point(endpoints[0])))?.hi,
-        norm(sub(point(leader.curve.back()), point(endpoints[1])))?.hi,
+        norm(sub(point(leader.curve.front()), point(endpoints[0])))
+            .ok_or(E::Leader)?
+            .hi,
+        norm(sub(point(leader.curve.back()), point(endpoints[1])))
+            .ok_or(E::Leader)?
+            .hi,
     ];
-    leader
-        .endpoint_errors
-        .iter()
-        .all(|&x| x <= options.endpoint_tolerance)
-        .then_some(leader)
+    let endpoint_error = leader.endpoint_errors[0].max(leader.endpoint_errors[1]);
+    if endpoint_error > options.endpoint_tolerance {
+        return Err(E::LeaderEndpointMismatch(endpoint_error));
+    }
+    Ok(leader)
 }
 
 #[cfg(test)]
@@ -633,7 +676,7 @@ mod tests {
                 [a, b],
                 options()
             )
-            .is_none()
+            .is_err()
         );
         assert!(
             lift_extrusion_cylinder(
@@ -645,7 +688,7 @@ mod tests {
                 [a, Point3::new(-b.x, b.y, -b.z)],
                 options()
             )
-            .is_none()
+            .is_err()
         );
     }
 }

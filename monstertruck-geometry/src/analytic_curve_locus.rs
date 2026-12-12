@@ -67,6 +67,155 @@ impl Segment {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Bounds {
+    lo: Point,
+    hi: Point,
+}
+
+impl Bounds {
+    fn of_segments(segments: &[Segment]) -> Self {
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for segment in segments {
+            for i in 0..3 {
+                lo[i] = lo[i].min(segment.start[i]).min(segment.end[i]);
+                hi[i] = hi[i].max(segment.start[i]).max(segment.end[i]);
+            }
+        }
+        Self { lo, hi }
+    }
+
+    fn lower_distance(self, point: Point) -> f64 {
+        // L-infinity distance is a conservative lower bound on Euclidean
+        // distance. The bounding endpoints are exact stored chord coordinates.
+        (0..3)
+            .map(|i| {
+                (self.lo[i] - point[i])
+                    .next_down()
+                    .max((point[i] - self.hi[i]).next_down())
+            })
+            .fold(0.0_f64, f64::max)
+    }
+
+    fn longest_axis(self) -> usize {
+        (0..3)
+            .max_by(|&a, &b| (self.hi[a] - self.lo[a]).total_cmp(&(self.hi[b] - self.lo[b])))
+            .unwrap_or(0)
+    }
+}
+
+struct TreeNode {
+    bounds: Bounds,
+    range: std::ops::Range<usize>,
+    children: Option<[usize; 2]>,
+}
+
+struct SegmentTree {
+    segments: Vec<Segment>,
+    nodes: Vec<TreeNode>,
+}
+
+impl SegmentTree {
+    fn new(segments: Vec<Segment>) -> Option<Self> {
+        if segments.is_empty() {
+            return None;
+        }
+        let mut tree = Self {
+            segments,
+            nodes: Vec::new(),
+        };
+        tree.build(0..tree.segments.len());
+        Some(tree)
+    }
+
+    fn build(&mut self, range: std::ops::Range<usize>) -> usize {
+        let bounds = Bounds::of_segments(&self.segments[range.clone()]);
+        let index = self.nodes.len();
+        self.nodes.push(TreeNode {
+            bounds,
+            range: range.clone(),
+            children: None,
+        });
+        if range.len() > 8 {
+            let axis = bounds.longest_axis();
+            let middle = range.len() / 2;
+            let midpoint = |s: &Segment| s.start[axis].midpoint(s.end[axis]);
+            self.segments[range.clone()]
+                .select_nth_unstable_by(middle, |a, b| midpoint(a).total_cmp(&midpoint(b)));
+            let split = range.start + middle;
+            let left = self.build(range.start..split);
+            let right = self.build(split..range.end);
+            self.nodes[index].children = Some([left, right]);
+        }
+        index
+    }
+
+    fn maximum_query_work(&self) -> usize {
+        self.nodes
+            .len()
+            .saturating_add(self.segments.len())
+            .saturating_add(1)
+    }
+
+    fn nearest(&self, point: Point, work: &mut usize) -> Option<Nearest> {
+        charge(work)?;
+        let target = *self.segments.first()?;
+        let mut best = Nearest {
+            distance: target.distance(point)?,
+            target,
+        };
+        self.visit(0, point, &mut best, work)?;
+        Some(best)
+    }
+
+    fn visit(
+        &self,
+        index: usize,
+        point: Point,
+        best: &mut Nearest,
+        work: &mut usize,
+    ) -> Option<()> {
+        charge(work)?;
+        let node = &self.nodes[index];
+        if node.bounds.lower_distance(point) > best.distance.hi {
+            return Some(());
+        }
+        if let Some([a, b]) = node.children {
+            let [first, second] = if self.nodes[a].bounds.lower_distance(point)
+                <= self.nodes[b].bounds.lower_distance(point)
+            {
+                [a, b]
+            } else {
+                [b, a]
+            };
+            self.visit(first, point, best, work)?;
+            self.visit(second, point, best, work)?;
+        } else {
+            for &segment in &self.segments[node.range.clone()] {
+                charge(work)?;
+                if !segment.bbox_can_improve(point, best.distance.hi) {
+                    continue;
+                }
+                let distance = segment.distance(point)?;
+                if distance.hi < best.distance.hi {
+                    best.target = segment;
+                }
+                best.distance = Interval {
+                    lo: best.distance.lo.min(distance.lo),
+                    hi: best.distance.hi.min(distance.hi),
+                };
+            }
+        }
+        Some(())
+    }
+}
+
+fn charge(work: &mut usize) -> Option<()> {
+    *work = work.checked_add(1)?;
+    (*work <= MAX_DISTANCE_WORK).then_some(())
+}
+
 fn cartesian(control: &IntervalControl) -> Option<[Interval; 3]> {
     Some([
         control[0].checked_div(control[3])?,
@@ -152,32 +301,6 @@ struct Nearest {
     target: Segment,
 }
 
-fn nearest(p: Point, targets: &[Segment], work: &mut usize) -> Option<Nearest> {
-    *work = work.checked_add(targets.len())?;
-    if *work > MAX_DISTANCE_WORK {
-        return None;
-    }
-    let mut target = *targets.first()?;
-    let mut best = target.distance(p)?;
-    for &segment in &targets[1..] {
-        if !segment.bbox_can_improve(p, best.hi) {
-            continue;
-        }
-        let distance = segment.distance(p)?;
-        if distance.hi < best.hi {
-            target = segment;
-        }
-        best = Interval {
-            lo: best.lo.min(distance.lo),
-            hi: best.hi.min(distance.hi),
-        };
-    }
-    Some(Nearest {
-        distance: best,
-        target,
-    })
-}
-
 #[derive(Clone, Copy)]
 struct DirectedSpan {
     start: Point,
@@ -210,15 +333,15 @@ impl DirectedSpan {
 
 fn directed(
     source: &[Segment],
-    target: &[Segment],
+    target: &SegmentTree,
     gap: f64,
     work: &mut usize,
 ) -> Option<Interval> {
     let mut spans = Vec::with_capacity(source.len());
     let mut lower = 0.0_f64;
     for &Segment { start, end } in source {
-        let a = nearest(start, target, work)?;
-        let b = nearest(end, target, work)?;
+        let a = target.nearest(start, work)?;
+        let b = target.nearest(end, work)?;
         lower = lower.max(a.distance.lo).max(b.distance.lo);
         spans.push(DirectedSpan {
             start,
@@ -234,7 +357,7 @@ fn directed(
         let bound = (span.upper()? + span.rounding).next_up();
         if bound <= lower + gap
             || span.depth >= MAX_DEPTH
-            || work.saturating_add(target.len()) > MAX_DISTANCE_WORK
+            || work.saturating_add(target.maximum_query_work()) > MAX_DISTANCE_WORK
         {
             upper = upper.max(bound);
             continue;
@@ -253,7 +376,7 @@ fn directed(
             upper = upper.max(bound);
             continue;
         }
-        let m = nearest(middle, target, work)?;
+        let m = target.nearest(middle, work)?;
         let rounding = (span.rounding + error).next_up();
         lower = lower.max((m.distance.lo - rounding).next_down().max(0.0));
         let left = DirectedSpan {
@@ -392,8 +515,10 @@ pub fn bound_curve_loci(
     let a = ChordUnion::new(source, gap / 8.0)?;
     let b = ChordUnion::new(target, gap / 8.0)?;
     let mut work = 0;
-    let forward = directed(&a.segments, &b.segments, gap / 2.0, &mut work)?;
-    let reverse = directed(&b.segments, &a.segments, gap / 2.0, &mut work)?;
+    let source_tree = SegmentTree::new(a.segments)?;
+    let target_tree = SegmentTree::new(b.segments)?;
+    let forward = directed(&source_tree.segments, &target_tree, gap / 2.0, &mut work)?;
+    let reverse = directed(&target_tree.segments, &source_tree, gap / 2.0, &mut work)?;
     let padding = (a.error + b.error).next_up();
     let lower = (forward.lo.max(reverse.lo) - padding).next_down().max(0.0);
     let upper = (forward.hi.max(reverse.hi) + padding).next_up();
@@ -449,6 +574,81 @@ mod tests {
         assert!(
             bounds.lower <= 0.5 && bounds.upper >= 0.5 && bounds.upper - bounds.lower < 1e-5,
             "{bounds:?}"
+        );
+    }
+
+    #[test]
+    fn rational_serialization_with_units_and_weight_rescaling_is_bounded() {
+        let w = 0.5_f64.sqrt();
+        let cartesian = [[1., 0., 0.], [1., 1., 0.], [0., 1., 0.]];
+        let weights = [3., 3. * w, 3.];
+        let curve = NurbsCurve::new(BsplineCurve::new_unchecked(
+            KnotVector::bezier_knot(2),
+            vec![
+                Vector4::new(25.4, 0., 0., 1.),
+                Vector4::new(25.4 * w, 25.4 * w, 0., w),
+                Vector4::new(0., 25.4, 0., 1.),
+            ],
+        ));
+        let error = bound_cartesian_spline_roundtrip(
+            &curve,
+            curve.knot_vector().as_ref(),
+            &cartesian,
+            Some(&weights),
+            25.4,
+        )
+        .unwrap();
+        assert!(error < 1e-10, "{error}");
+        let mut shifted = cartesian;
+        for p in &mut shifted {
+            p[2] += 0.001;
+        }
+        let error = bound_cartesian_spline_roundtrip(
+            &curve,
+            curve.knot_vector().as_ref(),
+            &shifted,
+            Some(&weights),
+            25.4,
+        )
+        .unwrap();
+        assert!((0.0254..0.025400001).contains(&error), "{error}");
+        let bad_weights = [3., 0., 3.];
+        assert!(
+            bound_cartesian_spline_roundtrip(
+                &curve,
+                curve.knot_vector().as_ref(),
+                &cartesian,
+                Some(&bad_weights),
+                25.4
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn rational_curve_locus_bounds_preserve_reversal_and_translation() {
+        let w = 0.5_f64.sqrt();
+        let controls = vec![
+            Vector4::new(1., 0., 0., 1.),
+            Vector4::new(w, w, 0., w),
+            Vector4::new(0., 1., 0., 1.),
+        ];
+        let a = NurbsCurve::new(BsplineCurve::new_unchecked(
+            KnotVector::bezier_knot(2),
+            controls.clone(),
+        ));
+        let b = NurbsCurve::new(BsplineCurve::new_unchecked(
+            KnotVector::bezier_knot(2),
+            controls
+                .into_iter()
+                .rev()
+                .map(|p| Vector4::new(p.x * 7., p.y * 7., p.w * 7. * 0.02, p.w * 7.))
+                .collect(),
+        ));
+        let bound = bound_curve_loci(&a, &b, 1e-5).unwrap();
+        assert!(
+            bound.lower <= 0.02 && bound.upper >= 0.02 && bound.upper - bound.lower < 1e-5,
+            "{bound:?}"
         );
     }
 }
