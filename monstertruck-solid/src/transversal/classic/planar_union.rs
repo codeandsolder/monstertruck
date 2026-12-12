@@ -435,6 +435,67 @@ fn exact_curve_crossing<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
         })
 }
 
+/// Candidate pairs in original source order. Only certified finite world
+/// enclosures can exclude a pair; an unknown enclosure always participates.
+struct CertifiedPairIndex {
+    bounds: Vec<Option<Bounds<3>>>,
+    entries: Vec<(usize, Bounds<3>)>,
+    unknown: Vec<usize>,
+    hierarchy: SpatialHierarchy<3>,
+}
+
+impl CertifiedPairIndex {
+    fn new(bounds: Vec<Option<Bounds<3>>>) -> Self {
+        let mut entries = Vec::new();
+        let mut unknown = Vec::new();
+        for (index, bound) in bounds.iter().copied().enumerate() {
+            if let Some(bound) = bound {
+                entries.push((index, bound));
+            } else {
+                unknown.push(index);
+            }
+        }
+        let hierarchy = SpatialHierarchy::new(&mut entries, |entry| entry.1);
+        Self {
+            bounds,
+            entries,
+            unknown,
+            hierarchy,
+        }
+    }
+
+    fn candidates(&self, index: usize, pad: f64, output: &mut Vec<usize>) {
+        output.clear();
+        let Some(bound) = self.bounds[index].filter(|_| pad.is_finite() && pad >= 0.0) else {
+            output.extend(index + 1..self.bounds.len());
+            return;
+        };
+        output.extend(
+            self.unknown
+                .iter()
+                .copied()
+                .skip_while(|&other| other <= index),
+        );
+        self.hierarchy.all_matching(
+            |candidate| bound.overlaps_with_padding(candidate, pad),
+            |range| {
+                output.extend(
+                    self.entries[range]
+                        .iter()
+                        .filter_map(|&(other, candidate)| {
+                            (other > index && bound.overlaps_with_padding(candidate, pad))
+                                .then_some(other)
+                        }),
+                );
+                true
+            },
+        );
+        // Node deduplication retains the first witness. Preserve the previous
+        // lexicographic pair traversal despite the hierarchy's leaf ordering.
+        output.sort_unstable();
+    }
+}
+
 /// Gather real curve intersections and existing endpoints lying in another
 /// edge's interior. Every candidate is checked against the exact curve, so
 /// near crossings of sampled polylines do not become spurious B-rep vertices.
@@ -458,21 +519,33 @@ fn exact_node_points<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
         })
         .collect();
     let pad = DEFAULT_NUMERICAL_TOLERANCES.boolean_weld_projection_factor * tol;
+    let index = CertifiedPairIndex::new(
+        bounds
+            .iter()
+            .map(|bound| {
+                let bound = bound.as_ref()?;
+                let lo = bound.min();
+                let hi = bound.max();
+                let points = [[lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]];
+                points
+                    .iter()
+                    .flatten()
+                    .all(|v| v.is_finite())
+                    .then(|| Bounds::from_points(points))
+            })
+            .collect(),
+    );
     let mut nodes = Vec::<Point3>::new();
-    for (index, lhs) in arrangement.edges.iter().enumerate() {
-        for (other, rhs) in arrangement.edges.iter().enumerate().skip(index + 1) {
-            if let (Some(a), Some(b)) = (bounds[index], bounds[other])
-                && (0..3).any(|axis| {
-                    a.max()[axis] + pad < b.min()[axis] || b.max()[axis] + pad < a.min()[axis]
-                })
-            {
-                continue;
-            }
+    let mut candidates = Vec::new();
+    for (first, lhs) in arrangement.edges.iter().enumerate() {
+        index.candidates(first, pad, &mut candidates);
+        for &other in &candidates {
+            let rhs = &arrangement.edges[other];
             for (point, edge, enclosure) in [
                 (lhs.edge.front().point(), &rhs.edge, bounds[other]),
                 (lhs.edge.back().point(), &rhs.edge, bounds[other]),
-                (rhs.edge.front().point(), &lhs.edge, bounds[index]),
-                (rhs.edge.back().point(), &lhs.edge, bounds[index]),
+                (rhs.edge.front().point(), &lhs.edge, bounds[first]),
+                (rhs.edge.back().point(), &lhs.edge, bounds[first]),
             ] {
                 if enclosure.is_some_and(|b| !point_inside_padded_box(b, point, pad)) {
                     continue;
@@ -1513,6 +1586,29 @@ mod tests {
     use monstertruck_geometry::prelude::{Line, Plane};
     use monstertruck_modeling::{Curve, Surface};
     use monstertruck_topology::Vertex;
+
+    #[test]
+    fn certified_pair_candidates_keep_touching_and_unknown_bounds_in_source_order() {
+        let bounds = vec![
+            Some(Bounds::from_points([[0., 0., 0.], [1., 1., 1.]])),
+            Some(Bounds::from_points([[10., 0., 0.], [11., 1., 1.]])),
+            None,
+            Some(Bounds::from_points([[1.25, 0., 0.], [2., 1., 1.]])),
+            Some(Bounds::from_points([[0.5, 0.5, 0.5], [1., 1., 1.]])),
+        ];
+        let index = CertifiedPairIndex::new(bounds);
+        let mut result = Vec::new();
+        index.candidates(0, 0.25, &mut result);
+        assert_eq!(result, [2, 3, 4]);
+        index.candidates(0, 0.0, &mut result);
+        assert_eq!(result, [2, 4]);
+        index.candidates(1, 0.25, &mut result);
+        assert_eq!(result, [2]);
+        index.candidates(2, 0.25, &mut result);
+        assert_eq!(result, [3, 4]);
+        index.candidates(4, 0.25, &mut result);
+        assert!(result.is_empty());
+    }
 
     #[test]
     fn indexed_winding_preserves_signed_holes_and_closed_interval_boundaries() {
