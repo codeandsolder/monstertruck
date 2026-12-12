@@ -13,9 +13,11 @@ use crate::step_graph::{build_index, entity_ref_value};
 use anyhow::{Context, Result, anyhow, bail};
 use monstertruck_geometry::analytic_cone_hyperbola_uv::{ConeHyperbolaUv, ConeUvTrim};
 use monstertruck_geometry::analytic_plane_cone_hyperbola::{
-    AxisParallelPlaneConeHyperbola, OrientedHyperbolaTrim,
+    AxisParallelPlaneConeHyperbola, HyperbolaSourceLocusBounds, OrientedHyperbolaTrim,
 };
-use monstertruck_geometry::analytic_plane_deviation::bound_nurbs_plane_deviation;
+use monstertruck_geometry::analytic_plane_deviation::{
+    PlaneDeviationBounds, bound_nurbs_plane_deviation,
+};
 use monstertruck_geometry::prelude::{
     InnerSpace, Matrix4, Point2, Point3, Processor, Transformed, TrimmedCurve, UnitHyperbola,
     Vector3,
@@ -374,6 +376,30 @@ fn oriented_plane_cone_hyperbola(
     Ok((analytic, trim))
 }
 
+fn source_hyperbola_locus_bounds(
+    request: HyperbolaHealingRequest<'_>,
+    plane: crate::source_edge_locus::ReferencePlane,
+    analytic: AxisParallelPlaneConeHyperbola,
+    trim: OrientedHyperbolaTrim,
+) -> Result<(PlaneDeviationBounds, HyperbolaSourceLocusBounds)> {
+    let scale = request.source_coordinate_scale_mm;
+    let mut source_curve =
+        complete_bspline_edge(request.source, request.endpoint_tolerance_mm / scale)?;
+    source_curve.transform_by(Matrix4::from_scale(scale));
+    let normal = Vector3::new(plane.normal[0], plane.normal[1], plane.normal[2]);
+    let plane_bound = bound_nurbs_plane_deviation(
+        &source_curve,
+        point3(plane.origin_mm, scale),
+        normal,
+        request.target_gap_mm,
+    )
+    .context("source curve's complete original-plane bound unsupported")?;
+    let locus = analytic
+        .bound_source_locus(&source_curve, trim, request.target_gap_mm)
+        .context("complete finite source-to-hyperbola locus bound unsupported")?;
+    Ok((plane_bound, locus))
+}
+
 /// Derive the exact hyperbolic carrier and oriented endpoints for a *new* edge.
 ///
 /// The plane and conical face must both be literally authored in STEP and
@@ -428,20 +454,9 @@ pub fn propose_plane_cone_hyperbola_healing(
         opposing_source_coedges(source, source_plane_face_id, source_cone_face_id, &index)?;
     let raw_normal = Vector3::new(plane.normal[0], plane.normal[1], plane.normal[2]);
     let scale = source_coordinate_scale_mm;
-    let mut source_curve = complete_bspline_edge(source, endpoint_tolerance_mm / scale)?;
-    source_curve.transform_by(Matrix4::from_scale(scale));
-    let plane_bound = bound_nurbs_plane_deviation(
-        &source_curve,
-        point3(plane.origin_mm, scale),
-        raw_normal,
-        target_gap_mm,
-    )
-    .context("source curve's complete original-plane bound unsupported")?;
     let (analytic, trim) =
         oriented_plane_cone_hyperbola(plane, cone, topology, scale, endpoint_tolerance_mm)?;
-    let locus = analytic
-        .bound_source_locus(&source_curve, trim, target_gap_mm)
-        .context("complete finite source-to-hyperbola locus bound unsupported")?;
+    let (plane_bound, locus) = source_hyperbola_locus_bounds(request, plane, analytic, trim)?;
     let conical = verified_source_conical_chart(
         analytic,
         trim,
