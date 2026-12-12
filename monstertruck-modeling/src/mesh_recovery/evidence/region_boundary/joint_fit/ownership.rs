@@ -4,11 +4,14 @@
 //! independent constraints. Source curvature evidence is frozen before fitting.
 use super::{
     JointFitCandidate, JointFitContext, JointFitOptions, JointFitRejection, MeshEvidence,
-    Neighborhood, Point3, SurfaceCarrier, SurfaceRegionPartition, fixed_sample_position,
-    plane_from_junctions, preserves_polygon_orientation, satisfies,
+    Neighborhood, Point3, PositionEdits, SurfaceCarrier, SurfaceRegionPartition,
+    fixed_sample_position, plane_from_junctions, satisfies,
 };
 use crate::{InnerSpace, KERNEL_EPSILON};
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 mod growth;
 pub(in crate::mesh_recovery) use growth::{OwnershipGrowthOptions, support_claim};
 
@@ -62,26 +65,26 @@ impl FrozenSourceFit {
     }
 }
 
-struct Junctions {
-    positions: Vec<Point3>,
+struct Junctions<'a> {
+    positions: PositionEdits<'a>,
     affected: Vec<usize>,
     dependent: BTreeSet<usize>,
-    allowances: Vec<f64>,
+    allowances: BTreeMap<usize, f64>,
     max_displacement: f64,
 }
 
-fn place_junctions(
+fn place_junctions<'a>(
     evidence: &MeshEvidence,
     partition: &SurfaceRegionPartition,
-    prior: &[Point3],
+    prior: &'a Arc<Vec<Point3>>,
     regions: &BTreeSet<usize>,
     context: &JointFitContext,
-) -> Result<Junctions, JointFitRejection> {
+) -> Result<Junctions<'a>, JointFitRejection> {
     let mut result = Junctions {
-        positions: prior.to_vec(),
+        positions: PositionEdits::new(prior),
         affected: Vec::new(),
         dependent: BTreeSet::new(),
-        allowances: vec![0.0; prior.len()],
+        allowances: BTreeMap::new(),
         max_displacement: 0.0,
     };
     for sample in &context.samples {
@@ -129,10 +132,10 @@ fn place_junctions(
                 allowance: sample.allowance,
             });
         }
-        result.positions[sample.id] = next;
+        result.positions.set(sample.id, next);
         result.affected.push(sample.id);
         result.dependent.extend(dependent);
-        result.allowances[sample.id] = sample.allowance;
+        result.allowances.insert(sample.id, sample.allowance);
         result.max_displacement = result.max_displacement.max(displacement);
     }
     Ok(result)
@@ -141,7 +144,7 @@ fn place_junctions(
 pub(in crate::mesh_recovery) fn fit_ownership_junctions(
     evidence: &MeshEvidence,
     partition: &SurfaceRegionPartition,
-    prior: &[Point3],
+    prior: &Arc<Vec<Point3>>,
     regions: &BTreeSet<usize>,
     options: JointFitOptions,
 ) -> Result<(JointFitCandidate, FrozenSourceFit), JointFitRejection> {
@@ -157,7 +160,7 @@ pub(in crate::mesh_recovery) fn fit_ownership_junctions(
             .ok_or(JointFitRejection::Neighborhood)?;
         for &region in &dependent {
             let (carrier, bound) = plane_from_junctions(&neighborhood, region, &placed.positions)?;
-            candidate.carriers[region] = Some(carrier);
+            std::sync::Arc::make_mut(&mut candidate.carriers)[region] = Some(carrier);
             if bound > 0.0 {
                 changes.push((region, bound));
             }
@@ -183,7 +186,7 @@ pub(in crate::mesh_recovery) fn fit_ownership_junctions(
         .iter()
         .flat_map(|&id| context.vertex_supports[id].iter().copied())
         .collect();
-    if !preserves_polygon_orientation(evidence, &placed.positions, &supports) {
+    if !placed.positions.preserves_orientation(evidence, &supports) {
         return Err(JointFitRejection::Orientation);
     }
     let frozen = FrozenSourceFit {
@@ -193,7 +196,7 @@ pub(in crate::mesh_recovery) fn fit_ownership_junctions(
     Ok((
         JointFitCandidate {
             partition: candidate,
-            positions: placed.positions,
+            positions: placed.positions.finish(),
             allowances: placed.allowances,
             maximum_displacement: placed.max_displacement,
             refitted_regions: changes.len(),
@@ -299,12 +302,12 @@ mod tests {
         ));
         assert!(satisfies(outside, &[plane], KERNEL_EPSILON * 0.01));
         assert_eq!(candidate.refitted_regions, 1);
-        assert!(candidate.maximum_displacement <= candidate.allowances[id]);
+        assert!(candidate.maximum_displacement <= candidate.allowance(id));
         assert!(
             candidate
                 .positions
                 .iter()
-                .zip(&evidence.source.positions)
+                .zip(evidence.source.positions.iter())
                 .enumerate()
                 .all(|(i, (a, b))| i == id || a == b)
         );
@@ -313,7 +316,7 @@ mod tests {
             .ok_or("frozen context")?;
         assert_eq!(
             next.samples[id].allowance.to_bits(),
-            candidate.allowances[id].to_bits()
+            candidate.allowance(id).to_bits()
         );
         assert!(next.carrier_change[planar] > 0.0);
         let denied = fit_ownership_junctions(

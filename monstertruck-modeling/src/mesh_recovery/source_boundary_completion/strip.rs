@@ -1060,7 +1060,7 @@ pub fn source_strip_completion_candidate(
     let Some(index) = Index::new(recovery) else {
         return Ok(None);
     };
-    let mut positions = index.source.evidence.source.positions.clone();
+    let mut positions = index.source.evidence.source.positions.as_ref().clone();
     let mut edits = Edits::default();
     let mut strips = Vec::new();
     let mut trials = 0usize;

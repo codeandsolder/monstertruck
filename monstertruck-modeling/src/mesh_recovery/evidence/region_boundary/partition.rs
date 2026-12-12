@@ -85,20 +85,22 @@ impl SurfaceRegionProposal<'_> {
 }
 
 /// A complete provisional partition of the original support graph.
+///
 /// Singleton planes retain unresolved source geometry exactly; they are
 /// not necessarily true original planar CAD faces.
+/// Cloned alternatives share their unchanged ownership, carrier and contact tables.
 #[derive(Clone, Debug)]
 pub struct SurfaceRegionPartition {
     /// Input proposal indices selected without any overlap.
-    pub selected_proposals: Vec<usize>,
+    pub selected_proposals: std::sync::Arc<Vec<usize>>,
     /// Canonical region ID for each original support.
-    pub region_by_support: Vec<usize>,
+    pub region_by_support: std::sync::Arc<Vec<usize>>,
     /// Canonical region ID for every original source polygon.
-    pub region_by_polygon: Vec<usize>,
+    pub region_by_polygon: std::sync::Arc<Vec<usize>>,
     /// Carrier at each active region ID; inactive IDs have no carrier.
-    pub carriers: Vec<Option<SurfaceCarrier>>,
+    pub carriers: std::sync::Arc<Vec<Option<SurfaceCarrier>>>,
     /// Exact shared original-source contact paths after selection.
-    pub contacts: RegionContactGraph,
+    pub contacts: std::sync::Arc<RegionContactGraph>,
     /// Number of original planar-support regions eliminated.
     pub consolidated_supports: usize,
     /// Overlap components for which the configured objective was optimized.
@@ -277,11 +279,11 @@ impl<'a> RegionBoundaryIndex<'a> {
         let contacts = self.partition_contacts(&region_by_polygon)?;
         let consolidated_supports = count - carriers.iter().flatten().count();
         Ok(SurfaceRegionPartition {
-            selected_proposals: Vec::new(),
-            region_by_support,
-            region_by_polygon,
-            carriers,
-            contacts,
+            selected_proposals: Vec::new().into(),
+            region_by_support: region_by_support.into(),
+            region_by_polygon: region_by_polygon.into(),
+            carriers: carriers.into(),
+            contacts: contacts.into(),
             consolidated_supports,
             exact_components: 0,
             limited_components: 0,
@@ -604,11 +606,11 @@ impl<'a> RegionBoundaryIndex<'a> {
             .collect::<Vec<_>>();
         let contacts = self.partition_contacts(&region_by_polygon)?;
         Ok(SurfaceRegionPartition {
-            selected_proposals: selected,
-            region_by_support,
-            region_by_polygon,
-            carriers,
-            contacts,
+            selected_proposals: selected.into(),
+            region_by_support: region_by_support.into(),
+            region_by_polygon: region_by_polygon.into(),
+            carriers: carriers.into(),
+            contacts: contacts.into(),
             consolidated_supports,
             exact_components,
             limited_components,
@@ -1079,13 +1081,16 @@ mod tests {
         let evidence = super::super::tests::two_faces()?;
         let index = RegionBoundaryIndex::new(&evidence)?;
         let partition = index.select_surface_partition(&[], &evidence, 100)?;
-        assert_eq!(partition.region_by_polygon, evidence.source_planar_support);
+        assert_eq!(
+            partition.region_by_polygon.as_slice(),
+            evidence.source_planar_support.as_slice()
+        );
         assert_eq!(partition.consolidated_supports, 0);
         assert_eq!(
-            partition.contacts,
+            *partition.contacts,
             index.partition_contacts(&evidence.source_planar_support)?
         );
-        assert_eq!(partition.selected_proposals, [] as [usize; 0]);
+        assert!(partition.selected_proposals.is_empty());
         Ok(())
     }
 }

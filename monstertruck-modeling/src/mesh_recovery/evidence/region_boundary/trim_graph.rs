@@ -99,11 +99,11 @@ impl RegionBoundaryIndex<'_> {
                 .evidence
                 .source_planar_support
                 .iter()
-                .zip(&partition.region_by_polygon)
+                .zip(partition.region_by_polygon.iter())
                 .any(|(&support, &region)| {
                     partition.region_by_support.get(support) != Some(&region)
                 })
-            || self.partition_contacts(&partition.region_by_polygon)? != partition.contacts
+            || self.partition_contacts(&partition.region_by_polygon)? != *partition.contacts
         {
             return Err(RegionBoundaryError::InvalidPartition);
         }
@@ -121,7 +121,7 @@ impl RegionBoundaryIndex<'_> {
         }
         if groups
             .iter()
-            .zip(&partition.carriers)
+            .zip(partition.carriers.iter())
             .any(|(group, carrier)| group.is_empty() == carrier.is_some())
         {
             return Err(RegionBoundaryError::InvalidPartition);

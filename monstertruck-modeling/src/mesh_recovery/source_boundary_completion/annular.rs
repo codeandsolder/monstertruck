@@ -488,7 +488,7 @@ fn complete(
     domain: &Domain<'_>,
     options: BoundaryCompletionOptions,
 ) -> Option<AnnularCompletionCandidate> {
-    let mut positions = domain.source.evidence.source.positions.clone();
+    let mut positions = domain.source.evidence.source.positions.as_ref().clone();
     let limit = options.max_boundary_vertices;
     let (outer, cuts) = refine_outer(domain, &mut positions, limit)?;
     let mut rings = [domain.rims[0].clone(), outer];

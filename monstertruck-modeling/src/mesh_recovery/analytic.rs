@@ -1310,6 +1310,10 @@ mod tests {
             ]),
         )?;
         let recovered = recover_analytic_mesh(&mesh, &AnalyticRecoveryOptions::default())?;
+        assert!(std::sync::Arc::ptr_eq(
+            &recovered.evidence.source.positions,
+            &recovered.reconciled.positions
+        ));
         let shell = recovered.complete_shell().ok_or("complete cube")?;
         assert_eq!(shell.shell_condition(), ShellCondition::Closed);
         assert_eq!(shell.len(), 6);

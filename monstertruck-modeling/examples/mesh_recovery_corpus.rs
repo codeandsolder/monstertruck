@@ -727,14 +727,14 @@ impl RegionExtent {
 }
 
 struct PartitionCarriers {
-    carriers: Vec<Option<SurfaceCarrier>>,
+    carriers: std::sync::Arc<Vec<Option<SurfaceCarrier>>>,
     extents: Vec<Option<RegionExtent>>,
 }
 
 impl PartitionCarriers {
     fn new(
         evidence: &MeshEvidence,
-        carriers: Vec<Option<SurfaceCarrier>>,
+        carriers: std::sync::Arc<Vec<Option<SurfaceCarrier>>>,
         region_by_polygon: &[usize],
     ) -> Self {
         let mut extents = vec![None::<RegionExtent>; carriers.len()];
@@ -881,8 +881,11 @@ fn region_boundary_summary(
         .iter()
         .map(|support| Some(SurfaceCarrier::from_planar_support(support)))
         .collect::<Vec<_>>();
-    let baseline_carriers =
-        PartitionCarriers::new(evidence, carriers.clone(), &evidence.source_planar_support);
+    let baseline_carriers = PartitionCarriers::new(
+        evidence,
+        carriers.clone().into(),
+        &evidence.source_planar_support,
+    );
     let baseline = partition_contact_metrics(
         &index
             .partition_contacts(&evidence.source_planar_support)
@@ -958,7 +961,7 @@ fn region_boundary_summary(
         .iter()
         .map(|&support| region_by_support[support])
         .collect::<Vec<_>>();
-    let partition_carriers = PartitionCarriers::new(evidence, carriers, &region_by_polygon);
+    let partition_carriers = PartitionCarriers::new(evidence, carriers.into(), &region_by_polygon);
     let partition = index
         .partition_contacts(&region_by_polygon)
         .map_err(|error| error.to_string())?;

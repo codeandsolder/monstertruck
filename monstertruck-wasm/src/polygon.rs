@@ -1,6 +1,6 @@
 use crate::{IntoWasm, Shell, Solid};
 use derive_more::{Deref, DerefMut, From, Into};
-use monstertruck_meshing::prelude::{Vector2, Vector3, Zero, obj, stl};
+use monstertruck_meshing::prelude::{obj, stl};
 use wasm_bindgen::prelude::wasm_bindgen;
 
 /// Wasm wrapper by Polygonmesh
@@ -20,12 +20,6 @@ fn parse_stl_type(name: &str) -> Option<stl::StlType> {
         _ => None,
     }
 }
-
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "the JavaScript/WebGL interleaved vertex buffer is explicitly f32, so f64 geometry is intentionally narrowed at this serialization boundary"
-)]
-const fn render_scalar(value: f64) -> f32 { value as f32 }
 
 /// Buffer for rendering polygon
 #[wasm_bindgen]
@@ -88,33 +82,10 @@ impl PolygonMesh {
     /// Returns polygon buffer
     #[must_use = "The converted representation is returned; ignoring it discards the conversion."]
     pub fn to_buffer(&self) -> Option<PolygonBuffer> {
-        let exp = self
-            .0
-            .expands(|attr| {
-                let position = attr.position;
-                let uv_coord = attr.uv_coord.unwrap_or_else(Vector2::zero);
-                let normal = attr.normal.unwrap_or_else(Vector3::zero);
-                [
-                    render_scalar(position[0]),
-                    render_scalar(position[1]),
-                    render_scalar(position[2]),
-                    render_scalar(uv_coord[0]),
-                    render_scalar(uv_coord[1]),
-                    render_scalar(normal[0]),
-                    render_scalar(normal[1]),
-                    render_scalar(normal[2]),
-                ]
-            })
-            .ok()?;
+        let packed = self.0.triangle_buffers().ok()?;
         Some(PolygonBuffer {
-            vertices: exp.attributes().iter().flatten().copied().collect(),
-            indices: exp
-                .faces()
-                .triangle_iter()
-                .flatten()
-                .map(u32::try_from)
-                .collect::<Result<Vec<_>, _>>()
-                .ok()?,
+            vertices: packed.vertices.into_flattened(),
+            indices: packed.indices,
         })
     }
     /// meshing shell
@@ -137,24 +108,48 @@ impl PolygonMesh {
 
 #[wasm_bindgen]
 impl PolygonBuffer {
-    /// vertex buffer. One attribute contains `position: [f32; 3]`, `uv_coord: [f32; 2]` and `normal: [f32; 3]`.
+    /// Takes the vertex buffer, leaving it empty. One attribute contains `position: [f32; 3]`, `uv_coord: [f32; 2]` and `normal: [f32; 3]`.
     #[must_use = "The computed vertex buffer collection is returned and must be retained or inspected."]
-    pub fn vertex_buffer(&self) -> Vec<f32> { self.vertices.clone() }
-    /// the length (bytes) of vertex buffer. (Num of attributes) * 8 components * 4 bytes.
+    pub fn take_vertex_buffer(&mut self) -> Vec<f32> { std::mem::take(&mut self.vertices) }
+    /// The remaining length (bytes) of the vertex buffer. (Num of attributes) * 8 components * 4 bytes.
     #[must_use = "The computed vertex buffer size quantity is reported through this return value."]
     #[expect(
         clippy::missing_const_for_fn,
         reason = "wasm-bindgen rejects exported const functions"
     )]
     pub fn vertex_buffer_size(&self) -> usize { self.vertices.len() * 4 }
-    /// index buffer. `u32`.
+    /// Takes the index buffer, leaving it empty. `u32`.
     #[must_use = "The computed index buffer collection is returned and must be retained or inspected."]
-    pub fn index_buffer(&self) -> Vec<u32> { self.indices.clone() }
-    /// the length (bytes) of index buffer. (Num of triangles) * 3 vertices * 4 bytes.
+    pub fn take_index_buffer(&mut self) -> Vec<u32> { std::mem::take(&mut self.indices) }
+    /// The remaining length (bytes) of the index buffer. (Num of triangles) * 3 vertices * 4 bytes.
     #[must_use = "The computed index buffer size quantity is reported through this return value."]
     #[expect(
         clippy::missing_const_for_fn,
         reason = "wasm-bindgen rejects exported const functions"
     )]
     pub fn index_buffer_size(&self) -> usize { self.indices.len() * 4 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buffer_transfer_preserves_contents_and_empties_only_taken_buffer() {
+        let mut buffer = PolygonBuffer {
+            vertices: vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            indices: vec![0, 0, 0],
+        };
+        assert_eq!(buffer.vertex_buffer_size(), 32);
+        assert_eq!(
+            buffer.take_vertex_buffer(),
+            [1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+        );
+        assert_eq!(buffer.vertex_buffer_size(), 0);
+        assert_eq!(buffer.index_buffer_size(), 12);
+        assert_eq!(buffer.take_index_buffer(), [0, 0, 0]);
+        assert_eq!(buffer.index_buffer_size(), 0);
+        assert_eq!(buffer.take_vertex_buffer(), Vec::<f32>::new());
+        assert_eq!(buffer.take_index_buffer(), Vec::<u32>::new());
+    }
 }

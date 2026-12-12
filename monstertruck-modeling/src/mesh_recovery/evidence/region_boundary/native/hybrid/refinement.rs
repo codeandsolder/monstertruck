@@ -1099,12 +1099,13 @@ mod tests {
         else {
             return Err("expected sphere carrier".into());
         };
-        partition.carriers[sphere] = Some(SurfaceCarrier::CircularRevolution {
-            axial_center,
-            axis,
-            radial_center,
-            profile_radius: profile_radius + 1e-4,
-        });
+        std::sync::Arc::make_mut(&mut partition.carriers)[sphere] =
+            Some(SurfaceCarrier::CircularRevolution {
+                axial_center,
+                axis,
+                radial_center,
+                profile_radius: profile_radius + 1e-4,
+            });
         let permitted = partition
             .region_by_support
             .iter()
@@ -1561,7 +1562,7 @@ mod tests {
             assert_eq!(region == release, selected.contains(&support));
         }
         assert_eq!(
-            refined.partition.contacts,
+            *refined.partition.contacts,
             index.partition_contacts(&refined.partition.region_by_polygon)?
         );
         assert!(

@@ -35,6 +35,9 @@ pub enum Error<V = crate::StandardVertex> {
     /// ```
     #[error("The index {0:?} is out of range.")]
     OutOfRange(V),
+    /// The expanded vertex index cannot fit the requested index format.
+    #[error("Expanded vertex index {0} exceeds the destination index range.")]
+    ExpandedIndexTooLarge(usize),
     /// There are no normal in polygon mesh.
     #[error("This mesh has no normal vectors.")]
     NoNormal,

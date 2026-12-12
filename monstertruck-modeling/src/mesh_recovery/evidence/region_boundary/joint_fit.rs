@@ -3,10 +3,13 @@
 //! must satisfy every incident carrier at kernel resolution.
 use super::{
     MeshEvidence, ReconciliationOptions, SurfaceCarrier, SurfaceRegionPartition,
-    reconcile::{preserves_polygon_orientation, reconcile_point},
+    reconcile::{preserves_polygon_orientation_with, reconcile_point},
 };
 use crate::{InnerSpace, KERNEL_EPSILON, Point3, Vector3};
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 mod fillet;
 mod ownership;
 pub(in crate::mesh_recovery) use ownership::{
@@ -102,13 +105,70 @@ pub(in crate::mesh_recovery) struct JointFitOptions {
 
 pub(in crate::mesh_recovery) struct JointFitCandidate {
     pub partition: SurfaceRegionPartition,
-    pub positions: Vec<Point3>,
-    pub allowances: Vec<f64>,
+    pub positions: Arc<Vec<Point3>>,
+    allowances: BTreeMap<usize, f64>,
     pub maximum_displacement: f64,
     pub refitted_regions: usize,
     pub max_additional_carrier_residual: f64,
     pub carrier_changes: Vec<(usize, f64)>,
 }
+
+impl JointFitCandidate {
+    pub(in crate::mesh_recovery) fn allowance(&self, id: usize) -> f64 {
+        self.allowances.get(&id).copied().unwrap_or_default()
+    }
+
+    pub(in crate::mesh_recovery) fn max_allowance(&self) -> f64 {
+        self.allowances.values().copied().fold(0.0, f64::max)
+    }
+}
+
+/// A speculative local fit changes at most its neighborhood's vertices.
+/// Rejected trials never allocate a complete model-sized position table.
+struct PositionEdits<'a> {
+    prior: &'a Arc<Vec<Point3>>,
+    edits: BTreeMap<usize, Point3>,
+}
+
+impl<'a> PositionEdits<'a> {
+    const fn new(prior: &'a Arc<Vec<Point3>>) -> Self {
+        Self {
+            prior,
+            edits: BTreeMap::new(),
+        }
+    }
+
+    fn set(&mut self, id: usize, point: Point3) {
+        if self.prior[id] == point {
+            self.edits.remove(&id);
+        } else {
+            self.edits.insert(id, point);
+        }
+    }
+
+    fn preserves_orientation(&self, evidence: &MeshEvidence, supports: &BTreeSet<usize>) -> bool {
+        preserves_polygon_orientation_with(evidence, |id| self[id], supports)
+    }
+
+    fn finish(self) -> Arc<Vec<Point3>> {
+        if self.edits.is_empty() {
+            return self.prior.clone();
+        }
+        let mut positions = self.prior.as_ref().clone();
+        for (id, point) in self.edits {
+            positions[id] = point;
+        }
+        Arc::new(positions)
+    }
+}
+
+impl std::ops::Index<usize> for PositionEdits<'_> {
+    type Output = Point3;
+
+    fn index(&self, id: usize) -> &Point3 { self.edits.get(&id).unwrap_or(&self.prior[id]) }
+}
+
+type FittedPositions = (Arc<Vec<Point3>>, BTreeMap<usize, f64>, f64);
 
 struct VertexSample {
     id: usize,
@@ -302,10 +362,10 @@ impl<'a> Neighborhood<'a> {
     fn exact_positions(
         &self,
         carriers: &[Option<SurfaceCarrier>],
-        prior: &[Point3],
-    ) -> Result<(Vec<Point3>, Vec<f64>, f64), JointFitRejection> {
-        let mut positions = prior.to_vec();
-        let mut allowances = vec![0.0; prior.len()];
+        prior: &Arc<Vec<Point3>>,
+    ) -> Result<FittedPositions, JointFitRejection> {
+        let mut positions = PositionEdits::new(prior);
+        let mut allowances = BTreeMap::new();
         let tolerance = KERNEL_EPSILON * 0.01;
         let mut max_displacement = 0.0_f64;
         for sample in &self.samples {
@@ -337,7 +397,7 @@ impl<'a> Neighborhood<'a> {
                 }) {
                     return Err(rejection);
                 }
-                allowances[sample.id] = sample.allowance;
+                allowances.insert(sample.id, sample.allowance);
                 continue;
             }
             let point = if local.iter().all(|carrier| {
@@ -365,12 +425,13 @@ impl<'a> Neighborhood<'a> {
             if !displacement.is_finite() || displacement > sample.allowance {
                 return Err(rejection);
             }
-            positions[sample.id] = point;
-            allowances[sample.id] = sample.allowance;
+            positions.set(sample.id, point);
+            allowances.insert(sample.id, sample.allowance);
             max_displacement = max_displacement.max(displacement);
         }
-        preserves_polygon_orientation(self.evidence, &positions, &self.supports)
-            .then_some((positions, allowances, max_displacement))
+        positions
+            .preserves_orientation(self.evidence, &self.supports)
+            .then(|| (positions.finish(), allowances, max_displacement))
             .ok_or(JointFitRejection::Orientation)
     }
 }
@@ -444,7 +505,7 @@ fn dependent_plane_regions(
 fn plane_from_junctions(
     neighborhood: &Neighborhood<'_>,
     region: usize,
-    positions: &[Point3],
+    positions: &PositionEdits<'_>,
 ) -> Result<(SurfaceCarrier, f64), JointFitRejection> {
     let SurfaceCarrier::Plane { origin, normal } =
         neighborhood.partition.carriers[region].ok_or(JointFitRejection::Neighborhood)?
@@ -503,7 +564,7 @@ fn plane_from_junctions(
 fn fit_dependent_planes(
     evidence: &MeshEvidence,
     partition: &SurfaceRegionPartition,
-    prior: &[Point3],
+    prior: &Arc<Vec<Point3>>,
     regions: &[usize],
     context: &JointFitContext,
     native: Option<&super::NativeTrimGraph>,
@@ -516,8 +577,8 @@ fn fit_dependent_planes(
     // curved region may have other unrelated unresolved boundaries.
     let neighborhood = Neighborhood::new(evidence, partition, &dependent, context)
         .ok_or(JointFitRejection::Neighborhood)?;
-    let mut positions = prior.to_vec();
-    let mut allowances = vec![0.0; prior.len()];
+    let mut positions = PositionEdits::new(prior);
+    let mut allowances = BTreeMap::new();
     let mut maximum_displacement = 0.0_f64;
     for sample in &neighborhood.samples {
         let source = evidence.source.positions[sample.id];
@@ -547,8 +608,8 @@ fn fit_dependent_planes(
         if !displacement.is_finite() || displacement > sample.allowance {
             return Err(rejection);
         }
-        positions[sample.id] = point;
-        allowances[sample.id] = sample.allowance;
+        positions.set(sample.id, point);
+        allowances.insert(sample.id, sample.allowance);
         maximum_displacement = maximum_displacement.max(displacement);
     }
     let mut partition = partition.clone();
@@ -556,7 +617,7 @@ fn fit_dependent_planes(
     let mut max_additional_carrier_residual = 0.0_f64;
     for &region in &dependent {
         let (carrier, bound) = plane_from_junctions(&neighborhood, region, &positions)?;
-        partition.carriers[region] = Some(carrier);
+        std::sync::Arc::make_mut(&mut partition.carriers)[region] = Some(carrier);
         if bound > 0.0 {
             carrier_changes.push((region, bound));
         }
@@ -576,12 +637,12 @@ fn fit_dependent_planes(
             });
         }
     }
-    if !preserves_polygon_orientation(evidence, &positions, &neighborhood.supports) {
+    if !positions.preserves_orientation(evidence, &neighborhood.supports) {
         return Err(JointFitRejection::Orientation);
     }
     Ok(JointFitCandidate {
         partition,
-        positions,
+        positions: positions.finish(),
         allowances,
         maximum_displacement,
         refitted_regions: carrier_changes.len(),
@@ -1020,7 +1081,7 @@ fn joint_step(
 pub(in crate::mesh_recovery) fn fit_neighborhood(
     evidence: &MeshEvidence,
     partition: &SurfaceRegionPartition,
-    prior: &[Point3],
+    prior: &Arc<Vec<Point3>>,
     regions: &[usize],
     context: &JointFitContext,
     method: JointFitMethod,
@@ -1086,7 +1147,7 @@ pub(in crate::mesh_recovery) fn fit_neighborhood(
                 .iter()
                 .any(|p| p.abs() > KERNEL_EPSILON * 0.01)
             {
-                partition.carriers[id] = Some(model.carrier());
+                std::sync::Arc::make_mut(&mut partition.carriers)[id] = Some(model.carrier());
                 max_additional_carrier_residual =
                     max_additional_carrier_residual.max(model.additional_residual_bound());
                 carrier_changes.push((id, model.additional_residual_bound()));
@@ -1152,7 +1213,7 @@ mod tests {
         let Some(SurfaceCarrier::Plane { origin, normal }) = partition.carriers[bad] else {
             return Err("expected source plane".into());
         };
-        partition.carriers[bad] = Some(SurfaceCarrier::Plane {
+        std::sync::Arc::make_mut(&mut partition.carriers)[bad] = Some(SurfaceCarrier::Plane {
             origin: origin + normal * 0.003,
             normal,
         });
@@ -1184,7 +1245,10 @@ mod tests {
             JointFitMethod::DependentPlanes,
             None,
         )?;
-        assert_eq!(dependent.positions, evidence.source.positions);
+        assert!(Arc::ptr_eq(
+            &dependent.positions,
+            &evidence.source.positions
+        ));
         assert!(dependent.refitted_regions > 0);
         assert!(dependent.max_additional_carrier_residual <= options.maximum_adjustment);
         let result = fit_neighborhood(

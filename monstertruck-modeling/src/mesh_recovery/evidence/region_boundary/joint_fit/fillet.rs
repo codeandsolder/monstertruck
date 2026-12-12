@@ -3,8 +3,8 @@
 //! Recover the meridian center from a plane and coaxial revolution, and
 //! its radius from the independently witnessed transverse tube.
 use super::{
-    JointFitCandidate, JointFitRejection, Neighborhood, SurfaceCarrier, SurfaceRegionPartition,
-    satisfies,
+    FittedPositions, JointFitCandidate, JointFitRejection, Neighborhood, PositionEdits,
+    SurfaceCarrier, SurfaceRegionPartition, satisfies,
 };
 use crate::{InnerSpace, KERNEL_EPSILON, Point3, Vector3};
 
@@ -321,8 +321,8 @@ fn candidate_positions(
     neighborhood: &Neighborhood<'_>,
     region: usize,
     torus: Torus,
-    prior: &[Point3],
-) -> Result<(Vec<Point3>, Vec<f64>, f64), JointFitRejection> {
+    prior: &std::sync::Arc<Vec<Point3>>,
+) -> Result<FittedPositions, JointFitRejection> {
     let carrier = |id| {
         if id == region {
             Some(torus.carrier())
@@ -339,8 +339,8 @@ fn candidate_positions(
             contacts.insert(id, circle);
         }
     }
-    let mut positions = prior.to_vec();
-    let mut allowances = vec![0.0; prior.len()];
+    let mut positions = PositionEdits::new(prior);
+    let mut allowances = std::collections::BTreeMap::new();
     let mut maximum = 0.0_f64;
     for sample in &neighborhood.samples {
         let source = neighborhood.evidence.source.positions[sample.id];
@@ -354,7 +354,7 @@ fn candidate_positions(
             .map(|&id| carrier(id))
             .collect::<Option<Vec<_>>>()
             .ok_or(rejection)?;
-        allowances[sample.id] = sample.allowance;
+        allowances.insert(sample.id, sample.allowance);
         if !sample.boundary {
             if !satisfies(source, &local, sample.allowance) {
                 return Err(rejection);
@@ -376,22 +376,18 @@ fn candidate_positions(
         )
         .ok_or(rejection)?;
         maximum = maximum.max((point - source).magnitude());
-        positions[sample.id] = point;
+        positions.set(sample.id, point);
     }
-    if !super::preserves_polygon_orientation(
-        neighborhood.evidence,
-        &positions,
-        &neighborhood.supports,
-    ) {
+    if !positions.preserves_orientation(neighborhood.evidence, &neighborhood.supports) {
         return Err(JointFitRejection::Orientation);
     }
-    Ok((positions, allowances, maximum))
+    Ok((positions.finish(), allowances, maximum))
 }
 
 pub(super) fn fit(
     neighborhood: &Neighborhood<'_>,
     region: usize,
-    prior: &[Point3],
+    prior: &std::sync::Arc<Vec<Point3>>,
 ) -> Result<JointFitCandidate, JointFitRejection> {
     let original = Torus::from_carrier(
         neighborhood.partition.carriers[region].ok_or(JointFitRejection::Neighborhood)?,
@@ -430,7 +426,7 @@ pub(super) fn fit(
         match candidate_positions(neighborhood, region, torus, prior) {
             Ok((positions, allowances, maximum_displacement)) => {
                 let mut partition = neighborhood.partition.clone();
-                partition.carriers[region] = Some(torus.carrier());
+                std::sync::Arc::make_mut(&mut partition.carriers)[region] = Some(torus.carrier());
                 return Ok(JointFitCandidate {
                     partition,
                     positions,
