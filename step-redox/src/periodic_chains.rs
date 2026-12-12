@@ -199,6 +199,11 @@ fn detect_from_reduced(
         return None;
     }
     let mut shape_cache = ShapeAgreementCache::default();
+    // Geometry evidence is invariant across projections. Reuse a single
+    // scratch map rather than cloning every face and its boundary per pitch.
+    let mut projected = None;
+    let mut projected_frame = None;
+    let mut source_edges = None;
     // Try the most strongly supported proposals before enumerating weaker
     // alternatives. The second tier is not a weaker geometric proof.
     let preferred = infer_lattices(
@@ -228,9 +233,16 @@ fn detect_from_reduced(
             {
                 continue;
             }
-            let projected =
-                noncartesian_frame(candidate.axis).map(|frame| project_geometries(&geoms, frame));
-            let geometry = projected.as_ref().unwrap_or(&geoms);
+            let geometry = if let Some(frame) = noncartesian_frame(candidate.axis) {
+                let scratch = projected.get_or_insert_with(|| geoms.clone());
+                if projected_frame != Some(frame) {
+                    project_geometries(scratch, frame);
+                    projected_frame = Some(frame);
+                }
+                scratch
+            } else {
+                &geoms
+            };
             let need_diagnostic = retain_diagnostic && diagnostic.is_none();
             // Stretch faces are never reassigned by the partition or overlay
             // search. Even granting every other face to the repeat, this
@@ -256,6 +268,8 @@ fn detect_from_reduced(
                 candidate,
                 partition,
                 missing,
+                &mut source_edges,
+                need_diagnostic,
             ) else {
                 continue;
             };
@@ -303,37 +317,28 @@ fn noncartesian_frame(axis: [f64; 3]) -> Option<[[f64; 3]; 3]> {
     Some([axis, transverse, cross(axis, transverse)])
 }
 
-fn project_geometries(
-    geoms: &HashMap<u64, FaceGeom>,
-    frame: [[f64; 3]; 3],
-) -> HashMap<u64, FaceGeom> {
-    geoms
-        .iter()
-        .map(|(&id, geom)| {
-            let mut projected = geom.clone();
-            let mut lo = [f64::INFINITY; 3];
-            let mut hi = [f64::NEG_INFINITY; 3];
-            for i in 0..3 {
-                for &point in &geom.points {
-                    let value = dot(point, frame[i]);
-                    lo[i] = lo[i].min(value);
-                    hi[i] = hi[i].max(value);
-                }
-                for circle in &geom.full_circles {
-                    let center = dot(circle.center_mm, frame[i]);
-                    let radius =
-                        circle.radius_mm * crate::math3::norm(cross(circle.normal, frame[i]));
-                    lo[i] = lo[i].min(center - radius);
-                    hi[i] = hi[i].max(center + radius);
-                }
+fn project_geometries(geoms: &mut HashMap<u64, FaceGeom>, frame: [[f64; 3]; 3]) {
+    for geom in geoms.values_mut() {
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for i in 0..3 {
+            for &point in &geom.points {
+                let value = dot(point, frame[i]);
+                lo[i] = lo[i].min(value);
+                hi[i] = hi[i].max(value);
             }
-            projected.lo = lo;
-            projected.hi = hi;
-            projected.center = std::array::from_fn(|i| f64::midpoint(lo[i], hi[i]));
-            projected.span = std::array::from_fn(|i| hi[i] - lo[i]);
-            (id, projected)
-        })
-        .collect()
+            for circle in &geom.full_circles {
+                let center = dot(circle.center_mm, frame[i]);
+                let radius = circle.radius_mm * crate::math3::norm(cross(circle.normal, frame[i]));
+                lo[i] = lo[i].min(center - radius);
+                hi[i] = hi[i].max(center + radius);
+            }
+        }
+        geom.lo = lo;
+        geom.hi = hi;
+        geom.center = std::array::from_fn(|i| f64::midpoint(lo[i], hi[i]));
+        geom.span = std::array::from_fn(|i| hi[i] - lo[i]);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -977,6 +982,27 @@ impl PartitionSeed {
     }
 }
 
+fn nearest_gap(mids: &[f64], center: f64) -> Option<(usize, f64)> {
+    if !center.is_finite() {
+        return mids
+            .iter()
+            .enumerate()
+            .map(|(i, &mid)| (i, (center - mid).abs()))
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+    }
+    let pos = mids.partition_point(|&mid| mid < center);
+    let left = pos.checked_sub(1).map(|i| (i, (center - mids[i]).abs()));
+    let right = mids.get(pos).map(|&mid| (pos, (center - mid).abs()));
+    let (index, error) = left
+        .into_iter()
+        .chain(right)
+        .min_by(|a, b| a.1.total_cmp(&b.1))?;
+    // Rounding can give the same distance to several earlier midpoints.
+    // The original exhaustive minimum selects the first such midpoint.
+    let first = mids[..index].partition_point(|&mid| (center - mid).abs() > error);
+    Some((first, error))
+}
+
 fn classify_faces(
     geoms: &HashMap<u64, FaceGeom>,
     centers: Vec<f64>,
@@ -995,11 +1021,7 @@ fn classify_faces(
 
     for &face in &remaining {
         let geom = &geoms[&face];
-        let (gap_index, distance) = mids
-            .iter()
-            .enumerate()
-            .map(|(index, &mid)| (index, (geom.center[axis] - mid).abs()))
-            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        let (gap_index, distance) = nearest_gap(&mids, geom.center[axis])?;
         if distance > pitch {
             continue;
         }
@@ -1093,6 +1115,8 @@ fn build_pattern(
     candidate: &LatticeCandidate,
     partition: Partition,
     faces_without_geometry: usize,
+    source_edges: &mut Option<HashMap<u64, Vec<u64>>>,
+    retain_unproven: bool,
 ) -> Option<PeriodicChainPattern> {
     let axis_index = candidate.axis_index;
     let axis = candidate.axis;
@@ -1129,54 +1153,6 @@ fn build_pattern(
     fixed_middle.sort_unstable();
     fixed_positive.sort_unstable();
 
-    let mut edge_faces = HashMap::<u64, Vec<u64>>::new();
-    for geom in geoms.values() {
-        for &edge in &geom.edges {
-            edge_faces.entry(edge).or_default().push(geom.id);
-        }
-    }
-
-    let mut edge_category_counts = BTreeMap::<String, usize>::new();
-    let mut site_adj = vec![BTreeMap::<String, usize>::new(); partition.sites.len()];
-    let mut gap_adj = vec![BTreeMap::<String, usize>::new(); partition.gaps.len()];
-    let mut nonmanifold_edges = 0usize;
-    let mut cross_site_edges = 0usize;
-    let mut nonlocal_cross_site_edges = 0usize;
-    let mut adjacent_site_edge_counts = vec![0usize; partition.sites.len().saturating_sub(1)];
-
-    for faces in edge_faces.values() {
-        if faces.len() != 2 {
-            nonmanifold_edges += 1;
-            continue;
-        }
-        let a = faces[0];
-        let b = faces[1];
-        let ca = face_category(a, &partition);
-        let cb = face_category(b, &partition);
-
-        let mut names = [ca.0, cb.0];
-        names.sort_unstable();
-        *edge_category_counts
-            .entry(format!("{}|{}", names[0], names[1]))
-            .or_insert(0) += 1;
-
-        if ca.0 == "site" && cb.0 == "site" && ca.1 != cb.1 {
-            cross_site_edges += 1;
-            if let (Some(a_site), Some(b_site)) = (ca.1, cb.1) {
-                if a_site.abs_diff(b_site) == 1 {
-                    adjacent_site_edge_counts[a_site.min(b_site)] += 1;
-                } else {
-                    nonlocal_cross_site_edges += 1;
-                }
-            } else {
-                nonlocal_cross_site_edges += 1;
-            }
-        }
-
-        add_adjacency(&mut site_adj, &mut gap_adj, ca, cb);
-        add_adjacency(&mut site_adj, &mut gap_adj, cb, ca);
-    }
-
     let periodic_faces = partition.site_of.len() + partition.gap_of.len();
     let repeat_coverage_ratio = crate::numeric::exact_usize_to_f64(periodic_faces)?
         / crate::numeric::exact_usize_to_f64(all_face_ids.len().max(1))?;
@@ -1199,10 +1175,6 @@ fn build_pattern(
             .all(|&count| count == interior_site_face_count)
     };
 
-    let adjacent_site_consistent = adjacent_site_edge_counts
-        .first()
-        .is_none_or(|first| adjacent_site_edge_counts.iter().all(|count| count == first));
-
     let complete_partition = faces_without_geometry == 0
         && partition.site_of.len()
             + partition.gap_of.len()
@@ -1210,15 +1182,81 @@ fn build_pattern(
             + partition.fixed.len()
             == all_face_ids.len();
 
-    let read_only_proven = complete_partition
-        && nonmanifold_edges == 0
-        && nonlocal_cross_site_edges == 0
-        && adjacent_site_consistent
+    let partition_eligible = complete_partition
         && gap_symmetric
         && fixed_middle.is_empty()
         && gap_consistent
         && interior_consistent
         && repeat_coverage_ratio >= 0.5;
+    if !retain_unproven && !partition_eligible {
+        return None;
+    }
+
+    let edge_faces = source_edges.get_or_insert_with(|| {
+        let mut edge_faces = HashMap::<u64, Vec<u64>>::new();
+        for geom in geoms.values() {
+            for &edge in &geom.edges {
+                edge_faces.entry(edge).or_default().push(geom.id);
+            }
+        }
+        edge_faces
+    });
+
+    let mut nonmanifold_edges = 0usize;
+    let mut cross_site_edges = 0usize;
+    let mut nonlocal_cross_site_edges = 0usize;
+    let mut adjacent_site_edge_counts = vec![0usize; partition.sites.len().saturating_sub(1)];
+
+    for faces in edge_faces.values() {
+        if faces.len() != 2 {
+            nonmanifold_edges += 1;
+            continue;
+        }
+        let a = faces[0];
+        let b = faces[1];
+        let ca = face_category(a, &partition);
+        let cb = face_category(b, &partition);
+
+        if ca.0 == "site" && cb.0 == "site" && ca.1 != cb.1 {
+            cross_site_edges += 1;
+            if let (Some(a_site), Some(b_site)) = (ca.1, cb.1) {
+                if a_site.abs_diff(b_site) == 1 {
+                    adjacent_site_edge_counts[a_site.min(b_site)] += 1;
+                } else {
+                    nonlocal_cross_site_edges += 1;
+                }
+            } else {
+                nonlocal_cross_site_edges += 1;
+            }
+        }
+    }
+
+    let adjacent_site_consistent = adjacent_site_edge_counts
+        .first()
+        .is_none_or(|first| adjacent_site_edge_counts.iter().all(|count| count == first));
+    let read_only_proven = partition_eligible
+        && nonmanifold_edges == 0
+        && nonlocal_cross_site_edges == 0
+        && adjacent_site_consistent;
+    if !retain_unproven && !read_only_proven {
+        return None;
+    }
+
+    let mut edge_category_counts = BTreeMap::<String, usize>::new();
+    let mut site_adj = vec![BTreeMap::<String, usize>::new(); partition.sites.len()];
+    let mut gap_adj = vec![BTreeMap::<String, usize>::new(); partition.gaps.len()];
+    for faces in edge_faces.values() {
+        let [a, b] = faces.as_slice() else { continue };
+        let ca = face_category(*a, &partition);
+        let cb = face_category(*b, &partition);
+        let mut names = [ca.0, cb.0];
+        names.sort_unstable();
+        *edge_category_counts
+            .entry(format!("{}|{}", names[0], names[1]))
+            .or_insert(0) += 1;
+        add_adjacency(&mut site_adj, &mut gap_adj, ca, cb);
+        add_adjacency(&mut site_adj, &mut gap_adj, cb, ca);
+    }
 
     let mut stretch_face_ids = partition.stretch.into_iter().collect::<Vec<_>>();
     stretch_face_ids.sort_unstable();
@@ -1995,6 +2033,18 @@ mod tests {
         assert!(crate::math3::norm(cross(candidate.axis, axis)) < 0.001);
         assert!((candidate.pitch_mm - pitch).abs() < 0.001);
         Ok(())
+    }
+
+    #[test]
+    fn ordered_gap_search_preserves_first_nearest_station() {
+        let mids = [-10.0, -3.0, -3.0, 0.0, 4.0, 10.0];
+        assert_eq!(nearest_gap(&mids, -100.0), Some((0, 90.0)));
+        assert_eq!(nearest_gap(&mids, -3.0), Some((1, 0.0)));
+        assert_eq!(nearest_gap(&mids, -1.5), Some((1, 1.5)));
+        assert_eq!(nearest_gap(&mids, 2.0), Some((3, 2.0)));
+        assert_eq!(nearest_gap(&mids, 100.0), Some((5, 90.0)));
+        assert_eq!(nearest_gap(&[], 0.0), None);
+        assert_eq!(nearest_gap(&[1.0, 2.0, 3.0], 1e30), Some((0, 1e30)));
     }
 
     #[test]

@@ -305,16 +305,27 @@ fn census(geoms: &HashMap<u64, FaceGeom>, ids: &[u64], axis: usize) -> Census {
     out
 }
 
-fn same_census(a: &Census, b: &Census, tolerance: f64) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b).all(|((ak, av), (bk, bv))| {
-            ak == bk
-                && av.len() == bv.len()
-                && av
-                    .iter()
-                    .zip(bv)
-                    .all(|(a, b)| (a.0 - b.0).abs() <= tolerance)
-        })
+/// Maximum deviation across aligned census members. A single comparison
+/// supplies both numerical and source-accuracy votes; mismatched classes
+/// or nonfinite differences cannot support either census.
+fn census_deviation(a: &Census, b: &Census) -> Option<f64> {
+    if a.len() != b.len() {
+        return None;
+    }
+    let mut maximum = 0.0_f64;
+    for ((ak, av), (bk, bv)) in a.iter().zip(b) {
+        if ak != bk || av.len() != bv.len() {
+            return None;
+        }
+        for (a, b) in av.iter().zip(bv) {
+            let difference = (a.0 - b.0).abs();
+            if difference.is_nan() {
+                return None;
+            }
+            maximum = maximum.max(difference);
+        }
+    }
+    Some(maximum)
 }
 
 /// Pick the most-supported continuous gap census, then select matching
@@ -332,19 +343,32 @@ pub(super) fn gap_membership(
         .iter()
         .map(|ids| census(geoms, ids, axis))
         .collect::<Vec<_>>();
-    let Some((reference_index, reference)) = censuses.iter().enumerate().max_by_key(|(i, a)| {
-        let votes = censuses
-            .iter()
-            .filter(|b| same_census(a, b, tolerance))
-            .count();
-        let exact = censuses
-            .iter()
-            .filter(|b| same_census(a, b, NUMERICAL_GEOMETRY_TOL_MM))
-            .count();
-        (votes, exact, std::cmp::Reverse(*i))
-    }) else {
+    let mut votes = vec![(0usize, 0usize); censuses.len()];
+    // Census agreement is symmetric. Compare each unordered pair once,
+    // retaining self-votes and the original earliest-index tie break.
+    for (i, a) in censuses.iter().enumerate() {
+        for (j, b) in censuses.iter().enumerate().skip(i) {
+            let Some(deviation) = census_deviation(a, b) else {
+                continue;
+            };
+            let within = usize::from(deviation <= tolerance);
+            let exact = usize::from(deviation <= NUMERICAL_GEOMETRY_TOL_MM);
+            votes[i].0 += within;
+            votes[i].1 += exact;
+            if i != j {
+                votes[j].0 += within;
+                votes[j].1 += exact;
+            }
+        }
+    }
+    let Some((reference_index, _)) = votes
+        .into_iter()
+        .enumerate()
+        .max_by_key(|&(i, (within, exact))| (within, exact, std::cmp::Reverse(i)))
+    else {
         return Vec::new();
     };
+    let reference = &censuses[reference_index];
     censuses
         .iter()
         .enumerate()
