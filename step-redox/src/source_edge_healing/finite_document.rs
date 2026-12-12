@@ -19,8 +19,9 @@ pub struct SerializedIntersection {
     pub leader: u64,
 }
 
-/// Serialize a finite source-unit leader associated with both original
-/// carrier IDs. The new entity namespace cannot collide with source entities.
+/// Serialize a finite source-unit leader for both original carrier IDs.
+///
+/// The new entity namespace cannot collide with source entities.
 pub fn serialize_intersection(
     section: &DataSection,
     surfaces: [u64; 2],
@@ -70,8 +71,9 @@ pub fn serialize_intersection(
     })
 }
 
-/// Replace only the explicitly nominated geometric reference. Directed
-/// topology and the original basis curve records remain unchanged.
+/// Replace only the explicitly nominated geometric reference.
+///
+/// Directed topology and original basis curve records remain unchanged.
 pub fn replace_finite_edge(
     section: &mut DataSection,
     edge_id: u64,

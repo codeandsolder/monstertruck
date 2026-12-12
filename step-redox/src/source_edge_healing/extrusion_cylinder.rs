@@ -1,6 +1,7 @@
-//! Explicit source-distinct reconciliation of an authored spline extrusion
-//! and circular cylinder. The generating profile and both original faces
-//! survive unchanged; only the selected EDGE_CURVE geometry is replaced.
+//! Source-distinct repair of spline extrusion/cylinder intersections.
+//!
+//! The generating profile and both original faces survive unchanged; only
+//! the selected EDGE_CURVE geometry is replaced.
 
 use super::{
     SourceFaceEdgeUse,
