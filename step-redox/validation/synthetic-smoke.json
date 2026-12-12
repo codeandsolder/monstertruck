@@ -34,7 +34,7 @@
     "relief": {
       "filename": "synthetic_relief.step",
       "local_step": "fixtures/synthetic_relief.step",
-      "sha256": "45e5c7f908ed7135d6701aab7b581e5ba9b259cf05ee11f721f6fa0b8b4ee314",
+      "sha256": "0e22a7f7c4481084c880b12df07965be5a17787a036774fd3c6e8a8a5a187418",
       "source_note": "Independent OCCT DRAW recipe; raised island and blind recess."
     },
     "repeated_box": {
@@ -42,6 +42,48 @@
       "local_step": "fixtures/native_repeated_box_assembly.step",
       "sha256": "f4ded678ae17bd9685c553c40bea3aba39accb96515825c7181b99cb4f32eb81",
       "source_note": "Authored repeated box assembly occurrence regression."
+    },
+    "beveled_bar": {
+      "filename": "synthetic_beveled_bar.step",
+      "local_step": "fixtures/synthetic_beveled_bar.step",
+      "sha256": "bda2da3faab76b2220338f66b2e2e72979d4b479e945082ed19d432b15396814",
+      "source_note": "Independent OCCT DRAW asymmetric four-station loft."
+    },
+    "round_sweep": {
+      "filename": "synthetic_round_sweep.step",
+      "local_step": "fixtures/synthetic_round_sweep.step",
+      "sha256": "86f4132dbf0ec116c72fcd94ac527418567206d28025a8d1743346046249d3e1",
+      "source_note": "Independent OCCT DRAW circular-profile two-elbow solid."
+    },
+    "split_round_sweep": {
+      "filename": "synthetic_split_round_sweep.step",
+      "local_step": "fixtures/synthetic_split_round_sweep.step",
+      "sha256": "9e3b5ccc116eaf95032ce7cb7db942ab2768555add4218024ae52fef1b592bd0",
+      "source_note": "Independent OCCT DRAW oblique two-elbow solid, split circular profile."
+    },
+    "asymmetric_prism": {
+      "filename": "synthetic_asymmetric_prism.step",
+      "local_step": "fixtures/synthetic_asymmetric_prism.step",
+      "sha256": "78475e9088f6de5e5c495f4f9afaa1c5134d706432d40d69358983b9dbaf3a83",
+      "source_note": "Independent OCCT DRAW asymmetric 18-edge polygon."
+    },
+    "curved_prism": {
+      "filename": "synthetic_curved_prism.step",
+      "local_step": "fixtures/synthetic_curved_prism.step",
+      "sha256": "38cb578bb2b56a628d55cfff96fd0b1dcb96670142e8545c538e5648165748d6",
+      "source_note": "Independent OCCT DRAW nine-edge prism with three distinct radii."
+    },
+    "circular_reliefs": {
+      "filename": "synthetic_circular_reliefs.step",
+      "local_step": "fixtures/synthetic_circular_reliefs.step",
+      "sha256": "cfb0a420ae81f7ae8f5430b8a941ade21297d82c0fce4bf00021d3dac71d78bb",
+      "source_note": "Independent OCCT DRAW three blind circular recesses and raised disk."
+    },
+    "translated_circular_reliefs": {
+      "filename": "synthetic_translated_circular_reliefs.step",
+      "local_step": "fixtures/synthetic_translated_circular_reliefs.step",
+      "sha256": "74d2b424782013baa39c075c3447823ca6dffa48dc44ae427a2af26ca451d1c6",
+      "source_note": "Independently authored circular relief geometry translated off integral coordinates."
     }
   },
   "cases": [

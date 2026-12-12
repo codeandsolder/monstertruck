@@ -107,7 +107,7 @@ one kernel-backed process:
     cargo +stable run -p step-redox --bin step-recovery-survey \
       --features cad-kernel-monstertruck -- \
       --output /tmp/step-recovery-survey.json \
-      step-redox/validation/fixtures/native_staged_rectangular_loft.step \
+      step-redox/validation/fixtures/synthetic_beveled_bar.step \
       step-redox/validation/fixtures/native_mixed_treatment_4a6356.step \
       step-redox/validation/fixtures/production_radial_slot.step
 

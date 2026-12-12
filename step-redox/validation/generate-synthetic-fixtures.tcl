@@ -85,15 +85,115 @@ proc relief {} {
     box relief_island 1 1 2.8 2 1.5 0.4
     bfuse relief_raised relief_host relief_island
     pcylinder relief_cutter 0.7 0.5
-    translate relief_cutter 5.2 3.8 2.7
+    ttranslate relief_cutter 5.2 3.8 2.7
     bcut relief_cut relief_raised relief_cutter
     unifysamedom relief_solid relief_cut
     export_fixture synthetic_relief relief_solid
 }
 
+# Independently dimensioned asymmetric bevels with a constant middle section.
+# The separate ruled sides and cap planes should reconstruct one four-station loft.
+proc rectangle {name x y z} {
+    uplevel 1 [list polyline $name [expr {-$x}] [expr {-$y}] $z $x [expr {-$y}] $z $x $y $z [expr {-$x}] $y $z [expr {-$x}] [expr {-$y}] $z]
+}
+
+proc beveled_bar {} {
+    rectangle bar0 1.5 0.8 0
+    rectangle bar1 2.0 1.2 0.75
+    rectangle bar2 2.0 1.2 6.5
+    rectangle bar3 1.3 0.7 7.5
+    thrusections bar 1 1 bar0 bar1 bar2 bar3
+    export_fixture synthetic_beveled_bar bar
+}
+
+# Two tangent elbows and three straight legs, with either a full circular
+# profile or two independently trimmed half-circles. The latter is exported
+# obliquely to exercise chart partitioning without Cartesian-axis assumptions.
+proc round_sweep {name split} {
+    set angle_pi [expr {acos(-1)}]
+    polyline leg0 0 0 0 3 0 0
+    circle a0 3 2 0 0 0 1 1 0 0 2
+    mkedge elbow0 a0 [expr {-$angle_pi/2}] 0
+    polyline leg1 5 2 0 5 5 0
+    circle a1 7 5 0 0 0 1 1 0 0 2
+    mkedge elbow1 a1 [expr {$angle_pi/2}] $angle_pi
+    polyline leg2 7 7 0 10 7 0
+    wire spine leg0 elbow0 leg1 elbow1 leg2
+    set radius [expr {$split ? 0.55 : 0.4}]
+    circle profile_circle 0 0 0 1 0 0 0 1 0 $radius
+    if {$split} {
+        mkedge profile_a profile_circle 0 $angle_pi
+        mkedge profile_b profile_circle $angle_pi [expr {2*$angle_pi}]
+        wire profile_wire profile_a profile_b
+    } else {
+        mkedge profile_edge profile_circle
+        wire profile_wire profile_edge
+    }
+    mkplane profile_face profile_wire
+    pipe swept spine profile_face
+    if {$split} {
+        trotate swept 0 0 0 1 2 3 37
+    }
+    export_fixture $name swept
+}
+
+# An asymmetric polygon with both convex and concave corners. The lack of
+# rotational symmetry also makes exact quarter-turn instancing unambiguous.
+proc asymmetric_prism {} {
+    polyline polygon_wire 0 0 0 7 0 0 7 1.5 0 6 1.5 0 6 2.8 0 7.5 2.8 0 7.5 5.3 0 5.8 6.1 0 4.5 6.1 0 4.5 4.6 0 3.2 4.6 0 3.2 7.0 0 1.0 7.0 0 0 5.5 0 0 3.2 0 1.4 3.2 0 1.4 1.6 0 0 1.6 0 0 0 0
+    mkplane polygon_face polygon_wire
+    prism polygon polygon_face 0 0 2.4
+    export_fixture synthetic_asymmetric_prism polygon
+}
+
+# Nine-edge profile with three distinct arc radii and a reentrant corner.
+proc curved_prism {} {
+    set angle_pi [expr {acos(-1)}]
+    polyline edge0 0 0 0 6 0 0
+    circle c0 6 1 0 0 0 1 1 0 0 1
+    mkedge edge1 c0 [expr {-$angle_pi/2}] 0
+    polyline edge2 7 1 0 7 4 0
+    circle c1 6.3 4 0 0 0 1 1 0 0 0.7
+    mkedge edge3 c1 0 [expr {$angle_pi/2}]
+    polyline edge4 6.3 4.7 0 2 4.7 0
+    circle c2 2 4.2 0 0 0 1 1 0 0 0.5
+    mkedge edge5 c2 [expr {$angle_pi/2}] $angle_pi
+    polyline tail 1.5 4.2 0 1.5 2 0 0 2 0 0 0 0
+    wire profile edge0 edge1 edge2 edge3 edge4 edge5 tail
+    mkplane face profile
+    prism curved face 0 0 1.7
+    export_fixture synthetic_curved_prism curved
+}
+
+# Three unequal blind circular cuts and one raised disk. Non-integral
+# translation exercises physical placement of the shallow revolution caps.
+proc circular_reliefs {name translated} {
+    box host 0 0 0 12 8 3
+    foreach {x y radius depth} {2 2 0.25 0.05 5 5 0.85 0.2 9 2.5 1.15 0.35} {
+        pcylinder cutter $radius [expr {$depth + 0.3}]
+        ttranslate cutter $x $y [expr {3.0 - $depth}]
+        bcut host host cutter
+    }
+    pcylinder disk 0.6 0.35
+    ttranslate disk 9 6 2.9
+    bfuse host host disk
+    unifysamedom body host
+    if {$translated} {
+        ttranslate body -17.3 5.7 2.125
+    }
+    export_fixture $name body
+}
+
 if {[catch {
     rational_prism
     relief
+    beveled_bar
+    round_sweep synthetic_round_sweep 0
+    round_sweep synthetic_split_round_sweep 1
+    asymmetric_prism
+    curved_prism
+    circular_reliefs synthetic_circular_reliefs 0
+    circular_reliefs synthetic_translated_circular_reliefs 1
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

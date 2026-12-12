@@ -338,6 +338,15 @@ mod tests {
         assert!(paths.contains_key("nested_boss"));
         // The second acquisition must come from the verified cache.
         assert_eq!(paths, args.acquire(&manifest, &selected)?);
+        // Every authored specimen, including ones only used by native or
+        // browser tests, must still match the pinned local inventory.
+        let base = args
+            .manifest
+            .parent()
+            .context("missing manifest directory")?;
+        for (name, spec) in &manifest.fixtures {
+            fixtures::fetch(name, spec, base, &args.cache)?;
+        }
         Ok(())
     }
 

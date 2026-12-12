@@ -588,7 +588,7 @@ fn curve_replica_signature_matches_explicit_translated_curve() -> anyhow::Result
     Ok(())
 }
 
-/// Duplicate the source-backed, asymmetric CAD B-rep rather than inventing a
+/// Duplicate the independently authored asymmetric CAD B-rep rather than inventing a
 /// permissive mock topology. Each copy has distinct STEP entity identities,
 /// but shares the same presentation style and is placed in one representation.
 fn repeated_native_solid_fixture() -> anyhow::Result<Vec<EntityInstance>> {
@@ -599,7 +599,7 @@ fn repeated_native_solid_fixture_with_rotation(
     rotate_last: bool,
 ) -> anyhow::Result<Vec<EntityInstance>> {
     let exchange = monstertruck_io::step::load::ParsedStepSource::parse(include_bytes!(
-        "../../validation/fixtures/native_planar_extrusion_bc1b8e95.step"
+        "../../validation/fixtures/synthetic_asymmetric_prism.step"
     ))?
     .exchange;
     let mut entities = exchange.data[0].entities.clone();
@@ -644,7 +644,8 @@ fn repeated_native_solid_fixture_with_rotation(
                 && matches!(record.name.as_str(), "CARTESIAN_POINT" | "DIRECTION")
                 && let Parameter::List(params) = &mut record.parameter
                 && let Some(Parameter::List(coords)) = params.get_mut(1)
-                && let [Parameter::Real(x), Parameter::Real(y), ..] = coords.as_mut_slice()
+                && let [Parameter::Real(x), Parameter::Real(y), Parameter::Real(_)] =
+                    coords.as_mut_slice()
             {
                 let (old_x, old_y) = (*x, *y);
                 *x = -old_y;
@@ -756,7 +757,7 @@ fn append_repetition_styles(entities: &mut Vec<EntityInstance>, face_ids: &[u64]
 }
 
 #[test]
-fn z90_planner_proves_real_repeated_brep_without_mutating_source() -> anyhow::Result<()> {
+fn z90_planner_proves_synthetic_repeated_brep_without_mutating_source() -> anyhow::Result<()> {
     let entities = repeated_native_solid_fixture()?;
     let original = entities.clone();
     let plan = plan_z90_instances(&entities);
@@ -771,7 +772,7 @@ fn z90_planner_proves_real_repeated_brep_without_mutating_source() -> anyhow::Re
 }
 
 #[test]
-fn z90_planner_proves_a_quarter_turned_real_brep() -> anyhow::Result<()> {
+fn z90_planner_proves_a_quarter_turned_synthetic_brep() -> anyhow::Result<()> {
     let entities = repeated_native_solid_fixture_with_rotation(true)?;
     let plan = plan_z90_instances(&entities);
     let [representation] = plan.representations.as_slice() else {
@@ -907,7 +908,7 @@ fn z90_assembly_rejects_unsupported_product_tree_atomically() -> anyhow::Result<
 #[test]
 fn z90_no_candidate_is_byte_identical_in_both_modes() -> anyhow::Result<()> {
     let exchange = monstertruck_io::step::load::ParsedStepSource::parse(include_bytes!(
-        "../../validation/fixtures/native_planar_extrusion_bc1b8e95.step"
+        "../../validation/fixtures/synthetic_asymmetric_prism.step"
     ))?
     .exchange;
     let original = exchange.data[0].entities.clone();
