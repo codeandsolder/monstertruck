@@ -126,6 +126,36 @@
       "local_step": "fixtures/synthetic_sectional_capsules_blind.step",
       "sha256": "bf736cbf1c29cfed0f962c7ed50a6f760baee449fabf7e21f9c7ac1a47dc5aa0",
       "source_note": "Independent stepped capsules with blind cylindrical recess."
+    },
+    "coupled_rounds": {
+      "filename": "synthetic_coupled_rounds.step",
+      "local_step": "fixtures/synthetic_coupled_rounds.step",
+      "sha256": "bbd43e7683551c57929eeb705cfe988aa84400db66108d9d725c07f7f5f8e319",
+      "source_note": "Independent stepped two-footprint host with three disjoint coupled perimeter rounds over eight vertical rounds."
+    },
+    "spherical_rounds": {
+      "filename": "synthetic_spherical_rounds.step",
+      "local_step": "fixtures/synthetic_spherical_rounds.step",
+      "sha256": "e69d45e6bef25b19f86ecbc4d913de918be46f1f069041e8c91e644593d1aeb9",
+      "source_note": "Independent rounded box with 12 round edges and eight spherical junctions."
+    },
+    "stepped_spline_relief": {
+      "filename": "synthetic_stepped_spline_relief.step",
+      "local_step": "fixtures/synthetic_stepped_spline_relief.step",
+      "sha256": "84cc93cadb9c411db3aa2702f009c5fcfd5e7e85625668eb57853bdb0c256240",
+      "source_note": "Independent stepped host with signed cubic tools on two exposed planes."
+    },
+    "blind_spline_recesses": {
+      "filename": "synthetic_blind_spline_recesses.step",
+      "local_step": "fixtures/synthetic_blind_spline_recesses.step",
+      "sha256": "8055ee67bdcd9302c4618cef57dcea64b416eaac5d3400ef7750c7a80ef5fe76",
+      "source_note": "Independent box host with two equal-depth and one deeper cubic blind tool."
+    },
+    "batched_spline_reliefs": {
+      "filename": "synthetic_batched_spline_reliefs.step",
+      "local_step": "fixtures/synthetic_batched_spline_reliefs.step",
+      "sha256": "ce4fbf4479b88268f1c813a61a87c626b5bfbbdb639dafda93d93ffa4afc445b",
+      "source_note": "Independent box with thirteen exact cubic blind tools in nine depth families, encoded as tensor-product strips with optional chart curves removed."
     }
   },
   "cases": [

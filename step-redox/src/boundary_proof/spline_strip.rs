@@ -1478,11 +1478,16 @@ mod tests {
     }
 
     #[test]
-    fn original_relief_box_has_certified_spline_strips() -> Result<()> {
-        let input = include_bytes!("../../validation/fixtures/native_relief_box_0b5fc9e7.step");
+    fn authored_relief_box_has_certified_spline_strips() -> Result<()> {
+        let input = crate::test_fixtures::BATCHED_SPLINE_RELIEFS;
         let exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
+        let entities = &exchange.data[0].entities;
+        let ids = crate::brep::manifold_solid_ids(entities);
+        let &[id] = ids.as_slice() else {
+            anyhow::bail!("expected one authored relief solid");
+        };
         let diagnostic = super::super::analytic_boundary_diagnostic(
-            1202,
+            id,
             &exchange.data[0].entities,
             &crate::step_graph::build_index(&exchange.data[0].entities),
         );
@@ -1495,7 +1500,7 @@ mod tests {
                 .iter()
                 .filter(|key| matches!(key, OrientedSupportKey::SplineStrip { .. }))
                 .count(),
-            98
+            13
         );
         assert_eq!(
             signature
@@ -1503,7 +1508,7 @@ mod tests {
                 .iter()
                 .filter(|key| matches!(key, super::super::BoundaryChainKey::Spline { .. }))
                 .count(),
-            196
+            26
         );
         Ok(())
     }
@@ -1980,18 +1985,19 @@ mod tests {
     }
 
     #[test]
-    fn manufacturer_spline_strips_recharted_as_native_sweeps_preserve_boundary() -> Result<()> {
-        let input = include_bytes!("../../validation/fixtures/native_relief_box_0b5fc9e7.step");
+    fn authored_spline_strips_recharted_as_native_sweeps_preserve_boundary() -> Result<()> {
+        let input = crate::test_fixtures::BATCHED_SPLINE_RELIEFS;
         let exchange = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
         let original = &exchange.data[0].entities;
+        let ids = crate::brep::manifold_solid_ids(original);
+        let &[id] = ids.as_slice() else {
+            anyhow::bail!("expected one authored relief solid");
+        };
         let mut recharted = original.clone();
         let stats = crate::surface_recovery::recover_v_extrusion_surfaces(&mut recharted);
         eprintln!("native sweep rechart: {stats:?}");
-        assert!(
-            stats.surfaces_recovered >= 98,
-            "expected real authored strips"
-        );
-        let proof = super::super::compare_analytic_boundaries(1202, original, 1202, &recharted);
+        assert_eq!(stats.surfaces_recovered, 13);
+        let proof = super::super::compare_analytic_boundaries(id, original, id, &recharted);
         assert!(proof.first.supported, "{:?}", proof.first.reason);
         assert!(proof.second.supported, "{:?}", proof.second.reason);
         assert!(

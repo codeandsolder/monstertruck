@@ -81,6 +81,8 @@ pub use surface_recovery::{
     propose_source_cap_rechart,
 };
 mod surface_replicas;
+#[cfg(test)]
+mod test_fixtures;
 mod translated_replicas;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

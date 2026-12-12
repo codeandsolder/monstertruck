@@ -5,7 +5,14 @@ pload MODELING
 pload XDE
 
 proc export_fixture {name shape} {
-    uplevel 1 [list checkshape $shape]
+    set validity [uplevel 1 [list checkshape $shape]]
+    if {![string match "*This shape seems to be valid*" $validity]} {
+        error "invalid authored fixture $name: $validity"
+    }
+    set counts [uplevel 1 [list nbshapes $shape]]
+    if {![regexp {SOLID[ \t]*:[ \t]*1[ \t]*\n} $counts]} {
+        error "expected one solid in $name"
+    }
     set output "${name}.step"
     set temporary "${output}.tmp"
     newmodel
@@ -250,6 +257,225 @@ proc rounded_sectional_solids {} {
     export_fixture synthetic_sectional_capsules_blind body
 }
 
+# Choose edges by authored geometric position, not transient DRAW numbering.
+proc edge_group {shape group mode z expected} {
+    set selected {}
+    foreach edge [uplevel 1 [list explode $shape E]] {
+        uplevel 1 [list bounding $edge -optimal -noTriangulation -save xmin ymin zmin xmax ymax zmax]
+        set z0 [uplevel 1 {dval zmin}]
+        set z1 [uplevel 1 {dval zmax}]
+        if {($mode eq "vertical" && $z1-$z0 > 0.1) ||
+            ($mode eq "plane" && abs($z0-$z)<1e-6 && abs($z1-$z)<1e-6)} {
+            lappend selected $edge
+        }
+    }
+    if {[llength $selected] != $expected} {error "unexpected $mode edge count"}
+    uplevel 1 [list compound {*}$selected $group]
+}
+
+# Three disjoint coupled perimeters over two earlier sets of vertical rounds.
+# Distinct radii exercise the dependency between inverse treatment layers.
+proc coupled_rounds {} {
+    box base 10 8 2
+    edge_group base verticals vertical 0 4
+    fillet inner base 0.9 verticals
+    box tower 2 2 2 5 3.5 2.5
+    edge_group tower tower_verticals vertical 0 4
+    fillet upper tower 0.65 tower_verticals
+    bfuse host inner upper
+    unifysamedom host host
+    edge_group host bottom_edges plane 0 8
+    edge_group host top_edges plane 4.5 8
+    set shoulder {}
+    foreach edge [explode host E] {
+        bounding $edge -optimal -noTriangulation -save xmin ymin zmin xmax ymax zmax
+        if {abs([dval zmin]-2)<1e-6 && abs([dval zmax]-2)<1e-6 &&
+            ([dval xmin]<1 || [dval ymin]<1 || [dval xmax]>9 || [dval ymax]>7)} {
+            lappend shoulder $edge
+        }
+    }
+    if {[llength $shoulder] != 8} {error "expected eight outer shoulder edges"}
+    compound {*}$shoulder shoulder_edges
+    fillet outer host 0.22 bottom_edges 0.18 top_edges 0.3 shoulder_edges
+    export_fixture synthetic_coupled_rounds outer
+}
+
+# One connected twelve-edge round network with all eight spherical corners.
+proc spherical_rounds {} {
+    box base 6.7 5.2 3.8
+    compound {*}[explode base E] all_edges
+    fillet outer base 0.4 all_edges
+    export_fixture synthetic_spherical_rounds outer
+}
+
+# Exact cubic side profile. Tools meet their host at the authored cap,
+# not an approximate intersection of a swept spline and a plane.
+proc spline_relief_tool {name x y z depth} {
+    uplevel 1 {
+        polyline side0 0 0 0 1.4 0 0 1.4 0.6 0
+        bsplinecurve arch 3 2 0 4 1 4 1.4 0.6 0 1 1.4 1.4 0 1 0 1.7 0 1 0 0.6 0 1
+        mkedge side1 arch
+        polyline side2 0 0.6 0 0 0 0
+        wire outline side0 side1 side2
+        mkplane profile outline
+    }
+    uplevel 1 [list prism $name profile 0 0 $depth]
+    uplevel 1 [list ttranslate $name $x $y $z]
+}
+
+proc spline_reliefs {} {
+    # Two positive and two negative cubic features on separate host planes.
+    box base 12 8 3
+    box top 6 0 3 6 8 1.3
+    bfuse host base top
+    unifysamedom host host
+    spline_relief_tool tool 2 2 3 0.2
+    bfuse body host tool
+    spline_relief_tool tool 8 4 4.3 0.2
+    bfuse body body tool
+    spline_relief_tool tool 2 5 2.85 0.15
+    bcut body body tool
+    spline_relief_tool tool 8 1 4.15 0.15
+    bcut body body tool
+    unifysamedom body body
+    export_fixture synthetic_stepped_spline_relief body
+
+    # Two repeated blind tools and a deeper tool with the same profile.
+    box host 12 8 3
+    set body host
+    foreach {x y z depth} {1 1 2.8 0.2 5 1 2.8 0.2 8 4 2.7 0.3} {
+        spline_relief_tool tool $x $y $z $depth
+        bcut recessed $body tool
+        unifysamedom recessed recessed
+        set body recessed
+    }
+    export_fixture synthetic_blind_spline_recesses $body
+}
+
+# Operate only on this generator's ordinary OCCT DATA records. STEP's
+# optional chart curves are removed in favor of their identical 3D carriers.
+# Prune the now-unreferenced chart subgraphs, without touching shared data.
+proc record_refs {record} {
+    set refs {}
+    foreach {match id} [regexp -all -inline {#([0-9]+)} $record] {
+        lappend refs $id
+    }
+    return $refs
+}
+
+proc prune_chart_curves {records_var} {
+    upvar 1 $records_var records
+    set aliases {}
+    set pending {}
+    dict for {id record} $records {
+        if {[string match "SURFACE_CURVE(*" $record]} {
+            set refs [record_refs $record]
+            dict set aliases $id [lindex $refs 0]
+            lappend pending {*}$refs
+            dict unset records $id
+        }
+    }
+    dict for {id record} $records {
+        if {[regexp {^EDGE_CURVE\('',#([0-9]+),#([0-9]+),#([0-9]+),\.([TF])\.\)$} $record -> a b support sense] &&
+            [dict exists $aliases $support]} {
+            dict set records $id "EDGE_CURVE('',#$a,#$b,#[dict get $aliases $support],.$sense.)"
+        }
+    }
+    set inbound {}
+    dict for {id record} $records {
+        foreach ref [record_refs $record] {
+            if {![dict exists $records $ref]} {error "dangling authored reference #$ref"}
+            dict incr inbound $ref
+        }
+    }
+    while {[llength $pending]} {
+        set id [lindex $pending end]
+        set pending [lrange $pending 0 end-1]
+        if {![dict exists $records $id] || ([dict exists $inbound $id] && [dict get $inbound $id] != 0)} {
+            continue
+        }
+        foreach ref [record_refs [dict get $records $id]] {
+            dict incr inbound $ref -1
+            if {[dict get $inbound $ref] == 0} {lappend pending $ref}
+        }
+        dict unset records $id
+    }
+    dict for {id record} $records {
+        if {[string match "PCURVE(*" $record]} {error "chart curve #$id was not private"}
+    }
+}
+
+# Exact tensor-product re-encoding of the authored cubic extrusion sides.
+# The u coordinate and original negative-z extrusion parameter are preserved:
+# the linear v poles at the host plane and cutter floor have v=-depth,0.
+proc encode_batched_spline_strips {path} {
+    set fp [open $path rb]
+    set text [read $fp]
+    close $fp
+    set records {}
+    set next 0
+    foreach {match id record} [regexp -all -inline -lineanchor {^#([0-9]+) = ([^;]*);} $text] {
+        dict set records $id $record
+        set next [expr {max($next,$id)}]
+    }
+    if {![dict size $records]} {error "empty authored STEP DATA"}
+    prune_chart_curves records
+    set count 0
+    dict for {id record} $records {
+        if {![regexp {^SURFACE_OF_LINEAR_EXTRUSION\('',#([0-9]+),#([0-9]+)\)$} $record -> curve vector]} {continue}
+        set profile [dict get $records $curve]
+        set poles [record_refs $profile]
+        if {[llength $poles] != 4 || ![string match "B_SPLINE_CURVE_WITH_KNOTS('',3,*" $profile] ||
+            ![regexp {^VECTOR\('',#([0-9]+),1\.\)$} [dict get $records $vector] -> direction] ||
+            ![regexp {^DIRECTION\('',\(-?0\.,-?0\.,-1\.\)\)$} [dict get $records $direction]]} {
+            error "unexpected authored cubic extrusion #$id"
+        }
+        set rows {}
+        set depth ""
+        foreach pole $poles {
+            if {![regexp {^CARTESIAN_POINT\('',\(([^,]+),([^,]+),([^,]+)\)\)$} [dict get $records $pole] -> x y z]} {
+                error "unexpected authored pole #$pole"
+            }
+            if {$depth eq ""} {set depth [expr {3.0-$z}]}
+            if {abs(3.0-$z-$depth)>1e-14} {error "nonplanar authored profile"}
+            incr next
+            dict set records $next "CARTESIAN_POINT('',($x,$y,3.))"
+            lappend rows "(#$next,#$pole)"
+        }
+        dict set records $id "B_SPLINE_SURFACE_WITH_KNOTS('',3,1,([join $rows ,]),.UNSPECIFIED.,.F.,.F.,.F.,(4,4),(2,2),(0.,1.),([format %.17E [expr {-$depth}]],0.),.UNSPECIFIED.)"
+        incr count
+    }
+    if {$count != 13} {error "expected thirteen authored tensor-product strips"}
+    set data ""
+    foreach id [lsort -integer [dict keys $records]] {
+        append data "#$id = [dict get $records $id];\n"
+    }
+    set begin [string first "DATA;" $text]
+    set end [string last "ENDSEC;" $text]
+    set fp [open $path wb]
+    puts -nonewline $fp "[string range $text 0 [expr {$begin+4}]]\n$data[string range $text $end end]"
+    close $fp
+}
+
+# Nine distinct depths, thirteen cubic relief instances. This exercises
+# batched planar contact and repeated-profile reuse without unrelated CAD.
+proc batched_spline_reliefs {} {
+    box host 20 15 3
+    set body host
+    set i 0
+    foreach depth {0.05 0.075 0.1 0.125 0.15 0.2 0.225 0.25 0.3 0.05 0.1 0.15 0.3} {
+        set x [expr {1+3.5*($i%4)}]
+        set y [expr {1+3*($i/4)}]
+        spline_relief_tool tool $x $y [expr {3-$depth}] $depth
+        bcut edited $body tool
+        unifysamedom edited edited
+        set body edited
+        incr i
+    }
+    export_fixture synthetic_batched_spline_reliefs $body
+    encode_batched_spline_strips synthetic_batched_spline_reliefs.step
+}
+
 if {[catch {
     rational_prism
     relief
@@ -263,6 +489,10 @@ if {[catch {
     beveled_pins
     sectional_solids
     rounded_sectional_solids
+    coupled_rounds
+    spherical_rounds
+    spline_reliefs
+    batched_spline_reliefs
 } reason]} {
     puts stderr "Synthetic fixture generation failed: $reason"
     exit 1

@@ -465,78 +465,83 @@ mod tests {
         Ok(())
     }
 
-    fn assert_te_coupled_rounds(layers: &[ReplayLayer], stop: Option<&str>) -> Result<()> {
-        // Native face-sense composition must permit the four radius-2
-        // vertical rounds of the reversed planar carrier shell to peel.
-        let removed = layers
-            .iter()
-            .flat_map(|layer| &layer.groups)
-            .flat_map(|group| group.face_ids.iter().copied())
-            .collect::<std::collections::BTreeSet<_>>();
-        for id in [8019, 8047, 8075, 8102] {
-            assert!(
-                removed.contains(&id),
-                "reversed native carrier blocked treatment #{id}"
-            );
-        }
-        assert!(layers.first().is_some_and(|layer| {
-            layer
+    fn assert_coupled_round_layers(layers: &[ReplayLayer]) -> Result<()> {
+        use crate::cad_ir::{EdgeSelector, EdgeTreatmentProfile};
+
+        let [outer, inner @ ..] = layers else {
+            anyhow::bail!("missing perimeter round layer");
+        };
+        assert_eq!(outer.groups.len(), 3);
+        for expected_radius in [0.18, 0.22, 0.3] {
+            let group = outer
                 .groups
                 .iter()
-                .map(|group| group.face_ids.len())
-                .sum::<usize>()
-                >= 64
-        }));
-        // The last four spherical corner patches belong to the same
-        // eight-edge network as the surrounding cylindrical fillets.
-        for id in [
-            8430, 8459, 8487, 8513, 8527, 8554, 8581, 9149, 8472, 9160, 8567, 9171,
-        ] {
-            assert!(
-                removed.contains(&id),
-                "spherical round network retained #{id}: {stop:?}"
+                .find(|group| {
+                    group
+                        .edges
+                        .iter()
+                        .all(|edge| (edge.radius_mm - expected_radius).abs() < 1e-9)
+                })
+                .context("missing authored perimeter radius")?;
+            assert_eq!(group.profile, EdgeTreatmentProfile::Round);
+            assert_eq!(group.face_ids.len(), 8);
+            assert_eq!(group.edges.len(), 8);
+            assert_eq!(
+                group
+                    .edges
+                    .iter()
+                    .filter(|edge| matches!(edge.selector, EdgeSelector::CircleArc { .. }))
+                    .count(),
+                4
+            );
+            assert_eq!(
+                group
+                    .edges
+                    .iter()
+                    .filter(|edge| matches!(edge.selector, EdgeSelector::Segment { .. }))
+                    .count(),
+                4
             );
         }
-        let spherical_faces = std::collections::BTreeSet::from([
-            8430, 8459, 8487, 8513, 8527, 8554, 8581, 9149, 8472, 9160, 8567, 9171,
-        ]);
-        let network = layers
+        let inner_groups = inner
             .iter()
             .flat_map(|layer| &layer.groups)
-            .find(|group| {
-                group
-                    .face_ids
-                    .iter()
-                    .copied()
-                    .collect::<std::collections::BTreeSet<_>>()
-                    == spherical_faces
-            })
-            .context("spherical junctions must share one replay operation")?;
-        assert_eq!(network.edges.len(), 8);
-        assert_eq!(network.profile, crate::cad_ir::EdgeTreatmentProfile::Round);
-        assert!(
-            network
-                .edges
+            .collect::<Vec<_>>();
+        assert_eq!(
+            inner_groups
                 .iter()
-                .all(|edge| matches!(edge.selector, crate::cad_ir::EdgeSelector::Segment { .. }))
+                .map(|group| group.face_ids.len())
+                .sum::<usize>(),
+            8
         );
+        for radius in [0.65, 0.9] {
+            let edges = inner_groups
+                .iter()
+                .flat_map(|group| &group.edges)
+                .filter(|edge| (edge.radius_mm - radius).abs() < 1e-9)
+                .collect::<Vec<_>>();
+            assert_eq!(edges.len(), 4);
+            assert!(
+                edges
+                    .iter()
+                    .all(|edge| matches!(edge.selector, EdgeSelector::Segment { .. }))
+            );
+        }
         Ok(())
     }
 
     #[test]
-    fn native_treatment_layers_real_te_outer_layer() -> Result<()> {
-        let bytes = crate::inverse_edge_treatment::te_treatment_fixture()?;
+    fn synthetic_treatment_layers_preserve_carriers_and_replay() -> Result<()> {
+        let bytes = crate::inverse_edge_treatment::COUPLED_ROUNDS_FIXTURE;
         let kernel = MonstertruckKernel::project_standard();
         let document = kernel.resolve_source_exchange(
-            monstertruck_io::step::load::ParsedStepSource::parse(&bytes)?.exchange,
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
         )?;
         let load = kernel
             .inspect_source_document(&document, crate::kernel_source_load::SourceScope::Document)?;
-        let solid = load
-            .solids
-            .iter()
-            .find(|s| s.source.id == 9354)
-            .context("missing TE")?;
+        let [solid] = load.solids.as_slice() else {
+            anyhow::bail!("expected one authored solid");
+        };
         let provenance = solid
             .topology_provenance
             .as_ref()
@@ -547,32 +552,10 @@ mod tests {
         let original = original_face_ids(provenance)?;
         let reduced = kernel.edited_source_reduced_brep(&result.edited)?;
         assert!(reduced.faces().all(|face| original.contains_key(&face.id)));
-        let counts = result
-            .layers
-            .iter()
-            .map(|layer| {
-                layer
-                    .groups
-                    .iter()
-                    .map(|group| group.face_ids.len())
-                    .sum::<usize>()
-            })
-            .collect::<Vec<_>>();
-        eprintln!(
-            "TE layers {counts:?}, remaining {}, stop {:?}",
-            summary.faces, result.stop
-        );
+        assert!(reduced.validate_closed_topology().is_some());
         assert_eq!(summary.boundary_shells, 1);
-        assert_eq!(summary.faces, 309 - counts.iter().sum::<usize>());
-        assert_te_coupled_rounds(&result.layers, result.stop.as_deref())?;
-        assert!(summary.faces <= 225);
-        assert!(
-            counts.len() >= 2,
-            "TE must peel at least two native layers: {:?}",
-            result.stop
-        );
-        // The same real fixture must now admit a constructive peeled host,
-        // not merely operate on its native face topology.
+        assert_eq!(summary.faces, 11);
+        assert_coupled_round_layers(&result.layers)?;
         let mut edited = result.edited;
         kernel.normalize_edited_source(&mut edited)?;
         let snapshot = kernel.edited_source_to_step(&edited)?;
@@ -584,24 +567,14 @@ mod tests {
             None,
             crate::cad_kernel::ReplayMode::General,
         )?
-        .context("normalized TE host did not pass analytic boundary proof")?;
-        assert!(matches!(
-            host.source,
-            crate::cad_recovery::CadFragmentSource::SectionalExtrusionUnion { .. }
-        ));
+        .context("normalized authored host did not pass analytic boundary proof")?;
         let rebuilt = kernel.evaluate(&host.model, host.root)?;
         assert!(kernel.summarize(&rebuilt).is_single_solid());
         let recovered = replay(host, source.id, result.layers)?;
         let reconstructed = kernel.evaluate(&recovered.model, recovered.root)?;
-        let reconstructed_summary = kernel.summarize(&reconstructed);
-        assert!(
-            reconstructed_summary.is_single_solid(),
-            "{reconstructed_summary:?}"
-        );
-        assert_eq!(reconstructed_summary.faces, 309);
-        // Every reconstructed support, bounded edge locus, and oriented
-        // boundary chain must agree with the original, including the
-        // cylindrical, toroidal, and spherical treatment surfaces.
+        let summary = kernel.summarize(&reconstructed);
+        assert!(summary.is_single_solid(), "{summary:?}");
+        assert_eq!(summary.faces, 43);
         assert!(
             crate::cad_recovery::rebuilt_kernel_boundary_matches_source(
                 &kernel,
@@ -609,15 +582,14 @@ mod tests {
                 source.id,
                 &document.as_ref().data[source.data_section].entities,
             )?,
-            "replayed TE differs from the original analytic boundary"
+            "replay differs from original analytic boundary"
         );
         Ok(())
     }
 
     #[test]
-    fn original_spherical_round_treatments_reconstruct_and_prove_the_whole_body() -> Result<()> {
-        let bytes =
-            include_bytes!("../../validation/fixtures/native_round_treatment_abda7f6d.step");
+    fn synthetic_spherical_round_network_reconstructs_and_proves_whole_body() -> Result<()> {
+        let bytes = include_bytes!("../../validation/fixtures/synthetic_spherical_rounds.step");
         let kernel = MonstertruckKernel::project_standard();
         let report = crate::complete_ir::recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
         assert_eq!(report.body_count, 1);
@@ -632,20 +604,41 @@ mod tests {
         assert_eq!(report.source_orientation_reconciled_solids, []);
         let fragment = &selected.fragment;
         assert!(
-            matches!(&fragment.source, crate::cad_recovery::CadFragmentSource::EdgeTreatmentComposite { treatment_face_ids, .. } if treatment_face_ids.len() == 22)
+            matches!(&fragment.source, crate::cad_recovery::CadFragmentSource::EdgeTreatmentComposite { treatment_face_ids, .. } if treatment_face_ids.len() == 20)
         );
         let evaluated = kernel.evaluate(&fragment.model, fragment.root)?;
         let summary = kernel.summarize(&evaluated);
         assert!(summary.is_single_solid(), "{summary:?}");
-        assert_eq!(summary.faces, 30);
+        assert_eq!(summary.faces, 26);
+        let networks = fragment
+            .model
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                crate::cad_ir::CadNode::EdgeTreatment {
+                    profile: crate::cad_ir::EdgeTreatmentProfile::Round,
+                    edges,
+                    ..
+                } => Some(edges),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let [network] = networks.as_slice() else {
+            anyhow::bail!("expected one connected spherical round network");
+        };
+        assert_eq!(network.len(), 12);
+        assert!(network.iter().all(|edge| matches!(
+            edge.selector,
+            crate::cad_ir::EdgeSelector::Segment { .. }
+        ) && (edge.radius_mm - 0.4).abs() < 1e-9));
         Ok(())
     }
 
     #[test]
-    fn real_te_is_automatically_admitted_with_source_boundary_proof() -> Result<()> {
-        let bytes = crate::inverse_edge_treatment::te_treatment_fixture()?;
+    fn synthetic_coupled_rounds_are_admitted_and_editable() -> Result<()> {
+        let bytes = crate::inverse_edge_treatment::COUPLED_ROUNDS_FIXTURE;
         let kernel = MonstertruckKernel::project_standard();
-        let report = crate::complete_ir::recover_complete_ir_with_kernel_bytes(&bytes, &kernel)?;
+        let report = crate::complete_ir::recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
         assert_eq!(report.body_count, 1);
         assert_eq!(
             report.unrecovered_solid_count, 0,
@@ -659,7 +652,7 @@ mod tests {
                 report.kernel_recovery_failures
             );
         };
-        assert_eq!(selected.source_solid.id, 9354);
+        assert_eq!(selected.source_solid, report.body_scan.solids[0].source);
         assert_eq!(
             report.source_boundary_verified_solids,
             [selected.source_solid]
@@ -669,7 +662,7 @@ mod tests {
         let reconstructed = kernel.evaluate(&fragment.model, fragment.root)?;
         let summary = kernel.summarize(&reconstructed);
         assert!(summary.is_single_solid(), "{summary:?}");
-        let original = monstertruck_io::step::load::ParsedStepSource::parse(&bytes)?.exchange;
+        let original = monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange;
         assert!(crate::cad_recovery::rebuilt_kernel_boundary_matches_source(
             &kernel,
             &reconstructed,

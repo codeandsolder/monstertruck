@@ -138,7 +138,6 @@
       ],
       "archive": "zip",
       "archive_filename": "te-T2111092004-000.zip",
-      "bundled_archive": "fixtures/bundled/te-T2111092004-000.zip",
       "archive_sha256": "bc95ffeebb96b07eb4a9c1c0e1acd4fa4a66c0e096c2dd7cc8f3eeb989700656",
       "member": "c-t2111092004-000-a-3d.stp",
       "sha256": "b485ad005657eec408ee345f77d68848d54c42940892a9e40aae30d2d18d95cf",

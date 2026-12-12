@@ -4515,11 +4515,7 @@ END-ISO-10303-21;
     fn native_shallow_relief_cohort_peels_complete_tools() -> Result<()> {
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
         let fixtures: &[(&[u8], usize, usize)] = &[
-            (
-                include_bytes!("../validation/fixtures/native_relief_box_0b5fc9e7.step"),
-                230,
-                6,
-            ),
+            (crate::test_fixtures::BATCHED_SPLINE_RELIEFS, 71, 6),
             (
                 include_bytes!("../validation/fixtures/native_relief_housing_0036d9d5.step"),
                 263,
@@ -4611,80 +4607,61 @@ END-ISO-10303-21;
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn native_shallow_relief_replays_complete_source_cohort() -> Result<()> {
+    fn synthetic_batched_spline_relief_replays_all_instances() -> Result<()> {
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let fixtures: &[(&[u8], usize)] = &[
-            (
-                include_bytes!("../validation/fixtures/native_relief_box_0b5fc9e7.step"),
-                230,
+        let bytes = crate::test_fixtures::BATCHED_SPLINE_RELIEFS;
+        let document = kernel.resolve_source_exchange(
+            monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
+        )?;
+        let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
+        let [source] = load.solids.as_slice() else {
+            bail!("expected one relief source")
+        };
+        let entities = &document.as_ref().data[source.source.data_section].entities;
+        let index = crate::step_graph::build_index(entities);
+        let proof = SourceRecovery::from_physical(source.source.id, entities, &index, &kernel);
+        let fragment = recover_kernel_boundary_feature_fragment(
+            &native_peels::ReplayTarget {
+                source: source.source,
+                proof: proof.as_ref(),
+                mode: ReplayMode::General,
+            },
+            &load,
+            &document,
+            &kernel,
+            &index,
+        )?
+        .context("native relief did not reconstruct a whole body")?;
+        assert!(
+            matches!(
+                fragment.boundary_verification,
+                BoundaryVerification::Original
             ),
-            (
-                include_bytes!("../validation/fixtures/native_relief_box_16147ee2.step"),
-                230,
-            ),
-            (
-                include_bytes!("../validation/fixtures/native_relief_box_b974305f.step"),
-                230,
-            ),
-            (
-                include_bytes!("../validation/fixtures/native_relief_box_587c2a36.step"),
-                234,
-            ),
-        ];
-        for &(bytes, faces) in fixtures {
-            let document = kernel.resolve_source_exchange(
-                monstertruck_io::step::load::ParsedStepSource::parse(bytes)?.exchange,
-            )?;
-            let load = kernel.inspect_source_document(&document, SourceScope::Document)?;
-            let [source] = load.solids.as_slice() else {
-                bail!("expected one relief source")
-            };
-            let entities = &document.as_ref().data[source.source.data_section].entities;
-            let index = crate::step_graph::build_index(entities);
-            let proof = SourceRecovery::from_physical(source.source.id, entities, &index, &kernel);
-            let fragment = recover_kernel_boundary_feature_fragment(
-                &native_peels::ReplayTarget {
-                    source: source.source,
-                    proof: proof.as_ref(),
-                    mode: ReplayMode::General,
-                },
-                &load,
-                &document,
-                &kernel,
-                &index,
-            )?
-            .context("native relief did not reconstruct a whole body")?;
-            assert!(
-                matches!(
-                    fragment.boundary_verification,
-                    BoundaryVerification::Original
-                ),
-                "native source proof refused for {:?}",
-                source.source
-            );
-            let fragment = fragment.fragment;
-            assert!(matches!(
-                fragment.source,
-                CadFragmentSource::BoundaryFeatureComposite {
-                    passes: 1,
-                    feature_families: 9,
-                    feature_instances: 13,
-                    ..
-                }
-            ));
-            let evaluated = kernel.evaluate(&fragment.model, fragment.root)?;
-            let summary = kernel.summarize(&evaluated);
-            assert!(summary.is_single_solid(), "{summary:?}");
-            assert_eq!(summary.faces, faces);
-            let exchange = monstertruck_io::step::load::ParsedStepSource::parse(
-                kernel.to_step(&evaluated)?.as_bytes(),
-            )?
-            .exchange;
-            let reimported = kernel.resolve_source_exchange(exchange)?;
-            let reloaded = kernel.inspect_source_document(&reimported, SourceScope::Document)?;
-            assert_eq!(reloaded.solids.len(), 1);
-            assert!(reloaded.solids[0].failure.is_none());
-        }
+            "native source proof refused for {:?}",
+            source.source
+        );
+        let fragment = fragment.fragment;
+        assert!(matches!(
+            fragment.source,
+            CadFragmentSource::BoundaryFeatureComposite {
+                passes: 1,
+                feature_families: 9,
+                feature_instances: 13,
+                ..
+            }
+        ));
+        let evaluated = kernel.evaluate(&fragment.model, fragment.root)?;
+        let summary = kernel.summarize(&evaluated);
+        assert!(summary.is_single_solid(), "{summary:?}");
+        assert_eq!(summary.faces, 71);
+        let exchange = monstertruck_io::step::load::ParsedStepSource::parse(
+            kernel.to_step(&evaluated)?.as_bytes(),
+        )?
+        .exchange;
+        let reimported = kernel.resolve_source_exchange(exchange)?;
+        let reloaded = kernel.inspect_source_document(&reimported, SourceScope::Document)?;
+        assert_eq!(reloaded.solids.len(), 1);
+        assert!(reloaded.solids[0].failure.is_none());
         Ok(())
     }
 
@@ -4718,10 +4695,8 @@ END-ISO-10303-21;
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn native_shallow_relief_is_admitted_by_complete_ir() -> Result<()> {
-        assert_source_verified_relief(include_bytes!(
-            "../validation/fixtures/native_relief_box_0b5fc9e7.step"
-        ))
+    fn synthetic_batched_spline_relief_is_admitted_by_complete_ir() -> Result<()> {
+        assert_source_verified_relief(crate::test_fixtures::BATCHED_SPLINE_RELIEFS)
     }
 
     #[cfg(feature = "cad-kernel-monstertruck")]
@@ -4832,11 +4807,23 @@ END-ISO-10303-21;
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn native_local_contact_rebuilds_stepped_relief_sources() -> Result<()> {
+    fn synthetic_spline_reliefs_preserve_local_contact_and_repeated_tools() -> Result<()> {
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        for bytes in [
-            include_bytes!("../validation/fixtures/native_relief_stepped_66eb641f.step").as_slice(),
-            include_bytes!("../validation/fixtures/native_relief_stepped_c7c4ea15.step").as_slice(),
+        for (bytes, faces, families, instances) in [
+            (
+                include_bytes!("../validation/fixtures/synthetic_stepped_spline_relief.step")
+                    .as_slice(),
+                28,
+                4,
+                4,
+            ),
+            (
+                include_bytes!("../validation/fixtures/synthetic_blind_spline_recesses.step")
+                    .as_slice(),
+                21,
+                2,
+                3,
+            ),
         ] {
             let report = recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
             assert_eq!(report.body_count, 1);
@@ -4847,48 +4834,12 @@ END-ISO-10303-21;
                 [report.body_scan.solids[0].source]
             );
             let [body] = report.boundary_feature_composites.as_slice() else {
-                bail!("stepped relief must recover an executable boundary feature composite");
+                bail!("spline relief must recover an executable boundary feature composite");
             };
-            let rebuilt = kernel.evaluate(&body.fragment.model, body.fragment.root)?;
-            let summary = kernel.summarize(&rebuilt);
-            assert!(summary.is_single_solid(), "{summary:?}");
-            assert_eq!(summary.faces, 238);
-        }
-        Ok(())
-    }
-
-    #[cfg(feature = "cad-kernel-monstertruck")]
-    #[test]
-    fn native_planar_contact_rebuilds_exact_relief_recesses() -> Result<()> {
-        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        for (bytes, faces) in [
-            (
-                include_bytes!("../validation/fixtures/native_relief_recess_202872e8.step")
-                    .as_slice(),
-                246,
-            ),
-            (
-                include_bytes!("../validation/fixtures/native_relief_recess_17a62594.step")
-                    .as_slice(),
-                250,
-            ),
-            (
-                include_bytes!("../validation/fixtures/native_relief_recess_dc36f700.step")
-                    .as_slice(),
-                254,
-            ),
-        ] {
-            let report = recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
-            assert_eq!(report.body_count, 1);
-            assert_eq!(report.constructively_recovered_solid_count, 1);
-            assert_eq!(
-                report.source_boundary_verified_solids,
-                [report.body_scan.solids[0].source],
-                "recess original source proof failed ({faces} faces)"
-            );
-            let [body] = report.boundary_feature_composites.as_slice() else {
-                bail!("recess source must recover an executable feature composite");
-            };
+            assert!(matches!(body.fragment.source,
+                CadFragmentSource::BoundaryFeatureComposite { passes: 1, feature_families, feature_instances, .. }
+                    if feature_families == families && feature_instances == instances
+            ));
             let rebuilt = kernel.evaluate(&body.fragment.model, body.fragment.root)?;
             let summary = kernel.summarize(&rebuilt);
             assert!(summary.is_single_solid(), "{summary:?}");
@@ -4899,10 +4850,11 @@ END-ISO-10303-21;
 
     #[cfg(feature = "cad-kernel-monstertruck")]
     #[test]
-    fn native_blind_spline_recesses_reconstruct_whole_body() -> Result<()> {
-        let bytes = include_bytes!("../validation/fixtures/native_relief_blind_254dc55c.step");
+    fn synthetic_blind_spline_recesses_reconcile_only_corrupted_flags() -> Result<()> {
+        let (source, corrupted_faces) = crate::test_fixtures::contradictory_strip_senses(4)?;
+        let bytes = crate::write_exchange(&source)?;
         let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
-        let report = recover_complete_ir_with_kernel_bytes(bytes, &kernel)?;
+        let report = recover_complete_ir_with_kernel_bytes(bytes.as_bytes(), &kernel)?;
         let [body] = report.boundary_feature_composites.as_slice() else {
             bail!("blind spline recesses must recover one editable feature composite");
         };
@@ -4920,7 +4872,7 @@ END-ISO-10303-21;
                 .iter()
                 .map(|r| r.face_id)
                 .collect::<Vec<_>>(),
-            [530, 729, 845, 1686]
+            corrupted_faces
         );
         assert!(
             reconciliation

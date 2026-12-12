@@ -128,10 +128,15 @@ mod tests {
     use anyhow::{Context, Result};
     use monstertruck_io::step::load::ParsedStepSource;
 
-    const HOUSING: &[u8] =
-        include_bytes!("../../validation/fixtures/native_relief_housing_0914dda4.step");
-    const CONSISTENT: &[u8] =
-        include_bytes!("../../validation/fixtures/native_relief_box_0b5fc9e7.step");
+    use crate::test_fixtures::{BATCHED_SPLINE_RELIEFS, contradictory_strip_senses};
+
+    fn single_solid(entities: &[EntityInstance]) -> Result<u64> {
+        let ids = brep::manifold_solid_ids(entities);
+        let &[id] = ids.as_slice() else {
+            anyhow::bail!("expected one authored relief solid");
+        };
+        Ok(id)
+    }
 
     fn reconcile_physical(
         solid_id: u64,
@@ -146,15 +151,23 @@ mod tests {
 
     #[test]
     fn strip_sense_reconciliation_only_changes_the_proven_flags() -> Result<()> {
-        let source = ParsedStepSource::parse(HOUSING)?.exchange;
+        let (source, corrupted_faces) = contradictory_strip_senses(10)?;
         let entities = &source.data[0].entities;
         let index = build_index(entities);
-        assert!(!analytic_boundary_diagnostic(4138, entities, &index).supported);
+        let id = single_solid(entities)?;
+        assert!(!analytic_boundary_diagnostic(id, entities, &index).supported);
         let reconciled =
-            reconcile_physical(4138, entities, &index).context("complete opposite trim proof")?;
+            reconcile_physical(id, entities, &index).context("complete opposite trim proof")?;
         assert!(reconciled.diagnostic.supported);
-        assert_eq!(reconciled.repairs.len(), 10);
-        assert!(reconcile_physical(4138, &reconciled.entities, &index).is_none());
+        assert_eq!(
+            reconciled
+                .repairs
+                .iter()
+                .map(|repair| repair.face_id)
+                .collect::<Vec<_>>(),
+            corrupted_faces
+        );
+        assert!(reconcile_physical(id, &reconciled.entities, &index).is_none());
         let mut restored = source.clone();
         restored.data[0].entities = reconciled.entities;
         for repair in reconciled.repairs {
@@ -174,32 +187,43 @@ mod tests {
             crate::write_exchange(&source)?,
             crate::write_exchange(&restored)?
         );
-        let consistent = ParsedStepSource::parse(CONSISTENT)?.exchange;
+        let consistent = ParsedStepSource::parse(BATCHED_SPLINE_RELIEFS)?.exchange;
         let entities = &consistent.data[0].entities;
-        assert!(reconcile_physical(1202, entities, &build_index(entities)).is_none());
+        assert!(
+            reconcile_physical(single_solid(entities)?, entities, &build_index(entities)).is_none()
+        );
         Ok(())
     }
 
     #[test]
     fn strip_sense_reconciliation_respects_physical_space_and_original_budget() -> Result<()> {
-        let source = std::str::from_utf8(HOUSING)?
+        let (source, corrupted_faces) = contradictory_strip_senses(10)?;
+        let source = crate::write_exchange(&source)?
             .replace("SI_UNIT(.MILLI.,.METRE.)", "SI_UNIT(.CENTI.,.METRE.)");
         let exchange = ParsedStepSource::parse(source.as_bytes())?.exchange;
         let entities = &exchange.data[0].entities;
         let index = build_index(entities);
+        let id = single_solid(entities)?;
         let units = monstertruck_io::step::load::units::SourceLengthUnits::new(entities, &index);
-        let space = units.model_space(4138)?;
+        let space = units.model_space(id)?;
         assert_eq!(space.scale(), 10.0);
-        let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, 4138);
-        let repaired = reconcile_strip_face_senses(4138, entities, &index, tolerance, space)
+        let tolerance = crate::source_accuracy::recovery_tolerance_for_units(&units, id);
+        let repaired = reconcile_strip_face_senses(id, entities, &index, tolerance, space)
             .context("physical opposite trim proof")?;
-        assert_eq!(repaired.repairs.len(), 10);
+        assert_eq!(
+            repaired
+                .repairs
+                .iter()
+                .map(|repair| repair.face_id)
+                .collect::<Vec<_>>(),
+            corrupted_faces
+        );
         assert_eq!(repaired.diagnostic.model_space(), Some(space));
         assert_eq!(repaired.diagnostic.recovery_tolerance_mm, tolerance);
         assert!(super::super::compare_diagnostics(
             &repaired.diagnostic,
             &analytic_boundary_diagnostic_at_accuracy(
-                4138,
+                id,
                 &repaired.entities,
                 &index,
                 tolerance,
@@ -210,7 +234,7 @@ mod tests {
         assert!(!super::super::compare_diagnostics(
             &repaired.diagnostic,
             &analytic_boundary_diagnostic_at_accuracy(
-                4138,
+                id,
                 &repaired.entities,
                 &index,
                 tolerance,
@@ -223,14 +247,38 @@ mod tests {
 
     #[test]
     fn strip_sense_reconciliation_rejects_changed_geometry_or_broken_loop() -> Result<()> {
-        let original = ParsedStepSource::parse(HOUSING)?.exchange;
+        let (original, corrupted_faces) = contradictory_strip_senses(4)?;
         let entities = &original.data[0].entities;
         let index = build_index(entities);
+        let id = single_solid(entities)?;
         let mut changed = entities.clone();
-        // Change an interior control of spline #3009 substantially beyond
-        // the source accuracy, without changing its surface or endpoints.
-        // Reversing a flag cannot heal a material trim discrepancy.
-        let record = simple_record_mut(&mut changed[index[&8140]]).context("cap control")?;
+        // Move an interior control of an actual cap curve. The carrier
+        // and endpoints stay fixed, so reversing a flag cannot heal it.
+        let loops = brep::face_loops(
+            corrupted_faces[0],
+            entities,
+            &index,
+            StepModelSpace::AUTHORED,
+        )
+        .context("strip loops")?;
+        let edge = loops
+            .iter()
+            .flat_map(|boundary| &boundary.edges)
+            .find(|edge| matches!(edge.support, brep::CurveSupport::BSpline(_)))
+            .context("strip profile edge")?;
+        let curve = crate::step_entities::named_entity_parameters(
+            edge.curve_id,
+            "B_SPLINE_CURVE_WITH_KNOTS",
+            entities,
+            &index,
+        )
+        .context("polynomial profile")?;
+        let Some(Parameter::List(poles)) = curve.get(2) else {
+            anyhow::bail!("profile controls");
+        };
+        let pole = super::super::entity_ref_value(poles.get(1).context("interior pole")?)
+            .context("pole reference")?;
+        let record = simple_record_mut(&mut changed[index[&pole]]).context("cap control")?;
         let Parameter::List(params) = &mut record.parameter else {
             anyhow::bail!("control parameters");
         };
@@ -241,13 +289,12 @@ mod tests {
             anyhow::bail!("control x-coordinate");
         };
         *x += 0.1;
-        assert!(reconcile_physical(4138, &changed, &index).is_none());
+        assert!(reconcile_physical(id, &changed, &index).is_none());
 
         let mut disconnected = entities.clone();
         // Break a distinct already-supported planar face's ordered loop.
         // The repaired strips alone remain valid, but the shell must refuse.
-        let faces =
-            strict_closed_shell_faces(4138, entities, &index).map_err(anyhow::Error::msg)?;
+        let faces = strict_closed_shell_faces(id, entities, &index).map_err(anyhow::Error::msg)?;
         let planar = faces
             .into_iter()
             .find(|&face| {
@@ -275,7 +322,7 @@ mod tests {
             anyhow::bail!("coedge sense");
         };
         *sense = if sense == "T" { "F" } else { "T" }.to_owned();
-        assert!(reconcile_physical(4138, &disconnected, &index).is_none());
+        assert!(reconcile_physical(id, &disconnected, &index).is_none());
         Ok(())
     }
 }
