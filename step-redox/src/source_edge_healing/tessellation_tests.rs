@@ -12,7 +12,7 @@ use monstertruck_io::step::load::{
 use monstertruck_meshing::prelude::*;
 use monstertruck_topology::shell::ShellCondition;
 
-fn assert_repaired_shell(
+pub(super) fn assert_repaired_shell(
     original_bytes: &[u8],
     repaired_bytes: &[u8],
     solid_id: u64,

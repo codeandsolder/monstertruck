@@ -478,7 +478,14 @@ mod tests {
         let new = target.import_solid(0, 7849)?;
         assert_eq!(old.provenance, new.provenance);
         assert_eq!(old.shell_reports, new.shell_reports);
-        Ok(())
+        super::super::tessellation_tests::assert_repaired_shell(
+            SOURCE,
+            repaired.step.as_bytes(),
+            7849,
+            178,
+            238.956,
+            212.537,
+        )
     }
 
     #[test]
