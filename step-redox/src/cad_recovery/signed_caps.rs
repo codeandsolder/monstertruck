@@ -6,7 +6,8 @@
 
 use super::{
     CadFragment, CadFragmentSource, CheapestProvenFragment, ConstructiveStep, MaterialFamily,
-    SourceRecovery, compose_constructive_sequence_model, solid::recover_source_cap_extrusion_model,
+    SourceRecovery, channel_round_ends::RoundEndProposal, compose_constructive_sequence_model,
+    solid::recover_source_cap_extrusion_model, source_incidence::FaceIncidence,
 };
 use crate::{
     cad_ir::{BooleanOp, CadModel, NodeId, ProofStatus, Provenance},
@@ -18,7 +19,10 @@ use crate::{
 };
 use anyhow::Result;
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::OnceCell,
+    collections::{HashMap, HashSet},
+};
 
 mod convex;
 
@@ -67,16 +71,25 @@ fn cutter_cap_witnesses(
     (!points.is_empty()).then_some(points)
 }
 
+/// Round-end evidence depends only on the source incidence and this cutter,
+/// not on the material host currently being considered. Retain it lazily
+/// for the lifetime of the immutable source search.
+struct CutterEvidence<'a> {
+    proposal: &'a SignedCapPairProposal,
+    witnesses: Vec<[f64; 3]>,
+    rounds: OnceCell<Vec<RoundEndProposal>>,
+}
+
 /// Each endpoint of an empty interval has at most one adjacent matching cap.
 /// Select mutual unique shortest pairings; a tied endpoint remains ambiguous
 /// rather than picking an entity ID. Disjoint intervals may share the same
 /// profile and need not share a global axis.
-fn adjacent_pairs<'a>(candidates: &[&'a SignedCapPairProposal]) -> Vec<&'a SignedCapPairProposal> {
+fn adjacent_pairs<'a, 's>(candidates: &[&'a CutterEvidence<'s>]) -> Vec<&'a CutterEvidence<'s>> {
     let mut nearest = HashMap::<u64, (usize, f64, bool)>::new();
     let tolerance = NATIVE_STEP_RECOVERY_MM;
     for (index, candidate) in candidates.iter().enumerate() {
-        let height = candidate.prism.height_mm;
-        for face in candidate.prism.cap_face_ids {
+        let height = candidate.proposal.prism.height_mm;
+        for face in candidate.proposal.prism.cap_face_ids {
             nearest
                 .entry(face)
                 .and_modify(|old| {
@@ -94,6 +107,7 @@ fn adjacent_pairs<'a>(candidates: &[&'a SignedCapPairProposal]) -> Vec<&'a Signe
         .enumerate()
         .filter_map(|(index, &candidate)| {
             candidate
+                .proposal
                 .prism
                 .cap_face_ids
                 .iter()
@@ -178,9 +192,8 @@ fn select_ruled_extensions(mut candidates: Vec<AdditiveFeature>) -> Vec<Additive
 }
 
 fn additive_features(
-    solid: &crate::reduced_brep::ReducedSolid,
+    lips: &super::tapered_lip::Candidates<'_, '_>,
     host: &SignedCapPairProposal,
-    proposals: &[SignedCapPairProposal],
     extensions: &[crate::solid_lofts::RuledEndExtension],
 ) -> Result<Vec<AdditiveFeature>> {
     let host_cap = cap(&host.prism);
@@ -209,7 +222,7 @@ fn additive_features(
         });
     }
     let mut features = select_ruled_extensions(features);
-    for lip in super::tapered_lip::detect(solid, &host.prism, proposals) {
+    for lip in lips.detect(&host.prism) {
         let (model, root) = lip.model()?;
         features.push(AdditiveFeature {
             model,
@@ -220,10 +233,10 @@ fn additive_features(
     Ok(features)
 }
 
-fn select_cutters<'a>(
+fn select_cutters<'a, 's>(
     host: &SignedCapPairProposal,
-    cutters: &[(&'a SignedCapPairProposal, Vec<[f64; 3]>)],
-) -> Vec<&'a SignedCapPairProposal> {
+    cutters: &'a [CutterEvidence<'s>],
+) -> Vec<&'a CutterEvidence<'s>> {
     let host_cap = cap(&host.prism);
     // Actual boundary witnesses of a cutter must be contained by the
     // positive prism if this simple subtraction grammar is sufficient.
@@ -237,14 +250,15 @@ fn select_cutters<'a>(
         .any(crate::profile_curves::RecoveredProfileCurve::is_spline);
     let eligible = cutters
         .iter()
-        .filter(|(_, points)| spline_host || points.iter().all(|&p| cap_contains(&host_cap, p)))
-        .map(|(proposal, _)| *proposal)
+        .filter(|cutter| {
+            spline_host || cutter.witnesses.iter().all(|&p| cap_contains(&host_cap, p))
+        })
         .collect::<Vec<_>>();
-    let mut selected: Vec<&SignedCapPairProposal> = Vec::new();
+    let mut selected: Vec<&CutterEvidence<'_>> = Vec::new();
     for candidate in adjacent_pairs(&eligible) {
         if !selected
             .iter()
-            .any(|other| convex::equivalent(&candidate.prism, &other.prism))
+            .any(|other| convex::equivalent(&candidate.proposal.prism, &other.proposal.prism))
         {
             selected.push(candidate);
         }
@@ -316,10 +330,18 @@ pub(super) fn recover<K: CadKernel>(
         return Ok(None);
     };
     let proposals = detect_signed_cap_pairs_from_reduced(reduced);
+    let incidence = FaceIncidence::new(reduced);
+    let lips = super::tapered_lip::Candidates::new(&incidence, &proposals);
     let cutters = proposals
         .iter()
         .filter(|p| p.interval == CapInterval::Void)
-        .filter_map(|p| Some((p, cutter_cap_witnesses(reduced, p)?)))
+        .filter_map(|p| {
+            Some(CutterEvidence {
+                proposal: p,
+                witnesses: cutter_cap_witnesses(reduced, p)?,
+                rounds: OnceCell::new(),
+            })
+        })
         .collect::<Vec<_>>();
     let mut best = CheapestProvenFragment::default();
     let extensions = crate::solid_lofts::detect_extended_ruled_end_extensions(reduced);
@@ -328,7 +350,7 @@ pub(super) fn recover<K: CadKernel>(
         .filter(|p| p.interval == CapInterval::Material)
     {
         let selected = select_cutters(host, &cutters);
-        let additions = match additive_features(reduced, host, &proposals, &extensions) {
+        let additions = match additive_features(&lips, host, &extensions) {
             Ok(features) => features,
             Err(error) => {
                 best.consider(MaterialFamily::SignedCaps, Err(error))?;
@@ -340,7 +362,19 @@ pub(super) fn recover<K: CadKernel>(
         }
         let rounds = selected
             .iter()
-            .flat_map(|cutter| super::channel_round_ends::detect(reduced, &cutter.prism))
+            .flat_map(|cutter| {
+                cutter
+                    .rounds
+                    .get_or_init(|| {
+                        super::channel_round_ends::detect(&incidence, &cutter.proposal.prism)
+                    })
+                    .iter()
+                    .cloned()
+            })
+            .collect::<Vec<_>>();
+        let selected = selected
+            .iter()
+            .map(|cutter| cutter.proposal)
             .collect::<Vec<_>>();
         // Compare the plain interval grammar with all independently witnessed
         // additions and terminations. No arbitrary feature-subset search.
@@ -478,7 +512,9 @@ mod tests {
             .find(|p| p.interval == CapInterval::Void && p.prism.cap_face_ids == [391, 429])
             .context("channel")?;
         let extensions = detect_extended_ruled_end_extensions(&reduced);
-        let additions = additive_features(&reduced, host, &proposals, &extensions)?;
+        let incidence = FaceIncidence::new(&reduced);
+        let lips = super::super::tapered_lip::Candidates::new(&incidence, &proposals);
+        let additions = additive_features(&lips, host, &extensions)?;
         assert!(
             additions.iter().any(|p| p
                 .model
@@ -498,7 +534,7 @@ mod tests {
             2,
             "competing partial lofts must not be composed twice"
         );
-        let rounds = super::super::channel_round_ends::detect(&reduced, &cutter.prism);
+        let rounds = super::super::channel_round_ends::detect(&incidence, &cutter.prism);
         assert_eq!(rounds.len(), 2);
         let kernel = MonstertruckKernel::standard_mm(1e-5);
         let source = SourceRecovery::from_physical(171, entities, &index, &kernel);

@@ -12,7 +12,7 @@ use crate::{
     math2,
     math3::{add, cross, dot, mul, norm, normalize, sub},
     profile_curves::RecoveredProfileCurve,
-    reduced_brep::{ReducedFace, ReducedSolid},
+    reduced_brep::ReducedFace,
     solid_extrusions::{CapInterval, RecoveredSolidExtrusion, SignedCapPairProposal},
 };
 use anyhow::Result;
@@ -494,23 +494,56 @@ fn proposal(
     })
 }
 
-pub(super) fn detect(
-    solid: &ReducedSolid,
-    host: &RecoveredSolidExtrusion,
-    proposals: &[SignedCapPairProposal],
-) -> Vec<LipProposal> {
-    let graph = FaceIncidence::new(solid);
-    proposals
-        .iter()
-        .filter(|p| p.interval == CapInterval::Material)
-        .filter_map(|p| proposal(&graph, host, &p.prism))
-        .collect()
+/// A lip needs a straight boundary generator on a cylindrical neighbor
+/// at both source caps, regardless of the eventual host orientation.
+/// Test this necessary topology condition once, before the host-pair search.
+pub(super) struct Candidates<'a, 's> {
+    graph: &'a FaceIncidence<'s>,
+    prisms: Vec<&'a RecoveredSolidExtrusion>,
+}
+
+impl<'a, 's> Candidates<'a, 's> {
+    pub(super) fn new(
+        graph: &'a FaceIncidence<'s>,
+        proposals: &'a [SignedCapPairProposal],
+    ) -> Self {
+        let has_generator = |id| {
+            graph.face(id).is_some_and(|face| {
+                matches!(face.surface, SurfaceSupport::Plane(_))
+                    && face.loop_edges().any(|edge| {
+                        matches!(edge.support, CurveSupport::Line(_))
+                            && graph.neighbor(id, edge.edge_id).is_some_and(|neighbor| {
+                                matches!(neighbor.surface, SurfaceSupport::Cylinder(_))
+                            })
+                    })
+            })
+        };
+        let prisms = proposals
+            .iter()
+            .filter(|p| {
+                p.interval == CapInterval::Material
+                    && p.prism.cap_face_ids.into_iter().all(has_generator)
+            })
+            .map(|p| &p.prism)
+            .collect();
+        Self { graph, prisms }
+    }
+
+    pub(super) fn detect(&self, host: &RecoveredSolidExtrusion) -> Vec<LipProposal> {
+        self.prisms
+            .iter()
+            .filter_map(|lip| proposal(self.graph, host, lip))
+            .collect()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{solid_extrusions::detect_signed_cap_pairs, step_graph::build_index};
+    use crate::{
+        reduced_brep::ReducedSolid, solid_extrusions::detect_signed_cap_pairs,
+        step_graph::build_index,
+    };
     use anyhow::{Context, ensure};
 
     fn mixed_lip() -> Result<LipProposal> {
@@ -535,7 +568,8 @@ mod tests {
             ),
         )
         .context("source topology")?;
-        let mut lips = detect(&solid, &host.prism, &proposals);
+        let incidence = FaceIncidence::new(&solid);
+        let mut lips = Candidates::new(&incidence, &proposals).detect(&host.prism);
         ensure!(
             lips.len() == 1,
             "expected one source lip, found {}",
