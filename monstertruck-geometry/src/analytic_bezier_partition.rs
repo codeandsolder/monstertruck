@@ -185,7 +185,7 @@ fn binomials(degree: usize) -> Option<Vec<Interval>> {
     Some(result)
 }
 
-pub(crate) fn product_weights(a: usize, b: usize) -> Option<Vec<Vec<Interval>>> {
+pub fn product_weights(a: usize, b: usize) -> Option<Vec<Vec<Interval>>> {
     let left = binomials(a)?;
     let right = binomials(b)?;
     let combined = binomials(a.checked_add(b)?)?;
@@ -206,7 +206,7 @@ pub(crate) fn product_weights(a: usize, b: usize) -> Option<Vec<Vec<Interval>>> 
 }
 
 /// Multiply two scalar Bernstein polynomials with the supplied product weights.
-pub(crate) fn interval_product(
+pub fn interval_product(
     a: &[Interval],
     b: &[Interval],
     weights: &[Vec<Interval>],
@@ -495,7 +495,7 @@ pub fn certify_rational_curve_subdivision<'a>(
 /// Bound the pointwise displacement of two positive rational control nets in
 /// the same basis (Bernstein or B-spline). All control coefficients may be
 /// interval-enclosed, so this also covers extraction and storage arithmetic.
-pub(crate) fn rational_control_difference(
+pub fn rational_control_difference(
     original: &[IntervalControl],
     replacement: &[IntervalControl],
 ) -> Option<f64> {

@@ -108,7 +108,7 @@ impl Frame {
         })
     }
 
-    fn root(self, y: Interval) -> Option<Interval> {
+    fn root(&self, y: Interval) -> Option<Interval> {
         let square = self.radius_squared.sub_outward(y.square());
         if square.lo <= 0.0 {
             return None;
@@ -116,12 +116,12 @@ impl Frame {
         square.sqrt()
     }
 
-    fn radial_coordinates(self, p: Vec3) -> [Interval; 2] {
+    fn radial_coordinates(&self, p: Vec3) -> [Interval; 2] {
         let delta = sub(p, self.origin);
         [dot(delta, self.radial_x), dot(delta, self.radial_y)]
     }
 
-    fn branch(self, endpoints: [Point3; 2]) -> Option<f64> {
+    fn branch(&self, endpoints: [Point3; 2]) -> Option<f64> {
         let [a, b] = endpoints.map(|p| self.radial_coordinates(point(p))[0]);
         if a.lo > 0.0 && b.lo > 0.0 {
             Some(1.0)
@@ -132,7 +132,7 @@ impl Frame {
         }
     }
 
-    fn lift(self, p: Vec3, sign: f64) -> Option<Vec3> {
+    fn lift(&self, p: Vec3, sign: f64) -> Option<Vec3> {
         let [x, y] = self.radial_coordinates(p);
         let shift = self
             .root(y)?
@@ -142,7 +142,7 @@ impl Frame {
         Some(add(p, scale(self.direction, shift)))
     }
 
-    fn projected_control(self, p: &IntervalControl) -> IntervalControl {
+    fn projected_control(&self, p: &IntervalControl) -> IntervalControl {
         let delta = sub([p[0], p[1], p[2]], scale(self.origin, p[3]));
         [
             dot(delta, self.profile_x),
@@ -152,7 +152,7 @@ impl Frame {
         ]
     }
 
-    fn projected_point(self, p: Point3) -> Point3 {
+    fn projected_point(&self, p: Point3) -> Point3 {
         let d = sub(point(p), self.origin);
         Point3::new(
             dot(d, self.profile_x).mid(),
@@ -164,7 +164,7 @@ impl Frame {
     // Cubic Hermite displacement is a proposal only. The subsequently
     // certified residual, not these derivatives, admits the leader.
     fn shift_jet(
-        self,
+        &self,
         p: &IntervalControl,
         adjacent: &IntervalControl,
         degree: f64,
@@ -193,7 +193,7 @@ impl Frame {
 
 fn projected_profile(
     profile: &NurbsCurve<Vector4>,
-    frame: Frame,
+    frame: &Frame,
     points: &[IntervalControl],
 ) -> Option<NurbsCurve<Vector4>> {
     let projected = points
@@ -260,7 +260,7 @@ fn trim_spans(
 }
 
 fn lifted_controls(
-    frame: Frame,
+    frame: &Frame,
     span: &IntervalBezierSpan,
     sign: f64,
 ) -> Option<Vec<IntervalControl>> {
@@ -305,7 +305,7 @@ fn lifted_controls(
 }
 
 fn radial_coefficients(
-    frame: Frame,
+    frame: &Frame,
     controls: &[IntervalControl],
 ) -> ([Vec<Interval>; 2], Vec<Interval>) {
     let mut radial = [
@@ -322,7 +322,7 @@ fn radial_coefficients(
     (radial, weights)
 }
 
-fn root_error(frame: Frame, controls: &[IntervalControl], sign: f64) -> Option<(f64, f64)> {
+fn root_error(frame: &Frame, controls: &[IntervalControl], sign: f64) -> Option<(f64, f64)> {
     let ([x, y], w) = radial_coefficients(frame, controls);
     let min_weight = w.iter().map(|w| w.lo).fold(f64::INFINITY, f64::min);
     if min_weight <= 0.0 {
@@ -375,7 +375,7 @@ struct LiftedSpan {
 }
 
 fn lift_span(
-    frame: Frame,
+    frame: &Frame,
     span: &IntervalBezierSpan,
     sign: f64,
     previous: Option<Vector4>,
@@ -425,7 +425,7 @@ pub struct ExtrusionCylinderLeader {
 }
 
 fn build_leader(
-    frame: Frame,
+    frame: &Frame,
     spans: Vec<IntervalBezierSpan>,
     trim: [f64; 2],
     sign: f64,
@@ -455,7 +455,7 @@ fn build_leader(
             minimum_root = minimum_root.min(candidate.root_min);
             let end = (span.parameter[1] - lo) / (hi - lo);
             let final_span = pending.is_empty();
-            if !final_span && !(end > *knots.last()? && end < 1.0) {
+            if !(final_span || end > *knots.last()? && end < 1.0) {
                 return None;
             }
             knots.extend(std::iter::repeat_n(
@@ -558,7 +558,7 @@ pub fn lift_extrusion_cylinder(
     let frame = Frame::new(cylinder_origin, cylinder_axis, direction, radius).ok_or(E::Frame)?;
     let sign = frame.branch(endpoints).ok_or(E::Branch)?;
     let points = controls(profile);
-    let projected = projected_profile(profile, frame, &points).ok_or(E::Profile)?;
+    let projected = projected_profile(profile, &frame, &points).ok_or(E::Profile)?;
     let [a, b] = [
         profile_station(&projected, frame.projected_point(endpoints[0])).ok_or(E::Station)?,
         profile_station(&projected, frame.projected_point(endpoints[1])).ok_or(E::Station)?,
@@ -589,7 +589,7 @@ pub fn lift_extrusion_cylinder(
             return Err(E::EndpointMismatch(error));
         }
     }
-    let mut leader = build_leader(frame, spans, trim, sign, options).ok_or(E::Leader)?;
+    let mut leader = build_leader(&frame, spans, trim, sign, options).ok_or(E::Leader)?;
     if a > b {
         leader.curve.invert();
     }

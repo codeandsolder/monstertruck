@@ -151,7 +151,7 @@ impl SegmentTree {
         index
     }
 
-    fn maximum_query_work(&self) -> usize {
+    const fn maximum_query_work(&self) -> usize {
         self.nodes
             .len()
             .saturating_add(self.segments.len())
@@ -331,6 +331,10 @@ impl DirectedSpan {
     }
 }
 
+#[expect(
+    clippy::float_cmp,
+    reason = "A rounded midpoint identical to either endpoint cannot subdivide the exact stored chord."
+)]
 fn directed(
     source: &[Segment],
     target: &SegmentTree,
@@ -424,7 +428,9 @@ fn normalized_curve_controls(curve: &NurbsCurve<Vector4>) -> Option<Vec<Interval
 }
 
 /// Bound the complete same-parameter displacement between positive rational
-/// curves with the same knot basis. A uniform positive homogeneous scaling
+/// curves with the same knot basis.
+///
+/// A uniform positive homogeneous scaling
 /// of either curve is immaterial. Used for serialization round-trip proofs;
 /// for unrelated parameterizations use [`bound_curve_loci`] instead.
 #[must_use = "a serialized curve needs a whole-domain round-trip bound"]
@@ -451,7 +457,9 @@ pub fn bound_same_basis_curve_displacement(
 
 /// Bound the complete displacement from exact Cartesian STEP control
 /// coordinates and weights to an in-memory homogeneous curve in the same
-/// knot basis. Enclose the unit conversion, weight normalization and
+/// knot basis.
+///
+/// Enclose the unit conversion, weight normalization and
 /// homogeneous multiplication rather than trusting their rounded results.
 #[must_use = "serialization and input conversion need complete control bounds"]
 pub fn bound_cartesian_spline_roundtrip(
@@ -500,6 +508,7 @@ pub struct CurveLocusBounds {
 }
 
 /// Bound two positive rational spline loci with unrelated parametrizations.
+///
 /// The result is a geometric set-distance bracket, not an orientation or
 /// endpoint/topology certificate. A larger bracket may be returned when
 /// subdivision reaches its explicit work limit.
