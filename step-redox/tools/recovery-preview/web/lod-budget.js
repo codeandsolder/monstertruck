@@ -1,52 +1,3 @@
-// The cut is a step function of reported error. Sweep the union of actual
-// transitions rather than sampling arbitrary budgets or regenerating meshes.
-export function budgetCurve(instances,scale){
-  const events=new Map();
-  const source=instances.reduce((sum,instance)=>sum+instance.source_triangles,0);
-  for(const instance of instances){
-    for(const [panel,key] of [[0,"current"],[1,"external"]]){
-      let previous=instance.source_triangles;
-      for(const level of instance[key]){
-        const error=Math.fround(level.error_m)*(instance.scale*scale);
-        if(!Number.isFinite(error))break;
-        const delta=events.get(error)??[0,0];
-        delta[panel]+=level.triangles-previous;
-        events.set(error,delta);
-        previous=level.triangles;
-      }
-    }
-  }
-  const points=[{error:0,current:source,external:source}];
-  let current=source,external=source;
-  for(const [error,[a,b]] of [...events].sort((a,b)=>a[0]-b[0])){
-    current+=a;external+=b;
-    const point={error,current,external};
-    if(error===0)points[0]=point;
-    else points.push(point);
-  }
-  return {source,points};
-}
-export function cutAt(curve,error){
-  let lo=0,hi=curve.points.length;
-  while(lo+1<hi){
-    const mid=lo+Math.floor((hi-lo)/2);
-    if(curve.points[mid].error<=error)lo=mid;
-    else hi=mid;
-  }
-  return curve.points[lo];
-}
-// Least reported error that meets the requested count; unreachable goals
-// remain explicit instead of silently exceeding the requested budget.
-export function budgetFor(curve,panel,count){
-  if(panel!=="current"&&panel!=="external")throw Error("Unknown LOD catalogue");
-  let lo=0,hi=curve.points.length;
-  while(lo<hi){
-    const mid=lo+Math.floor((hi-lo)/2);
-    if(curve.points[mid][panel]<=count)hi=mid;
-    else lo=mid+1;
-  }
-  return curve.points[lo]??null;
-}
 const SVG="http://www.w3.org/2000/svg";
 function element(name,attributes={},text){
   const node=document.createElementNS(SVG,name);
@@ -123,7 +74,7 @@ export class BudgetPlot{
   setBudget(budget,active){
     this.#budget=budget;this.#active=active;
     if(!this.#curve)return;
-    const point=cutAt(this.#curve,budget);
+    const point=JSON.parse(this.#curve.handle.cut_at(budget));
     const x=this.#x(Math.min(budget,this.#max));
     this.#cursor.style.display=active?"":"none";
     this.#marker.setAttribute("x1",x);this.#marker.setAttribute("x2",x);
