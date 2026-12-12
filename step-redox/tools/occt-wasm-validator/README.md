@@ -89,8 +89,10 @@ explicit unavailable result. Invalid BReps and inverted solid volumes are
 rejected before integration. The common and both cuts must conserve each
 operand's volume within the requested absolute tolerance; inconsistent or
 unavailable partitions cannot report a physical residual or pass. These are
-diagnostics, not an exact boundary
-certificate or a proof of globally optimal material correspondence.
+diagnostics, not an exact boundary certificate or a proof of globally optimal
+material correspondence. Exit status 0 denotes an accepted comparison, 1
+a measured material difference, and 2 an unavailable or inconsistent
+comparison (including unmatched solid inventories).
 
 ## Exact single-solid diagnostic comparison
 
@@ -116,14 +118,15 @@ missing, ambiguous, or nontransferable identifiers.
 
 The JSON includes signed default BRep properties, topology, center/bounds,
 native whole-solid adaptive Gauss–Kronrod volumes and relative error
-estimates, the common and both directed Boolean cut measurements, and the shared-reference
-paired absolute face-integral diagnostic. `geometry_equal` requires both
+estimates, the common and both directed Boolean cut measurements, and the
+shared-reference paired absolute face-integral diagnostic. `geometry_equal` requires both
 valid solids, consistent adaptive volumes, and a valid, volume-conserving
 Boolean partition with both material cuts and the missing common volume
-below the existing absolute/relative policy. The stricter paired-volume result is
-reported **separately**, not used to override that decision. Face-count
+below the existing absolute/relative policy. The stricter paired-volume result
+is reported **separately**, not used to override that decision. Face-count
 equality is deliberately not required. Exit status 0 indicates equality,
-1 a measured mismatch, and an execution error fails with an error message.
+1 a measured material mismatch, and 2 an inconclusive comparison. An
+execution error fails separately with an error message.
 The tolerances and adaptive integration targets retain the previous native
 oracle's definitions; the new implementation uses the independently built
 WASM kernel without native Python/OCP.

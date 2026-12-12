@@ -208,6 +208,18 @@ struct Report {
     tolerances: Tolerances,
 }
 
+impl Report {
+    fn exit_code(&self) -> ExitCode {
+        if self.geometry_equal {
+            ExitCode::SUCCESS
+        } else if self.boolean_residual_volume.exit_code() == ExitCode::FAILURE {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::from(2)
+        }
+    }
+}
+
 fn compare(kernel: &mut OcctKernel, a: Selected, b: Selected, face_flux: bool) -> Result<Report> {
     let measured_a = Measured::new(kernel, a.shape)?;
     let measured_b = Measured::new(kernel, b.shape)?;
@@ -275,11 +287,7 @@ pub fn run(args: &SolidArgs) -> Result<ExitCode> {
     let b = load_selected(&mut kernel, &args.candidate, args.candidate_entity_id)?;
     let report = compare(&mut kernel, a, b, args.face_flux)?;
     println!("{}", serde_json::to_string_pretty(&report)?);
-    Ok(if report.geometry_equal {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    Ok(report.exit_code())
 }
 
 #[cfg(test)]
@@ -300,6 +308,7 @@ mod tests {
         let whole = kernel.make_box(2., 3., 4.)?;
         let equal = compare(&mut kernel, selected(whole), selected(whole), false)?;
         assert!(equal.geometry_equal);
+        assert_eq!(equal.exit_code(), ExitCode::SUCCESS);
         assert!(equal.adaptive_volume.consistent);
         assert_eq!(
             equal
@@ -322,6 +331,7 @@ mod tests {
         let shifted = kernel.translate(whole, 0.5, 0., 0.)?;
         let negative = compare(&mut kernel, selected(whole), selected(shifted), false)?;
         assert!(!negative.geometry_equal);
+        assert_eq!(negative.exit_code(), ExitCode::FAILURE);
         assert!(negative.adaptive_volume.consistent); // same volume but wrong material placement
         assert!(
             (negative

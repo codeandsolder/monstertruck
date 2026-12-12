@@ -122,6 +122,17 @@ pub(super) struct MaterialResidual {
 }
 
 impl MaterialResidual {
+    /// A failed or inconsistent measurement does not establish a difference.
+    pub(super) fn exit_code(&self) -> ExitCode {
+        if self.pass {
+            ExitCode::SUCCESS
+        } else if self.partition_consistent {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::from(2)
+        }
+    }
+
     pub(super) fn measure(
         kernel: &mut OcctKernel,
         a: ShapeHandle,
@@ -193,6 +204,22 @@ struct Report {
     #[serde(skip_serializing_if = "Option::is_none")]
     unmatched_reason: Option<&'static str>,
     pass: bool,
+}
+
+impl Report {
+    fn exit_code(&self) -> ExitCode {
+        if self.pass {
+            ExitCode::SUCCESS
+        } else if self
+            .pairs
+            .iter()
+            .any(|pair| pair.material.exit_code() == ExitCode::FAILURE)
+        {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::from(2)
+        }
+    }
 }
 
 /// Keep temporary OCCT topology handles scoped to a diagnostic, including
@@ -292,11 +319,7 @@ pub fn run(args: &BooleanArgs) -> Result<ExitCode> {
     let (b, _) = crate::load(&mut kernel, &args.candidate)?;
     let report = compare(&mut kernel, a.shape, b.shape, args.absolute_tolerance)?;
     println!("{}", serde_json::to_string_pretty(&report)?);
-    Ok(if report.pass {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    Ok(report.exit_code())
 }
 
 #[cfg(test)]
@@ -313,6 +336,7 @@ mod tests {
             let pair = report.pairs.first().context("missing solid pair")?;
             assert!(pair.material.partition_consistent);
             assert!(!pair.material.pass);
+            assert_eq!(report.exit_code(), ExitCode::FAILURE);
             assert_eq!(pair.material.partition.common.value(), Some(0.0));
             assert!(
                 (pair
@@ -384,6 +408,7 @@ mod tests {
             1e-9,
         );
         assert!(!incomplete.pass);
+        assert_eq!(incomplete.exit_code(), ExitCode::from(2));
         assert!(!incomplete.partition_consistent);
         assert!(incomplete.common_missing_volume.is_none());
         let missing_common = MaterialResidual::new(
@@ -398,6 +423,7 @@ mod tests {
             1e-9,
         );
         assert!(!missing_common.pass);
+        assert_eq!(missing_common.exit_code(), ExitCode::from(2));
         assert!(missing_common.common_missing_volume.is_none());
         let inconsistent = MaterialResidual::new(
             [24., 24.],
@@ -409,6 +435,7 @@ mod tests {
             1e-9,
         );
         assert!(!inconsistent.pass);
+        assert_eq!(inconsistent.exit_code(), ExitCode::from(2));
         assert!(!inconsistent.partition_consistent);
         assert!(inconsistent.common_missing_volume.is_none());
     }
@@ -424,6 +451,7 @@ mod tests {
         let report = compare(&mut kernel, a, b, 1e-9)?;
         assert_eq!(kernel.get_shape_count()?, before);
         assert!(report.pass);
+        assert_eq!(report.exit_code(), ExitCode::SUCCESS);
         assert_eq!(report.pairs.len(), 2);
         assert_eq!(report.pairs[0].candidate_index, 1);
         assert_eq!(report.pairs[1].candidate_index, 0);
@@ -456,6 +484,7 @@ mod tests {
         let different_count = compare(&mut kernel, small, a, 1e-9)?;
         assert!(!different_count.pass);
         assert!(different_count.unmatched_reason.is_some());
+        assert_eq!(different_count.exit_code(), ExitCode::from(2));
         assert!(compare(&mut kernel, small, small, f64::NAN).is_err());
         Ok(())
     }
