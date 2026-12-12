@@ -10,7 +10,10 @@ use super::{
 };
 use crate::{InnerSpace, KERNEL_EPSILON, Point3, Vector3};
 use monstertruck_mesh::PolygonMesh;
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 mod circle_axes;
 mod curvature;
@@ -332,9 +335,9 @@ impl SourceProvenance {
     }
 }
 
-/// Reusable primitive-free geometric evidence for a source mesh.
+/// Immutable source geometry and feature observations, independent of support refinement.
 #[derive(Clone, Debug)]
-pub struct MeshEvidence {
+pub struct SourceMeshEvidence {
     /// Exactly welded source positions, except separately certified closed
     /// component vertices that retain distinct topological IDs at contacts.
     pub positions: Vec<Point3>,
@@ -346,10 +349,6 @@ pub struct MeshEvidence {
     pub chains: Vec<CollinearChain>,
     /// Approximate direction groups with measured spatial relationships.
     pub parallel_bundles: Vec<ParallelBundle>,
-    /// Connected seed-anchored planar facet supports, including singletons.
-    pub planar_supports: Vec<PlanarSupport>,
-    /// Index into the planar-support list for each original source polygon.
-    pub source_planar_support: Vec<usize>,
     /// Compressed source polygon positions after exact welding and T-junction
     /// insertion. Complete polygon vertices remain available for spatial
     /// verification, not just vertices on neighboring support interfaces.
@@ -357,18 +356,29 @@ pub struct MeshEvidence {
     pub source_polygon_vertex_offsets: Vec<usize>,
     /// Flattened canonical source-position IDs, indexed by the offsets.
     pub source_polygon_vertex_indices: Vec<usize>,
-    /// Connected interfaces between different planar-support regions.
-    /// These are source topology facts and measurements, not designed seams.
-    pub support_interfaces: Vec<SupportInterface>,
-    /// Interface IDs incident to each region, retaining disconnected
-    /// interfaces between the same pair as distinct boundary components.
-    pub support_interface_indices: Vec<Vec<usize>>,
     /// Locally coplanar triangulation edges not included as features.
     pub suppressed_interior_edge_count: usize,
     /// Retained edges used by more than two source polygons.
     pub non_manifold_edge_count: usize,
     /// Retained two-face edges whose oriented source uses conflict.
     pub inconsistent_winding_edge_count: usize,
+}
+
+/// Reusable primitive-free geometric evidence with a refinable support partition.
+#[derive(Clone, Debug)]
+pub struct MeshEvidence {
+    /// Immutable geometry, incidence, and provenance shared between partitions.
+    pub source: Arc<SourceMeshEvidence>,
+    /// Connected seed-anchored planar facet supports, including singletons.
+    pub planar_supports: Vec<PlanarSupport>,
+    /// Index into the planar-support list for each original source polygon.
+    pub source_planar_support: Vec<usize>,
+    /// Connected interfaces between different planar-support regions.
+    /// These are source topology facts and measurements, not designed seams.
+    pub support_interfaces: Vec<SupportInterface>,
+    /// Interface IDs incident to each region, retaining disconnected
+    /// interfaces between the same pair as distinct boundary components.
+    pub support_interface_indices: Vec<Vec<usize>>,
 }
 
 impl MeshEvidence {
@@ -378,27 +388,34 @@ impl MeshEvidence {
     #[must_use = "the signed source volume establishes orientation and scale"]
     pub fn closed_source_volume(&self) -> Option<f64> {
         if self
+            .source
             .edges
             .iter()
             .any(|edge| edge.kind != FeatureEdgeKind::Dihedral)
-            || self.non_manifold_edge_count != 0
-            || self.inconsistent_winding_edge_count != 0
+            || self.source.non_manifold_edge_count != 0
+            || self.source.inconsistent_winding_edge_count != 0
         {
             return None;
         }
         let polygons = (0..self.source_planar_support.len())
             .map(|id| self.source_polygon_vertices(id))
             .collect::<Option<Vec<_>>>()?;
-        super::signed_polygon_volume(&self.positions, polygons)
+        super::signed_polygon_volume(&self.source.positions, polygons)
     }
 
     /// Exact canonical source vertex IDs of an input polygon, including any
     /// collinear points inserted to resolve original T-junctions.
     #[must_use = "the returned indices identify the original polygon"]
     pub fn source_polygon_vertices(&self, source_polygon: usize) -> Option<&[usize]> {
-        let begin = *self.source_polygon_vertex_offsets.get(source_polygon)?;
-        let end = *self.source_polygon_vertex_offsets.get(source_polygon + 1)?;
-        self.source_polygon_vertex_indices.get(begin..end)
+        let begin = *self
+            .source
+            .source_polygon_vertex_offsets
+            .get(source_polygon)?;
+        let end = *self
+            .source
+            .source_polygon_vertex_offsets
+            .get(source_polygon + 1)?;
+        self.source.source_polygon_vertex_indices.get(begin..end)
     }
 
     /// Planar-support region IDs on the two sides of a regular manifold edge.
@@ -407,7 +424,7 @@ impl MeshEvidence {
     /// a curved surface. Returns None for open or ambiguous source incidence.
     #[must_use = "the support pair identifies both incident source regions"]
     pub fn edge_planar_support_pair(&self, edge_index: usize) -> Option<[usize; 2]> {
-        let edge = self.edges.get(edge_index)?;
+        let edge = self.source.edges.get(edge_index)?;
         if edge.kind != FeatureEdgeKind::Dihedral {
             return None;
         }
@@ -497,8 +514,8 @@ impl MeshEvidence {
                 })
                 .fold(0.0_f64, f64::max)
         });
-        let reference_origin = self.positions[*a.source_edges.first()?.first()?];
-        let second_origin = self.positions[*b.source_edges.first()?.first()?];
+        let reference_origin = self.source.positions[*a.source_edges.first()?.first()?];
+        let second_origin = self.source.positions[*b.source_edges.first()?.first()?];
         Some(SupportNormalRotationEvidence {
             center_support: center,
             neighbor_supports: [neighbor_a, neighbor_b],
@@ -529,15 +546,15 @@ impl MeshEvidence {
     /// a quadratic matrix of all chain pairs.
     #[must_use = "the pair evidence describes the geometric relationship"]
     pub fn chain_pair(&self, first: usize, second: usize) -> Option<ChainPairEvidence> {
-        let a = self.chains.get(first)?;
-        let b = self.chains.get(second)?;
+        let a = self.source.chains.get(first)?;
+        let b = self.source.chains.get(second)?;
         let [a0, a1] = [
-            self.positions[*a.vertices.first()?],
-            self.positions[*a.vertices.last()?],
+            self.source.positions[*a.vertices.first()?],
+            self.source.positions[*a.vertices.last()?],
         ];
         let [b0, b1] = [
-            self.positions[*b.vertices.first()?],
-            self.positions[*b.vertices.last()?],
+            self.source.positions[*b.vertices.first()?],
+            self.source.positions[*b.vertices.last()?],
         ];
         let u = (a1 - a0).normalize();
         let v = (b1 - b0).normalize();
@@ -1094,20 +1111,22 @@ fn analyze_welded_evidence(
     }
     source_polygon_vertex_offsets.push(source_polygon_vertex_indices.len());
     MeshEvidence {
-        positions,
-        provenance,
-        edges,
-        chains,
-        parallel_bundles,
+        source: Arc::new(SourceMeshEvidence {
+            positions,
+            provenance,
+            edges,
+            chains,
+            parallel_bundles,
+            source_polygon_vertex_offsets,
+            source_polygon_vertex_indices,
+            suppressed_interior_edge_count: suppressed_coplanar,
+            non_manifold_edge_count: non_manifold,
+            inconsistent_winding_edge_count: winding_conflicts,
+        }),
         planar_supports,
         source_planar_support,
-        source_polygon_vertex_offsets,
-        source_polygon_vertex_indices,
         support_interfaces,
         support_interface_indices,
-        suppressed_interior_edge_count: suppressed_coplanar,
-        non_manifold_edge_count: non_manifold,
-        inconsistent_winding_edge_count: winding_conflicts,
     }
 }
 

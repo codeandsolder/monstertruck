@@ -174,7 +174,7 @@ impl<'a> RegionBoundaryIndex<'a> {
                 normals.clear();
                 for &id in ids {
                     if let Some((normal, _)) =
-                        carrier.signed_constraint(self.evidence.positions[id])
+                        carrier.signed_constraint(self.evidence.source.positions[id])
                     {
                         if !normal.magnitude2().is_finite()
                             || normals.iter().any(|&other| {
@@ -376,7 +376,7 @@ impl<'a> RegionBoundaryIndex<'a> {
         for &support in supports {
             for &polygon in &self.evidence.planar_supports[support].source_face_indices {
                 for &vertex in self.evidence.source_polygon_vertices(polygon)? {
-                    let point = *self.evidence.positions.get(vertex)?;
+                    let point = *self.evidence.source.positions.get(vertex)?;
                     let residual = carrier.measure_segment(point, point)?.witnessed_max;
                     if residual > vertex_tolerance {
                         return None;
@@ -620,9 +620,12 @@ impl<'a> RegionBoundaryIndex<'a> {
 // Refinement must never alter source geometry or mix independently observed
 // planar parents.
 fn planar_parents(evidence: &MeshEvidence, baseline: &MeshEvidence) -> Option<Vec<usize>> {
-    if evidence.positions != baseline.positions
-        || evidence.source_polygon_vertex_offsets != baseline.source_polygon_vertex_offsets
-        || evidence.source_polygon_vertex_indices != baseline.source_polygon_vertex_indices
+    if !std::sync::Arc::ptr_eq(&evidence.source, &baseline.source)
+        && (evidence.source.positions != baseline.source.positions
+            || evidence.source.source_polygon_vertex_offsets
+                != baseline.source.source_polygon_vertex_offsets
+            || evidence.source.source_polygon_vertex_indices
+                != baseline.source.source_polygon_vertex_indices)
     {
         return None;
     }

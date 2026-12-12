@@ -91,7 +91,7 @@ pub(super) fn compact_axis(
     }
     let source_and_native = vertices
         .iter()
-        .map(|&id| Some([*evidence.positions.get(id)?, *points.get(id)?]))
+        .map(|&id| Some([*evidence.source.positions.get(id)?, *points.get(id)?]))
         .collect::<Option<Vec<_>>>()?;
     let mut vectors = source_and_native
         .iter()
@@ -177,6 +177,7 @@ mod tests {
             };
         let mut evidence = make_evidence(source)?;
         let positions = evidence
+            .source
             .positions
             .iter()
             .map(|point| {
@@ -214,7 +215,9 @@ mod tests {
         );
         // The same native octant and ownership really do admit a compact
         // chart when the source positions also lie in that octant.
-        evidence.positions.clone_from(&positions);
+        std::sync::Arc::make_mut(&mut evidence.source)
+            .positions
+            .clone_from(&positions);
         assert!(
             compact_axis(
                 center, &boundary, &trims, &evidence, &supports, &positions, 1.0e-8

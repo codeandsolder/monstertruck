@@ -6,6 +6,7 @@ use crate::{
 impl<T: Copy> Attributes<usize> for Vec<T> {
     type Output = T;
     fn get(&self, idx: usize) -> Option<T> { <[T]>::get(self, idx).copied() }
+    fn has_vertex(&self, idx: usize) -> bool { idx < self.len() }
 }
 
 impl Attributes<StandardVertex> for StandardAttributes {
@@ -22,6 +23,12 @@ impl Attributes<StandardVertex> for StandardAttributes {
                 None => None,
             },
         })
+    }
+
+    fn has_vertex(&self, v: StandardVertex) -> bool {
+        v.pos < self.positions.len()
+            && v.uv.is_none_or(|index| index < self.uv_coords.len())
+            && v.nor.is_none_or(|index| index < self.normals.len())
     }
 }
 

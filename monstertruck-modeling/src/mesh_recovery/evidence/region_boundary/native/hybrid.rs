@@ -482,7 +482,7 @@ impl HybridInput<'_> {
                 .selected
                 .iter()
                 .any(|&id| self.partition.carriers.get(id).is_none_or(Option::is_none))
-            || self.positions.len() != self.evidence.positions.len()
+            || self.positions.len() != self.evidence.source.positions.len()
             || self.baseline.vertices.len() != self.positions.len()
             || self.graph.trims.len() != self.baseline.trims.len()
             || self.partition.region_by_polygon.len() != self.evidence.source_planar_support.len()
@@ -634,7 +634,7 @@ impl HybridInput<'_> {
         regions.sort_unstable_by_key(|r| r.region);
         let max_vertex_displacement = vertices
             .iter()
-            .zip(&self.evidence.positions)
+            .zip(&self.evidence.source.positions)
             .filter_map(|(v, p)| v.as_ref().map(|v| (v.point() - p).magnitude()))
             .fold(0.0_f64, f64::max);
         Ok(HybridRecovery {
@@ -786,7 +786,7 @@ impl HybridInput<'_> {
         let mut vertices = self.baseline.vertices.clone();
         let mut unresolved = Vec::new();
         for (id, JunctionConstraints { carriers, sections }) in constraints {
-            let source = self.evidence.positions[id];
+            let source = self.evidence.source.positions[id];
             // Once all incident analytic constraints have been released,
             // an earlier projection is no longer evidence for a new
             // junction. Restore the original position, including short
@@ -871,7 +871,7 @@ impl HybridInput<'_> {
                         plan.graph
                             .source_chord_budget
                             .map(|budget| NativeSourceLocus {
-                                source: &self.evidence.positions,
+                                source: &self.evidence.source.positions,
                                 fitted: self.positions,
                                 budget,
                             }),
@@ -890,7 +890,7 @@ impl HybridInput<'_> {
                             .ok_or(NativeTrimError::UnresolvedVertex(b))?;
                         let (native, bound) = lift_native_source_edge(
                             carrier,
-                            edge.vertices.map(|id| self.evidence.positions[id]),
+                            edge.vertices.map(|id| self.evidence.source.positions[id]),
                             front,
                             back,
                             RegionPatchOptions {
@@ -1077,7 +1077,7 @@ impl HybridInput<'_> {
             .map(|&id| self.partition.region_by_polygon[id])
             .collect::<Vec<_>>();
         let approximation = approximate_boundary_patch(
-            &self.evidence.positions,
+            &self.evidence.source.positions,
             &source,
             edges,
             BoundaryPatchOptions {
@@ -1250,6 +1250,7 @@ mod tests {
             };
             let (mesh, torus_faces) = variable_torus_fixture(varying, major)?;
             let evidence = analyze_mesh_evidence(&mesh, EvidenceOptions::default())?;
+            let source_positions = &evidence.source.positions;
             let index = RegionBoundaryIndex::new(&evidence)?;
             let mut supports = evidence.source_planar_support[..torus_faces].to_vec();
             supports.sort_unstable();
@@ -1279,7 +1280,7 @@ mod tests {
             assert!(!selected.contains(&torus));
             let graph = index.assemble_shared_trims(
                 &partition,
-                &evidence.positions,
+                source_positions,
                 SharedTrimOptions {
                     absolute_tolerance: 1.0e-8,
                     relative_tolerance: 1.0e-4,
@@ -1288,13 +1289,13 @@ mod tests {
                 },
             )?;
             let baseline =
-                index.construct_native_trims(&partition, &graph, &evidence.positions, strict)?;
+                index.construct_native_trims(&partition, &graph, source_positions, strict)?;
             let input = HybridInput {
                 evidence: &evidence,
                 partition: &partition,
                 graph: &graph,
                 baseline: &baseline,
-                positions: &evidence.positions,
+                positions: source_positions,
                 selected,
                 patch,
                 strict,
@@ -1392,7 +1393,7 @@ mod tests {
         let index = RegionBoundaryIndex::new(&evidence)?;
         let graph = index.assemble_shared_trims(
             &partition,
-            &evidence.positions,
+            &evidence.source.positions,
             SharedTrimOptions {
                 absolute_tolerance: 0.01,
                 relative_tolerance: 1.0e-4,
@@ -1401,13 +1402,13 @@ mod tests {
             },
         )?;
         let baseline =
-            index.construct_native_trims(&partition, &graph, &evidence.positions, strict)?;
+            index.construct_native_trims(&partition, &graph, &evidence.source.positions, strict)?;
         let input = HybridInput {
             evidence: &evidence,
             partition: &partition,
             graph: &graph,
             baseline: &baseline,
-            positions: &evidence.positions,
+            positions: &evidence.source.positions,
             selected: fallback.into_iter().collect(),
             patch: RegionPatchOptions {
                 budget: SurfaceRegionBudget {
@@ -1441,14 +1442,15 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn hybrid_graph_shares_all_native_trims_and_preserves_retained_faces()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (evidence, partition, fallback, sphere) = spherical_fixture()?;
-        let index = RegionBoundaryIndex::new(&evidence)?;
+    pub(super) fn spherical_fixture_native(
+        evidence: &MeshEvidence,
+        partition: &SurfaceRegionPartition,
+    ) -> Result<(SharedTrimGraph, NativeTrimGraph, NativeTrimOptions), Box<dyn std::error::Error>>
+    {
+        let index = RegionBoundaryIndex::new(evidence)?;
         let graph = index.assemble_shared_trims(
-            &partition,
-            &evidence.positions,
+            partition,
+            &evidence.source.positions,
             SharedTrimOptions {
                 absolute_tolerance: 1.0e-7,
                 relative_tolerance: 1.0e-5,
@@ -1461,8 +1463,16 @@ mod tests {
             intersection_tolerance: 1.0e-10,
             angular_resolution: 1.0e-8,
         };
-        let baseline =
-            index.construct_native_trims(&partition, &graph, &evidence.positions, strict)?;
+        let native =
+            index.construct_native_trims(partition, &graph, &evidence.source.positions, strict)?;
+        Ok((graph, native, strict))
+    }
+
+    #[test]
+    fn hybrid_graph_shares_all_native_trims_and_preserves_retained_faces()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (evidence, partition, fallback, sphere) = spherical_fixture()?;
+        let (graph, baseline, strict) = spherical_fixture_native(&evidence, &partition)?;
         let patch = RegionPatchOptions {
             budget: SurfaceRegionBudget {
                 vertex: 1.0e-9,
@@ -1477,7 +1487,7 @@ mod tests {
                 partition: &partition,
                 graph: &graph,
                 baseline: &baseline,
-                positions: &evidence.positions,
+                positions: &evidence.source.positions,
                 selected: selected.iter().copied().collect(),
                 patch,
                 strict,

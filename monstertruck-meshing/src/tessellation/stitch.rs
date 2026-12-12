@@ -9,8 +9,10 @@ use super::{
     CompressedEdge, CompressedFace, CompressedShell, Faces, InnerSpace, Point3, PolygonMesh,
     PolylineCurve, StandardAttributes, StandardVertex,
 };
+use crate::spatial_hierarchy::{Bounds, SpatialHierarchy};
 use monstertruck_mesh::MetricSpace;
-use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::FxHashMap;
+use std::collections::BTreeSet;
 
 /// Failure to match the emitted face mesh to its native source boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,19 +56,88 @@ impl std::fmt::Display for MeshStitchError {
 }
 impl std::error::Error for MeshStitchError {}
 
-type Incidence = BTreeMap<[usize; 2], [usize; 2]>;
+type Incidence = FxHashMap<[usize; 2], [usize; 2]>;
+
+fn directed_key(a: usize, b: usize) -> Option<([usize; 2], usize)> {
+    match a.cmp(&b) {
+        std::cmp::Ordering::Less => Some(([a, b], 0)),
+        std::cmp::Ordering::Greater => Some(([b, a], 1)),
+        std::cmp::Ordering::Equal => None,
+    }
+}
 
 fn add_use(uses: &mut Incidence, a: usize, b: usize) {
-    if a == b {
-        return;
+    if let Some((key, dir)) = directed_key(a, b) {
+        uses.entry(key).or_default()[dir] += 1;
     }
-    let (key, dir) = if a < b { ([a, b], 0) } else { ([b, a], 1) };
-    uses.entry(key).or_default()[dir] += 1;
 }
 
 fn add_polygon(uses: &mut Incidence, polygon: &[StandardVertex]) {
     for (a, b) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
         add_use(uses, a.pos, b.pos);
+    }
+}
+
+// A face's original directed edge multiset also describes the remapped
+// polygons: map its endpoints, remove self-edges, and subtract the raw
+// incidences of polygons discarded by simplification. No second full
+// polygon-edge hash table is required, even for many-to-one source aliases.
+fn remove_polygon(uses: &mut Incidence, polygon: &[StandardVertex]) -> Result<(), MeshStitchError> {
+    for (a, b) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
+        if let Some((key, dir)) = directed_key(a.pos, b.pos) {
+            let count = &mut uses.get_mut(&key).ok_or(MeshStitchError::InvalidSource)?[dir];
+            *count = count.checked_sub(1).ok_or(MeshStitchError::InvalidSource)?;
+        }
+    }
+    Ok(())
+}
+
+fn remap_incidence(
+    face: usize,
+    orientation: bool,
+    mapped: &[Option<usize>],
+    incidence: Incidence,
+    shared_position_count: usize,
+    expected: &Incidence,
+) -> Result<Incidence, MeshStitchError> {
+    let mut actual = Incidence::default();
+    for ([a, b], mut counts) in incidence {
+        if counts == [0, 0] {
+            continue;
+        }
+        let x = mapped
+            .get(a)
+            .copied()
+            .flatten()
+            .ok_or(MeshStitchError::InvalidSource)?;
+        let y = mapped
+            .get(b)
+            .copied()
+            .flatten()
+            .ok_or(MeshStitchError::InvalidSource)?;
+        if x == y {
+            continue;
+        }
+        // Distinct private positions are injectively mapped and cannot be
+        // merged by another raw edge. Only edges incident to a source ID
+        // need to be accumulated under their remapped key.
+        if x.min(y) >= shared_position_count {
+            if counts != [1, 1] {
+                return Err(MeshStitchError::BoundaryMismatch(face));
+            }
+        } else {
+            if (x < y) != orientation {
+                counts.swap(0, 1);
+            }
+            let target = actual.entry([x.min(y), x.max(y)]).or_default();
+            target[0] += counts[0];
+            target[1] += counts[1];
+        }
+    }
+    if matches_chain(expected, &actual) {
+        Ok(actual)
+    } else {
+        Err(MeshStitchError::BoundaryMismatch(face))
     }
 }
 
@@ -79,77 +150,146 @@ fn face_position_map(
     samples: &FaceSamples,
     positions: &[Point3],
     tolerance: f64,
-) -> Result<BTreeMap<usize, usize>, MeshStitchError> {
-    let mut incidence = Incidence::new();
-    for polygon in mesh.face_iter() {
-        add_polygon(&mut incidence, polygon);
+    incidence: &Incidence,
+) -> Result<Vec<Option<usize>>, MeshStitchError> {
+    let mut result = vec![None; mesh.positions().len()];
+    // Closed whole-surface charts have no authored edge samples. There is
+    // nothing to resolve in their interior, but exposed mesh edges still
+    // constitute a source-chain violation.
+    if samples.candidates.is_empty() {
+        if let Some(position) = incidence
+            .iter()
+            .filter(|(_, count)| count[0] != count[1])
+            .map(|(edge, _)| edge[0])
+            .min()
+        {
+            return Err(MeshStitchError::UnmatchedBoundary { face, position });
+        }
+        return Ok(result);
     }
-    let mut result = BTreeMap::new();
-    let mut candidates = BTreeMap::new();
-    for (&[a, b], counts) in &incidence {
-        let mut resolved = [None; 2];
-        for (i, id) in [a, b].into_iter().enumerate() {
-            let point = *mesh
-                .positions()
-                .get(id)
-                .filter(|&&p| finite(p))
-                .ok_or(MeshStitchError::InvalidSource)?;
-            let candidate = *candidates
-                .entry(id)
-                .or_insert_with(|| samples.resolve(point, positions, tolerance));
-            if counts[0] != counts[1] {
-                result.insert(
-                    id,
-                    candidate.ok_or(MeshStitchError::UnmatchedBoundary { face, position: id })?,
-                );
+    let candidates: Vec<_> = mesh
+        .positions()
+        .iter()
+        .map(|&point| {
+            if finite(point) {
+                Ok(samples.resolve(point, positions, tolerance))
+            } else {
+                Err(MeshStitchError::InvalidSource)
             }
-            resolved[i] = candidate;
+        })
+        .collect();
+    let mut unmatched: Option<([usize; 2], usize)> = None;
+    for (&[a, b], counts) in incidence {
+        let [x, y] = [a, b].map(|id| {
+            candidates
+                .get(id)
+                .copied()
+                .ok_or(MeshStitchError::InvalidSource)
+                .and_then(|value| value)
+        });
+        let resolved = [x?, y?];
+        if counts[0] != counts[1] {
+            for (id, candidate) in [a, b].into_iter().zip(resolved) {
+                if let Some(candidate) = candidate {
+                    result[id] = Some(candidate);
+                } else {
+                    let failure = ([a, b], id);
+                    unmatched = Some(unmatched.map_or(failure, |old| old.min(failure)));
+                }
+            }
         }
         if let [Some(x), Some(y)] = resolved
             && samples.expected.contains_key(&[x.min(y), x.max(y)])
         {
-            result.insert(a, x);
-            result.insert(b, y);
+            result[a] = Some(x);
+            result[b] = Some(y);
         }
+    }
+    if let Some((_, position)) = unmatched {
+        return Err(MeshStitchError::UnmatchedBoundary { face, position });
     }
     Ok(result)
 }
 
-// The link of a manifold mesh vertex must be one connected cycle or
-// path. Edge incidence alone accepts bow-tie vertices.
+// A consistently oriented manifold vertex link is one directed cycle
+// (interior) or directed path (boundary). Edge incidence alone accepts
+// disconnected links. Each polygon contributes predecessor -> successor.
 fn manifold_links(faces: &Faces) -> bool {
-    let mut links = BTreeMap::<usize, Vec<[usize; 2]>>::new();
+    const NONE: usize = usize::MAX;
+    let Some(maximum) = faces.face_iter().flatten().map(|v| v.pos).max() else {
+        return true;
+    };
+    // Use the same dense offset array first for exclusive row starts,
+    // then as the insertion cursors, and finally as inclusive row ends.
+    let mut ends = vec![0; maximum + 1];
+    for vertex in faces.face_iter().flatten() {
+        ends[vertex.pos] += 1;
+    }
+    let mut total = 0;
+    for end in &mut ends {
+        let count = *end;
+        *end = total;
+        total += count;
+    }
+    let mut wedges = vec![[0; 2]; total];
     for polygon in faces.face_iter() {
         for (i, v) in polygon.iter().enumerate() {
             let before = polygon[(i + polygon.len() - 1) % polygon.len()].pos;
             let after = polygon[(i + 1) % polygon.len()].pos;
-            links.entry(v.pos).or_default().push([before, after]);
+            let cursor = &mut ends[v.pos];
+            wedges[*cursor] = [before, after];
+            *cursor += 1;
         }
     }
-    links.values().all(|pairs| {
-        let mut neighbors = BTreeMap::<usize, Vec<usize>>::new();
+    // Regular oriented edge incidence bounds both indegree and outdegree
+    // by one. Check these directly; a single successor and an incoming
+    // flag suffice, with no undirected two-neighbor rows or touched list.
+    let mut successors = vec![NONE; maximum + 1];
+    let mut incoming = vec![false; maximum + 1];
+    let mut start = 0;
+    for end in ends {
+        let pairs = &wedges[start..end];
+        start = end;
+        if pairs.is_empty() {
+            continue;
+        }
         for &[a, b] in pairs {
-            neighbors.entry(a).or_default().push(b);
-            neighbors.entry(b).or_default().push(a);
+            if successors[a] != NONE || incoming[b] {
+                return false;
+            }
+            successors[a] = b;
+            incoming[b] = true;
         }
-        if neighbors.values().any(|row| row.len() > 2) {
+        let first = pairs
+            .iter()
+            .map(|pair| pair[0])
+            .find(|&id| !incoming[id])
+            .unwrap_or(pairs[0][0]);
+        let mut current = first;
+        let mut remaining = pairs.len();
+        loop {
+            let next = successors[current];
+            if next == NONE {
+                break;
+            }
+            if remaining == 0 {
+                return false;
+            }
+            remaining -= 1;
+            if next == first {
+                break;
+            }
+            current = next;
+        }
+        if remaining != 0 {
             return false;
         }
-        let Some((&first, _)) = neighbors.first_key_value() else {
-            return false;
-        };
-        let mut visited = BTreeSet::from([first]);
-        let mut pending = vec![first];
-        while let Some(id) = pending.pop() {
-            pending.extend(
-                neighbors[&id]
-                    .iter()
-                    .copied()
-                    .filter(|&neighbor| visited.insert(neighbor)),
-            );
+        for &[a, b] in pairs {
+            successors[a] = NONE;
+            incoming[b] = false;
         }
-        visited.len() == neighbors.len()
-    })
+    }
+    true
 }
 
 fn regular(uses: &Incidence) -> bool { uses.values().all(|count| count[0] <= 1 && count[1] <= 1) }
@@ -221,8 +361,36 @@ struct Candidate {
     point: Point3,
 }
 
+/// Distinguish absence from contradictory evidence; repeated sightings of one
+/// source identity do not make a candidate ambiguous.
+#[derive(Clone, Copy)]
+enum IdentityMatch {
+    Absent,
+    Unique(usize),
+    Ambiguous,
+}
+
+impl IdentityMatch {
+    const fn observe(&mut self, id: usize) {
+        match *self {
+            Self::Absent => *self = Self::Unique(id),
+            Self::Unique(previous) if previous != id => *self = Self::Ambiguous,
+            _ => {}
+        }
+    }
+
+    const fn unique(self) -> Option<usize> {
+        match self {
+            Self::Unique(id) => Some(id),
+            _ => None,
+        }
+    }
+}
+
 struct FaceSamples {
     candidates: Vec<Candidate>,
+    hierarchy: SpatialHierarchy<3>,
+    spatial_order: Vec<usize>,
     expected: Incidence,
 }
 
@@ -233,7 +401,7 @@ impl FaceSamples {
         table: &[Vec<usize>],
         positions: &[Point3],
     ) -> Option<Self> {
-        let mut expected = Incidence::new();
+        let mut expected = Incidence::default();
         let mut candidates = Vec::new();
         let mut seen = BTreeSet::new();
         for edge_use in face.boundaries.iter().flatten() {
@@ -252,49 +420,116 @@ impl FaceSamples {
                     candidates.push(Candidate { id, point });
                     // Include the original vertex coordinate as well as
                     // the small fitted curve endpoint residual.
-                    candidates.push(Candidate {
-                        id,
-                        point: positions[id],
-                    });
+                    if point != positions[id] {
+                        candidates.push(Candidate {
+                            id,
+                            point: positions[id],
+                        });
+                    }
                 }
             }
         }
         candidates.sort_unstable_by(|a, b| a.point.x.total_cmp(&b.point.x));
+        let mut spatial_order: Vec<_> = (0..candidates.len()).collect();
+        let hierarchy = SpatialHierarchy::new(&mut spatial_order, |index| {
+            let p = candidates[index].point;
+            Bounds::from_points([[p.x, p.y, p.z]])
+        });
         Some(Self {
             candidates,
+            hierarchy,
+            spatial_order,
             expected,
         })
     }
 
     fn resolve(&self, p: Point3, positions: &[Point3], tolerance: f64) -> Option<usize> {
-        let start = self
-            .candidates
-            .partition_point(|c| c.point.x < p.x - tolerance);
-        let end = self
-            .candidates
-            .partition_point(|c| c.point.x <= p.x + tolerance);
-        let mut exact = BTreeSet::new();
-        let mut near = BTreeSet::new();
-        for candidate in &self.candidates[start..end] {
-            if p.distance(candidate.point) > tolerance
+        const DIRECT_CANDIDATES: usize = 16;
+        let low_x = p.x - tolerance;
+        let high_x = p.x + tolerance;
+        let start = self.candidates.partition_point(|c| c.point.x < low_x);
+        let end = self.candidates.partition_point(|c| c.point.x <= high_x);
+        let mut exact = IdentityMatch::Absent;
+        let mut near = IdentityMatch::Absent;
+        let mut consider = |candidate: &Candidate| {
+            if candidate.point.x < low_x
+                || candidate.point.x > high_x
+                || p.distance(candidate.point) > tolerance
                 || p.distance(positions[candidate.id]) > tolerance
             {
-                continue;
+                return true;
             }
             if p == candidate.point {
-                exact.insert(candidate.id);
+                exact.observe(candidate.id);
             }
-            near.insert(candidate.id);
+            near.observe(candidate.id);
+            // Near ambiguity cannot stop the search for an exact match;
+            // two exact identities can never be disambiguated.
+            !matches!(exact, IdentityMatch::Ambiguous)
+        };
+        // The sorted interval is cheaper for sparse projections. Dense
+        // intervals (e.g. a plane perpendicular to X) use the 3-D index
+        // instead of scanning every candidate in the projection.
+        if end - start <= DIRECT_CANDIDATES {
+            self.candidates[start..end].iter().all(&mut consider);
+        } else {
+            self.hierarchy.all_matching(
+                |bounds| {
+                    if bounds.high[0] < low_x || bounds.low[0] > high_x {
+                        return false;
+                    }
+                    // Nearest box point bounds the same metric used by the
+                    // narrow phase, including very small finite tolerances.
+                    let nearest = Point3::new(
+                        p.x.clamp(bounds.low[0], bounds.high[0]),
+                        p.y.clamp(bounds.low[1], bounds.high[1]),
+                        p.z.clamp(bounds.low[2], bounds.high[2]),
+                    );
+                    p.distance(nearest) <= tolerance
+                },
+                |range| {
+                    self.spatial_order[range]
+                        .iter()
+                        .all(|&id| consider(&self.candidates[id]))
+                },
+            );
         }
-        let candidates = if exact.is_empty() { near } else { exact };
-        (candidates.len() == 1)
-            .then(|| candidates.first().copied())
-            .flatten()
+        match exact {
+            IdentityMatch::Absent => near.unique(),
+            _ => exact.unique(),
+        }
+    }
+}
+
+// Small polygons dominate tessellation; avoid allocating a set for triangles
+// and quads while preserving the general n-gon path.
+fn has_repeated_positions(polygon: &[StandardVertex]) -> bool {
+    if polygon.len() <= 4 {
+        polygon
+            .iter()
+            .enumerate()
+            .any(|(i, v)| polygon[..i].iter().any(|other| other.pos == v.pos))
+    } else {
+        polygon.iter().map(|v| v.pos).collect::<BTreeSet<_>>().len() != polygon.len()
+    }
+}
+
+/// Remove consecutive aliases of the same assembled position, including
+/// the closing edge. Preserve the attributes of the retained corners.
+fn collapse_polygon(polygon: &mut Vec<StandardVertex>) {
+    polygon.dedup_by_key(|v| v.pos);
+    if polygon
+        .first()
+        .zip(polygon.last())
+        .is_some_and(|(a, b)| a.pos == b.pos)
+    {
+        polygon.pop();
     }
 }
 
 struct Assembly {
     attributes: StandardAttributes,
+    shared_position_count: usize,
     faces: Faces,
     incidence: Incidence,
     face_sources: Option<[Vec<usize>; 3]>,
@@ -313,8 +548,18 @@ impl Assembly {
             .as_ref()
             .filter(|mesh| !mesh.faces().is_empty())
             .ok_or(MeshStitchError::MissingFace(index))?;
-        let mut mapped =
-            face_position_map(index, mesh, samples, &self.attributes.positions, tolerance)?;
+        let mut raw_incidence = Incidence::default();
+        for polygon in mesh.face_iter() {
+            add_polygon(&mut raw_incidence, polygon);
+        }
+        let mut mapped = face_position_map(
+            index,
+            mesh,
+            samples,
+            &self.attributes.positions,
+            tolerance,
+            &raw_incidence,
+        )?;
         let uv_offset = self.attributes.uv_coords.len();
         let normal_offset = self.attributes.normals.len();
         self.attributes
@@ -325,12 +570,13 @@ impl Assembly {
                 .iter()
                 .map(|&n| if face.orientation { n } else { -n }),
         );
-        let mut actual = Incidence::new();
         let mut has_area = false;
+        let mut converted = Vec::new();
         for polygon in mesh.face_iter() {
-            let mut converted = Vec::with_capacity(polygon.len());
+            converted.clear();
+            converted.reserve(polygon.len());
             for &vertex in polygon {
-                let id = if let Some(&id) = mapped.get(&vertex.pos) {
+                let id = if let Some(id) = mapped.get(vertex.pos).copied().flatten() {
                     id
                 } else {
                     let point = *mesh
@@ -340,7 +586,7 @@ impl Assembly {
                         .ok_or(MeshStitchError::InvalidSource)?;
                     let id = self.attributes.positions.len();
                     self.attributes.positions.push(point);
-                    mapped.insert(vertex.pos, id);
+                    mapped[vertex.pos] = Some(id);
                     id
                 };
                 converted.push(StandardVertex {
@@ -354,24 +600,12 @@ impl Assembly {
             }
             // Certified shared identities can collapse parameter-domain
             // pole edges. Their zero-area polygon chain cancels exactly.
-            converted.dedup_by_key(|v| v.pos);
-            if converted
-                .first()
-                .zip(converted.last())
-                .is_some_and(|(a, b)| a.pos == b.pos)
-            {
-                converted.pop();
-            }
+            collapse_polygon(&mut converted);
             if converted.len() < 3 {
+                remove_polygon(&mut raw_incidence, polygon)?;
                 continue;
             }
-            if converted
-                .iter()
-                .map(|v| v.pos)
-                .collect::<BTreeSet<_>>()
-                .len()
-                != converted.len()
-            {
+            if has_repeated_positions(&converted) {
                 return Err(MeshStitchError::BoundaryMismatch(index));
             }
             // The combinatorial chain alone cannot certify a usable face.
@@ -386,7 +620,6 @@ impl Assembly {
                     area2.is_finite() && area2 > 0.0
                 });
             }
-            add_polygon(&mut actual, &converted);
             if let Some(sources) = &mut self.face_sources {
                 // Faces stores triangles, quads and other polygons separately.
                 sources[match converted.len() {
@@ -396,20 +629,38 @@ impl Assembly {
                 }]
                 .push(index);
             }
-            self.faces.push(converted);
+            self.faces.push(converted.as_slice());
         }
         if !has_area {
             return Err(MeshStitchError::MissingFace(index));
         }
-        if !matches_chain(&samples.expected, &actual) {
-            return Err(MeshStitchError::BoundaryMismatch(index));
-        }
-        for (edge, counts) in actual {
-            let target = self.incidence.entry(edge).or_default();
-            target[0] += counts[0];
-            target[1] += counts[1];
-        }
+        let actual = remap_incidence(
+            index,
+            face.orientation,
+            &mapped,
+            raw_incidence,
+            self.shared_position_count,
+            &samples.expected,
+        )?;
+        self.merge_shared_incidence(actual);
         Ok(())
+    }
+
+    fn merge_shared_incidence(&mut self, actual: Incidence) {
+        // Local incidence has already been checked. Only an edge whose
+        // *both* endpoints are source identities can occur in another face.
+        // Interior positions are appended privately for each face. Retain
+        // every source-to-source edge, not just authored boundary chains:
+        // two faces can otherwise accidentally share an interior diagonal.
+        if self.shared_position_count != 0 {
+            for (edge, counts) in actual {
+                if edge[1] < self.shared_position_count {
+                    let target = self.incidence.entry(edge).or_default();
+                    target[0] += counts[0];
+                    target[1] += counts[1];
+                }
+            }
+        }
     }
 }
 
@@ -466,12 +717,13 @@ fn stitch(
 ) -> Result<(PolygonMesh, Vec<usize>), MeshStitchError> {
     let SampleTable { positions, edges } = SampleTable::new(shell, tolerance)?;
     let mut assembly = Assembly {
+        shared_position_count: positions.len(),
         attributes: StandardAttributes {
             positions,
             ..Default::default()
         },
         faces: Faces::default(),
-        incidence: Incidence::new(),
+        incidence: Incidence::default(),
         face_sources: provenance.then(Default::default),
     };
     for (index, face) in shell.faces.iter().enumerate() {
@@ -593,7 +845,7 @@ mod tests {
         let mesh = stitch_compressed_shell(&shell, 1.0e-9)?;
         assert_eq!(mesh.positions().len(), 5);
         assert_eq!(mesh.faces().len(), 4);
-        let mut uses = Incidence::new();
+        let mut uses = Incidence::default();
         for polygon in mesh.face_iter() {
             add_polygon(&mut uses, polygon);
         }
