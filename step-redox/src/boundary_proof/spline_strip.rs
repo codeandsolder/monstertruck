@@ -17,11 +17,11 @@ use monstertruck_geometry::{
     proof_bezier_spans,
 };
 use monstertruck_io::step::load::StepModelSpace;
-use num_traits::ToPrimitive;
 use serde::Serialize;
 use std::collections::HashMap;
 use step_p21::ast::EntityInstance;
 
+mod affine_correspondence;
 #[cfg(feature = "cad-kernel-monstertruck")]
 mod cap_trim;
 pub(super) mod coincidence;
@@ -190,7 +190,12 @@ fn weight_ratios(weights: &[f64]) -> Option<Vec<u64>> {
 /// polynomial/rational B-spline to homogeneous Bernstein conversion.
 /// The strict key proof only needs to know whether this fits a quarter of
 /// its coordinate quantum; a geometric proximity proof also needs the value.
+#[expect(
+    clippy::float_cmp,
+    reason = "The interval and floating extractors must produce the identical original knot partition."
+)]
 fn certified_bspline_extraction_error_mm(spline: &BSplineSupport) -> Option<f64> {
+    use monstertruck_core::interval::Interval;
     let (lo, hi) = super::bspline_domain(spline)?;
     let n = spline.control_points_mm.len();
     let order = spline.degree.checked_add(1)?;
@@ -202,26 +207,266 @@ fn certified_bspline_extraction_error_mm(spline: &BSplineSupport) -> Option<f64>
     {
         return None;
     }
-    let min_span = spline
-        .knots
-        .windows(2)
-        .filter_map(|w| (w[1] > w[0]).then_some((w[1] - w[0]) / (hi - lo)))
-        .reduce(f64::min)?;
-    let coordinate_scale = spline
+    // Compare the extracted floating Bernstein coefficients with outward
+    // enclosures of the original Cartesian poles and weights. Knot widths
+    // are not themselves an error estimate: a clamped, arbitrarily short
+    // Bezier span requires no extraction blends at all.
+    let weights = spline.weights.clone().unwrap_or_else(|| vec![1.0; n]);
+    if weights.len() != n || weights.iter().any(|w| !w.is_finite() || *w <= 0.0) {
+        return None;
+    }
+    let scale = Interval::point(weights.iter().copied().reduce(f64::max)?);
+    let controls = spline
         .control_points_mm
         .iter()
-        .flatten()
-        .map(|x| x.abs())
-        .reduce(f64::max)?
-        .max(1.);
-    let weight_ratio = if let Some(weights) = &spline.weights {
-        weights.iter().copied().reduce(f64::min)? / weights.iter().copied().reduce(f64::max)?
-    } else {
-        1.
+        .zip(weights)
+        .map(|(p, w)| {
+            let w = Interval::point(w).checked_div(scale)?;
+            Some([
+                Interval::point(p[0]).mul_outward(w),
+                Interval::point(p[1]).mul_outward(w),
+                Interval::point(p[2]).mul_outward(w),
+                w,
+            ])
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let exact = monstertruck_geometry::interval_bezier_spans(&controls, &spline.knots)?;
+    let numeric = spline.rational_curve()?;
+    let approx = proof_bezier_spans(numeric.non_rationalized())?;
+    if exact.len() != approx.len() {
+        return None;
+    }
+    let mut error = 0.0_f64;
+    for (a, b) in exact.iter().zip(approx) {
+        if a.parameter != [b.start, b.end] || a.values.len() != b.controls.len() {
+            return None;
+        }
+        let mut min_w = f64::INFINITY;
+        let mut max_xyz_error = 0.0_f64;
+        let mut max_w_error = 0.0_f64;
+        let mut position_bound = 0.0_f64;
+        for (enclosure, pole) in a.values.iter().zip(b.controls) {
+            min_w = min_w.min(enclosure[3].lo);
+            if pole[3] <= 0.0 || min_w <= 0.0 {
+                return None;
+            }
+            let delta = std::array::from_fn::<_, 4, _>(|i| {
+                enclosure[i].sub_outward(Interval::point(pole[i]))
+            });
+            let norm = |v: &[Interval]| {
+                v.iter()
+                    .fold(Interval::point(0.0), |s, x| s.add_outward(x.square()))
+                    .sqrt()
+            };
+            max_xyz_error = max_xyz_error.max(norm(&delta[..3])?.hi);
+            max_w_error = max_w_error.max(delta[3].magnitude());
+            let position = [
+                Interval::point(pole[0]).checked_div(Interval::point(pole[3]))?,
+                Interval::point(pole[1]).checked_div(Interval::point(pole[3]))?,
+                Interval::point(pole[2]).checked_div(Interval::point(pole[3]))?,
+            ];
+            position_bound = position_bound.max(norm(&position)?.hi);
+        }
+        // Positive Bernstein weights bound each homogeneous error by
+        // its largest coefficient; the approximate rational position
+        // lies in its projected control hull.
+        let span_error = Interval::point(max_xyz_error)
+            .add_outward(Interval::point(position_bound).scale(max_w_error))
+            .checked_div(Interval::point(min_w))?
+            .hi;
+        error = error.max(span_error);
+    }
+    (error.is_finite() && error <= POINT_Q_MM / 4.0).then_some(error)
+}
+
+/// Compare two independently constructed bounded rational loci, allowing
+/// different positive-weight Bernstein degrees and knot partitions.
+pub(super) fn certified_rational_curve_pair(
+    a: &monstertruck_geometry::prelude::NurbsCurve<Vector4>,
+    ar: [f64; 2],
+    af: bool,
+    b: &monstertruck_geometry::prelude::NurbsCurve<Vector4>,
+    br: [f64; 2],
+    bf: bool,
+    tolerance: f64,
+) -> Option<f64> {
+    let error = |curve: &monstertruck_geometry::prelude::NurbsCurve<Vector4>| {
+        let net = curve.non_rationalized();
+        let points = net
+            .control_points()
+            .iter()
+            .map(|p| [p.x / p.w, p.y / p.w, p.z / p.w])
+            .collect::<Vec<_>>();
+        let scale = points
+            .iter()
+            .map(|p| crate::math3::norm(*p))
+            .fold(1., f64::max);
+        let spline = BSplineSupport {
+            degree: net.degree(),
+            knots: net.knot_vector().as_ref().to_vec(),
+            control_points_mm: points,
+            weights: Some(net.control_points().iter().map(|p| p.w).collect()),
+        };
+        Some((4096. * f64::EPSILON).mul_add(scale, certified_bspline_extraction_error_mm(&spline)?))
     };
-    let operation_error = 16. * order.to_f64()? * f64::EPSILON / min_span;
-    let error_mm = 2. * coordinate_scale * operation_error / weight_ratio.powi(2);
-    (error_mm.is_finite() && error_mm <= POINT_Q_MM / 4.).then_some(error_mm)
+    affine_correspondence::certify_ranges(
+        (proof_bezier_spans(a.non_rationalized())?, ar, af),
+        (proof_bezier_spans(b.non_rationalized())?, br, bf),
+        error(a)? + error(b)?,
+        tolerance,
+    )
+}
+
+/// Prove an authored curve against a finite restriction of an independently
+/// constructed rational carrier. Parameter endpoints are proposals only;
+/// the ordered Bernstein correspondence certifies both complete loci.
+#[expect(
+    clippy::too_many_lines,
+    reason = "One finite correspondence proof keeps endpoint extensions and error accounting in a single scope."
+)]
+pub fn certified_rational_curve_restriction(
+    parent: &monstertruck_geometry::prelude::NurbsCurve<Vector4>,
+    range: [f64; 2],
+    child: &BSplineSupport,
+    child_forward: bool,
+    tolerance_mm: f64,
+    preferred_direction: Option<[f64; 3]>,
+) -> Option<f64> {
+    let [lo, hi] = range;
+    if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+        return None;
+    }
+    let raw = proof_bezier_spans(parent.non_rationalized())?;
+    if lo < raw.first()?.start || hi > raw.last()?.end {
+        return None;
+    }
+    let mut parent_pieces = Vec::new();
+    for span in raw {
+        let a = lo.max(span.start);
+        let b = hi.min(span.end);
+        if a >= b {
+            continue;
+        }
+        let controls = span
+            .controls
+            .into_iter()
+            .map(Vector4::from)
+            .collect::<Vec<_>>();
+        let width = span.end - span.start;
+        parent_pieces.push(restriction::restrict_span(
+            &controls,
+            (a - span.start) / width,
+            (b - span.start) / width,
+        ));
+    }
+    let parent_error = parent_pieces
+        .iter()
+        .flatten()
+        .map(|p| crate::math3::norm([p.x / p.w, p.y / p.w, p.z / p.w]))
+        .fold(1.0, f64::max)
+        * 4096.0
+        * f64::EPSILON;
+    let child_error = certified_bspline_extraction_error_mm(child)?;
+    let child = child.rational_curve()?;
+    // Authored screw rails frequently use the original motion knot chart,
+    // while reconstructed cone/cylinder intersections have a different
+    // rational degree. First attempt a complete common-chart certificate
+    // before more expensive geometry-derived parameter correspondence.
+    if let Some(fit) = affine_correspondence::certify(
+        proof_bezier_spans(parent.non_rationalized())?,
+        range,
+        proof_bezier_spans(child.non_rationalized())?,
+        child_forward,
+        parent_error + child_error,
+        tolerance_mm,
+    ) {
+        return Some(fit);
+    }
+    let mut pieces = proof_bezier_spans(child.non_rationalized())?
+        .into_iter()
+        .map(|span| {
+            span.controls
+                .into_iter()
+                .map(Vector4::from)
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    if !child_forward {
+        pieces.reverse();
+        for piece in &mut pieces {
+            piece.reverse();
+        }
+    }
+    // A computed trim parameter may lie a few ulps on the far side of
+    // an exact parent knot. The resulting tiny endpoint span is below the
+    // resolvable progress of an ordered chart. Bound its entire rational
+    // convex hull against the retained endpoint, and charge that extension
+    // explicitly to the final correspondence. Never drop an internal span.
+    let mut endpoint_extension = 0.0_f64;
+    let endpoint_bound = |span: &[Vector4], first: bool| -> Option<f64> {
+        let endpoint = restriction::projected(if first { *span.last()? } else { *span.first()? });
+        let mut bound = 0.0_f64;
+        for &p in span {
+            if !p.w.is_finite() || p.w <= 0.0 {
+                return None;
+            }
+            let point = restriction::projected(p);
+            let d = crate::math3::distance(point, endpoint);
+            if !d.is_finite() {
+                return None;
+            }
+            bound = bound.max(d);
+        }
+        Some(2.0_f64.mul_add(parent_error, bound))
+    };
+    // These are numerical slivers only; the physical tolerance is not
+    // used to erase ordinary finite features at the edge ends.
+    let sliver_limit = (128. * parent_error).min(tolerance_mm / 64.);
+    for first in [true, false] {
+        while parent_pieces.len() > 1 {
+            let span = if first {
+                parent_pieces.first()?
+            } else {
+                parent_pieces.last()?
+            };
+            let extension = endpoint_bound(span, first)?;
+            if extension > sliver_limit {
+                break;
+            }
+            endpoint_extension += extension;
+            if first {
+                parent_pieces.remove(0);
+            } else {
+                parent_pieces.pop();
+            }
+        }
+    }
+    let limit = tolerance_mm - endpoint_extension;
+    if limit <= 0. {
+        return None;
+    }
+    let fit = preferred_direction
+        .and_then(|direction| {
+            coincidence::certified_directed_span_loci(
+                &parent_pieces,
+                &pieces,
+                parent_error,
+                child_error,
+                limit,
+                direction,
+            )
+        })
+        .or_else(|| {
+            coincidence::certified_ordered_span_loci(
+                &parent_pieces,
+                &pieces,
+                parent_error,
+                child_error,
+                limit,
+                None,
+            )
+        })?;
+    Some(fit + endpoint_extension)
 }
 
 /// A finite union of planes and elliptic cylinders cannot contain an

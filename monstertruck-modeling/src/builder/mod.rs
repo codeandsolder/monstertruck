@@ -7,7 +7,16 @@ use crate::{
 };
 use monstertruck_core::tolerance::KERNEL_EPSILON;
 use monstertruck_geometry::prelude::*;
+use monstertruck_geometry::rational_screw::RationalScrewMotion;
+
+mod rational_screw;
+mod screw_stock;
 use monstertruck_topology::wire;
+pub use rational_screw::rational_screw_sweep;
+pub use screw_stock::{
+    ScrewStockError, ScrewStockPartition, rational_screw_stock_boolean,
+    rational_screw_stock_cut_host, rational_screw_stock_partition,
+};
 const PI: Rad<f64> = Rad(std::f64::consts::PI);
 
 /// Sweep angle for revolve operations.
@@ -28,6 +37,8 @@ pub enum SweepAngle {
 pub enum CompositeSweepSegment {
     /// Translate the current section by `vector`.
     Translation(Vector3),
+    /// Sweep with a finite, piecewise rational-quadratic screw motion.
+    Screw(RationalScrewMotion),
     /// Rotate the current section around an axis by a partial angle.
     Rotation {
         /// A point on the rotation axis.
@@ -669,6 +680,7 @@ where T: Sweep<Matrix4, LineConnector, ExtrudeConnector, Swept> {
 #[derive(Clone, Copy, Debug)]
 enum ValidatedCompositeSegment {
     Translation(Vector3),
+    Screw(RationalScrewMotion),
     Rotation {
         origin: Point3,
         axis: Vector3,
@@ -680,6 +692,7 @@ impl ValidatedCompositeSegment {
     fn transform(self) -> Matrix4 {
         match self {
             Self::Translation(vector) => Matrix4::from_translation(vector),
+            Self::Screw(motion) => motion.end_transform(),
             Self::Rotation {
                 origin,
                 axis,
@@ -705,6 +718,9 @@ fn normalize_composite_segments(
                     return Err(Error::InvalidCompositeSweepSegment);
                 }
                 normalized.push(ValidatedCompositeSegment::Translation(vector));
+            }
+            CompositeSweepSegment::Screw(motion) => {
+                normalized.push(ValidatedCompositeSegment::Screw(motion));
             }
             CompositeSweepSegment::Rotation {
                 origin,
@@ -792,6 +808,14 @@ fn sweep_composite_segment(
 ) -> Result<CompositeSweepSection> {
     let solid = match segment {
         ValidatedCompositeSegment::Translation(vector) => extrude(face, vector),
+        ValidatedCompositeSegment::Screw(motion) => {
+            let end_cap = transformed(face, motion.end_transform());
+            let side_faces = rational_screw::side_faces(face, &end_cap, motion)?;
+            return Ok(CompositeSweepSection {
+                side_faces,
+                end_cap,
+            });
+        }
         ValidatedCompositeSegment::Rotation {
             origin,
             axis,
@@ -856,6 +880,9 @@ fn append_closing_composite_segment(
     let from = cursor.edge_iter().collect::<Vec<_>>();
     let to = first.edge_iter().collect::<Vec<_>>();
     match segment {
+        ValidatedCompositeSegment::Screw(motion) => {
+            output.extend(rational_screw::side_faces(cursor, first, motion)?);
+        }
         ValidatedCompositeSegment::Translation(vector) => output.extend(connect_raw_wires(
             from,
             to,
