@@ -1,7 +1,7 @@
 use crate::brep::{
     self, BSplineSupport, CurveSupport, OrientedEdgeUse, PlaneSupport, SurfaceSupport,
 };
-use crate::circular_edges::{circle_angle_3d, circle_edge_sweep, directional_sweep};
+use crate::circular_edges::{circle_angle_3d, circle_edge_sweep};
 use crate::math2::{
     cross as cross2, distance as distance2, dot as dot2, norm as norm2, normalize as normalize2,
     sub as sub2,
@@ -14,6 +14,7 @@ pub use crate::profile_curves::RecoveredProfileCurve;
 use crate::profile_curves::{analytic_profile_volume, signed_area_curves};
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use crate::step_graph::build_index;
+use monstertruck_core::scalar::{angle_on_arc, directional_sweep};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 #[cfg(test)]
 use monstertruck_core::tolerance::NATIVE_STEP_RECOVERY_MM;
@@ -1115,15 +1116,6 @@ fn circle_arc_ray_crossings(
         .filter(|&(theta, x)| x > point[0] && (full_circle || angle_on_arc(theta, start, end, 0.0)))
         .count(),
     )
-}
-
-pub(crate) fn angle_on_arc(angle: f64, start: f64, end: f64, tolerance: f64) -> bool {
-    let sweep = end - start;
-    if sweep >= 0.0 {
-        (angle - start).rem_euclid(TAU) <= sweep + tolerance
-    } else {
-        (start - angle).rem_euclid(TAU) <= -sweep + tolerance
-    }
 }
 
 fn complete_extrusion_faces(solid: &ReducedSolid) -> Option<Vec<FaceInfo>> {

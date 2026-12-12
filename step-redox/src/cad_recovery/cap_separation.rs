@@ -6,8 +6,9 @@ use crate::{
     math2::{cross as cross2, distance as distance2, dot as dot2, norm as norm2, sub as sub2},
     math3::{add, cross, dot, mul, normalize, sub},
     profile_curves::{RecoveredProfileCurve, signed_area_curves},
-    solid_extrusions::{RecoveredSourceCapExtrusion, angle_on_arc},
+    solid_extrusions::RecoveredSourceCapExtrusion,
 };
+use monstertruck_core::scalar::angle_on_arc;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
 
 const LENGTH: f64 = NATIVE_STEP_RECOVERY_MM;

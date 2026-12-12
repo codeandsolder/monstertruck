@@ -7,6 +7,7 @@ use crate::math3::{
 use crate::profile_curves::RecoveredProfileCurve;
 use crate::reduced_brep::ReducedSolid;
 use crate::step_graph::build_index;
+use monstertruck_core::scalar::directional_sweep;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
 use monstertruck_io::step::load::units::SourceLengthUnits;
 use serde::Serialize;
@@ -1431,11 +1432,7 @@ fn circle_trim_midpoint(
     };
     let start = parameter(edge.start_mm);
     let end = parameter(edge.end_mm);
-    let delta = if edge.parameter_forward {
-        meridian::positive_angle_delta(start, end)
-    } else {
-        -meridian::positive_angle_delta(end, start)
-    };
+    let delta = directional_sweep(start, end, edge.parameter_forward, false);
     let angle_tol = (GEOM_TOL_MM / circle.radius_mm.max(GEOM_TOL_MM)).max(1.0e-12);
     if delta.abs() <= angle_tol || (std::f64::consts::TAU - delta.abs()) <= angle_tol {
         return None;
