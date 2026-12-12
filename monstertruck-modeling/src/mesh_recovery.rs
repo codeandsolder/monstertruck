@@ -99,8 +99,9 @@ pub use boundary_patch::{
 };
 mod cylinder;
 mod through_hole;
-pub use cylinder::{CylinderRecoveryOptions, RecoveredCylinder, recover_cylindrical_solid};
-pub use through_hole::{RecoveredCylindricalThroughHole, recover_cylindrical_through_hole};
+pub use cylinder::{
+    CylinderFeature, CylinderRecoveryOptions, RecoveredCylinder, recover_cylindrical_feature,
+};
 mod coupled_seams;
 mod evidence;
 pub use coupled_seams::{
@@ -648,6 +649,24 @@ pub fn recover_planar_mesh(
     mesh: &PolygonMesh,
     options: PlanarRecoveryOptions,
 ) -> Result<RecoveredPlanarMesh, MeshRecoveryError> {
+    Ok(prepare_planar_mesh(mesh, options)?.planar)
+}
+
+// Retain source-facet evidence and the normalized seam incidence together.
+// Source vertices are restored after the shared planar reconstruction so
+// geometric fitting never mistakes inserted T-junction points for samples
+// of the original analytic carrier.
+struct PreparedPlanarMesh {
+    planar: RecoveredPlanarMesh,
+    polygons: Vec<InputPolygon>,
+    incidence: EdgeIncidence,
+    seam_chains: seams::SeamChains,
+}
+
+fn prepare_planar_mesh(
+    mesh: &PolygonMesh,
+    options: PlanarRecoveryOptions,
+) -> Result<PreparedPlanarMesh, MeshRecoveryError> {
     if !options.distance_tolerance.is_finite()
         || options.distance_tolerance < 0.0
         || !options.angular_tolerance_radians.is_finite()
@@ -656,7 +675,10 @@ pub fn recover_planar_mesh(
         return Err(MeshRecoveryError::InvalidTolerance);
     }
     let (positions, mut polygons) = positions_and_polygons(mesh, options.distance_tolerance)?;
-    seams::split_source_t_junctions(&positions, &mut polygons);
+    let mut originals = Vec::new();
+    seams::split_source_t_junctions_preserving(&positions, &mut polygons, |index, vertices| {
+        originals.push((index, vertices));
+    });
     let (incidence, neighbors) = edge_incidence(&polygons)?;
     let (membership, regions) = segment_patches(&polygons, &positions, &neighbors, options);
     let mut patches = Vec::with_capacity(regions.len());
@@ -690,7 +712,8 @@ pub fn recover_planar_mesh(
             max_planar_residual,
         });
     }
-    seams::simplify_shared_seams(&mut patches, &positions, &incidence, &membership)?;
+    let seam_chains =
+        seams::simplify_shared_seams(&mut patches, &positions, &incidence, &membership)?;
     let vertices = Vertex::from_points(&positions);
     let mut edges = HashMap::default();
     let mut faces = Vec::with_capacity(patches.len());
@@ -704,10 +727,18 @@ pub fn recover_planar_mesh(
             &mut edges,
         )?);
     }
-    Ok(RecoveredPlanarMesh {
-        canonical_positions: positions,
-        shell: faces.into_iter().collect(),
-        patches,
+    for (index, vertices) in originals {
+        polygons[index].vertices = vertices;
+    }
+    Ok(PreparedPlanarMesh {
+        planar: RecoveredPlanarMesh {
+            canonical_positions: positions,
+            shell: faces.into_iter().collect(),
+            patches,
+        },
+        polygons,
+        incidence,
+        seam_chains,
     })
 }
 
