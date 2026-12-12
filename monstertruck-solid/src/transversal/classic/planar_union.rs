@@ -4,7 +4,7 @@
 //! and overlapping selected cells are unified by nonzero material occupancy,
 //! never by parity or by discarding positional face indices.
 
-use super::divide_face::create_parameter_boundary_on_surface;
+use super::divide_face::{create_parameter_boundary_on_surface, project_certified_edge_walk};
 use super::faces_classification::BooleanRegion;
 use super::loops_store::{
     certified_circular_cylinder, common_circular_extrusion_cylinder, common_ruled_extrusion_strip,
@@ -163,42 +163,13 @@ fn project_cylinder_wire<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     tol: f64,
 ) -> Option<PolylineCurve<Point2>> {
     let sampling_tol = BooleanTolerance::new(tol).mesh_seed;
-    let endpoint_tol = DEFAULT_NUMERICAL_TOLERANCES.boolean_curve_endpoint_factor * tol;
     // The vertex belongs to an exact shared cylinder and is admitted only
     // at numerical precision; the guide points below are approximate.
     let mut projected = vec![chart.project(wire.front_vertex()?.point(), None, tol)?];
     for edge in wire {
-        let curve = edge.curve();
-        let poly = samples.entry(edge.id()).or_insert_with(|| {
-            PolylineCurve(
-                curve
-                    .parameter_division(curve.range_tuple(), sampling_tol)
-                    .1,
-            )
-        });
-        // A sampled SSI guide can drift off its exact cylinder. Certify the
-        // curve's exact endpoints against topology at numerical precision,
-        // and the guide's endpoints against the curve at sampling precision.
-        let (t0, t1) = curve.range_tuple();
-        let (exact_front, exact_back) = (curve.evaluate(t0), curve.evaluate(t1));
-        if exact_front.distance(edge.absolute_front().point()) > endpoint_tol
-            || exact_back.distance(edge.absolute_back().point()) > endpoint_tol
-            || poly.first()?.distance(exact_front) > sampling_tol
-            || poly.last()?.distance(exact_back) > sampling_tol
-        {
-            return None;
-        }
-        let mut walk = if edge.orientation() {
-            poly.iter().skip(1).copied().collect::<Vec<_>>()
-        } else {
-            poly.iter().rev().skip(1).copied().collect::<Vec<_>>()
-        };
-        // Close each projected segment on its independently certified exact
-        // topological endpoint, not on a drifting sampled SSI leader.
-        *walk.last_mut()? = edge.back().point();
-        for world in walk {
-            projected.push(chart.project(world, projected.last().copied(), sampling_tol)?);
-        }
+        project_certified_edge_walk(edge, samples, &mut projected, tol, |point, previous| {
+            chart.project(point, previous, sampling_tol)
+        })?;
     }
     Some(PolylineCurve(projected))
 }
@@ -334,15 +305,19 @@ fn exact_curve_crossing<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     approximate: Point3,
     tol: f64,
 ) -> Option<Point3> {
-    let lhs_curve = lhs.edge.oriented_curve();
-    let rhs_curve = rhs.edge.oriented_curve();
-    let seeds = [
-        lhs_curve.search_nearest_parameter(approximate, None, 100)?,
-        rhs_curve.search_nearest_parameter(approximate, None, 100)?,
-    ];
-    let [u, v] = super::curve_refinement::crossing_parameters(&lhs_curve, &rhs_curve, seeds, tol)?;
-    let (a, b) = (lhs_curve.evaluate(u), rhs_curve.evaluate(v));
-    (a.distance(b) <= tol).then(|| a.midpoint(b))
+    // Arrangement edges carry absolute geometry; both curve solves operate
+    // on those same charts. Borrow the two distinct or aliased owners safely.
+    lhs.edge
+        .with_geometry_pair(&rhs.edge, |lhs_curve, rhs_curve| {
+            let seeds = [
+                lhs_curve.search_nearest_parameter(approximate, None, 100)?,
+                rhs_curve.search_nearest_parameter(approximate, None, 100)?,
+            ];
+            let [u, v] =
+                super::curve_refinement::crossing_parameters(lhs_curve, rhs_curve, seeds, tol)?;
+            let (a, b) = (lhs_curve.evaluate(u), rhs_curve.evaluate(v));
+            (a.distance(b) <= tol).then(|| a.midpoint(b))
+        })
 }
 
 /// Gather real curve intersections and existing endpoints lying in another
@@ -359,7 +334,9 @@ fn exact_node_points<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
         .edges
         .iter()
         .map(|edge| {
-            let mut bounds = certified_alt_curve_box(&edge.edge.oriented_curve(), tolerances)?;
+            let mut bounds = edge
+                .edge
+                .with_geometry(|curve| certified_alt_curve_box(curve, tolerances))?;
             bounds.push(edge.edge.front().point());
             bounds.push(edge.edge.back().point());
             Some(bounds)
@@ -376,35 +353,21 @@ fn exact_node_points<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
             {
                 continue;
             }
-            for (point, curve, enclosure) in [
-                (
-                    lhs.edge.front().point(),
-                    rhs.edge.oriented_curve(),
-                    bounds[other],
-                ),
-                (
-                    lhs.edge.back().point(),
-                    rhs.edge.oriented_curve(),
-                    bounds[other],
-                ),
-                (
-                    rhs.edge.front().point(),
-                    lhs.edge.oriented_curve(),
-                    bounds[index],
-                ),
-                (
-                    rhs.edge.back().point(),
-                    lhs.edge.oriented_curve(),
-                    bounds[index],
-                ),
+            for (point, edge, enclosure) in [
+                (lhs.edge.front().point(), &rhs.edge, bounds[other]),
+                (lhs.edge.back().point(), &rhs.edge, bounds[other]),
+                (rhs.edge.front().point(), &lhs.edge, bounds[index]),
+                (rhs.edge.back().point(), &lhs.edge, bounds[index]),
             ] {
                 if enclosure.is_some_and(|b| !point_inside_padded_box(b, point, pad)) {
                     continue;
                 }
-                let on_curve = curve
-                    .search_parameter(point, None, 100)
-                    .or_else(|| curve.search_nearest_parameter(point, None, 100))
-                    .is_some_and(|parameter| curve.evaluate(parameter).distance(point) <= tol);
+                let on_curve = edge.with_geometry(|curve| {
+                    curve
+                        .search_parameter(point, None, 100)
+                        .or_else(|| curve.search_nearest_parameter(point, None, 100))
+                        .is_some_and(|parameter| curve.evaluate(parameter).distance(point) <= tol)
+                });
                 if on_curve && !nodes.iter().any(|existing| existing.distance(point) <= tol) {
                     nodes.push(point);
                 }
@@ -614,13 +577,17 @@ fn finish_projected_arrangement<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
             for edge in wire {
                 let segment_count = samples.get(&edge.id())?.len().checked_sub(1)?;
                 let end = start + segment_count;
-                let mut uv = poly.get(start..=end)?.to_vec();
-                if !edge.orientation() {
-                    uv.reverse();
-                }
-                edges.entry(edge.id()).or_insert_with(|| ProjectedEdge {
-                    edge: edge.absolute_clone(),
-                    uv,
+                let segment = poly.get(start..=end)?;
+                edges.entry(edge.id()).or_insert_with(|| {
+                    let uv = if edge.orientation() {
+                        segment.to_vec()
+                    } else {
+                        segment.iter().rev().copied().collect()
+                    };
+                    ProjectedEdge {
+                        edge: edge.absolute_clone(),
+                        uv,
+                    }
                 });
                 start = end;
             }
@@ -645,9 +612,10 @@ fn finish_projected_arrangement<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
             b.edge.back().point(),
         );
         let curve_middle = |edge: &ProjectedEdge<AltCurve<C, S>>| {
-            let curve = edge.edge.oriented_curve();
-            let (t0, t1) = curve.range_tuple();
-            curve.evaluate(f64::midpoint(t0, t1))
+            edge.edge.with_geometry(|curve| {
+                let (t0, t1) = curve.range_tuple();
+                curve.evaluate(f64::midpoint(t0, t1))
+            })
         };
         point_lex_cmp(&af, &bf)
             .then_with(|| point_lex_cmp(&ab, &bb))
@@ -981,7 +949,7 @@ pub(super) fn split_disconnected_planar_region<C: ShapeOpsCurve<S>, S: ShapeOpsS
         .collect::<Vec<_>>();
     parts
         .iter()
-        .all(|part| part.is_materializable())
+        .all(BooleanRegion::is_materializable)
         .then_some(parts)
 }
 
@@ -1120,14 +1088,15 @@ fn region_lies_on_plane<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
         .iter()
         .flat_map(|wire| wire.iter())
         .all(|edge| {
-            let curve = edge.oriented_curve();
-            let (start, end) = curve.range_tuple();
-            [start, f64::midpoint(start, end), end]
-                .into_iter()
-                .all(|parameter| {
-                    let point = curve.evaluate(parameter);
-                    (point - origin).dot(normal).abs() <= tol
-                })
+            edge.with_geometry(|curve| {
+                let (start, end) = curve.range_tuple();
+                [start, f64::midpoint(start, end), end]
+                    .into_iter()
+                    .all(|parameter| {
+                        let point = curve.evaluate(parameter);
+                        (point - origin).dot(normal).abs() <= tol
+                    })
+            })
         })
 }
 

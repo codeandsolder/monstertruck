@@ -11,7 +11,7 @@ use super::tolerance::BooleanTolerance;
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
 use monstertruck_geometry::prelude::{AnalyticSurfaceKind, TryIntoAnalyticSurfaceKind};
 use monstertruck_meshing::prelude::*;
-use monstertruck_topology::{EdgeId, Face, GeometryAccess, Shell, Wire};
+use monstertruck_topology::{Edge, EdgeId, Face, GeometryAccess, Shell, Wire};
 use rustc_hash::FxHashMap as HashMap;
 use std::{borrow::Cow, ops::Deref, sync::Arc};
 
@@ -102,56 +102,58 @@ where
     }
 
     for edge in wire {
-        let (poly, exact_front, exact_back) = edge.with_geometry(|curve| {
-            let poly = polys.entry(edge.id()).or_insert_with(|| {
-                PolylineCurve(
-                    curve
-                        .parameter_division(curve.range_tuple(), sampling_tol)
-                        .1,
-                )
-            });
-            let (t0, t1) = curve.range_tuple();
-            let (exact_front, exact_back) = if edge.orientation() {
-                (curve.evaluate(t0), curve.evaluate(t1))
-            } else {
-                (curve.evaluate(t1), curve.evaluate(t0))
-            };
-            (poly, exact_front, exact_back)
-        });
-        // Exact endpoints and sampled guide endpoints have independent
-        // numerical and tessellation budgets. Preserve both proofs.
-        let (sampled_front, sampled_back) = if edge.orientation() {
-            (poly.first()?, poly.last()?)
-        } else {
-            (poly.last()?, poly.first()?)
-        };
-        let endpoint_tol = DEFAULT_NUMERICAL_TOLERANCES.boolean_curve_endpoint_factor * tol;
-        let front = edge.front().point();
-        let back = edge.back().point();
-        if exact_front.distance(front) > endpoint_tol
-            || exact_back.distance(back) > endpoint_tol
-            || sampled_front.distance(exact_front) > sampling_tol
-            || sampled_back.distance(exact_back) > sampling_tol
-            || poly.len() < 2
-        {
-            return None;
-        }
-        for i in 1..poly.len() {
-            let index = if edge.orientation() {
-                i
-            } else {
-                poly.len() - 1 - i
-            };
-            let point = if i + 1 == poly.len() {
-                back
-            } else {
-                poly[index]
-            };
-            let previous = vec.last().copied()?;
-            vec.push(project_to_parameter(surface, point, Some(previous), tol)?);
-        }
+        project_certified_edge_walk(edge, polys, &mut vec, tol, |point, previous| {
+            project_to_parameter(surface, point, previous, tol)
+        })?;
     }
     Some(PolylineCurve(vec))
+}
+
+/// Project one exact edge in wire traversal order, reusing absolute guide
+/// samples. Exact endpoint agreement and guide approximation are independent
+/// proofs; the final sample is anchored to the certified topological vertex.
+pub(super) fn project_certified_edge_walk<C>(
+    edge: &Edge<Point3, C>,
+    samples: &mut HashMap<EdgeId<C>, PolylineCurve<Point3>>,
+    projected: &mut Vec<Point2>,
+    tol: f64,
+    mut project: impl FnMut(Point3, Option<Point2>) -> Option<Point2>,
+) -> Option<()>
+where
+    C: BoundedCurve<Point = Point3> + ParameterDivision1D<Point = Point3>,
+{
+    let sampling_tol = BooleanTolerance::new(tol).mesh_seed;
+    let endpoint_tol = DEFAULT_NUMERICAL_TOLERANCES.boolean_curve_endpoint_factor * tol;
+    let (poly, exact_front, exact_back) = edge.with_geometry(|curve| {
+        let (t0, t1) = curve.range_tuple();
+        let poly = samples
+            .entry(edge.id())
+            .or_insert_with(|| PolylineCurve(curve.parameter_division((t0, t1), sampling_tol).1));
+        (poly, curve.evaluate(t0), curve.evaluate(t1))
+    });
+    let front = edge.absolute_front().point();
+    let back = edge.absolute_back().point();
+    if poly.len() < 2
+        || exact_front.distance(front) > endpoint_tol
+        || exact_back.distance(back) > endpoint_tol
+        || poly.first()?.distance(exact_front) > sampling_tol
+        || poly.last()?.distance(exact_back) > sampling_tol
+    {
+        return None;
+    }
+    let forward = edge.orientation();
+    let end = if forward { back } else { front };
+    for i in 1..poly.len() {
+        let index = if forward { i } else { poly.len() - 1 - i };
+        let point = if i + 1 == poly.len() {
+            end
+        } else {
+            poly[index]
+        };
+        let previous = projected.last().copied()?;
+        projected.push(project(point, Some(previous))?);
+    }
+    Some(())
 }
 
 #[derive(Clone, Debug)]

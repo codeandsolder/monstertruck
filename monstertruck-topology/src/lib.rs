@@ -188,12 +188,42 @@ pub trait GeometryAccess {
     /// Evaluates a callback without copying the underlying geometry.
     fn with_geometry<R>(&self, f: impl FnOnce(&Self::Geometry) -> R) -> R;
 
+    /// Borrows both absolute geometries in argument order, without copying.
+    ///
+    /// Aliases share a single lock; distinct owners lock in address order.
+    /// The callback must not reenter geometry access on either owner.
+    fn with_geometry_pair<R>(
+        &self,
+        other: &Self,
+        f: impl FnOnce(&Self::Geometry, &Self::Geometry) -> R,
+    ) -> R;
+
     /// Consumes the element, moving its absolute geometry when uniquely owned.
     ///
     /// Shared geometry is copied without changing any surviving element.
     #[must_use = "consuming the topological element yields its geometry"]
     fn into_geometry(self) -> Self::Geometry
     where Self::Geometry: Clone;
+}
+
+fn borrow_geometry_pair<T, R>(
+    lhs: &Arc<Mutex<T>>,
+    rhs: &Arc<Mutex<T>>,
+    f: impl FnOnce(&T, &T) -> R,
+) -> R {
+    let (a, b) = (Arc::as_ptr(lhs), Arc::as_ptr(rhs));
+    if std::ptr::eq(a, b) {
+        let geometry = lhs.lock();
+        f(&geometry, &geometry)
+    } else if a.addr() < b.addr() {
+        let lhs = lhs.lock();
+        let rhs = rhs.lock();
+        f(&lhs, &rhs)
+    } else {
+        let rhs = rhs.lock();
+        let lhs = lhs.lock();
+        f(&lhs, &rhs)
+    }
 }
 
 fn take_geometry<T: Clone>(geometry: Arc<Mutex<T>>) -> T {
@@ -210,6 +240,11 @@ impl<P> GeometryAccess for Vertex<P> {
     fn with_geometry<R>(&self, f: impl FnOnce(&P) -> R) -> R { f(&self.point.lock()) }
 
     #[inline]
+    fn with_geometry_pair<R>(&self, other: &Self, f: impl FnOnce(&P, &P) -> R) -> R {
+        borrow_geometry_pair(&self.point, &other.point, f)
+    }
+
+    #[inline]
     fn into_geometry(self) -> P
     where P: Clone {
         take_geometry(self.point)
@@ -223,6 +258,11 @@ impl<P, C> GeometryAccess for Edge<P, C> {
     fn with_geometry<R>(&self, f: impl FnOnce(&C) -> R) -> R { f(&self.curve.lock()) }
 
     #[inline]
+    fn with_geometry_pair<R>(&self, other: &Self, f: impl FnOnce(&C, &C) -> R) -> R {
+        borrow_geometry_pair(&self.curve, &other.curve, f)
+    }
+
+    #[inline]
     fn into_geometry(self) -> C
     where C: Clone {
         take_geometry(self.curve)
@@ -234,6 +274,11 @@ impl<P, C, S> GeometryAccess for Face<P, C, S> {
 
     #[inline]
     fn with_geometry<R>(&self, f: impl FnOnce(&S) -> R) -> R { f(&self.surface.lock()) }
+
+    #[inline]
+    fn with_geometry_pair<R>(&self, other: &Self, f: impl FnOnce(&S, &S) -> R) -> R {
+        borrow_geometry_pair(&self.surface, &other.surface, f)
+    }
 
     #[inline]
     fn into_geometry(self) -> S
@@ -546,6 +591,30 @@ macro_rules! shell { ($($t:expr),* $(,)?) => { $crate::Shell::from_iter([$($t),*
 #[cfg(test)]
 mod geometry_ownership_tests {
     use super::*;
+
+    #[test]
+    fn geometry_pair_borrows_original_buffers_and_preserves_argument_order() {
+        let vertices = Vertex::from_points(&[(), ()]);
+        let a = Edge::new_unchecked(&vertices[0], &vertices[1], vec![1u8, 2]);
+        let b = Edge::new_unchecked(&vertices[0], &vertices[1], vec![3u8, 4]);
+        let alias = a.inverse();
+        let (a_storage, b_storage) = (
+            a.with_geometry(|v| v.as_ptr()),
+            b.with_geometry(|v| v.as_ptr()),
+        );
+        a.with_geometry_pair(&alias, |lhs, rhs| {
+            assert_eq!(lhs.as_ptr(), a_storage);
+            assert!(std::ptr::eq(lhs, rhs));
+        });
+        a.with_geometry_pair(&b, |lhs, rhs| {
+            assert_eq!(lhs.as_ptr(), a_storage);
+            assert_eq!(rhs.as_ptr(), b_storage);
+        });
+        b.with_geometry_pair(&a, |lhs, rhs| {
+            assert_eq!(lhs.as_ptr(), b_storage);
+            assert_eq!(rhs.as_ptr(), a_storage);
+        });
+    }
 
     #[test]
     fn consuming_unique_geometry_reuses_allocation_and_shared_geometry_is_independent() -> Result<()>
