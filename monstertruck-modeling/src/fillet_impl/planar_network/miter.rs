@@ -191,19 +191,19 @@ mod tests {
             })
             .expect("third rim edge");
         edges.push(third);
-        let rounded = super::super::try_round_planar_network(shell, &edges, &[0.2; 3])
+        let rounded = super::super::round_planar_network(shell, &edges, &[0.2; 3])
             .expect("exact convex and reentrant mitered open rim");
         rounded.check_solid_boundary()?;
         assert!(rounded.is_geometric_consistent());
         assert_eq!(rounded.len(), shell.len() + 3, "no synthetic corner face");
         assert!(rounded.iter().all(super::super::certify_generated_face));
         edges.reverse();
-        let reversed = super::super::try_round_planar_network(shell, &edges, &[0.2; 3])
+        let reversed = super::super::round_planar_network(shell, &edges, &[0.2; 3])
             .expect("reversed selection order");
         reversed.check_solid_boundary()?;
         assert!(reversed.is_geometric_consistent());
         assert_eq!(reversed.len(), rounded.len());
-        assert!(super::super::try_round_planar_network(shell, &edges, &[0.2, 0.3, 0.2]).is_none());
+        assert!(super::super::round_planar_network(shell, &edges, &[0.2, 0.3, 0.2]).is_err());
         Ok(())
     }
 }
