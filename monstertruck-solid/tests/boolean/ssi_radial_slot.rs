@@ -76,6 +76,14 @@ fn source_radial_slot_exact_difference_preserves_material_and_manifold() -> Resu
 }
 
 fn assert_exact_root_arcs(result: &Solid) -> Result<()> {
+    use monstertruck_geometry::{
+        analytic_carrier::AnalyticSupport,
+        analytic_curve_incidence::{
+            CircularArcFrame, certify_circular_arc_coverage, certify_nurbs_curve_on_support,
+        },
+        prelude::{NurbsCurve, TryIntoHomogeneousBsplineCurve},
+    };
+
     // Independently measured analytic STEP source, not a point inferred from
     // the Boolean result: the two slot-root planar/cylindrical SSI arcs have
     // radius 0.4826 mm about this exact source cylinder axis. Endpoints alone
@@ -103,13 +111,6 @@ fn assert_exact_root_arcs(result: &Solid) -> Result<()> {
         // A certified seam must expose its exact finite curve directly to
         // native consumers (including edge treatments), not only as the
         // leader of a numerically projected intersection wrapper.
-        use monstertruck_geometry::{
-            analytic_carrier::AnalyticSupport,
-            analytic_curve_incidence::{
-                CircularArcFrame, certify_circular_arc_coverage, certify_nurbs_curve_on_support,
-            },
-            prelude::{NurbsCurve, TryIntoHomogeneousBsplineCurve},
-        };
         let rational =
             NurbsCurve::new(curve.try_into_homogeneous_bspline_curve().ok_or_else(|| {
                 anyhow::anyhow!("slot-root seam lacks a complete rational representation")
