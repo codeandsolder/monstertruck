@@ -5,7 +5,7 @@ use super::{
 use std::f64::consts::PI;
 
 #[cfg(test)]
-use crate::{EuclideanSpace, Faces, StandardAttributes};
+use crate::{EuclideanSpace, StandardAttributes};
 
 /// Splitting the faces into several clusters.
 pub trait Splitting {
