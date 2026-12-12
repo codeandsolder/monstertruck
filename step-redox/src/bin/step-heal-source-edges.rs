@@ -39,6 +39,9 @@ enum Healing {
         /// Repeat `DATA_SECTION:SOLID_ID:EDGE_ID:PLANE_FACE_ID:CONE_FACE_ID`.
         #[arg(long, required = true)]
         repair: Vec<String>,
+        /// Maximum complete source-to-healed edge locus displacement in mm.
+        #[arg(long)]
+        max_source_displacement_mm: f64,
     },
     /// Regular analytical branch of two nonparallel cylinders.
     Cylinders {
@@ -111,7 +114,10 @@ fn main() -> Result<()> {
     let endpoint_tolerance_mm = cli.endpoint_tolerance_mm;
     let target_gap_mm = cli.target_gap_mm;
     match cli.healing {
-        Healing::Hyperbolas { repair } => {
+        Healing::Hyperbolas {
+            repair,
+            max_source_displacement_mm,
+        } => {
             let specs = repair
                 .iter()
                 .map(|s| {
@@ -125,6 +131,7 @@ fn main() -> Result<()> {
                         cone_face_id,
                         endpoint_tolerance_mm,
                         target_gap_mm,
+                        max_source_displacement_mm,
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -176,6 +183,31 @@ mod tests {
             (0, [15_385, 93_481, 125_603, 58_899])
         );
         assert_eq!(parse_repair::<2>("0:171:1049")?, (0, [171, 1049]));
+        Ok(())
+    }
+
+    #[test]
+    fn hyperbola_document_requires_an_explicit_whole_locus_budget() -> Result<()> {
+        let args = [
+            "step-heal-source-edges",
+            "old.step",
+            "new.step",
+            "--endpoint-tolerance-mm",
+            "1e-8",
+            "--target-gap-mm",
+            "1e-9",
+            "hyperbolas",
+            "--repair",
+            "0:15385:93481:125603:58899",
+        ];
+        assert!(Cli::try_parse_from(args).is_err());
+        let cli = Cli::try_parse_from(
+            args.into_iter()
+                .chain(["--max-source-displacement-mm", "0.0003"]),
+        )?;
+        assert!(
+            matches!(cli.healing, Healing::Hyperbolas { repair, max_source_displacement_mm } if repair.len()==1 && (max_source_displacement_mm-0.0003).abs() <= f64::EPSILON)
+        );
         Ok(())
     }
 

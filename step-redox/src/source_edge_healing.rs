@@ -15,14 +15,10 @@ use monstertruck_geometry::analytic_cone_hyperbola_uv::{ConeHyperbolaUv, ConeUvT
 use monstertruck_geometry::analytic_plane_cone_hyperbola::{
     AxisParallelPlaneConeHyperbola, OrientedHyperbolaTrim,
 };
-use monstertruck_geometry::analytic_plane_deviation::{
-    PlaneDeviationBounds, bound_nurbs_plane_deviation,
-};
-use monstertruck_geometry::analytic_radial_deviation::{
-    RadialDeviationBounds, bound_nurbs_radial_deviation,
-};
+use monstertruck_geometry::analytic_plane_deviation::bound_nurbs_plane_deviation;
 use monstertruck_geometry::prelude::{
-    InnerSpace, Matrix4, Point2, Point3, Processor, TrimmedCurve, UnitHyperbola, Vector3,
+    InnerSpace, Matrix4, Point2, Point3, Processor, Transformed, TrimmedCurve, UnitHyperbola,
+    Vector3,
 };
 use serde::Serialize;
 
@@ -92,8 +88,11 @@ pub struct HyperbolaHealingEvidence {
     /// separation: the hyperbola is on its exact analytic cone, while the
     /// source-plane witness subtracts the healed finite trim's global
     /// residual to the original (slightly nonparallel) source plane.
-    /// It does not certify an upper Hausdorff distance or matching PCURVEs.
+    /// This lower witness does not establish matching PCURVEs.
     pub minimum_source_to_healed_locus_separation_mm: f64,
+    /// Whole-locus symmetric upper bound between the source spline and the
+    /// finite healed trim, including source/target endpoint coverage.
+    pub maximum_source_to_healed_locus_separation_mm: f64,
     pub healed_source_start_residual_mm: f64,
     pub healed_source_end_residual_mm: f64,
     pub cone_axis_plane_normal_dot: f64,
@@ -263,35 +262,6 @@ fn verified_solid_uncertainty_mm(
     .ok_or_else(|| anyhow!("source solid has no independently declared usable STEP uncertainty"))
 }
 
-fn source_carrier_deviations(
-    source: StepEdge<'_>,
-    plane: crate::source_edge_locus::ReferencePlane,
-    cone: brep::ConeSupport,
-    scale_mm: f64,
-    endpoint_tolerance_mm: f64,
-    target_gap_mm: f64,
-) -> Result<(PlaneDeviationBounds, RadialDeviationBounds)> {
-    let source_curve = complete_bspline_edge(source, endpoint_tolerance_mm / scale_mm)?;
-    let raw_target_gap = target_gap_mm / scale_mm;
-    let raw_plane_origin = point3(plane.origin_mm, 1.0);
-    let raw_normal = Vector3::new(plane.normal[0], plane.normal[1], plane.normal[2]);
-    let raw_cone_origin = point3(cone.reference_origin_mm, 1.0);
-    let raw_axis = Vector3::new(cone.axis[0], cone.axis[1], cone.axis[2]);
-    let plane =
-        bound_nurbs_plane_deviation(&source_curve, raw_plane_origin, raw_normal, raw_target_gap)
-            .ok_or_else(|| anyhow!("source curve's complete plane bound unsupported"))?;
-    let cone = bound_nurbs_radial_deviation(
-        &source_curve,
-        raw_cone_origin,
-        raw_axis,
-        cone.reference_radius_mm,
-        cone.semi_angle_rad.tan(),
-        raw_target_gap,
-    )
-    .ok_or_else(|| anyhow!("source curve's complete cone bound unsupported"))?;
-    Ok((plane, cone))
-}
-
 #[derive(Clone, Copy)]
 struct ConicalChartEvidence {
     chart: ConeHyperbolaUv,
@@ -350,15 +320,11 @@ fn verified_source_conical_chart(
 fn certified_healing_separation_mm(
     plane_lower: f64,
     cone_lower: f64,
-    source_scale_mm: f64,
     healed_plane_residual_upper_mm: f64,
     source_uncertainty_mm: f64,
 ) -> Result<f64> {
-    let plane = plane_lower
-        .mul_add(source_scale_mm, -healed_plane_residual_upper_mm)
-        .max(0.0);
-    let cone = cone_lower * source_scale_mm;
-    let minimum = plane.max(cone);
+    let plane = (plane_lower - healed_plane_residual_upper_mm).max(0.0);
+    let minimum = plane.max(cone_lower);
     if !minimum.is_finite() || minimum <= source_uncertainty_mm {
         bail!("source is not proven geometrically distinct from the intended healing");
     }
@@ -461,17 +427,21 @@ pub fn propose_plane_cone_hyperbola_healing(
     let (plane_coedge, cone_coedge) =
         opposing_source_coedges(source, source_plane_face_id, source_cone_face_id, &index)?;
     let raw_normal = Vector3::new(plane.normal[0], plane.normal[1], plane.normal[2]);
-    let (plane_bound, cone_bound) = source_carrier_deviations(
-        source,
-        plane,
-        cone,
-        source_coordinate_scale_mm,
-        endpoint_tolerance_mm,
-        target_gap_mm,
-    )?;
     let scale = source_coordinate_scale_mm;
+    let mut source_curve = complete_bspline_edge(source, endpoint_tolerance_mm / scale)?;
+    source_curve.transform_by(Matrix4::from_scale(scale));
+    let plane_bound = bound_nurbs_plane_deviation(
+        &source_curve,
+        point3(plane.origin_mm, scale),
+        raw_normal,
+        target_gap_mm,
+    )
+    .context("source curve's complete original-plane bound unsupported")?;
     let (analytic, trim) =
         oriented_plane_cone_hyperbola(plane, cone, topology, scale, endpoint_tolerance_mm)?;
+    let locus = analytic
+        .bound_source_locus(&source_curve, trim, target_gap_mm)
+        .context("complete finite source-to-hyperbola locus bound unsupported")?;
     let conical = verified_source_conical_chart(
         analytic,
         trim,
@@ -488,11 +458,13 @@ pub fn propose_plane_cone_hyperbola_healing(
     }
     let minimum_source_to_healed_locus_separation_mm = certified_healing_separation_mm(
         plane_bound.lower,
-        cone_bound.lower,
-        scale,
+        locus.cone.lower,
         healed_source_plane_max_residual_mm,
         source_representation_tolerance_mm,
     )?;
+    if minimum_source_to_healed_locus_separation_mm > locus.separation_upper {
+        bail!("inconsistent source-to-healed locus bounds");
+    }
     Ok(HyperbolaHealingCandidate {
         evidence: HyperbolaHealingEvidence {
             original_solid_id: solid_id,
@@ -507,11 +479,12 @@ pub fn propose_plane_cone_hyperbola_healing(
             source_cone_coedge: cone_coedge,
             source_coordinate_scale_mm: scale,
             source_representation_tolerance_mm,
-            source_plane_max_deviation_lower_mm: plane_bound.lower * scale,
-            source_plane_max_deviation_upper_mm: plane_bound.upper * scale,
-            source_cone_max_deviation_lower_mm: cone_bound.lower * scale,
-            source_cone_max_deviation_upper_mm: cone_bound.upper * scale,
+            source_plane_max_deviation_lower_mm: plane_bound.lower,
+            source_plane_max_deviation_upper_mm: plane_bound.upper,
+            source_cone_max_deviation_lower_mm: locus.cone.lower,
+            source_cone_max_deviation_upper_mm: locus.cone.upper,
             minimum_source_to_healed_locus_separation_mm,
+            maximum_source_to_healed_locus_separation_mm: locus.separation_upper,
             healed_source_start_residual_mm: trim.start_residual,
             healed_source_end_residual_mm: trim.end_residual,
             cone_axis_plane_normal_dot: analytic.normal_axis_misalignment,

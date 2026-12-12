@@ -27,6 +27,8 @@ use std::collections::{HashMap, HashSet};
 use step_p21::ast::{DataSection, EntityInstance, Name, Parameter};
 
 mod plane_boundary;
+#[cfg(test)]
+mod tessellation_tests;
 pub use plane_boundary::PlaneBoundaryEvidence;
 
 /// A requested independently proven replacement of one source edge.
@@ -41,6 +43,9 @@ pub struct FullSourceHyperbolaRepair {
     pub endpoint_tolerance_mm: f64,
     /// Physical desired gap of whole-curve analytic departure bounds.
     pub target_gap_mm: f64,
+    /// Maximum admitted symmetric displacement of the complete original edge.
+    /// This is a separate, explicit source repair budget, not chord tolerance.
+    pub max_source_displacement_mm: f64,
 }
 
 /// A provenance record for one repair in one source DATA section.
@@ -61,6 +66,8 @@ pub struct FullSourceHyperbolaRepairEvidence {
     pub original_curve_same_sense: bool,
     pub healed_curve_same_sense: bool,
     pub source_to_healed_locus_separation_lower_mm: f64,
+    pub source_to_healed_locus_separation_upper_mm: f64,
+    pub max_source_displacement_mm: f64,
     pub healed_source_plane_residual_upper_mm: f64,
     pub replacement_plane_boundary: PlaneBoundaryEvidence,
 }
@@ -334,6 +341,19 @@ fn prepare_source_repair(
         endpoint_tolerance_mm: request.endpoint_tolerance_mm,
         target_gap_mm: request.target_gap_mm,
     })?;
+    let upper = candidate
+        .evidence
+        .maximum_source_to_healed_locus_separation_mm;
+    if !request.max_source_displacement_mm.is_finite()
+        || request.max_source_displacement_mm <= 0.0
+        || upper > request.max_source_displacement_mm
+    {
+        bail!(
+            "source edge #{} displacement upper bound {upper:.9e} mm exceeds or lacks a valid explicit repair budget {:.9e} mm",
+            request.edge_id,
+            request.max_source_displacement_mm
+        );
+    }
     crate::healed_edge_topology::healed_edge_with_source_vertices(
         &candidate,
         &source.entities,
@@ -453,6 +473,10 @@ fn apply_prepared_repair(
         source_to_healed_locus_separation_lower_mm: candidate
             .evidence
             .minimum_source_to_healed_locus_separation_mm,
+        source_to_healed_locus_separation_upper_mm: candidate
+            .evidence
+            .maximum_source_to_healed_locus_separation_mm,
+        max_source_displacement_mm: request.max_source_displacement_mm,
         replacement_plane_boundary,
         healed_source_plane_residual_upper_mm: candidate
             .evidence
@@ -530,11 +554,11 @@ mod tests {
     use monstertruck_io::step::load::{EdgeCurveHolder, Table};
     use step_p21::tables::EntityTable;
 
-    fn fixture() -> &'static [u8] {
+    pub(super) fn fixture() -> &'static [u8] {
         include_bytes!("../validation/fixtures/production_radial_slot.step")
     }
 
-    fn request(edge_id: u64) -> FullSourceHyperbolaRepair {
+    pub(super) fn request(edge_id: u64) -> FullSourceHyperbolaRepair {
         let (plane_face_id, cone_face_id) = match edge_id {
             93481 => (125_603, 58899),
             120_654 => (75450, 36791),
@@ -548,6 +572,7 @@ mod tests {
             cone_face_id,
             endpoint_tolerance_mm: 1.0e-8,
             target_gap_mm: 1.0e-9,
+            max_source_displacement_mm: 0.000_3,
         }
     }
 
@@ -646,6 +671,13 @@ mod tests {
         assert!((curve.evaluate(a) - point(start)).magnitude() < 1.0e-8);
         assert!((curve.evaluate(b) - point(end)).magnitude() < 1.0e-8);
         assert!(detail.source_to_healed_locus_separation_lower_mm > 1.0e-5);
+        assert!(
+            detail.source_to_healed_locus_separation_upper_mm
+                >= detail.source_to_healed_locus_separation_lower_mm
+        );
+        assert!(
+            detail.source_to_healed_locus_separation_upper_mm <= detail.max_source_displacement_mm
+        );
         let boundary = &detail.replacement_plane_boundary;
         assert_eq!(boundary.loop_count, 1);
         assert_eq!(boundary.retained_edge_count, 17);
@@ -752,6 +784,12 @@ mod tests {
         assert!(heal_step_document(fixture(), &[wrong_face]).is_err());
         let mut invalid = request(93481);
         invalid.endpoint_tolerance_mm = f64::NAN;
+        assert!(heal_step_document(fixture(), &[invalid]).is_err());
+        invalid = request(93481);
+        invalid.max_source_displacement_mm = 1.0e-5;
+        assert!(heal_step_document(fixture(), &[invalid]).is_err());
+        invalid = request(93481);
+        invalid.max_source_displacement_mm = f64::NAN;
         assert!(heal_step_document(fixture(), &[invalid]).is_err());
         invalid = request(93481);
         invalid.data_section = 1;

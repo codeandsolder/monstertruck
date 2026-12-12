@@ -153,4 +153,7 @@ control-hull bounds, and all original and new entity identities. The new
 document is independently checked as a new source; it is not admitted as
 equivalent to the original defective source. The same CLI's `hyperbolas`
 subcommand accepts the five-field DATA_SECTION:SOLID:EDGE:PLANE_FACE:CONE_FACE
-repair specification and the two common error budgets.
+repair specification, the two common error budgets, and a mandatory
+`--max-source-displacement-mm` (whole-locus symmetric repair budget). The
+manifest records lower and upper source-to-healed separation bounds. This
+budget is not a tessellation tolerance or an increase of STEP uncertainty.
