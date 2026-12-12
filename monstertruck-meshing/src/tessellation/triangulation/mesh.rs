@@ -983,7 +983,7 @@ fn triangulation_into_polymesh<'a>(
             let (a, b) = (tri[1] - tri[0], tri[2] - tri[0]);
             let c = tri[0] + (a + b) / 3.0;
             let area = f64::mul_add(a.y, -b.x, a.x * b.y);
-            polyline.include(c, 0.0) && !area.so_small2()
+            polyline.include(c) && !area.so_small2()
         })
         .map(|tri| {
             let idcs = array![i => vmap[&tri[i].fix()]; 3];
