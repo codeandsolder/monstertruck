@@ -76,7 +76,7 @@ impl<'a> ConnectorSearch<'a> {
             return Err(HybridRecoveryError::InvalidInput);
         }
         let mut sizes = vec![0; partition.carriers.len()];
-        for &id in &partition.region_by_polygon {
+        for &id in partition.region_by_polygon.iter() {
             sizes[id] += 1;
         }
         let required = required.iter().copied().collect::<BTreeSet<_>>();

@@ -506,7 +506,7 @@ impl HybridInput<'_> {
             .evidence
             .source_planar_support
             .iter()
-            .zip(&self.partition.region_by_polygon)
+            .zip(self.partition.region_by_polygon.iter())
             .any(|(&support, &region)| {
                 self.partition.region_by_support.get(support) != Some(&region)
                     || self
@@ -634,7 +634,7 @@ impl HybridInput<'_> {
         regions.sort_unstable_by_key(|r| r.region);
         let max_vertex_displacement = vertices
             .iter()
-            .zip(&self.evidence.source.positions)
+            .zip(self.evidence.source.positions.iter())
             .filter_map(|(v, p)| v.as_ref().map(|v| (v.point() - p).magnitude()))
             .fold(0.0_f64, f64::max);
         Ok(HybridRecovery {
@@ -1379,12 +1379,13 @@ mod tests {
         else {
             return Err("expected sphere".into());
         };
-        partition.carriers[sphere] = Some(SurfaceCarrier::CircularRevolution {
-            axial_center,
-            axis,
-            radial_center,
-            profile_radius: profile_radius + 0.1,
-        });
+        std::sync::Arc::make_mut(&mut partition.carriers)[sphere] =
+            Some(SurfaceCarrier::CircularRevolution {
+                axial_center,
+                axis,
+                radial_center,
+                profile_radius: profile_radius + 0.1,
+            });
         let strict = NativeTrimOptions {
             max_vertex_displacement: 0.01,
             intersection_tolerance: 1.0e-8,

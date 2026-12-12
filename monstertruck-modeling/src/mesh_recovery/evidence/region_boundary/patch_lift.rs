@@ -186,7 +186,7 @@ impl RegionBoundaryIndex<'_> {
             .evidence
             .source_planar_support
             .iter()
-            .zip(&partition.region_by_polygon)
+            .zip(partition.region_by_polygon.iter())
             .any(|(&support, &region)| {
                 partition.region_by_support.get(support) != Some(&region)
                     || partition.carriers.get(region).is_none_or(Option::is_none)

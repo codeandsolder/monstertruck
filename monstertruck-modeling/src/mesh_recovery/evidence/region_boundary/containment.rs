@@ -295,7 +295,7 @@ mod tests {
             radial_center: 20.0,
             profile_radius: 1.0,
         };
-        for &point in &evidence.source.positions {
+        for &point in evidence.source.positions.iter() {
             assert!(
                 carrier
                     .measure_segment(point, point)

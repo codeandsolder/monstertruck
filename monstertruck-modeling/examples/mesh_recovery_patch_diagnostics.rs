@@ -60,7 +60,7 @@ struct CandidateSelection {
 // A singleton source facet is the minimal interpolation data for a plane.
 fn region_polygon_counts(partition: &SurfaceRegionPartition) -> BTreeMap<usize, usize> {
     let mut counts = BTreeMap::new();
-    for &region in &partition.region_by_polygon {
+    for &region in partition.region_by_polygon.iter() {
         *counts.entry(region).or_default() += 1;
     }
     counts

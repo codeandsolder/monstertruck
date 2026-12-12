@@ -10,6 +10,7 @@ use super::{
 use crate::mesh_recovery::MeshCarrierEvidence;
 use crate::{InnerSpace, Point3, Vector3};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 /// Explicit policy for changing the source geometry. Independent trim-fit
 /// tolerances remain separate and are never inflated by this budget.
@@ -38,13 +39,13 @@ pub struct ReconciledPlane {
     pub max_plane_residual: f64,
 }
 
-/// A reconciled partition with a separate vertex table; source IDs unchanged.
+/// A reconciled partition sharing unmodified source coordinates; source IDs unchanged.
 #[derive(Debug)]
 pub struct ReconciledPartition {
     /// Selected carriers and regenerated exact source contact graph.
     pub partition: SurfaceRegionPartition,
     /// Reconciled source vertices indexed by original canonical ID.
-    pub positions: Vec<Point3>,
+    pub positions: Arc<Vec<Point3>>,
     /// Accepted planar consolidations.
     pub planes: Vec<ReconciledPlane>,
     /// Maximum source-to-reconciled point distance.
@@ -63,7 +64,7 @@ struct PlaneSeed {
 impl RegionBoundaryIndex<'_> {
     /// Reconcile planar fallback regions using circular constraints from
     /// independently recovered neighboring carriers. All source ownership
-    /// and winding are preserved. The result has its own position table.
+    /// and winding are preserved. The result shares source positions until displacement is required.
     ///
     /// # Errors
     /// Invalid budgets or inconsistent partition data return an error.
@@ -83,12 +84,12 @@ impl RegionBoundaryIndex<'_> {
             || !options.intersection_tolerance.is_finite()
             || options.intersection_tolerance <= 0.0
             || partition.region_by_support.len() != self.evidence.planar_supports.len()
-            || partition.contacts != self.partition_contacts(&partition.region_by_polygon)?
+            || *partition.contacts != self.partition_contacts(&partition.region_by_polygon)?
             || self
                 .evidence
                 .source_planar_support
                 .iter()
-                .zip(&partition.region_by_polygon)
+                .zip(partition.region_by_polygon.iter())
                 .any(|(&support, &region)| {
                     partition.region_by_support.get(support) != Some(&region)
                 })
@@ -124,6 +125,11 @@ impl RegionBoundaryIndex<'_> {
             )? {
                 result.rejected += 1;
             }
+        }
+        if !Arc::ptr_eq(&result.positions, &self.evidence.source.positions)
+            && result.positions == self.evidence.source.positions
+        {
+            result.positions = self.evidence.source.positions.clone();
         }
         Ok(result)
     }
@@ -404,6 +410,7 @@ impl RegionBoundaryIndex<'_> {
                 affected_supports.extend(incidence[v].iter().copied());
             }
         }
+        changes.retain(|(vertex, point, _)| result.positions[*vertex] != *point);
         let (partition, new_quality) = {
             let trial = PositionTrial::new(&mut result.positions, &mut changes);
             let positions = trial.positions();
@@ -437,14 +444,17 @@ impl RegionBoundaryIndex<'_> {
         if !new_quality.improves(&old_quality) {
             return Ok(false);
         }
-        for (vertex, point, _) in changes {
-            result.positions[vertex] = point;
+        if !changes.is_empty() {
+            let positions = Arc::make_mut(&mut result.positions);
+            for (vertex, point, _) in changes {
+                positions[vertex] = point;
+            }
         }
         result.partition = partition;
         result.max_displacement = result
             .positions
             .iter()
-            .zip(&self.evidence.source.positions)
+            .zip(self.evidence.source.positions.iter())
             .map(|(p, q)| (*p - *q).magnitude())
             .fold(0.0_f64, f64::max);
         result.planes.push(proposal);
@@ -498,12 +508,12 @@ impl RegionBoundaryIndex<'_> {
         old_regions: &BTreeSet<usize>,
         carrier: SurfaceCarrier,
     ) -> Result<SurfaceRegionPartition, RegionBoundaryError> {
-        let mut carriers = before.carriers.clone();
+        let mut carriers = before.carriers.as_ref().clone();
         for &old in old_regions {
             carriers[old] = None;
         }
         carriers[proposal.region] = Some(carrier);
-        let mut region_by_support = before.region_by_support.clone();
+        let mut region_by_support = before.region_by_support.as_ref().clone();
         for &support in &proposal.supports {
             region_by_support[support] = proposal.region;
         }
@@ -517,10 +527,10 @@ impl RegionBoundaryIndex<'_> {
         let consolidated_supports = carriers.len() - carriers.iter().flatten().count();
         Ok(SurfaceRegionPartition {
             selected_proposals: before.selected_proposals.clone(),
-            region_by_support,
-            region_by_polygon,
-            carriers,
-            contacts,
+            region_by_support: region_by_support.into(),
+            region_by_polygon: region_by_polygon.into(),
+            carriers: carriers.into(),
+            contacts: contacts.into(),
             consolidated_supports,
             exact_components: before.exact_components,
             limited_components: before.limited_components,
@@ -528,18 +538,26 @@ impl RegionBoundaryIndex<'_> {
     }
 }
 
-fn polygon_area(points: &[Point3], ids: &[usize]) -> Vector3 {
-    let origin = points[ids[0]];
+fn polygon_area(point: impl Fn(usize) -> Point3, ids: &[usize]) -> Vector3 {
+    let origin = point(ids[0]);
     ids.iter()
         .zip(ids.iter().cycle().skip(1))
         .fold(Vector3::new(0.0, 0.0, 0.0), |area, (&a, &b)| {
-            area + (points[a] - origin).cross(points[b] - origin)
+            area + (point(a) - origin).cross(point(b) - origin)
         })
 }
 
 pub(super) fn preserves_polygon_orientation(
     evidence: &super::MeshEvidence,
     positions: &[Point3],
+    supports: &BTreeSet<usize>,
+) -> bool {
+    preserves_polygon_orientation_with(evidence, |id| positions[id], supports)
+}
+
+pub(super) fn preserves_polygon_orientation_with(
+    evidence: &super::MeshEvidence,
+    point: impl Fn(usize) -> Point3,
     supports: &BTreeSet<usize>,
 ) -> bool {
     supports.iter().all(|&support| {
@@ -550,13 +568,13 @@ pub(super) fn preserves_polygon_orientation(
                 let Some(ids) = evidence.source_polygon_vertices(polygon) else {
                     return false;
                 };
-                let old = polygon_area(&evidence.source.positions, ids);
-                let new = polygon_area(positions, ids);
+                let old = polygon_area(|id| evidence.source.positions[id], ids);
+                let new = polygon_area(&point, ids);
                 new.dot(old) > 0.0
                     && ids
                         .iter()
                         .zip(ids.iter().cycle().skip(1))
-                        .all(|(&a, &b)| positions[a] != positions[b])
+                        .all(|(&a, &b)| point(a) != point(b))
             })
     })
 }
@@ -634,25 +652,31 @@ impl ContactQuality {
 /// Both the current position table and proposal are restored on drop,
 /// including early rejection or failure while validating the trial.
 struct PositionTrial<'a> {
-    positions: &'a mut [Point3],
+    positions: &'a mut Arc<Vec<Point3>>,
     changes: &'a mut [(usize, Point3, f64)],
 }
 
 impl<'a> PositionTrial<'a> {
-    fn new(positions: &'a mut [Point3], changes: &'a mut [(usize, Point3, f64)]) -> Self {
-        for (vertex, point, _) in &mut *changes {
-            std::mem::swap(&mut positions[*vertex], point);
+    fn new(positions: &'a mut Arc<Vec<Point3>>, changes: &'a mut [(usize, Point3, f64)]) -> Self {
+        if !changes.is_empty() {
+            let buffer = Arc::make_mut(positions);
+            for (vertex, point, _) in &mut *changes {
+                std::mem::swap(&mut buffer[*vertex], point);
+            }
         }
         Self { positions, changes }
     }
 
-    const fn positions(&self) -> &[Point3] { self.positions }
+    fn positions(&self) -> &[Point3] { self.positions.as_slice() }
 }
 
 impl Drop for PositionTrial<'_> {
     fn drop(&mut self) {
-        for (vertex, point, _) in self.changes.iter_mut().rev() {
-            std::mem::swap(&mut self.positions[*vertex], point);
+        if !self.changes.is_empty() {
+            let buffer = Arc::make_mut(self.positions);
+            for (vertex, point, _) in self.changes.iter_mut().rev() {
+                std::mem::swap(&mut buffer[*vertex], point);
+            }
         }
     }
 }
@@ -949,7 +973,7 @@ mod tests {
         };
         let partition = index.repartition_connected(&[0], |_| Some(carrier))?;
         let mut positions = evidence.source.positions.clone();
-        positions[0].z = 0.001;
+        Arc::make_mut(&mut positions)[0].z = 0.001;
         let mut result = ReconciledPartition {
             partition,
             positions: positions.clone(),
@@ -984,7 +1008,7 @@ mod tests {
         )?);
         assert_eq!(result.positions, positions);
         assert_eq!(result.partition.contacts, contacts);
-        assert_eq!(result.partition.region_by_support, [0]);
+        assert_eq!(result.partition.region_by_support.as_slice(), &[0]);
         assert!(result.planes.is_empty());
         assert!((result.max_displacement - 0.001).abs() < 1.0e-12);
         Ok(())

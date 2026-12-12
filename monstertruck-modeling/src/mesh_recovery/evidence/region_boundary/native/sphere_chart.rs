@@ -215,9 +215,8 @@ mod tests {
         );
         // The same native octant and ownership really do admit a compact
         // chart when the source positions also lie in that octant.
-        std::sync::Arc::make_mut(&mut evidence.source)
-            .positions
-            .clone_from(&positions);
+        std::sync::Arc::make_mut(&mut evidence.source).positions =
+            std::sync::Arc::new(positions.clone());
         assert!(
             compact_axis(
                 center, &boundary, &trims, &evidence, &supports, &positions, 1.0e-8
