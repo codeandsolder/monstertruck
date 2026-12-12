@@ -150,7 +150,6 @@ pub mod analytic_affine_sweep;
 pub mod analytic_carrier;
 /// Continuous exact axial/azimuthal chart for plane-cone hyperbola branches.
 pub mod analytic_cone_hyperbola_uv;
-/// Exact positive-weight conic construction from a physical affine frame.
 pub mod analytic_conic;
 /// Non-sampling, polynomial-bounded curve incidence on analytic carriers.
 pub mod analytic_curve_incidence;
@@ -160,12 +159,10 @@ pub mod analytic_cylinder_intersection;
 pub mod analytic_line_segment;
 /// Exact single-nappe hyperbola from an axis-parallel, axis-offset plane and cone.
 pub mod analytic_plane_cone_hyperbola;
-/// Exact finite plane/cylinder sections selected by ordered intersection traces.
 pub mod analytic_plane_cylinder_section;
 /// Global lower/upper bounds on spline distance to a plane.
 pub mod analytic_plane_deviation;
 pub mod analytic_radial_deviation;
-/// Certified adaptive cubic construction for regular analytic section branches.
 pub mod analytic_section_spline;
 mod analytic_surface;
 /// Complete regular Cartesian graph certificates for rational tensor splines.

@@ -1,5 +1,6 @@
-//! Exact finite plane/cylinder intersections selected by a directed marching
-//! trace. The trace selects a branch; it is not the materialized curve.
+//! Exact finite plane/cylinder intersections.
+//!
+//! The directed marching trace selects a branch; it is not the materialized curve.
 //! Every accepted section independently satisfies both analytic carriers.
 
 use crate::{

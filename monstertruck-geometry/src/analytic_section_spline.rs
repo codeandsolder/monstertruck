@@ -1,5 +1,6 @@
-//! Common piecewise cubic native representation of a certified analytic
-//! intersection branch. The caller proves every entire cubic on both
+//! Piecewise cubic representation of a certified analytic intersection branch.
+//!
+//! The caller proves every entire cubic on both
 //! carriers and selects the continuous branch; no interpolant is admitted
 //! merely because it matches its endpoints.
 

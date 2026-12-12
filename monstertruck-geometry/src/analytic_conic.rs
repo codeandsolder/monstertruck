@@ -1,4 +1,5 @@
 //! Exact positive-weight affine circular arcs in homogeneous coordinates.
+//!
 //! A circle's authored center and basis determine the carrier; nearby
 //! topological endpoints must never trigger a new three-point circle fit.
 
