@@ -184,31 +184,108 @@ fn signed_area(poly: &[Point2]) -> f64 {
         * 0.5
 }
 
-fn winding(poly: &[Point2], point: Point2) -> isize {
-    poly.iter()
-        .zip(poly.iter().cycle().skip(1))
-        .take(poly.len())
-        .fold(0_isize, |count, (start, end)| {
-            let side = (end.x - start.x)
-                .mul_add(point.y - start.y, -(end.y - start.y) * (point.x - start.x));
-            if start.y <= point.y && end.y > point.y && side > 0.0 {
-                count + 1
-            } else if end.y <= point.y && start.y > point.y && side < 0.0 {
-                count - 1
-            } else {
-                count
-            }
-        })
+fn winding_crossing(start: Point2, end: Point2, point: Point2) -> isize {
+    // Reject non-crossing Y intervals before computing the determinant.
+    let ascending = start.y <= point.y && end.y > point.y;
+    let descending = end.y <= point.y && start.y > point.y;
+    if !ascending && !descending {
+        return 0;
+    }
+    let side =
+        (end.x - start.x).mul_add(point.y - start.y, -(end.y - start.y) * (point.x - start.x));
+    if ascending && side > 0.0 {
+        1
+    } else if descending && side < 0.0 {
+        -1
+    } else {
+        0
+    }
 }
 
-fn covered(polygons: &[Vec<Vec<Point2>>], point: Point2) -> bool {
-    polygons.iter().any(|region| {
-        region
-            .iter()
-            .map(|poly| winding(poly, point))
-            .sum::<isize>()
-            != 0
-    })
+fn polygon_segments(poly: &[Point2]) -> impl Iterator<Item = (Point2, Point2)> + '_ {
+    poly.iter()
+        .copied()
+        .zip(poly.iter().copied().cycle().skip(1))
+        .take(poly.len())
+}
+
+fn winding(poly: &[Point2], point: Point2) -> isize {
+    polygon_segments(poly)
+        .map(|(start, end)| winding_crossing(start, end, point))
+        .sum()
+}
+
+/// Repeated nonzero-winding queries over the same oriented region. The
+/// broad phase only uses Y intervals, an exact prerequisite of the original
+/// crossing predicate; X determinants and signed hole semantics are unchanged.
+struct PreparedWinding<'a> {
+    rings: Vec<&'a [Point2]>,
+    extent: Option<[f64; 2]>,
+    indexed: Option<(Vec<(Point2, Point2)>, SpatialHierarchy<1>)>,
+}
+
+impl<'a> PreparedWinding<'a> {
+    fn new(rings: impl IntoIterator<Item = &'a [Point2]>) -> Self {
+        let rings = rings.into_iter().collect::<Vec<_>>();
+        let mut extent = [f64::INFINITY, f64::NEG_INFINITY];
+        let finite = rings.iter().flat_map(|ring| ring.iter()).all(|p| {
+            extent[0] = extent[0].min(p.y);
+            extent[1] = extent[1].max(p.y);
+            p.x.is_finite() && p.y.is_finite()
+        });
+        // Small regions already fit in a single hierarchy leaf; don't build
+        // a separate segment array or tree for those.
+        let indexed = if finite && rings.iter().map(|r| r.len()).sum::<usize>() > 8 {
+            let mut segments = rings
+                .iter()
+                .flat_map(|ring| polygon_segments(ring))
+                .filter(|(a, b)| a.y != b.y)
+                .collect::<Vec<_>>();
+            let tree =
+                SpatialHierarchy::new(&mut segments, |(a, b)| Bounds::from_points([[a.y], [b.y]]));
+            Some((segments, tree))
+        } else {
+            None
+        };
+        Self {
+            rings,
+            extent: finite.then_some(extent),
+            indexed,
+        }
+    }
+
+    fn winding(&self, point: Point2) -> isize {
+        if point.x.is_finite() && point.y.is_finite() {
+            if self
+                .extent
+                .is_some_and(|[lo, hi]| point.y < lo || point.y >= hi)
+            {
+                return 0;
+            }
+            if let Some((segments, tree)) = &self.indexed {
+                let query = Bounds::from_points([[point.y]]);
+                let mut count = 0;
+                tree.all_matching(
+                    |bounds| bounds.overlaps_with_padding(query, 0.0),
+                    |range| {
+                        count += segments[range]
+                            .iter()
+                            .map(|&(a, b)| winding_crossing(a, b, point))
+                            .sum::<isize>();
+                        true
+                    },
+                );
+                return count;
+            }
+        }
+        self.rings.iter().map(|ring| winding(ring, point)).sum()
+    }
+
+    fn contains(&self, point: Point2) -> bool { self.winding(point) != 0 }
+}
+
+fn covered(polygons: &[PreparedWinding<'_>], point: Point2) -> bool {
+    polygons.iter().any(|region| region.contains(point))
 }
 
 /// Return true when existing exact edge identities are insufficient to form
@@ -888,13 +965,8 @@ fn validates_occupancy_with<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     loops: &[OverlayLoop<C, S>],
     membership: impl Fn(Point2) -> bool,
 ) -> bool {
-    let traced = |point| {
-        loops
-            .iter()
-            .map(|(_, uv)| winding(uv, point))
-            .sum::<isize>()
-            != 0
-    };
+    let traced_winding = PreparedWinding::new(loops.iter().map(|(_, uv)| uv.as_slice()));
+    let traced = |point| traced_winding.contains(point);
     arrangement.edges.iter().all(|item| {
         let middle = item.uv.len() / 2;
         let start = item.uv[middle - 1];
@@ -1070,7 +1142,7 @@ fn overlay_occupancy<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     source: &[AltRegion<C, S>],
     tol: f64,
     certified_curved: bool,
-    select: impl Fn(&[Vec<Vec<Point2>>], Point2) -> bool,
+    select: impl Fn(&[PreparedWinding<'_>], Point2) -> bool,
 ) -> Option<Vec<AltRegion<C, S>>> {
     let reference = source.first()?;
     let canonical = node_selected_regions(source, &[], BooleanTolerance::new(tol))?;
@@ -1082,7 +1154,12 @@ fn overlay_occupancy<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     } else {
         initial
     };
-    let membership = |point| select(&arrangement.polygons, point);
+    let prepared = arrangement
+        .polygons
+        .iter()
+        .map(|region| PreparedWinding::new(region.iter().map(Vec::as_slice)))
+        .collect::<Vec<_>>();
+    let membership = |point| select(&prepared, point);
     let boundary = selected_boundary_with(&arrangement, membership)?;
     if needs_exact_noding(&boundary, arrangement.span, tol)? {
         return None;
@@ -1105,7 +1182,7 @@ pub(super) fn overlay_profile_selection<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>
     overlay_occupancy(source, tol, false, |polygons, point| {
         let occupied = polygons
             .iter()
-            .map(|region| covered(std::slice::from_ref(region), point))
+            .map(|region| region.contains(point))
             .collect::<Vec<_>>();
         select(&occupied)
     })
@@ -1436,6 +1513,39 @@ mod tests {
     use monstertruck_geometry::prelude::{Line, Plane};
     use monstertruck_modeling::{Curve, Surface};
     use monstertruck_topology::Vertex;
+
+    #[test]
+    fn indexed_winding_preserves_signed_holes_and_closed_interval_boundaries() {
+        let mut outer = Vec::new();
+        for i in 0..16_u32 {
+            outer.push(Point2::new(f64::from(i), 0.0));
+        }
+        for i in 0..16_u32 {
+            outer.push(Point2::new(16.0, f64::from(i)));
+        }
+        for i in 0..16_u32 {
+            outer.push(Point2::new(16.0 - f64::from(i), 16.0));
+        }
+        for i in 0..16_u32 {
+            outer.push(Point2::new(0.0, 16.0 - f64::from(i)));
+        }
+        let hole = [
+            Point2::new(4.0, 4.0),
+            Point2::new(4.0, 12.0),
+            Point2::new(12.0, 12.0),
+            Point2::new(12.0, 4.0),
+        ];
+        let region = PreparedWinding::new([outer.as_slice(), hole.as_slice()]);
+        assert_eq!(region.winding(Point2::new(2.0, 2.0)), 1);
+        assert_eq!(region.winding(Point2::new(8.0, 8.0)), 0);
+        assert_eq!(region.winding(Point2::new(20.0, 8.0)), 0);
+        // Lower bounds are included, upper bounds excluded, in the original
+        // signed winding convention, including for subdivided boundaries.
+        assert_eq!(region.winding(Point2::new(2.0, 0.0)), 1);
+        assert_eq!(region.winding(Point2::new(2.0, 16.0)), 0);
+        assert_eq!(region.winding(Point2::new(8.0, 4.0)), 0);
+        assert_eq!(region.winding(Point2::new(8.0, 12.0)), 1);
+    }
 
     type TestRegion = AltRegion<Curve, Surface>;
     type TestEdge = Edge<Point3, AltCurve<Curve, Surface>>;
