@@ -17,6 +17,7 @@ use super::{AltCurve, AltRegion, ShapeOpsCurve, ShapeOpsSurface};
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
 use monstertruck_geometry::prelude::*;
 use monstertruck_meshing::prelude::PolylineCurve;
+use monstertruck_meshing::spatial_hierarchy::{Bounds, SpatialHierarchy};
 use monstertruck_topology::GeometryAccess;
 use monstertruck_topology::{Edge, EdgeId, Face, Shell, VertexId, Wire};
 use rustc_hash::FxHashMap as HashMap;
@@ -212,8 +213,11 @@ fn covered(polygons: &[Vec<Vec<Point2>>], point: Point2) -> bool {
 
 /// Return true when existing exact edge identities are insufficient to form
 /// an already-noded arrangement. Such crossings must be split, not guessed.
-fn needs_exact_noding<C>(edges: &[ProjectedEdge<C>], span: f64, tol: f64) -> bool {
+fn needs_exact_noding<C>(edges: &[ProjectedEdge<C>], span: f64, tol: f64) -> Option<bool> {
     let epsilon = span * DEFAULT_NUMERICAL_TOLERANCES.boolean_planar_relative_span;
+    if !epsilon.is_finite() || epsilon < 0.0 {
+        return None;
+    }
     let cross = |start: Point2, end: Point2, point: Point2| {
         let direction = end - start;
         direction
@@ -231,68 +235,99 @@ fn needs_exact_noding<C>(edges: &[ProjectedEdge<C>], span: f64, tol: f64) -> boo
             && position < 1.0 - DEFAULT_NUMERICAL_TOLERANCES.boolean_planar_end_fraction
             && (point - (start + direction * position)).magnitude2() < epsilon * epsilon
     };
-    for (index, lhs) in edges.iter().enumerate() {
-        for rhs in edges.iter().skip(index + 1) {
-            let lhs_uv = &lhs.uv;
-            let rhs_uv = &rhs.uv;
-            for (uv_endpoint, world_endpoint, other_edge, other_uv) in [
-                (lhs_uv[0], lhs.edge.front().point(), &rhs.edge, rhs_uv),
-                (
-                    lhs_uv[lhs_uv.len() - 1],
-                    lhs.edge.back().point(),
-                    &rhs.edge,
-                    rhs_uv,
-                ),
-                (rhs_uv[0], rhs.edge.front().point(), &lhs.edge, lhs_uv),
-                (
-                    rhs_uv[rhs_uv.len() - 1],
-                    rhs.edge.back().point(),
-                    &lhs.edge,
-                    lhs_uv,
-                ),
-            ] {
-                // UV projection is approximate even when analytic edges
-                // share a world endpoint. Ignore chart drift only when
-                // spatial agreement meets this operation's requested
-                // numerical length, not the global kernel epsilon.
-                if world_endpoint.distance(other_edge.front().point()) <= tol
-                    || world_endpoint.distance(other_edge.back().point()) <= tol
-                {
-                    continue;
-                }
-                if other_uv
-                    .windows(2)
-                    .any(|w| on_interior(uv_endpoint, w[0], w[1]))
-                {
-                    return true;
-                }
+    #[derive(Clone, Copy)]
+    struct Segment {
+        owner: usize,
+        start: Point2,
+        end: Point2,
+        bounds: Bounds<2>,
+        cross_epsilon: f64,
+    }
+    let mut segments = Vec::new();
+    let mut endpoints = Vec::with_capacity(edges.len());
+    let mut magnitude = 0.0_f64;
+    for (owner, edge) in edges.iter().enumerate() {
+        let [first, last] = [*edge.uv.first()?, *edge.uv.last()?];
+        endpoints.push([
+            (first, edge.edge.front().point()),
+            (last, edge.edge.back().point()),
+        ]);
+        for &point in &edge.uv {
+            if !point.x.is_finite() || !point.y.is_finite() {
+                return None;
             }
-            for lhs_segment in lhs_uv.windows(2) {
-                let (lhs_start, lhs_end) = (lhs_segment[0], lhs_segment[1]);
-                for rhs_segment in rhs_uv.windows(2) {
-                    let (rhs_start, rhs_end) = (rhs_segment[0], rhs_segment[1]);
-                    let (cross0, cross1) = (
-                        cross(lhs_start, lhs_end, rhs_start),
-                        cross(lhs_start, lhs_end, rhs_end),
-                    );
-                    let (cross2, cross3) = (
-                        cross(rhs_start, rhs_end, lhs_start),
-                        cross(rhs_start, rhs_end, lhs_end),
-                    );
-                    let epsilon0 = (lhs_end - lhs_start).magnitude() * epsilon;
-                    let epsilon1 = (rhs_end - rhs_start).magnitude() * epsilon;
-                    if (cross0 > epsilon0 && cross1 < -epsilon0
-                        || cross0 < -epsilon0 && cross1 > epsilon0)
-                        && (cross2 > epsilon1 && cross3 < -epsilon1
-                            || cross2 < -epsilon1 && cross3 > epsilon1)
-                    {
-                        return true;
-                    }
-                }
+            magnitude = magnitude.max(point.x.abs()).max(point.y.abs());
+        }
+        for pair in edge.uv.windows(2) {
+            let [start, end] = [pair[0], pair[1]];
+            segments.push(Segment {
+                owner,
+                start,
+                end,
+                bounds: Bounds::from_points([[start.x, start.y], [end.x, end.y]]),
+                cross_epsilon: (end - start).magnitude() * epsilon,
+            });
+        }
+    }
+    // The projected-polyline predicate is unchanged. Pad the broad phase
+    // for the original proximity tolerance and floating coordinate rounding.
+    // These are NOT bounds for excluding intersections of the analytic curves.
+    let pad = epsilon + 16.0 * f64::EPSILON * magnitude;
+    if !pad.is_finite() {
+        return None;
+    }
+    let hierarchy = SpatialHierarchy::new(&mut segments, |segment| segment.bounds);
+    for (owner, pair) in endpoints.iter().enumerate() {
+        for &(uv, world) in pair {
+            let point = Bounds::from_points([[uv.x, uv.y]]);
+            let clear = hierarchy.all_matching(
+                |bounds| bounds.overlaps_with_padding(point, pad),
+                |range| {
+                    !segments[range].iter().any(|segment| {
+                        segment.owner != owner
+                            && segment.bounds.overlaps_with_padding(point, pad)
+                            && on_interior(uv, segment.start, segment.end)
+                            && endpoints[segment.owner]
+                                .iter()
+                                .all(|&(_, other)| world.distance(other) > tol)
+                    })
+                },
+            );
+            if !clear {
+                return Some(true);
             }
         }
     }
-    false
+    for (index, lhs) in segments.iter().enumerate() {
+        let clear = hierarchy.all_matching(
+            |bounds| bounds.overlaps_with_padding(lhs.bounds, pad),
+            |range| {
+                !range.filter(|&other| other > index).any(|other| {
+                    let rhs = &segments[other];
+                    if lhs.owner == rhs.owner || !lhs.bounds.overlaps_with_padding(rhs.bounds, pad)
+                    {
+                        return false;
+                    }
+                    let (cross0, cross1) = (
+                        cross(lhs.start, lhs.end, rhs.start),
+                        cross(lhs.start, lhs.end, rhs.end),
+                    );
+                    let (cross2, cross3) = (
+                        cross(rhs.start, rhs.end, lhs.start),
+                        cross(rhs.start, rhs.end, lhs.end),
+                    );
+                    let e0 = lhs.cross_epsilon;
+                    let e1 = rhs.cross_epsilon;
+                    (cross0 > e0 && cross1 < -e0 || cross0 < -e0 && cross1 > e0)
+                        && (cross2 > e1 && cross3 < -e1 || cross2 < -e1 && cross3 > e1)
+                })
+            },
+        );
+        if !clear {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 /// Refine a crossing of projected curve segments on the actual analytic
@@ -1037,7 +1072,7 @@ fn overlay_occupancy<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     let reference = source.first()?;
     let canonical = node_selected_regions(source, &[], BooleanTolerance::new(tol))?;
     let initial = project_source(&canonical, tol, certified_curved)?;
-    let arrangement = if needs_exact_noding(&initial.edges, initial.span, tol) {
+    let arrangement = if needs_exact_noding(&initial.edges, initial.span, tol)? {
         let points = exact_node_points(&initial, tol)?;
         let noded = node_selected_regions(&canonical, &points, BooleanTolerance::new(tol))?;
         project_source(&noded, tol, certified_curved)?
@@ -1046,7 +1081,7 @@ fn overlay_occupancy<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     };
     let membership = |point| select(&arrangement.polygons, point);
     let boundary = selected_boundary_with(&arrangement, membership)?;
-    if needs_exact_noding(&boundary, arrangement.span, tol) {
+    if needs_exact_noding(&boundary, arrangement.span, tol)? {
         return None;
     }
     if boundary.is_empty() {
@@ -1770,7 +1805,7 @@ mod tests {
             },
         ];
         assert!(
-            !needs_exact_noding(&edges, 1.0, 1.0e-6),
+            needs_exact_noding(&edges, 1.0, 1.0e-6) == Some(false) == Some(true),
             "inverse-mapping drift at the SAME analytic 3D endpoint is not an interior cut"
         );
     }
@@ -1789,9 +1824,35 @@ mod tests {
             },
         ];
         assert!(
-            needs_exact_noding(&edges, 2.0, 1.0e-6),
+            needs_exact_noding(&edges, 2.0, 1.0e-6) == Some(true),
             "a distinct 3D edge endpoint on an exact edge interior needs an analytic split"
         );
+    }
+
+    #[test]
+    fn indexed_noding_detects_crossings_among_many_disjoint_segments() {
+        let mut points = Vec::new();
+        for i in 0..64_u32 {
+            let x = 4.0 * f64::from(i);
+            points.extend([[x, 0.0], [x + 2.0, 0.0]]);
+        }
+        points.extend([[129.0, -1.0], [129.0, 1.0]]);
+        let mut fixture = PlanarFixture::new(&points);
+        let mut edges = (0..64)
+            .map(|i| ProjectedEdge {
+                edge: fixture.edge(i * 2, i * 2 + 1),
+                uv: points[i * 2..i * 2 + 2]
+                    .iter()
+                    .map(|&[x, y]| Point2::new(x, y))
+                    .collect(),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(needs_exact_noding(&edges, 256.0, 1e-6), Some(false));
+        edges.push(ProjectedEdge {
+            edge: fixture.edge(128, 129),
+            uv: vec![Point2::new(129.0, -1.0), Point2::new(129.0, 1.0)],
+        });
+        assert_eq!(needs_exact_noding(&edges, 256.0, 1e-6), Some(true));
     }
 
     #[test]
@@ -1834,11 +1895,11 @@ mod tests {
             },
         ];
         assert!(
-            !needs_exact_noding(&edges, 1.0, 1.0e-6),
+            needs_exact_noding(&edges, 1.0, 1.0e-6) == Some(false) == Some(true),
             "a coarsely admitted shared endpoint does not need a second node"
         );
         assert!(
-            needs_exact_noding(&edges, 1.0, 1.0e-8),
+            needs_exact_noding(&edges, 1.0, 1.0e-8) == Some(true),
             "two endpoints 500 nm apart cannot share identity at 10 nm precision"
         );
     }

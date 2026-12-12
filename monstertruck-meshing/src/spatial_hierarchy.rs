@@ -5,6 +5,7 @@
 
 use std::ops::Range;
 
+/// Axis-aligned bounds in an arbitrary coordinate dimension.
 #[derive(Clone, Copy, Debug)]
 pub struct Bounds<const N: usize> {
     pub(crate) low: [f64; N],
@@ -12,7 +13,9 @@ pub struct Bounds<const N: usize> {
 }
 
 impl<const N: usize> Bounds<N> {
-    pub(crate) fn from_points<const M: usize>(points: [[f64; N]; M]) -> Self {
+    /// Enclose all supplied points. Callers must provide finite coordinates.
+    #[must_use]
+    pub fn from_points<const M: usize>(points: [[f64; N]; M]) -> Self {
         let mut low = [f64::INFINITY; N];
         let mut high = [f64::NEG_INFINITY; N];
         for point in points {
@@ -22,6 +25,16 @@ impl<const N: usize> Bounds<N> {
             }
         }
         Self { low, high }
+    }
+
+    /// Test closed box overlap, allowing a nonnegative coordinate padding.
+    /// Callers choose a conservative padding appropriate to their narrow phase.
+    #[must_use]
+    pub fn overlaps_with_padding(self, other: Self, padding: f64) -> bool {
+        (0..N).all(|axis| {
+            self.high[axis] + padding >= other.low[axis]
+                && other.high[axis] + padding >= self.low[axis]
+        })
     }
 
     #[cfg(feature = "analyzers")]
@@ -72,6 +85,7 @@ struct Node<const N: usize> {
     children: Children,
 }
 
+/// Immutable hierarchy over entries reordered into contiguous leaf ranges.
 #[derive(Clone, Debug)]
 pub struct SpatialHierarchy<const N: usize> {
     nodes: Vec<Node<N>>,
@@ -124,7 +138,8 @@ impl<const N: usize> SpatialHierarchy<N> {
     /// Rearrange entries into contiguous leaves. No geometry is moved during
     /// recursive median selection; compact records retain bounds and
     /// precomputed centroid keys in contiguous storage.
-    pub(crate) fn new<T: Copy>(entries: &mut Vec<T>, bounds: impl Fn(T) -> Bounds<N>) -> Self {
+    #[must_use]
+    pub fn new<T: Copy>(entries: &mut Vec<T>, bounds: impl Fn(T) -> Bounds<N>) -> Self {
         if entries.is_empty() {
             return Self { nodes: Vec::new() };
         }
@@ -222,7 +237,8 @@ impl<const N: usize> SpatialHierarchy<N> {
 
     /// Visit all potentially overlapping contiguous leaf ranges; false
     /// from the caller terminates the query immediately.
-    pub(crate) fn all_matching(
+    #[must_use]
+    pub fn all_matching(
         &self,
         overlaps: impl Fn(Bounds<N>) -> bool,
         mut predicate: impl FnMut(Range<usize>) -> bool,
