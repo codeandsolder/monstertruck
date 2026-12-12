@@ -103,6 +103,7 @@ impl Line<Point2> {
 impl<P: ControlPoint<f64>> ParametricCurve for Line<P> {
     type Point = P;
     type Vector = P::Diff;
+    fn affine_endpoints(&self) -> Option<[P; 2]> { Some([self.0, self.1]) }
     #[inline]
     fn derivative_n(&self, n: usize, t: f64) -> Self::Vector {
         match n {

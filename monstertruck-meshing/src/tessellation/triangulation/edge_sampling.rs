@@ -4,6 +4,8 @@
 //! line or point. Refining a face's private trim would introduce T-junctions;
 //! refine the common topological edges before any incident face is meshed.
 
+use super::ParametricSurface3D;
+use super::edge_accuracy::{refine_incident_chains, refined_chain};
 use super::{
     CompressedEdge, CompressedEdgeIndex, CompressedEdgeUse, CompressedFace, CompressedTrimmedFace,
     Edge, HashMap, InnerSpace, KERNEL_EPSILON, Parallelizable, Point3, PolylineCurve,
@@ -210,6 +212,7 @@ impl<F: Parallelizable, K: Clone + Eq + Hash> ProjectedFaces<'_, F, K> {
         mut original: HashMap<K, PolylineCurve>,
         project: &(impl Fn(&State, usize, &F) -> ProjectedBoundary + Parallelizable),
         mut restore: impl FnMut(&mut State, &K, PolylineCurve),
+        requires_projection_repair: bool,
     ) {
         while !original.is_empty() {
             let transitions = self
@@ -228,7 +231,10 @@ impl<F: Parallelizable, K: Clone + Eq + Hash> ProjectedFaces<'_, F, K> {
                 .collect();
             let restore_keys: HashSet<_> = original
                 .keys()
-                .filter(|edge| !repaired.contains(edge) || regressed.contains(edge))
+                .filter(|edge| {
+                    (requires_projection_repair && !repaired.contains(edge))
+                        || regressed.contains(edge)
+                })
                 .cloned()
                 .collect();
             if restore_keys.is_empty() {
@@ -253,8 +259,11 @@ fn refine_projected_boundaries<State: Parallelizable, F: Parallelizable, K: Clon
     tolerance: f64,
     project: impl Fn(&State, usize, &F) -> ProjectedBoundary + Parallelizable,
     face_edges: impl Fn(&F) -> Vec<K>,
-    mut refine: impl FnMut(&mut State, &K, f64) -> Option<PolylineCurve>,
-    restore: impl FnMut(&mut State, &K, PolylineCurve),
+    (mut refine, mut restore): (
+        impl FnMut(&mut State, &K, f64) -> Option<PolylineCurve>,
+        impl FnMut(&mut State, &K, PolylineCurve),
+    ),
+    accuracy: impl FnOnce(&mut State, &[F], &[Vec<K>]) -> HashMap<K, PolylineCurve>,
 ) -> Vec<Option<Vec<PolyBoundaryPiece>>> {
     #[cfg(not(target_arch = "wasm32"))]
     let projected: Vec<_> = faces
@@ -279,6 +288,17 @@ fn refine_projected_boundaries<State: Parallelizable, F: Parallelizable, K: Clon
         incidence,
         initial_usable,
     };
+    let accuracy_changes = accuracy(state, faces, &plan.incidence);
+    if !accuracy_changes.is_empty() {
+        let changed = accuracy_changes.keys().cloned().collect();
+        plan.reproject_changed(state, &changed, &project);
+        plan.reconcile(state, accuracy_changes, &project, &mut restore, false);
+        plan.initial_usable = plan
+            .projected
+            .iter()
+            .map(ProjectedBoundary::usable)
+            .collect();
+    }
     let mut original = HashMap::default();
     let mut chord = tolerance;
     loop {
@@ -309,7 +329,7 @@ fn refine_projected_boundaries<State: Parallelizable, F: Parallelizable, K: Clon
         }
         plan.reproject_changed(state, &changed, &project);
     }
-    plan.reconcile(state, original, &project, restore);
+    plan.reconcile(state, original, &project, restore, true);
     plan.projected.into_iter().map(|face| face.pieces).collect()
 }
 
@@ -397,13 +417,28 @@ where
             ProjectedBoundary::new(collect(index, face, &context), face.surface())
         },
         |face| face.wires().iter().flatten().map(F::edge_index).collect(),
-        |edges, &index, chord| {
-            let (sample, original) = edges.get_mut(index).zip(original.get(index))?;
-            let candidate = refined_polyline(&original.curve, &sample.curve, chord)?;
-            Some(std::mem::replace(&mut sample.curve, candidate))
-        },
-        |edges, &index, previous| {
-            edges[index].curve = previous;
+        (
+            |edges: &mut Vec<CompressedEdge<PolylineCurve>>, &index: &usize, chord| {
+                let (sample, original) = edges.get_mut(index).zip(original.get(index))?;
+                let candidate = refined_polyline(&original.curve, &sample.curve, chord)?;
+                Some(std::mem::replace(&mut sample.curve, candidate))
+            },
+            |edges, &index, previous| {
+                edges[index].curve = previous;
+            },
+        ),
+        |edges, faces, incidence| {
+            refine_incident_chains(
+                faces,
+                incidence,
+                |face| face.surface().analytic_facet_model(),
+                |&index, carriers| {
+                    let (sample, original) = edges.get_mut(index).zip(original.get(index))?;
+                    let candidate =
+                        refined_chain(&original.curve, &sample.curve, carriers, tolerance)?;
+                    Some(std::mem::replace(&mut sample.curve, candidate))
+                },
+            )
         },
     )
 }
@@ -445,17 +480,37 @@ pub(super) fn project_live_boundaries<C: PolylineableCurve, S: PreMeshableSurfac
             })
         },
         |face| face.edge_iter().map(|edge| edge.id()).collect(),
-        |sampled, id, chord| {
-            let (original, sample) = originals.get(id).zip(sampled.get(id))?;
-            let candidate = original.with_geometry(|curve| {
-                sample.with_geometry(|polyline| refined_polyline(curve, polyline, chord))
-            })?;
-            let previous = sample.curve();
-            sample.set_curve(candidate);
-            Some(previous)
-        },
-        |sampled, id, previous| {
-            sampled[id].set_curve(previous);
+        (
+            |sampled, id, chord| {
+                let (original, sample) = originals.get(id).zip(sampled.get(id))?;
+                let candidate = original.with_geometry(|curve| {
+                    sample.with_geometry(|polyline| refined_polyline(curve, polyline, chord))
+                })?;
+                let previous = sample.curve();
+                sample.set_curve(candidate);
+                Some(previous)
+            },
+            |sampled, id, previous| {
+                sampled[id].set_curve(previous);
+            },
+        ),
+        |sampled, faces, incidence| {
+            refine_incident_chains(
+                faces,
+                incidence,
+                |face| face.with_geometry(ParametricSurface3D::analytic_facet_model),
+                |id, carriers| {
+                    let (original, sample) = originals.get(id).zip(sampled.get(id))?;
+                    let candidate = original.with_geometry(|curve| {
+                        sample.with_geometry(|polyline| {
+                            refined_chain(curve, polyline, carriers, tolerance)
+                        })
+                    })?;
+                    let previous = sample.curve();
+                    sample.set_curve(candidate);
+                    Some(previous)
+                },
+            )
         },
     )
 }

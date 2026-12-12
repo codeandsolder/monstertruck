@@ -580,7 +580,7 @@ fn periodic_tangent_length_per_radian(
 /// derivative at one parameter alone does not prove that an entire ring
 /// collapses to a point (a periodic chart can have an isolated stationary
 /// parameter without a singular point).
-pub(super) fn sampled_periodic_collapse(
+pub(in super::super) fn sampled_periodic_collapse(
     surface: &impl PreMeshableSurface,
     axis: usize,
     uv: Point2,

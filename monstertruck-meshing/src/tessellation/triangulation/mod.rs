@@ -34,7 +34,9 @@ use web_time::Instant;
 mod boundary;
 mod charted;
 mod diagnostics;
+mod edge_accuracy;
 mod edge_sampling;
+mod facet_refinement;
 mod grid_topology;
 mod mesh;
 mod quad_completion;
@@ -42,7 +44,10 @@ mod quad_completion;
 use boundary::{BoundarySamples, OrientedSamples, PolyBoundary, PolyBoundaryPiece};
 use charted::TrimChart;
 use diagnostics::observe_face_drop;
-pub use diagnostics::{FaceDropReason, classify_face_drop, face_drop_count, reset_face_drop_count};
+pub use diagnostics::{
+    FaceDropReason, classify_face_drop, face_drop_count, reset_face_drop_count,
+    reset_unresolved_facet_face_count, unresolved_facet_face_count,
+};
 use edge_sampling::{
     IndexedProjectionContext, project_indexed_boundaries, project_live_boundaries,
     refine_live_boundaries,

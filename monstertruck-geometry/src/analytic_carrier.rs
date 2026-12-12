@@ -8,40 +8,7 @@
 use crate::prelude::*;
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
 
-/// Unoriented analytic support in 3D physical coordinates.
-///
-/// Axis directions are canonicalized. These values are only created by the
-/// checked constructors below, not by trusting a sampled surface fit.
-#[derive(Clone, Copy, Debug)]
-pub enum AnalyticSupport {
-    Plane {
-        origin: Point3,
-        normal: Vector3,
-    },
-    Sphere {
-        center: Point3,
-        radius: f64,
-    },
-    Cylinder {
-        origin: Point3,
-        axis: Vector3,
-        radius: f64,
-    },
-    Cone {
-        apex: Point3,
-        axis: Vector3,
-        slope: f64,
-        /// A cone's two nappes have the same implicit equation but are
-        /// different physical surface carriers.
-        positive_nappe: bool,
-    },
-    Torus {
-        center: Point3,
-        axis: Vector3,
-        major_radius: f64,
-        minor_radius: f64,
-    },
-}
+pub use monstertruck_core::analytic_support::AnalyticSupport;
 
 /// A structurally certified carrier and the global orientation of its chart.
 #[derive(Clone, Copy, Debug)]

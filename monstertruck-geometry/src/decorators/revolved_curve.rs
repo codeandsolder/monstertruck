@@ -136,6 +136,20 @@ impl<C: ParametricCurve3D> ParametricSurface for RevolutionSurface<C> {
 }
 
 impl<C: ParametricCurve3D + BoundedCurve> ParametricSurface3D for RevolutionSurface<C> {
+    fn analytic_facet_model(
+        &self,
+    ) -> Option<monstertruck_core::analytic_support::AnalyticFacetModel> {
+        let [a, b] = self.curve.affine_endpoints()?;
+        let carrier = crate::analytic_carrier::AnalyticCarrier::linear_revolution(
+            super::Line(a, b),
+            self.origin(),
+            self.axis(),
+            super::Matrix4::from_scale(1.0),
+            true,
+        )?;
+        Some(monstertruck_core::analytic_support::AnalyticFacetModel::new(carrier.support()))
+    }
+
     #[inline]
     fn normal(&self, u: f64, v: f64) -> Vector3 {
         let (start, end) = self.curve.range_tuple();

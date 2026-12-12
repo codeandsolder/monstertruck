@@ -3,7 +3,9 @@
     reason = "parameter grid and indexed mesh names encode paired geometric axes and topology"
 )]
 
+use super::facet_refinement::{EdgeKey, edge_key as position_edge_key, refine_facets};
 use monstertruck_core::tolerance::DEFAULT_NUMERICAL_TOLERANCES;
+use rustc_hash::FxHashSet as HashSet;
 use std::collections::BTreeMap;
 
 use super::grid_topology::{covers_period, position_identities};
@@ -147,14 +149,19 @@ where
             }
         }
     }
-    PolygonMesh::new_unchecked(
+    let mut mesh = PolygonMesh::new_unchecked(
         StandardAttributes {
             positions,
             uv_coords,
             normals,
         },
         faces,
-    )
+    );
+    refine_facets(&mut mesh, surface, &HashSet::default(), tolerance);
+    if primitive_mode != TessellationPrimitiveMode::Triangles && mesh.quad_faces().is_empty() {
+        merge_iso_grid_cells(&mut mesh, &udiv, &vdiv);
+    }
+    mesh
 }
 
 /// Tessellates one surface trimmed by polyline.
@@ -208,6 +215,15 @@ where
         ),
         insert_boundary_start,
     );
+    let protected = if surface.analytic_facet_model().is_some() {
+        triangulation
+            .undirected_edges()
+            .filter(|edge| edge.is_constraint_edge())
+            .map(|edge| edge.vertices().map(|vertex| vertex.fix()))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     let insert_surface_start = Instant::now();
     if let Some((udiv, vdiv)) = grid {
         insert_surface_grid(&mut triangulation, polyboundary, udiv.to_vec(), vdiv);
@@ -226,13 +242,16 @@ where
         format!("vertices={}", triangulation.num_vertices()),
         insert_surface_start,
     );
-    triangulation_into_polymesh(
+    let (mut mesh, protected) = triangulation_into_polymesh(
         triangulation.vertices(),
         triangulation.inner_faces(),
         surface,
         polyboundary,
         &boundary_map,
-    )
+        &protected,
+    );
+    refine_facets(&mut mesh, surface, &protected, tolerance);
+    mesh
 }
 
 /// Merge only two existing CDT triangles that exactly cover a grid cell.
@@ -287,9 +306,20 @@ fn merge_iso_grid_cells(mesh: &mut PolygonMesh, udiv: &[f64], vdiv: &[f64]) {
             vertices[corner] = Some(*vertex);
         }
         if valid && let [Some(a), Some(b), Some(c), Some(d)] = vertices {
+            let first_triangle = &mesh.tri_faces()[*first];
+            let second_triangle = &mesh.tri_faces()[*second];
+            let shared =
+                |vertex| first_triangle.contains(&vertex) && second_triangle.contains(&vertex);
+            let quad = if shared(a) && shared(c) {
+                [a, b, c, d]
+            } else if shared(b) && shared(d) {
+                [b, c, d, a]
+            } else {
+                continue;
+            };
             removed[*first] = true;
             removed[*second] = true;
-            quads.push([a, b, c, d]);
+            quads.push(quad);
         }
     }
     let triangles = mesh
@@ -464,54 +494,46 @@ fn triangle_area(point0: Point3, point1: Point3, point2: Point3) -> f64 {
     vector0.cross(vector1).magnitude() * 0.5
 }
 
-fn is_convex_quad(quad: [Point3; 4]) -> bool {
-    let diagonal0 = quad[1].to_vec() - quad[0].to_vec();
-    let diagonal1 = quad[2].to_vec() - quad[0].to_vec();
-    let normal = diagonal0.cross(diagonal1);
-    if normal.so_small() {
-        false
-    } else {
-        let (has_positive, has_negative, has_nonzero) = quad
-            .iter()
-            .enumerate()
-            .map(|(index, _)| corner_turn(quad, index, normal))
-            .fold(
-                (false, false, false),
-                |(positive, negative, nonzero), turn| {
-                    (
-                        positive || turn > KERNEL_EPSILON,
-                        negative || turn < -KERNEL_EPSILON,
-                        nonzero || f64::abs(turn) > KERNEL_EPSILON,
-                    )
-                },
-            );
-        has_nonzero && !(has_positive && has_negative)
-    }
+fn unit_edge(edge: Vector3) -> Option<Vector3> {
+    let length = edge.magnitude();
+    (length.is_finite() && length > 0.0).then(|| edge / length)
 }
 
-fn corner_turn(quad: [Point3; 4], index: usize, normal: Vector3) -> f64 {
-    let previous = quad[(index + 3) % 4];
-    let current = quad[index];
-    let next = quad[(index + 1) % 4];
-    let edge0 = current.to_vec() - previous.to_vec();
-    let edge1 = next.to_vec() - current.to_vec();
-    edge0.cross(edge1).dot(normal)
+fn is_convex_quad(quad: [Point3; 4]) -> bool {
+    // All turns must have the same orientation. Normalize the edges before
+    // comparing the turns: an unnormalized cross-dot-cross scales as length
+    // to the fourth power, whereas convexity is independent of physical units.
+    let [Some(a), Some(b), Some(c), Some(d)] =
+        std::array::from_fn(|i| unit_edge(quad[(i + 1) % 4] - quad[i]))
+    else {
+        return false;
+    };
+    let edges = [a, b, c, d];
+    let turns = std::array::from_fn::<_, 4, _>(|i| edges[i].cross(edges[(i + 1) % 4]));
+    let Some(normal) = turns
+        .iter()
+        .copied()
+        .max_by(|a, b| a.magnitude2().total_cmp(&b.magnitude2()))
+        .and_then(unit_edge)
+    else {
+        return false;
+    };
+    let angular_slack = 64.0 * f64::EPSILON;
+    turns
+        .into_iter()
+        .all(|turn| turn.dot(normal) >= -angular_slack)
 }
 
 fn corner_angle(quad: [Point3; 4], index: usize) -> Option<f64> {
-    let previous = quad[(index + 3) % 4];
     let current = quad[index];
-    let next = quad[(index + 1) % 4];
-    let vector0 = previous.to_vec() - current.to_vec();
-    let vector1 = next.to_vec() - current.to_vec();
-    let length0 = vector0.magnitude();
-    let length1 = vector1.magnitude();
-    if length0.so_small() || length1.so_small() {
-        None
-    } else {
-        let cosine = (vector0.dot(vector1) / (length0 * length1)).clamp(-1.0, 1.0);
-        Some(cosine.acos())
-    }
+    let incoming = unit_edge(quad[(index + 3) % 4] - current)?;
+    let outgoing = unit_edge(quad[(index + 1) % 4] - current)?;
+    Some(
+        incoming
+            .cross(outgoing)
+            .magnitude()
+            .atan2(incoming.dot(outgoing)),
+    )
 }
 
 fn create_midpoint_vertex(
@@ -840,7 +862,8 @@ fn triangulation_into_polymesh<'a>(
     surface: &impl ParametricSurface3D,
     polyline: &PolyBoundary,
     boundary_map: &HashMap<FixedVertexHandle, Point3>,
-) -> PolygonMesh {
+    protected: &[[FixedVertexHandle; 2]],
+) -> (PolygonMesh, HashSet<EdgeKey>) {
     let mut positions = Vec::<Point3>::new();
     let mut uv_coords = Vec::<Vector2>::new();
     let mut normals = Vec::<Vector3>::new();
@@ -902,12 +925,17 @@ fn triangulation_into_polymesh<'a>(
             (a.pos != b.pos && b.pos != c.pos && a.pos != c.pos).then_some(vertices)
         })
         .collect();
-    PolygonMesh::new_unchecked(
+    let protected = protected
+        .iter()
+        .filter_map(|[a, b]| Some(position_edge_key(vmap.get(a)?.pos, vmap.get(b)?.pos)))
+        .collect();
+    let mesh = PolygonMesh::new_unchecked(
         StandardAttributes {
             positions,
             uv_coords,
             normals,
         },
         Faces::from_tri_and_quad_faces(tri_faces, Vec::new()),
-    )
+    );
+    (mesh, protected)
 }

@@ -70,11 +70,34 @@ pub struct CarrierResidual {
     pub minimum_profile_radius: Option<f64>,
 }
 
+/// Bound the actual filled triangle in physical space.
+///
+/// Affine embeddings
+/// preserve its barycentric domain; the operator-norm bound transports
+/// local carrier deviation without assuming a similarity transformation.
+#[must_use = "the bound must be compared with the requested physical tolerance"]
+pub fn measure_analytic_facet(
+    model: &monstertruck_core::analytic_support::AnalyticFacetModel,
+    triangle: [Point3; 3],
+    tolerance: f64,
+) -> Option<f64> {
+    let scale = model.distance_scale();
+    let local = triangle.map(|point| model.local_point(point));
+    let bound = SurfaceCarrier::from(model.support())
+        .measure_filled_polygon(&local, tolerance / scale)?
+        * scale;
+    bound.is_finite().then_some(bound)
+}
+
 /// Extract the geometric locus from a certified native carrier. Chart
 /// orientation remains in the original certificate, not this profile.
 impl From<AnalyticCarrier> for SurfaceCarrier {
-    fn from(carrier: AnalyticCarrier) -> Self {
-        match carrier.support() {
+    fn from(carrier: AnalyticCarrier) -> Self { Self::from(carrier.support()) }
+}
+
+impl From<AnalyticSupport> for SurfaceCarrier {
+    fn from(support: AnalyticSupport) -> Self {
+        match support {
             AnalyticSupport::Plane { origin, normal } => Self::Plane { origin, normal },
             AnalyticSupport::Cylinder {
                 origin,
@@ -333,7 +356,7 @@ impl SurfaceCarrier {
                 Some(max)
             }
             Self::LinearRevolution { axis, .. } if unit(axis) => {
-                LinearMeridian::from_carrier(self)?.absolute_polygon_bound(points)
+                LinearMeridian::from_carrier(self)?.polygon_bound_to_budget(points, budget)
             }
             Self::CircularRevolution {
                 axial_center,

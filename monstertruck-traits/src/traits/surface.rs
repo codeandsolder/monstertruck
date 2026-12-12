@@ -225,6 +225,15 @@ impl<S: ParametricSurface<Point = Point2, Vector = Vector2>> ParametricSurface2D
 
 /// 3D parametric surface
 pub trait ParametricSurface3D: ParametricSurface<Point = Point3, Vector = Vector3> {
+    /// Structurally known analytic carrier for continuous filled-facet bounds.
+    /// No sampled fit or finite-trim certificate is implied. Unknown surface
+    /// representations return no model.
+    fn analytic_facet_model(
+        &self,
+    ) -> Option<monstertruck_core::analytic_support::AnalyticFacetModel> {
+        None
+    }
+
     /// Certify that evaluation is affine in the two chart coordinates.
     ///
     /// An affine chart maps straight parameter-space chords to straight
@@ -292,6 +301,12 @@ pub trait ParametricSurface3D: ParametricSurface<Point = Point3, Vector = Vector
 }
 
 impl<S: ParametricSurface3D> ParametricSurface3D for &S {
+    fn analytic_facet_model(
+        &self,
+    ) -> Option<monstertruck_core::analytic_support::AnalyticFacetModel> {
+        (*self).analytic_facet_model()
+    }
+
     fn has_affine_parameterization(&self) -> bool { (*self).has_affine_parameterization() }
 
     fn closed_chart_periods(&self) -> (Option<f64>, Option<f64>) { (*self).closed_chart_periods() }
@@ -310,6 +325,12 @@ impl<S: ParametricSurface3D> ParametricSurface3D for &S {
 }
 
 impl<S: ParametricSurface3D> ParametricSurface3D for Box<S> {
+    fn analytic_facet_model(
+        &self,
+    ) -> Option<monstertruck_core::analytic_support::AnalyticFacetModel> {
+        (**self).analytic_facet_model()
+    }
+
     fn has_affine_parameterization(&self) -> bool { (**self).has_affine_parameterization() }
 
     fn closed_chart_periods(&self) -> (Option<f64>, Option<f64>) { (**self).closed_chart_periods() }
