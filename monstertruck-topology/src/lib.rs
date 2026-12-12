@@ -187,6 +187,19 @@ pub trait GeometryAccess {
 
     /// Evaluates a callback without copying the underlying geometry.
     fn with_geometry<R>(&self, f: impl FnOnce(&Self::Geometry) -> R) -> R;
+
+    /// Consumes the element, moving its absolute geometry when uniquely owned.
+    ///
+    /// Shared geometry is copied without changing any surviving element.
+    fn into_geometry(self) -> Self::Geometry
+    where Self::Geometry: Clone;
+}
+
+fn take_geometry<T: Clone>(geometry: Arc<Mutex<T>>) -> T {
+    match Arc::try_unwrap(geometry) {
+        Ok(mutex) => mutex.into_inner(),
+        Err(shared) => shared.lock().clone(),
+    }
 }
 
 impl<P> GeometryAccess for Vertex<P> {
@@ -194,6 +207,12 @@ impl<P> GeometryAccess for Vertex<P> {
 
     #[inline]
     fn with_geometry<R>(&self, f: impl FnOnce(&P) -> R) -> R { f(&self.point.lock()) }
+
+    #[inline]
+    fn into_geometry(self) -> P
+    where P: Clone {
+        take_geometry(self.point)
+    }
 }
 
 impl<P, C> GeometryAccess for Edge<P, C> {
@@ -201,6 +220,12 @@ impl<P, C> GeometryAccess for Edge<P, C> {
 
     #[inline]
     fn with_geometry<R>(&self, f: impl FnOnce(&C) -> R) -> R { f(&self.curve.lock()) }
+
+    #[inline]
+    fn into_geometry(self) -> C
+    where C: Clone {
+        take_geometry(self.curve)
+    }
 }
 
 impl<P, C, S> GeometryAccess for Face<P, C, S> {
@@ -208,6 +233,12 @@ impl<P, C, S> GeometryAccess for Face<P, C, S> {
 
     #[inline]
     fn with_geometry<R>(&self, f: impl FnOnce(&S) -> R) -> R { f(&self.surface.lock()) }
+
+    #[inline]
+    fn into_geometry(self) -> S
+    where S: Clone {
+        take_geometry(self.surface)
+    }
 }
 
 /// `Result` with crate's errors.
@@ -510,3 +541,27 @@ macro_rules! wire { ($($t:expr),* $(,)?) => { $crate::Wire::from_iter([$($t),*])
 /// ```
 #[macro_export]
 macro_rules! shell { ($($t:expr),* $(,)?) => { $crate::Shell::from_iter([$($t),*]) }; }
+
+#[cfg(test)]
+mod geometry_ownership_tests {
+    use super::*;
+
+    #[test]
+    fn consuming_unique_geometry_reuses_allocation_and_shared_geometry_is_independent() -> Result<()>
+    {
+        let geometry = vec![1u8, 2, 3];
+        let allocation = geometry.as_ptr();
+        let face = Face::<(), (), _>::new(Vec::new(), geometry)?;
+        let owned = face.into_geometry();
+        assert_eq!(owned, [1, 2, 3]);
+        assert_eq!(owned.as_ptr(), allocation);
+
+        let face = Face::<(), (), _>::new(Vec::new(), owned)?;
+        let shared = face.clone();
+        let mut extracted = face.into_geometry();
+        extracted[0] = 9;
+        shared.with_geometry(|geometry| assert_eq!(geometry, &[1, 2, 3]));
+        assert_eq!(extracted, [9, 2, 3]);
+        Ok(())
+    }
+}

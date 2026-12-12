@@ -501,10 +501,10 @@ fn partition_evidence<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
             continue;
         };
         let triangulated = Shell::from(vec![face]).triangulation(mesh_tol);
-        let Some(poly_face) = triangulated.first() else {
+        let Some(poly_face) = triangulated.into_iter().next() else {
             continue;
         };
-        let Some(polygon) = poly_face.surface() else {
+        let Some(polygon) = poly_face.into_geometry() else {
             continue;
         };
         by_key.insert(region.key(), polygons.len());
@@ -528,18 +528,21 @@ fn covers_both_input_bounding_boxes<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     mesh_tol: f64,
 ) -> bool {
     fn bounds(shell: &PolyShell) -> Option<(Point3, Point3)> {
-        let mut points = shell
-            .iter()
-            .filter_map(Face::surface)
-            .flat_map(|polygon| polygon.positions().to_vec());
-        let first = points.next()?;
-        Some(points.fold((first, first), |(mut lo, mut hi), p| {
-            for axis in 0..3 {
-                lo[axis] = lo[axis].min(p[axis]);
-                hi[axis] = hi[axis].max(p[axis]);
-            }
-            (lo, hi)
-        }))
+        let mut bounds = None::<(Point3, Point3)>;
+        for face in shell {
+            face.with_geometry(|mesh| {
+                if let Some(mesh) = mesh {
+                    for &point in mesh.positions() {
+                        let (lo, hi) = bounds.get_or_insert((point, point));
+                        for axis in 0..3 {
+                            lo[axis] = lo[axis].min(point[axis]);
+                            hi[axis] = hi[axis].max(point[axis]);
+                        }
+                    }
+                }
+            });
+        }
+        bounds
     }
     let sampled = candidate.triangulation(mesh_tol);
     let (Some((actual_lo, actual_hi)), Some((lhs_lo, lhs_hi)), Some((rhs_lo, rhs_hi))) =
@@ -964,21 +967,7 @@ fn independent_exterior_shell<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     tol: f64,
 ) -> bool {
     let meshed = shell.triangulation(BooleanTolerance::new(tol).mesh_seed);
-    if meshed
-        .iter()
-        .any(|face| face.with_geometry(Option::is_none))
-    {
-        return false;
-    }
-    let mut polygon = meshed.to_polygon();
-    let Some(&origin) = polygon.positions().first() else {
-        return false;
-    };
-    for point in polygon.positions_mut() {
-        *point -= origin.to_vec();
-    }
-    let volume = polygon.volume();
-    volume.is_finite() && volume > 0.0
+    signed_shell_volume(&meshed).is_some_and(|volume| volume.is_finite() && volume > 0.0)
 }
 
 /// The associative union of exterior components avoids putting unrelated
