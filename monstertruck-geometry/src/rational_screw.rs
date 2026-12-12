@@ -26,7 +26,7 @@ pub struct RationalScrewMotion {
 impl RationalScrewMotion {
     /// Construct a motion. Each rational circular span must be strictly
     /// shorter than a half-turn, with positive midpoint weight.
-    #[must_use]
+    #[must_use = "Invalid geometry has no regular motion or section chart."]
     pub fn new(
         origin: Point3,
         axis: Vector3,
@@ -58,31 +58,31 @@ impl RationalScrewMotion {
     }
 
     /// Point on the motion axis.
-    #[must_use]
+    #[must_use = "The origin is needed to place the screw axis."]
     pub const fn origin(self) -> Point3 { self.origin }
 
     /// Unit axis, defining the signs of both rotation and translation.
-    #[must_use]
+    #[must_use = "The unit axis determines the signed motion."]
     pub const fn axis(self) -> Vector3 { self.axis }
 
     /// Signed total angular travel, including multiple turns.
-    #[must_use]
+    #[must_use = "The signed angle determines the rotational travel."]
     pub const fn angle_rad(self) -> f64 { self.angle_rad }
 
     /// Signed total axial travel.
-    #[must_use]
+    #[must_use = "The signed displacement determines axial travel."]
     pub const fn axial_travel_mm(self) -> f64 { self.axial_travel_mm }
 
     /// Number of quadratic circular spans.
-    #[must_use]
+    #[must_use = "The span count determines the authored rational basis."]
     pub const fn spans(self) -> usize { self.spans }
 
     /// Signed axial advance in one positive revolution around the axis.
-    #[must_use]
+    #[must_use = "The returned pitch defines the screw advance."]
     pub fn pitch_mm(self) -> f64 { std::f64::consts::TAU * self.axial_travel_mm / self.angle_rad }
 
     /// Rigid transform of the initial section to the final section.
-    #[must_use]
+    #[must_use = "The returned transform places the final section."]
     pub fn end_transform(self) -> Matrix4 {
         Matrix4::from_translation(self.origin.to_vec() + self.axis * self.axial_travel_mm)
             * Matrix4::from_axis_angle(self.axis, Rad(self.angle_rad))
@@ -91,11 +91,11 @@ impl RationalScrewMotion {
 
     /// Bound the axial difference between this rational path and the
     /// constant-pitch mathematical helix at the same azimuth.
-    #[must_use]
+    #[must_use = "The bound is required when proving screw turns remain disjoint."]
     pub fn max_axial_deviation_mm(self) -> f64 {
         let half_angle = self.angle_rad.abs() / (2.0 * usize_to_f64(self.spans));
         let weight = half_angle.cos();
-        let denominator_min = (1.0 + weight) * 0.5;
+        let denominator_min = 1.0_f64.midpoint(weight);
         // The circular rational azimuth has derivative 2*sin(half)/D(t).
         // Integrate its deviation from uniform angular speed from the
         // nearer endpoint (distance at most 1/2 in local parameter).
@@ -111,10 +111,10 @@ impl RationalScrewMotion {
             * (angular_fraction_error + axial_fraction_error)
     }
 
-    fn count(self) -> usize { self.spans * 2 + 1 }
+    const fn count(self) -> usize { self.spans * 2 + 1 }
 
     /// Euclidean pole and positive relative weight for one path control.
-    #[must_use]
+    #[must_use = "The returned point and weight define a homogeneous control."]
     pub fn control(self, point: Point3, index: usize) -> Option<(Point3, f64)> {
         if index >= self.count() {
             return None;
@@ -160,7 +160,7 @@ impl RationalScrewMotion {
     }
 
     /// Exact rational path of a point under this finite motion.
-    #[must_use]
+    #[must_use = "The returned rational curve represents the authored trajectory."]
     pub fn curve(self, point: Point3) -> Option<NurbsCurve<Vector4>> {
         Some(NurbsCurve::new(
             BsplineCurve::new(self.knots()?, self.controls(point, 1.0)?).ok()?,
@@ -169,7 +169,7 @@ impl RationalScrewMotion {
 
     /// Tensor-product sweep of a positive-weight rational profile. The
     /// original profile is the U direction; screw motion is the V direction.
-    #[must_use]
+    #[must_use = "The returned rational surface represents the swept profile."]
     pub fn surface(self, profile: &BsplineCurve<Vector4>) -> Option<NurbsSurface<Vector4>> {
         let controls = profile
             .control_points()
@@ -182,7 +182,7 @@ impl RationalScrewMotion {
     }
 }
 
-fn finite_point(point: Point3) -> bool {
+const fn finite_point(point: Point3) -> bool {
     point.x.is_finite() && point.y.is_finite() && point.z.is_finite()
 }
 
@@ -210,6 +210,10 @@ pub struct RationalScrewStrip {
     pub max_deviation_mm: f64,
 }
 
+#[expect(
+    clippy::float_cmp,
+    reason = "Repeated knots are exactly equal; merging distinct knots changes the spline basis."
+)]
 fn bezier_partition(knots: &KnotVector, spans: usize) -> bool {
     let n = knots.len();
     if n != spans * 2 + 4 || n < 6 {
@@ -318,7 +322,7 @@ struct ControlNetDeviation {
 }
 
 impl ControlNetDeviation {
-    fn new(anchor: Point3) -> Self {
+    const fn new(anchor: Point3) -> Self {
         Self {
             anchor,
             point_error: 0.0,
@@ -392,13 +396,14 @@ fn certify_motion(
     )
 }
 
-/// Certify a degree-one by piecewise quadratic rational ruled strip in
-/// either parameter direction. The angular step, pitch, and shared axis
+/// Certify a linear-by-quadratic rational screw strip in either parameter direction.
+///
+/// The angular step, pitch, and shared axis
 /// are inferred from the authored poles, never from a tessellation.
 /// Short strips can use the relationship between their two section rails to
 /// recover the axis even when only one angular span is present.
 /// Returns no evidence if the complete net exceeds the supplied allowance.
-#[must_use]
+#[must_use = "A strip must have a successful complete-net certificate before recognition."]
 pub fn certify_rational_screw_strip(
     net: &BsplineSurface<Vector4>,
     tolerance_mm: f64,
@@ -453,6 +458,10 @@ pub fn certify_rational_screw_strip(
     (chart.max_deviation_mm <= tolerance_mm).then_some(chart)
 }
 
+#[expect(
+    clippy::float_cmp,
+    reason = "The endpoint knot multiplicity is an exact property of the authored basis."
+)]
 fn clamped_knots(knots: &KnotVector, degree: usize) -> bool {
     let n = knots.len();
     let multiplicity = degree + 1;
@@ -468,10 +477,14 @@ fn clamped_knots(knots: &KnotVector, degree: usize) -> bool {
 }
 
 /// The exact multiset difference, preserving even distinct very narrow spans.
+#[expect(
+    clippy::float_cmp,
+    reason = "The multiset difference must preserve distinct arbitrarily narrow knot spans."
+)]
 fn missing_knots(original: &KnotVector, reduced: &KnotVector) -> Option<Vec<f64>> {
     let mut remaining = reduced.iter().copied().peekable();
     let mut missing = Vec::new();
-    for &knot in original.iter() {
+    for &knot in original {
         if remaining.peek().is_some_and(|&other| knot == other) {
             remaining.next();
         } else {
@@ -519,6 +532,10 @@ fn refinement_deviation(
     deviation.bound()
 }
 
+#[expect(
+    clippy::float_cmp,
+    reason = "A degree-one section must have exactly the stated clamped knot multiplicities."
+)]
 fn certify_bezier_screw_strip(
     net: &BsplineSurface<Vector4>,
     tolerance_mm: f64,

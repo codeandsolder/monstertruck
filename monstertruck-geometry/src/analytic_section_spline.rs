@@ -10,7 +10,7 @@ use crate::prelude::{BsplineCurve, KnotVector, Point3, Vector3};
 // change the derivative at that endpoint. The caller must certify the
 // modified entire cubic against both carriers and its selected branch.
 /// Build a cubic Hermite span with optional topology endpoint anchors.
-#[must_use]
+#[must_use = "The four returned poles define the anchored cubic."]
 pub fn anchored_hermite(
     a: (Point3, Vector3),
     b: (Point3, Vector3),
@@ -29,7 +29,11 @@ pub fn anchored_hermite(
 
 /// Assemble a continuous piecewise cubic spline, bisecting until each span
 /// passes the caller's full-domain certificate.
-#[must_use]
+#[must_use = "Only a fully certified spline may replace the analytic section."]
+#[expect(
+    clippy::float_cmp,
+    reason = "Only an exactly zero parameter interval is degenerate; the certificate handles finite short spans."
+)]
 pub fn section_curve(
     start: f64,
     end: f64,

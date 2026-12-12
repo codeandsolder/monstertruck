@@ -18,6 +18,7 @@ pub struct ScrewMeridianCarrier {
 }
 
 /// An exact finite intersection curve in increasing screw motion order.
+///
 /// The curve parameter is the normalized authored piecewise quadratic
 /// motion parameter, restricted to the physically admissible interval.
 #[derive(Clone, Debug)]
@@ -33,7 +34,7 @@ struct Affine {
 }
 
 impl Affine {
-    fn at(self, x: f64) -> f64 { self.slope.mul_add(x, self.offset) }
+    const fn at(self, x: f64) -> f64 { self.slope.mul_add(x, self.offset) }
 
     /// Intersect a scalar interval with a closed affine range.
     fn restrict(self, range: &mut [f64; 2], bounds: [f64; 2]) -> Option<()> {
@@ -50,7 +51,7 @@ impl Affine {
 
 fn fraction_at_height(h: f64, start: f64, end: f64, w: f64) -> f64 {
     let fraction = ((h - start) / (end - start)).clamp(0.0, 1.0);
-    if fraction == 0.0 || fraction == 1.0 {
+    if fraction <= 0.0 || fraction >= 1.0 {
         return fraction;
     }
     let (mut lo, mut hi) = (0.0, 1.0);
@@ -60,7 +61,7 @@ fn fraction_at_height(h: f64, start: f64, end: f64, w: f64) -> f64 {
         let t = f64::midpoint(lo, hi);
         let a = 1.0 - t;
         let mixed = w * a * t;
-        let value = (mixed + t * t) / (a * a + 2.0 * mixed + t * t);
+        let value = t.mul_add(t, mixed) / 2.0_f64.mul_add(mixed, a.mul_add(a, t * t));
         if value < fraction {
             lo = t;
         } else {
@@ -72,7 +73,7 @@ fn fraction_at_height(h: f64, start: f64, end: f64, w: f64) -> f64 {
 
 impl RationalScrewMotion {
     /// Invert the monotone rational axial shift, not a linear helix surrogate.
-    #[must_use]
+    #[must_use = "Only an in-domain shift has a screw parameter."]
     pub fn parameter_at_axial_shift(self, shift: f64) -> Option<f64> {
         let travel = self.axial_travel_mm();
         let fraction = shift / travel;
@@ -134,8 +135,9 @@ impl IntersectionChart {
     }
 }
 
-/// Construct the complete intersection of a finite rational screw strip and
-/// a bounded coaxial meridian carrier. The section endpoints are [radius,
+/// Construct a finite screw-strip/coaxial-carrier intersection.
+///
+/// The section endpoints are [radius,
 /// axial station] in the motion frame. Their common radial direction defines
 /// the initial azimuth. Positive radii and a nonparallel meridian crossing
 /// make the intersection single-valued in motion parameter.
@@ -143,21 +145,44 @@ impl IntersectionChart {
 /// Intersect the actual strip and carrier domains, not their infinite
 /// extensions. Returns None for no regular intersection, a parallel or
 /// coincident meridian, invalid inputs, or an unrepresentable result.
-#[must_use]
+#[must_use = "An intersection exists only for a regular finite domain."]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Keep clipping of the finite strip, positive homogeneous controls, and continuity checks in one construction."
+)]
 pub fn intersect_screw_meridian_carrier(
     motion: RationalScrewMotion,
     radial_direction: Vector3,
     section: [[f64; 2]; 2],
     carrier: ScrewMeridianCarrier,
 ) -> Option<ScrewMeridianIntersection> {
-    let [[r0, z0], [r1, z1]] = section;
-    let [ra, za] = carrier.start;
-    let [rb, zb] = carrier.end;
-    if [r0, z0, r1, z1, ra, za, rb, zb]
+    let [
+        [section_radius_start, section_height_start],
+        [section_radius_end, section_height_end],
+    ] = section;
+    let [carrier_radius_start, carrier_height_start] = carrier.start;
+    let [carrier_radius_end, carrier_height_end] = carrier.end;
+    if [
+        section_radius_start,
+        section_height_start,
+        section_radius_end,
+        section_height_end,
+        carrier_radius_start,
+        carrier_height_start,
+        carrier_radius_end,
+        carrier_height_end,
+    ]
+    .into_iter()
+    .any(|v| !v.is_finite())
+        || [
+            section_radius_start,
+            section_radius_end,
+            carrier_radius_start,
+            carrier_radius_end,
+        ]
         .into_iter()
-        .any(|v| !v.is_finite())
-        || [r0, r1, ra, rb].into_iter().any(|r| r <= 0.0)
-        || za == zb
+        .any(|r| r <= 0.0)
+        || carrier_height_start - carrier_height_end == 0.0
     {
         return None;
     }
@@ -167,39 +192,43 @@ pub fn intersect_screw_meridian_carrier(
         return None;
     }
     let radial = radial / length;
-    let slope = (rb - ra) / (zb - za);
-    let intercept = slope.mul_add(-za, ra);
-    let dr = r1 - r0;
-    let dz = z1 - z0;
-    let denominator = slope.mul_add(-dz, dr);
+    let slope =
+        (carrier_radius_end - carrier_radius_start) / (carrier_height_end - carrier_height_start);
+    let intercept = slope.mul_add(-carrier_height_start, carrier_radius_start);
+    let radius_delta = section_radius_end - section_radius_start;
+    let height_delta = section_height_end - section_height_start;
+    let denominator = slope.mul_add(-height_delta, radius_delta);
     // Near-parallel intersection is ill-conditioned, even though division
     // by a tiny nonzero floating denominator would give a formal result.
-    let scale = dr.abs().max((slope * dz).abs());
+    let scale = radius_delta.abs().max((slope * height_delta).abs());
     if !denominator.is_finite() || denominator.abs() <= 64.0 * f64::EPSILON * scale {
         return None;
     }
-    // r0+dr*s = intercept+slope*(z0+dz*s+h).
-    let mut s = Affine {
-        offset: (slope.mul_add(z0, intercept) - r0) / denominator,
+    // r0 + dr*fraction = intercept + slope*(z0 + dz*fraction + h).
+    let mut fraction = Affine {
+        offset: (slope.mul_add(section_height_start, intercept) - section_radius_start)
+            / denominator,
         slope: slope / denominator,
     };
     // A rail on the cylinder is a regular boundary intersection. Numerical
     // reconstruction of an exact mouth radius can shift its constant
     // segment fraction by a few ulps outside [0,1].
-    if s.slope == 0.0 && (-64.0 * f64::EPSILON..=1.0 + 64.0 * f64::EPSILON).contains(&s.offset) {
-        s.offset = s.offset.clamp(0.0, 1.0);
+    if fraction.slope == 0.0
+        && (-64.0 * f64::EPSILON..=64.0_f64.mul_add(f64::EPSILON, 1.0)).contains(&fraction.offset)
+    {
+        fraction.offset = fraction.offset.clamp(0.0, 1.0);
     }
     let radius = Affine {
-        offset: dr.mul_add(s.offset, r0),
-        slope: dr * s.slope,
+        offset: radius_delta.mul_add(fraction.offset, section_radius_start),
+        slope: radius_delta * fraction.slope,
     };
     let height = Affine {
-        offset: dz.mul_add(s.offset, z0),
-        slope: dz.mul_add(s.slope, 1.0),
+        offset: height_delta.mul_add(fraction.offset, section_height_start),
+        slope: height_delta.mul_add(fraction.slope, 1.0),
     };
     if [
-        s.offset,
-        s.slope,
+        fraction.offset,
+        fraction.slope,
         radius.offset,
         radius.slope,
         height.offset,
@@ -212,8 +241,14 @@ pub fn intersect_screw_meridian_carrier(
     }
     let travel = motion.axial_travel_mm();
     let mut range = [travel.min(0.0), travel.max(0.0)];
-    s.restrict(&mut range, [0.0, 1.0])?;
-    height.restrict(&mut range, [za.min(zb), za.max(zb)])?;
+    fraction.restrict(&mut range, [0.0, 1.0])?;
+    height.restrict(
+        &mut range,
+        [
+            carrier_height_start.min(carrier_height_end),
+            carrier_height_start.max(carrier_height_end),
+        ],
+    )?;
     if range.iter().any(|&h| !h.is_finite() || radius.at(h) <= 0.0) {
         return None;
     }
@@ -222,30 +257,30 @@ pub fn intersect_screw_meridian_carrier(
         height,
         radial,
     };
-    let n = usize_to_f64(motion.spans());
-    let delta = travel / n;
-    let w = (motion.angle_rad() * 0.5 / n).cos();
+    let span_count = usize_to_f64(motion.spans());
+    let delta = travel / span_count;
+    let middle_weight = (motion.angle_rad() * 0.5 / span_count).cos();
     let mut controls = Vec::new();
     let mut knots = Vec::new();
     let mut motion_range = None::<[f64; 2]>;
     for index in 0..motion.spans() {
-        let i = usize_to_f64(index);
-        let start = delta * i;
-        let end = delta * (i + 1.0);
+        let span_index = usize_to_f64(index);
+        let start = delta * span_index;
+        let end = delta * (span_index + 1.0);
         let low = range[0].max(start.min(end));
         let high = range[1].min(start.max(end));
         if low >= high {
             continue;
         }
-        let a = fraction_at_height(low, start, end, w);
-        let b = fraction_at_height(high, start, end, w);
+        let a = fraction_at_height(low, start, end, middle_weight);
+        let b = fraction_at_height(high, start, end, middle_weight);
         let lo = a.min(b);
         let hi = a.max(b);
         if lo >= hi {
             continue;
         }
-        let u = (i + lo) / n;
-        let v = (i + hi) / n;
+        let u = (span_index + lo) / span_count;
+        let v = (span_index + hi) / span_count;
         if u >= v {
             return None;
         }

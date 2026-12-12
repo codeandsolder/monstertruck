@@ -194,8 +194,8 @@ impl<P, C, S> Solid<P, C, S> {
             self.edge_iter().map(|e| e.stable_id()).collect(),
         );
         let faces = removed(
-            previous.face_iter().map(|f| f.stable_id()).collect(),
-            self.face_iter().map(|f| f.stable_id()).collect(),
+            previous.face_iter().map(Face::stable_id).collect(),
+            self.face_iter().map(Face::stable_id).collect(),
         );
         self.attributes = previous.attributes.clone();
         self.attributes

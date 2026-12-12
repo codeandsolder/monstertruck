@@ -24,7 +24,7 @@ pub struct PlaneCylinderSection {
 
 impl PlaneCylinderSection {
     /// Form a section of the supplied analytic supports, without fitting them.
-    #[must_use]
+    #[must_use = "No section is available for unsupported or degenerate carriers."]
     pub fn from_supports(a: AnalyticSupport, b: AnalyticSupport) -> Option<Self> {
         let ((
             AnalyticSupport::Plane {
@@ -83,7 +83,7 @@ impl PlaneCylinderSection {
 
     /// Recognize the complete circular tensor before selecting its section.
     /// Both angular-first and axial-first homogeneous representations qualify.
-    #[must_use]
+    #[must_use = "A tensor must certify as a circular cylinder before section construction."]
     pub fn from_plane_and_tensor(plane: &Plane, mut net: BsplineSurface<Vector4>) -> Option<Self> {
         if net.degrees() == (1, 2) {
             net.swap_axes();
@@ -108,7 +108,7 @@ impl PlaneCylinderSection {
         delta - self.axis * delta.dot(self.axis)
     }
 
-    fn supports(self) -> [AnalyticSupport; 2] {
+    const fn supports(self) -> [AnalyticSupport; 2] {
         [
             AnalyticSupport::Plane {
                 origin: self.plane_origin,
@@ -123,7 +123,7 @@ impl PlaneCylinderSection {
     }
 
     /// The complete homogeneous curve must be incident to both carriers.
-    #[must_use]
+    #[must_use = "The caller must inspect the complete geometric certificate before using the section."]
     pub fn certify(self, curve: &NurbsCurve<Vector4>, tolerance: f64) -> bool {
         self.supports()
             .into_iter()
@@ -208,7 +208,7 @@ impl PlaneCylinderSection {
                         return None;
                     }
                 } else {
-                    if direction != 0. && step.signum() != direction {
+                    if direction != 0. && step.is_sign_positive() != direction.is_sign_positive() {
                         return None;
                     }
                     direction = step.signum();
@@ -225,7 +225,7 @@ impl PlaneCylinderSection {
         }
         if !sweep.is_finite()
             || sweep.abs() <= trace_tol / self.radius
-            || sweep.abs() > TAU + 64. * f64::EPSILON
+            || sweep.abs() > 64.0_f64.mul_add(f64::EPSILON, TAU)
         {
             return None;
         }
@@ -242,7 +242,7 @@ impl PlaneCylinderSection {
     /// and within `chord_tolerance` of the selected branch. The output itself
     /// is certified at `proof_tolerance` independently of that mesh allowance.
     /// Its endpoints must register with the actual topology at proof precision.
-    #[must_use]
+    #[must_use = "Only a fully certified finite branch may replace the trace."]
     pub fn curve_from_trace(
         self,
         trace: &[Point3],

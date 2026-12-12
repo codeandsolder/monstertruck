@@ -12,7 +12,7 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 /// The supplied radial basis vectors already include scale. Minor arcs use
 /// a smooth quadratic parameterization with interior knots; major arcs
 /// split at quarter turns to keep all rational weights strictly positive.
-#[must_use]
+#[must_use = "The returned rational curve is the constructed arc."]
 pub fn affine_arc(
     origin: Point3,
     x: Vector3,

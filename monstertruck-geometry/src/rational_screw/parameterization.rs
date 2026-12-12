@@ -18,30 +18,30 @@ impl RationalScrewMotion {
 
     /// Nonnegative, unwrapped angular progress in the actual rational
     /// chart, from zero to the magnitude of the signed motion angle.
-    #[must_use]
+    #[must_use = "Only in-domain parameters have an azimuth."]
     pub fn azimuth_at_parameter(self, parameter: f64) -> Option<f64> {
         let (index, t) = self.span_parameter(parameter)?;
-        if parameter == 1.0 {
+        if parameter >= 1.0 {
             return Some(self.angle_rad().abs());
         }
         let step = self.angle_rad().abs() / usize_to_f64(self.spans());
         let (sin, cos) = (step * 0.5).sin_cos();
         // Numerator of the circular rational quadratic:
         // ((1-t)+t*exp(i*step/2))^2.
-        let angle = 2.0 * (t * sin).atan2((1.0 - t) + t * cos);
+        let angle = 2.0 * (t * sin).atan2(t.mul_add(cos, 1.0 - t));
         Some(step.mul_add(index, angle))
     }
 
     /// Inverse of the nonnegative unwrapped azimuth. The formula follows
     /// by intersecting the complex chord with the ray at half the desired
     /// azimuth, and retains the exact authored rational chart.
-    #[must_use]
+    #[must_use = "Only in-domain angular progress has a parameter."]
     pub fn parameter_at_azimuth(self, progress_rad: f64) -> Option<f64> {
         let total = self.angle_rad().abs();
         if !progress_rad.is_finite() || progress_rad < 0.0 || progress_rad > total {
             return None;
         }
-        if progress_rad == total {
+        if progress_rad >= total {
             return Some(1.0);
         }
         let count = usize_to_f64(self.spans());
@@ -55,17 +55,17 @@ impl RationalScrewMotion {
 
     /// Actual signed axial shift of the rational chart. It is not assumed
     /// linear in either the normalized parameter or the physical azimuth.
-    #[must_use]
+    #[must_use = "Only in-domain parameters have an axial shift."]
     pub fn axial_shift_at_parameter(self, parameter: f64) -> Option<f64> {
         let (index, t) = self.span_parameter(parameter)?;
-        if parameter == 1.0 {
+        if parameter >= 1.0 {
             return Some(self.axial_travel_mm());
         }
         let count = usize_to_f64(self.spans());
         let w = (self.angle_rad() * 0.5 / count).cos();
         let a = 1.0 - t;
         let mixed = w * a * t;
-        let q = (mixed + t * t) / (a * a + 2.0 * mixed + t * t);
+        let q = t.mul_add(t, mixed) / 2.0_f64.mul_add(mixed, a.mul_add(a, t * t));
         Some(self.axial_travel_mm() / count * (index + q))
     }
 }
