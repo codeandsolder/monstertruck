@@ -9,7 +9,7 @@ use super::{
 use monstertruck_geometry::{
     analytic_carrier::AnalyticSupport,
     analytic_torus_plane_section::TorusPlaneSection,
-    prelude::{InnerSpace, NurbsCurve, Vector4},
+    prelude::{NurbsCurve, Vector4},
 };
 use std::f64::consts::{PI, TAU};
 
@@ -86,7 +86,7 @@ pub(super) fn certify_torus_section(
             let endpoints_fit = [(ends[0], start), (ends[1], end)].into_iter().try_fold(
                 0.0_f64,
                 |acc, (key, angle)| {
-                    Some(acc.max((chart.evaluate(angle, branch) - point(decode(key)?)).magnitude()))
+                    Some(acc.max((chart.evaluate(angle, branch) - point(decode(key)?)).norm()))
                 },
             )?;
             let fit = fit.max(endpoints_fit);
