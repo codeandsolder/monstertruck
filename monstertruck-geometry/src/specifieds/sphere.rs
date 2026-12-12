@@ -94,6 +94,18 @@ impl ParametricSurface for Sphere {
 }
 
 impl ParametricSurface3D for Sphere {
+    fn analytic_facet_model(
+        &self,
+    ) -> Option<monstertruck_core::analytic_support::AnalyticFacetModel> {
+        let carrier = crate::analytic_carrier::AnalyticCarrier::sphere_pose(
+            self.center(),
+            self.radius(),
+            super::Matrix4::from_scale(1.0),
+            true,
+        )?;
+        Some(monstertruck_core::analytic_support::AnalyticFacetModel::new(carrier.support()))
+    }
+
     #[inline]
     fn normal(&self, u: f64, v: f64) -> Vector3 {
         Vector3::new(

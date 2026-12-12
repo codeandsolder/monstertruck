@@ -192,6 +192,13 @@ impl ParametricSurface for Plane {
 }
 
 impl ParametricSurface3D for Plane {
+    fn analytic_facet_model(
+        &self,
+    ) -> Option<monstertruck_core::analytic_support::AnalyticFacetModel> {
+        let carrier = crate::analytic_carrier::AnalyticCarrier::plane(self)?;
+        Some(monstertruck_core::analytic_support::AnalyticFacetModel::new(carrier.support()))
+    }
+
     fn has_affine_parameterization(&self) -> bool { true }
 
     #[inline]

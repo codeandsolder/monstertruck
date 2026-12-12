@@ -425,3 +425,130 @@ fn assert_half_cone_geometry(
         "cap #{source_face} area {area}, expected {expected_area}, minimum ratio {minimum_ratio}: {settings}"
     );
 }
+
+#[test]
+fn spherical_cap_meets_filled_facet_tolerance_in_every_mode() -> anyhow::Result<()> {
+    use monstertruck_meshing::analyzers::TriangleSurfaceIndex;
+    let document =
+        ParsedStepSource::parse(include_bytes!("fixtures/occt-spherical-cap-seam.step"))?
+            .resolve(StepCoordinateSpace::Millimetres);
+    let imported = document.import_solid(0, 15)?;
+    let shell = imported
+        .solid
+        .boundaries
+        .first()
+        .context("missing cap shell")?;
+    let face_index = imported
+        .provenance
+        .faces
+        .iter()
+        .position(|face| face.source.face_surface_id == Some(17))
+        .context("missing spherical cap")?;
+    let radius = 0.13;
+    for tolerance in [0.01, 0.005, 0.001, 0.0001] {
+        for mode in [
+            TessellationPrimitiveMode::Triangles,
+            TessellationPrimitiveMode::PreferQuads,
+            TessellationPrimitiveMode::AllQuads,
+            TessellationPrimitiveMode::IsoQuads,
+        ] {
+            let options = TessellationOptions {
+                tolerance,
+                primitive: TessellationPrimitiveOptions {
+                    mode,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mesh = trimmed_cshell_triangulation_with(shell, options, |surface, point, hint| {
+                surface
+                    .search_parameter(point, hint, options.search_trials)
+                    .or_else(|| surface.search_parameter(point, None, options.search_trials))
+            });
+            let stitched = stitch_compressed_shell(&mesh, KERNEL_EPSILON)?;
+            assert_eq!(stitched.shell_condition(), ShellCondition::Closed);
+            let dome = mesh.faces[face_index]
+                .surface
+                .as_ref()
+                .context("missing cap mesh")?;
+            let triangles = || {
+                dome.faces()
+                    .triangle_iter()
+                    .map(|tri| tri.map(|v| dome.positions()[v.pos]))
+            };
+            let index = TriangleSurfaceIndex::new(triangles()).context("empty cap mesh")?;
+            let center = Point3::new(0.0, 0.0, 0.0);
+            let minimum = index
+                .distance2(center)
+                .context("missing nearest facet")?
+                .sqrt();
+            let maximum = triangles()
+                .flatten()
+                .map(|point| (point - center).magnitude())
+                .fold(0.0, f64::max);
+            let deviation = (radius - minimum).max(maximum - radius);
+            assert!(
+                deviation <= tolerance + 1.0e-12,
+                "{mode:?} at {tolerance}: filled facet deviation {deviation}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn spherical_cap_recovers_from_mesh_at_requested_deflection() -> anyhow::Result<()> {
+    use monstertruck_modeling::{
+        Surface,
+        mesh_recovery::{AnalyticRecoveryOptions, NativeRecoveryOptions, recover_native_mesh},
+    };
+    let document =
+        ParsedStepSource::parse(include_bytes!("fixtures/occt-spherical-cap-seam.step"))?
+            .resolve(StepCoordinateSpace::Millimetres);
+    let imported = document.import_solid(0, 15)?;
+    let shell = imported
+        .solid
+        .boundaries
+        .first()
+        .context("missing cap shell")?;
+    for tolerance in [0.001, 0.0001] {
+        let options = TessellationOptions {
+            tolerance,
+            ..Default::default()
+        };
+        let mesh = trimmed_cshell_triangulation_with(shell, options, |surface, point, hint| {
+            surface
+                .search_parameter(point, hint, options.search_trials)
+                .or_else(|| surface.search_parameter(point, None, options.search_trials))
+        });
+        let stitched = stitch_compressed_shell(&mesh, KERNEL_EPSILON)?;
+        // Recover from the polygon mesh alone, at exactly the tessellator's
+        // physical chord budget. No original STEP faces or labels are supplied.
+        let recovery = recover_native_mesh(
+            &stitched,
+            &NativeRecoveryOptions {
+                analytic: AnalyticRecoveryOptions {
+                    source_chord_budget: Some(tolerance),
+                    ..Default::default()
+                },
+                hybrid: None,
+            },
+            |_| {},
+        )?;
+        let native = recovery
+            .shell
+            .with_context(|| format!("incomplete cap recovery at {tolerance}"))?;
+        assert_eq!(native.shell_condition(), ShellCondition::Closed);
+        let mut sphere_count = 0;
+        let mut plane_count = 0;
+        for face in &native {
+            match face.surface() {
+                Surface::Sphere(_) => sphere_count += 1,
+                Surface::Plane(_) => plane_count += 1,
+                other => anyhow::bail!("unexpected recovered carrier {other:?}"),
+            }
+        }
+        assert!(sphere_count > 0 && plane_count > 0);
+    }
+    Ok(())
+}

@@ -28,11 +28,12 @@ use periodic::{
     align_full_period_open_pair, align_periodic_open_pair, close_open_periodic_curve_to_singular,
     compact_periodic_closed_loop, native_boundary_slack, normalize_range,
     open_periodic_closed_loop, periodic_axis_full_span, periodic_min_difference,
-    periodic_open_axis_full_span, sampled_periodic_collapse,
+    periodic_open_axis_full_span,
 };
 
 pub(super) use constraints::ConstraintVertices;
 pub(super) use loops::*;
+pub(super) use periodic::sampled_periodic_collapse;
 pub(super) use projection::*;
 pub(super) use projection_debug::*;
 pub(super) use samples::{BoundarySamples, OrientedSamples};

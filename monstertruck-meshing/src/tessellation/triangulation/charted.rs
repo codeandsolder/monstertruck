@@ -155,6 +155,12 @@ impl<S: PreMeshableSurface> ParametricSurface for TrimChart<'_, S> {
 }
 
 impl<S: PreMeshableSurface> ParametricSurface3D for TrimChart<'_, S> {
+    fn analytic_facet_model(
+        &self,
+    ) -> Option<monstertruck_core::analytic_support::AnalyticFacetModel> {
+        self.original.analytic_facet_model()
+    }
+
     fn has_affine_parameterization(&self) -> bool {
         !self.is_wrapped() && self.original.has_affine_parameterization()
     }
