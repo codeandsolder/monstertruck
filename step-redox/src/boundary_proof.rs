@@ -3,7 +3,7 @@ use crate::math3::{
     add, cross, distance, dot, mul, norm, normalize, point_to_unit_line_distance, sub,
 };
 use crate::numeric::{quantize, quantize_vec3 as vector_key};
-use crate::step_graph::{build_index, entity_ref_value, simple_record};
+use crate::step_graph::{build_index, entity_ref_value, indexed_entity, simple_record};
 use crate::step_identity::ExactSourceClosure;
 use monstertruck_core::tolerance::{DEFAULT_STEP_RECOVERY_TOLERANCES, NATIVE_STEP_RECOVERY_MM};
 use monstertruck_io::step::load::StepModelSpace;
@@ -1228,7 +1228,7 @@ fn resolve_geometric_curve_support(
         if !matches!(support, CurveSupport::Other { .. }) {
             return Some(support);
         }
-        let record = simple_record(&entities[*index.get(&current)?])?;
+        let record = simple_record(indexed_entity(current, entities, index)?)?;
         if !matches!(
             record.name.as_str(),
             "SURFACE_CURVE" | "SEAM_CURVE" | "INTERSECTION_CURVE"

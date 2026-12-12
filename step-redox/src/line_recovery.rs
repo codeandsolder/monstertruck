@@ -4,7 +4,10 @@ use crate::step_entities::{
     ClampedKnotLayout, cartesian_point, entity_ref, entity_ref_list, finite_numeric_list,
     integer_value, positive_integer_list, push_simple, vertex_point,
 };
-use crate::step_graph::{ReferenceGraph, build_index, entity_id, entity_ref_value, simple_record};
+use crate::step_graph::{
+    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity, indexed_entity_mut,
+    simple_record,
+};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use step_p21::ast::{EntityInstance, Parameter, Record};
@@ -77,9 +80,8 @@ pub fn recover_straight_bspline_lines(entities: &mut Vec<EntityInstance>) -> Lin
     for group in groups {
         let vector = emit_direction_vector(entities, &mut next_id, group.unit);
         for candidate in group.candidates {
-            let Some(EntityInstance::Simple { record, .. }) = index
-                .get(&candidate.id)
-                .and_then(|&position| entities.get_mut(position))
+            let Some(EntityInstance::Simple { record, .. }) =
+                indexed_entity_mut(candidate.id, entities, &index)
             else {
                 continue;
             };
@@ -106,9 +108,8 @@ pub fn recover_straight_bspline_lines(entities: &mut Vec<EntityInstance>) -> Lin
                 .inbound()
                 .get(id)
                 .is_none_or(|parents| parents.iter().all(|parent| rewritten.contains(parent)))
-            && index
-                .get(id)
-                .and_then(|&position| simple_record(&entities[position]))
+            && indexed_entity(*id, entities, &index)
+                .and_then(simple_record)
                 .is_some_and(|record| record.name == "CARTESIAN_POINT")
     });
     stats.orphan_points_removed = old_poles.len();
@@ -290,10 +291,7 @@ fn edge_vertices_match_endpoints(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> bool {
-    let Some(&idx) = index.get(&edge_id) else {
-        return false;
-    };
-    let Some(record) = simple_record(&entities[idx]) else {
+    let Some(record) = indexed_entity(edge_id, entities, index).and_then(simple_record) else {
         return false;
     };
     let Parameter::List(params) = &record.parameter else {

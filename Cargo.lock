@@ -3334,6 +3334,7 @@ dependencies = [
  "monstertruck-geometry",
  "monstertruck-io",
  "monstertruck-modeling",
+ "monstertruck-planar",
  "monstertruck-solid",
  "monstertruck-topology",
  "num-traits",

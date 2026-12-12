@@ -36,11 +36,7 @@ impl<'a> StepSection<'a> {
     /// Resolve an entity in this section by its authored ID.
     #[must_use = "The returned source value carries the requested information."]
     pub fn entity(&self, id: u64) -> Option<StepEntity<'a>> {
-        let ordinal = *self.view.index.get(&id)?;
-        let entity = self.view.entities.get(ordinal)?;
-        if entity_id(entity) != id {
-            return None;
-        }
+        let (ordinal, entity) = indexed_entry(id, self.view.entities, self.view.index)?;
         Some(StepEntity {
             source: SourceEntity {
                 data_section: self.data_section,
@@ -88,9 +84,9 @@ impl<'a> StepSectionView<'a> {
     /// Resolve an entity in this section by its authored ID.
     #[must_use = "The returned source value carries the requested information."]
     pub fn entity(&self, id: u64) -> Option<StepEntityView<'a>> {
-        let ordinal = *self.index.get(&id)?;
-        let entity = self.entities.get(ordinal)?;
-        (entity_id(entity) == id).then_some(StepEntityView { entity })
+        Some(StepEntityView {
+            entity: indexed_entity(id, self.entities, self.index)?,
+        })
     }
 }
 
@@ -379,6 +375,47 @@ pub fn build_index(entities: &[EntityInstance]) -> HashMap<u64, usize> {
         .collect()
 }
 
+fn indexed_entry<'a>(
+    id: u64,
+    entities: &'a [EntityInstance],
+    index: &HashMap<u64, usize>,
+) -> Option<(usize, &'a EntityInstance)> {
+    let ordinal = *index.get(&id)?;
+    let entity = entities.get(ordinal)?;
+    (entity_id(entity) == id).then_some((ordinal, entity))
+}
+
+/// Resolve an authored ID only when the index names the correct existing entity.
+#[must_use = "A missing or stale entity must not be used as source evidence."]
+pub fn indexed_entity<'a>(
+    id: u64,
+    entities: &'a [EntityInstance],
+    index: &HashMap<u64, usize>,
+) -> Option<&'a EntityInstance> {
+    indexed_entry(id, entities, index).map(|(_, entity)| entity)
+}
+
+/// Resolve the checked ordinal of an authored entity for an in-place edit.
+#[must_use = "Use only a validated source ordinal."]
+pub fn indexed_entity_ordinal(
+    id: u64,
+    entities: &[EntityInstance],
+    index: &HashMap<u64, usize>,
+) -> Option<usize> {
+    indexed_entry(id, entities, index).map(|(ordinal, _)| ordinal)
+}
+
+/// Resolve an authored entity for mutation, rejecting missing or stale indices.
+#[must_use = "Use the checked mutable source entity."]
+pub fn indexed_entity_mut<'a>(
+    id: u64,
+    entities: &'a mut [EntityInstance],
+    index: &HashMap<u64, usize>,
+) -> Option<&'a mut EntityInstance> {
+    let ordinal = indexed_entity_ordinal(id, entities, index)?;
+    entities.get_mut(ordinal)
+}
+
 /// Return a simple entity record without flattening complex entities.
 #[must_use = "The returned source value carries the requested information."]
 pub const fn simple_record(entity: &EntityInstance) -> Option<&Record> {
@@ -425,6 +462,33 @@ pub fn representation_items_and_context(entity: &EntityInstance) -> Option<(Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_source_access_rejects_stale_out_of_bounds_and_missing_ids() -> anyhow::Result<()> {
+        let mut entities = [
+            "#10=FIRST(#11);".parse::<EntityInstance>()?,
+            "#11=SECOND(#10);".parse::<EntityInstance>()?,
+        ];
+        let index = HashMap::from([(10, 1), (11, 99), (12, 0)]);
+        for id in [10, 11, 12, 13] {
+            assert!(indexed_entity(id, &entities, &index).is_none());
+            assert!(StepSection::new(0, &entities, &index).entity(id).is_none());
+            assert!(StepSectionView::new(&entities, &index).entity(id).is_none());
+            assert!(indexed_entity_mut(id, &mut entities, &index).is_none());
+        }
+        let index = build_index(&entities);
+        let source = indexed_entity_mut(10, &mut entities, &index)
+            .ok_or_else(|| anyhow::anyhow!("valid entity not found"))?;
+        set_entity_id(source, 20);
+        assert!(indexed_entity(10, &entities, &index).is_none());
+        let index = build_index(&entities);
+        assert_eq!(indexed_entity_ordinal(20, &entities, &index), Some(0));
+        assert_eq!(
+            indexed_entity(11, &entities, &index).map(entity_id),
+            Some(11)
+        );
+        Ok(())
+    }
 
     #[test]
     fn reference_rewrite_preserves_order_multiplicity_and_other_parameter_kinds()

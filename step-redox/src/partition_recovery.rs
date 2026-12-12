@@ -7,8 +7,8 @@ use crate::step_entities::{
     styled_items_by_target as styles_by_target, vertex_point,
 };
 use crate::step_graph::{
-    ReferenceGraph, build_index, entity_id, entity_ref_value, simple_record, simple_record_mut,
-    undirected_components, visit_entity_refs,
+    ReferenceGraph, build_index, entity_id, entity_ref_value, indexed_entity, indexed_entity_mut,
+    simple_record, simple_record_mut, undirected_components, visit_entity_refs,
 };
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -199,8 +199,8 @@ fn find_partition_interfaces(
     // face style is evidence that the face may be authored/visible semantics.
     let mut buckets: BTreeMap<FaceKey, Vec<FaceCandidate>> = BTreeMap::new();
     for (&solid, &shell) in solid_shell {
-        let &shell_idx = index.get(&shell)?;
-        for face in direct_refs_of_type(&entities[shell_idx], entities, index, "ADVANCED_FACE") {
+        let shell_entity = indexed_entity(shell, entities, index)?;
+        for face in direct_refs_of_type(shell_entity, entities, index, "ADVANCED_FACE") {
             if styles_by_target.contains_key(&face) {
                 continue;
             }
@@ -328,11 +328,11 @@ fn build_component_plan(
             topology_ok = false;
             break;
         };
-        let Some(&sh_idx) = index.get(&shell) else {
+        let Some(shell_entity) = indexed_entity(shell, entities, index) else {
             topology_ok = false;
             break;
         };
-        for face in direct_refs_of_type(&entities[sh_idx], entities, index, "ADVANCED_FACE") {
+        for face in direct_refs_of_type(shell_entity, entities, index, "ADVANCED_FACE") {
             if !drop_faces.contains(&face) && retained_seen.insert(face) {
                 retained_faces.push(face);
             }
@@ -659,8 +659,10 @@ impl PartitionEmission {
     fn retarget(&self, entities: &mut [EntityInstance]) -> Option<()> {
         let current_index = build_index(entities);
         for (rep, mapping) in &self.rep_replacements {
-            let &idx = current_index.get(rep)?;
-            replace_representation_items(&mut entities[idx], mapping)?;
+            replace_representation_items(
+                indexed_entity_mut(*rep, entities, &current_index)?,
+                mapping,
+            )?;
         }
 
         for entity in entities.iter_mut() {
@@ -726,7 +728,7 @@ fn face_signature(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<(FaceKey, [f64; 3])> {
-    let record = simple_record(entities.get(*index.get(&face)?)?)?;
+    let record = simple_record(indexed_entity(face, entities, index)?)?;
     if record.name != "ADVANCED_FACE" {
         return None;
     }
@@ -768,7 +770,7 @@ fn bound_key(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<BoundKey> {
-    let entity = entities.get(*index.get(&bound)?)?;
+    let entity = indexed_entity(bound, entities, index)?;
     let record = simple_record(entity)?;
     let kind = match record.name.as_str() {
         "FACE_OUTER_BOUND" => 0,
@@ -779,7 +781,7 @@ fn bound_key(
     if loops.len() != 1 {
         return None;
     }
-    let loop_record = simple_record(entities.get(*index.get(&loops[0])?)?)?;
+    let loop_record = simple_record(indexed_entity(loops[0], entities, index)?)?;
     let Parameter::List(params) = &loop_record.parameter else {
         return None;
     };
@@ -787,7 +789,7 @@ fn bound_key(
 
     let mut edges = Vec::new();
     for oe in oes {
-        let oe_record = simple_record(entities.get(*index.get(&oe)?)?)?;
+        let oe_record = simple_record(indexed_entity(oe, entities, index)?)?;
         let edge = oriented_edge_element(oe_record)?;
         edges.push(edge_key(edge, entities, index)?);
     }
@@ -800,19 +802,19 @@ fn face_oriented_edges(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<Vec<u64>> {
-    let face_record = simple_record(entities.get(*index.get(&face)?)?)?;
+    let face_record = simple_record(indexed_entity(face, entities, index)?)?;
     let Parameter::List(params) = &face_record.parameter else {
         return None;
     };
     let bounds = entity_ref_list(params.get(1)?)?;
     let mut out = Vec::new();
     for bound in bounds {
-        let bound_entity = entities.get(*index.get(&bound)?)?;
+        let bound_entity = indexed_entity(bound, entities, index)?;
         let loops = direct_refs_of_type(bound_entity, entities, index, "EDGE_LOOP");
         if loops.len() != 1 {
             return None;
         }
-        let loop_record = simple_record(entities.get(*index.get(&loops[0])?)?)?;
+        let loop_record = simple_record(indexed_entity(loops[0], entities, index)?)?;
         let Parameter::List(loop_params) = &loop_record.parameter else {
             return None;
         };
@@ -826,7 +828,7 @@ fn keyed_face_edges(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<BTreeMap<EdgeKey, (u64, u64)>> {
-    let face_record = simple_record(entities.get(*index.get(&face)?)?)?;
+    let face_record = simple_record(indexed_entity(face, entities, index)?)?;
     let Parameter::List(params) = &face_record.parameter else {
         return None;
     };
@@ -834,18 +836,18 @@ fn keyed_face_edges(
     let mut out = BTreeMap::new();
 
     for bound in bounds {
-        let bound_entity = entities.get(*index.get(&bound)?)?;
+        let bound_entity = indexed_entity(bound, entities, index)?;
         let loops = direct_refs_of_type(bound_entity, entities, index, "EDGE_LOOP");
         if loops.len() != 1 {
             return None;
         }
-        let loop_record = simple_record(entities.get(*index.get(&loops[0])?)?)?;
+        let loop_record = simple_record(indexed_entity(loops[0], entities, index)?)?;
         let Parameter::List(loop_params) = &loop_record.parameter else {
             return None;
         };
         let oes = entity_ref_list(loop_params.get(1)?)?;
         for oe in oes {
-            let oe_record = simple_record(entities.get(*index.get(&oe)?)?)?;
+            let oe_record = simple_record(indexed_entity(oe, entities, index)?)?;
             let edge = oriented_edge_element(oe_record)?;
             let key = edge_key(edge, entities, index)?;
             // Repeated identical edge geometry inside one face would make the
@@ -872,12 +874,12 @@ fn edge_key(
         ends.swap(0, 1);
     }
 
-    let edge_record = simple_record(entities.get(*index.get(&edge)?)?)?;
+    let edge_record = simple_record(indexed_entity(edge, entities, index)?)?;
     let Parameter::List(params) = &edge_record.parameter else {
         return None;
     };
     let geom = entity_ref_value(params.get(3)?)?;
-    let geom_record = simple_record(entities.get(*index.get(&geom)?)?)?;
+    let geom_record = simple_record(indexed_entity(geom, entities, index)?)?;
 
     match geom_record.name.as_str() {
         "LINE" if v0 != v1 => Some(EdgeKey::Line { ends }),
@@ -910,7 +912,7 @@ fn plane_key(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<([i64; 3], i64, [f64; 3])> {
-    let record = simple_record(entities.get(*index.get(&plane)?)?)?;
+    let record = simple_record(indexed_entity(plane, entities, index)?)?;
     if record.name != "PLANE" {
         return None;
     }
@@ -933,7 +935,7 @@ fn axis_location_and_axis(
     entities: &[EntityInstance],
     index: &HashMap<u64, usize>,
 ) -> Option<([f64; 3], [f64; 3])> {
-    let record = simple_record(entities.get(*index.get(&placement)?)?)?;
+    let record = simple_record(indexed_entity(placement, entities, index)?)?;
     if record.name != "AXIS2_PLACEMENT_3D" {
         return None;
     }
@@ -1054,9 +1056,8 @@ fn direct_refs_of_type(
 ) -> Vec<u64> {
     let mut refs = Vec::new();
     visit_entity_refs(entity, &mut |id| {
-        if index
-            .get(&id)
-            .and_then(|idx| simple_record(&entities[*idx]))
+        if indexed_entity(id, entities, index)
+            .and_then(simple_record)
             .is_some_and(|record| record.name == wanted)
         {
             refs.push(id);
