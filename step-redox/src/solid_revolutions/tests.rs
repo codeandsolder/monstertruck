@@ -632,8 +632,15 @@ fn recovers_split_hemispherical_end_topology() -> anyhow::Result<()> {
         faces: &faces,
         edge_faces: &edge_faces,
     };
-    let recovered = detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5], &faces, &context)
-        .ok_or_else(|| anyhow::anyhow!("expected hemispherical recovery"))?;
+    let recovered = recover_meridian_from_faces(
+        99,
+        &[1, 2, 3, 4, 5],
+        &faces,
+        &context,
+        &[],
+        REVOLUTION_SOURCE_SUPPORT_TOL_MM,
+    )
+    .ok_or_else(|| anyhow::anyhow!("expected hemispherical recovery"))?;
 
     assert_eq!(recovered.profile_curves.len(), 4);
     assert!(recovered.max_residual_mm <= 1.0e-12);
@@ -678,7 +685,17 @@ fn recovers_split_hemispherical_end_topology() -> anyhow::Result<()> {
         faces: &tampered,
         edge_faces: &edge_faces,
     };
-    assert!(detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5], &tampered, &context).is_none());
+    assert!(
+        recover_meridian_from_faces(
+            99,
+            &[1, 2, 3, 4, 5],
+            &tampered,
+            &context,
+            &[],
+            REVOLUTION_SOURCE_SUPPORT_TOL_MM
+        )
+        .is_none()
+    );
     Ok(())
 }
 
@@ -690,8 +707,15 @@ fn mixed_curved_graph_recovers_split_sphere_arc() -> anyhow::Result<()> {
         faces: &faces,
         edge_faces: &edge_faces,
     };
-    let recovered = detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5], &faces, &context)
-        .ok_or_else(|| anyhow::anyhow!("expected mixed-curved recovery"))?;
+    let recovered = recover_meridian_from_faces(
+        99,
+        &[1, 2, 3, 4, 5],
+        &faces,
+        &context,
+        &[],
+        REVOLUTION_SOURCE_SUPPORT_TOL_MM,
+    )
+    .ok_or_else(|| anyhow::anyhow!("expected mixed-curved recovery"))?;
     assert_eq!(recovered.profile_curves.len(), 4);
     assert!(recovered.profile_curves.iter().any(|curve| matches!(
         curve,
@@ -714,7 +738,17 @@ fn mixed_curved_graph_recovers_split_sphere_arc() -> anyhow::Result<()> {
         faces: &tampered,
         edge_faces: &edge_faces,
     };
-    assert!(detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5], &tampered, &context).is_none());
+    assert!(
+        recover_meridian_from_faces(
+            99,
+            &[1, 2, 3, 4, 5],
+            &tampered,
+            &context,
+            &[],
+            REVOLUTION_SOURCE_SUPPORT_TOL_MM
+        )
+        .is_none()
+    );
     Ok(())
 }
 
@@ -1084,8 +1118,15 @@ fn recovers_split_quarter_torus_fillet_topology() -> anyhow::Result<()> {
         faces: &faces,
         edge_faces: &edge_faces,
     };
-    let recovered = detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5, 6], &faces, &context)
-        .ok_or_else(|| anyhow::anyhow!("expected torus-fillet recovery"))?;
+    let recovered = recover_meridian_from_faces(
+        99,
+        &[1, 2, 3, 4, 5, 6],
+        &faces,
+        &context,
+        &[],
+        REVOLUTION_SOURCE_SUPPORT_TOL_MM,
+    )
+    .ok_or_else(|| anyhow::anyhow!("expected torus-fillet recovery"))?;
     assert_eq!(recovered.profile_curves.len(), 5);
     assert!(recovered.profile_curves.iter().any(|curve| matches!(
         curve,
@@ -1105,8 +1146,15 @@ fn recovers_split_quarter_torus_fillet_topology() -> anyhow::Result<()> {
         faces: &spindle,
         edge_faces: &edge_faces,
     };
-    let recovered = detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5, 6], &spindle, &context)
-        .ok_or_else(|| anyhow::anyhow!("expected spindle-torus recovery"))?;
+    let recovered = recover_meridian_from_faces(
+        99,
+        &[1, 2, 3, 4, 5, 6],
+        &spindle,
+        &context,
+        &[],
+        REVOLUTION_SOURCE_SUPPORT_TOL_MM,
+    )
+    .ok_or_else(|| anyhow::anyhow!("expected spindle-torus recovery"))?;
     assert!(recovered.profile_curves.iter().any(|curve| matches!(
         curve,
         RecoveredProfileCurve::CircleArc {
@@ -1149,7 +1197,17 @@ fn recovers_split_quarter_torus_fillet_topology() -> anyhow::Result<()> {
         faces: &tampered,
         edge_faces: &edge_faces,
     };
-    assert!(detect_mixed_curved_revolution(99, &[1, 2, 3, 4, 5, 6], &tampered, &context).is_none());
+    assert!(
+        recover_meridian_from_faces(
+            99,
+            &[1, 2, 3, 4, 5, 6],
+            &tampered,
+            &context,
+            &[],
+            REVOLUTION_SOURCE_SUPPORT_TOL_MM
+        )
+        .is_none()
+    );
     Ok(())
 }
 
@@ -1909,4 +1967,28 @@ fn manufacturer_radial_slot_cubics_depart_from_their_own_conical_carriers() -> a
         );
     }
     Ok(())
+}
+
+#[test]
+fn complete_circular_rim_requires_connected_once_covered_edges() {
+    let center = [0.0; 3];
+    let normal = [0.0, 0.0, 1.0];
+    let p = [1.0, 0.0, 0.0];
+    let q = [-1.0, 0.0, 0.0];
+    let mut first = test_circle_edge(1, p, q, center, normal, 1.0);
+    let mut second = test_circle_edge(2, q, p, center, normal, 1.0);
+    first.start_vertex = 1;
+    first.end_vertex = 2;
+    second.start_vertex = 2;
+    second.end_vertex = 1;
+    let certify = |edges| crate::circular_edges::certify_circular_ring(edges, 1.0e-7).is_some();
+    assert!(certify(vec![&first, &second]));
+    second.parameter_forward = false;
+    assert!(!certify(vec![&first, &second]));
+    second.parameter_forward = true;
+    second.end_vertex = 3;
+    assert!(!certify(vec![&first, &second]));
+    let mut whole = test_circle_edge(3, p, p, center, normal, 1.0);
+    whole.end_vertex = whole.start_vertex;
+    assert!(certify(vec![&whole]));
 }

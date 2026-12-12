@@ -9,7 +9,10 @@ use monstertruck_geometry::{
     analytic_curve_incidence::{CircularArcFrame, certify_circular_arc_coverage, propose_circle},
     prelude::{BoundedCurve, NurbsCurve, Point3, Vector3, Vector4},
 };
-use std::f64::consts::TAU;
+use std::{
+    collections::{HashMap, HashSet},
+    f64::consts::TAU,
+};
 
 /// Propose a circle; the returned support is not yet a curve certificate.
 pub fn propose_spline_circle(curve: &NurbsCurve<Vector4>, tolerance: f64) -> Option<CircleSupport> {
@@ -117,4 +120,121 @@ pub fn circle_angle_3d(point: [f64; 3], circle: CircleSupport, tolerance_mm: f64
         return None;
     }
     Some(dot(relative, y_direction).atan2(dot(relative, circle.x_direction)))
+}
+
+/// Two circular supports represent the same physical ring to the source
+/// tolerance. Direction is compared independently of length precision.
+pub(crate) fn same_circle_support(a: CircleSupport, b: CircleSupport, tolerance_mm: f64) -> bool {
+    (a.radius_mm - b.radius_mm).abs() <= tolerance_mm
+        && distance(a.center_mm, b.center_mm) <= tolerance_mm
+        && 1.0 - dot(a.normal, b.normal).abs() <= TOL.sweep_direction
+}
+
+/// Certify a single connected, once-covered circular interface from actual
+/// bounded edge uses. Edges must already have literal or independently
+/// certified circular supports. One periodic edge is a valid whole ring.
+pub(crate) fn prove_complete_circle(
+    circle: CircleSupport,
+    edges: &[OrientedEdgeUse],
+    tolerance_mm: f64,
+) -> Option<()> {
+    if !tolerance_mm.is_finite()
+        || tolerance_mm <= 0.0
+        || !circle.radius_mm.is_finite()
+        || circle.radius_mm <= 0.0
+    {
+        return None;
+    }
+    let normal = normalize(circle.normal, TOL.source_brep_direction)?;
+    let x = normalize(circle.x_direction, TOL.source_brep_direction)?;
+    let circle = CircleSupport {
+        normal,
+        x_direction: x,
+        ..circle
+    };
+    let tolerance = TOL
+        .source_sweep_angle_rad
+        .max(tolerance_mm / circle.radius_mm);
+    let mut neighbors = HashMap::<u64, Vec<u64>>::new();
+    let mut intervals = Vec::new();
+    for edge in edges {
+        let CurveSupport::Circle(authored) = edge.support else {
+            return None;
+        };
+        if !same_circle_support(circle, authored, tolerance_mm) {
+            return None;
+        }
+        neighbors
+            .entry(edge.start_vertex)
+            .or_default()
+            .push(edge.end_vertex);
+        neighbors
+            .entry(edge.end_vertex)
+            .or_default()
+            .push(edge.start_vertex);
+        let sweep = circle_edge_sweep(edge, authored, tolerance_mm)?
+            * dot(authored.normal, normal).signum();
+        if !sweep.is_finite() || sweep.abs() <= TOL.source_sweep_curve_parameter {
+            return None;
+        }
+        let point = if sweep >= 0.0 {
+            edge.start_mm
+        } else {
+            edge.end_mm
+        };
+        let start = circle_angle_3d(point, circle, tolerance_mm)?.rem_euclid(TAU);
+        let end = start + sweep.abs();
+        intervals.extend(
+            [(start, end.min(TAU)), (0.0, (end - TAU).max(0.0))]
+                .into_iter()
+                .filter(|(a, b)| b > a),
+        );
+    }
+    let first = *neighbors.keys().next()?;
+    if neighbors.values().any(|adjacent| adjacent.len() != 2) {
+        return None;
+    }
+    let mut seen = HashSet::new();
+    let mut pending = vec![first];
+    while let Some(vertex) = pending.pop() {
+        if seen.insert(vertex) {
+            pending.extend(neighbors.get(&vertex)?);
+        }
+    }
+    if seen.len() != neighbors.len() {
+        return None;
+    }
+    intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut end = 0.0;
+    let mut discrepancy = 0.0;
+    for (start, stop) in intervals {
+        discrepancy += (start - end).abs();
+        end = stop.max(end);
+    }
+    (discrepancy + (TAU - end).abs() <= tolerance).then_some(())
+}
+
+/// Establish the support and complete coverage of a bounded circular rim.
+/// Prefer a literal source carrier; otherwise use a deterministic edge to
+/// propose the carrier, and certify every edge against it.
+pub(crate) fn certify_circular_ring(
+    mut edges: Vec<&OrientedEdgeUse>,
+    tolerance_mm: f64,
+) -> Option<CircleSupport> {
+    edges.sort_by_key(|edge| {
+        (
+            !matches!(edge.support, CurveSupport::Circle(_)),
+            edge.edge_id,
+        )
+    });
+    let first = normalize_circular_edge(edges.first()?, None, tolerance_mm)?;
+    let CurveSupport::Circle(circle) = first.support else {
+        return None;
+    };
+    let normalized = edges
+        .into_iter()
+        .map(|edge| normalize_circular_edge(edge, Some(circle), tolerance_mm))
+        .collect::<Option<Vec<_>>>()?;
+    prove_complete_circle(circle, &normalized, tolerance_mm)?;
+    Some(circle)
 }

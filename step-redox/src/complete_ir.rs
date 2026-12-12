@@ -5758,6 +5758,47 @@ END-ISO-10303-21;
         Ok(())
     }
 
+    /// One actual OCCT-authored face per periodic carrier, rather than a
+    /// particular exporter's split-cylinder/torus/sphere face multiplicity.
+    #[cfg(feature = "cad-kernel-monstertruck")]
+    #[test]
+    fn unpartitioned_revolved_round_tail_is_automatically_complete_ir() -> Result<()> {
+        let input =
+            include_bytes!("../validation/fixtures/native_minimal_revolved_round_tail.step");
+        let kernel = crate::cad_kernel::monstertruck::MonstertruckKernel::project_standard();
+        let recovered = crate::detect_revolved_round_tails_bytes(input)?;
+        let [tail] = recovered.as_slice() else {
+            bail!(
+                "expected a recognized revolved head and round tail, found {}",
+                recovered.len()
+            );
+        };
+        assert_eq!(tail.source_face_ids.len(), 5);
+        assert_eq!(tail.head.face_ids.len(), 2);
+        let report = recover_complete_ir_with_kernel_bytes(input, &kernel)?;
+        assert_eq!(report.body_count, 1);
+        assert_eq!(
+            report.constructively_recovered_solid_count, 1,
+            "{:?}",
+            report.kernel_recovery_failures
+        );
+        assert_eq!(report.unrecovered_solid_count, 0);
+        let source = report.body_scan.solids[0].source;
+        assert_eq!(report.source_boundary_verified_solids, vec![source]);
+        let fragment = selected_unique_source_fragment(&report)?;
+        fragment.model.validate()?;
+        let rebuilt = kernel.evaluate(&fragment.model, fragment.root)?;
+        assert!(kernel.summarize(&rebuilt).is_single_solid());
+        let parsed = monstertruck_io::step::load::ParsedStepSource::parse(input)?.exchange;
+        assert!(rebuilt_kernel_boundary_matches_source(
+            &kernel,
+            &rebuilt,
+            source.id,
+            &parsed.data[source.data_section].entities
+        )?);
+        Ok(())
+    }
+
     /// The real split-ring antenna must enter the public Complete IR report
     /// as one independently certified editable body, not merely a recognized
     /// helix, a local stock reconstruction or a diagnostic replay.

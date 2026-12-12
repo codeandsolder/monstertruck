@@ -12,12 +12,13 @@ use super::{
     prove_cylinder_between_points, same_cylinder, same_torus, torus_major_direction,
 };
 use crate::brep::{CircleSupport, CurveSupport, OrientedEdgeUse, PlaneSupport, SurfaceSupport};
-use crate::circular_edges::circle_edge_sweep;
-use crate::circular_edges::normalize_circular_edge;
+use crate::circular_edges::{
+    circle_edge_sweep, normalize_circular_edge, prove_complete_circle, same_circle_support,
+};
 use crate::math3::{cross, distance, dot, mul, norm, normalize, point_to_unit_line_distance, sub};
 use crate::reduced_brep::{ReducedFace, ReducedSolid};
 use monstertruck_core::tolerance::DEFAULT_STEP_RECOVERY_TOLERANCES as TOL;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::f64::consts::TAU;
 
 #[derive(Clone)]
@@ -182,7 +183,7 @@ impl<'a> Partition<'a> {
             let candidates = rings.entry(groups).or_default();
             if let Some(ring) = candidates
                 .iter_mut()
-                .find(|ring| same_circle(ring.circle, circle, tolerance_mm))
+                .find(|ring| same_circle_support(ring.circle, circle, tolerance_mm))
             {
                 ring.edges.push(edge);
             } else {
@@ -196,7 +197,7 @@ impl<'a> Partition<'a> {
             .into_iter()
             .flat_map(|(groups, rings)| rings.into_iter().map(move |ring| (groups, ring)))
             .map(|(groups, ring)| {
-                ring.prove_complete(tolerance_mm)?;
+                prove_complete_circle(ring.circle, &ring.edges, tolerance_mm)?;
                 Some(Interface {
                     groups,
                     circle: ring.circle,
@@ -204,12 +205,6 @@ impl<'a> Partition<'a> {
             })
             .collect()
     }
-}
-
-fn same_circle(a: CircleSupport, b: CircleSupport, tolerance_mm: f64) -> bool {
-    near(a.radius_mm, b.radius_mm, tolerance_mm)
-        && distance(a.center_mm, b.center_mm) <= tolerance_mm
-        && 1.0 - dot(a.normal, b.normal).abs() <= DIR_TOL
 }
 
 struct CircleRing {
@@ -223,59 +218,6 @@ fn angle_about(normal: [f64; 3], x: [f64; 3], radial: [f64; 3]) -> f64 {
 
 fn angular_tolerance(radius: f64, tolerance_mm: f64) -> f64 {
     TOL.source_sweep_angle_rad.max(tolerance_mm / radius)
-}
-
-fn split_interval(start: f64, length: f64) -> [(f64, f64); 2] {
-    let end = start + length;
-    [(start, end.min(TAU)), (0.0, (end - TAU).max(0.0))]
-}
-
-impl CircleRing {
-    fn prove_complete(&self, tolerance_mm: f64) -> Option<()> {
-        let circle = self.circle;
-        let normal = normalize(circle.normal, NORMALIZE_MIN)?;
-        let x = normalize(circle.x_direction, NORMALIZE_MIN)?;
-        let tolerance = angular_tolerance(circle.radius_mm, tolerance_mm);
-        let mut degrees = HashMap::<u64, usize>::new();
-        let mut intervals = Vec::new();
-        for edge in &self.edges {
-            let CurveSupport::Circle(authored) = edge.support else {
-                return None;
-            };
-            if !same_circle(circle, authored, tolerance_mm) {
-                return None;
-            }
-            *degrees.entry(edge.start_vertex).or_default() += 1;
-            *degrees.entry(edge.end_vertex).or_default() += 1;
-            let sweep = circle_edge_sweep(edge, authored, tolerance_mm)?
-                * dot(authored.normal, normal).signum();
-            let point = if sweep >= 0.0 {
-                edge.start_mm
-            } else {
-                edge.end_mm
-            };
-            let angle = angle_about(normal, x, sub(point, circle.center_mm)).rem_euclid(TAU);
-            if !sweep.is_finite() || sweep.abs() <= TOL.source_sweep_curve_parameter {
-                return None;
-            }
-            intervals.extend(
-                split_interval(angle, sweep.abs())
-                    .into_iter()
-                    .filter(|(a, b)| b > a),
-            );
-        }
-        if degrees.is_empty() || degrees.values().any(|&count| count != 2) {
-            return None;
-        }
-        intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut end = 0.0;
-        let mut discrepancy = 0.0;
-        for (start, stop) in intervals {
-            discrepancy += (start - end).abs();
-            end = stop.max(end);
-        }
-        (discrepancy + (TAU - end).abs() <= tolerance).then_some(())
-    }
 }
 
 #[derive(Clone, Copy)]
