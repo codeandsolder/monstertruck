@@ -1,7 +1,9 @@
 //! End-to-end source healing, native STEP re-import, and strict mesh topology.
 
-use super::heal_step_document;
-use super::tests::{fixture, request};
+use crate::{
+    full_source_cylinder_healing::{FullSourceCylinderRepair, heal_cylinder_step_document},
+    full_source_hyperbola_healing::{FullSourceHyperbolaRepair, heal_step_document},
+};
 use anyhow::{Context, Result, ensure};
 use monstertruck_io::step::load::{
     ParsedStepSource, StepCoordinateSpace, convert::StepCompressedTrimmedShell,
@@ -10,14 +12,19 @@ use monstertruck_io::step::load::{
 use monstertruck_meshing::prelude::*;
 use monstertruck_topology::shell::ShellCondition;
 
-#[test]
-fn healed_radial_slot_closes_at_the_original_refusal_tolerance() -> Result<()> {
-    let source = ParsedStepSource::parse(fixture())?.resolve(StepCoordinateSpace::Millimetres);
-    let repaired = heal_step_document(fixture(), &[request(93_481), request(120_654)])?;
-    let revised = ParsedStepSource::parse(repaired.step.as_bytes())?
-        .resolve(StepCoordinateSpace::Millimetres);
-    let original = source.import_solid(0, 15_385)?;
-    let healed = revised.import_solid(0, 15_385)?;
+fn assert_repaired_shell(
+    original_bytes: &[u8],
+    repaired_bytes: &[u8],
+    solid_id: u64,
+    face_count: usize,
+    expected_area: f64,
+    expected_volume: f64,
+) -> Result<()> {
+    let source = ParsedStepSource::parse(original_bytes)?.resolve(StepCoordinateSpace::Millimetres);
+    let revised =
+        ParsedStepSource::parse(repaired_bytes)?.resolve(StepCoordinateSpace::Millimetres);
+    let original = source.import_solid(0, solid_id)?;
+    let healed = revised.import_solid(0, solid_id)?;
     // All imported source topology IDs and multiplicities survive, not merely
     // the total count or the newly repaired edge IDs.
     let source_ids = |p: &monstertruck_io::step::load::StepTopologyProvenance| {
@@ -31,7 +38,7 @@ fn healed_radial_slot_closes_at_the_original_refusal_tolerance() -> Result<()> {
         source_ids(&original.provenance),
         source_ids(&healed.provenance)
     );
-    assert_eq!(healed.provenance.faces.len(), 66);
+    assert_eq!(healed.provenance.faces.len(), face_count);
     assert!(
         healed
             .shell_reports
@@ -60,7 +67,7 @@ fn healed_radial_slot_closes_at_the_original_refusal_tolerance() -> Result<()> {
     assert!(stitch_compressed_shell(&original_mesh, KERNEL_EPSILON).is_err());
     drop(original_mesh);
     let healed_mesh = tessellate(healed_shell);
-    assert_eq!(healed_mesh.faces.len(), 66);
+    assert_eq!(healed_mesh.faces.len(), face_count);
     let mut area = 0.0;
     for face in &healed_mesh.faces {
         let mesh = face
@@ -82,7 +89,43 @@ fn healed_radial_slot_closes_at_the_original_refusal_tolerance() -> Result<()> {
     }
     let stitched = stitch_compressed_shell(&healed_mesh, KERNEL_EPSILON)?;
     assert_eq!(stitched.shell_condition(), ShellCondition::Closed);
-    assert!((stitched.volume().abs() - 7.603).abs() < 0.02);
-    assert!((area - 76.838).abs() < 0.1);
+    assert!((stitched.volume() - expected_volume).abs() < 0.02);
+    assert!((area - expected_area).abs() < 0.1);
     Ok(())
+}
+
+#[test]
+fn healed_radial_slot_closes_at_the_original_refusal_tolerance() -> Result<()> {
+    let source = include_bytes!("../../validation/fixtures/production_radial_slot.step");
+    let requests = [(93_481, 125_603, 58_899), (120_654, 75_450, 36_791)].map(
+        |(edge_id, plane_face_id, cone_face_id)| FullSourceHyperbolaRepair {
+            data_section: 0,
+            solid_id: 15_385,
+            edge_id,
+            plane_face_id,
+            cone_face_id,
+            endpoint_tolerance_mm: 1e-8,
+            target_gap_mm: 1e-9,
+            max_source_displacement_mm: 0.000_3,
+        },
+    );
+    let repaired = heal_step_document(source, &requests)?;
+    assert_repaired_shell(source, repaired.step.as_bytes(), 15_385, 66, 76.838, 7.603)
+}
+
+#[test]
+fn healed_mixed_treatment_closes_at_the_original_refusal_tolerance() -> Result<()> {
+    let source = include_bytes!("../../validation/fixtures/native_mixed_treatment_4a6356.step");
+    let requests = [1049, 1063].map(|edge_id| FullSourceCylinderRepair {
+        data_section: 0,
+        solid_id: 171,
+        edge_id,
+        endpoint_tolerance_mm: 1e-8,
+        target_gap_mm: 1e-9,
+        max_source_displacement_mm: 0.000_4,
+        leader_tolerance_mm: 2e-10,
+        max_leader_segments: 8192,
+    });
+    let repaired = heal_cylinder_step_document(source, &requests)?;
+    assert_repaired_shell(source, repaired.step.as_bytes(), 171, 46, 56.985, 7.368)
 }

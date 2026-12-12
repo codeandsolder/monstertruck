@@ -25,10 +25,73 @@ use monstertruck_geometry::prelude::{
 use serde::Serialize;
 
 mod cylinder_intersection;
+#[cfg(test)]
+mod tessellation_tests;
 pub use cylinder_intersection::{
     CylinderHealingCandidate, CylinderHealingEvidence, CylinderHealingRequest,
     propose_cylinder_intersection_healing,
 };
+
+/// Require a caller-owned physical displacement budget independently of the
+/// tessellation tolerance, source uncertainty, or serialization budget.
+pub(crate) fn require_source_displacement_budget(
+    edge_id: u64,
+    upper_mm: f64,
+    budget_mm: f64,
+) -> Result<()> {
+    if !budget_mm.is_finite()
+        || budget_mm <= 0.0
+        || !upper_mm.is_finite()
+        || upper_mm < 0.0
+        || upper_mm > budget_mm
+    {
+        bail!(
+            "source edge #{edge_id} displacement upper bound {upper_mm:.9e} mm exceeds or lacks a valid explicit repair budget {budget_mm:.9e} mm"
+        );
+    }
+    Ok(())
+}
+
+/// A topological edit must not reach an unrelated face or solid through
+/// reverse entity references. Shared carrier geometry is deliberately allowed:
+/// the original geometric records remain untouched in the repaired document.
+pub(crate) fn require_source_repair_scope(
+    entities: &[step_p21::ast::EntityInstance],
+    index: &std::collections::HashMap<u64, usize>,
+    solid_id: u64,
+    edge_id: u64,
+    faces: [u64; 2],
+) -> Result<()> {
+    if index.len() != entities.len() {
+        bail!("original source section contains duplicate entity IDs");
+    }
+    let graph = crate::step_graph::ReferenceGraph::new(entities);
+    let mut visited = std::collections::HashSet::new();
+    let mut pending = vec![edge_id];
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        if let Some(record) = index
+            .get(&id)
+            .and_then(|&position| entities.get(position))
+            .and_then(crate::step_graph::simple_record)
+        {
+            let outside = match record.name.as_str() {
+                "ADVANCED_FACE" | "FACE_SURFACE" => !faces.contains(&id),
+                "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" => id != solid_id,
+                _ => false,
+            };
+            if outside {
+                bail!("source edge is also referenced by unrelated topology #{id}");
+            }
+        }
+        if let Some(parents) = graph.inbound().get(&id) {
+            pending.extend(parents);
+        }
+    }
+    Ok(())
+}
 
 /// Source face-bound loop use of a single original topological edge.
 ///

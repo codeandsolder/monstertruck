@@ -12,10 +12,11 @@ use crate::{
     brep,
     source_edge_healing::{
         CylinderHealingEvidence, CylinderHealingRequest, propose_cylinder_intersection_healing,
+        require_source_displacement_budget, require_source_repair_scope,
     },
     source_edge_locus::StepEdge,
     step_entities::{enumeration_bool, simple_parameters_mut},
-    step_graph::{build_index, entity_id, entity_ref_value, simple_record, visit_entity_refs},
+    step_graph::{build_index, entity_id, entity_ref_value, visit_entity_refs},
     step_io::write_exchange,
 };
 use anyhow::{Context, Result, bail};
@@ -33,6 +34,8 @@ pub struct FullSourceCylinderRepair {
     pub edge_id: u64,
     pub endpoint_tolerance_mm: f64,
     pub target_gap_mm: f64,
+    /// Maximum admitted symmetric displacement including serialized leader error.
+    pub max_source_displacement_mm: f64,
     pub leader_tolerance_mm: f64,
     pub max_leader_segments: u32,
 }
@@ -53,6 +56,7 @@ pub struct FullSourceCylinderRepairEvidence {
     pub leader_arithmetic_margin_mm: f64,
     pub serialized_control_error_upper_mm: f64,
     pub source_to_leader_separation_mm: [f64; 2],
+    pub max_source_displacement_mm: f64,
 }
 
 /// Separately serialized document with its explicit repair manifest.
@@ -60,52 +64,6 @@ pub struct FullSourceCylinderRepairEvidence {
 pub struct FullSourceCylinderHealing {
     pub step: String,
     pub repairs: Vec<FullSourceCylinderRepairEvidence>,
-}
-
-fn verify_scope(
-    source: &DataSection,
-    index: &HashMap<u64, usize>,
-    evidence: &CylinderHealingEvidence,
-) -> Result<()> {
-    if index.len() != source.entities.len() {
-        bail!("original source section contains duplicate entity IDs");
-    }
-    // Reject a modification of a topological edge shared with an unrelated
-    // face or solid. Reusing the *geometry* by other entities is harmless:
-    // the old geometry records are never edited or removed.
-    let mut parents = HashMap::<u64, Vec<u64>>::new();
-    for entity in &source.entities {
-        visit_entity_refs(entity, &mut |child| {
-            parents.entry(child).or_default().push(entity_id(entity));
-        });
-    }
-    let mut visited = HashSet::new();
-    let mut pending = vec![evidence.original_edge_id];
-    while let Some(id) = pending.pop() {
-        if !visited.insert(id) {
-            continue;
-        }
-        if let Some(record) = index
-            .get(&id)
-            .and_then(|&i| source.entities.get(i))
-            .and_then(simple_record)
-        {
-            let outside = match record.name.as_str() {
-                "ADVANCED_FACE" | "FACE_SURFACE" => {
-                    id != evidence.primary_face_id && id != evidence.secondary_face_id
-                }
-                "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" => id != evidence.original_solid_id,
-                _ => false,
-            };
-            if outside {
-                bail!("source edge is also referenced by unrelated topology #{id}");
-            }
-        }
-        if let Some(referencing) = parents.get(&id) {
-            pending.extend(referencing);
-        }
-    }
-    Ok(())
 }
 
 struct PreparedRepair {
@@ -125,7 +83,16 @@ fn prepare(source: &DataSection, request: FullSourceCylinderRepair) -> Result<Pr
         target_gap_mm: request.target_gap_mm,
     })?;
     let index = build_index(&source.entities);
-    verify_scope(source, &index, &candidate.evidence)?;
+    require_source_repair_scope(
+        &source.entities,
+        &index,
+        request.solid_id,
+        request.edge_id,
+        [
+            candidate.evidence.primary_face_id,
+            candidate.evidence.secondary_face_id,
+        ],
+    )?;
     let surface = |face| {
         brep::face_surface(face, &source.entities, &index)
             .context("original cylinder surface disappeared")
@@ -287,8 +254,17 @@ fn apply(
     {
         bail!("serialized leader exceeds its physical error or separation budget");
     }
-    let index = build_index(&section.entities);
     let original = &prepared.evidence;
+    let source_to_leader_separation_mm = [
+        (original.locus_separation_mm[0] - maximum_error).max(0.0),
+        original.locus_separation_mm[1] + maximum_error,
+    ];
+    require_source_displacement_budget(
+        request.edge_id,
+        source_to_leader_separation_mm[1],
+        request.max_source_displacement_mm,
+    )?;
+    let index = build_index(&section.entities);
     let edge = simple_parameters_mut(section, &index, request.edge_id, "EDGE_CURVE")?;
     if edge.len() != 5
         || entity_ref_value(&edge[1]) != Some(original.source_start_vertex_id)
@@ -316,10 +292,8 @@ fn apply(
         leader_error_upper_mm: maximum_error,
         leader_arithmetic_margin_mm: prepared.leader.arithmetic_margin,
         serialized_control_error_upper_mm: control_error_mm,
-        source_to_leader_separation_mm: [
-            (original.locus_separation_mm[0] - maximum_error).max(0.0),
-            original.locus_separation_mm[1] + maximum_error,
-        ],
+        source_to_leader_separation_mm,
+        max_source_displacement_mm: request.max_source_displacement_mm,
         original: prepared.evidence,
     })
 }
@@ -388,9 +362,28 @@ mod tests {
             edge_id,
             endpoint_tolerance_mm: 1e-8,
             target_gap_mm: 1e-9,
+            max_source_displacement_mm: 0.000_4,
             leader_tolerance_mm: 2e-10,
             max_leader_segments: 8192,
         }
+    }
+
+    #[test]
+    fn explicit_displacement_budget_rejects_excessive_or_invalid_repair() -> Result<()> {
+        // Both actual repairs fit a 400 nm allowance. Edge 1049 cannot fit
+        // 100 nm (even its independently measured lower bound exceeds it).
+        for budget in [0.000_1, 0.0, f64::NAN, f64::INFINITY] {
+            let request = FullSourceCylinderRepair {
+                max_source_displacement_mm: budget,
+                ..request(1049)
+            };
+            let result = heal_cylinder_step_document(SOURCE, &[request]);
+            let Err(error) = result else {
+                bail!("invalid displacement budget admitted")
+            };
+            assert!(error.to_string().contains("displacement upper bound"));
+        }
+        Ok(())
     }
 
     #[test]
@@ -424,6 +417,7 @@ mod tests {
                     > repair.original.source_representation_tolerance_mm
             );
             assert!(repair.source_to_leader_separation_mm[1] <= accuracy);
+            assert!(repair.source_to_leader_separation_mm[1] <= repair.max_source_displacement_mm);
             let holder =
                 <monstertruck_io::step::load::Table as EntityTable<EdgeCurveHolder>>::get_owned(
                     table, edge,

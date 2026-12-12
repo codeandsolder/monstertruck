@@ -10,7 +10,10 @@ use monstertruck_io::step::load::StepModelSpace;
 use crate::{
     brep,
     native_hyperbola_intersection::native_healed_intersection_curve,
-    source_edge_healing::{HyperbolaHealingRequest, propose_plane_cone_hyperbola_healing},
+    source_edge_healing::{
+        HyperbolaHealingRequest, propose_plane_cone_hyperbola_healing,
+        require_source_displacement_budget, require_source_repair_scope,
+    },
     source_edge_locus::StepEdge,
     step_entities::{closure_from, named_entity_parameters, simple_parameters_mut},
     step_graph::{
@@ -27,8 +30,6 @@ use std::collections::{HashMap, HashSet};
 use step_p21::ast::{DataSection, EntityInstance, Name, Parameter};
 
 mod plane_boundary;
-#[cfg(test)]
-mod tessellation_tests;
 pub use plane_boundary::PlaneBoundaryEvidence;
 
 /// A requested independently proven replacement of one source edge.
@@ -324,9 +325,13 @@ fn prepare_source_repair(
     request: FullSourceHyperbolaRepair,
 ) -> Result<PreparedSourceRepair> {
     let index = build_index(&source.entities);
-    if index.len() != source.entities.len() {
-        bail!("original source section has duplicated entity IDs");
-    }
+    require_source_repair_scope(
+        &source.entities,
+        &index,
+        request.solid_id,
+        request.edge_id,
+        [request.plane_face_id, request.cone_face_id],
+    )?;
     let scale = source_solid_length_scale_mm(request.solid_id, &source.entities)
         .with_context(|| format!("source scale for solid #{}", request.solid_id))?;
     let candidate = propose_plane_cone_hyperbola_healing(HyperbolaHealingRequest {
@@ -341,19 +346,13 @@ fn prepare_source_repair(
         endpoint_tolerance_mm: request.endpoint_tolerance_mm,
         target_gap_mm: request.target_gap_mm,
     })?;
-    let upper = candidate
-        .evidence
-        .maximum_source_to_healed_locus_separation_mm;
-    if !request.max_source_displacement_mm.is_finite()
-        || request.max_source_displacement_mm <= 0.0
-        || upper > request.max_source_displacement_mm
-    {
-        bail!(
-            "source edge #{} displacement upper bound {upper:.9e} mm exceeds or lacks a valid explicit repair budget {:.9e} mm",
-            request.edge_id,
-            request.max_source_displacement_mm
-        );
-    }
+    require_source_displacement_budget(
+        request.edge_id,
+        candidate
+            .evidence
+            .maximum_source_to_healed_locus_separation_mm,
+        request.max_source_displacement_mm,
+    )?;
     crate::healed_edge_topology::healed_edge_with_source_vertices(
         &candidate,
         &source.entities,
@@ -554,11 +553,11 @@ mod tests {
     use monstertruck_io::step::load::{EdgeCurveHolder, Table};
     use step_p21::tables::EntityTable;
 
-    pub(super) fn fixture() -> &'static [u8] {
+    fn fixture() -> &'static [u8] {
         include_bytes!("../validation/fixtures/production_radial_slot.step")
     }
 
-    pub(super) fn request(edge_id: u64) -> FullSourceHyperbolaRepair {
+    fn request(edge_id: u64) -> FullSourceHyperbolaRepair {
         let (plane_face_id, cone_face_id) = match edge_id {
             93481 => (125_603, 58899),
             120_654 => (75450, 36791),
@@ -772,6 +771,30 @@ mod tests {
             diagnostic.contains("boundary plane incidence not certified"),
             "{diagnostic}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn source_edge_shared_by_another_face_is_not_rewritten() -> Result<()> {
+        let mut source = ParsedStepSource::parse(fixture())?;
+        let section = &mut source.exchange.data[0];
+        let index = build_index(&section.entities);
+        let repair = request(93_481);
+        // Another face uses the very same boundary loop and hence the same
+        // topological edge, even though it is outside the nominated solid.
+        let mut external_face = section.entities[index[&repair.plane_face_id]].clone();
+        let external_id = index.keys().max().copied().context("empty source")? + 1;
+        match &mut external_face {
+            EntityInstance::Simple { id, .. } | EntityInstance::Complex { id, .. } => {
+                *id = external_id
+            }
+        }
+        section.entities.push(external_face);
+        let shared = write_exchange(&source.exchange)?;
+        let Err(error) = heal_step_document(shared.as_bytes(), &[repair]) else {
+            bail!("unrelated face was altered by shared edge repair")
+        };
+        assert!(format!("{error:#}").contains(&format!("unrelated topology #{external_id}")));
         Ok(())
     }
 
