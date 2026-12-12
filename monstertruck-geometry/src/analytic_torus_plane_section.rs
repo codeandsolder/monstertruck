@@ -641,7 +641,7 @@ mod tests {
                         .certify(&spline, 0.001)
                         .ok_or_else(|| anyhow::anyhow!("section coverage"))?;
                     assert_eq!(proof.positive_branch, branch);
-                    assert!((proof.sweep_rad - direction * PI).abs() < 1e-8);
+                    assert!((-direction).mul_add(PI, proof.sweep_rad).abs() < 1e-8);
                     assert!(proof.max_deviation_mm <= 0.001);
                 }
             }
