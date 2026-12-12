@@ -1402,7 +1402,7 @@ mod structural_classification_tests {
         assert!(
             samples
                 .iter()
-                .all(|point| boundary.include(Point2::new(point.x, point.y)))
+                .all(|point| boundary.include(Point2::new(point.x, point.y), 0.0))
         );
     }
 

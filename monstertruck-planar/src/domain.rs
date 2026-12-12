@@ -12,6 +12,12 @@ const fn coord([x, y]: [f64; 2]) -> Coord<f64> { Coord { x, y } }
 #[must_use = "Use the planar geometry result"]
 pub fn turn(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 { orient2d(coord(a), coord(b), coord(c)) }
 
+/// Exact contact between two closed planar segments.
+#[must_use = "Observe the segment contact predicate."]
+pub fn segments_intersect(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+    planar_predicates::intersects(coord(a), coord(b), coord(c), coord(d))
+}
+
 /// Iterate directed cyclic edges of a ring, retaining original IDs.
 #[must_use = "Use the planar geometry result"]
 pub fn edges(ring: &[usize]) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -81,36 +87,190 @@ pub fn orientation(points: &[[f64; 2]], ring: &[usize]) -> Option<bool> {
     planar_predicates::polygon_sign(ring, |id| coord(points[id]))
 }
 
-fn winding(points: &[[f64; 2]], ring: &[usize], p: [f64; 2]) -> Option<i32> {
-    if !valid_ring(points, ring) || !p.into_iter().all(f64::is_finite) {
+/// Oriented half-open ray crossing count and independent boundary membership.
+///
+/// Boundary points are not silently classified as interior or exterior.
+/// The caller chooses whether to admit them. Nonfinite geometry produces
+/// no result, never a zero crossing count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Winding {
+    /// Signed number of crossings of the ray towards positive X.
+    pub crossings: i64,
+    /// Whether the query lies on the boundary (within the requested distance).
+    pub on_boundary: bool,
+}
+
+impl Winding {
+    /// Combine oriented contributions, including holes and retraced edges.
+    #[must_use = "Observe the checked sum of winding contributions."]
+    pub fn combine(self, other: Self) -> Option<Self> {
+        Some(Self {
+            crossings: self.crossings.checked_add(other.crossings)?,
+            on_boundary: self.on_boundary || other.on_boundary,
+        })
+    }
+}
+
+/// One exact half-open crossing contribution, with explicit boundary contact.
+#[must_use = "Distinguish a valid crossing contribution from invalid geometry."]
+pub fn edge_winding(start: [f64; 2], end: [f64; 2], point: [f64; 2]) -> Option<Winding> {
+    if !start
+        .into_iter()
+        .chain(end)
+        .chain(point)
+        .all(f64::is_finite)
+    {
         return None;
     }
-    let mut count = 0_i32;
-    for (a, b) in edges(ring) {
-        let [a, b] = [points[a], points[b]];
-        if on_segment(a, b, p) {
-            return None;
-        }
-        let sign = turn(a, b, p);
-        if !sign.is_finite() {
-            return None;
-        }
-        if a[1] <= p[1] && p[1] < b[1] && sign > 0.0 {
-            count = count.checked_add(1)?;
-        }
-        if b[1] <= p[1] && p[1] < a[1] && sign < 0.0 {
-            count = count.checked_sub(1)?;
+    // A segment strictly outside the ray's closed bounding interval
+    // contributes neither a crossing nor exact boundary contact.
+    if point[1] < start[1].min(end[1])
+        || point[1] > start[1].max(end[1])
+        || point[0] > start[0].max(end[0])
+    {
+        return Some(Winding::default());
+    }
+    let determinant = turn(start, end, point);
+    if !determinant.is_finite() {
+        return None;
+    }
+    let on_boundary =
+        determinant == 0.0 && planar_predicates::in_bounds(coord(start), coord(end), coord(point));
+    let crossings = if start[1] <= point[1] && point[1] < end[1] && determinant > 0.0 {
+        1
+    } else if end[1] <= point[1] && point[1] < start[1] && determinant < 0.0 {
+        -1
+    } else {
+        0
+    };
+    Some(Winding {
+        crossings,
+        on_boundary,
+    })
+}
+
+/// Find a strictly interior witness of an implicitly closed polygon.
+///
+/// Sweep between consecutive distinct vertex coordinates. A nonempty
+/// open cell has a cross-section between two boundary intersections in
+/// such a slab. Test both coordinate directions to avoid depending on a
+/// particular chart aspect ratio. Every returned point is independently
+/// verified by the robust winding predicate; no length or area epsilon
+/// is used. Self-intersections are not certified by this measurement.
+#[must_use = "Use only a verified strict interior witness."]
+pub fn interior_witness(vertices: &[[f64; 2]]) -> Option<[f64; 2]> {
+    if vertices.len() < 3 || !vertices.iter().flatten().all(|v| v.is_finite()) {
+        return None;
+    }
+    for axis in [0, 1] {
+        let other = 1 - axis;
+        let mut levels = vertices.iter().map(|p| p[axis]).collect::<Vec<_>>();
+        levels.sort_by(f64::total_cmp);
+        levels.dedup_by(|a, b| a.total_cmp(b).is_eq());
+        let mut slabs = levels.windows(2).map(|p| (p[0], p[1])).collect::<Vec<_>>();
+        slabs.sort_by(|a, b| (b.1 - b.0).total_cmp(&(a.1 - a.0)));
+        let mut intersections = Vec::new();
+        for (lo, hi) in slabs {
+            let level = lo.midpoint(hi);
+            if level <= lo || level >= hi {
+                continue;
+            }
+            intersections.clear();
+            for (a, b) in vertices.iter().zip(vertices.iter().cycle().skip(1)) {
+                if (a[axis] < level) == (b[axis] < level) {
+                    continue;
+                }
+                let t = (level - a[axis]) / (b[axis] - a[axis]);
+                let cross = (b[other] - a[other]).mul_add(t, a[other]);
+                if !cross.is_finite() {
+                    return None;
+                }
+                intersections.push(cross);
+            }
+            intersections.sort_by(f64::total_cmp);
+            // Consecutive crossings bound the cells of this scanline,
+            // including multiply wound contours. Check winding instead of
+            // assuming that every second interval is filled.
+            for pair in intersections.windows(2) {
+                let cross = pair[0].midpoint(pair[1]);
+                if cross <= pair[0] || cross >= pair[1] {
+                    continue;
+                }
+                let mut point = [0.0; 2];
+                point[axis] = level;
+                point[other] = cross;
+                if polygon_winding(vertices.iter().copied(), point, 0.0)
+                    .is_some_and(|w| !w.on_boundary && w.crossings != 0)
+                {
+                    return Some(point);
+                }
+            }
         }
     }
-    Some(count)
+    None
+}
+
+/// Winding of an implicitly closed polygon. Boundary tolerance is a
+/// distance in the supplied chart, not an orientation determinant threshold.
+///
+/// A zero tolerance uses exact predicates. Empty rings contribute zero.
+#[must_use = "Inspect valid winding and boundary membership."]
+pub fn polygon_winding(
+    vertices: impl IntoIterator<Item = [f64; 2]>,
+    point: [f64; 2],
+    boundary_distance: f64,
+) -> Option<Winding> {
+    if !point.into_iter().all(f64::is_finite)
+        || !boundary_distance.is_finite()
+        || boundary_distance < 0.0
+    {
+        return None;
+    }
+    let mut vertices = vertices.into_iter();
+    let Some(first) = vertices.next() else {
+        return Some(Winding::default());
+    };
+    let mut previous = first;
+    let mut winding = Winding::default();
+    let edge = |start, end| {
+        let mut result = edge_winding(start, end, point)?;
+        if boundary_distance > 0.0 && !result.on_boundary {
+            let squared = monstertruck_core::point_segment_distance_squared(
+                monstertruck_core::Point2::from(point),
+                monstertruck_core::Point2::from(start),
+                monstertruck_core::Point2::from(end),
+            );
+            if !squared.is_finite() {
+                return None;
+            }
+            result.on_boundary = squared.sqrt() <= boundary_distance;
+        }
+        Some(result)
+    };
+    for next in vertices.chain(std::iter::once(first)) {
+        winding = winding.combine(edge(previous, next)?)?;
+        previous = next;
+    }
+    Some(winding)
+}
+
+fn winding(points: &[[f64; 2]], ring: &[usize], p: [f64; 2]) -> Option<i64> {
+    if !valid_ring(points, ring) {
+        return None;
+    }
+    let result = polygon_winding(ring.iter().map(|&id| points[id]), p, 0.0)?;
+    (!result.on_boundary).then_some(result.crossings)
 }
 
 /// Test strict membership in the oriented outer-minus-holes domain.
 #[must_use = "Use the planar geometry result"]
 pub fn inside_domain(points: &[[f64; 2]], loops: &[Vec<usize>], p: [f64; 2]) -> bool {
+    if !p.into_iter().all(f64::is_finite) {
+        return false;
+    }
     loops
         .iter()
-        .try_fold(0_i32, |n, ring| n.checked_add(winding(points, ring, p)?))
+        .try_fold(0_i64, |n, ring| n.checked_add(winding(points, ring, p)?))
         == Some(1)
 }
 
@@ -169,8 +329,8 @@ pub fn segment_in_disk(points: &[[f64; 2]], ring: &[usize], a: [f64; 2], b: [f64
         return false;
     }
     let contains = |p| {
-        matches!(winding(points, ring, p), Some(1))
-            || edges(ring).any(|(i, j)| on_segment(points[i], points[j], p))
+        polygon_winding(ring.iter().map(|&id| points[id]), p, 0.0)
+            .is_some_and(|result| result.on_boundary || matches!(result.crossings, -1 | 1))
     };
     if !contains(a) || !contains(b) {
         return false;
@@ -198,6 +358,57 @@ pub fn segment_in_disk(points: &[[f64; 2]], ring: &[usize], a: [f64; 2], b: [f64
             on_segment(points[i], points[j], a) && on_segment(points[i], points[j], b)
         }) || contains([a[0].midpoint(b[0]), a[1].midpoint(b[1])])
     })
+}
+
+/// Select a nonadjacent interior diagonal from a reflex vertex of a simple ring.
+///
+/// The returned IDs refer to the original projected points. Both ring
+/// orientations are supported. No area, angle, or endpoint-distance threshold
+/// is used for the topological decision. Unlike a general closed-disk segment,
+/// a splitting diagonal must not follow the boundary or touch another vertex.
+#[must_use = "Use only a certified interior splitting diagonal."]
+pub fn concave_diagonal(points: &[[f64; 2]], ring: &[usize]) -> Option<(usize, usize)> {
+    let positive = orientation(points, ring)?;
+    let count = ring.len();
+    let oriented_turn = |a, b, c| {
+        let value = turn(points[a], points[b], points[c]);
+        if positive { value } else { -value }
+    };
+    for (i, &start) in ring.iter().enumerate() {
+        let previous = ring[(i + count - 1) % count];
+        let next = ring[(i + 1) % count];
+        let reflex = oriented_turn(previous, start, next);
+        if !reflex.is_finite() || reflex >= 0.0 {
+            continue;
+        }
+        for &end in ring {
+            if [previous, start, next].contains(&end) {
+                continue;
+            }
+            // At a reflex vertex the interior cone is the union of the
+            // two inward half planes. This avoids inferring interior from
+            // a midpoint that can round onto an endpoint.
+            let sides = [
+                oriented_turn(previous, start, end),
+                oriented_turn(start, next, end),
+            ];
+            if !sides.into_iter().all(f64::is_finite) || !sides.into_iter().any(|side| side > 0.0) {
+                continue;
+            }
+            let [a, b] = [points[start], points[end]];
+            if ring
+                .iter()
+                .copied()
+                .any(|id| id != start && id != end && on_segment(a, b, points[id]))
+            {
+                continue;
+            }
+            if segment_in_disk(points, ring, a, b) {
+                return Some((start, end));
+            }
+        }
+    }
+    None
 }
 
 // Oriented chain boundary with exactly two opposite uses for each
@@ -428,6 +639,114 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reflex_diagonal_is_interior_for_both_orientations_and_independent_axis_scales() {
+        let polygon = [
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 1.0],
+            [2.0, 1.0],
+            [2.0, 3.0],
+            [0.0, 3.0],
+        ];
+        let mut ring = (0..polygon.len()).collect::<Vec<_>>();
+        let expected = Some((3, 0));
+        for scales in [[1.0, 1.0], [1.0e-9, 1.0e9], [1.0e9, 1.0e-9]] {
+            let points = polygon.map(|point| [point[0] * scales[0], point[1] * scales[1]]);
+            assert_eq!(concave_diagonal(&points, &ring), expected);
+        }
+        ring.reverse();
+        assert_eq!(concave_diagonal(&polygon, &ring), Some((3, 5)));
+        let convex = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        assert_eq!(concave_diagonal(&convex, &[0, 1, 2, 3]), None);
+        let bow_tie = [convex[0], convex[2], convex[1], convex[3]];
+        assert_eq!(concave_diagonal(&bow_tie, &[0, 1, 2, 3]), None);
+        let shallow_notch = [
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 4.0],
+            [2.0, 4.0 - 1.0e-10],
+            [0.0, 4.0],
+        ];
+        assert_eq!(
+            concave_diagonal(&shallow_notch, &[0, 1, 2, 3, 4]),
+            Some((3, 0))
+        );
+    }
+
+    #[test]
+    fn reflex_diagonal_does_not_follow_a_reentrant_boundary_or_hit_another_vertex() {
+        let points = [
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 4.0],
+            [3.0, 4.0],
+            [3.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 4.0],
+            [0.0, 4.0],
+        ];
+        let ring = (0..points.len()).collect::<Vec<_>>();
+        assert_eq!(concave_diagonal(&points, &ring), Some((4, 0)));
+        // A straight-through third vertex lies between reflex vertex 4 and
+        // the first candidate; it must not be bypassed by a new coedge.
+        let points = [
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 4.0],
+            [3.0, 4.0],
+            [3.0, 1.0],
+            [2.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 4.0],
+            [0.0, 4.0],
+        ];
+        let ring = [4, 5, 6, 7, 8, 0, 1, 2, 3];
+        assert_eq!(concave_diagonal(&points, &ring), Some((4, 0)));
+    }
+
+    #[test]
+    fn winding_resolves_vertices_holes_and_boundary_distance() {
+        let square = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+        let hole = [[1.0, 1.0], [1.0, 3.0], [3.0, 3.0], [3.0, 1.0]];
+        let query = [2.0, 2.0];
+        let outer = polygon_winding(square, query, 0.0);
+        let inner = polygon_winding(hole, query, 0.0);
+        assert_eq!(
+            outer,
+            Some(Winding {
+                crossings: 1,
+                on_boundary: false
+            })
+        );
+        assert_eq!(
+            inner,
+            Some(Winding {
+                crossings: -1,
+                on_boundary: false
+            })
+        );
+        assert_eq!(
+            outer.and_then(|outer| outer.combine(inner?)),
+            Some(Winding::default())
+        );
+        for query in [[0.0, 0.0], [0.0, 2.0], [4.0, 4.0]] {
+            assert!(polygon_winding(square, query, 0.0).is_some_and(|w| w.on_boundary));
+        }
+        let query = [-0.001, 2.0];
+        assert_eq!(
+            polygon_winding(square, query, 0.0),
+            Some(Winding::default())
+        );
+        assert!(polygon_winding(square, query, 0.002).is_some_and(|w| w.on_boundary));
+        assert_eq!(
+            polygon_winding([[0.0, 0.0]; 3], [1.0, 1.0], 0.0),
+            Some(Winding::default())
+        );
+        assert!(polygon_winding(square, [f64::NAN, 0.0], 0.0).is_none());
+        assert!(polygon_winding(square, query, -1.0).is_none());
+    }
+
+    #[test]
     fn polygon_area_is_translation_invariant_and_oriented() {
         let base = 1.0e12;
         let points = [
@@ -618,5 +937,27 @@ mod tests {
             boundary([&[0, 0, 1][..]].into_iter()).is_none(),
             "degenerate edge"
         );
+    }
+}
+
+#[cfg(test)]
+mod interior_witness_tests {
+    use super::*;
+    #[test]
+    fn interior_witness_is_independent_of_aspect_ratio_and_traversal() {
+        for [sx, sy] in [[1.0, 1.0], [1.0e-12, 1.0e12], [1.0e12, 1.0e-12]] {
+            let mut ring = [
+                [0.0, 0.0],
+                [sx, 0.0],
+                [sx, sy * 1.0e-13],
+                [0.0, sy * 1.0e-13],
+            ];
+            for _ in 0..2 {
+                let p = interior_witness(&ring).expect("representable interior");
+                assert!(p[0] > 0.0 && p[0] < sx && p[1] > 0.0 && p[1] < sy * 1.0e-13);
+                ring.reverse();
+            }
+        }
+        assert!(interior_witness(&[[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]]).is_none());
     }
 }
