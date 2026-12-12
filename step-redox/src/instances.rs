@@ -842,8 +842,8 @@ impl AssemblyDiscovery<'_> {
     fn top_plan(&self, top_rep: u64) -> Option<AssemblyTopPlan> {
         let entities = self.entities;
         let index = self.index;
-        let (top_items, context_id) =
-            representation_items_and_context(indexed_entity(top_rep, entities, index)?)?;
+        let top_rep_index = indexed_entity_ordinal(top_rep, entities, index)?;
+        let (top_items, context_id) = representation_items_and_context(&entities[top_rep_index])?;
         let local_mapped = top_items
             .iter()
             .copied()
@@ -911,7 +911,8 @@ fn discover_assembly_product_context(
     let [root_sdr] = sdr_candidates.as_slice() else {
         return None;
     };
-    let root_sdr_record = simple_record(indexed_entity(*root_sdr, entities, index)?)?;
+    let root_sdr_index = indexed_entity_ordinal(*root_sdr, entities, index)?;
+    let root_sdr_record = simple_record(&entities[root_sdr_index])?;
     let Parameter::List(root_sdr_params) = &root_sdr_record.parameter else {
         return None;
     };
