@@ -552,7 +552,7 @@ pub(in crate::transversal) fn difference_many<
         .map(|&solid| shell_bounds(solid))
         .collect::<Option<Vec<_>>>()?;
     let rhs_bounds = rhs_bounds.iter().map(Vec::as_slice).collect::<Vec<_>>();
-    difference_prepared(lhs, rhs, lhs_bounds, rhs_bounds, tol)
+    difference_prepared(lhs, rhs, &lhs_bounds, &rhs_bounds, tol)
 }
 
 fn difference_prepared<C: ShapeOpsCurve<S> + TryIntoHomogeneousBsplineCurve, S: ShapeOpsSurface>(
@@ -641,7 +641,7 @@ pub(in crate::transversal) fn apply_batch<C, S>(
     op: crate::PlanarContactOp,
     tol: f64,
     allow_general: bool,
-) -> Result<Option<Solid<Point3, C, S>>, crate::ShapeOpsError>
+) -> super::ClassicResult<Option<Solid<Point3, C, S>>>
 where
     C: ShapeOpsCurve<S> + TryIntoHomogeneousBsplineCurve,
     S: ShapeOpsSurface,
@@ -657,7 +657,7 @@ where
         op: crate::PlanarContactOp,
         tol: f64,
         allow_general: bool,
-    ) -> Result<Option<Solid<Point3, C, S>>, crate::ShapeOpsError>
+    ) -> super::ClassicResult<Option<Solid<Point3, C, S>>>
     where
         C: ShapeOpsCurve<S> + TryIntoHomogeneousBsplineCurve,
         S: ShapeOpsSurface,
