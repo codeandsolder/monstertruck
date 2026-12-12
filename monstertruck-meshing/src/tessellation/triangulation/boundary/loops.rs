@@ -369,7 +369,7 @@ impl PolyBoundary {
         loops: Vec<Vec<SurfacePoint>>,
     ) -> Self {
         let (uv_min, uv_max) = boundary_uv_bounds(&loops);
-        let relative = DEFAULT_NUMERICAL_TOLERANCES.mesh_projection_parameter_relative;
+        let relative = DEFAULT_NUMERICAL_TOLERANCES.native_parameter_relative;
         let grid_slack = native_boundary_slack((uv_min.x, uv_max.x), relative)
             .zip(native_boundary_slack((uv_min.y, uv_max.y), relative))
             .filter(|&(u, v)| u > 0.0 && v > 0.0)
@@ -674,6 +674,6 @@ mod numerical_domain_tests {
             .expect("positive parameter interval");
         assert!(tiny < 1.0e-14);
         assert!(unit > 1.0e-7);
-        assert!(native_boundary_slack((1.0, 1.0), policy.mesh_boundary_wrap_relative).is_none());
+        assert!(native_boundary_slack((1.0, 1.0), policy.native_parameter_relative).is_none());
     }
 }

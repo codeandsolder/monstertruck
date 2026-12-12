@@ -209,10 +209,6 @@ fn polyline_interior_candidates(poly: &PolylineCurve<Point2>) -> Vec<Point2> {
     if area.abs() <= polyline_area_epsilon(poly) {
         return Vec::new();
     }
-    let mut domain = poly.clone();
-    if area < 0.0 {
-        domain.invert();
-    }
     let points = &poly.0;
     if points.len() < 2 {
         return Vec::new();
@@ -251,7 +247,10 @@ fn polyline_interior_candidates(poly: &PolylineCurve<Point2>) -> Vec<Point2> {
         for relative in DEFAULT_NUMERICAL_TOLERANCES.boolean_interior_witness_insets {
             let distance = (scale * relative).min(length * 0.125);
             let candidate = midpoint + inward * distance;
-            if domain.include(candidate) {
+            if poly
+                .winding(candidate, 0.0)
+                .is_some_and(|result| !result.on_boundary && result.crossings != 0)
+            {
                 candidates.push(candidate);
                 break;
             }
@@ -327,19 +326,14 @@ where
     if parameter_loops.is_empty() {
         return None;
     }
-    let winding_at = |point: Point2| {
-        parameter_loops.iter().fold(0isize, |winding, poly| {
-            if poly.include(point) {
-                winding
-                    + if polyline_signed_area(poly) > 0.0 {
-                        1
-                    } else {
-                        -1
-                    }
-            } else {
-                winding
-            }
-        })
+    let inside = |point: Point2| {
+        parameter_loops
+            .iter()
+            .try_fold(
+                monstertruck_planar::domain::Winding::default(),
+                |winding, poly| winding.combine(poly.winding(point, 0.0)?),
+            )
+            .is_some_and(|result| !result.on_boundary && result.crossings > 0)
     };
     // The first topological edge may lie right on another solid's skin.
     // Picking its first epsilon-inset witness is not a geometric interior
@@ -350,14 +344,7 @@ where
             .iter()
             .flat_map(|poly| poly.0.windows(2))
             .map(|segment| {
-                let delta = segment[1] - segment[0];
-                let denom = delta.magnitude2();
-                let t = if denom > 0.0 {
-                    ((candidate - segment[0]).dot(delta) / denom).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                (candidate - (segment[0] + delta * t)).magnitude2()
+                monstertruck_core::point_segment_distance_squared(candidate, segment[0], segment[1])
             })
             .fold(f64::INFINITY, f64::min)
     };
@@ -365,7 +352,7 @@ where
         .iter()
         .filter(|poly| polyline_signed_area(poly) > 0.0)
         .flat_map(polyline_interior_candidates)
-        .filter(|&uv| winding_at(uv) > 0)
+        .filter(|&uv| inside(uv))
         .map(|uv| (clearance2(uv), uv))
         .filter(|(distance, _)| distance.is_finite() && *distance > 0.0)
         .collect::<Vec<_>>();
@@ -509,16 +496,8 @@ fn uv_boundaries_meet(lhs: &PolylineCurve<Point2>, rhs: &PolylineCurve<Point2>) 
         return true;
     }
     let tol2 = (DEFAULT_NUMERICAL_TOLERANCES.boolean_uv_boundary_contact_relative * scale).powi(2);
-    let cross = |a: Vector2, b: Vector2| a.x.mul_add(b.y, -(a.y * b.x));
     let near_segment = |p: Point2, a: Point2, b: Point2| {
-        let ab = b - a;
-        let length2 = ab.magnitude2();
-        let t = if length2 > 0.0 {
-            ((p - a).dot(ab) / length2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        (p - (a + ab * t)).magnitude2() <= tol2
+        monstertruck_core::point_segment_distance_squared(p, a, b) <= tol2
     };
     (0..lhs.len()).any(|i| {
         let (a, b) = (lhs[i], lhs[(i + 1) % lhs.len()]);
@@ -531,11 +510,12 @@ fn uv_boundaries_meet(lhs: &PolylineCurve<Point2>, rhs: &PolylineCurve<Point2>) 
             {
                 return true;
             }
-            let (ab, cd) = (b - a, d - c);
-            let (c0, c1) = (cross(ab, c - a), cross(ab, d - a));
-            let (a0, a1) = (cross(cd, a - c), cross(cd, b - c));
-            (c0 < 0.0 && c1 > 0.0 || c0 > 0.0 && c1 < 0.0)
-                && (a0 < 0.0 && a1 > 0.0 || a0 > 0.0 && a1 < 0.0)
+            monstertruck_planar::domain::segments_intersect(
+                [a.x, a.y],
+                [b.x, b.y],
+                [c.x, c.y],
+                [d.x, d.y],
+            )
         })
     })
 }
@@ -557,7 +537,10 @@ fn adjoining_negative_contour_parent<C: Clone>(
             let area_tol =
                 polyline_area_epsilon(&outer.poly).max(polyline_area_epsilon(&chunk.poly));
             polyline_signed_area(&outer.poly).abs() > chunk_area_abs + area_tol
-                && outer.poly.include(witness)
+                && outer
+                    .poly
+                    .winding(witness, 0.0)
+                    .is_some_and(|result| !result.on_boundary && result.crossings > 0)
         })
         .find_map(|(index, pre_face)| {
             let mut wires = pre_face
@@ -634,7 +617,10 @@ where
                 let area_tol =
                     polyline_area_epsilon(&outer.poly).max(polyline_area_epsilon(&chunk.poly));
                 polyline_signed_area(&outer.poly).abs() > chunk_area_abs + area_tol
-                    && outer.poly.include(witness)
+                    && outer
+                        .poly
+                        .winding(witness, 0.0)
+                        .is_some_and(|result| !result.on_boundary && result.crossings > 0)
                     && !uv_boundaries_meet(&outer.poly, &chunk.poly)
             })
             .min_by(|(_, lhs), (_, rhs)| {
@@ -878,7 +864,7 @@ mod tests {
         assert!(uv_boundaries_meet(&outer, &touching));
         assert!(uv_boundaries_meet(&outer, &crossing));
         assert!(!uv_boundaries_meet(&outer, &disjoint));
-        assert!(outer.include(Point2::new(0.5, 1.5)));
+        assert!(outer.include(Point2::new(0.5, 1.5), 0.0));
     }
 
     #[test]
@@ -1204,9 +1190,9 @@ mod tests {
             1.0e-8,
         )
         .expect("combined exact contour projects");
-        assert!(boundary.include(Point2::new(0.5, 2.0)));
-        assert!(!boundary.include(Point2::new(1.5, 0.5)));
-        assert!(!boundary.include(Point2::new(2.0, 2.0)));
+        assert!(boundary.include(Point2::new(0.5, 2.0), 0.0));
+        assert!(!boundary.include(Point2::new(1.5, 0.5), 0.0));
+        assert!(!boundary.include(Point2::new(2.0, 2.0), 0.0));
     }
 
     #[test]

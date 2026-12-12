@@ -12,6 +12,12 @@ const fn coord([x, y]: [f64; 2]) -> Coord<f64> { Coord { x, y } }
 #[must_use = "Use the planar geometry result"]
 pub fn turn(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 { orient2d(coord(a), coord(b), coord(c)) }
 
+/// Exact contact between two closed planar segments.
+#[must_use]
+pub fn segments_intersect(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+    planar_predicates::intersects(coord(a), coord(b), coord(c), coord(d))
+}
+
 /// Iterate directed cyclic edges of a ring, retaining original IDs.
 #[must_use = "Use the planar geometry result"]
 pub fn edges(ring: &[usize]) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -81,36 +87,128 @@ pub fn orientation(points: &[[f64; 2]], ring: &[usize]) -> Option<bool> {
     planar_predicates::polygon_sign(ring, |id| coord(points[id]))
 }
 
-fn winding(points: &[[f64; 2]], ring: &[usize], p: [f64; 2]) -> Option<i32> {
-    if !valid_ring(points, ring) || !p.into_iter().all(f64::is_finite) {
+/// Oriented half-open ray crossing count and independent boundary membership.
+///
+/// Boundary points are not silently classified as interior or exterior.
+/// The caller chooses whether to admit them. Nonfinite geometry produces
+/// no result, never a zero crossing count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Winding {
+    /// Signed number of crossings of the ray towards positive X.
+    pub crossings: i64,
+    /// Whether the query lies on the boundary (within the requested distance).
+    pub on_boundary: bool,
+}
+
+impl Winding {
+    /// Combine oriented contributions, including holes and retraced edges.
+    #[must_use]
+    pub fn combine(self, other: Self) -> Option<Self> {
+        Some(Self {
+            crossings: self.crossings.checked_add(other.crossings)?,
+            on_boundary: self.on_boundary || other.on_boundary,
+        })
+    }
+}
+
+/// One exact half-open crossing contribution, with explicit boundary contact.
+#[must_use]
+pub fn edge_winding(start: [f64; 2], end: [f64; 2], point: [f64; 2]) -> Option<Winding> {
+    if !start
+        .into_iter()
+        .chain(end)
+        .chain(point)
+        .all(f64::is_finite)
+    {
         return None;
     }
-    let mut count = 0_i32;
-    for (a, b) in edges(ring) {
-        let [a, b] = [points[a], points[b]];
-        if on_segment(a, b, p) {
-            return None;
-        }
-        let sign = turn(a, b, p);
-        if !sign.is_finite() {
-            return None;
-        }
-        if a[1] <= p[1] && p[1] < b[1] && sign > 0.0 {
-            count = count.checked_add(1)?;
-        }
-        if b[1] <= p[1] && p[1] < a[1] && sign < 0.0 {
-            count = count.checked_sub(1)?;
-        }
+    // A segment strictly outside the ray's closed bounding interval
+    // contributes neither a crossing nor exact boundary contact.
+    if point[1] < start[1].min(end[1])
+        || point[1] > start[1].max(end[1])
+        || point[0] > start[0].max(end[0])
+    {
+        return Some(Winding::default());
     }
-    Some(count)
+    let determinant = turn(start, end, point);
+    if !determinant.is_finite() {
+        return None;
+    }
+    let on_boundary =
+        determinant == 0.0 && planar_predicates::in_bounds(coord(start), coord(end), coord(point));
+    let crossings = if start[1] <= point[1] && point[1] < end[1] && determinant > 0.0 {
+        1
+    } else if end[1] <= point[1] && point[1] < start[1] && determinant < 0.0 {
+        -1
+    } else {
+        0
+    };
+    Some(Winding {
+        crossings,
+        on_boundary,
+    })
+}
+
+/// Winding of an implicitly closed polygon. Boundary tolerance is a
+/// distance in the supplied chart, not an orientation determinant threshold.
+/// A zero tolerance uses exact predicates. Empty rings contribute zero.
+#[must_use]
+pub fn polygon_winding(
+    vertices: impl IntoIterator<Item = [f64; 2]>,
+    point: [f64; 2],
+    boundary_distance: f64,
+) -> Option<Winding> {
+    if !point.into_iter().all(f64::is_finite)
+        || !boundary_distance.is_finite()
+        || boundary_distance < 0.0
+    {
+        return None;
+    }
+    let mut vertices = vertices.into_iter();
+    let Some(first) = vertices.next() else {
+        return Some(Winding::default());
+    };
+    let mut previous = first;
+    let mut winding = Winding::default();
+    let edge = |start, end| {
+        let mut result = edge_winding(start, end, point)?;
+        if boundary_distance > 0.0 && !result.on_boundary {
+            let squared = monstertruck_core::point_segment_distance_squared(
+                monstertruck_core::Point2::from(point),
+                monstertruck_core::Point2::from(start),
+                monstertruck_core::Point2::from(end),
+            );
+            if !squared.is_finite() {
+                return None;
+            }
+            result.on_boundary = squared.sqrt() <= boundary_distance;
+        }
+        Some(result)
+    };
+    for next in vertices.chain(std::iter::once(first)) {
+        winding = winding.combine(edge(previous, next)?)?;
+        previous = next;
+    }
+    Some(winding)
+}
+
+fn winding(points: &[[f64; 2]], ring: &[usize], p: [f64; 2]) -> Option<i64> {
+    if !valid_ring(points, ring) {
+        return None;
+    }
+    let result = polygon_winding(ring.iter().map(|&id| points[id]), p, 0.0)?;
+    (!result.on_boundary).then_some(result.crossings)
 }
 
 /// Test strict membership in the oriented outer-minus-holes domain.
 #[must_use = "Use the planar geometry result"]
 pub fn inside_domain(points: &[[f64; 2]], loops: &[Vec<usize>], p: [f64; 2]) -> bool {
+    if !p.into_iter().all(f64::is_finite) {
+        return false;
+    }
     loops
         .iter()
-        .try_fold(0_i32, |n, ring| n.checked_add(winding(points, ring, p)?))
+        .try_fold(0_i64, |n, ring| n.checked_add(winding(points, ring, p)?))
         == Some(1)
 }
 
@@ -169,8 +267,8 @@ pub fn segment_in_disk(points: &[[f64; 2]], ring: &[usize], a: [f64; 2], b: [f64
         return false;
     }
     let contains = |p| {
-        matches!(winding(points, ring, p), Some(1))
-            || edges(ring).any(|(i, j)| on_segment(points[i], points[j], p))
+        polygon_winding(ring.iter().map(|&id| points[id]), p, 0.0)
+            .is_some_and(|result| result.on_boundary || result.crossings == 1)
     };
     if !contains(a) || !contains(b) {
         return false;
@@ -426,6 +524,48 @@ pub fn retriangulate_patch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn winding_resolves_vertices_holes_and_boundary_distance() {
+        let square = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+        let hole = [[1.0, 1.0], [1.0, 3.0], [3.0, 3.0], [3.0, 1.0]];
+        let query = [2.0, 2.0];
+        let outer = polygon_winding(square, query, 0.0);
+        let inner = polygon_winding(hole, query, 0.0);
+        assert_eq!(
+            outer,
+            Some(Winding {
+                crossings: 1,
+                on_boundary: false
+            })
+        );
+        assert_eq!(
+            inner,
+            Some(Winding {
+                crossings: -1,
+                on_boundary: false
+            })
+        );
+        assert_eq!(
+            outer.and_then(|outer| outer.combine(inner?)),
+            Some(Winding::default())
+        );
+        for query in [[0.0, 0.0], [0.0, 2.0], [4.0, 4.0]] {
+            assert!(polygon_winding(square, query, 0.0).is_some_and(|w| w.on_boundary));
+        }
+        let query = [-0.001, 2.0];
+        assert_eq!(
+            polygon_winding(square, query, 0.0),
+            Some(Winding::default())
+        );
+        assert!(polygon_winding(square, query, 0.002).is_some_and(|w| w.on_boundary));
+        assert_eq!(
+            polygon_winding([[0.0, 0.0]; 3], [1.0, 1.0], 0.0),
+            Some(Winding::default())
+        );
+        assert!(polygon_winding(square, [f64::NAN, 0.0], 0.0).is_none());
+        assert!(polygon_winding(square, query, -1.0).is_none());
+    }
 
     #[test]
     fn polygon_area_is_translation_invariant_and_oriented() {

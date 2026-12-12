@@ -13,11 +13,11 @@ default = ["marching-ssi"]
 # published crate ships by default. Under `--no-default-features` no backend is
 # compiled and the boolean entry points return a typed `NoBackend` error; an
 # external SSI boolean backend can be plugged in over the public solid types.
-marching-ssi = []
+marching-ssi = ["dep:monstertruck-planar"]
 step-test = []
 
 [dependencies]
-monstertruck-planar = { workspace = true }
+monstertruck-planar = { workspace = true, optional = true }
 num-traits = { workspace = true }
 rustc-hash = { workspace = true }
 rayon = { workspace = true }

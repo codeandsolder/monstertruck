@@ -1,10 +1,9 @@
 use crate::{
-    BoundedCurve, CurveParameter, Cut, EuclideanSpace, HashGen, InnerSpace, Invertible, Origin,
+    BoundedCurve, CurveParameter, Cut, EuclideanSpace, InnerSpace, Invertible, Origin,
     ParameterDivision1D, ParameterRange, ParametricCurve, Point2, Point3, PolylineCurve,
     SearchNearestParameter, SearchParameter, SearchParameterHint1D, SnapCurveEndpoints, Tolerance,
-    Transform, Transformed, Vector2, Zero,
+    Transform, Transformed, Zero,
 };
-use itertools::Itertools;
 use monstertruck_core::cgmath64::control_point::ControlPoint;
 use num_traits::ToPrimitive;
 use std::ops::{Bound, Deref, DerefMut};
@@ -49,8 +48,8 @@ impl PolylineCurve<Point2> {
     #[inline]
     #[must_use = "The computed area quantity is reported through this return value."]
     pub fn area(&self) -> f64 {
-        let sum = |sum, (p, q): (&Point2, &Point2)| (q.x + p.x).mul_add(q.y - p.y, sum);
-        self.iter().circular_tuple_windows().fold(0.0, sum) / 2.0
+        monstertruck_planar::domain::polygon_area_twice(self.iter().map(|point| [point.x, point.y]))
+            * 0.5
     }
 
     /// whether `c` is included in enclosed domain when endpoints are connected
@@ -64,44 +63,27 @@ impl PolylineCurve<Point2> {
     ///     })
     ///     .collect::<PolylineCurve<_>>();
     /// let p0 = Point2::new(0.9, 0.0);
-    /// assert!(hexagon.include(p0));
+    /// assert!(hexagon.include(p0, 0.0));
     /// let p1 = Point2::new(0.0, 1.0);
-    /// assert!(!hexagon.include(p1));
+    /// assert!(!hexagon.include(p1, 0.0));
     /// ```
-    #[expect(
-        clippy::many_single_char_names,
-        reason = "2D winding calculation uses conventional point, vector, and cross-product notation"
-    )]
     #[must_use = "The outcome of the include predicate is returned and must be observed."]
-    pub fn include(&self, c: Point2) -> bool {
-        if self.iter().any(|p| (*p - c).so_small()) {
-            return true;
-        }
-        let t = 2.0 * std::f64::consts::PI * HashGen::hash1(c);
-        let r = Vector2::new(f64::cos(t), f64::sin(t));
-        self.iter()
-            .circular_tuple_windows()
-            .try_fold(0_i32, move |counter, (p0, p1)| {
-                if (*p0 - c).so_small() {
-                    return None;
-                }
-                let a = p0 - c;
-                let b = p1 - c;
-                let s0 = r.x.mul_add(a.y, -(r.y * a.x)); // v times a
-                let s1 = r.x.mul_add(b.y, -(r.y * b.x)); // v times b
-                let s2 = a.x.mul_add(b.y, -(a.y * b.x)); // a times b
-                let x = s2 / (s1 - s0);
-                if x.so_small() && s0 * s1 < 0.0 {
-                    None
-                } else if x > 0.0 && s0 <= 0.0 && s1 > 0.0 {
-                    Some(counter + 1)
-                } else if x > 0.0 && s0 >= 0.0 && s1 < 0.0 {
-                    Some(counter - 1)
-                } else {
-                    Some(counter)
-                }
-            })
-            .is_none_or(|counter| counter > 0)
+    pub fn include(&self, point: Point2, boundary_distance: f64) -> bool {
+        include(std::iter::once(self), point, boundary_distance)
+    }
+
+    /// Signed winding and boundary membership with explicit chart distance.
+    #[must_use]
+    pub fn winding(
+        &self,
+        point: Point2,
+        boundary_distance: f64,
+    ) -> Option<monstertruck_planar::domain::Winding> {
+        monstertruck_planar::domain::polygon_winding(
+            self.iter().map(|vertex| [vertex.x, vertex.y]),
+            [point.x, point.y],
+            boundary_distance,
+        )
     }
 }
 
@@ -151,44 +133,29 @@ pub fn area<'a>(boundaries: impl IntoIterator<Item = &'a PolylineCurve<Point2>>)
 ///     .collect::<PolylineCurve<_>>();
 /// let boundaries = [large_hexagon, small_hexagon];
 /// let p0 = Point2::new(1.5, 0.0);
-/// assert!(polyline_curve::include(&boundaries, p0));
+/// assert!(polyline_curve::include(&boundaries, p0, 0.0));
 /// let p1 = Point2::new(0.0, 0.0);
-/// assert!(!polyline_curve::include(&boundaries, p1));
+/// assert!(!polyline_curve::include(&boundaries, p1, 0.0));
 /// ```
-#[expect(
-    clippy::many_single_char_names,
-    reason = "2D winding calculation uses conventional point, vector, and cross-product notation"
-)]
 pub fn include<'a>(
     boundaries: impl IntoIterator<Item = &'a PolylineCurve<Point2>>,
-    c: Point2,
+    point: Point2,
+    boundary_distance: f64,
 ) -> bool {
-    let t = 2.0 * std::f64::consts::PI * HashGen::hash1(c);
-    let r = Vector2::new(f64::cos(t), f64::sin(t));
+    use monstertruck_planar::domain::Winding;
+    if !point.x.is_finite()
+        || !point.y.is_finite()
+        || !boundary_distance.is_finite()
+        || boundary_distance < 0.0
+    {
+        return false;
+    }
     boundaries
         .into_iter()
-        .flat_map(|boundary| boundary.iter().circular_tuple_windows())
-        .try_fold(0_i32, move |counter, (p0, p1)| {
-            if (*p0 - c).so_small() {
-                return None;
-            }
-            let a = p0 - c;
-            let b = p1 - c;
-            let s0 = r.x.mul_add(a.y, -(r.y * a.x)); // v times a
-            let s1 = r.x.mul_add(b.y, -(r.y * b.x)); // v times b
-            let s2 = a.x.mul_add(b.y, -(a.y * b.x)); // a times b
-            let x = s2 / (s1 - s0);
-            if x.so_small() && s0 * s1 < 0.0 {
-                None
-            } else if x > 0.0 && s0 <= 0.0 && s1 > 0.0 {
-                Some(counter + 1)
-            } else if x > 0.0 && s0 >= 0.0 && s1 < 0.0 {
-                Some(counter - 1)
-            } else {
-                Some(counter)
-            }
+        .try_fold(Winding::default(), |winding, boundary| {
+            winding.combine(boundary.winding(point, boundary_distance)?)
         })
-        .is_none_or(|counter| counter > 0)
+        .is_some_and(|result| result.on_boundary || result.crossings > 0)
 }
 
 impl<P> AsRef<Vec<P>> for PolylineCurve<P> {
@@ -428,6 +395,23 @@ where
             .iter_mut()
             .for_each(|p| *p = trans.transform_point(*p));
     }
+}
+
+#[test]
+fn polygon_membership_requires_explicit_boundary_distance_and_subtracts_holes() {
+    let polygon = |points: [[f64; 2]; 4]| {
+        PolylineCurve::from(points.into_iter().map(Point2::from).collect::<Vec<_>>())
+    };
+    let outer = polygon([[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]]);
+    let hole = polygon([[1.0, 1.0], [1.0, 3.0], [3.0, 3.0], [3.0, 1.0]]);
+    let outside = Point2::new(-1.0e-7, 2.0);
+    assert!(!outer.include(outside, 0.0));
+    assert!(outer.include(outside, 1.0e-6));
+    assert!(!include([&outer, &hole], Point2::new(2.0, 2.0), 0.0));
+    assert!(include([&outer, &hole], Point2::new(0.5, 0.5), 0.0));
+    assert!(include([&outer, &hole], Point2::new(1.0, 2.0), 0.0));
+    assert!(!include([&outer, &hole], Point2::new(f64::NAN, 2.0), 0.0));
+    assert!(!outer.include(outside, -1.0));
 }
 
 #[test]

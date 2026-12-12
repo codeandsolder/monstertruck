@@ -3,6 +3,43 @@ use cgmath::{
     Vector3, Vector4, VectorSpace, Zero,
 };
 
+/// Squared Euclidean distance to a closed segment, including a collapsed
+/// segment. Compute the residual in coordinates relative to the first
+/// endpoint rather than adding the absolute origin back into the projection.
+#[must_use]
+pub fn point_segment_distance_squared<P>(point: P, start: P, end: P) -> f64
+where
+    P: EuclideanSpace<Scalar = f64>,
+    P::Diff: InnerSpace<Scalar = f64>, {
+    let edge = end - start;
+    let relative = point - start;
+    let squared = edge.magnitude2();
+    if !squared.is_finite() {
+        return f64::NAN;
+    }
+    if squared <= 0.0 {
+        return relative.magnitude2();
+    }
+    let fraction = (relative.dot(edge) / squared).clamp(0.0, 1.0);
+    (relative - edge * fraction).magnitude2()
+}
+
+#[test]
+fn closed_segment_distance_handles_endpoints_collapse_and_translation() {
+    use crate::Point3;
+    let start = Point3::new(1.0e12, 0.0, 0.0);
+    let end = Point3::new(1.0e12 + 4.0, 0.0, 0.0);
+    let query = Point3::new(1.0e12 + 2.0, 3.0, 4.0);
+    assert!((point_segment_distance_squared(query, start, end) - 25.0).abs() < f64::EPSILON);
+    assert!((point_segment_distance_squared(query, start, start) - 29.0).abs() < f64::EPSILON);
+    assert!(
+        (point_segment_distance_squared(Point3::new(1.0e12 + 5.0, 3.0, 4.0), start, end) - 26.0)
+            .abs()
+            < f64::EPSILON
+    );
+    assert!(point_segment_distance_squared(query, start, Point3::new(f64::NAN, 0.0, 0.0)).is_nan());
+}
+
 /// Shape/capacity error for derivative-array conversion helpers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DerivativeBufferError {

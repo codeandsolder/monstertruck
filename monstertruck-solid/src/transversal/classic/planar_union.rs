@@ -206,31 +206,28 @@ fn signed_area(poly: &[Point2]) -> f64 {
         * 0.5
 }
 
-fn winding(poly: &[Point2], point: Point2) -> isize {
-    poly.iter()
-        .zip(poly.iter().cycle().skip(1))
-        .take(poly.len())
-        .fold(0_isize, |count, (start, end)| {
-            let side = (end.x - start.x)
-                .mul_add(point.y - start.y, -(end.y - start.y) * (point.x - start.x));
-            if start.y <= point.y && end.y > point.y && side > 0.0 {
-                count + 1
-            } else if end.y <= point.y && start.y > point.y && side < 0.0 {
-                count - 1
-            } else {
-                count
-            }
-        })
+// Occupancy probes use the exact half-open crossing convention, including
+// the defined count on a boundary. Invalid predicates must abort selection.
+fn winding(poly: &[Point2], point: Point2) -> Option<i64> {
+    Some(
+        monstertruck_planar::domain::polygon_winding(
+            poly.iter().map(|vertex| [vertex.x, vertex.y]),
+            [point.x, point.y],
+            0.0,
+        )?
+        .crossings,
+    )
 }
 
-fn covered(polygons: &[Vec<Vec<Point2>>], point: Point2) -> bool {
-    polygons.iter().any(|region| {
-        region
-            .iter()
-            .map(|poly| winding(poly, point))
-            .sum::<isize>()
-            != 0
-    })
+fn covered(polygons: &[Vec<Vec<Point2>>], point: Point2) -> Option<bool> {
+    let mut occupied = false;
+    for region in polygons {
+        let count = region.iter().try_fold(0_i64, |count, poly| {
+            count.checked_add(winding(poly, point)?)
+        })?;
+        occupied |= count != 0;
+    }
+    Some(occupied)
 }
 
 /// Return true when existing exact edge identities are insufficient to form
@@ -754,7 +751,7 @@ fn project_source<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
 /// Probe both sides of each exact edge, retaining only the union boundary.
 fn selected_boundary_with<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     arrangement: &PlanarArrangement<C, S>,
-    membership: impl Fn(Point2) -> bool,
+    membership: impl Fn(Point2) -> Option<bool>,
 ) -> Option<Vec<ProjectedEdge<AltCurve<C, S>>>> {
     let mut boundary = Vec::new();
     for item in &arrangement.edges {
@@ -771,8 +768,8 @@ fn selected_boundary_with<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
         for ratio in DEFAULT_NUMERICAL_TOLERANCES.boolean_planar_primary_probe_ratios {
             let offset = ratio * arrangement.span;
             let (left_covered, right_covered) = (
-                membership(center + left * offset),
-                membership(center - left * offset),
+                membership(center + left * offset)?,
+                membership(center - left * offset)?,
             );
             if left_covered != right_covered {
                 edge_transition = Some((left_covered, right_covered));
@@ -867,14 +864,14 @@ fn trace_boundary<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
 fn validates_occupancy_with<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     arrangement: &PlanarArrangement<C, S>,
     loops: &[OverlayLoop<C, S>],
-    membership: impl Fn(Point2) -> bool,
+    membership: impl Fn(Point2) -> Option<bool>,
 ) -> bool {
     let traced = |point| {
-        loops
-            .iter()
-            .map(|(_, uv)| winding(uv, point))
-            .sum::<isize>()
-            != 0
+        Some(
+            loops.iter().try_fold(0_i64, |count, (_, uv)| {
+                count.checked_add(winding(uv, point)?)
+            })? != 0,
+        )
     };
     arrangement.edges.iter().all(|item| {
         let middle = item.uv.len() / 2;
@@ -894,8 +891,12 @@ fn validates_occupancy_with<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
                 let offset = arrangement.span * ratio;
                 let left_probe = center + left * offset;
                 let right_probe = center - left * offset;
-                membership(left_probe) == traced(left_probe)
-                    && membership(right_probe) == traced(right_probe)
+                membership(left_probe)
+                    .zip(traced(left_probe))
+                    .is_some_and(|(source, output)| source == output)
+                    && membership(right_probe)
+                        .zip(traced(right_probe))
+                        .is_some_and(|(source, output)| source == output)
             })
     })
 }
@@ -922,9 +923,21 @@ fn group_planar_contours<W>(
         let parent = outer
             .iter()
             .enumerate()
-            .filter(|(_, (_, poly, _))| winding(poly, point) != 0)
-            .min_by(|(_, lhs), (_, rhs)| lhs.2.total_cmp(&rhs.2))
-            .map(|(index, _)| index)?;
+            .try_fold(
+                None,
+                |best: Option<(usize, f64)>, (index, (_, poly, area))| {
+                    Some(
+                        if winding(poly, point)? != 0
+                            && best.is_none_or(|(_, best_area)| *area < best_area)
+                        {
+                            Some((index, *area))
+                        } else {
+                            best
+                        },
+                    )
+                },
+            )??
+            .0;
         outer[parent].0.push(hole);
     }
     Some(outer.into_iter().map(|(wires, _, _)| wires).collect())
@@ -1059,7 +1072,7 @@ fn overlay_occupancy<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     source: &[AltRegion<C, S>],
     tol: f64,
     certified_curved: bool,
-    select: impl Fn(&[Vec<Vec<Point2>>], Point2) -> bool,
+    select: impl Fn(&[Vec<Vec<Point2>>], Point2) -> Option<bool>,
 ) -> Option<Vec<AltRegion<C, S>>> {
     let reference = source.first()?;
     let canonical = node_selected_regions(source, &[], BooleanTolerance::new(tol))?;
@@ -1095,8 +1108,8 @@ pub(super) fn overlay_profile_selection<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>
         let occupied = polygons
             .iter()
             .map(|region| covered(std::slice::from_ref(region), point))
-            .collect::<Vec<_>>();
-        select(&occupied)
+            .collect::<Option<Vec<_>>>()?;
+        Some(select(&occupied))
     })
 }
 
@@ -1308,7 +1321,10 @@ pub(super) fn overlay_planar_subtract<C: ShapeOpsCurve<S>, S: ShapeOpsSurface>(
     let joined = positive.iter().chain(cutter).cloned().collect::<Vec<_>>();
     let positive_count = positive.len();
     overlay_occupancy(&joined, tol, true, |polygons, point| {
-        covered(&polygons[..positive_count], point) && !covered(&polygons[positive_count..], point)
+        Some(
+            covered(&polygons[..positive_count], point)?
+                && !covered(&polygons[positive_count..], point)?,
+        )
     })
 }
 
