@@ -481,7 +481,7 @@ impl PolygonMesh {
     /// # Errors
     /// An invalid face ordinal or referenced attribute index is reported.
     pub fn select_faces(&self, indices: &[usize]) -> Result<Self, Error> {
-        let mut faces = Faces::default();
+        let mut faces = Faces::<StandardVertex>::default();
         for &id in indices {
             faces.push(self.faces().get(id).ok_or(Error::FaceOutOfRange(id))?);
         }
