@@ -10,7 +10,7 @@ on:
       - ".github/workflows/recovery-preview-pages.yml"
 
 env:
-  RECOVERY_RENDERER_REVISION: 09f392cb7ce7fb6d9ad470b794f71f6480fa27f6
+  RECOVERY_RENDERER_REVISION: 4c37856d09ddb01154d4b77b66fb7f9715dbc452
 
 permissions:
   contents: read
